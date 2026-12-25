@@ -1,0 +1,170 @@
+/// `ReservedCountryNaming`: the country in slot 0, which stands for nobody and owns what belongs to nobody (Rust: `country_appearance.rs`, `reserved_visibility.rs`).
+///
+/// Nobody vouches for it, so all of it is read in every hour. It is compared as the bytes it was read as; its row, with a list for each original country, is made only when something differs.
+namespace collector.combat.countries
+
+/// What was read of it. `names` holds the bytes of all texts.
+struct Nobody {
+    outcome: engine.memory.Outcome
+    row: engine.country.ReservedNamingRow
+    names: Vec<u8>
+    states: Option<Vec<u32>>
+    /// Which countries stand for the same original one: where each list lies in `members`.
+    lists: Option<Vec<engine.politics.OriginalTagListsBucket>>
+    members: Vec<u32>
+    /// The number of the country in each slot of the game's table.
+    slots: Option<Vec<u32>>
+}
+fn Nobody.unread() -> Nobody { Nobody { outcome: .Unavailable("not read"), row: engine.country.ReservedNamingRow.blank(), names: [], states: .None, lists: .None, members: [], slots: .None } }
+
+/// Reads everything but what the others are to it, which `cells` gets while they are walked.
+fn read_nobody(game: u64, mut cells: Cells) -> Nobody needs { engine.memory.Game } {
+    let nobody = Nobody.unread()
+    let walk = engine.country.Country.read_reserved_naming(game, mut nobody.names)
+    nobody.outcome = walk.outcome.clone()
+    nobody.row = walk.row.clone()
+    if walk.launch_states is .Some(owned) {
+        let states: Vec<u32> = []
+        if (try owned.capture(game, mut states)).is_ok() { nobody.states = .Some(move states) }
+    }
+    let lists: Vec<engine.politics.OriginalTagListsBucket> = []
+    if (try engine.politics.OriginalTagLists.capture(game, mut lists, mut nobody.members)).is_ok() { nobody.lists = .Some(move lists) }
+    let slots: Vec<u32> = []
+    if (try engine.politics.CountryRoster.capture(game, mut slots)).is_ok() { nobody.slots = .Some(move slots) }
+    cells = if walk.outcome is .Rows(_) && walk.visibility is .Some(observed) { Cells.of(observed) } else { Cells.nothing() }
+    nobody
+}
+
+/// What the reserved country holds against each of the others, by their slots. `source` is `.None` when its diplomacy can't be read; then the recording says that nothing is known.
+struct Cells { source: Option<engine.country.ReservedVisibilitySource>, seen: Vec<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>> }
+fn Cells.nothing() -> Cells { Cells { source: .None, seen: [] } }
+priv fn Cells.of(observed: engine.country.ReservedVisibilityObservation) -> Cells needs { engine.memory.Game } {
+    let made = try engine.country.ReservedVisibilitySource.new(observed)
+    if made.is_err() || !has_end(observed) { return Cells.nothing() }
+    let source = made.ok()
+    let slots: u64 = if source is .Some(known) { known.required_slots() } else { 0 }
+    Cells { source: move source, seen: Vec.filled(slots, .None) }
+}
+/// How many slots there are is the game's own number, so the end of its list is looked at before any memory is taken by it.
+priv fn has_end(observed: engine.country.ReservedVisibilityObservation) -> bool needs { engine.memory.Game } {
+    let address = (try observed.diplomacy()).ok() ?? 0
+    let diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus> = engine.memory.Object { address }
+    let .Some(relations) = diplomacy.list(engine.parts.DiplomacyStatus.RELATIONS, 8) else { return false }
+    if relations.count == 0 { return true }
+    let .Some(last) = relations.element(relations.count - 1, 8) else { return false }
+    engine.memory.read<u64>(last).is_some()
+}
+/// `forward`: what was just read of the other side of the same relation.
+fn Cells.look(mut cells: Cells, countries: Option<engine.country.CountryReader>, slot: u32, forward: Option<view engine.country.ForwardZeroObservation>) needs { engine.memory.Game } {
+    let at = slot.to_u64()
+    if at >= cells.seen.len() { return }
+    let value: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs> = .None
+    if cells.source is .Some(source) { if source.cell(countries, slot, forward).value is .Ok(sight) { value = .Some(sight_row(sight)) } }
+    cells.seen[at] = value
+}
+
+/// The numbers of the row. Its texts and lists go into the record beside it.
+@derive(Copy, Eq)
+struct Said {
+    overlord: i32
+    built: u8
+    original: i32
+    boundary: i32
+    owned: Option<i32>
+    faction: Option<u64>
+    theatres: Option<u32>
+    intel: Option<record.tables.domains.presentation.ReservedCountryIntelSample>
+}
+fn Nobody.tell(nobody: Nobody, cells: Cells, mut held: collector.projection.Held<Said>, moment: collector.projection.Moment, is_forced: bool, neighbours: Neighbours) -> collector.projection.Told<record.tables.domains.presentation.ReservedCountryNamingRow> {
+    if nobody.outcome is .Unavailable(why) { return held.missed(.ReservedCountryNaming, moment, is_forced, why) }
+    held.tell_noted(moment, .Rows(1), [0u8], { _, mut note => (uint.U128.from_u64(0), .Some(nobody.says(cells, neighbours, mut note))) }, { _ => nobody.to_row(cells, neighbours) })
+}
+
+priv fn Nobody.text(nobody: Nobody, name: engine.country.RelationSubjectName) -> [u8] from { nobody } { nobody.names.view_of()[name.start..name.start + name.len] }
+priv fn Nobody.says(nobody: Nobody, cells: Cells, neighbours: Neighbours, mut note: collector.projection.Record) -> Said {
+    for name in [nobody.row.tag, nobody.row.name_tag, nobody.row.cosmetic_tag, nobody.row.leader_ideology] { note.text(nobody.text(name)) }
+    for name in [nobody.row.group, nobody.row.autonomy, nobody.row.original_tag] {
+        note.number(if name.is_some() { 1 } else { 0 })
+        if name is .Some(known) { note.text(nobody.text(known)) }
+    }
+    note_ids(nobody.states, mut note)
+    note_ids(nobody.slots, mut note)
+    if nobody.lists is .Some(lists) {
+        note.number(lists.len() + 1)
+        for list in lists { note.ids(nobody.members[list.start..list.start + list.len]) }
+    } else { note.number(0) }
+    match neighbours.launch_bases {
+        .None => note.number(0)
+        .Some(.Unavailable) => note.number(1)
+        .Some(.NativeNull) => note.number(2)
+        .Some(.Bases(bases)) => {
+            note.number(3 + bases.len())
+            for base in bases { note.number(base.base_province.to_u64() << 32 | base.country.to_u64()) }
+        }
+    }
+    if cells.source.is_some() {
+        note.number(cells.seen.len() + 1)
+        for cell in cells.seen { note_cell(cell, mut note) }
+    } else { note.number(0) }
+    let row = nobody.row
+    Said {
+        overlord: row.overlord, built: row.built, original: row.original_tag_reference, boundary: row.dynamic_tag_boundary, owned: row.owned_state_count, faction: row.faction
+        theatres: neighbours.land_theatres, intel: neighbours.country_intel
+    }
+}
+priv fn note_ids(ids: Option<Vec<u32>>, mut note: collector.projection.Record) {
+    note.number(if ids.is_some() { 1 } else { 0 })
+    if ids is .Some(known) { note.ids(known) }
+}
+/// Three numbers for each cell: which of its values are there with the small ones, then the others.
+priv fn note_cell(cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, mut note: collector.projection.Record) {
+    let (first, second, third): (u64, u64, u64) = (0, 0, 0)
+    if cell is .Some(seen) {
+        first = 1
+        if seen.target is .Some(target) {
+            first |= 2
+            second = target.to_u64()
+        }
+        if seen.war is .Some(war) { first |= 4 | war[0].to_u64() << 16 | war[1].to_u64() << 24 }
+        if seen.military_access is .Some(access) { first |= 8 | access.to_u64() << 32 }
+        if seen.subject is .Some(subject) {
+            first |= 16
+            if subject.relation_type is .Some(kind) {
+                first |= 32
+                second |= kind.to_u64() << 32
+            }
+            if subject.parties is .Some(parties) {
+                first |= 64
+                if parties[0] is .Some(party) {
+                    first |= 128
+                    third = party.to_u64()
+                }
+                if parties[1] is .Some(party) {
+                    first |= 256
+                    third |= party.to_u64() << 32
+                }
+            }
+        }
+    }
+    note.number(first)
+    note.number(second)
+    note.number(third)
+}
+
+priv fn Nobody.own(nobody: Nobody, name: Option<engine.country.RelationSubjectName>) -> Option<Vec<u8>> { if name is .Some(known) { .Some(nobody.text(known).to_vec()) } else { .None } }
+priv fn Nobody.to_row(nobody: Nobody, cells: Cells, neighbours: Neighbours) -> record.tables.domains.presentation.ReservedCountryNamingRow {
+    let lists: Option<Vec<Vec<u32>>> = .None
+    if nobody.lists is .Some(known) { lists = .Some([nobody.members[list.start..list.start + list.len].to_vec() for list in known]) }
+    let launch: Option<record.tables.domains.presentation.ReservedLaunchSources> = .None
+    if neighbours.launch_bases is .Some(bases) { launch = .Some(record.tables.domains.presentation.ReservedLaunchSources { sample_hour: .Host, naval_bases: bases.clone(), owned_states: nobody.states.clone() }) }
+    let sight: Option<record.tables.domains.presentation.ReservedReverseVisibilityInputs> = .None
+    if cells.source.is_some() { sight = .Some(record.tables.domains.presentation.ReservedReverseVisibilityInputs { sample_hour: .Host, cells: cells.seen.clone() }) }
+    record.tables.domains.presentation.ReservedCountryNamingRow {
+        tag: nobody.text(nobody.row.tag).to_vec(), name_tag: nobody.text(nobody.row.name_tag).to_vec(), cosmetic_tag: nobody.text(nobody.row.cosmetic_tag).to_vec(), leader_ideology: nobody.text(nobody.row.leader_ideology).to_vec()
+        group: nobody.own(nobody.row.group), overlord: nobody.row.overlord, autonomy: nobody.own(nobody.row.autonomy), built: nobody.row.built
+        original_tag: .Value(nobody.own(nobody.row.original_tag)), original_tag_reference: .Value(.Some(nobody.row.original_tag_reference)), original_tag_buckets: .Value(move lists), country_array: .Value(nobody.slots.clone())
+        owned_state_count: .Value(nobody.row.owned_state_count), dynamic_tag_boundary: .Value(.Some(nobody.row.dynamic_tag_boundary)), faction: .Value(nobody.row.faction)
+        land_theatre_count: .Value(neighbours.land_theatres), launch_sources: .Value(move launch), reverse_visibility: .Value(move sight), country_intel_sample: .Value(neighbours.country_intel)
+        attack: .Value(record.rows.Witnessed { value: .None }), movement: .Value(record.rows.Nothing {}), raw_country_observations: .Value(record.rows.Nothing {}), transport_mission_inputs: .Value(record.rows.Nothing {})
+    }
+}

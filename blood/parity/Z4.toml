@@ -1,0 +1,93 @@
+unit = "Z4"
+note = """There is no Rust answer to compare with: the collector's core is held against a game of the test's own, whose every
+value and call the test knows, and each mechanism is broken once to see that a scenario notices. HOI4_EXE names the game's
+file, RUST_CLI today's command line."""
+folders = ["pkg/collector", "apps/collector"]
+covers = ["pkg/collector/core", "pkg/collector/hook", "pkg/collector/world", "pkg/collector/politics", "pkg/collector/capture", "apps/collector"]
+blood = "python blood/parity/Z4/run.py"
+cost = """Before and now in turn, five rounds, middles in ns a hooked call: an event 64.7 and 60.5, a marked row 33.8 and 29.1, a change with an
+event 89.1 and 90.6, a command batch 3.7 and 3.9; with four threads at once 356 and 362, 27.2 and 29.8, 440 and 446, 11.2 and 12.9. An hour
+costs three system calls more, for the thread that shuts the gate. On a computer with three times more to do than it can, a writer that has a
+processor waited 233 to 337 ms at the longest at the gate, now 7 to 11, and in the four variants 3 to 41. Today's
+collector runs in nothing but the game, so there is no ratio to Rust for the calls: its way of stopping the game's threads, rebuilt from its
+source, is timed beside ours (hooks many), and B7 tells how long the game stood still for it.
+What Rust's core reuses, and where ours has it. The same: the sets of processors are worked out once (cores.c), a thread's record stays for the
+next thread (threads.c), a mark that is set already isn't written again (marks.c), the table of the game's threads is kept from try to try
+(Crowd). Left out: (1) the pool of frame buffers (frame_pool.rs, frame_capacities.rs): `core_frame_stage` takes a new block for each hour
+and copies the hour into it. (2) The allocator with size classes for each thread (private_heap.rs): all of ours goes through one heap of
+Windows (heap.c). Neither shows with the 439 rows of the small reader, and neither has been measured with a whole hour: that takes the
+readers of K1 to K19."""
+
+[[case]]
+kind = "scenarios"
+what = "117 scenarios in 4 variants (those that fill the processor in one) (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, how long a writer waits at the gate there, writers and a load while an hour is still told, a thread that loses its processor when it has shut the gate or at any step of its way to sleep there, long batches on a full computer, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+
+[[case]]
+kind = "controls"
+what = "126 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+
+[[case]]
+kind = "hooks"
+what = "every kind of hook alone: 17 kinds of place called, thrown through 1,000 times, unwound from every step, published 500 times under load, made to fail in each step; 170 of them in one stop beside a hundred threads, timed next to the way of today's collector; the bytes of a tap beside those of the Rust collector's own generator for 600,000 random places and every 61st byte of the game's code"
+
+[[case]]
+kind = "ship"
+what = "the DLL as it ships: its exports, no place that fails on purpose, no instruction an old processor lacks but those that keep the game's own registers"
+
+[[case]]
+kind = "sites"
+inputs = "hoi4.exe, HOI4_EXE"
+what = "every hook of ours has its place in the game's own file, and what lies there can take it"
+
+[[case]]
+kind = "trace"
+inputs = "the traces and recordings of Z6, Z4_TRACES"
+what = "the small reader of the first game runs on the memory of two real runs: hour, campaign, the capital of each of 439 countries and who plays which, against today's recording of the same runs"
+
+[[case]]
+kind = "today's app"
+inputs = "battleplan-cli of the reference commit, RUST_CLI"
+what = "`dev finalize` reads a session of ours that was called off, and one that ran out of memory; all it misses is the campaign journal, which K19 writes"
+
+[[case]]
+kind = "stand-in"
+inputs = "a folder that `game.py build` made, Z4_BUILT, for the case with today's recorder"
+what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a game that stands still, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder, a country that the computer doesn't play, a program that can't be started); what must not (a stop that was let go unfinished, a word that the console lost); the measuring step with three rounds; and 16 of its safeguards taken out once each"
+
+[[case]]
+kind = "measure"
+what = "blood/parity/Z4/pace.py: what a recorder costs the game, measured from outside. `check` shows without the game that a hundredth is shown, that more than a hundredth, an uneven control and two rounds are not, and how often chance alone would show it (2.6 %). `run` plays none, none again, ours and today's in turn in the game, which is the lead's decision"
+
+[[case]]
+kind = "game"
+what = "blood/parity/Z4/game.py, B1 to B9, with the computer playing every country. B1 and B2 passed in the game on 25 December: 43 checks, and the game stood still for 0.39 and 0.43 ms. Each further run is the lead's decision"
+
+[[allowed]]
+where = "status.json, `state` of a DLL that must stay"
+why = "It says `pinned` where Rust says `detach_refused`: here the recording is always finished first. Today's recorder decides by the events and `drain_complete`."
+approved = true
+
+[[allowed]]
+where = "a world without an hour of its own that can't be read"
+why = "Rust reads it once and counts one lost hour of an unknown date. Here it is asked for again at each batch return until its first update, and then counted apart (`capture.worlds_unread`), so that `dropped_frames` holds hours only. A recording that has nothing else ends with an error in both."
+approved = true
+
+[[allowed]]
+where = "progress, while hooks are placed and taken out"
+why = "`hooks_placed`, `hooks_taken_out` and `game_let_go` stand where Rust has its `publication` lines, and say the same: how often and how long the game stood. Today's recorder shows the last line and reads only `attach_started` and `ready`."
+approved = true
+
+[[allowed]]
+where = "an attach whose hooks can't be placed because the game's threads don't stop in time"
+why = "Rust waits for as long as it takes, with the whole game standing still. Here the game goes on after two ticks of Windows' clock and the time until the watching thread has its turn (31 ms, on a full computer 47 to 50), and we try again for up to a minute; then the attach ends by name, and today's recorder tries again by itself."
+approved = true
+
+[[allowed]]
+where = "the reader beside the game"
+why = "Rust lets it run below normal until somebody waits for it, and raises the game's thread while that one reads itself. Ours stands a step above the game while it sleeps and reads, for on a full computer a thread below normal gets no turn for seconds, and at the game's own priority while it tells; no thread of the game changes its priority. Where a thread can't be raised (a job that limits the priority class) the game's own thread reads. Asked for by the lead, 24 December, 17:59, and 25 December, 11:58."
+approved = true
+
+[[allowed]]
+where = "collector.json, `alloc_fault`"
+why = "The build that ships can't fail on purpose and refuses the wish by name. The test's build has it."
+approved = true

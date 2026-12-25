@@ -1,0 +1,111 @@
+/// Reading what a log holds, as if it were the game.
+namespace collector.raw
+
+/// Finds the reads that hold an address: every read stands in the list of each 64 bytes that it touches. Those that a
+/// bucket holds of other addresses are passed over, because each read is looked at before it answers.
+struct Index {
+    /// The newest entry of each bucket, counted from 1. 0 is none.
+    heads: Vec<u32>
+    /// The read, and the entry before this one in the same bucket.
+    entries: Vec<(u32, u32)>
+}
+fn Index.none() -> Index { Index { heads: [], entries: [] } }
+
+/// Which reads the log's own index has: none that count any more, those of the hour before, or those of this hour.
+@derive(Copy, Eq)
+enum Indexed { Nothing, Before, Now }
+
+priv const LINE: u64 = 64
+@inline
+priv fn bucket(line: u64, buckets: u64) -> u64 { line.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 & (buckets - 1) }
+
+priv fn Index.fill(mut index: Index, spans: [engine.memory.Copied]) {
+    let lines: u64 = 0
+    for span in spans { lines += (span.address % LINE + span.length.to_u64() - 1) / LINE + 1 }
+    let buckets: u64 = 64
+    while buckets < lines { buckets *= 2 }
+    if index.heads.len() == buckets { for i in 0..buckets { index.heads[i] = 0 } } else { index.heads = Vec.filled(buckets, 0u32) }
+    index.entries.clear()
+    index.entries.reserve(lines)
+    for i in 0..spans.len() {
+        let first = spans[i].address / LINE
+        let last = (spans[i].address + spans[i].length.to_u64() - 1) / LINE
+        for line in first..=last {
+            let at = bucket(line, buckets)
+            index.entries.push((i.to_u32(), index.heads[at]))
+            index.heads[at] = index.entries.len().to_u32()
+        }
+    }
+}
+
+/// Where the bytes of a stretch lie in the log. `next` is the read that is looked at first: a reader mostly asks in the order in
+/// which the walk has read.
+priv fn Index.find(index: Index, spans: [engine.memory.Copied], address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
+    let guess = next.get()
+    if guess < spans.len() && holds(spans[guess], address, length) {
+        next.set(guess + 1)
+        return .Some(spans[guess].start.to_u64() + (address - spans[guess].address))
+    }
+    if index.heads.is_empty() { return .None }
+    let entry = index.heads[bucket(address / LINE, index.heads.len())]
+    while entry != 0 {
+        let (at, before) = index.entries[entry.to_u64() - 1]
+        let span = spans[at.to_u64()]
+        if holds(span, address, length) {
+            next.set(at.to_u64() + 1)
+            return .Some(span.start.to_u64() + (address - span.address))
+        }
+        entry = before
+    }
+    .None
+}
+@inline
+priv fn holds(span: engine.memory.Copied, address: u64, length: u64) -> bool {
+    address >= span.address && address - span.address <= span.length.to_u64() && length <= span.length.to_u64() - (address - span.address)
+}
+
+/// Gets the log ready to be read, once the walk is over and the gate is open again. When this hour has read the same places as the
+/// one before, nothing is to be done.
+pub fn Log.prepare(mut log: Log) {
+    let is_same = log.indexed == .Before && log.is_as_before && log.reads == log.before.len()
+    if !is_same && log.indexed != .Now { if log.is_as_before { log.index.fill(log.before[..log.reads]) } else { log.index.fill(log.spans) } }
+    log.indexed = .Now
+    // Whatever is read from here on is noted, so that the index is known to be old.
+    log.ahead = 0
+    log.has_run = true
+}
+
+/// Where the bytes of a stretch lie. Whoever forgot `prepare` hears it at the first read.
+@inline
+priv fn Log.find(log: Log, address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
+    assert log.indexed == .Now
+    log.index.find(log.spans(), address, length, next)
+}
+
+/// The game's memory as the log holds it. What nobody has read there can't be read here. The log must be prepared.
+pub layer engine.memory.Memory.Kept(log: view Log): engine.memory.Memory {
+    let next: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let .Some(at) = log.find(address, width, next) else { return .None }
+        .Some(word_at(log.bytes, at, width))
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if to.len() == 0 { return true }
+        let .Some(at) = log.find(address, to.len(), next) else { return false }
+        sys.bytes.copy(mut to, log.bytes[at..at + to.len()])
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let place = i * stride
+            for part in parts {
+                if objects[i] == 0 { return i }
+                let .Some(at) = log.find(objects[i].wrapping_add(part.from), part.length, next) else { return i }
+                sys.bytes.copy(mut to[place..place + part.length], log.bytes[at..at + part.length])
+                place += part.length
+            }
+        }
+        objects.len()
+    }
+}

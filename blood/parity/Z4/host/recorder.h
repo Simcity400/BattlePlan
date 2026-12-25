@@ -1,0 +1,66 @@
+#pragma once
+#include "game.h"
+
+struct Event { uint64_t number; uint32_t hook, thread; uint64_t fields[6], world; };
+struct Row { uint32_t row; int64_t stock, mirror; };
+struct Frame {
+    int32_t hour;
+    uint64_t lost_before;
+    uint32_t placement, carried;
+    uint32_t forts_carried, knows_names, loaded;
+    uint64_t world;
+    std::vector<Row> changed, forts;
+    std::vector<Event> events;
+    std::vector<std::pair<uint32_t, std::string>> names;
+};
+struct Session {
+    uint64_t first_number = 0, id = 0;
+    std::vector<Frame> frames;
+    bool ended = false;
+    uint64_t next_number = 0, hours = 0, lost = 0, events_left = 0, lost_to_load = 0, worlds_unread = 0;
+    uint32_t stopped = 0;
+};
+struct Recording { std::vector<Session> sessions; bool whole = true; };
+Recording read_recording(const std::wstring &replay);
+
+struct Look { uint64_t inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; int64_t reader_priority; uint64_t reader_sets; uint32_t reader_set[64]; uint64_t telling; };
+enum Place : uint32_t { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, AT_TELL, AT_WAITS };
+enum What : uint32_t { NOTHING, TRAP, WAIT, ALWAYS };
+constexpr int64_t FAMILIES = 10, TURNS = 3;
+enum Hook : uint32_t { SET_STOCK, GRANT, LEVY, TRIBUTE, RENAME, STRIKE, FORECAST, DRILL, REPAIR, BUILD, RAZE, MUSTER, FULL_HOUSE, FULL_HOUSE_ODD, PASSAGE, SURVEY, WORLD_RESET, WORLD_DELETE, WORLD_LOAD, BATCH, HOURLY, HOOKS };
+
+struct Recorder {
+    std::wstring dll, replay, session, bin;
+    HANDLE ready = nullptr, detach = nullptr, done = nullptr, idle = nullptr;
+    HMODULE module = nullptr;
+    void (*rehearse)(uint32_t place, uint32_t what, int64_t pass) = nullptr;
+    uint32_t (*reached)(uint32_t place) = nullptr;
+    void (*look_at)(Look *) = nullptr;
+    const void *stopped_at = nullptr;
+
+    Recorder(std::wstring dll, const std::wstring &folder, bool go_on = false);
+    ~Recorder();
+    struct Lies { int64_t start = 0; uint32_t process = 0; uint8_t mode = 0; bool cancel = false, witness = false, game = false, collector = false, boundary = false, sampler = false; const char *fault = nullptr; uint64_t ordinal = 1; };
+    void prepare(Lies lies);
+    bool inject();
+    bool wait_ready(DWORD patience = 60000);
+    bool attach(Lies lies) { prepare(lies); return inject() && wait_ready(); }
+    bool attach() { return attach(Lies{}); }
+    bool reads() { return wait_until([&] { return look().admitted != 0; }, 30000); }
+    bool wait_done(DWORD patience = 60000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
+    bool wait_gone(DWORD patience = 60000);
+    bool leave() { SetEvent(detach); return wait_done() && wait_gone(); }
+    void close();
+    std::string file(const wchar_t *name) const;
+    std::string status() const;
+    void settle_status() const { std::string old = status(); wait_until([&] { std::string now = status(); return !now.empty() && now != old; }, 3000); }
+    bool has_stopped() const;
+    Look look() const { Look l{}; if (look_at) look_at(&l); return l; }
+    void settle() const { wait_until([&] { return !look().unread; }, 30000); }
+    bool is_folder_free() const;
+};
+int serve_injections(DWORD process);
+
+struct Verdict { size_t frames = 0, events = 0, names = 0, torn = 0, stale = 0, holes = 0, carried = 0, held = 0, broken_hours = 0, numbers = 0, loaded = 0; uint64_t lost = 0; };
+Verdict judge(const Session &session);
+void check_session(const Session &session, const Verdict &v, uint32_t stopped);

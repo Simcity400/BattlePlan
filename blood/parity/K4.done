@@ -1,0 +1,61 @@
+commit     the one that holds this file, on blood/K4 with blood/collector-joined 3bc3c22575 merged in (all units of the collector, K1 b50232ceff, K3's cleared words of a call). The judged program is that of
+           60d55e1013; after it only compare.py, wrong.py, K4.toml and this file changed. Built twice with FRESH=1, the same bytes
+reference  blood/K4-reference: blood/Z6-recorder at 92e1b11778 with the example `changes` of trace-replay, laid in by blood/apps/parity/K4/reference.py, built on Boat. The callbacks are the app's own, called
+           through the arrays that install them. In 1.20.2, which our game is, bombing tells the watch of buildings too, as `building_changes` has it installed there
+compiler   the pin of blood/toolchain/pin.toml; the judged program is built with FRESH=1 and --lto thin. The patched compiler (PATCHED=1) checks the tree and passes the tests
+reader     one, on 3ad88585f7. What he found is mended, see REPAIRED below
+
+COMPARED WITH RUST'S CODE, both programs on Boat, python3 compare.py RUST OURS, on the commit above
+  made games, 200 steps each: seeds 200000, 300000, 600000, 900000, 1,500 each
+                       1,200,000 steps, 1,543,376 calls of hooked functions, 0 differences
+                       told whole: 4,841 losses of aircraft, 7,207 lines of nuclear strikes, 1,352 bombed buildings, 26,364 battles seen anew, 20,161 causes of a transfer, a war or a leader
+  the recorded day     155,293 steps, 177,581 calls with the registers and the memory of the trace, 0 differences. 165 of the 446 hooks are called there. No loss of aircraft, no strike
+  the walk over the provinces at the day's 26 captures, 21,380 lines: the same bytes
+What may differ stands in K4.toml, and compare.py names each case. On the day: 69 times politics by country, 2,984 gains and 440 statuses of doctrines that the daily hook tells in the same hour.
+
+WRONG VALUES (wrong.py), 33 in one build, one in each folder and six for what the reader found: 33 of 33 found in 300 made games, and again in 300 others
+
+REPAIRED AFTER THE READER, each with what finds it from now on
+  - The occupation didn't go blind without `relation_changes`. The same gap stood in five more watches: unit histories (`equipment_destruction`, the app has it too), and provinces, a state's provinces, a state's modifiers and the
+    states of a division's window (`building_changes`; without that family the app gives its whole territory up). The player says `unnamed WATCH` for each touch by a family that the watch doesn't name. Every hook of the joined
+    collector was followed through the functions it can call as well (notes k4-work/uses_all.py): no other gap in these 73 watches.
+  - `nuclear_unit_damage` left the word for its second half as it lay on the stack. It clears it now, beside the core. The player hands over filled words for good: 0 differences.
+  - compare.py lets politics name only the countries that the step is about, and asks for the daily hook's touch at each of its calls and in each hour with a gain.
+  - A refusal and a faction with more than 64 members asked for memory in a hook. Both don't any more, with tests that allow no block.
+  - The hooks for the scripted maps of a mod stand only where such a map shows what they see, in two families of their own.
+
+FOUND ON THE WAY AND MENDED
+  - Two taps lay on the game's worker threads (what a doctrine's track gains in a day). The core would have ended every recording at the first midnight. The day's trace names the thread of each call.
+  - Causes and transfers of states were told under names of hooks that the event feed doesn't hear: they would have been missing without a word.
+  - Three watches were too small for the midnight of a load, so everything would have been read whole there.
+  - `is_told ?? false || refuse(..)` binds as `is_told ?? (false || ..)`: a hook without memory ended the recording without its reason. `parity_k4 refuse` shows the reason now.
+  - The reason of a refused part of a strike was never let go of.
+
+THE COST, both programs in turn on one Boat machine with other work on it (load 19 on 8 processors), the callbacks alone, without the search of the test's own; the middle of 21, three times; ours : Rust, smallest and largest
+  hour of the day (calls)        warm caches                                     cold caches (128 MB gone over before each round)
+  10 (7,881)                     172 : 474 us    0.43 [0.26, 0.50]                 994 : 656 us    1.22 [1.10, 1.84]
+  16, an ordinary one (1,422)     36 : 98 us     0.34 [0.29, 0.41]                 199 : 246 us    0.78 [0.77, 0.95]
+  2, midnight of the load (61,084)  4.8 : 9.5 ms  0.65 [0.40, 0.72]                6.7 : 8.3 ms    0.87 [0.38, 0.88]
+  13 (45,509)                    13.2 : 13.9 ms  0.95 [0.54, 1.03]                 7.1 : 7.4 ms    1.10 [0.76, 1.26]
+  no allocation in any hour
+On fe1c3f42d7, before the merge, on a machine that was free, warm: 0.35 [0.34, 0.37], 0.37 [0.21, 0.43], 0.47 [0.46, 0.50], 0.53 [0.45, 0.68]. The callbacks have the calls of K8, K12 and K16 in them now.
+Rust's registries stand switched off in its program, so its marks aren't in its times, and ours are in ours. K1 measured a mark by itself: 0.34 to 0.59 of Rust's. The first round of all, whose pages the
+  system has still to give, takes ours 1.3 to 2 times as long as Rust's, once a recording.
+NOT MEASURED: a hooked call as a whole. Ours goes through the core's shell (29 ns for a marked call, measured by Z4 on another computer), Rust's callback is all of its detour. By these numbers a whole call
+  costs about as much as today's, not a tenth. notes/design-quiet-recorder.md replaces the shell by a note.
+Memory: the watches' rooms are taken once, when a recording begins; a hook takes none, but for a page of kept texts when an hour has more than 64 KiB of them.
+
+PLAYED IN Z4'S TEST GAME with K1's reader, on this computer, DLL of this branch at fe1c3f42d7 (not played again since: the test game leaves the hooks of this folder out)
+  86 scenarios: 1156 PASS, 2 FAIL, both of them `repeat` (100 times attached and gone), which was stopped by its limit of 240 s. Played 9 times more it passed each time, after 37 to 159 s on this full
+  computer. Whether it stood still that once or was only slow is not known: 1 of 10
+  before this branch's repair of K1's run.py, `kinds` and `refused-family` failed: its reader didn't know the hook that K3 had added to the test game
+The DLL as it ships: Z4's checks pass but one, "nothing of ours starts Blood's own threads", which finds the word std.tasks in core/places.blood, where Tasks.Deterministic stands, which has no threads
+parity_z4 sites over the real hoi4.exe, before the two taps went: every hook of this unit can be placed
+
+tests: 147 of 147 in collector/observe/changes, collector/core, collector/economy/buildings, collector/world/states and engine/events on Boat: PATCHED=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic. check of the whole tree is clean with PATCHED=1; lint has only advice.
+       The DLL is built from this state, with the same 33 AVX instructions that keep the game's registers
+catch_unwind: in the Rust crate only in tests, and once in event_feed_observer.rs, which is K3's
+flight counting (flight, settled, active, epochs, stamps) is carried over nowhere: behind the closed gate no writer is under way
+the writers of the game for each watch, and what covers each: notes/units/K4.md
+not compared: what the hooks of 8 other families say to these watches is said by the test on both sides, not by those units' own callbacks
+what is only a list: notes/later/K4.md

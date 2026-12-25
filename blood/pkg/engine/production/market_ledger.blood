@@ -141,10 +141,7 @@ pub fn MarketLedger.pool(address: u64, mut output: MarketLedgerPool) needs { eng
     let entries = engine.equipment.EquipmentVariantPool.entries(address)?
     let allow_zero = ledger_field(the<engine.equipment.EquipmentVariantPool>(address), engine.equipment.EquipmentVariantPool.ALLOW_ZERO, "market pool zero-entry flag unreadable")? != 0
     output.equipment.clear()
-    for ordinal in 0..entries.count {
-        let entry = engine.equipment.EquipmentEntry.read(need(entries.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "market equipment entry address overflow")?, ordinal)?
-        output.equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw })
-    }
+    engine.equipment.EquipmentEntry.each(entries, "market equipment entry address overflow") { entry => output.equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw }) }?
     output.allow_zero = allow_zero
 }
 

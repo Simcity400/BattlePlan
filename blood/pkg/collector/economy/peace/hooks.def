@@ -1,0 +1,2 @@
+FAMILY(peace_settlements, "peace_settlements", OPTIONAL)
+PUSH_FRAME(peace_carried_out, peace_settlements, NO_MARKS, LOOKS, NOTICE, 0xeb5089)

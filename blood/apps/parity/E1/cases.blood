@@ -100,12 +100,15 @@ fn texts(n: [u64], mut out: str) needs { engine.memory.Game } {
             engine.memory.Literal.check([p, q])?
             " valid"
         } catch { engine.memory.Refused { why } => " !$why" })
-        if p.length + q.length < 100_000 {
+        // Two torn lengths may go beyond 64 bits. The Rust side of this comparison then lays out a buffer for what is left of the sum, and Rust refuses
+        // that buffer. Ours is handed none, and refuses for the bytes it can't read.
+        let sum = p.length.wrapping_add(q.length)
+        if sum < 100_000 {
             let bytes: Vec<u8> = []
             out.push(try {
                 engine.memory.Literal.push_all([p, q], mut bytes)?
                 " ${dump(bytes)}"
-            } catch { engine.memory.Refused { why } => " !$why" })
+            } catch { engine.memory.Refused { why } => if sum < p.length { " !character string destination length mismatch" } else { " !$why" } })
         }
     } else {
         for at in [one, two] { out.push(try { " ${engine.memory.Literal.read(at)?.length}" } catch { engine.memory.Refused { why } => " !$why" }) }
@@ -168,33 +171,6 @@ fn hashes(n: [u64], mut out: str) needs { engine.memory.Game } {
         "."
     } catch { engine.memory.Refused { why } => "!$why", Stop { why } => "!$why" }
     out.push("$seen$end")
-}
-
-fn plans(n: [u64], expected: Vec<u8>, mut out: str) needs { engine.memory.Game } {
-    let at: u64 = 1
-    let reads: Vec<engine.memory.PlannedRead> = []
-    for i in 0..n[at] { reads.push(engine.memory.PlannedRead { address: n[at + 1 + i * 3], to: n[at + 2 + i * 3], length: n[at + 3 + i * 3] }) }
-    at += 1 + n[at] * 3
-    let checks: Vec<engine.memory.PlannedCheck> = []
-    for i in 0..n[at] { checks.push(engine.memory.PlannedCheck { after_reads: n[at + 1 + i * 4], at: n[at + 2 + i * 4], length: n[at + 3 + i * 4], expected: n[at + 4 + i * 4] }) }
-    at += 1 + n[at] * 4
-    let hints: Vec<engine.memory.PlannedHint> = []
-    for i in 0..n[at] { hints.push(engine.memory.PlannedHint { after_reads: n[at + 1 + i * 3], address: n[at + 2 + i * 3], length: n[at + 3 + i * 3] }) }
-    let .Some(bare) = engine.memory.Plan.new(move reads, move checks, expected.clone(), n[0]) else {
-        out.push("none")
-        return
-    }
-    let .Some(plan) = engine.memory.Plan.with_hints(move bare, move hints) else {
-        out.push("none")
-        return
-    }
-    let to: Vec<u8> = Vec.filled(n[0], 0xccu8)
-    match plan.run(mut to) {
-        .None => out.push("short")
-        .Some(.Complete) => out.push("complete ${dump(to)}")
-        .Some(.Changed { completed_reads }) => out.push("changed $completed_reads ${dump(to)}")
-        .Some(.Unreadable { completed_reads }) => out.push("unreadable $completed_reads")
-    }
 }
 
 @derive(Copy)

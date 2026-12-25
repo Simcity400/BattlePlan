@@ -1,0 +1,1 @@
+DivisionCensus the divisions of the hour that is being read

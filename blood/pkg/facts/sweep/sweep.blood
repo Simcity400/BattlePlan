@@ -63,7 +63,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
             let next = if next_standing < standings.len() { standings[next_standing].0 } else { NOTHING_LEFT }
             let remembered = hour
             for sweep in mut sweeps {
-                sweep.hour(mut past)
+                Sweep.hour(mut sweep, mut past)
                 next = std.num.min(next, std.num.max(sweep.wake(), hour.saturating_add(1)))
                 remembered = std.num.min(remembered, sweep.remembers())
             }

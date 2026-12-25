@@ -1,0 +1,179 @@
+# A peace conference: seen, finalized and gone. What it decided is told once it is over. A second one at the same time makes both
+# doubtful.
+writers Peace
+run 1 100
+hour
+Countries 1 canonical_slot=1 tag="GER"
+CountryLinks 1 canonical_slot=1
+Countries 2 canonical_slot=2 tag="FRA"
+CountryLinks 2 canonical_slot=2
+Countries 3 canonical_slot=3 tag="VIC"
+CountryLinks 3 canonical_slot=3
+Countries 4 canonical_slot=4 tag="ITA"
+CountryLinks 4 canonical_slot=4
+Countries 5 canonical_slot=5 tag="SOV"
+CountryLinks 5 canonical_slot=5
+Countries 6 canonical_slot=6 tag="POL"
+CountryLinks 6 canonical_slot=6
+Countries 7 canonical_slot=7 tag="FIN"
+CountryLinks 7 canonical_slot=7
+PoliticalParties 1@32+1 token="fascism"
+PoliticalParties 1@32+2 token="democratic"
+PoliticalParties 2@32+1 token="fascism"
+PoliticalParties 2@32+2 token="democratic"
+PoliticalParties 3@32+1 token="fascism"
+PoliticalParties 3@32+2 token="democratic"
+PoliticalParties 4@32+1 token="fascism"
+PoliticalParties 4@32+2 token="democratic"
+PoliticalParties 5@32+1 token="fascism"
+PoliticalParties 5@32+2 token="democratic"
+PoliticalParties 6@32+1 token="fascism"
+PoliticalParties 6@32+2 token="democratic"
+PoliticalParties 7@32+1 token="fascism"
+PoliticalParties 7@32+2 token="democratic"
+Politics 1 ruling_party=2
+CountryAppearance 1 leader_ideology="liberalism"
+Politics 2 ruling_party=2
+CountryAppearance 2 leader_ideology="liberalism"
+Politics 3 ruling_party=2
+CountryAppearance 3 leader_ideology="liberalism"
+Politics 4 ruling_party=2
+CountryAppearance 4 leader_ideology="liberalism"
+Politics 5 ruling_party=2
+CountryAppearance 5 leader_ideology="liberalism"
+Politics 6 ruling_party=2
+CountryAppearance 6 leader_ideology="liberalism"
+Politics 7 ruling_party=2
+CountryAppearance 7 leader_ideology="liberalism"
+CountryCounterInputs 1 owned_state_count=2
+CountryCounterInputs 2 owned_state_count=2
+CountryCounterInputs 3 owned_state_count=0
+CountryCounterInputs 4 owned_state_count=2
+CountryCounterInputs 5 owned_state_count=2
+CountryCounterInputs 6 owned_state_count=2
+CountryCounterInputs 7 owned_state_count=2
+States 10 owner=1
+States 11 owner=2
+States 12 owner=2
+States 13 owner=2
+States 14 owner=4
+States 20 owner=5
+States 21 owner=6
+States 22 owner=6
+States 30 owner=7
+Provinces 100 state=10 victory_points=1
+Provinces 110 state=11 victory_points=10
+Provinces 111 state=11 victory_points=5
+Provinces 120 state=12 victory_points=3
+Provinces 130 state=13 victory_points=7
+Provinces 210 state=21 victory_points=4
+Provinces 220 state=22 victory_points=0
+WarRelations 1@32+2 start_hour=50
+WarRelations 5@32+6 start_hour=60
+Provinces 211 state=21 victory_points=?
+hour
+PeaceConferences 7 current_turn=1
+hour
+PeaceConferences 7 current_turn=2
+States 11 owner=1
+hour
+PeaceConferences 7 current_turn=2 finalized=1
+States 12 owner=1
+WarRelations 1@32+2 gone
+Subjects 1@32+2 start_hour=103 end_hour=0
+hour
+PeaceConferences 7 gone
+hour  # two at once
+PeaceConferences 8 current_turn=1
+PeaceConferences 9 current_turn=1
+hour
+States 21 owner=5
+States 22 owner=5
+WarRelations 5@32+6 gone
+PeaceConferences 8 finalized=1
+resume
+hour
+PeaceConferences 8 gone
+PeaceConferences 9 gone
+hour  # one that is there when the run begins has no world before it
+PeaceConferences 10 finalized=1
+run 2 300
+hour
+Countries 1 canonical_slot=1 tag="GER"
+CountryLinks 1 canonical_slot=1
+Countries 2 canonical_slot=2 tag="FRA"
+CountryLinks 2 canonical_slot=2
+Countries 3 canonical_slot=3 tag="VIC"
+CountryLinks 3 canonical_slot=3
+Countries 4 canonical_slot=4 tag="ITA"
+CountryLinks 4 canonical_slot=4
+Countries 5 canonical_slot=5 tag="SOV"
+CountryLinks 5 canonical_slot=5
+Countries 6 canonical_slot=6 tag="POL"
+CountryLinks 6 canonical_slot=6
+Countries 7 canonical_slot=7 tag="FIN"
+CountryLinks 7 canonical_slot=7
+PoliticalParties 1@32+1 token="fascism"
+PoliticalParties 1@32+2 token="democratic"
+PoliticalParties 2@32+1 token="fascism"
+PoliticalParties 2@32+2 token="democratic"
+PoliticalParties 3@32+1 token="fascism"
+PoliticalParties 3@32+2 token="democratic"
+PoliticalParties 4@32+1 token="fascism"
+PoliticalParties 4@32+2 token="democratic"
+PoliticalParties 5@32+1 token="fascism"
+PoliticalParties 5@32+2 token="democratic"
+PoliticalParties 6@32+1 token="fascism"
+PoliticalParties 6@32+2 token="democratic"
+PoliticalParties 7@32+1 token="fascism"
+PoliticalParties 7@32+2 token="democratic"
+Politics 1 ruling_party=2
+CountryAppearance 1 leader_ideology="liberalism"
+Politics 2 ruling_party=2
+CountryAppearance 2 leader_ideology="liberalism"
+Politics 3 ruling_party=2
+CountryAppearance 3 leader_ideology="liberalism"
+Politics 4 ruling_party=2
+CountryAppearance 4 leader_ideology="liberalism"
+Politics 5 ruling_party=2
+CountryAppearance 5 leader_ideology="liberalism"
+Politics 6 ruling_party=2
+CountryAppearance 6 leader_ideology="liberalism"
+Politics 7 ruling_party=2
+CountryAppearance 7 leader_ideology="liberalism"
+CountryCounterInputs 1 owned_state_count=2
+CountryCounterInputs 2 owned_state_count=2
+CountryCounterInputs 3 owned_state_count=0
+CountryCounterInputs 4 owned_state_count=2
+CountryCounterInputs 5 owned_state_count=2
+CountryCounterInputs 6 owned_state_count=2
+CountryCounterInputs 7 owned_state_count=2
+States 10 owner=1
+States 11 owner=2
+States 12 owner=2
+States 13 owner=2
+States 14 owner=4
+States 20 owner=5
+States 21 owner=6
+States 22 owner=6
+States 30 owner=7
+Provinces 100 state=10 victory_points=1
+Provinces 110 state=11 victory_points=10
+Provinces 111 state=11 victory_points=5
+Provinces 120 state=12 victory_points=3
+Provinces 130 state=13 victory_points=7
+Provinces 210 state=21 victory_points=4
+Provinces 220 state=22 victory_points=0
+WarRelations 1@32+2 start_hour=50
+WarRelations 5@32+6 start_hour=60
+
+PeaceConferences 11 current_turn=4 finalized=1
+hour
+States 11 owner=1
+WarRelations 1@32+2 gone
+hour
+PeaceConferences 11 gone
+hour
+PeaceConferences is unavailable "a test"
+hour
+PeaceConferences is complete

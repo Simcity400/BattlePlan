@@ -1,0 +1,91 @@
+/// Figures by the signs they are written with. "4,120" and "7,350" have the same shape: as many digits before and behind the point, and a
+/// zero at the same places. In which forms a column can be written, and how wide its figures are, does not depend on more than that, so one
+/// figure of each shape stands for all.
+namespace widget.table
+
+/// How many figures of each shape there are, and one of them. Whole numbers go by a table: up to 20 digits, of which the first four count,
+/// because no short form shows more of them. `revision` goes up whenever a shape is new or gone.
+pub struct Shapes { priv counts: Vec<u32>, priv figures: Vec<i64>, priv others: Map<u64, (value.number.Fixed, u32)>, pub revision: u64 }
+priv const PLAIN_SHAPES: u64 = 336
+pub fn Shapes.new() -> Shapes { Shapes { counts: [], figures: [], others: Map.new(), revision: 0 } }
+
+priv const TENS: [u64; 20] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000, 10_000_000_000_000_000_000]
+/// The place of a whole number in the table: 0 for 0, then by sign, number of digits, and which of the second to the fourth are 0.
+priv fn plain_shape(x: i64) -> u64 {
+    if x == 0 { return 0 }
+    let n = x.unsigned_abs()
+    let digits: u64 = 1
+    while digits < 20 && n >= TENS[digits] { digits += 1 }
+    let first = if digits > 4 { n / TENS[digits - 4] } else { n * TENS[4 - digits] }
+    let zeros = (if first / 100 % 10 == 0 { 4u64 } else { 0u64 }) + (if first / 10 % 10 == 0 { 2u64 } else { 0u64 }) + (if first % 10 == 0 { 1u64 } else { 0u64 })
+    (if x < 0 { 168u64 } else { 0u64 }) + (digits - 1) * 8 + zeros + 1
+}
+/// Of a figure with digits behind the point, or a very large one: all of its zeros count.
+priv fn full_shape(x: value.number.Fixed) -> u64 {
+    let units = "${x.units()}"
+    let (zeros, digits): (u64, u64) = (0, 0)
+    for at in 0..units.len() {
+        let c = units.byte(at)
+        if c == '-' { continue }
+        if c == '0' { zeros |= 1u64 << digits }
+        digits += 1
+    }
+    zeros | digits << 40 | x.scale().to_u64() << 47 | (if x.is_negative() { 1u64 << 54 } else { 0u64 })
+}
+/// The number of the shape of any figure.
+priv fn shape_of(x: value.number.Fixed) -> u64 { if plain_number(x) is .Some(n) { plain_shape(n) } else { full_shape(x) | 1u64 << 63 } }
+priv fn plain_number(x: value.number.Fixed) -> Option<i64> {
+    if x.scale() != 0 { return .None }
+    if (try x.units().to_i64()) is .Ok(n) { .Some(n) } else { .None }
+}
+pub fn Shapes.add(mut s: Shapes, x: value.number.Fixed) {
+    if plain_number(x) is .Some(n) {
+        if s.counts.is_empty() { s.counts = Vec.filled(PLAIN_SHAPES, 0u32); s.figures = Vec.filled(PLAIN_SHAPES, 0i64) }
+        let at = plain_shape(n)
+        if s.counts[at] == 0 { s.figures[at] = n; s.revision += 1 }
+        s.counts[at] += 1
+        return
+    }
+    let key = full_shape(x)
+    let held = s.others.lookup(key) ?? (x, 0u32)
+    if held.1 == 0 { s.revision += 1 }
+    let _ = s.others.insert(key, (held.0, held.1 + 1))
+}
+/// Takes away one that was added.
+pub fn Shapes.take(mut s: Shapes, x: value.number.Fixed) {
+    if plain_number(x) is .Some(n) {
+        let at = plain_shape(n)
+        s.counts[at] -= 1
+        if s.counts[at] == 0 { s.revision += 1 }
+        return
+    }
+    let key = full_shape(x)
+    let held = s.others.lookup(key) ?? (x, 1u32)
+    if held.1 <= 1 { let _ = s.others.remove(key); s.revision += 1 } else { let _ = s.others.insert(key, (held.0, held.1 - 1)) }
+}
+/// Whether one with this shape is there already.
+pub fn Shapes.has(s: Shapes, x: value.number.Fixed) -> bool {
+    if plain_number(x) is .Some(n) { return if s.counts.is_empty() { false } else { s.counts[plain_shape(n)] > 0 } }
+    s.others.contains(full_shape(x))
+}
+/// One figure of each shape.
+pub fn Shapes.put_figures(s: Shapes, mut out: Vec<value.number.Fixed>) {
+    for at in 0..s.counts.len() { if s.counts[at] > 0 { out.push(value.number.Fixed.integer(s.figures[at])) } }
+    s.others.for_each { _, own => { out.push(own.0) } }
+}
+/// Whether how a figure is written depends on nothing but its shape. Hours, days and shares are worked out from its amount.
+priv fn is_shaped(format: value.format.Format) -> bool { !(format is .Share | .ClockSeconds | .Date) }
+
+/// Whether all digits are equally wide in this type, also beside each other and beside every sign that stands in figures. Only then does a
+/// figure of the same shape have the same width; the fonts of a theme of the user's own need not be so.
+priv fn are_digits_alike(role: draw.style.TypeRole, cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
+    let first: Option<f32> = .None
+    for digit in 0..10u64 {
+        let text: str = ""
+        for sign in [",", ".", "%", "K", "M", "B", "T", " ", "/", "+", "−", "<", "k"] { text.push("$digit$sign$digit") }
+        for other in 0..10u64 { text.push("$other$digit") }
+        let width = cx.width(text, role)
+        if first is .Some(own) { if own != width { return false } } else { first = .Some(width) }
+    }
+    true
+}

@@ -1,0 +1,174 @@
+/// Both sides of each result that the game still keeps (Rust: `naval_result_details.rs`).
+///
+/// **A result whose headquarters can't be read has no row,** and the others stand: the game keeps references to officers that are long gone. Anything else that can't be read costs the whole table.
+///
+/// **Kept within a capture:** an admiral is read once, however many results he is in. Officers of one headquarters that add the same modifiers share their terms.
+namespace collector.naval.history
+
+/// What was read of all results, one list for each kind of thing. A part of a list is where it begins and how many there are.
+struct Details {
+    results: Vec<ResultFound>
+    /// Two for each result.
+    sides: Vec<SideFound>
+    ships: Vec<engine.naval.NavalCombatShipEntryDetailsRow>
+    planes: Vec<engine.naval.NavalCombatAirEntryDetailsRow>
+    hits: engine.naval.HitBuffers
+    /// What the officers of the headquarters add.
+    staff: engine.ship.InfluenceBuffers
+    admirals: Vec<engine.ship.NavalCommanderInputsRow>
+    timed: Vec<engine.army.TimedTrait>
+    /// The place of each admiral, by his reference.
+    places: Map<u64, u64>
+}
+@derive(Copy)
+struct ResultFound { id: u64, first_side: u64 }
+struct SideFound {
+    row: engine.naval.NavalCombatResultSideDetailsRow
+    ships: [u64; 2]
+    planes: [u64; 2]
+    staff: [u64; 2]
+    /// The admiral, and the leader of the headquarters.
+    leaders: [Option<u64>; 2]
+}
+fn Details.new() -> Details {
+    Details { results: [], sides: [], ships: [], planes: [], hits: engine.naval.HitBuffers {}, staff: engine.ship.InfluenceBuffers { sources: [], terms: [] }, admirals: [], timed: [], places: Map.new() }
+}
+fn Details.clear(mut details: Details) {
+    details.results.clear()
+    details.sides.clear()
+    details.cut([0; 6])
+    details.admirals.clear()
+    details.timed.clear()
+    details.places.clear()
+}
+/// How long the lists are that a result adds to, and back to that.
+priv fn Details.lengths(details: Details) -> [u64; 6] { [details.ships.len(), details.planes.len(), details.hits.air_hits.len(), details.hits.naval_hits.len(), details.staff.sources.len(), details.staff.terms.len()] }
+priv fn Details.cut(mut details: Details, lengths: [u64; 6]) {
+    details.ships.truncate(lengths[0])
+    details.planes.truncate(lengths[1])
+    details.hits.air_hits.truncate(lengths[2])
+    details.hits.naval_hits.truncate(lengths[3])
+    details.staff.sources.truncate(lengths[4])
+    details.staff.terms.truncate(lengths[5])
+}
+
+fn Details.read(mut details: Details, game: u64) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    details.clear()
+    let _ = engine.naval.NavalCombatResults.visit_sources(game) { source => details.read_result(source)? }?
+}
+priv fn Details.read_result(mut details: Details, source: engine.naval.NavalCombatResultsSource) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let before = details.lengths()
+    let first_side = details.sides.len()
+    for offset in [engine.naval.NavalCombatResults.FIRST_SIDE.offset, engine.naval.NavalCombatResults.SECOND_SIDE.offset] {
+        if !details.read_side(source.pointer.wrapping_add(offset))? {
+            details.sides.truncate(first_side)
+            details.cut(before)
+            return
+        }
+    }
+    details.results.push(ResultFound { id: source.id, first_side })
+}
+/// False when the headquarters can't be read.
+priv fn Details.read_side(mut details: Details, pointer: u64) -> bool needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    let row = engine.naval.NavalCombatResultSide.capture_details(pointer) catch { engine.memory.Refused { why } => {
+        if why.starts_with("naval result HQ") { return false }
+        fail engine.memory.Refused { why: why.clone() }
+    } }
+    let staff = engine.naval.NavalCombatResultSide.capture_influences(pointer, mut details.staff) catch { engine.memory.Refused { .. } => return false }
+    let leaders = [details.admiral(row.leader)?, details.admiral(row.hq_leader)?]
+    let (first_ship, first_plane) = (details.ships.len(), details.planes.len())
+    let ships = engine.naval.NavalCombatResultSide.visit_entries(pointer, false) { _index, entry =>
+        let .Some(handle) = engine.memory.read<u64>(entry.wrapping_add(engine.naval.NavalCombatShipEntry.HANDLE.offset)) else { fail engine.memory.Refused { why: "naval result ship handle unreadable" } }
+        let ship = engine.naval.NavalCombatShipEntry.capture_details(entry, handle, mut details.hits)?
+        details.ships.push(ship)
+    }?
+    let planes = engine.naval.NavalCombatResultSide.visit_entries(pointer, true) { _index, entry =>
+        let plane = engine.naval.NavalCombatAirEntry.capture_details(entry, mut details.hits)?
+        details.planes.push(plane)
+    }?
+    details.sides.push(SideFound { row, ships: [first_ship, ships], planes: [first_plane, planes], staff, leaders })
+    true
+}
+/// Where the admiral stands whom a reference names. One that is gone has a place too, so that nobody looks for him again.
+priv fn Details.admiral(mut details: Details, handle: u64) -> Option<u64> needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
+    if handle == 0 { return .None }
+    if details.places.lookup(handle) is .Some(place) { return .Some(place) }
+    let found = engine.equipment.ReferenceRegistry.resolve(handle)?
+    let row = if found.is_some() { engine.ship.NavalCommanderInputs.capture(handle, mut details.timed)? } else { engine.ship.NavalCommanderInputsRow {} }
+    let place = details.admirals.len()
+    details.admirals.push(row)
+    let _ = details.places.insert(handle, place)
+    .Some(place)
+}
+
+/// The admiral at a place, if he is still there.
+priv fn Details.is_there(details: Details, leader: Option<u64>) -> bool { if leader is .Some(place) { details.admirals[place].commander != 0 } else { false } }
+
+/// Everything that `row_of` puts into the row.
+fn Details.note(details: Details, one: ResultFound, mut lists: collector.projection.Record) {
+    for side in 0u64..2 { details.note_side(details.sides[one.first_side + side], mut lists) }
+}
+priv fn Details.note_side(details: Details, side: SideFound, mut lists: collector.projection.Record) {
+    lists.number(side.row.leader)
+    lists.number(side.row.hq_leader)
+    lists.number(side.row.hq_influences.len())
+    for officer in side.row.hq_influences { lists.number(officer) }
+    for leader in side.leaders {
+        let is_there = details.is_there(leader)
+        lists.number(if is_there { 1 } else { 0 })
+        if is_there && leader is .Some(place) { collector.naval.note_commander(details.admirals[place], details.timed, mut lists) }
+    }
+    collector.naval.note_modifiers(collector.naval.stretch_of(details.staff.sources, side.staff), details.staff.terms, mut lists)
+    lists.number(side.ships[1])
+    for ship in collector.naval.stretch_of(details.ships, side.ships) {
+        lists.numbers([ship.member.to_i64(), ship.owner.to_i64(), ship.subunit_index.to_i64(), ship.formation_type.to_i64(), ship.build_cost_ic, ship.strength_ratio, ship.pride.to_i64(), ship.is_convoy.to_i64(), ship.variant.to_i64(), ship.convoy_client.to_i64(), ship.convoy_index.to_i64()])
+        lists.text(ship.name)
+        lists.text(ship.type_name)
+        lists.text(ship.sprite)
+        lists.text(ship.sunk_by)
+        details.note_hits(ship.naval_hits, ship.air_hits, mut lists)
+    }
+    lists.number(side.planes[1])
+    for plane in collector.naval.stretch_of(details.planes, side.planes) {
+        lists.numbers([plane.variant.to_i64(), plane.variant_summary_inputs[0], plane.variant_summary_inputs[1], plane.initial_planes.to_i64(), plane.current_planes.to_i64(), plane.lost_planes.to_i64(), plane.country.to_i64()])
+        lists.text(plane.name)
+        details.note_hits(plane.naval_hits, plane.air_hits, mut lists)
+    }
+}
+priv fn Details.note_hits(details: Details, naval: [u64; 2], air: [[u64; 2]; 2], mut lists: collector.projection.Record) {
+    collector.naval.note_naval_hits(collector.naval.stretch_of(details.hits.naval_hits, naval), mut lists)
+    for part in air { collector.naval.note_air_hits(collector.naval.stretch_of(details.hits.air_hits, part), mut lists) }
+}
+
+fn Details.row_of(details: Details, one: ResultFound) -> record.tables.domains.land.NavalCombatResultDetailsRow {
+    record.tables.domains.land.NavalCombatResultDetailsRow { result: one.id, sides: [details.side_row(details.sides[one.first_side]), details.side_row(details.sides[one.first_side + 1])] }
+}
+priv fn Details.side_row(details: Details, side: SideFound) -> record.tables.domains.land.NavalResultSideDetails {
+    let ships: Vec<record.tables.domains.land.NavalResultShip> = [details.ship_row(ship) for ship in collector.naval.stretch_of(details.ships, side.ships)]
+    let planes: Vec<record.tables.domains.land.NavalResultPlane> = [details.plane_row(plane) for plane in collector.naval.stretch_of(details.planes, side.planes)]
+    record.tables.domains.land.NavalResultSideDetails {
+        leader: side.row.leader, hq_leader: side.row.hq_leader, hq_influences: side.row.hq_influences.clone(), ships: move ships, planes: move planes
+        hq_modifiers: collector.naval.modifier_rows(collector.naval.stretch_of(details.staff.sources, side.staff), details.staff.terms), commander_context: details.leader_row(side.leaders[0]), hq_commander_context: details.leader_row(side.leaders[1])
+    }
+}
+priv fn Details.leader_row(details: Details, leader: Option<u64>) -> Option<record.tables.domains.land.NavalCommanderInputs> {
+    let .Some(place) = leader else { return .None }
+    if details.admirals[place].commander == 0 { return .None }
+    .Some(collector.naval.commander_row(details.admirals[place], details.timed))
+}
+priv fn Details.air_rows(details: Details, air: [[u64; 2]; 2]) -> [Vec<record.tables.domains.land.NavalCombatAirHit>; 2] {
+    [collector.naval.air_hit_rows(collector.naval.stretch_of(details.hits.air_hits, air[0])), collector.naval.air_hit_rows(collector.naval.stretch_of(details.hits.air_hits, air[1]))]
+}
+priv fn Details.ship_row(details: Details, ship: engine.naval.NavalCombatShipEntryDetailsRow) -> record.tables.domains.land.NavalResultShip {
+    record.tables.domains.land.NavalResultShip {
+        member: ship.member, owner: ship.owner, subunit_index: ship.subunit_index, formation_type: ship.formation_type, build_cost_ic: ship.build_cost_ic, strength_ratio: ship.strength_ratio, pride: ship.pride, is_convoy: ship.is_convoy
+        name: ship.name.clone(), type_name: ship.type_name.clone(), sprite: ship.sprite.clone(), sunk_by: ship.sunk_by.clone(), variant: ship.variant, convoy_client: ship.convoy_client, convoy_index: ship.convoy_index
+        naval_hits: collector.naval.naval_hit_rows(collector.naval.stretch_of(details.hits.naval_hits, ship.naval_hits)), air_hits: details.air_rows(ship.air_hits)
+    }
+}
+priv fn Details.plane_row(details: Details, plane: engine.naval.NavalCombatAirEntryDetailsRow) -> record.tables.domains.land.NavalResultPlane {
+    record.tables.domains.land.NavalResultPlane {
+        variant: plane.variant, variant_summary_inputs: plane.variant_summary_inputs, initial_planes: plane.initial_planes, current_planes: plane.current_planes, lost_planes: plane.lost_planes, country: plane.country, name: plane.name.clone()
+        naval_hits: collector.naval.naval_hit_rows(collector.naval.stretch_of(details.hits.naval_hits, plane.naval_hits)), air_hits: details.air_rows(plane.air_hits)
+    }
+}

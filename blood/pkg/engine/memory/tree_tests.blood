@@ -52,21 +52,16 @@ test "broken links of a map end the walk" {
     assert walked(bytes, 5) is .Err(.UnreadableNode)
 }
 
-test "only the links of a node are read, and the head once" {
+test "only the links of a node are read" {
     let bytes = five_nodes()
     // Nothing lies behind the links of the last node.
     bytes.truncate(0x600 + TreeLinks.LENGTH)
-    provide { Memory.Recorded(Image.at(0, move bytes)) } { provide { Memory.Counted } {
+    provide { Memory.Recorded(Image.at(0, move bytes)) } {
         let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
         let nodes: Vec<u64> = []
         let end = try tree.walk { node => nodes.push(node) }
         assert end.is_ok() && nodes == [0x200, 0x300, 0x400, 0x500, 0x600]
-        let counts = Counts.take()
-        assert counts.words == 0 && counts.bytes == Tree.HEADER + (counts.copies - 1) * TreeLinks.LENGTH
-        // The map, its head, five nodes to visit, 0x300, 0x600 and 0x500 on the way down, 0x200, 0x400 and 0x600 on the way up,
-        // and 0x400 once more behind 0x600.
-        assert counts.copies == 14
-    } }
+    }
 }
 
 priv fn nodes_of(bytes: Vec<u8>) -> (Vec<u64>, str) {

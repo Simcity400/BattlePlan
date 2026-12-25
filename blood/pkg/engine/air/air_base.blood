@@ -36,13 +36,14 @@ pub fn AirBase.walk(game_state: u64, mut output: Vec<AirBaseRow>) needs { engine
     for (roster, by_state) in AirBase.ROSTERS { lists.push((list_of(manager, roster, 8, NO_BASE_LIST)?, by_state)) }
     for (list, by_state) in lists {
         list.pointers(NO_BASE_POINTER) { index, pointer =>
-            if pointer != 0 { output.push(base_row(pointer, if by_state { .Some(index) } else { .None })?) }
+            if pointer != 0 { output.push(AirBase.read(pointer, if by_state { .Some(index) } else { .None })?) }
             else if !by_state { return refused("stateless air base roster contains null base")? }
         }?
     }
 }
 
-priv fn base_row(pointer: u64, state_slot: Option<u32>) -> AirBaseRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// One base. `state_slot` is the number of the state at which it stands in the manager's list, `.None` for a base on a ship.
+pub fn AirBase.read(pointer: u64, state_slot: Option<u32>) -> AirBaseRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
     let no_identity = "air base vtable mismatch or identity unreadable"
     let identity: [u8; 16] = [0; 16]

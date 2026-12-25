@@ -1,0 +1,121 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
+namespace collector.combat.land
+
+priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the land events came before the game was located or before anybody called `open`") }
+
+pub fn land_finalize_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            battle_ends(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn land_finalize_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            battle_ended(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn land_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            killer_named(call.arguments[0], call.arguments[1], call.arguments[2], call.arguments[4])
+            true
+        } }
+    })
+}
+pub fn land_border_finalize_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            border_ends(call.arguments[0])
+            true
+        } }
+    })
+}
+pub fn land_border_finalize_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { border_ended() }
+    true
+}
+pub fn land_border_terminate_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            border_asked(call.arguments[0], call.result.to_u8(), call.caller)
+            true
+        } }
+    })
+}
+pub fn land_dispatch_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let handle: Option<u64> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        handle = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { dispatch_begins(call.arguments[0], call.arguments[1], call.arguments[2]) } }
+    }
+    call.kept[0] = handle ?? 0
+    went_on(.Some(handle.is_some()))
+}
+pub fn land_dispatch_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { dispatch_ends(call.kept[0]) }
+    true
+}
+priv fn leader_after(call: collector.core.Call, is_winner: bool) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            leader_asked(call.arguments[0], call.result, is_winner)
+            true
+        } }
+    })
+}
+pub fn land_loser_leader_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leader_after(call, false) }
+pub fn land_winner_leader_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leader_after(call, true) }
+pub fn land_destruction_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            destruction_begins(call.arguments[0], call.arguments[1], call.arguments[2])
+            true
+        } }
+    })
+}
+pub fn land_destruction_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(call.hook) } { destruction_ends() }
+    true
+}
+pub fn land_wipe_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            wiped_out(notice.call.arguments[0], notice.call.arguments[1])
+            true
+        } }
+    })
+}
+
+pub fn land_combat_started_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            battle_begun(call.result)
+            true
+        } }
+    })
+}
+pub fn land_combat_left_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { division_leaves(call.arguments[0], call.arguments[1], call.stack) } }
+    })
+}
+pub fn land_combat_left_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            division_left(call.arguments[0], call.stack)
+            true
+        } }
+    })
+}
+pub fn division_hit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            division_hits(call.arguments[0], call.arguments[1], call.arguments[2], call.arguments[3].to_i64())
+            true
+        } }
+    })
+}

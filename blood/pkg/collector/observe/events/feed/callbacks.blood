@@ -1,0 +1,181 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`.
+namespace collector.observe.events.feed
+
+/// The hooks of this folder, in the order of hooks.def.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Spot {
+    WarTied, AnnexDone, EventRegistered, TargetedActivated, PendingRemoved, PendingRetired, FiredInserted, CancelEffect, RemoveEffect,
+    TargetedCancelEffect, TargetedRemoveEffect, TargetedExecute, DelayedScheduled, DelayedDestroyed, DelayedPass, RemoveDecision, RemoveMission,
+    ClearCooldown, DaysShown, TimedPass, TargetedPass, TargetedTimedPass, RemovalPass, TakenPass, TimersErased, StatusReset, StatusRestored,
+    NumberDrawn, CountryCandidate, StateCandidates, GlobalStates, OwnedStates, ControlledStates, RelatedStates, CandidatesFiltered, TokenIgnored,
+    TokenShown, HourlyDecisions, RefreshedDecisions, AutoActivation, ScriptedActivation, TimedSelection, TargetedSelection, IgnoreCommand,
+    IgnoreAllCommand, RemovalRequest, CandidatesFinal, AppendTaken, AppendRemoval, TransferReenable, AppendReenable, ExpiryTransfer, CleanTargeted,
+    CleanTargetedTimed, ReactivateDays, ReactivateState, ConsoleDays, ConsoleAllDays, IgnoreSelected, RequestTimed, RequestTargeted, ExtendMission,
+    ExtendRemoval, FiredRetirement, EventAccepted, EventKnown, EventOption, EventImmediateOption, MissionAppended, MissionReactivated,
+    ScriptedMissionAppended, ScriptedMissionReactivated, FiredErased, DelayedFires, DelayedGoes, DecisionExpired, TargetedMissionReenabled,
+    MissionCompleted, MissionTimedOut, TargetedDecisionReenabled, CooldownFinished, TakenRemoved, RefreshCooldownFinished, MissionRemoved,
+    MissionCancelled, TargetedRemoved, TargetedMissionRemoved, TargetedMissionCancelled, TargetedMissionCompleted, TargetedMissionTimedOut,
+    TargetedDaysSet, HourlyReenableBegins, RefreshReenableBegins, TimedCancelCut, TimedRemoveCut, TimedOtherRemoveCut, TimedActiveCancelCut,
+    TargetedCancelCut, TargetedRemoveCut, TargetedTimedCancelCut, TargetedTimedRemoveCut, TargetedTimedActiveCancelCut, TimedRetired,
+    ExplicitTimedRetired, RemovalExpiredCut, RemovalRetired, TimedSelectionResult, TargetedSelectionResult, TargetedIgnoreResult, TakenTimerRetired
+}
+
+pub fn war_tied_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.WarTied, false, mut call, seen_at_call(call)) }
+pub fn war_tied_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.WarTied, true, mut call, seen_of(call)) }
+pub fn annex_done_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AnnexDone, false, mut call, seen_at_call(call)) }
+pub fn annex_done_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AnnexDone, true, mut call, seen_of(call)) }
+pub fn event_registered_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.EventRegistered, true, mut call, seen_of(call)) }
+pub fn targeted_activated_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedActivated, true, mut call, seen_of(call)) }
+pub fn pending_removed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.PendingRemoved, false, mut call, seen_of(call)) }
+pub fn pending_removed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.PendingRemoved, true, mut call, seen_of(call)) }
+pub fn pending_retired_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.PendingRetired, false, mut call, seen_of(call)) }
+pub fn pending_retired_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.PendingRetired, true, mut call, seen_of(call)) }
+pub fn fired_inserted_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.FiredInserted, true, mut call, seen_of(call)) }
+pub fn cancel_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CancelEffect, false, mut call, seen_of(call)) }
+pub fn remove_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemoveEffect, false, mut call, seen_of(call)) }
+pub fn targeted_cancel_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedCancelEffect, false, mut call, seen_of(call)) }
+pub fn targeted_remove_effect_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedRemoveEffect, false, mut call, seen_of(call)) }
+pub fn targeted_execute_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedExecute, false, mut call, seen_of(call)) }
+pub fn delayed_scheduled_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.DelayedScheduled, true, mut call, seen_of(call)) }
+pub fn delayed_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.DelayedDestroyed, false, mut call, seen_of(call)) }
+pub fn delayed_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.DelayedPass, false, mut call, seen_of(call)) }
+pub fn delayed_pass_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.DelayedPass, true, mut call, seen_of(call)) }
+pub fn remove_decision_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemoveDecision, false, mut call, seen_of(call)) }
+pub fn remove_decision_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemoveDecision, true, mut call, seen_of(call)) }
+pub fn remove_mission_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemoveMission, false, mut call, seen_of(call)) }
+pub fn remove_mission_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemoveMission, true, mut call, seen_of(call)) }
+pub fn clear_cooldown_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ClearCooldown, false, mut call, seen_of(call)) }
+pub fn clear_cooldown_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ClearCooldown, true, mut call, seen_of(call)) }
+pub fn days_shown_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.DaysShown, true, mut call, seen_of(call)) }
+pub fn timed_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedPass, false, mut call, seen_of(call)) }
+pub fn timed_pass_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedPass, true, mut call, seen_of(call)) }
+pub fn targeted_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedPass, false, mut call, seen_of(call)) }
+pub fn targeted_pass_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedPass, true, mut call, seen_of(call)) }
+pub fn targeted_timed_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedTimedPass, false, mut call, seen_of(call)) }
+pub fn targeted_timed_pass_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedTimedPass, true, mut call, seen_of(call)) }
+pub fn removal_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemovalPass, false, mut call, seen_of(call)) }
+pub fn removal_pass_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemovalPass, true, mut call, seen_of(call)) }
+pub fn taken_pass_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TakenPass, false, mut call, seen_of(call)) }
+pub fn timers_erased_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimersErased, false, mut call, seen_of(call)) }
+pub fn status_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StatusReset, false, mut call, seen_of(call)) }
+pub fn status_restored_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StatusRestored, false, mut call, seen_of(call)) }
+pub fn number_drawn_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.NumberDrawn, true, mut call, seen_of(call)) }
+pub fn country_candidate_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CountryCandidate, false, mut call, seen_of(call)) }
+pub fn country_candidate_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CountryCandidate, true, mut call, seen_of(call)) }
+pub fn state_candidates_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StateCandidates, false, mut call, seen_of(call)) }
+pub fn state_candidates_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.StateCandidates, true, mut call, seen_of(call)) }
+pub fn global_states_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.GlobalStates, false, mut call, seen_of(call)) }
+pub fn global_states_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.GlobalStates, true, mut call, seen_of(call)) }
+pub fn owned_states_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.OwnedStates, false, mut call, seen_of(call)) }
+pub fn owned_states_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.OwnedStates, true, mut call, seen_of(call)) }
+pub fn controlled_states_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ControlledStates, false, mut call, seen_of(call)) }
+pub fn controlled_states_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ControlledStates, true, mut call, seen_of(call)) }
+pub fn related_states_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RelatedStates, false, mut call, seen_of(call)) }
+pub fn related_states_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RelatedStates, true, mut call, seen_of(call)) }
+pub fn candidates_filtered_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CandidatesFiltered, false, mut call, seen_of(call)) }
+pub fn candidates_filtered_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CandidatesFiltered, true, mut call, seen_of(call)) }
+pub fn token_ignored_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TokenIgnored, false, mut call, seen_of(call)) }
+pub fn token_ignored_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TokenIgnored, true, mut call, seen_of(call)) }
+pub fn token_shown_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TokenShown, false, mut call, seen_of(call)) }
+pub fn token_shown_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TokenShown, true, mut call, seen_of(call)) }
+pub fn hourly_decisions_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.HourlyDecisions, false, mut call, seen_of(call)) }
+pub fn hourly_decisions_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.HourlyDecisions, true, mut call, seen_of(call)) }
+pub fn refreshed_decisions_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RefreshedDecisions, false, mut call, seen_of(call)) }
+pub fn refreshed_decisions_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RefreshedDecisions, true, mut call, seen_of(call)) }
+pub fn auto_activation_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AutoActivation, false, mut call, seen_of(call)) }
+pub fn auto_activation_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AutoActivation, true, mut call, seen_of(call)) }
+pub fn scripted_activation_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ScriptedActivation, false, mut call, seen_of(call)) }
+pub fn scripted_activation_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ScriptedActivation, true, mut call, seen_of(call)) }
+pub fn timed_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedSelection, false, mut call, seen_of(call)) }
+pub fn timed_selection_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedSelection, true, mut call, seen_of(call)) }
+/// Politics (K9) puts down to the decision what is paid within it: it comes first here, and goes last.
+pub fn targeted_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.governance.power.targeted_decision_begins(mut call)
+    let seen = seen_of(call)
+    look(.TargetedSelection, false, mut call, seen)
+}
+pub fn targeted_selection_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let seen = seen_of(call)
+    let is_told = look(.TargetedSelection, true, mut call, seen)
+    collector.governance.power.targeted_decision_ends(call)
+    is_told
+}
+pub fn ignore_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreCommand, false, mut call, seen_of(call)) }
+pub fn ignore_command_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreCommand, true, mut call, seen_of(call)) }
+pub fn ignore_all_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreAllCommand, false, mut call, seen_of(call)) }
+pub fn ignore_all_command_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreAllCommand, true, mut call, seen_of(call)) }
+pub fn removal_request_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemovalRequest, false, mut call, seen_of(call)) }
+pub fn removal_request_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RemovalRequest, true, mut call, seen_of(call)) }
+pub fn candidates_final_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CandidatesFinal, true, mut call, seen_of(call)) }
+pub fn append_taken_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AppendTaken, true, mut call, seen_of(call)) }
+pub fn append_removal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AppendRemoval, false, mut call, seen_of(call)) }
+pub fn append_removal_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AppendRemoval, true, mut call, seen_of(call)) }
+pub fn transfer_reenable_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TransferReenable, false, mut call, seen_of(call)) }
+pub fn transfer_reenable_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TransferReenable, true, mut call, seen_of(call)) }
+pub fn append_reenable_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AppendReenable, false, mut call, seen_of(call)) }
+pub fn append_reenable_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.AppendReenable, true, mut call, seen_of(call)) }
+pub fn expiry_transfer_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExpiryTransfer, false, mut call, seen_of(call)) }
+pub fn expiry_transfer_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExpiryTransfer, true, mut call, seen_of(call)) }
+pub fn clean_targeted_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CleanTargeted, false, mut call, seen_of(call)) }
+pub fn clean_targeted_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CleanTargeted, true, mut call, seen_of(call)) }
+pub fn clean_targeted_timed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CleanTargetedTimed, false, mut call, seen_of(call)) }
+pub fn clean_targeted_timed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.CleanTargetedTimed, true, mut call, seen_of(call)) }
+pub fn reactivate_days_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ReactivateDays, true, mut call, seen_of(call)) }
+pub fn reactivate_state_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ReactivateState, true, mut call, seen_of(call)) }
+pub fn console_days_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ConsoleDays, true, mut call, seen_of(call)) }
+pub fn console_all_days_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ConsoleAllDays, true, mut call, seen_of(call)) }
+pub fn ignore_selected_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreSelected, true, mut call, seen_of(call)) }
+pub fn request_timed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RequestTimed, true, mut call, seen_of(call)) }
+pub fn request_targeted_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RequestTargeted, true, mut call, seen_of(call)) }
+pub fn extend_mission_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExtendMission, false, mut call, seen_at_call(call)) }
+pub fn extend_mission_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExtendMission, true, mut call, seen_of(call)) }
+pub fn extend_removal_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExtendRemoval, false, mut call, seen_at_call(call)) }
+pub fn extend_removal_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ExtendRemoval, true, mut call, seen_of(call)) }
+pub fn fired_retirement_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.FiredRetirement, false, mut call, seen_of(call)) }
+pub fn fired_retirement_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.FiredRetirement, true, mut call, seen_of(call)) }
+pub fn event_accepted_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.EventAccepted, false, mut notice.call, seen_at_tap(notice)) }
+pub fn event_known_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.EventKnown, false, mut notice.call, seen_at_tap(notice)) }
+pub fn event_option_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.EventOption, false, mut notice.call, seen_at_tap(notice)) }
+pub fn event_immediate_option_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.EventImmediateOption, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_appended_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionAppended, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_reactivated_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionReactivated, false, mut notice.call, seen_at_tap(notice)) }
+pub fn scripted_mission_appended_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.ScriptedMissionAppended, false, mut notice.call, seen_at_tap(notice)) }
+pub fn scripted_mission_reactivated_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.ScriptedMissionReactivated, false, mut notice.call, seen_at_tap(notice)) }
+pub fn fired_erased_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.FiredErased, false, mut notice.call, seen_at_tap(notice)) }
+pub fn delayed_fires_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.DelayedFires, false, mut notice.call, seen_at_tap(notice)) }
+pub fn delayed_goes_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.DelayedGoes, false, mut notice.call, seen_at_tap(notice)) }
+pub fn decision_expired_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.DecisionExpired, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_mission_reenabled_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedMissionReenabled, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_completed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionCompleted, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_timed_out_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionTimedOut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_decision_reenabled_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedDecisionReenabled, false, mut notice.call, seen_at_tap(notice)) }
+pub fn cooldown_finished_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.CooldownFinished, false, mut notice.call, seen_at_tap(notice)) }
+pub fn taken_removed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TakenRemoved, false, mut notice.call, seen_at_tap(notice)) }
+pub fn refresh_cooldown_finished_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.RefreshCooldownFinished, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_removed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionRemoved, false, mut notice.call, seen_at_tap(notice)) }
+pub fn mission_cancelled_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.MissionCancelled, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_removed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedRemoved, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_mission_removed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedMissionRemoved, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_mission_cancelled_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedMissionCancelled, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_mission_completed_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedMissionCompleted, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_mission_timed_out_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedMissionTimedOut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_days_set_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedDaysSet, false, mut notice.call, seen_at_tap(notice)) }
+pub fn hourly_reenable_begins_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.HourlyReenableBegins, false, mut notice.call, seen_at_tap(notice)) }
+pub fn refresh_reenable_begins_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.RefreshReenableBegins, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_cancel_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedCancelCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_remove_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedRemoveCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_other_remove_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedOtherRemoveCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_active_cancel_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedActiveCancelCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_cancel_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedCancelCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_remove_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedRemoveCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_timed_cancel_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedTimedCancelCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_timed_remove_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedTimedRemoveCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_timed_active_cancel_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedTimedActiveCancelCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_retired_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedRetired, false, mut notice.call, seen_at_tap(notice)) }
+pub fn explicit_timed_retired_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.ExplicitTimedRetired, false, mut notice.call, seen_at_tap(notice)) }
+pub fn removal_expired_cut_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.RemovalExpiredCut, false, mut notice.call, seen_at_tap(notice)) }
+pub fn removal_retired_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.RemovalRetired, false, mut notice.call, seen_at_tap(notice)) }
+pub fn timed_selection_result_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TimedSelectionResult, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_selection_result_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedSelectionResult, false, mut notice.call, seen_at_tap(notice)) }
+pub fn targeted_ignore_result_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TargetedIgnoreResult, false, mut notice.call, seen_at_tap(notice)) }
+pub fn taken_timer_retired_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.TakenTimerRetired, false, mut notice.call, seen_at_tap(notice)) }

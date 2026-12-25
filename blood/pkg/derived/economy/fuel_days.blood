@@ -1,0 +1,439 @@
+/// What each country gained and burned of fuel in the 24 hours before a reading, and whether the day may be added to the ones
+/// before. The game keeps these amounts by the hour of the day and only for countries that have a state, so a country that had
+/// none for some hours still shows those of an earlier day.
+namespace derived.economy
+
+/// The hours that the game keeps.
+priv const DAY: i32 = 24
+/// The hours by which two readings of the same day can lie apart.
+priv const LAG: i32 = 23
+
+/// What was so from which hour on, for the last day. The last step that began before the day still counts.
+priv struct Steps<T> { steps: Vec<(i32, T)> }
+
+priv fn Steps.new<T>() -> Steps<T> { Steps { steps: [] } }
+
+priv fn Steps.at<T: std.Copy>(own: Steps<T>, hour: i32) -> Option<T> {
+    let after = own.steps.view_of().partition_point { step => step.0 <= hour }
+    if after == 0 { .None } else { .Some(own.steps[after - 1].1) }
+}
+
+priv fn Steps.note<T: std.Copy + std.Eq>(mut own: Steps<T>, hour: i32, value: T) {
+    let count = own.steps.len()
+    if count != 0 && own.steps[count - 1].1 == value { return }
+    if count != 0 && own.steps[count - 1].0 == hour {
+        own.steps.truncate(count - 1)
+        if count > 1 && own.steps[count - 2].1 == value { return }
+    }
+    own.steps.push((hour, value))
+    let old: u64 = 0
+    while old + 1 < own.steps.len() && own.steps[old + 1].0 <= hour.wrapping_sub(DAY) { old += 1 }
+    if old != 0 { own.steps.drop_front(old) }
+}
+
+/// Whether nothing but `value` was so for the whole day.
+priv fn Steps.is_only<T: std.Copy + std.Eq>(own: Steps<T>, hour: i32, value: T) -> bool { own.steps.len() == 1 && own.steps[0].0 <= hour.wrapping_sub(DAY) && own.steps[0].1 == value }
+
+/// Whether the owners of all states were read, and whether some of these are no known country.
+@derive(Copy, Eq)
+priv struct OwnersKnown { known: bool, has_strangers: bool }
+
+/// Where a country stands in the game's list: the slot that it holds, not in the list, or in it with a slot of another.
+@derive(Copy, Eq)
+priv enum Place { Absent, Unresolved, At(u32) }
+
+/// Whether a country had a state in an hour.
+@derive(Copy, Eq)
+priv enum Ownership { Owns(u32), Without, Unknown }
+
+/// The hours of the last days that were kept: at the hour at which the game's days are read, at any hour, and at any hour
+/// since that one.
+@derive(Copy)
+priv struct KeptDays { regular: Option<i32>, any: Option<i32>, pending: Option<i32> }
+
+pub struct FuelDays {
+    observed: Option<i32>
+    /// The campaign was seen from its first hour on, so whoever owns a state then owned it all the time.
+    began: bool
+    owners_known: Steps<OwnersKnown>
+    /// Whether the holder of each slot had a state.
+    owning: std.BTreeMap<u32, Steps<bool>>
+    places: std.BTreeMap<u32, Steps<Place>>
+    kept: std.BTreeMap<u32, KeptDays>
+    links: Map<u32, u32>
+    /// The slot of each country.
+    countries: Map<u32, u32>
+    /// The owner of each state.
+    owners: Map<u32, u32>
+    /// How many states the holder of each slot has.
+    owned: Map<u32, i64>
+    /// How many states belong to no known country.
+    strange: i64
+}
+
+pub fn FuelDays.new() -> FuelDays {
+    FuelDays {
+        observed: .None, began: false, owners_known: Steps.new(), owning: std.BTreeMap.new(), places: std.BTreeMap.new(), kept: std.BTreeMap.new()
+        links: Map.new(), countries: Map.new(), owners: Map.new(), owned: Map.new(), strange: 0
+    }
+}
+
+priv const FUEL_DAY: u64 = derived.kit.columns(.CountryFuel, "ring_gain_raw ring_consumed_raw ring_other_raw ring_received_0_raw ring_received_1_raw ring_received_2_raw award_day")
+priv const FUEL_OWNER: u64 = derived.kit.column(.States, "owner")
+priv const FUEL_SLOT: u64 = derived.kit.column(.Countries, "canonical_slot")
+priv const CAMPAIGN_START: u64 = derived.kit.column(.Campaign, "start")
+
+priv fn FuelDays.count(mut writer: FuelDays, owner: u32, by: i64) {
+    if owner == 0 { return }
+    let .Some(slot) = writer.links.lookup(owner) else {
+        writer.strange = std.num.max(writer.strange + by, 0)
+        return
+    }
+    let count = (writer.owned.lookup(slot) ?? 0) + by
+    if count > 0 { let _ = writer.owned.put(slot, count) } else { let _ = writer.owned.remove(slot) }
+}
+
+/// Reads a column of numbers by the numbers of the rows.
+priv fn numbers_of(rows: record.columnar.table.Table, column: u64) -> Map<u32, u32> {
+    let numbers: Map<u32, u32> = Map.with_capacity(rows.rows())
+    for slot in derived.kit.slots_of(rows) { if derived.kit.number(rows, slot, column) is .Some(number) { let _ = numbers.put(rows.key(slot).low_u64().to_u32(), number.to_u32()) } }
+    numbers
+}
+
+priv fn FuelDays.read_tables(mut writer: FuelDays, hour: derived.kit.Hour) {
+    writer.links = numbers_of(hour.table(.CountryLinks), 0)
+    writer.countries = numbers_of(hour.table(.Countries), FUEL_SLOT)
+    writer.owners = numbers_of(hour.table(.States), FUEL_OWNER)
+    writer.owned.clear()
+    writer.strange = 0
+    let owners = writer.owners.values_view().to_vec()
+    for owner in owners { writer.count(owner, 1) }
+}
+
+priv fn FuelDays.place_now(writer: FuelDays, country: u32) -> Place {
+    let .Some(slot) = writer.countries.lookup(country) else { return .Absent }
+    if writer.links.lookup(country) == .Some(slot) { .At(slot) } else { .Unresolved }
+}
+
+priv fn note_step<T: std.Copy + std.Eq>(mut steps: std.BTreeMap<u32, Steps<T>>, key: u32, hour: i32, value: T) {
+    let own = steps.remove(key) ?? Steps.new()
+    own.note(hour, value)
+    steps.insert(key, move own)
+}
+
+/// Forgets who has not had anything for a day.
+priv fn drop_only<T: std.Copy + std.Eq>(mut steps: std.BTreeMap<u32, Steps<T>>, hour: i32, value: T) {
+    let old: Vec<u32> = []
+    steps.for_each { key, own => if own.is_only(hour, value) { old.push(key) } }
+    for key in old { let _ = steps.remove(key) }
+}
+
+priv fn FuelDays.note_all(mut writer: FuelDays, hour: i32, known: bool) {
+    writer.owners_known.note(hour, OwnersKnown { known, has_strangers: writer.strange > 0 })
+    let slots = writer.owning.keys_cloned()
+    slots.append_copy(writer.owned.keys_view().to_vec())
+    writer.note_slots(hour, slots)
+    let countries = writer.places.keys_cloned()
+    countries.append_copy(writer.countries.keys_view().to_vec())
+    for country in countries {
+        let place = writer.place_now(country)
+        note_step(mut writer.places, country, hour, place)
+    }
+    writer.forget(hour)
+}
+
+priv fn FuelDays.note_slots(mut writer: FuelDays, hour: i32, slots: [u32]) {
+    for slot in slots {
+        let owns = writer.owned.contains(slot)
+        note_step(mut writer.owning, slot, hour, owns)
+    }
+}
+
+priv fn FuelDays.forget(mut writer: FuelDays, hour: i32) {
+    drop_only(mut writer.owning, hour, false)
+    drop_only(mut writer.places, hour, Place.Absent)
+}
+
+priv fn are_owners_known(hour: derived.kit.Hour) -> bool { hour.is_complete(.Countries) && hour.is_complete(.CountryLinks) && hour.is_complete(.States) }
+
+/// Begins anew. The days that were kept stay, so that none is added twice.
+priv fn FuelDays.restart(mut writer: FuelDays, hour: derived.kit.Hour) {
+    let kept = std.mem.replace(mut writer.kept, std.BTreeMap.new())
+    writer = FuelDays.new()
+    writer.kept = move kept
+    writer.read_tables(hour)
+    writer.observed = .Some(hour.hour)
+    let campaign = hour.table(.Campaign)
+    let first = campaign.next(0)
+    let start = if first == derived.kit.NONE { Option<i64>.None } else { derived.kit.number(campaign, first, CAMPAIGN_START) }
+    writer.began = start is .Some(begun) && hour.hour.to_i64() <= begun
+    writer.note_all(hour.hour, are_owners_known(hour))
+}
+
+/// Notes what the hour changed in who owns states.
+priv fn FuelDays.observe(mut writer: FuelDays, hour: derived.kit.Hour) {
+    let known = are_owners_known(hour)
+    let has_status = hour.changes(.Countries).status_changed || hour.changes(.CountryLinks).status_changed || hour.changes(.States).status_changed
+    if has_status || derived.kit.countries_moved(hour) {
+        writer.read_tables(hour)
+        writer.note_all(hour.hour, known)
+        return
+    }
+    if !hour.wrote(.States, 1u64 << FUEL_OWNER) { return }
+    let changed: Vec<(u32, Option<u32>)> = [(gone.key.low_u64().to_u32(), Option<u32>.None) for gone in hour.changes(.States).deleted]
+    let states = hour.table(.States)
+    for slot in hour.written_rows(.States, 1u64 << FUEL_OWNER) {
+        if derived.kit.number(states, slot.to_u64(), FUEL_OWNER) is .Some(owner) { changed.push((states.key(slot.to_u64()).low_u64().to_u32(), .Some(owner.to_u32()))) }
+    }
+    if changed.is_empty() { return }
+    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    for (state, owner) in changed {
+        let before = writer.owners.lookup(state)
+        if owner is .Some(now) { let _ = writer.owners.put(state, now) } else { let _ = writer.owners.remove(state) }
+        for (country, by) in [(before, -1i64), (owner, 1)] {
+            let .Some(own) = country else { continue }
+            if own != 0 && writer.links.lookup(own) is .Some(slot) { let _ = slots.insert(slot) }
+            writer.count(own, by)
+        }
+    }
+    writer.owners_known.note(hour.hour, OwnersKnown { known, has_strangers: writer.strange > 0 })
+    writer.note_slots(hour.hour, slots.to_vec_cloned())
+    writer.forget(hour.hour)
+}
+
+priv fn FuelDays.place_at(writer: FuelDays, country: u32, hour: i32) -> Option<Place> { if writer.places.get_view(country) is .Some(steps) { steps.at(hour) } else { .None } }
+
+priv fn FuelDays.ownership(writer: FuelDays, country: u32, at: i32) -> Ownership {
+    let .Some(first) = writer.observed else { return .Unknown }
+    if at < first && !writer.began { return .Unknown }
+    let hour = std.num.max(at, first)
+    let .Some(owners) = writer.owners_known.at(hour) else { return .Unknown }
+    if !owners.known { return .Unknown }
+    match writer.place_at(country, hour) ?? Place.Absent {
+        .Absent => .Without
+        .Unresolved => .Unknown
+        .At(slot) => {
+            let owns = writer.owning.get_view(slot) is .Some(steps) && steps.at(hour) == .Some(true)
+            if owns { .Owns(slot) } else if owners.has_strangers { .Unknown } else { .Without }
+        }
+    }
+}
+
+/// Why the day before `read` may not be added: the country was without a state in some hour, or nobody knows.
+priv fn FuelDays.reason_against(writer: FuelDays, country: u32, read: i32) -> Option<u8> {
+    let slot: Option<u32> = .None
+    if writer.ownership(country, read) is .Owns(own) { slot = .Some(own) } else if writer.place_at(country, read) is .Some(.At(own)) && writer.owners_known.at(read) is .Some(owners) && owners.known { slot = .Some(own) }
+    let is_unknown = false
+    for hour in read.wrapping_sub(DAY)..read {
+        match writer.ownership(country, hour) {
+            .Owns(own) => if slot is .Some(expected) { if own != expected { return .Some(record.tables.derived.FuelDayRow.NOT_UPDATED) } } else { is_unknown = true }
+            .Unknown => is_unknown = true
+            .Without => return .Some(record.tables.derived.FuelDayRow.NOT_UPDATED)
+        }
+    }
+    if is_unknown { .Some(record.tables.derived.FuelDayRow.OWNERSHIP_NOT_RECORDED) } else { .None }
+}
+
+/// Why the amounts that the recorder itself added up don't cover this day. Nothing: they do.
+priv fn awards_refusal(day: record.rows.Recorded<record.tables.domains.economy.FuelAwardDay>, hour: i32) -> Option<Vec<u8>> {
+    let .Value(known) = day else { return .Some(std.bytes.of_str("Applied fuel source and recipient history not recorded")) }
+    if !known.reason.is_empty() { return .Some(known.reason.clone()) }
+    let is_covered = known.continuity_start_hour is .Some(start) && start <= hour.wrapping_sub(LAG)
+    if !is_covered { return .Some(std.bytes.of_str("Applied fuel observation continuity boundary missing or later than this window")) }
+    if known.last_hour.at(hour) != hour { return .Some(std.bytes.of_str("Applied fuel window does not match this supplying read")) }
+    .None
+}
+
+priv fn is_near(kept: Option<i32>, read: i32) -> bool { kept is .Some(hour) && read.wrapping_sub(hour) <= LAG }
+
+/// Keeps the day that ends with this reading, unless it shares hours with one that is kept already. Then the outer answer is
+/// nothing; the inner one is a day in between that this one takes the place of.
+priv fn FuelDays.keep(mut writer: FuelDays, country: u32, read: i32) -> Option<Option<i32>> {
+    let kept = writer.kept.get_cloned(country) ?? KeptDays { regular: .None, any: .None, pending: .None }
+    let is_regular = record.tables.Table.CountryFuel.is_refresh(read)
+    let is_blocked = is_near(if is_regular { kept.regular } else { kept.any }, read)
+    let overlapped: Option<i32> = .None
+    if !is_blocked {
+        kept.any = .Some(read)
+        if is_regular {
+            kept.regular = .Some(read)
+            if is_near(kept.pending, read) { overlapped = kept.pending }
+            kept.pending = .None
+        } else { kept.pending = .Some(read) }
+    }
+    writer.kept.insert(country, kept)
+    if is_blocked { .None } else { .Some(overlapped) }
+}
+
+priv fn FuelDays.day_of(mut writer: FuelDays, fuel: record.tables.domains.economy.CountryFuelRow, read: i32) -> record.tables.derived.FuelDayRow {
+    let refusal = awards_refusal(fuel.award_day, read)
+    let row = record.tables.derived.FuelDayRow {
+        country: fuel.country, read_hour: read, gained: .NotRecorded, burned: .NotRecorded, received_army: .NotRecorded, received_air: .NotRecorded, received_navy: .NotRecorded, other: .NotRecorded
+        gain_base: .NotRecorded, gain_states: .NotRecorded, gain_oil: .NotRecorded, gain_negative_cost: .NotRecorded, own_gain_quantity: .NotRecorded, incoming: .NotRecorded, outgoing: .NotRecorded, flat: .NotRecorded
+        left_out: record.tables.derived.FuelDayRow.KEPT, awards_reason: refusal.clone() ?? [], continuity_start_hour: .None, overlapped: .None
+    }
+    if fuel.award_day is .Value(day) { row.continuity_start_hour = day.continuity_start_hour }
+    let against: Option<u8> = if refusal.is_some() { writer.reason_against(fuel.country, read) } else { .None }
+    if against is .Some(why) {
+        row.left_out = why
+        return row
+    }
+    let .Some(overlapped) = writer.keep(fuel.country, read) else {
+        row.left_out = record.tables.derived.FuelDayRow.OVERLAPS
+        return row
+    }
+    row.overlapped = overlapped
+    if refusal.is_none() && fuel.award_day is .Value(day) {
+        row.gained = .Value(day.own_gain_raw)
+        row.burned = .Value(day.consumed_raw)
+        row.received_army = .Value(day.received_raw[0])
+        row.received_air = .Value(day.received_raw[1])
+        row.received_navy = .Value(day.received_raw[2])
+        row.other = .Value(day.transfers_raw[3])
+        row.gain_base = .Value(day.gains_raw[0])
+        row.gain_states = .Value(day.gains_raw[1])
+        row.gain_oil = .Value(day.gains_raw[2])
+        row.gain_negative_cost = .Value(day.gains_raw[3])
+        row.own_gain_quantity = .Value(day.own_gain_quantity_raw)
+        row.incoming = .Value(day.transfers_raw[0])
+        row.outgoing = .Value(day.transfers_raw[1])
+        row.flat = .Value(day.transfers_raw[2])
+    } else {
+        row.gained = .Value(fuel.ring_gain_raw)
+        row.burned = .Value(fuel.ring_consumed_raw)
+        row.received_army = .Value(fuel.ring_received_0_raw)
+        row.received_air = .Value(fuel.ring_received_1_raw)
+        row.received_navy = .Value(fuel.ring_received_2_raw)
+        row.other = .Value(fuel.ring_other_raw)
+    }
+    row
+}
+
+/// Takes the days of all countries that this hour read.
+priv fn FuelDays.read_days(mut writer: FuelDays, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let rows = hour.table(.CountryFuel)
+    let live: Set<u32> = Set.new()
+    for slot in derived.kit.slots_of(rows) {
+        let fuel = hour.row<record.tables.domains.economy.CountryFuelRow>(rows, slot, FUEL_DAY)?
+        let _ = live.insert(fuel.country)
+        out.put(.FuelDays, writer.day_of(fuel, hour.hour))
+    }
+    for country in writer.kept.keys_cloned() { if !live.contains(country) { let _ = writer.kept.remove(country) } }
+    for key in derived.kit.keys_of(out.table(.FuelDays)) { if !live.contains(key.low_u64().to_u32()) { out.delete(.FuelDays, key) } }
+}
+
+impl derived.kit.Writer for FuelDays {
+    fn plan(_writer: FuelDays) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "FuelDays"
+            version: 2
+            tables: [.State(.FuelDays)]
+            reads: [
+                derived.kit.Read { table: .CountryFuel, columns: FUEL_DAY, watch: .EveryRead, required: true }
+                derived.kit.Read { table: .Countries, columns: 1u64 << FUEL_SLOT, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+                derived.kit.Read { table: .States, columns: 1u64 << FUEL_OWNER, watch: .Changed, required: false }
+                derived.kit.Read { table: .Campaign, columns: 1u64 << CAMPAIGN_START, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: FuelDays) { writer = FuelDays.new() }
+    fn hour(mut writer: FuelDays, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        if hour.fresh { writer.restart(hour) } else { writer.observe(hour) }
+        if hour.was_read(.CountryFuel) {
+            writer.read_days(hour, mut out)?
+            return
+        }
+        for gone in hour.changes(.CountryFuel).deleted {
+            let _ = writer.kept.remove(gone.key.low_u64().to_u32())
+            out.delete(.FuelDays, gone.key)
+        }
+    }
+    fn save(writer: FuelDays, mut out: std.bytes.Bytes) {
+        derived.kit.put_maybe_hour(mut out, writer.observed)
+        out.push_byte(if writer.began { 1 } else { 0 })
+        record.codec.push_varint_u64(mut out, writer.owners_known.steps.len())
+        for (from, owners) in writer.owners_known.steps {
+            put_number(mut out, from.to_u32())
+            out.push_byte((if owners.known { 1u8 } else { 0 }) | (if owners.has_strangers { 2u8 } else { 0 }))
+        }
+        record.codec.push_varint_u64(mut out, writer.owning.len())
+        writer.owning.for_each { slot, own =>
+            put_number(mut out, slot)
+            record.codec.push_varint_u64(mut out, own.steps.len())
+            for (from, owns) in own.steps {
+                put_number(mut out, from.to_u32())
+                out.push_byte(if owns { 1 } else { 0 })
+            }
+        }
+        record.codec.push_varint_u64(mut out, writer.places.len())
+        writer.places.for_each { country, own =>
+            put_number(mut out, country)
+            record.codec.push_varint_u64(mut out, own.steps.len())
+            for (from, place) in own.steps {
+                put_number(mut out, from.to_u32())
+                match place {
+                    .Absent => out.push_byte(0)
+                    .Unresolved => out.push_byte(1)
+                    .At(slot) => {
+                        out.push_byte(2)
+                        put_number(mut out, slot)
+                    }
+                }
+            }
+        }
+        record.codec.push_varint_u64(mut out, writer.kept.len())
+        writer.kept.for_each { country, kept =>
+            put_number(mut out, country)
+            for hour in [kept.regular, kept.any, kept.pending] { derived.kit.put_maybe_hour(mut out, hour) }
+        }
+    }
+    fn load(mut writer: FuelDays, bytes: [u8]) fails { record.Invalid } {
+        writer = FuelDays.new()
+        let at: u64 = 0
+        writer.observed = derived.kit.take_maybe_hour(bytes, mut at)?
+        writer.began = record.columnar.leaf.take_byte(bytes, mut at)? != 0
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+            let from = take_i32(bytes, mut at)?
+            let flags = record.columnar.leaf.take_byte(bytes, mut at)?
+            writer.owners_known.steps.push((from, OwnersKnown { known: flags & 1 != 0, has_strangers: flags & 2 != 0 }))
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+            let slot = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let own: Steps<bool> = Steps.new()
+            for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+                let from = take_i32(bytes, mut at)?
+                own.steps.push((from, record.columnar.leaf.take_byte(bytes, mut at)? != 0))
+            }
+            writer.owning.insert(slot, move own)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+            let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let own: Steps<Place> = Steps.new()
+            for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+                let from = take_i32(bytes, mut at)?
+                let place: Place = match record.columnar.leaf.take_byte(bytes, mut at)? {
+                    0 => .Absent
+                    1 => .Unresolved
+                    _ => .At(record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+                }
+                own.steps.push((from, place))
+            }
+            writer.places.insert(country, move own)
+        }
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_DAYS)? {
+            let country = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+            let regular = derived.kit.take_maybe_hour(bytes, mut at)?
+            let any = derived.kit.take_maybe_hour(bytes, mut at)?
+            writer.kept.insert(country, KeptDays { regular, any, pending: derived.kit.take_maybe_hour(bytes, mut at)? })
+        }
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut writer: FuelDays, hour: derived.kit.Hour) { writer.read_tables(hour) }
+}
+
+priv const TOO_MANY_DAYS: str = "FuelDays' state counts more entries than it holds"
+
+fn put_number(mut out: std.bytes.Bytes, number: u32) { record.codec.push_varint_u64(mut out, number.to_u64()) }
+
+fn take_i32(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32() }

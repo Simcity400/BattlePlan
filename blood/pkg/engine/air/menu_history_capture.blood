@@ -186,6 +186,21 @@ pub fn MenuHistory.capture(histories: [u64], mut scratch: MenuHistoryScratch, ea
     }
 }
 
+/// The windows of each history alone, without the 89 numbers of the day.
+pub fn MenuHistory.capture_windows(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, Result<(i32, [MenuHistoryWindow; 3]), engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
+    while first < histories.len() {
+        let batch = histories[first..std.num.min(first + MenuHistory.BATCH, histories.len())]
+        scratch.read_heads(batch, false)?
+        for i in 0..batch.len() {
+            let head = scratch.heads[i]
+            if head.refused is .Some(why) { each(first + i, .Err(engine.memory.Refused { why: why.clone() }))? }
+            else { each(first + i, .Ok((head.roll_up, head.windows)))? }
+        }
+        first += batch.len()
+    }
+}
+
 /// Reads the current day of each history alone.
 pub fn MenuHistory.capture_current(histories: [u64], mut scratch: MenuHistoryScratch, each: (u64, move Result<MenuHistoryCurrent, engine.memory.Refused>) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let first: u64 = 0

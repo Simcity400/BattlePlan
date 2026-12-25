@@ -1,0 +1,84 @@
+namespace collector.core
+
+priv fn config(move kinds: Option<Vec<str>>) -> Config {
+    Config { session_id: 1, output_dir: "", replay_dir: "", session_start: [], ready_event: "", detach_event: "", done_event: "", idle_event: "", cancel_file: "", map_events: move kinds }
+}
+
+test "a family that the recorder doesn't want stays out in Rust's words, and every other is wanted" {
+    let all = config(.None)
+    for family in ["operation_outcomes", "politics_changes", "map_events.general_captured", "map_events", "hourly", ""] { assert unwanted(family, all, .Full) is .None }
+    // A map recording keeps no completions of operations, so nobody needs the hooks. The other two don't hang on the mode.
+    assert unwanted("operation_outcomes", all, .Map) == .Some("operation outcomes disabled by attach config")
+    assert unwanted("politics_changes", all, .Map) is .None && unwanted("map_events.general_captured", all, .Map) is .None
+    let none = config(.Some([]))
+    none.operation_outcomes = false
+    none.politics_capture = false
+    assert unwanted("operation_outcomes", none, .Full) == .Some("operation outcomes disabled by attach config")
+    assert unwanted("politics_changes", none, .Full) == .Some("politics_capture disabled by attach config")
+    assert unwanted("map_events.general_captured", none, .Full) == .Some("map event family disabled by attach config")
+    let one = config(.Some(["general_captured"]))
+    assert unwanted("map_events.general_captured", one, .Full) is .None
+    assert unwanted("map_events.building_damage", one, .Full) == .Some("map event family disabled by attach config")
+}
+
+test "hooks for the scripted maps of a mod stand only where such a map shows what they see" {
+    let none = collector.world.states.ScriptedMaps.none()
+    let cases: [(Option<collector.world.states.ScriptedMaps>, bool, bool); 6] = [
+        (.None, true, true)
+        (.Some(none.clone()), true, true)
+        (.Some(collector.world.states.ScriptedMaps { sharing_roster: true, ..none.clone() }), true, true)
+        (.Some(collector.world.states.ScriptedMaps { all_controllers: true, ..none.clone() }), false, true)
+        (.Some(collector.world.states.ScriptedMaps { controller_states: [7], ..none.clone() }), false, true)
+        (.Some(collector.world.states.ScriptedMaps { victory_point: true, ..none.clone() }), true, false)
+    ]
+    for (maps, controllers, points) in cases {
+        let config = config(.None)
+        config.scripted_maps = maps.clone()
+        assert is_needless("scripted_controllers", config) == controllers && is_needless("scripted_victory_points", config) == points
+        assert !is_needless("territory_changes", config) && !is_needless("building_changes", config)
+    }
+    let asked: collector.world.states.ScriptedMaps = std.json.decode("{\"victory_point\":true,\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[5,9]}") catch { std.json.Bad { .. } => return assert false }
+    assert asked.victory_point && asked.controller_states == [5u32, 9]
+}
+
+test "a map recording does without the hooks whose events nobody plays there, and keeps those that a watch rests on" {
+    let all = config(.None)
+    for family in [
+        "combat_log_history", "combat_log_prune", "land_events", "land_combat_edges", "division_damage", "line_output", "construction_ic", "propaganda_changes", "intel_sources", "network_auxiliary", "event_feed_observer"
+        "event_feed_provenance", "market_changes", "fuel_awards", "experience_gains", "peace_settlements", "war_participation", "faction_goals", "faction_companions", "naval_result_sources", "division_deletions"
+    ] {
+        assert unwanted(family, all, .Map) == .Some("not recorded in this capture mode") && unwanted(family, all, .Full) is .None
+        assert is_unheard(family, .Map) && !is_unheard(family, .Full)
+    }
+    // Its hooks stand for the watches, and nobody plays what they could tell.
+    assert unwanted("politics_changes", all, .Map) is .None && is_unheard("politics_changes", .Map) && !is_unheard("politics_changes", .Full)
+    for family in ["politics_changes", "party_leader_changes", "relation_changes", "building_changes", "territory_changes", "country_input_changes", "opinion_changes", "design_changes", "mission_changes", "portrait_changes", "nuclear_strikes", "building_bombing", "combat_engagement_refreshes", "player_commands", "equipment_destruction"] {
+        assert unwanted(family, all, .Map) is .None && unwanted(family, all, .Full) is .None && (family == "politics_changes" || !is_unheard(family, .Map))
+    }
+}
+
+test "a family whose events nobody plays is known to be so, and no other" {
+    // Tests run side by side, so this one takes families that no other test asks about: one of the first 64, and the last of all.
+    provide { collector.slots.Native } {
+        let last: collector.timing.Family = .WorldLifetime
+        for family in [collector.timing.Family.Batches, last] {
+            assert is_played(family)
+            leave_unheard(std.arena.Ordinal.index(family))
+            assert !is_played(family) && is_played(.Hours)
+        }
+        assert word_of(63) == .FamiliesUnheard && word_of(64) == .FamiliesUnheardBehind
+    }
+}
+
+test "why a family is missing is the cause of its own entry" {
+    let refusals = [Refusal { family: "a", site: "", stage: "", cause: "first", refusal: "" }, Refusal { family: "ab", site: "", stage: "", cause: "second", refusal: "" }]
+    assert cause_of(refusals, "a") == "first" && cause_of(refusals, "ab") == "second"
+    assert cause_of(refusals, "b") == "its hooks aren't there" && cause_of([], "a") == "its hooks aren't there"
+}
+
+test "an event belongs to the family of the hook that told it" {
+    let told = Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.Hourly).to_u32(), thread: 0, fields: [0; 6], world: 1 }
+    assert told.is_of([.Hours]) && told.is_of([.Batches, .Hours]) && !told.is_of([.Batches]) && !told.is_of([])
+    let other = Event { hook: std.arena.Ordinal.index<collector.timing.Hook>(.Batch).to_u32(), ..told }
+    assert other.is_of([.Batches]) && !other.is_of([.Hours])
+}

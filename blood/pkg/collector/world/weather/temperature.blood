@@ -1,0 +1,75 @@
+/// The pass of temperatures (Rust: `weather/temperature.rs`). The recording holds the temperatures of all provinces as they were when the pass began, and for each hour since then the seed by which the game moved some of them on. So
+/// the viewer can work every hour out, as long as the game did nothing but its update. That is proved here for each hour, and where it can't be, a new pass begins.
+namespace collector.world.weather
+
+/// Six keyframes of the recording: a reader that jumps to an hour works out half a year at most.
+priv const LONGEST: i64 = 6 * 720
+
+/// Where the update of the provinces stands, how many it takes in an hour, the seed of the last one, and the two flags that hold it still.
+@derive(Copy, Eq)
+struct Words { cursor: i32, window: i32, seed: u32, gates: Option<[u8; 2]> }
+/// Whether the update goes on. Not when nobody could read the flags.
+fn Words.goes_on(words: Words) -> bool {
+    let .Some(gates) = words.gates else { return false }
+    gates == [0u8, 0]
+}
+
+struct Passes {
+    /// The hour before, and what was read in it. `.None` while there is no pass.
+    priv before: Option<(i32, Words)>
+    /// The hour in which the pass began, where the update stood in it, and by which seed the game had come there, if that was proved.
+    priv from: i32
+    priv cursor: i32
+    priv seed: Option<u32>
+    /// The seed of every hour since then. An hour in which the weather was held still has none.
+    priv hours: Vec<Option<u32>>
+    /// The sum over the temperatures of the last hour.
+    priv witness: u64
+    /// All provinces as they were when the pass began.
+    anchor: Vec<record.tables.domains.weather.temperature.State>
+}
+fn Passes.new() -> Passes { Passes { before: .None, from: 0, cursor: 0, seed: .None, hours: [], witness: 0, anchor: [] } }
+fn Passes.forget(mut passes: Passes) { passes = Passes.new() }
+fn Passes.is_on(passes: Passes) -> bool { passes.before.is_some() }
+/// The pass as province 0 tells it.
+fn Passes.told(passes: Passes) -> record.tables.domains.weather.TemperaturePass {
+    record.tables.domains.weather.TemperaturePass { anchor: passes.from, cursor: passes.cursor, anchor_seed: passes.seed, hours: passes.hours.clone(), witness: .Some(passes.witness) }
+}
+
+fn state_of(row: engine.world.WeatherManagerProvinceWeatherRow) -> record.tables.domains.weather.temperature.State {
+    record.tables.domains.weather.temperature.State { temperature: row.temperature, drift: row.drift, staged: row.staged_temperature, working: row.working_drift }
+}
+
+/// The provinces whose temperature this hour may have moved if the game did nothing but its update. `.None` when it certainly did something else.
+fn Passes.moved(passes: Passes, hour: i32, words: Words) -> Option<Run> {
+    let (last, before) = passes.before?
+    if last == std.i32.MAX || last + 1 != hour || before.window != words.window || words.gates.is_none() { return .None }
+    let count = passes.anchor.len()
+    if !words.goes_on() {
+        if words.cursor != before.cursor || words.seed != before.seed { return .None }
+        return .Some(Run.of_none(count.to_u32()))
+    }
+    let (span, next) = record.tables.domains.weather.temperature.window_span(before.cursor, words.window, count.to_i32()) catch { game.Refused { .. } => return .None }
+    if next != words.cursor || count == 0 { return .None }
+    if span <= 0 { return .Some(Run.of_none(count.to_u32())) }
+    .Some(Run { first: before.cursor.to_u32(), length: span.to_u32(), count: count.to_u32() })
+}
+
+/// An hour more. `is_proved`: no temperature differs from the hour before but those that `moved` named. Answers whether a new pass has begun, so that every province is to be told.
+fn Passes.go_on(mut passes: Passes, hour: i32, words: Words, is_proved: bool, rows: [engine.world.WeatherManagerProvinceWeatherRow]) -> bool {
+    let seed: Option<u32> = if is_proved && words.goes_on() { .Some(words.seed) } else { .None }
+    let begins = !is_proved || !passes.is_on() || hour.to_i64() - passes.from.to_i64() >= LONGEST
+    if begins {
+        passes.from = hour
+        passes.cursor = words.cursor
+        passes.seed = seed
+        passes.hours.clear()
+        passes.anchor = [state_of(row) for row in rows]
+    } else {
+        passes.hours.push(seed)
+    }
+    let temperatures: Vec<i64> = [row.temperature for row in rows]
+    passes.witness = record.tables.domains.weather.temperature.witness(temperatures)
+    passes.before = .Some((hour, words))
+    begins
+}

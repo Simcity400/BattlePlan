@@ -1,0 +1,583 @@
+/// What is done while every other thread of the process stands still: swapping the bytes of all families of hooks at once,
+/// and looking whether anybody is still in our code. Between the first stop and the last start nothing here allocates or
+/// waits for a lock: a stopped thread may hold it.
+///
+/// **How long the game stands** hangs on how many threads have to say where they are. Windows tells that only of a thread that
+/// got a processor since it was stopped, so each one asked costs two changes of thread. A graphics driver keeps dozens of
+/// threads at the lowest priority: on a full computer such a thread waits seconds for its turn, and the whole game with it.
+/// Three things keep the stop short:
+/// - **All families change in one stop.** Everything is built and every page is open before.
+/// - **Who sleeps isn't asked** (`falls_asleep`, `still_sleeps`). A thread that waits in a system call since before the stop
+///   stands in Windows' code and not in ours or the game's. Windows' scheduler tells it without the thread's help. Who was seen
+///   asleep stays known from try to try, also when our own stop has woken him in between and he waits for his turn since.
+/// - **Who is asked is raised** above everybody else, and so are we. That fails without a word where a job limits the class of
+///   its processes: SetThreadPriority then says yes and does nothing. There one that is still in the queue when we want to ask it is
+///   not waited for. The stop ends at once, and one of the next finds it asleep.
+///
+/// **The game never stands longer than two ticks of Windows' clock,** some 31 ms (`stand.c`), plus the time until the watching
+/// thread has its turn, which made it 47 to 50 ms on a full computer. Two ticks are how long one thread may run before the next
+/// one gets the processor. A raised thread waits for nobody's turn, so a stop that takes longer shows that somebody does, and
+/// nobody can say how long. Then the watching thread starts everybody again, whatever we are waiting for, and nothing is
+/// changed: writing begins only after `may_change`, and once it has begun nobody is let go.
+namespace collector.hook
+
+/// A thread of the game, as the tries of one change get to know it.
+@repr(C)
+@derive(Copy)
+pub struct Thread {
+    handle: u64
+    /// Where it stands, once asked. 0 for one that sleeps in a system call or has ended.
+    ip: u64
+    /// How long it had run, and how often it had got a processor, when it was last seen asleep.
+    cycles: u64
+    switches: u32
+    id: u32
+    sleeps: bool
+    /// It is held, and may stand anywhere.
+    is_asked: bool
+    /// It couldn't be raised, so it answers when its turn comes.
+    is_slow: bool
+}
+
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Purpose { Restore, Publish, Look }
+
+/// Hooks that change together or not at all: those from `first` up to `end`.
+@repr(C)
+@derive(Copy)
+pub struct Group {
+    pub first: u64
+    pub end: u64
+    /// While it can't be published, those behind it have to wait.
+    pub leads: bool
+    was_written: bool
+    /// What became of it. Only groups that are `Busy` are tried.
+    pub outcome: Outcome
+}
+pub fn Group.of(first: u64, end: u64, leads: bool) -> Group { Group { first, end, leads, was_written: false, outcome: .Busy } }
+
+/// Addresses from `begin` up to `end`.
+@repr(C)
+@derive(Copy)
+pub struct Stretch {
+    pub begin: u64
+    pub end: u64
+}
+
+/// One attempt, shared with the C guard that starts the threads again should Blood trap.
+@repr(C)
+@derive(Copy)
+pub struct Round {
+    purpose: Purpose
+    windows_error: u32
+    /// How many entries of the thread table are in use.
+    threads: u64
+}
+
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Outcome {
+    /// A thread is where the change would hurt it. Nothing changed; try again.
+    Busy
+    Done
+    /// The thread table was too small. Nothing changed.
+    NoRoom
+    /// The site holds bytes nobody expected. Nothing changed.
+    ForeignBytes
+    /// Windows refused something. Nothing changed, unless it was a page that wouldn't close again.
+    Failed
+    /// The change couldn't be made visible to every core, so the old bytes are back.
+    RolledBack
+    Trapped
+    /// The threads didn't say in time where they stand, so the game goes on. Nothing changed; try again later.
+    TooLong
+}
+
+priv const THREAD_ACCESS: u32 = 0x100c0a
+priv const TIME_CRITICAL: i32 = 15
+priv const ACCESS_DENIED: u32 = 5
+priv const NO_MORE_THREADS: i32 = -2147483622
+priv const CONTROL_REGISTERS: u64 = 0x100001
+priv const FLAGS_WORD: u64 = 6
+priv const RIP_WORD: u64 = 31
+
+/// What Windows' scheduler knows of a thread: SYSTEM_THREAD_INFORMATION.
+@repr(C)
+priv struct Scheduled {
+    kernel_time: u64 = 0
+    user_time: u64 = 0
+    created: u64 = 0
+    wait_time: u64 = 0
+    start: u64 = 0
+    process: u64 = 0
+    id: u64 = 0
+    priority: i32 = 0
+    base_priority: i32 = 0
+    switches: u32 = 0
+    state: u32 = 0
+    reason: u32 = 0
+}
+priv const SCHEDULED: i32 = 40
+priv const RUNS: u32 = 2
+priv const WAITS: u32 = 5
+
+@derive(Copy, Eq)
+priv enum Search { NoneNew, Found, NoRoom, Failed, Late }
+
+priv const NOBODY: Thread = Thread { handle: 0, ip: 0, cycles: 0, switches: 0, id: 0, sleeps: false, is_asked: false, is_slow: false }
+
+priv fn is_known(threads: [Thread], id: u32) -> bool {
+    for t in threads { if t.id == id { return true } }
+    false
+}
+
+/// Walks this process's own threads and adds those the table doesn't have yet. Each step needs the
+/// handle of the one before, so a known thread's handle is closed one step late.
+priv fn find_threads(mut threads: [Thread], mut round: Round) -> Search needs { Windows, Stand } {
+    let known = round.threads
+    let own = Windows.thread_id()
+    let at: u64 = 0
+    let spare = false
+    loop {
+        let next: u64 = 0
+        let status = Windows.next_thread(CURRENT_PROCESS, at, THREAD_ACCESS, 0, 0, mut next)
+        if spare { let _ = Windows.close(at) }
+        if status == NO_MORE_THREADS { break }
+        if status < 0 {
+            round.windows_error = status.to_u32()
+            return .Failed
+        }
+        at = next
+        let id = Windows.id_of(next)
+        spare = id == own || id == Stand.watcher() || is_known(threads[..known], id)
+        if spare { continue }
+        if round.threads == threads.len() {
+            let _ = Windows.close(next)
+            return .NoRoom
+        }
+        threads[round.threads] = Thread { handle: next, id, ..NOBODY }
+        round.threads += 1
+    }
+    if round.threads == known { .NoneNew } else { .Found }
+}
+
+priv fn has_ended(t: Thread) -> bool needs { Windows } { Windows.wait(t.handle, 0) == 0 }
+
+/// The waits that a thread asks for itself, by a system call: to be left alone for a while, for an object, for a message, for
+/// work, for a call to another process, or for another thread to wake it. Not among them is what holds a thread up wherever it
+/// runs, such as a page that has to be read first.
+priv fn is_asked_for(reason: u32) -> bool {
+    match reason {
+        4 | 6 | 13 | 15 | 16 | 17 | 37 => true
+        _ => false
+    }
+}
+
+/// What the scheduler says of a thread, and how long it has run. False when Windows doesn't tell.
+priv fn ask_scheduler(t: Thread, mut known: Scheduled, mut cycles: u64) -> bool needs { Windows } {
+    Windows.scheduled(t.handle, SCHEDULED, mut known, std.mem.size_of<Scheduled>().to_u32(), 0) >= 0 && known.id == t.id.to_u64() && Windows.cycles(t.handle, mut cycles) != 0
+}
+
+/// Looks whether a thread sleeps in a system call, while the game runs. One that hasn't run since it was last seen asleep
+/// sleeps still, though it may be waiting for its turn after a stop of ours.
+priv fn falls_asleep(mut t: Thread) needs { Windows } {
+    if t.sleeps && still_sleeps(t) { return }
+    let known = Scheduled {}
+    let cycles: u64 = 0
+    let tells = ask_scheduler(t, mut known, mut cycles)
+    t.sleeps = tells && known.state == WAITS && is_asked_for(known.reason)
+    t.switches = known.switches
+    t.cycles = cycles
+}
+
+/// Whether a thread that was seen asleep hasn't run since. Once it is held it can't leave its system call any more, not even
+/// when it gets a processor. A thread that woke without giving its processor up has no new switch yet, but it runs, or it has
+/// used cycles.
+priv fn still_sleeps(t: Thread) -> bool needs { Windows } {
+    let known = Scheduled {}
+    let cycles: u64 = 0
+    t.sleeps && ask_scheduler(t, mut known, mut cycles) && known.state != RUNS && known.switches == t.switches && cycles == t.cycles
+}
+
+/// For whoever looks at one thread while the game runs: the thread, if it sleeps in a system call now. `sleeps_on` says later whether it
+/// hasn't run since.
+pub fn find_sleeper(handle: u64, id: u32) -> Option<Thread> needs { Windows } {
+    let t = Thread { handle, id, ..NOBODY }
+    falls_asleep(mut t)
+    if t.sleeps { .Some(t) } else { .None }
+}
+pub fn sleeps_on(t: Thread) -> bool needs { Windows } { still_sleeps(t) }
+
+/// Stops a thread, unless it is ending. One that may stand anywhere is raised, so that it says where at once.
+priv fn hold(mut t: Thread, mut round: Round) -> bool needs { Windows, Stand } {
+    t.ip = 0
+    t.is_asked = false
+    if has_ended(t) { return true }
+    let error: u32 = 0
+    if Stand.hold(t.handle, mut error) == 0 {
+        round.windows_error = error
+        return error == ACCESS_DENIED || has_ended(t)
+    }
+    t.is_asked = !still_sleeps(t)
+    t.is_slow = t.is_asked && Stand.hurry(t.handle) == 0
+    true
+}
+
+/// Whether a held thread has stopped, or does so as soon as it can. False while it waits for a processor.
+priv fn is_out_of_queue(t: Thread) -> bool needs { Windows } {
+    let known = Scheduled {}
+    let cycles: u64 = 0
+    !ask_scheduler(t, mut known, mut cycles) || known.state == WAITS || known.state == RUNS
+}
+
+/// Waits until a held thread really stands still, and notes where.
+priv fn locate(mut t: Thread, mut round: Round, mut context: Context) -> bool needs { Windows } {
+    if !t.is_asked { return true }
+    context.words[FLAGS_WORD] = CONTROL_REGISTERS
+    if Windows.context(t.handle, mut context) == 0 {
+        round.windows_error = Windows.last_error()
+        return has_ended(t)
+    }
+    t.ip = context.words[RIP_WORD]
+    true
+}
+
+/// Stops every other thread, including those started while it works.
+priv fn hold_everyone(mut threads: [Thread], mut round: Round) -> Search needs { Windows, Stand } {
+    let context = Context { words: [0; 154] }
+    let still: u64 = 0
+    loop {
+        for i in still..round.threads {
+            if !hold(mut threads[i], mut round) { return .Failed }
+            if Stand.is_late() != 0 { return .Late }
+        }
+        for i in still..round.threads {
+            if threads[i].is_slow && !is_out_of_queue(threads[i]) {
+                Stand.give_up()
+                return .Late
+            }
+            if !locate(mut threads[i], mut round, mut context) { return .Failed }
+            if Stand.is_late() != 0 { return .Late }
+        }
+        still = round.threads
+        let found = find_threads(mut threads, mut round)
+        if found != .Found { return found }
+    }
+}
+
+priv fn anyone_in(threads: [Thread], begin: u64, end: u64) -> bool {
+    for t in threads { if t.ip >= begin && t.ip < end { return true } }
+    false
+}
+
+/// `code` is in order.
+pub fn is_in(code: [Stretch], at: u64) -> bool {
+    let low: u64 = 0
+    let high = code.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if code[middle].begin <= at { low = middle + 1 } else { high = middle }
+    }
+    low > 0 && at < code[low - 1].end
+}
+
+/// Whether a thread stands on the site or, for a counted hook, anywhere between entry and return. The site of an indirect
+/// call is one byte longer than our call, so whoever is in that comes back into the middle of the game's own instruction
+/// once it stands there again: such a site stays as it is while a call through it is under way.
+priv fn is_busy(h: Hook, threads: [Thread]) -> bool needs { std.Unsafe, Passages } {
+    if anyone_in(threads, h.site, h.site + h.checked) { return true }
+    if h.counter == 0 && (h.kind != .IndirectCall || !h.published) { return false }
+    if h.counter == 0 && Passages.inside(h.owner) != 0 { return true }
+    h.counter != 0 && std.ffi.Ptr.from_raw<u64>(h.counter).read() != 0
+        || anyone_in(threads, h.page, h.page + PAGE_BYTES)
+        || anyone_in(threads, h.stub, h.stub_end)
+}
+
+priv fn holds(h: Hook, published: bool) -> bool needs { std.Unsafe } {
+    let live = std.ffi.Ptr.from_raw<u8>(h.site)
+    for i in 0..h.checked {
+        let expected = if published && i < h.changed { h.patch[i] } else { h.original[i] }
+        if live.read_at(i) != expected { return false }
+    }
+    true
+}
+
+/// Whether a hook has to be written, or written again, to be `published` for certain.
+priv fn changes(h: Hook, published: bool) -> bool { h.published != published || h.unproved }
+
+priv fn swap(mut h: Hook, publish: bool) needs { std.Unsafe } {
+    let bytes = if publish { h.patch } else { h.original }
+    write_bytes(h.site, bytes[..h.changed])
+    h.published = publish
+    h.unproved = true
+}
+
+/// Looks again, after every core was made to see the sites as they are now.
+priv fn prove(mut hooks: [Hook]) -> bool needs { std.Unsafe } {
+    for h in mut hooks { h.unproved = !holds(h, h.published) }
+    for h in hooks { if h.unproved { return false } }
+    true
+}
+
+/// Writes one family, or leaves it as it is.
+priv fn swap_group(mut hooks: [Hook], threads: [Thread], publish: bool) -> Outcome needs { Passages, std.Unsafe } {
+    for h in hooks { if changes(h, publish) && is_busy(h, threads) { return .Busy } }
+    for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }
+    for h in mut hooks {
+        h.was_published = h.published
+        if changes(h, publish) { swap(mut h, publish) }
+    }
+    .Done
+}
+
+priv fn undo(mut hooks: [Hook]) needs { std.Unsafe } {
+    for h in mut hooks { if changes(h, h.was_published) { swap(mut h, h.was_published) } }
+}
+
+/// Writes every family that can be written, then makes sure of all of them at once. A family whose bytes aren't certain gets the
+/// old ones back.
+priv fn swap_all(mut hooks: [Hook], mut groups: [Group], threads: [Thread], mut round: Round) needs { Windows, Passages, std.Unsafe } {
+    let is_written = false
+    for g in mut groups {
+        if g.outcome != .Busy { continue }
+        g.outcome = swap_group(mut hooks[g.first..g.end], threads, round.purpose == .Publish)
+        g.was_written = g.outcome == .Done
+        is_written = is_written || g.was_written
+        if !g.was_written && g.leads && round.purpose == .Publish { break }
+    }
+    if !is_written { return }
+    let is_flushed = Windows.flush(CURRENT_PROCESS, 0, 0) != 0
+    if !is_flushed { round.windows_error = Windows.last_error() }
+    let is_undone = false
+    for g in mut groups {
+        if !g.was_written || is_flushed && prove(mut hooks[g.first..g.end]) { continue }
+        undo(mut hooks[g.first..g.end])
+        g.outcome = .RolledBack
+        is_undone = true
+    }
+    if !is_undone || Windows.flush(CURRENT_PROCESS, 0, 0) == 0 { return }
+    for g in groups { if g.was_written && g.outcome == .RolledBack { let _ = prove(mut hooks[g.first..g.end]) } }
+}
+
+/// The game stands still through these, and C knows at every moment whom it has to start again.
+pub extern service Stand {
+    /// Stops a thread, and remembers it. 0 when Windows refuses.
+    priv fn hold(thread: u64, mut error: u32) -> u32 = "hooks_hold";
+    /// Raises the thread that was held last. 0 when that did nothing.
+    priv fn hurry(thread: u64) -> u32 = "hooks_hurry";
+    /// Whether the time was over and everybody runs again.
+    priv fn is_late() -> u32 = "hooks_is_late";
+    /// Ends the stop unfinished, as if the time were over.
+    priv fn give_up() = "hooks_give_up";
+    /// Asks for leave to change something. Once it is given, nobody is let go before we are done. 0 when it is too late.
+    priv fn may_change() -> u32 = "hooks_may_change";
+    /// The thread that watches the time. It isn't held.
+    priv fn watcher() -> u32 = "hooks_watcher";
+}
+
+pub extern service Passages {
+    /// Whether a hooked call is under way or a thread waits at the gate.
+    priv fn occupied() -> u32 = "core_occupied";
+    /// Whether a call through one of this owner's hooks is under way and will come back.
+    priv fn inside(owner: u64) -> u32 = "core_family_inside";
+}
+
+/// Whether every thread is out of the code in `ours` and out of every hook. A thread in a callback, or in a
+/// function of the game that a callback called, is counted; one that isn't counted yet, or no longer, stands
+/// in our code itself.
+priv fn look(ours: [Stretch], threads: [Thread]) -> Outcome needs { Passages } {
+    if Passages.occupied() != 0 { return .Busy }
+    for t in threads { if is_in(ours, t.ip) { return .Busy } }
+    .Done
+}
+
+/// The part that runs while the process stands still. The C guard calls it through the DLL's door, and starts the threads
+/// again, also if it traps. `code` is our own, to look around.
+@budget(max_heap_allocs: 0)
+pub fn act_held(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut threads: [Thread], mut round: Round) -> Outcome needs { Windows, Passages, Stand, std.Unsafe } {
+    for i in 0..round.threads { falls_asleep(mut threads[i]) }
+    let found = hold_everyone(mut threads, mut round)
+    match found {
+        .NoneNew => {
+            if Stand.may_change() == 0 { return .TooLong }
+            if round.purpose == .Look { return look(code, threads[..round.threads]) }
+            swap_all(mut hooks, mut groups, threads[..round.threads], mut round)
+            .Done
+        }
+        .Late => .TooLong
+        .NoRoom => .NoRoom
+        .Failed | .Found => .Failed
+    }
+}
+
+/// How often and how long the game stood still for us since `count_stops`, in microseconds.
+@repr(C)
+@derive(Copy)
+pub struct Stood {
+    pub stops: u64 = 0
+    /// Stops that took too long, so that the game was let go.
+    pub late: u64 = 0
+    pub last: u64 = 0
+    /// Of those that were finished, and of those that were let go.
+    pub longest: u64 = 0
+    pub longest_late: u64 = 0
+    pub total: u64 = 0
+}
+
+pub extern service Guard {
+    /// Calls `act_held`, and starts every held thread again, however that ends.
+    priv fn act(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut threads: [Thread], mut round: Round) -> Outcome = "hooks_guarded";
+    /// So many threads may be held at once. 0 without memory.
+    priv fn make_room(threads: u64) -> u32 = "hooks_make_room";
+    priv fn stood(mut out: Stood) = "hooks_stood";
+    priv fn count_anew() = "hooks_count_anew";
+}
+pub fn count_stops() needs { Machinery } { Guard.count_anew() }
+pub fn time_stood() -> Stood needs { Machinery } {
+    let stood = Stood {}
+    Guard.stood(mut stood)
+    stood
+}
+
+/// What a page was before we opened it. When it is open already, another of our sites on it knows.
+priv fn was_before(hooks: [Hook], site: u64, before: u32) -> u32 {
+    if before != EXECUTE_READ_WRITE && before != EXECUTE_WRITE_COPY { return before }
+    for h in hooks { if h.protection != 0 && h.site / PAGE_BYTES == site / PAGE_BYTES { return h.protection } }
+    before
+}
+
+/// Makes the sites of one family writable. Answers how many it opened.
+priv fn open_sites(mut hooks: [Hook], g: Group) -> u64 needs { Windows } {
+    for i in g.first..g.end {
+        let before: u32 = 0
+        if Windows.protect(hooks[i].site, hooks[i].checked, EXECUTE_READ_WRITE, mut before) == 0 { return i - g.first }
+        // One that we couldn't close the last time is open on our account: it owes still what it was before that.
+        if hooks[i].protection == 0 { hooks[i].protection = was_before(hooks, hooks[i].site, before) }
+    }
+    g.end - g.first
+}
+
+priv fn close_sites(mut hooks: [Hook]) -> bool needs { Windows } {
+    let closed = true
+    for h in mut hooks {
+        let ignored: u32 = 0
+        if Windows.protect(h.site, h.checked, h.protection, mut ignored) != 0 { h.protection = 0 } else { closed = false }
+    }
+    closed
+}
+
+/// The threads of the game. Whoever tries a change again keeps this, for it knows who sleeps.
+pub struct Crowd {
+    threads: Vec<Thread>
+    count: u64
+}
+pub fn Crowd.new() -> Crowd { Crowd { threads: Vec.filled(64, NOBODY), count: 0 } }
+
+priv fn Crowd.double(mut c: Crowd) {
+    let more = Vec.filled(c.threads.len() * 2, NOBODY)
+    for i in 0..c.count { more[i] = c.threads[i] }
+    c.threads = move more
+}
+
+/// Forgets the threads that have ended, so that a new one with the same number isn't taken for one of them.
+priv fn Crowd.drop_ended(mut c: Crowd) needs { Windows } {
+    let kept: u64 = 0
+    for i in 0..c.count {
+        let t = c.threads[i]
+        if has_ended(t) {
+            let _ = Windows.close(t.handle)
+            continue
+        }
+        c.threads[kept] = t
+        kept += 1
+    }
+    c.count = kept
+}
+
+/// Finds everybody, while the game runs. Half of the table is spare, for those that start meanwhile.
+priv fn Crowd.gather(mut c: Crowd, mut round: Round) -> bool needs { Windows, Stand, Guard } {
+    c.drop_ended()
+    round.threads = c.count
+    loop {
+        let found = find_threads(mut c.threads, mut round)
+        c.count = round.threads
+        if found == .Failed { return false }
+        if found != .NoRoom && c.count * 2 <= c.threads.len() { break }
+        c.double()
+    }
+    if Guard.make_room(c.threads.len()) != 0 { return true }
+    round.windows_error = Windows.last_error()
+    false
+}
+/// One of this crowd that sleeps since it was last looked at. A stop of ours wakes everybody, and on a full computer it takes a while until
+/// all have had their turn and sleep again: whoever looks at them right after it knows them by this.
+pub fn Crowd.sleeper(c: Crowd, id: u32) -> Option<Thread> needs { Windows } {
+    for i in 0..c.count { if c.threads[i].id == id && still_sleeps(c.threads[i]) { return .Some(c.threads[i]) } }
+    .None
+}
+pub fn Crowd.leave(mut c: Crowd) needs { Machinery } {
+    for i in 0..c.count { let _ = Windows.close(c.threads[i].handle) }
+    c.count = 0
+}
+
+/// One attempt. While the process stands still on our account, no other program should get our core.
+priv fn act(mut hooks: [Hook], mut groups: [Group], code: [Stretch], mut crowd: Crowd, mut round: Round) -> Outcome needs { Machinery } {
+    loop {
+        if !crowd.gather(mut round) { return .Failed }
+        let priority = Windows.priority(CURRENT_THREAD)
+        let _ = Windows.set_priority(CURRENT_THREAD, TIME_CRITICAL)
+        let outcome = Guard.act(mut hooks, mut groups, code, mut crowd.threads, mut round)
+        let _ = Windows.set_priority(CURRENT_THREAD, priority)
+        crowd.count = round.threads
+        if outcome != .NoRoom { return outcome }
+        crowd.double()
+    }
+}
+
+/// `Done` when no thread can be in our code, on whatever way.
+pub fn look_around(move ours: Vec<Stretch>, mut crowd: Crowd) -> Outcome needs { Machinery } {
+    let none: Vec<Hook> = []
+    let nothing: Vec<Group> = []
+    let round = Round { purpose: .Look, windows_error: 0, threads: 0 }
+    ours.sort_by { a, b => a.begin.cmp(b.begin) }
+    act(mut none, mut nothing, ours, mut crowd, mut round)
+}
+
+/// Publishes or restores every group that is `Busy`, all of them in one stop, and says what became of each.
+pub fn swap_groups(mut hooks: [Hook], mut groups: [Group], publish: bool, mut crowd: Crowd) needs { Machinery } {
+    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: 0, threads: 0 }
+    swap_in(mut hooks, mut groups, mut crowd, mut round)
+}
+priv fn swap_in(mut hooks: [Hook], mut groups: [Group], mut crowd: Crowd, mut round: Round) needs { Machinery } {
+    let publish = round.purpose == .Publish
+    let opened: Vec<u64> = []
+    let refused: Vec<Group> = []
+    for i in 0..groups.len() {
+        groups[i].was_written = false
+        let g = groups[i]
+        if g.outcome != .Busy { continue }
+        if !hooks[g.first..g.end].any({ h => changes(h, publish) }) {
+            groups[i].outcome = .Done
+            continue
+        }
+        let count = open_sites(mut hooks, g)
+        if count == g.end - g.first {
+            opened.push(i)
+            continue
+        }
+        round.windows_error = Windows.last_error()
+        refused.push(Group.of(g.first, g.first + count, false))
+        groups[i].outcome = .Failed
+    }
+    if !opened.is_empty() {
+        let outcome = act(mut hooks, mut groups, [], mut crowd, mut round)
+        if outcome != .Done { for i in opened { groups[i].outcome = outcome } }
+    }
+    // Only now, when all is written: a page may hold sites of several families, and the first one that closes it closes it for all.
+    for g in refused { let _ = close_sites(mut hooks[g.first..g.end]) }
+    for i in opened {
+        let g = groups[i]
+        if !close_sites(mut hooks[g.first..g.end]) { groups[i].outcome = .Failed }
+    }
+}

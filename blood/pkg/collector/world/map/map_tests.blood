@@ -1,0 +1,234 @@
+namespace collector.world.map
+
+priv fn at_hour(hour: i32) -> collector.projection.At { collector.projection.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced: false } }
+priv fn stretch() -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, 0) }
+
+/// Country 1 and a player in it, who goes by `name` and whose account is called `account`.
+priv fn played(name: str, account: str) -> collector.world.Made {
+    let (made, _) = collector.world.Made.with_countries(1, 0x40)
+    let roster = made.alloc(engine.equipment.Human.STRIDE)
+    made.put_list(collector.world.GAME + engine.world.GameState.PLAYER_RECORDS.offset, roster, 1)
+    made.put_table(roster, engine.equipment.Human.VTABLE_RVA)
+    made.put_32(roster + engine.equipment.Human.PLAYER_KEY.offset, 42)
+    made.put_32(roster + engine.equipment.Human.COUNTRY_TAG.offset, 1)
+    made.put_8(roster + engine.politics.Human.FLAGS.offset, 3)
+    made.put_text(roster + engine.equipment.Human.NAME.offset, std.bytes.of_str(name))
+    made.put_text(roster + engine.equipment.Human.PLATFORM_USER.offset, std.bytes.of_str(account))
+    let counts = made.alloc(2)
+    made.put_8(counts + 1, 7)
+    made.put_list(collector.world.GAME + engine.world.GameState.HUMAN_STATUS.offset, counts, 2)
+    made
+}
+priv fn play(mut players: Players, made: collector.world.Made, hour: i32) -> PlayerTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        players.read(at_hour(hour), mut times)
+        players.tell(stretch(), mut times)
+    }
+}
+priv fn player(name: str) -> record.tables.domains.world.PlayerRow {
+    record.tables.domains.world.PlayerRow { id: 42, country: 1, flags: 3, user: record.rows.RetiredText { value: .None }, name: std.bytes.of_str(name).clone(), ordinal: .Value(0) }
+}
+
+test "a player's own name is told, and one taken from the account neither told nor kept" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let players = Players.new()
+        let first = play(mut players, played("c", "ab"), 1)
+        assert first.players == .Whole([player("c")])
+        assert first.controllers == .Whole([record.tables.domains.world.HumanControllerRow { country: 1, count: 7 }])
+        let second = play(mut players, played("acct", "acct"), 2)
+        assert second.players == .Changed { on: 1, rows: [player("")], gone: [], kept: [] } && second.controllers == .Same { on: 1 }
+        assert players.names.is_empty()
+        let lost = play(mut players, collector.world.Made.new(0x10), 3)
+        assert lost.players is .Unavailable(_) && lost.controllers is .Unavailable(_)
+        assert play(mut players, played("c", "ab"), 4).players is .Whole(_)
+    }
+}
+
+priv fn tell_combats(mut combats: Combats, hour: i32) -> CombatTables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    combats.hour = hour
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { combats.tell(stretch(), mut times) }
+}
+/// A battle on land and one at sea, with the game's largest numbers.
+priv fn fought() -> Combats {
+    let combats = Combats.new()
+    combats.battles = [engine.army.LandCombatRow { id: std.u64.MAX, province: std.u32.MAX, duration: std.i32.MIN, day: -1, attacker_start: 0, attacker_len: 2, defender_start: 2, defender_len: 1 }]
+    combats.members = [std.u64.MAX, 0x1_0000_0002, std.u64.MAX]
+    combats.classes = [0, 13, 1]
+    combats.battles_went = .Rows(1)
+    combats.naval = [engine.ship.NavalCombatRow { id: std.u64.MAX, province: 9, attacker_positioning: std.i64.MIN, defender_positioning: std.i64.MAX, attacker_anti_air: 3, defender_anti_air: 4, registry_ordinal: 5 }]
+    combats.ships = [member(1, 7), member(0, 7)]
+    combats.naval_went = engine.ship.NavalCombatCapture { combats: .Rows(1), participants: .Rows(2) }
+    combats
+}
+priv fn member(side: u8, slot: u32) -> engine.ship.NavalCombatantRow { engine.ship.NavalCombatantRow { combat: std.u64.MAX, side, battle_slot: slot, ship: 0, owner: 6, state: 8 } }
+priv fn participant(side: u8, slot: u32) -> record.tables.domains.naval.NavalCombatParticipantRow { record.tables.domains.naval.NavalCombatParticipantRow { combat: std.u64.MAX, side, battle_slot: slot, ship: 0, owner: 6, state: 8 } }
+
+test "battles keep both sides in the game's order, and only one that differs is told again" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let combats = fought()
+        let first = tell_combats(mut combats, 1)
+        let battle = record.tables.domains.land.LandCombatRow { id: std.u64.MAX, province: std.u32.MAX, duration: std.i32.MIN, day: -1, attackers: [std.u64.MAX, 0x1_0000_0002], defenders: [std.u64.MAX], attacker_classes: [0, 13], defender_classes: [1] }
+        assert first.land == .Whole([battle.clone()])
+        assert first.naval == .Whole([record.tables.domains.naval.NavalCombatRow { id: std.u64.MAX, province: 9, attacker_positioning: std.i64.MIN, defender_positioning: std.i64.MAX, attacker_anti_air: 3, defender_anti_air: 4, registry_ordinal: 5 }])
+        assert first.participants == .Whole([participant(0, 7), participant(1, 7)])
+        // Another class of the same member.
+        combats.classes[1] = 14
+        combats.ships = [member(0, 7)]
+        combats.naval_went.participants = .Rows(1)
+        let second = tell_combats(mut combats, 2)
+        battle.attacker_classes = [0, 14]
+        assert second.land == .Changed { on: 1, rows: [battle], gone: [], kept: [] } && second.naval == .Same { on: 1 }
+        assert second.participants == .Changed { on: 1, rows: [], gone: [record.rows.Row.key(participant(1, 7))], kept: [] }
+    }
+}
+
+test "a side that names somebody twice and a third side refuse their table alone" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let combats = fought()
+        combats.members[1] = std.u64.MAX
+        combats.ships.push(member(2, 1))
+        let told = tell_combats(mut combats, 1)
+        assert told.land == .Unavailable(TWICE) && told.participants == .Unavailable(ODD_SIDE) && told.naval is .Whole(_)
+        combats.members[1] = 5
+        combats.ships = [member(0, 7), member(0, 7)]
+        let next = tell_combats(mut combats, 2)
+        assert next.land is .Whole(_) && next.participants == .Unavailable("walker produced duplicate engine ids")
+        combats.battles_went = .Unavailable("combat registry unreadable or invalid")
+        assert tell_combats(mut combats, 3).land == .Unavailable("combat registry unreadable or invalid")
+    }
+}
+
+test "what a build withholds counts for the table that was being read" {
+    let site = engine.ship.Ship.VTABLE_RVA
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(site) }) } {
+        let withheld = collector.memory.Withheld.nothing()
+        let phases = Phases.new([FLEETS, TASK_FORCES, SHIPS])
+        let _ = phases.turn(1)
+        let _ = phases.turn(2)
+        let _ = exe.sites.at(site)
+        let _ = phases.turn(0)
+        phases.note(mut withheld)
+        let told = withheld.told()
+        assert told.len() == 1 && told[0].0 == SHIPS
+    }
+}
+
+priv fn tell_forces(mut forces: Forces, hour: i32) -> ForceTables needs { collector.slots.Native, collector.memory.Keeping, std.sys.Clock } {
+    forces.hour = hour
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { forces.tell(stretch(), mut times) }
+}
+priv fn afloat() -> Forces {
+    let forces = Forces.new()
+    forces.fleets = [
+        engine.ship.FleetRow { id: 9, owner: 1, home_base: 7, leader: .None, name_start: 0, name_len: 5, name_known: true }
+        engine.ship.FleetRow { id: 4, owner: 2, home_base: 0, leader: .Some(0), name_start: 0, name_len: 0, name_known: false }
+    ]
+    forces.fleet_names = b"Fleet".to_vec()
+    forces.task_forces = [engine.ship.TaskForceRow { id: 5, fleet: 9, roster_owner: 1, logical_owner: 2, expeditionary_owner: 3, province: 8, mission: 6, route_count: -1, combat_references: std.i32.MIN }]
+    forces.ships = [engine.ship.ShipRow {
+        name: .Some(engine.memory.Span { start: 1, length: 4 }), naming: .Some(engine.ship.NamingOperands { kind: 1, order: -7, ordered: 0xfe, override_name: engine.memory.Span { start: 0, length: 3 }, programmatic: 0xab, equipment: .Some(70) })
+        id: 11, task_force: 5, strength: std.i64.MIN, organisation: std.i64.MAX, experience: -123_456_789_012_345, category: 2, sunk_convoys: 3, class_id: 4, acquired_manpower: .Some(100), required_manpower: .None
+    }]
+    forces.naming = engine.ship.FleetShipNaming { ship_names: b"xHood".to_vec(), ship_overrides: b"Raw".to_vec() }
+    forces.went = engine.ship.FleetCapture { fleets: .Rows(2), task_forces: .Rows(1), ships: .Rows(1) }
+    forces
+}
+
+test "ships keep their names and what names them, and less than a step of experience is no change" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let forces = afloat()
+        let first = tell_forces(mut forces, 1)
+        assert first.fleets == .Whole([
+            record.tables.domains.naval.FleetRow { id: 4, owner: 2, home_base: 0, name: .Value(.None), leader: .Value(.Some(0)) }
+            record.tables.domains.naval.FleetRow { id: 9, owner: 1, home_base: 7, name: .Value(.Some(b"Fleet".to_vec())), leader: .Value(.None) }
+        ])
+        assert first.task_forces == .Whole([record.tables.domains.naval.TaskForceRow { id: 5, fleet: 9, roster_owner: 1, logical_owner: 2, expeditionary_owner: 3, province: 8, mission: 6, route_count: -1, combat_references: std.i32.MIN }])
+        let ship = record.tables.domains.naval.ShipRow {
+            id: 11, task_force: 5, strength: std.i64.MIN, organisation: std.i64.MAX, experience: -123_456_789_012_000, category: 2, sunk_convoys: 3, class_id: 4
+            acquired_manpower: .Value(.Some(100)), required_manpower: .Value(.None), name: .Value(.Some(b"Hood".to_vec()))
+            naming: .Value(.Some(record.tables.domains.naval.ShipNamingOperands { kind: 1, order: -7, ordered: 0xfe, override_name: b"Raw".to_vec(), programmatic: 0xab, equipment: .Some(70) }))
+        }
+        assert first.ships == .Whole([ship.clone()])
+        forces.ships[0].experience = -123_456_789_012_999
+        assert tell_forces(mut forces, 2).ships == .Same { on: 1 }
+        // The override is another one of the same length, and the name can't be read any more.
+        forces.naming.ship_overrides[0] = 80
+        forces.ships[0].name = .None
+        ship.name = .Value(.None)
+        ship.naming = .Value(.Some(record.tables.domains.naval.ShipNamingOperands { kind: 1, order: -7, ordered: 0xfe, override_name: b"Paw".to_vec(), programmatic: 0xab, equipment: .Some(70) }))
+        assert tell_forces(mut forces, 3).ships == .Changed { on: 2, rows: [ship], gone: [], kept: [] }
+        forces.went.ships = .Unavailable("ship fields unreadable")
+        let last = tell_forces(mut forces, 4)
+        assert last.ships == .Unavailable("ship fields unreadable") && last.fleets == .Same { on: 3 } && last.task_forces == .Same { on: 3 }
+    }
+}
+
+test "without a game nobody is met, and all of battles and ships is refused" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let (combats, forces, times) = (fought(), afloat(), collector.timing.TableTimes.new())
+            let met: u64 = 0
+            assert combats.read(at_hour(2), mut times) { _battle => met += 1 } is .Unavailable(_)
+            let went = forces.read(at_hour(2), mut times)
+            assert went.fleets is .Unavailable(_) && went.task_forces is .Unavailable(_) && went.ships is .Unavailable(_) && forces.ships().is_empty() && forces.pointers().is_empty() && forces.met().is_empty() && forces.tasks().is_empty() && met == 0
+            let told = combats.tell(stretch(), mut times)
+            assert told.land is .Unavailable(_) && told.naval is .Unavailable(_) && told.participants is .Unavailable(_)
+        }
+    }
+}
+
+priv const DIVISION: engine.equipment.DivisionSource = engine.equipment.DivisionSource { pointer: 0x5000, division: 9 << 32 | 51, template: 0, country: 25 }
+priv fn seed() -> engine.army.DivisionSeed {
+    engine.army.DivisionSeed {
+        pointer: DIVISION.pointer, division: DIVISION.division, primary_vtable: .Some(engine.army.Army.VTABLE_RVA.at), secondary_vtable: .Some(engine.army.Army.SECONDARY_VTABLE_RVA.at)
+        handle: .Some(DIVISION.division), roster_owner: .Some(DIVISION.country), separate_counter: .Some(255), alternate_template: .Some(0)
+    }
+}
+priv fn show(census: engine.memory.Outcome, divisions: [engine.equipment.DivisionSource], seeds: [engine.army.DivisionSeed]) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let (icons, times) = (Icons.new(), collector.timing.TableTimes.new())
+        icons.read(at_hour(1), divisions, census, seeds, mut times)
+        icons.tell(stretch(), mut times)
+    }
+}
+
+test "counters stand on the walk over the divisions, and never make an empty table of a failed one" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let row = record.tables.domains.presentation.ArmyIconInputRow { division: DIVISION.division, separate_counter: 255, alternate_template: 0 }
+        assert show(.Rows(1), [DIVISION], [seed()]) == .Whole([row])
+        assert show(.Partial { rows: 1, unread: 3 }, [DIVISION], [seed()]) == .Partial { rows: [row], missing: 3 }
+        assert show(.Unavailable("division walk failed"), [DIVISION], [seed()]) == .Unavailable("division walk failed")
+        assert show(.Rows(1), [], []) == .Unavailable("army icon source count exceeds census")
+        assert show(.Rows(2), [DIVISION, DIVISION], [seed()]) == .Unavailable("army icon source seed absent")
+        assert show(.Rows(0), [], []) == .Whole([])
+        let failed = seed()
+        failed.separate_counter = .None
+        assert show(.Rows(2), [DIVISION, DIVISION], [failed]) == .Unavailable("army separate-counter byte unreadable")
+        // Without a seed the division is looked at in the game, which isn't there.
+        assert show(.Rows(1), [DIVISION], []) == .Unavailable("army icon source identity changed")
+    }
+}
+
+test "an order is told with its path and its targets, and one that points nowhere refuses the table" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (orders, times) = (ArmyOrders.new(), collector.timing.TableTimes.new())
+        let order = engine.equipment.OrderInstanceRow { owner_group: std.u64.MAX, instance: 3, country: 4, order_type: std.i32.MIN, active: 0xff, paradrop_target: 5, path_start: 0, path_len: 3, target_start: 3, target_len: 2 }
+        let geometry: Vec<u32> = [9, 2, 9, 0, std.u32.MAX]
+        let row = record.tables.domains.land.ArmyOrderRow { owner_group: std.u64.MAX, instance: 3, country: 4, order_type: std.i32.MIN, active: 0xff, paradrop_target: 5, path: [9, 2, 9], target_states: [0, std.u32.MAX] }
+        assert orders.tell(stretch(), at_hour(1), .Rows(1), [order], geometry, mut times) == .Whole([row.clone()])
+        assert orders.tell(stretch(), at_hour(2), .Rows(1), [order], geometry, mut times) == .Same { on: 1 }
+        geometry[1] = 3
+        row.path = [9, 3, 9]
+        assert orders.tell(stretch(), at_hour(3), .Rows(1), [order], geometry, mut times) == .Changed { on: 2, rows: [row], gone: [], kept: [] }
+        // What lies behind the rows that count isn't looked at.
+        let beyond = order
+        beyond.target_start = std.u64.MAX
+        assert orders.tell(stretch(), at_hour(4), .Rows(1), [order, beyond], geometry, mut times) == .Same { on: 3 }
+        assert orders.tell(stretch(), at_hour(5), .Rows(1), [beyond], geometry, mut times) == .Unavailable(OUTSIDE)
+        assert orders.tell(stretch(), at_hour(6), .Rows(3), [order], geometry, mut times) == .Unavailable("walker row count exceeds allocated buffer")
+        assert orders.missed(stretch(), at_hour(7), "no capture") == .Unavailable("no capture")
+    }
+}

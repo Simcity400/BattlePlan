@@ -1,0 +1,213 @@
+/// What happened since the hour before, row by row: aircraft lost, buildings damaged, nuclear strikes, battles that somebody sees anew. And, beside the losses, which countries the game's daily update still goes through
+/// (Rust: `collector-ledger-tables` without its market and its event feed, which K3 tells).
+///
+///     let ledgers = Ledgers.new(last)?                                         // when the recording is opened
+///     ledgers.read(at, mut times)                                              // behind the closed gate: the roster of the daily update
+///     let tables = ledgers.tell(stretch, at, events, hooks, mut times)         // the gate is open again
+///     ..                                                                       // the frame with the tables is staged
+///     ledgers.settled()                                                        // and only then
+///
+/// The hooks of `collector.observe.changes` (K4) have seen it all and told it as events, so the game isn't asked. **An hour is told whole or not at all:** when an event couldn't be read, when the hour before isn't in the recording, or
+/// when the hooks don't stand, the table is unavailable with the reason, and the next hour is told again.
+namespace collector.world.ledgers
+
+priv const AIR_LOSSES: record.tables.Table = .AirLossEvents
+priv const ROSTER: record.tables.Table = .AirDailyRoster
+priv const BOMBING: record.tables.Table = .BuildingBombingDamage
+priv const STRIKES: record.tables.Table = .NuclearStrikes
+priv const ENGAGEMENTS: record.tables.Table = .CombatEngagementRefreshes
+
+/// The families whose events these tables are made of. Nobody else plays them.
+pub const HEARS: [collector.timing.Family; 4] = [.AirLosses, .BuildingBombing, .NuclearStrikes, .CombatEngagementRefreshes]
+
+/// The highest numbers of the rows that the recording has already, `.None` for a table without a row. No number is ever given twice in a recording, also not after a break. A new recording begins with 0.
+@derive(Copy, Eq)
+pub struct Numbers { pub air_losses: Option<u64>, pub bombing: Option<u64>, pub strikes: Option<u64> }
+
+/// Which families of hooks stand (`collector.core.why_missing(..).is_none()` with `.AirLosses`, `.BuildingBombing`, `.NuclearStrikes`, `.CombatEngagementRefreshes`), and for the parts of a strike those of three others.
+@derive(Copy)
+pub struct Hooks { pub air_losses: bool, pub bombing: bool, pub strikes: bool, pub engagements: bool, pub others: collector.observe.changes.strikes.OtherFamilies }
+
+pub struct Tables {
+    pub air_losses: collector.projection.Told<record.tables.domains.air.AirLossEventRow>
+    /// Read at every hour: whom the daily update counts losses for.
+    pub roster: collector.projection.Told<record.tables.domains.air.AirDailyRosterRow>
+    pub bombing: collector.projection.Told<record.tables.domains.air.BuildingBombingDamageRow>
+    /// One row a strike. A unit that was looked at before the damage is paired with itself after it, equipment is summed by country, kind and design, and a part that couldn't be read says so in the row.
+    pub strikes: collector.projection.Told<record.tables.domains.events.NuclearStrikeRow>
+    /// Each side of a battle once, with all that made the game look at it again.
+    pub engagements: collector.projection.Told<record.tables.domains.land.CombatEngagementRefreshRow>
+}
+
+/// The next number of each table.
+@derive(Copy)
+priv struct Next { air_losses: u64, bombing: u64, strikes: u64 }
+
+pub struct Ledgers {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv next: Next
+    /// Behind the numbers of the hour that was told last. They count once its frame is staged.
+    priv after: Next
+    /// The kept texts that the events of that hour name.
+    priv texts: Vec<u64>
+    priv countries: Vec<engine.air.RosterRow>
+    priv went: engine.memory.Outcome
+    priv hour: i32
+    priv roster: collector.projection.Rows<record.tables.domains.air.AirDailyRosterRow>
+}
+/// Refuses when the numbers have run out.
+pub fn Ledgers.new(last: Numbers) -> Ledgers fails { engine.memory.Refused } {
+    let next = Next { air_losses: behind(last.air_losses)?, bombing: behind(last.bombing)?, strikes: behind(last.strikes)? }
+    Ledgers { withheld: collector.memory.Withheld.nothing(), next, after: next, texts: [], countries: [], went: .Unavailable(NOT_READ), hour: 0, roster: collector.projection.Rows.new() }
+}
+priv const NOT_READ: str = "table capture not attempted"
+priv fn behind(last: Option<u64>) -> u64 fails { engine.memory.Refused } {
+    let .Some(number) = last else { return 0 }
+    if number == std.u64.MAX { fail engine.memory.Refused { why: "event ledger event identity exhausted" } }
+    number + 1
+}
+
+/// Behind the closed gate. It costs the list of countries and the game's list of those that its daily update goes through.
+pub fn Ledgers.read(mut ledgers: Ledgers, at: collector.projection.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    ledgers.hour = at.hour
+    times.timed(ROSTER) { mut _inner =>
+        let countries = std.mem.take(mut ledgers.countries)
+        let walked = ledgers.withheld.reading(ROSTER, { => try engine.air.AirLossSites.roster(at.game, mut countries) })
+        ledgers.went = match walked { .Ok(_) => .Rows(countries.len()), .Err(refused) => .Unavailable(refused.why.clone()) }
+        ledgers.countries = move countries
+    }
+}
+
+/// What is true of the hour for a table. When the recording has refused what the last hour told of it, the events of the hour before are missing for this table alone.
+priv fn hour_of(stretch: collector.projection.Stretch, table: record.tables.Table, at: collector.projection.At, is_hooked: bool) -> collector.observe.changes.HourOfEvents {
+    collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: stretch.at(table, at.hour).unbroken_since < at.hour, is_hooked }
+}
+priv fn told_of<R: record.rows.Row>(move rows: Result<Vec<R>, str>) -> collector.projection.Told<R> {
+    match move rows {
+        .Ok(all) => {
+            let count = all.len()
+            collector.projection.whole(.Rows(count), move all)
+        }
+        .Err(why) => .Unavailable(why)
+    }
+}
+
+/// Once for each `read`. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again and get the same numbers.
+///
+/// It costs a look at the family of each event for each of the four tables, and a row for each of ours.
+pub fn Ledgers.tell(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    ledgers.texts.clear()
+    collector.observe.changes.push_texts(events, mut ledgers.texts)
+    let next = ledgers.next
+    let after = next
+    let air_losses = times.timed(AIR_LOSSES) { mut _inner =>
+        let heard = collector.observe.changes.air_losses.read(events, hour_of(stretch, AIR_LOSSES, at, hooks.air_losses), next.air_losses)
+        after.air_losses = next.air_losses.saturating_add(heard.numbered)
+        told_of(move heard.rows)
+    }
+    let roster = times.timed(ROSTER) { mut _inner =>
+        let rows: Vec<record.tables.domains.air.AirDailyRosterRow> = [record.tables.domains.air.AirDailyRosterRow { country: one.country, eligible: one.eligible } for one in ledgers.countries]
+        ledgers.roster.tell(stretch.at(ROSTER, ledgers.hour), ledgers.went, move rows)
+    }
+    let bombing = times.timed(BOMBING) { mut _inner =>
+        let heard = ledgers.withheld.reading(BOMBING, { => collector.observe.changes.bombing.read(events, hour_of(stretch, BOMBING, at, hooks.bombing), next.bombing) })
+        after.bombing = next.bombing.saturating_add(heard.numbered)
+        told_damages(move heard.rows)
+    }
+    let strikes = times.timed(STRIKES) { mut _inner =>
+        let heard = collector.observe.changes.strikes.read(events, hour_of(stretch, STRIKES, at, hooks.strikes), hooks.others, next.strikes)
+        after.strikes = next.strikes.saturating_add(heard.numbered)
+        told_strikes(heard.rows)
+    }
+    let engagements = times.timed(ENGAGEMENTS) { mut _inner =>
+        let heard = collector.observe.changes.engagements.read(events, hour_of(stretch, ENGAGEMENTS, at, hooks.engagements))
+        told_refreshes(move heard.rows)
+    }
+    ledgers.after = after
+    Tables { air_losses, roster, bombing, strikes, engagements }
+}
+
+priv fn told_damages(move rows: Result<Vec<record.tables.domains.air.BuildingBombingDamageRow>, str>) -> collector.projection.Told<record.tables.domains.air.BuildingBombingDamageRow> {
+    if rows is .Ok(all) && !are_damages(all) { return .Unavailable("building bombing invalid event order or amount") }
+    told_of(move rows)
+}
+/// A damage takes something away, and the numbers rise.
+priv fn are_damages(rows: [record.tables.domains.air.BuildingBombingDamageRow]) -> bool {
+    for i in 0..rows.len() { if rows[i].amount_raw == 0 || i > 0 && rows[i - 1].id >= rows[i].id { return false } }
+    true
+}
+
+priv fn told_strikes(heard: Result<Vec<collector.observe.changes.strikes.Told>, str>) -> collector.projection.Told<record.tables.domains.events.NuclearStrikeRow> {
+    match heard {
+        .Ok(all) => {
+            let rows = strikes_of(all) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
+            told_of(.Ok(move rows))
+        }
+        .Err(why) => .Unavailable(why.clone())
+    }
+}
+
+priv const LAND_SIDE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.LAND_SIDE
+priv const NAVAL_SIDE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.NAVAL_SIDE
+priv const CONTROLLER_TARGET: u8 = record.tables.domains.land.CombatEngagementRefreshRow.CONTROLLER_TARGET
+priv const LOCAL_ALL_SIDES: u8 = record.tables.domains.land.CombatEngagementRefreshRow.LOCAL_ALL_SIDES
+priv const RECORDED: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_RECORDED
+priv const UNITS: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_UNITS
+priv const CACHE_WRITE: u8 = record.tables.domains.land.CombatEngagementRefreshRow.TRIGGER_CACHE_WRITE
+/// The highest number of a country.
+priv const HIGHEST: u64 = 0x7fff_ffff
+
+priv fn is_refresh(row: record.tables.domains.land.CombatEngagementRefreshRow) -> bool {
+    if row.kind == LAND_SIDE || row.kind == NAVAL_SIDE { return row.target != 0 && row.side <= 1 && row.viewer.to_u64() <= HIGHEST && row.triggers != 0 && row.triggers & ~(RECORDED | UNITS) == 0 }
+    if row.side != 0 || row.viewer != 0 || row.target > HIGHEST { return false }
+    if row.kind == CONTROLLER_TARGET { return row.target != 0 && row.triggers == RECORDED }
+    row.kind == LOCAL_ALL_SIDES && (row.triggers == RECORDED || row.triggers == RECORDED | CACHE_WRITE)
+}
+priv fn told_refreshes(move rows: Result<Vec<record.tables.domains.land.CombatEngagementRefreshRow>, str>) -> collector.projection.Told<record.tables.domains.land.CombatEngagementRefreshRow> {
+    if rows is .Ok(all) { for row in all { if !is_refresh(row) { return .Unavailable("combat engagement refresh entry invalid") } } }
+    match move rows {
+        .Ok(all) => told_of(.Ok(merged(move all)))
+        .Err(why) => .Unavailable(why)
+    }
+}
+/// The refreshes in the order of their keys, one for all that are about the same.
+priv fn merged(move rows: Vec<record.tables.domains.land.CombatEngagementRefreshRow>) -> Vec<record.tables.domains.land.CombatEngagementRefreshRow> {
+    if rows.is_empty() { return rows }
+    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    let last: u64 = 0
+    for i in 1..rows.len() {
+        let row = rows[i]
+        if record.rows.Row.key(rows[last]) == record.rows.Row.key(row) {
+            rows[last].triggers |= row.triggers
+        } else {
+            last += 1
+            rows[last] = row
+        }
+    }
+    rows.truncate(last + 1)
+    rows
+}
+
+/// The capture couldn't begin. What the hooks told stays with the core, and the hour after this one isn't unbroken, so no part of an hour is ever told for all of it.
+pub fn Ledgers.missed(mut ledgers: Ledgers, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> Tables {
+    Tables {
+        air_losses: collector.projection.whole_missed(AIR_LOSSES, at.hour, at.is_forced, why)
+        roster: ledgers.roster.missed(ROSTER, stretch.at(ROSTER, at.hour), at.is_forced, why)
+        bombing: collector.projection.whole_missed(BOMBING, at.hour, at.is_forced, why)
+        strikes: collector.projection.whole_missed(STRIKES, at.hour, at.is_forced, why)
+        engagements: collector.projection.whole_missed(ENGAGEMENTS, at.hour, at.is_forced, why)
+    }
+}
+/// The frame with the last tables is staged: its numbers are given, and the texts that the hooks had kept for it are let go of.
+pub fn Ledgers.settled(mut ledgers: Ledgers) needs { collector.memory.Keeping } {
+    ledgers.next = ledgers.after
+    for text in ledgers.texts { collector.memory.let_go(text) }
+    ledgers.texts.clear()
+}
+/// Another world, or a lost frame. The numbers go on.
+pub fn Ledgers.forget(mut ledgers: Ledgers) {
+    ledgers.after = ledgers.next
+    ledgers.texts.clear()
+    ledgers.roster.forget()
+}

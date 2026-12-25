@@ -1,0 +1,91 @@
+/// The file that a recording is written to. What is appended waits in memory until there is enough of it, somebody reads it, or it
+/// must be on the disk.
+namespace record.write
+
+/// What writing a recording takes from outside.
+pub bundle Writing = { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks }
+
+/// The most that waits.
+priv const WAITS: u64 = 4_194_304
+
+linear struct Output {
+    priv fd: std.os.Fd
+    /// How much of the file is written, and what comes behind that.
+    priv written: u64
+    priv waiting: std.bytes.Bytes
+}
+
+/// Goes on at the end of a file that is open for reading and writing.
+fn Output.on(move fd: std.os.Fd) -> Output needs { std.sys.Fs } fails { NotWritten } {
+    let length = std.sys.Fs.size(fd) catch { error => {
+        std.sys.Fs.close_quiet(move fd)
+        fail .File(error)
+    } }
+    Output { fd: move fd, written: length, waiting: std.bytes.Bytes.new() }
+}
+
+@inline
+fn Output.len(output: Output) -> u64 { output.written + output.waiting.len() }
+
+fn Output.append(mut output: Output, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
+    if output.waiting.len() + bytes.len() > WAITS { output.flush()? }
+    if bytes.len() < WAITS { return output.waiting.push_bytes(bytes) }
+    output.write_at(output.written, bytes)?
+    output.written += bytes.len()
+}
+
+/// Hands everything to the system, so that others who read the file see it.
+fn Output.flush(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
+    if output.waiting.is_empty() { return }
+    let bytes = std.mem.replace(mut output.waiting, std.bytes.Bytes.new())
+    if (try output.write_at(output.written, bytes)) is .Err(why) {
+        // Nothing is lost: the next call tries it again, for example when the disk has room again.
+        output.waiting = bytes
+        fail why
+    }
+    output.written += bytes.len()
+}
+
+/// Writes over bytes that were handed to the system before.
+fn Output.write_at(output: Output, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { NotWritten } {
+    let _ = std.sys.Fs.write_at(output.fd, at, bytes) catch { error => fail .File(error) }
+}
+
+/// Everything appended is on the disk when this returns.
+fn Output.sync(mut output: Output) needs { std.sys.Fs } fails { NotWritten } {
+    output.flush()?
+    std.sys.Fs.sync(output.fd, .Ordered) catch { error => fail .File(error) }
+}
+
+fn Output.cut(mut output: Output, length: u64) needs { std.sys.Fs } fails { NotWritten } {
+    output.flush()?
+    std.sys.Fs.truncate(output.fd, length) catch { error => fail .File(error) }
+    output.written = length
+}
+
+fn Output.read(output: Output, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { NotWritten } {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    if at < output.written {
+        let head = record.file.read_at(output.fd, at, std.num.min(count, output.written - at)) catch { why => fail .Held(why) }
+        bytes.push_bytes(head)
+    }
+    let left = count - bytes.len()
+    if left > 0 {
+        let from = at + bytes.len() - output.written
+        bytes.push_bytes(output.waiting.view_of()[from..from + left])
+    }
+    bytes.into_vec()
+}
+
+/// Lets go of the file. What still waits is not written.
+fn Output.close(move output: Output) needs { std.sys.Fs } {
+    let Output { fd, .. } = move output
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Stores a packed section at the end of the file.
+fn Output.store(mut output: Output, pressed: Pressed) -> record.file.Extent needs { std.sys.Fs } fails { NotWritten } {
+    let extent = record.file.Extent { offset: output.len(), stored: pressed.bytes.len().to_u32(), raw: pressed.raw, codec: pressed.codec, check: record.file.check_of(pressed.bytes) }
+    output.append(pressed.bytes)?
+    extent
+}

@@ -37,25 +37,31 @@ pub fn ReferenceRegistry.entry_count(kind: u32) -> u64 needs { engine.memory.Gam
 @derive(Copy)
 pub struct ReferenceRegistryHeader { priv entries: u64, priv count: u32, priv mask: u32, priv overflow: u32, priv terminal: u32 }
 
-/// Keeps the four tables that were asked for last.
-pub struct HeaderResolver { tables: engine.memory.Recent<u64, ReferenceRegistryHeader> = engine.memory.Recent.new(4) }
+/// Keeps the four tables that were asked for last, each with the place that led to it, 0 for none. The oldest makes room. It takes no memory, so a hook may use it.
+pub struct HeaderResolver { tables: [(u64, ReferenceRegistryHeader); 4] = no_tables(), oldest: u64 = 0 }
+fn no_tables() -> [(u64, ReferenceRegistryHeader); 4] { [(0, ReferenceRegistryHeader { entries: 0, count: 0, mask: 0, overflow: 0, terminal: 0 }); 4] }
 
 pub fn HeaderResolver.new() -> HeaderResolver { HeaderResolver {} }
-pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { resolver.tables.clear() }
+pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { resolver = HeaderResolver {} }
+priv fn HeaderResolver.known(resolver: HeaderResolver, root: u64) -> Option<ReferenceRegistryHeader> {
+    for i in 0u64..4 { if resolver.tables[i].0 == root && root != 0 { return .Some(resolver.tables[i].1) } }
+    .None
+}
 
 /// Whether the table of this handle is at hand.
 pub fn HeaderResolver.holds(resolver: HeaderResolver, handle: u64) -> bool needs { exe.sites.Sites } {
     if handle == 0 { return false }
     let root = try root_address(handle)
-    if root is .Ok(address) { resolver.tables.get(address).is_some() } else { false }
+    if root is .Ok(address) { resolver.known(address).is_some() } else { false }
 }
 
 /// The table and whether it was at hand.
 priv fn HeaderResolver.table(mut resolver: HeaderResolver, handle: u64) -> Option<(ReferenceRegistryHeader, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = root_address(handle)?
-    if resolver.tables.get(root) is .Some(known) { return .Some((known, true)) }
+    if resolver.known(root) is .Some(known) { return .Some((known, true)) }
     let .Some(header) = read_table(root)? else { return .None }
-    resolver.tables.insert(root, header)
+    resolver.tables[resolver.oldest & 3] = (root, header)
+    resolver.oldest += 1
     .Some((header, false))
 }
 
