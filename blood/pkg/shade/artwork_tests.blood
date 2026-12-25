@@ -1,5 +1,4 @@
-/// `Artwork` as the pictures of a campaign call it. It is not run while the bodies are missing: the compiler looks into a signature only once
-/// somebody calls it.
+/// `Artwork` as the pictures of a campaign call it, and all of it that needs no card.
 namespace shade
 
 /// One of `frames` pictures that lie side by side in a sprite's file, as the game draws it into a window.
@@ -23,18 +22,134 @@ priv fn sprite_ask(place: u64, sheet: content.image.Texture, frame: u32, frames:
     ArtAsk { size, layered: false, draws: [draw] }
 }
 
-/// `shield`: a flag in its shield, whose first draw is the flag's. Its draws name `pictures` from the first on, and the sprite's file comes
-/// behind them.
-priv fn drawn_beside_the_frames(card: wgpu.Card, store: Store, layers: content.layers.Layers, shield: ArtAsk, pictures: Vec<content.image.Texture>, sheet: content.image.Texture) -> Vec<Result<ArtPixels, ShaderFault>> needs { content.Reading, Compiling, wgpu.Gpu, sys.maths.C } {
-    let artwork = Artwork.open(card.again())
+/// It is not run, as it needs a card: the compiler looks into a function only once somebody calls it. `shield`: a flag in its shield, whose
+/// first draw is the flag's. Its draws name `pictures` from the first on, and the sprite's file comes behind them.
+priv fn drawn_beside_the_frames(artwork: Artwork, card: wgpu.Card, store: Store, layers: content.layers.Layers, shield: ArtAsk, pictures: Vec<content.image.Texture>, sheet: content.image.Texture) -> Vec<Result<ArtPixels, ShaderFault>> needs { content.Reading, Compiling, wgpu.Gpu, sys.maths.C } {
+    artwork.take_card(.Some(card.again()))
     let globals = map_defines([5632, 2048], false)
     let named = pictures.clone()
     named.push(sheet.clone())
     let asks: Vec<ArtAsk> = [sprite_ask(pictures.len(), sheet, 2, 4)]
     let mapped = try artwork.check_flag(store, layers, globals, shield.draws[0].effect)
     if mapped is .Ok(_) { asks.push(shield.clone()) }
-    let drawn = artwork.draw(store, layers, globals, named, asks)
+    let drawn = if artwork.is_ready() { artwork.draw(store, layers, globals, named, asks) } else { [] }
     artwork.rest(store)
-    artwork.close()
+    artwork.take_card(.None)
     drawn
+}
+
+priv fn painted(format: content.image.TextureFormat, data: Vec<u8>) -> content.image.Texture {
+    content.image.Texture { format, width: 4, height: 4, faces: 1, mips: [[content.image.MipLevel { width: 4, height: 4, data }]] }
+}
+
+test "shaders are kept by what the files make of them" {
+    let (files, other) = ([1u8; 32], [2u8; 32])
+    let one = ArtWanted.of(files, ["MAP_SIZE_X 1.000"], b"gfx/FX/a.shader", [])
+    assert one.name == ArtWanted.of(files, ["MAP_SIZE_X 1.000"], b"gfx/FX/a.shader", []).name
+    for changed in [
+        ArtWanted.of(other, ["MAP_SIZE_X 1.000"], b"gfx/FX/a.shader", []), ArtWanted.of(files, [], b"gfx/FX/a.shader", ["MAP_SIZE_X 1.000"]), ArtWanted.of(files, ["MAP_SIZE_X 1.000"], b"gfx/FX/b.shader", [])
+        ArtWanted.of(files, ["MAP_SIZE_X 1.000"], b"gfx/FX/a.shader", ["MASKING"]), ArtWanted.of(files, ["MAP_SIZE_X", "1.000"], b"gfx/FX/a.shader", [])
+    ] { assert changed.name != one.name }
+}
+
+test "a shader that failed is tried again with new files, and one that two have made is kept once" {
+    let shaders = ArtShaders.new()
+    let wanted: Vec<ArtWanted> = [ArtWanted.of([1; 32], [], b"a", []), ArtWanted.of([1; 32], [], b"b", []), ArtWanted.of([1; 32], [], b"a", [])]
+    let (first, second) = (Name.of([1; 32]), Name.of([2; 32]))
+    assert shaders.lacking(first, wanted) == (true, [0, 1])
+    let failed = ArtShader { effects: [], techniques: [], why: "gone" }
+    let none = shaders.take_in([(wanted[0].name, failed.clone()), (wanted[1].name, failed.clone())])
+    assert none.is_empty() && shaders.lacking(first, wanted) == (false, []) && shaders.flag_answer(wanted[0].name) == .Some("gone") && shaders.hold(wanted)
+    assert shaders.lacking(second, wanted) == (true, [0, 1]) && shaders.flag_answer(wanted[0].name) is .None
+    let store = Store.open("no such library", .None)
+    let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    let effect = store.effect_of(empty_file(), [], [], .None)
+    let good = ArtShader { effects: [effect], techniques: [ArtTechnique { compiled: Compiled { name: "a", vertex: half.clone(), pixel: half, joins: false }, state: State { samplers: [], blend: .None, mask: 15 } }], why: "" }
+    let (once, twice) = (shaders.take_in([(wanted[0].name, good.clone())]), shaders.take_in([(wanted[0].name, good)]))
+    // It stays when the next set of files comes.
+    let third = shaders.lacking(Name.of([3; 32]), wanted)
+    let let_go = shaders.forget()
+    Store.close(move store)
+    assert once.is_empty() && twice.len() == 1 && third == (true, [1]) && let_go.len() == 1 && !shaders.hold(wanted.view_of()[..1])
+}
+
+test "a pass that will lie over others gathers its opacity, and must lay its colours over what is there" {
+    let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    let over = wgpu.Blend { color: LAID_OVER, alpha: LAID_OVER }
+    let own = ArtTechnique { compiled: Compiled { name: "a:Up", vertex: half.clone(), pixel: half, joins: false }, state: State { samplers: [], blend: .Some(over), mask: 7 } }
+    assert target_of(own, true)? == (wgpu.ColorTarget { format: .Rgba16Float, blend: .Some(wgpu.Blend { color: LAID_OVER, alpha: GATHERED }) })
+    // Alone the shader's own pixels are kept, however it blends.
+    assert target_of(own, false)? == (wgpu.ColorTarget { format: .Rgba8Unorm })
+    for state in [State { blend: .None, ..own.state.clone() }, State { mask: 3, ..own.state.clone() }, State { blend: .Some(wgpu.Blend { color: GATHERED, ..over }), ..own.state.clone() }] {
+        assert (try target_of(ArtTechnique { state, ..own.clone() }, true)) is .Err(fault) && fault.why.starts_with("a:Up does not blend")
+    }
+}
+
+test "constants are checked and stand where a block may begin" {
+    let ask = sprite_ask(0, content.image.Texture { width: 32, height: 8, ..painted(.Rgba8, []) }, 1, 4)
+    let block = PassBlock { binding: 0, place: 0, size: 112, reads: [ByteRange { start: 0, end: 104 }], stride: .None }
+    let bytes: Vec<u8> = [9]
+    let offsets = put_blocks(ask.draws[0], [block.clone(), PassBlock { binding: 1, size: 16, reads: [], ..block.clone() }], mut bytes)?
+    assert offsets == [256, 512] && bytes.len() == 512 + 16 && std.bytes.load_u32_le(bytes, 256) == 0.25f32.to_bits() && std.bytes.load_u32_le(bytes, 256 + 80) == 0.25f32.to_bits()
+    // The game writes 104 bytes, and of a block that is longer than what was given the rest is nothing.
+    assert (try put_blocks(ask.draws[0], [PassBlock { reads: [ByteRange { start: 96, end: 108 }], ..block.clone() }], mut bytes)) is .Err(fault) && fault.why.contains("unavailable bytes 104..108")
+    let from = bytes.len()
+    let long = put_blocks(ask.draws[0], [PassBlock { size: 512, reads: [ByteRange { start: 256, end: 512 }], ..block.clone() }], mut bytes)?
+    assert long == [768] && bytes.len() == 768 + 512 && from < 768 && std.slice.all(bytes.view_of()[768 + 256..], { byte => byte == 0 })
+    // A block that nobody gave, and one of a pixel stage that gets none.
+    assert (try put_blocks(ask.draws[0], [PassBlock { binding: 2, ..block.clone() }], mut bytes)) is .Err(missing) && missing.why == "native constant buffer 1 has not been bound"
+    assert (try put_blocks(ArtDraw { pixel_constants: false, ..ask.draws[0].clone() }, [PassBlock { binding: 1, ..block }], mut bytes)) is .Err(_)
+}
+
+test "corners are given as the stage takes them" {
+    let corners: [[f32; 5]; 4] = [[0.0f32, 1.0, 2.0, 3.0, 4.0], [5.0f32, 6.0, 7.0, 8.0, 9.0], [0.0f32; 5], [0.0f32; 5]]
+    let bytes: Vec<u8> = [1, 2]
+    let inputs: Vec<VertexInput> = [VertexInput { location: 0, semantic: "TEXCOORD0", components: 2, kind: .Real }, VertexInput { location: 1, semantic: "POSITION", components: 4, kind: .Real }]
+    assert put_corners(inputs, corners, mut bytes)? == (256, 4 * 24)
+    let told = [std.f32.from_bits(std.bytes.load_u32_le(bytes, 256 + 24 + at * 4)) for at in 0u64..6]
+    assert told == [8.0f32, 9.0, 5.0, 6.0, 7.0, 1.0]
+    assert put_corners([], corners, mut bytes)? == (512, 16)
+    assert (try put_corners([VertexInput { location: 0, semantic: "NORMAL", components: 3, kind: .Real }], corners, mut bytes)) is .Err(_)
+}
+
+test "a round ends before it weighs too much, and one that is too heavy goes alone" {
+    let (small, large) = (painted(.Rgba8, Vec.filled(64, 0u8)), painted(.B5G6R5, Vec.filled(1 << 20, 0u8)))
+    let pictures: Vec<content.image.Texture> = [small, large]
+    let light = ArtAsk { size: [4, 4], layered: false, draws: [ArtDraw { effect: b"a", defines: [], corners: [[0.0f32; 5]; 4], constants: [], pixel_constants: false, textures: [(0, .Some(0)), (1, .None), (2, .Some(99))] }] }
+    let heavy = light.clone()
+    heavy.draws[0].textures = [(0, .Some(1))]
+    let huge = ArtAsk { size: [std.u32.MAX, std.u32.MAX], ..light.clone() }
+    assert texture_bytes(pictures[0]) == 64 && texture_bytes(pictures[1]) == 8 << 20 && weight_of(pictures, light) == 128 && weight_of(pictures, huge) == std.u64.MAX
+    assert end_of_go(pictures, [light.clone(), light.clone(), light.clone()], 1) == 3
+    assert end_of_go(pictures, [light.clone(), heavy.clone(), heavy.clone(), light.clone()], 0) == 2
+    assert end_of_go(pictures, [huge.clone(), light.clone()], 0) == 1 && end_of_go(pictures, [light, huge], 0) == 1
+}
+
+test "a picture is known by its texels, its form and its size" {
+    let own = painted(.Rgba8, Vec.filled(64, 7u8))
+    let name = name_of_texture(own)
+    assert name == name_of_texture(own.clone())
+    let other = own.clone()
+    other.mips[0][0].data[63] = 8
+    let longer = own.clone()
+    longer.mips[0].push(content.image.MipLevel { width: 2, height: 2, data: Vec.filled(16, 7u8) })
+    for changed in [other, longer, content.image.Texture { format: .Bc3, ..own.clone() }, content.image.Texture { width: 8, height: 2, ..own }] { assert name_of_texture(changed) != name }
+    assert name_of_texture(painted(.Bc7 { srgb: true }, [])) != name_of_texture(painted(.Bc7 { srgb: false }, []))
+}
+
+test "texels of sixteen bits become floats" {
+    let read = spread(.B5G6R5, [0x1f, 0xf8, 0xe0, 0x07])
+    let told = [std.f32.from_bits(std.bytes.load_u32_le(read, at * 4)) for at in 0u64..8]
+    assert read.len() == 32 && told == [1.0f32, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0]
+}
+
+test "gathered colours are divided by their opacity, and rows lose what lies between them" {
+    // 0.25 and 0.5 as half floats, one and a half, two infinities and no number.
+    assert half_float(0x3400) == 0.25f32 && half_float(0xb800) == -0.5f32 && half_float(0x3e00) == 1.5f32 && half_float(1) == 5.960_464_5e-8f32 && half_float(0x7c00) > 1.0e38f32 && half_float(0x7e00).is_nan()
+    let bytes: Vec<u8> = []
+    for word in [0x3400u16, 0x3800, 0, 0x3800, 0x3c00, 0x3c00, 0x3c00, 0, 0x7e00, 0x7c00, 0xb800, 0x3c00, 0, 0, 0, 0x7e00] { bytes.push_u16_le(word) }
+    // The first is half covered, the second not at all, the third holds what is no colour, and the last no opacity.
+    assert pixels_of([2, 2], true, 16, bytes) == [128u8, 255, 0, 128, 0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0]
+    let rows: Vec<u8> = [byte for byte in 0u8..32]
+    assert pixels_of([1, 2], false, 16, rows) == [0u8, 1, 2, 3, 16, 17, 18, 19] && pixels_of([4, 1], false, 256, rows) == rows.view_of()[..16].to_vec()
 }

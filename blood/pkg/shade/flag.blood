@@ -1,0 +1,366 @@
+/// Proves that a shield's shader does nothing with the flag's rectangle but to find the place in the flag by it. Every value is followed
+/// through both stages, number by number. A form that isn't followed is refused and never passed.
+///
+/// The Rust app follows the graphics library's own tree of the shader (atlas.rs), this the compiled words. What that one refuses is refused
+/// here as well, a choice between two values among them, although nothing of the rectangle need stand in it.
+namespace shade
+
+priv const OTHER_USE: str = "the flag rectangle reaches an operation other than its mapping"
+priv const UNFOLLOWED: str = "the flag program uses a form the proof does not follow"
+priv const OTHER_PLACE: str = "the flag program samples the flag other than at its mapped coordinate"
+priv const OTHER_READ: str = "the flag program reads the flag's page other than by sampling"
+priv const OTHER_OUTPUT: str = "the flag rectangle reaches the program's output other than as its mapped coordinate"
+priv const OTHER_STORE: str = "the flag program stores outside its variables"
+
+/// The byte of the vertex stage's block 0 at which the rectangle begins, and its length: where it begins, then its size.
+priv const RECTANGLE: u32 = 64
+priv const RECTANGLE_BYTES: u32 = 16
+/// The binding of the flag: slot 0 of the pixel stage.
+priv const FLAG_PICTURE: u32 = 1
+/// Direct3D has 4096 rows of four numbers for the lists of a stage. What says it has more is no shader of the game.
+priv const MOST_NUMBERS: u64 = 16_384
+/// `a * b + c` of the GLSL extension.
+priv const FUSED: u32 = 50
+
+/// What one number is made of. The places count across and down: 0 and 1.
+@derive(Copy, Eq)
+priv enum FlagPart {
+    /// Nothing of the rectangle.
+    Free
+    /// The corner's place in the picture, which is nothing of the rectangle either.
+    Corner(u32)
+    /// Of the rectangle: 0 and 1 where it begins, 2 and 3 how large it is.
+    Rect(u32)
+    /// The corner's place times the size.
+    Scaled(u32)
+    /// The place in the flag.
+    Mapped(u32)
+}
+
+priv fn FlagPart.is_free(part: FlagPart) -> bool { part is .Free | .Corner(_) }
+priv fn all_free(parts: [FlagPart]) -> bool { std.slice.all(parts, { part => part.is_free() }) }
+
+priv fn unfollowed() -> ShaderFault { ShaderFault { why: UNFOLLOWED.clone() } }
+priv fn other_use() -> ShaderFault { ShaderFault { why: OTHER_USE.clone() } }
+
+/// What is known of a stage so far, by the numbers of its values and of its variables.
+priv struct FlagWalk {
+    is_vertex: bool
+    values: Map<u32, Vec<FlagPart>>
+    memory: Map<u32, Vec<FlagPart>>
+}
+
+fn Compiled.check_mapped(compiled: Compiled) fails { ShaderFault } {
+    let corner: Option<u32> = .None
+    for input in compiled.vertex.facts.inputs {
+        let word = std.text.ascii_upper_str(input.semantic)
+        if corner is .None && (word == "TEXCOORD" || word == "TEXCOORD0") { corner = .Some(input.location) }
+    }
+    let handed = through_stage(compiled.vertex.spirv, true, corner, Map.new())?
+    let _ = through_stage(compiled.pixel.spirv, false, .None, handed)?
+}
+
+/// Follows a stage from its first instruction to its last. `corner`: the location at which a vertex brings its place in the picture. `handed`:
+/// what the stage before hands on, by location. Answers what this one does.
+priv fn through_stage(spirv: Spirv, is_vertex: bool, corner: Option<u32>, handed: Map<u32, Vec<FlagPart>>) -> Map<u32, Vec<FlagPart>> fails { ShaderFault } {
+    let walk = FlagWalk { is_vertex, values: Map.new(), memory: Map.new() }
+    for global in spirv.globals() {
+        if global.storage != IN_INPUT && global.storage != IN_OUTPUT && global.storage != IN_PRIVATE { continue }
+        let held = if global.storage == IN_INPUT { given_at(spirv, global, corner, handed)? } else { spirv.free_parts(global.ty)? }
+        walk.memory.insert(global.id, held)
+    }
+    let blocks: u64 = 0
+    for i in spirv.code..spirv.count() {
+        if spirv.opcode(i) == LABEL { blocks += 1 }
+        // No branches and no loops, as in the Rust app.
+        if blocks > 1 { fail unfollowed() }
+        walk.step(spirv, i)?
+    }
+    walk.hands_on(spirv)?
+}
+
+/// What an input holds.
+priv fn given_at(spirv: Spirv, global: Global, corner: Option<u32>, handed: Map<u32, Vec<FlagPart>>) -> Vec<FlagPart> fails { ShaderFault } {
+    let parts = spirv.free_parts(global.ty)?
+    let .Some(location) = spirv.decorated(global.id, LOCATION) else { return parts }
+    if corner == .Some(location) { for at in 0..parts.len() { parts[at] = .Corner(at.to_u32()) } }
+    let before = handed.lookup(location) ?? []
+    for at in 0..std.num.min(before.len(), parts.len()) { parts[at] = before[at] }
+    parts
+}
+
+/// What the outputs hold in the end, by location. Only the place in the flag may stand there, and only between the stages.
+priv fn FlagWalk.hands_on(walk: FlagWalk, spirv: Spirv) -> Map<u32, Vec<FlagPart>> fails { ShaderFault } {
+    let out: Map<u32, Vec<FlagPart>> = Map.new()
+    for global in spirv.globals() {
+        if global.storage != IN_OUTPUT { continue }
+        let held = walk.memory.lookup(global.id) ?? []
+        let location: Option<u32> = if walk.is_vertex { spirv.decorated(global.id, LOCATION) } else { .None }
+        if location is .Some(at) && std.slice.all(held, { part => part.is_free() || part is .Mapped(_) }) {
+            out.insert(at, held)
+        } else if !all_free(held) {
+            fail ShaderFault { why: OTHER_OUTPUT.clone() }
+        }
+    }
+    out
+}
+
+/// A value of the type with nothing of the rectangle in it.
+priv fn Spirv.free_parts(spirv: Spirv, ty: u32) -> Vec<FlagPart> fails { ShaderFault } {
+    let count = spirv.numbers(ty)
+    if count > MOST_NUMBERS { fail unfollowed() }
+    Vec.filled(count, FlagPart.Free)
+}
+
+priv fn FlagWalk.value(walk: FlagWalk, spirv: Spirv, id: u32) -> Vec<FlagPart> fails { ShaderFault } {
+    if walk.values.lookup(id) is .Some(known) { return known }
+    match spirv.made_by(id) {
+        // The last one is a value that nobody ever wrote.
+        CONSTANT | CONSTANT_TRUE | CONSTANT_FALSE | CONSTANT_PARTS | NULL | 1 => spirv.free_parts(spirv.type_of(id))?
+        _ => fail unfollowed()
+    }
+}
+
+/// Of the numbers of a value of type `ty` those of the part that `steps` lead to: from which on, and how many.
+priv fn Spirv.numbers_of_part(spirv: Spirv, ty: u32, steps: [u32]) -> (u64, u64) fails { ShaderFault } {
+    let (at, own): (u64, u32) = (0, ty)
+    for step in steps {
+        if step.to_u64() >= spirv.parts(own) { fail unfollowed() }
+        at += spirv.numbers_before(own, step.to_u64())
+        own = spirv.part(own, step.to_u64())
+    }
+    (at, spirv.numbers(own))
+}
+
+/// The steps of a pointer as numbers. One that is worked out at run time isn't followed.
+priv fn Spirv.written_steps(spirv: Spirv, path: Path) -> Vec<u32> fails { ShaderFault } {
+    let out: Vec<u32> = []
+    for step in path.steps {
+        let .Some(index) = spirv.whole(step) else { fail unfollowed() }
+        out.push(index)
+    }
+    out
+}
+
+priv fn cut_out(parts: Vec<FlagPart>, at: u64, count: u64) -> Vec<FlagPart> fails { ShaderFault } {
+    if at > parts.len() || count > parts.len() - at { fail unfollowed() }
+    parts.view_of()[at..at + count].to_vec()
+}
+
+/// `parts` with others from the place `at` on.
+priv fn put_in(move parts: Vec<FlagPart>, at: u64, others: Vec<FlagPart>) -> Vec<FlagPart> fails { ShaderFault } {
+    if at > parts.len() || others.len() > parts.len() - at { fail unfollowed() }
+    for k in 0..others.len() { parts[at + k] = others[k] }
+    parts
+}
+
+/// Instructions that make numbers of numbers alone: what is free gives nothing but free ones. A choice between two values is left out.
+priv fn only_reckons(opcode: u32) -> bool {
+    if opcode == SELECT { return false }
+    opcode == TRANSPOSE || opcode == BITCAST || opcode >= 109 && opcode <= 116 || opcode >= 126 && opcode <= 191 || opcode >= 194 && opcode <= 205 || opcode >= 207 && opcode <= 215
+}
+
+priv fn FlagWalk.step(mut walk: FlagWalk, spirv: Spirv, i: u64) fails { ShaderFault } {
+    let words = spirv.at(i)
+    match words[0] & 0xffff {
+        VARIABLE => {
+            let empty = spirv.free_parts(spirv.pointee(words[1]))?
+            walk.memory.insert(words[2], empty)
+        }
+        STORE => walk.store(spirv, words[1], words[2])?
+        _ => {
+            let made = walk.made(spirv, i)?
+            if made is .Some(parts) { walk.values.insert(words[2], parts) }
+        }
+    }
+}
+
+/// What the value of an instruction is made of; nothing for one that makes none, and for pointers, pictures and samplers, which are looked at
+/// where they are used.
+priv fn FlagWalk.made(walk: FlagWalk, spirv: Spirv, i: u64) -> Option<Vec<FlagPart>> fails { ShaderFault } {
+    let words = spirv.at(i)
+    let opcode = words[0] & 0xffff
+    match opcode {
+        0 | 8 | 317 | FUNCTION | FUNCTION_END | LABEL | RETURN | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE => .None
+        LOAD => walk.loaded(spirv, words)?
+        COPY => {
+            let kind = spirv.made_by(words[1])
+            if kind == TYPE_IMAGE || kind == TYPE_SAMPLER || kind == SAMPLED_IMAGE_TYPE || kind == TYPE_POINTER { return .None }
+            .Some(walk.value(spirv, words[3])?)
+        }
+        CONSTRUCT => {
+            let out: Vec<FlagPart> = []
+            for id in words[3..] { for part in walk.value(spirv, id)? { out.push(part) } }
+            .Some(out)
+        }
+        SHUFFLE => {
+            // The picks count through the first vector and then through the second. An undefined one stands for the first.
+            let both = walk.value(spirv, words[3])?
+            for part in walk.value(spirv, words[4])? { both.push(part) }
+            let out: Vec<FlagPart> = []
+            for pick in words[5..] {
+                let at: u64 = if pick == NOWHERE { 0 } else { pick.to_u64() }
+                if at >= both.len() { fail unfollowed() }
+                out.push(both[at])
+            }
+            .Some(out)
+        }
+        EXTRACT => {
+            let (at, count) = spirv.numbers_of_part(spirv.type_of(words[3]), words[4..])?
+            let whole = walk.value(spirv, words[3])?
+            .Some(cut_out(whole, at, count)?)
+        }
+        INSERT => {
+            let (at, _) = spirv.numbers_of_part(spirv.type_of(words[4]), words[5..])?
+            let (whole, own) = (walk.value(spirv, words[4])?, walk.value(spirv, words[3])?)
+            .Some(put_in(whole, at, own)?)
+        }
+        MULTIPLY | SCALE | ADD => {
+            let (a, b) = (walk.value(spirv, words[3])?, walk.value(spirv, words[4])?)
+            .Some(met(opcode != ADD, a, b, spirv.numbers(words[1]))?)
+        }
+        EXTENSION => {
+            if words[4] != FUSED || words.len() != 8 { return .Some(walk.reckoned(spirv, i, 5)?) }
+            let count = spirv.numbers(words[1])
+            let (a, b, c) = (walk.value(spirv, words[5])?, walk.value(spirv, words[6])?, walk.value(spirv, words[7])?)
+            let product = met(true, a, b, count)?
+            .Some(met(false, product, c, count)?)
+        }
+        SAMPLE | SAMPLE_EXPLICIT | 89 | 90 | GATHER | 97 => .Some(walk.sampled(spirv, i)?)
+        FETCH | SIZE_AT | 104 | LEVELS => {
+            let .Some(picture) = spirv.loaded_from(words[3]) else { fail unfollowed() }
+            if spirv.decorated(picture, BINDING) == .Some(FLAG_PICTURE) { fail ShaderFault { why: OTHER_READ.clone() } }
+            .Some(walk.reckoned(spirv, i, 4)?)
+        }
+        _ => {
+            if !only_reckons(opcode) { fail unfollowed() }
+            .Some(walk.reckoned(spirv, i, 3)?)
+        }
+    }
+}
+
+/// The value of an instruction that only reckons with what it reads from the word at `from` on. All of that has to be free.
+priv fn FlagWalk.reckoned(walk: FlagWalk, spirv: Spirv, i: u64, from: u64) -> Vec<FlagPart> fails { ShaderFault } {
+    let words = spirv.at(i)
+    for at in from..words.len() {
+        if !is_read(words[0] & 0xffff, at) { continue }
+        let read = walk.value(spirv, words[at])?
+        if !all_free(read) { fail other_use() }
+    }
+    spirv.free_parts(words[1])?
+}
+
+/// A product or a sum, number by number; one number stands for as many as the other side has. The corner's place times the size, and to that
+/// where the rectangle begins, are all that may be done with it.
+priv fn met(is_product: bool, a: Vec<FlagPart>, b: Vec<FlagPart>, count: u64) -> Vec<FlagPart> fails { ShaderFault } {
+    if count > MOST_NUMBERS { fail unfollowed() }
+    if all_free(a) && all_free(b) { return Vec.filled(count, FlagPart.Free) }
+    if a.len() != b.len() && a.len() != 1 && b.len() != 1 || count != std.num.max(a.len(), b.len()) { fail other_use() }
+    let out: Vec<FlagPart> = []
+    for k in 0..count { out.push(met_one(is_product, a[if a.len() == 1 { 0 } else { k }], b[if b.len() == 1 { 0 } else { k }])?) }
+    out
+}
+
+priv fn met_one(is_product: bool, a: FlagPart, b: FlagPart) -> FlagPart fails { ShaderFault } {
+    if a.is_free() && b.is_free() { return .Free }
+    for (one, other) in [(a, b), (b, a)] {
+        if is_product {
+            if one is .Corner(axis) && other == FlagPart.Rect(axis + 2) { return .Scaled(axis) }
+        } else {
+            if one is .Scaled(axis) && other == FlagPart.Rect(axis) { return .Mapped(axis) }
+        }
+    }
+    fail other_use()
+}
+
+priv fn FlagWalk.sampled(walk: FlagWalk, spirv: Spirv, i: u64) -> Vec<FlagPart> fails { ShaderFault } {
+    let words = spirv.at(i)
+    let .Some(pair) = spirv.joined(words[3]) else { fail unfollowed() }
+    if pair.texture != FLAG_PICTURE { return walk.reckoned(spirv, i, 4)? }
+    // Nothing stands behind the place but a mask that says so.
+    let is_plain = words[0] & 0xffff == SAMPLE && (words.len() == 5 || words.len() == 6 && words[5] == 0)
+    let place = walk.value(spirv, words[4])?
+    if !is_plain || place != [FlagPart.Mapped(0), FlagPart.Mapped(1)] { fail ShaderFault { why: OTHER_PLACE.clone() } }
+    spirv.free_parts(words[1])?
+}
+
+/// The storage class of what a pointer leads into, or nothing for one that doesn't begin at a variable.
+priv fn Spirv.storage_of(spirv: Spirv, path: Path) -> Option<u32> {
+    let made = spirv.making(path.root)
+    if made.is_empty() || made[0] & 0xffff != VARIABLE { .None } else { .Some(made[3]) }
+}
+
+priv fn FlagWalk.loaded(walk: FlagWalk, spirv: Spirv, words: [u32]) -> Option<Vec<FlagPart>> fails { ShaderFault } {
+    let path = spirv.path(words[3])
+    let .Some(storage) = spirv.storage_of(path) else { fail unfollowed() }
+    match storage {
+        IN_CONSTANTS => .None
+        IN_UNIFORM => {
+            let is_first = walk.is_vertex && spirv.decorated(path.root, BINDING) == .Some(binding_of(0, .Vertex))
+            .Some(spirv.constants_behind(path, is_first)?)
+        }
+        IN_INPUT | IN_OUTPUT | IN_PRIVATE | IN_FUNCTION => {
+            let (at, count) = spirv.numbers_of_part(spirv.pointee(spirv.making(path.root)[1]), spirv.written_steps(path)?)?
+            let .Some(held) = walk.memory.lookup(path.root) else { fail unfollowed() }
+            .Some(cut_out(held, at, count)?)
+        }
+        _ => fail unfollowed()
+    }
+}
+
+priv fn FlagWalk.store(mut walk: FlagWalk, spirv: Spirv, pointer: u32, id: u32) fails { ShaderFault } {
+    let path = spirv.path(pointer)
+    let storage = spirv.storage_of(path)
+    if storage != .Some(IN_OUTPUT) && storage != .Some(IN_PRIVATE) && storage != .Some(IN_FUNCTION) { fail ShaderFault { why: OTHER_STORE.clone() } }
+    let (at, count) = spirv.numbers_of_part(spirv.pointee(spirv.making(path.root)[1]), spirv.written_steps(path)?)?
+    let own = walk.value(spirv, id)?
+    if own.len() != count { fail unfollowed() }
+    let .Some(held) = walk.memory.lookup(path.root) else { fail unfollowed() }
+    let after = put_in(held, at, own)?
+    walk.memory.insert(path.root, after)
+}
+
+/// What a pointer into a constant block leads to. `is_first`: the block is the one with the rectangle.
+priv fn Spirv.constants_behind(spirv: Spirv, path: Path, is_first: bool) -> Vec<FlagPart> fails { ShaderFault } {
+    let (ty, offset, by_rows): (u32, u32, bool) = (spirv.pointee(spirv.making(path.root)[1]), 0, false)
+    let steps = spirv.written_steps(path)?
+    for at in 0..steps.len() {
+        if by_rows && spirv.made_by(ty) == TYPE_MATRIX {
+            // Only a part of the matrix is wanted, but it is read as a whole.
+            spirv.check_rows(ty, offset, is_first)?
+            let (_, count) = spirv.numbers_of_part(ty, steps.view_of()[at..])?
+            return Vec.filled(count, FlagPart.Free)
+        }
+        let index = steps[at]
+        if index.to_u64() >= spirv.parts(ty) { fail unfollowed() }
+        if spirv.made_by(ty) == TYPE_STRUCT { by_rows = spirv.decoration(ty, index, ROW_MAJOR) is .Some(_) }
+        offset = offset.saturating_add(spirv.offset(ty, index.to_u64()))
+        ty = spirv.part(ty, index.to_u64())
+    }
+    if spirv.numbers(ty) > MOST_NUMBERS { fail unfollowed() }
+    let out: Vec<FlagPart> = []
+    spirv.put_constants(ty, offset, by_rows, is_first, mut out)?
+    out
+}
+
+/// Fails when the rectangle stands in a matrix that lies row by row. The library that the Rust app gives its shaders to loads such a one whole
+/// and turns it, and no turned rectangle is followed.
+priv fn Spirv.check_rows(spirv: Spirv, matrix: u32, offset: u32, is_first: bool) fails { ShaderFault } {
+    let rows = std.num.max(spirv.parts(matrix), spirv.parts(spirv.part(matrix, 0))).to_u32()
+    if is_first && offset < RECTANGLE + RECTANGLE_BYTES && offset.saturating_add(rows * 16) > RECTANGLE { fail other_use() }
+}
+
+/// Puts what lies at `offset` of a constant block behind `out`, number by number.
+priv fn Spirv.put_constants(spirv: Spirv, ty: u32, offset: u32, by_rows: bool, is_first: bool, mut out: Vec<FlagPart>) fails { ShaderFault } {
+    if spirv.is_scalar(ty) {
+        let is_inside = is_first && offset >= RECTANGLE && offset < RECTANGLE + RECTANGLE_BYTES
+        out.push(if is_inside { .Rect((offset - RECTANGLE) / 4) } else { .Free })
+        return
+    }
+    let is_struct = spirv.made_by(ty) == TYPE_STRUCT
+    if by_rows && spirv.made_by(ty) == TYPE_MATRIX { spirv.check_rows(ty, offset, is_first)? }
+    for at in 0..spirv.parts(ty) {
+        let rows = if is_struct { spirv.decoration(ty, at.to_u32(), ROW_MAJOR) is .Some(_) } else { by_rows }
+        spirv.put_constants(spirv.part(ty, at), offset.saturating_add(spirv.offset(ty, at)), rows, is_first, mut out)?
+    }
+}

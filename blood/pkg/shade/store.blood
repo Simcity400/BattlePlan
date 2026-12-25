@@ -339,20 +339,20 @@ fn Store.found(store: Store, text: StageText) -> Option<Result<Answer, str>> nee
     }
 }
 
-/// Two tasks that ask for the same lean text get its answer from the one that began first.
+/// Two tasks that ask for the same lean text get its answer from the one that began first. Where the compiler has something against that
+/// text, each whole text gets an answer of its own.
 priv fn Store.make_lean(store: Store, text: StageText, lean: Lean) -> Result<Answer, str> needs { Compiling, std.sys.Fs } {
-    let name = Name.of(lean.key)
+    let (name, own) = (Name.of(lean.key), Name.of(text.key))
     loop {
         if store.remembered(name) is .Some(answer) {
             // Where the text is new and what the compiler gets of it is not, the next start should know that.
             if store.note_link(text.key, lean.key) && answer is .Ok(_) { store.to_file(link_entry(text.key, lean.key)) }
             return answer
         }
+        if store.remembered(own) is .Some(answer) { return answer }
         if !store.turns.begin(lean.key) { continue }
-        if !store.has(name) {
-            let read = store.from_file(name)
-            let made: Result<Answer, str> = if read is .Some(own) { .Ok(own) } else { store.compiled_text(text, lean) }
-            store.remember(name, made)
+        if !store.has(name) && !store.has(own) {
+            if store.from_file(name) is .Some(read) { store.remember(name, .Ok(read)) } else { store.take_answer(text, lean, store.compile_now(text, lean)) }
         }
         store.turns.done(lean.key)
     }
@@ -362,44 +362,54 @@ priv fn Store.remembered(store: Store, name: Name) -> Option<Result<Answer, str>
 priv fn Store.has(store: Store, name: Name) -> bool { store.known.with { mut known => known.answers.contains(name) } }
 priv fn Store.remember(store: Store, name: Name, answer: Result<Answer, str>) { store.known.with { mut known => known.answers.insert(name, answer.clone()) } }
 
-priv fn Store.compiled_text(store: Store, text: StageText, lean: Lean) -> Result<Answer, str> needs { Compiling, std.sys.Fs } {
-    let answer = try store.compile_now(text, lean)
-    match answer {
-        .Ok(own) => .Ok(own),
-        .Err(fault) => .Err("${text.stage.name()} DXC: ${fault.why}")
-    }
+/// What the compiler said. `of_lean`: of the lean text, so that every text with the same lean one has this answer. Else it is that of the
+/// whole text, a refusal too, and of no other: two texts with one lean text may differ in just what the compiler missed in it, such as a
+/// helper that is only named by joining words (`Pasted##n`).
+struct Said {
+    of_lean: bool
+    answer: Result<Answer, str>
 }
 
-priv fn answer_of_words(words: Vec<u8>) -> Answer { Answer { words: words.clone(), hash: std.crypto.sha256(words) } }
+/// Remembers and writes down an answer under the text that it belongs to.
+fn Store.take_answer(store: Store, text: StageText, lean: Lean, said: Said) needs { std.sys.Fs } {
+    let key = if said.of_lean { lean.key } else { text.key }
+    if said.answer is .Ok(answer) {
+        let entries = answer_entry(key, answer)
+        // A whole text finds its answer by itself.
+        if said.of_lean { entries.push_bytes(link_entry(text.key, key)) }
+        store.to_file(entries)
+        store.told.with { mut told =>
+            told.compiled += 1
+            told.bytes += answer.words.len()
+        }
+    }
+    let _ = store.note_link(text.key, key)
+    store.remember(Name.of(key), said.answer)
+}
 
 /// The lean text is compiled. When the compiler has something against it, the whole text is, whose lines its complaint then names.
-priv fn Store.compile_now(store: Store, text: StageText, lean: Lean) -> Answer needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let compiler = store.compiler()?
-    let settings = text.compiler_words()
-    let short = try compiler.compile(lean.text, settings)
-    if short is .Ok(words) && whole_words(words) {
-        let answer = answer_of_words(words)
-        let entries = answer_entry(lean.key, answer)
-        entries.push_bytes(link_entry(text.key, lean.key))
-        store.keep(answer, entries)
-        let _ = store.note_link(text.key, lean.key)
-        return answer
+priv fn Store.compile_now(store: Store, text: StageText, lean: Lean) -> Said needs { Compiling } {
+    let short = try store.compile(text, lean.text)
+    if short is .Ok(answer) { return Said { of_lean: true, answer: .Ok(answer) } }
+    let whole = try store.compile_whole(text)
+    match whole {
+        .Ok(answer) => Said { of_lean: false, answer: .Ok(answer) }
+        .Err(fault) => Said { of_lean: false, answer: .Err("${text.stage.name()} DXC: ${fault.why}") }
     }
-    // Only the whole text can say what is wrong with it. Should the compiler take it all the same, the answer is its own.
-    let words = compiler.compile(without_host_files(text.hlsl)?, settings)?
-    if !whole_words(words) { fail ShaderFault { why: "DXC gave ${words.len()} bytes that are no SPIR-V" } }
-    let answer = answer_of_words(words)
-    store.keep(answer, answer_entry(text.key, answer))
-    let _ = store.note_link(text.key, lean.key)
-    answer
 }
 
-priv fn Store.keep(store: Store, answer: Answer, entries: Vec<u8>) needs { std.sys.Fs } {
-    store.to_file(entries)
-    store.told.with { mut told =>
-        told.compiled += 1
-        told.bytes += answer.words.len()
-    }
+priv fn Store.compile_whole(store: Store, text: StageText) -> Answer needs { Compiling } fails { ShaderFault } {
+    let guarded = without_host_files(text.hlsl)?
+    store.compile(text, guarded)?
+}
+
+/// `hlsl`: what of the stage's text the compiler gets, already without what could make it open files.
+priv fn Store.compile(store: Store, text: StageText, hlsl: str) -> Answer needs { Compiling } fails { ShaderFault } {
+    let compiler = store.compiler()?
+    let words = compiler.compile(hlsl, text.compiler_words())?
+    if !whole_words(words) { fail ShaderFault { why: "DXC gave ${words.len()} bytes that are no SPIR-V" } }
+    let hash = std.crypto.sha256(words)
+    Answer { words, hash }
 }
 
 /// A stage still to be compiled, for whoever decides what comes first.

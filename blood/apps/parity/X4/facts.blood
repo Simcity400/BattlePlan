@@ -23,7 +23,8 @@ enum Line {
 
 fn files_of(work: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } { [line.clone() for line in read_text("$work/files.txt")?.split("\n") if !line.is_empty()] }
 
-fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
+/// `kept`: the folder of the store's file, or none for a store that keeps nothing.
+fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<str>, kept: Option<str>, mut out: std.bytes.Bytes) needs { All } fails { Broken } {
     let programs: Vec<content.gui.pdxshader.program.Program> = []
     let jobs: Vec<Job> = []
     let lines: Vec<Line> = []
@@ -42,7 +43,7 @@ fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<s
             }
         }
     }
-    let store = shade.Store.open(library, .None)
+    let store = shade.Store.open(library, kept)
     let texts: Vec<shade.StageText> = []
     for job in jobs {
         for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
@@ -53,7 +54,7 @@ fn facts(layers: content.layers.Layers, work: str, library: str, words: Option<s
     store.prepare(texts)
     let told = std.tasks.par_map(jobs) { job => told_job(store, programs[job.program], job, words) }
     let did = store.told()
-    std.sys.Stdio.eprintln("${texts.len()} texts, ${did.compiled} compiled, ${did.bytes} bytes; warnings: ${did.warnings.len()}")
+    std.sys.Stdio.eprintln("${texts.len()} texts, ${did.compiled} compiled, ${did.from_files} from files, ${did.bytes} bytes; warnings: ${did.warnings.len()}")
     shade.Store.close(move store)
     for line in lines {
         match line {
