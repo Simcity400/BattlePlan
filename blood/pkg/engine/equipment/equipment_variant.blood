@@ -295,16 +295,14 @@ priv struct EquipmentText { inline: [u8; 16], source: u64, length: u64 }
 
 /// `header` holds the 32 bytes of the text. `source` is 0 when the bytes are among them.
 priv fn EquipmentText.parse(header: [u8]) -> EquipmentText fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refuse("equipment string header invalid")? }
+    let .Some(place) = engine.memory.TextPlace.of(0, header) else { return refuse("equipment string header invalid")? }
+    let (source, length) = (place.source, place.length)
     let inline: [u8; 16] = [0; 16]
-    sys.bytes.copy(mut inline, header[..16])
-    if capacity == engine.memory.Text.INLINE_CAPACITY {
-        if header[length] != 0 { return refuse("equipment string terminator unreadable or invalid")? }
+    if place.is_inline {
+        sys.bytes.copy(mut inline, place.held(header))
+        if inline[length] != 0 { return refuse("equipment string terminator unreadable or invalid")? }
         return EquipmentText { inline, source: 0, length }
     }
-    let source = std.bytes.load_u64_le(header, 0)
     if source == 0 { return refuse("equipment string pointer null or invalid")? }
     if plus(source, length).is_none() { return refuse("variant address overflow")? }
     EquipmentText { inline, source, length }

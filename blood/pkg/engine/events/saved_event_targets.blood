@@ -120,10 +120,11 @@ priv fn push_target_name(names: engine.memory.List, id: u16, mut text: Vec<u8>) 
     let head: [u8; 32] = [0; 32]
     fill(at, mut head, TARGET_NAME.lost)?
     let place = text_place(at, head, TARGET_NAME)?
-    if held(head, engine.memory.Text.CAPACITY) == engine.memory.Text.INLINE_CAPACITY {
-        if head[place.length] != 0 { return refused("saved event target name terminator invalid")? }
+    if engine.memory.TextPlace.of(at, head) is .Some(own) && own.is_inline {
+        let bytes = own.held(head)
+        if bytes[place.length] != 0 { return refused("saved event target name terminator invalid")? }
         let start = text.len()
-        text.push_bytes(head[..place.length])
+        text.push_bytes(bytes[..place.length])
         return engine.memory.Span { start, length: place.length }
     }
     if engine.memory.read<u8>(plus(place.from, place.length, TARGET_NAME.behind)?) != .Some(0) { return refused(NAME_UNENDED)? }

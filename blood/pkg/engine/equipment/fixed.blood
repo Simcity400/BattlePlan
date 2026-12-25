@@ -52,14 +52,14 @@ priv fn check_gap(table: engine.memory.List) -> Result<(), engine.memory.Refused
     let .Some(address) = table.element(exe.build.FIXED_MODIFIER_GAP, engine.world.ModifierDefinition.STRIDE) else { return wrong("gap row missing") }
     let row: [u8; 120] = [0; 120]
     fill(address, mut row, "gap row unreadable")?
-    if row == gap_row() { .Ok(()) } else { wrong("row is not the default-constructed gap") }
+    if row == gap_row(address) { .Ok(()) } else { wrong("row is not the default-constructed gap") }
 }
 
-/// A row as the game leaves it when it fills nothing in: three empty texts and every category.
-priv fn gap_row() -> [u8; 120] {
+/// A row as the game leaves it at `address` when it fills nothing in: three empty texts and every category.
+priv fn gap_row(address: u64) -> [u8; 120] {
     let row: [u8; 120] = [0; 120]
     for text in [engine.world.ModifierDefinition.NAME_KEY.offset, engine.world.ModifierDefinition.POSTFIX_KEY.offset, engine.world.ModifierDefinition.ARGUMENT.offset] {
-        row[text + engine.memory.Text.CAPACITY.offset] = engine.memory.Text.INLINE_CAPACITY.to_u8()
+        sys.bytes.copy(mut row[text..text + engine.memory.Text.STRIDE], engine.memory.empty_text(address.wrapping_add(text)))
     }
     for i in 0..4u64 { row[engine.world.ModifierDefinition.CATEGORY_MASK.offset + i] = 0xff }
     row

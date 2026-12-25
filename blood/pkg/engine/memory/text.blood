@@ -14,6 +14,11 @@ pub const Text.STRIDE: u64 = 32
 /// The capacity of a text that lies in the object itself.
 pub const Text.INLINE_CAPACITY: u64 = 15
 
+/// The words of a reader that asks the game for the parts of a text one by one: for each that cannot be read, and for parts
+/// that cannot be a text.
+pub struct TextFaults { pub length: str, pub capacity: str, pub layout: str, pub pointer: str }
+priv const STRING: TextFaults = TextFaults { length: "string length unreadable", capacity: "string capacity unreadable", layout: "string layout invalid", pointer: "string pointer unreadable" }
+
 /// Where a text lies in a list of bytes that holds many.
 @derive(Copy, Eq, Default)
 pub struct Span { pub start: u64, pub length: u64 }
@@ -63,7 +68,7 @@ pub fn read_text_within(address: u64, limit: u64) -> Vec<u8> needs { Memory } fa
 }
 
 priv fn push_text(address: u64, mut to: Vec<u8>) needs { Memory } fails { Refused } {
-    let place = TextPlace.read(address)?
+    let place = TextPlace.read(address, STRING)?
     if !is_ended(place.source, place.length) { return refused("string terminator unreadable or invalid")? }
     push_bytes(place.source, place.length, mut to, "string bytes unreadable")?
 }

@@ -346,10 +346,8 @@ priv fn push_law(law: u64, mut names: Vec<u8>) -> engine.memory.Span needs { eng
     let address = object<OccupationLaw>(law).address_of(LAW_NAME)
     let header: [u8; 32] = [0; 32]
     if !engine.memory.read_bytes(address, mut header) { return refused("occupation law string header unreadable")? }
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("occupation law string header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("occupation law string header invalid")? }
+    let (source, length) = (place.source, place.length)
     if length > std.u64.MAX - source { return refused("occupation law string address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("occupation law string terminator unreadable or invalid")? }
     let start = names.len()

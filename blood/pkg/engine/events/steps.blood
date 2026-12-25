@@ -72,12 +72,9 @@ priv fn find_text(address: u64, words: TextWords) -> engine.memory.Part needs { 
 }
 /// The same without a look at the end, from a copy of the text's 32 bytes.
 priv fn text_place(address: u64, head: [u8], words: TextWords) -> engine.memory.Part fails { engine.memory.Refused } {
-    let length = held(head, engine.memory.Text.LENGTH)
-    let capacity = held(head, engine.memory.Text.CAPACITY)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused(words.invalid)? }
-    let from = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { held(head, engine.memory.Text.DATA) }
-    if from == 0 { return refused(words.null)? }
-    engine.memory.Part { from, length }
+    let .Some(place) = engine.memory.TextPlace.of(address, head) else { return refused(words.invalid)? }
+    if place.source == 0 { return refused(words.null)? }
+    engine.memory.Part { from: place.source, length: place.length }
 }
 /// Pushes the bytes that lie there.
 priv fn push_place(place: engine.memory.Part, mut to: Vec<u8>, why: str) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {

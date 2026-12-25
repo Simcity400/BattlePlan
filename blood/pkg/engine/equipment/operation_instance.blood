@@ -127,7 +127,7 @@ pub fn OperationInstance.instance(pointer: u64) -> OperationInstance needs { eng
     if flags[0] > 1 || flags[1] > 1 || flags[2] > 1 || endings[0] > 1 || endings[1] > 1 { return refuse("operation boolean flag invalid")? }
     let header: [u8; 32] = [0; 32]
     sys.bytes.copy(mut header, need(scalars.bytes(0, OperationInstance.EFFECT_DESCRIPTION.offset, 32), unreadable)?)
-    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH || std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset) > OperationInstance.DESCRIPTION_MAX_LENGTH {
+    if !engine.memory.TextPlace.is_within(operation.address_of(OperationInstance.EFFECT_DESCRIPTION), header, OperationInstance.DESCRIPTION_MAX_LENGTH) {
         return refuse("operation effect description exceeds native string maximum")?
     }
     let description = need((try engine.memory.Literal.from_header(operation.address_of(OperationInstance.EFFECT_DESCRIPTION), header)).ok(), "operation effect description header invalid")?

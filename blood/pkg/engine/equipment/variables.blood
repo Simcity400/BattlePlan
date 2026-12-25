@@ -153,8 +153,8 @@ priv fn variable_table(head: VariablesHead, wanted: Option<u64>) -> Option<Varia
     .Some(VariableTable { storage, count, mask, tail, slots })
 }
 
-/// Calls `each` with every live bucket, in the order in which they lie there.
-priv fn VariableTable.visit(table: VariableTable, each: [u8] -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+/// Calls `each` with the address and the bytes of every live bucket, in the order in which they lie there.
+priv fn VariableTable.visit(table: VariableTable, each: (u64, [u8]) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
     let page = Vec.zeroed_u8(std.num.min(table.slots, NODE_PAGE) * NODE_STRIDE)
     let first: u64 = 0
     while first < table.slots {
@@ -163,9 +163,8 @@ priv fn VariableTable.visit(table: VariableTable, each: [u8] -> () fails E) need
         // The names that lie elsewhere are fetched ahead. A length out of the game is not trusted.
         for i in 0..count {
             let node = page[i * NODE_STRIDE..(i + 1) * NODE_STRIDE]
-            if node[NODE_DISTANCE] != 0 && std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset) > engine.memory.Text.INLINE_CAPACITY {
-                engine.memory.Memory.hint(std.bytes.load_u64_le(node, NODE_KEY), std.num.min(std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset), NAME_AHEAD) + 1)
-            }
+            if node[NODE_DISTANCE] == 0 { continue }
+            if engine.memory.heap_span(node[NODE_KEY..]) is .Some(span) { engine.memory.Memory.hint(span.from, std.num.min(span.length, NAME_AHEAD + 1)) }
         }
         for i in 0..count {
             let node = page[i * NODE_STRIDE..(i + 1) * NODE_STRIDE]
@@ -174,7 +173,7 @@ priv fn VariableTable.visit(table: VariableTable, each: [u8] -> () fails E) need
             if distance > table.tail { return refuse("variables probe distance invalid")? }
             let home = (std.bytes.load_u32_le(node, 0) & table.mask).to_u64()
             if home + distance.to_u64() - 1 != first + i { return refuse("variables probe location invalid")? }
-            each(node)?
+            each(table.storage + (first + i) * NODE_STRIDE, node)?
         }
         first += count
     }
@@ -204,19 +203,18 @@ priv fn push_entries(head: VariablesHead, mut output: Vec<VariablesRow>, mut nam
     let .Some(table) = variable_table(head, .None)? else { return }
     let names_before = names.len()
     let occupied: u32 = 0
-    table.visit() { node =>
+    table.visit() { at, node =>
         occupied += 1
         if occupied > table.count { return refuse("variables occupied count mismatch")? }
-        let length = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset)
-        let capacity = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset)
-        if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity { return refuse("variable name header invalid")? }
+        let .Some(place) = engine.memory.TextPlace.of(at + NODE_KEY, node[NODE_KEY..]) else { return refuse("variable name header invalid")? }
+        let (source, length) = (place.source, place.length)
         let unended = "variable name terminator invalid or unreadable"
         let start = names.len() - names_before
-        if capacity == engine.memory.Text.INLINE_CAPACITY {
-            if node[NODE_KEY + length] != 0 { return refuse(unended)? }
-            names.push_bytes(node[NODE_KEY..NODE_KEY + length])
+        if place.is_inline {
+            let held = place.held(node[NODE_KEY..])
+            if held[length] != 0 { return refuse(unended)? }
+            names.push_bytes(held[..length])
         } else {
-            let source = std.bytes.load_u64_le(node, NODE_KEY)
             if source == 0 { return refuse("variable name pointer invalid")? }
             let end = need(plus(source, length), "variable name address overflow")?
             if engine.memory.read<u8>(end) != .Some(0) { return refuse(unended)? }
@@ -236,16 +234,16 @@ pub fn Variables.walk_values_only(head: VariablesHead, prev_entries: [VariablesR
     let .Some(table) = variable_table(head, .Some(prev_entries.len()))? else { return false }
     let done: u64 = 0
     let has_changed = false
-    table.visit() { node =>
+    table.visit() { at, node =>
         if done == prev_entries.len() { return refuse("variables values-only occupied count mismatch")? }
         let before = prev_entries[done]
-        let length = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.LENGTH.offset)
-        let capacity = std.bytes.load_u64_le(node, NODE_KEY + engine.memory.Text.CAPACITY.offset)
-        if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity || length != before.name_len.to_u64() { return refuse("variables values-only name header mismatch")? }
-        if capacity == engine.memory.Text.INLINE_CAPACITY {
-            if node[NODE_KEY + length] != 0 { return refuse("variable name terminator invalid or unreadable")? }
+        let mismatch = "variables values-only name header mismatch"
+        let .Some(place) = engine.memory.TextPlace.of(at + NODE_KEY, node[NODE_KEY..]) else { return refuse(mismatch)? }
+        let (source, length) = (place.source, place.length)
+        if length != before.name_len.to_u64() { return refuse(mismatch)? }
+        if place.is_inline {
+            if place.held(node[NODE_KEY..])[length] != 0 { return refuse("variable name terminator invalid or unreadable")? }
         } else {
-            let source = std.bytes.load_u64_le(node, NODE_KEY)
             if source == 0 { return refuse("variable name pointer invalid")? }
             if plus(source, length).is_none() { return refuse("variable name address overflow")? }
         }

@@ -53,7 +53,7 @@ pub fn OperationOutcomeSites.observe(pointer: u64) -> OperationOutcomeSitesObser
     let detected = outcome[33]
     if terminal != 1 || bonus > 1 || detected > 1 { return refused("operation completion stored flags invalid")? }
     let limit = engine.equipment.OperationInstance.DESCRIPTION_MAX_LENGTH
-    if held(outcome, engine.memory.Text.LENGTH) > limit || held(outcome, engine.memory.Text.CAPACITY) > limit { return refused("operation completion description exceeds native string maximum")? }
+    if !engine.memory.TextPlace.is_within(text_at, outcome[..32], limit) { return refused("operation completion description exceeds native string maximum")? }
     let text_head: [u8; 32] = [0; 32]
     sys.bytes.copy(mut text_head, outcome[..32])
     let description = engine.memory.Literal.from_header(text_at, text_head) catch { engine.memory.Refused { .. } => refused("operation completion description header invalid")? }

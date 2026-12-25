@@ -86,3 +86,27 @@ test "the ends of several texts are checked together" {
         assert why_of(try Literal.push_all([text], mut kept)) == "character string bytes unreadable" && kept == [1]
     }
 }
+
+test "a text is found by a reader that does not know where its header was copied from" {
+    for length in [0u64, 3, 15, 16, 40] {
+        let text = Vec.filled(length, 7u8)
+        let image = text_image(text)
+        let header = header_of(image)
+        let .Some(place) = TextPlace.of(0, header) else { fail Refused { why: "no text" } }
+        let read: Vec<u8> = []
+        provide { Memory.Recorded(Image.at(0x1000, move image)) } {
+            if place.is_inline { read.push_bytes(place.held(header)[..place.length]) } else { push_bytes(place.source, place.length, mut read, "gone")? }
+        }
+        assert read == text
+    }
+}
+
+test "the limit of a text counts its length and what it has room for" {
+    let short = header_of(text_image(b"fifteen letters"))
+    let long = header_of(text_image(Vec.filled(40, 7u8)))
+    assert TextPlace.is_within(0x1000, short, 15) && !TextPlace.is_within(0x1000, short, 14)
+    assert TextPlace.is_within(0x1000, long, 40) && !TextPlace.is_within(0x1000, long, 39)
+    let empty = empty_text(0x1000)
+    let .Some(place) = TextPlace.of(0x1000, empty) else { fail Refused { why: "no text" } }
+    assert place.is_inline && place.length == 0 && place.held(empty)[0] == 0
+}

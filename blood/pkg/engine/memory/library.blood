@@ -15,8 +15,9 @@ namespace engine.memory
 pub struct TextPlace { pub source: u64, pub length: u64, pub is_inline: bool }
 
 /// `header` is a copy of the 32 bytes at `address`. `.None` when they cannot be a text. Whoever asks still has to look
-/// whether `source` is 0 and whether the zero is there, because each reader has its own words for that.
-pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> {
+/// whether `source` is 0 and whether the zero is there, because each reader has its own words for that. A reader that does
+/// not know the address says 0, looks at `is_inline` before `source`, and gets a text that it can read in either game.
+pub fn TextPlace.of(address: u64, header: [u8]) -> Option<TextPlace> {
     let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
     let capacity = std.bytes.load_u64_le(header, Text.CAPACITY.offset)
     if length > capacity || capacity < Text.INLINE_CAPACITY { return .None }
@@ -25,26 +26,38 @@ pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> {
 }
 
 /// The 16 bytes of the header that hold an inline text and the zero behind it.
-pub fn TextPlace.held(_place: TextPlace, header: [u8; 32]) -> [u8] from { header } { header[..Text.INLINE_CAPACITY + 1] }
+pub fn TextPlace.held(_place: TextPlace, header: [u8]) -> [u8] from { header } { header[..Text.INLINE_CAPACITY + 1] }
 
-/// The same as `of` from the game itself, which is asked for no more than the text needs.
-fn TextPlace.read(address: u64) -> TextPlace needs { Memory } fails { Refused } {
-    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused("string length unreadable")? }
-    let .Some(capacity) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused("string capacity unreadable")? }
-    if length > capacity || capacity < Text.INLINE_CAPACITY { return refused("string layout invalid")? }
+/// The same as `of` from the game itself, which is asked for no more than the text needs. `source` may be 0.
+pub fn TextPlace.read(address: u64, faults: TextFaults) -> TextPlace needs { Memory } fails { Refused } {
+    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused(faults.length)? }
+    let .Some(capacity) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused(faults.capacity)? }
+    if length > capacity || capacity < Text.INLINE_CAPACITY { return refused(faults.layout)? }
     if capacity == Text.INLINE_CAPACITY { return TextPlace { source: address, length, is_inline: true } }
-    let .Some(source) = engine.memory.read<u64>(address) else { return refused("string pointer unreadable")? }
+    let .Some(source) = engine.memory.read<u64>(address) else { return refused(faults.pointer)? }
     TextPlace { source, length, is_inline: false }
 }
 
 /// Where the bytes of a text lie with the zero behind them, to read many of them together. `.None` when the header itself
 /// has them, or when it cannot be a text.
-pub fn heap_span(header: [u8; 32]) -> Option<Part> {
+pub fn heap_span(header: [u8]) -> Option<Part> {
     let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
     let capacity = std.bytes.load_u64_le(header, Text.CAPACITY.offset)
     let source = std.bytes.load_u64_le(header, Text.DATA.offset)
     if capacity <= Text.INLINE_CAPACITY || length > capacity || source == 0 || length == std.u64.MAX { return .None }
     .Some(Part { from: source, length: length + 1 })
+}
+
+/// Whether neither the length of a text nor its capacity is over `limit`. Nothing else is looked at.
+pub fn TextPlace.is_within(_address: u64, header: [u8], limit: u64) -> bool {
+    std.bytes.load_u64_le(header, Text.LENGTH.offset) <= limit && std.bytes.load_u64_le(header, Text.CAPACITY.offset) <= limit
+}
+
+/// The 32 bytes of an empty text that lies at `address`.
+pub fn empty_text(_address: u64) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    header[Text.CAPACITY.offset] = Text.INLINE_CAPACITY.to_u8()
+    header
 }
 
 /// How many bytes of a map `Tree.of` wants, from where the field of the map begins.

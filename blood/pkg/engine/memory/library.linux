@@ -16,41 +16,56 @@ namespace engine.memory
 pub struct TextPlace { pub source: u64, pub length: u64, pub is_inline: bool }
 
 /// `header` is a copy of the 32 bytes at `address`. `.None` when they cannot be a text. Whoever asks still has to look
-/// whether `source` is 0 and whether the zero is there, because each reader has its own words for that.
-pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> {
+/// whether `source` is 0 and whether the zero is there, because each reader has its own words for that. A reader that does
+/// not know the address says 0, looks at `is_inline` before `source`, and gets a text that it can read in either game.
+pub fn TextPlace.of(address: u64, header: [u8]) -> Option<TextPlace> {
     let source = std.bytes.load_u64_le(header, Text.DATA.offset)
     let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
     let is_inline = source == address.wrapping_add(Text.CAPACITY.offset)
-    let capacity = if is_inline { Text.INLINE_CAPACITY } else { std.bytes.load_u64_le(header, Text.CAPACITY.offset) }
-    if length > capacity { return .None }
+    // The capacity of a text that is no longer than a short one says nothing: it may be the text itself.
+    if length > Text.INLINE_CAPACITY && (is_inline || length > std.bytes.load_u64_le(header, Text.CAPACITY.offset)) { return .None }
     .Some(TextPlace { source, length, is_inline })
 }
 
 /// The 16 bytes of the header that hold an inline text and the zero behind it.
-pub fn TextPlace.held(_place: TextPlace, header: [u8; 32]) -> [u8] from { header } { header[Text.CAPACITY.offset..Text.CAPACITY.offset + Text.INLINE_CAPACITY + 1] }
+pub fn TextPlace.held(_place: TextPlace, header: [u8]) -> [u8] from { header } { header[Text.CAPACITY.offset..Text.CAPACITY.offset + Text.INLINE_CAPACITY + 1] }
 
-/// The same as `of` from the game itself, which is asked for no more than the text needs.
-fn TextPlace.read(address: u64) -> TextPlace needs { Memory } fails { Refused } {
-    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused("string length unreadable")? }
-    let .Some(source) = engine.memory.read<u64>(address) else { return refused("string pointer unreadable")? }
+/// The same as `of` from the game itself, which is asked for no more than the text needs. `source` may be 0.
+pub fn TextPlace.read(address: u64, faults: TextFaults) -> TextPlace needs { Memory } fails { Refused } {
+    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused(faults.length)? }
+    let .Some(source) = engine.memory.read<u64>(address) else { return refused(faults.pointer)? }
     let is_inline = source == address.wrapping_add(Text.CAPACITY.offset)
     let capacity = Text.INLINE_CAPACITY
     if !is_inline {
-        let .Some(allocated) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused("string capacity unreadable")? }
+        let .Some(allocated) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused(faults.capacity)? }
         capacity = allocated
     }
-    if length > capacity { return refused("string layout invalid")? }
+    if length > capacity { return refused(faults.layout)? }
     TextPlace { source, length, is_inline }
 }
 
 /// Where the bytes of a text lie with the zero behind them, to read many of them together. `.None` when it cannot be a
 /// text. The pointer leads to the bytes of a short text as well, and the header alone does not tell it from a long one.
-pub fn heap_span(header: [u8; 32]) -> Option<Part> {
+pub fn heap_span(header: [u8]) -> Option<Part> {
     let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
     let source = std.bytes.load_u64_le(header, Text.DATA.offset)
     if source == 0 || length == std.u64.MAX { return .None }
     if length > Text.INLINE_CAPACITY && length > std.bytes.load_u64_le(header, Text.CAPACITY.offset) { return .None }
     .Some(Part { from: source, length: length + 1 })
+}
+
+/// Whether neither the length of a text nor its capacity is over `limit`. Nothing else is looked at.
+pub fn TextPlace.is_within(address: u64, header: [u8], limit: u64) -> bool {
+    let is_inline = std.bytes.load_u64_le(header, Text.DATA.offset) == address.wrapping_add(Text.CAPACITY.offset)
+    std.bytes.load_u64_le(header, Text.LENGTH.offset) <= limit && (is_inline || std.bytes.load_u64_le(header, Text.CAPACITY.offset) <= limit)
+}
+
+/// The 32 bytes of an empty text that lies at `address`.
+pub fn empty_text(address: u64) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    let place = address.wrapping_add(Text.CAPACITY.offset)
+    for i in 0u64..8 { header[Text.DATA.offset + i] = (place >> (i * 8)).to_u8() }
+    header
 }
 
 /// How many bytes of a map `Tree.of` wants, from where the field of the map begins.

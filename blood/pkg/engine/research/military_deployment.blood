@@ -113,10 +113,8 @@ priv fn read_conveyor(pointer: u64, country: u32, ordinal: u32, mut names: Vec<u
 }
 
 priv fn push_conveyor_name(address: u64, header: [u8], mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("deployment conveyor name header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("deployment conveyor name header invalid")? }
+    let (source, length) = (place.source, place.length)
     if source == 0 { return refused("deployment conveyor name pointer unreadable or null")? }
     if length > std.u64.MAX - source { return refused("deployment conveyor name address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("deployment conveyor name terminator unreadable or invalid")? }
