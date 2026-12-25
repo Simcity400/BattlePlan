@@ -113,15 +113,18 @@ priv fn native_class(file: exe.elf.File, entry: u32, prefix: str) -> (u32, str) 
     (own.vtable, class)
 }
 
+/// Where the readers of the scripts begin in 1.20.2.0. known.blood knows their code.
+pub fn native_reader_places() -> Vec<u32> { [place for (place, _) in NATIVE_READERS] }
 /// The place in the reference build of the reader that lies at an address.
 priv fn native_reader(layout: exe.linux.Layout, address: u32) -> u64 fails { exe.Invalid } {
+    let first = layout.first(address)
     let low: u64 = 0
     let high = NATIVE_READERS.len()
     while low < high {
         let middle = (low + high) / 2
-        if layout.address(NATIVE_READERS[middle].0) < address { low = middle + 1 } else { high = middle }
+        if NATIVE_READERS[middle].0 < first { low = middle + 1 } else { high = middle }
     }
-    if low == NATIVE_READERS.len() || layout.address(NATIVE_READERS[low].0) != address { fail invalid("unrecognised native script reader") }
+    if low == NATIVE_READERS.len() || NATIVE_READERS[low].0 != first { fail invalid("unrecognised native script reader") }
     NATIVE_READERS[low].1
 }
 

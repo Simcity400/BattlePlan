@@ -5,9 +5,10 @@
 ///                                  beside the file.
 ///     sites FILE [PLACE FLIP]..    every site with its place or why there is none
 ///     known FILE                   writes blood/pkg/exe/linux/known.blood: run it on the real file first, and after every new place
+///     shapes FILE                  writes blood/pkg/exe/linux/shapes.blood, when a new build of the game is known
 namespace parity_lx3
 
-priv const USAGE: str = "usage: parity_lx3 tables FILE [PLACE FLIP].. | parity_lx3 sites FILE [PLACE FLIP].. | parity_lx3 known FILE"
+priv const USAGE: str = "usage: parity_lx3 tables FILE [PLACE FLIP].. | parity_lx3 sites FILE [PLACE FLIP].. | parity_lx3 known FILE | parity_lx3 shapes FILE"
 
 priv fn hexadecimal(value: u64) -> str { exe.build.hexadecimal(value) }
 
@@ -77,10 +78,11 @@ priv fn versions(path: str, changes: [str]) -> Vec<(str, Vec<u8>)> needs { std.s
 priv fn run(arguments: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { exe.Invalid, std.sys.IoError } {
     if arguments.len() < 2 { fail exe.Invalid { why: USAGE } }
     let (command, path) = (arguments[0].clone(), arguments[1].clone())
-    if command == "known" {
+    if command == "known" || command == "shapes" {
         let bytes = std.sys.Fs.read(path)?
         let identity = exe.build.Identity.of(bytes)
-        std.sys.Stdio.write_out(exe.linux.known_source(exe.elf.File.parse(move bytes)?, identity)?)?
+        let file = exe.elf.File.parse(move bytes)?
+        std.sys.Stdio.write_out(if command == "known" { exe.linux.known_source(file, identity)? } else { exe.linux.shapes_source(file, identity)? })?
         return
     }
     if command != "tables" && command != "sites" { fail exe.Invalid { why: USAGE } }

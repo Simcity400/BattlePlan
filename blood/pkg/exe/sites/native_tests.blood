@@ -27,7 +27,7 @@ priv fn made_up() -> exe.elf.File fails { exe.Invalid } {
 }
 priv fn line_of(key: exe.Rva, at: u32, start: u32, end: u32) -> NativePlace { NativePlace { key: key.at.to_u32(), at, start, end } }
 priv fn sites_of(places: [NativePlace], missing: [(u32, Missing)]) -> NativeSites {
-    NativeSites { places: places.to_vec(), missing: missing.to_vec(), merged: [], proven: Set.new(), unproven: Set.new(), is_known: true }
+    NativeSites { places: places.to_vec(), missing: missing.to_vec(), merged: [], objects: .Known }
 }
 
 test "a site of the native game answers under its Windows key, from each of its places" {
@@ -65,24 +65,57 @@ test "a key of which one place is missing is withheld whole" {
     let located = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
     assert located.find(keys[0]).is_none() && located.site_at(NATIVE_BASE + START.to_u64()).is_none()
 }
-test "in an unknown build a class that readers stand on and that nothing shows takes every site with it" {
-    let keys = code_keys(0, 1)
-    let sites = sites_of([line_of(keys[0], START, START, END)], [])
-    sites.is_known = false
-    let none = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
-    assert none.find(keys[0]).is_none() && none.site_at(NATIVE_BASE + START.to_u64()).is_none() && (try none.layouts()).is_err()
-    assert none.withheld().len() == KEY_COUNT && none.summary().keys_verified == 0 && !none.summary().layout_verified
-    let stood_on: u32 = 0
-    for i in 0..KEY_COUNT {
-        let key = key_row(i)
-        let .Vtable(v) = key.kind else { continue }
-        let _ = sites.proven.insert(key.rva)
-        if vtable_row(v).veto { stood_on = key.rva }
-    }
-    let all = Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE)
-    assert all.find(keys[0]) == .Some(NATIVE_BASE + START.to_u64()) && (try all.layouts()).is_ok() && all.summary().layout_verified
-    let _ = sites.unproven.insert(stood_on)
-    assert stood_on != 0 && (try Located.of_native(made_up()?, sites, [7u8; 32], NATIVE_BASE).layouts()).is_err()
+/// Two classes with their tables: 0x4110 with a method of its own at START besides the one at OTHER_START that it has from its base, at 0x4150.
+priv fn two_classes() -> exe.elf.File fails { exe.Invalid } {
+    let image = exe.synthetic_elf.Synthetic.new()
+    image.class(0x4020, 0x2010, "5CTestA")
+    image.class(0x4040, 0x2020, "5CTestB")
+    for start in [START, OTHER_START] { image.function(exe.synthetic_program.Code { at: start, bytes: [0xc3] }) }
+    image.derive(0x4020, 0x4040)
+    image.table(0x4110, 0x4020, 0, [OTHER_START, START])
+    image.table(0x4150, 0x4040, 0, [OTHER_START])
+    image.read()?
+}
+/// A key of a class that many readers stand on, or of one that they don't.
+priv fn class_key(veto: bool) -> exe.Rva {
+    for i in 0..KEY_COUNT { if key_row(i).kind is .Vtable(v) && vtable_row(v).veto == veto { return exe.Rva { at: key_row(i).rva.to_u64() } } }
+    exe.Rva { at: 0 }
+}
+priv fn compared(moved: u64, same: [u32], others: [u32]) -> Objects {
+    let (unchanged, edited): (Set<u32>, Set<u32>) = (Set.new(), Set.new())
+    for function in same { let _ = unchanged.insert(function) }
+    for function in others { let _ = edited.insert(function) }
+    .Compared { moved, unchanged, edited }
+}
+test "a build whose functions are the same has every site, but for a class whose own methods were all edited" {
+    let (key, stood_on, other) = (code_keys(0, 1)[0], class_key(true), class_key(false))
+    let sites = sites_of([line_of(key, START, START, START + 1), line_of(stood_on, 0x4110, 0, 0), line_of(other, 0x4150, 0, 0)], [])
+    let known = Located.of_native(two_classes()?, sites, [7u8; 32], NATIVE_BASE)
+    assert known.summary().keys_verified == 3 && known.summary().layout_checked && known.find(other) == .Some(NATIVE_BASE + 0x4150)
+
+    // A class that readers check by its table is missing alone.
+    sites.objects = compared(0, [START], [OTHER_START])
+    let same = Located.of_native(two_classes()?, sites, [7u8; 32], NATIVE_BASE)
+    assert (try same.layouts()).is_ok() && same.find(key) == known.find(key) && same.find(stood_on) == known.find(stood_on) && !same.summary().layout_checked
+    // A class none of whose methods uses a member can't say anything, and is no reason to miss it.
+    sites.objects = compared(0, [START], [])
+    assert Located.of_native(two_classes()?, sites, [7u8; 32], NATIVE_BASE).find(other) == known.find(other)
+    assert same.find(other).is_none() && (if same.refusal(other) is .Some(why) { why.reason.contains(name(other)) } else { false })
+}
+test "one function that looks for a member elsewhere takes every site" {
+    let key = code_keys(0, 1)[0]
+    let sites = sites_of([line_of(key, START, START, START + 1), line_of(class_key(true), 0x4110, 0, 0)], [])
+    sites.objects = compared(1, [START, OTHER_START], [])
+    let none = Located.of_native(two_classes()?, sites, [7u8; 32], NATIVE_BASE)
+    assert none.find(key).is_none() && none.site_at(NATIVE_BASE + START.to_u64()).is_none() && none.withheld().len() == KEY_COUNT && none.summary().keys_verified == 0
+    assert (if (try none.layouts()) is .Err(why) { why == exe.Withheld { part: "struct layouts", reason: reason_text(.NativeMoved(1)) } } else { false })
+}
+test "a class that many readers stand on takes every site when all its own methods were edited" {
+    let (key, stood_on) = (code_keys(0, 1)[0], class_key(true))
+    let sites = sites_of([line_of(key, START, START, START + 1), line_of(stood_on, 0x4110, 0, 0)], [])
+    sites.objects = compared(0, [OTHER_START], [START])
+    let none = Located.of_native(two_classes()?, sites, [7u8; 32], NATIVE_BASE)
+    assert none.find(key).is_none() && (if (try none.layouts()) is .Err(why) { why.reason.contains(name(stood_on)) } else { false })
 }
 test "a stretch that is too short for a hook gives only its own bytes" {
     let file = made_up()?

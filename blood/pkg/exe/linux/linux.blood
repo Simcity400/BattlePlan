@@ -14,16 +14,14 @@
 ///                        answers the other KEY for it. Only where both mean the same to whoever asks
 ///             data       a global or a constant. What shows that it is still the same is the code that uses it
 ///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
-///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
-///                        read if this function is unchanged, and nothing at all is read until every class that many readers stand on
-///                        (`veto` in exe.sites) has such a line and all of them hold
 ///     NATIVE  the place in 1.20.2.0. For `data` that the code reaches only from the beginning of a block, `0x45a1700+0x38`: in another build the block is
 ///             looked for, and the data lies as far behind its beginning as here
 ///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
 ///
 /// All other method tables are found by their names and need no line. The places of hooks stand in linux.def (`Entry`).
 /// tools/blood/join.py makes places.blood of both. `known.blood` says what the code at these places looks like (`known_source`), and is
-/// asked in builds that nobody knows: after a new line here it is written again.
+/// asked in builds that nobody knows: after a new line here it is written again. compare.blood says there whether the game's objects are still
+/// laid out as our readers know them.
 namespace exe.linux
 
 pub const BUILD_1_20_2: exe.build.Build = exe.build.Build {
@@ -37,23 +35,69 @@ pub const BUILD_1_20_2_1: exe.build.Build = exe.build.Build {
     exe_sha256: b"\xa8\x1f\x82\x33\x1a\x2b\x3a\x46\xe8\xd4\x75\x46\xde\xad\xff\xbc\x5f\x4f\xdb\x49\x90\xdf\xb3\xcc\xe7\xfe\x14\x58\x9e\xd7\xe2\x97"
 }
 
-/// The two known builds. Data and method tables lie alike in both, and pieces of the code have moved.
+/// Where things lie. In the two known builds data and method tables lie alike, and pieces of the code have moved. `Other` is a build that
+/// nobody knows, by the pieces of code that were found in it.
+@derive(Eq)
+pub enum Layout {
+    Initial
+    Hotfix
+    Other(Vec<Piece>)
+}
+/// A piece of code from one place to another in 1.20.2.0, and where it begins now.
 @derive(Copy, Eq)
-pub enum Layout { Initial, Hotfix }
+pub struct Piece { pub from: u32, pub to: u32, pub at: u32 }
 
 pub fn Layout.of(identity: exe.build.Identity) -> Option<Layout> {
     if BUILD_1_20_2.matches(identity) { .Some(.Initial) } else if BUILD_1_20_2_1.matches(identity) { .Some(.Hotfix) } else { .None }
 }
-/// The layout of the program in this file, for whoever reads tables out of its code. A build that nobody knows has that of the known one
-/// whose code, texts and method tables have the same bounds, so that a changed byte costs only the table it lies in. Whoever reads there
-/// checks every place by its own form.
+/// The layout of the program in this file, for whoever reads tables out of its code. In a build that nobody knows the known pieces of code are
+/// looked for, so that an edited function costs only the table that is read out of it. Whoever reads there checks every place by its own form.
+/// Data has none, so texts and method tables must have the bounds of the known builds.
 pub fn Layout.of_file(file: exe.elf.File, identity: exe.build.Identity) -> Layout fails { exe.Invalid } {
     if Layout.of(identity) is .Some(layout) { return layout }
     if file.bounds(exe.elf.TEXTS) == .Some((0x3690000, 0x3b04299)) && file.bounds(exe.elf.OBJECT_TABLES) == .Some((0x43581b0, 0x451b9f8)) {
-        if file.bounds(exe.elf.CODE) == .Some((0x5171c0, 0x368effe)) { return .Initial }
-        if file.bounds(exe.elf.CODE) == .Some((0x5171c0, 0x368f0de)) { return .Hotfix }
+        if file.bounds(exe.elf.CODE) is .Some((from, to)) && from == CODE.0 { return .Other(pieces_in(file.program, to)) }
     }
-    fail exe.Invalid { why: "the native game's code and data have other bounds than in 1.20.2.0 and 1.20.2.1, so nothing in them is known" }
+    fail exe.Invalid { why: "the native game's data has other bounds than in 1.20.2.0 and 1.20.2.1, so nothing in it is known" }
+}
+/// The code in 1.20.2.0.
+priv const CODE: (u32, u32) = (0x5171c0, 0x368effe)
+/// The code out of which `exe.tables` reads: one place in each function. known.blood knows them too.
+priv const READ_FROM: [u32; 48] = [
+    0x5171c0, 0x529110, 0x545465, 0x57bf01, 0x66810e, 0x66b1dd, 0x67e1bb, 0x6d6840, 0x84be46, 0x854a50, 0x880c70, 0xb59520, 0xb5c0b9, 0xc80b30
+    0xc80e16, 0xc830a0, 0xe42710, 0xe427b4, 0xe42818, 0xe42875, 0xe4342c, 0xe4352d, 0xe435b8, 0xe436d6, 0xe5f260, 0x1354840, 0x13577f0
+    0x135c610, 0x135c770, 0x135c8d0, 0x1360a40, 0x1360c60, 0x143c2e6, 0x143c56b, 0x143ca80, 0x191765f, 0x191833e, 0x1918bf2, 0x1b0df45, 0x2030ea4
+    0x22184b0, 0x224d4a0, 0x22eb390, 0x23ab2c3, 0x2798349, 0x2eea580, 0x312b149, 0x3613d60
+]
+/// The known pieces of code that are in a program, whose code ends at `end`.
+priv fn pieces_in(program: exe.program.Program, end: u32) -> Vec<Piece> {
+    let natives: Vec<u32> = [native for (native, _, _, _, _, _) in KNOWN_CODE]
+    let finder = finder_for(program, .None, natives)
+    let pieces: Vec<Piece> = [Piece { from: CODE.0, to: CODE.0, at: CODE.0 }]
+    for (native, offset, _, _, _, _) in KNOWN_CODE {
+        let .Ok(found) = find_code(finder, program, native) else { continue }
+        let from = native - offset
+        if pieces[pieces.len() - 1].to > from { continue }
+        pieces.push(Piece { from, to: from + (found.end - found.start), at: found.start })
+    }
+    pieces.push(Piece { from: CODE.1, to: CODE.1, at: end })
+    pieces
+}
+/// A place that is in no program, for what isn't known.
+priv const NOWHERE: u32 = 0x80000000
+/// In a piece a place lies as before. Between two that moved by the same distance it did so too; otherwise nobody knows.
+priv fn moved_place(pieces: [Piece], first: u32) -> u32 {
+    if first < CODE.0 || first >= CODE.1 { first } else { place_beside(pieces, first) }
+}
+priv fn place_beside(pieces: [Piece], first: u32) -> u32 {
+    let next: u64 = 0
+    while next < pieces.len() && pieces[next].from <= first { next += 1 }
+    if next == 0 || next == pieces.len() { return NOWHERE }
+    let (before, after) = (pieces[next - 1], pieces[next])
+    if first < before.to { return before.at + (first - before.from) }
+    let by = before.at.to_i64() - before.from.to_i64()
+    if after.at.to_i64() - after.from.to_i64() != by { return NOWHERE }
+    (first.to_i64() + by).to_u32()
 }
 
 /// The pieces of the code that lie further on in 1.20.2.1: from, to before, and by how much.
@@ -70,14 +114,34 @@ priv const GROWN: (u32, u32) = (0x021b1004, 0x94)
 
 /// Where something lies in this build whose place in 1.20.2.0 is known: `Layout.Hotfix.address(0xa376a0)` is 0xa376d0.
 pub fn Layout.address(layout: Layout, first: u32) -> u32 {
-    if layout == .Initial { return first }
+    match layout {
+        .Initial => { return first }
+        .Other(pieces) => { return moved_place(pieces, first) }
+        .Hotfix => {}
+    }
     if first == GROWN.0 { return first + GROWN.1 }
     for (from, to, by) in MOVED { if first >= from && first < to { return first + by } }
     first
 }
+/// The other way round: where what lies here lies in 1.20.2.0.
+pub fn Layout.first(layout: Layout, address: u32) -> u32 {
+    match layout {
+        .Initial => address
+        .Hotfix => {
+            for (from, to, by) in MOVED { if address >= from + by && address < to + by { return address - by } }
+            address
+        }
+        .Other(pieces) => {
+            let turned: Vec<Piece> = [Piece { from: piece.at, to: piece.at + (piece.to - piece.from), at: piece.from } for piece in pieces]
+            if address < CODE.0 || address >= pieces[pieces.len() - 1].at { address } else { place_beside(turned, address) }
+        }
+    }
+}
 /// The same for a piece of code or data that moved as a whole, as (start, end).
 pub fn Layout.span(layout: Layout, from: u32, to: u32) -> (u32, u32) {
     let start = layout.address(from)
+    // What was edited between the two would lie in the wrong place.
+    if layout is .Other(_) && layout.address(to) != start.wrapping_add(to - from) { start = NOWHERE }
     (start, start + (to - from))
 }
 
@@ -95,25 +159,21 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// What a line of sites.tsv names.
 @derive(Copy, Eq)
-priv enum Kind { Function, Inside, Bytes, Return, Data, Layout }
+priv enum Kind { Function, Inside, Bytes, Return, Data }
 
 /// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
 /// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
-/// and the rest stays, unless a class that many readers stand on may have changed: then every site is withheld, as on Windows. `exe.build` has
+/// and the rest stays, unless the game's objects may be laid out otherwise: then every site is withheld, as on Windows. `exe.build` has
 /// the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
 ///
 /// `exe.sites.Located.from_file` does the same from the bytes of either game's file. This is for whoever needs the `File` for more.
 pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located {
     let natives: Vec<u32> = [native for (_, _, native) in SITES]
     let finder = finder_for(file.program, Layout.of(identity), natives)
-    let found = exe.sites.NativeSites { places: [], missing: [], merged: MERGED.to_vec(), proven: Set.new(), unproven: Set.new(), is_known: finder.layout.is_some() }
+    let objects: exe.sites.Objects = if finder.layout.is_some() { .Known } else { objects_in(file.program, known_shapes()) }
+    let found = exe.sites.NativeSites { places: [], missing: [], merged: MERGED.to_vec(), objects }
     for (key, kind, native) in SITES {
         let place = if kind == .Data { find_data(finder, file.program, native) } else { find_code(finder, file.program, native) }
-        if kind == .Layout {
-            // Its class is found by name; this says whether the fields still lie where they did.
-            let _ = if place.is_ok() { found.proven.insert(key) } else { found.unproven.insert(key) }
-            continue
-        }
         match place {
             .Ok(place) => { found.places.push(exe.sites.NativePlace { key, at: place.at, start: place.start, end: place.end }) }
             .Err(why) => { found.missing.push((key, why)) }

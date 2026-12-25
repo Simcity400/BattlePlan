@@ -229,12 +229,16 @@ KEY	KIND	NATIVE	FROM
 0x1f6b6e0	return	0x27a1844	engine-sites/linux RECRUIT_SCIENTIST
 0x25414d5	return	0xaf6f0e	engine-sites/linux/destruction.rs VOLUNTEER_READ
 0x25414d5	return	0x26c3938	engine-sites/linux/destruction.rs EXILE_READ
+0x29ba558	class	11TNullObjectI9CIdeologyS0_E	file, the method table 0x43ad138, templates have no Windows name
 0x29c1178	class	11TNullObjectI18CSubUnitDefinitionS0_E	file, the method table 0x448ac30, templates have no name of Windows
+0x29c27b0	class	11TNullObjectI10CUnitMedalS0_E	file, the method table 0x43ecb28, templates have no Windows name
 0x29cfa28	data	0x376f2d8	engine-sites/linux.rs MOVE_ORGANISATION_THRESHOLD
 0x29cfa30	data	0x376f2e0	engine-sites/linux.rs MOVE_STRENGTH_THRESHOLD
 0x29d6f78	class	5CArmy+1	file, the table 0x4424c18 at 0x10 of an army, one of four
 0x29ddc90	data	0x37d2d20	engine-sites/linux.rs WAR_NAME_PREFIX
+0x29dfae0	class	10CTaskForce+1	file, the method table 0x448b0f0 at offset 0x10 of CTaskForce, one of four
 0x29ec188	data	0x3706f04	engine-sites/linux.rs PEACE_TAKE_NAVY_LABEL
+0x29eebe0	class	11CRailwayGun+1	file, the method table 0x43eaf48 at offset 0x10 of CRailwayGun, one of three
 0x29f5b58	data	0x398320f	engine-sites/linux.rs OCEAN_KEY
 0x30fd1a0	data	0x454c960	file, what the constructor of CVariables, 0x2592420, puts at 0x10
 0x30fd240	data	0x454d3f0	file, the constructor 0x268f1a0 of 17CCharacterManager puts it at 0x58 for a table without words
