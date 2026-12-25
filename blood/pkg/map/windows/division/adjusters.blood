@@ -1,0 +1,209 @@
+/// How a template fares in each kind of terrain, at night, against forts and rivers, from the sea and in snow.
+namespace map.windows.division
+
+priv const ADJUSTER_PANEL: str = "info/adjuster_stats"
+priv const ADJUSTER_GRID: str = "info/adjuster_stats/stats_grid"
+priv const ADJUSTER_ENTRY: str = "designer_adjuster_entry"
+/// What the game has beside the kinds of terrain, in the order in which it is recorded.
+priv const FIXED_ADJUSTERS: [str; 5] = ["night", "fort", "river", "amphibious", "snow"]
+/// The three numbers of each: what the texts and what the icons are called.
+priv const ADJUSTED: [(str, str); 3] = [("MOVEMENT", "movement"), ("ATTACK", "attack"), ("DEFENCE", "defense")]
+priv const NO_TERRAIN: str = "The recorded mod stack's terrain types are not readable, so only the night, fort, river, amphibious and snow adjusters are drawn"
+priv const COUNTRY_BONUSES: str = "The template's terrain adjusters are its sub-units' own from the recorded mod stack, without the bonuses a country's technologies add to its own sub-units' adjusters, so a country with such bonuses has other figures in the game"
+priv const NO_RECORDED_ADJUSTERS: str = "The recording does not hold the country's own sub-unit adjusters, which carry its technology bonuses"
+
+/// One of them: movement, attack and defence, in 1/100,000. `base`: the average of the battalions; `companies`: what each company adds.
+@derive(Eq)
+struct Adjusted { name: str, total: [i64; 3], base: Option<[i64; 3]>, companies: Vec<(str, [i64; 3])> }
+struct Adjusters {
+    all: Result<Vec<Adjusted>, str>
+    /// Why the kinds of terrain are missing.
+    unread: Option<str>
+    /// Why these are not the game's own numbers.
+    inexact: Option<str>
+}
+
+/// The battalions of a template, and its companies, by name.
+struct NamedUnits { battalions: Vec<(Unit, str)>, companies: Vec<(Unit, str)> }
+fn NamedUnits.all(units: NamedUnits) -> Vec<(Unit, str)> {
+    let all: Vec<(Unit, str)> = units.battalions.clone()
+    for own in units.companies { all.push(own.clone()) }
+    all
+}
+/// An error where one can't be named.
+fn named_units(frame: record.derive.Frame, layout: record.tables.base.TemplateLayout) -> Result<NamedUnits, str> {
+    if names_gap(frame) is .Some(why) { return .Err(why) }
+    let named = NamedUnits { battalions: [], companies: [] }
+    for unit in units_in(layout.regiments) {
+        let key = unit_name(frame, unit)?
+        named.battalions.push((unit, key))
+    }
+    for unit in units_in(layout.support) {
+        let key = unit_name(frame, unit)?
+        named.companies.push((unit, key))
+    }
+    for unit in units_in(layout.regimental_support) {
+        let key = unit_name(frame, unit)?
+        named.companies.push((unit, key))
+    }
+    .Ok(named)
+}
+
+fn adjusters_of(given: DivisionGiven, around: Around, layout: Option<view record.tables.base.TemplateLayout>) -> Adjusters {
+    let adjusters = Adjusters { all: .Ok([]), unread: .None, inexact: .None }
+    let names: Vec<str> = []
+    let kinds: view Result<content.script.terrain.TerrainDefinitions, str> = given.designs.terrain
+    match kinds {
+        .Ok(own) => for category in own.categories { names.push(std.text.from_utf8_lossy(category.name)) }
+        .Err(why) => { adjusters.unread = .Some("$NO_TERRAIN: $why") }
+    }
+    let terrains: Option<u64> = if adjusters.unread is .None { .Some(names.len()) } else { .None }
+    for own in FIXED_ADJUSTERS { names.push(own.clone()) }
+    let .Some(own) = layout else {
+        adjusters.all = .Err(if around.template.layout is .Err(why) { why.clone() } else { NOT_READ })
+        return adjusters
+    }
+    let units = match named_units(given.hour.frame, own) {
+        .Ok(named) => named
+        .Err(why) => {
+            adjusters.all = .Err(why)
+            return adjusters
+        }
+    }
+    let recorded: Result<Vec<(str, Vec<[i64; 3]>)>, str> = if around.gap is .Some(why) { .Err("$NO_RECORDED_ADJUSTERS: $why") } else { recorded_adjusters(around.units, units, terrains) }
+    match recorded {
+        .Ok(held) => { adjusters.all = sum_up(units, names, { key, at =>
+            let place = std.slice.find_index(held, { one => one.0 == key }) ?? held.len()
+            if place < held.len() && at < held[place].1.len() { .Ok(held[place].1[at]) } else { .Err("The recording holds no ${names[at]} adjuster for sub-unit $key") }
+        }) }
+        .Err(why) => match given.content.sheets {
+            .Err(refused) => { adjusters.all = .Err("$why; $NO_RULES: ${no_sheets(refused)}") }
+            .Ok(sheets) => {
+                adjusters.inexact = .Some("$COUNTRY_BONUSES: $why")
+                adjusters.all = sum_up(units, names, { key, at =>
+                    if sheets.subunit(key) is .Some(unit) {
+                        let own = unit.sheet.adjuster(names[at])
+                        .Ok([own.movement, own.attack, own.defence])
+                    } else { .Err("Sub-unit $key is not defined in the recorded mod stack, so the template's ${names[at]} adjuster is not known") }
+                })
+            }
+        }
+    }
+    adjusters
+}
+/// The country's own numbers of each unit, in the order of the names. Of two units of one name the last counts.
+priv fn recorded_adjusters(known: KnownUnits, units: NamedUnits, terrains: Option<u64>) -> Result<Vec<(str, Vec<[i64; 3]>)>, str> {
+    let all: Vec<(str, Vec<[i64; 3]>)> = []
+    for (unit, key) in units.all() {
+        let .Some(own) = known.find(unit) else { return .Err("$NO_RECORDED_ADJUSTERS: the recording holds no stat block for sub-unit $key") }
+        let .Value(adjusters) = own.adjusters else { return .Err("$NO_RECORDED_ADJUSTERS: the recording holds none for sub-unit $key") }
+        let numbers: Vec<[i64; 3]> = []
+        if terrains is .Some(count) {
+            if count != adjusters.terrain.len() { return .Err("$NO_RECORDED_ADJUSTERS: sub-unit $key has ${adjusters.terrain.len()} terrain adjusters in the recording and the recorded mod stack defines $count terrain types") }
+            for one in adjusters.terrain { numbers.push([one.movement, one.attack, one.defence]) }
+        }
+        for one in adjusters.fixed { numbers.push([one.movement, one.attack, one.defence]) }
+        if std.slice.find_index(all, { held => held.0 == key }) is .Some(at) { all[at].1 = numbers } else { all.push((key.clone(), numbers)) }
+    }
+    .Ok(all)
+}
+/// The average of the battalions and the sum of the companies for each name. `of` answers for a unit by its name and the place of the adjuster's.
+@overflow(wrap)
+priv fn sum_up(units: NamedUnits, names: [str], of: (str, u64) -> Result<[i64; 3], str>) -> Result<Vec<Adjusted>, str> {
+    let all: Vec<Adjusted> = []
+    let count = units.battalions.len().to_i64()
+    for at in 0..names.len() {
+        let sum: [i64; 3] = [0, 0, 0]
+        for (_, key) in units.battalions {
+            let own = of(key, at)?
+            for which in 0..3u64 { sum[which] = sum[which] + own[which] }
+        }
+        let own = Adjusted { name: names[at].clone(), total: [0, 0, 0], base: .None, companies: [] }
+        if count > 0 {
+            for which in 0..3u64 { own.total[which] = sum[which] * 100_000 / (count * 100_000) }
+            own.base = .Some(own.total)
+        }
+        for (_, key) in units.companies {
+            let more = of(key, at)?
+            for which in 0..3u64 { own.total[which] = own.total[which] + more[which] }
+            own.companies.push((key.clone(), more))
+        }
+        all.push(own)
+    }
+    .Ok(all)
+}
+
+/// What the picture of an adjuster says, and what each of its three icons says.
+fn adjuster_hovers(texts: content.texts.localisation.Localisation, tag: str, adjusted: Adjusted) -> (map.windows.host.Hover, [map.windows.host.Hover; 3]) {
+    let lines: Vec<str> = []
+    let icons: [map.windows.host.Hover; 3] = [map.windows.host.Hover {}, map.windows.host.Hover {}, map.windows.host.Hover {}]
+    for at in 0..3u64 {
+        let key = "STAT_ADJUSTER_${ADJUSTED[at].0}"
+        let called = filled_text(texts, key, [])
+        let total = adjusted.total[at]
+        icons[at] = map.windows.host.Hover { title: "$called${amount_text(texts, "${key}_DIFF", total)}" }
+        if total == 0 { continue }
+        lines.push("$called${amount_text(texts, "${key}_VALUE", total.wrapping_add(100_000))}")
+        let .Some(base) = adjusted.base else { continue }
+        lines.push(filled_text(texts, "STAT_ADJUSTER_BASE", [("VALUE", .Text(amount_text(texts, "${key}_VALUE", base[at].wrapping_add(100_000))))]))
+        for (company, own) in adjusted.companies {
+            if own[at] == 0 { continue }
+            lines.push(filled_text(texts, "STAT_ADJUSTER_BATALION", [("BATALION", .Text(country_name(texts, tag, company))), ("VALUE", .Text(amount_text(texts, "${key}_DIFF", own[at])))]))
+        }
+    }
+    (map.windows.host.Hover { title: map.windows.equipment.text_or_key(texts, adjusted.name), body: body_of(lines) }, icons)
+}
+priv fn amount_text(texts: content.texts.localisation.Localisation, key: str, amount: i64) -> str { filled_text(texts, key, [("VALUE", .Fixed5(amount))]) }
+
+fn write_adjusters(mut form: map.windows.host.Form, given: DivisionGiven, adjusters: Adjusters, tag: str) needs { sys.maths.C, sys.maths.C64 } {
+    if adjusters.unread is .Some(why) {
+        form.say(ADJUSTER_PANEL, "Terrain", .Err(why.clone()))
+        form.warn(why)
+    }
+    if adjusters.all is .Err(why) {
+        form.say(ADJUSTER_PANEL, "Terrain adjusters", .Err(why.clone()))
+        return
+    }
+    let shown: Vec<Adjusted> = if adjusters.all is .Ok(all) { [own.clone() for own in all if own.total != [0i64, 0, 0]] } else { [] }
+    if shown.is_empty() { return }
+    if adjusters.inexact is .Some(why) { form.warn(why) }
+    // An installed window without the grid only lacks these.
+    if form.element("") is .Some(_) {
+        if form.element(ADJUSTER_GRID) is .None {
+            form.warn("Window '$WINDOW' has no '$ADJUSTER_GRID', so the template's terrain adjusters are not drawn.")
+            return
+        }
+        if !takes_rows(mut form, ADJUSTER_GRID, "the terrain adjusters") { return }
+    }
+    if given.given.interface.number(ADJUSTER_ENTRY) is .None {
+        form.warn(map.windows.host.no_window(ADJUSTER_ENTRY).why())
+        return
+    }
+    let (columns, height) = slots_of(form, ADJUSTER_GRID)
+    // As long as the window's own pictures are missing, every one tells what it needs, so that all of it comes at once.
+    let (first, page): (u64, u64) = (0, if form.element("") is .None { shown.len() } else { 1 })
+    if form.rect(ADJUSTER_PANEL) is .Some(rect) {
+        page = std.num.max((rect[3] / height.to_f32()).to_u64(), 1)
+        let rows = (shown.len() + columns - 1) / columns
+        first = form.steps(ADJUSTER_PANEL, rect, rows - std.num.min(page, rows), page)
+    }
+    let r#from = std.num.min(first * columns, shown.len())
+    let seen = std.num.min(r#from + page * columns, shown.len())
+    let hovers: Vec<(map.windows.host.Hover, [map.windows.host.Hover; 3])> = [adjuster_hovers(given.given.texts, tag, shown[at]) for at in r#from..seen]
+    for at in r#from..seen {
+        let hover = hovers[at - r#from].0
+        if form.first_sprite(given.given, [adjuster_sprite(shown[at].name)]) is .None { form.warn("$ADJUSTER_PANEL:$at: ${adjuster_sprite(shown[at].name)} is not in the installed interface or the recorded mods.") }
+        form.say("$ADJUSTER_PANEL:$at", hover.title, .Ok(if hover.body is .Some(words) { words.clone() } else { "" }))
+    }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$ADJUSTER_PANEL:$at", of: .Window(ADJUSTER_ENTRY), place: .Slot([(at % columns).to_i32(), (at / columns - first).to_i32()]) } for at in r#from..seen]
+    form.rows(given.given, ADJUSTER_GRID, asks) { at, mut row =>
+        let own: view Adjusted = shown[r#from + at]
+        if row.first_sprite(given.given, [adjuster_sprite(own.name)]) is .Some(sprite) { row.sprite(given.given, "background", sprite) } else { row.hide("background") }
+        for name in ["background", "frame"] { row.hover(name, hovers[at].0.clone()) }
+        for which in 0..3u64 {
+            row.frame(ADJUSTED[which].1, map.windows.equipment.adjuster_frame(own.total[which]))
+            row.hover(ADJUSTED[which].1, hovers[at].1[which].clone())
+        }
+    }
+}
+priv fn adjuster_sprite(name: str) -> str { "GFX_adjuster_${name}_bg" }

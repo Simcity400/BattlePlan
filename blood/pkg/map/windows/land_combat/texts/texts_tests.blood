@@ -1,0 +1,220 @@
+/// The texts on a made-up game: every number that stands here was worked out by hand from the rules in the Rust code.
+namespace map.windows.land_combat.texts
+
+/// Three modifiers. The first is good in percent, the second is told also when it is 0, the third counts at most once.
+priv fn definition(index: u32, key: str, flags: u32) -> record.tables.domains.politics.ModifierDefinitionRow {
+    record.tables.domains.politics.ModifierDefinitionRow { index, token: 0, name_key: std.bytes.of_str(key), postfix_key: [], argument: [], flags, category_mask: 1, feature_selector: 0, precision: 2, eligibility: 0 }
+}
+priv fn definitions() -> Definitions {
+    let attack = definition(3, "MADE_ATTACK", 3)
+    attack.precision = 1
+    let births = definition(7, "MADE_BIRTHS", 256)
+    births.precision = 0
+    births.category_mask = 2
+    births.postfix_key = std.bytes.of_str("A_DAY")
+    Definitions.listed([definition(9, "MADE_CARE", 16), births, attack], [("made_attack", 3), ("made_births", 7), ("made_care", 9)])
+}
+priv fn texts() -> content.texts.localisation.Localisation fails { content.Failure } {
+    content.texts.localisation.Localisation.from_pairs("english", [
+        ("MADE_ATTACK", "Attack"), ("MADE_BIRTHS", "Births"), ("MADE_CARE", "Care"), ("A_DAY", "a day"), ("HEADER", r#"<$KEY$>"#), ("LEADER_SKILL_DESC", r#"Level $S$"#)
+        ("fm_leader", "Marshal"), ("navy_leader", "Admiral"), ("operative_skill_3", "Spy"), ("OPERATIVE", "Agent"), ("LEADER_HAS_INITIATIVE", "Quick")
+        ("LEARNING_TRAITS", r#"$NAME$ $PERC|%0$"#), ("LEARNING_TRAITS_TITLE", "Learns"), ("made_bold", "Bold"), ("ENG_made_bold", "British bold"), ("made_bold_desc", "He dares.")
+        ("night", "Night"), ("STAT_ADJUSTER_ATTACK", "attack "), ("STAT_ADJUSTER_ATTACK_DIFF", r#"$VALUE|%0$"#), ("trait_bonus_attack", r#"Attack +$VAL$"#), ("MADE_TIP", "Tip")
+        ("TRAIT_NOT_ACTIVE_WHEN_COMMANDING_AN_ARMY", "Idle"), ("theorist", "Theorist"), ("made_spec", "Thinker"), ("TRAIT_UNLOCKS_ADVISOR_ROLE", r#"$ADVISORSLOT$: $ADVISORNAME$"#), ("TRAIT_UNLOCKED_BY_MIN_RANK", r#" from $RANK$"#)
+        ("COMBAT_UNDECIDED", "Even"), ("COMBAT_WE_ARE_WINNING", "We win"), ("COMBAT_WE_ARE_LOSING", "We lose"), ("COMBAT_ATTACKER_WINNING", "They attack well"), ("COMBAT_DEFENDER_WINNING", "They hold")
+        ("COMBAT_LAST_LESS_THAN_DAY", "soon over"), ("COMBAT_LAST_MORE_THAN_DAY", r#"$DAYS$ days"#), ("LAND_COMBAT_TOOLTIP_NO_INTEL", "Nothing known"), ("CARRIER_STACK_PENALTY_DESC", r#"$PERC|%0$ $ENEMY_FLEET$ $MINIMUM$"#)
+        ("UNIT_TERRAIN_MODIFIER", "Units"), ("STAT_ADJUSTER_ATTACK_VALUE", r#"$VALUE|%0$"#), ("TERRAIN_COMBAT_WIDTH_COMB", r#"$VALUE|0$+$ADD|0$"#), ("TERRAIN_SUPPLY_FLOW_REDUCTION", r#"$RIGHT|1$"#), ("MOVEMENT_COST", r#"$VALUE|1$"#)
+        ("STATE_1", "Corsica"), ("ODD", "a\u{a4}b")
+    ])?
+}
+priv fn why<T>(told: Result<T, content.Refused>) -> str { match told { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
+
+test "a block is written a line for each value, in the order of their numbers" {
+    let (all, own) = (definitions(), texts()?)
+    let words = Wording.bare(own)
+    let block = Block.of_values([(9, 250_000), (3, 5_000), (7, 0)])
+    assert block.describe(all, words, Describing {})? == "Attack: \u{11}G+5.0%\u{11}!\nBirths: \u{11}Y0\u{11}! a day\nCare: \u{11}R+1.00\u{11}!"
+    // Half of each value, of one category alone, each line behind a dash.
+    assert block.describe(all, words, Describing { scale: 50_000, prefix: "- ", mask: 1 })? == "- Attack: \u{11}G+2.5%\u{11}!\n- Care: \u{11}R+0.50\u{11}!"
+    let _ = block.hidden.insert(3)
+    block.custom_tooltips = [[], std.bytes.of_str("MADE_TIP")]
+    assert block.describe(all, words, Describing { mask: 2 })? == "Births: \u{11}Y0\u{11}! a day\nTip"
+    assert block.value(all, 9)? == 100_000 && block.value(all, 3)? == 5_000 && block.value(all, 4)? == 0
+    assert why(try Block.of_values([(4, 1)]).describe(all, words, Describing {})) == "modifier definition 4 has no recorded definition row"
+    assert value_text(words, all.row(3)?, -5_000, 0, false, true)? == "\u{11}G-5%\u{11}!"
+}
+
+test "blocks are added, changed and kept" {
+    let all = definitions()
+    let block = Block.of_values([(3, 10_000), (7, 4)])
+    block.add(Block.of_values([(3, 5_000), (9, 1)]), "night")?
+    assert block.values.entries_cloned() == [(3u32, 15_000i64), (7, 4), (9, 1)]
+    block.change({ value => value * 2 })
+    assert block.values.entries_cloned() == [(3u32, 30_000i64), (7, 8), (9, 2)]
+    let odd = Block.default()
+    odd.added = true
+    assert why(try block.add(odd, "night")) == "static modifier night holds custom tooltips or a child, whose merged order is not ported"
+    assert odd.kept(all)? && !Block.default().kept(all)? && Block.of_values([(7, 0)]).kept(all)?
+    assert Block.of_values([(3, 1)]).has_category_one(all)? && !Block.of_values([(7, 1)]).has_category_one(all)? && !Block.of_values([(3, 0)]).has_category_one(all)?
+}
+
+test "a modifier that belongs to an addition counts only where that is switched on" {
+    let row = definition(3, "MADE_ATTACK", 0)
+    row.feature_selector = 4
+    let block = Block.of_values([(3, 7)])
+    let off = Definitions.listed([row.clone()], [("made_attack", 3)])
+    assert block.value(off, 3)? == 0 && !block.kept(off)?
+    row.eligibility = 1
+    let on = Definitions.listed([row], [("made_attack", 3)])
+    assert block.value(on, 3)? == 7
+    on.features = .Some(3)
+    assert block.value(on, 3)? == 0
+    on.features = .None
+    assert why(try block.value(on, 3)) == "modifier 3 (MADE_ATTACK) is gated by feature mask 0x4, which needs the recorded DLC feature mask"
+}
+
+priv fn recorded_row(index: u32, token: u32) -> record.tables.domains.politics.ModifierDefinitionRow {
+    let row = definition(index, "MADE_ATTACK", 0)
+    row.token = token
+    row
+}
+priv fn word(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
+test "the definitions of a recording: the last of a name counts, two spellings of one name are refused, and a table that is not whole gives none" {
+    let frame = record.derive.Frame.empty(24)
+    assert Definitions.read(frame).gap() == .Some("the recorded modifier definition table is incomplete")
+    frame.put(record.derive.Held.of_rows([recorded_row(1, 5), recorded_row(2, 6), recorded_row(3, 8), recorded_row(4, 8), recorded_row(5, 0)], .Complete, .None)?)
+    assert Definitions.read(frame).gap() == .Some("the recorded lexical dictionary is incomplete")
+    frame.put(record.derive.Held.of_rows([word(5, "Made_Mod"), word(6, "made_mod")], .Complete, .None)?)
+    let lacking = Definitions.read(frame)
+    assert lacking.gap() == .Some("modifier definition 4's token 8 is not in the recorded lexical dictionary") && why(try lacking.index("x")) == "modifier definition 4's token 8 is not in the recorded lexical dictionary"
+    frame.put(record.derive.Held.of_rows([word(5, "Made_Mod"), word(6, "made_mod"), word(8, "Other")], .Complete, .None)?)
+    let all = Definitions.read(frame)
+    assert all.gap() is .None && all.features is .None && all.index("OTHER")? == .Some(4) && all.index("nothing")? is .None && all.row(5)?.index == 5
+    assert why(try all.index("MADE_MOD")).starts_with("the recorded lexical tokens name the modifier MADE_MOD twice in different cases")
+}
+
+test "a text is refused for what cannot be drawn, with its key" {
+    let own = texts()?
+    let words = Wording.bare(own)
+    assert why(try words.say("ODD", [])) == "localisation ODD holds the control byte 0x14 (an authored `\u{a4}`), which the viewer does not draw"
+    assert why(try words.checked("a\u{14}")) == "the control byte 0x14 (an authored `\u{a4}`), which the viewer does not draw"
+    assert words.of_country(.Ok("ENG"), "made_bold")? == "British bold" && words.of_country(.Ok("GER"), "made_bold")? == "Bold"
+    assert why(try words.of_country(.Err("nobody knows it"), "made_bold")) == "made_bold's name needs its country's TAG_made_bold key, but nobody knows it"
+    // Without the interface every picture counts as there, whatever frame is asked for.
+    assert words.icon("made|7") == .Some((1, 0)) && words.checked("\u{13}made|7 x")? == "\u{13}made|7 x"
+}
+
+test "the keys of a shortcut, and what stands around a text" {
+    assert keycaps(" ctrl + f\n") == "\u{13}ctrl +\u{13}f " && keycaps("f") == "\u{13}f " && keycaps(",") == "\u{13}COMMA " && keycaps(".") == "\u{13}PERIOD "
+    // Two letters are one key, also with a plus, and an empty part leaves nothing behind.
+    assert keycaps("+a") == "\u{13}+a " && keycaps("a++b") == "\u{13}a +\u{13}b " && keycaps(" \t") == ""
+    assert trimmed("\n a b\t\r ") == .Some("a b") && trimmed(" \n") is .None && trimmed("\u{a0}") == .Some("\u{a0}")
+}
+
+test "how a battle goes, for either side and for a third" {
+    let own = texts()?
+    let words = Wording.bare(own)
+    // Scores are hours: 48 of them are two days. Whoever has more than a fifth more leads, exactly a fifth is too little.
+    let (few, many): (i64, i64) = (4_800_000, 9_600_000)
+    assert outlook(words, [many, few], [true, false])? == "We win\n2 days" && outlook(words, [many, few], [false, true])? == "We lose\n2 days" && outlook(words, [many, few], [false, false])? == "They attack well\n2 days"
+    assert outlook(words, [few, many], [false, true])? == "We win\n2 days" && outlook(words, [few, many], [true, false])? == "We lose\n2 days" && outlook(words, [few, many], [false, false])? == "They hold\n2 days"
+    assert outlook(words, [120_000, 100_000], [true, false])? == "Even\nsoon over" && outlook(words, [0, 0], [false, false])? == "Even\nsoon over"
+    assert rounded(149_999) == 1 && rounded(150_000) == 2 && rounded(-150_000) == -2 && times(150_000, -1) == -1 && times(-99_999, 1) == 0
+}
+
+test "small texts of battles" {
+    let own = texts()?
+    let words = Wording.bare(own)
+    let names = country_list([1, 2], { number => if number == 1 { "France" } else { "Spain" } })
+    assert names == "\u{11}YFrance\u{11}!, \u{11}YSpain\u{11}!"
+    assert no_intel(words, .Yes)? is .None && no_intel(words, .No)? == .Some("Nothing known") && why(try no_intel(words, .Unknown)) == "engaged flag is Unknown" && why(try no_intel(words, .Ambiguous(.Order))) == "engaged flag is Ambiguous(Order)"
+    assert carrier_penalty_text(words, 80_000, 12, 4)? == "80% 12 4"
+    let state = StateNames { id: 1, custom: [], owner: [], recorded_language: "english", key: .Ok("STATE_1") }
+    assert state_text(words, state)? == "Corsica"
+    state.key = .Err("no file")
+    assert why(try state_text(words, state)) == "state 1's definition name is unknown: no file"
+    state.owner = std.bytes.of_str("Corse")
+    assert state_text(words, state)? == "Corse"
+}
+
+test "what terrain does to units" {
+    let (all, own) = (definitions(), texts()?)
+    let words = Wording.bare(own)
+    let modifiers = content.script.modifiers.Modifiers.default()
+    for (name, value) in [("made_attack", 10_000i64), ("made_lost", 5)] { modifiers.values.push(content.script.modifiers.Modifier { key: name.clone(), name: name.clone(), text: "", value }) }
+    let hills = content.script.terrain.TerrainCategory {
+        name: std.bytes.of_str("hills"), naval: false, control_weight: .None, movement_cost: 150_000, combat_width: 7_000_000, combat_support_width: 3_500_000, supply_flow_penalty_factor: 20_000, modifiers, classes: [], minimum_seazone_dominance: 0
+        common_adjuster: content.script.terrain.TerrainAdjuster { movement: 0, attack: -25_000, defence: 0 }, class_adjusters: [], color: .Ok([0, 0, 0, 0])
+    }
+    let dropped: Vec<str> = []
+    assert terrain_effects(words, hills, all, mut dropped)? == "\u{11}HUnits\u{11}!\nattack 75%\n70+35\nAttack: \u{11}G+10.0%\u{11}!\n0.2\n1.5"
+    assert dropped == ["made_lost"]
+}
+
+test "a portrait tells title, name, what he learns and the initiative" {
+    let own = texts()?
+    let words = Wording.bare(own)
+    let ask = PortraitAsk { name: std.bytes.of_str("Ann"), category: ADMIRAL }
+    assert ask.learning.is_empty() && !ask.has_initiative && ask.skill == 0 && portrait_text(words, ask)? == "<Admiral Ann>"
+    // 50 of 200 points. What is not above the threshold is not told.
+    let first = learned("made_bold", 5_000_000, 200, 24_999)?
+    assert first == .Some(LearningTrait { token: std.bytes.of_str("made_bold"), progress: 25_000 }) && learned("made_bold", 5_000_000, 200, 25_000)? is .None
+    ask.tag = .Ok("ENG")
+    ask.has_initiative = true
+    ask.learning = [LearningTrait { token: std.bytes.of_str("made_bold"), progress: 25_000 }]
+    assert portrait_text(words, ask)? == "<Admiral Ann>\n<Learns>British bold 25%\n\nQuick"
+    // An operative has a title of his level, if the texts know one, and an unknown kind of commander has none.
+    let titles: Vec<str> = []
+    for (category, skill) in [(OPERATIVE, 3i32), (OPERATIVE, 4i32), (9i32, 0i32)] { titles.push(portrait_text(words, PortraitAsk { name: std.bytes.of_str("X"), category, skill })?) }
+    assert titles == ["<Spy X>", "<Agent X>", "< X>"]
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv const TRAITS: str = "leader_traits = { made_bold = { type = field_marshal modifier = { made_attack = 0.1 made_lost = 1 night = { attack = 0.1 } } attack_skill = 1 custom_effect_tooltip = MADE_TIP slot = theorist specialist_advisor_trait = made_spec } }\nleader_attack_skills = { 1 = { type = navy modifier = { made_attack = 0.2 } } }"
+/// Whether the brace opens a block or is the modifier's value depends on whether there is a modifier of that name.
+priv const OPEN: str = "leader_traits = { made_open = { modifier = { made_care = { a = 1 } } } }"
+priv const RULES: str = "NDefines = { NCharacter = { SPECIALIST_ADVISOR_MIN_RANK = 2, EXPERT_ADVISOR_MIN_RANK = 4, GENIUS_ADVISOR_MIN_RANK = 6 }, NMilitary = { GENERAL_PROXIMITY_DEFAULT = 1, GENERAL_PROXIMITY_CLOSE = 1, GENERAL_PROXIMITY_MEDIUM = 2 } }"
+test "a trait tells its name, what it does and what advisor it could make" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-commanders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/common/unit_leader/made.txt", TRAITS)?
+        put("$root/game/common/unit_leader/open.txt", OPEN)?
+        put("$root/game/common/country_leader/made.txt", "leader_traits = { made_spec = { made_attack = 0.1 } }")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        mount.words = map.gui.files.sample_words()
+        defer { let _ = mount.close() }
+        let (all, own, names, terrain) = (definitions(), texts()?, content.script.key_names.KeyNames.default(), content.script.terrain.TerrainDefinitions.default())
+        let rules = content.defines_values.Defines.load([("made.lua", std.bytes.of_str(RULES))])?
+        let files = CommanderFiles { layers: mount.layers(), names, rules, terrain }
+        let words = Wording.bare(own)
+        let told: Vec<str> = []
+
+        // Read without definitions, a trait whose reading depends on one is open until somebody brings them.
+        let commanders = Commanders.read(files, .None, mut told)?
+        assert commanders.is_open && !commanders.is_settled(all)
+        commanders.settle(files, all)?
+        assert commanders.is_settled(all) && commanders.is_settled(definitions())
+        assert !commanders.is_settled(Definitions.listed([definition(3, "MADE_ATTACK", 3)], [("made_attack", 3)]))
+
+        let hover = commanders.trait_hover("made_bold", "GER", 1, all, words)?
+        assert hover.text == "<Bold>\nAttack: \u{11}G+10.0%\u{11}!\n\u{11}HNight\u{11}!\nattack 10%\nAttack +1\nTip\nIdle\n\nTheorist: Thinker from 2\n"
+        assert hover.later == "He dares."
+        let notes = TraitNotes.default()
+        let ask = TraitAsk { token: "made_bold", tag: .Ok("ENG"), viewing_tag: .Err("the viewing country has no Countries row"), commands: false }
+        let text = trait_text(words, commanders, ask, all, mut notes)?
+        assert text.starts_with("<British bold>\n") && !text.contains("Idle") && !text.contains("Thinker")
+        assert notes.advisor.entries_cloned() == [("trait made_bold: the simulation DLC mask is unavailable", 1u64)] && notes.refused.is_empty()
+        assert notes.dropped.entries_cloned() == [("trait made_bold authors the modifier made_lost, which no recorded modifier definition carries (the game reports and drops it)", 1u64)]
+        assert why(try commanders.trait_hover("nothing", "GER", 1, all, words)) == "trait nothing is not in the content's leader traits"
+
+        assert commanders.skill(.Attack, 1, ADMIRAL, all, words)? == "Level 1\nAttack: \u{11}G+20.0%\u{11}!" && commanders.skill(.Attack, 2, ADMIRAL, all, words)? == "Level 2\n"
+    }
+}

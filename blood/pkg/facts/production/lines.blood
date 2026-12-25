@@ -109,7 +109,7 @@ pub fn lines_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
 /// The lines of the hour that the tables stand at.
 pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTotals) -> facts.kit.Answer needs { facts.kit.Content } {
     if lines_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
-    let holding = facts.kit.Holding.at(tables)
+    let holding: view facts.kit.Holding = tables.holders()
     let answer = facts.kit.Answer.new(at, DECIMALS)
     let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
     let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
@@ -178,7 +178,7 @@ priv fn counted_since(hour: i32) -> str {
 priv fn produced(before: Option<Made>, now: Option<Made>, lost: Option<str>) -> facts.kit.Figure {
     let made = if before is .Some(earlier) { if now is .Some(later) { earlier.then(later) } else { earlier } } else if now is .Some(only) { only } else { return facts.kit.Figure.missing("Total output not recorded") }
     if !made.exact { return .None { remark: .NotRecorded, why: "Inexact output history", label: true } }
-    let .Ok(units) = try made.units.to_i64() else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    let .Ok(units) = try made.units.to_i64() else { return .Large(made.units) }
     // Hours that were missed at a load count only against lines that an earlier run knew.
     let missed: Option<str> = if before is .Some(_) { lost.clone() } else { .None }
     if made.whole_life { return if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why } } else { .Known(units) } }
@@ -195,7 +195,7 @@ pub fn line_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
 /// What the lines in `rows` build and who designed it: five texts, those of the design, its type, its factories, its
 /// category and the category's own word, then the organisation; and the pictures of the design, the category and the organisation.
 pub fn line_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let holding = facts.kit.Holding.at(tables)
+    let holding: view facts.kit.Holding = tables.holders()
     let designs = facts.shared.Designs.at(tables)
     let names = facts.kit.Names.of(6, 3)
     for row in rows {
@@ -212,7 +212,7 @@ pub fn line_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32
             names.arts[2].push(.None)
         } else {
             let found = facts.shared.organisation(tables, holding, organisation)
-            if found.scripted { names.held = record.hour.Held.at(tables.hour) }
+            if found.scripted { names.only_now(names.texts[5].len()) }
             names.texts[5].push(.Some(found.name))
             names.arts[2].push(found.art)
         }

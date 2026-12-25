@@ -1,0 +1,412 @@
+/// The columns of values that a designer shows, and the hover of each: what the value is, and which part of the design gives how much of it.
+namespace map.windows.equipment
+
+/// How a value is written.
+@derive(Copy, Eq)
+priv enum Look { One, Two, Percent, WholePercent, Km, Kmh, Knots, Plain }
+fn fixed5(raw: i64, decimals: i32) -> str { game.values.fixed5.fixed5_to_string(raw, decimals) }
+priv fn Look.text(look: Look, raw: i64) -> str {
+    match look {
+        .One => fixed5(raw, 1)
+        .Two => fixed5(raw, 2)
+        .Percent => game.values.fixed5.fixed5_percent(raw, 1, true)
+        .WholePercent => game.values.fixed5.fixed5_percent(raw, 0, true)
+        .Km => "${fixed5(raw, 0)} km"
+        .Kmh => "${fixed5(raw, 1)} km/h"
+        .Knots => "${fixed5(raw, 1)} kn"
+        .Plain => "$raw"
+    }
+}
+/// Where a line of a column takes its value from.
+priv enum From {
+    /// A lane of the recorded values; inside its unit, unless the game shows the bare value.
+    Lane(u64)
+    BareLane(u64)
+    /// Any other value, by its name in the files.
+    Other(str)
+    Strength
+    Supply
+    Men
+    /// Worked out by itself (`Seaworthy`).
+    HitProfile
+}
+priv struct Row { label: str, r#from: From, look: Look }
+priv fn one(label: str, move r#from: From, look: Look) -> Row { Row { label: label.clone(), r#from, look } }
+
+/// A line as it is shown. `raw` marks how far it rose or fell.
+struct Line { label: str, stat: Option<u64>, raw: Option<i64>, value: Option<str>, gap: Option<str>, change: Option<str> }
+
+priv fn rows_for(kind: Kind) -> [Vec<Row>; 3] {
+    let lanes = record.tables.domains.economy.VariantStatsRow.RELIABILITY
+    match kind {
+        .Ship => [
+            [
+                one("STAT_NAVY_MAXIMUM_SPEED", .Other("naval_speed"), .Knots), one("STAT_NAVY_RANGE", .Other("naval_range"), .Km), one("STAT_COMMON_MAX_ORG", .Other("max_organisation"), .One)
+                one("STAT_COMMON_MAX_STRENGTH", .Other("max_strength"), .One), one("STAT_COMMON_RELIABILITY", .BareLane(lanes), .Percent), one("STAT_ARMY_SUPPLY_CONSUMPTION", .Other("supply_consumption"), .Two), one("MANPOWER", .Men, .Plain)
+            ]
+            [
+                one("STAT_NAVY_LG_ATTACK", .Other("lg_attack"), .One), one("STAT_NAVY_LG_ARMOR_PIERCING", .Other("lg_armor_piercing"), .One), one("STAT_NAVY_HG_ATTACK", .Other("hg_attack"), .One), one("STAT_NAVY_HG_ARMOR_PIERCING", .Other("hg_armor_piercing"), .One)
+                one("STAT_NAVY_TORPEDO_ATTACK", .Other("torpedo_attack"), .One), one("STAT_NAVY_SUB_ATTACK", .Other("sub_attack"), .One), one("STAT_COMMON_ARMOR", .Other("armor_value"), .One), one("STAT_NAVY_ANTI_AIR_ATTACK", .Other("anti_air_attack"), .One)
+            ]
+            [
+                one("STAT_COMMON_FUEL_CONSUMPTION", .BareLane(record.tables.domains.economy.VariantStatsRow.FUEL_CONSUMPTION), .Two), one("STAT_NAVY_SURFACE_VISIBILITY", .Other("surface_visibility"), .One), one("STAT_NAVY_SURFACE_DETECTION", .Other("surface_detection"), .One)
+                one("STAT_NAVY_SUB_VISIBILITY", .Other("sub_visibility"), .One), one("STAT_NAVY_SUB_DETECTION", .Other("sub_detection"), .One), one("STAT_NAVY_MINES_PLANTING", .Other("mines_planting"), .Two), one("STAT_NAVY_MINES_SWEEPING", .Other("mines_sweeping"), .Two)
+                one("STAT_NAVY_WEATHER_PENALTY", .Other("naval_weather_penalty_factor"), .WholePercent), one("STAT_NAVY_HIT_PROFILE", .HitProfile, .One)
+            ]
+        ]
+        .Tank => [
+            [one("STAT_COMMON_MAXIMUM_SPEED", .Lane(record.tables.domains.economy.VariantStatsRow.MAXIMUM_SPEED), .Kmh), one("STAT_COMMON_RELIABILITY", .Lane(lanes), .Percent), one("STAT_COMMON_MAX_STRENGTH", .Strength, .One), one("STAT_ARMY_SUPPLY_CONSUMPTION", .Supply, .Two)]
+            [
+                one("STAT_ARMY_SOFT_ATTACK", .Other("soft_attack"), .One), one("STAT_ARMY_HARD_ATTACK", .Other("hard_attack"), .One), one("STAT_COMMON_PIERCING", .Other("ap_attack"), .One), one("STAT_ARMY_HARDNESS", .Other("hardness"), .Percent)
+                one("STAT_COMMON_ARMOR", .Other("armor_value"), .One), one("STAT_ARMY_BREAKTHROUGH", .Other("breakthrough"), .One), one("STAT_ARMY_DEFENSE", .Other("defense"), .One), one("STAT_AIR_ATTACK", .Lane(record.tables.domains.economy.VariantStatsRow.AIR_ATTACK), .One)
+            ]
+            [
+                one("STAT_ARMY_FUEL_CAPACITY", .Other("fuel_capacity"), .One), one("STAT_COMMON_FUEL_CONSUMPTION", .Lane(record.tables.domains.economy.VariantStatsRow.FUEL_CONSUMPTION), .Two), one("STAT_ARMY_SUPRESSION", .Other("suppression"), .One)
+                one("STAT_ARMY_RECON", .Other("recon"), .One), one("STAT_ARMY_ENTRENCHMENT", .Other("entrenchment"), .One)
+            ]
+        ]
+        .Plane => [
+            [
+                one("STAT_COMMON_MAXIMUM_SPEED", .Lane(record.tables.domains.economy.VariantStatsRow.MAXIMUM_SPEED), .Kmh), one("STAT_AIR_RANGE", .Lane(record.tables.domains.economy.VariantStatsRow.AIR_RANGE), .Km), one("STAT_ARMY_SUPPLY_CONSUMPTION", .Supply, .Two)
+                one("STAT_COMMON_WEIGHT", .Lane(record.tables.domains.economy.VariantStatsRow.WEIGHT), .One), one("STAT_COMMON_THRUST", .Lane(record.tables.domains.economy.VariantStatsRow.THRUST), .One)
+            ]
+            [
+                one("STAT_AIR_DEFENCE", .Lane(record.tables.domains.economy.VariantStatsRow.AIR_DEFENCE), .One), one("STAT_AIR_ATTACK", .Lane(record.tables.domains.economy.VariantStatsRow.AIR_ATTACK), .One), one("STAT_AIR_AGILITY", .Lane(record.tables.domains.economy.VariantStatsRow.AIR_AGILITY), .One)
+                one("STAT_AIR_SUPERIORITY", .Other("air_superiority"), .Two), one("STAT_AIR_NAVAL_STRIKE_ATTACK", .Other("naval_strike_attack"), .Two), one("STAT_AIR_NAVAL_STRIKE_TARGETTING", .Other("naval_strike_targetting"), .Two)
+                one("STAT_AIR_GROUND_ATTACK", .Other("air_ground_attack"), .One), one("STAT_AIR_BOMBING", .Other("air_bombing"), .One)
+            ]
+            [
+                one("STAT_COMMON_RELIABILITY", .Lane(lanes), .Percent), one("STAT_COMMON_FUEL_CONSUMPTION", .Lane(record.tables.domains.economy.VariantStatsRow.FUEL_CONSUMPTION), .Two), one("STAT_NAVY_SURFACE_DETECTION", .Other("surface_detection"), .One)
+                one("STAT_NAVY_SUB_DETECTION", .Other("sub_detection"), .One), one("STAT_COMMON_NIGHT_PENALTY", .Other("night_penalty"), .Percent), one("STAT_NAVY_MINES_PLANTING", .Other("mines_planting"), .Two), one("STAT_NAVY_MINES_SWEEPING", .Other("mines_sweeping"), .Two)
+            ]
+        ]
+        _ => [[], [], []]
+    }
+}
+
+/// The three columns of a designer with modules: base values, combat, the rest.
+fn Site.columns(site: Site, stats: Stats, figures: Option<Figures>, manpower: Option<i32>, sea: Option<Seaworthy>) -> [Vec<Line>; 3] {
+    let columns: [Vec<Line>; 3] = [[], [], []]
+    let all = rows_for(site.hour.kind)
+    let shown: Vec<Figures> = if figures is .Some(own) { [own.clone()] } else { [] }
+    for which in 0u64..3 { for own in all[which] { columns[which].push(site.line_of(own, stats, shown.get_view(0), manpower, sea)) } }
+    columns
+}
+priv fn in_unit(figures: Option<view Figures>, index: u64) -> Option<i64> { if figures is .Some(own) && index < own.values.len() { own.values[index] } else { .None } }
+priv fn Site.line_of(site: Site, own: Row, stats: Stats, figures: Option<view Figures>, manpower: Option<i32>, sea: Option<Seaworthy>) -> Line {
+    let (stat, raw, gap): (Option<u64>, Option<i64>, Option<str>) = (.None, .None, .None)
+    match own.r#from {
+        .Lane(lane) | .BareLane(lane) => {
+            let index = record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane].to_u64()
+            stat = .Some(index)
+            if own.r#from is .Lane(_) { raw = in_unit(figures, index) }
+            if raw is .None { raw = stats.lane(lane) }
+            if raw is .None { gap = .Some(stats.gap.clone()) }
+        }
+        .Other(name) => {
+            stat = stat_at(site.words(), name)
+            if stat is .Some(index) {
+                raw = in_unit(figures, index)
+                if raw is .None { raw = stats.other(index) }
+            }
+        }
+        .Strength => {
+            stat = stat_at(site.words(), "max_strength")
+            if figures is .Some(held) { raw = held.max_strength }
+        }
+        .Supply => {
+            stat = stat_at(site.words(), "supply_consumption")
+            if figures is .Some(held) { raw = held.supply }
+        }
+        .Men => {
+            if manpower is .Some(men) { raw = .Some(men.to_i64()) } else { gap = .Some(site.hour.no_state() ?? NOT_RECORDED) }
+        }
+        .HitProfile => if sea is .Some(held) { match held.profile { .Ok(value) => { raw = .Some(value) }, .Err(why) => { gap = .Some(why.clone()) } } }
+    }
+    Line { label: own.label.clone(), stat, raw, value: if raw is .Some(value) { .Some(own.look.text(value)) } else { .None }, gap, change: .None }
+}
+const NOT_RECORDED: str = "Not recorded: this stat is not recorded in the current recording format and is never guessed."
+/// What stands in the place of a value that nobody knows: nothing. Its hover says why.
+const BLANK: str = ""
+
+/// Puts an arrow behind each value that is another one than before.
+fn Site.mark_changes(site: Site, mut lines: Vec<Line>, before: [Line]) {
+    let table = stat_table(site.words())
+    for at in 0..std.num.min(lines.len(), before.len()) {
+        let (.Some(stat), .Some(now), .Some(then)) = (lines[at].stat, lines[at].raw, before[at].raw) else { continue }
+        let is_good = if stat < table.len() { table[stat].2 } else { true }
+        if lines[at].value is .Some(text) { lines[at].value = .Some("$text${change_mark(is_good, now.wrapping_sub(then))}") }
+    }
+}
+
+/// The older designers show only what the raised levels change.
+fn Site.changed_lines(site: Site, design: Design, mut warnings: Vec<str>) -> Vec<Line> {
+    if !design.edit.is_edited() { return [] }
+    if design.refusal is .Some(why) {
+        warnings.push("The upgrade designer lists no changed stats because the changed design cannot be worked out: $why")
+        return []
+    }
+    if design.stats.lanes is .None {
+        warnings.push("The upgrade designer lists no changed stats. ${design.stats.gap}")
+        return []
+    }
+    let texts = site.given.given.texts
+    let table = stat_table(site.words())
+    let (undecided, absent): (Vec<str>, Vec<str>) = ([], [])
+    let unsaved: Option<str> = .None
+    let out: Vec<Line> = []
+    for index in game_stat_order(table.len()) {
+        let (keyword, label, is_good) = table[index]
+        let now = design.stats.other(index)
+        let then: Option<i64> = if index < design.original.len() { design.original[index] } else { .None }
+        if now is .None && then is .None { continue }
+        let (.Some(own), .Some(was)) = (now, then) else {
+            undecided.push(keyword.clone())
+            continue
+        }
+        let change = own.wrapping_sub(was)
+        if change == 0 { continue }
+        let mark = change_mark(is_good, change)
+        let value = told_or(texts, "${label}_VALUE", .Some(own), fixed5(own, 2), mut absent)
+        let diff = told_or(texts, "${label}_DIFF", .Some(change), fixed5(change, 2), mut absent)
+        if unsaved is .None { unsaved = .Some(told_or(texts, "DESIGNER_UNSAVED_CHANGES", .None, "DESIGNER_UNSAVED_CHANGES", mut absent)) }
+        out.push(Line { label: label.clone(), stat: .Some(index), raw: .Some(own), value: .Some("$value$mark"), gap: .None, change: .Some("${unsaved ?? ""}$diff$mark") })
+    }
+    if undecided.len() > 0 { warnings.push("The upgrade designer cannot tell whether ${std.text.join(undecided, ", ")} changed: the recording holds no value of the design's own for them at this hour.") }
+    for key in absent { warnings.push("Localisation key '$key' is missing from the recorded localisation.") }
+    out
+}
+priv fn told_or(texts: content.texts.localisation.Localisation, key: str, value: Option<i64>, instead: str, mut absent: Vec<str>) -> str {
+    if stat_text(texts, key, value) is .Some(text) { return text }
+    absent.push(key.clone())
+    instead.clone()
+}
+
+// The hovers
+
+/// A text of the game, or its key; it fails only where the recording withholds it.
+fn game_text(texts: content.texts.localisation.Localisation, key: str) -> str fails { content.Refused } {
+    let (made, _) = texts.localise_with_fallbacks(key, [])
+    match made { .Ok(text) => text, .Err(why) => if why.cause is .Withheld(_) { fail refused(why.why()) } else { key.clone() } }
+}
+fn Site.source_text(site: Site, name: SourceName, company: Company) -> str fails { content.Refused } {
+    let texts = site.given.given.texts
+    match name {
+        .Content(key) => site.speaker().full_name(key)
+        .Named { name: own, prefix } => {
+            let before = content.parser.c_string(prefix)
+            let first = if before.is_empty() { "" } else { game_text(texts, std.text.from_utf8_lossy(before))? }
+            "$first${game_text(texts, std.text.from_utf8_lossy(content.parser.c_string(own)))?}"
+        }
+        .Idea(.Ok(.Key(key))) => {
+            let text = game_text(texts, key)?
+            if text.contains("[") { fail refused("the idea $key, whose name the game writes through scripted text") }
+            text
+        }
+        .Idea(.Ok(.Generated(own))) => own.clone()
+        .Idea(.Err(why)) | .Unnamed(why) => fail refused(why)
+        .Trait(own) => std.text.from_utf8_lossy(content.parser.c_string(own))
+        .Team => match company {
+            .Known(look) => text_or_key(texts, look.name)
+            .None => game_text(texts, "INDUSTRIAL_ORG_DESIGN_TEAM")?
+            .Unknown { why, .. } => fail refused("the design team, whose name is missing ($why)")
+        }
+        .Reliability => {
+            let .Some(row) = stat_row(site.words(), content.script.equipment_stats.RELIABILITY_STAT) else { fail refused("reliability, which the build's stat table does not name") }
+            game_text(texts, row.1)?
+        }
+    }
+}
+fn warn_once(mut warnings: Vec<str>, line: str) { if !warnings.contains(line) { warnings.push(line.clone()) } }
+
+/// What the unit adds to a value, and behind it each bonus of the country and each technology by itself.
+priv fn Site.unit_lines(site: Site, design: Design, index: u64, parts: [content.names.equipment.design.StatContribution]) -> Vec<Result<(str, i64), str>> {
+    let texts = site.given.given.texts
+    match design.unit {
+        .None => []
+        .Some(.Err(why)) => [.Err(why.clone())]
+        .Some(.Ok(part)) => {
+            let plain = try part.stat(index, .None)
+            match plain {
+                .Err(why) => [.Err(why.why.clone())]
+                .Ok(.None) => [.Err("the sub-unit ${part.key}'s part, whose equipment value is missing at this hour")]
+                .Ok(.Some(shown)) => {
+                    let out: Vec<Result<(str, i64), str>> = [.Ok((site.speaker().full_name(part.key), shown.wrapping_sub(content.names.equipment.design.finished_stat(index, parts))))]
+                    match part.fixed.bonuses { .Err(why) => out.push(.Err(why.clone())), .Ok(all) => for own in all { out.push(kept(try site.bonus_line(part, index, shown, own))) } }
+                    match part.fixed.technologies {
+                        .Err(why) => out.push(.Err(why.clone()))
+                        .Ok(all) => for own in all { match own { .Err(why) => out.push(.Err(why.clone())), .Ok(bonus) => out.push(kept(try site.bonus_line(part, index, shown, bonus))) } }
+                    }
+                    out
+                }
+            }
+        }
+    }
+}
+priv fn Site.bonus_line(site: Site, part: UnitPart, index: u64, shown: i64, bonus: UnitBonus) -> (str, i64) fails { content.Refused } {
+    // Most bonuses say nothing of most values. Four values are held within limits after every step, whatever it says.
+    let is_limited = index == 77 || index == 65 || index == SUPPLY_CONSUMPTION || index == CASUALTY_TRICKLEBACK
+    let is_touched = std.slice.any(bonus.steps, { step => is_limited || std.slice.any(step, { own => own.0 == index || index == MAX_STRENGTH && own.0 == MAX_STRENGTH_FACTOR }) })
+    if !is_touched { return ("", 0) }
+    let better = part.stat(index, .Some(bonus))? ?? shown
+    let value = better.wrapping_sub(shown)
+    if value == 0 { return ("", 0) }
+    let texts = site.given.given.texts
+    let name: str = match bonus.name {
+        .Key(key) => game_text(texts, key)?
+        .Country(key) => site.speaker().full_name(key)
+        .Doctrine(key) => {
+            let prefix = game_text(texts, "MODIFIER_DOCTRINE_PREFIX")?
+            "$prefix${game_text(texts, key)?}"
+        }
+        .Empty => ""
+        .Unknown(why) => fail refused(why)
+    }
+    (name, value)
+}
+
+/// The game's list of what gives how much of a value, a line each, in its order.
+fn Site.breakdown(site: Site, design: Design, index: u64, with_unit: bool, scale: Option<Result<ShipScale, str>>, mut warnings: Vec<str>) -> str {
+    match design.sources {
+        .Err(why) => {
+            warn_once(mut warnings, "The stat hovers leave out the game's breakdown of each stat by its sources: $why")
+            return ""
+        }
+        .Ok(sources) => {
+            if index >= sources.by_stat.len() { return "" }
+            let .Some(row) = stat_row(site.words(), index) else { return "" }
+            let (_, label, is_good) = row
+            let own_scale: Option<ShipScale> = .None
+            if scale is .Some(.Ok(held)) { own_scale = .Some(held) }
+            if scale is .Some(.Err(why)) && (index == SUPPLY_CONSUMPTION || index == CARRIER_SIZE || index == SUBMARINE_CARRIER_SIZE) {
+                warn_once(mut warnings, "The hover of $label leaves out the game's breakdown by source: a ship shows it scaled by defines the mod stack does not give ($why)")
+                return ""
+            }
+            // A part whose name nobody knows keeps its place in the order, by a name that no text has.
+            let unnamed: Map<str, str> = Map.new()
+            let named: Vec<(str, content.names.equipment.design.StatContribution)> = []
+            let parts: Vec<content.names.equipment.design.StatContribution> = []
+            for at in 0..sources.by_stat[index].len() {
+                let (source, part) = sources.by_stat[index][at]
+                match (try site.source_text(source, design.company)) {
+                    .Ok(name) => named.push((name, part))
+                    .Err(why) => {
+                        let held = "\u{0}$at"
+                        unnamed.insert(held.clone(), why.why.clone())
+                        named.push((held, part))
+                    }
+                }
+                parts.push(part)
+            }
+            let after: Vec<(str, i64)> = []
+            if with_unit && site.hour.kind.is_modular() {
+                for line in site.unit_lines(design, index, parts) {
+                    match line {
+                        .Ok(own) => after.push((own.0.clone(), own.1))
+                        .Err(why) => {
+                            let held = "\u{0}${unnamed.len() + sources.by_stat[index].len()}"
+                            unnamed.insert(held.clone(), why.clone())
+                            after.push((held, 1))
+                        }
+                    }
+                }
+            }
+            let out = ""
+            let key = "${label}_DIFF"
+            for (name, value) in content.names.equipment.design.ranked_lines(index, is_good, named, after) {
+                if unnamed.get_cloned(name) is .Some(why) {
+                    warn_once(mut warnings, "The hover of $label leaves out a line of the game's breakdown: $why")
+                    continue
+                }
+                let shown = if own_scale is .Some(held) { held.shown(index, value) } else { value }
+                let told_: Option<str> = stat_text(site.given.given.texts, key, .Some(shown))
+                if told_ is .None { warn_once(mut warnings, "Localisation key '$key' is missing from the recorded localisation.") }
+                out.push("$name: ${told_ ?? fixed5(shown, 2)}\n")
+            }
+            out
+        }
+    }
+}
+
+/// The first lines of a value's hover: title, what it is, and whether the list of parts follows without an empty line.
+fn Site.stat_header(site: Site, design: Design, stat: Option<u64>, label: str, shown_label: str, mut warnings: Vec<str>) -> (str, str, bool) {
+    let texts = site.given.given.texts
+    if stat is .Some(index) {
+        if index == (stat_at(site.words(), "maximum_speed") ?? std.u64.MAX) && design.categories & game.values.native.equipment_type.PLANE_MASK != 0 { return (written(texts, "${label}_AIR_DESC") ?? "", "", true) }
+        if index == (stat_at(site.words(), "armor_value") ?? std.u64.MAX) && design.categories & game.values.native.equipment_type.TRAIN_MASK != 0 { return (written(texts, "${label}_TRAIN_DESC") ?? "", "", true) }
+        if index == content.script.equipment_stats.BUILD_COST_IC_STAT {
+            let name = if design.categories & game.values.native.equipment_type.SHIP_MASK != 0 { "BASE_FACTORY_SPEED_NAV" } else { "BASE_FACTORY_SPEED_MIL" }
+            let speed: i64 = 0
+            match (try site.fixed("NProduction", name)) { .Ok(own) => { speed = own }, .Err(why) => warn_once(mut warnings, "The production cost's description shows its factory speed as zero: NProduction $name: ${why.why}") }
+            return (told(texts, "${label}_DESC", [("SPEED", .Fixed5(speed))]) ?? "", "", true)
+        }
+    }
+    (coloured("Y", without_first_colon(shown_label)), written(texts, "${label}_DESC") ?? "", false)
+}
+priv fn without_first_colon(text: str) -> str {
+    let bytes: [u8] = text
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), ':')
+    if at >= bytes.len() { text.clone() } else { "${text[..at]}${text[at + 1..]}" }
+}
+
+/// The hover of the production cost, with the game's line for a design over its cap.
+fn Site.cost_hover(site: Site, design: Design, scale: Option<Result<ShipScale, str>>) -> map.windows.host.Hover {
+    let texts = site.given.given.texts
+    let missing: Vec<str> = []
+    let title = text_or_key(texts, "EQUIPMENT_DESIGNER_PRODUCTION_COST_DESC")
+    let text = title.clone()
+    ensure_line_ends(mut text, 2)
+    text.push(site.breakdown(design, content.script.equipment_stats.BUILD_COST_IC_STAT, false, scale, mut missing))
+    if site.cost_cap() is .Some(cap) { match cap {
+        .Err(why) => missing.push("The production cost's hover leaves out the game's line for a design over its production cost cap: $why")
+        .Ok(own) => {
+            let most = rounded_whole(own.value)
+            if most > 0 {
+                ensure_line_ends(mut text, 2)
+                text.push(told(texts, "COST_RESTRICTED_DESIGN", [("MAX", .Int32(most.to_i32()))]) ?? "COST_RESTRICTED_DESIGN")
+                ensure_line_ends(mut text, 2)
+                missing.push("The production cost's hover leaves out the game's breakdown of ${own.modifier} by its sources: the recording holds the country's value but not its sources.")
+            }
+        }
+    } }
+    // The line end behind the title belongs to neither. A title that brings its own line ends got none.
+    let rest: str = text[title.len()..].clone()
+    let body: str = if rest.starts_with("\n") { rest[1..].clone() } else { rest.clone() }
+    map.windows.host.Hover { title, body: if without_line_ends(body).is_empty() { .None } else { .Some(body) }, missing }
+}
+/// The production cost with the game's picture of a factory, and beside it the most that it may be.
+fn Site.cost_text(site: Site, build_cost: Option<i64>) -> str {
+    let texts = site.given.given.texts
+    let .Some(cost) = build_cost else { return text_or_key(texts, "STAT_COMMON_BUILD_COST_IC") }
+    let is_ship = site.hour.kind == .Ship
+    let key = if is_ship { "DIVISION_PRODUCTION_COST_NAVAL" } else { "DIVISION_PRODUCTION_COST_LAND" }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("VALUE", .Fixed5(cost))]
+    if site.cost_cap() is .Some(.Ok(cap)) && cap.value > 0 {
+        key = "$key${if cap.value < cost { "_MAX_EXCEEDED" } else { "_MAX" }}"
+        arguments.push(("MAX", .Fixed5(cap.value)))
+    }
+    if texts.get(key) is .Some(_) && told(texts, key, arguments) is .Some(text) && !text.is_empty() { return text }
+    "$key ${fixed5(cost, if is_ship { 0 } else { 2 })}"
+}
+/// What one of it needs, each with its picture. What has none is written out, with a line for the report.
+fn Site.resources_text(site: Site, resources: Option<Vec<ResourceNeed>>, mut warnings: Vec<str>) -> str {
+    let .Some(needs) = resources else { return BLANK }
+    let out = ""
+    for own in needs {
+        let amount = (own.amount.to_f64() / 100_000.0).round().to_i64()
+        if amount <= 0 { continue }
+        if !out.is_empty() { out.push(" ") }
+        let .Some(token) = own.key else {
+            out.push("$amount")
+            warnings.push("Resource token ${own.token} is not spelled in LexicalTokens; showing the amount alone.")
+            continue
+        }
+        let frame: Option<u32> = .None
+        if site.given.files.resources is .Ok(all) { for kind in all.numbered() { if frame is .None && std.text.eq_ignore_ascii_case(kind.token, token) { frame = kind.icon_frame } } }
+        if frame is .Some(at) { out.push("$amount\u{13}resources_strip|$at") } else {
+            out.push("$amount ${text_or_key(site.given.given.texts, token)}")
+            warnings.push("Resource '$token' has no icon frame in resources_strip; showing text amount.")
+        }
+    }
+    out
+}

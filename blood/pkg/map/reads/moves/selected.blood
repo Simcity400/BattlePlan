@@ -33,21 +33,27 @@ pub fn Moves.selected(moves: Moves, unit: map.base.Unit) -> Selected fails { con
 /// Puts into `text` what the game says about sending a division or a gun to a province, and answers whether it goes.
 pub fn Moves.move_message<T: content.units.unit_path.selected.CommonMoveText>(moves: Moves, unit: map.base.Unit, target: u32, mut text: str, texts: T) -> bool fails { content.Refused } {
     let own = moves.selected(unit)?
-    content.units.unit_path.selected.selected_move_message(moves.content.graph, moves, own.unit(), target, mut text, texts, { mut _said => moves.finds_path(own.unit(), target)? }, { mut said => moves.sends_ships(own.unit(), target, mut said, texts)? })?
+    // Ships are the last that the rules ask for, so their sentence is said behind all others: the question itself may not hold `texts`, which the rules have.
+    let denied: Option<content.units.unit_path.selected.transport.Reason> = .None
+    let goes = content.units.unit_path.selected.selected_move_message(moves.content.graph, moves, own.unit(), target, mut text, texts, { mut _said => moves.finds_path(own.unit(), target)? }, { mut _said =>
+        denied = moves.denies_ships(own.unit(), target)?
+        denied is .None
+    })?
+    if denied is .Some(reason) {
+        let said = if reason is .NotEnough { available, required } { texts.transport_stock(available, required)? } else { texts.plain(reason.key())? }
+        text.push(said)
+    }
+    goes
 }
 priv fn Moves.finds_path(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } {
     if unit.class == .Army { content.units.unit_path.selected.army_path(moves.content.graph, moves, unit, target)? } else { content.units.unit_path.selected.railway_path(moves.content.graph, moves, unit, target)? }
 }
-/// Whether ships carry the unit there, with the reason when they do not.
-priv fn Moves.sends_ships<T: content.units.unit_path.selected.CommonMoveText>(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, target: u32, mut text: str, texts: T) -> bool fails { content.Refused } {
+/// Why ships do not carry the unit there. None: they do.
+priv fn Moves.denies_ships(moves: Moves, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> Option<content.units.unit_path.selected.transport.Reason> fails { content.Refused } {
     let candidate: content.units.unit_path.selected.transport.Unit = if unit.class == .Army { .Army(unit.handle) } else { .RailwayGun(unit.handle) }
     match content.units.unit_path.selected.transport.admit(candidate, unit.army.location, Admission { moves, unit: candidate, source: unit.army.location, target })? {
-        .Allowed => true
-        .Rejected(reason) => {
-            let said = if reason is .NotEnough { available, required } { texts.transport_stock(available, required)? } else { texts.plain(reason.key())? }
-            text = "$text$said"
-            false
-        }
+        .Allowed => .None
+        .Rejected(reason) => .Some(reason)
     }
 }
 

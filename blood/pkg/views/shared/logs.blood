@@ -1,0 +1,343 @@
+/// Logs as tables: which rows a page of a log is asked for, and what a table of them has in common; and tables that compare a few things
+/// side by side.
+namespace views.shared
+
+/// How many rows a page has. The table asks for the next ones when somebody scrolls near its end.
+pub const LOG_ROWS: u32 = 256
+/// The first row to ask for when so many were seen.
+pub fn log_offset(seen: u64) -> u32 {
+    let step = std.num.max(LOG_ROWS / 4, 1).to_u64()
+    std.num.min((seen / step).saturating_sub(1) * step, std.u32.MAX.to_u64()).to_u32()
+}
+
+/// A choice of `SORT`: `shown`: the column of the table that it sorts, `stored`: the dataset's column, by its place in the descriptor.
+/// `by_country`: by the countries' names.
+pub struct LogSort { pub choice: str, pub shown: str, pub stored: u8, pub descending: bool, pub by_country: bool = false }
+/// A page of a log with what all logs offer: the search, the order, and only rows of these countries. A view adds what is its own:
+///
+///     let ask = log_ask(options, on, SORTS, .Some(LogCountries { column: 1, option: COUNTRY }))
+///     ask.sift.keep.push(facts.kit.Keep { column: 5, words: kinds })
+///     asks.page(.Battles, ask)
+///
+/// The slots of the countries over all of the history come from `Known.tenures`, so the page is asked at once.
+pub fn log_ask(options: Options, on: Known, sorts: [LogSort], countries: Option<LogCountries>) -> facts.kit.PageAsk {
+    let ask = facts.kit.PageAsk { limit: LOG_ROWS }
+    ask.sift.search = "${game.text.trim(options.text(SEARCH))}"
+    ask.sift.order = log_sort_order(options, on, sorts)
+    if countries is .Some(own) {
+        let tags: Vec<str> = if options.country(own.option) is .Some(tag) { [tag.to_owned()] } else { options.countries(own.option).to_vec() }
+        if !tags.is_empty() {
+            let slots: Vec<u64> = []
+            for tag in tags { for slot in slots_ever(on.tenures, tag) { slots.push(slot.to_u64()) } }
+            ask.filter = .Some(facts.kit.Filter.of(own.column, slots))
+        }
+    }
+    ask
+}
+priv fn chosen_sort(options: Options, sorts: [LogSort]) -> Option<u64> { sorts.find_index({ sort => sort.choice == options.choice(SORT) }) }
+/// Nothing for a log that stands as it was written.
+priv fn log_sort_order(options: Options, on: Known, sorts: [LogSort]) -> Option<facts.kit.LogOrder> {
+    let .Some(at) = chosen_sort(options, sorts) else { return .None }
+    let is_reversed = options.toggle(REVERSED)
+    if sorts[at].choice == BY_DATE && !is_reversed { return .None }
+    let ranks: Option<Vec<(i64, u32)>> = .None
+    if sorts[at].by_country {
+        let named = on.world.name_ranks()
+        named.sort()
+        ranks = .Some(named)
+    }
+    .Some(facts.kit.LogOrder { column: sorts[at].stored, descending: sorts[at].descending != is_reversed, ranks })
+}
+/// `column`: the dataset's column with the slots, by its place in the descriptor. `option`: `COUNTRY` or `COUNTRIES`.
+pub struct LogCountries { pub column: u8, pub option: str }
+/// Every slot that a tag ever had, or the one of `GER#1`.
+pub fn slots_ever(tenures: facts.shared.Tenures, tag: str) -> Vec<u32> {
+    let (name, slot) = split_tag(tag)
+    if slot is .Some(own) { [own] } else { tenures.slots_of(name) }
+}
+
+/// The table of a log before it has columns: the newest first, the order as it was chosen, the gaps.
+pub fn log_table(on: Ground, options: Options, sorts: [LogSort], page: facts.kit.Page) -> widget.table.Builder {
+    let table = widget.table.Builder.log(on.hour(), .None)
+    if chosen_sort(options, sorts) is .Some(at) { table.spec.log = .Some(widget.table.LogLook { by_date: sorts[at].choice == BY_DATE, feed: .None }) }
+    for gap in page.gaps { table.gap(widget.table.Gap { first: gap.first, last: gap.last, kind: table_darkness(gap), reason: value.Reason.of(light_reason(gap.light, page.reasons)) }) }
+    table
+}
+priv fn table_darkness(gap: facts.kit.LogGap) -> widget.table.Darkness { if gap.loaded { .Load } else if gap.light is .Gap(_) { .Gap } else { .Blind } }
+/// After the columns are there: which of them can be sorted.
+pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Builder) {
+    let is_reversed = options.toggle(REVERSED)
+    let sorted: Option<(str, value.Direction)> = .None
+    if chosen_sort(options, sorts) is .Some(at) { sorted = .Some((sorts[at].shown.clone(), if sorts[at].descending != is_reversed { .Descending } else { .Ascending })) }
+    table.order_by(widget.table.Stored { option: SORT.clone(), reverse: REVERSED.clone(), is_reversed, columns: [(sort.shown.clone(), sort.choice.clone()) for sort in sorts] }, sorted)
+}
+/// The end of a log's table. One without rows says whether it is the search, the country or the recording that has none, with the control
+/// that clears it. `matching`: "No Matching Raids", `every`: "No Raids", the same twice for a log that knows only one of them.
+/// `is_kept_out`: the view leaves out rows of some kinds (`Sift.keep`), so that a log without rows is not said to be empty.
+pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, matching: str, every: str, is_kept_out: bool) -> widget.table.Model fails { Fault } {
+    if on.tenures.refused() is .Some(why) { if names_a_country(options) { fail not_recorded(why) } }
+    if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) }) }
+    let model = built(move table)?
+    if page.total > 0 || !model.rows.is_empty() || !model.spec.gaps.is_empty() { return model }
+    // Rows that the view leaves out itself are not said to be the country's fault.
+    let clears = clearing(options)
+    if clears is .Some(own) { if own == SEARCH || !is_kept_out { fail asking(.NoMatch, titled(matching, .Some(.Pick(value.body.Pick.every(own, if own == SEARCH { CLEAR_SEARCH } else { CLEAR_FILTER }))))) } }
+    if !is_kept_out { model.spec.empty = .Some(widget.table.NoRows { message: every.clone() }) }
+    model
+}
+/// Whether some tag is chosen whose slots only the tenures know.
+priv fn names_a_country(options: Options) -> bool {
+    if options.country(COUNTRY) is .Some(tag) { if tag_part(tag).len() == tag.len() { return true } }
+    options.countries(COUNTRIES).any({ tag => tag_part(tag).len() == tag.len() })
+}
+/// The option that leaves rows out and that somebody can clear: the search before the countries. The country in the header is cleared there.
+priv fn clearing(options: Options) -> Option<str> {
+    if !game.text.trim(options.text(SEARCH)).is_empty() { return .Some(SEARCH.clone()) }
+    if options.country(COUNTRY) is .Some(_) && !options.look.follows_header { return .Some(COUNTRY.clone()) }
+    if options.countries(COUNTRIES).is_empty() { .None } else { .Some(COUNTRIES.clone()) }
+}
+/// What the foot of a log says: how many rows there are in all, "12 Raids", and how many the page leaves out above and below its own.
+pub fn log_counted(page: facts.kit.Page, one: str, many: str, mut table: widget.table.Builder) {
+    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { one } else { many }}")
+    // Rows are counted from the oldest, and the newest stands first.
+    let newer: u64 = if page.rows.is_empty() { page.total } else { page.total.saturating_sub(page.rows[0].position + 1) }
+    let older = page.total.saturating_sub(newer + page.rows.len())
+    table.spec.paged = if newer > 0 || older > 0 { .Some(widget.table.Paged { newer, older }) } else { .None }
+}
+/// The words on those controls.
+pub const CLEAR_FILTER: str = "Clear Filter"
+pub const CLEAR_SEARCH: str = "Clear Search"
+/// Whether the page leaves rows out that the search or a filter does not want.
+pub fn is_narrowed(ask: facts.kit.PageAsk) -> bool { !ask.sift.search.is_empty() || !ask.sift.keep.is_empty() }
+
+// Comparisons: a column for each thing, a row for each figure.
+/// `tag`: the country whose colour it has. `is_present`: whether it is there at this hour.
+pub struct ComparedItem { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None, pub flag: Option<value.Art> = .None, pub tag: Option<str> = .None, pub country: Option<str> = .None, pub detail: Option<widget.table.Detail> = .None, pub is_present: bool = true }
+/// A figure of the game's designers, with its panel and whether more of it is better.
+pub struct ComparedStat { pub key: str, pub name: value.Value<value.Text>, pub panel: value.Value<value.Text>, pub order: i64, pub higher: Option<bool>, pub is_percent: bool, pub format: Option<value.format.Format> = .None }
+pub fn ComparedStat.shown_format(stat: ComparedStat) -> value.format.Format { stat.format.clone() ?? (if stat.is_percent { value.format.Format.Number(value.format.NumberFormat { decimals: 1, percent: .Fraction }) } else { .Amount }) }
+/// The figures whose keys begin so, `equipment/` or `division/`, out of `.StatPanels` in question `ask_at`. In their order.
+pub fn compared_stats(on: Ground, ask_at: u64, prefix: str, mut work: Work) -> Vec<ComparedStat> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
+    let columns = work.columns(ask_at)
+    let keys = Work.keys(on, mut work, ask_at, every)?
+    let names = Work.names(on, mut work, ask_at, every)?
+    let answer = work.answer(ask_at)?
+    let (name, panel, order, higher, percent) = (columns.text("name"), columns.text("panel"), columns.figure("order"), columns.figure("higher"), columns.figure("percent"))
+    let stats: Vec<ComparedStat> = []
+    for row in 0..keys.len() {
+        if !keys[row].starts_with(prefix) { continue }
+        stats.push(ComparedStat {
+            key: "${keys[row][prefix.len()..]}", name: words_or_key(names.texts[name][row], keys[row]), panel: words_or_key(names.texts[panel][row], keys[row])
+            order: if answer.figure(order, row).figure() is .Some(x) { x.trunc().to_i64() ?? std.i64.MAX } else { std.i64.MAX }
+            higher: if answer.figure(higher, row).figure() is .Some(x) { .Some(!x.is_zero()) } else { .None }
+            is_percent: if answer.figure(percent, row).figure() is .Some(x) { !x.is_zero() } else { false }
+        })
+    }
+    stats.sort_by_key { stat => stat.order }
+    stats
+}
+priv fn words_or_key(own: Option<value.Value<value.Text>>, key: str) -> value.Value<value.Text> { if own is .Some(said) { said.clone() } else { known_words_of(key) } }
+priv fn known_words_of(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(value.missing.NOT_RECORDED)) }
+/// `every`: also figures that are 0 for all. `heading`: values with words above them instead of bars.
+pub struct ComparedSheet { pub option: str, pub noun: (str, str), pub choose: str, pub items: Vec<ComparedItem>, pub stats: Vec<ComparedStat>, pub every: bool = false, pub heading: Option<ComparedHeading> = .None }
+pub struct ComparedHeading { pub title: value.Value<value.Text>, pub details: Vec<(str, str, Vec<value.Value<value.Text>>)>, pub note: Option<str> }
+/// `figure`: what an item has of a figure, by their places. The first item is what the others are measured against.
+pub fn comparison(on: Ground, sheet: ComparedSheet, figure: (u64, u64) -> value.Value<value.number.Fixed>) -> widget.table.Model fails { Fault } {
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some((sheet.noun.0.clone(), sheet.noun.1.clone()))
+    table.spec.picks = .Some(sheet.option.clone())
+    table.spec.order = .Product
+    table.spec.narrow = .Scroll
+    let has_bars = sheet.heading is .None
+    if has_bars { table.spec.bars = .All }
+    let present: Vec<u64> = [at for at in 0..sheet.items.len() if sheet.items[at].is_present]
+    // The figures that somebody has, by panel: those of one panel stand together.
+    let absent: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of(NOT_AT_THIS_DATE))
+    let measured: Vec<MeasuredStat> = []
+    let panels: Vec<value.Value<value.Text>> = []
+    for at in 0..sheet.stats.len() {
+        let figures: Vec<value.Value<value.number.Fixed>> = [if sheet.items[item].is_present { figure(item, at) } else { absent.clone() } for item in 0..sheet.items.len()]
+        if !sheet.every && !present.any({ item => has_amount(figures[item]) }) { continue }
+        if panels.is_empty() || panels[panels.len() - 1] != sheet.stats[at].panel { panels.push(sheet.stats[at].panel.clone()) }
+        measured.push(MeasuredStat { stat: at, panel: panels.len() - 1, figures })
+    }
+    let rows = compared_rows(sheet, present, measured, has_bars)
+
+    let who = table.names("stat", "Stat")
+    table.pin(who)
+    table.columns[who.at].can_sort = false
+    table.columns[who.at].grows = false
+    let places: Vec<u64> = []
+    for item in 0..sheet.items.len() { places.push(item_column(sheet, present, rows, item, has_bars, mut table)) }
+    if sheet.items.is_empty() {
+        table.spec.empty = .Some(widget.table.NoRows { message: sheet.choose.clone() })
+        return built(move table)?
+    }
+    let groups: Vec<Option<u64>> = Vec.filled(panels.len(), .None)
+    for row in rows {
+        if row.is_equal { continue }
+        if groups[row.panel] is .None { groups[row.panel] = .Some(table.group(widget.table.Group { key: "panel:${row.panel}", label: panels[row.panel].clone(), order: row.panel.to_i64() })) }
+        table.push(stat_line(sheet.stats[row.stat], who, places, row, groups[row.panel], false))
+    }
+    let count = rows.len()
+    if sheet.heading is .Some(heading) {
+        if !heading.details.is_empty() {
+            let group = table.group(widget.table.Group { key: "details", label: heading.title.clone(), order: panels.len().to_i64() })
+            for detail in heading.details {
+                let line = widget.table.Line.new(detail.0)
+                line.put(who, widget.table.Who.named(detail.1))
+                line.info.group = .Some(group)
+                for item in 0..std.num.min(places.len(), detail.2.len()) { line.subject_words(figure_column_at(places[item]), detail.2[item]) }
+                table.push(move line)
+            }
+            count += heading.details.len()
+        }
+    }
+    if rows.any({ row => row.is_equal }) {
+        let group = table.group(widget.table.Group { key: SAME, label: known_words_of(if present.len() == 2 { "Same In Both" } else { "Same In All" }), order: panels.len().to_i64() + 1 })
+        for row in rows { if row.is_equal { table.push(stat_line(sheet.stats[row.stat], who, places, row, .Some(group), true)) } }
+    }
+    let notes: Vec<str> = []
+    if present.len() < sheet.items.len() { notes.push("${sheet.items.len() - present.len()} $NOT_AT_THIS_DATE") }
+    if sheet.heading is .Some(heading) { if heading.note is .Some(note) { notes.push(note.clone()) } }
+    if !notes.is_empty() { table.spec.end_note = .Some(std.text.join(notes, " \u{b7} ")) }
+    if count == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Stats" }) }
+    built(move table)?
+}
+const NOT_AT_THIS_DATE: str = "Not At This Date"
+/// The group of the figures that are the same for all.
+const SAME: str = "same"
+priv const NOTHING_TO_COMPARE: str = "There is no other value to compare"
+/// A figure of the designers with what every item has of it. `stat`, `panel`: places.
+priv struct MeasuredStat { stat: u64, panel: u64, figures: Vec<value.Value<value.number.Fixed>> }
+priv struct ComparedRow { stat: u64, panel: u64, figures: Vec<widget.table.Figure>, is_equal: bool }
+priv fn has_amount(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_zero() } else { false } }
+/// Whether none of those that are there has it.
+priv fn is_unread(own: MeasuredStat, present: [u64]) -> bool { !present.is_empty() && !present.any({ item => own.figures[item].figure() is .Some(_) }) }
+/// The rows of the table. A figure that no item has is left out and ends a block; within a block the ones that an item lacks below each other
+/// are one band.
+priv fn compared_rows(sheet: ComparedSheet, present: [u64], measured: [MeasuredStat], has_bars: bool) -> Vec<ComparedRow> {
+    let rows: Vec<ComparedRow> = []
+    let from: u64 = 0
+    while from < measured.len() {
+        if is_unread(measured[from], present) { from += 1; continue }
+        let end = from + 1
+        while end < measured.len() && measured[end].panel == measured[from].panel && !is_unread(measured[end], present) { end += 1 }
+        let bands = bands_of(measured[from..end], present, sheet.items.len())
+        for at in from..end {
+            let (figures, is_equal) = compared_figures(sheet.stats[measured[at].stat], measured[at].figures, present, bands[at - from], has_bars)
+            rows.push(ComparedRow { stat: measured[at].stat, panel: measured[at].panel, figures, is_equal })
+        }
+        from = end
+    }
+    rows
+}
+/// By row and item: the part of the hatched band that covers the cell.
+priv fn bands_of(block: [MeasuredStat], present: [u64], items: u64) -> Vec<Vec<Option<widget.table.Band>>> {
+    let bands: Vec<Vec<Option<widget.table.Band>>> = [Vec.filled(items, .None) for _ in block]
+    for item in present {
+        let from: u64 = 0
+        while from < block.len() {
+            let end = from
+            while end < block.len() && block[end].figures[item] is .Absent { gap: .NotRecorded, .. } { end += 1 }
+            let run = widget.table.Band.run(end - from)
+            for at in 0..run.len() { bands[from + at][item] = .Some(run[at]) }
+            from = end + 1
+        }
+    }
+    bands
+}
+/// The cells of one row, and whether all items have the same.
+priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.Fixed>], present: [u64], bands: [Option<widget.table.Band>], has_bars: bool) -> (Vec<widget.table.Figure>, bool) {
+    let known: Vec<value.number.Fixed> = []
+    for item in present { if figures[item].exact() is .Some(x) { known.push(x.to_owned()) } }
+    let is_same = known.len() == present.len()
+    for x in known { if x != known[0] { is_same = false } }
+    // The best one, where one can be better than another.
+    let best: Option<value.number.Fixed> = .None
+    if stat.higher is .Some(higher) {
+        if !is_same && known.len() > 1 {
+            let leader = known[0]
+            for x in known { if (x.approx_f64() > leader.approx_f64()) == higher { leader = x } }
+            best = .Some(leader)
+        }
+    }
+    let is_equal = is_same && present.len() > 1
+    let largest: f64 = 0.0
+    if has_bars && present.len() > 1 && !is_equal { for own in figures { if own.figure() is .Some(x) { largest = largest.max(x.approx_f64().abs()) } } }
+    let format = stat.shown_format()
+    let cells: Vec<widget.table.Figure> = []
+    for item in 0..figures.len() {
+        let cell = widget.table.Figure { amount: figures[item].clone(), format: .Some(format.clone()) }
+        if bands[item] is .Some(band) { cell.band = .Some(band); cells.push(cell); continue }
+        let .Some(x) = figures[item].figure() else { cells.push(cell); continue }
+        if has_bars && largest <= 0.0 { cell.bar = .Some(value.not_applicable(value.Reason.of(NOTHING_TO_COMPARE))); cells.push(cell); continue }
+        let is_best = best is .Some(_) && present.any({ own => own == item }) && figures[item].exact() is .Some(own) && best == .Some(own.to_owned())
+        if largest > 0.0 { cell.bar = .Some(.Known((try value.number.Fixed.from_f64(x.approx_f64().abs() / largest)).ok() ?? value.number.Fixed.ZERO)) }
+        if has_bars && stat.higher is .Some(_) { cell.mark = .Some(if is_best { .Accent } else { .Grey }) }
+        cell.is_strong = is_best
+        if !present.is_empty() && present[0] != item && !is_same {
+            if difference(figures[item], figures[present[0]]) is .Some(gap) {
+                if signed(gap, format) is .Some(words) {
+                    cell.note = (try value.Text.of(words)).ok()
+                    cell.note_tone = difference_tone(gap, if has_bars || stat.higher is .Some(_) { stat.higher } else { .Some(true) })
+                }
+            }
+        }
+        cells.push(cell)
+    }
+    (cells, is_equal)
+}
+/// The column of an item, wide enough for the longest of its figures.
+priv fn item_column(sheet: ComparedSheet, present: [u64], rows: [ComparedRow], at: u64, has_bars: bool, mut table: widget.table.Builder) -> u64 {
+    let item: view ComparedItem = sheet.items[at]
+    let label: str = if !item.is_present { NOT_AT_THIS_DATE.clone() } else if item.name.measured() is .Some(text) { text.text().to_owned() } else { "" }
+    let widest: str = ""
+    for row in rows {
+        let words = written_figure(row.figures[at])
+        if letters_in(words) >= letters_in(widest) { widest = words }
+    }
+    let own = table.figures(item.key, label, .Amount).at
+    table.columns[own].subject = .Some(widget.table.Subject {
+        art: if item.is_present { item.art.clone() } else { .None }, flag: item.flag.clone(), sub: item.country.clone(), short: item.tag.clone()
+        mark: if present.len() > 1 && present[0] == at { .Some("Baseline") } else { .None }, detail: item.detail.clone()
+    })
+    table.columns[own].can_sort = false
+    table.columns[own].grows = true
+    table.columns[own].widest = [widest, label]
+    table.columns[own].has_bars = has_bars
+    own
+}
+priv fn letters_in(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+priv fn written_figure(own: widget.table.Figure) -> str {
+    let shown: str = ""
+    if own.amount.figure() is .Some(x) { shown = (try value.format.format_shown(x, own.format.clone() ?? .Amount)).ok() ?? "" }
+    if own.note is .Some(note) { "$shown ${note.text()}" } else { shown }
+}
+priv fn stat_line(stat: ComparedStat, who: widget.table.Col<widget.table.Who>, places: [u64], row: ComparedRow, group: Option<u64>, is_muted: bool) -> widget.table.Line {
+    let line = widget.table.Line.new("stat:${stat.key}")
+    line.put(who, widget.table.Who { name: stat.name.clone() })
+    line.info.group = group
+    line.info.is_muted = is_muted
+    for item in 0..places.len() { line.put(figure_column_at(places[item]), row.figures[item].clone()) }
+    line
+}
+/// What a value is above or below another one: nothing when they are equal or one is not known.
+pub fn difference(own: value.Value<value.number.Fixed>, baseline: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> {
+    let .Some(a) = own.exact() else { return .None }
+    let .Some(b) = baseline.exact() else { return .None }
+    let left: Option<value.number.Fixed> = (try a.checked_sub(b)).ok()
+    if left is .Some(x) { if x.is_zero() { .None } else { .Some(x) } } else { .None }
+}
+/// `+12.5`, with a minus of its own.
+pub fn signed(difference: value.number.Fixed, format: value.format.Format) -> Option<str> {
+    let .Some(size) = (try difference.abs()).ok() else { return .None }
+    let .Some(words) = (try value.format.format_points(size, format)).ok() else { return .None }
+    .Some(if difference.is_negative() { "${value.format.MINUS}$words" } else { "+$words" })
+}
+pub fn difference_tone(difference: value.number.Fixed, higher: Option<bool>) -> widget.table.Tone { if higher is .Some(own) { if difference.is_negative() != own { .Positive } else { .Negative } } else { .Secondary } }

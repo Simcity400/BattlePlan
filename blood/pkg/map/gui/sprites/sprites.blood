@@ -35,6 +35,7 @@ priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, d
     map.counters.land.want_sprites(basis.interface, mut out)
     map.counters.naval.want_sprites(basis.interface, mut out)
     map.raids.want_sprites(basis, layers, mut out)?
+    map.windows.controls.want_sprites(basis, mut out)
     out
 }
 
@@ -90,7 +91,7 @@ priv fn gather(basis: map.world.Basis, layers: content.layers.Layers, shaders: s
     let notes: Vec<str> = []
     let from = ArtGiven.of(basis, layers, shaders)
     let declared = DeclaredFonts.of(basis.interface, layers)?
-    let art = Art.begin(from)
+    let art = Art.begin_with(from, file_sprites(layers))
     let read = art.read(from, wanted_at_first(basis, layers, declared)?, true)?
     let images = std.mem.replace(mut read.images, [])
     art.take(move read)

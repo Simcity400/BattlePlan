@@ -345,14 +345,14 @@ priv fn FlightRooms.province_of(rooms: FlightRooms, fleet: FleetTables, base: u3
 }
 
 /// The number of the building that a railway is, where the recording spells it as this program does.
-priv fn railway_in(hour: map.hour.Hour, mut room: Vec<u8>) -> Option<u32> fails { map.hour.Withheld } {
+fn railway_in(hour: map.hour.Hour, mut room: Vec<u8>) -> Option<u32> fails { map.hour.Withheld } {
     let token = game.values.fixed_tokens.FixedToken.RailwayBuildingTemplate
     let .Some(words) = whole_or_none(hour, .LexicalTokens)? else { return .None }
     let .Some(row) = words.find(by_id(token.id().to_u64())) else { return .None }
     if token.spells(words.bytes(map.units.LITERAL)?.value(row, mut room) ?? []) { .Some(token.id()) } else { .None }
 }
 /// Which DLC the campaign has, where the hour says it once.
-priv fn dlc_in(hour: map.hour.Hour) -> Option<u32> fails { map.hour.Withheld } {
+fn dlc_in(hour: map.hour.Hour) -> Option<u32> fails { map.hour.Withheld } {
     let .Some(table) = whole_or_none(hour, .SimulationFeatures)? else { return .None }
     let cells = table.numbers(DLC)?
     let found: Option<u32> = .None

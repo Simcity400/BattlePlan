@@ -1,0 +1,221 @@
+/// How the army is shown: its commanders and their careers, divisions, templates, equipment, training, supply, battles and losses. Eighteen
+/// views of fourteen kinds.
+///
+/// In a frame: nothing, but for the hour of a chart. A picture is made again when one of its answers, a name or an option is another one.
+namespace views.land
+
+@derive(Copy, Eq)
+pub enum LandView {
+    ArmyCasualties, ArmyLossesByMonth, ArmyLossesByMonthEquipment, ArmySizeBreakdown, DivisionEquipmentEquipment, DivisionEquipmentTemplate, DivisionLog, DivisionServiceRecord, DivisionTemplate
+    Experience, GeneralCareerDossier, GeneralCareerTimeline, Generals, LandBattles, MostDecoratedDivisions, SupplyHealth, TemplateComparison, TrainingQueue
+}
+pub const LAND_VIEWS: [LandView; 18] = [
+    .ArmyCasualties, .ArmyLossesByMonth, .ArmyLossesByMonthEquipment, .ArmySizeBreakdown, .DivisionEquipmentEquipment, .DivisionEquipmentTemplate, .DivisionLog, .DivisionServiceRecord, .DivisionTemplate
+    .Experience, .GeneralCareerDossier, .GeneralCareerTimeline, .Generals, .LandBattles, .MostDecoratedDivisions, .SupplyHealth, .TemplateComparison, .TrainingQueue
+]
+
+pub fn LandView.sheet(view: LandView) -> views.shared.Sheet {
+    match view {
+        .ArmyCasualties => army_casualties_sheet()
+        .ArmyLossesByMonth => men_by_month_sheet()
+        .ArmyLossesByMonthEquipment => equipment_by_month_sheet()
+        .ArmySizeBreakdown => army_breakdown_sheet()
+        .DivisionEquipmentEquipment => equipment_by_type_sheet()
+        .DivisionEquipmentTemplate => equipment_by_template_sheet()
+        .DivisionLog => division_log_sheet()
+        .DivisionServiceRecord => service_record_sheet()
+        .DivisionTemplate => templates_sheet()
+        .Experience => experience_sheet()
+        .GeneralCareerDossier => dossier_sheet()
+        .GeneralCareerTimeline => career_timeline_sheet()
+        .Generals => commanders_sheet()
+        .LandBattles => land_battles_sheet()
+        .MostDecoratedDivisions => decorated_sheet()
+        .SupplyHealth => supply_sheet()
+        .TemplateComparison => template_comparison_sheet()
+        .TrainingQueue => training_sheet()
+    }
+}
+/// A view about one country asks for its rows alone, and a log for the page that is seen.
+pub fn LandView.ask(view: LandView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .ArmyCasualties => {
+            let _ = asks.rows_of(.MenLostMonthTotals { split: .Source }, whoever_had(options, on))
+            let _ = asks.page(.LandBattlesLog, every_battle(options, on))
+        }
+        .ArmyLossesByMonth => {
+            let _ = asks.lines(.MenLostMonths, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows_of(.MenLostMonthTotals { split: if is_by_group(options) { .ArmyGroup } else { .Source } }, whoever_had(options, on))
+        }
+        .ArmyLossesByMonthEquipment => {
+            let _ = asks.lines(.MenLostMonths, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows_of(.EquipmentLossesMonths { ledger: chosen_ledger(options), stack: if is_by_group(options) { .ArmyGroup } else { .Type } }, whoever_had(options, on))
+        }
+        .ArmySizeBreakdown => {
+            let _ = asks.lines(views.shared.army_dataset(options, true), views.shared.chart_reach(options, on.room))
+            let _ = asks.rows(views.shared.army_dataset(options, true))
+        }
+        .DivisionEquipmentEquipment => { let _ = asks.rows_of_country(.DivisionEquipment, options, on) }
+        .DivisionEquipmentTemplate => { let _ = asks.rows_of_country(.TemplateEquipment, options, on) }
+        .DivisionLog => { let _ = asks.page(.DivisionLog, division_log_page(options, on)) }
+        .DivisionServiceRecord => ask_service_record(options, on, mut asks)
+        .DivisionTemplate => { let _ = asks.rows_of_country(.Templates { count: template_count(options) }, options, on) }
+        .Experience => { let _ = asks.lines(.ArmyExperience, views.shared.chart_reach(options, on.room)) }
+        .GeneralCareerDossier => ask_dossier(options, on, mut asks)
+        .GeneralCareerTimeline => ask_career_timeline(options, on, mut asks)
+        .Generals => ask_commanders(options, on, mut asks)
+        .LandBattles => { let _ = asks.page(.LandBattlesLog, land_battles_page(options, on)) }
+        .MostDecoratedDivisions => {
+            let _ = asks.rows_of(.DecoratedDivisions, of_chosen(options, on))
+            let _ = asks.rows_of(.DivisionChoices, of_chosen(options, on))
+        }
+        .SupplyHealth => { let _ = asks.lines(.Supply, views.shared.chart_reach(options, on.room)) }
+        .TemplateComparison => {
+            let _ = asks.rows(.StatPanels)
+            let _ = asks.rows(.Templates { count: .Owner })
+            let _ = asks.rows(.TemplateEquipment)
+        }
+        .TrainingQueue => { let _ = asks.rows_of_country(.TrainingQueue, options, on) }
+    }
+}
+pub fn LandView.make(view: LandView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .ArmyCasualties => .Table(Box.new(army_casualties(options, on, mut work)?))
+        .ArmyLossesByMonth => .Chart(Box.new(men_by_month(options, on, mut work)?))
+        .ArmyLossesByMonthEquipment => .Chart(Box.new(equipment_by_month(options, on, mut work)?))
+        .ArmySizeBreakdown => .Chart(Box.new(army_breakdown(options, on, mut work)?))
+        .DivisionEquipmentEquipment => .Table(Box.new(equipment_by_type(options, on, mut work)?))
+        .DivisionEquipmentTemplate => .Table(Box.new(equipment_by_template(options, on, mut work)?))
+        .DivisionLog => .Table(Box.new(division_log(options, on, mut work)?))
+        .DivisionServiceRecord => .Table(Box.new(service_record(options, on, mut work)?))
+        .DivisionTemplate => .Table(Box.new(templates(options, on, mut work)?))
+        .Experience => .Chart(Box.new(experience(options, on, mut work)?))
+        .GeneralCareerDossier => .Card(Box.new(dossier(options, on, mut work)?))
+        .GeneralCareerTimeline => .Timeline(Box.new(career_timeline(options, on, mut work)?))
+        .Generals => .Table(Box.new(commanders(options, on, mut work)?))
+        .LandBattles => .Table(Box.new(land_battles(options, on, mut work)?))
+        .MostDecoratedDivisions => .Table(Box.new(decorated(options, on, mut work)?))
+        .SupplyHealth => .Chart(Box.new(supply(options, on, mut work)?))
+        .TemplateComparison => .Table(Box.new(template_comparison(options, on, mut work)?))
+        .TrainingQueue => .Table(Box.new(training(options, on, mut work)?))
+    }
+}
+
+// What several of them say of themselves and ask.
+
+fn country_prompt(words: str) -> Option<views.shared.Prompt> { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }) }
+/// The first choice is the one at first.
+fn choice_option(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(own.0.clone(), own.1.clone()) for own in choices], default: choices[0].0.clone() } } }
+/// These, then the legend and what it hides.
+fn with_legend(move first: Vec<views.shared.Offer>, move more: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
+    let all = move first
+    for own in move more { all.push(move own) }
+    all.push(views.shared.legend_option())
+    all.push(views.shared.hidden_option())
+    all
+}
+/// The slots of a tag at the hour, or all that it ever had while the countries of the hour are not there yet.
+priv fn slots_now(on: views.shared.Known, tag: str) -> Vec<u32> { if on.world.held().holds(on.hour) { on.world.slots(tag) } else { views.shared.slots_ever(on.tenures, tag) } }
+/// The rows of the chosen countries, or all when none is chosen.
+fn of_chosen(options: views.shared.Options, on: views.shared.Known) -> facts.kit.Which {
+    let slots = chosen_slots(options, on)
+    if slots.is_empty() && options.countries(views.shared.COUNTRIES).is_empty() { .All } else { facts.kit.Which.countries(slots) }
+}
+fn chosen_slots(options: views.shared.Options, on: views.shared.Known) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for tag in options.countries(views.shared.COUNTRIES) { for slot in slots_now(on, tag) { slots.push(slot) } }
+    slots
+}
+/// The rows of every slot that the chosen country ever had: whose the losses of a month are is decided by who held the slot.
+priv fn whoever_had(options: views.shared.Options, on: views.shared.Known) -> facts.kit.Which {
+    let slots: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { views.shared.slots_ever(on.tenures, tag) } else { [] }
+    facts.kit.Which.countries(slots)
+}
+
+// What they read out of answers.
+
+/// What is said of a cell that the recording has nothing for.
+const NOT_AT_THIS_HOUR: str = "Not recorded at this hour"
+/// Words of the app itself.
+fn own_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(widget.table.NO_NAME)) }
+/// The same for a note; nothing for a blank text.
+fn own_text(text: str) -> Option<value.Text> { if (try value.Text.of(text)) is .Ok(own) { .Some(own) } else { .None } }
+fn no_figure(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
+fn no_words(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// The text of a value that is known, also in part.
+fn text_in(own: value.Value<value.Text>) -> Option<str> { if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None } }
+/// The whole number of a figure, or nothing for one that no 64 bits hold.
+fn whole_of(figure: value.number.Fixed) -> Option<i64> {
+    let whole: Option<i64> = try figure.trunc().to_i64()
+    whole
+}
+/// The whole number in a cell, also when it is known in part.
+fn whole_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> {
+    if answer.is_nothing(column, row) { return .None }
+    if answer.figure(column, row).figure() is .Some(x) { whole_of(x) } else { .None }
+}
+/// The same, and nothing for a part.
+fn exact_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> {
+    if answer.is_nothing(column, row) { return .None }
+    if answer.figure(column, row).exact() is .Some(x) { whole_of(x) } else { .None }
+}
+fn hour_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if exact_at(answer, column, row) is .Some(hour) { game.number.fit_i32(hour) } else { .None } }
+/// The rows of the chosen country in the order of the answer. None are there when nobody has its tag now. Fails when no country is chosen, or
+/// when two of one tag have rows.
+fn rows_of_chosen(options: views.shared.Options, on: views.shared.Ground, ask: u64, mut work: views.shared.Work) -> Vec<u32> fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    work.has_countries(on)
+    let slots = on.world.slots(tag)
+    let dataset = work.given(ask).dataset
+    let answer = work.answer(ask)?
+    let (rows, owner): (Vec<u32>, Option<u32>) = ([], .None)
+    for row in 0..answer.keys.len() {
+        let .Some(slot) = dataset.country_of(answer, row) else { continue }
+        if !slots.contains(slot) { continue }
+        if owner is .Some(held) && held != slot { fail views.shared.shared_tag() }
+        owner = .Some(slot)
+        rows.push(row.to_u32())
+    }
+    rows
+}
+/// The tag that the rows of a table of one country are said to be about.
+fn chosen_tag(options: views.shared.Options) -> Option<str> { if options.country(views.shared.COUNTRY) is .Some(tag) { .Some(views.shared.tag_part(tag).to_owned()) } else { .None } }
+/// What is said when rows could not be given to a country: "Why (2 templates)." `what`: one of them, `otherwise`: "are not listed", for when
+/// the recording gives no reason.
+fn left_out(population: value.missing.Population, what: str, otherwise: str) -> Option<str> {
+    let count = population.unplaced
+    if count == 0 { return .None }
+    let things: str = if count == 1 { what.clone() } else { "${what}s" }
+    .Some(if population.refused is .Some(why) { "${why.text()} ($count $things)." } else { "$count ${what}s $otherwise." })
+}
+fn warn_of(population: value.missing.Population, what: str, otherwise: str, mut table: widget.table.Builder) { if left_out(population, what, otherwise) is .Some(why) { table.warn(why) } }
+/// A figure in percent with its bar.
+fn percent_cell(points: value.Value<value.number.Fixed>) -> widget.table.Figure { widget.table.Figure { amount: points.clone(), bar: .Some(fraction(points)) } }
+/// The share that a number of percent is, as incomplete as that one.
+fn fraction(points: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    match points {
+        .Known(x) => .Known(hundredth(x))
+        .Part { value: x, reason, bound } => .Part { value: hundredth(x), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+priv fn hundredth(x: value.number.Fixed) -> value.number.Fixed {
+    let share: Option<value.number.Fixed> = try value.number.Fixed.from_wide(x.units(), x.scale().saturating_add(2))
+    share ?? value.number.Fixed.ZERO
+}
+/// Whoever held a slot at an earlier hour, as a flag.
+fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } {
+    let who = views.shared.who_then(on.tenures, slot, hour)
+    widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }
+}
+/// The first hour of the line. The countries of its first hour have held their slots since then, so the first of them tells it.
+fn line_began(on: views.shared.Ground) -> i32 {
+    let held = on.tenures.list()
+    if held.is_empty() { on.hour() } else { std.num.min(held[0].first, on.hour()) }
+}
+/// One that is not known is less than any other.
+fn compare_known(a: Option<value.number.Fixed>, b: Option<value.number.Fixed>) -> Ordering {
+    let .Some(x) = a else { return if b is .Some(_) { .Less } else { .Equal } }
+    let .Some(y) = b else { return .Greater }
+    std.Ord.cmp(x, y)
+}

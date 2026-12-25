@@ -1,0 +1,172 @@
+/// Whose state it is, in the window of a state: cores and claims, those who fight over it, its owner and what he has to bear (Rust: `state_view/{stakeholders,owner}.rs`).
+///
+/// The app has the hover of a holder who has not all of the state, but nobody records how much each has: it is refused by name, and nothing of it is written here.
+namespace map.windows.regions
+
+priv const STAKE_FLAG: str = "stakeholder_country_flag"
+/// The places of `OWNER_MODIFIERS`.
+priv const NON_CORE: u64 = 0
+priv const NON_CORE_CONTROLLER: u64 = 1
+priv const UNDER_RESISTANCE: u64 = 2
+
+/// What an owner has to bear, by whose core the land is and whether it resists.
+@derive(Eq)
+struct Burden { heading: str, modifiers: Vec<u64>, non_core: bool }
+fn Burden.of(core: bool, owner_core: bool, occupied: bool) -> Burden {
+    let modifiers: Vec<u64> = []
+    if occupied { modifiers.push(UNDER_RESISTANCE) }
+    if !core { modifiers.push(NON_CORE_CONTROLLER) }
+    if !owner_core { modifiers.push(NON_CORE) }
+    Burden { heading: if occupied { "STATE_OWNER_OCCUPIED" } else if core { "STATE_OWNER_CORE" } else { "STATE_OWNER_NON_CORE" }, modifiers, non_core: !core }
+}
+/// The sentence above the modifiers. None: there is nothing to say.
+fn burden_key(non_core: bool, shown: bool) -> Option<str> {
+    if non_core { .Some(if shown { "STATE_OWNER_RESISTANCE_NON_CORE_INFO_WITH_MODIFIERS" } else { "STATE_OWNER_RESISTANCE_NON_CORE_INFO" }) } else if shown { .Some("STATE_OWNER_MODIFIER_INFO") } else { .None }
+}
+
+/// What a flag beside the state's name stands for.
+@derive(Copy, Eq)
+priv enum Stake { Core, Owner, Contested }
+priv fn stake_row(flag: str, stake: Stake) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    values.change(STAKE_FLAG, { mut own => own.flag = .Some(flag.clone()) })
+    let shown: [(str, bool); 3] = [("flag_border_thin", stake != Stake.Owner), ("flag_border_thick", stake == Stake.Owner), ("flag_exclamation_mark", stake == Stake.Contested)]
+    for own in shown {
+        let is_hidden = !own.1
+        values.change(own.0, { mut widget => widget.hidden = is_hidden })
+    }
+    values
+}
+
+fn Facts.show_stakeholders(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech) {
+    let sheet = facts.sheet
+    let claims = try facts.claim_rows(mut out, mut speech.names)
+    match claims {
+        .Ok(rows) => fill_grid(mut out, sheet, "state_claims", STAKEHOLDER, rows)
+        .Err(refusal) => withhold_named(mut out, sheet, ["state_claims"], "state view cores and claims: ${refusal.why}")
+    }
+    let owners = try facts.owner_rows(mut out, mut speech.names)
+    let size = try facts.owners_size()
+    let why = map.cards.why_of(owners) ?? (map.cards.why_of(size) ?? "")
+    if owners is .Ok(rows) && size is .Ok(room) {
+        fill_grid(mut out, sheet, "state_owners", STAKEHOLDER, rows)
+        for path in sheet.named("state_owners") { out.values.change(path, { mut own => own.size = .Some(room) }) }
+    } else { withhold_named(mut out, sheet, ["state_owners"], "state view owners: $why") }
+    withhold_named(mut out, sheet, ["controller_flag", "controller_flag_border"], "state view controller flag: the state's controller weights are not recorded")
+}
+/// Who has a core of the state or claims it, but its owner.
+priv fn Facts.claim_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let row = facts.cores_row()?
+    let countries = row.cores.clone()
+    match row.claims { .Value(own) => for country in own { countries.push(country) }, .NotRecorded => fail map.cards.refused("the state's claims are not recorded") }
+    let owner = facts.slot(facts.state.owner)?
+    let rows: Vec<map.windows.land_combat.host.Values> = []
+    for at in 0..countries.len() {
+        let slot = facts.slot(countries[at])?
+        if slot == owner { continue }
+        let values = stake_row(facts.desk.flags.key(countries[at])?, .Core)
+        let text = try facts.stake_text(mut names, slot, at < row.cores.len())
+        match text {
+            .Ok(own) => values.set_hover(STAKE_FLAG, .Some(own.main.clone()), .Some(own.later.clone()))
+            .Err(refusal) => told_in(mut out, mut values, STAKE_FLAG, .Err(refusal.clone()), "state view stakeholder hover")
+        }
+        rows.push(values)
+    }
+    rows
+}
+priv fn Facts.stake_text(facts: Facts, mut names: map.cards.CountryWords, slot: u32, is_core: bool) -> Told fails { content.Refused } {
+    let state = facts.state_name()?
+    let country = names.name(facts.frame(), facts.desk.words.texts, slot)?
+    let arguments: [(str, content.texts.localisation.Argument); 2] = [("COUNTRY", .Text(country)), ("STATE", .Text(state))]
+    if !is_core { return Told { main: facts.say("STATE_CLAIM", arguments)?, later: "" } }
+    Told { main: facts.say("STATE_CORE", arguments)?, later: "${facts.say("STATE_CORE_DESC", [])?}\n" }
+}
+/// Those who fight over the state, then its owner.
+priv fn Facts.owner_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut names: map.cards.CountryWords) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let contested: Vec<u32> = match facts.state.marked_owners {
+        .Value(.Some(own)) => own.clone()
+        .Value(.None) => fail map.cards.refused("the state's contested owner list was refused when read")
+        .NotRecorded => fail map.cards.refused("the state's contested owner list is not recorded")
+    }
+    let rows: Vec<map.windows.land_combat.host.Values> = []
+    for country in contested {
+        let values = stake_row(facts.desk.flags.key(country)?, .Contested)
+        let text = try facts.contested_text(mut names, country)
+        told_in(mut out, mut values, STAKE_FLAG, text, "state view contested owner hover")
+        rows.push(values)
+    }
+    let values = stake_row(facts.desk.flags.key(facts.state.owner)?, .Owner)
+    let text = try facts.owner_text(mut names)
+    told_in(mut out, mut values, STAKE_FLAG, text, "state view owner hover")
+    rows.push(values)
+    rows
+}
+/// The row of flags has another size where the owner does not hold the state himself.
+priv fn Facts.owners_size(facts: Facts) -> [f32; 2] fails { content.Refused } {
+    let name = if facts.slot(facts.state.owner)? == facts.slot(facts.state.controller)? { "state_owners_size_when_owner_is_controller" } else { "state_owners_size_when_owner_is_not_controller" }
+    let interface: view map.gui.files.Interface = facts.desk.world.basis().interface
+    if interface.number(name) is .None { fail map.cards.refused("the content declares no $name") }
+    let own = map.cards.present(place_named(interface, name), "$name is not a position")?
+    [own[0].to_f32(), own[1].to_f32()]
+}
+
+priv fn Facts.contested_text(facts: Facts, mut names: map.cards.CountryWords, country: u32) -> str fails { content.Refused } {
+    let state = facts.state_name()?
+    let name = names.name(facts.frame(), facts.desk.words.texts, facts.slot(country)?)?
+    facts.say("STATE_CONTESTED_OWNER", [("COUNTRY", .Text(name)), ("STATE", .Text(state))])?
+}
+priv fn Facts.owner_text(facts: Facts, mut names: map.cards.CountryWords) -> str fails { content.Refused } {
+    let (state, frame, texts) = (facts.state, facts.frame(), facts.desk.words.texts)
+    let slot = facts.slot(state.owner)?
+    let tag = names.tag(frame, texts, slot, "country $slot has no naming operands")?
+    let name = names.name(frame, texts, slot)?
+    let text = "${facts.say("STATE_OWNER", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))])?}\n"
+    if slot != facts.slot(state.controller)? {
+        // Another holds it: only whether it is a core of its owner is told.
+        let cores = facts.cores_row()?.cores
+        let key = if facts.holds_core(cores, state.owner)? { "STATE_OWNER_CORE" } else { "STATE_OWNER_NON_CORE" }
+        text = "${map.base.with_newlines(text, 2)}${facts.say(key, [])?}"
+    } else { text = facts.with_burden(mut names, state.owner, text)? }
+    map.base.with_newlines(text, 2)
+}
+/// Whether the state is a core of a country, whichever of its numbers it goes by.
+priv fn Facts.holds_core(facts: Facts, cores: [u32], country: u32) -> bool fails { content.Refused } {
+    for core in cores { if core == country || (core != 0 && country != 0 && facts.slot(core)? == facts.slot(country)?) { return true } }
+    false
+}
+/// The text with what the state costs its holder below it.
+priv fn Facts.with_burden(facts: Facts, mut names: map.cards.CountryWords, country: u32, text: str) -> str fails { content.Refused } {
+    let (state, definitions) = (facts.state, facts.desk.definitions)
+    let cores = facts.cores_row()?.cores
+    let resistance = facts.resistance()?
+    let is_occupied = resistance.country.to_i32() > 0 && resistance.active != 0
+    let is_core = facts.holds_core(cores, country)?
+    let burden = Burden.of(is_core, facts.holds_core(cores, state.owner)?, is_occupied)
+    let out = map.base.with_newlines("${map.base.with_newlines(text, 2)}${facts.say(burden.heading, [])?}", 2)
+    if definitions.gap() is .Some(why) { fail map.cards.refused(why) }
+    let own = part_of(facts.desk.world)?
+    let known = map.cards.lent(own.owner_modifiers)?
+    let sum = map.windows.land_combat.texts.Block.default()
+    for at in burden.modifiers {
+        let (block, _) = map.windows.land_combat.texts.Block.build(definitions, known[at])?
+        sum.add(block, OWNER_MODIFIERS[at])?
+    }
+    let shown = sum.kept(definitions)?
+    if burden_key(burden.non_core, shown) is .Some(key) {
+        let arguments: Vec<(str, content.texts.localisation.Argument)> = [("COUNTRY", .Text(facts.marked(mut names, state.controller)?))]
+        if burden.non_core { arguments.push(("MANPOWER", .Fixed5(map.cards.lent(own.non_core_manpower)?.to_owned()))) }
+        out = "$out${facts.say(key, arguments)?}"
+    }
+    if !shown { return out }
+    "${end_line(out)}${sum.describe(definitions, facts.desk.words, map.windows.land_combat.texts.Describing { prefix: "  " })?}"
+}
+/// The flag and the name of a country.
+priv fn Facts.marked(facts: Facts, mut names: map.cards.CountryWords, raw: u32) -> str fails { content.Refused } {
+    let flag = map.windows.land_combat.host.flag_in_text(facts.desk.flags.key(raw)?)
+    let name = names.definite(facts.frame(), facts.desk.words.texts, facts.slot(raw)?)?
+    "$flag ${content.texts.localisation.crt_case_text(name, true, true)}"
+}
+/// How the state resists its holder.
+fn Facts.resistance(facts: Facts) -> record.tables.domains.politics.StateResistanceRow fails { content.Refused } {
+    map.cards.present(map.cards.told(try facts.frame().find_by<record.tables.domains.politics.StateResistanceRow>(facts.state.id.to_u64()))?, "state ${facts.state.id} has no StateResistance row")?
+}

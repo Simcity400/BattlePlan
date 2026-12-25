@@ -66,7 +66,7 @@ fn Desk.tag(desk: Desk, raw: u32) -> str fails { content.Refused } {
 }
 /// The wing's kind of planes. `absent` is told where the recorder could not read it.
 priv fn wing_kind(wing: record.tables.domains.air.AirWingRow, absent: str) -> u32 fails { content.Refused } {
-    let read = told(try wing.pool_subunit.require("AirWings.pool_subunit"))?.to_owned()
+    let read = value_of(wing.pool_subunit, "AirWings.pool_subunit")?
     present(read, absent)?
 }
 
@@ -82,7 +82,7 @@ priv fn Desk.host_of(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> 
     Host { controller: desk.slot_or_none(force.roster_owner)?, number: (ship.id >> 32).to_u32(), busy: force.mission != 0 }
 }
 priv fn carrier_inputs(base: record.tables.domains.air.AirBaseRow) -> record.tables.domains.air.AirBaseCarrierInputs fails { content.Refused } {
-    let read = told(try base.carrier.require("AirBases.carrier"))?.to_owned()
+    let read = value_of(base.carrier, "AirBases.carrier")?
     present(read, "air base ${base.id} carrier inputs were unreadable when recorded")?
 }
 priv fn Desk.host_name(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> str fails { content.Refused } {
@@ -307,7 +307,7 @@ priv fn Desk.country_wings(desk: Desk, base: record.tables.domains.air.AirBaseRo
     "$FLAG${desk.tag(one.country)?}\u{11}H${desk.country_name(one.slot)?}\u{11}!:\n$text"
 }
 fn registered_inputs(row: record.tables.domains.air.AirBaseRegistrationRow) -> record.tables.domains.air.AirBaseRegistrationCarrierInputs fails { content.Refused } {
-    let read = told(try row.carrier.require("AirBaseRegistrations.carrier"))?.to_owned()
+    let read = value_of(row.carrier, "AirBaseRegistrations.carrier")?
     present(read, "carrier registration ${row.base}:${row.slot} inputs were unreadable when recorded")?
 }
 /// The pools of a country's planes, which share out its wings one behind the other.
@@ -345,7 +345,7 @@ priv fn Desk.rocket_header(desk: Desk, base: record.tables.domains.air.AirBaseRo
 }
 priv fn Desk.rocket_stock(desk: Desk, base: record.tables.domains.air.AirBaseRow) -> (i32, Vec<(u32, record.tables.domains.air.AirBaseRegistrationRow)>) fails { content.Refused } {
     let unread = "rocket-site dense country order unavailable"
-    let read = told(try base.carrier.require("AirBases.carrier"))?.to_owned()
+    let read = value_of(base.carrier, "AirBases.carrier")?
     let inputs = present(read, unread)?
     let order = present(inputs.registered_countries.clone(), unread)?
     let total = 0i32
@@ -430,7 +430,7 @@ priv fn Desk.is_special(desk: Desk, wing: record.tables.domains.air.AirWingRow) 
 }
 priv fn raid_of(wing: record.tables.domains.air.AirWingRow) -> record.tables.domains.air.AirWingRaidReference fails { content.Refused } {
     if wing.assigned_to_raid() == .Some(false) { return record.tables.domains.air.AirWingRaidReference { raw: 0, resolves: false } }
-    let read = told(try wing.raid_reference.require("AirWings.raid_reference"))?.to_owned()
+    let read = value_of(wing.raid_reference, "AirWings.raid_reference")?
     present(read, "selected wing stored raid identity unavailable")?
 }
 /// 0: it can come. Otherwise the place behind the reason in `TRANSFER_REASONS`.

@@ -1,0 +1,72 @@
+/// The game's numbers for battles on land, from its defines (Rust: `LandDefines`).
+namespace map.windows.land_combat
+
+struct LandRules {
+    combat_speed: i64
+    /// The levels of experience, or why nobody knows them.
+    experience: Result<content.names.unit_leader.division_experience.DivisionExperience, str>
+    /// From which share of armoured enemies a division pierces well and pierces at all, and from which ratio its armour holds well and holds at all.
+    armour_icons: [f32; 4]
+    /// From which piercing over armour each step begins, falling, and what share of the damage it lets through.
+    piercing_thresholds: Vec<i64>
+    piercing_damage: Vec<i64>
+    /// How fast anti-air wins against planes, and how much at most.
+    air_superiority: [i64; 2]
+    /// How anti-air lowers the damage of planes, and the most that it can.
+    anti_air: [i64; 2]
+    planes_per_width: i64
+    fuel_penalty_start_ratio: i64
+    recon_skill_impact: i32
+    /// What the divisions of an exiled government add in attack and in defence, against whoever holds their country and on their own ground.
+    exile_against_occupier: [i64; 2]
+    exile_on_core: [i64; 2]
+    armour: ArmourRules
+    reinforce: ReinforceRules
+    /// How much more often a preferred tactic is picked: that of the country, of the general, of the field marshal.
+    preference_factors: [i64; 3]
+}
+/// What the hover of the armour tells.
+@derive(Copy, Eq)
+struct ArmourRules { organisation_deflection: i64, strength_deflection: i64, organisation_armour_dice: i32, strength_armour_dice: i32, organisation_die: i32, strength_die: i32 }
+/// What the hovers of the reserves tell.
+@derive(Copy, Eq)
+struct ReinforceRules { over_width_penalty: i64, over_width_penalty_max: i64, chance: i64, initiative_factor: i64, speed_bonus: i64 }
+
+fn LandRules.read(defines: content.defines_values.Defines) -> LandRules fails { content.Failure } {
+    let piercing_thresholds = defines.fixed5_array(MILITARY, "PIERCING_THRESHOLDS")?
+    let piercing_damage = defines.fixed5_array(MILITARY, "PIERCING_THRESHOLD_DAMAGE_VALUES")?
+    if piercing_thresholds.len() != piercing_damage.len() || piercing_thresholds.len() < 2 { fail content.Failure.invalid("NMilitary piercing thresholds and damage values need the same length, at least two") }
+    let experience = (try content.names.unit_leader.division_experience.DivisionExperience.read(defines)).map_err({ move failure => failure.why })
+    LandRules {
+        combat_speed: std.num.max(defines.fixed5(MILITARY, "COMBAT_MOVEMENT_SPEED")?, 0), experience
+        armour_icons: [icon_limit(defines, "COMBAT_GOOD_PIERCING")?, icon_limit(defines, "COMBAT_SOME_PIERCING")?, icon_limit(defines, "COMBAT_GOOD_ARMOR")?, icon_limit(defines, "COMBAT_SOME_ARMOR")?]
+        piercing_thresholds, piercing_damage
+        air_superiority: [defines.fixed5(MILITARY, "ENEMY_AIR_SUPERIORITY_DEFENSE_STEEPNESS")?, defines.fixed5(MILITARY, "ENEMY_AIR_SUPERIORITY_DEFENSE")?]
+        anti_air: [defines.fixed5("NAir", "ANTI_AIR_ATTACK_TO_DAMAGE_REDUCTION_FACTOR")?, defines.fixed5("NAir", "ANTI_AIR_MAXIMUM_DAMAGE_REDUCTION_FACTOR")?]
+        planes_per_width: defines.fixed5(MILITARY, "LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH")?
+        fuel_penalty_start_ratio: defines.fixed5(MILITARY, "FUEL_PENALTY_START_RATIO")?
+        recon_skill_impact: defines.int32(MILITARY, "RECON_SKILL_IMPACT")?
+        exile_against_occupier: [exile_bonus(defines, "GIE_DIVISION_ATTACK_BONUS_AGAINST_OCCUPIER")?, exile_bonus(defines, "GIE_DIVISION_DEFENSE_BONUS_AGAINST_OCCUPIER")?]
+        exile_on_core: [exile_bonus(defines, "GIE_DIVISION_ATTACK_BONUS_ON_CORE")?, exile_bonus(defines, "GIE_DIVISION_DEFENSE_BONUS_ON_CORE")?]
+        armour: ArmourRules {
+            organisation_deflection: defines.fixed5(MILITARY, "LAND_COMBAT_ORG_ARMOR_DEFLECTION_FACTOR")?, strength_deflection: defines.fixed5(MILITARY, "LAND_COMBAT_STR_ARMOR_DEFLECTION_FACTOR")?
+            organisation_armour_dice: defines.int32(MILITARY, "LAND_COMBAT_ORG_ARMOR_ON_SOFT_DICE_SIZE")?, strength_armour_dice: defines.int32(MILITARY, "LAND_COMBAT_STR_ARMOR_ON_SOFT_DICE_SIZE")?
+            organisation_die: defines.int32(MILITARY, "LAND_COMBAT_ORG_DICE_SIZE")?, strength_die: defines.int32(MILITARY, "LAND_COMBAT_STR_DICE_SIZE")?
+        }
+        reinforce: ReinforceRules {
+            over_width_penalty: defines.fixed5(MILITARY, "COMBAT_OVER_WIDTH_PENALTY")?, over_width_penalty_max: defines.fixed5(MILITARY, "COMBAT_OVER_WIDTH_PENALTY_MAX")?
+            chance: defines.fixed5(MILITARY, "REINFORCE_CHANCE")?, initiative_factor: defines.fixed5(MILITARY, "ARMY_INITIATIVE_REINFORCE_FACTOR")?, speed_bonus: defines.fixed5(MILITARY, "SPEED_REINFORCEMENT_BONUS")?
+        }
+        preference_factors: [
+            defines.fixed5(MILITARY, "COUNTRY_PREFERRED_TACTIC_WEIGHT_FACTOR")?, defines.fixed5(MILITARY, "ARMY_GENERAL_PREFERRED_TACTIC_WEIGHT_FACTOR")?
+            defines.fixed5(MILITARY, "FIELD_MARSHAL_PREFERRED_TACTIC_WEIGHT_FACTOR")?
+        ]
+    }
+}
+priv const MILITARY: str = "NMilitary"
+priv fn icon_limit(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } {
+    let value = defines.number("NInterface", name)?.to_f32()
+    if !value.is_finite() { fail content.Failure.invalid("NDefines.NInterface.$name exceeds native f32") }
+    value
+}
+priv fn exile_bonus(defines: content.defines_values.Defines, name: str) -> i64 fails { content.Failure } { std.num.max(defines.fixed5("NCountry", name)?, 0) }

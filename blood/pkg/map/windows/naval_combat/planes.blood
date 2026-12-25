@@ -1,0 +1,222 @@
+/// What the window says of the planes over a battle at sea.
+namespace map.windows.naval_combat
+
+/// A ship that planes have hit.
+@derive(Eq)
+pub struct PlaneHit {
+    /// Its name, or why nobody knows it: that refuses the text when its turn comes.
+    pub ship: Result<str, content.Refused>
+    pub damage: i64
+    /// What the damage is counted against. Below 1 the damage is told as it is.
+    pub denominator: i64
+    pub last_hit: bool
+}
+
+/// Wings that fly together, from one carrier or one base (Rust: a `NavalCombatPlane` with its two names and its suffix, in three lists that had to be equally long).
+///
+/// ```blood
+/// let flight = Flight {
+///     from: "HMS Ark Royal", kinds: "Nav. Bombers", from_outside: false, initial: 30, current: 24, lost: 6, joined: 0, strikers: 3
+///     kills: [(0x400, 2)], hits: [PlaneHit { ship: .Ok("Bismarck"), damage: 4_000_000, denominator: 100_000_000, last_hit: false }], organisation: ""
+/// }
+/// ```
+@derive(Eq)
+pub struct Flight {
+    /// The carrier or the state it comes from. Empty: nobody says.
+    pub from: str
+    /// The short names of its kinds of wings, each once, with commas between.
+    pub kinds: str
+    /// Whether it came from outside the battle: then the text tells since when it is there.
+    pub from_outside: bool
+    pub initial: i32
+    pub current: i32
+    pub lost: i32
+    /// The hour in which it came.
+    pub joined: i32
+    /// How many of its wings can strike at ships.
+    pub strikers: i32
+    /// What it shot down: the game's bits for a kind of equipment, and how many. Equal kinds are added up.
+    pub kills: Vec<(u64, i32)>
+    pub hits: Vec<PlaneHit>
+    /// What `carrier_org_suffix` says, or nothing.
+    pub organisation: str
+}
+
+/// The hover of an entry of planes: `prefix` from `efficiency_prefix`, then each flight below an empty line. `hour` is the hour of the window, `stacking` what too many planes leave of a strike.
+///
+/// ```blood
+/// let text = group_hover(words, [flight], efficiency_prefix(words, sortie, 60_000, 50_000, "")?, 17_532, 100_000)?
+/// ```
+pub fn group_hover(words: map.windows.land_combat.texts.Wording, flights: [Flight], prefix: str, hour: i32, stacking: i64) -> str fails { content.Refused } {
+    let text = prefix.clone()
+    for flight in flights {
+        while !text.ends_with("\n\n") { text.push("\n") }
+        text.push(flight_text(words, flight, hour, stacking)?)
+    }
+    text
+}
+
+/// How many wings strike of those that could. One always does.
+priv fn wings_striking(strikers: i32, stacking: i64) -> i32 {
+    if strikers == 0 { return 0 }
+    let raw = strikers.to_i64().wrapping_mul(stacking)
+    std.num.max(raw.wrapping_add(if raw < 0 { -50_000 } else { 50_000 }) / ONE, 1).to_i32()
+}
+
+priv fn flight_text(words: map.windows.land_combat.texts.Wording, flight: Flight, hour: i32, stacking: i64) -> str fails { content.Refused } {
+    let striking = wings_striking(flight.strikers, stacking)
+    let text = if flight.from_outside {
+        words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER_EXTERNAL", [
+            ("NUM", .Int32(std.num.max(flight.current, flight.initial))), ("MOD", .Text(flight.kinds.clone())), ("FROM", .Text(flight.from.clone()))
+            ("HOUR", .Int32(hour.wrapping_sub(flight.joined))), ("DEAD", .Int32(flight.lost)), ("WINGS_STRIKING", .Int32(striking)), ("TOTAL_WINGS", .Int32(flight.strikers))
+        ])?
+    } else {
+        words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER", [
+            ("NUM", .Int32(flight.initial.wrapping_sub(flight.lost))), ("TOT", .Int32(flight.initial)), ("MOD", .Text(flight.kinds.clone())), ("FROM", .Text(flight.from.clone()))
+            ("DEAD", .Int32(flight.lost)), ("WINGS_STRIKING", .Int32(striking)), ("TOTAL_WINGS", .Int32(flight.strikers))
+        ])?
+    }
+    let kills = by_kind(flight.kills)
+    if !kills.is_empty() {
+        text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS_HEADER", [])?)
+        for kill in kills {
+            let kind = words.say(category_key(kill.0), [])?
+            text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS", [("NUM", .Int32(kill.1)), ("TYPE", .Text(kind))])?)
+        }
+    }
+    if !flight.hits.is_empty() {
+        text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED", [])?)
+        for hit in flight.hits { text.push(hit_text(words, hit)?) }
+    }
+    if !flight.organisation.is_empty() {
+        end_line(mut text)
+        text.push(flight.organisation)
+    }
+    words.checked(text)?
+}
+/// A ship that planes hit, with its damage.
+fn hit_text(words: map.windows.land_combat.texts.Wording, hit: PlaneHit) -> str fails { content.Refused } {
+    let ship: str = match hit.ship {
+        .Ok(name) => name.clone()
+        .Err(refusal) => fail content.Refused { why: refusal.why.clone() }
+    }
+    let damage = if hit.denominator < 1 { hit.damage } else { share_of(hit.damage, hit.denominator) }
+    let text = words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_ENTRY", [("NAVY", .Text(ship)), ("PERC", .Fixed5(damage))])?
+    if hit.last_hit { text.push(words.say("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_LAST_HIT", [])?) }
+    text
+}
+/// Equal kinds added up, in the order in which they came first.
+priv fn by_kind(kills: [(u64, i32)]) -> Vec<(u64, i32)> {
+    let sums: Vec<(u64, i32)> = []
+    for kill in kills {
+        let at = sums.find_index({ own => own.0 == kill.0 }) ?? sums.len()
+        if at == sums.len() { sums.push(kill) } else { sums[at] = (kill.0, sums[at].1.wrapping_add(kill.1)) }
+    }
+    sums
+}
+
+/// The name of the game's bits for a kind of equipment.
+priv fn category_key(mask: u64) -> str {
+    match mask {
+        1 => "EQUIPMENT_CONVOY"
+        4 => "EQUIPMENT_ARMOR"
+        8 => "EQUIPMENT_MOTORIZED"
+        0x10 => "EQUIPMENT_MECHANIZED"
+        0x20 => "EQUIPMENT_INFANTRY"
+        0x40 => "EQUIPMENT_CAPITAL_SHIP"
+        0x80 => "EQUIPMENT_SUBMARINE"
+        0x100 => "EQUIPMENT_SCREEN"
+        0x200 => "EQUIPMENT_FLOATING_HARBOR"
+        0x201 => "EQUIPMENT_NON_TASKFORCE_NAVAL"
+        0x400 => "EQUIPMENT_SMALL_FIGHTER"
+        0x800 => "EQUIPMENT_INTERCEPTOR"
+        0x1000 => "EQUIPMENT_TACTICAL_BOMBER"
+        0x2000 => "EQUIPMENT_STRATEGIC_BOMBER"
+        0x4000 => "EQUIPMENT_CAS"
+        0x8000 => "EQUIPMENT_NAVAL_BOMBER"
+        0x1_0000 => "EQUIPMENT_MISSILE"
+        0x2_0000 => "EQUIPMENT_SUICIDE"
+        0x4_0000 => "EQUIPMENT_SCOUT_PLANE"
+        0x8_0000 => "EQUIPMENT_RAILWAY_GUN"
+        0x10_0000 => "EQUIPMENT_AIR_TRANSPORT"
+        0x20_0000 => "EQUIPMENT_MARITIME_PATROL_PLANE"
+        0x20_b000 => "EQUIPMENT_BOMBER"
+        0x40_0000 => "EQUIPMENT_CARRIER"
+        0x80_0000 => "EQUIPMENT_PARACHUTE"
+        0x100_0000 => "EQUIPMENT_SUPPORT"
+        0x1d0_0000 => "EQUIPMENT_SPECIAL"
+        0x200_0000 => "EQUIPMENT_FLAME"
+        0x400_0000 => "EQUIPMENT_AMPHIBIOUS"
+        0x800_0000 => "EQUIPMENT_ANTI_AIR"
+        0x1000_0000 => "EQUIPMENT_ARTILLERY"
+        0x2000_0000 => "EQUIPMENT_ANTI_TANK"
+        0x4000_0000 => "EQUIPMENT_ROCKET"
+        0x7e00_0000 => "EQUIPMENT_WEAPONS"
+        0x8000_0000 => "EQUIPMENT_TRAIN"
+        0x1_0000_0000 => "EQUIPMENT_HEAVY_FIGHTER"
+        0x1_0000_0400 => "EQUIPMENT_FIGHTER"
+        0x1_0036_fc00 => "EQUIPMENT_PLANE"
+        0x1f_0037_fc00 => "EQUIPMENT_AIR"
+        0x2_0000_0000 => "EQUIPMENT_EMPLACEMENT_GUN_AMMO"
+        0x4_0000_0000 => "EQUIPMENT_BALLISTIC_MISSILE"
+        0x8_0000_0000 => "EQUIPMENT_NUCLEAR_MISSILE"
+        0x10_0000_0000 => "EQUIPMENT_SAM_MISSILE"
+        0x1c_0001_0000 => "EQUIPMENT_MISSILE_CATEGORY"
+        0x20_0000_0000 => "EQUIPMENT_MISSILE_LAUNCHER"
+        0x40_0000_0000 => "EQUIPMENT_LAND_CRUISER"
+        0x40_8000_003c => "EQUIPMENT_LAND"
+        0x80_0000_0000 => "EQUIPMENT_SUPPORT_SHIP"
+        0x80_0040_03c1 => "EQUIPMENT_NAVAL"
+        _ => "EQUIPMENT_UNKNOWN"
+    }
+}
+
+/// What changes how many planes a carrier sends up. All values count already: bounds and additions to the game are applied.
+@derive(Copy, Eq)
+pub struct Sortie {
+    /// What room the deck leaves, 100,000 is enough.
+    pub crowding: i64
+    /// What the weather adds, as a rule below 0.
+    pub weather: i64
+    /// What the night adds in the province. None: it adds nothing, and the text has no line for it.
+    pub province_night: Option<i64>
+    /// What the country adds at night.
+    pub country_night: i64
+    /// How dark it is. Only above 0 does the country's part count.
+    pub darkness: i64
+}
+/// What the weather and the night leave of the planes.
+fn Sortie.weather_factor(sortie: Sortie) -> i64 { std.num.clamp(ONE.wrapping_add(sortie.weather), 0, ONE) }
+fn Sortie.night_factor(sortie: Sortie) -> i64 { std.num.clamp(ONE.wrapping_add(sortie.province_night ?? 0).wrapping_add(if sortie.darkness > 0 { sortie.country_night } else { 0 }), 0, ONE) }
+
+priv fn efficiency_heading(words: map.windows.land_combat.texts.Wording, efficiency: i64) -> str fails { content.Refused } { words.say(if efficiency < 50_000 { "CARRIER_EFFICIENCY_BAD" } else { "CARRIER_EFFICIENCY" }, [("VAL", .Fixed5(efficiency))])? }
+priv fn whole_percent(value: i64) -> str { game.values.fixed5.fixed5_percent(value, 0, true) }
+/// In red below 100 percent, otherwise in green.
+priv fn coloured_percent(value: i64, sign: str) -> str { "\u{11}${if value < ONE { "R" } else { "G" }}$sign${whole_percent(value)}\u{11}!" }
+
+/// How well a carrier's planes get off, and why. `efficiency` is what comes out, `base` what it begins with, `lines` the finished lines of ships and commanders. Nothing at exactly 100,000.
+/// It is for planes from a carrier alone: whoever asks leaves the others out.
+pub fn efficiency_prefix(words: map.windows.land_combat.texts.Wording, sortie: Sortie, efficiency: i64, base: i64, lines: str) -> str fails { content.Refused } {
+    if efficiency == ONE { return "" }
+    let text = "${efficiency_heading(words, efficiency)?}\n"
+    text.push("${words.say("STAT_BASE_VALUE", [])?}\u{11}H${whole_percent(base)}\u{11}!\n")
+    text.push(lines)
+    let night = sortie.night_factor()
+    for one in [(sortie.crowding, "CARRIER_EFFICIENCY_CROWD"), (sortie.weather_factor(), "CARRIER_EFFICIENCY_WEATHER"), (night, "CARRIER_EFFICIENCY_NIGHT")] {
+        if one.0 != ONE { text.push("${words.say(one.1, [("VAL", .Text(coloured_percent(one.0, "x")))])?}\n") }
+    }
+    if night != ONE {
+        if sortie.province_night is .Some(province) { text.push("    ${words.say("STAT_ADJUSTER_BASE", [("VALUE", .Text(coloured_percent(province, "")))])?}\n") }
+        if sortie.country_night != 0 { text.push("    ${words.say("MODIFIER_CARRIER_NIGHT_TRAFFIC", [])?}: \u{11}G${whole_percent(sortie.country_night)}\u{11}!\n") }
+    }
+    text.push(words.say("CARRIER_EFFICIENCY_DESC", [])?)
+    words.checked(text)?
+}
+/// The same for one flight, with what the carrier's organisation leaves of it. Nothing at exactly 100,000.
+pub fn carrier_org_suffix(words: map.windows.land_combat.texts.Wording, efficiency: i64, organisation: i64) -> str fails { content.Refused } {
+    if efficiency == ONE { return "" }
+    let text = efficiency_heading(words, efficiency)?
+    if organisation != ONE { text.push(" (${words.say("CARRIER_EFFICIENCY_ORG", [("VAL", .Text(coloured_percent(organisation, "")))])?})") }
+    text.push("\n")
+    text
+}

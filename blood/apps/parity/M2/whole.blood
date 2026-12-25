@@ -118,9 +118,9 @@ priv fn shots(bench: Bench, asked: Scripted, on: record.file.Recording, memory: 
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 priv fn shots_with(bench: Bench, given: map.view.MapGiven, source: map.view.Source, hour: i32, places: [str], shape: map.view.ViewShape, options: map.layers.run.MapOptions, marked: map.view.Marked, left_out: map.view.LeaveOut, seconds: f32, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    let first = camera_of(places[0], bench.basis)?
     let opening = map.ground.Opening { card, passes: given.passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
     let set = map.view.PassSet.open(given.world, opening, .Bgra8Unorm, map.world.later([])) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let first = camera_of(places[0], bench.basis)?
     let view_ = map.view.View.open(card, given, source.held.history, first, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     let done: Result<(), Broken> = .Ok(())
     for place in places {

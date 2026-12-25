@@ -1,0 +1,277 @@
+/// Sea and sky above a battle: the names of the pictures, the weather's badges, and what terrain, weather and night do to ships. The window of a sea region (M21) shows the same.
+namespace map.windows.naval_combat
+
+/// The static modifiers of the weather, in the order of their badges.
+pub const WEATHERS: [str; 6] = ["weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_arctic_water"]
+/// The keys of their pictures.
+priv const WEATHER_ICONS: [str; 6] = ["rain_light_icon", "rain_heavy_icon", "snow_icon", "blizzard_icon", "sandstorm_icon", "arctic_water_icon"]
+/// The window of the game's files that one badge is.
+pub const MODIFIER_ENTRY: str = "naval_region_modifier_entry"
+
+/// Whether each of `WEATHERS` is in a region.
+priv fn weather_flags(weather: record.tables.domains.weather.WeatherRegionRow) -> [bool; 6] {
+    [weather.light_rain != 0, weather.heavy_rain != 0, weather.snow != 0, weather.blizzard != 0, weather.sandstorm != 0, weather.arctic_water != 0]
+}
+/// Which of `WEATHERS` there are in a region, in that order.
+pub fn active_weathers(weather: record.tables.domains.weather.WeatherRegionRow) -> Vec<str> {
+    let flags = weather_flags(weather)
+    [WEATHERS[at].clone() for at in 0u64..6 if flags[at]]
+}
+/// How the names of pictures call the worst of these weathers: `storm`, `rain`, `snow_storm`, `snow`, or nothing.
+///
+/// ```blood
+/// weather_suffix(["weather_rain_light", "weather_snow"]) == "rain"
+/// ```
+pub fn weather_suffix(active: [str]) -> str {
+    for one in [("weather_rain_heavy", "storm"), ("weather_rain_light", "rain"), ("weather_blizzard", "snow_storm"), ("weather_snow", "snow")] { for name in active { if name == one.0 { return one.1.clone() } } }
+    ""
+}
+/// Whether the picture is one of the night when it is dark: not while the game runs fast (Rust: `night_picture`).
+pub fn is_night_shown(speed: i32, paused: bool) -> bool { speed <= 3 || paused }
+/// The names that the picture of a sea may have, the best first; the first one that the interface has counts. `ongoing`: a battle is fought there.
+///
+/// ```blood
+/// picture_names(.Some("fjord"), true, "rain", false)      // GFX_terrain_fjord_night_rain, GFX_terrain_fjord_night, GFX_terrain_water_night_rain, GFX_terrain_water_night
+/// ```
+pub fn picture_names(terrain: Option<str>, night: bool, weather: str, ongoing: bool) -> Vec<str> {
+    let stem = if ongoing { "GFX_terrain_ongoing_sea_battle_" } else { "GFX_terrain_" }
+    let time = if night { "night" } else { "day" }
+    let names: Vec<str> = []
+    if terrain is .Some(own) { push_pictures(mut names, "$stem${own}_$time", weather) }
+    push_pictures(mut names, "${stem}water_$time", weather)
+    names
+}
+priv fn push_pictures(mut names: Vec<str>, name: str, weather: str) {
+    if !weather.is_empty() { names.push("${name}_$weather") }
+    names.push(name.clone())
+}
+
+/// The region of a province, or none (Rust: `region_of`). Of two regions that name it the later one counts.
+fn region_of(world: map.world.World, province: u32) -> Option<u32> {
+    let found: Option<u32> = .None
+    world.basis().regions.for_each { id, own => if own.provinces.contains(province) { found = .Some(id) } }
+    found
+}
+
+/// The recorded switches are pairs of bytes.
+fn sea_switches(bytes: [u8]) -> Vec<i16> { [(bytes[2 * at].to_u16() | bytes[2 * at + 1].to_u16() << 8).to_i16() for at in 0..bytes.len() / 2] }
+
+/// The switches of the region's own sea modifiers, one for each name in its file: from a battle there if the recording has them of one, otherwise from the weather.
+pub fn region_custom_sea(desk: map.windows.land_combat.host.Desk, area: u32, weather: record.tables.domains.weather.WeatherRegionRow) -> Vec<i16> fails { content.Refused } {
+    told(try desk.frame.check_complete(.NavalCombatDetails))?
+    if desk.world.basis().regions.get_view(area) is .Some(own) && desk.frame.table(.NavalCombatDetails) is .Some(held) && held.len() > 0 {
+        // Only the two columns that are needed: a whole row holds every plane of the battle.
+        let provinces = told(try held.column(desk.frame.hour, "province"))?
+        let switches = told(try held.loose_column(desk.frame.hour, "custom_sea"))?
+        for at in 0..provinces.len() {
+            if !own.provinces.contains(provinces.number(at).to_u32()) || region_of(desk.world, provinces.number(at).to_u32()) != .Some(area) { continue }
+            let recorded: Option<Vec<u8>> = told(try switches.nested(at))?
+            if recorded is .Some(bytes) { return sea_switches(bytes) }
+        }
+    }
+    match weather.custom_sea {
+        .Value(.Some(values)) => values.clone()
+        .Value(.None) => fail refused("the region's custom sea values were refused when read")
+        .NotRecorded => fail refused("the region's custom sea values are not recorded")
+    }
+}
+
+/// The columns that `region_custom_sea`, `active_weathers` and `weather_entries` are read from, besides `map.windows.land_combat.host.DESK_READS`: for a window that shows a sea without its battle.
+pub fn sky_reads() -> Vec<record.derive.Reads> { [record.derive.Reads { table: .NavalCombatDetails, columns: "province custom_sea" }, record.derive.Reads { table: .WeatherRegions, columns: WEATHER_COLUMNS }] }
+const WEATHER_COLUMNS: str = "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea"
+
+/// The badges of a region with their hovers, for a grid of `MODIFIER_ENTRY`: first the region's own modifiers, then the weather's. What is missing is refused in `out`.
+///
+/// ```blood
+/// let entries = weather_entries(mut out, desk, area, weather, try region_custom_sea(desk, area, weather))
+/// out.values.put("modifier_grid", Widget { entry_template: .Some(MODIFIER_ENTRY), entries })
+/// ```
+pub fn weather_entries(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, area: u32, weather: record.tables.domains.weather.WeatherRegionRow, custom_sea: Result<Vec<i16>, content.Refused>) -> Vec<map.windows.land_combat.host.Entry> {
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    let lent_part = try desk.world.naval_combat()
+    let .Ok(part) = lent_part else {
+        if lent_part is .Err(missing) { out.refuse("Naval strategic region $area weather entries are unavailable: ${missing.why}.") }
+        return entries
+    }
+    if desk.world.basis().regions.get_view(area) is .Some(own) { custom_entries(mut out, desk, part, area, own.static_modifier_names, custom_sea, mut entries) } else { out.refuse("Naval strategic region $area custom sea entries are unavailable: the recorded content stack has no strategic-region template.") }
+    let flags = weather_flags(weather)
+    for slot in 0u64..6 { if flags[slot] { weather_entry(mut out, desk, part, slot, mut entries) } }
+    entries
+}
+priv fn custom_entries(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, part: NavalCombat, area: u32, names: [str], custom_sea: Result<Vec<i16>, content.Refused>, mut entries: Vec<map.windows.land_combat.host.Entry>) {
+    if names.is_empty() { return }
+    let .Ok(switches) = custom_sea else {
+        if custom_sea is .Err(refusal) { out.refuse("Naval strategic region $area custom sea grid is unavailable: ${refusal.why}.") }
+        return
+    }
+    if switches.len() != names.len() {
+        out.refuse("Naval strategic region $area custom sea grid is withheld: captured values do not match ${names.len()} content modifier names.")
+        return
+    }
+    for at in 0..names.len() {
+        if switches[at] == 0 { continue }
+        match move (try custom_entry(mut out, desk, part, names[at])) {
+            .Ok(.Some(values)) => entries.push(map.windows.land_combat.host.Entry { values })
+            .Ok(.None) => ()
+            .Err(refusal) => out.refuse("Naval strategic region $area custom sea modifier ${names[at]} is unavailable: ${refusal.why}.")
+        }
+    }
+}
+/// None: it does nothing at sea, or has no picture.
+priv fn custom_entry(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, part: NavalCombat, name: str) -> Option<map.windows.land_combat.host.Values> fails { content.Refused } {
+    let .Some(read) = part.custom_sea.get_view(name) else { fail content.Refused { why: "static modifier $name has no stacked block" } }
+    let (block, dropped) = map.windows.land_combat.texts.Block.build(desk.definitions, lent(read)?)?
+    for key in dropped { out.refuse("Naval custom sea modifier $name: $key has no recorded definition and is dropped as the game drops it.") }
+    if !block.has_category_one(desk.definitions)? { return .None }
+    let .Some((sprite, frame)) = weather_icon(desk, "${name}_icon")? else { return .None }
+    let hover = weather_tooltip(desk.words, "${name}_name", block, desk.definitions)?
+    let values = badge(sprite, frame)
+    values.set_hover("icon", .Some(hover), .None)
+    .Some(values)
+}
+priv fn badge(sprite: str, frame: u32) -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    values.put("icon", map.windows.land_combat.host.Widget { sprite: .Some(sprite.clone()), frame: .Some(frame) })
+    values
+}
+priv fn weather_entry(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, part: NavalCombat, slot: u64, mut entries: Vec<map.windows.land_combat.host.Entry>) {
+    let name: view str = WEATHERS[slot]
+    let made = try weather_block(mut out, desk, part, slot)
+    if made is .Err(refusal) { out.refuse("Naval weather event $name is unavailable: ${refusal.why}.") }
+    let .Ok(.Some(block)) = made else { return }
+    let icon = try weather_icon(desk, WEATHER_ICONS[slot])
+    if icon is .Err(refusal) { out.refuse("Naval weather icon ${WEATHER_ICONS[slot]} is hidden: ${refusal.why}.") }
+    let .Ok(.Some((sprite, frame))) = icon else { return }
+    let values = badge(sprite, frame)
+    match move (try weather_tooltip(desk.words, name, block, desk.definitions)) {
+        .Ok(hover) => values.set_hover("icon", .Some(hover), .None)
+        .Err(refusal) => {
+            values.set_hover("icon", .None, .None)
+            out.refuse("Naval weather event $name tooltip is unavailable: ${refusal.why}.")
+        }
+    }
+    entries.push(map.windows.land_combat.host.Entry { values })
+}
+/// What a weather does, or none if it does nothing at sea.
+priv fn weather_block(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, part: NavalCombat, slot: u64) -> Option<map.windows.land_combat.texts.Block> fails { content.Refused } {
+    if slot >= part.weathers.len() { fail content.Refused { why: "the weather static modifier slot $slot is missing" } }
+    let (block, dropped) = map.windows.land_combat.texts.Block.build(desk.definitions, lent(part.weathers[slot])?)?
+    for key in dropped { out.refuse("Naval weather event ${WEATHERS[slot]}: modifier $key has no recorded definition and is dropped as the game drops it.") }
+    if block.has_category_one(desk.definitions)? { .Some(block) } else { .None }
+}
+/// The sprite and the frame, from 0, that the text of a key names as `SPRITE:FRAME`. None: the text is empty.
+priv fn weather_icon(desk: map.windows.land_combat.host.Desk, key: str) -> Option<(str, u32)> fails { content.Refused } {
+    let text = desk.words.texts.localise(key) catch { refusal => fail content.Refused { why: refusal.why() } }
+    let .Some((sprite, frame)) = icon_text(text)? else { return .None }
+    if !desk.has_sprite(sprite) { fail content.Refused { why: "its sprite $sprite is missing from the content" } }
+    .Some((sprite, frame))
+}
+priv fn icon_text(text: str) -> Option<(str, u32)> fails { content.Refused } {
+    if text.is_empty() { return .None }
+    let parts = text.split(":")
+    let frame = if parts.len() > 1 { content.parser.decimal_i32(parts[1]) } else { 1 }
+    if frame < 1 { fail content.Refused { why: "its frame $frame is not positive; the native sprite frame setter's handling of that value is unsupported" } }
+    .Some((parts[0].clone(), (frame - 1).to_u32()))
+}
+
+/// The hover of a badge: the name in yellow, and below it what the block does.
+pub fn weather_tooltip(words: map.windows.land_combat.texts.Wording, name: str, block: map.windows.land_combat.texts.Block, definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
+    "\u{11}H${words.token(name, [])?}\u{11}!\n\n${block.describe(definitions, words, map.windows.land_combat.texts.Describing { mask: 1 })?}"
+}
+
+/// What the game's files say of kinds of sea besides the terrain itself. Read once.
+pub struct Seas {
+    /// The kinds of ships, in the order in which the game counts them.
+    ship_classes: Vec<Vec<u8>>
+    dominance_ratio: Result<i64, str>
+}
+pub fn Seas.of(units: content.script.sub_units.SubUnits, defines: content.defines_values.Defines) -> Seas fails { content.Refused } {
+    let ship_classes: Vec<Vec<u8>> = []
+    let index: u32 = 1
+    while units.name(index) is .Some(named) {
+        match named {
+            .Ok(name) => ship_classes.push(std.bytes.of_str(name))
+            .Err(why) => fail content.Refused { why: why.clone() }
+        }
+        index += 1
+    }
+    Seas { ship_classes, dominance_ratio: (try defines.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")).map_err({ move failure => failure.why }) }
+}
+/// The first half of the hover over the picture: the terrain's name, who may rule there, and what it does to each kind of ship. `tag` is the country that looks, or why nobody knows it.
+/// Names that are no modifiers of the recording come into `dropped` as finished sentences.
+pub fn Seas.prefix(seas: Seas, words: map.windows.land_combat.texts.Wording, terrain: content.script.terrain.TerrainDefinitions, name: [u8], definitions: map.windows.land_combat.texts.Definitions, tag: Result<str, str>, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    let shown = std.text.from_utf8_lossy(name)
+    let place = terrain.categories.find_index({ own => own.name.view_of() == name })
+    let .Some(at) = place else { fail content.Refused { why: "terrain category $shown is absent from the recorded content stack" } }
+    let category: view content.script.terrain.TerrainCategory = terrain.categories[at]
+    let text = "\u{11}H${words.token(category.name, [])?}\u{11}!\n"
+    if category.minimum_seazone_dominance > 0 {
+        let least = game.values.naval_supremacy.dominance_value(category.minimum_seazone_dominance, lent(seas.dominance_ratio)?.to_owned())
+        text.push("${words.say("MINIMUM_SEAZONE_DOMINANCE_NEEDED", [("VALUE", .Fixed5(least))])?}\n")
+    }
+    let (common, lost) = map.windows.land_combat.texts.Block.build(definitions, category.modifiers)?
+    for key in lost { dropped.push("Naval terrain $shown common modifier $key has no recorded definition and is dropped as the game drops it.") }
+    let any_class = false
+    for class in seas.ship_classes {
+        let .Some(row) = category.classes.find_index({ own => own.0 == class }) else { continue }
+        let (block, gone) = map.windows.land_combat.texts.Block.build(definitions, category.classes[row].1)?
+        for key in gone { dropped.push("Naval terrain $shown class ${std.text.from_utf8_lossy(class)} modifier $key has no recorded definition and is dropped as the game drops it.") }
+        common.values.for_each { key, value =>
+            let own = block.values.remove(key) ?? 0
+            block.values.insert(key, own.wrapping_add(value))
+        }
+        let own_adjuster = if row < category.class_adjusters.len() { category.class_adjusters[row] } else { content.script.terrain.TerrainAdjuster.default() }
+        let adjuster = plus_adjuster(own_adjuster, category.common_adjuster)
+        if block.values.is_empty() && !adjusts(adjuster) { continue }
+        any_class = true
+        let key = utf8(class, "naval ship class ${std.text.from_utf8_lossy(class)} has a non-UTF-8 name")?
+        // `Wording.of_country` would put the key before what cannot be drawn. The app does not here.
+        let heading = words.checked(map.base.country_localised(words.texts, tag, key)?)?
+        text.push(effects_text(words, heading, block, adjuster, definitions)?)
+    }
+    if !common.values.is_empty() || adjusts(category.common_adjuster) { text.push(effects_text(words, words.say(if any_class { "OTHER_SHIPS" } else { "ALL_SHIPS" }, [])?, common, category.common_adjuster, definitions)?) }
+    text
+}
+/// A heading in yellow, and below it what a terrain does to those ships.
+priv fn effects_text(words: map.windows.land_combat.texts.Wording, heading: str, block: map.windows.land_combat.texts.Block, adjuster: content.script.terrain.TerrainAdjuster, definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
+    let text = "\n\u{11}H$heading\u{11}!\n${block.describe(definitions, words, map.windows.land_combat.texts.Describing {})?}"
+    if !block.values.is_empty() { text.push("\n") }
+    for one in [("STAT_ADJUSTER_MOVEMENT", adjuster.movement), ("STAT_ADJUSTER_ATTACK", adjuster.attack), ("STAT_ADJUSTER_DEFENCE", adjuster.defence)] {
+        if one.1 != 0 { text.push("${words.say(one.0, [])?}${words.say("${one.0}_DIFF", [("VALUE", .Fixed5(one.1))])?}\n") }
+    }
+    text
+}
+priv fn plus_adjuster(a: content.script.terrain.TerrainAdjuster, b: content.script.terrain.TerrainAdjuster) -> content.script.terrain.TerrainAdjuster {
+    content.script.terrain.TerrainAdjuster { movement: a.movement.wrapping_add(b.movement), attack: a.attack.wrapping_add(b.attack), defence: a.defence.wrapping_add(b.defence) }
+}
+priv fn adjusts(own: content.script.terrain.TerrainAdjuster) -> bool { own.movement != 0 || own.attack != 0 || own.defence != 0 }
+
+/// All of that hover: `prefix`, then the weather by its names in `active`, then the night. An empty block has no lines.
+///
+/// ```blood
+/// let dropped: Vec<str> = []
+/// let prefix = seas.prefix(words, basis.terrain, "fjord", definitions, .Ok("ENG"), mut dropped)?
+/// let text = sky_text(words, prefix, Block.of_values([(rain, -20_000)]), Block.of_values([]), ["weather_rain_light"], definitions)?
+/// ```
+pub fn sky_text(words: map.windows.land_combat.texts.Wording, prefix: str, weather: map.windows.land_combat.texts.Block, night: map.windows.land_combat.texts.Block, active: [str], definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } {
+    let listed = map.windows.land_combat.texts.Describing { prefix: LISTED, mask: 1 }
+    let by_weather = weather.describe(definitions, words, listed)?
+    let by_night = night.describe(definitions, words, listed)?
+    let names: Vec<str> = []
+    for name in active { names.push(words.token(name, [])?) }
+    if active.is_empty() { names.push(words.token("weather_none", [])?) }
+    let heading = words.say("WEATHER_MODIFIERS", [("WEA", .Text(std.text.join(names, ", ")))])?
+    let text = "${map.base.with_newlines(prefix, 2)}\u{11}H$heading\u{11}!\n"
+    if !by_weather.is_empty() { text.push("$LISTED${without_marks(by_weather)}") }
+    if !by_night.is_empty() {
+        text = "${map.base.with_newlines(text, 2)}\n\u{11}H${words.say("NIGHT_MODIFIERS", [])?}\u{11}!\n$LISTED${without_marks(by_night)}"
+    }
+    text
+}
+priv const LISTED: str = "  - "
+/// Without the marks at the beginning, however many there are.
+priv fn without_marks(text: str) -> str {
+    let rest: view str = text
+    while rest.starts_with(LISTED) { rest = rest[LISTED.len()..] }
+    rest.to_owned()
+}

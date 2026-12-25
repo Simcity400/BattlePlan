@@ -129,7 +129,7 @@ priv fn sees_nobody(frame: record.derive.Frame, links: record.derive.Links, ours
     if raws.is_empty() { fail map.cards.refused("allied-plan reserved-country viewer operands missing") }
     if raws.len() > 1 { fail map.cards.refused("allied-plan reserved-country viewer operands duplicated") }
     let row = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.presentation.CountryCounterInputRow>(raws[0].to_u64()))?, unread)?
-    let war = map.cards.present(map.cards.told(try row.zero_war.require("CountryCounterInputs.zero_war"))?.to_owned(), "CountryCounterInputs.zero_war capture refused")?
+    let war = map.cards.present(map.cards.value_of(row.zero_war, "CountryCounterInputs.zero_war")?, "CountryCounterInputs.zero_war capture refused")?
     if war[0] > 1 || (war[0] == 0 && war[1] != 0) { fail map.cards.refused("CountryCounterInputs.zero_war has invalid native presence") }
     if war[0] != 0 && war[1] == 0 { return false }
     let faction = try shares_nobodys_faction(frame, ours, factions)
@@ -143,11 +143,11 @@ priv fn sees_nobody(frame: record.derive.Frame, links: record.derive.Links, ours
 priv fn shares_nobodys_faction(frame: record.derive.Frame, ours: u32, factions: Rosters) -> bool fails { content.Refused } {
     let .Some(own) = factions.of(ours)? else { return false }
     let row = reserved(frame, "allied-plan reserved faction table unavailable", "allied-plan reserved faction singleton missing")?
-    let theirs = map.cards.present(map.cards.told(try row.faction.require("ReservedCountryNaming.faction"))?.to_owned(), "ReservedCountryNaming.faction capture refused")?
+    let theirs = map.cards.present(map.cards.value_of(row.faction, "ReservedCountryNaming.faction")?, "ReservedCountryNaming.faction capture refused")?
     own != 0 && theirs == own
 }
 priv fn is_nobodys_subject(row: record.tables.domains.presentation.CountryCounterInputRow) -> bool fails { content.Refused } {
-    let subject = map.cards.present(map.cards.told(try row.zero_subject.require("CountryCounterInputs.zero_subject"))?.to_owned(), "CountryCounterInputs.zero_subject capture refused")?
+    let subject = map.cards.present(map.cards.value_of(row.zero_subject, "CountryCounterInputs.zero_subject")?, "CountryCounterInputs.zero_subject capture refused")?
     let wanted = game.values.fixed_tokens.FixedToken.SubjectRelation.id()
     if subject.parties is .Some(parties) {
         if subject.relation_type != .Some(wanted) { fail map.cards.refused("CountryCounterInputs.zero_subject has inconsistent native branches") }
@@ -163,7 +163,7 @@ priv fn check_nobodys_theatres(frame: record.derive.Frame) fails { content.Refus
     if !frame.is_complete(.LandTheatres) { fail map.cards.refused("allied-plan admitted reserved-country theatre roster unavailable") }
     let rows = map.cards.told(try frame.complete<record.tables.domains.land.LandTheatreRow>())?
     let row = reserved(frame, "allied-plan reserved theatre certificate unavailable", "allied-plan reserved theatre certificate singleton missing")?
-    let count = map.cards.present(map.cards.told(try row.land_theatre_count.require("ReservedCountryNaming.land_theatre_count"))?.to_owned(), "ReservedCountryNaming.land_theatre_count capture refused")?
+    let count = map.cards.present(map.cards.value_of(row.land_theatre_count, "ReservedCountryNaming.land_theatre_count")?, "ReservedCountryNaming.land_theatre_count capture refused")?
     let (places, sound): (Vec<u32>, bool) = ([], true)
     for theatre in rows {
         if theatre.owner != 0 { continue }

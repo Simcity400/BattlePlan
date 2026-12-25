@@ -204,6 +204,7 @@ priv fn RaidIcons.entity_of(mut out: RaidIcons, given: map.layers.run.LayerGiven
         for name in memory.words[moving.names.to_u64()].split("\n") { if figures.entity(name) is .Some(entity) { return .Some(entity) } }
     }
     if moving.wing == 0 { return .None }
+    if moving.plane_why != 0 { fail NoArrow { why: memory.words[moving.plane_why.to_u64()].clone() } }
     if moving.plane == 0 { fail NoArrow { why: "the raid's wing ${moving.wing} holds no equipment" } }
     out.plane_of(given, figures, moving.plane, moving.owner, mut has_begun)?
 }

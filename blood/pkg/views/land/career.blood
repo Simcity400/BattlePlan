@@ -1,0 +1,312 @@
+/// One commander: a card with his portrait, skills, battles and traits, and a timeline of the formations that he led.
+///
+/// In a frame: nothing while the answers stand. Only the rows of the shown commander are named.
+namespace views.land
+
+const COMMANDER: str = "leader"
+priv const CHOOSE_CAREER: str = "Choose a country, or choose a commander"
+/// While nobody chooses, the best army commander of the country.
+fn commander_offer() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .LeaderChoices, label: "name", art: .Some("art"), group: .Some("country"), choose: "Choose A Commander", find: "Find A Commander", unset: .Follow(views.shared.LeadRule { pick: top_commander }) }
+    views.shared.Offer { name: COMMANDER.clone(), label: "Commander", kind: .Row(Box.new(choices)) }
+}
+fn dossier_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "general-career", view: "dossier", title: "General Career", label: "Dossier", family: .Card, offers: [views.shared.country_option(), commander_offer()], prompt: country_prompt(CHOOSE_CAREER) } }
+fn career_timeline_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "general-career", view: "timeline", title: "General Career", label: "Timeline", family: .Timeline, offers: with_legend([views.shared.country_option(), commander_offer()], []), prompt: country_prompt(CHOOSE_CAREER) } }
+
+// Who is shown.
+
+/// The columns of `land.leader-choices` by their places among its figures and its texts.
+const CHOICE_KIND: u64 = 0
+const CHOICE_SERVING: u64 = 1
+const CHOICE_SKILL: u64 = 2
+const CHOICE_WON: u64 = 3
+const CHOICE_FOUGHT: u64 = 4
+const CHOICE_COMPONENTS: u64 = 5
+const CHOICE_NAME: u64 = 0
+const CHOICE_COUNTRY: u64 = 1
+fn top_commander(leading: views.shared.Leading) -> views.shared.Leads {
+    let rows = best_commanders(leading.choices.answer, leading.slots)
+    if rows.is_empty() { .Absent("No Serving Army Commander") } else { .Rows(rows) }
+}
+/// The army commanders of these slots that serve and whose figures no other one's beat. Mostly it is one; of several the name decides, which a
+/// rule cannot ask for (`chosen_commander`).
+fn best_commanders(answer: facts.kit.Answer, slots: [u32]) -> Vec<u32> {
+    let (rows, best): (Vec<u32>, Vec<game.model.leader_career.LeaderRank>) = ([], [])
+    for row in 0..answer.keys.len() {
+        let .Some(slot) = facts.land.choice_slot(answer, row) else { continue }
+        if !slots.any({ own => own == slot }) || whole_at(answer, CHOICE_KIND, row) != .Some(game.model.leader_career.KIND_ARMY.to_i64()) || whole_at(answer, CHOICE_SERVING, row) != .Some(1) { continue }
+        let rank = commander_rank(answer, row, .None, 0)
+        let order: Ordering = if best.is_empty() { .Less } else { game.model.leader_career.leader_rank_cmp(rank, best[0]) }
+        if order == .Greater { continue }
+        if order == .Less { rows = []; best = [rank] }
+        rows.push(row.to_u32())
+    }
+    rows
+}
+priv fn commander_rank(answer: facts.kit.Answer, row: u64, name: Option<str>, handle: u64) -> game.model.leader_career.LeaderRank {
+    let skill: Option<i32> = if whole_at(answer, CHOICE_SKILL, row) is .Some(own) { game.number.fit_i32(own) } else { .None }
+    let (won, fought) = (whole_at(answer, CHOICE_WON, row) ?? 0, whole_at(answer, CHOICE_FOUGHT, row) ?? 0)
+    game.model.leader_career.LeaderRank { skill, won: std.num.max(won, 0).to_u64(), fought: std.num.max(fought, 0).to_u64(), components_sum: whole_at(answer, CHOICE_COMPONENTS, row) ?? 0, name: name.clone(), handle }
+}
+/// The commander that was chosen or that the country leads to. Fails with what the widget asks for when there is none.
+fn chosen_commander(options: views.shared.Options, on: views.shared.Ground, ask: u64, mut work: views.shared.Work) -> views.shared.Picked needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let offer = commander_offer()
+    let picked: views.shared.Picked = match views.shared.picked_or_absent(on, options, offer, ask, mut work)? {
+        .Row(own) => own
+        .Absent(_) => fail views.shared.none_here(offer)
+    }
+    if !picked.followed { return picked }
+    work.has_countries(on)
+    let slots: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { on.world.slots(tag) } else { [] }
+    let equals = best_commanders(work.answer(ask)?, slots)
+    if equals.len() < 2 { return picked }
+    let names = views.shared.Work.names(on, mut work, ask, equals)?
+    let answer = work.answer(ask)?
+    let ranks = [commander_rank(answer, equals[place].to_u64(), if names.texts[CHOICE_NAME][place] is .Some(name) { text_in(name) } else { .None }, answer.keys[equals[place].to_u64()].low) for place in 0..equals.len()]
+    let best: u64 = 0
+    for place in 1..ranks.len() { if game.model.leader_career.leader_rank_cmp(ranks[place], ranks[best]) == .Less { best = place } }
+    views.shared.Picked { key: "${ranks[best].handle}", row: equals[best], label: views.shared.text_at(names, CHOICE_NAME, best, UNNAMED_COMMANDER), followed: true }
+}
+/// The choices, and the careers they are of: those of the country while a rule chooses. A chosen commander may serve anybody, and the rows of
+/// his traits do not come with his own, so all careers are asked for.
+priv fn ask_choices(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let .Some(key) = options.row(COMMANDER) else { let _ = asks.rows_of_country(.LeaderChoices, options, on); return }
+    let own: Vec<facts.kit.RowKey> = if number_of(key) is .Some(leader) { [facts.land.leader_row(leader)] } else { [] }
+    let _ = asks.rows_of(.LeaderChoices, .Keys(own))
+}
+priv fn ask_careers(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { let _ = if options.row(COMMANDER) is .Some(_) { asks.rows(.LeaderCareer) } else { asks.rows_of_country(.LeaderCareer, options, on) } }
+fn ask_dossier(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    ask_careers(options, on, mut asks)
+    ask_choices(options, on, mut asks)
+    // The pictures of the skills are an army's, also on the card of an admiral.
+    let _ = asks.rows_of(.Leaders { force: .Army }, facts.kit.Which.countries([SKILL_PICTURES]))
+    let _ = asks.rows(.LeaderTraitValues)
+    let _ = asks.rows(.LeaderSkillValues)
+}
+fn ask_career_timeline(options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.spans(.LeaderCommands)
+    ask_choices(options, on, mut asks)
+    let _ = asks.rows(.LeaderCommandNames)
+    ask_careers(options, on, mut asks)
+}
+
+// The card.
+
+/// The columns of `land.leader-career`.
+const CAREER_KIND: u64 = 0
+const CAREER_SKILL: u64 = 1
+const CAREER_MOST: u64 = 2
+const CAREER_ATTACK: u64 = 3
+const CAREER_LEARNED: u64 = 7
+const CAREER_NEEDED: u64 = 8
+const CAREER_DATE: u64 = 12
+const CAREER_CATEGORY: u64 = 14
+const CAREER_NAME: u64 = 2
+const CAREER_RANK: u64 = 3
+const CAREER_COUNTRY: u64 = 4
+const CAREER_DATE_KIND: u64 = 5
+const TRAITS_UNTOLD: u64 = 6
+const TRAINING_UNTOLD: u64 = 7
+priv const UNNAMED_COMMANDER: str = "Commander name was not recorded"
+const UNNAMED_TRAIT: str = "The trait's name was not recorded"
+priv const NO_EXPERIENCE: str = "Commander experience was not recorded"
+priv const NO_BATTLE_COUNTS: str = "Battle counts were not recorded"
+const JOIN: str = " · "
+/// How bright the picture behind the skill is, in thousandths.
+priv const BADGE_LIGHT: u32 = 1540
+/// A skill below the portrait: its column, its head, and what its values are called.
+priv struct SkillPart { key: str, label: str, values: str }
+priv fn skill_parts(is_at_sea: bool) -> [SkillPart; 4] {
+    let (attack, defense) = (SkillPart { key: "attack", label: "Attack", values: "attack" }, SkillPart { key: "defense", label: "Defense", values: "defense" })
+    if is_at_sea { [attack, defense, SkillPart { key: "third", label: "Maneuvering", values: "maneuvering" }, SkillPart { key: "fourth", label: "Coordination", values: "coordination" }] } else { [attack, defense, SkillPart { key: "third", label: "Planning", values: "planning" }, SkillPart { key: "fourth", label: "Logistics", values: "logistics" }] }
+}
+
+fn dossier(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let picked = chosen_commander(options, on, 1, mut work)?
+    let rows = facts.land.dossier_rows(work.answer(0)?, number_of(picked.key) ?? 0)
+    if rows.is_empty() { fail views.shared.none_here(commander_offer()) }
+    work.has_countries(on)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let career = work.answer(0)?
+    let own = rows[0].to_u64()
+    let category = whole_at(career, CAREER_CATEGORY, own)
+    let parts = skill_parts(whole_at(career, CAREER_KIND, own) == .Some(game.model.leader_career.KIND_NAVY.to_i64()))
+    let levels: Vec<Option<i64>> = [whole_at(career, CAREER_ATTACK + at, own) for at in 0..4u64]
+    let words: Vec<Option<str>> = [facts.land.career_trait(career, row.to_u64()) for row in rows]
+    let sprites = skill_sprites(on, mut work)?
+    let skills = skill_facts(on, category, parts, levels, mut work)?
+    let traits = trait_facts(on, category, words, mut work)?
+
+    let answer = work.answer(0)?
+    let experience = experience_of(answer, own)
+    let heroes: Vec<widget.card.Hero> = [skill_badge(answer, own, experience.0, experience.1, sprites[0])]
+    for at in 0..parts.len() {
+        heroes.push(widget.card.Hero { key: parts[at].key.clone(), label: parts[at].label.clone(), format: .Integer, figure: views.shared.figure_at(answer, CAREER_ATTACK + at, own, "Skill component was not recorded"), look: .Skill, art: sprites[at + 1].clone(), facts: skills[at].clone() })
+    }
+    let list: Vec<widget.card.Row> = []
+    put_traits(answer, names, rows, traits, mut list)
+    put_training(answer, names, rows, traits, mut list)
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Experience", format: .Integer, figure: .OfMax }, art: .Some(.Square) }
+    widget.card.Card.of(on.hour(), spec, (.None, .Some(profile_of(on, answer, names, own, experience)), heroes), list) catch { why => fail views.shared.not_built(why.why) }
+}
+/// Experience in points. It is recorded in 1/100,000.
+fn experience_points(raw: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    match raw {
+        .Known(x) => .Known(points_of(x))
+        .Part { value: x, reason, bound } => .Part { value: points_of(x), reason: reason.clone(), bound }
+        .Absent { gap, reason } => .Absent { gap, reason: reason.clone() }
+    }
+}
+priv fn points_of(x: value.number.Fixed) -> value.number.Fixed { value.number.Fixed.integer(game.model.leader_career.experience_whole(whole_of(x) ?? 0)) }
+/// What a commander has learned, and what the next level of skill takes.
+priv fn experience_of(answer: facts.kit.Answer, row: u64) -> (value.Value<value.number.Fixed>, value.Value<value.number.Fixed>) {
+    (experience_points(views.shared.figure_at(answer, CAREER_LEARNED, row, NO_EXPERIENCE)), experience_points(views.shared.figure_at(answer, CAREER_NEEDED, row, "Experience needed for the next skill level was not recorded")))
+}
+priv fn profile_of(on: views.shared.Ground, answer: facts.kit.Answer, names: facts.kit.Names, row: u64, experience: (value.Value<value.number.Fixed>, value.Value<value.number.Fixed>)) -> widget.card.Profile {
+    let rank = views.shared.text_at(names, CAREER_RANK, 0, "Commander rank was not recorded")
+    let sub = rank.clone()
+    if text_in(rank) is .Some(own) { sub = own_words(if country_called(on, names, CAREER_COUNTRY, 0) is .Some(country) { "$own$JOIN$country" } else { own }) }
+    let line = no_words(NO_BATTLE_COUNTS)
+    if whole_at(answer, CAREER_FOUGHT, row) is .Some(fought) && whole_at(answer, CAREER_WON, row) is .Some(won) && whole_at(answer, CAREER_LOST, row) is .Some(lost) {
+        line = own_words("${value.format.grouped_signed(fought)} Battles$JOIN${value.format.grouped_signed(won)} Won$JOIN${value.format.grouped_signed(lost)} Lost")
+    } else if views.shared.figure_at(answer, CAREER_FOUGHT, row, NO_BATTLE_COUNTS).reason() is .Some(why) { line = value.not_recorded(why) }
+    // With nothing more to learn the track is full.
+    let is_at_top = if whole_at(answer, CAREER_SKILL, row) is .Some(skill) && whole_at(answer, CAREER_MOST, row) is .Some(most) { skill >= most } else { false }
+    let most = if is_at_top && experience.0.figure() is .Some(_) { experience.0.clone() } else { experience.1.clone() }
+    widget.card.Profile {
+        name: views.shared.text_at(names, CAREER_NAME, 0, UNNAMED_COMMANDER), art: names.arts[0][0].clone(), sub: .Some(sub), sub_art: names.arts[1][0].clone(), line: .Some(line)
+        meter: .Some(("Experience", widget.card.Gauge { figure: experience.0.clone(), max: most }))
+    }
+}
+/// The name of the country whose tag, with its slot, stands in a text.
+fn country_called(on: views.shared.Ground, names: facts.kit.Names, column: u64, place: u64) -> Option<str> {
+    let .Some(told) = names.texts[column][place] else { return .None }
+    if text_in(told) is .Some(tag) { on.world.tag_name(tag) } else { .None }
+}
+priv fn skill_badge(answer: facts.kit.Answer, row: u64, learned: value.Value<value.number.Fixed>, needed: value.Value<value.number.Fixed>, sprite: Option<value.Art>) -> widget.card.Hero {
+    let most = if whole_at(answer, CAREER_MOST, row) is .Some(own) { own_words("$own") } else { no_words("The maximum skill was not recorded") }
+    let so_far = value.not_recorded(if learned.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_EXPERIENCE) })
+    if learned.figure() is .Some(x) && whole_of(x) is .Some(points) {
+        let text = value.format.grouped_signed(points)
+        if needed.figure() is .Some(all) && whole_of(all) is .Some(whole) { text = "$text / ${value.format.grouped_signed(whole)}" }
+        so_far = own_words(text)
+    }
+    widget.card.Hero {
+        key: "skill", label: "Skill", format: .Integer, figure: views.shared.figure_at(answer, CAREER_SKILL, row, "Commander skill was not recorded"), look: .Badge
+        art: if sprite is .Some(own) { .Some(facts.shared.badge(facts.shared.faded(own, BADGE_LIGHT))) } else { .None }
+        facts: [widget.card.Fact { label: own_words("Maximum"), words: most }, widget.card.Fact { label: own_words("Experience"), words: so_far }]
+    }
+}
+/// The pictures of the skill and its four parts; nothing for one that the game's files do not have.
+priv fn skill_sprites(on: views.shared.Ground, mut work: views.shared.Work) -> Vec<Option<value.Art>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let sprites: Vec<Option<value.Art>> = Vec.filled(5, .None)
+    if work.answer_or_why(2) is .Err(_) { return sprites }
+    let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(2)?.keys.len() if (work.answer(2)?.keys[row].high >> 32).to_u32() == SKILL_PICTURES]
+    let names = views.shared.Work.names(on, mut work, 2, every)?
+    let answer = work.answer(2)?
+    for place in 0..every.len() {
+        let skill = answer.keys[every[place].to_u64()].low
+        if skill < sprites.len() { sprites[skill] = names.arts[0][place].clone() }
+    }
+    sprites
+}
+
+/// The columns of the two datasets with what traits and skills give. `text`, `tone`: of a line's value.
+const TRAIT_LINE_NAME: u64 = 3
+const TRAIT_LINE_GROUP: u64 = 5
+const TRAIT_LINE_SCOPE: u64 = 6
+const TRAIT_LINE_TEXT: u64 = 7
+const TRAIT_LINE_TONE: u64 = 8
+const SKILL_LINE_NAME: u64 = 1
+const SKILL_LINE_TEXT: u64 = 2
+const SKILL_LINE_TONE: u64 = 3
+/// The groups of a trait's lines that apply to every commander.
+priv const SHOWN_GROUPS: [str; 6] = ["skill", "modifier", "non-shared-modifier", "terrain", "sub-unit", "proximity"]
+/// For each skill the lines of the hover card: what this level of it gives a commander of this category.
+priv fn skill_facts(on: views.shared.Ground, category: Option<i64>, parts: [SkillPart], levels: [Option<i64>], mut work: views.shared.Work) -> Vec<Vec<widget.card.Fact>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let told: Vec<Vec<widget.card.Fact>> = [[] for _ in parts]
+    if work.answer_or_why(4) is .Err(_) { return told }
+    let .Some(of) = category else { return told }
+    let (rows, owners): (Vec<u32>, Vec<u64>) = ([], [])
+    for at in 0..parts.len() { if levels[at] is .Some(level) { for row in facts.land.skill_line_rows(work.answer(4)?, of, parts[at].values, level) { rows.push(row); owners.push(at) } } }
+    let names = views.shared.Work.names(on, mut work, 4, rows)?
+    for place in 0..rows.len() { if line_fact(names, place, SKILL_LINE_NAME, .None, SKILL_LINE_TEXT, SKILL_LINE_TONE) is .Some(fact) { told[owners[place]].push(fact) } }
+    told
+}
+/// For each row of the commander what its trait gives him. `words`: the traits, nothing for his own row.
+priv fn trait_facts(on: views.shared.Ground, category: Option<i64>, words: [Option<str>], mut work: views.shared.Work) -> Vec<Vec<widget.card.Fact>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let told: Vec<Vec<widget.card.Fact>> = [[] for _ in words]
+    if work.answer_or_why(3) is .Err(_) { return told }
+    let (rows, owners): (Vec<u32>, Vec<u64>) = ([], [])
+    for at in 0..words.len() { if words[at] is .Some(word) { for row in facts.land.trait_line_rows(work.answer(3)?, word) { rows.push(row); owners.push(at) } } }
+    let names = views.shared.Work.names(on, mut work, 3, rows)?
+    let own_group: str = if category == .Some(0) { "field-marshal-modifier" } else if category == .Some(1) { "corps-commander-modifier" } else { "" }
+    for place in 0..rows.len() {
+        let group: str = if names.texts[TRAIT_LINE_GROUP][place] is .Some(own) { text_in(own) ?? "" } else { "" }
+        if group.is_empty() || !(SHOWN_GROUPS.any({ own => own == group }) || group == own_group) { continue }
+        if line_fact(names, place, TRAIT_LINE_NAME, names.texts[TRAIT_LINE_SCOPE][place].clone(), TRAIT_LINE_TEXT, TRAIT_LINE_TONE) is .Some(fact) { told[owners[place]].push(fact) }
+    }
+    told
+}
+/// A line of a tooltip as a fact: "Infantry: Attack" and its value. Where the game writes the value into the line itself it is taken out of it.
+priv fn line_fact(names: facts.kit.Names, place: u64, name: u64, scope: Option<value.Value<value.Text>>, text: u64, tone: u64) -> Option<widget.card.Fact> {
+    let .Some(called) = names.texts[name][place] else { return .None }
+    let label = called.clone()
+    if scope is .Some(.Known(of)) && text_in(called) is .Some(own) { label = own_words("${of.text()}: $own") }
+    let colour: widget.core.Tone = .Default
+    if names.texts[tone][place] is .Some(.Known(word)) { colour = if word.text() == "good" { .Positive } else if word.text() == "bad" { .Negative } else { .Default } }
+    if names.texts[text][place] is .Some(figure) { if !(figure is .Absent { gap: .NotApplicable, .. }) { return .Some(widget.card.Fact { label, words: figure.clone(), tone: colour }) } }
+    let (first, last) = split_line(text_in(label) ?? "")
+    if last is .Some(own) { return .Some(widget.card.Fact { label: own_words(first), words: own_words(own), tone: colour }) }
+    .Some(widget.card.Fact { label, words: value.not_applicable(value.Reason.of("The game writes this value into the line")), tone: colour })
+}
+/// What stands before the last colon of a line, and what behind it.
+fn split_line(line: str) -> (str, Option<str>) {
+    let parts: Vec<str> = std.text.split(line, ": ")
+    if parts.len() < 2 { return (line.clone(), .None) }
+    let last = parts[parts.len() - 1].clone()
+    parts.truncate(parts.len() - 1)
+    (std.text.join(parts, ": "), .Some(last))
+}
+
+priv fn section(key: str, title: str, count: Option<u64>) -> widget.card.Row {
+    let told: Option<value.Value<value.Text>> = if count is .Some(own) { .Some(own_words("$own")) } else { .None }
+    widget.card.Row { key: value.RowKey.of(key), of: .Section { title: own_words(title), count: told } }
+}
+/// The rows of a commander that are about traits: `part` 1 for those that he has, 2 for those that he learns.
+fn rows_about(answer: facts.kit.Answer, rows: [u32], part: u64) -> Vec<u64> { [place for place in 0..rows.len() if answer.keys[rows[place].to_u64()].high >> 32 == part] }
+/// The heading of one of these lists. Where the traits are not known at all it says why, and no list follows.
+priv fn put_heading(names: facts.kit.Names, untold: u64, key: str, title: str, count: u64, mut list: Vec<widget.card.Row>) -> bool {
+    if names.texts[untold][0] is .Some(why) { if why is .Absent { gap: .NotRecorded, reason } {
+        list.push(section(key, title, .None))
+        list.push(widget.card.Row { key: value.RowKey.of("$key-unread"), of: .List { items: [], none: value.not_recorded(reason) } })
+        return false
+    } }
+    if count > 0 { list.push(section(key, title, .Some(count))) }
+    count > 0
+}
+priv fn put_traits(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], told: [Vec<widget.card.Fact>], mut list: Vec<widget.card.Row>) {
+    let held = rows_about(answer, rows, 1)
+    if !put_heading(names, TRAITS_UNTOLD, "traits", "Traits", held.len(), mut list) { return }
+    for place in held {
+        let row = rows[place].to_u64()
+        let is_from_before = if names.texts[CAREER_DATE_KIND][place] is .Some(kind) { text_in(kind) == .Some("held-before") } else { false }
+        let gained = value.not_recorded(if views.shared.figure_at(answer, CAREER_DATE, row, "The trait's date was not recorded").reason() is .Some(why) { why.to_owned() } else { value.Reason.of("The trait's date was not recorded") })
+        if whole_at(answer, CAREER_DATE, row) is .Some(hour) && game.number.fit_i32(hour) is .Some(own) { gained = own_words("${if is_from_before { "Held By" } else { "Gained" }} ${value.date.format_day(own)}") }
+        let item = widget.card.Item { title: views.shared.text_at(names, CAREER_NAME, place, UNNAMED_TRAIT), look: .Tile, sub: .Some(gained), art: names.arts[0][place].clone() }
+        list.push(widget.card.Row { key: value.RowKey.of(facts.land.career_key(answer, row)), of: .Item(item), facts: told[place].clone() })
+    }
+}
+priv fn put_training(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], told: [Vec<widget.card.Fact>], mut list: Vec<widget.card.Row>) {
+    let learning = rows_about(answer, rows, 2)
+    if !put_heading(names, TRAINING_UNTOLD, "training", "Trait Experience", learning.len(), mut list) { return }
+    for place in learning {
+        let row = rows[place].to_u64()
+        let gauge = widget.card.Gauge {
+            figure: experience_points(views.shared.figure_at(answer, CAREER_LEARNED, row, "Training experience was not recorded"))
+            max: experience_points(views.shared.figure_at(answer, CAREER_NEEDED, row, "Required trait experience was not recorded"))
+        }
+        let item = widget.card.Item { title: views.shared.text_at(names, CAREER_NAME, place, UNNAMED_TRAIT), art: names.arts[0][place].clone(), meter: .Some(gauge) }
+        list.push(widget.card.Row { key: value.RowKey.of(facts.land.career_key(answer, row)), of: .Item(item), facts: told[place].clone() })
+    }
+}

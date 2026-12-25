@@ -1,0 +1,193 @@
+/// The choice of units for a square, over the window. The Rust app works out every unit as if it were taken; here only those that can be seen are.
+namespace map.windows.division
+
+const PICKER: str = "designerregimentswindow"
+priv const PICKER_GRID: str = "designerregimentswindow/designer_regiments_grid"
+priv const PICKER_BACK: str = "designerregimentswindow/cancel_button"
+priv const CATEGORY_ENTRY: str = "designer_subunit_category_entry"
+priv const SUBUNIT_ENTRY: str = "designer_subunit_entry"
+priv const REMOVE_ICON: str = "GFX_remove_icon"
+
+/// An entry with what it leads to and what the template would be with it. Numbers come in pairs: before and after.
+struct Choice {
+    entry: Entry
+    /// The next state of the window. None for the unit that stands there already.
+    act: Option<map.windows.host.Act>
+    is_current: bool
+    /// The other companies that can't stand beside it.
+    clashes: Vec<str>
+    /// Why nobody can tell whether the country can equip it.
+    unknown: Option<str>
+    cost: Option<Result<i64, str>>
+    width: Option<(i64, i64)>
+    totals: [Option<(i64, i64)>; 2]
+    changed: Result<Vec<facts.land.DesignerChange>, str>
+}
+/// The template as it is while the choice is open: its figures, and what files say of its men and its training.
+struct Standing { figures: Option<facts.land.DesignerFigures>, totals: [Option<i64>; 3], cost: Result<i64, str> }
+
+priv fn pair_of(before: Option<i64>, after: Option<i64>) -> Option<(i64, i64)> { if before is .Some(was) && after is .Some(now) { .Some((was, now)) } else { .None } }
+fn choice_of(entry: Entry, edit: Edit, editing: Editing, mut designer: facts.land.Designer, layout: record.tables.base.TemplateLayout, picker: Picker, listed: [Listed], rules: [Rules], now: Standing) -> Choice needs { facts.kit.Content } {
+    let slot = picker.slot
+    let choice = Choice { entry, act: .None, is_current: false, clashes: [], unknown: .None, cost: .None, width: .None, totals: [.None, .None], changed: .Ok([]) }
+    let next = edit.picked(slot, .None)
+    match entry {
+        .Remove => ()
+        .Group(at) => {
+            choice.act = .Some(.Show(edit.opened(slot, .Some(listed[at].group)).text()))
+            return choice
+        }
+        .Unit(at) => {
+            let unit = listed[at].unit
+            next = edit.picked(slot, .Some(unit))
+            if edit.fill && slot.kind == LINE && slot.row == 0 { next = editing.fill_column(next, Slot { row: 1, ..slot }, unit, layout.regiments.rows) }
+            if picker.current is .Some(current) { choice.is_current = current.token == unit.token }
+            if slot.kind != LINE { choice.clashes = [listed[other].key.clone() for other in exclusive(listed, rules, at)] }
+            if listed[at].fielding is .Unknown(why) { choice.unknown = .Some(why.clone()) }
+        }
+    }
+    let proposed = editing.layout(next)
+    if !choice.is_current {
+        choice.act = .Some(.Show(next.text()))
+        choice.cost = .Some(editing.step_cost(slot.kind, layout, proposed))
+    }
+    let figures = figures_of(mut designer, editing.given.hour, editing.units(proposed))
+    let totals = editing.totals(proposed)
+    choice.totals = [pair_of(now.totals[MANPOWER], totals[MANPOWER]), pair_of(now.totals[TRAINING], totals[TRAINING])]
+    match figures {
+        .Err(why) => { choice.changed = .Err(why.clone()) }
+        .Ok(own) => {
+            if now.figures is .Some(before) {
+                choice.width = .Some((before.width, own.width))
+                choice.changed = .Ok(own.changed(before))
+            } else { choice.changed = .Err(NOT_GROUPED) }
+        }
+    }
+    choice
+}
+
+/// Which colour the cost has. None where there is none, or nobody can tell.
+priv fn Choice.colour(choice: Choice, now: Standing, funds: Result<i64, str>) -> Option<Result<str, str>> {
+    if choice.entry is .Group(_) || choice.is_current { return .None }
+    let .Some(cost) = choice.cost else { return .None }
+    if cost is .Ok(own) { .Some(cost_colour(own, now.cost, funds)) } else { .None }
+}
+priv fn Choice.cost_text(choice: Choice, texts: content.texts.localisation.Localisation, replaces: bool, colour: Option<str>) -> str {
+    if choice.entry is .Group(_) { return "" }
+    if choice.is_current { return map.windows.equipment.text_or_key(texts, "SELECTED_SUBUNIT") }
+    let known: Option<i64> = if choice.cost is .Some(.Ok(own)) { .Some(own) } else { .None }
+    let .Some(cost) = known else { return map.windows.equipment.text_or_key(texts, NO_STAT) }
+    let (key, value): (str, i64) = if choice.entry is .Remove { if cost > 0 { ("DESIGNER_REMOVE_DESC", cost) } else { ("DESIGNER_REMOVE_NEGATIVE_DESC", 0i64.wrapping_sub(cost)) } } else if replaces { ("DESIGNER_REPLACE_DESC", cost) } else { ("DESIGNER_ADD_DESC", cost) }
+    let words: str = if texts.localise_with_fallbacks(key, [("VALUE", .Fixed5(value))]).0 is .Ok(own) { own } else { "" }
+    if words.is_empty() { words = game.values.fixed5.format_fixed5(value, true, 5) }
+    if colour is .Some(own) { coloured(own, words) } else { words }
+}
+priv fn signed_change(change: (i64, i64), is_whole: bool) -> str {
+    let difference = change.1.wrapping_sub(change.0)
+    let sign = if difference < 0 { "-" } else { "+" }
+    let by = if difference < 0 { 0i64.wrapping_sub(difference) } else { difference }
+    if is_whole { "${change.1} ($sign$by)" } else { "${one_decimal(change.1)} ($sign${one_decimal(by)})" }
+}
+priv fn Choice.hover(choice: Choice, texts: content.texts.localisation.Localisation, tag: str, title: str, colour: Option<Result<str, str>>) -> map.windows.host.Hover {
+    let lines: Vec<str> = []
+    if choice.is_current { lines.push(map.windows.equipment.text_or_key(texts, "SELECTED_SUBUNIT")) }
+    if !choice.clashes.is_empty() {
+        lines.push(map.windows.equipment.text_or_key(texts, "SUPPORT_COMPANY_FORBID_HEADER"))
+        for key in choice.clashes { lines.push(short_name(texts, tag, key)) }
+    }
+    let changes: [(Line, Option<(i64, i64)>); 3] = [(.Width, choice.width), (.Manpower, choice.totals[MANPOWER]), (.Training, choice.totals[TRAINING])]
+    for (line, change) in changes { if change is .Some(own) && own.0 != own.1 { lines.push("${label_of(texts, line.label_key())}: ${signed_change(own, line != .Width)}") } }
+    let missing: Vec<str> = []
+    if choice.unknown is .Some(why) { missing.push(why.clone()) }
+    if choice.cost is .Some(.Err(why)) { missing.push(why.clone()) }
+    if colour is .Some(.Err(why)) { missing.push(why.clone()) }
+    match choice.changed {
+        .Ok(all) => for own in all { lines.push("${label_of(texts, facts.land.DESIGNER_STATS[own.stat].label_key)}: ${own.now} (${own.by})") }
+        .Err(why) => missing.push(why.clone())
+    }
+    map.windows.host.Hover { title: title.clone(), body: body_of(lines), missing }
+}
+
+/// What an entry shows, ready to be written.
+priv struct Shown { at: u64, name: str, cost: str, sprite: Option<str>, act: Option<map.windows.host.Act>, hover: Option<map.windows.host.Hover>, is_group: bool, is_special: bool, is_dropped: bool }
+
+/// Writes the choice over the window. `back`: the state without it.
+fn write_choice(mut form: map.windows.host.Form, edit: Edit, editing: Editing, mut designer: facts.land.Designer, layout: record.tables.base.TemplateLayout, now: Standing, tag: str, back: str) needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
+    let .Some(open) = edit.open else { return }
+    let given = editing.given
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    form.press(PICKER_BACK, map.windows.host.Press { act: .Show(back.clone()) })
+    form.cover(PICKER)
+    let listed: Vec<Listed> = match editing.listed {
+        .Ok(own) => own.clone()
+        .Err(why) => {
+            form.say(PICKER, "Sub-units", .Err(why.clone()))
+            return
+        }
+    }
+    form.say(PICKER, "Army experience", match now.cost { .Ok(raw) => .Ok(game.values.fixed5.format_fixed5(raw, true, 5)), .Err(why) => .Err(why.clone()) })
+    if !takes_rows(mut form, PICKER_GRID, "the sub-units") { return }
+    let rules: Vec<Rules> = [editing.rules_of(own.key) ?? Rules {} for own in listed]
+    let picker = picker_of(open.0, open.1, layout, listed, rules, editing.limits.is_hq, editing)
+    let (columns, height) = slots_of(form, PICKER_GRID)
+    let page: u64 = 1
+    if form.element(PICKER_GRID) is .Some(element) && element.grid() is .Some(grid) { page = std.num.max(grid.size.size[1].value / height, 1).to_u64() }
+    let count = picker.entries.len()
+    // As long as the window's own pictures are missing, every entry tells what it needs, so that all of it comes at once.
+    if form.element("") is .None { page = std.num.max(count, 1) }
+    let first: u64 = 0
+    if form.rect(PICKER) is .Some(rect) {
+        let rows = (count + columns - 1) / columns
+        first = form.steps(PICKER, rect, rows - std.num.min(page, rows), page)
+    }
+    let r#from = std.num.min(first * columns, count)
+    let shown: Vec<Shown> = []
+    for at in r#from..std.num.min(r#from + page * columns, count) {
+        let choice = choice_of(picker.entries[at], edit, editing, mut designer, layout, picker, listed, rules, now)
+        shown.push(shown_choice(form, given, choice, listed, now, editing.around.funds, picker.current is .Some(_), tag, at))
+    }
+    for own in shown { form.say("$PICKER:${own.at}", "Option", .Ok(own.name.clone())) }
+    let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "$PICKER:${own.at}", of: .Window(if own.is_group { CATEGORY_ENTRY } else { SUBUNIT_ENTRY }), place: .Slot([(own.at % columns).to_i32(), (own.at / columns - first).to_i32()]) } for own in shown]
+    form.rows(given.given, PICKER_GRID, asks) { at, mut row => shown[at].write(mut row, given) }
+}
+priv fn Shown.write(own: Shown, mut row: map.windows.host.Form, given: DivisionGiven) {
+    row.text(given.given, "name", own.name)
+    row.text(given.given, "cost", own.cost)
+    if own.sprite is .Some(sprite) { row.sprite(given.given, "subunit_icon", sprite) } else { row.hide("subunit_icon") }
+    if own.is_special { row.frame("special_forces_icon", 2) } else { row.hide("special_forces_icon") }
+    if own.is_dropped { row.frame("can_paradrop_icon", 2) } else { row.hide("can_paradrop_icon") }
+    // An entry without a background is hit wherever it is.
+    let target: str = if row.element("Background") is .Some(_) { "Background" } else { "" }
+    if own.act is .Some(act) { row.press(target, map.windows.host.Press { act: act.clone() }) }
+    if own.hover is .Some(hover) { row.hover(target, hover.clone()) }
+}
+priv fn shown_choice(form: map.windows.host.Form, given: DivisionGiven, choice: Choice, listed: [Listed], now: Standing, funds: Result<i64, str>, replaces: bool, tag: str, at: u64) -> Shown {
+    let texts: view content.texts.localisation.Localisation = given.given.texts
+    let shown = Shown { at, name: "", cost: "", sprite: .None, act: choice.act.clone(), hover: .None, is_group: false, is_special: false, is_dropped: false }
+    let colour = choice.colour(now, funds)
+    shown.cost = choice.cost_text(texts, replaces, if colour is .Some(.Ok(own)) { .Some(own.clone()) } else { .None })
+    match choice.entry {
+        .Remove => {
+            shown.name = map.windows.equipment.text_or_key(texts, "DESIGNER_REMOVE")
+            shown.sprite = form.first_sprite(given.given, [REMOVE_ICON])
+        }
+        .Group(own) => {
+            let key = listed[own].group_key
+            shown.is_group = true
+            shown.name = map.windows.equipment.text_or_key(texts, "group_${key}_title")
+            shown.sprite = form.first_sprite(given.given, ["GFX_group_${key}_icon"])
+            return shown
+        }
+        .Unit(own) => {
+            let key = listed[own].key
+            shown.name = short_name(texts, tag, key)
+            shown.sprite = unit_sprite(form, given, key)
+            if given.content.sheets is .Ok(sheets) && sheets.subunit(key) is .Some(unit) {
+                shown.is_special = says_yes(unit.sheet, "special_forces", false)
+                shown.is_dropped = unit.can_be_parachuted == .Ok(true)
+            }
+        }
+    }
+    shown.hover = .Some(choice.hover(texts, tag, shown.name, colour))
+    shown
+}

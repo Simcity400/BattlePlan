@@ -393,14 +393,13 @@ fn painting_of(slot: HourSlot, hour: HourShown, mode: map.modes.MapMode, has_gra
 
 /// Hands on what stands over the ground: ribbons, arrows, texts, and the figures' hour.
 priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, has_news: bool) needs { ViewWork } {
-    let parts: view map.world.Parts = given.world.parts
     let basis = given.world.basis()
     let intel = view_.taken.is_new(view_.slot, .Intel)
     if intel { for own in mut view_.passes.fog { let _ = own.take(if view_.slot.out(.Intel) is .Some(out) { .Some(out.intel[0]) } else { .None }) } }
     let (orders, routes, raids) = (view_.taken.is_new(view_.slot, .Orders), view_.taken.is_new(view_.slot, .Convoys), view_.taken.is_new(view_.slot, .Scripts))
-    if !parts.arrows.is_empty() && (orders || routes || raids || has_news) {
-        for own in mut view_.passes.bands { own.take(view_.hour.ribbons(view_.slot), parts.arrows[0]) }
-        if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
+    if !given.world.parts.arrows.is_empty() && (orders || routes || raids || has_news) {
+        for own in mut view_.passes.bands { own.take(view_.hour.ribbons(view_.slot), given.world.parts.arrows[0]) }
+        if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(given.world.parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
     }
     if step.is_other {
         // From afar nobody sees texts, so hours that are passed over there are not even looked at.
@@ -438,8 +437,7 @@ priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: 
 
 /// Moves everything that stands on the ground, and what glides.
 priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn, step: HourStep, times: Times, shows: Shows) needs { ViewWork } {
-    let parts: view map.world.Parts = given.world.parts
-    let speeds: [f32; 2] = if parts.figures.is_empty() { [0.0f32, 0.0f32] } else { parts.figures[0].defines.speeds }
+    let speeds: [f32; 2] = if given.world.parts.figures.is_empty() { [0.0f32, 0.0f32] } else { given.world.parts.figures[0].defines.speeds }
     if step.is_other && !step.goes_on { view_.glides.clear() }
     // Who stood where his hour has him goes on from there, behind a drag and behind a jump. Who glides already goes on gliding, also when playing begins again.
     let starts = times.film_starts || (!times.jumps && view_.glides.is_still())
@@ -449,7 +447,7 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
     view_.figures.advance(moves, mut view_.glides, mut view_.passes.lines)
     view_.figures.place_person(turn.person, moves)
-    if !parts.letters.is_empty() {
+    if !given.world.parts.letters.is_empty() {
         let (basis, sight): (view map.world.Basis, view Sight) = (given.world.basis(), view_.sight[0])
         view_.texts.advance(given.world.parts.letters[0], turn.camera, times.gliding, { province => sight.shows(basis, province) })
     }

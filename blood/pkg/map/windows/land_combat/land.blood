@@ -1,0 +1,125 @@
+/// What a window or a card of a battle on land is written from: the desk, what the part keeps of the game's files, and the rows of that one battle. The words of the refusals are the app's.
+namespace map.windows.land_combat
+
+/// It holds only views: copy it freely.
+@derive(Copy)
+struct Land { desk: map.windows.land_combat.host.Desk, part: view LandCombat }
+fn Land.of(desk: map.windows.land_combat.host.Desk) -> Land from { desk } fails { content.Refused } { Land { desk, part: desk.world.land_combat() catch { map.hour.Withheld { why } => fail content.Refused { why } } } }
+fn Land.frame(land: Land) -> view record.derive.Frame from { land } { land.desk.frame }
+fn Land.words(land: Land) -> map.windows.land_combat.texts.Wording from { land } { land.desk.words }
+/// The numbers of the game for battles on land, or why there are none.
+fn Land.rules(land: Land) -> view LandRules from { land } fails { content.Refused } { read_of(land.part.rules)? }
+
+fn read_of<T>(read: Result<T, str>) -> view T from { read } fails { content.Refused } {
+    if read is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Ok(own) = read else { fail content.Refused { why: "" } }
+    own
+}
+/// Lends what an option holds; a question `is .Some` would copy it.
+fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(held) { .Some(held) } else { .None } }
+/// A refusal of the rows in the words of the windows.
+fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
+    match move answer {
+        .Ok(own) => own
+        .Err(record.Invalid { why }) => fail content.Refused { why }
+    }
+}
+/// What went wrong, for a sentence that goes on.
+fn why_of<T>(answer: Result<T, content.Refused>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "" } }
+fn side_name(side: u64) -> str { if side == 0 { "attacker" } else { "defender" } }
+/// A battle has two sides. The number comes from the recording, so it is not a place in a list by itself.
+fn other_side(side: u64) -> u64 { if side == 0 { 1 } else { 0 } }
+
+/// Why a table has no row for something (Rust: `absence`).
+fn absence(frame: record.derive.Frame, table: record.tables.Table) -> str {
+    let .Some(held) = frame.table(table) else { return "the table is unavailable: ${record.derive.NOT_SELECTED}" }
+    match held.stand {
+        .Complete => "the complete table lacks it"
+        .Truncated { missing } => "the table is truncated, $missing rows unread"
+        .Unavailable { reason } => "the table is unavailable: $reason"
+        .NotRecorded { capture } => "the table is not recorded in a ${capture_name(capture)} recording"
+    }
+}
+fn capture_name(capture: record.file.CaptureMode) -> str { if capture == .Full { "full" } else { "map" } }
+/// The rows of a table whose keys lie between two, both included, among those that are there. `is_own` picks them where the table is not whole, for its rows may then have any order.
+fn rows_between<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, table: record.tables.Table, first: record.file.Key, last: record.file.Key, is_own: (T) -> bool) -> Vec<T> from {} fails { record.Invalid } {
+    if frame.is_complete(table) { return frame.between<T>(first, last)? }
+    let record.derive.Available { rows, .. } = frame.available<T>()?
+    rows.retain({ row => is_own(row) })
+    rows
+}
+fn number_key(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+/// The key of a row that belongs to a side of a battle: the battle above 33 bits, the side, a number.
+fn member_key(battle: u64, side: u8, ordinal: u32) -> record.file.Key { record.file.Key { high: battle >> 31, low: battle << 33 | side.to_u64() << 32 | ordinal.to_u64() } }
+
+/// The rows of one battle. Where the hour may lack a row there is a list with one or none.
+struct Battle {
+    id: u64
+    combats: Vec<record.tables.domains.land.LandCombatRow>
+    details: Vec<record.tables.domains.land.LandCombatDetailsRow>
+    sides: Vec<record.tables.domains.land.LandCombatSideRow>
+    /// Whether two countries fight about their border without being at war. None: no row tells it.
+    is_border_war: Option<bool>
+    /// What such a battle gives each side: something added, a factor for digging in and one for the ground.
+    border_values: [Option<[i64; 3]>; 2]
+    members: map.reads.combat.Members
+    /// The members by side and division, each once. Of two rows of one division the last counts.
+    order: Vec<u64>
+}
+/// The columns that `Battle.read` asks for.
+const BATTLE_READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .LandCombats, columns: "*" }
+    record.derive.Reads { table: .LandCombatDetails, columns: "*" }
+    record.derive.Reads { table: .LandCombatSides, columns: "*" }
+    record.derive.Reads { table: .LandCombatModifiers, columns: "border_values" }
+]
+fn Battle.read(frame: record.derive.Frame, id: u64) -> Battle fails { record.Invalid } {
+    let out = Battle { id, combats: [], details: [], sides: [], is_border_war: .None, border_values: [.None, .None], members: map.reads.combat.Members.read(frame, id)?, order: [] }
+    if move frame.find_available<record.tables.domains.land.LandCombatRow>(id)? is .Some(row) { out.combats.push(row) }
+    if move frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(id)? is .Some(row) { out.details.push(row) }
+    if move frame.find_available<record.tables.domains.land.LandCombatSideRow>(id)? is .Some(row) { out.sides.push(row) }
+    let (first, last) = (record.file.Key { high: id >> 63, low: id << 1 }, record.file.Key { high: id >> 63, low: id << 1 | 1 })
+    for row in rows_between<record.tables.domains.land.LandCombatModifierRow>(frame, .LandCombatModifiers, first, last, { row => row.combat == id })? {
+        if out.is_border_war is .None { out.is_border_war = .Some(row.border_values is .Some(_)) }
+        if row.side < 2 && out.border_values[row.side.to_u64()] is .None { out.border_values[row.side.to_u64()] = row.border_values }
+    }
+    out.order = ordered(out.members.rows)
+    out
+}
+fn ordered(rows: [record.tables.domains.land.LandCombatDivisionRow]) -> Vec<u64> {
+    let all: Vec<u64> = [at for at in 0..rows.len()]
+    all.sort_by { a, b => rows[a].side.cmp(rows[b].side).then(rows[a].division.cmp(rows[b].division)).then(b.cmp(a)) }
+    let out: Vec<u64> = Vec.with_capacity(all.len())
+    for at in all {
+        if out.len() > 0 && rows[out[out.len() - 1]].side == rows[at].side && rows[out[out.len() - 1]].division == rows[at].division { continue }
+        out.push(at)
+    }
+    out
+}
+/// The place of a division among the members.
+fn Battle.member(battle: Battle, side: u64, division: u64) -> Option<u64> {
+    let rows: view Vec<record.tables.domains.land.LandCombatDivisionRow> = battle.members.rows
+    let at = battle.order.view_of().partition_point({ own => rows[own].side.to_u64() < side || rows[own].side.to_u64() == side && rows[own].division < division })
+    if at < battle.order.len() && rows[battle.order[at]].side.to_u64() == side && rows[battle.order[at]].division == division { .Some(battle.order[at]) } else { .None }
+}
+fn Battle.row(battle: Battle, member: u64) -> view record.tables.domains.land.LandCombatDivisionRow from { battle } { battle.members.rows[member] }
+/// The strengths of a member, unless nobody recorded them.
+fn Battle.values(battle: Battle, member: u64) -> Option<view record.tables.domains.land.LandCombatMemberValues> from { battle } { lent(battle.members.values[member]) }
+/// How the game rates the two sides (Rust: `side_scores`).
+fn Battle.scores(battle: Battle, frame: record.derive.Frame, defines: map.reads.combat.ScoreDefines) -> [i64; 2] fails { map.reads.combat.ScoreGap } {
+    let detail: view record.tables.domains.land.LandCombatDetailsRow = battle.details[0]
+    let combat: view record.tables.domains.land.LandCombatRow = battle.combats[0]
+    map.reads.combat.side_scores(
+        [score_side(detail.sides[0], detail.attacker_bonus), score_side(detail.sides[1], detail.defender_bonus)], [combat.attackers, combat.defenders], defines
+        { side, division => battle.members.fighter(side, division) }, { division => (try map.reads.combat.condition_of(frame, division)).ok() ?? .None }
+    )?
+}
+priv fn score_side(own: record.tables.domains.land.LandCombatSideDetails, bonus: i64) -> map.reads.combat.ScoreSide from { own } {
+    map.reads.combat.ScoreSide { committed: own.committed, organisation_loss_sum: own.organisation_loss_sum, organisation_loss_count: own.organisation_loss_count, bonus }
+}
+/// From where a division came that marches, 0 where it stands. None: no row tells it.
+fn march_source(frame: record.derive.Frame, division: u64) -> Option<u32> {
+    let .Some(own) = frame.spot(.DivisionMovement, number_key(division)) else { return .None }
+    .Some(own.number(MARCH_SOURCE).to_u32())
+}
+priv const MARCH_SOURCE: u64 = record.derive.column_at(.DivisionMovement, "source")

@@ -1,0 +1,374 @@
+/// What somebody has changed in the division designer, and which of its menus is open. As a text it is the `sub_view` of the window, what a click leads
+/// to, and what the app saves with a copy of a template. So `text` gives the bytes of the Rust app, and `read` takes what it saved.
+namespace map.windows.division
+
+/// The three grids of a template, as the text numbers them. It may name another one, which is nowhere.
+const LINE: u8 = 0
+const SUPPORT: u8 = 1
+const REGIMENTAL: u8 = 2
+
+/// A square of a template.
+@derive(Copy, Eq)
+struct Slot { kind: u8, column: u8, row: u8 }
+/// A kind of battalion or company. `local` is not 0 for one that the country has changed for itself.
+@derive(Copy, Eq)
+struct Unit { token: u32, local: u8 }
+
+@derive(Eq)
+enum Menu {
+    /// The types of equipment whose designs are shown.
+    Equipment(Vec<u32>)
+    Symbols
+    Niches
+    Names
+    Models { expanded: bool }
+    Templates
+}
+
+@derive(Eq)
+struct Edit {
+    /// One after the other. None takes the unit out, and those below it move up.
+    changes: Vec<(Slot, Option<Unit>)> = []
+    /// The choice of units, open for a square, in one of its groups.
+    open: Option<(Slot, Option<u32>)> = .None
+    /// The next choice fills the whole column.
+    fill: bool = false
+    menu: Option<Menu> = .None
+    priority: Option<i32> = .None
+    /// The symbol; -1 is that of the unit.
+    icon: Option<i32> = .None
+    niche: Option<i32> = .None
+    names: Option<str> = .None
+    /// Empty: the model that the game would take by itself.
+    model: Option<str> = .None
+    model_category: Option<u64> = .None
+    allow_new: Option<bool> = .None
+    allow_foreign: Option<bool> = .None
+    /// All designs that the template forbids, if they are not the recorded ones.
+    excluded: Option<Vec<u64>> = .None
+}
+
+priv fn malformed(why: str) -> map.windows.host.Unshown { .Refused("The division designer's view string is malformed ($why)") }
+
+/// None is the recorded template. The empty text is no text of this window, as in the Rust app.
+fn Edit.read(text: Option<str>) -> Edit fails { map.windows.host.Unshown } {
+    let .Some(own) = text else { return Edit {} }
+    let root = std.json.Value.parse(own) catch { bad => fail malformed(bad.format()) }
+    if !root.is_object() { fail malformed("it is no object") }
+    let edit = Edit {}
+    if root.get_view("e") is .Some(list) { edit.changes = changes_of(list) ?? fail malformed("e") }
+    if given(root, "o") is .Some(open) { edit.open = .Some(open_of(open) ?? fail malformed("o")) }
+    if root.get_view("f") is .Some(fill) { edit.fill = fill.as_bool() ?? fail malformed("f") }
+    if given(root, "menu") is .Some(menu) { edit.menu = .Some(menu_of(menu) ?? fail malformed("menu")) }
+    if given(root, "priority") is .Some(own) { edit.priority = .Some(small_of(own) ?? fail malformed("priority")) }
+    if given(root, "icon") is .Some(own) { edit.icon = .Some(small_of(own) ?? fail malformed("icon")) }
+    if given(root, "niche") is .Some(own) { edit.niche = .Some(small_of(own) ?? fail malformed("niche")) }
+    if given(root, "names") is .Some(own) { edit.names = .Some(own.as_str() ?? fail malformed("names")) }
+    if given(root, "model") is .Some(own) { edit.model = .Some(own.as_str() ?? fail malformed("model")) }
+    if given(root, "model_category") is .Some(own) { edit.model_category = .Some(own.as_u64() ?? fail malformed("model_category")) }
+    if given(root, "allow_new") is .Some(own) { edit.allow_new = .Some(own.as_bool() ?? fail malformed("allow_new")) }
+    if given(root, "allow_foreign") is .Some(own) { edit.allow_foreign = .Some(own.as_bool() ?? fail malformed("allow_foreign")) }
+    if given(root, "excluded") is .Some(own) { edit.excluded = .Some(numbers_of(own) ?? fail malformed("excluded")) }
+    edit
+}
+/// A field that is there and not `null`.
+priv fn given(root: std.json.Value, name: str) -> Option<view std.json.Value> from { root } {
+    let own = root.get_view(name)?
+    if own.is_null() { .None } else { .Some(own) }
+}
+priv fn within(value: std.json.Value, most: u64) -> Option<u64> {
+    let own = value.as_u64()?
+    if own <= most { .Some(own) } else { .None }
+}
+priv fn small_of(value: std.json.Value) -> Option<i32> {
+    let own = value.as_i64()?
+    if own < std.i32.MIN.to_i64() || own > std.i32.MAX.to_i64() { .None } else { .Some(own.to_i32()) }
+}
+/// A list of exactly so many entries.
+priv fn is_list(value: std.json.Value, len: u64) -> bool { value.is_array() && value.len() == len }
+priv fn slot_of(value: std.json.Value) -> Option<Slot> {
+    if !is_list(value, 3) { return .None }
+    let (kind, column, row) = (within(value.at_view(0)?, 255)?, within(value.at_view(1)?, 255)?, within(value.at_view(2)?, 255)?)
+    .Some(Slot { kind: kind.to_u8(), column: column.to_u8(), row: row.to_u8() })
+}
+priv fn unit_of(value: std.json.Value) -> Option<Unit> {
+    if !is_list(value, 2) { return .None }
+    let (token, local) = (within(value.at_view(0)?, std.u32.MAX.to_u64())?, within(value.at_view(1)?, 255)?)
+    .Some(Unit { token: token.to_u32(), local: local.to_u8() })
+}
+priv fn changes_of(value: std.json.Value) -> Option<Vec<(Slot, Option<Unit>)>> {
+    if !value.is_array() { return .None }
+    let changes: Vec<(Slot, Option<Unit>)> = []
+    for at in 0..value.len() {
+        let one = value.at_view(at)?
+        if !is_list(one, 2) { return .None }
+        let slot = slot_of(one.at_view(0)?)?
+        let unit = one.at_view(1)?
+        if unit.is_null() { changes.push((slot, .None)) } else {
+            let own = unit_of(unit)?
+            changes.push((slot, .Some(own)))
+        }
+    }
+    .Some(changes)
+}
+priv fn open_of(value: std.json.Value) -> Option<(Slot, Option<u32>)> {
+    if !is_list(value, 2) { return .None }
+    let slot = slot_of(value.at_view(0)?)?
+    let group = value.at_view(1)?
+    if group.is_null() { return .Some((slot, .None)) }
+    let own = within(group, std.u32.MAX.to_u64())?
+    .Some((slot, .Some(own.to_u32())))
+}
+priv fn numbers_of(value: std.json.Value) -> Option<Vec<u64>> {
+    if !value.is_array() { return .None }
+    let numbers: Vec<u64> = []
+    for at in 0..value.len() {
+        let own = value.at_view(at)?.as_u64()?
+        numbers.push(own)
+    }
+    .Some(numbers)
+}
+priv const PLAIN_MENUS: [(str, Menu); 4] = [("Symbols", .Symbols), ("Niches", .Niches), ("Names", .Names), ("Templates", .Templates)]
+priv fn menu_of(value: std.json.Value) -> Option<Menu> {
+    if value.as_str() is .Some(name) {
+        for (own, menu) in PLAIN_MENUS { if own == name { return .Some(menu.clone()) } }
+        return .None
+    }
+    if !value.is_object() || value.len() != 1 { return .None }
+    if value.get_view("Models") is .Some(own) {
+        let expanded = own.get_view("expanded")?.as_bool()?
+        return .Some(.Models { expanded })
+    }
+    let kinds: Vec<u32> = []
+    for kind in numbers_of(value.get_view("Equipment")?)? {
+        if kind > std.u32.MAX.to_u64() { return .None }
+        kinds.push(kind.to_u32())
+    }
+    .Some(.Equipment(kinds))
+}
+
+/// The fields in the order of the Rust struct, those that say nothing left out.
+fn Edit.text(edit: Edit) -> str {
+    let out = "{"
+    if !edit.changes.is_empty() {
+        name_field(mut out, "e")
+        out.push("[")
+        for at in 0..edit.changes.len() {
+            if at > 0 { out.push(",") }
+            let (slot, unit) = edit.changes[at]
+            out.push("[")
+            push_slot(mut out, slot)
+            out.push(if unit is .Some(own) { ",[${own.token},${own.local}]]" } else { ",null]" })
+        }
+        out.push("]")
+    }
+    if edit.open is .Some(open) {
+        name_field(mut out, "o")
+        out.push("[")
+        push_slot(mut out, open.0)
+        out.push(if open.1 is .Some(group) { ",$group]" } else { ",null]" })
+    }
+    if edit.fill { push_field(mut out, "f", "true") }
+    if edit.menu is .Some(menu) { push_field(mut out, "menu", menu_text(menu)) }
+    if edit.priority is .Some(own) { push_field(mut out, "priority", "$own") }
+    if edit.icon is .Some(own) { push_field(mut out, "icon", "$own") }
+    if edit.niche is .Some(own) { push_field(mut out, "niche", "$own") }
+    if edit.names is .Some(own) { push_field(mut out, "names", std.json.encode(own)) }
+    if edit.model is .Some(own) { push_field(mut out, "model", std.json.encode(own)) }
+    if edit.model_category is .Some(own) { push_field(mut out, "model_category", "$own") }
+    if edit.allow_new is .Some(own) { push_field(mut out, "allow_new", if own { "true" } else { "false" }) }
+    if edit.allow_foreign is .Some(own) { push_field(mut out, "allow_foreign", if own { "true" } else { "false" }) }
+    if edit.excluded is .Some(own) { push_field(mut out, "excluded", "[${std.text.join(["$id" for id in own], ",")}]") }
+    out.push("}")
+    out
+}
+priv fn name_field(mut out: str, name: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push("\"")
+    out.push(name)
+    out.push("\":")
+}
+priv fn push_field(mut out: str, name: str, value: str) {
+    name_field(mut out, name)
+    out.push(value)
+}
+priv fn push_slot(mut out: str, slot: Slot) { out.push("[${slot.kind},${slot.column},${slot.row}]") }
+priv fn menu_text(menu: Menu) -> str {
+    match menu {
+        .Equipment(kinds) => {
+            let listed = std.text.join(["$kind" for kind in kinds], ",")
+            let out = "{\"Equipment\":["
+            out.push(listed)
+            out.push("]}")
+            out
+        }
+        .Models { expanded } => if expanded { "{\"Models\":{\"expanded\":true}}" } else { "{\"Models\":{\"expanded\":false}}" }
+        .Symbols => "\"Symbols\"", .Niches => "\"Niches\"", .Names => "\"Names\"", .Templates => "\"Templates\""
+    }
+}
+
+/// Without a menu or a choice of units.
+fn Edit.closed(edit: Edit) -> Edit { Edit { open: .None, menu: .None, fill: false, ..edit.clone() } }
+/// Whether anything is another than recorded.
+fn Edit.is_edited(edit: Edit) -> bool { edit.closed() != (Edit {}) }
+fn Edit.opened(edit: Edit, slot: Slot, group: Option<u32>) -> Edit { Edit { open: .Some((slot, group)), menu: .None, ..edit.clone() } }
+/// The choice of units whose choice fills the column.
+fn Edit.filling(edit: Edit, slot: Slot) -> Edit { Edit { fill: true, ..edit.opened(slot, .None) } }
+fn Edit.with_menu(edit: Edit, menu: Menu) -> Edit { Edit { menu: .Some(menu.clone()), ..edit.closed() } }
+fn Edit.picked(edit: Edit, slot: Slot, unit: Option<Unit>) -> Edit {
+    let next = edit.closed()
+    next.changes.push((slot, unit))
+    next
+}
+/// The unit in every free square of the column from `from` on. `is_free` answers for the template as it is by then.
+fn Edit.filled(edit: Edit, r#from: Slot, unit: Unit, rows: u32, is_free: (Edit, Slot) -> bool) -> Edit {
+    let next = edit.closed()
+    for row in r#from.row.to_u32()..std.num.min(rows, 256) {
+        let slot = Slot { row: row.to_u8(), ..r#from }
+        if is_free(next, slot) { next.changes.push((slot, .Some(unit))) }
+    }
+    next
+}
+/// Takes a whole column of battalions out, the last one first.
+fn Edit.without_column(edit: Edit, layout: record.tables.base.TemplateLayout, column: u8) -> Edit {
+    let next = edit.closed()
+    let rows = layout.regiments.rows
+    for back in 0..rows {
+        let row = rows - 1 - back
+        if cell_at(layout.regiments, column.to_u32(), row) is .Some(_) { next.changes.push((Slot { kind: LINE, column, row: row.to_u8() }, .None)) }
+    }
+    next
+}
+/// The recorded template with the changes, for when nothing is known of its units.
+fn Edit.plain_layout(edit: Edit, recorded: record.tables.base.TemplateLayout) -> record.tables.base.TemplateLayout {
+    let layout = recorded.clone()
+    for (slot, unit) in edit.changes { let _ = change_layout(mut layout, slot, unit) }
+    layout
+}
+
+// The grids
+
+/// Whether the grids hold as many squares as they say, so that whoever walks through them stays inside.
+fn is_whole(layout: record.tables.base.TemplateLayout) -> bool { holds_all(layout.regiments) && holds_all(layout.support) && holds_all(layout.regimental_support) }
+priv fn holds_all(grid: record.tables.base.TemplateGrid) -> bool { grid.columns.to_u64() * grid.rows.to_u64() == grid.cells.len() }
+
+fn grid_of(layout: record.tables.base.TemplateLayout, kind: u8) -> Option<view record.tables.base.TemplateGrid> from { layout } {
+    if kind == LINE { .Some(layout.regiments) } else if kind == SUPPORT { .Some(layout.support) } else if kind == REGIMENTAL { .Some(layout.regimental_support) } else { .None }
+}
+priv fn place_in(grid: record.tables.base.TemplateGrid, column: u32, row: u32) -> Option<u64> {
+    if column >= grid.columns || row >= grid.rows { return .None }
+    let at = grid.rows.to_u64() * column.to_u64() + row.to_u64()
+    if at < grid.cells.len() { .Some(at) } else { .None }
+}
+fn cell_at(grid: record.tables.base.TemplateGrid, column: u32, row: u32) -> Option<Unit> {
+    let own = grid.cells[place_in(grid, column, row)?]
+    if own.occupied && own.token != 0 { .Some(Unit { token: own.token, local: own.local }) } else { .None }
+}
+fn count_in(grid: record.tables.base.TemplateGrid, column: u32) -> u32 {
+    let count: u32 = 0
+    for row in 0..grid.rows { if cell_at(grid, column, row) is .Some(_) { count += 1 } }
+    count
+}
+priv const FREE: record.tables.base.TemplateCell = record.tables.base.TemplateCell { token: 0, local: 0, occupied: false }
+/// Taking a unit out moves those below it up.
+priv fn change_grid(mut grid: record.tables.base.TemplateGrid, column: u32, row: u32, unit: Option<Unit>) {
+    let .Some(at) = place_in(grid, column, row) else { return }
+    if unit is .Some(own) {
+        grid.cells[at] = record.tables.base.TemplateCell { token: own.token, local: own.local, occupied: true }
+        return
+    }
+    let end = place_in(grid, column, grid.rows - 1) ?? grid.cells.len() - 1
+    for place in at..end { grid.cells[place] = grid.cells[place + 1] }
+    grid.cells[end] = FREE
+}
+/// False for a square of a grid that no template has.
+fn change_layout(mut layout: record.tables.base.TemplateLayout, slot: Slot, unit: Option<Unit>) -> bool {
+    let (column, row) = (slot.column.to_u32(), slot.row.to_u32())
+    if slot.kind == LINE { change_grid(mut layout.regiments, column, row, unit) } else if slot.kind == SUPPORT { change_grid(mut layout.support, column, row, unit) } else if slot.kind == REGIMENTAL { change_grid(mut layout.regimental_support, column, row, unit) } else { return false }
+    true
+}
+
+/// Battalions of a column that are of another group than its first one become that one, and at headquarters all that are another unit.
+fn even_out(mut grid: record.tables.base.TemplateGrid, is_hq: bool, group_of: (Unit) -> Option<u32>) {
+    for column in 0..grid.columns {
+        let .Some(first) = cell_at(grid, column, 0) else { continue }
+        let kept = group_of(first)
+        for row in 1..std.num.max(grid.rows, 1) {
+            let .Some(other) = cell_at(grid, column, row) else { continue }
+            let theirs = group_of(other)
+            let is_regrouped = kept is .Some(_) && theirs is .Some(_) && kept != theirs
+            if is_regrouped || is_hq && other != first { change_grid(mut grid, column, row, .Some(first)) }
+        }
+    }
+}
+
+/// What a click copies into a free square of the battalions: the unit above it, or the first one of the column to the left.
+fn copied_into(layout: record.tables.base.TemplateLayout, slot: Slot) -> Option<Unit> {
+    if slot.kind != LINE { return .None }
+    if slot.row > 0 { return cell_at(layout.regiments, slot.column.to_u32(), slot.row.to_u32() - 1) }
+    if slot.column == 0 { .None } else { cell_at(layout.regiments, slot.column.to_u32() - 1, 0) }
+}
+
+@derive(Copy, Eq)
+enum State { Filled, Addable, Locked, Blocked, Empty, Unknown }
+
+/// What this country may put where.
+@derive(Eq)
+struct Limits {
+    can_edit: bool
+    is_hq: bool
+    /// How many rows of battalions are open: at least, and at most.
+    brigade_rows: [u32; 2]
+    /// How many battalions a column needs for each row of regimental support. None: not known.
+    regimental: Option<Vec<u32>>
+}
+
+priv fn state_with(grid: record.tables.base.TemplateGrid, is_line: bool, column: u32, row: u32, limit: u32, limits: Limits) -> State {
+    let beyond: State = if limits.is_hq { .Locked } else { .Empty }
+    let counted = count_in(grid, column)
+    if is_line && counted < 1 && column != 0 && count_in(grid, column - 1) < 1 { return if row != 0 { beyond } else if limit == 0 { .Blocked } else { .Locked } }
+    if row < counted { return .Filled }
+    if row == counted { return if row == limit { .Blocked } else if limits.can_edit { .Addable } else { .Locked } }
+    if limits.can_edit && row == counted + 1 { return if limit <= row { .Blocked } else { .Locked } }
+    beyond
+}
+fn state_of(layout: record.tables.base.TemplateLayout, kind: u8, column: u32, row: u32, limits: Limits) -> State {
+    let .Some(grid) = grid_of(layout, kind) else { return .Unknown }
+    if place_in(grid, column, row) is .None { return .Unknown }
+    if kind == LINE && !limits.is_hq {
+        let least = state_with(grid, true, column, row, limits.brigade_rows[0], limits)
+        return if least == state_with(grid, true, column, row, limits.brigade_rows[1], limits) { least } else { .Unknown }
+    }
+    if kind != REGIMENTAL { return state_with(grid, kind == LINE, column, row, grid.rows, limits) }
+    if limits.regimental is .Some(needed) { state_with(grid, false, column, row, regimental_rows(needed, count_in(layout.regiments, column)), limits) } else { .Unknown }
+}
+fn regimental_rows(needed: [u32], battalions: u32) -> u32 {
+    let rows: u32 = 0
+    for own in needed { if own <= battalions { rows += 1 } }
+    rows
+}
+/// Takes regimental support out that its column no longer allows: companies that `keeps` refuses, and rows that are closed for want of battalions.
+fn settle(mut layout: record.tables.base.TemplateLayout, needed: Option<Vec<u32>>, keeps: (record.tables.base.TemplateLayout, Unit, u32) -> bool) {
+    let dropped: Vec<(u32, u32)> = []
+    let (columns, rows) = (layout.regimental_support.columns, layout.regimental_support.rows)
+    for across in 0..columns {
+        let column = columns - 1 - across
+        for down in 0..rows {
+            let row = rows - 1 - down
+            if cell_at(layout.regimental_support, column, row) is .Some(own) && !keeps(layout, own, column) { dropped.push((column, row)) }
+        }
+    }
+    for (column, row) in dropped { change_grid(mut layout.regimental_support, column, row, .None) }
+    let .Some(all) = needed else { return }
+    for column in 0..columns {
+        let battalions = count_in(layout.regiments, column)
+        if battalions == 0 { continue }
+        for row in regimental_rows(all, battalions)..std.num.max(rows, regimental_rows(all, battalions)) { if place_in(layout.regimental_support, column, row) is .Some(at) { layout.regimental_support.cells[at] = FREE } }
+    }
+}
+/// How many rows are open when the country's own number is not known: no fewer than the template has already.
+fn guessed_rows(recorded: record.tables.base.TemplateLayout, least: u32, most: u32) -> [u32; 2] {
+    let deepest: u32 = 0
+    for column in 0..recorded.regiments.columns { deepest = std.num.max(deepest, count_in(recorded.regiments, column)) }
+    [std.num.min(std.num.max(least, deepest), most), most]
+}

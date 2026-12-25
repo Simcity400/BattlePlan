@@ -1,0 +1,256 @@
+/// How a window stands from hour to hour, what is said of its elements, and how the keyboard goes through the controls. Nothing here is laid out or read.
+namespace map.windows.land_combat.host
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+
+test "what is said of elements goes by their paths, and a change leaves the rest" {
+    let values = Values.new()
+    for path in ["b", "a/c", "a"] { values.set_text(path, "text of $path") }
+    values.hide("a")
+    values.set_frame("a", 3)
+    values.set_hover("b", .Some(" one \n"), .Some("\t"))
+    let seen: Vec<str> = []
+    values.each { path, own => seen.push("$path ${own.hidden} ${own.text ?? "-"}") }
+    assert seen == ["a true text of a", "a/c false text of a/c", "b false text of b"]
+    let .Some(hovered) = values.get("b") else { fail refused("b is gone") }
+    assert hovered.tooltip == .Some("one") && hovered.tooltip_description is .None && hovered.hover_owned
+    assert values.get("c") is .None && !values.is_empty()
+    values.put("a", Widget { text: .Some("new") })
+    let .Some(new) = values.get("a") else { fail refused("a is gone") }
+    assert new.text == .Some("new") && !new.hidden && new.frame is .None
+}
+
+test "a refusal hides its element and is counted, and the window has a title in plain words" {
+    let out = Bindings.new()
+    out.bind("x/window_title", .Text(.Ok("\u{11}G Battle \u{11}!")))
+    out.bind("flag", .Flag(.Err(refused("no flag"))))
+    out.bind_hover("flag", .Ok("Spain"), .Err(refused("no flag")))
+    out.bind("bar", .Fill(.Ok(0.5)))
+    assert out.refused().entries_cloned() == [("no flag", 2u64)] && out.title() == .Some("Battle")
+    let .Some(flag) = out.values.get("flag") else { fail refused("no element") }
+    assert flag.hidden && flag.flag is .None && flag.tooltip == .Some("Spain") && flag.hover_owned
+    // The name of a state comes before a title, unless it has no words.
+    out.values.set_text("state_name", " ")
+    assert out.title() == .Some("Battle")
+    out.values.set_text("state_name", "Corsica")
+    assert out.title() == .Some("Corsica")
+    out.withhold(["bar", "x/window_title"], "gone")
+    let .Some(bar) = out.values.get("bar") else { fail refused("no element") }
+    assert bar.hidden && bar.fill is .None && out.refused().get_cloned("gone") == .Some(1)
+}
+
+test "open panes lie above one another in the order in which they were opened or raised" {
+    let stack = Stack.new()
+    stack.settle({ _ => true })
+    assert stack.order().to_vec() == [Pane.Window, Pane.Modes, Pane.Find]
+    stack.raise(.Window)
+    assert stack.top() == .Some(.Window) && stack.above(.Window, .Some(.Modes)) && !stack.above(.Modes, .Some(.Window)) && stack.above(.Modes, .None)
+    stack.settle({ pane => pane != .Find })
+    assert stack.order().to_vec() == [Pane.Modes, Pane.Window] && !stack.above(.Find, .None) && stack.above(.Modes, .Some(.Find))
+}
+
+priv fn placed(key: str, group: FocusGroup, rank: u64, x: f32, y: f32) -> PlacedStop { PlacedStop { key: key.clone(), rect: [x, y, 10.0, 10.0], group, rank, name: key.clone() } }
+priv fn control(key: str) -> Option<FocusTarget> { .Some(.Control(key.clone())) }
+priv fn keys(stops: [Stop]) -> str { std.text.join([match stop.target { .Control(key) => key.clone(), .Window(key) => "w:$key" } for stop in stops], " ") }
+/// Two modes, the button of the search, an option in the next line, a control that lies under another, and the open window with two controls.
+priv fn sample_stops(finds: bool) -> Vec<Stop> {
+    let find = placed("find", .FindButton, 0, 50.0, 0.0)
+    find.opens = .Some(.Find)
+    let hidden = placed("under", .Options, 0, 90.0, 0.0)
+    hidden.is_covered = true
+    let entry = placed("entry", .Entries, 0, 5.0, 50.0)
+    entry.pane = .Some(.Modes)
+    let all: Vec<PlacedStop> = [placed("m2", .Modes, 2, 0.0, 3.0), placed("m1", .Modes, 1, 20.0, 0.0), find, hidden, placed("option", .Options, 0, 0.0, 100.0), entry]
+    if finds {
+        let field = placed("field", .Field, 0, 60.0, 60.0)
+        field.pane = .Some(.Find)
+        all.push(field)
+    }
+    let stack = Stack.new()
+    stack.settle({ _ => true })
+    stack.raise(.Window)
+    let window = [WindowTarget { key: CLOSE, path: "", rect: [200.0, 0.0, 5.0, 5.0], name: "Close" }, WindowTarget { key: "tactics", path: "", rect: [200.0, 50.0, 5.0, 5.0], name: "Tactics" }]
+    focus_order(all, window, stack)
+}
+
+test "Tab goes from group to group as one reads, then through the panes from the topmost down" {
+    let stops = sample_stops(false)
+    assert keys(stops) == "m1 m2 find option w:close w:tactics entry"
+    assert stops[4].shortcut == .Some("Escape") && stops[4].pane == .Some(.Window)
+    let focus = Focus.new()
+    assert !focus.key(stops, .Next).is_taken && focus.key(stops, .Tab).is_taken && focus.focused() == control("m1")
+    let _ = focus.key(stops, .Next)
+    let _ = focus.key(stops, .Next)
+    assert focus.focused() == control("m2")
+    let _ = focus.key(stops, .Tab)
+    assert focus.focused() == control("find")
+    // Back to the first of the group before.
+    let _ = focus.key(stops, .BackTab)
+    assert focus.focused() == control("m1") && focus.key(stops, .BackTab).is_taken && focus.focused() is .None
+    focus.enter(stops, true)
+    assert focus.focused() == control("entry") && !focus.key(stops, .Tab).is_taken && focus.focused() is .None
+}
+
+test "the keyboard follows into a pane that opens and goes back where it was opened" {
+    let (closed, open) = (sample_stops(false), sample_stops(true))
+    let focus = Focus.new()
+    focus.set(control("find"))
+    // The button has nothing for the second button.
+    assert focus.key(closed, .Secondary).act is .None
+    assert focus.key(closed, .Activate) == FocusAnswer { is_taken: true, act: .Some(.Press { target: .Control("find"), secondary: false }) }
+    focus.settle(closed)
+    assert focus.focused() == control("find")
+    focus.settle(open)
+    assert focus.focused() == control("field")
+    assert focus.key(open, .Escape) == FocusAnswer { is_taken: true, act: .Some(.Close(.Find)) } && focus.focused() == control("find")
+    focus.set(control("field"))
+    focus.settle(closed)
+    assert focus.focused() == control("find")
+}
+
+test "where a press, the wheel and the pointer find what of a window" {
+    let drawn = Drawn.new()
+    drawn.rect = [0.0, 0.0, 100.0, 100.0]
+    drawn.areas = [[100.0, 0.0, 20.0, 20.0]]
+    drawn.close = .Some([90.0, 0.0, 10.0, 10.0])
+    drawn.tactics_rect = .Some([80.0, 0.0, 40.0, 100.0])
+    drawn.lists = [ScrollArea { rect: [0.0, 0.0, 100.0, 100.0], target: ScrollTarget { path: "list" } }, ScrollArea { rect: [80.0, 0.0, 40.0, 100.0], target: ScrollTarget { popup: true, path: "tactics" } }]
+    drawn.scroll_buttons = [ScrollButton { rect: [50.0, 50.0, 5.0, 5.0], target: ScrollTarget { path: "list" }, direction: 1 }, ScrollButton { rect: [50.0, 20.0, 5.0, 5.0], target: ScrollTarget { path: "list" }, direction: -1 }]
+    drawn.air_controls = [AirControl { path: "a/enemy", action: .Enemy(true), rect: [10.0, 20.0, 5.0, 5.0] }]
+    drawn.add_hovers([HoverArea { rect: [0.0, 0.0, 50.0, 50.0] }, HoverArea { rect: [0.0, 0.0, 10.0, 10.0] }])
+    // The list of tactics lies over the button that closes the window.
+    assert !drawn.closes([95.0, 5.0]) && drawn.contains([110.0, 5.0]) && !drawn.contains([130.0, 5.0])
+    let (below, above) = (drawn.list_at([10.0, 10.0]), drawn.list_at([95.0, 10.0]))
+    assert below is .Some(list) && list.path == "list" && above is .Some(popup) && popup.path == "tactics"
+    assert drawn.hover_at([5.0, 5.0]) == .Some(1) && drawn.hover_at([20.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) is .None
+    // The hovers of another window take the place of those that it laid there before.
+    drawn.own_hovers = 1
+    for _ in 0..3 { drawn.add_hovers([HoverArea { rect: [60.0, 60.0, 5.0, 5.0] }]) }
+    assert drawn.hovers.len() == 2 && drawn.hover_at([5.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) == .Some(1)
+    let names: Vec<str> = [target.key.clone() for target in drawn.targets()]
+    assert names == ["close", "air:a/enemy", "scroll:false:list:true:-1", "scroll:false:list:true:1"]
+    assert drawn.missing() == .Some("the window drew no quads") && drawn.footprint().contains([110.0, 90.0]) && !drawn.footprint().contains([110.0, 101.0])
+}
+
+test "a window is fitted to the screen and moves aside for the place that opened it" {
+    assert into_view([-5, 10], [50, 50], [100, 100]) == [5, 0] && into_view([80, 10], [50, 50], [100, 100]) == [-30, 0] && into_view([7, 0], [200, 50], [100, 100]) == [-7, 0]
+    assert clear_of([100, 100, 50, 50], [400, 400], [120, 120]) == 36 && clear_of([100, 100, 50, 50], [160, 400], [120, 120]) == -46 && clear_of([100, 100, 50, 50], [400, 400], [10, 120]) == 0
+    let text = TextScale {}
+    assert text.fitted([100, 50], [200, 200]) == .Some(1.0) && text.fitted([1000, 10], [300, 300]) is .None
+    let .Some(smaller) = text.fitted([400, 100], [300, 300]) else { fail refused("it fits") }
+    assert smaller > 0.747f32 && smaller < 0.748f32
+}
+
+priv fn titled(title: str, units: [u64]) -> Bindings {
+    let out = Bindings.new()
+    out.values.set_text("window_title", title)
+    for unit in units { out.entries[0].push(DivisionEntry { unit, values: Values.new() }) }
+    out
+}
+priv fn shown(title: str, units: [u64]) -> WindowRead { .Show { is_shown: true, bindings: Box.new(titled(title, units)) } }
+priv fn read_for(ask: WindowAsk, hour: i32, until: i32, move read: WindowRead) -> WindowHour {
+    WindowHour { ask: ask.clone(), at: record.file.RunHour { run: 0, hour }, seek: 1, held: record.hour.Held { from: hour, until }, read, viewer: 3 }
+}
+priv fn on_screen(hour: i32) -> Option<OnScreen> { .Some(OnScreen { at: record.file.RunHour { run: 0, hour }, seek: 1 }) }
+priv fn asked(mut window: CombatWindow) -> WindowAsk fails { content.Refused } { window.ask(.Recorded, true, false) ?? fail refused("nothing is open") }
+
+test "an hour stands for all in which nothing changed, and is replaced when it is read again" {
+    let window = CombatWindow.new()
+    assert window.ask(.Recorded, true, false) is .None && window.show(on_screen(5)) == .Closed && window.not_shown() == .Some("the window is closed")
+    window.open(.Land(7), .None)
+    let ask = asked(mut window)?
+    assert window.show(on_screen(5)) == .Loading && window.is_loading() && window.not_shown() is .None
+    window.offer(read_for(ask, 8, 9, shown("Later", [1, 2])))
+    window.offer(read_for(ask, 5, 8, shown("First", [2, 1])))
+    assert window.show(on_screen(5)) == .Fresh && window.title() == .Some("First") && window.show(on_screen(7)) == .Kept && !window.is_loading()
+    // The divisions are the same ones, so they keep their places.
+    assert window.show(on_screen(8)) == .Fresh && window.title() == .Some("Later") && window.filled[0].bindings.entries[0][0].unit == 2
+    window.offer(read_for(ask, 8, 9, shown("Again", [3])))
+    assert window.show(on_screen(8)) == .Fresh && window.title() == .Some("Again") && window.show(on_screen(8)) == .Kept
+    // After a jump nothing that was read before it counts.
+    assert window.show(.Some(OnScreen { at: record.file.RunHour { run: 0, hour: 8 }, seek: 2 })) == .Loading && window.show(on_screen(9)) == .Loading
+}
+
+test "a window that was read before all pictures were there is read once more when they are" {
+    let window = CombatWindow.new()
+    window.open(.State(3), .None)
+    let ask = asked(mut window)?
+    let (few, all) = (StillStamp { parts: 2, art: 1 }, StillStamp { parts: 2, art: 4 })
+    let now = OnScreen { at: record.file.RunHour { run: 0, hour: 5 }, seek: 1 }
+    assert window.lacks(now, few)
+    let early = read_for(ask, 5, 9, shown("Early", []))
+    early.still = few
+    window.offer(early)
+    assert !window.lacks(now, few) && window.show(.Some(now)) == .Fresh && !window.lacks(now, few) && window.lacks(now, all)
+    let late = read_for(ask, 5, 9, shown("Late", []))
+    late.still = all
+    window.offer(late)
+    // The first one stands for hour 6 too, but the second has the pictures.
+    assert !window.lacks(now, all) && window.show(on_screen(6)) == .Fresh && window.title() == .Some("Late") && window.show(on_screen(7)) == .Kept
+    // Parts that arrive count before pictures: with a new part these are counted from the start.
+    assert all.is_behind(StillStamp { parts: 3, art: 0 }) && !StillStamp { parts: 3, art: 0 }.is_behind(all) && !all.is_behind(all)
+}
+
+test "a land battle that the country is not told of is read and not shown" {
+    let window = CombatWindow.new()
+    window.open(.Land(7), .None)
+    let ask = asked(mut window)?
+    let own = titled("Hidden", [])
+    own.warnings.push("a line")
+    own.refuse("no flag")
+    own.refuse("no flag")
+    window.offer(read_for(ask, 4, 5, .Show { is_shown: false, bindings: Box.new(own) }))
+    assert window.show(on_screen(4)) == .Fresh && window.is_open()
+    assert window.not_shown() == .Some("at hour 4, Land(7): the viewing country is not engaged in it, so the window is not shown")
+    assert window.warnings(["art"]) == ["a line", "no flag (2 times)", "art"]
+}
+
+test "a battle at sea closes, or keeps what it showed while nobody knows" {
+    let window = CombatWindow.new()
+    window.open(.Naval(9), .None)
+    let first = asked(mut window)?
+    window.offer(read_for(first, 5, 6, .Hold { battle: 9, undecided: .None }))
+    assert window.show(on_screen(5)) == .Closed && !window.is_open() && window.not_shown() == .Some("at hour 5, Naval(9): never engaged for the viewing country, so the window does not open")
+
+    window.open(.Naval(9), .None)
+    let ask = asked(mut window)?
+    assert ask != first
+    window.offer(read_for(ask, 5, 6, shown("At sea", [])))
+    window.offer(read_for(ask, 6, 7, .Hold { battle: 9, undecided: .Some("it is absent") }))
+    assert window.show(on_screen(5)) == .Fresh && window.show(on_screen(6)) == .Fresh && window.title() == .Some("At sea")
+    assert window.not_shown() == .Some("Naval combat 9: at hour 6 it is absent; the window keeps the contents it last refreshed while engaged, at hour 5.")
+    window.offer(read_for(ask, 7, 8, .Close))
+    assert window.show(on_screen(7)) == .Closed && window.not_shown() == .Some("at hour 7, Naval(9): the viewing country is not engaged in it, so the window closes")
+}
+
+test "an hour that cannot be read says so, and the window of an air region opens where the last one stood" {
+    let window = CombatWindow.new()
+    window.open(.AirRegion(4), .None)
+    window.shift([10.0, 20.0])
+    let ask = asked(mut window)?
+    let read = read_for(ask, 1, 2, .Refused("the file is damaged"))
+    read.air = .Some(AirRead { mission_groups: .Ok([1, 2, 4]), enemy: .Some(true) })
+    window.offer(read)
+    assert window.show(on_screen(1)) == .Fresh && window.not_shown() == .Some("the file is damaged") && window.warnings([]) == ["the file is damaged"]
+    // What the hour said to the menu does not make another ask of it.
+    assert window.air.enemy && !window.air.initial_side && asked(mut window)? == ask
+    window.configure_air(true, 1, 7)
+    assert asked(mut window)? != ask
+    window.open(.State(3), .None)
+    assert window.offset == [0.0, 0.0]
+    window.open(.AirRegion(5), .None)
+    assert window.offset == [10.0, 20.0] && window.air.details && window.air.initial_side
+}
+
+test "which side the country stands on, and the flags of countries that somebody knows" {
+    let links = record.derive.Links.of([(1, 10), (2, 20), (3, 20)])
+    assert viewing_side([1, 3], "attacker", links, 20)? == 0 && viewing_side([1], "attacker", links, 20)? == 1 && viewing_side([9, 2], "attacker", links, 20)? == 0
+    let told = try viewing_side([1, 9], "attacker", links, 20)
+    assert told is .Err(why) && why.why == "the viewing country's combat side is unavailable: attacker primary country 9 has no CountryLinks row"
+    let flags = FlagKeys { keys: [(1, .Ok("GER_fascism")), (2, .Err("no art"))], incomplete: .None, unavailable: .None }
+    assert flags.key(1)? == "GER_fascism" && flags.first([7, 2, 1]) == .Some(.Err("no art")) && flags.first([7]) is .None
+    let (known, unknown) = (try flags.key(2), try flags.key(7))
+    assert known is .Err(why) && why.why == "no art" && unknown is .Err(other) && other.why.starts_with("no combat flag resolves for country 7")
+    flags.incomplete = .Some("rows are missing")
+    assert flags.first([7]) == .Some(.Err("rows are missing"))
+}

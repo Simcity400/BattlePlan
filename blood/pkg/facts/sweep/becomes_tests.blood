@@ -20,6 +20,12 @@ fn Past.becomes(mut past: Past, hour: i32, first: i32, tables: [facts.kit.TableA
     past.settle()
 }
 fn Past.starting(tables: [facts.kit.TableAt]) -> Past { Past.new(tables.to_vec()) }
+/// The same for one sweep: as in a recording, a row that it did not name stops the test.
+fn Past.starting_for<S: Sweep>(sweep: S, tables: [facts.kit.TableAt]) -> Past {
+    let past = Past.starting(tables)
+    past.look_only_at(sweep.only())
+    past
+}
 priv fn cell_change(plane: record.file.Plane, row: u64, hour: i32) -> Change {
     let state = plane.state(row)
     Change { hour, row: row.to_u32(), state, number: if state.carries() { plane.numbers[row] } else { 0 } }

@@ -1,0 +1,202 @@
+/// The examples of the host's signatures, as whoever stands on it writes them. They are never run, because a host needs the game and a card:
+/// the compiler looks into a signature only once somebody calls it. Read them as the way each kind of window is written.
+namespace map.windows.host
+
+/// Uses a value up that nobody made. It never comes back, as nobody ever comes here.
+priv fn swallow<T: ?Discard>(move own: T) { swallow<T>(move own) }
+
+test "every signature of the host can be called as its example says" {
+    if std.u64.black_box(0) == 1 {
+        provide { std.sys.Host, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, lua.Native, shade.Loader, wgpu.Calls, wgpu.Memory, sys.process.Native, std.Unsafe } { provide { shade.Com } {
+            every_example()
+        } }
+    }
+}
+
+struct Bad { why: str }
+/// An answer that an example would look at. No `assert`: that is a way out on which hosts and panels would have to be closed.
+priv fn look_at(_answer: bool) {}
+priv fn every_example() needs { map.world.Loading, sys.maths.C64 } {
+    let card: wgpu.Card = sys.missing()
+    let passes: shade.Passes = sys.missing()
+    let made = try opened(mut card, sys.missing())
+    match move made {
+        .Ok(host) => {
+            let done = try with_host(host, mut card, passes)
+            look_at(done is .Ok(_))
+            host.close()
+        }
+        .Err(_) => ()
+    }
+    swallow(move card)
+    swallow(move passes)
+}
+priv fn with_host(host: Host, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
+    let texts: content.texts.localisation.Localisation = sys.missing()
+    let art = host.window_art(.None, 1.0)
+    let given = host.given(texts, art)
+    let refusal = RefusalWindow.new()
+    let _ = refusal.show(given, "Event", no_window("EventWindow").why(), WindowView {}) catch { why => fail Bad { why: why.why() } }
+    let form = Form.new()
+    designer(mut form, given)
+    sea_window(mut form, given, sys.missing(), sys.missing(), sys.missing())
+    on_the_card(host, given, mut form, mut card, passes)?
+}
+
+/// A7 or A5: the host of a campaign, and what windows ask for later.
+priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.Loading } fails { Bad } {
+    let uploads = map.base.Uploads.new(card)
+    let host = Host.open(given, card, mut uploads) catch { _ => {
+        uploads.discard()
+        fail Bad { why: "no interface" }
+    } }
+    let portrait: content.image.Texture = sys.missing()
+    let still: Option<Still> = try host.hold(card, mut uploads, portrait)
+    let named: Vec<(str, content.image.Rgba)> = []
+    let flags: Option<NamedFlags> = try host.name_flags(card, mut uploads, named)
+    let sent = try uploads.send(mut card)
+    look_at(sent is .Ok(_))
+    if still is .Some(own) { host.keep_only([own]) }
+    if move flags is .Some(own) {
+        let named_art = host.window_art(.Some(own), 1.0)
+        look_at(host.given(given.texts, named_art).pictures.flags is .Some(_))
+        own.release(mut host)
+    }
+    let form = Form.new()
+    let arrival = host.read(given, card, form.take_wanted()) catch { _ => {
+        host.close()
+        fail Bad { why: "not read" }
+    } }
+    let came: Option<()> = try host.arrive(move arrival, mut card)
+    look_at(came is .Some(_))
+    look_at(host.bytes() > 0 && host.rules is .Ok(_) && host.warnings.is_empty())
+    host
+}
+
+/// N2 and N3: a designer with its buttons, a menu over it, lists, pages, and what is missing.
+priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    let view_ = WindowView { scale: 1.5, scroll: [("stats/list", 40.0)], sub_view: .Some("designer:edit"), is_draft: true }
+    form.begin(given, "countryequipmentdesignerview", view_)
+    form.text(given, "title", "Destroyer")
+    form.icon(given, "icon", .Some(.File("gfx/interface/x.dds")))
+    form.sprite(given, "role", form.first_sprite(given, ["GFX_role_7", "GFX_role_unknown"]) ?? "GFX_role_unknown")
+    form.frame("role", 3)
+    form.hide("old_button")
+    form.hide_all(["unused", "more"])
+    form.change("ok_button") { mut own => own.enabled = .Some(false) }
+    form.move_to("panel", [0, 40])
+    form.resize(given, "panel", [300, form.text_height(given, "panel/text", "words") ?? 20])
+    form.hover("title", Hover { title: "Destroyer", body: .Some("Hull"), missing: ["Not recorded: its year"] })
+    form.press("next", Press { act: .Show("page:2"), modified: [(Modifiers { shift: true }, .Show("page:3"))] })
+    form.preview("next", "page:2")
+    form.label("next", "Next Page")
+    form.closes("close_button")
+    let buttons = DesignButtons { is_draft: true, is_edited: false, is_choosing: false }
+    buttons.write(mut form)
+    form.lay(given)
+    buttons.name_field(mut form, "design_name", "Destroyer")
+    form.cover("module_picker")
+
+    let count: u64 = 500
+    let size = form.size_of(given, "stat_item") ?? [100, 20]
+    let seen = form.list(given, "stats/list", .Uniform { size, count })
+    let asks: Vec<RowAsk> = [RowAsk { name: "stat:${one.0}", of: .Window("stat_item"), place: .At(one.1) } for one in seen]
+    form.rows(given, "stats/list", asks) { at, mut row =>
+        row.text(given, "name", "stat ${seen[at].0}")
+        row.placeholder("icon", .None, "Armour", "GFX_armour", "not installed")
+    }
+    form.row(given, "roles", RowAsk { name: "roles", of: .DropDown("roles"), place: .At([0, 30]), fits_holder: true, is_over: true }) { mut menu =>
+        let first = menu.steps("entries", [0.0, 0.0, 200.0, 300.0], 12, 6)
+        menu.row(given, "entries", RowAsk { name: "role", of: .Window("role_entry"), place: .Slot([0, first.to_i32()]) }) { mut row => row.text(given, "name", "Raider") }
+    }
+    form.overlap("traits", 5)
+    form.add_region(Region { path: "stats", rect: form.rect("stats") ?? [0.0, 0.0, 1.0, 1.0], lets_through: true })
+    form.say("title", "Design", .Ok("Destroyer"))
+    form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")), is_edited: true })
+    form.warn("a line")
+    form.wait()
+    if form.element("title") is .None || form.scrolled("stats/list") < 0.0 || !form.absent().is_empty() { form.fail_with(.Failed("no title")) }
+}
+
+/// NS10: the sea window, whose rows are as large as their ships, with flags that light up and tooltips beside it.
+priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, portrait: Still, small: Still, flag: LitStill) needs { sys.maths.C, sys.maths.C64 } {
+    form.begin(given, "navalcombatview", WindowView {})
+    form.still("header_container/leader_defender", portrait)
+    form.lights("header_container/disengage")
+    form.lay(given)
+    form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+    form.tells_beside("battle_window")
+    form.lit_picture("header_container/flag_attacker", flag, .Some(Hover { title: "Germany" }))
+    let grid = "battle_window/top_wnd/left_wnd/grid_screen"
+    let asks: Vec<RowAsk> = [RowAsk { name: "ships:7", of: .Window("navalcombat_ship_entry"), place: .Later }]
+    let sizes: Vec<[i32; 2]> = [[0, 0]]
+    form.rows(given, grid, asks) { at, mut row =>
+        row.sprite(given, "icon", "GFX_navalcombat_ship_icon_destroyer")
+        row.hover("icon", Hover { title: "Z1", later: .Some("Torpedoes"), is_beside: true })
+        row.within(given) { window, mut instance, mut walk =>
+            let icon = window.named_path("icon") ?? window.root()
+            let drawn = try instance.drawable_extent(given, window, icon, mut walk)
+            if drawn is .Ok(.Some(size)) { sizes[at] = size }
+        }
+        row.picture(.Some([2.0, 3.0, 10.0, 7.0]), small)
+    }
+    let rectangles: Vec<([i32; 2], [i32; 2])> = [([0, 0], sizes[0])]
+    if form.holder(grid) is .Some(holder) && holder.content[0] > 0 { form.place_rows(grid, rectangles) }
+}
+
+/// A5 and NS10: a finished window under the pointer and on the card, with its tooltip on a panel of its own.
+priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut form: Form, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
+    let art = given.pictures.art
+    let panel = Panel.open(card, passes, art, .Rgba8Unorm) catch { _ => fail Bad { why: "no panel" } }
+    let tips = Panel.open(card, passes, art, .Rgba8Unorm) catch { _ => {
+        panel.close()
+        fail Bad { why: "no panel" }
+    } }
+    let finished = try form.finish(given)
+    if finished is .Ok(.New) {
+        panel.show(form)
+    }
+    let pointing = Pointing.new()
+    let now: u64 = 5
+    if form.composition() is .Some(shown) {
+        let pointer = PointerNow { at: .Some([10.0, 12.0]), is_down: false, focused: shown.region_of("title"), origin: [100.0, 100.0], screen: [1920.0, 1080.0], now }
+        if pointing.step(host, given, shown, pointer) { panel.light(pointing.light(now)) }
+        let over = pointing.over()
+        let hit: Option<u64> = if over is .Some(_) { over } else { shown.region_at(art, [10.0, 12.0], true) }
+        if hit is .Some(at) {
+            let own: view Region = shown.regions[at]
+            if own.press is .Some(press) { look_at(Act.of(press.with(Modifiers {}).text()) != .Close) }
+            if own.hover is .Some(hover) { look_at(hover.line() is .Some(_)) }
+        }
+    }
+    if pointing.tip() is .Some(tip) {
+        let laid = try tips.show_tip(tip, given)
+        look_at(laid is .Ok(_) && pointing.tip_at()[0] >= 0.0)
+    }
+    let walk = map.gui.files.Walk.new()
+    let alone = try host.tip(given, "words", mut walk)
+    if alone is .Ok(tip) { look_at(tip.place(map.gui.sprites.TooltipPosition { point: [5.0, 5.0] }, [1920.0, 1080.0], host.rules)[0] >= 0.0) }
+    look_at(pointing.tip_refusal() is .None && pointing.next_change(now) is .None && !pointing.waits())
+
+    let ring = wgpu.Ring.new()
+    let pieces: Vec<wgpu.Piece> = Vec.new_linear<wgpu.Piece>()
+    let encoder = card.encoder()
+    panel.follow(card, passes, art)
+    let filled: Option<()> = try panel.fill(card, passes, given, 1.5)
+    look_at(filled is .Some(_))
+    if !panel.is_sent() {
+        let written = try panel.write(card, mut ring, mut pieces, mut encoder)
+        look_at(written is .Ok(_))
+    }
+    panel.draw_ahead(mut encoder)
+    let target: wgpu.TextureView = sys.missing()
+    let pass = encoder.render("window", [wgpu.ColorAttachment { view: target }], .None)
+    panel.paint(mut pass, map.gui.sprites.Placed { origin: [100, 100], size: panel.pixels(), clip: [0, 0, 1920, 1080], target: [1920, 1080] })
+    pass.end()
+    panel.lost()
+    panel.close()
+    tips.close()
+    swallow(move ring)
+    swallow(move pieces)
+    swallow(move encoder)
+}

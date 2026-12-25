@@ -144,7 +144,6 @@ pub fn RaidIcons.build(mut out: RaidIcons, given: map.layers.run.LayerGiven) nee
         if offers is .Some(made) { out.put_offers(raids, made) }
     }
     out.put_arrows(given, raids, memory, run, fault, at.hour, mut around)
-    if offers is .Some(_) { around = Stretch { first: at.hour, last: at.hour } }
     given.hour.holds_between(around.first, around.last)
 }
 
@@ -334,7 +333,7 @@ pub fn RaidIcons.figure(made: RaidIcons, at: u64, raids: Raids, heights: map.bas
 @derive(Copy, Eq)
 pub enum RaidQuiet { NoRaids, TooFar, TooNear }
 
-/// None while something is not told yet, and where icons are in reach. `height` is none for a free camera, `reach` the least and the greatest
+/// None where icons are in reach, and without any icon while something is not told yet or missing. `height` is none for a free camera, `reach` the least and the greatest
 /// height at which the raid mode shows icons. Under 10 ns.
 ///
 /// ```blood
@@ -342,8 +341,7 @@ pub enum RaidQuiet { NoRaids, TooFar, TooNear }
 /// if made.quiet(.Some(camera.height), reach) is .Some(quiet) { hint = quiet.words() }
 /// ```
 pub fn RaidIcons.quiet(made: RaidIcons, height: Option<f32>, reach: [f32; 2]) -> Option<RaidQuiet> {
-    if made.waits || !made.reasons.is_empty() || made.lacks_something() { return .None }
-    if made.icons.is_empty() { return .Some(.NoRaids) }
+    if made.icons.is_empty() { return if made.waits || !made.reasons.is_empty() || made.lacks_something() { .None } else { .Some(.NoRaids) } }
     let .Some(own) = height else { return .None }
     if own > reach[1] { return .Some(.TooFar) }
     if own < reach[0] { return .Some(.TooNear) }

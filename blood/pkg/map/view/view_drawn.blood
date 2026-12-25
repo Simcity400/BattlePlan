@@ -50,28 +50,27 @@ priv fn View.asked_mode(view_: View) -> view map.modes.MapMode from { view_ } { 
 
 /// Works out and writes what the ground is drawn with. Whether commands that were finished ahead no longer fit.
 priv fn prepare_ground(given: MapGiven, now: PictureNow, sight: Sight, shape: ViewShape, painting: map.modes.Painting, hour: HourShown, stripes: map.modes.Stripes, rail_alpha: f32, mut passes: PassSet, mut constants: map.base.Constants, mut writes: map.base.Writes, card: wgpu.Card) -> bool needs { ViewWork } fails { wgpu.CardFault } {
-    let parts: view map.world.Parts = given.world.parts
     let graphics = now.shows.graphics
     let changed = false
     let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
-    if !parts.fills.is_empty() {
+    if !given.world.parts.fills.is_empty() {
         // What it answers is about its own commands, which stand in the head of the picture and are never kept.
-        for own in mut passes.fills { let _ = own.prepare(parts.fills[0], painting, hour.fleets.seas, card, mut writes)? }
-        if stripes.any { for own in mut passes.stripes { own.prepare(parts.fills[0], stripes, mut writes) } }
+        for own in mut passes.fills { let _ = own.prepare(given.world.parts.fills[0], painting, hour.fleets.seas, card, mut writes)? }
+        if stripes.any { for own in mut passes.stripes { own.prepare(given.world.parts.fills[0], stripes, mut writes) } }
     }
-    if !parts.snow.is_empty() { for own in mut passes.snow { own.prepare(parts.snow[0], mut writes) } }
-    if !parts.intel.is_empty() { for own in mut passes.fog { own.prepare(parts.intel[0], mut writes) } }
-    if !parts.ground.is_empty() {
-        let ground = map.ground.GroundGiven { ground: parts.ground[0], relief: parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
+    if !given.world.parts.snow.is_empty() { for own in mut passes.snow { own.prepare(given.world.parts.snow[0], mut writes) } }
+    if !given.world.parts.intel.is_empty() { for own in mut passes.fog { own.prepare(given.world.parts.intel[0], mut writes) } }
+    if !given.world.parts.ground.is_empty() {
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief: given.world.parts.relief[0], heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
         for own in mut passes.ground {
             if own.prepare(ground, card, mut constants, mut writes)? { changed = true }
-            if passes.snow.is_empty() || parts.snow.is_empty() { continue }
-            if own.prepare_hatch(passes.snow[0].coverage, parts.snow[0].grid, ground, card, mut constants, mut writes)? { changed = true }
+            if passes.snow.is_empty() || given.world.parts.snow.is_empty() { continue }
+            if own.prepare_hatch(passes.snow[0].coverage, given.world.parts.snow[0].grid, ground, card, mut constants, mut writes)? { changed = true }
         }
     }
     let lines = map.lines.LinesGiven { seen, world_size: shape.world_size(), graphics, interface: now.interface, province_borders: now.shows.mode.province_borders, time: now.times.ambient, rail_alpha }
     if passes.lines.prepare(map.lines.LinesOf.of(given.world), lines, card, mut constants, mut writes)? { changed = true }
-    if graphics.trees && !parts.trees.is_empty() { for own in mut passes.trees { if own.prepare(parts.trees[0], seen, mut constants) { changed = true } } }
+    if graphics.trees && !given.world.parts.trees.is_empty() { for own in mut passes.trees { if own.prepare(given.world.parts.trees[0], seen, mut constants) { changed = true } } }
     changed
 }
 
@@ -90,19 +89,18 @@ priv fn pictures_of(world: map.world.World, passes: PassSet, targets: Targets, l
 
 /// Ties buffers and pictures to the passes of the ground. Whether anything was tied anew.
 priv fn bind_ground(given: MapGiven, now: PictureNow, sight: Sight, pictures: map.ground.ViewPictures, mut passes: PassSet, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
-    let parts: view map.world.Parts = given.world.parts
-    let relief: view map.world.Relief = parts.relief[0]
+    let relief: view map.world.Relief = given.world.parts.relief[0]
     let changed = false
     let seen = map.ground.Seen { camera: sight.camera, size: sight.size, copies: sight.copies, shadows: now.shadows }
-    if !parts.ground.is_empty() {
-        let ground = map.ground.GroundGiven { ground: parts.ground[0], relief, heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
+    if !given.world.parts.ground.is_empty() {
+        let ground = map.ground.GroundGiven { ground: given.world.parts.ground[0], relief, heights: given.world.basis().heights().values, seen, water_clock: now.times.ambient }
         for own in mut passes.ground {
             if own.bind(ground, given.passes, pictures, constants, card)? { changed = true }
             if !passes.snow.is_empty() && own.bind_hatch(ground, pictures, constants, card)? { changed = true }
         }
     }
     if passes.lines.bind(map.lines.LinesOf.of(given.world), relief, pictures, given.passes, constants, card)? { changed = true }
-    if now.shows.graphics.trees && !parts.trees.is_empty() { for own in mut passes.trees { if own.bind(parts.trees[0], relief, seen, given.passes, pictures, constants, card)? { changed = true } } }
+    if now.shows.graphics.trees && !given.world.parts.trees.is_empty() { for own in mut passes.trees { if own.bind(given.world.parts.trees[0], relief, seen, given.passes, pictures, constants, card)? { changed = true } } }
     changed
 }
 
@@ -376,21 +374,20 @@ priv fn View.bind_over(mut view_: View, given: MapGiven, now: PictureNow, key: O
 }
 
 priv fn View.tie_over(mut view_: View, given: MapGiven, now: PictureNow, key: OverKey, card: wgpu.Card) -> bool needs { ViewWork } fails { shade.ShaderFault, wgpu.CardFault } {
-    let parts: view map.world.Parts = given.world.parts
-    let (relief, shaders): (view map.world.Relief, view shade.Passes) = (parts.relief[0], given.passes)
+    let (relief, shaders): (view map.world.Relief, view shade.Passes) = (given.world.parts.relief[0], given.passes)
     let pictures = pictures_of(given.world, view_.passes, view_.targets[0], view_.lamps[0], view_.hour.laid(view_.own.asked[0].mode).any, now.receives)
     let changed = false
     if key.ribbons && view_.passes.bands[0].bind(relief, shaders, pictures, view_.constants, card)? { changed = true }
-    if key.labels && view_.passes.labels[0].bind(parts.sprites[0], shaders, view_.constants, card)? { changed = true }
+    if key.labels && view_.passes.labels[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? { changed = true }
     for kind in 0..3 { if key.signs[kind] && view_.passes.signs[kind][0].bind(relief, shaders, pictures, view_.constants, card)? { changed = true } }
-    if key.arrows { view_.passes.moving[0].bind(parts.arrows[0].moving, relief.picture(.Nothing).view_, shaders, view_.constants, card)? }
-    if key.texts { view_.passes.texts[0].bind(parts.sprites[0], shaders, view_.constants, card)? }
-    if key.smoke { view_.passes.weather[0].bind(parts.weather[0], relief, shaders, pictures, view_.constants, card)? }
+    if key.arrows { view_.passes.moving[0].bind(given.world.parts.arrows[0].moving, relief.picture(.Nothing).view_, shaders, view_.constants, card)? }
+    if key.texts { view_.passes.texts[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? }
+    if key.smoke { view_.passes.weather[0].bind(given.world.parts.weather[0], relief, shaders, pictures, view_.constants, card)? }
     if view_.figures.models.bind(relief, pictures, shaders, view_.constants, card)? { changed = true }
-    if key.names && view_.passes.names[0].bind(parts.sprites[0], shaders, view_.constants, card)? { changed = true }
-    if !parts.finish.is_empty() && !view_.passes.finish.is_empty() {
+    if key.names && view_.passes.names[0].bind(given.world.parts.sprites[0], shaders, view_.constants, card)? { changed = true }
+    if !given.world.parts.finish.is_empty() && !view_.passes.finish.is_empty() {
         view_.passes.finish[0].see(card, view_.targets[0])?
-        view_.passes.finish[0].bind(parts.finish[0], view_.targets[0], shaders, view_.constants, card)?
+        view_.passes.finish[0].bind(given.world.parts.finish[0], view_.targets[0], shaders, view_.constants, card)?
     }
     changed
 }

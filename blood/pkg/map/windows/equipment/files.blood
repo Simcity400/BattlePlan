@@ -1,0 +1,60 @@
+/// What only the designers need of the game's files.
+namespace map.windows.equipment
+
+/// What only the designers need of the files: once for a campaign, beside the pictures. N3 takes its part from here.
+pub struct DesignFiles {
+    /// The icons of the resources.
+    pub resources: Result<content.names.resources.Resources, str>
+    /// The text key of each group of names, by the group's name in small letters.
+    pub division_names: Map<str, str>
+    ship_names: Map<str, str>
+    groups: Result<content.names.equipment.groups.Groups, str>
+    /// For the ships' hovers of each kind of sea, and the divisions' of each kind of ground.
+    pub terrain: Result<content.script.terrain.TerrainDefinitions, str>
+    module_costs: Result<content.names.equipment.design.ModuleXpRules, str>
+    upgrade_costs: Result<content.names.equipment.design.UpgradeXpRules, str>
+    /// Which names of equipment a layer may change that nobody has proven. Empty, or one.
+    withheld: Vec<content.layers.reach.Catalogue>
+}
+/// Never in a frame: some fifty small files, milliseconds (my guess).
+pub fn DesignFiles.read(layers: content.layers.Layers, lent: DesignContent) -> DesignFiles needs { content.Reading } {
+    let resources = try content.names.resources.read(layers)
+    let groups = try content.names.equipment.groups.Groups.load(layers)
+    let terrain = try content.map.terrain.read_definitions(layers)
+    let (module_costs, upgrade_costs): (Result<content.names.equipment.design.ModuleXpRules, str>, Result<content.names.equipment.design.UpgradeXpRules, str>) = match lent.defines {
+        .Err(why) => (.Err(why.to_owned()), .Err(why.to_owned()))
+        .Ok(defines) => (told_failure(try content.names.equipment.design.ModuleXpRules.load(defines)), told_failure(try content.names.equipment.design.UpgradeXpRules.load(defines)))
+    }
+    let reach = content.layers.reach.of(layers)
+    DesignFiles {
+        resources: match move resources { .Ok(own) => .Ok(own.0), .Err(failure) => .Err(failure.why.clone()) }
+        division_names: names_in(layers, "common/units/names_divisions"), ship_names: names_in(layers, "common/units/names_ships")
+        groups: told_failure(move groups), terrain: told_failure(move terrain), module_costs, upgrade_costs
+        withheld: if reach.is_empty() { [] } else { [reach.catalogue(["common/units/equipment"])] }
+    }
+}
+priv fn told_failure<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) } }
+/// The text key that each group of names has. A file that can't be read has none, as in the app.
+priv fn names_in(layers: content.layers.Layers, folder: str) -> Map<str, str> needs { content.Reading } {
+    let out: Map<str, str> = Map.new()
+    let files = layers.directory_files(folder, ".txt") catch { _ => return out }
+    for path in files {
+        let bytes = layers.read(path) catch { _ => continue }
+        let document = content.parser.parse(bytes) catch { _ => continue }
+        for item in document.items {
+            let key = item.key_str() catch { _ => continue }
+            let .Some(fields) = item.value.items() else { continue }
+            for field in fields {
+                if !field.keyword_is("name") { continue }
+                let .Some(raw) = field.value.read_string() else { continue }
+                let read = try std.text.from_utf8_slice(raw)
+                if read is .Ok(text) && !text.is_empty() {
+                    let group = std.text.ascii_lower_str(key)
+                    if !out.contains(group) { out.insert(group, text.clone()) }
+                    break
+                }
+            }
+        }
+    }
+    out
+}

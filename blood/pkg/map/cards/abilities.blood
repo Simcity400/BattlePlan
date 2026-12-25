@@ -84,7 +84,7 @@ priv fn Desk.running_ability(desk: Desk, country: u32, ordinal: u32) -> record.t
     present(told(try desk.frame().find<record.tables.domains.intelligence.ActiveAbilityRow>(record.derive.pair_key(country, ordinal)))?, "ActiveAbilities row $country:$ordinal is absent")?
 }
 priv fn formation_of(leader: record.tables.domains.intelligence.UnitLeaderRow) -> u64 fails { content.Refused } {
-    let read = told(try leader.formation_reference.require("UnitLeaders.formation_reference"))?.to_owned()
+    let read = value_of(leader.formation_reference, "UnitLeaders.formation_reference")?
     present(read, "UnitLeaders.formation_reference was unreadable when recorded")?
 }
 
@@ -110,7 +110,7 @@ priv fn Desk.formation_count(desk: Desk, leader: record.tables.domains.intellige
             continue
         }
         for row in desk.members_of<record.tables.domains.land.OrdersGroupMemberRow>(reference)? {
-            let read = told(try desk.template_icon(desk.division(row.unit)?.template)?.formation_division_count.require("DivisionTemplateIcons.formation_division_count"))?.to_owned()
+            let read = value_of(desk.template_icon(desk.division(row.unit)?.template)?.formation_division_count, "DivisionTemplateIcons.formation_division_count")?
             total = total.wrapping_add(present(read, "DivisionTemplateIcons.formation_division_count was unreadable when recorded")?)
         }
     }
@@ -139,7 +139,7 @@ priv fn Desk.communications(desk: Desk, original: record.tables.domains.intellig
     if kind != .Some(2) && kind != .Some(3) { return "" }
     let input = desk.group_input(reference)?
     let field = if kind == .Some(2) { "OrdersGroupCounterInputs.hq_distance" } else { "OrdersGroupCounterInputs.invasion_source_distance" }
-    let read = told(try (if kind == .Some(2) { input.hq_distance } else { input.invasion_source_distance }).require(field))?.to_owned()
+    let read = value_of((if kind == .Some(2) { input.hq_distance } else { input.invasion_source_distance }), field)?
     let distance = present(read, "$field was unreadable when recorded")?
     let steps = lent(desk.cards.staff_scaling)?
     if steps.is_empty() { fail refused("NMilitary.ABILITY_COMMS_SCALING is empty; native lookup has no final entry") }

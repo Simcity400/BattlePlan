@@ -146,7 +146,7 @@ priv fn Desk.terrain_line(desk: Desk, name: [u8], value: i64) -> str fails { con
 priv fn Desk.state_wear(desk: Desk, id: u64, state: u32) -> i64 fails { content.Refused } {
     let controller = desk.row<record.tables.domains.world.StateRow>(state.to_u64(), "attrition state controller unavailable")?.controller
     let owner = desk.division(id)?.roster_owner
-    let shared = told(try record.derive.visibility.Shared.read(desk.frame(), desk.links()))?
+    let shared = record.derive.visibility.Shared.read(desk.frame(), desk.links()) catch { record.Invalid { why } => fail content.Refused { why } }
     let relations = try record.derive.visibility.Relations.read(desk.frame(), desk.links())
     told(try map.base.sight.state_attrition(desk.frame(), desk.links(), shared, relations, state, owner, controller))?
 }
@@ -196,23 +196,23 @@ priv fn Desk.moving_state_wear(desk: Desk, id: u64, state: u32) -> i64 fails { c
 /// Whether the weather costs something. The recording does not say which weather, so there is no line for it.
 priv fn Desk.has_weather_wear(desk: Desk, id: u64, province: u32) -> bool fails { content.Refused } {
     desk.whole(.WeatherProvinces)?
-    let column = told(try desk.frame().loose_column(.WeatherProvinces, "modifiers"))?
+    let column = loose_column_in(desk.frame(), .WeatherProvinces, "modifiers")?
     let .Some(place) = column.find(province.to_u64()) else { return false }
     let cell: record.rows.Recorded<Option<record.tables.domains.weather.ProvinceWeatherModifiers>> = told(try column.nested(place))?
-    let read = told(try cell.require("WeatherProvinces.modifiers"))?.to_owned()
+    let read = value_of(cell, "WeatherProvinces.modifiers")?
     let modifiers = present(read, "the province's weather modifier entries were refused when recorded")?
     let registry = told(try record.derive.modifiers.Registry.read(desk.frame()))?
     if effective_of(registry, "attrition", modifiers.get(game.values.modifier_keys.ATTRITION))? != 0 { return true }
     let heat = effective_of(registry, "heat_attrition", modifiers.get(game.values.modifier_keys.HEAT_ATTRITION))?
     let winter = effective_of(registry, "winter_attrition", modifiers.get(game.values.modifier_keys.WINTER_ATTRITION))?
     if heat == 0 && winter == 0 { return false }
-    let hardened = told(try desk.status(id)?.weather_factor.require("DivisionStatus.weather_factor"))?.to_owned()
+    let hardened = value_of(desk.status(id)?.weather_factor, "DivisionStatus.weather_factor")?
     let factor = present(hardened, "the division's acclimatization factor was refused when recorded")?
     heat.wrapping_mul(factor) / ONE > 0 || winter.wrapping_mul(factor) / ONE > 0
 }
 priv fn effective_of(registry: record.derive.modifiers.Registry, name: str, raw: Option<i64>) -> i64 fails { content.Refused } {
     let .Some(own) = raw else { return 0 }
-    let row = told(try registry.named(name))?
+    let row = registry.named(name) catch { record.Invalid { why } => fail content.Refused { why } }
     told(try registry.effective(row, own))?
 }
 
@@ -259,7 +259,7 @@ priv fn Desk.border_wear(desk: Desk, id: u64, state: u32, mut out: map.base.Tool
 }
 priv fn Desk.has_border_conflict(desk: Desk, state: u32) -> bool fails { content.Refused } {
     let row = desk.row<record.tables.domains.politics.StateFlagRow>(state.to_u64(), "StateFlags state $state is absent")?
-    told(try row.border_conflict_active.require("StateFlags.border_conflict_active"))?.to_owned() != 0
+    value_of(row.border_conflict_active, "StateFlags.border_conflict_active")? != 0
 }
 priv fn Desk.border_line(desk: Desk, id: u64, state: u32) -> str fails { content.Refused } {
     let limits = lent(desk.cards.attrition)?

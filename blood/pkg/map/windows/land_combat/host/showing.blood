@@ -1,0 +1,421 @@
+/// A window in the picture: what the pointer does in it, its clocks, its layout with that of its rows, and the hovers that lie on it (the second half of Rust's `Retained::prepare`).
+namespace map.windows.land_combat.host
+
+/// A row as the last layout shows it: in which holder and where, and its own place on the window. `made` tells whether its layout is still the same.
+@derive(Copy, Eq)
+struct Seat { row: u64, group: u64, index: u64, holder: u64, at: [i32; 2], made: u64, place: map.gui.files.Region }
+priv fn Seat.is_like(own: Seat, other: Seat) -> bool { own.row == other.row && own.group == other.group && own.index == other.index && own.holder == other.holder && own.at == other.at && own.made == other.made }
+
+/// What was heard and clicked in a picture. `row` names the outermost row of a click: the path of its grid, and its key. The place counts from the corner of the window.
+struct Heard { played: Vec<Played> = [], clicked: Vec<HeardClick> = [] }
+struct HeardClick { row: Option<(str, u64)>, path: str, order: u64, place: map.gui.files.Region }
+
+/// Who has the pointer until its button goes up.
+@derive(Copy, Eq)
+priv enum Owner { Nobody, Window, Row(u64) }
+
+/// Whether a picture would leave it as it is, but for what lies under the pointer.
+fn Piece.rests(piece: Piece, kit: Kit, input: Option<view map.gui.files.PointerInput>) -> bool {
+    if piece.filled != .Some(kit.stamp()) || piece.has_new { return false }
+    if piece.is_failed { return true }
+    if kit.now.advance && piece.is_active(kit.templates) || piece.is_stale(kit) { return false }
+    if input is .Some(now) { !piece.wants(kit, now) } else { !piece.is_pointed }
+}
+/// Whether its last layout is no longer that of its state.
+priv fn Piece.is_stale(piece: Piece, kit: Kit) -> bool {
+    let laid = kit.laying()
+    piece.is_fresh || !piece.instance.laid.known || piece.instance.laid.revision != piece.instance.revision || piece.instance.laid.stamp != laid.stamp
+}
+/// Whether the pointer has one of its buttons, so that a layout without a pointer would look otherwise.
+fn Piece.is_lit(piece: Piece) -> bool { piece.pointer.pointed is .Some(_) || !piece.pointer.boxes.is_empty() || piece.pointer.is_holding() }
+/// Whether what the pointer does may change anything. In doubt it does.
+priv fn Piece.wants(piece: Piece, kit: Kit, input: map.gui.files.PointerInput) -> bool {
+    if input.buttons.len() > 0 || input.held != piece.is_held || piece.is_pointing() || piece.is_lit() && !piece.is_pointed { return true }
+    if input.place == piece.pointed_at { return false }
+    let (.Some(before), .Some(now)) = (piece.pointed_at, input.place) else { return true }
+    !piece.sees_same(kit, before, now)
+}
+/// Whether the pointer hits the same buttons at two places. False when nobody can be sure: where the picture of a button decides.
+priv fn Piece.sees_same(piece: Piece, kit: Kit, before: map.gui.files.PointerPlace, now: map.gui.files.PointerPlace) -> bool {
+    let .Some(layout) = piece.instance.layout() else { return false }
+    // Without it nobody knows which buttons are hit by their pictures.
+    if kit.now.given.pictures.physical_viewport is .None { return false }
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    for own in layout.regions {
+        let (was, is_now) = (holds_place(own, before), holds_place(own, now))
+        if !was && !is_now || window.element(own.path).button() is .None { continue }
+        if was != is_now || own.hit is .Some(shape) && shape.form == .Alpha { return false }
+    }
+    let seat = piece.seat_at(before)
+    if seat != piece.seat_at(now) { return false }
+    let .Some(at) = seat else { return true }
+    let own = piece.seats[at]
+    let holder = layout.holders[own.holder]
+    let (.Some(from), .Some(to)) = (before.item(holder, own.at), now.item(holder, own.at)) else { return false }
+    piece.rows[own.row].sees_same(kit, from, to)
+}
+priv fn holds_place(own: map.gui.files.Region, place: map.gui.files.PointerPlace) -> bool {
+    if !map.base.rect_holds(own.rect, place.at) { return false }
+    let .Some(clip) = own.clip else { return true }
+    place.clip[0] >= clip[0].to_f32() && place.clip[0] < clip[2].to_f32() && place.clip[1] >= clip[1].to_f32() && place.clip[1] < clip[3].to_f32()
+}
+/// The topmost row at a place (Rust: `item_at`).
+priv fn Piece.seat_at(piece: Piece, place: map.gui.files.PointerPlace) -> Option<u64> {
+    for back in 0..piece.seats.len() {
+        let at = piece.seats.len() - 1 - back
+        if holds_place(piece.seats[at].place, place) { return .Some(at) }
+    }
+    .None
+}
+
+/// Another window's place as it lies in a holder. It is for hovers and clicks: it no longer knows its form for the pointer.
+@overflow(wrap)
+fn raised(holder: map.gui.files.Holder, at: [i32; 2], own: map.gui.files.Region) -> map.gui.files.Region {
+    let k = holder.scale
+    let corner = [holder.origin[0] + k * at[0].to_f32(), holder.origin[1] + k * at[1].to_f32()]
+    let clip: Option<[i32; 4]> = holder.clip
+    if own.clip is .Some(cut) {
+        let shift = [holder.logical[0] + at[0], holder.logical[1] + at[1]]
+        clip = .Some(map.gui.files.intersect(holder.clip, [cut[0] + shift[0], cut[1] + shift[1], cut[2] + shift[0], cut[3] + shift[1]]))
+    }
+    map.gui.files.Region { rect: [corner[0] + k * own.rect[0], corner[1] + k * own.rect[1], k * own.rect[2], k * own.rect[3]], clip, hit: .None, ..own }
+}
+
+/// What the pointer has done so far in a picture.
+priv struct Pointing {
+    /// Who has it, and the row that each press or release went to.
+    owner: Owner
+    routed: Vec<Option<u64>>
+    /// The holder of the row that lies under it, and what the last layout is asked with.
+    under: Option<(u64, u64)>
+    last: map.gui.files.Pointer
+}
+
+/// Brings the window to this picture. None: it is not drawn. True: it looks otherwise than in the last one.
+///
+/// `scrolls` are for the window itself. `write` comes before it.
+fn Piece.show(mut piece: Piece, kit: Kit, all: Lent, scrolls: [ScrollStep], input: Option<view map.gui.files.PointerInput>, mut walk: map.gui.files.Walk, mut heard: Heard) -> Option<bool> needs { sys.maths.C, sys.maths.C64 } {
+    let was_laid = piece.is_laid
+    piece.is_laid = false
+    piece.moment = std.BTreeMap.new()
+    if piece.filled != .Some(kit.stamp()) || piece.has_new { piece.fill(kit, all, mut walk) }
+    if piece.is_failed { return .None }
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    if scrolls.len() > 0 {
+        for step in scrolls { piece.scroll(kit, step, mut walk) }
+        // The pointer is over whatever has come there.
+        if piece.seats.len() > 0 {
+            piece.lay(kit, mut walk)
+            piece.raise_seats()
+        }
+    }
+    let pointing: Vec<Pointing> = []
+    if input is .Some(now) {
+        piece.pointer.new_frame()
+        if piece.is_stale(kit) || piece.wants(kit, now) {
+            let begun = piece.follow(kit, now, mut walk)
+            if move begun is .Some(own) { pointing.push(own) } else { return .None }
+        }
+    }
+    if kit.now.advance {
+        if kit.now.settled { piece.instance.settle_transitions() }
+        piece.instance.tick(kit.now.given, window, kit.now.tick, mut walk)
+    }
+    if input is .Some(now) {
+        // The clocks have moved something under a pointer that rests.
+        if pointing.is_empty() && piece.is_stale(kit) {
+            let owner = piece.owner()
+            pointing.push(piece.aim(now, owner, [], false))
+        }
+        if pointing.len() > 0 {
+            let .Some(over) = piece.lay_pointed(kit, pointing[0], now, mut walk) else { return .None }
+            piece.over = over
+        }
+    } else {
+        if piece.is_pointed { piece.instance.laid.known = false }
+        piece.lay(kit, mut walk)
+        if piece.instance.layout() is .None {
+            map.gui.sprites.count_refused(mut piece.moment, window.element(window.root()).path, piece.instance.refused())
+            return .None
+        }
+    }
+    if input is .Some(_) { piece.hear(kit, mut heard) }
+    let is_changed = piece.seat_rows(kit, all, input, pointing, mut walk, mut heard)
+    piece.is_laid = true
+    .Some(is_changed || !was_laid)
+}
+
+/// Carries out a scroll. What cannot be scrolled says so in this picture.
+priv fn Piece.scroll(mut piece: Piece, kit: Kit, step: ScrollStep, mut walk: map.gui.files.Walk) {
+    let own: view Template = kit.templates[piece.template]
+    let window: view map.gui.files.Window = own.window
+    let path: view str = step.target.path
+    let .Some(spot) = window.named_path(path) else {
+        map.gui.sprites.count_note(mut piece.moment, gui_line(path, "scroll target is absent from the native window"), 1)
+        return
+    }
+    if window.element(spot).text_box() is .Some(_) {
+        let done = try piece.instance.scroll_text(kit.now.given, window, spot, step.direction, step.wheel, mut walk)
+        if done is .Err(refused) { for why in refused.all { map.gui.sprites.count_note(mut piece.moment, gui_line(path, why.detail), 1) } }
+        return
+    }
+    let done = if step.wheel { try piece.instance.wheel_scroll(window, spot, step.target.vertical, step.direction) } else { try piece.instance.step_scroll(window, spot, step.target.vertical, step.direction) }
+    if done is .Err(refused) { map.gui.sprites.count_refused(mut piece.moment, own.name, refused.all) }
+}
+/// Finds the places of its rows in the layout that it has now.
+priv fn Piece.raise_seats(mut piece: Piece) {
+    let .Some(layout) = piece.instance.layout() else { return }
+    for own in mut piece.seats {
+        if own.holder >= layout.holders.len() { continue }
+        if root_place(piece.rows[own.row]) is .Some(root) { own.place = raised(layout.holders[own.holder], own.at, root) }
+    }
+}
+/// The place of a row's window itself, as the row has it.
+priv fn root_place(row: Piece) -> Option<map.gui.files.Region> {
+    let .Some(layout) = row.instance.layout() else { return .None }
+    for own in layout.regions { if own.path.at == 0 && own.path.window == row.instance.number { return .Some(own) } }
+    .None
+}
+priv fn Piece.under_place(piece: Piece, place: Option<map.gui.files.PointerPlace>) -> Option<(u64, u64)> {
+    let .Some(own) = place else { return .None }
+    let .Some(at) = piece.seat_at(own) else { return .None }
+    .Some((piece.seats[at].row, piece.seats[at].holder))
+}
+
+/// Lays the window out under the pointer, into the walk. False: it is hidden or refused.
+priv fn Piece.lay_under(mut piece: Piece, kit: Kit, pointer: map.gui.files.Pointer, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } {
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    match (try piece.instance.lay_pointed(kit.now.given, window, pointer, true, mut walk)) {
+        .Ok(is_drawn) => is_drawn
+        .Err(refused) => {
+            map.gui.sprites.count_refused(mut piece.moment, window.element(window.root()).path, refused.all)
+            false
+        }
+    }
+}
+/// Reads from the layout what the pointer did, and lays the window out again where that changes it. The answer says whether the row under it, which stands in the holder `under`, covers what the window has
+/// there. None: it cannot be laid out.
+priv fn Piece.settle(mut piece: Piece, kit: Kit, under: Option<(u64, u64)>, mut walk: map.gui.files.Walk) -> Option<bool> needs { sys.maths.C } {
+    let is_covered = under is .Some(own) && covers(walk.layout(), own.1)
+    if is_covered && walk.layout().target is .Some(_) {
+        piece.pointer.withdraw()
+        let again = piece.pointer.pointer()
+        if !piece.lay_under(kit, again, mut walk) { return .None }
+    }
+    if piece.pointer.end<map.gui.sprites.WindowArt>(walk.layout(), kit.now.given.pictures) {
+        let again = piece.pointer.pointer()
+        if !piece.lay_under(kit, again, mut walk) { return .None }
+        let _ = piece.pointer.end<map.gui.sprites.WindowArt>(walk.layout(), kit.now.given.pictures)
+    }
+    .Some(is_covered)
+}
+/// Whether what stands in a holder is painted after whatever the pointer hits of the window.
+priv fn covers(layout: map.gui.files.Layout, holder: u64) -> bool {
+    let .Some(target) = layout.target else { return true }
+    let last: Option<u64> = .None
+    for at in 0..layout.parts.len() { if layout.parts[at].path == target.path { last = .Some(at) } }
+    let .Some(at) = last else { return true }
+    holder < layout.holders.len() && at < layout.holders[holder].before.to_u64()
+}
+
+/// Goes through the presses and releases of a picture: each belongs to the window or to the row on top. Then the pointer is where it is now. None: the window cannot be laid out.
+priv fn Piece.follow(mut piece: Piece, kit: Kit, input: map.gui.files.PointerInput, mut walk: map.gui.files.Walk) -> Option<Pointing> needs { sys.maths.C } {
+    let owner = piece.owner()
+    let routed: Vec<Option<u64>> = []
+    for button in input.buttons {
+        let held_by: Option<u64> = if owner is .Row(row) { .Some(row) } else { .None }
+        let place: Option<map.gui.files.PointerPlace> = if held_by is .None { button.place } else { .None }
+        let under: Option<(u64, u64)> = if owner == .Nobody { piece.under_place(place) } else { .None }
+        let pointer = piece.pointer.begin(mut piece.instance, map.gui.files.PointerStep { place, press: button.down, held: button.down, order: button.order })
+        if !piece.lay_under(kit, pointer, mut walk) { return .None }
+        let is_covered = piece.settle(kit, under, mut walk)?
+        let to: Option<u64> = if held_by is .Some(_) { held_by } else if is_covered && under is .Some(own) { .Some(own.0) } else { .None }
+        owner = if to is .Some(row) { if button.down { .Row(row) } else { .Nobody } } else if piece.pointer.is_holding() { .Window } else { .Nobody }
+        routed.push(to)
+    }
+    .Some(piece.aim(input, owner, routed, true))
+}
+priv fn Piece.owner(piece: Piece) -> Owner {
+    if piece.pointer.is_holding() { return .Window }
+    if piece.rows.find_index({ row => row.is_holding() }) is .Some(row) { .Row(row) } else { .Nobody }
+}
+/// Puts the pointer where it is at the end of the picture. `begins`: something about it may be new. Otherwise only the window has moved under it, and it is told nothing, or it would lay itself out for ever.
+priv fn Piece.aim(mut piece: Piece, input: map.gui.files.PointerInput, owner: Owner, move routed: Vec<Option<u64>>, begins: bool) -> Pointing {
+    let is_rows = owner is .Row(_) && input.held
+    let place: Option<map.gui.files.PointerPlace> = if is_rows { .None } else { input.place }
+    let under: Option<(u64, u64)> = if owner == .Window && input.held { .None } else { piece.under_place(place) }
+    if begins { let _ = piece.pointer.begin(mut piece.instance, map.gui.files.PointerStep { place, press: false, held: input.held, order: map.gui.files.STEP_LAST }) } else { piece.pointer.step.place = place }
+    piece.pointed_at = input.place
+    piece.is_held = input.held
+    Pointing { owner, routed, under, last: piece.pointer.pointer() }
+}
+/// Lays the window out as the picture shows it, and keeps that layout. The answer is the row that the pointer's place goes to. The outer none: it cannot be laid out.
+priv fn Piece.lay_pointed(mut piece: Piece, kit: Kit, pointing: Pointing, input: map.gui.files.PointerInput, mut walk: map.gui.files.Walk) -> Option<Option<u64>> needs { sys.maths.C } {
+    if !piece.lay_under(kit, pointing.last, mut walk) { return .None }
+    let is_covered = piece.settle(kit, pointing.under, mut walk)?
+    // As `Instance.lay` keeps one, but this one shows what the pointer has.
+    piece.instance.laid.runs_on = false
+    for part in walk.out.parts { if part.shading.changing<map.gui.sprites.WindowArt>(kit.now.given.pictures) { piece.instance.laid.runs_on = true } }
+    std.mem.swap(mut walk.out, mut piece.instance.laid.layout)
+    let laying = kit.laying()
+    piece.instance.laid.known = true
+    piece.instance.laid.drawn = true
+    piece.instance.laid.revision = piece.instance.revision
+    piece.instance.laid.regions = true
+    piece.instance.laid.stamp = laying.stamp
+    piece.instance.laid.flag_stamp = laying.flag_stamp
+    piece.instance.laid.refused.clear()
+    piece.is_fresh = true
+    piece.is_pointed = piece.is_lit()
+    if pointing.owner is .Row(row) && input.held { return .Some(.Some(row)) }
+    .Some(if is_covered && pointing.under is .Some(own) { .Some(own.0) } else { .None })
+}
+
+/// Tells the sounds and clicks of the window's own buttons.
+priv fn Piece.hear(piece: Piece, kit: Kit, mut heard: Heard) {
+    if piece.pointer.sounds.is_empty() { return }
+    let given = kit.now.given
+    let window: view map.gui.files.Window = kit.templates[piece.template].window
+    for own in piece.pointer.sounds {
+        let element: view map.gui.files.Element = window.element(own.path)
+        if own.sound.clicks() && piece.instance.layout() is .Some(layout) {
+            let place: Option<map.gui.files.Region> = .None
+            for one in layout.regions { if one.path == own.path { place = .Some(one) } }
+            if place is .Some(found) { heard.clicked.push(HeardClick { row: .None, path: element.path.clone(), order: own.order, place: found }) }
+        }
+        if button_sounds(given, element) is .Some(sounds) && own.sound.of(sounds) is .Some(sound) { heard.played.push(Played { path: element.path.clone(), sound, order: own.order, is_click: own.sound == .Click }) }
+    }
+}
+/// What a button sounds like: its own sounds, those of its picture, those of the interface.
+fn button_sounds(given: map.gui.files.Given<map.gui.sprites.WindowArt>, element: map.gui.files.Element) -> Option<content.gui.native.ButtonSounds> {
+    let .Some(button) = element.button() else { return .None }
+    let click: Vec<u8> = if given.interface.registry.sprite(button.sprite) is .Some(facts) { facts.kind.click_sound() } else { [] }
+    .Some(button.sounds(click, given.interface.guis().default_sounds()))
+}
+
+/// Shows the rows that have a holder, and puts them into the window's layout if anything differs. True then.
+priv fn Piece.seat_rows(
+    mut piece: Piece, kit: Kit, all: Lent, input: Option<view map.gui.files.PointerInput>, pointing: Vec<Pointing>, mut walk: map.gui.files.Walk, mut heard: Heard
+) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let seats: Vec<Seat> = Vec.with_capacity(piece.seats.len())
+    let count = holders_of(piece.instance)
+    for holder in 0..count {
+        let own = holder_at(piece.instance, holder)
+        let .Some(group) = piece.places.find_index({ places => places.grid == own.path }) else { continue }
+        for at in 0..piece.places[group].rows.len() {
+            let placed = piece.places[group].rows[at]
+            let mine: Option<map.gui.files.PointerInput> = if input is .Some(now) { piece.input_of(now, pointing, own, placed) } else { .None }
+            if !piece.show_row(kit, all, piece.places[group].group, placed, own, lent_input(mine), mut walk, mut heard) { continue }
+            let row: view Piece = piece.rows[placed.piece]
+            let .Some(root) = root_place(row) else { continue }
+            seats.push(Seat { row: placed.piece, group: piece.places[group].group, index: placed.row, holder, at: placed.at, made: row.made, place: root })
+        }
+    }
+    let is_same = !piece.is_fresh && seats.len() == piece.seats.len()
+    if is_same { for at in 0..seats.len() { if !seats[at].is_like(piece.seats[at]) { is_same = false } } }
+    if is_same { return false }
+    piece.instance.laid.layout.clear_placed()
+    for own in mut seats {
+        let holder = piece.instance.laid.layout.holders[own.holder]
+        own.place = raised(holder, own.at, own.place)
+        piece.instance.laid.layout.place(own.holder, own.at, piece.rows[own.row].instance.laid.layout)
+    }
+    piece.seats = seats
+    piece.is_fresh = false
+    piece.made += 1
+    true
+}
+priv fn holders_of(instance: map.gui.files.Instance) -> u64 { if instance.layout() is .Some(layout) { layout.holders.len() } else { 0 } }
+priv fn holder_at(instance: map.gui.files.Instance, at: u64) -> map.gui.files.Holder { instance.laid.layout.holders[at] }
+fn lent_input(input: Option<map.gui.files.PointerInput>) -> Option<view map.gui.files.PointerInput> from { input } { if input is .Some(own) { .Some(own) } else { .None } }
+
+/// What of the pointer belongs to a row. None: nothing, and it shows nothing of an earlier picture either.
+priv fn Piece.input_of(piece: Piece, input: map.gui.files.PointerInput, pointing: Vec<Pointing>, holder: map.gui.files.Holder, placed: PlacedRow) -> Option<map.gui.files.PointerInput> {
+    let row: view Piece = piece.rows[placed.piece]
+    let is_over = piece.over == .Some(placed.piece)
+    let is_pressed = pointing.len() > 0 && pointing[0].routed.contains(.Some(placed.piece))
+    if !is_over && !is_pressed && !row.is_lit() && !row.is_pointing() && row.pointed_at is .None && !row.is_held { return .None }
+    let own = input.item(holder, placed.at)
+    if !is_over { own.place = .None }
+    for at in 0..own.buttons.len() {
+        let is_its = pointing.len() > 0 && at < pointing[0].routed.len() && pointing[0].routed[at] == .Some(placed.piece)
+        if !is_its { own.buttons[at].place = .None }
+    }
+    .Some(own)
+}
+/// Shows one row. False: it is not drawn.
+priv fn Piece.show_row(
+    mut piece: Piece, kit: Kit, all: Lent, group: u64, placed: PlacedRow, holder: map.gui.files.Holder, input: Option<view map.gui.files.PointerInput>, mut walk: map.gui.files.Walk, mut heard: Heard
+) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let row = placed.piece
+    if piece.rows[row].rests(kit, input) {
+        if input is .Some(now) { piece.rows[row].pointed_at = now.place }
+        return piece.rows[row].is_laid
+    }
+    let own = Heard {}
+    let given = piece.groups[group].rows[placed.row]
+    let shown = piece.rows[row].show(kit, Lent.of(all.values(given)), [], input, mut walk, mut own)
+    if own.played.is_empty() && own.clicked.is_empty() { return shown is .Some(_) }
+    let path: view str = piece.groups[group].path
+    let Heard { played, clicked } = move own
+    for sound in move played { heard.played.push(Played { path: "$path/${all.key(given)}/${sound.path}", ..sound }) }
+    for click in move clicked { heard.clicked.push(HeardClick { row: .Some((path.to_owned(), all.key(given))), place: raised(holder, placed.at, click.place), ..click }) }
+    shown is .Some(_)
+}
+
+/// A hover on the window, counted from its corner. `order` is its place among all: a later one lies above.
+struct Hung { order: u64, place: map.gui.files.Region, anchor: HoverAnchor, text: Option<str>, later: Option<str>, shortcut: Option<str> }
+
+/// Gathers the hovers of the last layout (Rust: `hover_regions`), those of rows where their grids lie.
+fn Piece.gather(piece: Piece, templates: [Template], all: Lent, mut out: Vec<Hung>) {
+    let values: view Values = all.own
+    let .Some(layout) = piece.instance.layout() else { return }
+    let window: view map.gui.files.Window = templates[piece.template].window
+    // What is said of the window itself counts for everything of which nothing else is said, if the code decides about it.
+    let whole_window = NO_WIDGET
+    if values.names.find_index({ path => path.is_empty() }) is .Some(at) && values.widgets[at].hover_owned { whole_window = at.to_u32() }
+    let found: Vec<Hung> = []
+    for order in 0..layout.regions.len() {
+        let place = layout.regions[order]
+        let said = NO_WIDGET
+        let authored: Option<content.gui.native.TooltipAnchor> = .None
+        // Parts that were borrowed from another window have no widgets.
+        if place.path.window == window.number && place.path.at < window.count {
+            let element: view map.gui.files.Element = window.element(place.path)
+            if element.text_box() is .Some(text) && text.always_transparent { continue }
+            if element.common.tooltip_anchor.set { authored = .Some(element.common.tooltip_anchor) }
+            said = piece.widget_of[place.path.at.to_u64()]
+            if said != NO_WIDGET && !values.widgets[said.to_u64()].has_hover() && !values.widgets[said.to_u64()].hover_owned { said = NO_WIDGET }
+        }
+        if said == NO_WIDGET { said = whole_window }
+        if said == NO_WIDGET { continue }
+        let own: view Widget = values.widgets[said.to_u64()]
+        // An empty hover hides that of the window.
+        if !own.has_hover() && !(whole_window != NO_WIDGET && own.hover_owned) { continue }
+        let anchor = own.tooltip_anchor
+        if anchor == .Pointer && authored is .Some(one) { anchor = .Authored(one) }
+        found.push(Hung { order, place, anchor, text: own.tooltip.clone(), later: own.tooltip_description.clone(), shortcut: own.tooltip_shortcut.clone() })
+    }
+    for seat in piece.seats {
+        let holder = layout.holders[seat.holder]
+        let .Some(order) = layout.regions.find_index({ place => place.path == holder.path }) else { continue }
+        let theirs: Vec<Hung> = []
+        piece.rows[seat.row].gather(templates, Lent.of(all.values(piece.groups[seat.group].rows[seat.index])), mut theirs)
+        for own in move theirs { found.push(Hung { order, place: raised(holder, seat.at, own.place), ..own }) }
+    }
+    found.sort_by_key { own => own.order }
+    for own in move found { out.push(own) }
+}
+priv fn Widget.has_hover(widget: Widget) -> bool { widget.tooltip is .Some(_) || widget.tooltip_description is .Some(_) || widget.tooltip_shortcut is .Some(_) }
+/// Counts the holders that no hover of their rows can stand at.
+fn Piece.tell_unhung(piece: Piece, templates: [Template], mut out: std.BTreeMap<str, u64>) {
+    let .Some(layout) = piece.instance.layout() else { return }
+    let last = NO_WIDGET.to_u64()
+    for seat in piece.seats {
+        if seat.holder == last { continue }
+        last = seat.holder
+        let path = layout.holders[seat.holder].path
+        if layout.regions.find_index({ place => place.path == path }) is .None { map.gui.sprites.count_note(mut out, gui_line(templates[piece.template].window.element(path).path, "entry hover has no holder region"), 1) }
+    }
+    for row in piece.rows { row.tell_unhung(templates, mut out) }
+}

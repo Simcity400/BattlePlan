@@ -1,0 +1,191 @@
+/// What changes a ship's numbers in a battle, out of the sources that the recording keeps beside the ship (Rust: the beginning of `naval_environment.rs`). None: a source is there that this
+/// program does not know, and no number may be told.
+namespace map.windows.naval_combat
+
+// The recorded kinds of sources that are more than a list of modifiers.
+priv const DOCTRINE: u8 = 4
+priv const WEATHER: u8 = 6
+priv const NIGHT: u8 = 7
+priv const CRITICAL: u8 = 11
+priv const RELATION: u8 = 16
+priv const CLASS_TERRAIN: u8 = 20
+priv const SIDE_TERRAIN: u8 = 21
+priv const SIDE_WEATHER: u8 = 22
+priv const SIDE_NIGHT: u8 = 23
+priv const NO_FUEL: u8 = 24
+priv const FLEET_TERRAIN: u8 = 25
+priv const ADDITIONS: u8 = 26
+priv const SHIP_POOL: u8 = 27
+priv fn is_support(own: u8) -> bool { own >= 12 && own <= 15 }
+
+/// The first source of a kind.
+fn source_of(context: record.tables.domains.land.NavalShipWeaponContext, kind: u8) -> Option<u64> { context.sources.find_index({ own => own.r#scope == kind }) }
+
+/// What one source adds to a modifier: nothing while its addition to the game is off.
+priv fn term(context: record.tables.domains.land.NavalShipWeaponContext, source: record.tables.domains.land.NavalShipModifierSource, key: u32) -> Option<i64> {
+    let .Some(at) = source.terms.find_index({ own => own.key == key }) else { return .Some(0) }
+    let own: view record.tables.domains.land.NavalShipModifierTerm = source.terms[at]
+    if own.feature_selector != 0 {
+        let gate = context.sources[source_of(context, ADDITIONS)?].weights
+        if gate[1] == 0 { return .Some(0) }
+        if gate[1] != 1 { return .None }
+        if own.feature_selector & gate[0].to_u32() == 0 { return .Some(0) }
+    }
+    .Some(game.values.modifiers.clamped(own.metadata_flags, own.raw))
+}
+/// All sources of one kind together.
+priv fn terms_of(context: record.tables.domains.land.NavalShipWeaponContext, kind: u8, key: u32) -> Option<i64> {
+    let sum = 0i64
+    for source in context.sources { if source.r#scope == kind { sum = sum.wrapping_add(term(context, source, key)?) } }
+    .Some(sum)
+}
+/// How far a doctrine is learned, from 0 to 100,000.
+priv fn doctrine_share(context: record.tables.domains.land.NavalShipWeaponContext, source: record.tables.domains.land.NavalShipModifierSource) -> Option<i64> {
+    let progress = ONE.wrapping_add(terms_of(context, 0, source.dynamic_keys[0])?).wrapping_mul(source.weights[0])
+    if source.weights[1] == 0 { return .Some(0) }
+    let share = progress.checked_div(source.weights[1]) catch { std.Overflow {} => return .None, std.DivByZero {} => return .None }
+    .Some(std.num.clamp(share, 0, ONE))
+}
+
+/// A modifier of a ship under the commander that it has now.
+fn modifier(context: record.tables.domains.land.NavalShipWeaponContext, key: u32) -> Option<i64> { sum_of_sources(context, key, false) }
+/// The same under the commander of its task force, whatever the battle says. This is also what Rust gets for organisation and anti-air, where it puts those two sources in the place of the others.
+fn standing_modifier(context: record.tables.domains.land.NavalShipWeaponContext, key: u32) -> Option<i64> { sum_of_sources(context, key, true) }
+
+priv fn sum_of_sources(context: record.tables.domains.land.NavalShipWeaponContext, key: u32, standing: bool) -> Option<i64> {
+    let sum = 0i64
+    let support: Vec<(u32, i64)> = []
+    // How badly critical hits count. Worked out once, and only where there are any.
+    let severity: Option<i64> = if key == game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR { .Some(ONE) } else { .None }
+    for source in context.sources {
+        let kind = source.r#scope
+        let counts = match kind {
+            0 | 1 | 2 | 3 | 5 | 7 | 8 => true
+            9 | 10 => !standing
+            31 | 32 => standing
+            _ => false
+        }
+        if counts {
+            sum = sum.wrapping_add(term(context, source, key)?)
+            continue
+        }
+        if is_support(kind) {
+            add_support(mut support, source.index, term(context, source, key)?)
+            continue
+        }
+        if kind == DOCTRINE {
+            let share = doctrine_share(context, source)?
+            let own = times(term(context, source, key)?, ONE.wrapping_add(terms_of(context, 0, source.dynamic_keys[1])?))
+            sum = sum.wrapping_add(times(own, share))
+        } else if kind == WEATHER {
+            let weather = std.num.clamp(ONE.wrapping_add(terms_of(context, 0, game.values.modifier_keys.NAVY_WEATHER_PENALTY)?), 0, ONE)
+            sum = sum.wrapping_add(times(term(context, source, key)?, context.weather_factor.wrapping_sub(ONE).wrapping_add(weather)))
+        } else if kind == CRITICAL {
+            if severity is .None { severity = .Some(ONE.wrapping_add(sum_of_sources(context, game.values.modifier_keys.NAVAL_CRITICAL_EFFECT_FACTOR, standing)?)) }
+            sum = sum.wrapping_add(times(term(context, source, key)?.wrapping_mul(source.weights[0]), severity ?? ONE))
+        } else if !(kind is 9 | 10 | 16 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 31 | 32) { return .None }
+    }
+    // Of those who support it only the one who gives most counts.
+    let best = 0i64
+    for own in support { best = std.num.max(best, own.1) }
+    .Some(sum.wrapping_add(best))
+}
+priv fn add_support(mut support: Vec<(u32, i64)>, index: u32, value: i64) {
+    let at = support.find_index({ own => own.0 == index }) ?? support.len()
+    if at == support.len() { support.push((index, value)) } else { support[at] = (index, support[at].1.wrapping_add(value)) }
+}
+
+/// With what a source's recorded tree is multiplied before it is told.
+fn tree_scale(context: record.tables.domains.land.NavalShipWeaponContext, kind: u8, index: u32) -> Option<i64> {
+    if kind != CRITICAL && kind != DOCTRINE { return .Some(ONE) }
+    let at = context.sources.find_index({ own => own.r#scope == kind && own.index == index })?
+    if kind == CRITICAL { .Some(context.sources[at].weights[0].wrapping_mul(ONE)) } else { doctrine_share(context, context.sources[at]) }
+}
+/// Whether a source's tree is told at all: of those who support the ship only the one who gives most, the first of equal ones.
+fn is_tree_told(context: record.tables.domains.land.NavalShipWeaponContext, key: u32, kind: u8, index: u32) -> Option<bool> {
+    if !is_support(kind) { return .Some(true) }
+    let support: Vec<(u32, i64)> = []
+    for source in context.sources { if is_support(source.r#scope) { add_support(mut support, source.index, term(context, source, key)?) } }
+    support.sort_by_key { own => own.0 }
+    let best: (u32, i64) = (0, 0)
+    for own in support { if own.1 > best.1 { best = own } }
+    .Some(best.1 > 0 && best.0 == index)
+}
+
+/// The kinds of equipment that the recording has beside a ship, for a ship that flees.
+fn recorded_pool(row: record.tables.domains.land.NavalCombatShipRow) -> u64 {
+    let flags: u64 = 0
+    for source in row.weapon_context.sources { if source.r#scope == SHIP_POOL && source.weights[0] > 0 { flags = flags | source.weights[1].to_u64() } }
+    flags
+}
+
+/// What a ship's terrain, weather or night adds, `lane` 0 for attack and 1 for defence.
+priv fn weights_of(context: record.tables.domains.land.NavalShipWeaponContext, kind: u8, lane: u64) -> i64 {
+    let sum = 0i64
+    for source in context.sources { if source.r#scope == kind { sum = sum.wrapping_add(source.weights[lane]) } }
+    sum
+}
+
+/// The terrain and the fleet decide how fast a ship is (Rust: `naval_escape::terrain_speed`).
+fn terrain_speed(context: record.tables.domains.land.NavalShipWeaponContext) -> i64 {
+    let has_class = context.ship_class.to_i32() >= 0
+    let (sum, count) = (0i64, 0i64)
+    for source in context.sources {
+        if source.r#scope == (if has_class { CLASS_TERRAIN } else { FLEET_TERRAIN }) {
+            sum = sum.wrapping_add(source.movement)
+            count += 1
+        }
+    }
+    if has_class { return sum }
+    if count == 0 { 0 } else if is_exceptional(sum) { EXCEPTIONAL } else { sum.wrapping_mul(ONE) / count.wrapping_mul(ONE) }
+}
+
+// Modifiers that a weapon asks for, attack first, then defence.
+priv const SUBMARINE_KEYS: [u32; 2] = [game.values.modifier_keys.NAVY_SUBMARINE_ATTACK_FACTOR, game.values.modifier_keys.NAVY_SUBMARINE_DEFENCE_FACTOR]
+priv const AGAINST_SUBMARINE: [u32; 2] = [game.values.modifier_keys.NAVY_SUBMARINE_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SUBMARINE_DEFENCE_FACTOR_AGAINST]
+priv const CAPITAL_KEYS: [u32; 2] = [game.values.modifier_keys.NAVY_CAPITAL_SHIP_ATTACK_FACTOR, game.values.modifier_keys.NAVY_CAPITAL_SHIP_DEFENCE_FACTOR]
+priv const AGAINST_CAPITAL: [u32; 2] = [game.values.modifier_keys.NAVY_CAPITAL_SHIP_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_CAPITAL_SHIP_DEFENCE_FACTOR_AGAINST]
+priv const SCREEN_KEYS: [u32; 2] = [game.values.modifier_keys.NAVY_SCREEN_ATTACK_FACTOR, game.values.modifier_keys.NAVY_SCREEN_DEFENCE_FACTOR]
+priv const AGAINST_SCREEN: [u32; 2] = [game.values.modifier_keys.NAVY_SCREEN_ATTACK_FACTOR_AGAINST, game.values.modifier_keys.NAVY_SCREEN_DEFENCE_FACTOR_AGAINST]
+priv const PRIDE_KEYS: [u32; 2] = [game.values.modifier_keys.NAVAL_HAS_POTF_IN_COMBAT_ATTACK, game.values.modifier_keys.NAVAL_HAS_POTF_IN_COMBAT_DEFENSE]
+
+/// The strength of a ship's weapon: 0 light guns, 1 heavy guns, 2 depth charges, 3 torpedoes, by their places in the recording. `pride`: the pride of its fleet fights beside it.
+fn weapon_strength(row: record.tables.domains.land.NavalCombatShipRow, weapon: u64, pride: bool) -> Option<i64> {
+    if row.live_ship == 0 { return if row.live_convoy == 0 { .Some(0) } else { .None } }
+    let context: view record.tables.domains.land.NavalShipWeaponContext = row.weapon_context
+    if source_of(context, ADDITIONS) is .None { return .None }
+    // The recording has a fifth weapon that is counted as defence. The window never asks for it.
+    let defends = weapon == 4
+    let lane: u64 = if defends { 1 } else { 0 }
+    let base = context.weapon_bases[weapon]
+    let factor = 0i64
+    let flags = context.formation_flags
+    if flags & SUBMARINE != 0 {
+        if !defends { base = base.wrapping_add(modifier(context, game.values.modifier_keys.SUBMARINE_ATTACK)?) }
+        factor = modifier(context, SUBMARINE_KEYS[lane])?.wrapping_add(terms_of(context, RELATION, AGAINST_SUBMARINE[lane])?)
+    }
+    if flags & CAPITAL != 0 { factor = factor.wrapping_add(modifier(context, CAPITAL_KEYS[lane])?).wrapping_add(terms_of(context, RELATION, AGAINST_CAPITAL[lane])?) }
+    if flags & SCREEN != 0 { factor = factor.wrapping_add(modifier(context, SCREEN_KEYS[lane])?).wrapping_add(terms_of(context, RELATION, AGAINST_SCREEN[lane])?) }
+    if base == 0 { return .Some(0) }
+    if !defends { factor = factor.wrapping_add(times(modifier(context, game.values.modifier_keys.NAVAL_NIGHT_ATTACK)?, context.night)) }
+    factor = factor.wrapping_add(modifier(context, if defends { game.values.modifier_keys.NAVAL_DEFENSE_FACTOR } else { game.values.modifier_keys.NAVAL_DAMAGE_FACTOR })?)
+    if context.ship_class.to_i32() < 0 {
+        let fleets = 0i64
+        for source in context.sources { if source.r#scope == FLEET_TERRAIN { fleets += 1 } }
+        if fleets > 0 { factor = factor.wrapping_add(weights_of(context, FLEET_TERRAIN, lane) / fleets) }
+    } else { factor = factor.wrapping_add(weights_of(context, CLASS_TERRAIN, lane)) }
+    factor = factor.wrapping_add(weights_of(context, SIDE_TERRAIN, lane)).wrapping_add(times(weights_of(context, SIDE_NIGHT, lane), context.night)).wrapping_add(weights_of(context, SIDE_WEATHER, lane))
+    if pride { factor = factor.wrapping_add(terms_of(context, 9, PRIDE_KEYS[lane])?) }
+    if !defends {
+        let fuel = if context.fuel[1] < 1 { ONE } else { std.num.clamp(context.fuel[0].wrapping_mul(ONE) / context.fuel[1], 0, ONE) }
+        if fuel < ONE { factor = factor.wrapping_add(times(ONE - fuel, weights_of(context, NO_FUEL, if weapon == 3 { 1 } else { 0 }))) }
+    }
+    .Some(std.num.max(times(ONE.wrapping_add(factor), base), 0))
+}
+/// The recorded modifiers of the weather or of the night, as a block for the hover over the picture.
+fn sky_block(context: record.tables.domains.land.NavalShipWeaponContext, night: bool) -> map.windows.land_combat.texts.Block fails { content.Refused } {
+    let kind = if night { NIGHT } else { WEATHER }
+    let .Some(at) = source_of(context, kind) else { fail content.Refused { why: "recorded naval ship modifier scope $kind is absent" } }
+    let values = [(own.key, own.raw) for own in context.sources[at].terms]
+    map.windows.land_combat.texts.Block.of_values(values)
+}

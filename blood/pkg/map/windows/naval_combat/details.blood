@@ -1,0 +1,236 @@
+/// The ships and wings in the boxes of the window (Rust: `naval_details.rs`).
+namespace map.windows.naval_combat
+
+fn side_name(side: u8) -> str { if side == 0 { "attacker" } else { "defender" } }
+/// How a refusal calls a box.
+priv fn Column.spoken(column: Column) -> str {
+    match column { .Screen => "screen", .Battle => "capital ship", .Carrier => "carrier", .Hidden => "hidden submarine", .Visible => "visible submarine", .Reserve => "reserve", .Sunk => "sunk" }
+}
+/// The place of a box where the boxes are sorted by their names in the app: battle, carrier, hidden, reserve, screen, sunk, visible.
+priv fn Column.rank(column: Column) -> u8 { match column { .Battle => 0, .Carrier => 1, .Hidden => 2, .Reserve => 3, .Screen => 4, .Sunk => 5, .Visible => 6 } }
+
+/// What makes ships stand for one entry.
+@derive(Copy, Eq)
+priv struct ShipKey { side: u8, column: Column, state: u32, formation: i32, subunit: i32, convoy: u8, owner: u32, damaged: bool }
+/// Ships that stand for one entry, by their places in the battle. `unknown`: the country that looks does not know what comes.
+priv struct ShipGroup { key: ShipKey, unknown: bool, members: Vec<u64> }
+
+/// By what the game sorts its entries in a box.
+@derive(Copy, Eq)
+priv struct ShipOrder { side: u8, rank: u8, convoy: u8, formation: i32, subunit: i32, count: u64, damaged: bool, slot: i32 }
+priv fn ShipOrder.of(group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow]) -> ShipOrder {
+    let slot = -1i32
+    for at in group.members { slot = std.num.max(slot, ships[at].battle_slot.to_i32()) }
+    ShipOrder { side: group.key.side, rank: group.key.column.rank(), convoy: group.key.convoy, formation: group.key.formation, subunit: group.key.subunit, count: group.members.len(), damaged: group.key.damaged, slot }
+}
+priv fn ShipOrder.cmp(a: ShipOrder, b: ShipOrder) -> Ordering {
+    // Side, box and damage rise, the rest falls.
+    a.side.cmp(b.side).then(a.rank.cmp(b.rank)).then(b.convoy.cmp(a.convoy)).then(b.formation.cmp(a.formation)).then(b.subunit.cmp(a.subunit)).then(b.count.cmp(a.count)).then(whole_of(a.damaged).cmp(whole_of(b.damaged))).then(b.slot.cmp(a.slot))
+}
+priv fn whole_of(flag: bool) -> u8 { if flag { 1 } else { 0 } }
+
+/// The ships of a battle, into `out.naval_entries`.
+fn bind_battle(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) {
+    if !has_ship_rows(desk.frame) { return }
+    if (try fill_boxes(mut out, desk, id)) is .Err(refusal) { out.refuse("Naval combat $id ships and planes are not shown: ${refusal.why}.") }
+}
+priv fn fill_boxes(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    let sea = Sea.of(desk)?
+    let ships = sea.ships(id)?
+    ships.sort_by { a, b => a.member_source.cmp(b.member_source).then(a.group_index.cmp(b.group_index)).then(a.member_index.cmp(b.member_index)).then(a.battle_slot.cmp(b.battle_slot)) }
+    let bars = admitted(sea, record.derive.modifiers.SHIP_ORGANISATION, mut out.warnings)
+    let groups = sea.grouped(mut out, ships)?
+    groups.sort_by { a, b => ShipOrder.of(a, ships).cmp(ShipOrder.of(b, ships)) }
+    // Where two groups sort alike nobody knows which one the game puts first, so their box stays empty.
+    let ambiguous: Vec<(u8, Column)> = []
+    for at in 1..std.num.max(groups.len(), 1) {
+        if ShipOrder.of(groups[at - 1], ships) != ShipOrder.of(groups[at], ships) { continue }
+        let own = (groups[at - 1].key.side, groups[at - 1].key.column)
+        if !ambiguous.contains(own) { ambiguous.push(own) }
+    }
+    for (side, column) in ambiguous { out.refuse("The ${side_name(side)}'s ${column.spoken()} group is not drawn: two ship groups sort equally, and the recording does not hold the game's order between them.") }
+    out.naval_entries.clear()
+    let without_planes = sea.fill_planes(mut out, id)?
+    for group in groups {
+        // The side is a number of the recording: one that no battle has must not become a place.
+        let side = group.key.side.to_u64()
+        if ambiguous.contains((group.key.side, group.key.column)) || (group.key.column == .Carrier && side < 2 && without_planes[side]) { continue }
+        sea.ship_entry(mut out, group, ships, bars)
+    }
+}
+/// Who stands for one entry. What cannot be placed is refused by its slot.
+priv fn Sea.grouped(sea: Sea, mut out: map.windows.land_combat.host.Bindings, ships: [record.tables.domains.land.NavalCombatShipRow]) -> Vec<ShipGroup> fails { content.Refused } {
+    let groups: Vec<ShipGroup> = []
+    let undecided: Vec<(map.base.sight.SharingUnknown, u64)> = []
+    for at in 0..ships.len() {
+        let row: view record.tables.domains.land.NavalCombatShipRow = ships[at]
+        let unknown = false
+        if row.state == 4 && row.live_ship != 0 {
+            let owner = sea.roster_owner(row) catch { content.Refused { why } => {
+                out.refuse("Incoming ships are left out where the recording does not settle whether the side can see them: $why.")
+                continue
+            } }
+            match (try sea.desk.vision.seen.sees_combat([sea.desk.links.slot(owner)], .None)) {
+                .Ok(seen) => { unknown = !seen }
+                .Err(cause) => {
+                    let known = undecided.find_index({ own => own.0 == cause }) ?? undecided.len()
+                    if known == undecided.len() { undecided.push((cause.clone(), 1)) } else { undecided[known].1 += 1 }
+                    continue
+                }
+            }
+        }
+        let pool = sea.box_pool(row) catch { content.Refused { why } => {
+            out.refuse("NavalCombatShips slot ${row.battle_slot} combat box is withheld: $why.")
+            continue
+        } }
+        let .Some(owner) = sea.desk.links.slot(row.owner) else {
+            out.refuse("NavalCombatShips slot ${row.battle_slot} grouping is withheld: country ${row.owner} has no CountryLinks row.")
+            continue
+        }
+        let .Some(column) = column_of(row, pool) else {
+            out.warnings.push("NavalCombatShips slot ${row.battle_slot}: state ${row.state} has no drawable live combat box; omitted.")
+            continue
+        }
+        let damaged = (row.live_ship != 0 || row.live_convoy != 0) && row.strength < std.num.max(row.maximum_hit_points, 100)
+        let key = ShipKey { side: row.side, column, state: if row.state == 1 { 2 } else { row.state }, formation: row.formation_type, subunit: row.subunit_index, convoy: row.is_convoy, owner, damaged }
+        // Unknown ships of a box all stand together, and with the first group of their kind.
+        let place = groups.find_index({ own => own.key == key || (unknown && own.unknown && own.key.side == row.side && own.key.column == column) }) ?? groups.len()
+        if place == groups.len() { groups.push(ShipGroup { key, unknown, members: [at] }) } else { groups[place].members.push(at) }
+    }
+    undecided.sort_by { a, b => cause_rank(a.0).cmp(cause_rank(b.0)).then(a.0.describe().cmp(b.0.describe())) }
+    for own in undecided { out.warnings.push("${own.1} incoming ships are left out: the recording does not settle whether the viewing side can see them (${own.0.describe()}).") }
+    groups
+}
+priv fn cause_rank(cause: map.base.sight.SharingUnknown) -> u8 { match cause { .Reference => 0, .Relations(_) => 1, .Census(_) => 2 } }
+/// The country whose roster a ship's task force is in.
+fn Sea.roster_owner(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow) -> u32 fails { content.Refused } {
+    let force: Option<record.tables.domains.naval.TaskForceRow> = sea.row(row.weapon_context.task_force)?
+    let .Some(own) = force else { fail content.Refused { why: "ship ${row.ship} task force ${row.weapon_context.task_force} has no TaskForces row" } }
+    own.roster_owner
+}
+/// The equipment that decides about a ship's box, asked for only where its own bits do not.
+priv fn Sea.box_pool(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow) -> u64 fails { content.Refused } {
+    if !(row.state is 1 | 2 | 8) || row.live_convoy != 0 || row.live_ship == 0 || row.formation_flags & (SUBMARINE | CARRIER) != 0 { return 0 }
+    let model: Option<record.tables.domains.presentation.ShipModelRow> = sea.row(row.ship)?
+    if model is .Some(own) && own.counter is .Some(counter) { return counter.positive_equipment_flags }
+    fail content.Refused { why: if sea.gap(.ShipModels) is .Some(why) { "ShipModels is incomplete: $why" } else { "ship ${row.ship} has no ShipModels counter operands" } }
+}
+
+/// The parts of an entry that stay hidden until something shows them.
+priv const QUIET: [str; 9] = ["icon_hidden", "escape_progress", "escape_icon_left", "escape_icon_right", "pride", "bar_str", "bar_org", "desc_left", "desc_right"]
+fn quiet_entry() -> map.windows.land_combat.host.Values {
+    let values = map.windows.land_combat.host.Values.new()
+    for part in QUIET { values.hide(part) }
+    values
+}
+priv fn show(mut values: map.windows.land_combat.host.Values, part: str) { values.change(part, { mut own => own.hidden = false }) }
+/// Shows a bar that is so full, in 1/100,000.
+priv fn show_bar(mut values: map.windows.land_combat.host.Values, part: str, value: i64) {
+    let steps = rounded(value.wrapping_mul(100))
+    values.change(part, { mut own =>
+        own.hidden = false
+        own.progress = .Some(steps)
+    })
+}
+priv fn mean(total: i64, count: u64) -> i64 { if count == 0 { 0 } else { share_of(total, count.to_i64().wrapping_mul(ONE)) } }
+
+priv fn Sea.ship_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow], bars: bool) {
+    let first: view record.tables.domains.land.NavalCombatShipRow = ships[group.members[0]]
+    let (side, column) = (group.key.side, group.key.column)
+    let name = "GFX_navalcombat_ship_icon_unknown"
+    if !group.unknown {
+        let sprite = std.text.from_utf8_slice(first.sprite) catch { std.Malformed {} => {
+            out.refuse("NavalCombatShips slot ${first.battle_slot} sprite is not UTF-8; row omitted.")
+            return
+        } }
+        name = "GFX_navalcombat_ship_icon_$sprite"
+    }
+    let .Some(size) = sea.desk.sprite_size(name) else {
+        out.warnings.push("NavalCombatShips slot ${first.battle_slot}: declared sprite $name is unavailable; row omitted.")
+        return
+    }
+    let values = quiet_entry()
+    let (fleeing, progress, reversed) = (0u64, 0i64, false)
+    for at in group.members {
+        if ships[at].state == 8 {
+            fleeing += 1
+            progress = progress.wrapping_add(ships[at].escape_progress)
+        }
+        if ships[at].state is 8 | 16 { reversed = true }
+    }
+    values.put("icon", map.windows.land_combat.host.Widget { sprite: .Some(name), frame: .Some(icon_frame(side, reversed)) })
+    if !group.unknown {
+        bind_labels(mut out, mut values, sea.desk.flags, first.owner, group.members.len(), side)
+        if column != .Sunk { condition_bars(mut out, mut values, group, ships, bars) }
+        if column == .Hidden { show(mut values, "icon_hidden") }
+        match move (try sea.has_pride(group, ships)) {
+            .Ok(false) => ()
+            .Ok(true) => {
+                match sea.part.pride {
+                    .Ok(color) => values.change("icon", { mut own => own.color = .Some(color) })
+                    .Err(why) => out.refuse("NavalCombatShips slot ${first.battle_slot} pride tint is withheld: $why.")
+                }
+                show(mut values, "pride")
+            }
+            .Err(refusal) => out.refuse("NavalCombatShips slot ${first.battle_slot} pride status is withheld: ${refusal.why}.")
+        }
+    }
+    if fleeing > 0 {
+        show_bar(mut values, "escape_progress", mean(progress, fleeing))
+        show(mut values, if side == 0 { "escape_icon_left" } else { "escape_icon_right" })
+    }
+    out.naval_entries.push(map.windows.land_combat.host.NavalEntry {
+        layout: if column == .Sunk { .Sunk } else { .Ship }, side, unknown: group.unknown, grid: column.grid(side), offset: if column == .Sunk { .None } else { .Some([0.0, 0.0]) }, size, values
+        battle_slots: [ships[at].battle_slot for at in group.members]
+    })
+}
+/// How much strength and organisation the ships of an entry have left, taken together.
+priv fn condition_bars(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow], bars: bool) {
+    let live = [at for at in group.members if ships[at].live_ship != 0 || ships[at].live_convoy != 0]
+    let strength = 0i64
+    let only_convoys = true
+    for at in live {
+        strength = strength.wrapping_add(share_of(ships[at].strength, std.num.max(ships[at].maximum_hit_points, 100)))
+        if ships[at].live_ship != 0 { only_convoys = false }
+    }
+    show_bar(mut values, "bar_str", mean(strength, live.len()))
+    if !bars && !only_convoys { return }
+    let organisation = 0i64
+    for at in live {
+        let most = organisation_maximum(ships[at]) catch { content.Refused { why } => {
+            out.warnings.push("NavalCombatShips slot ${ships[at].battle_slot}: its maximum organisation is unknown: $why; its group's organisation bar is omitted.")
+            return
+        } }
+        organisation = organisation.wrapping_add(share_of(ships[at].organisation, most))
+    }
+    show_bar(mut values, "bar_org", mean(organisation, live.len()))
+}
+/// Whether one of the ships is the pride of its country's fleet. What is missing counts only where none is known to be.
+priv fn Sea.has_pride(sea: Sea, group: ShipGroup, ships: [record.tables.domains.land.NavalCombatShipRow]) -> bool fails { content.Refused } {
+    let missing: Option<str> = .None
+    for at in group.members {
+        let row: view record.tables.domains.land.NavalCombatShipRow = ships[at]
+        if group.key.column == .Sunk {
+            if row.pride != 0 { return true }
+        } else if row.live_ship != 0 {
+            match move (try sea.is_pride(row)) {
+                .Ok(is_proud) => if is_proud { return true }
+                .Err(refusal) => if missing is .None { missing = .Some(refusal.why) }
+            }
+        }
+    }
+    if missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    false
+}
+priv fn Sea.is_pride(sea: Sea, row: record.tables.domains.land.NavalCombatShipRow) -> bool fails { content.Refused } {
+    let owner = sea.roster_owner(row)?
+    let .Some(slot) = sea.desk.links.slot(owner) else { fail content.Refused { why: "roster country $owner has no CountryLinks row" } }
+    // Several numbers may stand for the slot. Of two rows the later one counts.
+    let pride: Option<u64> = .None
+    if sea.frame().table(.CountryCounterInputs) is .Some(held) && held.stand.has_rows() {
+        let prides = told(try held.column(sea.frame().hour, "pride_of_the_fleet"))?
+        for raw in sea.desk.links.raws_of(slot) { if prides.find(raw.to_u64()) is .Some(at) { pride = .Some(prides.number(at).to_u64()) } }
+    }
+    let .Some(own) = pride else { fail content.Refused { why: "roster country $owner has no CountryCounterInputs row" } }
+    own == row.ship
+}

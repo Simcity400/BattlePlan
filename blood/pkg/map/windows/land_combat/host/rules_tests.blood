@@ -1,0 +1,96 @@
+/// Where windows and their rows belong, what is written again, and which battle a name means. Every expected number is worked out by hand from the app's rules.
+namespace map.windows.land_combat.host
+
+test "a window stays where it was dragged, comes onto the screen, and goes aside from where it was opened" {
+    // It covers 300 by 200 from its corner.
+    let covered: Option<[i32; 4]> = .Some([0, 0, 300, 200])
+    assert window_corner([100, 50], [100, 50], [0, 0], covered, 1.0, [1000, 800], .None) == [100, 50]
+    // Nobody knows its size yet: it glides where the file has it, moved by the player's hand.
+    assert window_corner([100, 50], [100, 50], [30, -20], .None, 1.0, [1000, 800], .Some([110, 60])) == [130, 30]
+    // It would hang over the right edge by 100.
+    assert window_corner([800, 50], [800, 50], [0, 0], covered, 1.0, [1000, 800], .None) == [700, 50]
+    // While it glides in, it is moved by what it needs at rest.
+    assert window_corner([900, 50], [800, 50], [0, 0], covered, 1.0, [1000, 800], .None) == [800, 50]
+}
+
+priv fn holder(scale: f32, clip: Option<[i32; 4]>) -> map.gui.files.Holder {
+    map.gui.files.Holder { path: map.gui.files.Spot { window: 1, at: 2 }, child: .None, content: [100, 100], origin: [10.0, 20.0], scale, logical: [10, 20], clip, opacity: 1.0, before: 0, position: .None, within: 0 }
+}
+priv fn area(rect: [f32; 4], clip: Option<[i32; 4]>) -> map.gui.files.Region {
+    map.gui.files.Region { path: map.gui.files.Spot { window: 3, at: 1 }, owner: .None, background: .None, scroll: .None, slide: .None, rect, clip, disabled: false, hit: .None }
+}
+test "what lies in a row lies in its window where the row does" {
+    // The row stands 5 to the right and 7 down in its grid.
+    let plain = raised(holder(1.0, .None), [5, 7], area([1.0, 2.0, 30.0, 10.0], .None))
+    assert plain.rect == [16.0, 29.0, 30.0, 10.0] && plain.clip is .None
+    let twice = raised(holder(2.0, .None), [5, 7], area([1.0, 2.0, 30.0, 10.0], .None))
+    assert twice.rect == [22.0, 38.0, 60.0, 20.0]
+    // A row that is cut off is cut by the grid too.
+    let cut = raised(holder(1.0, .Some([0, 0, 40, 40])), [5, 7], area([0.0, 0.0, 50.0, 50.0], .Some([0, 0, 20, 50])))
+    assert cut.clip == .Some([15, 27, 35, 40])
+}
+
+test "a scaled window takes its places along, and the list of tactics has the pointer first" {
+    let drawn = Drawn.new()
+    drawn.rect = [100.0, 100.0, 200.0, 100.0]
+    drawn.close = .Some([280.0, 100.0, 20.0, 20.0])
+    drawn.areas.push([300.0, 100.0, 40.0, 10.0])
+    drawn.hovers.push(HoverArea { rect: [110.0, 110.0, 10.0, 10.0], anchor: .At { x: 110, y: 120, below: true } })
+    drawn.zoom(map.gui.sprites.Zoom { pivot: [100.0, 100.0], scale: 0.5, shift: [0.0, 0.0] })
+    assert drawn.rect == [100.0, 100.0, 100.0, 50.0] && drawn.close == .Some([190.0, 100.0, 10.0, 10.0]) && drawn.areas[0] == [200.0, 100.0, 20.0, 5.0]
+    assert drawn.hovers[0].rect == [105.0, 105.0, 5.0, 5.0] && drawn.hovers[0].anchor == .At { x: 105, y: 110, below: true }
+    drawn.tactics_rect = .Some([150.0, 100.0, 100.0, 100.0])
+    assert drawn.owner_of([160.0, 110.0]) == .Some(true) && drawn.owner_of([110.0, 110.0]) == .Some(false) && drawn.owner_of([10.0, 10.0]) is .None
+}
+
+test "an element is written again only when something is said of it that it shows" {
+    let widget = Widget { text: .Some("12"), frame: .Some(3), fill: .Some(0.5) }
+    let look = widget.look()
+    assert look.fits(widget)
+    // A hover is asked of the widget itself.
+    widget.tooltip = .Some("a dozen")
+    widget.hover_owned = true
+    assert look.fits(widget)
+    for other in [Widget { text: .Some("13"), frame: .Some(3), fill: .Some(0.5) }, Widget { text: .Some("12"), frame: .Some(3), fill: .Some(0.5), hidden: true }, Widget { text: .Some("12"), fill: .Some(0.5) }] { assert !look.fits(other) }
+}
+
+test "rows are found by where they stand, those of the window's code first" {
+    let bindings = Bindings.new()
+    bindings.values.change("traits", { mut own =>
+        own.entry_template = .Some("trait_entry")
+        own.entries = [Entry { values: Values.new() }, Entry { template: .Some("exile_entry"), values: Values.new() }]
+    })
+    bindings.entries[1].push(DivisionEntry { unit: 77, values: Values.new() })
+    for grid in ["left/grid", "right/grid", "left/grid"] { bindings.naval_entries.push(NavalEntry { layout: .Ship, side: 0, grid: grid.clone(), size: [87.0, 27.0], values: Values.new() }) }
+    let all = Lent { own: bindings.values, battle: .Some(bindings), has_divisions: true }
+    let rows = all.rows()
+    assert [group.path.clone() for group in rows] == [DIVISION_LISTS[0].clone(), DIVISION_LISTS[1].clone(), DIVISION_LISTS[2].clone(), DIVISION_LISTS[3].clone(), "left/grid", "right/grid", "traits"]
+    assert rows[1].rows == [RowAt.Division(1, 0)] && rows[4].rows == [RowAt.Ship(0), RowAt.Ship(2)]
+    assert all.key(rows[1].rows[0]) == 77 && all.template(rows[1].rows[0]) == "division_combat_defender_entry"
+    assert all.template(rows[6].rows[0]) == "trait_entry" && all.template(rows[6].rows[1]) == "exile_entry" && all.key(rows[6].rows[1]) == 1
+    // A window at sea has no lists of divisions, even if somebody has filled them.
+    assert (Lent { own: bindings.values, battle: .Some(bindings) }).rows().len() == 3
+}
+
+priv fn frame_of(hour: i32, land: [record.tables.domains.land.LandCombatRow], results: [record.tables.domains.weather.NavalResultRow]) -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(hour)
+    let naval: [record.tables.domains.naval.NavalCombatRow; 0] = []
+    frame.put(record.derive.Held.of_rows(land, .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows(naval, .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows(results, .Complete, .None)?)
+    frame
+}
+priv fn fight(id: u64, province: u32) -> record.tables.domains.land.LandCombatRow { record.tables.domains.land.LandCombatRow { id, province, duration: 1, day: 0, attackers: [], defenders: [], attacker_classes: [], defender_classes: [] } }
+priv fn outcome(id: u64, province: u32, hour: i32) -> record.tables.domains.weather.NavalResultRow {
+    record.tables.domains.weather.NavalResultRow { id, province, result_hour: hour, retire_hour: hour + 100, category: 0, flag_a: 0, flag_b: 0, subtype: 0, readiness: 0, winning_side: 1, losing_side: 2, province_ordinal: 0 }
+}
+test "a province means the battle that is fought there, or the newest result, and never one of several" {
+    let frame = frame_of(50, [fight(4, 11), fight(9, 12), fight(10, 12)], [outcome(20, 13, 30), outcome(21, 13, 40), outcome(22, 13, 60), outcome(23, 11, 45)])?
+    assert Selector.Province(11).resolve(frame)? == .Land(4) && Selector.Id(9).resolve(frame)? == .Land(9)
+    // The third result lies in the future.
+    assert Selector.Province(13).resolve(frame)? == .NavalResult(21)
+    let none = try Selector.Province(14).resolve(frame)
+    assert none is .Err(refusal) && refusal.why == "no recorded combat matches Province(14) at hour 50"
+    let both = try Selector.Province(12).resolve(frame)
+    assert both is .Err(refusal) && refusal.why == "Province(12) matches multiple combats; use --combat with the full combat handle"
+}

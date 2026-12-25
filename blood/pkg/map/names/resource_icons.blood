@@ -50,11 +50,15 @@ pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGi
     }
     // The load has told why the files cannot be read.
     let .Some(rules) = icons.resource_rules() else { return out.hold_back(.None) }
-    let read = try out.states.read(hour, rules)
-    match read {
-        .Ok(tables) => out.settle(tables.cells()?, rules.content, given.world.basis().texts)
-        .Err(refused) => out.hold_back(.Some(refused.why.clone()))
-    }
+    // The tables lend from the hour and are read while the icons change, so the states step out of the icons for that time.
+    let states = std.mem.replace(mut out.states, ResourceStates.new())
+    let done = try out.bring(mut states, hour, rules, given.world.basis().texts)
+    out.states = move states
+    done?
+}
+priv fn ResourceIcons.bring(mut out: ResourceIcons, mut states: ResourceStates, hour: map.hour.Hour, rules: ResourceRules, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
+    let tables = states.read(hour, rules) catch { map.hour.Withheld { why } => return out.hold_back(.Some(why)) }
+    out.settle(mut states, tables, rules.content, texts)?
 }
 
 priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {
@@ -63,19 +67,20 @@ priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {
     out.withheld = why
 }
 
-priv fn ResourceIcons.settle(mut out: ResourceIcons, cells: ResourceCells, content_: map.base.sight.ResourceContent, texts: content.texts.localisation.Localisation) {
-    let changed = out.follow_states() || out.withheld is .Some(_)
+priv fn ResourceIcons.settle(mut out: ResourceIcons, mut states: ResourceStates, tables: ResourceTables, content_: map.base.sight.ResourceContent, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
+    let cells = tables.cells()?
+    let changed = out.follow_states(states) || out.withheld is .Some(_)
     out.withheld = .None
     for at in 0..out.icons.len() {
-        let state = out.states.states.rows[at]
-        let signature = out.states.signature(cells, state)
+        let state = states.states.rows[at]
+        let signature = states.signature(cells, state)
         if out.icons[at].signature == .Some(signature) { continue }
         out.icons[at].signature = .Some(signature)
-        let made = try out.states.icon(cells, content_, state)
+        let made = try states.icon(cells, content_, state)
         match move made {
             .Ok(.Some(numbers)) => {
                 if out.icons[at].refused is .None && same_numbers(out.icons[at].numbers, numbers) { continue }
-                out.write(at, texts, numbers)
+                out.write(at, states, texts, numbers)
                 out.icons[at].numbers = .Some(numbers)
                 changed = true
             }
@@ -96,15 +101,15 @@ priv fn same_numbers(held: Option<map.base.sight.ResourceIcon>, now: map.base.si
 fn StateIcon.of(state: u32) -> StateIcon { StateIcon { state, signature: .None, numbers: .None, rows: [], flag: .None, refused: .None, unsaid: .None } }
 
 /// Makes the list that of the hour's states. What was worked out for a state goes with it.
-priv fn ResourceIcons.follow_states(mut out: ResourceIcons) -> bool {
-    let count = out.states.states.rows.len()
+priv fn ResourceIcons.follow_states(mut out: ResourceIcons, states: ResourceStates) -> bool {
+    let count = states.states.rows.len()
     let same = out.icons.len() == count
-    if same { for at in 0..count { if out.icons[at].state != out.states.states.rows[at].state { same = false } } }
+    if same { for at in 0..count { if out.icons[at].state != states.states.rows[at].state { same = false } } }
     if same { return false }
     let before = std.mem.replace(mut out.icons, Vec.with_capacity(count))
     let next: u64 = 0
     for at in 0..count {
-        let state = out.states.states.rows[at].state
+        let state = states.states.rows[at].state
         while next < before.len() && before[next].state < state { next += 1 }
         out.icons.push(if next < before.len() && before[next].state == state { std.mem.replace(mut before[next], StateIcon.of(state)) } else { StateIcon.of(state) })
     }
@@ -112,20 +117,20 @@ priv fn ResourceIcons.follow_states(mut out: ResourceIcons) -> bool {
 }
 
 /// Puts the numbers of a state into words.
-priv fn ResourceIcons.write(mut out: ResourceIcons, at: u64, texts: content.texts.localisation.Localisation, numbers: map.base.sight.ResourceIcon) {
+priv fn ResourceIcons.write(mut out: ResourceIcons, at: u64, states: ResourceStates, texts: content.texts.localisation.Localisation, numbers: map.base.sight.ResourceIcon) {
     let rows: Vec<IconRow> = []
     let unsaid: Option<str> = .None
     for own in numbers.rows {
-        let told = try resource_line(texts, out.states.definitions[own.definition], own.delivered, own.nominal)
+        let told = try resource_line(texts, states.definitions[own.definition], own.delivered, own.nominal)
         match move told {
-            .Ok(text) => rows.push(IconRow { text, flag: out.states.slot_of_flag(own.flag) })
+            .Ok(text) => rows.push(IconRow { text, flag: states.slot_of_flag(own.flag) })
             .Err(refused) => {
                 unsaid = .Some(refused.why.clone())
                 break
             }
         }
     }
-    out.icons[at] = StateIcon { state: out.icons[at].state, signature: out.icons[at].signature, numbers: .None, rows, flag: out.states.slot_of_flag(numbers.flag), refused: .None, unsaid }
+    out.icons[at] = StateIcon { state: out.icons[at].state, signature: out.icons[at].signature, numbers: .None, rows, flag: states.slot_of_flag(numbers.flag), refused: .None, unsaid }
 }
 /// Whoever gets a resource has a slot, or the icon would have been refused.
 priv fn ResourceStates.slot_of_flag(own: ResourceStates, raw: Option<u32>) -> Option<u32> { if raw is .Some(country) { own.links.slot(country) } else { .None } }

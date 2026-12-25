@@ -1,0 +1,122 @@
+/// The twin of matrices.rs.
+namespace parity.w5
+
+priv fn read_entry(mut g: Given) -> widget.matrix.Entry {
+    let kind = g.word()
+    if kind == "Figure" { .Figure(g.figure()) } else if kind == "Word" { .Word(g.word()) } else { .Category(g.word()) }
+}
+priv fn read_fact(mut g: Given) -> widget.matrix.CellFact {
+    let kind = g.word()
+    let label = g.word()
+    if kind == "Text" { return .Text { label, text: g.name() } }
+    if kind == "Said" { return .Said(label) }
+    let figure = g.figure()
+    .Figure { label, figure, format: g.format() }
+}
+priv fn read_part(mut g: Given) -> widget.matrix.CellPart {
+    let key = g.word()
+    let name = g.name()
+    widget.matrix.CellPart { key, name, figure: g.figure() }
+}
+priv fn read_matrix_cell(mut g: Given) -> widget.matrix.Cell {
+    let own = widget.matrix.Cell { at: g.number() }
+    if g.flag() { own.entry = .Some(read_entry(mut g)) }
+    own.facts = g.all({ mut g => read_fact(mut g) })
+    own.parts = g.all({ mut g => read_part(mut g) })
+    own
+}
+priv fn read_column(mut g: Given) -> widget.matrix.Column {
+    let key = g.word()
+    let own = widget.matrix.Column { key, name: g.name() }
+    own.art = g.maybe_art()
+    own.short = g.maybe_word()
+    own
+}
+priv fn read_row(mut g: Given) -> widget.matrix.Row {
+    let key = g.word()
+    let name = g.name()
+    let art = g.maybe_art()
+    let short = g.maybe_word()
+    let trailing = g.maybe_name()
+    let margin = g.maybe_figure()
+    let cap = g.maybe_figure()
+    let own = widget.matrix.Row { key, name, art, short, trailing, margin, cap, rest: read_entry(mut g) }
+    own.cells = g.all({ mut g => read_matrix_cell(mut g) })
+    own.tie = g.maybe_figure()
+    own
+}
+priv fn read_matrix(mut g: Given) -> widget.matrix.Matrix {
+    let hour = g.int().to_i32()
+    let s = widget.matrix.Spec { scale: g.scale() }
+    if g.flag() { let header = g.word(); let format = g.format(); s.margin = .Some(widget.matrix.Margin { header, format, rest: g.maybe_word() }) }
+    s.categories = g.all({ mut g => g.category() })
+    if g.flag() { s.empty = .Some(read_empty(mut g)) }
+    s.legend = a_place(g.word())
+    if g.flag() { let title = g.word(); let noun = g.word(); s.drill = .Some(widget.matrix.CellDrill { title, noun, unit: g.word() }) }
+    s.figure = g.maybe_word()
+    s.hidden = g.words()
+    s.followed = g.maybe_word()
+    if g.flag() { let rows = g.word(); s.axes = .Some(widget.matrix.Axes { rows, columns: g.word() }) }
+    s.chosen = g.maybe_number()
+    let columns = g.all({ mut g => read_column(mut g) })
+    let own = widget.matrix.Matrix { hour, spec: s, columns, rows: g.all({ mut g => read_row(mut g) }) }
+    own.check() catch { widget.heat.Refused { why, .. } => { assert why.is_empty() } }
+    own
+}
+
+pub struct MatrixHeld { priv given: Option<widget.matrix.Given>, priv state: widget.matrix.State, pub laid: Option<widget.matrix.Layout> }
+pub fn MatrixHeld.new() -> MatrixHeld { MatrixHeld { given: .None, state: widget.matrix.State.new(), laid: .None } }
+pub fn MatrixHeld.read(mut held: MatrixHeld, mut g: Given, rows: u64) -> i32 {
+    let now = read_matrix(mut g)
+    let next: Vec<widget.matrix.Matrix> = if g.flag() { [read_matrix(mut g)] } else { [] }
+    let hour = now.hour
+    held.given = .Some(widget.matrix.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
+    hour
+}
+pub fn MatrixHeld.ready(mut held: MatrixHeld, mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = given.is_expanded
+    own.tell(mut held.state, mut w, mut given, cx)
+    held.given = .Some(own)
+}
+pub fn MatrixHeld.build(mut held: MatrixHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.matrix.build_matrix(mut w, given, own, mut held.state, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+pub fn MatrixHeld.obey(mut held: MatrixHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return [] }
+    let done: Vec<widget.family.Intent> = []
+    if held.laid is .Some(laid) { done = widget.matrix.obey_matrix(mut w, mut held.state, own, laid, input, f) }
+    held.given = .Some(own)
+    done
+}
+pub fn MatrixHeld.card(held: MatrixHeld, w: widget.core.Widget, stop: Option<u64>) -> Option<(draw.marks.Key, bool)> {
+    let .Some(laid) = held.laid else { return .None }
+    if stop is .Some(n) { return if laid.stop_key(n) is .Some(key) { .Some((key, false)) } else { .None } }
+    let .Some(own) = held.given else { return .None }
+    let .Some(key) = (widget.matrix.Rows { given: own, laid }).pointed(held.state, w.list) else { return .None }
+    .Some((key, w.list.hover == .Some(key)))
+}
+pub fn MatrixHeld.tip(held: MatrixHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.matrix.matrix_card(own, held.state, laid, key, at, is_under)
+}
+pub fn MatrixHeld.facts(held: MatrixHeld) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } {
+    let .Some(own) = held.given else { return [] }
+    if held.laid is .Some(laid) { laid.drawn_facts(own.now) } else { [] }
+}
+pub fn MatrixHeld.rows_text(held: MatrixHeld, w: widget.core.Widget, given: widget.core.WidgetGiven, f: draw.style.FrameStyle) -> str {
+    let .Some(laid) = held.laid else { return "-" }
+    let .Some(room) = widget.family.free_room(w, given, f) else { return "-" }
+    p(laid.rows_in(room))
+}
+pub fn MatrixHeld.way_text(held: MatrixHeld) -> str needs { value.missing.Met } {
+    let .Some(own) = held.given else { return "- | " }
+    let way = "-"
+    if own.now.drill(held.state) is .Some(drill) { let saved = held.state.saved(own.now); way = "${drill.title_in("Title")} ${all(saved)}" }
+    "$way | "
+}
+pub fn MatrixHeld.leave(mut held: MatrixHeld, mut w: widget.core.Widget) { widget.matrix.leave_matrix(mut w, mut held.state) }
+pub fn MatrixHeld.page(mut held: MatrixHeld, mut w: widget.core.Widget, saved: Vec<str>) { if held.state.set_root(saved) { w.list = widget.core.ListState {} } }

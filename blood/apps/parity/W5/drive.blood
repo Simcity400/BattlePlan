@@ -1,0 +1,258 @@
+/// The twin of drive.rs: does what the Rust side wrote down, one act after the other, and says what is there after each.
+namespace parity.w5
+
+@derive(Copy)
+priv enum Family { Breakdowns, Lanes, Matrices }
+/// What a page holds for one widget. Of the families only one is there.
+priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, models: u64, offers: bool, family: Family, breakdown: BreakdownHeld, lanes: LanesHeld, matrix: MatrixHeld }
+
+/// Answers whether it was built.
+priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    match s.family { .Breakdowns => s.breakdown.ready(mut s.w, mut s.given, cx), .Lanes => s.lanes.ready(mut s.given), .Matrices => s.matrix.ready(mut s.w, mut s.given, cx) }
+    if s.w.keep(s.given, s.hour, cx) { return false }
+    match s.family { .Breakdowns => s.breakdown.build(mut s.w, s.given, fades, cx, design), .Lanes => s.lanes.build(mut s.w, s.given, fades, cx, design), .Matrices => s.matrix.build(mut s.w, s.given, fades, cx, design) }
+    true
+}
+priv fn tell(mut s: Shown, input: widget.core.Input, mut done: Vec<str>, cx: widget.core.Cx) {
+    // The steps of lanes are the page's, and so is the way back from them.
+    if s.family is .Lanes && input is .Key { nav: .Escape, .. } && s.lanes.is_drilled() { s.lanes.leave(.None); return }
+    let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input, cx.styles.frame), .Lanes => s.lanes.obey(mut s.w, input, cx), .Matrices => s.matrix.obey(mut s.w, input, cx.styles.frame) }
+    for own in asked { done.push(intent_text(own)) }
+}
+priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let stop: Option<u64> = .None
+    match s.w.card(s.given, .None) {
+        .Nothing => return .None
+        .Own(tip) => return .Some(tip.clone())
+        .Stop(n) => stop = .Some(n)
+        .Pointed => {}
+    }
+    let found: Option<(draw.marks.Key, bool)> = match s.family { .Breakdowns => s.breakdown.card(s.w, stop), .Lanes => s.lanes.card(s.w, stop), .Matrices => s.matrix.card(s.w, stop) }
+    let .Some(own) = found else { return .None }
+    let at: Option<draw.marks.Rect> = if stop is .Some(n) { .Some(s.w.stops[n]) } else { s.w.place_of(own.0) }
+    let tip = match s.family { .Breakdowns => s.breakdown.tip(own.0, at, own.1), .Lanes => s.lanes.tip(own.0, own.1, cx), .Matrices => s.matrix.tip(own.0, at, own.1) }
+    // At a stop of the keyboard a card has to say something.
+    if stop is .Some(_) { if tip is .Some(held) { if !held.adds() { return .None } } }
+    tip
+}
+priv fn facts_of(s: Shown) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas } { match s.family { .Breakdowns => if s.breakdown.laid is .Some(laid) { laid.drawn_facts() } else { [] }, .Lanes => if s.lanes.laid is .Some(laid) { laid.drawn_facts() } else { [] }, .Matrices => s.matrix.facts() } }
+priv fn view_of(s: Shown, cx: widget.core.Cx) -> str needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match s.family { .Breakdowns => s.breakdown.view_text(s.w, s.given, s.offers, cx), .Lanes => "- ${p(s.w.view.shown)} |  | -", .Matrices => "- ${p(s.w.view.shown)} |  | ${s.matrix.rows_text(s.w, s.given, cx.styles.frame)}" } }
+priv fn way_of(s: Shown) -> str needs { value.missing.Met } { match s.family { .Breakdowns => s.breakdown.way_text(), .Lanes => s.lanes.way_text(), .Matrices => s.matrix.way_text() } }
+priv fn go_back(mut s: Shown) { match s.family { .Breakdowns => s.breakdown.leave(mut s.w), .Lanes => s.lanes.leave(.None), .Matrices => s.matrix.leave(mut s.w) } }
+
+/// Others and what is left are named in another way than in the Rust app.
+priv fn part_name(part: str) -> str { if part.starts_with("~") { "~" } else { part.clone() } }
+priv fn box_text(rect: Option<draw.marks.Rect>) -> str { if rect is .Some(own) { four(own) } else { "-" } }
+priv fn plain(text: str) -> str { text.replace("\n", "\\n") }
+priv fn tone_name(tone: widget.core.Tone) -> str { match tone { .Default => "Default", .Accent => "Accent", .Warning => "Warning", .Positive => "Positive", .Negative => "Negative", .Muted => "Muted" } }
+priv fn pattern_name(pattern: widget.core.Pattern) -> str { match pattern { .Solid => "Solid", .Hatched => "Hatched", .Striped => "Striped", .Outlined => "Outlined", .Words => "Words", .Stroke => "Stroke", .Dashed => "Dashed", .Missing => "Missing", .MissingCell => "MissingCell", .Dot => "Dot" } }
+priv fn click_name(click: Option<widget.core.Click>) -> str { if click is .Some(own) { match own { .OverTime => "OverTime", .Drill => "Drill", .Detail => "Detail", .Hide => "Hide", .Show => "Show", .Columns => "Columns" } } else { "-" } }
+priv fn handle_of(art: Option<value.Art>) -> Option<str> { if art is .Some(own) { .Some(own.handle.clone()) } else { .None } }
+priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str {
+    let .Some(t) = tip else { return "-" }
+    let out = "${plain(t.title)} | ${p(t.sub)} ${p(t.hour)} ${four(t.anchor)} ${p(handle_of(t.art))} ${p(handle_of(t.pair_art))} ${t.title_seen} ${t.hour_seen} ${click_name(t.click)} ${box_text(t.hole)} ${box_text(t.label)}"
+    for r in t.rows {
+        let said = match r.tip {
+            .Figure(x) => "f $x"
+            .WithCount { count, figure } => "c $count $figure"
+            .NotRecorded => "nr"
+            .NotApplicable => "na"
+            .Pending => "pe"
+            .Text(x) => "t ${plain(x)}"
+            .List(x) => "l ${x.text()}"
+            .Pair(x) => "p ${x.text()}"
+            .Comparison { heads, figures, tones } => "v ${heads.0} ${heads.1} ${figures.0} ${figures.1} ${tone_name(tones.0)} ${tone_name(tones.1)}"
+        }
+        let swatch: Option<str> = .None
+        if r.swatch is .Some(own) {
+            swatch = .Some(match own {
+                .Paint(paint, pattern) => "${match paint { .Recorded(c) => "R${c.bits}", .Series(n) => "S$n", .Role(_) => "role" }} ${pattern_name(pattern)}"
+                .Legend(c, pattern) => "L${c.bits} ${pattern_name(pattern)}"
+            })
+        }
+        let of: Option<str> = .None
+        if r.of is .Some(own) { of = .Some("${own.field} ${if own.part is .Some(part) { part_name(part) } else { "-" }}") }
+        let aside: Option<str> = .None
+        if r.aside is .Some(own) { aside = .Some(own.1.clone()) }
+        out.push("\n  r ${plain(r.label)} | $said | ${p(swatch)} ${tone_name(r.tone)} ${r.indent} ${r.divider} ${r.strong} ${r.seen} ${p(handle_of(r.art))} ${p(of)} ${p(aside)}")
+        out.push(" ${p(r.hour)} ${p(handle_of(r.label_icon))} ${std.text.join(r.cells, ";")} ${r.mix.len()}")
+    }
+    out
+}
+/// `is_told`: what the pointer is on was looked at since the last change.
+priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let scope = if s.w.foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
+    let total: Option<str> = .None
+    if s.w.foot.total is .Some(own) { total = .Some(own.text()) }
+    out.push(" foot $scope | ${p(s.w.foot.all)} ${p(total)} | ${p(s.w.kept.moves.hour)}\n view ${view_of(s, cx)}\n way ${way_of(s)}\n")
+    let facts = facts_of(s)
+    facts.sort()
+    for own in facts { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
+    if is_told { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
+    let clips = [four(clip) for clip in s.w.kept.sheet.clips()]
+    out.push(" c ${std.text.join(clips, " ")}\n")
+    let keys: Vec<u64> = []
+    for key in s.w.kept.sheet.hit_keys() { if !keys.contains(key.bits) { keys.push(key.bits) } }
+    keys.sort()
+    let sum: u64 = 0
+    for key in keys { sum = sum.wrapping_mul(31).wrapping_add(key) }
+    out.push(" k ${keys.len()} $sum\n")
+    for item in s.w.kept.sheet.draw_list() {
+        let mark = MarkMemory { mark: item.0 }
+        let own: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut own, mark.words)
+        add_words(mut own, slot_words(item.1))
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${p(item.0.a[2])} ${p(item.0.a[3])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${p(item.1.scale[0])} ${p(item.1.scale[1])} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(own, 0)}\n")
+    }
+    for node in s.w.kept.sheet.spoken() {
+        let said: Option<(str, str)> = .None
+        if node.said.value is .Some(v) { said = .Some((v.printed.clone(), v.spoken.clone())) }
+        out.push(" n ${node.said.key.bits} ${role_text(node.said.role)} ${four(node.said.bounds)} ${p(node.said.name)} ${p(node.said.label)} ${p(said)} ${p(node.hour)} ${p(node.said.pressed)}\n")
+    }
+    let count = s.w.kept.sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(s.w.kept.sheet.faults())}\n")
+}
+
+priv const NAVS: [widget.core.Nav; 14] = [.Activate, .Down, .Down, .Down, .PageDown, .End, .Up, .Home, .Right, .Left, .Escape, .Char(std.text.Char(0x73)), .Menu, .Right]
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+priv fn intent_text(intent: widget.family.Intent) -> str {
+    match intent {
+        .Action(action) => "do ${action.label()}"
+        .Menu => "Menu"
+        .Drill(into) => "drill ${std.text.join(into.ids, ",")} ${into.name} ${into.title}"
+        .OpenDetail(open) => "open ${open.window} ${open.subject}"
+        .Copy(text) => "copy $text"
+        .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
+        .Collect { into, option, key } => "collect $into $option $key"
+        .ChooseColumns => "columns"
+    }
+}
+priv fn control_text(control: widget.core.Control) -> str { match control { .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand", .Crumb(n) => "Crumb($n)", .Total => "Total", .Scope => "Scope" } }
+priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, cx: widget.core.Cx) {
+    match meant {
+        .Nothing | .Used => {}
+        .Control(control) => match control {
+            .Back => go_back(mut s)
+            .Crumb(depth) => if s.family is .Lanes { s.lanes.leave(.Some(depth.to_u64())) } else if s.given.frame.back is .Some(drill) { for _ in depth.to_u64()..std.num.max(drill.path.len(), depth.to_u64()) { go_back(mut s) } }
+            _ => done.push(control_text(control))
+        }
+        .IconMenu(_) => done.push("icon")
+        .Action(action) => done.push("do ${action.label()}")
+        .Body { input, then } => {
+            tell(mut s, input, mut done, cx)
+            if then is .Some(more) { tell(mut s, more, mut done, cx) }
+        }
+    }
+}
+priv fn act(mut s: Shown, mut g: Given, mut out: str, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let what = g.int()
+    let x = g.float()
+    let at = draw.marks.Point { x, y: g.float() }
+    let now = g.number()
+    let done: Vec<str> = []
+    match what {
+        0 | 1 => { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, cx) }
+        2 => { let meant = s.w.leave(s.given); obey(mut s, meant, mut done, cx) }
+        3 | 4 | 5 => {
+            let button: widget.core.Button = if g.flag() { .Secondary } else { .Primary }
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, first, mut done, cx)
+            let second = s.w.press(s.given, at, button, f)
+            obey(mut s, second, mut done, cx)
+            let third = s.w.release(s.given, at, button)
+            obey(mut s, third, mut done, cx)
+        }
+        6 | 7 => {
+            let meant = s.w.key(s.given, NAVS[g.number()], widget.core.Mods {}, now, f)
+            obey(mut s, meant, mut done, cx)
+        }
+        8 => {
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, first, mut done, cx)
+            let second = s.w.press(s.given, at, .Primary, f)
+            obey(mut s, second, mut done, cx)
+        }
+        9 => {
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, first, mut done, cx)
+            let second = s.w.release(s.given, at, .Primary)
+            obey(mut s, second, mut done, cx)
+        }
+        12 => { let _ = s.w.tab(g.flag()) }
+        _ => {
+            let turns = g.int().to_i32()
+            let is_free = g.flag()
+            let across = g.float()
+            let meant = s.w.wheel(s.given, at, draw.marks.Point { x: across, y: g.float() }, if is_free { .Free } else { .Notches(turns) }, f)
+            obey(mut s, meant, mut done, cx)
+        }
+    }
+    out.push("did $what ${std.text.join(done, ";")}\n")
+}
+
+priv fn read_model(mut s: Shown, mut g: Given) {
+    s.models += 1
+    s.hour = match s.family { .Breakdowns => BreakdownHeld.read(mut s.breakdown, mut g, s.models), .Lanes => LanesHeld.read(mut s.lanes, mut g, s.models), .Matrices => MatrixHeld.read(mut s.matrix, mut g, s.models) }
+}
+/// Makes one widget and goes through all that is written for it.
+priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let look = g.number()
+    let cx = a_look(looks, look)
+    let width = g.float()
+    let height = g.float()
+    let s = a_shown(family, width, height, g.flag())
+    let step: u64 = 0
+    loop {
+        let word = g.word()
+        match word {
+            "end" => return
+            "look" => { look = 1 - look; cx = widget.core.Cx { look: cx.look + 1, ..a_look(looks, look) } }
+            "came" => Asked.come()
+            "page" => {
+                let w = g.float()
+                let area = (w, g.float())
+                let column = s.w.wanted_column(s.given, area, cx)
+                out.push("plate ${p(column)}\n")
+                s.given.is_expanded = true
+                s.given.column = column
+                s.given.width = area.0
+                s.given.height = area.1
+            }
+            "tile" => {
+                s.given.is_expanded = false
+                s.given.column = .None
+                s.given.width = g.float()
+                s.given.height = g.float()
+            }
+            "model" => read_model(mut s, mut g)
+            "root" | "hold" => { let saved = g.words(); match s.family { .Breakdowns => s.breakdown.page(mut s.w, word, saved), .Lanes => s.lanes.page(word, saved), .Matrices => s.matrix.page(mut s.w, saved) } }
+            "zoom" => s.given.zoom = g.float()
+            "names" => s.given.names = g.flag()
+            "build" => {
+                let _ = renew(mut s, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
+                out.push("step $step\n")
+                step += 1
+                see(mut s, mut out, false, cx)
+            }
+            "act" => act(mut s, mut g, mut out, cx)
+            "pose" => {
+                let dt = g.float()
+                let fraction = g.float()
+                let interval = g.float()
+                let playing = g.flag()
+                let reduced = g.flag()
+                let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
+                let done: Vec<str> = []
+                obey(mut s, meant, mut done, cx)
+                let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
+                if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
+                let _ = renew(mut s, SOFT, cx, design)
+                out.push("frame ${p(due)}\n")
+                see(mut s, mut out, true, cx)
+            }
+            _ => assert false
+        }
+    }
+}

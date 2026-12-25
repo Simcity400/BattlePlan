@@ -16,6 +16,80 @@ pub enum IntelSubject {
     More
 }
 
+/// What a text of an entry says. The window makes the text when it is another one than before, not the layer.
+@derive(Copy, Eq)
+pub enum IntelText {
+    Nothing
+    /// The nearest whole number of a fixed one.
+    Whole(i64)
+    /// With two digits behind the point.
+    Amount(i64)
+    /// 100,000 is all of it.
+    Share(i64)
+    Points(i64)
+    /// How many days it takes, and how many are left.
+    Days(i32)
+    DaysLeft(i32)
+    /// Hours until an operative can be sent again.
+    Rest(i32)
+    Prepared
+    Finished
+    /// Nobody can tell: the place of the reason in `IntelIcons.words`. Then it is hidden.
+    Withheld(u32)
+}
+
+/// Whether a mark is shown, or the place of the reason why nobody can tell.
+@derive(Copy, Eq)
+pub enum IntelMark { Hidden, Shown, Withheld(u32) }
+
+/// What an entry shows. Pictures are places of their names in `IntelIcons.words`, 0 for none; whatever ends in `why` is the place of a reason,
+/// 0 for none, and hides its part.
+@derive(Copy, Eq)
+pub enum IntelLook {
+    Shield { tint: [f32; 4], tint_why: u32, rating: IntelText }
+    Operative(OperativeLook)
+    Operation(OperationLook)
+    More
+}
+@derive(Copy, Eq)
+pub struct OperativeLook {
+    pub selected: IntelMark
+    pub warned: IntelMark
+    pub portrait: u32
+    pub portrait_why: u32
+    pub is_on_mission: bool
+    /// He rests, and no mission shows.
+    pub is_resting: bool
+    /// The picture of his mission, counted from 1.
+    pub mission: i32
+    /// Whether his network grows (1), shrinks (2) or stays (3). 0 where he builds none.
+    pub growth: i32
+    pub growth_why: u32
+    pub progress: IntelText
+}
+@derive(Copy, Eq)
+pub struct OperationLook {
+    /// Only offered: then its picture is a button and nothing else shows but the days that it takes.
+    pub is_offered: bool
+    pub picture: u32
+    pub picture_why: u32
+    /// Whether it has begun: then the picture lies below its phase.
+    pub has_begun: bool
+    /// How far it has come, 0 to 100. None: it has no ring.
+    pub ring: Option<i32>
+    pub phase: u32
+    pub phase_why: u32
+    pub progress: IntelText
+    /// The seal of one that is over: 1, or 2 if it was found out. 0: none.
+    pub seal: i32
+    pub seal_why: u32
+    /// Whether its equipment is there (2) or not (1). 0: it does not show.
+    pub equipment: i32
+    pub equipment_why: u32
+}
+@derive(Copy, Eq)
+pub struct IntelEntry { pub subject: IntelSubject, pub look: IntelLook }
+
 /// A state with something to tell: a window with a list of entries.
 @derive(Copy, Eq)
 pub struct IntelState {
@@ -31,11 +105,19 @@ pub struct IntelState {
 pub struct IntelIcons {
     /// By state, rising.
     pub states: Vec<IntelState>
-    pub entries: Vec<IntelSubject>
+    pub entries: Vec<IntelEntry>
     /// Always false: an icon is made of recorded rows alone. Only the card of an offer asks scripts, when the pointer rests on it. The field
     /// stands here because settled-map.md names it for both kinds of icons.
     pub waits: bool
     pub reasons: std.BTreeMap<str, u64>
+    /// Every name of a picture and every reason once. They stay from hour to hour, so equal looks mean the same.
+    pub words: Vec<Vec<u8>>
+    priv known: Map<Vec<u8>, u32>
+    /// Which words they are: a map holds the icons of several hours, each with its own.
+    words_of: u64
+    names: map.names.CountryNames
+    /// Of which recording and still map the names are.
+    priv names_of: Option<(u64, u64)>
 }
 
 /// The numbers behind them (Rust: `IntelDefines`), in the game's fixed numbers. What only one entry needs costs that entry alone.
@@ -69,7 +151,14 @@ pub struct CounterRules { pub base: i64, pub operative_base: i64, pub stacking: 
 fn IntelRules.read(defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
     let offset = defines.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
     if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.INTEL_MAP_MODE_MAP_ICON_OFFSET does not hold two numbers") }
-    let (thresholds, colors): (Result<Vec<i64>, str>, Vec<[f32; 4]>) = match (try activity_of(defines)) { .Ok(own) => (Result<Vec<i64>, str>.Ok(own.0), own.1), .Err(failure) => (Result<Vec<i64>, str>.Err(failure.why.clone()), []) }
+    let (thresholds, colors): (Result<Vec<i64>, str>, Vec<[f32; 4]>) = (.Err(""), [])
+    match move (try activity_of(defines)) {
+        .Ok((levels, own)) => {
+            thresholds = .Ok(levels)
+            colors = own
+        }
+        .Err(failure) => { thresholds = .Err(failure.why.clone()) }
+    }
     IntelRules {
         cutoff: defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: defines.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
         priorities: OperationPriorities {
@@ -103,17 +192,51 @@ priv fn activity_of(defines: content.defines_values.Defines) -> (Vec<i64>, Vec<[
     (thresholds, colors)
 }
 
-pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new() } }
+pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new(), words: [[]], known: Map.new(), words_of: 0, names: map.names.CountryNames.new(), names_of: .None } }
 
-/// Adds the columns that `build` reads: those of `intel_icons::TABLES` that no card alone needs.
-pub fn IntelIcons.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+/// The columns that `build` reads: those of `intel_icons::TABLES` that no card alone needs.
+priv const INTEL_READS: [record.derive.Reads; 14] = [
+    record.derive.Reads { table: .CharacterOperatives, columns: "reference resolved category" }, record.derive.Reads { table: .CharacterPortraits, columns: "portraits" }
+    record.derive.Reads { table: .States, columns: "controller" }, record.derive.Reads { table: .Provinces, columns: "state victory_points" }, record.derive.Reads { table: .Politics, columns: "capital ruling_party" }
+    record.derive.Reads { table: .LocalPlayer, columns: "country observer_country" }, record.derive.Reads { table: .LexicalTokens, columns: "literal" }, record.derive.Reads { table: .Subjects, columns: "cancel start_hour end_hour" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag name_tag leader_ideology overlord" }, record.derive.Reads { table: .Autonomy, columns: "state" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "tag name_tag cosmetic_tag leader_ideology group overlord autonomy built" }
+]
+pub fn IntelIcons.wants(mut wanted: map.hour.Wanted) {
+    wanted.add_reads(MINE)
+    wanted.add_reads(OTHERS)
+    wanted.add_reads(INTEL_READS)
+}
 
-/// Works the hour out from the start. It asks who looks, and nothing of the camera. What a single entry lacks costs that part of it and is
-/// counted.
-///
-/// A frame: nothing in another map mode. In that of operatives one look at the operatives, networks and operations of the hour and one search
-/// for each entry. Limit 0.3 ms of one thread for 50 states. No memory once the lists have grown, but for a text whose number changed.
-pub fn IntelIcons.build(mut out: IntelIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// What the report of the map says about them: nothing, for the app tells it with the picture (`warnings`). Never in a frame.
+pub fn IntelIcons.notes(made: IntelIcons, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let _ = (made.states.len(), hour.hour())
+    map.layers.run.Notes.nothing()
+}
+/// What a person should hear of them, in the app's words. Never in a frame.
+pub fn IntelIcons.warnings(made: IntelIcons) -> Vec<str> {
+    let out: Vec<str> = []
+    made.reasons.for_each { why, count => out.push("Operatives map icons: $why ($count)") }
+    out
+}
 
-/// What the report of the map says about them, each line with "Operatives map icons: " before it. Never in a frame.
-pub fn IntelIcons.notes(made: IntelIcons, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+/// Asks for the faces of an hour's operatives. Between two pictures, after an hour whose icons were made anew (M23): an operative whose face nobody
+/// asked for shows the game's picture of somebody unknown.
+pub fn IntelIcons.want_portraits(made: IntelIcons, mut land: map.counters.land.LandCounters, interface: map.gui.files.Interface) {
+    for entry in made.entries { if entry.look is .Operative(look) && look.portrait != 0 { land.want_portrait(made.words[look.portrait.to_u64()], interface) } }
+}
+
+/// The place of a name or a reason.
+fn IntelIcons.word(mut out: IntelIcons, text: [u8]) -> u32 {
+    if text.is_empty() { return 0 }
+    let own = text.to_vec()
+    if out.known.get_cloned(own) is .Some(place) { return place }
+    let place = out.words.len().to_u32()
+    out.words.push(own.clone())
+    out.known.insert(own, place)
+    place
+}
+fn IntelIcons.why(mut out: IntelIcons, text: str) -> u32 { out.word(std.bytes.of_str(text)) }
+/// The reason that stands at a place.
+fn IntelIcons.told(made: IntelIcons, why: u32) -> str { std.text.from_utf8_lossy(made.words[why.to_u64()]) }

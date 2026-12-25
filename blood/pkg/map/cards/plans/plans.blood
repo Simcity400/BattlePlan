@@ -339,7 +339,7 @@ priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.Arm
     let country = map.cards.present(if raw == 0 { Option<u32>.Some(0) } else { own.links.slot(raw) }, "invasion request country $raw has no link")?
     let ways = map.cards.ways_of(own.world)?
     let .Some(straits) = own.straits else { fail map.cards.refused("the rules of the straits are not worked out yet") }
-    let sea = withheld_as(try map.reads.moves.SeaMoves.of(hour, own.viewer, straits, ways, mut seas))?
+    let sea = map.reads.moves.SeaMoves.of(hour, own.viewer, straits, ways, mut seas) catch { map.hour.Withheld { why } => fail content.Refused { why } }
     let (starts, ends) = (ways.graph.invasion_sea(sea, order.paradrop_target)?, ways.graph.invasion_sea(sea, target)?)
     let (.Some(from_), .Some(to)) = (starts, ends) else { return [] }
     let unit: u64 = if plan.assigned_divisions.is_empty() { 0 } else { plan.assigned_divisions[0] }
@@ -348,11 +348,11 @@ priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.Arm
         if first is .Some(member) { unit = member.unit }
     }
     if unit == 0 {
-        let slots = map.cards.told(try near.column(.Countries, "canonical_slot"))?
+        let slots = map.cards.column_in(near, .Countries, "canonical_slot")?
         let place: Option<u64> = .None
         for at in 0..slots.len() { if place is .None && slots.number(at) == country.to_i64() { place = .Some(at) } }
         let number = slots.keys()[map.cards.present(place, "invasion request country $raw has no country row")?].low
-        let first = map.cards.told(try near.column(.CountryCounterInputs, "first_division"))?
+        let first = map.cards.column_in(near, .CountryCounterInputs, "first_division")?
         unit = first.number(map.cards.present(first.find(number), "invasion request country $raw has no recorded roster")?).to_u64()
     }
     if unit == 0 { return [] }

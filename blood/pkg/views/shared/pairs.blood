@@ -1,0 +1,486 @@
+/// Pictures of pairs of countries: who sends whom what, as a flow or as a matrix.
+namespace views.shared
+
+/// A pair out of a dataset whose rows are pairs. `row`: its place in the answer.
+@derive(Copy, Eq)
+pub struct CountryPair { pub from: u32, pub to: u32, pub row: u32 }
+/// The pairs of an answer by both slots, and each country's own row where the dataset has one (`owners`). `from` and `to` are the figures
+/// with the slots; a row without a second one is a country's own.
+///
+/// It is a pass over the rows, and a dataset of pairs may have very many: a view that shows few countries asks for theirs alone (`Which`).
+pub struct Pairs { pub pairs: Vec<CountryPair>, pub owners: Vec<(u32, u32)> }
+pub fn pairs_of(answer: facts.kit.Answer, from: u64, to: u64) -> Pairs {
+    let out = Pairs { pairs: [], owners: [] }
+    for row in 0..answer.keys.len() {
+        let .Some(sender) = slot_in(answer, from, row) else { continue }
+        if answer.is_nothing(to, row) { out.owners.push((sender, row.to_u32())); continue }
+        if slot_in(answer, to, row) is .Some(receiver) { out.pairs.push(CountryPair { from: sender, to: receiver, row: row.to_u32() }) }
+    }
+    // Datasets of pairs give them in this order, so nothing is sorted then.
+    let is_rising = true
+    for at in 1..out.pairs.len() { if (out.pairs[at - 1].from, out.pairs[at - 1].to) >= (out.pairs[at].from, out.pairs[at].to) { is_rising = false; break } }
+    if !is_rising { out.pairs.sort_by_key { pair => (pair.from, pair.to) } }
+    out.owners.sort()
+    out
+}
+/// The slot in a figure, or nothing where it is not known.
+priv fn slot_in(answer: facts.kit.Answer, figure: u64, row: u64) -> Option<u32> {
+    let own: view facts.kit.Figures = answer.figures[figure]
+    if own.said[row] != 0 && answer.figure(figure, row).is_absent() { return .None }
+    if own.units[row] < 0 || own.units[row] > std.u32.MAX.to_i64() { .None } else { .Some(own.units[row].to_u32()) }
+}
+/// The row of a pair. A search.
+pub fn Pairs.find(pairs: Pairs, from: u32, to: u32) -> Option<u32> {
+    let at = pairs.pairs.view_of().partition_point({ pair => pair.from < from || (pair.from == from && pair.to < to) })
+    if at < pairs.pairs.len() && pairs.pairs[at].from == from && pairs.pairs[at].to == to { .Some(pairs.pairs[at].row) } else { .None }
+}
+
+/// What a flow shows: what goes now, or what has gone from one hour to another.
+@derive(Copy, Eq)
+pub enum FlowPeriod { Rate, Total { since: Option<i32>, until: Option<i32> } }
+pub fn flow_period(options: Options) -> FlowPeriod {
+    if options.choice(PERIOD) != TOTAL_SO_FAR { return .Rate }
+    .Total { since: hour_option(options, SINCE), until: hour_option(options, UNTIL) }
+}
+priv fn hour_option(options: Options, name: str) -> Option<i32> { if options.number(name) is .Some(hour) { game.number.fit_i32(hour) } else { .None } }
+/// Which countries a flow shows, from the options that all flows have. `between`: only what goes between the chosen ones.
+pub struct FlowChoice { pub countries: Vec<str>, pub between: bool, pub top: Option<u32>, pub follow: Option<str>, pub hidden: Vec<str>, pub drilled: Option<str>, pub legend: widget.core.LegendAt, pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None }
+pub fn flow_choice(options: Options) -> FlowChoice {
+    let countries = options.countries(COUNTRIES).to_vec()
+    let path = options.drilled()
+    FlowChoice {
+        between: options.choice(BETWEEN) == BETWEEN, top: if countries.is_empty() { options.count(TOP) } else { .None }, countries
+        follow: if options.country(FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }, hidden: hidden_keys(options).to_vec()
+        drilled: if path.is_empty() { .None } else { .Some(path[path.len() - 1].clone()) }, legend: legend_at(options), country_colours: options.look.country_colours.clone()
+    }
+}
+
+/// `heads`: over the left and the right side. `verbs`: "sends", "receives". `drill`: the title of one country's own flow, " Trade".
+pub struct FlowLook { pub heads: (str, str), pub verbs: (str, str), pub unread: str, pub tint: widget.flow.Tint = .Own, pub drill: Option<str> = .None, pub has_legend: bool = false, pub none: str = "Nothing Flows", pub label: str, pub format: value.format.Format, pub unit: str }
+/// An amount between two countries, with its parts in the order of `Flows.parts`.
+pub struct FlowPair { pub from: u32, pub to: u32, pub amount: value.Value<value.number.Fixed>, pub parts: Vec<value.Value<value.number.Fixed>> = [] }
+/// `unlinked`: what a country sends or gets that cannot be given to a pair, by its slot, and the words for it.
+pub struct Flows { pub parts: Vec<widget.flow.Part> = [], pub pairs: Vec<FlowPair>, pub unlinked: Vec<(u32, value.Value<value.number.Fixed>, str)> = [] }
+/// The flows of a dataset of pairs. `figure`: the amount, `parts`: the key of the family of its parts.
+pub fn flows_of(on: Ground, look: FlowLook, ask_at: u64, pairs: Pairs, figure: u64, parts: Option<str>, mut work: Work) -> Flows needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let known = work.columns(ask_at)
+    let label = work.label(ask_at, known.of_figure(figure))
+    let split: Vec<FamilyPart> = if parts is .Some(prefix) { family_parts(on, prefix, ask_at, mut work)? } else { [] }
+    let answer = work.answer(ask_at)?
+    let flows = Flows { parts: [widget.flow.Part { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(look.unread)), paint: part.paint } for part in split], pairs: [] }
+    for pair in pairs.pairs {
+        let row = pair.row.to_u64()
+        let own = FlowPair { from: pair.from, to: pair.to, amount: flowing(figure_at(answer, figure, row, look.unread), label) }
+        for part in split { own.parts.push(flowing(figure_at(answer, part.figure, row, look.unread), part.label)) }
+        flows.pairs.push(own)
+    }
+    flows
+}
+/// A flow below nothing cannot be drawn.
+priv fn flowing(move amount: value.Value<value.number.Fixed>, what: str) -> value.Value<value.number.Fixed> {
+    if amount.figure() is .Some(x) { if x.is_negative() { return value.not_applicable(value.Reason.of("$what is below zero here ($x), so it cannot be drawn as a flow.")) } }
+    amount
+}
+priv const FLOWS_TOO_LARGE: str = "The total is too large to show"
+/// Takes hidden parts out of the amounts.
+pub fn Flows.hide(mut flows: Flows, hidden: [str]) {
+    if hidden.is_empty() || flows.parts.is_empty() { return }
+    let is_shown: Vec<bool> = [!hidden.any({ key => key == part.key }) for part in flows.parts]
+    if !is_shown.contains(false) { return }
+    for pair in mut flows.pairs {
+        let left: Vec<value.Value<value.number.Fixed>> = []
+        for at in 0..pair.parts.len() { if is_shown[at] { left.push(pair.parts[at].clone()) } else { pair.parts[at] = .Known(value.number.Fixed.ZERO) } }
+        pair.amount = sum_or(left, FLOWS_TOO_LARGE)
+    }
+    flows.pairs.retain({ pair => pair.parts.is_empty() || !(pair.amount is .Known(_)) || !pair.amount.is_zero() })
+}
+/// The picture: the largest countries on both sides, the others together, or one country in the middle when it was opened.
+///
+/// In a frame: nothing while the answer stands; else a pass over the pairs, and the names of the countries that are drawn.
+pub fn flow_of(on: Ground, look: FlowLook, choice: FlowChoice, move flows: Flows) -> widget.flow.Flow fails { Fault } {
+    let own = move flows
+    own.hide(choice.hidden)
+    // One country's own flow, once it was opened.
+    let centre: Option<u32> = .None
+    if look.drill is .Some(_) && choice.drilled is .Some(tag) {
+        let slots = on.world.slots(tag)
+        if slots.is_empty() { fail country_absent() }
+        if slots.len() > 1 { fail shared_tag() }
+        centre = .Some(slots[0])
+    }
+    let pairs: Vec<FlowPair> = []
+    for pair in own.pairs {
+        if pair.from == pair.to { continue }
+        let is_wanted = if centre is .Some(slot) { pair.from == slot || pair.to == slot } else { choice.keeps(on.world, pair.from, pair.to) }
+        if is_wanted { pairs.push(pair.clone()) }
+    }
+    let form: widget.flow.Form = if centre is .Some(_) { .Centred } else { .Bipartite }
+    let heads: (str, str) = if centre is .Some(_) { ("Suppliers", "Customers") } else { (look.heads.0.clone(), look.heads.1.clone()) }
+    let verbs: (str, str) = if centre is .Some(_) { ("Supplied", "Bought") } else { (look.verbs.0.clone(), look.verbs.1.clone()) }
+    let spec = widget.flow.Spec {
+        form, label: look.label.clone(), format: look.format.clone(), unit: .Some(look.unit.clone()), left: heads.0, right: heads.1, verbs, tint: look.tint, hidden: choice.hidden.clone()
+        legend: if look.has_legend { .Some(choice.legend) } else { .None }, top: if centre is .Some(_) { .None } else { choice.top }
+    }
+    if pairs.is_empty() && own.unlinked.is_empty() { spec.none = look.none.clone() }
+
+    let nodes: Vec<widget.flow.Node> = []
+    let drill = widget.core.Drillable { trail: [], parts: [], share: .None, held: [], moved: .None }
+    let suffix: str = if look.drill is .Some(words) { "${game.text.trim(words)}" } else { "" }
+    if centre is .Some(slot) {
+        nodes.push(flow_node(on.world, choice, "c:$slot", .Centre, slot))
+        if into_country(on.world, slot, suffix) is .Some(into) { drill.trail.push(into) }
+    }
+    let (left, right): (Vec<u32>, Vec<u32>) = ([], [])
+    for pair in pairs {
+        if centre is .Some(slot) { if pair.to == slot { left.push(pair.from) } else { right.push(pair.to) } } else { left.push(pair.from); right.push(pair.to) }
+    }
+    if centre is .None { for other in own.unlinked { if choice.countries.is_empty() || choice.names(on.world, other.0) { right.push(other.0) } } }
+    for slot in rising(left) { nodes.push(flow_node(on.world, choice, "l:$slot", .Left, slot)) }
+    for slot in rising(right) {
+        let node = flow_node(on.world, choice, "r:$slot", .Right, slot)
+        for other in own.unlinked {
+            if other.0 != slot { continue }
+            let amounts: Vec<value.Value<value.number.Fixed>> = [pair.amount.clone() for pair in pairs if pair.to == slot]
+            amounts.push(other.1.clone())
+            let total: Option<value.Value<value.number.Fixed>> = (try value.sum(amounts)).ok()
+            if total is .Some(whole) {
+                node.total = .Some(whole.clone())
+                node.unexplained = .Some(other.2.clone())
+            }
+        }
+        nodes.push(node)
+    }
+    if look.drill is .Some(_) {
+        if centre is .None {
+            for node in nodes {
+                let slot: Option<u32> = try std.num.parse_u32(node.key.text[2..])
+                if slot is .Some(own_slot) { if into_country(on.world, own_slot, suffix) is .Some(into) { drill.parts.push((node.key.text.clone(), into)) } }
+            }
+        }
+        spec.drill = .Some(drill)
+    }
+    if centre is .Some(slot) {
+        let into: Vec<value.Value<value.number.Fixed>> = [pair.amount.clone() for pair in pairs if pair.to == slot]
+        let out: Vec<value.Value<value.number.Fixed>> = [pair.amount.clone() for pair in pairs if pair.from == slot]
+        spec.foot = .Some(widget.core.Total { figure: sum_or(into, FLOWS_TOO_LARGE), format: look.format.clone(), unit: .Some(look.unit.clone()), sent: .Some(sum_or(out, FLOWS_TOO_LARGE)) })
+    }
+    let edges: Vec<widget.flow.Edge> = []
+    for pair in pairs {
+        let from: str = if centre == .Some(pair.from) { "c:${pair.from}" } else { "l:${pair.from}" }
+        let to: str = if centre == .Some(pair.to) { "c:${pair.to}" } else { "r:${pair.to}" }
+        edges.push(widget.flow.Edge { from: value.RowKey.of(from), to: value.RowKey.of(to), amount: pair.amount.clone(), parts: [.Some(part.clone()) for part in pair.parts] })
+    }
+    let flow = widget.flow.Flow { hour: on.hour(), spec, parts: own.parts.clone(), nodes, edges }
+    flow.check() catch { why => fail not_built(why.why) }
+    flow
+}
+priv fn rising(move slots: Vec<u32>) -> Vec<u32> {
+    let own = move slots
+    own.sort()
+    own.dedup()
+    own
+}
+/// Whether a country is one of those chosen, or the one that is always there.
+priv fn FlowChoice.names(choice: FlowChoice, world: World, slot: u32) -> bool {
+    let .Some(tag) = world.tag(slot) else { return false }
+    choice.countries.any({ own => own == tag }) || choice.follows(world, slot)
+}
+priv fn FlowChoice.follows(choice: FlowChoice, world: World, slot: u32) -> bool {
+    let .Some(tag) = world.tag(slot) else { return false }
+    if choice.follow is .Some(own) { own == tag } else { false }
+}
+priv fn FlowChoice.keeps(choice: FlowChoice, world: World, from: u32, to: u32) -> bool {
+    if choice.countries.is_empty() { return true }
+    if choice.between { choice.names(world, from) && choice.names(world, to) } else { choice.names(world, from) || choice.names(world, to) }
+}
+priv fn flow_node(world: World, choice: FlowChoice, key: str, side: widget.flow.Side, slot: u32) -> widget.flow.Node {
+    let who = world.who(slot)
+    let paint = data_paint(who.paint)
+    if choice.country_colours is .Some(colours) { if widget.core.country_paint(colours, country_row_key(world, slot)) is .Some(own) { paint = .Some(own) } }
+    widget.flow.Node { key: value.RowKey.of(key), side, name: who.name.clone(), art: who.art.clone(), paint, is_held: choice.follows(world, slot), country: if world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } }
+}
+/// The step into a country's own flow: "Germany Trade".
+priv fn into_country(world: World, slot: u32, suffix: str) -> Option<widget.core.Into> {
+    let .Some(tag) = world.tag(slot) else { return .None }
+    let who = world.who(slot)
+    let name: str = if who.name.measured() is .Some(text) { text.text().to_owned() } else { tag.to_owned() }
+    .Some(widget.core.Into { ids: [tag.to_owned()], title: "$name $suffix", name })
+}
+
+/// By what the countries of a matrix are ranked: a figure of another question, the traffic of their pairs, or a figure of their own rows.
+pub enum MatrixRank { Owner(u64), Traffic, Answer { ask: u64, figure: u64, none: str } }
+/// `unread`: what is said of a pair that was not recorded, `unheld`: of a tag that no country has. `facts`: columns for the hover card.
+/// `back`: the words for what goes the other way. `total`: a column at the edge. `drill`: a cell opens into the parts of this family.
+pub struct MatrixLook {
+    pub figure: u64
+    pub scale: widget.heat.Scale
+    pub unread: str
+    pub unheld: str
+    pub rank: MatrixRank
+    pub facts: Vec<str> = []
+    pub label: Option<str> = .None
+    pub back: Option<str> = .None
+    pub total: Option<widget.matrix.Margin> = .None
+    pub drill: Option<(widget.matrix.CellDrill, str)> = .None
+    pub status: Option<MatrixStatus> = .None
+    /// How its figures are rounded, so that a cell says what its parts say together.
+    pub round: Option<MatrixRound> = .None
+    pub axes: (str, str)
+}
+pub struct MatrixRound { pub of: fn(value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> }
+/// Cells that are a word instead of a figure; the hover card has the figure under `MatrixLook.label`. `of`: which category a row of the answer is, or nothing for its figure.
+pub struct MatrixStatus { pub categories: Vec<widget.heat.Category>, pub of: fn(facts.kit.Answer, u32) -> Option<str> }
+/// In a frame: nothing while the answer stands; else a pass over the pairs and a cell for each two of the shown countries.
+pub fn matrix_of(on: Ground, options: Options, look: MatrixLook, ask_at: u64, pairs: Pairs, mut work: Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let known = work.columns(ask_at)
+    let format = known.format_at(known.of_figure(look.figure))
+    let split: Vec<FamilyPart> = if look.drill is .Some(drill) { family_parts(on, drill.1, ask_at, mut work)? } else { [] }
+    let is_topped = options.count(TOP) is .Some(_) && options.countries(COUNTRIES).is_empty()
+    let scores = matrix_scores(look, work.answer(ask_at)?, pairs, is_topped, work)?
+    let (ends, nothing) = matrix_ends(on, options, look, pairs, scores)
+    // The facts of the shown cells, and the names among them.
+    let told: Vec<CellColumn> = []
+    for key in look.facts {
+        let at = known.at(key)
+        let is_text = known.column(key).kind == .Text
+        if !is_text && known.figure(key) == look.figure { continue }
+        told.push(CellColumn { label: work.label(ask_at, at), format: known.format_at(at), is_text, place: if is_text { known.text(key) } else { known.figure(key) } })
+    }
+    let named: Vec<u32> = []
+    if told.any({ column => column.is_text }) {
+        for from in ends { for to in ends { if from.slot is .Some(a) && to.slot is .Some(z) { if pairs.find(a, z) is .Some(row) { named.push(row) } } } }
+        named.sort()
+        named.dedup()
+    }
+    let names = if named.is_empty() { facts.kit.Names.of(0, 0) } else { Work.names(on, mut work, ask_at, named)? }
+    work.has_countries(on)
+    let source = MatrixSource { answer: work.answer(ask_at)?, look, split: split.view_of(), told: told.view_of(), named: named.view_of(), names, format }
+
+    let is_by_hand = !options.rows(MATRIX_ORDER).is_empty()
+    let rows: Vec<widget.matrix.Row> = []
+    for from in ends {
+        let rest: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(look.unheld))
+        let row = widget.matrix.Row { key: from.key.clone(), name: from.name.clone(), art: from.art.clone(), short: from.short.clone(), rest: .Figure(rest.clone()) }
+        if from.slot is .Some(slot) {
+            let own = pairs.owners.view_of().partition_point({ owner => owner.0 < slot })
+            row.rest = .Figure(if own < pairs.owners.len() && pairs.owners[own].0 == slot { figure_at(source.answer, look.figure, pairs.owners[own].1.to_u64(), look.unread) } else { .Known(value.number.Fixed.ZERO) })
+            if !is_by_hand { row.tie = .Some(score_of(scores, slot)) }
+            if look.total is .Some(_) { row.margin = .Some(source.total(pairs, slot)) }
+            for at in 0..ends.len() {
+                if ends[at].key == from.key { continue }
+                if source.cell(pairs, from, slot, ends[at], at) is .Some(cell) { row.cells.push(cell) }
+            }
+        } else if look.total is .Some(_) { row.margin = .Some(rest) }
+        rows.push(row)
+    }
+    let spec = widget.matrix.Spec {
+        scale: look.scale.clone(), empty: nothing, legend: legend_at(options), hidden: hidden_keys(options).to_vec(), figure: look.label.clone(), chosen: asked_for(options)
+        axes: .Some(widget.matrix.Axes { rows: look.axes.0.clone(), columns: look.axes.1.clone() })
+        followed: followed_end(on.world, options, ends)
+    }
+    if look.total is .Some(total) { spec.margin = .Some(widget.matrix.Margin { header: total.header.clone(), format: total.format.clone(), rest: .Some(total.rest.clone() ?? "Others") }) }
+    if look.drill is .Some(drill) { spec.drill = .Some(drill.0.clone()) }
+    if look.status is .Some(status) { spec.categories = status.categories.clone() }
+    let columns: Vec<widget.matrix.Column> = [widget.matrix.Column { key: end.key.clone(), name: end.name.clone(), art: end.art.clone(), short: end.short.clone() } for end in ends]
+    let matrix = widget.matrix.Matrix { hour: on.hour(), spec, columns, rows }
+    matrix.check() catch { why => fail not_built(why.why) }
+    matrix
+}
+/// A row and a column of the matrix: a country, or a tag that no country has.
+priv struct MatrixEnd { key: str, slot: Option<u32>, name: value.Value<value.Text>, art: Option<value.Art>, short: Option<str>, sorted_by: str }
+/// Something more that the hover card says of a cell. `place`: among the figures or the texts.
+priv struct CellColumn { label: str, format: value.format.Format, is_text: bool, place: u64 }
+priv struct MatrixSource { answer: view facts.kit.Answer, look: view MatrixLook, split: view [FamilyPart], told: view [CellColumn], named: view [u32], names: view facts.kit.Names, format: value.format.Format }
+priv const NOT_RANKED: str = "Top countries cannot be ranked at this hour"
+/// By slot, by what the countries are ranked.
+priv fn matrix_scores(look: MatrixLook, answer: facts.kit.Answer, pairs: Pairs, is_topped: bool, work: Work) -> std.BTreeMap<u32, value.Value<value.number.Fixed>> fails { Fault } {
+    let scores: std.BTreeMap<u32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    match look.rank {
+        .Owner(figure) => for own in pairs.owners { scores.insert(own.0, figure_at(answer, figure, own.1.to_u64(), look.unread)) }
+        .Traffic => {
+            // Each pair once for its sender and once for its receiver, those of one country side by side.
+            let ends: Vec<(u32, u32)> = []
+            for pair in pairs.pairs { ends.push((pair.from, pair.row)); ends.push((pair.to, pair.row)) }
+            ends.sort_by_key { end => end.0 }
+            let from: u64 = 0
+            while from < ends.len() {
+                let end = from
+                let amounts: Vec<value.Value<value.number.Fixed>> = []
+                while end < ends.len() && ends[end].0 == ends[from].0 { amounts.push(figure_at(answer, look.figure, ends[end].1.to_u64(), look.unread)); end += 1 }
+                scores.insert(ends[from].0, traffic_of(amounts, look.unread))
+                from = end
+            }
+        }
+        .Answer { ask, figure, .. } => match work.answer_or_why(ask) {
+            .Err(_) => if is_topped { fail not_recorded(NOT_RANKED) }
+            .Ok(other) => for row in 0..other.keys.len() {
+                if other.is_nothing(figure, row) { continue }
+                let slot = other.keys[row].high.to_u32()
+                let own = other.figure(figure, row)
+                // Of two countries in one slot the higher figure.
+                if scores.get_view(slot) is .Some(held) { if own.compare(held, .Descending) != .Less { continue } }
+                scores.insert(slot, own)
+            }
+        }
+    }
+    scores
+}
+priv fn score_of(scores: std.BTreeMap<u32, value.Value<value.number.Fixed>>, slot: u32) -> value.Value<value.number.Fixed> { if scores.get_view(slot) is .Some(own) { own.to_owned() } else { .Known(value.number.Fixed.ZERO) } }
+/// Which countries are shown, in their order, and what is said when nobody has anything.
+priv fn matrix_ends(on: Ground, options: Options, look: MatrixLook, pairs: Pairs, scores: std.BTreeMap<u32, value.Value<value.number.Fixed>>) -> (Vec<MatrixEnd>, Option<value.body.Empty>) {
+    let chosen = options.countries(COUNTRIES)
+    let (slots, tags): (Vec<u32>, Vec<str>) = ([], [])
+    let nothing: Option<value.body.Empty> = .None
+    let wanted = chosen.to_vec()
+    if chosen.is_empty() {
+        let owners: Vec<u32> = [own.0 for own in pairs.owners]
+        let (kept, none) = topped(owners, scores, options)
+        slots = kept
+        nothing = none
+    }
+    if options.country(FOLLOW) is .Some(tag) { if nothing is .None { wanted.push(tag.to_owned()) } }
+    for tag in wanted {
+        let held = on.world.slots(tag)
+        if held.is_empty() { tags.push(tag.clone()) }
+        for slot in held { slots.push(slot) }
+    }
+    tags.sort()
+    tags.dedup()
+    let ends: Vec<MatrixEnd> = [held_end(on.world, slot) for slot in rising(slots)]
+    ends.sort_by({ a, b =>
+        let order = score_of(scores, a.slot ?? 0).compare(score_of(scores, b.slot ?? 0), .Descending)
+        order.then(std.Ord.cmp(a.sorted_by, b.sorted_by)).then(std.Ord.cmp(a.key, b.key))
+    })
+    for tag in tags { ends.push(MatrixEnd { key: "unheld:$tag", slot: .None, name: value.text_or(.Some(tag.clone()), value.Reason.of(look.unheld)), art: .None, short: .Some(tag.clone()), sorted_by: tag.clone() }) }
+    let keys: Vec<str> = [end.key.clone() for end in ends]
+    let order = arranged(keys, options.rows(MATRIX_ORDER))
+    ([ends[at].clone() for at in order], nothing)
+}
+priv fn held_end(world: World, slot: u32) -> MatrixEnd {
+    let who = world.who(slot)
+    let key = country_row_key(world, slot)
+    let short: Option<str> = if world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    let sorted_by: str = if who.name.measured() is .Some(text) { text.text().to_owned() } else { short.clone() ?? key.clone() }
+    MatrixEnd { key, slot: .Some(slot), name: who.name.clone(), art: who.art.clone(), short, sorted_by }
+}
+/// The row that stays in sight, if the followed tag is one of them and not two.
+priv fn followed_end(world: World, options: Options, ends: [MatrixEnd]) -> Option<str> {
+    let .Some(tag) = options.country(FOLLOW) else { return .None }
+    let slots = world.slots(tag)
+    let found: Vec<str> = []
+    for end in ends {
+        let is_it = if end.slot is .Some(slot) { slots.contains(slot) } else { end.sorted_by == tag }
+        if is_it { found.push(end.key.clone()) }
+    }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+priv fn MatrixSource.rounded(source: MatrixSource, move figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> from {} {
+    if source.look.round is .Some(own) {
+        let round = own.of
+        return round(figure).clone()
+    }
+    figure
+}
+/// What a pair is made of. Parts without anything are left out.
+priv fn MatrixSource.parts(source: MatrixSource, row: u64) -> Vec<widget.matrix.CellPart> from {} {
+    let parts: Vec<widget.matrix.CellPart> = []
+    for at in 0..source.split.len() {
+        let part: view FamilyPart = source.split[at]
+        let figure = source.rounded(figure_at(source.answer, part.figure, row, source.look.unread))
+        if figure is .Known(_) && figure.is_zero() { continue }
+        parts.push(widget.matrix.CellPart { key: part.key.clone(), name: value.text_or(.Some(part.label.clone()), value.Reason.of(source.look.unread)), figure })
+    }
+    parts
+}
+/// A pair's own figure. Where figures are rounded it is the sum of its rounded parts, so that both say the same.
+priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matrix.CellPart]) -> value.Value<value.number.Fixed> from {} {
+    let own = figure_at(source.answer, source.look.figure, row, source.look.unread)
+    if source.look.round is .Some(_) && !parts.is_empty() && !own.is_absent() {
+        let figures: Vec<value.Value<value.number.Fixed>> = [part.figure.clone() for part in parts]
+        return sum_or(figures, source.look.unread)
+    }
+    source.rounded(own)
+}
+priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> value.Value<value.number.Fixed> from {} {
+    let amounts: Vec<value.Value<value.number.Fixed>> = []
+    for at in pairs.pairs.view_of().partition_point({ pair => pair.from < slot })..pairs.pairs.view_of().partition_point({ pair => pair.from <= slot }) {
+        let row = pairs.pairs[at].row.to_u64()
+        amounts.push(source.figure(row, source.parts(row)))
+    }
+    if amounts.is_empty() { .Known(value.number.Fixed.ZERO) } else { sum_or(amounts, source.look.unread) }
+}
+priv fn end_name(end: MatrixEnd) -> str { if end.name.measured() is .Some(text) { text.text().to_owned() } else { end.sorted_by.clone() } }
+/// The cell of a row's country in the column `at`, or nothing where it is like the rest of its row.
+priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, slot: u32, to: MatrixEnd, at: u64) -> Option<widget.matrix.Cell> from {} {
+    let look = source.look
+    let .Some(other) = to.slot else { return .Some(widget.matrix.Cell { at, entry: .Some(.Figure(value.not_recorded(value.Reason.of(look.unheld)))) }) }
+    let cell = widget.matrix.Cell { at }
+    if look.back is .Some(words) {
+        let label = std.text.replace(std.text.replace(words, "{row}", end_name(from)), "{column}", end_name(to))
+        let back: value.Value<value.number.Fixed> = if pairs.find(other, slot) is .Some(row) { source.figure(row.to_u64(), source.parts(row.to_u64())) } else { .Known(value.number.Fixed.ZERO) }
+        cell.facts.push(.Figure { label, figure: back, format: source.format.clone() })
+    }
+    let .Some(pair) = pairs.find(slot, other) else { return if cell.facts.is_empty() { .None } else { .Some(cell) } }
+    let row = pair.to_u64()
+    let parts = source.parts(row)
+    let figure = source.figure(row, parts)
+    cell.entry = .Some(.Figure(figure.clone()))
+    if look.status is .Some(status) {
+        let category_of = status.of
+        if category_of(source.answer, pair) is .Some(category) {
+            cell.entry = .Some(.Category(category.clone()))
+            cell.facts.push(.Figure { label: look.label.clone() ?? "", figure: figure.clone(), format: source.format.clone() })
+        }
+    }
+    let place = source.named.partition_point({ own => own < pair })
+    for own in 0..source.told.len() {
+        let column: view CellColumn = source.told[own]
+        if column.is_text {
+            if source.names.texts[column.place][place] is .Some(words) { cell.facts.push(.Text { label: column.label.clone(), text: words.clone() }) }
+        } else if !source.answer.is_nothing(column.place, row) { cell.facts.push(.Figure { label: column.label.clone(), figure: source.answer.figure(column.place, row), format: column.format.clone() }) }
+    }
+    for part in parts { if !part.figure.is_absent() { cell.facts.push(.Figure { label: if part.name.measured() is .Some(text) { text.text().to_owned() } else { "" }, figure: part.figure.clone(), format: source.format.clone() }) } }
+    cell.parts = parts
+    .Some(cell)
+}
+
+// For a matrix that a view makes itself.
+/// The slots with the highest figures, as many as are asked for or fit into the widget, and what is said when all have nothing.
+pub fn topped(candidates: [u32], figures: std.BTreeMap<u32, value.Value<value.number.Fixed>>, options: Options) -> (Vec<u32>, Option<value.body.Empty>) {
+    let own = candidates.to_vec()
+    let .Some(top) = options.count(TOP) else { return (own, .None) }
+    let limit = std.num.max(top, options.look.room ?? 0)
+    let nothing: Option<value.body.Empty> = .None
+    let scores: Vec<value.Value<value.number.Fixed>> = [score_of(figures, slot) for slot in own]
+    if !value.ranks_zero(.Descending, scores) {
+        if value.keep_places(mut own, { _ => false }, { slot => value.holds_place([score_of(figures, slot)]) }) { nothing = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
+    }
+    own.sort_by({ a, b => score_of(figures, a).compare(score_of(figures, b), .Descending).then(a.cmp(b)) })
+    own.truncate(limit.to_u64())
+    (own, nothing)
+}
+/// The sum of what goes through a country, with nothing counted twice. A lower bound where something is missing.
+pub fn traffic_of(amounts: [value.Value<value.number.Fixed>], unread: str) -> value.Value<value.number.Fixed> {
+    let read: Vec<value.Value<value.number.Fixed>> = []
+    let missing: Option<value.Reason> = .None
+    for own in amounts {
+        if own is .Absent { gap, reason } { if !(gap is .NotApplicable) && missing is .None { missing = .Some(reason.clone()) }; continue }
+        read.push(if own.is_below_zero() { .Known(value.number.Fixed.ZERO) } else { own.clone() })
+    }
+    let sum = sum_or(read, unread)
+    let .Some(why) = missing else { return sum }
+    let .Some(x) = sum.figure() else { return sum }
+    if x.is_zero() { value.not_recorded(why) } else { .Part { value: x, reason: why.clone(), bound: .AtLeast } }
+}
+/// Puts the keys that were dragged into place first and leaves the others in their order: places in `keys`.
+pub fn arranged(keys: [str], by_hand: [str]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for wanted in by_hand { if keys.find_index({ key => key == wanted }) is .Some(at) { if !order.contains(at) { order.push(at) } } }
+    for at in 0..keys.len() { if !order.contains(at) { order.push(at) } }
+    order
+}
+/// How many were asked for, where the widget shows more because it has room.
+pub fn asked_for(options: Options) -> Option<u32> {
+    let .Some(top) = options.count(TOP) else { return .None }
+    if options.countries(COUNTRIES).is_empty() && (options.look.room ?? 0) > top { .Some(top) } else { .None }
+}

@@ -2,6 +2,15 @@
 namespace map.cards
 
 fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+/// A recorded value for its own. `told` cannot hand on what is lent: a build refuses a generic function that gives something lent back.
+fn value_of<T: std.Clone>(cell: record.rows.Recorded<T>, field: str) -> T fails { content.Refused } {
+    match cell {
+        .Value(value) => value.clone()
+        .NotRecorded => fail content.Refused { why: "$field not recorded" }
+    }
+}
+fn column_in(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.Column from { frame } fails { content.Refused } { frame.column(table, name) catch { record.Invalid { why } => fail content.Refused { why } } }
+fn loose_column_in(frame: record.derive.Frame, table: record.tables.Table, name: str) -> record.derive.LooseColumn from { frame } fails { content.Refused } { frame.loose_column(table, name) catch { record.Invalid { why } => fail content.Refused { why } } }
 fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
     match move answer {
         .Ok(value) => value
