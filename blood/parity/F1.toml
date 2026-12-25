@@ -6,6 +6,10 @@ folders = ["pkg/facts/kit", "pkg/facts/all", "pkg/facts/sweep", "pkg/facts/world
 # one page goes from hour to hour and keeps what it has; with it each hour is asked alone. loads8 is refused by both programs ("session has multiple
 # process-start branches"); open8 and joined7 hold the loads. The 42 cases of Z10.toml run on this state too.
 #
+# Damaged recordings have no Rust side: the app refuses a whole series by name when anything in it cannot be read. Ours hides the hours that the
+# damaged part answers for, says why, and shows the others. `damage RECORDING --only .. --rounds N` turns one bit in a copy, in one section after
+# another and in every block of keys, and compares each hour of a chart with the same hour asked alone and with the undamaged recording.
+#
 # What it costs beside the Rust app: processor time of all threads for the questions alone, in microseconds for an hour, both programs in turn on one Boat
 # machine (`cost` of both; 100 hours one after another, then 100 far apart, three rounds each, ours twice; the program of 26222acf49, Rust 2a3cb82c9a). The ratio is ours : Rust, the middle and what
 # the best and the worst round would give. A step of ours that is told as 0 lies under the clock's resolution of 100.
@@ -40,6 +44,12 @@ power_year = "1,150 against 2,000, 0.58 (0.23 to 0.83), 1,157 pieces"
 power_week = "1,450 against 5,500, 0.26 (0.21 to 0.37), 2,057 pieces"
 power_zoomed_month = "1,450 against 2,200, 0.66 (0.20 to 2.00), 1,788 pieces"
 goes_into = "the epoch around the asked hour holds a month of changes of all countries and is decoded for the 64 to 128 hours of the running step"
+[[cost]]
+what = "wars.occupation-reserve, a chart that is drawn hour by hour, long8, the middle of three rounds of each program (f1-judged of 60c221ca41, Rust 2a3cb82c9a)"
+week_far = "100 against 4,900, 0.02 (0.02 to 0.06), 541 to 564 pieces; before the repair 200, 620 to 661 pieces"
+campaign_far = "100 against 1,700, 0.06 (0.00 to 0.27), 385 to 448 pieces"
+step = "0 against 1,300 to 2,100, 7 to 24 pieces"
+damaged = "not timed: the epochs of a damaged table are unpacked once more in the hours that are drawn"
 [[cost]]
 what = "the most memory of a chart's program on long8, both under Wine, after opening and after 400 hours"
 power_week = "53 to 63 MiB against 173 to 183; 48 to 52 on Windows"

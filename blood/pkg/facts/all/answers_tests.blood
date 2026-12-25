@@ -130,16 +130,20 @@ test "names, keys and order of an answer can be asked for between a new opening 
             answer.ids.push(.Nothing)
             answer.push(0, .Known(slot.to_i64()))
         }
-        let given = Answers.nothing()
-        given.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
-        given.start_anew(0)
-        assert !given.of[0].answer.held.holds(6_500)
-        assert keys(on, kept, [], mut given, 0, [1, 0])?.spelled == ["#9", "#4"]
-        let named = names(on, kept, [], mut given, 0, [0, 1])?
-        assert named.texts.is_empty()
-        let sort = facts.kit.Sort { by: [.Figure(0)], direction: .Descending, ties: .AsGiven }
-        assert sorted(on, kept, [], mut given, 0, sort, 0, 5)?.rows == [1u32, 0]
-        assert part_names(on, kept, [], mut given, 0)?.labels.is_empty()
+        let first = Answers.nothing()
+        first.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        first.start_anew(0)
+        assert !first.of[0].answer.held.holds(6_500)
+        // Each of them may be the first that asks.
+        for what in 0..4u8 {
+            let given = Answers { of: first.of.clone(), ..Answers.nothing() }
+            match what {
+                0 => assert keys(on, kept, [], mut given, 0, [1, 0])?.spelled == ["#9", "#4"]
+                1 => assert names(on, kept, [], mut given, 0, [0, 1])?.texts.is_empty()
+                2 => assert sorted(on, kept, [], mut given, 0, facts.kit.Sort { by: [.Figure(0)], direction: .Descending, ties: .AsGiven }, 0, 5)?.rows == [1u32, 0]
+                _ => assert part_names(on, kept, [], mut given, 0)?.labels.is_empty()
+            }
+        }
     }
 }
 
