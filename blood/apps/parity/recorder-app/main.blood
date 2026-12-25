@@ -1,0 +1,49 @@
+/// `parity-recorder-app QUESTIONS`: each line of the file is a request of the pipe as JSON, `sleep MILLISECONDS`, or `gone`, which waits until nobody serves the pipe any more. The first question
+/// waits a minute for the recorder. Every answer is a line of the output, its members sorted, behind the question.
+///
+/// `setup Q` and `setup C` ask at the pipe of setup whether the recorder may be closed, and close it.
+namespace parity_recorder_app
+
+priv fn ask_setup(word: u8) -> str needs { update.control.Pipes, sys.errors.Native } {
+    let name = game.text.utf16(update.control.pipe_name(.Recorder) catch { refused => return refused.why.clone() })
+    name.push(0)
+    let (answer, many): (Vec<u8>, u32) = (Vec.filled(512, 0u8), 0)
+    if !(std.os.target() is .Windows) { return "" }
+    if update.control.Pipes.call(name, [word], 1, mut answer, 512, mut many, 5_000) == 0 { return "nobody answers" }
+    "${std.text.from_utf8_lossy(answer.view_of()[0..1])} ${std.text.from_utf8_lossy(answer.view_of()[1..std.num.max(many.to_u64(), 1)])}"
+}
+
+priv const SECOND: u64 = 1_000_000_000
+priv fn tell(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.Unsafe, sys.errors.Native, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, update.control.Pipes } {
+        let words = std.os.args()
+        if words.len() != 1 { return 2 }
+        let text = std.sys.Fs.read(words[0]) catch { _ => return 2 }
+        let name = agent.channel.endpoint("recorder", []) catch { broken => { tell("no name: ${broken.why}"); return 1 } }
+        for line in std.text.split(std.text.from_utf8_lossy(text), "\n") {
+            let own: str = "${game.text.trim(line)}"
+            if own.is_empty() { continue }
+            if own.starts_with("sleep ") {
+                std.sys.Clock.sleep(std.time.millis((std.num.parse_i64(own[6..]) catch { _ => 1000 })))
+                continue
+            }
+            if own.starts_with("setup ") {
+                tell("$own: ${ask_setup(own.byte(6))}")
+                continue
+            }
+            if own == "gone" {
+                let until = std.sys.Clock.now() + 60 * SECOND
+                while (try agent.channel.ask(name, .Null, 0, .None)).is_ok() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(100)) }
+                tell("gone after a while: ${std.sys.Clock.now() < until}")
+                continue
+            }
+            let asked = game.json.read(std.bytes.of_str(own)) catch { _ => { tell("no JSON: $own"); return 2 } }
+            let answer = try agent.channel.ask(name, asked, 60 * SECOND, .None)
+            tell("? $own")
+            tell(match answer { .Ok(reply) => sys.json.text(reply), .Err(broken) => "no answer: ${broken.why}" })
+        }
+        0
+    }
+}
