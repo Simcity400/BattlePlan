@@ -1,6 +1,7 @@
 /// `parity_m11 GAME USER CACHE TOLD OUT [SHOW]`  does what the file TOLD says, which reference/main.rs wrote, and writes one line for each
 /// step to OUT. With `cost` for SHOW it measures windows (cost.blood), with `open` how long the interface's files take. The file visual.txt in USER names
-/// mods, one a line, that lie over the recording's files only to be looked at. Of a line that begins with SHOW all is written that the numbers behind it stand for.
+/// mods, one a line, that lie over the recording's files only to be looked at. With M11_KEPT in the environment the interface comes from that
+/// folder, where the run before has left it. Of a line that begins with SHOW all is written that the numbers behind it stand for.
 namespace parity_m11
 
 pub bundle All = { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Env, std.sys.Stdio, std.sys.Clock }
@@ -28,6 +29,7 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     mount.words = content.script.Vocabulary.of(tables.tables)
     defer { let _ = mount.close() }
     show_mods(mut mount, args)?
+    if std.sys.Env.var("M11_KEPT") is .Some(folder) { mount.keep_in(folder, "parity") }
     let layers = mount.layers()
     let told = Told { bytes: std.sys.Fs.read(args[3]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }, at: 0 }
     let viewports: Vec<[i32; 2]> = []
@@ -42,6 +44,8 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     if args.len() > 5 && args[5] == "open" { return opening(layers, viewports[1])? }
     // As the map asks for it, with nothing added: which files show in it is the unit's own matter.
     let interface = map.gui.files.Interface.read_for_map(layers, [1920, 1080])?
+    if std.sys.Env.var("M11_KEPT") is .Some(_) { std.sys.Stdio.eprintln("${mount.made().len()} pieces were made anew") }
+    for fault in mount.keep_made(false) { std.sys.Stdio.eprintln(fault) }
     let fell = content.layers.overlay_refusal_line(layers.notes.so_far().fallbacks)
     let texts = content.texts.localisation.read(layers, "english")?
     if costs {

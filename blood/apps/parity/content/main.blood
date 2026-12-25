@@ -1,6 +1,7 @@
 /// `parity_content whole GAME USER CACHE OUT`   the mount and the map's basis as the app opens a campaign, and what is kept for the next start.
 /// `parity_content apart GAME USER CACHE OUT`   the same, each reader by itself, one after the other.
 /// `parity_content mount GAME USER CACHE OUT N` the mount N times in one process.
+/// `parity_content again GAME USER CACHE OUT`   every piece that `whole` has kept, decoded and written once more: the same bytes.
 /// Lines `name|ticks|cycles of all threads|allocations`, times of the processor's counter; `ticks|N|us|0` says how fast that runs.
 namespace parity_content
 
@@ -65,6 +66,12 @@ priv fn run(args: Vec<str>, mut lines: Vec<str>) needs { All } fails { content.F
         }
         return
     }
+    if args[0] == "again" {
+        let folder = "${args[3]}/map"
+        let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot list $path") }
+        for one in entries { lines.push("${one.name}|${again(one.name, std.sys.Fs.read("$folder/${one.name}") ?? [])}") }
+        return
+    }
     let shaders = shade.Store.open("", .Some("${args[3]}/shaders"))
     let done = try loaded(args, ask, shaders, stop, mut lines)
     shaders.close()
@@ -94,6 +101,34 @@ priv fn loaded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, sto
     told(mut lines, "kept for the next start", after)
     basis.close()
     if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+}
+
+/// What decoding a kept file and writing it again gives.
+priv fn again(name: str, bytes: [u8]) -> str {
+    if name.starts_with("shader-") { return written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.gui.pdxshader.program.Program)>(bytes) }
+    let what = name.split("-")[0]
+    match what {
+        "names" => written<(content.layers.Notes, content.names.key_name_products.KeyNameProducts)>(bytes)
+        "models" | "recorded" => written<(content.layers.Notes, content.map.mesh.descriptors.Roster)>(bytes)
+        "windows" => written<(content.layers.Notes, map.gui.files.Windows)>(bytes)
+        "sprites" => written<(content.layers.Notes, content.gui.native.resources.Registry)>(bytes)
+        "texts" => written<(content.layers.Notes, content.texts.localisation.Localisation)>(bytes)
+        "regions" => written<(content.layers.Notes, content.map.regions.StrategicRegions)>(bytes)
+        "states" => written<(content.layers.Notes, (content.map.states.States, Vec<str>))>(bytes)
+        "movement" => written<(content.layers.Notes, content.map.movement.MovementMap)>(bytes)
+        "colours" => written<(content.layers.Notes, content.map.CountryColors)>(bytes)
+        _ => "not asked"
+    }
+}
+priv fn written<T: content.kept.Keep>(bytes: [u8]) -> str {
+    let read: Result<T, std.Malformed> = try content.kept.kept_value(bytes)
+    match read {
+        .Ok(own) => {
+            let once_more = content.kept.kept_bytes(own)
+            if once_more[content.kept.HEAD..] == bytes[content.kept.HEAD..] { "the same ${bytes.len()} bytes" } else { "OTHER BYTES" }
+        }
+        .Err(broken) => "UNREADABLE at ${broken.at}"
+    }
 }
 
 /// The game's files as the user folder has them, with the words of the game's program.

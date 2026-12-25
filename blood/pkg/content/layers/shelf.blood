@@ -320,7 +320,13 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
     let has_stamp = take_word(bytes, mut at)? != 0
     let stamp = stamp_at(take_piece(bytes, mut at, 40)?, 0)
     if has_stamp { own.stamp = .Some(stamp) }
-    if take_word(bytes, mut at)? != 0 { own.archive = .Some(take_contents(bytes, mut at)?) }
+    let has_archive = take_word(bytes, mut at)? != 0
+    let records: u64 = 0
+    if has_archive {
+        let contents = take_contents(bytes, mut at)?
+        records = contents.records.len()
+        own.archive = .Some(contents)
+    }
     own.names = take_bytes(bytes, mut at)?.to_vec()
     own.lowers = take_piece(bytes, mut at, own.names.len())?.to_vec()
     let count = take_count(bytes, mut at, ROW + 4)?
@@ -345,7 +351,7 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
         if member.to_u64() >= count { fail cut_off(at) }
         own.by_lower.push(member)
     }
-    if own.archive is .Some(contents) { for one in own.members { if one.record >= contents.records.len() { fail cut_off(at) } } }
+    if has_archive { for one in own.members { if one.record >= records { fail cut_off(at) } } }
     if at != bytes.len() { fail cut_off(at) }
     (path, own)
 }
