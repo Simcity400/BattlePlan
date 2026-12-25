@@ -146,6 +146,8 @@ equipment.Human	0x40	0x40	recorder-linux/src/native/game.rs:628
 equipment.Human	0x70	0x70	recorder-linux/src/native/game.rs:635
 equipment.Human	0x94	0x94	recorder-linux/src/native/game.rs:636
 equipment.Human	0x98	0x98	recorder-linux/src/native/game.rs:634
+equipment.ProductionStatusEquipmentLine	0x88	0x88	hoi4:0x273c55b
+equipment.ProductionStatusEquipmentLine	0x90	0x90	hoi4:0xf9deab
 equipment.ReferenceRegistry	0x10	0x8	engine-native/src/creference_registry.rs:356
 equipment.ReferenceRegistry	0x14	0xc	engine-native/src/creference_registry.rs:357
 equipment.ReferenceRegistry	0x18	0x10	engine-native/src/creference_registry.rs:358
@@ -249,6 +251,8 @@ production.PriceNode	0x24	0x28	recorder-linux/src/native/game/market.rs:33
 production.ResourceExchange	0x80	0x78	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:10
 production.ResourceExchange	0x88	0x80	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:11
 production.ResourceExchange	0xe0	0xd8	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:14
+production.RocketLine	0x38	0x38	hoi4:0x2742db3
+production.RocketLine	0x40	0x40	hoi4:0x2742c6a
 production.TradeFleet	0xb8	0xb0	recorder-linux/src/native/game/naval.rs:40
 production.TradeForce	0x1d8	0x1d8	engine-resources/src/trade_opinion.rs:23
 production.TradeForce	0x1f0	0x1f0	engine-resources/src/trade_opinion.rs:24
@@ -399,7 +403,23 @@ world.StrategicAir	0x88	0x88	recorder-linux/src/native/game/air/raids/instances/
 world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
 world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
 object	parts.Country	country.Country
+object	ship.ConvoyVariant	equipment.EquipmentVariant
+object	ship.HitVariant	equipment.EquipmentVariant
+object	events.AirWingEquipmentMutations	parts.AirWing
 object	country.DiplomacyStatus	parts.DiplomacyStatus
+object	parts.IndustrialOrganisation	production.IndustrialOrganisation
+object	production.IndustrialOrganisationDetails	production.IndustrialOrganisation
+object	parts.Project	projects.Project
+object	parts.Project.REWARD_	projects.Reward
+object	parts.ResearchSlot	research.ResearchSlot
+object	parts.Technology	research.Technology
+object	production.TaskTechnology	research.Technology
+object	parts.TechnologySharingGroup	research.TechnologySharingGroup
+object	parts.TechnologyStatus	research.TechnologyStatus
+object	production.TaskTechnologyStatus	research.TechnologyStatus
+object	parts.TechnologyTemplate	research.TechnologyTemplate
+object	production.TaskTechnologyTemplate	research.TechnologyTemplate
+object	ship.RegionTemplate	world.StrategicRegionTemplate
 object	world.StrategicRegion.TEMPLATE_	world.StrategicRegionTemplate
 ordered	country.Country
 ordered	country.RelationStatus
