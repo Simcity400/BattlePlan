@@ -74,6 +74,29 @@ def prove_gate(check):
         check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
         check("a row with three right runs: Blood's length, ms", line.figures["Blood ms"], 0.08 * 0.8 * row["baseline_ms"], 0.02)
         check("a row with three right runs: that eight cores and the old way are not told", float(line.figures.get("Blood 8 cores") is None and line.figures["old Rust"] is None), 1, 0)
+        hover, asked = row_named("map_hover_cold_p50"), []
+
+        class Hasty:
+            """An app whose card comes later: it says so at the inputs 0 and 1, calls the picture without it exact at 2, and has it at once at 3."""
+            def __init__(self, *_, **__):
+                pass
+
+            def ready(self):
+                return self
+
+            def end(self):
+                pass
+
+            def turn(self, operation, at, warm, count, settled=False):
+                asked.append(settled)
+                return [{"behind": int(not settled and place < 2), "answer": str(place) if settled or place == 3 else "no card"} for place in range(at, at + count)], {}
+        kept_fresh, gate.Fresh = gate.Fresh, Hasty
+        with contextlib.redirect_stdout(io.StringIO()) as named:
+            answers = gate.once(options, "rust", [hover], {})
+            shot = gate.once(options, "rust", [hover], {}, "--pictures", folder)
+        gate.Fresh = kept_fresh
+        check("an app that calls a picture exact before its card is there: that input has no answer, the others have theirs, and it is named", float(answers == {hover["name"]: ["0", "1", None, "3"]} and "calls a picture exact that is not, at 2" in named.getvalue()), 1, 0)
+        check("the quick round comes before the one with all the time, and there is none for pictures", float(asked == [False, True, True] and shot[hover["name"]] == ["0", "1", "2", "3"]), 1, 0)
         storm, every, both = row_named("dashboard_storm_page_p95"), row_named("dashboard_storm_change"), []
         # What is found in the rounds of a kind counts for the rows that are judged on them, behind the 125 near seeks and the 84 far ones where these come first.
         gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one['name'] == 'dashboard_storm_page_p50' and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}

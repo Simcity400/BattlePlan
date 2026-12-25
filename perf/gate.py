@@ -14,7 +14,8 @@ What it does, all of the timing with `pace.together` and `judge`, and none by it
     said         before anything is timed, every input once in both apps, whose answers have to be equal (`gate.Said`: texts, values,
                  places, hour and camera). A row in which they aren't is not timed, for its runs would count for nothing. With --said
                  nothing else is done, and the exit code is 4 where answers differ. The same EXE twice shows whether an app answers
-                 alike in two processes, without which no run of it counts
+                 alike in two processes, without which no run of it counts. Each input is asked in a quick round first, as it is timed: an
+                 app that calls that picture the exact one and says something else when it has all the time it wants is told so
     four cores   `--runs` runs at different times, the last of them with the processor's cache emptied before each round. These judge
     eight cores  with --eight-cores one run and no other, only told: once, when all else is made, of the ten rows with rounds of their own
                  that a user waits for longest by the baseline (lead, 25 December, 19:19)
@@ -419,7 +420,8 @@ def old_way(options, side):
 
 def once(options, side, rows, kept, *more):
     """What one app says to every input of these rows, each done once and not timed, with all the time it wants for the exact hour:
-    {row: [answer, ..]}. One process does them all, so the recording is opened once; where it ends, the next row gets another."""
+    {row: [answer, ..]}. One process does them all, so the recording is opened once; where it ends, the next row gets another. No answer
+    where the app called the picture of a quick round the exact one though it was not: such a round would be held against the right ones."""
     said, program = {}, None
     with tempfile.TemporaryDirectory(prefix="battleplan-gate-", ignore_cleanup_errors=True) as within:
         try:
@@ -429,8 +431,14 @@ def once(options, side, rows, kept, *more):
                 try:
                     program = program or Fresh(app_command(options, side, *more), 0, within, kept=kept).ready()
                     for at in range(0, row["inputs"], A_TURN):
-                        rounds, _ = program.turn(row["number"], at, 0, min(A_TURN, row["inputs"] - at), settled=True)
-                        answers += [one["answer"] for one in rounds]
+                        count = min(A_TURN, row["inputs"] - at)
+                        # Before the others, which leave everything read. Pictures are only of the last ones.
+                        quick = program.turn(row["number"], at, 0, count)[0] if "--pictures" not in more else []
+                        rounds, _ = program.turn(row["number"], at, 0, count, settled=True)
+                        false = [place for place, (one, whole) in enumerate(zip(quick, rounds)) if not one["behind"] and one["answer"] != whole["answer"]]
+                        if false:
+                            print(f"  {side}: {row['name']} calls a picture exact that is not, at {spans([at + place for place in false])}", flush=True)
+                        answers += [None if place in false else one["answer"] for place, one in enumerate(rounds)]
                 except Failed as failed:
                     print(f"  {side}: {failed}", flush=True)
                     if program:
