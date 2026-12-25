@@ -231,8 +231,9 @@ priv fn read_movement(layers: content.layers.Layers, path: str) -> content.map.m
     runs_by_a_clock(own.fps)?
     own
 }
-/// A movement of a frame rate below nothing, or of none that is a number, has no end that a state could stand at.
-fn runs_by_a_clock(fps: f32) fails { content.Failure } { if !(fps >= 0.0f32 && fps.is_finite()) { fail content.Failure.invalid("its frame rate is no number of frames in a second") } }
+/// A movement of a frame rate below nothing, or of none that is a number, has no end that a state could stand at. Minus zero is one of them:
+/// it is not less than zero, but what is divided by it ends below nothing.
+fn runs_by_a_clock(fps: f32) fails { content.Failure } { if !(1.0f32 / fps >= 0.0f32 && fps.is_finite()) { fail content.Failure.invalid("its frame rate is no number of frames in a second") } }
 
 /// Reads the entities that it does not hold yet and says in the Rust app's words what is wrong with them. Whatever a visual mod breaks
 /// is read from the recording's own files. A shelf with the recording's own files beside a visual mod's lets the names mean the recording's
