@@ -110,6 +110,13 @@ test "records out of order are refused" {
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "detach before initial keyframe"
         assert (try writer.append(Sealed.record(.Control(.Detach { session: 12, last_hour: .None }))?, 0)) is .Err(why) && why.text() == "record belongs to another session"
         assert !writer.is_sync_due(4_999_999_999) && writer.is_sync_due(5_000_000_000) && !writer.is_sync_due(5_000_000_001)
+        // Nothing comes after the collector's last word.
+        writer.finish(0)?
+        writer.start([Sealed.record(.BranchStart(a_branch(1, FIRST)))?, a_frame(mut frames, 1, FIRST + 2, true)?], true, 0)?
+        writer.append(Sealed.record(.Control(.Detach { session: 11, last_hour: .None }))?, 0)?
+        for late in [Sealed.record(a_witness(FIRST + 3))?, a_frame(mut frames, 1, FIRST + 3, false)?] {
+            assert (try writer.append(late, 0)) is .Err(why) && why.text() == "record after detach"
+        }
     }
 }
 
