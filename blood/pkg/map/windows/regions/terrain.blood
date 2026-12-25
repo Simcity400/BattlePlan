@@ -10,6 +10,22 @@ pub const TERRAIN_READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .WeatherProvinces, columns: "modifiers" }
 ]
 
+/// The bits of a province's terrain that say land and lake.
+priv const LAND_OR_LAKE: u8 = 3
+
+/// What the text of a terrain is written from.
+@derive(Copy)
+struct Ground {
+    rows: map.cards.RowsGiven
+    words: map.windows.land_combat.texts.Wording
+    definitions: view map.windows.land_combat.texts.Definitions
+    /// The slot of the country that looks.
+    ours: u32
+}
+/// What the text of a terrain could not tell: modifiers that the recording does not have, and why the weather's part is missing.
+struct GroundGaps { dropped: Vec<str>, local: Option<str> }
+fn GroundGaps.new() -> GroundGaps { GroundGaps { dropped: [], local: .None } }
+
 /// The card of a province in the terrain mode. On land and lakes: the terrain, what it does to units, and what the weather of the hour does there. At sea: the kind of sea, who may rule it, and what it
 /// does to ships. It never fails: what cannot be told stands in `refused`, under `terrain`, `terrain modifier` or `local province effects`.
 ///
@@ -18,4 +34,94 @@ pub const TERRAIN_READS: [record.derive.Reads; 5] = [
 /// ```blood
 /// room.terrain(given, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, given.vision, province) })
 /// ```
-pub fn terrain_card(rows: map.cards.RowsGiven, vision: map.reads.Vision, province: u32) -> map.base.Tooltip { sys.missing() }
+pub fn terrain_card(rows: map.cards.RowsGiven, vision: map.reads.Vision, province: u32) -> map.base.Tooltip {
+    let out = map.base.Tooltip.default()
+    let sprites = rows.world.sprites() catch {
+        map.hour.Withheld { why } => {
+            out.refuse("terrain", why)
+            return out
+        }
+    }
+    let definitions = map.windows.land_combat.texts.Definitions.read(rows.frame)
+    let ground = Ground { rows, words: map.windows.land_combat.texts.Wording.of(rows.world.basis().texts, sprites.art), definitions, ours: vision.seen.ours }
+    let gaps = GroundGaps.new()
+    let text = try ground.text(province, mut gaps)
+    match text { .Ok(own) => { out.title = own.clone() }, .Err(refusal) => out.refuse("terrain", refusal.why) }
+    for name in gaps.dropped { out.refuse("terrain modifier", name) }
+    if gaps.local is .Some(why) { out.refuse("local province effects", why) }
+    out
+}
+
+/// The text of a province's terrain. What is left out of it stands in `gaps`.
+fn Ground.text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails { content.Refused } {
+    let basis = ground.rows.world.basis()
+    let movement = basis.movement() catch { map.hour.Withheld { .. } => fail map.cards.refused("the provinces' terrain records did not read") }
+    let .Some(record) = movement.map.terrain(province) else { fail map.cards.refused("province $province has no terrain record") }
+    if ground.definitions.gap() is .Some(why) { fail map.cards.refused(why) }
+    if record.flags & LAND_OR_LAKE == 0 { return ground.sea_text(province, mut gaps)? }
+    let kinds: view Vec<content.script.terrain.TerrainCategory> = basis.terrain.categories
+    if record.index < 1 || record.index.to_u64() > kinds.len() { fail map.cards.refused("province $province is on the null terrain") }
+    let kind: view content.script.terrain.TerrainCategory = kinds[record.index.to_u64() - 1]
+    let title = ground.words.token(kind.name, [])?
+    let effects = map.windows.land_combat.texts.terrain_effects(ground.words, kind, ground.definitions, mut gaps.dropped)?
+    let text = "\u{11}H$title\u{11}!\n$effects"
+    let local = try ground.local_effects(province)
+    match local {
+        .Ok(own) => text.push(own)
+        .Err(refusal) => { gaps.local = .Some(refusal.why.clone()) }
+    }
+    text
+}
+/// The kind of sea by the name that its region has, else the ocean.
+priv fn Ground.sea_text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails { content.Refused } {
+    let basis = ground.rows.world.basis()
+    let named: Option<str> = .None
+    if (try map.cards.ways_of(ground.rows.world)) is .Ok(ways) && ways.areas.get_cloned(province) is .Some(area) && basis.regions.get_view(area) is .Some(own) { named = own.naval_terrain.clone() }
+    let .Some(at) = basis.terrain.naval_category(named) else { fail map.cards.refused("the terrain database declares no ocean") }
+    ground.prefix(basis.terrain.categories[at].name, mut gaps.dropped)?
+}
+/// What a kind of sea does, before the weather.
+fn Ground.prefix(ground: Ground, name: [u8], mut dropped: Vec<str>) -> str fails { content.Refused } {
+    let countries = map.cards.told(try ground.rows.frame.complete<record.tables.domains.world.CountryRow>())?
+    let seas = map.cards.lent(part_of(ground.rows.world)?.seas)?
+    seas.prefix(ground.words, ground.rows.world.basis().terrain, name, ground.definitions, tag_of(countries, ground.ours), mut dropped)?
+}
+/// The tag of the country that looks, or why nobody knows it.
+priv fn tag_of(countries: [record.tables.domains.world.CountryRow], ours: u32) -> Result<str, str> {
+    for row in countries {
+        if row.canonical_slot != ours { continue }
+        return match (try std.text.from_utf8_slice(row.tag)) { .Ok(tag) => .Ok(tag.clone()), .Err(_) => .Err("the viewing country's tag is not UTF-8") }
+    }
+    .Err("the viewing country has no Countries row")
+}
+
+/// What the weather does in the province, below a heading, or nothing.
+priv fn Ground.local_effects(ground: Ground, province: u32) -> str fails { content.Refused } {
+    let lines = ground.weather_lines(province)?
+    if lines.is_empty() { return "" }
+    "${ground.words.say("LOCAL_PROVINCE_MODIFIERS", [])?}\n$lines"
+}
+/// The lines of the modifiers that the weather puts on a province.
+fn Ground.weather_lines(ground: Ground, province: u32) -> str fails { content.Refused } {
+    let row = map.cards.present(map.cards.told(try ground.rows.frame.find_by<record.tables.domains.weather.WeatherProvinceRow>(province.to_u64()))?, "province $province has no weather record")?
+    weather_block(row)?.describe(ground.definitions, ground.words, map.windows.land_combat.texts.Describing {})?
+}
+/// The modifiers of a province's weather as the game had added them up.
+fn weather_block(row: record.tables.domains.weather.WeatherProvinceRow) -> map.windows.land_combat.texts.Block fails { content.Refused } {
+    let held = map.cards.told(try row.modifiers.require("WeatherProvinces.modifiers"))?
+    match held {
+        .Some(own) => map.windows.land_combat.texts.Block.of_values([(entry.key, entry.value) for entry in own.entries])
+        .None => fail map.cards.refused("the province's weather modifier accumulator was refused when recorded")
+    }
+}
+
+/// The hover over the picture in the window of a state. What is left out of the text comes into `refused`, a sentence each.
+fn province_text(desk: map.windows.land_combat.host.Desk, province: u32, mut refused: Vec<str>) -> str fails { content.Refused } {
+    let gaps = GroundGaps.new()
+    let text = try ground_of(desk).text(province, mut gaps)
+    for name in gaps.dropped { refused.push(name.clone()) }
+    if gaps.local is .Some(why) { refused.push("local province effects: $why") }
+    text?
+}
+/// What a window's desk has for these texts.
+fn ground_of(desk: map.windows.land_combat.host.Desk) -> Ground from { desk } { Ground { rows: desk.rows(), words: desk.words, definitions: desk.definitions, ours: desk.viewer.ours } }

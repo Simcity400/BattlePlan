@@ -1,0 +1,462 @@
+/// The window of a sea region: its picture and weather, ships, convoys and planes of both sides, mines, who rules it (Rust: `naval_region_view.rs` and its folder).
+namespace map.windows.regions
+
+priv const SEA_WINDOW: str = "navalregionview"
+priv const MINE_NAMES: [str; 4] = ["mine_text", "enemy_mine_text", "mine_icon", "enemy_mine_icon"]
+priv const ACCESS_RULES: [str; 3] = ["naval_access_rule_allowed", "naval_access_rule_avoid", "naval_access_rule_blocked"]
+priv const ACCESS_KEYS: [str; 3] = ["NAVAL_REGION_ACCESS_ALLOWED", "NAVAL_REGION_ACCESS_AVOID", "NAVAL_REGION_ACCESS_BLOCKED"]
+priv const DOMINANCE_BARS: [str; 3] = ["progress", "progress_enemy", "neutral_progress"]
+
+/// What all parts of the window are written from.
+@derive(Copy)
+priv struct Sea { desk: map.windows.land_combat.host.Desk, sheet: view Sheet, area: u32 }
+priv fn Sea.ours(sea: Sea) -> u32 { sea.desk.viewer.ours }
+/// Fails where the hour does not tell which country is which.
+priv fn Sea.check_links(sea: Sea) fails { content.Refused } { map.cards.told(try sea.desk.frame.check_complete(.CountryLinks))? }
+priv fn Sea.content(sea: Sea) -> Option<view content.map.regions.StrategicRegion> from { sea } { sea.desk.world.basis().regions.get_view(sea.area) }
+/// The slot of an enemy, by his number.
+priv fn Sea.enemy_slot(sea: Sea, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(sea.desk.links.slot(raw), "enemy $raw has no CountryLinks row")? } }
+/// The numbers of our enemies, in the game's order.
+priv fn Sea.enemies(sea: Sea) -> Vec<u32> fails { content.Refused } { map.cards.told(try record.derive.naval.raw_roster(sea.desk.frame, sea.ours(), record.tables.domains.air.AirCountryRelationRow.ENEMY))? }
+/// The number of the country that looks.
+priv fn own_raw(desk: map.windows.land_combat.host.Desk) -> u32 fails { content.Refused } {
+    let slots = map.cards.told(try desk.frame.column(.Countries, "canonical_slot"))?
+    for at in 0..slots.len() { if slots.number(at) == desk.viewer.ours.to_i64() { return slots.keys()[at].low.to_u32() } }
+    fail map.cards.refused("the observed country has no Countries row")
+}
+priv fn percent(share: i64) -> str { game.values.fixed5.fixed5_percent(share, 0, true) }
+
+/// The window of a sea region, by the number of the strategic region (Rust: `naval_region_view::bind`). Its picture and its badges are M20's `picture_names` and `weather_entries`; whether a battle is
+/// fought there comes from `desk.engagements`.
+pub fn bind_naval(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, area: u32) {
+    let .Some(sheet) = Sheet.of(desk.world.basis().interface, SEA_WINDOW) else {
+        out.refuse("naval region view window is absent from the recorded content stack")
+        return
+    }
+    let sea = Sea { desk, sheet, area }
+    seed(mut out, desk, sheet, "state view text key is not UTF-8", "", { _ => .None })
+    let name = try sea.region_name()
+    show_text(mut out, sheet, "region_name", name)
+    sea.show_access(mut out)
+    sea.show_picture(mut out)
+    sea.show_counts(mut out)
+    sea.show_convoys(mut out)
+    sea.show_mines(mut out)
+    // The bar and its hover ask for the same groups of countries: once does for both.
+    let naval: Result<record.derive.naval.NavalWorld, content.Refused> = (try record.derive.naval.NavalWorld.read(desk.frame, desk.links)).map_err({ move refusal => map.cards.refused(refusal.why) })
+    sea.show_dominance(mut out, naval)
+    sea.show_hovers(mut out, mut speech, naval)
+}
+priv fn Sea.region_name(sea: Sea) -> str fails { content.Refused } {
+    let .Some(own) = sea.content() else { fail map.cards.refused("naval region view name: region ${sea.area} is absent from the content stack") }
+    said(sea.desk, "", own.name_key, [])?
+}
+
+// Who may enter it
+
+/// The place of the mark on the button that holds: by how far it moves from where the file has it.
+priv fn Sea.show_access(sea: Sea, mut out: map.windows.land_combat.host.Bindings) {
+    let moved = try sea.access_marks()
+    match moved {
+        .Ok(marks) => for mark in marks {
+            let offset = mark.offset
+            out.values.change(mark.path, { mut own => own.offset = offset })
+        }
+        .Err(refusal) => withhold_named(mut out, sea.sheet, ["naval_access_rule_highlight"], "naval region view access rule: ${refusal.why}")
+    }
+}
+priv struct Mark { path: str, offset: [f32; 2] }
+priv fn Sea.access_marks(sea: Sea) -> Vec<Mark> fails { content.Refused } {
+    let mode = sea.access_mode()?.to_u64()
+    if mode >= ACCESS_RULES.len() { return [] }
+    let rule = ACCESS_RULES[mode].clone()
+    let place: Option<[i32; 2]> = .None
+    // Only the first element of the name is looked at.
+    for part in sea.sheet.parts { if part.name == rule {
+        if part.element.button() is .Some(button) { place = .Some(button.position) }
+        break
+    } }
+    let .Some(button) = place else { fail map.cards.refused("the access rule button $rule is absent from the window") }
+    let marks: Vec<Mark> = []
+    for part in sea.sheet.parts {
+        if part.name != "naval_access_rule_highlight" { continue }
+        let .Some(icon) = part.element.icon() else { fail map.cards.refused("the access rule highlight is not an icon") }
+        marks.push(Mark { path: part.path.clone(), offset: [button[0].to_f32() - icon.position[0], button[1].to_f32() - icon.position[1]] })
+    }
+    marks
+}
+priv fn Sea.access_mode(sea: Sea) -> u8 fails { content.Refused } {
+    sea.check_links()?
+    map.cards.told(try sea.desk.frame.check_complete(.NavalRegionAccess))?
+    for raw in sea.desk.links.raws_of(sea.ours()) {
+        let row = map.cards.told(try sea.desk.frame.find<record.tables.domains.weather.NavalRegionAccessRow>(record.derive.pair_key(raw, sea.area)))?
+        if row is .Some(own) { return own.mode }
+    }
+    0
+}
+priv fn Sea.access_text(sea: Sea, level: str) -> str fails { content.Refused } {
+    let name = said(sea.desk, "", level, [])?
+    let text = said(sea.desk, "", "NAVAL_REGION_ACCESS_LEVEL", [("LVL", .Text(name))])?
+    "${map.base.with_newlines(text, 1)}${said(sea.desk, "", "${level}_DESC", [])?}"
+}
+
+// Its picture and its weather
+
+/// From here on it is night.
+priv const NIGHT: i64 = 50_000
+/// How dark it is on the whole, as the game divides.
+priv fn mean_night(sum: i64, count: u64) -> i64 {
+    if count == 0 || sum.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) >= 0xffff_ffff_ffff_fffd { return map.cards.NO_QUOTIENT }
+    sum.wrapping_mul(100_000) / (count.to_i64() * 100_000)
+}
+priv fn Sea.show_picture(sea: Sea, mut out: map.windows.land_combat.host.Bindings) {
+    let picture = try sea.picture()
+    show_sprite(mut out, sea.sheet, "terrain_picture", about("naval region view terrain picture", picture))
+    let found = try sea.weather()
+    match found {
+        .Err(refusal) => withhold_named(mut out, sea.sheet, ["modifier_grid"], "naval region view modifiers: ${refusal.why}")
+        .Ok(weather) => {
+            let custom = try map.windows.naval_combat.region_custom_sea(sea.desk, sea.area, weather)
+            let entries = map.windows.naval_combat.weather_entries(mut out, sea.desk, sea.area, weather, custom)
+            for path in sea.sheet.named("modifier_grid") { out.values.change(path, { mut own =>
+                own.entry_template = .Some(map.windows.naval_combat.MODIFIER_ENTRY.clone())
+                own.entries = entries.clone()
+            }) }
+        }
+    }
+}
+priv fn Sea.weather(sea: Sea) -> record.tables.domains.weather.WeatherRegionRow fails { content.Refused } {
+    map.cards.present(map.cards.told(try sea.desk.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(sea.area.to_u64()))?, "the region has no WeatherRegions row")?
+}
+priv fn Sea.picture(sea: Sea) -> str fails { content.Refused } {
+    let .Some(own) = sea.content() else { fail map.cards.refused("the region is absent from the content stack") }
+    let weather = sea.weather()?
+    let night = 0i64
+    for province in own.provinces { night = night.wrapping_add(area_clock(sea.desk, province)?.night) }
+    let dark = false
+    if mean_night(night, own.provinces.len()) > NIGHT {
+        let clocks = map.cards.told(try sea.desk.frame.complete<record.tables.domains.world.ClockRow>())?
+        if clocks.len() != 1 { fail map.cards.refused("the game speed needs one Clock row") }
+        dark = map.windows.naval_combat.is_night_shown(clocks[0].speed, !sea.desk.asked.playing)
+    }
+    let ongoing = sea.is_fought_over(own.provinces)?
+    let names = map.windows.naval_combat.picture_names(own.naval_terrain.clone(), dark, map.windows.naval_combat.weather_suffix(map.windows.naval_combat.active_weathers(weather)), ongoing)
+    for name in names { if sea.desk.has_sprite(name) { return name.clone() } }
+    fail map.cards.refused("the content declares none of the pictures ${std.text.join(names, ", ")}")
+}
+/// Whether a battle that we are told of is fought in one of the provinces.
+priv fn Sea.is_fought_over(sea: Sea, provinces: [u32]) -> bool fails { content.Refused } {
+    let frame = sea.desk.frame
+    let is_whole = frame.is_complete(.NavalProvinceCombats)
+    let undecided = false
+    for province in provinces {
+        let row: Option<record.tables.domains.weather.NavalProvinceCombatRow> = .None
+        if is_whole { row = map.cards.told(try frame.find_by(province.to_u64()))? }
+        let told: Option<bool> = if row is .Some(own) { sea.desk.engagements.tells_of(own.combats, own.kinds, 1) } else if is_whole { .Some(false) } else { .None }
+        if told == .Some(true) { return true }
+        if told is .None { undecided = true }
+    }
+    if undecided { fail map.cards.refused("whether a combat in the region is engaged is not recorded") }
+    false
+}
+
+/// The time of day in a province of a region (Rust: `air_menu::summary::clock`).
+fn area_clock(desk: map.windows.land_combat.host.Desk, province: u32) -> map.cards.LocalClock fails { content.Refused } {
+    let row = map.cards.present(map.cards.told(try desk.frame.find_by<record.tables.domains.weather.WeatherProvinceRow>(province.to_u64()))?, "air region province clock is unavailable")?
+    let rows = desk.rows()
+    map.cards.LocalClock.resolve(row, { id => rows.updated_clock(id) }, { => rows.weather_gates() })?
+}
+
+// How much is there on both sides
+
+priv fn range_text(range: [i32; 2]) -> str { if range[0] == range[1] { "${range[0]}" } else { "${range[0]}-${range[1]}" } }
+/// Draws the guesses of ships and of convoys apart.
+priv const SHIP_SEED: u32 = 0x8b
+priv const CONVOY_SEED: u32 = 0xab5
+
+/// How many ships of a country have a mission here.
+priv struct Ledgers { frame: view record.derive.Frame, area: u32, ships: Map<u64, i32>, numbers: Map<u32, u32> }
+priv fn Sea.ledgers(sea: Sea) -> Ledgers from { sea } fails { content.Refused } {
+    let forces = map.cards.told(try sea.desk.frame.column(.Ships, "task_force"))?
+    let ships: Map<u64, i32> = Map.new()
+    for at in 0..forces.len() {
+        let force = forces.number(at).to_u64()
+        let before = ships.get_cloned(force) ?? 0
+        ships.insert(force, before + 1)
+    }
+    map.cards.told(try sea.desk.frame.check_complete(.NavalMissionLedgers))?
+    let slots = map.cards.told(try sea.desk.frame.column(.Countries, "canonical_slot"))?
+    let numbers: Map<u32, u32> = Map.new()
+    for at in 0..slots.len() { numbers.insert(slots.number(at).to_u32(), slots.keys()[at].low.to_u32()) }
+    Ledgers { frame: sea.desk.frame, area: sea.area, ships, numbers }
+}
+priv fn Ledgers.count(own: Ledgers, slot: u32) -> i32 fails { content.Refused } {
+    let .Some(raw) = own.numbers.get_cloned(slot) else { return 0 }
+    let .Some(ledger) = map.cards.told(try own.frame.find<record.tables.domains.naval.NavalMissionLedgerRow>(record.derive.pair_key(raw, own.area)))? else { return 0 }
+    let sum = 0i32
+    for force in ledger.task_forces { if force != 0 { sum = sum.wrapping_add(own.ships.get_cloned(force) ?? 0) } }
+    sum
+}
+
+/// How much we know of a country, as a share of the most that counts.
+priv fn Sea.intel(sea: Sea, target: u32, most: i64) -> i64 fails { content.Refused } {
+    let shared = sea.desk.vision.seen.shares_vision_or_fog(target) catch { unknown => fail map.cards.refused(unknown.clause()) }
+    if shared { return 100_000 }
+    map.cards.told(try sea.desk.frame.check_complete(.CountryIntel))?
+    for raw in sea.desk.links.raws_of(sea.ours()) {
+        let row = map.cards.told(try sea.desk.frame.find<record.tables.domains.intelligence.CountryIntelRow>(record.derive.pair_key(raw, target)))?
+        if row is .Some(own) { return map.base.fixed_ratio(own.civilian, most) }
+    }
+    map.base.fixed_ratio(0, most)
+}
+
+priv fn Sea.show_counts(sea: Sea, mut out: map.windows.land_combat.host.Bindings) {
+    let read = try sea.ledgers()
+    let own = try sea.own_ships(read)
+    show_text(mut out, sea.sheet, "ship_text", about("naval region view ships", own))
+    let enemy = try sea.enemy_ships(read)
+    show_text(mut out, sea.sheet, "enemy_ship_text", about("naval region view enemy ships", enemy))
+    let shares = try sea.air_shares()
+    for side in 0..2u64 {
+        let text: Result<str, content.Refused> = match shares { .Ok(both) => .Ok(percent(both[side])), .Err(refusal) => .Err(refusal.clone()) }
+        show_text(mut out, sea.sheet, if side == 0 { "plane_text" } else { "enemy_plane_text" }, about("naval region view air shares", text))
+    }
+}
+/// A look at something that was read, or its refusal once more.
+priv fn read_of<T>(answer: Result<T, content.Refused>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    let .Ok(own) = answer else { fail map.cards.refused("") }
+    own
+}
+priv fn Sea.own_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str fails { content.Refused } { "${read_of(read)?.count(sea.ours())?}" }
+priv fn Sea.enemy_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str fails { content.Refused } {
+    let ledgers = read_of(read)?
+    let limits = map.cards.lent(part_of(sea.desk.world)?.ship_intel)?.to_owned()
+    sea.check_links()?
+    let sum: [i32; 2] = [0, 0]
+    for raw in sea.enemies()? {
+        let slot = sea.enemy_slot(raw)?
+        let count = ledgers.count(slot)?
+        let range = map.base.guessed_count(count, sea.intel(slot, limits[0])?, SHIP_SEED, sea.desk.frame.hour, [limits[1], limits[2], limits[3]])
+        sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
+    }
+    range_text(sum)
+}
+priv fn Sea.air_shares(sea: Sea) -> [i64; 2] fails { content.Refused } {
+    let raw = own_raw(sea.desk)?
+    let row = map.cards.told(try sea.desk.frame.find<record.tables.domains.projects.RaidAirScoreRow>(record.derive.pair_key(raw, sea.area)))?
+    let (friendly, enemy) = if row is .Some(own) { (own.friendly, own.enemy) } else { (0i64, 0i64) }
+    let total = friendly.wrapping_add(enemy)
+    [score_share(friendly, total), score_share(enemy, total)]
+}
+/// The share of one side in the air, as the game divides.
+priv fn score_share(part: i64, total: i64) -> i64 {
+    if total <= 0 { return 0 }
+    if part.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd { part.wrapping_mul(100_000) / total } else { map.cards.NO_QUOTIENT }
+}
+
+// Convoys
+
+/// The kinds of what convoys sail for, and the way of a route over the sea.
+priv const SUPPLY_TRANSFER: u8 = 1
+priv const IMPORT: u8 = 2
+priv const LEND_LEASE: u8 = 4
+priv const MARKET: u8 = 6
+priv const NAVAL_ROUTE: u8 = 2
+
+/// How many convoys of each country sail through the region, by slot, or why nobody can say. All countries are counted in one walk; Rust walks once for each enemy.
+priv struct Convoys { by_slot: Map<u32, Result<i32, str>> }
+priv fn Convoys.count(own: Convoys, slot: u32) -> i32 fails { content.Refused } { map.cards.answered(own.by_slot.get_cloned(slot) ?? .Ok(0))? }
+@derive(Copy, Eq, Hash)
+priv struct RouteKey { class: u8, country: u32, other: u32 }
+
+priv fn Sea.convoys(sea: Sea) -> Convoys fails { content.Refused } {
+    sea.check_links()?
+    let (frame, links) = (sea.desk.frame, sea.desk.links)
+    let clients = map.cards.told(try frame.complete<record.tables.domains.economy.ConvoyClientRow>())?
+    let origins = map.cards.told(try frame.complete<record.tables.domains.economy.ResourceOriginRow>())?
+    map.cards.told(try frame.check_complete(.TradeRoutes))?
+    let out = Convoys { by_slot: Map.new() }
+    // Many clients share a route.
+    let known: Map<RouteKey, Result<bool, str>> = Map.new()
+    for row in clients {
+        let whose = match row.category { 2 | 1 => row.owner, 4 | 6 => row.other, _ => continue }
+        sea.add_convoys(links.slot(whose), row.convoys_assigned, RouteKey { class: row.route_class, country: row.route_country, other: row.route_other }, mut known, mut out)
+    }
+    for row in origins { if row.list == 0 { sea.add_convoys(links.slot(row.country), row.convoys_assigned, RouteKey { class: 0, country: row.country, other: row.state }, mut known, mut out) } }
+    out
+}
+/// Whose convoys they are is nobody's where the hour does not know the country. The first route that cannot be told refuses the count of its country.
+priv fn Sea.add_convoys(sea: Sea, slot: Option<u32>, convoys: i32, key: RouteKey, mut known: Map<RouteKey, Result<bool, str>>, mut out: Convoys) {
+    let .Some(own) = slot else { return }
+    if convoys == 0 { return }
+    let before = out.by_slot.get_cloned(own) ?? .Ok(0)
+    let .Ok(sum) = before else { return }
+    if !known.contains(key) { known.insert(key, (try sea.crosses(key)).map_err({ move refusal => refusal.why })) }
+    match known.get_cloned(key) ?? .Ok(false) {
+        .Ok(true) => out.by_slot.insert(own, .Ok(sum.wrapping_add(convoys)))
+        .Ok(false) => ()
+        .Err(why) => out.by_slot.insert(own, .Err(why.clone()))
+    }
+}
+priv fn Sea.crosses(sea: Sea, key: RouteKey) -> bool fails { content.Refused } {
+    let place = record.file.Key { high: (key.country >> 24).to_u64(), low: key.country.to_u64() << 40 | key.class.to_u64() << 32 | key.other.to_u64() }
+    let found = map.cards.told(try sea.desk.frame.find<record.tables.domains.economy.TradeRouteRow>(place))?
+    let .Some(route) = found else { fail map.cards.refused("the route (${key.class}, ${key.country}, ${key.other}) of a convoy client has no TradeRoutes row") }
+    if route.kind != NAVAL_ROUTE { return false }
+    if route.path.is_empty() && (route.r#from == 0 || route.to == 0) { fail map.cards.refused("a naval route without both ports carries convoys, and its sea regions are not recorded") }
+    route.path.contains(sea.area)
+}
+priv fn Sea.show_convoys(sea: Sea, mut out: map.windows.land_combat.host.Bindings) {
+    let read = try sea.convoys()
+    let own = try sea.own_convoys(read)
+    show_text(mut out, sea.sheet, "convoys_text", about("naval region view convoys", own))
+    let enemy = try sea.enemy_convoys(read)
+    show_text(mut out, sea.sheet, "enemy_convoys_text", about("naval region view enemy convoys", enemy))
+}
+priv fn Sea.own_convoys(sea: Sea, read: Result<Convoys, content.Refused>) -> str fails { content.Refused } { "${read_of(read)?.count(sea.ours())?}" }
+priv fn Sea.enemy_convoys(sea: Sea, read: Result<Convoys, content.Refused>) -> str fails { content.Refused } {
+    let convoys = read_of(read)?
+    let own = part_of(sea.desk.world)?
+    let most = map.cards.lent(own.ship_intel)?.to_owned()[0]
+    let limits = map.cards.lent(own.convoy_intel)?.to_owned()
+    let sum: [i32; 2] = [0, 0]
+    for raw in sea.enemies()? {
+        let slot = sea.enemy_slot(raw)?
+        let count = convoys.count(slot)?
+        let range = map.base.guessed_count(count, sea.intel(slot, most)?, CONVOY_SEED, sea.desk.frame.hour, limits)
+        sum = [sum[0].wrapping_add(range[0]), sum[1].wrapping_add(range[1])]
+    }
+    range_text(sum)
+}
+
+// Mines
+
+priv fn Sea.show_mines(sea: Sea, mut out: map.windows.land_combat.host.Bindings) {
+    let enabled = try map.base.sight.has_naval_mines(sea.desk.frame)
+    match enabled {
+        .Ok(true) => ()
+        .Ok(false) => {
+            for name in MINE_NAMES { hide_named(mut out, sea.sheet, name) }
+            return
+        }
+        .Err(refusal) => {
+            withhold_named(mut out, sea.sheet, MINE_NAMES, "naval region view mines: ${refusal.why}")
+            return
+        }
+    }
+    let own = try sea.own_mines()
+    show_text(mut out, sea.sheet, "mine_text", about("naval region view own mines", own))
+    let enemy = try sea.enemy_mines()
+    show_text(mut out, sea.sheet, "enemy_mine_text", about("naval region view enemy mines", enemy))
+}
+priv fn Sea.own_mines(sea: Sea) -> str fails { content.Refused } {
+    sea.check_links()?
+    let levels = map.cards.told(try record.derive.naval.MineLevels.read(sea.desk.frame, sea.desk.links))?
+    let most = map.cards.lent(part_of(sea.desk.world)?.most_mines)?.to_owned()
+    let raw = own_raw(sea.desk)?
+    percent(map.base.fixed_ratio(map.cards.told(try levels.amount(sea.desk.links, raw, sea.area))?, most))
+}
+priv fn Sea.enemy_mines(sea: Sea) -> str fails { content.Refused } { percent(map.cards.enemy_mine_share(sea.desk.rows(), sea.ours(), sea.area)?) }
+
+// Who rules it
+
+/// Which of the bars is shown, and how full it is.
+@derive(Copy, Eq)
+struct RuleBar { disabled: bool, friendly: bool, enemy: bool, neutral: bool, percent: i32 }
+fn RuleBar.of(friendly: i64, enemy: i64, minimum: i64) -> RuleBar {
+    let present = enemy > 0
+    let floored = std.num.max(enemy, minimum)
+    let disabled = friendly == 0 && !present
+    let enemy_only = friendly == 0 && present
+    let part = if enemy_only { floored } else { friendly }
+    let total = part.wrapping_add(if enemy_only { minimum } else { floored })
+    let share = if total == 0 { 0 } else if part.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd { part.wrapping_mul(100_000) / total } else { map.cards.NO_QUOTIENT }
+    RuleBar { disabled, friendly: !disabled && present && !enemy_only, enemy: !disabled && enemy_only, neutral: !disabled && !present, percent: content.tables.fixed_round(share.wrapping_mul(100)).to_i32() }
+}
+priv struct Rule { bar: RuleBar, flag: Option<str> }
+priv fn Sea.rule(sea: Sea, naval: Result<record.derive.naval.NavalWorld, content.Refused>) -> Rule fails { content.Refused } {
+    sea.check_links()?
+    let held = map.cards.region_dominance(sea.desk.rows(), read_of(naval)?, sea.ours(), sea.area)?
+    let bar = RuleBar.of(held.snapshot.ratio.friendly, held.snapshot.raw_enemy, held.minimum)
+    if bar.disabled || (held.snapshot.raw_enemy <= 0 && held.control != 1) { return Rule { bar, flag: .None } }
+    for row in held.snapshot.rows { if row.region_slot == 0 { return Rule { bar, flag: .Some(sea.desk.flags.key(row.country)?) } } }
+    fail map.cards.refused("the region's leading dominance entry is not recorded")
+}
+priv fn Sea.show_dominance(sea: Sea, mut out: map.windows.land_combat.host.Bindings, naval: Result<record.derive.naval.NavalWorld, content.Refused>) {
+    let read = try sea.rule(naval)
+    let .Ok(rule) = read else {
+        withhold_named(mut out, sea.sheet, ["progress_disabled", DOMINANCE_BARS[0], DOMINANCE_BARS[1], DOMINANCE_BARS[2], "flag"], "naval region view dominance: ${map.cards.why_of(read) ?? ""}")
+        return
+    }
+    let shown: [(str, bool); 4] = [("progress_disabled", rule.bar.disabled), (DOMINANCE_BARS[0], rule.bar.friendly), (DOMINANCE_BARS[1], rule.bar.enemy), (DOMINANCE_BARS[2], rule.bar.neutral)]
+    let share = rule.bar.percent
+    for at in 0..4u64 {
+        let is_shown = shown[at].1
+        for path in sea.sheet.named(shown[at].0) { out.values.change(path, { mut own =>
+            own.hidden = !is_shown
+            if at > 0 { own.progress = .Some(share) }
+        }) }
+    }
+    if rule.flag is .Some(flag) { for path in sea.sheet.named("flag") { out.bind(path, .Flag(.Ok(flag.clone()))) } } else { hide_named(mut out, sea.sheet, "flag") }
+}
+
+// Hovers
+
+priv fn Sea.show_hovers(sea: Sea, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, naval: Result<record.derive.naval.NavalWorld, content.Refused>) {
+    let dropped: Vec<str> = []
+    let terrain = try sea.terrain_text(mut dropped)
+    for reason in dropped { out.refuse(reason) }
+    hover_named(mut out, sea.sheet, "terrain_picture", about("naval region view terrain hover", terrain))
+    for at in 0..ACCESS_RULES.len() {
+        let text = try sea.access_text(ACCESS_KEYS[at])
+        hover_named(mut out, sea.sheet, ACCESS_RULES[at], about("naval region view access hover", text))
+    }
+    let leader = try sea.leader(mut speech.names)
+    match leader {
+        .Ok(name) => {
+            let text: Option<str> = if name is .Some(own) { map.windows.land_combat.texts.trimmed(own) } else { .None }
+            for path in sea.sheet.named("flag") { out.values.change(path, { mut own => own.tooltip = text.clone() }) }
+        }
+        .Err(refusal) => out.refuse("naval region view flag hover: ${refusal.why}")
+    }
+    let text = try sea.dominance_text(mut speech, naval)
+    let told = about("naval region view dominance hover", text)
+    for name in DOMINANCE_BARS { hover_named(mut out, sea.sheet, name, told) }
+}
+priv fn Sea.terrain_text(sea: Sea, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    let _ = map.cards.lent(part_of(sea.desk.world)?.seas)?
+    let .Some(own) = sea.content() else { fail map.cards.refused("region ${sea.area} is absent from the content stack") }
+    // Here the name counts letter by letter: one that is spelled otherwise is the ocean.
+    let name = "ocean"
+    if own.naval_terrain is .Some(named) && sea.desk.world.basis().terrain.categories.any({ kind => kind.name.view_of() == std.bytes.of_str(named).view_of() }) { name = named.clone() }
+    let ground = ground_of(sea.desk)
+    if ground.definitions.gap() is .Some(why) { fail map.cards.refused(why) }
+    ground.prefix(name, mut dropped)?
+}
+/// The flag and the name of a country, its name before its flag is looked for.
+priv fn Sea.marked(sea: Sea, mut names: map.cards.CountryWords, raw: u32, slot: u32) -> str fails { content.Refused } {
+    let name = content.texts.localisation.crt_case_text(names.definite(sea.desk.frame, sea.desk.words.texts, slot)?, true, true)
+    "${map.windows.land_combat.host.flag_in_text(sea.desk.flags.key(raw)?)} $name"
+}
+priv fn Sea.leader(sea: Sea, mut names: map.cards.CountryWords) -> Option<str> fails { content.Refused } {
+    for row in map.cards.told(try sea.desk.frame.of_first<record.tables.domains.weather.NavalSupremacyRow>(sea.area))? {
+        if row.region_slot != 0 { continue }
+        sea.check_links()?
+        let slot = map.cards.dominance_slot(sea.desk.links, row.country)?
+        return .Some(sea.marked(mut names, row.country, slot)?)
+    }
+    .None
+}
+priv fn Sea.dominance_text(sea: Sea, mut speech: map.windows.land_combat.host.Speech, naval: Result<record.derive.naval.NavalWorld, content.Refused>) -> str fails { content.Refused } {
+    sea.check_links()?
+    let world = read_of(naval)?
+    let sources = (try sea.sources(mut speech.regions.ways)).map_err({ move refusal => refusal.why })
+    map.cards.dominance_text(sea.desk.rows(), world, sea.ours(), sea.area, sources, { raw, slot => (try sea.marked(mut speech.names, raw, slot)).map_err({ move refusal => refusal.why }) })?
+}
+/// What patrols, strike forces and raiders give. It asks the scripts for the ways through straits.
+priv fn Sea.sources(sea: Sea, mut ways: map.counters.naval.SeaWays) -> map.reads.counters.DominanceSources fails { content.Refused } {
+    let desk = sea.desk
+    let given = map.counters.naval.CardGiven { frame: desk.frame, links: desk.links, world: desk.world, viewer: desk.viewer, vision: desk.vision, scripts: desk.texts()?.given }
+    map.cards.told(try map.counters.naval.dominance_of(given, sea.area, mut ways))?
+}
