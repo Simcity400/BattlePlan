@@ -1,0 +1,97 @@
+namespace campaign.navies
+
+priv fn a_sight(battle: u32, hour: i32) -> facts.naval.LiveSight {
+    facts.naval.LiveSight { hour, battle, province: .Some(5521), ships: [.Some(2), .Some(1)], convoys: [.Some(0), .Some(0)], sunk: [.Some(0), .Some(0)], convoys_sunk: [.Some(0), .Some(0)], sides: [0, 0] }
+}
+priv fn a_result(result: u64, hour: i32) -> facts.naval.ResultSight {
+    facts.naval.ResultSight {
+        hour, result, result_hour: hour, province: .Some(5521), port_strike: false, status: 1, combat: 88, first_hour: 10, is_seen: true, ships: [.Some(3), .Some(1)], convoys: [.Some(0), .Some(2)]
+        sunk: [.Some(0), .Some(1)], convoys_sunk: [.Some(0), .Some(0)], sides: [0, 0]
+    }
+}
+/// Three battles: 88 from hour 10 to 13, 90 from 12 on, and 91 from 14 until it was gone behind the hours 16 and 17, which nobody can tell.
+priv fn three_battles() -> facts.naval.NavalBattles {
+    let nothing: facts.naval.NavalBattles = record.rows.Value.zero()
+    facts.naval.NavalBattles {
+        lives: [facts.naval.LiveBattle { combat: 88, first_hour: 10 }, facts.naval.LiveBattle { combat: 90, first_hour: 12 }, facts.naval.LiveBattle { combat: 91, first_hour: 14 }]
+        live: [a_sight(0, 10), a_sight(0, 12), a_sight(1, 12), a_sight(2, 14)], gone: [facts.naval.LiveGone { hour: 14, battle: 0, unharmed: false }, facts.naval.LiveGone { hour: 18, battle: 2, unharmed: false }]
+        dark: [facts.kit.DarkHours { first: 16, last: 17, why: 0 }], ..nothing
+    }
+}
+priv fn ends(ended: [SeenBattle]) -> Vec<(u64, i32)> { [(own.key.combat, own.end) for own in ended] }
+
+test "a battle ends in the last hour that shows it" {
+    let found = three_battles()
+    // The one that goes on ends with the line; one that was gone after dark hours ends before them.
+    assert ends(ended_in(found, 0, 9, 20)) == [(88u64, 13i32), (90, 20), (91, 15)]
+    // The line leaves the run while two go on, and before the third begins.
+    assert ends(ended_in(found, 0, 9, 12)) == [(88u64, 12i32), (90, 12)]
+    // What was over before the line came into the run belongs to the run before.
+    assert ends(ended_in(found, 0, 14, 20)) == [(90u64, 20i32), (91, 15)] && ended_in(found, 0, 15, 14).is_empty()
+    // The line ends in an hour that nobody can tell.
+    assert ends(ended_in(found, 0, 9, 17)) == [(88u64, 13i32), (90, 15), (91, 15)]
+}
+
+test "a battle's line counts what was seen, and what the result says of it" {
+    let sight = facts.naval.LiveSight { convoys: [.None, .Some(0)], ..a_sight(0, 12) }
+    assert Counts.of(sight, .None) == (Counts { ships: [2, 1], sunk: [0, 0], convoys: false }, true)
+    assert Counts.of(sight, .Some(a_result(300, 14))) == (Counts { ships: [3, 1], sunk: [0, 1], convoys: true }, true)
+    // A number that is missing leaves what was seen, and the user is told.
+    let partial = facts.naval.ResultSight { ships: [.None, .Some(4)], convoys: [.Some(1), .None], ..a_result(300, 14) }
+    assert Counts.of(sight, .Some(partial)) == (Counts { ships: [2, 4], sunk: [0, 1], convoys: true }, false)
+    // The convoys of the second side are not missed when the first had some.
+    let raid = facts.naval.ResultSight { convoys: [.Some(1), .None], ..a_result(300, 14) }
+    assert Counts.of(sight, .Some(raid)).1
+    let unseen = facts.naval.LiveSight { sunk: [.None, .Some(1)], ..sight }
+    assert Counts.of(unseen, .None) == (Counts { ships: [2, 1], sunk: [0, 1], convoys: false }, false)
+}
+
+test "of several results of a battle the first by number counts, as it is told at the hour" {
+    let nothing: facts.naval.NavalBattles = record.rows.Value.zero()
+    let later = facts.naval.ResultSight { hour: 16, sunk: [.Some(2), .Some(2)], ..a_result(300, 14) }
+    let found = facts.naval.NavalBattles { results: [a_result(301, 14), a_result(300, 14), later], results_gone: [facts.naval.ResultGone { hour: 20, result: 300 }], ..nothing }
+    let at_first = result_at(found, [0, 1, 2], 14)
+    assert at_first is .Some(own) && own.result == 300 && own.sunk == [.Some(0u32), .Some(1u32)]
+    let afterwards = result_at(found, [0, 1, 2], 17)
+    assert afterwards is .Some(own) && own.result == 300 && own.sunk == [.Some(2u32), .Some(2u32)]
+    // Behind the hour in which it was gone only the other one is left.
+    let at_last = result_at(found, [0, 1, 2], 20)
+    assert at_last is .Some(own) && own.result == 301
+    assert result_at(found, [0, 1, 2], 13) is .None
+}
+
+test "only warships that something sank count" {
+    let nothing: record.tables.domains.land.NavalResultSideDetails = record.rows.Value.zero()
+    let ship: record.tables.domains.land.NavalResultShip = record.rows.Value.zero()
+    let sunk = record.tables.domains.land.NavalResultShip { sunk_by: std.bytes.of_str("Hood"), ..ship.clone() }
+    let convoy = record.tables.domains.land.NavalResultShip { is_convoy: 1, ..sunk.clone() }
+    let sides: [record.tables.domains.land.NavalResultSideDetails; 2] = [nothing.clone(), record.tables.domains.land.NavalResultSideDetails { ships: [ship, sunk.clone(), convoy, sunk], ..nothing }]
+    let cell = std.bytes.Bytes.new()
+    record.rows.Value.put(sides, mut cell)?
+    assert sunk_in(cell) == [0u32, 2] && sunk_in([]) == [0u32, 0] && sunk_in([255, 255]) == [0u32, 0]
+}
+
+test "an hour that the recording does not have is told, and the battles stand all the same" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = campaign.open.Campaign.open("made.battleplan", [], mut unpacker)?
+        let shown = listed(on, 0, std.i32.MAX)
+        assert shown.recorded.fleets.is_empty() && shown.recorded.fleet_gaps == [NOT_REACHED] && shown.recorded.branch == on.lines[0].branch.id
+        assert shown.battles == battles(on, 0) && shown.battles.len() == shown.recorded.battles.len()
+        // A line that is not there has nothing, and nothing stops.
+        let nowhere = listed(on, on.lines.len(), 0)
+        assert nowhere.recorded.fleet_gaps == [NOT_REACHED] && nowhere.battles.is_empty()
+        on.close()
+    }
+}
+
+test "words are looked at without blanks and without their case" {
+    assert text_in(std.bytes.of_str("  Bismarck ")) == .Some("Bismarck") && text_in(std.bytes.of_str("   ")) is .None && text_in([]) is .None && text_in([255, 254]) is .None
+    assert same_word("Navy", "nAVY") && !same_word("navy", "navy1") && !same_word("[", "{")
+    let notes = Notes.none()
+    for told in ["one", "two", "one"] { notes.add(told) }
+    assert notes.told == ["one", "two"]
+}

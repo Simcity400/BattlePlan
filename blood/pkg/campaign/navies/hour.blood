@@ -1,0 +1,351 @@
+/// The tables that a question reads at an hour, and the texts and names that its answers are made of. Only the columns that somebody looks at are
+/// read.
+///
+/// What the recorder lacked in an hour can be borrowed of another one: the designs where a recording begins without them, and the planes of a wing
+/// as they were before it took off. Which one counts then is not the same everywhere, see `Held.row`, `Held.first` and `Held.every`.
+namespace campaign.navies
+
+const LINK_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const COUNTRY_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+const COUNTRY_TAG: facts.kit.Field = facts.kit.COUNTRIES.field("tag")
+const NAME_TAG: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("name_tag")
+const FLEET_NAME: facts.kit.Field = facts.kit.FLEETS.field("name")
+const FLEET_LEADER: facts.kit.Field = facts.kit.FLEETS.field("leader")
+const FORCE_FLEET: facts.kit.Field = facts.kit.TASK_FORCES.field("fleet")
+const FORCE_OWNER: facts.kit.Field = facts.kit.TASK_FORCES.field("roster_owner")
+const FORCE_PROVINCE: facts.kit.Field = facts.kit.TASK_FORCES.field("province")
+const FORCE_MISSION: facts.kit.Field = facts.kit.TASK_FORCES.field("mission")
+const FORCE_ROUTE: facts.kit.Field = facts.kit.TASK_FORCES.field("route_count")
+const FORCE_NAME: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("name")
+const FORCE_RISK: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("engagement_rule")
+const FORCE_DETACHED: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("detached_activity")
+const FORCE_SUPPLY: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("received_supply_ratio")
+const FORCE_AREA: facts.kit.Field = facts.kit.TASK_FORCE_MISSIONS.field("current_region")
+const SHIP_FORCE: facts.kit.Field = facts.kit.SHIPS.field("task_force")
+const TOKEN_TEXT: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+const VARIANT_TOKEN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+const VARIANT_CREATOR: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("creator_link")
+const VARIANT_ORIGIN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("origin_link")
+const VARIANT_APPEND: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("append_variant_name")
+const VARIANT_SHOWN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("display_name")
+const VARIANT_NAME: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("variant_name")
+
+const NOT_REACHED: str = "The recording does not reach this hour."
+const NOT_THERE: str = "This hour was not recorded."
+const CHANGED: str = "The recording changed while this hour was read."
+
+/// Sentences for the user, each once, in the order in which they came up.
+struct Notes { told: Vec<str> }
+fn Notes.none() -> Notes { Notes { told: [] } }
+fn Notes.add(mut notes: Notes, note: str) { if !notes.told.contains(note) { notes.told.push(note.clone()) } }
+
+/// The run that answers for an hour of a line.
+fn placed(on: campaign.open.Campaign, line: u64, hour: i32) -> record.file.RunHour fails { NotTaken } {
+    if line >= on.lines.len() { fail NotTaken { why: NOT_REACHED } }
+    match on.lines[line].place(hour) {
+        .At(place) => place
+        .Gap(_) => fail NotTaken { why: NOT_THERE }
+        .Outside { .. } | .Beyond { .. } => fail NotTaken { why: NOT_REACHED }
+    }
+}
+/// Takes tables to an hour of a run. It fails only when the recorder has written the recording anew meanwhile.
+fn bring(on: campaign.open.Campaign, mut tables: facts.kit.Tables, wanted: [facts.kit.Wanted], at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    tables.bring(on.recording, on.kept, wanted, at) catch { _ => fail NotTaken { why: CHANGED } }
+}
+
+fn keyed(high: u64, low: u64) -> record.file.Key { record.file.Key { high, low } }
+/// The key of row `number` below an object of 64 bits, such as a wing or a design.
+fn below(id: u64, number: u32) -> record.file.Key { keyed(id >> 32, (id << 32) | number.to_u64()) }
+
+/// Whether there are rows to look at, all of them or some.
+priv fn has_rows(table: facts.kit.TableAt) -> bool { table.stand == .Complete || table.stand == .InPart }
+/// The rows that the recorder read at the hour, by key.
+fn rows_in(table: facts.kit.TableAt) -> Vec<u32> {
+    if !has_rows(table) { return [] }
+    if table.complete() { return table.rows() }
+    [row for row in table.rows() if table.witnessed(row)]
+}
+/// The row with a key, if the recorder read it at the hour.
+fn find_in(table: facts.kit.TableAt, high: u64, low: u64) -> Option<u32> {
+    if !has_rows(table) { return .None }
+    let row = table.find(high, low)?
+    if table.witnessed(row) { .Some(row) } else { .None }
+}
+/// Those whose keys lie between two, both included, by key.
+fn rows_between(table: facts.kit.TableAt, first: record.file.Key, last: record.file.Key) -> Vec<u32> {
+    if !has_rows(table) { return [] }
+    [row for row in table.between(first, last) if table.holds(row) && table.witnessed(row)]
+}
+
+/// A row of a table, to be asked for its cells.
+@derive(Copy)
+struct RowAt { table: view facts.kit.TableAt, row: u32 }
+/// A number that is always there; 0 where a damaged file says nothing.
+fn RowAt.number(at: RowAt, field: facts.kit.Field) -> i64 { at.table.number(field, at.row) ?? 0 }
+/// One that the game may not have had, or the recorder not have read.
+fn RowAt.recorded(at: RowAt, field: facts.kit.Field) -> Option<i64> { at.table.number(field, at.row) }
+fn RowAt.text(at: RowAt, field: facts.kit.Field) -> Option<str> { if at.table.bytes(field, at.row) is .Some(bytes) { text_in(bytes) } else { .None } }
+/// A text that is stored as one that may be missing.
+fn RowAt.stored_text(at: RowAt, field: facts.kit.Field) -> Option<str> {
+    let stored: Option<Option<Vec<u8>>> = at.decoded(field)
+    if stored is .Some(.Some(bytes)) { text_in(bytes) } else { .None }
+}
+/// A value of several parts out of its cell.
+fn RowAt.decoded<T: record.rows.Value>(at: RowAt, field: facts.kit.Field) -> Option<T> from {} {
+    let bytes = at.table.bytes(field, at.row)?
+    let from: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut from)
+    match move read { .Ok(own) => .Some(move own), .Err(_) => .None }
+}
+/// A list of numbers of 32 bits, as a column holds it that is nothing else.
+fn RowAt.numbers(at: RowAt, field: facts.kit.Field) -> Option<Vec<u32>> { if at.table.bytes(field, at.row) is .Some(bytes) { .Some(numbers_in(bytes)) } else { .None } }
+fn numbers_in(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4] }
+
+/// A text of the recording without the blanks around it, or nothing when nothing is left.
+fn text_in(bytes: [u8]) -> Option<str> {
+    if bytes.is_empty() { return .None }
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(raw) = read else { return .None }
+    let told = game.text.trim(raw)
+    if told.is_empty() { .None } else { .Some(told.to_owned()) }
+}
+
+/// Whether two words are the same but for large and small letters.
+fn same_word(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if small(a[at]) != small(b[at]) { return false } }
+    true
+}
+priv fn small(letter: u8) -> u8 { if letter >= 'A' && letter <= 'Z' { letter + 32 } else { letter } }
+
+/// Tables of an hour, and which they are.
+struct Part { tables: facts.kit.Tables, of: Vec<u16> }
+fn Part.read(on: campaign.open.Campaign, fields: [facts.kit.Field], at: record.file.RunHour) -> Part needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let wanted = facts.kit.wanted(fields)
+    let tables = facts.kit.Tables.none()
+    bring(on, mut tables, wanted, at)?
+    Part { tables: move tables, of: [table.table for table in wanted] }
+}
+
+/// The tables of an hour. `borrowed`: of other hours, in the order in which they came. `slots`: by the number of a country. `tags`: by slot.
+/// `prides`: the prides of all fleets. `commands`: by admiral how many ships and how many task forces with ships he has.
+struct Held {
+    line: u64
+    hour: i32
+    own: Vec<Part>
+    borrowed: Vec<Part>
+    slots: std.BTreeMap<u32, u32>
+    tags: Map<u32, Option<str>>
+    prides: Set<u64>
+    commands: Map<u64, [u32; 2]>
+}
+/// Reads an hour, each group of columns as a part of its own, so that a later hour can take over the ones that it wants as well. Designs come
+/// from the first later hour of the run that has them when this one does not.
+fn Held.read(on: campaign.open.Campaign, line: u64, hour: i32, groups: [Vec<facts.kit.Field>]) -> Held needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let at = placed(on, line, hour)?
+    let own: Vec<Part> = []
+    for fields in groups { own.push(Part.read(on, fields, at)?) }
+    Held.of(on, line, hour, move own)?
+}
+/// The same tables as those of `part` at a later hour. What has not changed since is copied and not read again.
+fn Held.later(on: campaign.open.Campaign, line: u64, hour: i32, part: Part, fields: [facts.kit.Field]) -> Held needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let at = placed(on, line, hour)?
+    let next = part.clone()
+    bring(on, mut next.tables, facts.kit.wanted(fields), at)?
+    let own: Vec<Part> = []
+    own.push(move next)
+    Held.of(on, line, hour, move own)?
+}
+priv fn Held.of(on: campaign.open.Campaign, line: u64, hour: i32, move own: Vec<Part>) -> Held needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let held = Held { line, hour, own: move own, borrowed: [], slots: std.BTreeMap.new(), tags: Map.new(), prides: Set.new(), commands: Map.new() }
+    if held.reads(facts.kit.VARIANT_DEFINITIONS) && !held.at(facts.kit.VARIANT_DEFINITIONS).complete() {
+        if whole_from(on, line, facts.kit.VARIANT_DEFINITIONS, hour) is .Some(later) { held.borrow(on, later, design_fields())? }
+    }
+    held.gather()
+    held
+}
+/// The first hour from one on, in the same run of the line, in which a table is whole.
+priv fn whole_from(on: campaign.open.Campaign, line: u64, table: facts.kit.Table, hour: i32) -> Option<i32> {
+    let stretch = on.lines[line].stretches[on.lines[line].stretch_at(hour)?]
+    let run = on.recording.run(stretch.run)?
+    let directory = run.directory.table(.Recorded(table.id))?
+    if directory.standing_at(hour) == .Complete { return .Some(hour) }
+    for own in directory.standings { if own.from > hour && own.from <= stretch.last && own.standing == .Complete { return .Some(own.from) } }
+    .None
+}
+/// Takes some tables of another hour as well.
+fn Held.borrow(mut held: Held, on: campaign.open.Campaign, hour: i32, fields: [facts.kit.Field]) needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let at = placed(on, held.line, hour)?
+    held.borrowed.push(Part.read(on, fields, at)?)
+}
+/// Looks up once what would be looked for again for every ship and admiral.
+priv fn Held.gather(mut held: Held) {
+    let slots: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let links: view facts.kit.TableAt = held.at(facts.kit.COUNTRY_LINKS)
+    for row in rows_in(links) { slots.insert(links.key(row).low.to_u32(), (links.number(LINK_SLOT, row) ?? 0).to_u32()) }
+    let tags: Map<u32, Option<str>> = Map.new()
+    let countries: view facts.kit.TableAt = held.at(facts.kit.COUNTRIES)
+    for row in rows_in(countries) {
+        let slot = (countries.number(COUNTRY_SLOT, row) ?? 0).to_u32()
+        // The first country in a slot counts, also when it has no tag.
+        if !tags.contains(slot) { tags.insert(slot, (RowAt { table: countries, row }).text(COUNTRY_TAG)) }
+    }
+    let prides: Set<u64> = Set.new()
+    if held.reads(facts.kit.COUNTRY_COUNTER_INPUTS) {
+        let inputs: view facts.kit.TableAt = held.at(facts.kit.COUNTRY_COUNTER_INPUTS)
+        for row in rows_in(inputs) { let _ = prides.insert((inputs.number(COUNTRY_PRIDE, row) ?? 0).to_u64()) }
+    }
+    let commands: Map<u64, [u32; 2]> = if held.reads(facts.kit.UNIT_LEADERS) { held.commands_now() } else { Map.new() }
+    held.slots = move slots
+    held.tags = move tags
+    held.prides = move prides
+    held.commands = move commands
+}
+/// Counts for each admiral the ships of his fleets, and their task forces that have ships and are not away on an errand of their own.
+priv fn Held.commands_now(held: Held) -> Map<u64, [u32; 2]> {
+    let ships = held.ships_by_force()
+    let commands: Map<u64, [u32; 2]> = Map.new()
+    let forces: view facts.kit.TableAt = held.at(facts.kit.TASK_FORCES)
+    for row in rows_in(forces) {
+        let force = forces.key(row).low
+        let fleet = held.row(facts.kit.FLEETS, 0, (forces.number(FORCE_FLEET, row) ?? 0).to_u64())
+        let leader: Option<i64> = if fleet is .Some(own) { own.recorded(FLEET_LEADER) } else { .None }
+        let .Some(handle) = leader else { continue }
+        let count = ships.get_cloned(force) ?? 0
+        let is_away = if held.row(facts.kit.TASK_FORCE_COUNTER_INPUTS, 0, force) is .Some(orders) { orders.number(FORCE_DETACHED) != 0 } else { false }
+        let before: [u32; 2] = commands.get_cloned(handle.to_u64()) ?? [0, 0]
+        commands.insert(handle.to_u64(), [before[0].saturating_add(count), before[1] + (if count > 0 && !is_away { 1 } else { 0 })])
+    }
+    commands
+}
+/// How many ships each task force has.
+fn Held.ships_by_force(held: Held) -> Map<u64, u32> {
+    let counts: Map<u64, u32> = Map.new()
+    let ships: view facts.kit.TableAt = held.at(facts.kit.SHIPS)
+    for row in rows_in(ships) {
+        let force = (ships.number(SHIP_FORCE, row) ?? 0).to_u64()
+        let count = counts.get_cloned(force) ?? 0
+        counts.insert(force, count.saturating_add(1))
+    }
+    counts
+}
+
+/// Whether a table is among those that were read for the hour.
+fn Held.reads(held: Held, table: facts.kit.Table) -> bool { held.own.any({ part => part.of.contains(table.id) }) }
+/// A table of the hour itself, which must have been asked for.
+fn Held.at(held: Held, table: facts.kit.Table) -> view facts.kit.TableAt from { held } {
+    for at in 0..held.own.len() { if held.own[at].of.contains(table.id) { return held.own[at].tables.at(table) } }
+    // Stops the program: nobody said that it is looked at.
+    held.own[0].tables.at(table)
+}
+/// The same with a sentence for the user when it is not whole. `what`: what the table tells.
+fn Held.noted(held: Held, table: facts.kit.Table, what: str, mut notes: Notes) -> view facts.kit.TableAt from { held } {
+    held.doubt(table, what, mut notes)
+    held.at(table)
+}
+/// Only the sentence.
+fn Held.doubt(held: Held, table: facts.kit.Table, what: str, mut notes: Notes) { if !held.at(table).complete() { notes.add("The recording does not hold $what at this hour.") } }
+/// The row with a key: that of the hour, or else that of the first other one that has it.
+fn Held.row(held: Held, table: facts.kit.Table, high: u64, low: u64) -> Option<RowAt> from { held } {
+    let own: view facts.kit.TableAt = held.at(table)
+    if find_in(own, high, low) is .Some(row) { return .Some(RowAt { table: own, row }) }
+    for at in 0..held.borrowed.len() {
+        if !held.borrowed[at].of.contains(table.id) { continue }
+        let other: view facts.kit.TableAt = held.borrowed[at].tables.at(table)
+        if find_in(other, high, low) is .Some(row) { return .Some(RowAt { table: other, row }) }
+    }
+    .None
+}
+/// The rows between two keys of the hour that was borrowed last and has any that are meant, or else those of the hour itself.
+fn Held.first(held: Held, table: facts.kit.Table, first: record.file.Key, last: record.file.Key, meant: (RowAt) -> bool) -> Vec<RowAt> from { held } {
+    for back in 0..held.borrowed.len() {
+        let at = held.borrowed.len() - 1 - back
+        if !held.borrowed[at].of.contains(table.id) { continue }
+        let other: view facts.kit.TableAt = held.borrowed[at].tables.at(table)
+        let rows: Vec<RowAt> = [RowAt { table: other, row } for row in rows_between(other, first, last) if meant(RowAt { table: other, row })]
+        if !rows.is_empty() { return rows }
+    }
+    let own: view facts.kit.TableAt = held.at(table)
+    [RowAt { table: own, row } for row in rows_between(own, first, last) if meant(RowAt { table: own, row })]
+}
+/// The rows between two keys of all hours, the one that was borrowed last first and the hour itself at the end, so that it counts in a map.
+fn Held.every(held: Held, table: facts.kit.Table, first: record.file.Key, last: record.file.Key) -> Vec<RowAt> from { held } {
+    let rows: Vec<RowAt> = []
+    for back in 0..held.borrowed.len() {
+        let at = held.borrowed.len() - 1 - back
+        if !held.borrowed[at].of.contains(table.id) { continue }
+        let other: view facts.kit.TableAt = held.borrowed[at].tables.at(table)
+        for row in rows_between(other, first, last) { rows.push(RowAt { table: other, row }) }
+    }
+    let own: view facts.kit.TableAt = held.at(table)
+    for row in rows_between(own, first, last) { rows.push(RowAt { table: own, row }) }
+    rows
+}
+
+fn Held.slot(held: Held, country: u32) -> Option<u32> { held.slots.get_cloned(country) }
+fn Held.tag(held: Held, slot: u32) -> Option<str> { held.tags.get_cloned(slot) ?? .None }
+/// The countries that stand in a slot, by number.
+priv fn Held.countries_in(held: Held, slot: u32) -> Vec<u32> {
+    let own: Vec<u32> = []
+    held.slots.for_each { country, held_slot => if held_slot == slot { own.push(country) } }
+    own
+}
+/// The rows of a country's slot in a table whose keys are a country and a number, by key.
+fn Held.rows_of_slot(held: Held, table: facts.kit.Table, slot: u32) -> Vec<RowAt> from { held } {
+    let own: view facts.kit.TableAt = held.at(table)
+    let rows: Vec<RowAt> = []
+    for country in held.countries_in(slot) {
+        for row in rows_between(own, keyed(0, country.to_u64() << 32), keyed(0, (country.to_u64() << 32) | 0xffff_ffff)) { rows.push(RowAt { table: own, row }) }
+    }
+    rows
+}
+/// How the recording spells a word of the game.
+fn Held.token(held: Held, token: u32) -> Option<str> { if held.row(facts.kit.LEXICAL_TOKENS, 0, token.to_u64()) is .Some(row) { row.text(TOKEN_TEXT) } else { .None } }
+
+/// The game's text for a key, if it has one that says something.
+fn named(key: str) -> Option<str> needs { facts.kit.Content } {
+    let found = facts.shared.text_found(key, [])
+    let .Ok(.Some(text)) = found else { return .None }
+    if game.text.trim(text).is_empty() { .None } else { .Some(text) }
+}
+fn spelled(key: str) -> str needs { facts.kit.Content } { named(key) ?? key.clone() }
+/// What a country is called at an hour, or its tag.
+fn country_name(tag: str, slot: u32, hour: i32) -> str needs { facts.kit.Content } {
+    let identity = facts.kit.Content.country(tag, .Some(slot), hour)
+    if identity.name.measured() is .Some(name) { name.text().to_owned() } else { tag.clone() }
+}
+fn area_name(area: u32) -> str needs { facts.kit.Content } {
+    let found = facts.kit.Content.strategic_area(area)
+    let name: Option<str> = if found is .Ok(.Some(own)) && !own.name_key.is_empty() { named(own.name_key) } else { .None }
+    name ?? "Region $area"
+}
+/// The strategic area that a province lies in, if the game's files say so.
+fn area_of(province: u32) -> Option<u32> needs { facts.kit.Content } { if facts.kit.Content.province_area(province) is .Ok(.Some(area)) { .Some(area) } else { .None } }
+
+/// The tag whose name for its equipment a design takes: that of the country it came from, or the first one of its maker.
+priv fn Held.naming_tag(held: Held, variant: RowAt) -> Option<str> {
+    match game.values.equipment_names.naming_country(variant.number(VARIANT_CREATOR).to_u32(), variant.number(VARIANT_ORIGIN).to_u32()) {
+        .Origin(country) => held.tag(held.slot(country)?)
+        .Creator(country) => {
+            let slot = held.slot(country)?
+            let looks: view facts.kit.TableAt = held.at(facts.kit.COUNTRY_APPEARANCE)
+            for own in held.countries_in(slot) {
+                let .Some(row) = find_in(looks, 0, own.to_u64()) else { continue }
+                let original = (RowAt { table: looks, row }).text(NAME_TAG)
+                return if original is .Some(_) { original } else { held.tag(slot) }
+            }
+            held.tag(slot)
+        }
+    }
+}
+/// The name of a design, or nothing when the recording does not even spell its type.
+fn Held.design_name(held: Held, variant: RowAt) -> Option<str> needs { facts.kit.Content } {
+    let shown = variant.text(VARIANT_SHOWN)
+    let base: str = if shown is .Some(own) { own } else {
+        let token = held.token(variant.number(VARIANT_TOKEN).to_u32())?
+        let own: Option<str> = if held.naming_tag(variant) is .Some(tag) { named("${tag}_$token") } else { .None }
+        own ?? spelled(token)
+    }
+    let added = variant.text(VARIANT_NAME) ?? ""
+    .Some(if game.values.equipment_names.variant_suffix(variant.number(VARIANT_APPEND) != 0, added) is .Some(suffix) { game.values.equipment_names.with_suffix(base, suffix) } else { base })
+}

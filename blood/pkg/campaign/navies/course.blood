@@ -1,0 +1,356 @@
+/// How a recorded battle went on from an hour: who joined, which orders were given, the weather, and the planes that came from land.
+///
+/// `Course.follow` goes through its hours once, for everybody who asks about them, and reads only what changes from one to the next. Which ships
+/// are submarines is known only afterwards (`Sources`), so the orders to turn away follow from what it noted (`Course.told`).
+namespace campaign.navies
+
+const BATTLE_BEGAN: facts.kit.Field = facts.kit.NAVAL_BATTLES.field("first_hour")
+const COMBAT_PROVINCE: facts.kit.Field = facts.kit.NAVAL_COMBATS.field("province")
+const DETAILS_PROVINCE: facts.kit.Field = facts.kit.NAVAL_COMBAT_DETAILS.field("province")
+const DETAILS_SIDES: facts.kit.Field = facts.kit.NAVAL_COMBAT_DETAILS.field("sides")
+const MEMBER_SHIP: facts.kit.Field = facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("ship")
+const MEMBER_OWNER: facts.kit.Field = facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("owner")
+const MEMBER_STATE: facts.kit.Field = facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("state")
+const HULL_STATE: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("state")
+const HULL_ESCAPE: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("escape_progress")
+
+/// The state of a ship in a battle, as the game's bits.
+const WAITING: u32 = 1
+const ENGAGED: u32 = 2
+const ON_THE_WAY: u32 = 4
+const FLEEING: u32 = 8
+const ESCAPED: u32 = 16
+const SUNK: u32 = 32
+/// Whether a ship is there or comes, and has not turned away.
+fn is_staying(state: u32) -> bool { state & (WAITING | ENGAGED | ON_THE_WAY) != 0 }
+
+/// A ship or convoy of a battle. `ship`: 0 for a convoy. `joins`: hours after the first. `waits`: hours until it is lined up, if that is known.
+@derive(Copy, Eq)
+struct Member { ship: u64, owner: u32, side: u8, state: u32, joins: i32, waits: Option<i32> }
+/// `row`: of the participants. `hulls`: what the game has of the ships at the same hour.
+fn Member.of(members: facts.kit.TableAt, row: u32, joins: i32, hulls: facts.kit.TableAt) -> Member {
+    let (at, key) = (RowAt { table: members, row }, members.key(row))
+    let state = at.number(MEMBER_STATE).to_u32()
+    let waits: Option<i32> = .Some(0)
+    if state == ON_THE_WAY { waits = if find_in(hulls, key.high, key.low) is .Some(hull) { .Some((hulls.number(HULL_ARRIVAL, hull) ?? 0).to_i32()) } else { .None } }
+    Member { ship: at.number(MEMBER_SHIP).to_u64(), owner: at.number(MEMBER_OWNER).to_u32(), side: side_of(key), state, joins, waits }
+}
+
+/// A ship of the battle at an hour.
+@derive(Copy, Eq)
+struct ShipSeen { ship: u64, side: u8, state: u32 }
+/// One that turns away: its task force, and how far it has come.
+@derive(Copy, Eq)
+struct Runner { ship: u64, force: u64, gained: i64 }
+/// Both by the number of the ship.
+struct HourSeen { ships: Vec<ShipSeen>, runners: Vec<Runner> }
+
+/// Where a wing first fought, and as which of the game's groups.
+@derive(Copy, Eq, Ord)
+struct Flight { hour: i32, index: u32 }
+@derive(Copy, Eq, Ord)
+struct Aboard { wing: u64, ashore: bool }
+
+struct Course {
+    start: i32
+    last: i32
+    /// The weather whenever it changed, by hours after the first. `several`: more than one kind was there at once.
+    weather: Vec<(i32, naval.setup.Weather)>
+    several: bool
+    /// Who came later, by hour, and the hours of the recording in which anybody did.
+    later: Vec<Member>
+    joined: Vec<i32>
+    /// By hours after the first.
+    hours: Vec<HourSeen>
+    /// By task force, when it was told to leave.
+    ordered_out: std.BTreeMap<u64, u32>
+    /// By admiral, when he first gave bonuses; nothing for one who never did.
+    rests: std.BTreeMap<u64, Option<u32>>
+    /// Of each side.
+    raids: [std.BTreeMap<u64, i32>; 2]
+    places: [std.BTreeMap<Aboard, Flight>; 2]
+    entries: std.BTreeMap<WingHour, Entry>
+    /// The planes that a wing from land had lost when it was first seen.
+    lost: std.BTreeMap<u64, i32>
+    /// When each side gave the order to turn away.
+    disengages: [Vec<u32>; 2]
+}
+fn Course.nothing(start: i32) -> Course {
+    Course {
+        start, last: start, weather: [], several: false, later: [], joined: [], hours: [], ordered_out: std.BTreeMap.new(), rests: std.BTreeMap.new(), raids: [std.BTreeMap.new(), std.BTreeMap.new()]
+        places: [std.BTreeMap.new(), std.BTreeMap.new()], entries: std.BTreeMap.new(), lost: std.BTreeMap.new(), disengages: [[], []]
+    }
+}
+
+/// Some columns, and the hours for which what was read of them last still holds. A new one holds nowhere.
+struct Watch { fields: Vec<facts.kit.Field>, held: record.hour.Held }
+priv fn Watch.on(fields: Vec<facts.kit.Field>) -> Watch { Watch { fields, held: facts.kit.no_hour(0) } }
+/// Whether something in them may be another one than when this was asked last.
+priv fn Watch.has_moved(mut watch: Watch, tables: facts.kit.Tables) -> bool {
+    if watch.held.holds(tables.hour) { return false }
+    watch.held = tables.held(watch.fields)
+    true
+}
+/// What a walk through a battle remembers of the hour before. `known`: everybody who was ever in the battle, by key. `forces`: mission of each task
+/// force, and whether it sails. `sides`: how the battle's planes stood, for as long as nothing in them changes.
+priv struct Walk {
+    combat: u64
+    area: Option<u32>
+    weather: naval.setup.Weather
+    known: std.BTreeSet<record.file.Key>
+    forces: Map<u64, (u32, bool)>
+    orders: Watch
+    commanders: Watch
+    planes: Watch
+    sides: Vec<[record.tables.domains.land.NavalCombatSideDetails; 2]>
+    run: u32
+}
+
+/// Follows a battle from an hour, in which it is fought, to its last one without a break. `weather`: how that is at the beginning.
+fn Course.follow(on: campaign.open.Campaign, line: u64, combat: u64, start: i32, area: Option<u32>, weather: naval.setup.Weather) -> Course needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let wanted = facts.kit.wanted([
+        facts.kit.NAVAL_BATTLES.rows(), FORCE_MISSION, FORCE_ROUTE, DETAILS_PROVINCE, DETAILS_SIDES, COMMAND_COORDINATION, MEMBER_SHIP, MEMBER_OWNER, MEMBER_STATE
+        HULL_SHIP, HULL_STATE, HULL_ESCAPE, HULL_ARRIVAL, SHIP_FORCE, IS_BLIZZARD, IS_HEAVY_RAIN, IS_SANDSTORM, IS_SNOW, IS_LIGHT_RAIN
+    ])
+    let course = Course.nothing(start)
+    let walk = Walk {
+        combat, area, weather, known: std.BTreeSet.new(), forces: Map.new(), orders: Watch.on([FORCE_MISSION, FORCE_ROUTE]), commanders: Watch.on([COMMAND_COORDINATION])
+        planes: Watch.on([DETAILS_PROVINCE, DETAILS_SIDES]), sides: [], run: 0
+    }
+    let tables = facts.kit.Tables.none()
+    let hour = start
+    loop {
+        let place = on.lines[line].place(hour)
+        let .At(at) = place else { break }
+        bring(on, mut tables, wanted, at)?
+        // In the first hour the caller has seen it. Later it may be gone, or nobody knows.
+        let battles: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_BATTLES)
+        if hour > start && (!battles.complete() || find_in(battles, 0, combat) is .None) { break }
+        course.last = hour
+        if hour == start || walk.run != at.run { walk.begin_run(at.run) }
+        course.see(mut walk, tables, hour)
+        if hour == std.i32.MAX { break }
+        hour += 1
+    }
+    course
+}
+/// Another run numbers its rows anew, and what held in the one before says nothing of it.
+priv fn Walk.begin_run(mut walk: Walk, run: u32) {
+    walk.run = run
+    walk.orders.held = facts.kit.no_hour(0)
+    walk.commanders.held = facts.kit.no_hour(0)
+    walk.planes.held = facts.kit.no_hour(0)
+}
+priv fn Course.see(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, hour: i32) {
+    let since = hour - course.start
+    if since > 0 { course.see_weather(mut walk, tables, since) }
+    course.meet(mut walk, tables, hour)
+    course.see_ships(tables, walk.combat)
+    if walk.orders.has_moved(tables) { course.see_forces(mut walk, tables, since.to_u32()) }
+    if walk.commanders.has_moved(tables) { course.see_commanders(tables.at(facts.kit.NAVAL_MISSION_COMMANDERS), since.to_u32()) }
+    course.see_planes(mut walk, tables, hour)
+}
+
+priv fn Course.see_weather(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, since: i32) {
+    let .Some(area) = walk.area else { return }
+    let areas: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
+    let .Some(row) = find_in(areas, 0, area.to_u64()) else { return }
+    let (now, several) = weather_of(RowAt { table: areas, row })
+    if several { course.several = true }
+    if now == walk.weather { return }
+    walk.weather = now
+    course.weather.push((since, now))
+}
+/// Notes who is there for the first time. Only hours in which the list is whole count: in any other nobody knows who is missing.
+priv fn Course.meet(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, hour: i32) {
+    let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
+    if !members.complete() { return }
+    let since = hour - course.start
+    let is_new = false
+    for row in members_of(members, walk.combat) {
+        if !walk.known.insert(members.key(row)) || since == 0 { continue }
+        course.later.push(Member.of(members, row, since, tables.at(facts.kit.NAVAL_COMBAT_SHIPS)))
+        is_new = true
+    }
+    if is_new { course.joined.push(hour) }
+}
+priv fn Course.see_ships(mut course: Course, tables: facts.kit.Tables, combat: u64) {
+    let members: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_PARTICIPANTS)
+    let ships: Vec<ShipSeen> = []
+    for row in members_of(members, combat) {
+        let at = RowAt { table: members, row }
+        let ship = at.number(MEMBER_SHIP).to_u64()
+        if ship != 0 { ships.push(ShipSeen { ship, side: side_of(members.key(row)), state: at.number(MEMBER_STATE).to_u32() }) }
+    }
+    let hulls: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_SHIPS)
+    let afloat: view facts.kit.TableAt = tables.at(facts.kit.SHIPS)
+    let runners: Vec<Runner> = []
+    for row in members_of(hulls, combat) {
+        let at = RowAt { table: hulls, row }
+        if at.number(HULL_STATE).to_u32() != FLEEING { continue }
+        let ship = at.number(HULL_SHIP).to_u64()
+        if find_in(afloat, 0, ship) is .Some(own) { runners.push(Runner { ship, force: (afloat.number(SHIP_FORCE, own) ?? 0).to_u64(), gained: at.number(HULL_ESCAPE) }) }
+    }
+    course.hours.push(HourSeen { ships: by_ship(ships), runners: runners_by_ship(runners) })
+}
+/// In the order of their numbers. Of a ship that stands there twice the later place counts.
+fn by_ship(ships: Vec<ShipSeen>) -> Vec<ShipSeen> {
+    let sorted = ships.clone()
+    sorted.sort_by_key { one => one.ship }
+    [sorted[at] for at in 0..sorted.len() if at + 1 == sorted.len() || sorted[at + 1].ship != sorted[at].ship]
+}
+priv fn runners_by_ship(runners: Vec<Runner>) -> Vec<Runner> {
+    let sorted = runners.clone()
+    sorted.sort_by_key { one => one.ship }
+    [sorted[at] for at in 0..sorted.len() if at + 1 == sorted.len() || sorted[at + 1].ship != sorted[at].ship]
+}
+/// A task force is told to leave when it sails without a mission and had one an hour ago, or did not sail then.
+priv fn Course.see_forces(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, since: u32) {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TASK_FORCES)
+    let now: Map<u64, (u32, bool)> = Map.new()
+    for row in rows_in(table) {
+        let at = RowAt { table, row }
+        let force = table.key(row).low
+        let (mission, sails) = (at.number(FORCE_MISSION).to_u32(), at.number(FORCE_ROUTE) > 0)
+        if sails && mission == 0 && walk.forces.get_cloned(force) is .Some(before) {
+            if (before.0 != 0 || !before.1) && !course.ordered_out.contains(force) { course.ordered_out.insert(force, since) }
+        }
+        now.insert(force, (mission, sails))
+    }
+    walk.forces = move now
+}
+/// An admiral who is seen for the first time rests or doesn't; one who rested gives bonuses from the first hour on in which he does.
+priv fn Course.see_commanders(mut course: Course, table: facts.kit.TableAt, since: u32) {
+    for (leader, rests) in resting(table) {
+        let known = course.rests.get_cloned(leader)
+        if known is .None { course.rests.insert(leader, if rests { .None } else { .Some(0) }) } else if known == .Some(.None) && !rests { course.rests.insert(leader, .Some(since)) }
+    }
+}
+
+/// The wings of a plane's group, each once, by number.
+priv fn wings_of(plane: record.tables.domains.land.NavalCombatPlane) -> Vec<u64> {
+    let wings: Vec<u64> = plane.wings[0].clone()
+    wings.append_copy(plane.wings[1])
+    wings.sort_u64()
+    wings.dedup()
+    wings
+}
+/// A wing from land in one battle of an hour.
+@derive(Copy)
+priv struct Sent { wing: u64, province: u32, places: i32, lost: i32 }
+/// Groups that the game counts among the battle's own and that have no ship to fly from.
+priv fn is_from_land(plane: record.tables.domains.land.NavalCombatPlane) -> bool { plane.source == 0 && plane.carrier_member_present == 0 }
+priv fn sent_to(sides: [record.tables.domains.land.NavalCombatSideDetails; 2], province: u32) -> Vec<Sent> {
+    let sent: Vec<Sent> = []
+    for side in sides { for plane in side.planes { if is_from_land(plane) { for wing in wings_of(plane) { sent.push(Sent { wing, province, places: plane.initial_planes, lost: plane.casualties }) } } } }
+    sent
+}
+priv fn sides_in(details: facts.kit.TableAt, row: u32) -> Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> { (RowAt { table: details, row }).decoded(DETAILS_SIDES) }
+
+priv fn Course.see_planes(mut course: Course, mut walk: Walk, tables: facts.kit.Tables, hour: i32) {
+    let details: view facts.kit.TableAt = tables.at(facts.kit.NAVAL_COMBAT_DETAILS)
+    let .Some(row) = find_in(details, 0, walk.combat) else { return }
+    if walk.planes.has_moved(tables) {
+        walk.sides.clear()
+        if sides_in(details, row) is .Some(both) { walk.sides.push(both) }
+    }
+    if walk.sides.is_empty() { return }
+    for side in 0u64..2 { course.see_side(side, walk.sides[0][side].planes, hour) }
+    let here = sent_to(walk.sides[0], (details.number(DETAILS_PROVINCE, row) ?? 0).to_u32())
+    if here.is_empty() { return }
+    // What the same wings did elsewhere is only looked for when any came here.
+    let elsewhere: Vec<Sent> = []
+    for other in rows_in(details) {
+        if other == row { continue }
+        if sides_in(details, other) is .Some(both) { for sent in sent_to(both, (details.number(DETAILS_PROVINCE, other) ?? 0).to_u32()) { elsewhere.push(sent) } }
+    }
+    for own in here {
+        if !course.lost.contains(own.wing) { course.lost.insert(own.wing, own.lost) }
+        course.entries.insert(WingHour { wing: own.wing, hour }, Entry { places: own.places, province: own.province, elsewhere: [(other.province, other.places) for other in elsewhere if other.wing == own.wing] })
+    }
+}
+/// Notes when each wing of a side came, and where it first fought.
+fn Course.see_side(mut course: Course, side: u64, planes: [record.tables.domains.land.NavalCombatPlane], hour: i32) {
+    // In one hour the later group counts, over the hours the first one.
+    let raids: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+    let places: std.BTreeMap<Aboard, Flight> = std.BTreeMap.new()
+    for plane in planes {
+        if plane.source != 0 { continue }
+        for wing in wings_of(plane) {
+            places.insert(Aboard { wing, ashore: plane.carrier_member_present == 0 }, Flight { hour, index: plane.index })
+            if is_from_land(plane) { raids.insert(wing, plane.date.wrapping_sub(course.start)) }
+        }
+    }
+    for (wing, joins) in raids.entries_cloned() {
+        let first = std.num.min(course.raids[side].get_cloned(wing) ?? joins, joins)
+        course.raids[side].insert(wing, first)
+    }
+    for (own, flight) in places.entries_cloned() { if !course.places[side].contains(own) { course.places[side].insert(own, flight) } }
+}
+
+/// How many ships that turn away in one hour can't be chance. `chance`: that a ship does so by itself. Nothing when each of them does.
+fn crowd_for(chance: f64) -> Option<u64> needs { sys.maths.C64 } {
+    if !(chance < 1.0) { return .None }
+    let own = if chance > 0.0 { chance } else { 0.0 }
+    let ships: i32 = 1
+    loop {
+        if sys.maths.C64.powi(own, ships) < BY_CHANCE { return .Some(ships.to_u64()) }
+        if ships == std.i32.MAX { return .None }
+        ships += 1
+    }
+}
+priv const BY_CHANCE: f64 = 0.001
+fn crowd(own: simulator.loadout.Content) -> Option<u64> needs { sys.maths.C64 } {
+    let chance = own.defines.fixed5("NNavy", "COMBAT_RETREAT_DECISION_CHANCE") catch { _ => return .None }
+    crowd_for(chance.to_f64() / naval.setup.SCALE.to_f64())
+}
+fn state_in(ships: [ShipSeen], ship: u64) -> Option<u32> {
+    let at = ships.partition_point({ held => held.ship < ship })
+    if at < ships.len() && ships[at].ship == ship { .Some(ships[at].state) } else { .None }
+}
+/// Whether a side was told to turn away between two hours: nobody of it stays, and either a ship that still lined up turned too, which none does
+/// by itself, or too many of those that fought. Submarines come and go as they like.
+fn has_disengaged(side: u8, before: [ShipSeen], now: [ShipSeen], submarines: Set<u64>, many: Option<u64>) -> bool {
+    let (turned, is_told): (u64, bool) = (0, false)
+    for own in before {
+        if own.side != side || !is_staying(own.state) || submarines.contains(own.ship) { continue }
+        let state = state_in(now, own.ship) ?? SUNK
+        if state == WAITING || state == ENGAGED || state == ON_THE_WAY { return false }
+        if (own.state == WAITING && state == FLEEING) || (own.state == ON_THE_WAY && state == ESCAPED) { is_told = true } else if own.state == ENGAGED && state == FLEEING { turned += 1 }
+    }
+    is_told || (if many is .Some(least) { turned >= least } else { false })
+}
+/// Works out when each side was told to turn away. An order that nobody has carried out yet in its hour counts an hour later, also one that
+/// sent a task force home.
+fn Course.told(mut course: Course, submarines: Set<u64>, many: Option<u64>) {
+    for side in 0u64..2 {
+        let hours: Vec<u32> = []
+        for at in 1..course.hours.len() { if has_disengaged(side.to_u8(), course.hours[at - 1].ships, course.hours[at].ships, submarines, many) { hours.push(at.to_u32()) } }
+        let given: Vec<u32> = []
+        for hour in hours {
+            let is_early = course.is_untried(hour, { own, _ => own.to_u64() == side })
+            given.push(if is_early { hour + 1 } else { hour })
+        }
+        course.disengages[side] = given
+    }
+    let orders = course.ordered_out.entries_cloned()
+    for (force, hour) in orders {
+        let is_early = course.is_untried(hour, { _, own => own == force })
+        if is_early { course.ordered_out.insert(force, hour + 1) }
+    }
+}
+/// Whether ships that are meant turned away in an hour, and none of them has come any further yet. `meant` gets the side and the task force.
+fn Course.is_untried(course: Course, hour: u32, meant: (u8, u64) -> bool) -> bool {
+    let at = hour.to_u64()
+    if at >= course.hours.len() { return false }
+    let now: view HourSeen = course.hours[at]
+    let any = false
+    for own in now.ships {
+        if own.state != FLEEING || at == 0 || !is_staying(state_in(course.hours[at - 1].ships, own.ship) ?? 0) { continue }
+        let place = now.runners.view_of().partition_point({ held => held.ship < own.ship })
+        if place == now.runners.len() || now.runners[place].ship != own.ship || !meant(own.side, now.runners[place].force) { continue }
+        if now.runners[place].gained != 0 { return false }
+        any = true
+    }
+    any
+}

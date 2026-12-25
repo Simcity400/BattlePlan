@@ -1,0 +1,287 @@
+/// What a country brings to a battle besides its ships: technologies, doctrines, spirits with their bonuses, and its designs.
+namespace campaign.navies
+
+const VARIANT_FLAGS: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("classifier_flags")
+const VARIANT_DESIGN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("design")
+const MODULE_SLOT: facts.kit.Field = facts.kit.VARIANT_MODULES.field("slot")
+const MODULE_TOKEN: facts.kit.Field = facts.kit.VARIANT_MODULES.field("definition_token")
+const MODULE_ACTIVE: facts.kit.Field = facts.kit.VARIANT_MODULES.field("definition_active")
+const UPGRADE_TOKEN: facts.kit.Field = facts.kit.VARIANT_UPGRADES.field("definition_token")
+const UPGRADE_LEVEL: facts.kit.Field = facts.kit.VARIANT_UPGRADES.field("level")
+/// The stats that a design has columns of its own for, in the order of `VariantStatsRow.LANE_STATS`.
+const LANES: [facts.kit.Field; 10] = [
+    facts.kit.VARIANT_STATS.field("values[0]"), facts.kit.VARIANT_STATS.field("values[1]"), facts.kit.VARIANT_STATS.field("values[2]"), facts.kit.VARIANT_STATS.field("values[3]")
+    facts.kit.VARIANT_STATS.field("values[4]"), facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[6]"), facts.kit.VARIANT_STATS.field("values[7]")
+    facts.kit.VARIANT_STATS.field("values[8]"), facts.kit.VARIANT_STATS.field("values[9]")
+]
+const BONUS_SOURCE: facts.kit.Field = facts.kit.VARIANT_BONUS_SNAPSHOTS.field("source")
+const MAKER_TOKEN: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("token")
+const MAKER_TRAITS: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("unlocked")
+const TECHNOLOGY_HANDLE: facts.kit.Field = facts.kit.TECHNOLOGY_DEFINITIONS.field("technology_handle")
+const TECHNOLOGY_NAME: facts.kit.Field = facts.kit.TECHNOLOGY_DEFINITIONS.field("id")
+const RESEARCH_HANDLE: facts.kit.Field = facts.kit.RESEARCH_TECHNOLOGIES.field("technology_handle")
+const RESEARCH_STATE: facts.kit.Field = facts.kit.RESEARCH_TECHNOLOGIES.field("classifier")
+const RESEARCH_DONE: facts.kit.Field = facts.kit.RESEARCH_TECHNOLOGIES.field("researched")
+const FOLDER_GRAND: facts.kit.Field = facts.kit.DOCTRINE_FOLDERS.field("grand_doctrine")
+const TRACK_SUB: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("sub_doctrine")
+const TRACK_REWARDS: facts.kit.Field = facts.kit.DOCTRINE_TRACKS.field("rewards")
+const IDEA_TOKEN: facts.kit.Field = facts.kit.ACTIVE_IDEAS.field("token")
+const TIMED_TOKEN: facts.kit.Field = facts.kit.TIMED_IDEAS.field("token")
+const HIRED_CHARACTER: facts.kit.Field = facts.kit.HIRED_ADVISORS.field("character")
+const HIRED_IDEA: facts.kit.Field = facts.kit.HIRED_ADVISORS.field("idea")
+const ROLE_IDEA: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("idea")
+const ROLE_CACHE: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("modifier_cache")
+const CHARACTER_HAS_TEMPLATE: facts.kit.Field = facts.kit.CHARACTERS.field("template_present")
+const CHARACTER_GENERATED: facts.kit.Field = facts.kit.CHARACTERS.field("template_generated")
+const DYNAMIC_ENABLED: facts.kit.Field = facts.kit.DYNAMIC_MODIFIERS.field("enabled")
+const DYNAMIC_TOKEN: facts.kit.Field = facts.kit.DYNAMIC_MODIFIERS.field("token")
+const DYNAMIC_VALUES: facts.kit.Field = facts.kit.DYNAMIC_MODIFIERS.field("values")
+const VARIABLE_ENTRIES: facts.kit.Field = facts.kit.SCRIPT_VARIABLES.field("entries")
+const VARIABLE_NAME: facts.kit.Field = facts.kit.SCRIPT_VARIABLE_NAMES.field("name")
+const VARIABLE_VALUE: facts.kit.Field = facts.kit.SCRIPT_VARIABLE_VALUES.field("value_raw")
+
+/// Everything that a design is told from. It is what is borrowed where an hour lacks designs.
+fn design_fields() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [
+        VARIANT_TOKEN, VARIANT_CREATOR, VARIANT_ORIGIN, VARIANT_APPEND, VARIANT_SHOWN, VARIANT_NAME, VARIANT_FLAGS, VARIANT_DESIGN, MODULE_SLOT, MODULE_TOKEN, MODULE_ACTIVE
+        UPGRADE_TOKEN, UPGRADE_LEVEL, BONUS_SOURCE, TOKEN_TEXT
+    ]
+    for field in LANES { fields.push(field) }
+    fields
+}
+priv fn variable_fields() -> Vec<facts.kit.Field> { [VARIABLE_ENTRIES, VARIABLE_NAME, VARIABLE_VALUE] }
+
+/// The names of all technologies by their handles. It is made once for all countries.
+fn technology_names(held: Held) -> Map<u32, str> {
+    let names: Map<u32, str> = Map.new()
+    let table: view facts.kit.TableAt = held.at(facts.kit.TECHNOLOGY_DEFINITIONS)
+    for row in rows_in(table) {
+        let at = RowAt { table, row }
+        let handle = at.number(TECHNOLOGY_HANDLE).to_u32()
+        if at.text(TECHNOLOGY_NAME) is .Some(name) { names.insert(handle, name) } else { let _ = names.remove(handle) }
+    }
+    names
+}
+/// What a country has researched. Older recordings may hold a finished technology as one in research; it stays finished all the same.
+fn technologies(on: campaign.open.Campaign, held: Held, slot: u32, names: Map<u32, str>, mut notes: Notes) -> std.BTreeSet<str> needs { record.file.Reading, std.tasks.Tasks } {
+    held.doubt(facts.kit.TECHNOLOGY_DEFINITIONS, "technology names", mut notes)
+    held.doubt(facts.kit.RESEARCH_TECHNOLOGIES, "research", mut notes)
+    let found: std.BTreeSet<str> = std.BTreeSet.new()
+    let (doubted, handles): (Vec<record.file.Key>, Vec<u32>) = ([], [])
+    for at in held.rows_of_slot(facts.kit.RESEARCH_TECHNOLOGIES, slot) {
+        let handle = at.number(RESEARCH_HANDLE).to_u32()
+        if at.number(RESEARCH_DONE) != 0 {
+            if names.get_cloned(handle) is .Some(name) { let _ = found.insert(name) }
+        } else if at.number(RESEARCH_STATE) == game.values.native.technology.CLASSIFIER_RESEARCHING.to_i64() {
+            doubted.push(at.table.key(at.row))
+            handles.push(handle)
+        }
+    }
+    let were = were_one(on, held.line, held.hour, RESEARCH_DONE, doubted)
+    for at in 0..handles.len() { if were[at] && names.get_cloned(handles[at]) is .Some(name) { let _ = found.insert(name) } }
+    found
+}
+
+/// What an advisor gives by the recording's own sum, as far as a battle knows it. Nothing where that was not recorded.
+priv fn trained(held: Held, hired: RowAt) -> Option<std.BTreeMap<str, i64>> {
+    let character = hired.number(HIRED_CHARACTER).to_u64()
+    let idea: [u8] = hired.table.bytes(HIRED_IDEA, hired.row) ?? []
+    let roles: view facts.kit.TableAt = held.at(facts.kit.ADVISOR_ROLES)
+    for row in rows_between(roles, keyed(0, character << 32), keyed(0, (character << 32) | 0xffff_ffff)) {
+        if !same_word(roles.bytes(ROLE_IDEA, row) ?? [], idea) { continue }
+        let read: Option<Option<record.tables.domains.intelligence.AdvisorModifierCache>> = (RowAt { table: roles, row }).decoded(ROLE_CACHE)
+        let .Some(.Some(cache)) = read else { return .None }
+        let sum = simulator.battle.Factors.default()
+        for entry in cache.entries {
+            let name = held.modifier(entry.definition)?
+            if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, entry.value) }
+        }
+        return .Some(factors_by_name(sum))
+    }
+    .None
+}
+/// Whether the game made the advisor up, so that no file has him.
+priv fn is_generated(held: Held, hired: RowAt) -> bool {
+    let .Some(character) = held.row(facts.kit.CHARACTERS, 0, hired.number(HIRED_CHARACTER).to_u64()) else { return false }
+    character.number(CHARACTER_HAS_TEMPLATE) == 0 || character.number(CHARACTER_GENERATED) != 0
+}
+/// An advisor of a country: his idea, what he gives, and whether the game made him up.
+struct Hired { idea: str, gives: Option<std.BTreeMap<str, i64>>, generated: bool }
+/// Worked out once, for the spirits and for their bonuses.
+fn advisors(held: Held, slot: u32) -> Vec<Hired> {
+    let found: Vec<Hired> = []
+    for at in held.rows_of_slot(facts.kit.HIRED_ADVISORS, slot) { if at.text(HIRED_IDEA) is .Some(idea) { found.push(Hired { idea, gives: trained(held, at), generated: is_generated(held, at) }) } }
+    found
+}
+/// The spirits and laws of a country. An advisor is among them unless all that he gives is told as bonuses, or nobody can look him up.
+fn ideas(held: Held, slot: u32, hired: [Hired], mut notes: Notes) -> std.BTreeSet<str> {
+    held.doubt(facts.kit.ACTIVE_IDEAS, "national spirits and laws", mut notes)
+    let found: std.BTreeSet<str> = std.BTreeSet.new()
+    for at in held.rows_of_slot(facts.kit.ACTIVE_IDEAS, slot) { if at.text(IDEA_TOKEN) is .Some(token) { let _ = found.insert(token) } }
+    for at in held.rows_of_slot(facts.kit.TIMED_IDEAS, slot) { if at.text(TIMED_TOKEN) is .Some(token) { let _ = found.insert(token) } }
+    for one in hired {
+        let is_idea = if one.gives is .Some(values) { values.is_empty() && !one.generated } else { true }
+        if is_idea { let _ = found.insert(one.idea.clone()) }
+    }
+    found
+}
+/// The bonuses of advisors and of modifiers whose values a script sets, by their names.
+fn bonuses(held: Held, own: simulator.loadout.Content, slot: u32, hired: [Hired], mut notes: Notes) -> std.BTreeMap<str, std.BTreeMap<str, i64>> {
+    let found: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
+    for one in hired { if one.gives is .Some(values) { found.insert(one.idea.clone(), values) } }
+    for at in held.rows_of_slot(facts.kit.DYNAMIC_MODIFIERS, slot) {
+        if at.number(DYNAMIC_ENABLED) == 0 { continue }
+        let .Some(token) = at.text(DYNAMIC_TOKEN) else { continue }
+        let known: Option<view content.politics.dynamic_modifiers.Dynamic> = own.library.dynamics.find(token) ?? .None
+        let given: Option<std.BTreeMap<str, i64>> = .None
+        if known is .Some(dynamic) {
+            if !simulator.loadout.is_naval(dynamic) { continue }
+            let values: Vec<i64> = at.decoded(DYNAMIC_VALUES) ?? []
+            given = simulator.loadout.recorded_bonuses(dynamic, values)
+        }
+        if given is .Some(sums) { found.insert(token, sums) } else { notes.add("The naval bonuses of $token are left out because its definition does not match the recording.") }
+    }
+    let said: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
+    found.for_each { name, values => if !values.is_empty() { said.insert(name.clone(), values.clone()) } }
+    said
+}
+
+/// The variables of scripts at the hour. They are only read for a country with a spirit that is aimed at one, and then once for all.
+struct Variables { held: Vec<Part> }
+fn Variables.unread() -> Variables { Variables { held: [] } }
+/// The countries that a country's spirits are aimed at, by the variables that name them.
+fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, spirits: std.BTreeSet<str>, mut variables: Variables) -> std.BTreeMap<str, str> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    spirits.for_each { spirit => if own.aimed_by_variable.get_view(std.text.ascii_lower_str(spirit)) is .Some(names) { names.for_each { name => let _ = wanted.insert(name.clone()) } } }
+    let found: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if wanted.is_empty() { return found }
+    if variables.held.is_empty() { variables.held.push(Part.read(on, variable_fields(), placed(on, held.line, held.hour)?)?) }
+    for name in wanted.to_vec_cloned() { found.insert(name, aimed_at(held, variables.held[0].tables, name) ?? "") }
+    found
+}
+/// How the game writes a country's own scope into a variable, and the number behind the three letters of a tag in it.
+priv const COUNTRY_SCOPE: u64 = 1
+priv const COUNTRY_VALUE: u64 = 0x40
+/// The tag that a variable such as `GER.enemy_of_the_state` holds.
+priv fn aimed_at(held: Held, tables: facts.kit.Tables, wanted: str) -> Option<str> {
+    let point = std.bytes.find_byte(wanted, 0, wanted.len(), '.')
+    if point == wanted.len() { return .None }
+    let (tag, name): (str, str) = (wanted[..point].clone(), wanted[point + 1..].clone())
+    // By number, as the tables have them.
+    let countries: Vec<u32> = []
+    held.slots.for_each { country, slot => if held.tag(slot) is .Some(own) { if std.text.eq_ignore_ascii_case(own, tag) { countries.push(country) } } }
+    let kept: view facts.kit.TableAt = tables.at(facts.kit.SCRIPT_VARIABLES)
+    // Of several with the same name the last counts.
+    let value: Option<i64> = .None
+    for country in countries {
+        let .Some(row) = find_in(kept, 0, (COUNTRY_SCOPE << 32) | country.to_u64()) else { continue }
+        let entries: Vec<record.tables.domains.politics.ScriptVariableEntry> = (RowAt { table: kept, row }).decoded(VARIABLE_ENTRIES) ?? []
+        for entry in entries { if same_word(entry.name, name) { value = .Some(entry.value_raw) } }
+    }
+    if value is .None { value = value_by_number(tables, countries, name) }
+    let raw = (value?).to_u64()
+    if raw >> 24 != COUNTRY_VALUE { return .None }
+    .Some(std.text.from_utf8_lossy([(raw & 0xff).to_u8(), ((raw >> 8) & 0xff).to_u8(), ((raw >> 16) & 0xff).to_u8()]))
+}
+/// The same in recordings that keep names and values apart.
+priv fn value_by_number(tables: facts.kit.Tables, countries: [u32], name: str) -> Option<i64> {
+    let names: view facts.kit.TableAt = tables.at(facts.kit.SCRIPT_VARIABLE_NAMES)
+    let values: view facts.kit.TableAt = tables.at(facts.kit.SCRIPT_VARIABLE_VALUES)
+    for row in rows_in(names) {
+        if !same_word(names.bytes(VARIABLE_NAME, row) ?? [], name) { continue }
+        let number = names.key(row).low & 0xffff_ffff
+        for country in countries { if find_in(values, COUNTRY_SCOPE, (country.to_u64() << 32) | number) is .Some(own) { return values.number(VARIABLE_VALUE, own) } }
+        return .None
+    }
+    .None
+}
+
+/// The doctrine of a country's navy, and its others.
+fn doctrines(held: Held, own: simulator.loadout.Content, slot: u32, mut notes: Notes) -> (naval.setup.Doctrine, Vec<naval.setup.Doctrine>) {
+    let folders: view facts.kit.TableAt = held.noted(facts.kit.DOCTRINE_FOLDERS, "doctrines", mut notes)
+    let (navy, others): (Option<naval.setup.Doctrine>, Vec<naval.setup.Doctrine>) = (.None, [])
+    for row in rows_between(folders, keyed(0, slot.to_u64() << 32), keyed(0, (slot.to_u64() << 32) | 0xffff_ffff)) {
+        let .Some(number) = folders.number(FOLDER_GRAND, row) else { continue }
+        let .Some(grand) = held.token(number.to_u32()) else { continue }
+        let .Some(files) = own.doctrines.tactic_sources.grand.get_view(content.parser.Token.c_str(grand)) else {
+            notes.add("The doctrine $grand is left out because its files do not define it.")
+            continue
+        }
+        let doctrine = naval.setup.Doctrine { grand: .Some(grand), tracks: tracks(held, slot, folders.key(row).low.to_u32(), files.tracks, mut notes) }
+        if navy is .None && same_word(files.xp_type, "navy") { navy = .Some(doctrine) } else { others.push(doctrine) }
+    }
+    (navy ?? naval.setup.Doctrine.usual(), others)
+}
+/// `defined`: the tracks that the files give the doctrine, by their places.
+priv fn tracks(held: Held, slot: u32, folder: u32, defined: [content.parser.Token], mut notes: Notes) -> std.BTreeMap<str, naval.setup.Track> {
+    let found: std.BTreeMap<str, naval.setup.Track> = std.BTreeMap.new()
+    let table: view facts.kit.TableAt = held.noted(facts.kit.DOCTRINE_TRACKS, "doctrine tracks", mut notes)
+    for row in rows_between(table, keyed(slot.to_u64(), folder.to_u64() << 32), keyed(slot.to_u64(), (folder.to_u64() << 32) | 0xffff_ffff)) {
+        let .Some(number) = table.number(TRACK_SUB, row) else { continue }
+        let .Some(subdoctrine) = held.token(number.to_u32()) else { continue }
+        let place = table.key(row).low & 0xffff_ffff
+        let track: Option<str> = .None
+        if place < defined.len() { if defined[place] is .Name(name) { track = .Some(std.text.from_utf8_lossy(name)) } }
+        let .Some(name) = track else {
+            notes.add("$subdoctrine is on a doctrine track its files do not define, so it is left out.")
+            continue
+        }
+        let rewards = std.num.clamp(table.number(TRACK_REWARDS, row) ?? 0, 0, 255).to_u8()
+        found.insert(name, naval.setup.Track { subdoctrine, rewards })
+    }
+    found
+}
+
+/// The company that drew a design up, with the traits that it had then.
+priv fn maker(on: campaign.open.Campaign, held: Held, state: game.values.equipment.VariantDesignState<u64>, name: str, mut notes: Notes) -> Option<naval.setup.Maker> needs { record.file.Reading, std.tasks.Tasks } {
+    if !state.design_team_serialized || state.design_team == 0 { return .None }
+    let organisation: Option<str> = if held.row(facts.kit.INDUSTRIAL_ORGANISATIONS, 0, state.design_team) is .Some(row) { held.token(row.number(MAKER_TOKEN).to_u32()) } else { .None }
+    let .Some(token) = organisation else {
+        notes.add("The recording does not name the designer of $name, so it has none.")
+        return .None
+    }
+    let count: u64 = if state.design_team_traits < 0 { 0 } else { state.design_team_traits.to_u64() }
+    let drawn: Option<Vec<u32>> = if held.row(facts.kit.INDUSTRIAL_ORGANISATION_DETAILS, 0, state.design_team) is .Some(row) { row.numbers(MAKER_TRAITS) } else { .None }
+    // The company may have more of them by now than when it drew this.
+    let is_right = if drawn is .Some(numbers) { numbers.len() == count } else { false }
+    if !is_right { drawn = last_list(on, held.line, held.hour, MAKER_TRAITS, keyed(0, state.design_team), count) }
+    if drawn is .None { notes.add("The recording does not hold which designer traits $name was drawn up with, so it has none.") }
+    let traits: std.BTreeSet<str> = std.BTreeSet.new()
+    for number in drawn ?? [] { if held.token(number) is .Some(own) { let _ = traits.insert(own) } }
+    .Some(naval.setup.Maker { organisation: token, traits })
+}
+
+fn design_state(variant: RowAt) -> Option<game.values.equipment.VariantDesignState<u64>> { variant.decoded(VARIANT_DESIGN) }
+/// The stats that the recording has of a design, by the game's numbers for them.
+priv fn drawn_stats(held: Held, variant: u64, state: Option<game.values.equipment.VariantDesignState<u64>>) -> Vec<(u32, i64)> {
+    let stats: Vec<(u32, i64)> = if state is .Some(own) { [(entry.index, entry.value) for entry in own.stat_cache] } else { [] }
+    if held.row(facts.kit.VARIANT_STATS, 0, variant) is .Some(row) {
+        for lane in 0u64..10 { if row.recorded(LANES[lane]) is .Some(amount) { stats.push((record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane], amount)) } }
+    }
+    stats
+}
+/// A design as it was drawn, by its number, or nothing for one that the recording does not hold.
+fn design(on: campaign.open.Campaign, held: Held, variant: u64, mut notes: Notes) -> Option<naval.setup.Design> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let row = held.row(facts.kit.VARIANT_DEFINITIONS, 0, variant)
+    let hull: Option<str> = if row is .Some(own) { held.token(own.number(VARIANT_TOKEN).to_u32()) } else { .None }
+    let (.Some(at), .Some(key)) = (row, hull) else {
+        notes.add("Some ships are left out because the recording does not hold their design.")
+        return .None
+    }
+    let name = held.design_name(at) ?? key.clone()
+    let state = design_state(at)
+    let made_by: Option<naval.setup.Maker> = .None
+    if state is .Some(own) { made_by = maker(on, held, own, name, mut notes) } else { notes.add("The recording does not hold who designed these ships, so they have no designer.") }
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for one in held.every(facts.kit.VARIANT_MODULES, below(variant, 0), below(variant, std.u32.MAX)) {
+        if one.number(MODULE_ACTIVE) == 0 { continue }
+        if held.token(one.number(MODULE_SLOT).to_u32()) is .Some(slot) && held.token(one.number(MODULE_TOKEN).to_u32()) is .Some(module) { modules.insert(slot, module) }
+    }
+    let upgrades: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    for one in held.every(facts.kit.VARIANT_UPGRADES, below(variant, 0), below(variant, std.u32.MAX)) {
+        let (number, level) = (one.number(UPGRADE_TOKEN), one.number(UPGRADE_LEVEL))
+        if level <= 0 || level > 255 || number < 0 { continue }
+        if held.token(number.to_u32()) is .Some(upgrade) { upgrades.insert(upgrade, level.to_u8()) }
+    }
+    .Some(naval.setup.Design { name, hull: key, modules, upgrades, maker: made_by, built_as: .None, apart: std.BTreeMap.new(), drawn: drawn_stats(held, variant, state) })
+}

@@ -1,0 +1,122 @@
+/// Admirals as a recording has them: who commands, how good he is, and how long he rests after he got another fleet.
+namespace campaign.navies
+
+const LEADER_CHARACTER: facts.kit.Field = facts.kit.UNIT_LEADERS.field("character_id")
+const LEADER_EXPERIENCE: facts.kit.Field = facts.kit.UNIT_LEADERS.field("experience")
+const LEADER_KIND: facts.kit.Field = facts.kit.UNIT_LEADERS.field("kind")
+const LEADER_HAS_LEVEL: facts.kit.Field = facts.kit.UNIT_LEADERS.field("skill_valid")
+const LEADER_LEVEL: facts.kit.Field = facts.kit.UNIT_LEADERS.field("skill_level")
+/// Attack, defence, maneuvering and coordination.
+const LEADER_SKILLS: [facts.kit.Field; 4] = [
+    facts.kit.UNIT_LEADERS.field("components[0]"), facts.kit.UNIT_LEADERS.field("components[1]"), facts.kit.UNIT_LEADERS.field("components[2]"), facts.kit.UNIT_LEADERS.field("components[3]")
+]
+const LEADER_OWNER: facts.kit.Field = facts.kit.UNIT_LEADERS.field("owner")
+const LEADER_CAPTURED: facts.kit.Field = facts.kit.UNIT_LEADERS.field("captured")
+const LEADER_FORMATION: facts.kit.Field = facts.kit.UNIT_LEADERS.field("formation_reference")
+const LEADER_VISIBLE: facts.kit.Field = facts.kit.UNIT_LEADERS.field("visible_state")
+const TRAIT_TOKEN: facts.kit.Field = facts.kit.UNIT_LEADER_TRAITS.field("token")
+const CHARACTER_NAME: facts.kit.Field = facts.kit.CHARACTERS.field("name")
+const CHARACTER_TOKEN: facts.kit.Field = facts.kit.CHARACTERS.field("token")
+const PORTRAITS: facts.kit.Field = facts.kit.CHARACTER_PORTRAITS.field("portraits")
+const COMMAND_COORDINATION: facts.kit.Field = facts.kit.NAVAL_MISSION_COMMANDERS.field("coordination")
+
+/// The commanders of a table of missions whose own bonuses it tells, and whether each of them gives none at the moment.
+fn resting(table: facts.kit.TableAt) -> Vec<(u64, bool)> {
+    let found: Vec<(u64, bool)> = []
+    for row in rows_in(table) {
+        // The key is a country, a commander and the source of the bonuses, 0 for his own.
+        let key = table.key(row)
+        if key.low & 0xff == 0 { found.push(((key.high << 56) | (key.low >> 8), table.number(COMMAND_COORDINATION, row) == .Some(0))) }
+    }
+    found
+}
+/// Hours that an admiral rests after a change, by the settings of the recording's game.
+priv fn cooldown(own: simulator.loadout.Content) -> Option<u32> {
+    let days: Option<i32> = (try own.defines.int32("NMilitary", "UNIT_LEADER_MODIFIER_COOLDOWN_ON_GROUP_CHANGE")).ok()
+    let .Some(number) = days else { return .None }
+    if number < 0 || number.to_i64() * 24 > std.u32.MAX.to_i64() { .None } else { .Some(number.to_u32() * 24) }
+}
+/// `told`: by admiral, from which hour of the battle on he gave bonuses, or nothing for one who never did.
+priv fn rests(held: Held, own: simulator.loadout.Content, leader: u64, told: std.BTreeMap<u64, Option<u32>>, mut notes: Notes) -> u32 {
+    let hours: Option<u32> = match told.get_cloned(leader) {
+        .Some(.Some(hour)) => .Some(hour)
+        .Some(.None) => cooldown(own)
+        .None => if resting(held.at(facts.kit.NAVAL_MISSION_COMMANDERS)).any({ one => one.0 == leader && one.1 }) { cooldown(own) } else { .Some(0) }
+    }
+    if hours is .Some(number) { return number }
+    notes.add("The recording's settings could not be read, so an admiral who just changed fleets already gives bonuses.")
+    0
+}
+
+/// `row`: of `UnitLeaders`. He does not rest.
+priv fn described(held: Held, row: RowAt, mut notes: Notes) -> naval.setup.Commander needs { facts.kit.Content } {
+    let handle = row.table.key(row.row).low
+    let number = row.number(LEADER_CHARACTER).to_u64()
+    let character = held.row(facts.kit.CHARACTERS, 0, number)
+    let token: Option<str> = if character is .Some(own) { own.text(CHARACTER_TOKEN) } else { .None }
+    let name: Option<str> = if character is .Some(own) { own.text(CHARACTER_NAME) } else { .None }
+    if name is .None && token is .Some(key) { name = .Some(spelled(key)) }
+    if name is .None { notes.add("The recording does not hold some admirals' names.") }
+    let has_level = row.number(LEADER_HAS_LEVEL) != 0
+    if !has_level { notes.add("The recording does not hold some admirals' level, so it is zero.") }
+    let commands = held.commands.get_cloned(handle) ?? [0, 0]
+    let traits: view facts.kit.TableAt = held.noted(facts.kit.UNIT_LEADER_TRAITS, "admiral traits", mut notes)
+    let named: Vec<str> = []
+    for one in rows_between(traits, below(handle, 0), below(handle, std.u32.MAX)) { if (RowAt { table: traits, row: one }).text(TRAIT_TOKEN) is .Some(own) { named.push(own) } }
+    naval.setup.Commander {
+        token, name: name ?? "Unnamed admiral", portrait: portrait_of(held, number), level: if has_level { row.number(LEADER_LEVEL).to_i32() } else { 0 }
+        experience: std.num.max(row.number(LEADER_EXPERIENCE), 0), fleet_ships: commands[0], fleet_task_forces: commands[1], rests: 0
+        attack: row.number(LEADER_SKILLS[0]).to_i32(), defence: row.number(LEADER_SKILLS[1]).to_i32(), maneuvering: row.number(LEADER_SKILLS[2]).to_i32()
+        coordination: row.number(LEADER_SKILLS[3]).to_i32(), traits: named
+    }
+}
+/// The name of the picture of a character as an admiral.
+priv fn portrait_of(held: Held, character: u64) -> Option<str> {
+    let row = held.row(facts.kit.CHARACTER_PORTRAITS, 0, character)?
+    let portraits: Vec<record.tables.domains.presentation.CharacterPortrait> = row.decoded(PORTRAITS)?
+    let category = game.model.leader_career.portrait_category(game.model.leader_career.KIND_NAVY)
+    let at = record.tables.domains.presentation.portrait_entry(portraits, category, record.tables.domains.presentation.PORTRAIT_LARGE)?
+    if portraits[at].is_set == 0 { return .None }
+    let identity = text_in(portraits[at].identity)?
+    .Some(facts.shared.portrait(portraits[at].kind, identity, "").handle)
+}
+
+/// The admiral with a handle; nobody for none, and for one of whom the recording has no more than that.
+fn commander(held: Held, own: simulator.loadout.Content, leader: Option<u64>, told: std.BTreeMap<u64, Option<u32>>, mut notes: Notes) -> naval.setup.Commander needs { facts.kit.Content } {
+    let handle = leader ?? 0
+    if handle == 0 { return naval.setup.Commander.usual() }
+    let .Some(row) = held.row(facts.kit.UNIT_LEADERS, 0, handle) else {
+        notes.add("The recording names an admiral it does not describe, so there is no admiral.")
+        return naval.setup.Commander.usual()
+    }
+    let hours = rests(held, own, handle, told, mut notes)
+    let found = described(held, row, mut notes)
+    found.rests = hours
+    found
+}
+
+/// Whether the game shows an admiral among those that can be chosen.
+priv fn is_shown(row: RowAt) -> bool {
+    let state: Option<Option<u8>> = row.decoded(LEADER_VISIBLE)
+    if state is .Some(.Some(own)) {
+        if own == record.tables.domains.intelligence.UnitLeaderRow.NO_ROLE || own == record.tables.domains.intelligence.UnitLeaderRow.EMPTY_VISIBLE { return true }
+    }
+    (row.recorded(LEADER_FORMATION) ?? 0) != 0
+}
+/// The admirals of some countries, by their slots: the best first, then by name.
+fn roster(held: Held, slots: std.BTreeSet<u32>, mut notes: Notes) -> Vec<naval.setup.Commander> needs { facts.kit.Content } {
+    let leaders: view facts.kit.TableAt = held.noted(facts.kit.UNIT_LEADERS, "admirals", mut notes)
+    let (serving, hides): (Vec<u32>, bool) = ([], false)
+    for row in rows_in(leaders) {
+        let at = RowAt { table: leaders, row }
+        if at.number(LEADER_KIND) != game.model.leader_career.KIND_NAVY.to_i64() || at.number(LEADER_CAPTURED) != 0 { continue }
+        let .Some(slot) = held.slot(at.number(LEADER_OWNER).to_u32()) else { continue }
+        if !slots.contains(slot) { continue }
+        if is_shown(at) { serving.push(row) } else { hides = true }
+    }
+    if hides { notes.add("Some admirals are left out because the recording does not settle whether the game shows them.") }
+    let admirals: Vec<naval.setup.Commander> = []
+    for row in serving { admirals.push(described(held, RowAt { table: leaders, row }, mut notes)) }
+    admirals.sort_by { a, b => b.level.cmp(a.level).then(a.name.cmp(b.name)) }
+    admirals
+}
