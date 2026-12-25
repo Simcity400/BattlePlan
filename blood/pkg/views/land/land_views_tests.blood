@@ -1,0 +1,286 @@
+/// The views of this family: that each is declared well, that they read the columns they mean, and what they work out of made answers.
+namespace views.land
+
+const HOUR: i32 = 43_808_760
+/// An answer with these rows, each with its key and all of its figures.
+fn made_answer(columns: u64, rows: [((u64, u64), Vec<facts.kit.Figure>)]) -> facts.kit.Answer {
+    let decimals: Vec<u8> = Vec.filled(columns, 0u8)
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: HOUR }, decimals)
+    for row in rows {
+        answer.keys.push(facts.kit.RowKey { high: row.0.0, low: row.0.1 })
+        for at in 0..columns { answer.push(at, row.1[at].clone()) }
+    }
+    answer
+}
+/// Names with these texts, by column and row; "" for one without a text.
+fn made_names(texts: [Vec<str>], arts: u64) -> facts.kit.Names {
+    let names = facts.kit.Names.of(texts.len(), arts)
+    for column in 0..texts.len() { for text in texts[column] { names.texts[column].push(if text.is_empty() { .None } else { .Some(own_words(text)) }) } }
+    for art in 0..arts { for _ in texts[0] { names.arts[art].push(.None) } }
+    names
+}
+fn whole(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
+fn in_part(count: i64, why: str) -> value.Value<value.number.Fixed> { value.part(value.number.Fixed.integer(count), value.Reason.of(why), .Partial) }
+/// What a figure or a text says: itself, `~` before one that is known in part and `+` behind one that is at least so much, or why there is none.
+fn figure_said(own: value.Value<value.number.Fixed>) -> str {
+    match own {
+        .Known(x) => "$x"
+        .Part { value: x, bound, .. } => if bound == .AtLeast { "$x+" } else { "~$x" }
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn words_said(own: value.Value<value.Text>) -> str {
+    match own {
+        .Known(text) => text.text().to_owned()
+        .Part { value: text, .. } => "~${text.text()}"
+        .Absent { reason, .. } => reason.text().to_owned()
+    }
+}
+fn tip_said(tip: widget.table.TipLine) -> str {
+    let mark: str = if tip.divider { "| " } else { "" }
+    match tip.figure {
+        .Amount { amount, .. } => "$mark${tip.label}: ${figure_said(amount)}"
+        .Words(words) => "$mark${tip.label}: ${words_said(words)}"
+    }
+}
+fn tips_said(tips: [widget.table.TipLine]) -> Vec<str> { [tip_said(tip) for tip in tips] }
+fn made_options(view: LandView, given: [(str, settings.widgets.OptionValue)]) -> views.shared.Options {
+    let chosen: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
+    for own in given { let _ = chosen.insert(own.0.clone(), own.1.clone()) }
+    views.shared.Options.of(view.sheet(), chosen) catch { failure => { assert failure.detail == ""; views.shared.Options.defaults([]) } }
+}
+
+test "every view of the army is declared well and has a name of its own" {
+    let met: Set<str> = Set.new()
+    for view in LAND_VIEWS {
+        let sheet = view.sheet()
+        assert (sheet.fault() ?? "") == "" && met.insert("${sheet.kind}/${sheet.view}")
+    }
+    assert met.contains("army-size/breakdown") && met.contains("general-career/timeline") && met.contains("template-comparison/default")
+    assert made_options(.ArmySizeBreakdown, []).choice(views.shared.MEASURE) == "battalions" && made_options(.SupplyHealth, []).choice(views.shared.SHOW_AS) == views.shared.SHARE
+    assert chosen_ledger(made_options(.ArmyLossesByMonthEquipment, [(LEDGER, .Choice("enemy"))])) == .Enemy && chosen_ledger(made_options(.ArmyLossesByMonthEquipment, [])) == .Combat
+    assert template_count(made_options(.DivisionTemplate, [])) == .Host && is_by_group(made_options(.ArmyLossesByMonth, [(STACK, .Choice("army-group"))])) && !is_by_group(made_options(.ArmyLossesByMonth, []))
+}
+
+/// Each place that a view reads a column by, against the dataset that has it.
+fn assert_figures(dataset: facts.all.Dataset, places: [(str, u64)]) { let columns = views.shared.Columns.of(dataset); for own in places { assert columns.figure(own.0) == own.1 } }
+fn assert_texts(dataset: facts.all.Dataset, places: [(str, u64)]) { let columns = views.shared.Columns.of(dataset); for own in places { assert columns.text(own.0) == own.1 } }
+test "the views read the columns that they mean" {
+    assert_figures(.DivisionEquipment, [("held", HELD), ("needed", NEEDED), ("missing", MISSING), ("fill", FILL), ("short", SHORT), ("stock", STOCK), ("stock-hour", STOCK_HOUR)])
+    assert_texts(.DivisionEquipment, [("parent", TYPE_ABOVE), ("name", EQUIPMENT_NAME), ("designs", DESIGNS_TOLD)])
+    assert_figures(.TemplateEquipment, [("divisions", OF_DIVISIONS), ("manpower", OF_MANPOWER), ("strength", OF_STRENGTH), ("fill", OF_FILL), ("short", OF_SHORT)])
+    assert_texts(.TemplateEquipment, [("name", TEMPLATE_CALLED)])
+    assert_figures(.Templates { count: .Owner }, [("fielded", FIELDED), ("width", WIDTH), ("ordinal", ROSTER_ORDER), ("obsolete", OBSOLETE), ("manpower", MANPOWER), ("obsolete-since", OBSOLETE_SINCE), ("training-time", TRAINING_TIME), ("speed", FIRST_STAT), ("soft-attack", FIRST_STAT + SOFT_ATTACK), ("locked", 4), ("recruits", 5), ("new-equipment", 6), ("foreign-equipment", 7)])
+    assert_texts(.Templates { count: .Owner }, [("name", TEMPLATE_NAME), ("priority", TEMPLATE_PRIORITY), ("line", TEMPLATE_LINE), ("support", TEMPLATE_SUPPORT)])
+    assert_figures(.TrainingQueue, [("divisions", PARALLEL), ("training", TRAINED), ("equipment", EQUIPPED), ("manpower", MEN), ("needed", MEN_NEEDED), ("ordinal", ORDINAL), ("waves", WAVES), ("closed", IS_CLOSED), ("held", ITEMS_HELD), ("need", ITEMS_NEEDED)])
+    assert_texts(.TrainingQueue, [("parent", ROW_ABOVE), ("name", TRAINEE), ("priority", ORDER_PRIORITY), ("exile", IN_EXILE), ("location", LOCATION)])
+    assert_figures(.Leaders { force: .Navy }, [("skill", 0), ("fourth", 4), ("trait-date", TRAIT_DATE), ("trait-gain", TRAIT_GAIN)])
+    assert_texts(.Leaders { force: .Navy }, [("name", LEADER_NAME), ("rank", LEADER_RANK), ("country", LEADER_COUNTRY), ("traits", LEADER_TRAITS)])
+    assert_figures(.DecoratedDivisions, [("medals", MEDAL_COUNT), ("casualties", LOSSES_TAKEN)])
+    assert_texts(.DecoratedDivisions, [("name", DECORATED_NAME), ("template", DECORATED_TEMPLATE), ("country", DECORATED_COUNTRY), ("level-name", DECORATED_LEVEL)])
+    assert_figures(.DivisionChoices, [("serving", SERVING), ("last-seen", LAST_SEEN), ("medals", MEDALS), ("experience", EXPERIENCE), ("casualties", CASUALTIES_TAKEN), ("enemy-killed", ENEMY_KILLED), ("record", RECORD_ENTRIES)])
+    assert_texts(.DivisionChoices, [("name", DIVISION_NAME), ("country", DIVISION_COUNTRY), ("template", DIVISION_TEMPLATE), ("removed", DIVISION_REMOVED), ("level-name", DIVISION_LEVEL), ("awards", DIVISION_AWARDS)])
+}
+test "the views of careers and logs read the columns that they mean" {
+    assert_figures(.LeaderChoices, [("kind", CHOICE_KIND), ("serving", CHOICE_SERVING), ("skill", CHOICE_SKILL), ("won", CHOICE_WON), ("fought", CHOICE_FOUGHT), ("components-sum", CHOICE_COMPONENTS)])
+    assert_texts(.LeaderChoices, [("name", CHOICE_NAME), ("country", CHOICE_COUNTRY)])
+    assert_figures(.LeaderCareer, [("leader-kind", CAREER_KIND), ("skill", CAREER_SKILL), ("max-skill", CAREER_MOST), ("attack", CAREER_ATTACK), ("fourth", CAREER_ATTACK + 3), ("experience", CAREER_LEARNED), ("required", CAREER_NEEDED), ("fought", CAREER_FOUGHT), ("won", CAREER_WON), ("lost", CAREER_LOST), ("date-hour", CAREER_DATE), ("category", CAREER_CATEGORY)])
+    assert_texts(.LeaderCareer, [("name", CAREER_NAME), ("rank", CAREER_RANK), ("country", CAREER_COUNTRY), ("date-kind", CAREER_DATE_KIND), ("traits-status", TRAITS_UNTOLD), ("training-status", TRAINING_UNTOLD)])
+    assert_texts(.LeaderTraitValues, [("name", TRAIT_LINE_NAME), ("group", TRAIT_LINE_GROUP), ("scope", TRAIT_LINE_SCOPE), ("text", TRAIT_LINE_TEXT), ("tone", TRAIT_LINE_TONE)])
+    assert_texts(.LeaderSkillValues, [("name", SKILL_LINE_NAME), ("text", SKILL_LINE_TEXT), ("tone", SKILL_LINE_TONE)])
+    assert_figures(.DivisionLog, [("date", LOG_DATE), ("country", LOG_COUNTRY), ("killer", LOG_KILLER), ("after", LOG_AFTER)])
+    assert_texts(.DivisionLog, [("division", LOG_DIVISION), ("template", LOG_TEMPLATE), ("place", LOG_PLACE), ("event", LOG_EVENT)])
+    assert_figures(.ServiceRecord, [("date", ENTRY_DATE), ("owner", ENTRY_OWNER), ("other", ENTRY_OTHER)])
+    assert_texts(.ServiceRecord, [("kind", ENTRY_KIND), ("title", ENTRY_TITLE), ("status", ENTRY_STATUS), ("place", ENTRY_PLACE)])
+    assert_figures(.LandBattlesLog, [("date", BATTLE_DATE), ("attacker-casualties", BATTLE_CASUALTIES), ("defender-casualties", BATTLE_CASUALTIES + 1), ("attacker-ic", BATTLE_WORK), ("attacker-divisions", BATTLE_DIVISIONS), ("number", BATTLE_NUMBER)])
+    assert_texts(.LandBattlesLog, [("place", BATTLE_PLACE), ("result", BATTLE_RESULT), ("province", BATTLE_STATE), ("divisions-at", BATTLE_COUNTED)])
+}
+
+test "rows that nobody could be given to are counted with their reason" {
+    let missed = value.missing.Population { refused: .None, unplaced: 2, breakdown: .None }
+    assert left_out(missed, "template", "are not listed") == .Some("2 templates are not listed.")
+    missed.refused = .Some(value.Reason.of("Their country is not known"))
+    assert left_out(missed, "template", "are not listed") == .Some("Their country is not known (2 templates).")
+    missed.unplaced = 1
+    assert left_out(missed, "template", "") == .Some("Their country is not known (1 template).")
+    missed.unplaced = 0
+    assert left_out(missed, "template", "") is .None
+}
+test "a number of percent is a share of its bar" {
+    assert figure_said(fraction(whole(40))) == "0.40" && figure_said(fraction(in_part(5, "late"))) == "~0.05" && figure_said(fraction(no_figure("gone"))) == "gone"
+}
+
+// Losses.
+
+priv fn month_part(key: str, amounts: [(i32, value.Value<value.number.Fixed>)]) -> views.shared.MonthPart {
+    let months: std.BTreeMap<i32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    for own in amounts { months.insert(own.0, own.1.clone()) }
+    views.shared.MonthPart { key: key.clone(), name: own_words(key), months }
+}
+test "months come together to years, and quiet ones that follow each other to one row" {
+    let january = 1939 * 12
+    let ground = month_part("ground", [(january - 1, whole(5)), (january, whole(0)), (january + 1, in_part(7, "late"))])
+    let months: Vec<i32> = [january - 1, january, january + 1]
+    let years = loss_periods(months, [ground], false)
+    assert [year.key for year in years] == [1938, 1939] && years[1].first == january && years[1].last == january + 1
+    // What is known in part is no more than a lower bound of the year.
+    assert figure_said(years[1].losses[0]) == "7+" && figure_said(years[1].losses[2]) == "0" && years[0].label(false) == "1938"
+    let quiet = month_part("ground", [(january, whole(0)), (january + 1, whole(0)), (january + 3, whole(0))])
+    let own: Vec<i32> = [january, january + 1, january + 3]
+    let rows = joined_quiet(loss_periods(own, [quiet], true))
+    assert rows.len() == 2 && rows[0].label(true) == "Jan–Feb" && rows[1].label(true) == "Apr" && rows[0].is_quiet()
+}
+test "a share of the losses is cut off behind nine decimals, and at least nothing is no figure" {
+    assert figure_said(share_of(whole(1), whole(3))) == "0.333333333" && share_of(whole(1), whole(0)).is_absent()
+    assert figure_said(shown_count(in_part(0, "nobody counted"))) == "nobody counted" && figure_said(shown_count(in_part(3, "late"))) == "~3" && figure_said(sum_at_least([])) == "0"
+}
+
+// Equipment.
+
+test "the hover card of a type names five designs, a sixth, and else the others together" {
+    let designs = 7u64
+    let rows: Vec<((u64, u64), Vec<facts.kit.Figure>)> = [((1, 0), [.Known(90), .Known(1), .Known(1), .Known(1), .Known(1), .Known(1), .Known(40), .Known(HOUR.to_i64())])]
+    let (above, names): (Vec<str>, Vec<str>) = ([""], ["Rifles"])
+    for design in 0..designs {
+        rows.push(((1, design + 1), [.Known(design.to_i64() * 10), .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing]))
+        above.push("t")
+        names.push("Design $design")
+    }
+    let answer = made_answer(8, rows)
+    let told = made_names([Vec.filled(8, ""), above, names, Vec.filled(8, "")], 1)
+    let every: Vec<u32> = [row.to_u32() for row in 0..designs + 1]
+    let day = value.date.format_day(HOUR)
+    assert tips_said(type_tips(answer, told, every, "t", 0)) == ["| Design 6: 60", "Design 5: 50", "Design 4: 40", "Design 3: 30", "Design 2: 20", "Other designs (2): 10", "| In stockpile ($day): 40"]
+    assert type_tips(answer, told, every.view_of()[..7], "t", 0).len() == 7
+}
+
+// Logs.
+
+test "a division's event is drawn by its word and says when it was seen" {
+    assert division_event(own_words("First Seen")).mark == .Fill && division_event(own_words("Overrun")).tone == .Negative && division_event(own_words("Merged")).mark == .Dash && division_event(no_words("lost")).mark == .Outline
+    assert division_event_tips(HOUR, HOUR, .None).is_empty()
+    let tips = division_event_tips(HOUR + 48, HOUR, .Some(HOUR - 24))
+    assert [tip.label.clone() for tip in tips] == ["Observed", "First seen after"]
+}
+test "the log of divisions is asked for by country, by kind, or by both at once" {
+    let (world, tenures) = (views.shared.World.nobody(), facts.shared.Tenures.none("nobody knows"))
+    let on = views.shared.Known { hour: HOUR, world, tenures, room: views.shared.Room {} }
+    assert division_log_page(made_options(.DivisionLog, []), on).filter is .None
+    assert division_log_page(made_options(.DivisionLog, [(EVENTS, .Choice("lost"))]), on).filter == .Some(facts.kit.Filter.of(facts.land.DIVISION_LOG_KIND, [facts.land.DIVISION_REMOVED]))
+    let both = division_log_page(made_options(.DivisionLog, [(EVENTS, .Choice("created")), (views.shared.COUNTRY, .Country(.Some("GER#5")))]), on)
+    assert both.filter == .Some(facts.kit.Filter.of(facts.land.DIVISION_LOG_COUNTRY_KIND, [facts.land.country_and_kind(5, facts.land.DIVISION_CREATED)]))
+}
+test "battles are numbered by their place, and won or lost for the chosen country" {
+    assert [ordinal(number) for number in [1i64, 2, 3, 4, 11, 12, 13, 21, 102, 111]] == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "102nd", "111th"]
+    assert words_said(battle_title(own_words("Warsaw"), 1)) == "Battle of Warsaw" && words_said(battle_title(own_words("Warsaw"), 22)) == "22nd Battle of Warsaw" && words_said(battle_title(own_words("Warsaw"), 0)) == "Warsaw"
+    assert words_said(battle_title(no_words("nowhere"), 2)) == "nowhere"
+    let word = own_words("Attacker Won")
+    assert battle_result(.AttackerWon, word, true, false).mark == .Won && battle_result(.AttackerWon, word, false, true).mark == .Lost && battle_result(.DefenderWon, word, false, true).mark == .Won
+    assert battle_result(.AttackerWon, word, false, false).mark == .Fill && battle_result(.Ongoing, word, true, false).tone == .Accent && battle_result(.Untold, word, true, false).mark == .Outline
+}
+
+// The record of a division.
+
+priv fn named_flag(name: str) -> widget.table.Who { widget.table.Who.named(name) }
+priv fn flag_names(flags: [widget.table.Who]) -> Vec<str> { [words_said(flag.name) for flag in flags] }
+test "whoever destroyed a division stands before it, and a country is named once" {
+    let (ours, theirs) = (named_flag("Germany"), named_flag("France"))
+    assert flag_names(entry_flags(.Some(ours.clone()), .Some(theirs.clone()), true)) == ["France", "Germany"] && flag_names(entry_flags(.Some(ours.clone()), .Some(theirs), false)) == ["Germany", "France"]
+    assert flag_names(entry_flags(.Some(ours.clone()), .Some(ours.clone()), false)) == ["Germany"] && flag_names(entry_flags(.Some(ours), .None, true)) == ["Germany"]
+}
+test "the summary of a division tells what is known of it and why the rest is not" {
+    assert words_said(summary_words(whole(1), whole(1204), whole(0))) == "1 medal · 1,204 kills · 0 casualties"
+    let partly = summary_words(whole(2), no_figure("never counted"), whole(1))
+    assert words_said(partly) == "~2 medals · 1 casualty" && partly.reason() is .Some(why) && why.text() == "Kills: never counted"
+    assert summary_words(no_figure("a"), no_figure("b"), no_figure("c")) == no_words("Medals: a; Kills: b; Casualties: c")
+}
+
+// Commanders.
+
+test "a trait says since when it is held" {
+    let day = value.date.format_date_time(HOUR)
+    assert trait_held(.Some(HOUR.to_i64()), .Some(0)) == "Held before $day" && trait_held(.Some(HOUR.to_i64()), .Some(2)) == "First observed $day"
+    assert trait_held(.None, .Some(1)) == "Date not recorded" && trait_held(.Some(HOUR.to_i64()), .Some(7)) == "Date not recorded"
+}
+test "battles without a winner are those that are neither won nor lost" {
+    assert figure_said(unresolved(whole(9), whole(5), whole(3))) == "1" && figure_said(unresolved(whole(9), no_figure("gone"), whole(3))) == "gone"
+    assert unresolved(whole(3), whole(2), whole(2)).is_absent()
+}
+/// A choice with the slot where `facts.land.choice_slot` looks for it.
+priv fn made_choices(rows: [(u64, u64, [i64; 7])]) -> facts.kit.Answer {
+    let figures: Vec<((u64, u64), Vec<facts.kit.Figure>)> = []
+    for row in rows { let own: Vec<facts.kit.Figure> = [.Known(count) for count in row.2]; figures.push(((0, row.0), own)) }
+    let answer = made_answer(7, figures)
+    for row in rows { for _ in 0..5u64 { answer.ids.push(.Nothing) }; answer.ids.push(.Number(row.1)) }
+    answer
+}
+test "the best commander of a country serves in its army, and equals are all named" {
+    // By number and slot: kind, serving, skill, won, fought, the sum of the parts, the character.
+    let choices = made_choices([(10, 5, [1, 1, 3, 2, 4, 9, 0]), (11, 5, [1, 1, 3, 2, 4, 9, 0]), (12, 5, [1, 0, 9, 9, 9, 9, 0]), (13, 5, [2, 1, 9, 9, 9, 9, 0]), (14, 6, [1, 1, 4, 0, 0, 9, 0]), (15, 5, [1, 1, 3, 1, 4, 9, 0])])
+    assert best_commanders(choices, [5]) == [0u32, 1] && best_commanders(choices, [5, 6]) == [4u32] && best_commanders(choices, [7]).is_empty()
+}
+test "a line that the game writes with its value is taken apart at the last colon" {
+    assert split_line("Infantry: Attack: +5%") == ("Infantry: Attack", Option<str>.Some("+5%")) && split_line("Attack") == ("Attack", Option<str>.None)
+    assert figure_said(experience_points(whole(250_000))) == "2" && figure_said(experience_points(in_part(199_999, "late"))) == "~1"
+}
+test "the heading of a career has its parts on one line" {
+    assert battle_line(12, 7, 3) == "12 fought · 7 won · 3 lost · 2 unresolved · 70%" && battle_line(1, 0, 0) == "1 fought · 0 won · 0 lost · 1 unresolved · no results"
+    assert heading_line(.Some("Germany"), .Some("General · ★ 3 / 9"), 1) == .Some(own_words("Germany · General · ★ 3 / 9")) && heading_line(.None, .None, 1) is .None
+    assert heading_line(.None, .None, 0) == .Some(own_words(facts.land.NOT_SERVING))
+}
+
+const LEADER: u64 = 77
+/// A formation that the commander led, by its number, and a trait with how it is dated. The keys are those of `facts.land.command_of`.
+priv fn led(formation: i64, start: i32, end: Option<i32>) -> facts.kit.Span { facts.kit.Span { key: formation.to_u64(), lane: LEADER, id: formation, start, end, held_before: false, unseen: false } }
+priv fn learned(token: i64, class: i64, start: i32) -> facts.kit.Span { facts.kit.Span { key: (1u64 << 63) | token.to_u64(), lane: LEADER, id: (class << 32) | token, start, end: .None, held_before: false, unseen: false } }
+test "a career has its formations and traits by hour, each once and called as it was last" {
+    let words = CommandWords { keys: [facts.kit.RowKey { high: 0, low: 4 }], names: [.Some(own_words("First Army"))], why: .None }
+    let spans: Vec<facts.kit.Span> = [learned(9, 0, 50), led(4, 90, .Some(200)), led(5, 100, .Some(100)), learned(8, 1, 120), led(6, 400, .None), facts.kit.Span { lane: 1, ..led(7, 110, .None) }]
+    let runs = career_runs(spans, LEADER, 100, 300, words)
+    assert [run.id.clone() for run in runs] == ["c:0:4:90", "c:0:5:100", "t:120:8:1"]
+    assert runs[0].start == 100 && runs[0].end == .Some(200) && runs[1].shape == .Event && runs[2].paint == .Some(.Series(1)) && runs[2].end == .Some(120)
+    assert [words_said(run.label.clone() ?? no_words("")) for run in runs] == ["First Army", "~Formation 5", "~Trait 8"]
+}
+test "hours that are not known are cut to those that are shown" {
+    let gap = widget.chart.DarkSpan { first: 10, last: .Some(20), kind: .Gap, reason: value.Reason.of("gone") }
+    let gaps = shown_gaps([gap.clone(), widget.chart.DarkSpan { first: 90, last: .Some(400), ..gap.clone() }, widget.chart.DarkSpan { first: 410, last: .None, ..gap.clone() }], 100, 300)
+    assert gaps.len() == 2 && gaps[0].first == 100 && gaps[0].last == .Some(300) && gaps[1].last is .None
+}
+
+// Templates and training.
+
+test "the table of templates has every figure of the designer once" {
+    let places = ordered_stats()
+    let met: Set<u64> = Set.new()
+    for place in places { assert met.insert(place) }
+    assert places.len() == facts.land.DESIGNER_STATS.len() && facts.land.DESIGNER_STATS[places[0]].key == "production-cost" && facts.land.DESIGNER_STATS[SOFT_ATTACK].key == "soft-attack"
+}
+test "a template says what it may do, whether it is in use, and since when it is not" {
+    assert words_said(permission(whole(0))) == "No" && words_said(permission(whole(1))) == "Yes" && words_said(permission(no_figure("gone"))) == "gone"
+    assert template_status(whole(0)) == .Current && template_status(whole(1)) == .Obsolete && template_status(no_figure("gone")) == .Unknown("gone")
+    let nothing: value.Value<value.Text> = value.not_applicable(value.Reason.of("no companies"))
+    assert tips_said(template_tips(own_words("9 Infantry"), nothing, .Some(HOUR))) == ["| Line Battalions: 9 Infantry", "| Obsolete Since: ${value.date.format_day(HOUR)}"]
+}
+/// A template of a country with how many divisions it has, its place in the roster and its soft attack.
+priv fn made_template(slot: u64, template: u64, fielded: i64, order: i64, attack: Option<i64>) -> ((u64, u64), Vec<facts.kit.Figure>) {
+    let figures: Vec<facts.kit.Figure> = Vec.filled(FIRST_STAT + facts.land.DESIGNER_STATS.len(), .Known(0))
+    figures[FIELDED] = .Known(fielded)
+    figures[ROSTER_ORDER] = .Known(order)
+    figures[FIRST_STAT + SOFT_ATTACK] = if attack is .Some(own) { .Known(own) } else { facts.kit.Figure.missing("no designs") }
+    ((slot, template), figures)
+}
+/// Nobody has slot 9.
+priv fn tag_called(slot: u32) -> Option<str> { if slot == 9 { .None } else { .Some("T$slot") } }
+test "of each country the best template is compared" {
+    let answer = made_answer(FIRST_STAT + facts.land.DESIGNER_STATS.len(), [made_template(1, 10, 3, 1, .Some(50)), made_template(1, 11, 9, 0, .Some(70)), made_template(2, 12, 0, 0, .Some(60)), made_template(3, 13, 4, 0, .None), made_template(9, 14, 5, 0, .Some(99))])
+    assert best_templates(answer, FIRST_STAT + SOFT_ATTACK, { slot => tag_called(slot) }) == [1u32, 2] && best_templates(answer, FIELDED, { slot => tag_called(slot) }) == [1u32, 3]
+}
+test "a click on a template takes its figures along" {
+    let answer = made_answer(FIRST_STAT + facts.land.DESIGNER_STATS.len(), [made_template(1, 10, 3, 1, .None)])
+    let .Some(shown) = facts.land.TemplateShown.of(designer_detail(answer, 0).subject) else { assert false; return }
+    assert shown.template == 10 && shown.stats.len() == facts.land.DESIGNER_STATS.len() && shown.stats[0] == ("production-cost", Result<str, str>.Ok("0")) && shown.stats[1] == ("soft-attack", Result<str, str>.Err("no designs"))
+}
+test "an order says how many divisions it trains and how far they are" {
+    assert order_note(3, [whole(40), whole(12), no_figure("gone")]) == "3 Divisions · 12%–40%" && order_note(1, [whole(12)]) == "1 Division · 12%" && order_note(2, []) == "2 Divisions"
+    assert words_said(items_told(whole(40), whole(1200))) == "40 / 1,200" && words_said(items_told(no_figure("unread"), whole(120))) == "~120 needed" && words_said(items_told(whole(1), no_figure("unread"))) == NOT_AT_THIS_HOUR
+}

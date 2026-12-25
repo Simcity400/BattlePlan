@@ -130,7 +130,8 @@ pub fn natural_order(a: str, b: str) -> Ordering {
     let (x, y) = (0u64, 0u64)
     while x < a.len() && y < b.len() {
         let (x_end, y_end) = (run_end(a, x), run_end(b, y))
-        let order = Run.of(a[x..x_end]).cmp(Run.of(b[y..y_end]))
+        let (left, right): (str, str) = ("${a[x..x_end]}", "${b[y..y_end]}")
+        let order = Run.of(left).cmp(Run.of(right))
         if !(order is .Equal) { return order }
         x = x_end
         y = y_end

@@ -236,7 +236,7 @@ priv fn fact_anchor(options: Options, plot: Plot, work: Work, slot: u32, part: u
             if part == plot.part || part == plot.second { return .None }
             let first = facts.shared.part_line(slot, plot.part)
             let hidden = hidden_keys(options)
-            let is_hidden = if hidden.is_empty() { false } else if plot.line_at(work.tenancy[0], first, hour) is .Some(id) { hidden.contains(plot.spelled(work.tenancy[0], id)) } else { false }
+            let is_hidden = if hidden.is_empty() { false } else if plot.line_at(work.tenancy[0], first, hour) is .Some(id) { is_hidden_key(hidden, plot.spelled(work.tenancy[0], id)) } else { false }
             .Some(FactAnchor { beside: .Some(if is_hidden { facts.shared.part_line(slot, plot.second) } else { first }), is_whole: false })
         }
         .Parts => {
@@ -247,6 +247,7 @@ priv fn fact_anchor(options: Options, plot: Plot, work: Work, slot: u32, part: u
         _ => .None
     }
 }
+priv fn is_hidden_key(hidden: [str], key: str) -> bool { hidden.any({ own => own == key }) }
 /// All hours in which any line is there, one after the other.
 priv fn joined_segments(plan: ChartPlan) -> Vec<Segment> {
     let every: Vec<Segment> = []
@@ -275,7 +276,8 @@ priv fn draft_facts(options: Options, plot: Plot, work: Work, lines: facts.kit.L
                 let slot = (segments[0].key >> 32).to_u32()
                 for fact in look.facts {
                     let .Some(anchor) = fact_anchor(options, plot, work, slot, fact.part, segments[0].first) else { continue }
-                    if if anchor.is_whole { is_said } else { anchor.beside != .Some(segments[0].key) } { continue }
+                    let is_others = if anchor.is_whole { is_said } else { anchor.beside != .Some(segments[0].key) }
+                    if is_others { continue }
                     let readings = memory.draw_fact(lines, if anchor.beside is .None { every } else { segments }, fact.part, Pen { scale: fact.scale, absent: absent.clone() })
                     out.push(widget.chart.DraftFact { line: if anchor.is_whole { .None } else { .Some(at) }, fact: fact_place(fact.label, fact.format, mut spec), readings })
                 }

@@ -69,7 +69,10 @@ pub const MEASURE: str = "measure"
 priv const BY_TYPE: str = "byType"
 priv const ARMY_MEASURES: [(str, str); 6] = [("manpower", "Fielded Manpower"), ("divisions", "Divisions"), ("battalions", "Line Battalions"), ("support", "Support Companies"), ("strength", "Strength"), ("equipment", "Equipment Value")]
 /// The measures that have parts: all of them.
-priv fn with_parts() -> settings.widgets.When { one_of(MEASURE, [own.0.clone() for own in ARMY_MEASURES]) }
+priv fn with_parts() -> settings.widgets.When {
+    let measures: Vec<str> = [own.0.clone() for own in ARMY_MEASURES]
+    one_of(MEASURE, measures)
+}
 priv fn own_choices(choices: [(str, str)]) -> Vec<(str, str)> { [(own.0.clone(), own.1.clone()) for own in choices] }
 pub fn count_for_option() -> Offer { Offer { name: COUNT_FOR.clone(), label: "Expeditionary Forces Count For", kind: .Choice { choices: [("host", "Commanding Country"), ("owner", "Sending Country")], default: "host" } } }
 pub fn army_measure_option(default: str) -> Offer { Offer { name: MEASURE.clone(), label: MEASURE_LABEL.clone(), kind: .Measure { choices: own_choices(ARMY_MEASURES), default: default.clone() } } }
@@ -88,9 +91,9 @@ priv fn race_offers() -> Vec<Offer> {
 priv fn mix_offers() -> Vec<Offer> { with_ends([army_measure_option("battalions"), count_for_option(), top_option(), follow_option(), countries_option()], mix_options()) }
 priv fn army_line_offers() -> Vec<Offer> { with_ends([army_measure_option("manpower"), count_for_option(), split_option("Split Into Parts").shown(with_parts()), top_option(), follow_option(), countries_option()], split_line_chart_options()) }
 /// These, then those that several views have, then the legend and what it hides.
-priv fn with_ends(move first: Vec<Offer>, more: [Offer]) -> Vec<Offer> {
+priv fn with_ends(move first: Vec<Offer>, move more: Vec<Offer>) -> Vec<Offer> {
     let all = move first
-    for own in more { all.push(own.clone()) }
+    for own in move more { all.push(move own) }
     all.push(legend_option())
     all.push(hidden_option())
     all
@@ -215,8 +218,8 @@ priv fn entered_country(options: Options, on: Ground, step: str, mut work: Work)
     bars
 }
 priv fn written_count(figure: value.Value<value.number.Fixed>) -> str {
-    let .Some(x) = figure.figure() else { return "" }
-    let words = value.format.format_shown(x, .Integer) ?? ""
+    let .Some(x) = figure.figure() else { return value.missing.BLANK.clone() }
+    let words = (try value.format.format_shown(x, .Integer)).ok() ?? ""
     if figure is .Part { bound: .AtLeast, .. } { "$words${value.format.AT_LEAST}" } else { words }
 }
 priv fn factories_of_country(options: Options, on: Ground, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
@@ -277,7 +280,7 @@ priv fn country_factories(options: Options, on: Ground, at: u64, mut work: Work)
         for group in groups {
             let label = facts.shared.factory_group_label(group)
             let key: str = "$side/${alone(group).key()}"
-            let row = widget.bars.BarRow { key: value.RowKey.of(key), name: value.text_or(.Some(label), value.Reason.of(NO_FACTORIES)), figure: .Some(figure_at(answer, facts.shared.FactoryCount.Built(alone(group)).figure(), at, NO_FACTORIES)) }
+            let row = widget.bars.BarRow { key: value.RowKey.of(key), name: value.text_or(if label == value.missing.BLANK { .None } else { .Some(label.clone()) }, value.Reason.of(NO_FACTORIES)), figure: .Some(figure_at(answer, facts.shared.FactoryCount.Built(alone(group)).figure(), at, NO_FACTORIES)) }
             for part in shown { row.parts.push(.Some(if has_part(is_source, group, part) { figure_at(answer, part_count(group, part).figure(), at, NO_FACTORIES) } else { .Known(value.number.Fixed.ZERO) })) }
             rows.push(row)
             let sibling = widget.core.Sibling { view: SOURCES_VIEW.clone(), options: [(COUNTRY.clone(), country.clone()), (GROUP.clone(), alone(group).key()), (SIDE.clone(), side.clone())] }
