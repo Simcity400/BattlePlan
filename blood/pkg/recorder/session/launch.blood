@@ -207,8 +207,7 @@ pub struct Coverage {
 /// `status` is what the collector wrote last, `Progress.status`. Before a campaign is recorded it tells what is recorded in general. Memory only,
 /// some microseconds: whoever asks in a frame keeps the answer until the status is another.
 ///
-///     let own = Coverage.of(now.status)
-///     tray.answers.Around { coverage: .Some(own.text), missed_hours: .Some(own.missed_hours), ..around() }
+///     known.course.covers(Coverage.of(now.status))
 pub fn Coverage.of(status: Option<std.json.Value>) -> Coverage {
     let coverage = Coverage { text: COVERAGE.clone(), missed_hours: 0 }
     let .Some(told) = status else { return coverage }
