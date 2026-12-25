@@ -2,8 +2,8 @@
 
     python blood/parity/saves-joined/compare.py OURS WORK CASE ..      OURS: parity_saves_joined.exe, or - for the Rust app alone
         CASE: NAME=RECORDING,SAVE,STACK    RECORDING and SAVE below captures/saves-joined, STACK below stacks
-    With --base NAME each report is held against that of NAME too (judge.py). With --keep the reports come back whole.
-    With --final WHY it is the run that is reported.
+    BASE=NAME before a case's files (NAME=BASE:RECORDING,SAVE,STACK): judge.py also says which groups Rust's report has changed against WORK/BASE.rust.
+    ONLY_VM chooses the machine, so that the hashes of the game's files are there from the run before. With --final WHY it is the run that is reported.
 """
 import argparse
 import pathlib
@@ -26,21 +26,24 @@ here = pathlib.Path(__file__).resolve().parent
 send, commands = [here / "judge.py"], []
 if asked.ours != "-":
     send.append(pathlib.Path(asked.ours))
-for at, case in enumerate(asked.cases):
+for case in asked.cases:
     name, files = case.split("=")
+    base, _, files = files.rpartition(":")
     recording, save, stack = files.split(",")
     given = f"{DATA}/captures/saves-joined/{recording} {DATA}/captures/saves-joined/{save} --game-dir {DATA}/game --user-dir {DATA}/stacks/{stack}"
     steps = []
     if asked.rust == "run":
-        steps.append(f"(BATTLEPLAN_CACHE=co-r{at % 8} wine {DATA}/{RUST}/battleplan-cli.exe dev oracle {given} > {name}.rust 2> {name}.rust-err; cat {name}.rust-err)")
+        steps.append(f"(BATTLEPLAN_CACHE=co-r wine {DATA}/{RUST}/battleplan-cli.exe dev oracle {given} > {name}.rust 2> {name}.rust-err; cat {name}.rust-err)")
     else:
         send.append(asked.work / f"{name}.rust")
     if asked.ours != "-":
-        steps.append(f"(BATTLEPLAN_CACHE=co-o{at % 8} ./{pathlib.Path(asked.ours).name} {given} > {name}.ours 2> {name}.ours-err; head -c 2000 {name}.ours-err)")
-        steps.append(f"python3 judge.py {name}.rust {name}.ours")
+        steps.append(f"(BATTLEPLAN_CACHE=co-o ./{pathlib.Path(asked.ours).name} {given} > {name}.ours 2> {name}.ours-err; head -c 2000 {name}.ours-err)")
+        steps.append(f"python3 judge.py {name}.rust {name}.ours{f' {base}.rust' if base else ''}")
+        if base and asked.work / f"{base}.rust" not in send:
+            send.append(asked.work / f"{base}.rust")
     commands.append("; ".join(steps))
 names = [case.split("=")[0] for case in asked.cases]
 fetch = [f"{name}.{side}" for name in names for side in (("rust", "ours") if asked.ours != "-" else ("rust",))]
 for first in range(0, len(commands), 8):
-    subprocess.run([sys.executable, BOAT, "--send", *map(str, send), "--data", RUST, "--cache", "co-*", "--fetch", *fetch[first * (len(fetch) // len(names)):(first + 8) * (len(fetch) // len(names))], "--to", str(asked.work),
+    subprocess.run([sys.executable, BOAT, "--send", *map(str, send), "--data", RUST, "mods/3747646769", "mods/bpnaval", "--cache", "co-*", "--fetch", *fetch[first * (len(fetch) // len(names)):(first + 8) * (len(fetch) // len(names))], "--to", str(asked.work),
                     *(["--final", asked.final, "--minutes", "30"] if asked.final else []), "--", *commands[first:first + 8]])
