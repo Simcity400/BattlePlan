@@ -9,17 +9,114 @@ pub const SHOW: str = "BattlePlan.Recorder.Show"
 
 @derive(Copy, Eq)
 pub enum Item { Show, OpenBattlePlan, Start, Save, Discard, Quit }
+priv const ITEMS: [Item; 6] = [.Show, .OpenBattlePlan, .Start, .Save, .Discard, .Quit]
+fn Item.id(item: Item) -> u32 { match item { .Show => 1, .OpenBattlePlan => 2, .Start => 3, .Save => 4, .Discard => 5, .Quit => 6 } }
 /// The item of a `window.tray.Said.Chosen`.
-pub fn Item.of(id: u32) -> Option<Item> { sys.missing() }
+pub fn Item.of(id: u32) -> Option<Item> {
+    for item in ITEMS { if item.id() == id { return .Some(item) } }
+    .None
+}
+priv fn Item.text(item: Item) -> str {
+    match item {
+        .Show => "Show BattlePlan Recorder"
+        .OpenBattlePlan => "Open BattlePlan"
+        .Start => "Start Recording"
+        .Save => "Save"
+        .Discard => "Discard"
+        .Quit => "Quit"
+    }
+}
 /// How an agent reaches each, as `tray.panel.reached`.
-pub fn reached() -> agent.reach.Table { sys.missing() }
+pub fn reached() -> agent.reach.Table {
+    agent.reach.Table { name: "Item", lines: [
+        ("Show", .Inside("the user owns the panel's window"))
+        ("OpenBattlePlan", .Command("app open", "launch"))
+        ("Start", .Command("record start", ""))
+        ("Save", .Command("record stop", ""))
+        ("Discard", .Command("record stop", "discard"))
+        ("Quit", .Inside("only the user ends the recorder"))
+    ] }
+}
 
 /// What the icon says and what its menu can do now.
 @derive(Eq)
 pub struct Shown { pub light: tray.state.Light, pub tip: str, pub can_start: bool, pub can_stop: bool, pub is_saving: bool }
 /// `can_start`: a game runs, and nothing is recorded or leaving it. `is_closing`: the program saves and then ends. The tip has 127 UTF-16 units at most; a name in it is cut with dots.
-pub fn Shown.of(snapshot: tray.state.Snapshot, name: str, can_start: bool, is_closing: bool) -> Shown { sys.missing() }
+pub fn Shown.of(snapshot: tray.state.Snapshot, name: str, can_start: bool, is_closing: bool) -> Shown {
+    Shown {
+        light: if is_closing { .Saving } else { snapshot.light() }, tip: tip(snapshot, name, is_closing), can_start, can_stop: snapshot.is_live()
+        is_saving: is_closing || snapshot.is_stopping || snapshot.phase is .Saving
+    }
+}
+/// The entries as they stand below each other.
+fn Shown.menu(shown: Shown) -> Vec<window.tray.Entry> {
+    let record: window.tray.Entry = if shown.can_stop {
+        .Under { text: "Stop Recording", items: [(Item.Save.id(), Item.Save.text()), (Item.Discard.id(), Item.Discard.text())] }
+    } else if shown.is_saving {
+        .Item { id: 0, text: "Saving\u{2026}", enabled: false }
+    } else { .Item { id: Item.Start.id(), text: Item.Start.text(), enabled: shown.can_start } }
+    [
+        .Main { id: Item.Show.id(), text: Item.Show.text() }
+        .Item { id: Item.OpenBattlePlan.id(), text: Item.OpenBattlePlan.text(), enabled: true }
+        .Line
+        record
+        .Line
+        .Item { id: Item.Quit.id(), text: Item.Quit.text(), enabled: true }
+    ]
+}
+/// As large as `window.tray.Look` wants it.
+priv const SIDE: u32 = 32
 /// For `window.Ask.Tray`. Draws the sign, 0.3 ms: ask only when `Shown` or the taskbar is another.
 ///
 ///     bell.ask(asks, .Tray(shown.look(window.tray.light_taskbar())))
-pub fn Shown.look(shown: Shown, is_light_taskbar: bool) -> window.tray.Look needs { sys.maths.C64 } { sys.missing() }
+pub fn Shown.look(shown: Shown, is_light_taskbar: bool) -> window.tray.Look needs { sys.maths.C64 } {
+    window.tray.Look { class: CLASS, call: SHOW, icon: shown.light.pixels(SIDE, is_light_taskbar), tip: shown.tip.clone(), menu: shown.menu() }
+}
+
+/// Windows shows no more.
+priv const LONGEST_TIP: u64 = 127
+/// How many UTF-16 units a letter takes.
+priv fn units_of(letter: u32) -> u64 { if letter > 0xffff { 2 } else { 1 } }
+priv fn units(text: str) -> u64 {
+    let count: u64 = 0
+    for letter in text.chars() { count += units_of(letter) }
+    count
+}
+/// The beginning of a text with dots behind it, no longer than `room` in all.
+priv fn cut(text: str, room: u64) -> str {
+    if units(text) <= room { return text.clone() }
+    if room == 0 { return "" }
+    let (used, at): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let letter = std.text.decode_char(text, at)
+        used += units_of(letter.c)
+        if used >= room { break }
+        at += letter.len
+    }
+    "${text[..at]}\u{2026}"
+}
+/// The program's name, and below it what matters most.
+priv fn tip(snapshot: tray.state.Snapshot, name: str, is_closing: bool) -> str {
+    let room = LONGEST_TIP.saturating_sub(units(name) + 1)
+    let (state, named) = said(snapshot, is_closing)
+    if named is .Some(own) {
+        let lead = "$state \u{b7} "
+        state = "$lead${cut(own, room.saturating_sub(units(lead)))}"
+    }
+    "$name\n${cut(state, room)}"
+}
+/// What matters most, and the campaign it is about.
+priv fn said(snapshot: tray.state.Snapshot, is_closing: bool) -> (str, Option<str>) {
+    if is_closing { return ("Saving, Then Quitting", .None) }
+    match snapshot.top() {
+        .Error | .Warning => {
+            let .Some(notice) = snapshot.problem else { return ("", .None) }
+            (if notice.quantity is .Some(quantity) { "${notice.title} \u{b7} $quantity" } else { notice.title.clone() }, .None)
+        }
+        .Question(prompt) => (tray.state.prompt_title(prompt.is_quitting, prompt.is_discarding, snapshot.is_continued), .None)
+        .Waiting => ("Waiting To Save", snapshot.waiting_name.clone())
+        .Behind(hours) => ("${tray.state.FALLING_BEHIND} \u{b7} ${tray.state.hours_text(hours)}", .None)
+        .UnknownBuild => (tray.state.UNRECOGNISED_BUILD, .None)
+        .Phase(phase) => (phase.title(), if phase is .NoGame | .WaitingForCampaign | .Connecting | .Discarded { .None } else { snapshot.name.clone() })
+    }
+}

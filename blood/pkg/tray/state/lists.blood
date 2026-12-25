@@ -69,6 +69,9 @@ pub struct SettingsPatch {
     pub start_with_windows: Option<bool> = .None
     pub start_with_replay: Option<bool> = .None
     pub campaigns: Vec<CampaignPatch> = []
+    /// Only the pipe asks for folders in this way; the panel does with `Recorder.choose`.
+    pub recordings_folder: Option<str> = .None
+    pub user_folder: Option<str> = .None
 }
 /// Refused when a campaign in it is no campaign's number: such a line in the panel is one that has gone meanwhile.
 pub fn SettingsPatch.check(patch: SettingsPatch) fails { Fault } { for choice in patch.campaigns { check_campaign(choice.campaign)? } }

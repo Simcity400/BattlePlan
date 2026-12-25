@@ -14,15 +14,241 @@ pub struct Around {
     pub coverage: Option<str> = .None
     pub missed_hours: Option<u64> = .None
 }
+/// What the recorder behind this says of itself now.
+priv fn around() -> Around needs { tray.state.Recorder } {
+    let out = Around { waiting: tray.state.Recorder.waiting() }
+    match (try tray.state.Recorder.settings()) {
+        .Ok(shown) => out.settings = .Some(shown)
+        .Err(fault) => out.unread.push("The recorder's settings could not be read: ${words_of(fault)}")
+    }
+    out
+}
+
+priv fn of_text(text: Option<str>) -> std.json.Value { if text is .Some(own) { game.json.of_text(own) } else { .Null } }
+priv fn of_count(count: Option<u64>) -> std.json.Value { if count is .Some(own) { game.json.of_u64(own) } else { .Null } }
+priv fn of_flag(flag: Option<bool>) -> std.json.Value { if flag is .Some(own) { game.json.of_bool(own) } else { .Null } }
+/// An hour as agents read it, `{ "hour": 24, "date": "1936.1.2.1" }`, or null.
+pub fn time(hour: Option<i32>) -> std.json.Value {
+    let .Some(own) = hour else { return .Null }
+    let date: Option<str> = if game.time.game_date(own) is .Some(at) { .Some("${at.year}.${at.month}.${at.day}.${at.hour}") } else { .None }
+    game.json.object([("date", of_text(date)), ("hour", game.json.of_i64(own.to_i64()))])
+}
+
+priv fn waited_row(row: tray.state.Waited) -> std.json.Value {
+    game.json.object([
+        ("campaign", game.json.of_text(row.campaign)), ("first", time(row.first_hour)), ("folder", game.json.of_text(row.folder)), ("last", time(row.last_hour))
+        ("session", game.json.of_text(row.session)), ("spoolBytes", of_count(row.spool_bytes)), ("state", game.json.of_text(row.status.name()))
+    ])
+}
+priv fn waited_rows(rows: [tray.state.Waited]) -> std.json.Value { game.json.list([waited_row(row) for row in rows]) }
+
+priv fn settings_of(around: Around) -> std.json.Value {
+    let unread = around.unread.clone()
+    let members: Vec<(str, std.json.Value)> = []
+    if around.settings is .Some(shown) {
+        let own = shown.settings
+        members = [
+            ("recordEveryCampaign", game.json.of_bool(own.record_every_campaign)), ("autoSave", game.json.of_bool(own.auto_save))
+            ("saveFolder", if shown.folders_unread.is_some() { .Null } else { game.json.of_text(shown.recordings_folder) })
+            ("showAfterSave", game.json.of_bool(own.show_after_save)), ("startWithBattlePlan", game.json.of_bool(own.start_with_replay))
+            ("startWithWindows", game.json.of_bool(shown.starts_with_windows)), ("gameUserFolder", of_text(shown.chosen_user_folder))
+        ]
+        if shown.folders_unread is .Some(why) { unread.push(why.clone()) }
+    } else { for name in SETTINGS { members.push((name.clone(), .Null)) } }
+    if !unread.is_empty() { members.push(("unread", game.json.of_texts(unread))) }
+    game.json.object(move members)
+}
+priv const SETTINGS: [str; 7] = ["recordEveryCampaign", "autoSave", "showAfterSave", "startWithBattlePlan", "startWithWindows", "saveFolder", "gameUserFolder"]
+
 /// The result of `record status`: recorder, phase, campaign, recording, waiting, settings, and problem and buildWarning where there are some. Some microseconds.
 ///
 ///     agent.Reply.ok(status(Recorder.snapshot(), Around { waiting: Recorder.waiting(), settings: (try Recorder.settings()).ok() }))
-pub fn status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value { sys.missing() }
-/// An hour as agents read it, `{ "hour": 24, "date": "1936.1.2.1" }`, or null.
-pub fn time(hour: Option<i32>) -> std.json.Value { sys.missing() }
+pub fn status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value {
+    let recording: std.json.Value = .Null
+    if snapshot.phase is .Recording | .Saving {
+        recording = game.json.object([
+            ("campaign", of_text(snapshot.campaign)), ("first", time(snapshot.first_hour)), ("last", time(snapshot.hour)), ("name", of_text(snapshot.name)), ("session", of_text(snapshot.session))
+            ("spoolBytes", of_count(snapshot.spool_bytes)), ("state", game.json.of_text(snapshot.phase.name())), ("stopping", game.json.of_bool(snapshot.is_stopping))
+        ])
+    }
+    let members: Vec<(str, std.json.Value)> = [
+        ("recorder", game.json.of_text("running")), ("phase", game.json.of_text(snapshot.phase.name())), ("campaign", of_text(snapshot.campaign)), ("recording", move recording)
+        ("waiting", waited_rows(around.waiting)), ("settings", settings_of(around))
+    ]
+    if snapshot.problem is .Some(problem) { members.push(("problem", game.json.object([("details", of_text(problem.details)), ("reason", of_text(problem.reason)), ("title", game.json.of_text(problem.title))]))) }
+    if snapshot.build_warning is .Some(warning) { members.push(("buildWarning", game.json.of_text(warning))) }
+    if around.coverage is .Some(coverage) { members.push(("coverage", game.json.of_text(coverage))) }
+    if around.missed_hours is .Some(hours) { members.push(("missedHours", game.json.of_u64(hours))) }
+    game.json.object(move members)
+}
+
+priv const REFUSED: str = "recorder.refused"
+priv const SECOND: u64 = 1_000_000_000
+priv const LOOK_AGAIN: i64 = 100
+/// Title and reason of what went wrong, as one sentence.
+priv fn sentence(problem: tray.state.Notice) -> str { if problem.reason is .Some(reason) { "${problem.title}: $reason" } else { problem.title.clone() } }
+priv fn words_of(fault: tray.state.Fault) -> str {
+    let (reason, details) = (fault.reason() ?? "", fault.details.clone() ?? "")
+    if reason.is_empty() || details.is_empty() { "$reason$details" } else { "$reason $details" }
+}
+priv fn faulted(what: str, fault: tray.state.Fault) -> agent.Failure { agent.Failure.failed(REFUSED, "BattlePlan Recorder didn't $what. ${words_of(fault)}") }
+/// It was asked for, and something else came of it.
+priv fn refused(action: str, snapshot: tray.state.Snapshot) -> agent.Reply needs { tray.state.Recorder } {
+    let words = "BattlePlan Recorder didn't $action."
+    if snapshot.problem is .Some(problem) { words.push(" ${sentence(problem)}") }
+    agent.Reply.failed(agent.Failure.failed(REFUSED, words).with_details(status(snapshot, around())))
+}
+/// How long whoever asks waits, in nanoseconds.
+priv fn limit_of(args: std.json.Value, usual: f64) -> u64 { ((game.json.f64_at(args, "timeout") ?? usual).clamp(1.0, 3600.0) * SECOND.to_f64()).to_u64() }
 
 /// The answer to one request, `{ "command": "record stop", "args": { .. } }`. As long as the recorder takes: `timeout` of the request, at most an hour.
-pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs } { sys.missing() }
+pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs } {
+    let args = game.json.copy_at(request, "args")
+    let command = game.json.text_at(request, "command") ?? ""
+    match command {
+        "record status" => agent.Reply.ok(status_now())
+        "record start" => start(args)
+        "record stop" => stop(args)
+        "record finish" => agent.Reply { result: try finish(args) }
+        "record settings" => change(args) catch { failure => agent.Reply.failed(failure.clone()) }
+        _ => agent.Reply.failed(agent.Failure.usage("command.unknown", "BattlePlan Recorder answers record status, start, stop and settings, not $command."))
+    }
+}
+priv fn status_now() -> std.json.Value needs { tray.state.Recorder } { status(tray.state.Recorder.snapshot(), around()) }
+priv fn start(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder } {
+    let .Some(snapshot) = tray.state.Recorder.begin_within(limit_of(args, 120.0)) else {
+        return agent.Reply.failed(agent.Failure.timeout("Recording didn't begin in time; the game may not have a campaign loaded.").with_details(status_now()))
+    }
+    if !snapshot.is_live() { return refused("start recording", snapshot) }
+    let reply = agent.Reply.ok(status(snapshot, around()))
+    if snapshot.build_warning is .Some(warning) { reply.warn("game.unrecognisedBuild", warning) } else { reply }
+}
+priv fn stop(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder } {
+    let discard = game.json.bool_at(args, "discard") ?? false
+    let snapshot = tray.state.Recorder.snapshot()
+    let key: Option<u64> = if snapshot.phase is .Recording { snapshot.session_key } else { .None }
+    let .Some(session_key) = key else { return agent.Reply.failed(agent.Failure.unavailable("recorder.notRecording", "Nothing is being recorded.")) }
+    let ended = try tray.state.Recorder.stop_within(discard, session_key, limit_of(args, 60.0))
+    match move ended {
+        .Err(fault) => agent.Reply.failed(agent.Failure.failed(REFUSED, words_of(fault)))
+        .Ok(.None) => agent.Reply.failed(agent.Failure.timeout("The recording didn't stop in time.").with_details(status_now()))
+        .Ok(.Some(now)) => {
+            let is_discarded = now.phase is .Discarded
+            let has_failed = if now.problem is .Some(problem) { problem.is_failure() } else { false }
+            if discard != is_discarded || now.phase is .Unsaved || has_failed { return refused(if discard { "discard the recording" } else { "save the recording" }, now) }
+            agent.Reply.ok(game.json.object([
+                ("recorder", game.json.of_text("running")), ("discarded", game.json.of_bool(is_discarded)), ("phase", game.json.of_text(now.phase.name())), ("recording", .Null)
+                ("waiting", waited_rows(tray.state.Recorder.waiting()))
+            ]))
+        }
+    }
+}
+
+/// Saves or discards hours that wait, and waits until they are gone from the list.
+priv fn finish(args: std.json.Value) -> std.json.Value needs { tray.state.Recorder, std.sys.Clock } fails { agent.Failure } {
+    let wanted = game.json.text_at(args, "waiting") ?? ""
+    let discard = game.json.bool_at(args, "discard") ?? false
+    let within = limit_of(args, 60.0)
+    let rows = tray.state.Recorder.waiting()
+    let named = rows.filter({ row => row.campaign == wanted || row.session == wanted })
+    if named.is_empty() { fail agent.Failure.usage("recorder.notWaiting", "Nothing set aside is ${game.text.quoted(wanted)}.").with_details(game.json.object([("waiting", waited_rows(rows))])) }
+    if named.len() > 1 {
+        fail agent.Failure.usage("recorder.notWaiting", "${named.len()} recordings set aside are ${game.text.quoted(wanted)}; give one's session folder.").with_details(game.json.object([("waiting", waited_rows(named))]))
+    }
+    let row = named[0].clone()
+    let what = if discard { "discard the recording" } else { "save the recording" }
+    let before = tray.state.Recorder.snapshot().problem.clone()
+    if !(row.status is .Saving) {
+        let _ = tray.state.Recorder.finish_waiting(row.session, row.campaign, discard) catch { fault => fail faulted(what, fault) }
+    } else if discard { fail agent.Failure.failed(REFUSED, "It is already being saved, so it can't be discarded.") }
+    let until = std.sys.Clock.now().saturating_add(within)
+    loop {
+        let is_held = tray.state.Recorder.waiting().any({ held => held.session == row.session && held.campaign == row.campaign })
+        let problem = tray.state.Recorder.snapshot().problem.clone()
+        if problem != before && problem is .Some(own) { if own.is_failure() { fail agent.Failure.failed(REFUSED, "BattlePlan Recorder didn't $what. ${sentence(own)}") } }
+        if !is_held { break }
+        if std.sys.Clock.now() >= until { fail agent.Failure.timeout("BattlePlan Recorder is still working on it after ${within / SECOND} seconds.").with_hint("`record status` says when it has gone.") }
+        std.sys.Clock.sleep(std.time.millis(LOOK_AGAIN))
+    }
+    game.json.object([("recorder", game.json.of_text("running")), ("discarded", game.json.of_bool(discard)), ("waiting", waited_rows(tray.state.Recorder.waiting()))])
+}
+
+priv fn switch(name: str, word: str) -> bool fails { agent.Failure } {
+    match word {
+        "on" | "true" => true
+        "off" | "false" => false
+        _ => fail agent.Failure.usage("setting.value", "$name is on or off, not ${game.text.quoted(word)}.")
+    }
+}
+/// The names of an object with their texts, in order. What is no text counts as an empty one.
+priv fn pairs(args: std.json.Value, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if args.get_view(key) is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { out.push((keys[i].clone(), values[i].as_str() ?? "")) }
+    }
+    out
+}
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(found) { found.kind is .Dir } else { false }
+}
+/// What `--set` and `--campaign` ask for.
+priv fn patch_of(args: std.json.Value) -> tray.state.SettingsPatch needs { std.sys.Fs } fails { agent.Failure } {
+    let patch = tray.state.SettingsPatch {}
+    for (name, word) in move pairs(args, "set") {
+        match name {
+            "recordEveryCampaign" => patch.record_every_campaign = .Some(switch(name, word)?)
+            "autoSave" => patch.auto_save = .Some(switch(name, word)?)
+            "showAfterSave" => patch.show_after_save = .Some(switch(name, word)?)
+            "startWithBattlePlan" => patch.start_with_replay = .Some(switch(name, word)?)
+            "startWithWindows" => patch.start_with_windows = .Some(switch(name, word)?)
+            "saveFolder" | "gameUserFolder" => {
+                if !game.text.is_absolute_path(word) { fail agent.Failure.usage("setting.value", "$name is a full folder path, not ${game.text.quoted(word)}.") }
+                if name == "saveFolder" { patch.recordings_folder = .Some(word) } else {
+                    if !is_folder(word) { fail agent.Failure.usage("setting.value", "${game.text.quoted(word)} isn't a folder that exists.") }
+                    patch.user_folder = .Some(word)
+                }
+            }
+            _ => fail agent.Failure.usage("setting.unknown", "BattlePlan Recorder has no setting ${game.text.quoted(name)}.").with_details(game.json.object([("settings", game.json.of_texts(SETTINGS))]))
+        }
+    }
+    for (campaign, words) in move pairs(args, "campaign") {
+        if (try tray.state.check_campaign(campaign)).is_err() { fail agent.Failure.usage("setting.value", "${game.text.quoted(campaign)} isn't a campaign id; `record status` and `record settings` list them.") }
+        let choice = tray.state.CampaignPatch { campaign }
+        for word in words.split(",") {
+            let own: str = "${game.text.trim(word)}"
+            match own {
+                "on" => choice.record = .Some(true)
+                "off" => choice.record = .Some(false)
+                "continue" => choice.next = .Some(.Continue)
+                "new-file" => choice.next = .Some(.NewFile)
+                _ => fail agent.Failure.usage("setting.value", "A campaign takes on or off, and continue or new-file, not ${game.text.quoted(own)}.")
+            }
+        }
+        patch.campaigns.push(choice)
+    }
+    patch
+}
+priv fn change(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Fs } fails { agent.Failure } {
+    let patch = patch_of(args)?
+    let nothing = tray.state.SettingsPatch {}
+    let has_changes = patch != nothing
+    // Without anything to change it only tells.
+    let done = if has_changes { try tray.state.Recorder.change(patch) } else { try tray.state.Recorder.settings() }
+    let shown = match move done {
+        .Ok(own) => own
+        .Err(fault) => fail faulted(if has_changes { "change its settings" } else { "read its settings" }, fault)
+    }
+    let campaigns: Vec<std.json.Value> = []
+    shown.settings.campaigns.map.for_each { campaign, choice =>
+        campaigns.push(game.json.object([("campaign", game.json.of_text(campaign)), ("nextLoad", game.json.of_text(if choice.next is .Continue { "continue" } else { "newFile" })), ("record", of_flag(choice.record))]))
+    }
+    let warning = shown.warning.clone()
+    let reply = agent.Reply.ok(game.json.object([
+        ("recorder", game.json.of_text("running")), ("campaign", of_text(tray.state.Recorder.snapshot().campaign)), ("settings", settings_of(Around { settings: .Some(shown) })), ("campaigns", game.json.list(move campaigns))
+    ]))
+    if warning is .Some(why) { reply.warn("setting.unconfirmed", why) } else { reply }
+}
 
 /// Answers whoever calls at the recorder's name (`agent.channel.endpoint("recorder", [])`) until `stopper` stops it. A task of its own; each caller gets one more.
 ///
@@ -30,4 +256,55 @@ pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorde
 ///     let stopper = listener.stopper()
 ///     scope { let work = fork { serve(mut listener) }  ..  stopper.stop()  work.join_ok() }
 ///     listener.close()
-pub fn serve(mut listener: agent.channel.Listener) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } { sys.missing() }
+pub fn serve(mut listener: agent.channel.Listener) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let callers = std.sync.Channel.unbounded<Caller>()
+    scope {
+        let talks = Vec.new_linear<Talk>()
+        loop {
+            match move (try listener.accept()) {
+                .Ok(.Some(stream)) => {
+                    let ended = Shared.new(agent.channel.Cancel.new())
+                    match move callers.send(Caller { stream, ended: ended.share() }) {
+                        .Ok(_) => talks.push_linear(Talk { ended, task: fork { talk(callers) } })
+                        .Err(.Full { item }) | .Err(.Closed { item }) => { item.close(); ended.release() }
+                    }
+                }
+                .Ok(.None) | .Err(_) => { break }
+            }
+            talks = still_talking(move talks)
+        }
+        for own in move talks { own.join() }
+    }
+    callers.close_drain { move caller => caller.close() }
+}
+/// Somebody who has called, on his way to the task that talks with him. `ended` is set when he has hung up. The form is that of `app.agent.host`.
+priv linear struct Caller { stream: agent.channel.Stream, ended: Shared<agent.channel.Cancel> }
+priv fn Caller.close(move caller: Caller) needs { agent.channel.System } {
+    let Caller { stream, ended } = move caller
+    stream.close()
+    agent.channel.set(ended)
+    ended.release()
+}
+priv linear struct Talk { ended: Shared<agent.channel.Cancel>, task: std.tasks.Task<(), std.tasks.NoError> }
+priv fn Talk.join(move talk: Talk) needs { std.tasks.Tasks } {
+    let Talk { ended, task } = move talk
+    std.tasks.Task.join_ok(move task)
+    ended.release()
+}
+priv fn still_talking(move talks: Vec<Talk>) -> Vec<Talk> needs { std.tasks.Tasks } {
+    let staying = Vec.new_linear<Talk>()
+    for own in move talks { if agent.channel.is_set(own.ended) { own.join() } else { staying.push_linear(move own) } }
+    staying
+}
+/// Answers one caller until he hangs up.
+priv fn talk(callers: std.sync.Channel<Caller>) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let .Some(caller) = (try callers.recv()).ok() else { return }
+    loop {
+        let came = try agent.channel.read_frame(mut caller.stream)
+        let .Ok(.Some(request)) = came else { break }
+        let command = game.json.text_at(request, "command") ?? "record"
+        let envelope = answer(request).envelope(command)
+        if (try agent.channel.write_frame(caller.stream, envelope)).is_err() { break }
+    }
+    caller.close()
+}

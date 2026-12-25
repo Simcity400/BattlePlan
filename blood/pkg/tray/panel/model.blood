@@ -81,17 +81,17 @@ pub enum Act {
     Resumes(bool)
     Launch
 }
+priv const SHOWN: str = "which part of the panel is shown"
+priv const ASKS: str = "the panel asks before it discards; `record stop` says which it means"
+priv const UPDATES: str = "only the user updates the recorder"
+priv const WINDOW: str = "the user owns the panel's window"
 /// How an agent reaches each of them, for the check that none is forgotten (`agent.reach.Table.gap`).
 pub fn reached() -> agent.reach.Table {
-    let shown = "which part of the panel is shown"
-    let asks = "the panel asks before it discards; `record stop` says which it means"
-    let updates = "only the user updates the recorder"
-    let window = "the user owns the panel's window"
     agent.reach.Table { name: "Act", lines: [
-        ("View", .Inside(shown))
+        ("View", .Inside(SHOWN))
         ("ToggleAsk", .Inside("the panel asks before it stops; `record stop` says which it means"))
-        ("AskDiscard", .Inside(asks))
-        ("CancelDiscard", .Inside(asks))
+        ("AskDiscard", .Inside(ASKS))
+        ("CancelDiscard", .Inside(ASKS))
         ("Stop", .Command("record stop", "discard"))
         ("Record", .Command("record start", ""))
         ("StopTrying", .Inside("only the user says that a campaign goes unrecorded"))
@@ -99,20 +99,20 @@ pub fn reached() -> agent.reach.Table {
         ("Change", .Command("record settings", "set"))
         ("Choose", .Command("record settings", "set"))
         ("Waiting", .Command("record stop", "waiting"))
-        ("AskDiscardWaiting", .Inside(asks))
+        ("AskDiscardWaiting", .Inside(ASKS))
         ("Relist", .Command("library list", ""))
         ("Dismiss", .Inside("clears a message the user has read"))
         ("ReadSettings", .Command("record settings", ""))
-        ("UpdatePress", .Inside(updates))
-        ("UpdateRestart", .Inside(updates))
-        ("UpdateDismiss", .Inside(updates))
-        ("UpdateRetry", .Inside(updates))
+        ("UpdatePress", .Inside(UPDATES))
+        ("UpdateRestart", .Inside(UPDATES))
+        ("UpdateDismiss", .Inside(UPDATES))
+        ("UpdateRetry", .Inside(UPDATES))
         ("Retry", .Command("record stop", "discard"))
-        ("Escape", .Inside(shown))
-        ("PromptSeen", .Inside(shown))
-        ("Close", .Inside(window))
-        ("Minimise", .Inside(window))
-        ("RowMenu", .Inside(shown))
+        ("Escape", .Inside(SHOWN))
+        ("PromptSeen", .Inside(SHOWN))
+        ("Close", .Inside(WINDOW))
+        ("Minimise", .Inside(WINDOW))
+        ("RowMenu", .Inside(SHOWN))
         ("Resumes", .Inside("which save the user's own launch goes on with"))
         ("Launch", .Command("record start", ""))
     ] }
