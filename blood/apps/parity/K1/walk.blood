@@ -247,19 +247,28 @@ priv fn push_walk(state: u64, turn: u64, mut log: collector.raw.Log, mut text: s
     text.push("faults $faults ${log.refusal() ?? "-"}\n")
     text.push("taken ${said.asked.len()} ${hex(std.hash.crc32(said.sum))}\n")
     log.prepare()
+    let held: Vec<(u64, Vec<u8>)> = []
+    let words = ""
     provide { engine.memory.Memory.Kept(log) } {
         let sum: Vec<u8> = []
-        let (strange, beyond): (u64, u64) = (0, 0)
+        let strange: u64 = 0
         let eight: [u8; 8] = [0; 8]
         for (address, length) in said.asked {
             let bytes = Vec.zeroed_u8(length)
             assert engine.memory.Memory.copy(address, mut bytes)
             sum.push_bytes(bytes)
             if engine.memory.Memory.copy(address + 0x7000_0000, mut eight) || engine.memory.Memory.copy(address ^ 0x4000_0000, mut eight) { strange += 1 }
-            // One byte beyond what was read: only another read can hold that.
-            if engine.memory.Memory.copy(address + 1, mut bytes) { beyond += 1 }
+            // One byte beyond what was read. Rust never answers that; ours does when a longer read holds it.
+            if engine.memory.Memory.copy(address + 1, mut bytes) { held.push((address + 1, move bytes)) }
         }
         let (again, _) = census(state)
-        text.push("kept ${hex(std.hash.crc32(sum))} strange $strange beyond $beyond census ${again == pointers}\n")
+        words = "${again == pointers}"
+        text.push("kept ${hex(std.hash.crc32(sum))} strange $strange")
     }
+    let wrong: u64 = 0
+    for (address, bytes) in held {
+        let own = Vec.zeroed_u8(bytes.len())
+        if !engine.memory.Memory.copy(address, mut own) || own != bytes { wrong += 1 }
+    }
+    text.push(" beyond $wrong census $words\n")
 }
