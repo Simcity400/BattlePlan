@@ -15,7 +15,8 @@ import numpy
 
 TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
 SHOWN = 400
-OR = ".or"
+VERSION = re.compile(r"\.or\d*$")
+CHANCE = 0.001
 
 
 @dataclass
@@ -157,8 +158,8 @@ def slow_row(how, line, above, channels):
     return line
 
 
-def picture(ours, theirs, name, other=None):
-    """Two pictures, texel by texel. If theirs has two versions, each texel of ours has to be that of one of them."""
+def picture(ours, theirs, name, others=()):
+    """Two pictures, texel by texel. If theirs has other versions, each texel of ours has to be that of one of them."""
     found = Found()
     left = pixels(ours)
     right = left if ours == theirs else pixels(theirs)
@@ -167,10 +168,11 @@ def picture(ours, theirs, name, other=None):
         found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
         return found
     parted = (left != right).any(axis=2)
-    if other is not None:
-        second = pixels(other)
-        found.add("pixels with two versions", int((right != second).any(axis=2).sum()))
-        parted &= (left != second).any(axis=2)
+    if others:
+        versions = [pixels(other) for other in others]
+        found.add("pixels with more versions", int(numpy.any([(right != version).any(axis=2) for version in versions], axis=0).sum()))
+        for version in versions:
+            parted &= (left != version).any(axis=2)
     if count := int(parted.sum()):
         y, x = (int(at) for at in numpy.argwhere(parted)[0])
         rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
@@ -210,6 +212,18 @@ def settled(first, second, most):
     return None if apart.max() > 1 or numpy.count_nonzero(apart.any(axis=2)) > most else png_of(numpy.maximum(left, right))
 
 
+def keep_versions(kept, again, number):
+    """Puts beside each picture in `kept` the one of a further run, if chance alone parts them: up to one texel in a thousand,
+    where the Rust program scales a portrait from one size or another, places a flag elsewhere in a texture or rounds the other
+    way. A picture that differs by more stays without, so that the comparison names it."""
+    for name, path in files(kept).items():
+        other = Path(again) / name
+        if path.suffix == ".png" and other.is_file():
+            one = picture(path.read_bytes(), other.read_bytes(), name)
+            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
+                path.with_name(f"{path.name}.or{number}").write_bytes(other.read_bytes())
+
+
 def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 
@@ -220,11 +234,13 @@ def rules(entries):
 
 
 def folders(ours, theirs, allowed=(), diffs=None):
-    """Compares two answers file by file. `diffs` is a folder for pictures of what differs. NAME.png.or beside a picture
-    of theirs is a second version that they showed as well."""
+    """Compares two answers file by file. `diffs` is a folder for pictures of what differs. NAME.png.or1 and so on beside a
+    picture of theirs are other versions that they showed as well."""
     found = Found()
     left, right = files(ours), files(theirs)
-    others = {name.removesuffix(OR): right.pop(name).read_bytes() for name in list(right) if name.endswith(OR)}
+    others = {}
+    for name in [name for name in right if VERSION.search(name)]:
+        others.setdefault(VERSION.sub("", name), []).append(right.pop(name).read_bytes())
     for name in sorted(left.keys() | right.keys()):
         if name not in left or name not in right:
             found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
@@ -232,7 +248,7 @@ def folders(ours, theirs, allowed=(), diffs=None):
         mine, wanted = left[name].read_bytes(), right[name].read_bytes()
         found.add("files", 1)
         if left[name].suffix == ".png":
-            one = picture(mine, wanted, name, others.get(name))
+            one = picture(mine, wanted, name, others.get(name, ()))
             if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
                 target = Path(diffs) / name
                 target.parent.mkdir(parents=True, exist_ok=True)

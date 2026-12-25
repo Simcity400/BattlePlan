@@ -1,0 +1,174 @@
+/// What goes from some to others: nodes on two sides with ribbons between them, or around one in the middle. This file has
+/// what flows are made of, when they are refused, and which places of a body can be pointed at.
+namespace widget.flow
+
+/// `Centre`: the one node in the middle of a centred flow.
+@derive(Copy, Eq, Ord)
+pub enum Side { Left, Right, Centre }
+pub fn Side.name(side: Side) -> str { match side { .Left => "left", .Right => "right", .Centre => "centre" } }
+/// Whose colour a ribbon has: that of its parts, or that of the node it comes from.
+@derive(Copy, Eq)
+pub enum Tint { Own, Sender }
+@derive(Copy, Eq)
+pub enum Form { Bipartite, Centred }
+
+pub const NOTHING_FLOWS: str = "Nothing Flows"
+priv const VERBS: (str, str) = ("Sent", "Received")
+/// All that is said of flows besides nodes and edges.
+@derive(Eq)
+pub struct Spec {
+    pub form: Form
+    /// What the amounts are, how they are written, and in which unit.
+    pub label: str
+    pub format: value.format.Format = .Integer
+    pub unit: Option<str> = .None
+    /// The heads of both sides, and what a node on each does.
+    pub left: str = ""
+    pub right: str = ""
+    pub verbs: (str, str) = VERBS
+    /// What the nodes that have no room of their own are called, one and many, and what their sum is called.
+    pub other: str = "Other"
+    pub others: str = "Others"
+    pub total_label: str = "Total"
+    /// What stands between the names of a sender and a receiver.
+    pub joiner: str = " → "
+    pub none: str = "Nothing Flows"
+    /// So many nodes of each side are asked for.
+    pub top: Option<u32> = .None
+    pub tint: Tint = .Own
+    /// Parts that the legend hides, and where it is, if there is one.
+    pub hidden: Vec<str> = []
+    pub legend: Option<widget.core.LegendAt> = .None
+    pub drill: Option<widget.core.Drillable> = .None
+    pub foot: Option<widget.core.Total> = .None
+}
+/// What the flows are split into, all in the same order.
+@derive(Eq)
+pub struct Part { pub key: str, pub name: value.Value<value.Text>, pub paint: Option<widget.core.Paint> = .None, pub art: Option<value.Art> = .None }
+/// `total`: all it sends or receives, if that is known besides its flows. `is_held`: it is followed, and never among the others.
+/// `country`: its tag, which stands in for a missing name and finds it again after a drill-down. `unexplained`: what the part
+/// of its total that no flow explains is called.
+@derive(Eq)
+pub struct Node {
+    pub key: value.RowKey
+    pub side: Side
+    pub name: value.Value<value.Text>
+    pub art: Option<value.Art> = .None
+    pub paint: Option<widget.core.Paint> = .None
+    pub total: Option<value.Value<value.number.Fixed>> = .None
+    pub is_held: bool = false
+    pub country: Option<str> = .None
+    pub unexplained: Option<str> = .None
+}
+/// `parts`: one for each of `Flow.parts`, or none at all.
+@derive(Eq)
+pub struct Edge { pub from: value.RowKey, pub to: value.RowKey, pub amount: value.Value<value.number.Fixed>, pub parts: Vec<Option<value.Value<value.number.Fixed>>> = [] }
+/// The flows of one hour.
+@derive(Eq)
+pub struct Flow { pub hour: i32, pub spec: Spec, pub parts: Vec<Part> = [], pub nodes: Vec<Node>, pub edges: Vec<Edge> }
+
+/// Why these are no flows. `row`: the node or the edge that is wrong.
+@derive(Eq)
+pub struct Refused { pub why: str, pub row: Option<str> = .None, pub column: Option<str> = .None }
+priv fn refused(why: str, row: str, column: Option<str>) -> Refused { Refused { why: why.clone(), row: .Some(row.clone()), column: column.clone() } }
+priv fn negative(of: str, row: str, column: str) -> Refused { refused("$of ${game.text.quoted(row)} holds a negative figure in ${game.text.quoted(column)}; a flow is never below zero", row, .Some(column.clone())) }
+/// Whether edges may leave this side and reach that one.
+priv fn ends_fit(form: Form, from: Side, to: Side) -> (bool, bool) {
+    if form is .Bipartite { return (from is .Left, to is .Right) }
+    if from is .Left && to is .Centre || from is .Centre && to is .Right { return (true, true) }
+    if from is .Centre { (true, false) } else { (false, true) }
+}
+/// Refuses what cannot be drawn: figures below zero, edges without ends, and more or fewer than one node in the middle.
+pub fn Flow.check(flow: Flow) fails { Refused } {
+    let declared: Set<str> = Set.new()
+    for part in flow.parts { if !declared.insert(part.key.clone()) { fail refused("two part rows share the key ${game.text.quoted(part.key)}", part.key, .None) } }
+    let sides: Map<str, Side> = Map.new()
+    let centres: Vec<str> = []
+    for node in flow.nodes {
+        let key = node.key.text
+        if node.total is .Some(own) { if own.is_below_zero() { fail negative("node", key, "total") } }
+        if node.side is .Centre { centres.push(key.clone()) }
+        if sides.lookup(key) is .Some(_) { fail refused("two node rows share the key ${game.text.quoted(key)}", key, .None) }
+        let _ = sides.insert(key.clone(), node.side)
+    }
+    if flow.spec.form is .Centred {
+        if centres.len() != 1 { fail Refused { why: "a centred flow holds exactly one centre node", row: if centres.len() > 1 { .Some(centres[1].clone()) } else { .None }, column: .Some("side") } }
+    } else if !centres.is_empty() { fail refused("a flow between senders and receivers holds no centre node", centres[0], .Some("side")) }
+    let pairs: Set<str> = Set.new()
+    for edge in flow.edges {
+        let key = edge_key(edge)
+        if edge.amount.is_below_zero() { fail negative("edge", key, "amount") }
+        if edge.parts.len() != 0 && edge.parts.len() != flow.parts.len() { fail refused("edge ${game.text.quoted(key)} has ${edge.parts.len()} parts and not ${flow.parts.len()}", key, .None) }
+        for i in 0..edge.parts.len() { if edge.parts[i] is .Some(own) { if own.is_below_zero() { fail negative("edge", key, "part:${flow.parts[i].key}") } } }
+        let .Some(from) = sides.lookup(edge.from.text) else { fail refused("edge ${game.text.quoted(key)} names in \"from\" a node the flow does not hold", key, .Some("from")) }
+        let .Some(to) = sides.lookup(edge.to.text) else { fail refused("edge ${game.text.quoted(key)} names in \"to\" a node the flow does not hold", key, .Some("to")) }
+        let fit = ends_fit(flow.spec.form, from, to)
+        if !fit.0 { fail refused("edge ${game.text.quoted(key)} names in \"from\" a node on the wrong side for this form", key, .Some("from")) }
+        if !fit.1 { fail refused("edge ${game.text.quoted(key)} names in \"to\" a node on the wrong side for this form", key, .Some("to")) }
+        if !pairs.insert(key.clone()) { fail refused("edge ${game.text.quoted(key)} joins the same two nodes as an earlier edge", key, .None) }
+    }
+}
+pub fn Flow.position(flow: Flow, key: value.RowKey) -> Option<u64> { flow.nodes.find_index { node => node.key == key } }
+
+// The names of places for scripts. Those of nodes come from the game, those with a backslash first are ours.
+
+priv fn escaped(key: str) -> str { std.text.replace(std.text.replace(key, "\\", "\\\\"), ">", "\\>") }
+priv fn edge_key(edge: Edge) -> str { "${escaped(edge.from.text)}>${escaped(edge.to.text)}" }
+
+/// One end of a ribbon: a node, or all on a side that have no room of their own.
+@derive(Eq, Ord)
+pub enum End { Node(value.RowKey), Others(Side) }
+pub fn End.id(end: End) -> str { match end { .Node(key) => escaped(key.text), .Others(side) => "\\others:${side.name()}" } }
+priv fn feed_end(end: End, mut digest: draw.marks.Digest) {
+    match end {
+        .Node(key) => { digest.u64(0); digest.text(key.text) }
+        .Others(side) => { digest.u64(1); digest.u64(match side { .Left => 0, .Right => 1, .Centre => 2 }) }
+    }
+}
+
+/// A place that can be pointed at.
+@derive(Eq)
+pub enum Target { Node(End), Ribbon(End, End), Legend(str) }
+pub fn Target.id(target: Target) -> str {
+    match target {
+        .Node(end) => end.id()
+        .Ribbon(from, to) => "${from.id()}>${to.id()}"
+        .Legend(id) => "\\legend:$id"
+    }
+}
+pub fn Target.key(target: Target) -> draw.marks.Key {
+    let digest = widget.family.place_digest(match target { .Node(_) => 0, .Ribbon(_, _) => 1, .Legend(_) => 2 })
+    match target {
+        .Node(end) => feed_end(end, mut digest)
+        .Ribbon(from, to) => { feed_end(from, mut digest); feed_end(to, mut digest) }
+        .Legend(id) => digest.text(id)
+    }
+    widget.family.finish_place(digest)
+}
+priv fn does_touch(target: Target, end: End) -> bool { match target { .Node(own) => own == end, .Ribbon(from, to) => from == end || to == end, .Legend(_) => false } }
+
+/// The flows of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for other
+/// flows, not for the choices; `picture` has them all. `opened`: whose others are shown on their own, and how many times over.
+/// `is_playing`: while time runs, nodes keep their places as long as they are the same ones; `order`: those places, which
+/// `build_flow` keeps.
+pub struct Given {
+    pub now: Flow
+    pub next: Option<Flow> = .None
+    pub stamp: draw.marks.Stamp
+    pub opened: Option<(Side, u16)> = .None
+    pub is_legend_open: bool = false
+    pub is_playing: bool = false
+    pub order: Vec<End> = []
+}
+/// For `WidgetGiven.data`.
+pub fn Given.picture(given: Given) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    digest.u64(given.stamp.bits)
+    if given.opened is .Some(own) { digest.u64(match own.0 { .Left => 1, .Right => 2, .Centre => 3 }); digest.u16(own.1) }
+    digest.u8(if given.is_legend_open { 1 } else { 0 })
+    digest.u8(if given.is_playing { 1 } else { 0 })
+    digest.stamp()
+}
+/// The step of a drill-down that opened others are, for `Frame.back`.
+pub fn Flow.others_step(flow: Flow) -> widget.core.Drill { widget.core.Drill { title: .None, suffix: " · ${flow.spec.others}", parent: .None, path: [flow.spec.others.clone()] } }
+pub fn Flow.foot(flow: Flow) -> widget.core.Foot { widget.core.Foot { scope: .None, total: flow.spec.foot.clone(), all: .None, share: .None } }

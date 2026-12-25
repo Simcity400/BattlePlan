@@ -1,0 +1,352 @@
+/// What a row says in figures and words: what is drawn, what a screen reader hears and what the hover card lists all come
+/// from here, so that they cannot differ.
+namespace widget.bars
+
+@derive(Copy, Eq)
+pub enum Side { Left, Right }
+
+pub const OTHER: str = "Other"
+/// The part that all small ones are together.
+pub const OTHER_PART: str = "part:~other"
+priv const PARTS_EXCEED: str = "The parts add up to more than the whole, so no share of it can be drawn."
+priv const NEGATIVE_WHOLE: str = "The whole is below zero, so it cannot be split into its parts."
+priv const OTHER_UNSUMMED: str = "The parts counted in Other are too large to add together."
+priv const NO_CELL: str = "This figure was not recorded."
+
+/// The names of facts, by which a hover card knows what is on the widget already.
+pub const RANK: str = "rank"
+pub const VALUE: str = "value"
+pub const SHARE: str = "share"
+priv const PART_FACT: str = "part"
+priv const LEFT: str = "left"
+priv const RIGHT: str = "right"
+priv const RATIO_FACT: str = "ratio"
+priv const READOUT: str = "readout"
+priv const WHOLE: str = "whole"
+priv fn fact_of(field: str) -> widget.core.Of { widget.core.Of.field(field) }
+priv fn fact_of_part(field: str, part: str) -> widget.core.Of { widget.core.Of { part: .Some(part.clone()), ..widget.core.Of.field(field) } }
+
+priv struct PartFact { key: str, paint: Option<widget.core.Paint>, count: widget.family.Fact, share: Option<widget.family.Share> }
+/// What stands beside the bar in words.
+priv struct Readout { primary: Option<value.Value<value.Text>>, note: Option<value.Value<value.Text>>, shortfall: Option<value.Value<value.Text>> }
+/// The facts of one row. Which of them there are follows from the form.
+priv struct RowFacts {
+    form: Form
+    name: value.Value<value.Text>
+    /// The figure of a race, the whole of shares, one's own side of opponents, a balance.
+    figure: Option<widget.family.Fact> = .None
+    target: Option<widget.family.Fact> = .None
+    lack: Option<widget.family.Fact> = .None
+    parts: Vec<PartFact> = []
+    left: Option<widget.family.Fact> = .None
+    right: Option<widget.family.Fact> = .None
+    ratio: Option<(Quotient, u8)> = .None
+    theirs: Option<(value.Value<value.Text>, widget.family.Fact)> = .None
+    inflow: Option<widget.family.Fact> = .None
+    outflow: Option<widget.family.Fact> = .None
+    caption: Option<value.Value<value.Text>> = .None
+    readout: Readout
+    /// Why the bar cannot be split though there are parts, and why there are none.
+    withheld: Option<value.Reason> = .None
+    unsplit: Option<value.Reason> = .None
+    /// Its place, and whether others share it.
+    rank: Option<(i64, bool)> = .None
+}
+priv fn unrecorded() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(NO_CELL)) }
+priv fn words_text(name: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(name, value.format.Options {}) }
+
+/// Whether a row above or below has the same place.
+priv fn is_tied(rows: [BarRow], i: u64) -> bool {
+    let .Some(own) = rows[i].rank else { return false }
+    i > 0 && rows[i - 1].rank == .Some(own) || i + 1 < rows.len() && rows[i + 1].rank == .Some(own)
+}
+priv fn rank_text(rank: (i64, bool)) -> str { if rank.1 { "=${rank.0}" } else { "${rank.0}" } }
+
+priv fn parts_of(bars: Bars, deal: Deal, row: BarRow) -> Vec<PartFact> needs { value.missing.Met } {
+    let spec = bars.spec
+    let out: Vec<PartFact> = []
+    for c in deal.parts { out.push(PartFact { key: spec.parts[c].key.clone(), paint: deal_part_paint(deal, spec, c), count: widget.family.Fact.of(spec.parts[c].label, part_or_none(row, c), spec.format), share: .None }) }
+    if !deal.other.is_empty() {
+        let small = [part_or_none(row, c) for c in deal.other]
+        let whole = value.sum(small) catch { std.Overflow {} => value.not_recorded(value.Reason.of(OTHER_UNSUMMED)) }
+        out.push(PartFact { key: OTHER_PART.clone(), paint: deal.other_paint, count: widget.family.Fact.of(OTHER, whole, spec.format), share: .None })
+    }
+    out
+}
+priv fn part_or_none(row: BarRow, column: u64) -> value.Value<value.number.Fixed> { if part_at(row, column) is .Some(own) { own } else { unrecorded() } }
+priv fn exceeds(parts: [PartFact], whole: value.Value<value.number.Fixed>) -> bool {
+    let .Some(most) = whole.figure() else { return false }
+    let sum = value.number.Fixed.ZERO
+    for part in parts { if part.count.figure.figure() is .Some(x) { sum = sum.checked_add(x) catch { std.Overflow {} => return true } } }
+    sum > most
+}
+priv fn held_fact(label: str, figure: Option<value.Value<value.number.Fixed>>, format: value.format.Format) -> Option<widget.family.Fact> needs { value.missing.Met } { if figure is .Some(own) { .Some(widget.family.Fact.of(label, own, format)) } else { .None } }
+priv fn needed_fact(label: str, figure: Option<value.Value<value.number.Fixed>>, format: value.format.Format) -> widget.family.Fact needs { value.missing.Met } { if figure is .Some(own) { widget.family.Fact.of(label, own, format) } else { widget.family.Fact.of("", unrecorded(), format) } }
+
+priv fn compose(bars: Bars, deal: Deal, i: u64) -> RowFacts needs { value.missing.Met } {
+    let spec = bars.spec
+    let row = bars.rows[i]
+    let form = spec.form
+    let out = RowFacts { form, name: row.name.clone(), readout: Readout { primary: row.readout.clone(), note: row.note.clone(), shortfall: row.shortfall.clone() } }
+    match form {
+        .Race => {
+            let own = needed_fact(spec.label, row.figure, spec.format)
+            out.target = held_fact("Need", row.need, spec.format)
+            if out.target is .Some(need) {
+                if (try value.difference(need.figure, own.figure)) is .Ok(gap) { if gap.figure() is .Some(x) { if x > value.number.Fixed.ZERO { out.lack = .Some(widget.family.Fact.of("Shortfall", gap, spec.format)) } } }
+            }
+            out.parts = parts_of(bars, deal, row)
+            if exceeds(out.parts, own.figure) { out.withheld = .Some(value.Reason.of(PARTS_EXCEED)) }
+            out.figure = .Some(own)
+        }
+        .Shares | .Stacked => {
+            let whole = needed_fact(spec.label, row.figure, spec.format)
+            let parts = parts_of(bars, deal, row)
+            if spec.unsplit is .None {
+                if whole.figure.is_below_zero() { out.withheld = .Some(value.Reason.of(NEGATIVE_WHOLE)) } else if exceeds(parts, whole.figure) { out.withheld = .Some(value.Reason.of(PARTS_EXCEED)) } else {
+                    for part in mut parts { part.share = .Some(widget.family.Share.of(part.count.figure, whole.figure)) }
+                }
+            }
+            out.parts = parts
+            out.figure = .Some(whole)
+        }
+        .Paired | .StackedPair => {
+            let left = needed_fact(spec.sides.0, row.left, spec.format)
+            let right = needed_fact(spec.sides.1, row.right, spec.format)
+            if form is .Paired { if spec.ratio is .Some(places) { out.ratio = .Some((Quotient.of(left.figure, right.figure), places)) } }
+            out.left = .Some(left)
+            out.right = .Some(right)
+        }
+        .Split => {
+            out.figure = held_fact(spec.label, row.figure, spec.format)
+            if row.opponent is .Some(own) { out.theirs = .Some((own.name.clone(), widget.family.Fact.of(spec.label, own.figure, spec.format))) }
+        }
+        .Net => {
+            out.figure = .Some(needed_fact(spec.label, row.figure, spec.format))
+            out.inflow = held_fact(spec.sides.0, row.inflow, spec.side_format)
+            out.outflow = held_fact(spec.sides.1, row.outflow, spec.side_format)
+            out.caption = row.caption.clone()
+        }
+    }
+    if row.rank is .Some(own) { out.rank = .Some((own, is_tied(bars.rows, i))) }
+    if form is .Race | .Shares | .Stacked { if spec.unsplit is .Some(why) { if (try value.Reason.explaining(why)) is .Ok(reason) { out.unsplit = .Some(reason) } } }
+    out
+}
+
+priv fn Readout.texts(own: Readout) -> Vec<value.format.Formatted> needs { value.missing.Met } {
+    let out: Vec<value.format.Formatted> = []
+    if own.primary is .Some(name) { out.push(words_text(name)) }
+    if own.note is .Some(name) { out.push(words_text(name)) }
+    if own.shortfall is .Some(name) { out.push(words_text(name)) }
+    out
+}
+priv fn readout_is_there(own: Readout) -> bool { own.primary is .Some(_) || own.note is .Some(_) || own.shortfall is .Some(_) }
+priv fn readout_printed(own: Readout) -> Option<str> needs { value.missing.Met } { if readout_is_there(own) { .Some(std.text.join([text.drawn.clone() for text in own.texts()], " ")) } else { .None } }
+priv fn readout_shown(own: Readout) -> widget.family.Shown needs { value.missing.Met } {
+    let worst: widget.family.Shown = .Exact
+    for text in own.texts() { worst = std.num.max(worst, widget.family.Shown.of(text.look)) }
+    worst
+}
+/// All of it as one text of a hover card, which says of the worst part why it is missing.
+priv fn Readout.tip(own: Readout) -> Option<widget.core.TipValue> needs { value.missing.Met } {
+    let .Some(printed) = readout_printed(own) else { return .None }
+    let texts = own.texts()
+    let worst = texts[0].clone()
+    for text in texts { if !(widget.family.Shown.of(text.look) < widget.family.Shown.of(worst.look)) { worst = text.clone() } }
+    .Some(tip_words(worst, printed))
+}
+priv fn tip_words(text: value.format.Formatted, printed: str) -> widget.core.TipValue {
+    if text.look is .Figure | .Zero { return .Text(printed.clone()) }
+    widget.core.TipValue.of(value.format.Formatted { exact: printed.clone(), unabbreviated: printed.clone(), drawn: printed.clone(), ..text.clone() })
+}
+priv fn words_row(label: str, words: value.Value<value.Text>) -> widget.core.TipRow needs { value.missing.Met } {
+    let text = words_text(words)
+    widget.core.TipRow { label: label.clone(), tip: tip_words(text, text.drawn) }
+}
+
+/// Whether the bar is drawn in its parts.
+priv fn facts_splits(facts: RowFacts) -> bool {
+    if facts.withheld is .Some(_) || facts.unsplit is .Some(_) { return false }
+    let amount: Option<f64> = if facts.figure is .Some(own) { own.amount() } else { .None }
+    match facts.form { .Shares | .Stacked => amount is .Some(x) && x > 0.0, .Race => amount is .Some(_), _ => true }
+}
+priv fn facts_part(facts: RowFacts, key: str) -> Option<view PartFact> from { facts } { for i in 0..facts.parts.len() { if facts.parts[i].key == key { return .Some(facts.parts[i]) } }; .None }
+/// The largest part, the first of several.
+priv fn facts_leading_part(facts: RowFacts) -> Option<str> {
+    if !facts_splits(facts) { return .None }
+    let best: Option<(u64, f64)> = .None
+    for i in 0..facts.parts.len() {
+        let part = facts.parts[i]
+        let size: Option<f64> = if part.share is .Some(share) { share.fraction() } else { part.count.amount() }
+        if size is .Some(own) { if own > 0.0 && !(best is .Some(held) && !(game.number.total_cmp(own, held.1) is .Greater)) { best = .Some((i, own)) } }
+    }
+    if best is .Some(held) { .Some(facts.parts[held.0].key.clone()) } else { .None }
+}
+
+priv fn part_spoken(part: PartFact) -> str {
+    let counted = part.count.spoken()
+    if part.share is .Some(share) { if share.share.figure() is .Some(_) && part.count.figure.figure() is .Some(_) { return "$counted (${share.text.spoken})" } }
+    counted
+}
+/// All of the row for a screen reader.
+priv fn facts_speech(facts: RowFacts) -> str needs { value.missing.Met } {
+    let said: Vec<str> = []
+    match facts.form {
+        .Race => {
+            if facts.figure is .Some(own) { said.push(own.text.spoken.clone()) }
+            if facts.target is .Some(own) { said.push(own.spoken()) }
+            if facts.lack is .Some(own) { said.push(own.spoken()) }
+            for part in facts.parts { said.push(part_spoken(part)) }
+        }
+        .Shares | .Stacked => {
+            if facts.figure is .Some(own) { said.push(own.spoken()) }
+            for part in facts.parts { said.push(part_spoken(part)) }
+        }
+        .Paired | .StackedPair => {
+            if facts.left is .Some(own) { said.push(own.spoken()) }
+            if facts.right is .Some(own) { said.push(own.spoken()) }
+            facts.push_ratio(mut said)
+        }
+        .Split => {
+            if facts.figure is .Some(own) { said.push(own.text.spoken.clone()) }
+            if facts.theirs is .Some(own) { said.push("${widget.family.name_text(own.0).spoken}: ${own.1.text.spoken}") }
+        }
+        .Net => {
+            if facts.figure is .Some(own) { said.push(own.text.spoken.clone()) }
+            if facts.caption is .Some(own) { said.push(words_text(own).spoken.clone()) }
+            if facts.inflow is .Some(own) { said.push(own.spoken()) }
+            if facts.outflow is .Some(own) { said.push(own.spoken()) }
+        }
+    }
+    if readout_is_there(facts.readout) { said.push(std.text.join([text.spoken.clone() for text in facts.readout.texts()], " ")) }
+    std.text.join(said, ", ")
+}
+priv fn RowFacts.push_ratio(facts: RowFacts, mut said: Vec<str>) {
+    let .Some(ratio) = facts.ratio else { return }
+    let text = ratio.0.text(ratio.1)
+    if !text.is_empty() { said.push("${facts.ratio_label()} $text") }
+}
+priv fn RowFacts.ratio_label(facts: RowFacts) -> str { if facts.left is .Some(left) && facts.right is .Some(right) { ratio_name(left.label, right.label) } else { "" } }
+/// What the row shows in figures, as a screen reader hears it first.
+priv fn facts_printed(facts: RowFacts, has_readout: bool) -> str needs { value.missing.Met } {
+    let out: Vec<str> = []
+    match facts.form {
+        .Race => {
+            let read: Option<str> = if has_readout { readout_printed(facts.readout) } else { .None }
+            if read is .Some(own) { out.push(own) } else if facts.figure is .Some(own) { out.push(own.text.drawn.clone()) }
+        }
+        .Shares | .Stacked => {
+            if facts.figure is .Some(whole) {
+                if whole.text.look.is_missing() || facts.withheld is .Some(_) || facts.unsplit is .Some(_) { out.push(whole.text.drawn.clone()) } else {
+                    for part in facts.parts { if part.count.amount() is .Some(x) && part.share is .Some(share) { if x > 0.0 { out.push("${part.count.label} ${share.text.drawn}") } } }
+                }
+            }
+        }
+        .Paired | .StackedPair => {
+            if facts.left is .Some(own) { out.push("${own.label} ${own.text.drawn}") }
+            if facts.right is .Some(own) { out.push("${own.label} ${own.text.drawn}") }
+            facts.push_ratio(mut out)
+        }
+        .Split => {
+            if facts.figure is .Some(own) { out.push(own.text.drawn.clone()) }
+            if facts.theirs is .Some(own) { out.push("${widget.family.name_text(own.0).drawn}: ${own.1.text.drawn}") }
+        }
+        .Net => if facts.figure is .Some(own) { out.push(own.text.drawn.clone()) }
+    }
+    std.text.join(out, ", ")
+}
+/// The same for the hover card, which leaves out what stands there already.
+priv fn facts_printed_facts(facts: RowFacts, has_readout: bool) -> widget.core.Seen needs { value.missing.Met } {
+    let seen = widget.core.Seen.new()
+    let .Some(own) = facts.figure else { return seen }
+    match facts.form {
+        .Race => {
+            let read: Option<str> = if has_readout { readout_printed(facts.readout) } else { .None }
+            if read is .Some(text) { seen.shows(fact_of(READOUT), text) } else { seen.shows(fact_of(VALUE), own.text.drawn) }
+        }
+        .Shares | .Stacked => {
+            if own.text.look.is_missing() || facts.withheld is .Some(_) || facts.unsplit is .Some(_) { seen.shows(fact_of(WHOLE), own.text.drawn) } else {
+                for part in facts.parts { if part.count.amount() is .Some(x) && part.share is .Some(share) { if x > 0.0 { seen.shows(fact_of_part(SHARE, part.key), share.text.drawn) } } }
+            }
+        }
+        .Net => seen.shows(fact_of(VALUE), own.text.drawn)
+        _ => {}
+    }
+    seen
+}
+
+/// What a row of the hover card is about: the whole row, one part or one side of it.
+priv enum About { Row, Part(str), Side(Side) }
+priv struct AboutRow { about: About, row: widget.core.TipRow }
+priv fn tip_of(fact: widget.family.Fact, field: str) -> widget.core.TipRow { widget.core.TipRow { of: .Some(fact_of(field)), ..widget.core.TipRow.of(fact.label, fact.text) } }
+priv fn about_row(fact: widget.family.Fact, field: str) -> AboutRow { AboutRow { about: .Row, row: tip_of(fact, field) } }
+priv fn is_plain(look: value.format.Look) -> bool { look is .Figure | .Zero }
+priv fn push_part(mut rows: Vec<AboutRow>, part: PartFact) {
+    let count = widget.core.TipRow { of: .Some(fact_of_part(PART_FACT, part.key)), ..widget.core.TipRow.of(part.count.label, part.count.text) }
+    let .Some(share) = part.share else { rows.push(AboutRow { about: .Part(part.key.clone()), row: count }); return }
+    let text = part.count.text
+    if is_plain(text.look) && is_plain(share.text.look) {
+        if part.count.format.is_percent() { count = widget.core.TipRow { label: part.count.label.clone(), tip: .Figure(share.text.unabbreviated.clone()), of: .Some(fact_of_part(SHARE, part.key)) } } else {
+            count = widget.core.TipRow { label: part.count.label.clone(), tip: .Figure(text.unabbreviated.clone()), of: .Some(fact_of_part(PART_FACT, part.key)), aside: .Some((fact_of_part(SHARE, part.key), share.text.unabbreviated.clone())) }
+        }
+        rows.push(AboutRow { about: .Part(part.key.clone()), row: count })
+        return
+    }
+    rows.push(AboutRow { about: .Part(part.key.clone()), row: count })
+    rows.push(AboutRow { about: .Part(part.key.clone()), row: widget.core.TipRow { of: .Some(fact_of_part(SHARE, part.key)), ..widget.core.TipRow.of("${part.count.label} share", share.text) } })
+}
+/// The rows of the hover card. `opponent`: that of the other side.
+priv fn facts_tip_rows(facts: RowFacts, opponent: bool, readout_label: str, balance: bool) -> Vec<AboutRow> needs { value.missing.Met } {
+    let rows: Vec<AboutRow> = []
+    if facts.rank is .Some(rank) { rows.push(AboutRow { about: .Row, row: widget.core.TipRow { label: "Rank", tip: .Figure(rank_text(rank)), of: .Some(fact_of(RANK)) } }) }
+    match facts.form {
+        .Race => {
+            if facts.figure is .Some(own) { rows.push(about_row(own, VALUE)) }
+            if facts.target is .Some(own) { rows.push(about_row(own, "target")) }
+            if facts.lack is .Some(own) { rows.push(AboutRow { about: .Row, row: widget.core.TipRow { tone: .Negative, ..tip_of(own, "shortfall") } }) }
+            for part in facts.parts { if !(part.count.text.look is .Zero) { push_part(mut rows, part) } }
+        }
+        .Shares | .Stacked => {
+            if facts.figure is .Some(own) { rows.push(about_row(own, WHOLE)) }
+            let held: Vec<u64> = []
+            let sizes: Vec<f64> = []
+            for i in 0..facts.parts.len() {
+                let part = facts.parts[i]
+                sizes.push(part.count.amount() ?? -std.f64.INFINITY)
+                let has_reason = part.share is .Some(share) && share.share.reason() is .Some(_)
+                if !(part.count.text.look is .Zero) || has_reason { held.push(i) }
+            }
+            held.sort_by({ a, b => game.number.total_cmp(sizes[b], sizes[a]) })
+            for i in held { push_part(mut rows, facts.parts[i]) }
+        }
+        .Paired | .StackedPair => {
+            if facts.left is .Some(own) { rows.push(AboutRow { about: .Side(.Left), row: tip_of(own, LEFT) }) }
+            if facts.right is .Some(own) { rows.push(AboutRow { about: .Side(.Right), row: tip_of(own, RIGHT) }) }
+            if facts.ratio is .Some(ratio) {
+                let tip: widget.core.TipValue = match ratio.0 { .Is(_) | .AtLeast { .. } => .Figure(ratio.0.text(ratio.1)), .Undivided => .NotApplicable, .Unknown(_) => .NotRecorded }
+                rows.push(AboutRow { about: .Row, row: widget.core.TipRow { label: facts.ratio_label(), tip, of: .Some(fact_of(RATIO_FACT)) } })
+            }
+        }
+        .Split => if opponent && facts.theirs is .Some(own) { rows.push(about_row(own.1, "theirs")) } else if facts.figure is .Some(own) { rows.push(about_row(own, "ours")) }
+        .Net => {
+            if facts.figure is .Some(own) { rows.push(AboutRow { about: .Row, row: widget.core.TipRow { tone: if balance { widget.core.Tone.balance(own.figure) } else { .Default }, ..tip_of(own, VALUE) } }) }
+            if facts.caption is .Some(own) { rows.push(AboutRow { about: .Row, row: widget.core.TipRow { of: .Some(fact_of("caption")), ..words_row("Caption", own) } }) }
+            if facts.inflow is .Some(own) { rows.push(about_row(own, "inflow")) }
+            if facts.outflow is .Some(own) { rows.push(about_row(own, "outflow")) }
+        }
+    }
+    // With a note the readout only repeats the figures.
+    if !(facts.form is .Race && facts.readout.note is .Some(_)) { if facts.readout.tip() is .Some(tip) { rows.push(AboutRow { about: .Row, row: widget.core.TipRow { label: readout_label.clone(), tip, of: .Some(fact_of(READOUT)) } }) } }
+    rows
+}
+/// What else the view says of the row.
+priv fn fact_rows(row: BarRow, balance: bool) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let out: Vec<widget.core.TipRow> = []
+    for own in row.facts {
+        match own.fact {
+            .Words(words) => out.push(words_row(own.label, words))
+            .Figure { figure, format } => out.push(widget.core.TipRow { tone: if balance { widget.core.Tone.balance(figure) } else { .Default }, ..widget.core.TipRow.of(own.label, value.format.printed(figure, format)) })
+        }
+    }
+    out
+}
