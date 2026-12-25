@@ -1,0 +1,92 @@
+/// The graphics library's translator puts each constant block into a struct of its own, takes one pointer to what is in it where the
+/// stage begins, and reads everything through that. With pointers that go all the way from the block an NVIDIA card gave other last
+/// bits (45 of 55 pixels of a unit's shadow), so the blocks and buffers here are read in the same way.
+/// A buffer moves into the storage class of its own for that: the library, which reads this again for Direct3D 12, takes a pointer to a
+/// list without an end nowhere else.
+namespace shade
+
+priv const STORAGE: str = "SPV_KHR_storage_buffer_storage_class"
+
+/// One pointer to what a block or a buffer holds.
+@derive(Copy)
+priv struct Held {
+    block: u32
+    pointer: u32
+    /// A buffer is a struct around a list already, so every way into it begins with that step.
+    is_buffer: bool
+}
+
+fn Spirv.through_one_pointer(move spirv: Spirv) -> Spirv fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let held: Vec<Held> = []
+    let zero = edit.whole(0)
+    for global in edit.from.globals().to_vec() {
+        if global.storage != IN_UNIFORM || edit.from.made_by(global.ty) != TYPE_STRUCT { continue }
+        let is_buffer = edit.from.decorated(global.ty, IS_BUFFER_BLOCK) is .Some(_)
+        if is_buffer { edit.put_into_storage(global) } else { edit.put_into_struct(global) }
+        let pointer = if is_buffer { edit.pointer(IN_BUFFER, edit.from.part(global.ty, 0)) } else { edit.pointer(IN_UNIFORM, global.ty) }
+        held.push(Held { block: global.id, pointer: edit.make(CHAIN, pointer, [global.id, zero]), is_buffer })
+    }
+    edit.first = edit.take()
+    // Pointers into buffers.
+    let moved: Vec<u32> = []
+    for i in 0..edit.from.count() {
+        let opcode = edit.from.opcode(i)
+        if opcode != CHAIN && opcode != CHAIN_IN_BOUNDS && opcode != LOAD && opcode != COPY { continue }
+        let words = edit.from.at(i).to_vec()
+        let found = std.slice.find_index(held, { own => own.block == words[3] })
+        if opcode != LOAD && (moved.contains(words[3]) || found is .Some(at) && held[at].is_buffer) {
+            words[1] = edit.pointer(IN_BUFFER, edit.from.pointee(words[1]))
+            moved.push(words[2])
+        }
+        let .Some(at) = found else {
+            if moved.contains(words[2]) { edit.changed.insert(i, words) }
+            continue
+        }
+        let own = held[at]
+        if own.is_buffer && (opcode == LOAD || words.len() < 6 || edit.from.whole(words[4]) != .Some(0)) { fail ShaderFault { why: "a buffer is read in another way than row by row" } }
+        let operands = [words[1], words[2], own.pointer].to_vec()
+        let steps: u64 = if own.is_buffer { 5 } else { 4 }
+        for word in words.view_of()[steps..] { operands.push(word) }
+        put(mut edit.code, opcode, operands)
+        edit.keep(i)
+    }
+    edit.finish()?
+}
+
+/// The buffer moves into the storage class for buffers, where a block says that it is one. The pointer's type changes in its place,
+/// because the library refuses the old one even where nothing uses it.
+priv fn Edit.put_into_storage(mut edit: Edit, buffer: Global) {
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i)
+        let opcode = words[0] & 0xffff
+        let other: Vec<u32> = []
+        if opcode == DECORATE && words[1] == buffer.ty && words[2] == IS_BUFFER_BLOCK { put(mut other, DECORATE, [buffer.ty, IS_BLOCK]) }
+        else if opcode == TYPE_POINTER && words[2] == IN_UNIFORM && words[3] == buffer.ty { put(mut other, TYPE_POINTER, [words[1], IN_BUFFER, buffer.ty]) }
+        else if opcode == VARIABLE && words[2] == buffer.id { put(mut other, VARIABLE, [words[1], buffer.id, IN_BUFFER]) }
+        else { continue }
+        edit.changed.insert(i, other)
+    }
+    if !edit.extensions.contains(STORAGE) { edit.extensions.push(STORAGE.clone()) }
+}
+
+/// The block becomes a struct with the program's own struct as its only member. The variable stands behind the new types.
+priv fn Edit.put_into_struct(mut edit: Edit, block: Global) {
+    let outer = edit.declare([TYPE_STRUCT, block.ty])
+    if edit.from.decorated(block.ty, IS_BLOCK) is .Some(_) {
+        for i in 0..edit.from.count() {
+            if edit.from.opcode(i) == FUNCTION { break }
+            if edit.from.opcode(i) != DECORATE { continue }
+            let words = edit.from.at(i).to_vec()
+            if words[1] == block.ty && words[2] == IS_BLOCK && !edit.changed.contains(i) {
+                let decorations: Vec<u32> = []
+                put(mut decorations, DECORATE, [outer, IS_BLOCK])
+                put(mut decorations, MEMBER_DECORATE, [outer, 0, OFFSET, 0])
+                edit.changed.insert(i, decorations)
+            }
+        }
+    }
+    let pointer = edit.pointer(IN_UNIFORM, outer)
+    if edit.from.maker(block.id) is .Some(i) { edit.changed.insert(i, []) }
+    put(mut edit.declared, VARIABLE, [pointer, block.id, IN_UNIFORM])
+}

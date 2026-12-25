@@ -1,0 +1,123 @@
+/// The host of the game's windows that stand by themselves over a page: events, organisations, designers, the simulated battle. It lays them out
+/// from the game's interface files, takes what their code writes into them, says where the pointer hits what, and puts them on the card. What
+/// stands in a window is written by its own folder. Unit N1 writes the host.
+///
+/// The windows that open over the map have movements that run and answer the pointer in the same picture. They stand in another one:
+/// `map.windows.land_combat.host` (M19).
+///
+/// From a window's code to the screen:
+///
+///     let given = host.given(texts, .None, view_.scale)       // views, Copy
+///     form.begin(given, "default_info_popup_window", view_)    // for a new hour, and whenever it may show something else
+///     form.text(given, "title", "Event")
+///     form.lay(given)                                          // behind it the rows, which need to know where
+///     match form.finish(given)? {
+///         .Same => ()                                          // what is on the card is right
+///         .New => panel.show(form, given.pictures.art)?
+///         .Waits => ask(form.take_wanted())                    // the old picture stays; `host.read` beside the pictures, `host.arrive` between two, then once more
+///     }
+///
+/// Only `Host.open` and `Host.read` read files. All else works with what is in memory and borrows the host to read, so several windows can be
+/// filled side by side.
+///
+/// Costs in these files: cycles are what M11 and M12 measured for windows and sprites (parity/M11.toml, M12.toml; 4,500 are a microsecond), carried
+/// over to what the host asks of them. A budget is what a body has to keep to. Nothing of the host itself is measured yet.
+namespace map.windows.host
+
+/// The interface for which windows that stand by themselves are laid out, however large the app's window is.
+pub const VIEWPORT: [i32; 2] = [2752, 1152]
+
+/// Why a window is not shown, in words for a person.
+@derive(Eq)
+pub enum Unshown {
+    /// The recording or the game's files lack it, or this app doesn't read it.
+    Refused(str)
+    /// Something went wrong that should not.
+    Failed(str)
+}
+pub fn Unshown.why(own: Unshown) -> str { sys.missing() }
+/// The refusal of a window that the interface files don't declare.
+pub fn no_window(name: str) -> Unshown { sys.missing() }
+/// What a row names behind its prefix, `17` of `mio:17`. `what` is for the refusal: That row names no `what`.
+pub fn subject_of(subject: str, prefix: str, what: str) -> str fails { Unshown } { sys.missing() }
+/// How the game spells a token at the hour, out of `LexicalTokens` of the frame. None for 0 and for one that no row spells. A search.
+pub fn word_of(frame: record.derive.Frame, token: u32) -> Option<str> { sys.missing() }
+
+/// What the windows of one campaign are made of: the interface files at the size `VIEWPORT`, their pictures, letters and shaders on the card,
+/// and the game's tooltip. One for all windows of a campaign that stand by themselves. The map has its own, with other files (`Basis.interface`).
+pub linear struct Host {
+    pub interface: map.gui.files.Interface
+    pub art: map.gui.sprites.Art
+    /// How the game's rules place and time a tooltip. Without them it comes at once and keeps no distance from the edges.
+    pub rules: Result<map.gui.sprites.TooltipDefines, str>
+    tip: Result<map.gui.files.Window, str>
+    stills: Vec<HeldStill>
+    /// What a person should hear about the files. It belongs to every window.
+    pub warnings: Vec<str>
+}
+priv struct HeldStill { digest: [u8; 32], still: Still }
+
+/// From which files. `layers` are the recording's, with the visual mods that are chosen.
+@derive(Copy)
+pub struct HostGiven {
+    pub layers: content.layers.Layers
+    pub texts: view content.texts.localisation.Localisation
+    pub defines: view content.defines_values.Defines
+    pub decode: content.image.Decode
+    /// The recorded game's language, without `l_`.
+    pub language: view str
+    /// Of the recording's map, which some shaders ask for.
+    pub map_size: [u32; 2]
+    pub shaders: view shade.Store
+}
+
+/// Reads the interface files and what every window needs. The uploads have to be sent before the first window is drawn.
+/// Never in a frame: M11 measured 0.8 to 1.1 s of all threads for the files alone, until blood/content keeps them.
+pub fn Host.open(given: HostGiven, card: wgpu.Card, mut uploads: map.base.Uploads) -> Host needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn Host.close(move host: Host) needs { wgpu.Gpu } {
+    let Host { .. } = move host
+    sys.missing()
+}
+/// Bytes on the card. Rust keeps up to 128 MiB of windows that nobody looks at; whoever owns the host closes it with the last window when it is
+/// above that, and opens it again with the next one.
+pub fn Host.bytes(host: Host) -> u64 { sys.missing() }
+
+/// What windows are laid out and drawn with. `flags` are those that a window names itself (`Host.name_flags`), `scale` how many pixels of the
+/// screen one of the interface has. Costs nothing.
+pub fn Host.given(host: Host, texts: content.texts.localisation.Localisation, flags: Option<view NamedFlags>, scale: f32) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { host, texts, flags } { sys.missing() }
+
+/// Pictures, letters and shaders that windows asked for, for `Host.arrive`.
+pub linear struct HostArrival { read: map.gui.sprites.Delivery, uploads: map.base.Uploads }
+/// Reads what forms are waiting for. On any thread, one at a time; it borrows the host only to read, so pictures go on meanwhile. Milliseconds.
+pub fn Host.read(host: Host, given: HostGiven, card: wgpu.Card, move wanted: map.gui.sprites.Wanted) -> HostArrival needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+/// Puts it among what is shown, between two pictures. Every form that waits is filled once more afterwards.
+pub fn Host.arrive(mut host: Host, move arrival: HostArrival, mut card: wgpu.Card) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    arrival.discard()
+    sys.missing()
+}
+pub fn HostArrival.discard(move arrival: HostArrival) needs { wgpu.Gpu } {
+    let HostArrival { uploads, .. } = move arrival
+    uploads.discard()
+}
+
+/// A picture that the app brings along and no file of the interface names: a portrait, a flag with its frame, a drawn model.
+@derive(Copy, Eq)
+pub struct Still { pub picture: map.gui.files.PictureId, pub size: [u32; 2] }
+/// Puts one on the card, between two pictures. An equal picture is the same `Still` and stays where it is, so ask once and keep the answer:
+///
+///     let portrait = host.hold(card, mut uploads, content.image.Texture.from_rgba(image))?
+///     form.picture(form.rect("header_container/leader_attacker"), portrait)
+///
+/// Not in every frame: each call goes through all texels to compare them.
+pub fn Host.hold(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> Still needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+/// Lets all of them go but these.
+pub fn Host.keep_only(mut host: Host, shown: [Still]) needs { wgpu.Gpu } { sys.missing() }
+
+/// Flags that texts name by a key and that the window brings along itself, because no hour of a recording has their countries.
+pub struct NamedFlags { flags: map.gui.sprites.Flags, countries: map.gui.sprites.CountryFlags }
+/// Each with the key that texts name it by, 10 by 7 pixels large. Once for a set of countries, between two pictures.
+///
+///     let flags = host.name_flags(card, mut uploads, [("GER", small_flag)])?
+///     let given = host.given(texts, .Some(flags), scale)      // now a text and a tooltip may name GER's flag
+pub fn Host.name_flags(mut host: Host, card: wgpu.Card, mut uploads: map.base.Uploads, named: [(str, content.image.Rgba)]) -> NamedFlags needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+pub fn NamedFlags.release(flags: NamedFlags, mut host: Host) needs { wgpu.Gpu } { sys.missing() }

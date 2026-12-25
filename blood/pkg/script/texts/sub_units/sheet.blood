@@ -1,0 +1,208 @@
+/// What the content says of each kind of battalion, company, ship and wing, as the unit windows and the models on the map need it.
+namespace script.texts.sub_units
+
+/// A field that could not be read, and why.
+@derive(Eq)
+pub struct Refusal { pub field: str, pub why: str }
+/// What a support company gives the battalions of a category.
+@derive(Eq, Default)
+pub struct Grant { pub category: str, pub add: bool, pub words: Vec<(str, str)> }
+@derive(Eq, Default)
+pub struct Sheet {
+    /// Every other field with its value, in small letters.
+    pub words: Vec<(str, str)>
+    pub combat_width: i64
+    pub manpower: i32
+    pub training_time: i32
+    pub group: Option<str>
+    pub categories: Vec<str>
+    pub essential: Vec<str>
+    pub battalion_groups: Vec<str>
+    pub grants: Vec<Grant>
+    pub transport: Option<str>
+    pub own_fuel_consumption: Option<i64>
+    pub deployment_cost: i64
+    /// By kind of terrain.
+    pub adjusters: Vec<(str, content.script.terrain.TerrainAdjuster)>
+    pub refused: Vec<Refusal>
+}
+pub fn Sheet.adjuster(sheet: Sheet, name: str) -> content.script.terrain.TerrainAdjuster {
+    for own in sheet.adjusters { if std.text.eq_ignore_ascii_case(own.0, name) { return own.1 } }
+    content.script.terrain.TerrainAdjuster.default()
+}
+priv fn Sheet.refuse(mut sheet: Sheet, field: str, move why: str) { sheet.refused.push(Refusal { field: field.clone(), why }) }
+
+@derive(Eq)
+pub struct SubUnit {
+    pub key: str
+    pub sprite: str
+    pub category: u64
+    pub model_priority: Option<i32>
+    pub can_be_parachuted: Result<bool, str>
+    pub sheet: Sheet
+    /// The equipment it needs, by archetype.
+    pub requirements: Vec<(str, i64)>
+}
+
+/// Fields that a second definition of the same unit leaves as they were, unless it names them.
+priv const KEPT_WORDS: [str; 6] = ["affects_speed", "can_exfiltrate_from_coast", "hit_profile_mult", "critical_part_damage_chance_mult", "abbreviation", "own_equipment_fuel_consumption_mult"]
+priv const KEPT_LISTS: [str; 7] = ["categories", "essential", "battalion_mult", "same_support_type", "critical_parts", "required_dlc", "allowed_battalion_groups"]
+priv fn is_one_of(names: [str], field: str) -> bool {
+    for name in names { if std.text.eq_ignore_ascii_case(field, name) { return true } }
+    false
+}
+priv fn is_kept(field: str) -> bool { is_one_of(KEPT_WORDS, field) || is_one_of(KEPT_LISTS, field) }
+
+priv fn invalid(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
+priv fn scalar(value: content.parser.Value) -> str fails { content.Failure } { value.scalar_str() ?? { fail invalid("model content field is not a UTF8 scalar") } }
+priv fn yes(value: content.parser.Value) -> Result<bool, str> {
+    let said = value.scalar_str()
+    if said is .Some(word) {
+        if word == "yes" { return .Ok(true) }
+        if word == "no" { return .Ok(false) }
+        return .Err("a flag is Some(${game.text.quoted(word)}), not yes or no")
+    }
+    .Err("a flag is None, not yes or no")
+}
+priv fn Sheet.fixed5(mut sheet: Sheet, key: str, field: str, value: content.parser.Value) -> i64 {
+    if value.scalar_str() is .Some(text) { if (try content.parser.authored_fixed5(text)) is .Ok(number) { return number } }
+    sheet.refuse(field, "sub-unit $key: $field is not a number")
+    0
+}
+priv fn Sheet.whole(mut sheet: Sheet, key: str, field: str, value: content.parser.Value) -> i32 {
+    if value.scalar_str() is .Some(text) {
+        let read: Option<i32> = try std.num.parse_i32(text)
+        if read is .Some(number) { return number }
+    }
+    sheet.refuse(field, "sub-unit $key: $field is not a whole number")
+    0
+}
+/// The words of a list, each once.
+priv fn Sheet.list(mut sheet: Sheet, key: str, field: str, value: content.parser.Value, before: [str]) -> Vec<str> {
+    let names: Vec<str> = [name.clone() for name in before]
+    let .Some(items) = value.items() else {
+        sheet.refuse(field, "sub-unit $key: $field is not a list")
+        return names
+    }
+    for item in items {
+        if item.value_keyword() is .None { continue }
+        let .Some(name) = item.value.scalar_str() else {
+            sheet.refuse(field, "sub-unit $key: a $field entry is not UTF-8")
+            continue
+        }
+        if !is_one_of(names, name) { names.push(name) }
+    }
+    names
+}
+priv fn Sheet.grant(mut sheet: Sheet, key: str, value: content.parser.Value) {
+    let field = "battalion_mult"
+    let .Some(items) = value.items() else { return sheet.refuse(field, "sub-unit $key: battalion_mult is not a block") }
+    let grant = Grant.default()
+    for item in items {
+        let .Some(keyword) = item.keyword() else {
+            sheet.refuse(field, "sub-unit $key: battalion_mult has a field that is no keyword")
+            continue
+        }
+        let word = std.text.from_utf8_lossy(content.parser.lower(keyword))
+        let said = item.value.scalar_str()
+        match word {
+            "category" => if said is .Some(category) { grant.category = category.clone() } else { sheet.refuse(field, "sub-unit $key: battalion_mult category is not a name") }
+            "add" => match yes(item.value) { .Ok(add) => { grant.add = add }, .Err(why) => sheet.refuse(field, "sub-unit $key: battalion_mult $why") }
+            _ => if said is .Some(own) { grant.words.push((word, own)) } else { sheet.refuse(field, "sub-unit $key: battalion_mult field $word is not a scalar") }
+        }
+    }
+    if grant.category.is_empty() { return sheet.refuse(field, "sub-unit $key: battalion_mult names no category") }
+    sheet.grants.push(grant)
+}
+/// A block is about a kind of terrain if it changes attack, defence or movement.
+priv fn Sheet.terrain(mut sheet: Sheet, key: str, name: str, items: [content.parser.Item]) {
+    let adjusts = false
+    for item in items { if changed_by(item) is .Some(_) { adjusts = true } }
+    if !adjusts { return }
+    let place = sheet.adjusters.len()
+    for at in 0..sheet.adjusters.len() { if std.text.eq_ignore_ascii_case(sheet.adjusters[at].0, name) && place == sheet.adjusters.len() { place = at } }
+    if place == sheet.adjusters.len() { sheet.adjusters.push((name.clone(), content.script.terrain.TerrainAdjuster.default())) }
+    for item in items {
+        let .Some(what) = changed_by(item) else { continue }
+        let number: Option<i64> = .None
+        if item.value.scalar_str() is .Some(text) { if (try content.parser.authored_fixed5(text)) is .Ok(own) { number = .Some(own) } }
+        let .Some(value) = number else {
+            sheet.refuse(name, "sub-unit $key: $name $what is not a number")
+            continue
+        }
+        match what { "attack" => { sheet.adjusters[place].1.attack = value }, "defence" => { sheet.adjusters[place].1.defence = value }, _ => { sheet.adjusters[place].1.movement = value } }
+    }
+}
+priv fn changed_by(item: content.parser.Item) -> Option<str> {
+    for name in ["attack", "defence", "movement"] { if item.keyword_is(name) { return .Some(name.clone()) } }
+    .None
+}
+
+/// Reads one definition. `before` is an earlier one of the same unit.
+fn SubUnit.read(key: str, before: Option<view SubUnit>, fields: [content.parser.Item]) -> SubUnit fails { content.Failure } {
+    let unit = SubUnit { key: key.clone(), sprite: "", category: 0, model_priority: .None, can_be_parachuted: .Ok(false), sheet: Sheet.default(), requirements: [] }
+    let old_words: Vec<(str, str)> = []
+    let old_refused: Vec<Refusal> = []
+    if before is .Some(old) {
+        unit.model_priority = old.model_priority
+        unit.sheet.categories = old.sheet.categories.clone()
+        unit.sheet.essential = old.sheet.essential.clone()
+        unit.sheet.battalion_groups = old.sheet.battalion_groups.clone()
+        unit.sheet.grants = old.sheet.grants.clone()
+        unit.sheet.transport = old.sheet.transport.clone()
+        unit.sheet.own_fuel_consumption = old.sheet.own_fuel_consumption
+        for own in old.sheet.words { if is_kept(own.0) { old_words.push(own.clone()) } }
+        for own in old.sheet.refused { if is_kept(own.field) { old_refused.push(own.clone()) } }
+    }
+    let assigned: Vec<str> = []
+    for field in fields {
+        let .Some(keyword) = field.keyword() else { continue }
+        let word = std.text.from_utf8_lossy(content.parser.lower(keyword))
+        match word {
+            "sprite" => { unit.sprite = scalar(field.value)? }
+            "division_3d_model_priority" => {
+                let text = scalar(field.value)?
+                unit.model_priority = .Some(std.num.parse_i32(text) catch { _ => fail invalid("model content field is not an i32") })
+            }
+            "type" | "group" => ()
+            "can_be_parachuted" => { unit.can_be_parachuted = match yes(field.value) { .Ok(own) => .Ok(own), .Err(why) => .Err("sub-unit $key: $why") } }
+            "combat_width" => { unit.sheet.combat_width = unit.sheet.fixed5(key, word, field.value) }
+            "deployment_cost" => { unit.sheet.deployment_cost = unit.sheet.fixed5(key, word, field.value) }
+            "manpower" => { unit.sheet.manpower = unit.sheet.whole(key, word, field.value) }
+            "training_time" => { unit.sheet.training_time = unit.sheet.whole(key, word, field.value) }
+            "transport" => { unit.sheet.transport = field.value.scalar_str() }
+            "own_equipment_fuel_consumption_mult" => {
+                assigned.push(word.clone())
+                let own = unit.sheet.fixed5(key, word, field.value)
+                unit.sheet.own_fuel_consumption = .Some(own)
+            }
+            "categories" => {
+                let known = unit.sheet.categories.clone()
+                unit.sheet.categories = unit.sheet.list(key, word, field.value, known)
+            }
+            "essential" => {
+                let known = unit.sheet.essential.clone()
+                unit.sheet.essential = unit.sheet.list(key, word, field.value, known)
+            }
+            "allowed_battalion_groups" => {
+                let known = unit.sheet.battalion_groups.clone()
+                unit.sheet.battalion_groups = unit.sheet.list(key, word, field.value, known)
+            }
+            "battalion_mult" => unit.sheet.grant(key, field.value)
+            "need" => for own in content.names.unit_leader.sub_unit_needs.entries(field.value)? { unit.requirements.push(own.clone()) }
+            _ => {
+                if field.value.scalar_str() is .Some(said) {
+                    if is_one_of(KEPT_WORDS, word) { assigned.push(word.clone()) }
+                    unit.sheet.words.push((word, said))
+                } else if field.value.items() is .Some(items) { unit.sheet.terrain(key, word, items) }
+            }
+        }
+    }
+    let words: Vec<(str, str)> = [own.clone() for own in old_words if !(is_one_of(KEPT_WORDS, own.0) && is_one_of(assigned, own.0))]
+    for own in unit.sheet.words { words.push(own.clone()) }
+    unit.sheet.words = words
+    let lost: Vec<Refusal> = [own.clone() for own in old_refused if !(is_one_of(KEPT_WORDS, own.field) && is_one_of(assigned, own.field))]
+    for own in unit.sheet.refused { lost.push(own.clone()) }
+    unit.sheet.refused = lost
+    unit
+}

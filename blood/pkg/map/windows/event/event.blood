@@ -1,0 +1,35 @@
+/// The window of an event of a country or of the news, with its picture, its text and its options. Unit N1 writes it.
+namespace map.windows.event
+
+@derive(Eq)
+pub struct Choice { pub text: Result<str, str>, pub is_chosen: bool }
+
+/// What an event says. Each `Err` is the reason that takes the place of the words. The fields are those of `facts.politics.EventShown`, which a row
+/// of the feed carries (`EventShown.of(subject)`); this package doesn't know that one.
+@derive(Eq)
+pub struct Shown {
+    pub is_news: bool
+    /// Whether the options that the player was offered were recorded, and not only the chosen one.
+    pub is_offered: bool
+    pub title: Result<str, str>
+    pub description: Result<str, str>
+    /// A sprite's name.
+    pub picture: Result<str, str>
+    /// The sprite for an event whose picture nobody has.
+    pub stand_in: str
+    /// Without any, the game's `OK` stands there and says why.
+    pub choices: Vec<Choice>
+    pub note: Option<str>
+    /// The countries that saw a piece of news, by name.
+    pub seen: Vec<str>
+}
+
+pub struct EventWindow { pub form: map.windows.host.Form }
+pub fn EventWindow.new() -> EventWindow { sys.missing() }
+/// Writes the event. The window is as high as its text and its options need.
+///
+///     let window = EventWindow.new()                                  // when it is opened
+///     match window.show(given, shown, view_)? { .New => panel.show(window.form, art)?, .Same => (), .Waits => ask(window.form.take_wanted()) }
+///
+/// An event never changes, so this is called again only for another scale or when pictures came. Budget: 0.2 ms the first time, 10 us later.
+pub fn EventWindow.show(mut window: EventWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C } fails { map.windows.host.Unshown } { sys.missing() }

@@ -1,0 +1,190 @@
+/// Which squares of land a camera sees, and how finely each is drawn. Nearer ones have a vertex for every pixel of the map, those
+/// farther away one for every second, fourth, eighth or sixteenth.
+namespace map.ground
+
+/// How many cells a square has along each side.
+pub const SIDE: u32 = 64
+
+/// Beyond these distances the land is drawn with steps of 2, 4, 8 and 16 pixels.
+priv const LOD_DISTANCES: [f32; 4] = [150.0f32, 350.0f32, 750.0f32, 1600.0f32]
+
+/// How far beyond the picture things on the ground are still looked for.
+pub const GROUND_MARGIN: f32 = 16.0f32
+
+pub const UNTILED_MAP: str = "the terrain needs the map's width and height in whole 64-pixel terrain blocks"
+
+/// A square of land.
+@derive(Copy, Eq)
+pub struct Square {
+    /// Its west and south end, in pixels of the map.
+    pub origin: [u32; 2]
+    /// The pixels from one vertex to the next.
+    pub step: u32
+    /// Which of `Seen.copies` it lies on.
+    pub copy: u32
+    /// Whether its neighbour to the south, north, west and east is drawn less finely, so that this edge follows that one: bits 0 to 3.
+    pub snap: u32
+}
+
+/// The squares of a camera, kept with the room that finding them takes.
+pub struct Cover {
+    pub squares: Vec<Square> = []
+    /// How finely each square of 64 pixels is drawn, as a power of two.
+    levels: Vec<u8> = []
+    across: Vec<f32> = []
+    along: Vec<f32> = []
+    /// The squared distances of squares of 1, 2, 4, 8 and 16 times that side.
+    nearest: [Vec<f32>; 5] = [[], [], [], [], []]
+}
+
+/// Whether the land can be cut into squares at all.
+pub fn is_tiled(map: [u32; 2]) -> bool { map[0] != 0 && map[1] != 0 && map[0] % SIDE == 0 && map[1] % SIDE == 0 }
+
+/// How far to the east the visible copies of the map lie, the map itself first.
+pub fn copies_in_view(camera: map.base.Camera, viewport: [u32; 2], mut out: Vec<f32>) needs { sys.maths.C } {
+    out.clear()
+    let width = camera.map.x()
+    let .Some(free) = camera.free() else {
+        out.push(0.0f32)
+        if camera.visible_ground(viewport, GROUND_MARGIN) is .Some(rect) {
+            if rect[0] < 0.0f32 { out.push(-width) }
+            if rect[2] > width { out.push(width) }
+        }
+        return
+    }
+    let planes = camera.frustum_planes(viewport)
+    let .Some(rect) = camera.reach(viewport, free.lens.far, [0.0f32, map.base.OBJECT_TOP]) else {
+        out.push(0.0f32)
+        return
+    }
+    let top = camera.map.y()
+    if map_in_view(planes, 0.0f32, width, top) { out.push(0.0f32) }
+    if width > 0.0f32 && rect[0].is_finite() && rect[2].is_finite() {
+        let first = (rect[0] / width).floor().to_i32()
+        let last = std.num.max((rect[2] / width).ceil().to_i32().saturating_sub(1), first)
+        let reach = std.num.max(first.unsigned_abs(), last.unsigned_abs()).to_i32()
+        for distance in 1..=reach {
+            for copy in [-distance, distance] {
+                let offset = copy.to_f32() * width
+                if first <= copy && copy <= last && map_in_view(planes, offset, width, top) { out.push(offset) }
+            }
+        }
+    }
+    if out.is_empty() { out.push(0.0f32) }
+}
+
+priv fn map_in_view(planes: [[f32; 4]; 6], offset: f32, width: f32, top: f32) -> bool { !outside_any(planes, [offset, 0.0f32, 0.0f32], [width + offset, map.base.OBJECT_TOP, top]) }
+
+/// Whether a box lies wholly beyond one of the sides.
+priv fn outside_any(planes: [[f32; 4]; 6], low: [f32; 3], high: [f32; 3]) -> bool {
+    for plane in planes {
+        let x = if plane[0] > 0.0f32 { high[0] } else { low[0] }
+        let y = if plane[1] > 0.0f32 { high[1] } else { low[1] }
+        let z = if plane[2] > 0.0f32 { high[2] } else { low[2] }
+        if plane[0] * x + plane[1] * y + plane[2] * z + plane[3] < 0.0f32 { return true }
+    }
+    false
+}
+
+/// How many of the steps fit a number of squares.
+priv fn steps_for(count: u64) -> u64 { if count % 16 == 0 { 4 } else if count % 8 == 0 { 3 } else if count % 4 == 0 { 2 } else { 1 } }
+
+priv fn nearest_square(low: f32, high: f32, eye: f32) -> f32 {
+    // As a fold from the largest number does it, which leaves a distance that is no number out.
+    std.f32.MAX.min((low - eye) * (low - eye)).min((high - eye) * (high - eye))
+}
+
+priv fn Cover.find_levels(mut cover: Cover, columns: u64, rows: u64, eye: [f32; 3], copies: [f32]) {
+    let side = SIDE.to_f32()
+    let high = map.base.TERRAIN_TOP - eye[1]
+    cover.across.clear()
+    for column in 0..columns {
+        let x = column.to_f32() * side
+        let best = std.f32.MAX
+        for offset in copies { best = best.min(nearest_square(x + offset, x + side + offset, eye[0])) }
+        cover.across.push(best)
+    }
+    cover.along.clear()
+    for row in 0..rows {
+        let z = row.to_f32() * side
+        cover.along.push(nearest_square(z, z + side, eye[2]))
+    }
+    let count = std.num.min(steps_for(columns), steps_for(rows))
+    cover.nearest[0].clear()
+    for row in 0..rows { for column in 0..columns { cover.nearest[0].push(cover.across[column] + cover.along[row] + high * high) } }
+    let (wide, tall) = (columns, rows)
+    for level in 1..=count {
+        let (next_wide, next_tall) = ((wide + 1) / 2, (tall + 1) / 2)
+        cover.nearest[level].clear()
+        for at in 0..next_wide * next_tall {
+            let (row, column) = (at / next_wide * 2, at % next_wide * 2)
+            let least = std.f32.MAX.min(cover.nearest[level - 1][row * wide + column])
+            if column + 1 < wide { least = least.min(cover.nearest[level - 1][row * wide + column + 1]) }
+            if row + 1 < tall {
+                least = least.min(cover.nearest[level - 1][(row + 1) * wide + column])
+                if column + 1 < wide { least = least.min(cover.nearest[level - 1][(row + 1) * wide + column + 1]) }
+            }
+            cover.nearest[level].push(least)
+        }
+        wide = next_wide
+        tall = next_tall
+    }
+    cover.levels.clear()
+    for row in 0..rows {
+        for column in 0..columns {
+            let found: u8 = 0
+            let level = count
+            while level > 0 {
+                let across = (columns + (1u64 << level) - 1) >> level
+                let distance = LOD_DISTANCES[level - 1]
+                if cover.nearest[level][(row >> level) * across + (column >> level)] > distance * distance {
+                    found = level.to_u8()
+                    break
+                }
+                level -= 1
+            }
+            cover.levels.push(found)
+        }
+    }
+}
+
+/// Finds the squares: those of each copy behind one another, the finest first, and of those the southern and western first.
+pub fn Cover.find(mut cover: Cover, seen: Seen) needs { sys.maths.C } {
+    cover.squares.clear()
+    let size: [u32; 2] = [seen.camera.map.width, seen.camera.map.height]
+    if !is_tiled(size) { return }
+    let (columns, rows) = ((size[0] / SIDE).to_u64(), (size[1] / SIDE).to_u64())
+    cover.find_levels(columns, rows, seen.camera.eye(), seen.copies)
+    let planes = seen.camera.frustum_planes(seen.size)
+    for copy in 0..seen.copies.len() {
+        let offset = seen.copies[copy]
+        for level in 0u64..5 {
+            let span = 1u64 << level
+            let (row, column) = (0u64, 0u64)
+            while row < rows {
+                column = 0
+                while column < columns {
+                    if cover.levels[row * columns + column].to_u64() == level { cover.look_at(row, column, level, copy, offset, columns, rows, size, planes) }
+                    column += span
+                }
+                row += span
+            }
+        }
+    }
+}
+
+priv fn Cover.look_at(mut cover: Cover, row: u64, column: u64, level: u64, copy: u64, offset: f32, columns: u64, rows: u64, size: [u32; 2], planes: [[f32; 4]; 6]) {
+    let span = 1u64 << level
+    let origin: [u32; 2] = [column.to_u32() * SIDE, row.to_u32() * SIDE]
+    let extent = SIDE * span.to_u32()
+    let low: [f32; 3] = [origin[0].to_f32() + offset, 0.0f32, origin[1].to_f32()]
+    let high: [f32; 3] = [std.num.min(origin[0] + extent, size[0]).to_f32() + offset, map.base.TERRAIN_TOP, std.num.min(origin[1] + extent, size[1]).to_f32()]
+    if outside_any(planes, low, high) { return }
+    let own = level.to_u8()
+    let snap: u32 = 0
+    if row >= span && cover.levels[(row - span) * columns + column] > own { snap |= 1 }
+    if row + span + 1 < rows && cover.levels[(row + span) * columns + column] > own { snap |= 2 }
+    if column >= span && cover.levels[row * columns + column - span] > own { snap |= 4 }
+    if column + span + 1 < columns && cover.levels[row * columns + column + span] > own { snap |= 8 }
+    cover.squares.push(Square { origin, step: span.to_u32(), copy: copy.to_u32(), snap })
+}

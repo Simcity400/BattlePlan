@@ -44,13 +44,16 @@ test "layers with other files have another digest, and the same files the same" 
         let root = folder.path().replace("\\", "/")
         installation(root)?
         let keys: Vec<[u8; 32]> = []
+        let facts: Vec<[u8; 32]> = []
         for text in ["ideas = { b = 1 }", "ideas = { b = 2 }", "ideas = { b = 1 }"] {
             put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", text)?
             let (mount, _) = gather(options_of(root))?
             keys.push(mount.layers().context_digest())
             keys.push(mount.layers().art_stack_key())
+            facts.push(mount.layers().facts_key() ?? [0u8; 32])
             let _ = mount.close()
         }
+        assert facts[0] != facts[1] && facts[0] == facts[2] && facts[0] != [0u8; 32]
         assert keys[0] != keys[2] && keys[1] != keys[3]
         assert keys[0] == keys[4] && keys[1] == keys[5]
         assert keys[0] != keys[1]
@@ -329,6 +332,8 @@ test "a scan that is asked to stop stops, and a pack that was written opens agai
         assert mount.notes.so_far().is_empty()
         assert (try mount.layers().read_uncovered("hoi4.exe")) is .Ok(_)
         assert !mount.notes.so_far().is_empty()
+        let key = mount.layers().facts_key()
+        assert key is .Some(_) && mount.layers().reads_installed()
         let _ = mount.close()
         let (identity, bytes) = recorded_in(root)?
         let length = bytes.len()
@@ -337,6 +342,8 @@ test "a scan that is asked to stop stops, and a pack that was written opens agai
         assert pack.layers[1].dlc_name == .Some("Two") && pack.layers[2].dlc_name == .Some("One")
         let recorded = mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" })?
         assert recorded.changed.len() == 0
+        // The same files have the same name, whoever reads them.
+        assert recorded.layers().facts_key() == key
         assert (try recorded.as_recorded()) is .Ok(_)
         let _ = recorded.close()
     }

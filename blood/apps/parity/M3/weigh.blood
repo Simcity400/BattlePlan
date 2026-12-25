@@ -1,0 +1,130 @@
+/// What the history of some columns takes. The counts are the same on every computer; the times say something only on a quiet one.
+namespace parity_m3
+
+fn weigh(path: str, columns: str, share: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let wanted = map.hour.Wanted.nothing()
+    for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let history = map.hour.History.fill(on, wanted, wanted, share)
+    let (filled, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let random = Random { state: 7 }
+    let times: Vec<u64> = []
+    let allocated: u64 = 0
+    for _ in 0..1_000 {
+        let run = random.below(on.runs.len())
+        let directory: view record.file.RunDirectory = on.runs[run].directory
+        let hour = directory.first + random.below((directory.through - directory.first).to_u64() + 1).to_i32()
+        let from = std.perf.now_ns()
+        let held = std.perf.heap_allocs()
+        shown.begin(map.hour.Moment { at: record.file.RunHour { run: directory.run, hour }, read_from: directory.first })
+        history.at(chosen, mut shown)
+        allocated += std.perf.heap_allocs() - held
+        times.push(std.perf.now_ns() - from)
+    }
+    times.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("${history.changes()} changes in ${history.memory()} bytes; ${history.unheld.len()} tables not held\n")
+    for part in history.weights() { out.push_str("$part\n") }
+    out.push_str("filled in ${(filled - begun) / 1_000} us on ${std.tasks.Tasks.width()} threads with ${work / 1_000_000} ms of processor time; an hour in ${times[500] / 1_000} us, 95th ${times[950] / 1_000} us, with $allocated allocations in 1,000 hours\n")
+    out
+}
+
+/// The ways to a table's numbers beside each other: a value by its row, with and without asking whether the row is there; all of them in
+/// one go, once the rows that are there are known, which is asked once a table; and the bare codes with their book, which is the least
+/// that anybody can do. Each round takes them in another order, and the ratios are those of the same round. All of them must come to
+/// the same sum.
+fn loops(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let wanted = map.hour.Wanted.nothing()
+    for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    let directory: view record.file.RunDirectory = on.runs[on.runs.len() - 1].directory
+    shown.begin(map.hour.Moment { at: record.file.RunHour { run: directory.run, hour: directory.through }, read_from: directory.first })
+    history.at(chosen, mut shown)
+    let look = shown.look(history)
+    let out = std.bytes.Bytes.new()
+    let cells: Vec<i64> = []
+    for table in wanted.tables {
+        let room: Vec<u32> = []
+        let known = look.table_of(table.table) catch { why => fail Failed { message: why.why } }
+        let asking: Vec<u64> = []
+        for _ in 0..rounds {
+            let from = std.perf.now_ns()
+            let _ = known.there(mut room).len()
+            asking.push(std.perf.now_ns() - from)
+        }
+        asking.sort()
+        out.push_str("${name_of(table.table)}: which of ${known.count} rows are there in ${rate(asking[rounds / 2], known.count)} nanoseconds a row\n")
+        let rows = known.there(mut room)
+        for field in table.fields {
+            let held = look.table_of(table.table) catch { why => fail Failed { message: why.why } }
+            let numbers = held.cells(record.file.Column { table: table.table, field }) catch { why => fail Failed { message: why.why } }
+            let .Some(coded) = numbers.coded() else { continue }
+            let times: Vec<Vec<u64>> = [[] for _ in 0..4]
+            let sums: Vec<i64> = [0, 0, 0, 0]
+            for round in 0..rounds {
+                for turn in 0..4u64 {
+                    let way = (round + turn) % 4
+                    let (from, sum) = (std.perf.now_ns(), 0i64)
+                    match way {
+                        0 => for row in 0..held.count { if held.holds(row) { sum = sum.wrapping_add(numbers.value(row) ?? 0) } }
+                        1 => for row in 0..held.count { sum = sum.wrapping_add(numbers.value(row) ?? 0) }
+                        2 => for number in numbers.of_rows(rows, 0, mut cells) { sum = sum.wrapping_add(number) }
+                        _ => for code in coded.codes { if coded.book.state(code.to_u64()) == .Value { sum = sum.wrapping_add(coded.book.number(code.to_u64())) } }
+                    }
+                    times[way].push(std.perf.now_ns() - from)
+                    sums[way] = sum
+                }
+            }
+            if sums[0] != sums[1] || sums[0] != sums[2] || sums[0] != sums[3] { fail Failed { message: "the ways to the numbers of ${label_of(record.file.Column { table: table.table, field })} do not agree" } }
+            let ratios: Vec<Vec<u64>> = [[] for _ in 0..4]
+            for round in 0..rounds { for way in 0..4u64 { ratios[way].push(100 * times[way][round] / std.num.max(times[3][round], 1)) } }
+            for way in 0..4u64 {
+                times[way].sort()
+                ratios[way].sort()
+            }
+            let middle = rounds / 2
+            out.push_str("${label_of(record.file.Column { table: table.table, field })}, ${held.count} rows, ${coded.book.len()} codes, nanoseconds for a row and percent of the bare codes: there and value ${rate(times[0][middle], held.count)} ${ratios[0][middle]}, value ${rate(times[1][middle], held.count)} ${ratios[1][middle]}, in one go ${rate(times[2][middle], held.count)} ${ratios[2][middle]}, codes ${rate(times[3][middle], held.count)}\n")
+        }
+    }
+    out
+}
+
+priv fn name_of(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "another table" } }
+
+priv fn rate(time: u64, rows: u64) -> str { std.text.fmt_f64_fixed(time.to_f64() / std.num.max(rows, 1).to_f64(), 2) }
+
+/// What it takes to look for news in a recording that has none.
+fn followed(path: str, columns: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let wanted = map.hour.Wanted.nothing()
+    for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
+    let out = std.bytes.Bytes.new()
+    for _ in 0..5 {
+        let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+        let news = history.follow(on)
+        let (read, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
+        let (epochs, keys, joints) = (news.epochs, news.keys, news.joints)
+        if !history.take(news) { fail Failed { message: "what is new does not fit" } }
+        out.push_str("$epochs epochs, $keys keys and $joints joints read in ${(read - begun) / 1_000} us with ${work / 1_000} us of processor time, taken in within ${(std.perf.now_ns() - read) / 1_000} us\n")
+    }
+    out
+}

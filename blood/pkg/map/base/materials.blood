@@ -1,0 +1,30 @@
+/// Which pieces of the game's models can be drawn, and what a kind of land means in a battle.
+namespace map.base
+
+/// The shader file of a piece that names none, and of what is drawn for one whose own shader is missing.
+pub const MESH_SHADERS: str = "gfx/FX/pdxmesh.lua"
+
+/// Whether a piece is meant to be seen at all.
+pub fn is_drawn(sub: content.map.mesh.SubMesh) -> bool { sub.material is .Some(material) && material.shader is .Some(shader) && shader != "Collision" }
+
+/// Whether the shader file `own` of the piece, or else `plain`, `MESH_SHADERS` itself, has what draws it.
+pub fn is_admitted(own: shade.Effect, plain: shade.Effect, material: content.map.mesh.Material, sub: content.map.mesh.SubMesh) -> bool {
+    let skinned = sub.skin is .Some(_)
+    let base = material.shader ?? ""
+    if base != "" && own.place("$base${if skinned { "Skinned" } else { "" }}") is .Some(_) { return true }
+    plain.place(if skinned { "PdxMeshColorSkinned" } else { "PdxMeshColor" }) is .Some(_)
+}
+
+/// How wide a battle is on each kind of land.
+@derive(Eq, Default)
+pub struct TerrainContent {
+    /// By province the kind of land that a battle there is fought on.
+    pub combat_terrain: std.BTreeMap<u32, str>
+    /// By kind of land the width, and what each further direction adds.
+    pub terrain_widths: Vec<(Vec<u8>, [i64; 2])>
+}
+
+pub fn TerrainContent.combat_widths(terrain: TerrainContent, name: str) -> Option<[i64; 2]> {
+    for (own, widths) in terrain.terrain_widths { if content.parser.lower(own) == content.parser.lower(std.bytes.of_str(name)) { return .Some(widths) } }
+    .None
+}

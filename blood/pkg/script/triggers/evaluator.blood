@@ -1,0 +1,246 @@
+/// Asks whether triggers hold. What changes on the way is kept here: temporary variables, the scopes of an event, what was missing.
+namespace script.triggers
+
+/// Where the temporary variables of a script come from.
+@derive(Copy, Eq)
+pub enum Temps {
+    Fresh
+    /// The thread keeps what its last script left, which is not recorded.
+    Stale
+    /// The caller had set some, which are not recorded.
+    Inherited
+}
+
+/// What an operand gives: a number, or a scope that a number stands for.
+@derive(Copy, Eq)
+pub enum Amount { Raw(i64), Object(Scope) }
+
+@derive(Eq)
+priv enum Course { Idle, Running, Diverged(Failure) }
+
+/// A tag alias that is being resolved. If the same one is asked again with nothing changed, the game never returns.
+@derive(Eq)
+struct AliasEntry { name: str, caller: Scopes, graph: Option<u64>, effects: u64 }
+
+pub struct Evaluator {
+    pub notes: Notes
+    /// Scripted triggers, aliases and roles that are being evaluated, by name.
+    names: Vec<Vec<u8>>
+    priv course: Course
+    aliases: Vec<AliasEntry>
+    priv temps: Temps
+    /// Temporary variables by their name in small letters.
+    values: Map<Vec<u8>, Result<Amount, Failure>>
+    /// The scopes that the seed of the random numbers comes from, until somebody asks for it: few scripts do.
+    seed: Option<Scopes>
+    checking: u64
+    uncertain: bool
+    priv callbacks: u64
+    /// The write to a temporary variable that is not reproduced; after it none is known.
+    priv written: Option<Failure>
+    priv effects: u64
+    graph: Option<EventScopes>
+    /// Tells graphs apart.
+    graph_id: u64
+    priv graphs: u64
+    describing: u64
+    /// The triggers of the blocks that are being evaluated.
+    units: Vec<Unit>
+    branches: Vec<Branch>
+}
+
+pub fn Evaluator.new() -> Evaluator {
+    Evaluator {
+        notes: Notes.new(), names: [], course: .Idle, aliases: [], temps: .Fresh, values: Map.new(), seed: .None, checking: 0, uncertain: false, callbacks: 0, written: .None, effects: 0
+        graph: .None, graph_id: 0, graphs: 0, describing: 0, units: [], branches: []
+    }
+}
+/// An evaluator whose temporary variables come from elsewhere.
+pub fn Evaluator.with_temps(temps: Temps) -> Evaluator { Evaluator { temps, ..Evaluator.new() } }
+
+/// The temporary variables at a moment.
+pub struct Session { priv values: Map<Vec<u8>, Result<Amount, Failure>>, priv seed: Option<Scopes>, priv written: Option<Failure>, priv active: bool, priv temps: Temps }
+pub fn Evaluator.session(e: Evaluator) -> Session { Session { values: e.values.clone(), seed: e.seed, written: e.written.clone(), active: e.describing > 0 || e.checking > 0, temps: e.temps_now() } }
+pub fn Evaluator.restore(mut e: Evaluator, session: Session) {
+    e.values = session.values.clone()
+    e.seed = session.seed
+    e.written = session.written.clone()
+}
+/// Goes on where another evaluator stood.
+pub fn Evaluator.resuming(session: Session) -> Evaluator {
+    let e = Evaluator.with_temps(session.temps)
+    e.restore(session)
+    e.describing = if session.active { 1 } else { 0 }
+    e
+}
+
+fn Evaluator.temps_now(e: Evaluator) -> Temps { if e.temps == .Inherited || (e.checking == 0 && e.describing == 0) { e.temps } else { .Fresh } }
+fn Evaluator.temp_writer(e: Evaluator) -> Option<Failure> { e.written.clone() }
+fn Evaluator.forget_writer(mut e: Evaluator) { e.written = .None }
+fn Evaluator.touch(mut e: Evaluator) { e.effects = e.effects.wrapping_add(1) }
+fn Evaluator.effects_so_far(e: Evaluator) -> u64 { e.effects }
+/// No temporary variable has a value any more.
+fn Evaluator.clear_temps(mut e: Evaluator) {
+    e.values.clear()
+    e.seed = .None
+}
+/// From here on no temporary variable is known.
+fn Evaluator.taint(mut e: Evaluator, move writer: Failure) {
+    e.touch()
+    e.clear_temps()
+    if e.written is .None { e.written = .Some(writer) }
+}
+fn Evaluator.in_callback(e: Evaluator) -> bool { e.callbacks > 0 }
+
+/// A temporary variable that a colour's script has set.
+pub fn Evaluator.temp_value(mut e: Evaluator, given: Given, name: [u8]) -> Option<Result<i64, Failure>> {
+    e.draw_seed(given)
+    if e.temp_writer() is .Some(writer) {
+        e.notes.reach(writer)
+        let message = "temp variable ${lossy(name)} is unknown after ${writer.message}"
+        return .Some(.Err(writer.told(message)))
+    }
+    if e.values.get_cloned(name.to_vec()) is .Some(held) {
+        return match held {
+            .Ok(.Raw(value)) => .Some(.Ok(value))
+            .Ok(.Object(_)) => .Some(.Err(e.notes.refuse("temp variable ${lossy(name)} holds a scope, not a number")))
+            .Err(why) => {
+                e.notes.reach(why)
+                .Some(.Err(why.clone()))
+            }
+        }
+    }
+    if e.temps == .Inherited { .Some(.Err(e.inherited())) } else { .None }
+}
+fn Evaluator.inherited(mut e: Evaluator) -> Failure { e.notes.refuse("force_update_map_mode caller temporary variables are not recorded") }
+
+/// An answer that nobody knows, for this reason.
+fn Evaluator.unknown(mut e: Evaluator, move failure: Failure) -> Eval {
+    e.notes.reach(failure)
+    Eval.unknown(failure)
+}
+fn Evaluator.refused(mut e: Evaluator, move why: str) -> Eval { Eval.unknown(e.notes.refuse(why)) }
+fn Evaluator.told(mut e: Evaluator, move result: Result<Eval, Failure>) -> Eval { match move result { .Ok(value) => value, .Err(failure) => e.unknown(failure) } }
+priv fn Evaluator.consume(mut e: Evaluator, value: Eval) { if value is .Unknown(reasons) { for reason in reasons { e.notes.reach(reason) } } }
+fn Evaluator.both(mut e: Evaluator, move a: Eval, move b: Eval) -> Eval {
+    e.consume(a)
+    a.and(b)
+}
+fn Evaluator.either(mut e: Evaluator, move a: Eval, move b: Eval) -> Eval {
+    e.consume(a)
+    a.or(b)
+}
+fn Evaluator.opposite(mut e: Evaluator, move value: Eval) -> Eval {
+    e.consume(value)
+    value.negate()
+}
+fn Evaluator.decide(mut e: Evaluator, move value: Eval) -> bool fails { Failure } {
+    e.consume(value)
+    value.decided()?
+}
+
+/// Goes into something that has a name. Says why not if it is being evaluated already.
+fn Evaluator.enter_name(mut e: Evaluator, move name: Vec<u8>) -> Option<str> {
+    if e.names.contains(name) { return .Some("${lossy(name)} is evaluated inside itself, and the game guards no depth") }
+    e.names.push(name)
+    .None
+}
+fn Evaluator.leave_name(mut e: Evaluator) { let _ = e.names.try_pop() }
+
+/// An evaluation that finds itself again never ends in the game. The outermost one hears of it.
+fn Evaluator.begin(mut e: Evaluator) -> bool {
+    let outermost = e.course is .Idle
+    if outermost { e.course = .Running }
+    outermost
+}
+fn Evaluator.divergence(e: Evaluator) -> Option<Failure> { if e.course is .Diverged(why) { .Some(why.clone()) } else { .None } }
+fn Evaluator.end(mut e: Evaluator, outermost: bool) { if outermost { e.course = .Idle } }
+fn Evaluator.diverge(mut e: Evaluator, why: Failure) { if !(e.course is .Idle) { e.course = .Diverged(why.clone()) } }
+
+/// The first evaluation of a script starts with no temporary variables but the random seed.
+fn Evaluator.begin_context(mut e: Evaluator, given: Given, scopes: Scopes) -> u64 {
+    let depth = e.checking
+    if depth == 0 && e.describing == 0 {
+        e.clear_temps()
+        e.forget_writer()
+        e.begin_random(given, scopes)
+    }
+    e.checking = depth + 1
+    depth
+}
+
+/// A core table that is not whole.
+fn Evaluator.core(mut e: Evaluator, given: Given) fails { Failure } { if given.world.core_gap(mut e.notes) is .Some(gap) { fail gap.within("a core table is not complete this hour") } }
+
+/// The country of the battle's side.
+fn Evaluator.battle_country(mut e: Evaluator, given: Given) -> u32 fails { Failure } {
+    let .Some(battle) = given.battle else { fail e.notes.refuse("the combat scope has no combat here") }
+    match battle.country { .Ok(slot) => slot, .Err(why) => fail e.notes.refuse(why) }
+}
+
+/// Whom a scope is, for a person to read.
+pub fn Evaluator.describe(mut e: Evaluator, given: Given, scope: Scope) -> str {
+    match scope {
+        .Country(slot) => given.world.describe(mut e.notes, .Country(slot))
+        .State(id) => if id == NULL_STATE { "the empty scope" } else { "state $id" }
+        .Province(id) => "province $id"
+        .Character(id) => "character $id"
+        .Leader(reference) => "unit leader ${hexed(reference)}"
+        .CountryLeader { country, leader } => "country $country and unit leader ${hexed(leader)}"
+        .IndustrialOrganisation(reference) => "industrial organisation ${hexed(reference)}"
+        .Project { owner, id } => "project $id of country $owner"
+        .Raid(reference) => "raid ${hexed(reference)}"
+        .Unit(reference) => "unit ${hexed(reference)}"
+        .Combat => "combat"
+    }
+}
+
+/// Whether the triggers hold.
+pub fn Evaluator.evaluate(mut e: Evaluator, given: Given, items: [content.parser.Item], scopes: Scopes) -> Eval { e.evaluate_seeded(given, items, scopes, []) }
+/// The same with temporary variables set before.
+pub fn Evaluator.evaluate_seeded(mut e: Evaluator, given: Given, items: [content.parser.Item], scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
+    let (code, block) = Code.of(items)
+    let own = Given { code, ..given }
+    e.run(own, block, .Nothing, scopes, seeds)
+}
+/// The same for triggers that are asked more than once.
+pub fn Evaluator.ask(mut e: Evaluator, given: Given, question: Question, scopes: Scopes) -> Eval { e.run(Given { code: question.code, ..given }, question.block, .Nothing, scopes, []) }
+/// Whether the game would show anything for the triggers.
+pub fn Evaluator.has_children(mut e: Evaluator, given: Given, items: [content.parser.Item]) -> bool fails { Failure } {
+    let (code, block) = Code.of(items)
+    let own = Given { code, ..given }
+    let marks = (e.units.len(), e.branches.len())
+    let units = e.load(own, block, .Nothing)
+    let presence = e.presence(units)
+    e.units.truncate(marks.0)
+    e.branches.truncate(marks.1)
+    match presence { .Nothing => false, .Something => true, .Unknown(why) => fail why.clone() }
+}
+/// As `evaluate`, for a colour of the map: unknown as soon as anything at all was missing.
+pub fn Evaluator.evaluate_colour(mut e: Evaluator, given: Given, items: [content.parser.Item], scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
+    let (code, block) = Code.of(items)
+    e.colour(Given { code, ..given }, block, scopes, seeds)
+}
+/// The same for triggers that are asked more than once.
+pub fn Evaluator.ask_colour(mut e: Evaluator, given: Given, question: Question, scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval { e.colour(Given { code: question.code, ..given }, question.block, scopes, seeds) }
+priv fn Evaluator.colour(mut e: Evaluator, given: Given, block: Block, scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
+    e.begin_callback()
+    let value = e.run(given, block, .Nothing, scopes, seeds)
+    let missing = e.end_callback()
+    if missing.is_empty() { value } else { .Unknown(missing) }
+}
+/// From here to `end_callback` everything missing is collected, and a script's writes last.
+pub fn Evaluator.begin_callback(mut e: Evaluator) {
+    e.callbacks += 1
+    e.notes.begin_capture()
+}
+pub fn Evaluator.end_callback(mut e: Evaluator) -> Vec<Failure> {
+    e.callbacks -= 1
+    e.notes.end_capture()
+}
+
+/// The country that an operand names.
+pub fn Evaluator.country_of(mut e: Evaluator, given: Given, item: content.parser.Item, scopes: Scopes) -> Option<u32> fails { Failure } {
+    let (code, block) = Code.of([item.clone()])
+    e.country_operand(Given { code, ..given }, block.place(0), scopes)?
+}

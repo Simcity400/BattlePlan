@@ -1,0 +1,9 @@
+/// The land_markers layer. Unit M15 writes it.
+namespace map.layers.counters
+
+/// What it makes of an hour.
+pub struct LandMarkers {}
+
+pub fn LandMarkers.nothing() -> LandMarkers { LandMarkers {} }
+
+pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

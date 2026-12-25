@@ -1,0 +1,91 @@
+/// Where the pointer hits what a window draws, for whoever shows cards over the map's windows.
+namespace map.gui.sprites
+
+@derive(Copy, Eq)
+pub enum HitMode {
+    /// What an element covers.
+    Drawn
+    /// What the game itself tests.
+    Native
+}
+
+/// A place that shows a card.
+@derive(Copy)
+pub struct HitRectangle {
+    pub rect: [f32; 4]
+    /// Of several under the pointer the one with the greatest number counts.
+    pub order: u64
+    /// Whether it is known where in it the pointer hits.
+    pub supported: bool
+    pub area: Option<map.gui.files.HitArea> = .None
+    pub disabled: bool = false
+}
+
+/// The place of an element, or of each background of a container. `origin` is where the window lies.
+pub fn hit_rectangles<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>, mut out: Vec<HitRectangle>) {
+    let element: view map.gui.files.Element = window.element(spot)
+    let whole = mode == .Native && std.slice.any(layout.regions, { own => is_called(window, own.path, element.known) && layout.hit_area(own, origin) is .Some(_) })
+    if element.container() is .Some(_) && !whole {
+        for at in 0..element.backgrounds.len() { if hit_place(window, window.elements[element.backgrounds[at].to_u64()], layout, origin, pictures, mode, .Some(at.to_u32()), mut notes) is .Some(own) { out.push(own) } }
+        return
+    }
+    if hit_place(window, element, layout, origin, pictures, mode, .None, mut notes) is .Some(own) { out.push(own) }
+}
+pub fn hit_rectangle<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> { hit_place(window, window.element(spot), layout, origin, pictures, mode, .None, mut notes) }
+
+priv fn hit_place<P: map.gui.files.Pictures>(window: map.gui.files.Window, element: map.gui.files.Element, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, background: Option<u32>, mut notes: std.BTreeMap<str, u64>) -> Option<HitRectangle> {
+    if element.button() is .Some(own) && own.always_transparent || element.icon() is .Some(icon) && icon.always_transparent || mode == .Native && element.text_box() is .Some(text) && text.always_transparent { return .None }
+    let found: Option<u64> = .None
+    for at in 0..layout.own.parts {
+        let part = layout.parts[at]
+        if !is_called(window, part.path, element.known) || layout.rect(part) is .None { continue }
+        if background is .Some(_) {
+            if part.background == background { found = .Some(at) }
+        } else {
+            found = .Some(at)
+            break
+        }
+    }
+    let place = std.slice.find_index(layout.regions, { own => is_called(window, own.path, element.known) && (background is .None || own.background == background) })
+    if mode == .Native && place is .Some(at) && layout.hit_area(layout.regions[at], origin) is .Some(area) {
+        if area.form == .Through { return .None }
+        let supported = area.form == .Frame
+        if !supported { count_note(mut notes, "${element.path} interaction is refused: native sprite hit texels/form unavailable", 1) }
+        let own = layout.regions[at]
+        let rect = own.rect
+        if found is .Some(part) && layout.rect(layout.parts[part]) is .Some(drawn) { rect = drawn }
+        rect = on_the_screen(rect, own.clip, origin)
+        if !(rect[2] > 0.0f32 && rect[3] > 0.0f32) { rect = area.bounds()? }
+        return .Some(HitRectangle { rect, order: at, supported, area: .Some(area), disabled: own.disabled })
+    }
+    let order = found?
+    let part = layout.parts[order]
+    let sprite: Option<map.gui.files.SpriteId> = match part.kind { .Sprite { sprite, .. } | .Tiles { sprite, .. } | .TextSprite { sprite, .. } | .Progress { sprite, .. } | .MaskedFlag { sprite, .. } | .Animated { sprite, .. } => .Some(sprite), _ => .None }
+    let hit: Option<map.gui.files.Hit> = .None
+    if sprite is .Some(id) && map.gui.files.Pictures.sprite<P>(pictures, id) is .Some(info) { hit = .Some(info.hit) }
+    if hit == .Some(.Through) { return .None }
+    let supported = mode == .Drawn && hit == .Some(.Frame)
+    if !supported {
+        let reason = if mode == .Native && map.gui.files.Pictures.physical_viewport<P>(pictures) is .None { "native hit physical viewport unavailable" } else { "native sprite hit texels/form unavailable" }
+        count_note(mut notes, "${element.path} interaction is refused: $reason", 1)
+    }
+    let rect = on_the_screen(layout.rect(part)?, part.clip, origin)
+    if !(rect[2] > 0.0f32 && rect[3] > 0.0f32) { return .None }
+    .Some(HitRectangle { rect, order, supported, disabled: if place is .Some(at) { layout.regions[at].disabled } else { false } })
+}
+
+/// Whether an element goes by the name of another one: of several with one name the game means the first.
+priv fn is_called(window: map.gui.files.Window, spot: map.gui.files.Spot, known: map.gui.files.Spot) -> bool { spot == known || spot.window == window.number && window.elements[spot.at.to_u64()].known == known }
+
+/// A rectangle of a layout within its clip, on the screen.
+priv fn on_the_screen(own: [f32; 4], clip: Option<[i32; 4]>, origin: [i32; 2]) -> [f32; 4] {
+    let rect = own
+    if clip is .Some(sides) {
+        let (right, bottom) = ((rect[0] + rect[2]).min(sides[2].to_f32()), (rect[1] + rect[3]).min(sides[3].to_f32()))
+        rect[0] = rect[0].max(sides[0].to_f32())
+        rect[1] = rect[1].max(sides[1].to_f32())
+        rect[2] = right - rect[0]
+        rect[3] = bottom - rect[1]
+    }
+    [rect[0] + origin[0].to_f32(), rect[1] + origin[1].to_f32(), rect[2], rect[3]]
+}

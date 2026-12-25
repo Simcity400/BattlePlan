@@ -1,0 +1,146 @@
+/// What an hour costs, in the same hours and the same lines as crates/viewer-layer-core/examples/m3_hours.rs tells of the Rust app.
+namespace parity_m3
+
+fn steps(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    let out = std.bytes.Bytes.new()
+    let wanted = map.hour.Wanted.nothing()
+    for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
+    let line = longest_line(on, mut unpacker)?
+    let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
+    // The first picture comes straight from the file. The history is filled beside it.
+    let at_start = map.hour.Moment.of(line, start) catch { refused => fail Failed { message: refused.text() } }
+    let (rows_only, early) = map.hour.History.at_first(on, wanted, at_start)
+    out.push_str("to the first hour: ${sys.process.process_ns() - worked} ns of all threads, ${std.perf.now_ns() - begun} ns passed\n")
+    for table in wanted.tables { if (try early.look(rows_only).standing_of(table.table)).ok() is .None { fail Failed { message: "a table was not read for the first hour" } } }
+    let (then, then_work) = (std.perf.now_ns(), sys.process.process_ns())
+    on.hold_epochs()
+    out.push_str("epochs held: ${sys.process.process_ns() - then_work} ns of all threads, ${std.perf.now_ns() - then} ns passed\n")
+    let (first, last) = (line.stretches[0].first, line.through())
+    out.push_str("opened: ${sys.process.process_ns() - worked} ns of all threads, ${std.perf.now_ns() - begun} ns passed; hours $first to $last\n")
+    let (from, before) = (std.perf.now_ns(), sys.process.process_ns())
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
+    out.push_str("filled: ${sys.process.process_ns() - before} ns of all threads, ${std.perf.now_ns() - from} ns passed, ${history.memory()} bytes\n")
+    let painted = map.hour.Wanted.nothing()
+    for table in wanted.tables { if table.table == .Recorded(record.tables.Table.Provinces.id()) { painted.tables.push(table.clone()) } }
+    // Once as a view that only looks, once as one that is told which provinces have others, once as one that is told everything.
+    for told in 0..3u64 {
+        let view_of = Stepping { pair: map.hour.Pair.of(history, wanted), chosen: map.hour.Chosen.nothing(), told: map.hour.Chosen.nothing(), differs: [] }
+        view_of.chosen = view_of.pair.shown.choose(wanted)
+        if told == 1 { view_of.told = view_of.pair.shown.choose(painted) } else if told == 2 { view_of.told = view_of.pair.shown.choose(wanted) }
+        let kind = if told == 0 { "" } else if told == 1 { " with provinces" } else { " with everything" }
+        view_of.tell("first$kind", on, history, line, [start], mut out)?
+        for round in 0..rounds {
+            let at = start + 1_000 * round.to_i32()
+            let random = Random { state: 7 + round }
+            let play: Vec<i32> = Vec.from_fn(400) { hour => at + hour.to_i32() }
+            let drag: Vec<i32> = Vec.from_fn(400) { hour => at + 400 + hour.to_i32() }
+            let back: Vec<i32> = Vec.from_fn(200) { hour => at + 400 - hour.to_i32() }
+            let day: Vec<i32> = Vec.from_fn(200) { day => start + (at + 24 * day.to_i32() - start) % (last - start) }
+            let jump: Vec<i32> = []
+            for _ in 0..200 { jump.push(first + (random.next() % ((last - first).to_u64() + 1)).to_i32()) }
+            view_of.tell("play$kind", on, history, line, play, mut out)?
+            view_of.tell("drag$kind", on, history, line, drag, mut out)?
+            view_of.tell("back$kind", on, history, line, back, mut out)?
+            view_of.tell("day$kind", on, history, line, day, mut out)?
+            view_of.tell("jump$kind", on, history, line, jump, mut out)?
+        }
+    }
+    out
+}
+
+priv struct Stepping {
+    pair: map.hour.Pair
+    chosen: map.hour.Chosen
+    /// What it is told the differences of.
+    told: map.hour.Chosen
+    differs: Vec<map.hour.Differs>
+}
+
+priv fn Stepping.tell(mut stepping: Stepping, name: str, on: record.file.Recording, history: map.hour.History, line: record.hour.Line, hours: [i32], mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let (from, before, held) = (std.perf.now_ns(), sys.process.process_ns(), std.perf.heap_allocs())
+    let longest: u64 = 0
+    let near = map.hour.Near.nothing()
+    for hour in hours {
+        let begun = std.perf.now_ns()
+        stepping.pair.go(on, history, near, line, hour, stepping.chosen) catch { refused => fail Failed { message: refused.text() } }
+        stepping.pair.differ(history, stepping.told, mut stepping.differs)
+        longest = std.num.max(longest, std.perf.now_ns() - begun)
+    }
+    let count = hours.len()
+    let (work, passed, allocated) = (sys.process.process_ns() - before, std.perf.now_ns() - from, std.perf.heap_allocs() - held)
+    let look = stepping.pair.shown.look(history)
+    let (rows, room): (u64, Vec<u32>) = (0, [])
+    for table in 0..record.tables.TABLE_COUNT {
+        let known = try look.table_of(.Recorded(table.to_u16()))
+        if known is .Ok(one) { rows += one.there(mut room).len() }
+    }
+    out.push_str("$name: $count hours, ${work / count} ns of all threads an hour, ${passed / count} ns passed, longest $longest, ${allocated / count} allocations an hour, $rows rows in the last\n")
+}
+
+/// The history that goes on the longest.
+priv fn longest_line(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> record.hour.Line needs { record.file.Reading } fails { Failed } {
+    let lines = lines_of(on, mut unpacker)?
+    let best: u64 = 0
+    for at in 1..lines.len() { if (lines[at].through(), lines[at].stretches.len()) > (lines[best].through(), lines[best].stretches.len()) { best = at } }
+    lines[best].clone()
+}
+
+/// What the runner costs a picture near the ground, with every layer that is shown there and the columns that they really name. The
+/// layers build nothing, so all of it is the runner's: whose result still holds, and noting what the others asked.
+fn turns(path: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: true, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    let limits = map.layers.run.Limits {
+        counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+        bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+        names: 260.0f32, snow_grade: 700.0f32
+    }
+    let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 9.0f32, south: 0.0f32, north: 1.0f32 }
+    let set = map.layers.run.LayerSet.of(options, camera, limits)
+    let wanted = set.wanted(.Every)
+    let history = map.hour.History.fill(on, wanted, wanted, map.hour.NEAR_SHARE)
+    let line = longest_line(on, mut unpacker)?
+    let pair = map.hour.Pair.of(history, wanted)
+    let chosen = pair.shown.choose(wanted)
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, pair.shown)
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
+    let (still, moving, adopting): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
+    let allocated: u64 = 0
+    for round in 0..rounds {
+        pair.go(on, history, map.hour.Near.nothing(), line, start + round.to_i32(), chosen) catch { refused => fail Failed { message: refused.text() } }
+        let scene = map.layers.run.Scene { hour: pair.shown.look(history), world, options, camera, ground }
+        for is_still in [false, true] {
+            let (from, held) = (std.perf.now_ns(), std.perf.heap_allocs())
+            layers.build_with(scene, .Every) { given => if given.layer == .Snow && given.fog() { .Ok(()) } else { .Ok(()) } }
+            if is_still { still.push(std.perf.now_ns() - from) } else { moving.push(std.perf.now_ns() - from) }
+            if is_still { allocated += std.perf.heap_allocs() - held }
+        }
+        let from = std.perf.now_ns()
+        layers.adopt(set, pair.shown)
+        adopting.push(std.perf.now_ns() - from)
+    }
+    still.sort()
+    moving.sort()
+    adopting.sort()
+    let out = std.bytes.Bytes.new()
+    let middle = rounds / 2
+    out.push_str("${set.layers.len()} layers with ${wanted.tables.len()} tables: a still picture ${still[middle]} ns, 95th ${still[rounds * 95 / 100]}, ${allocated / rounds} allocations; the next hour ${moving[middle]} ns, 95th ${moving[rounds * 95 / 100]}; other layers taken on ${adopting[middle]} ns\n")
+    out
+}

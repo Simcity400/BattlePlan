@@ -1,0 +1,67 @@
+/// What the pointer does over a finished window: which region it is on, what lights up, when the game's tooltip comes and goes, what it says and
+/// where it stands. One for each window; the tooltip is a pane of its own.
+///
+///     if pointing.step(host, given, shown, PointerNow { at, is_down, focused, origin, screen, now }) { asks for a picture }
+///     panel.light(pointing.light(now))
+///     if pointing.tip() is .Some(tip) { tip_panel.show_tip(tip, given.pictures.art)?; draws it at pointing.tip_at() }
+namespace map.windows.host
+
+/// All in pixels of the interface.
+@derive(Copy)
+pub struct PointerNow {
+    /// Counted from the window's corner. None: it is somewhere else, or something else lies there.
+    pub at: Option<[f32; 2]>
+    pub is_down: bool
+    /// The region that has the keyboard, by its place. Its tooltip stands below it when the pointer shows none.
+    pub focused: Option<u64> = .None
+    /// The window's corner on the screen, and the size of that.
+    pub origin: [f32; 2]
+    pub screen: [f32; 2]
+    /// Nanoseconds of a clock that never goes back.
+    pub now: u64
+}
+
+/// The game's tooltip with a text in it.
+pub struct Tip {
+    pub text: str
+    pub size: [u32; 2]
+    /// The width at which its text is broken, by which it keeps its distance beside a window.
+    wrap: f32
+    layout: map.gui.files.Layout
+}
+/// Lays a text out in it: as a small window, 5 to 27 thousand cycles (1 to 6 us).
+pub fn Host.tip(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, mut walk: map.gui.files.Walk) -> Tip fails { content.Refused } { sys.missing() }
+/// The left and upper edge of a tooltip. `at` says to what it belongs:
+///
+///     TooltipPosition { point }                                        // at the pointer
+///     TooltipPosition { point, anchor: .Some(.NavalWindow(window)) }   // beside a window, on the side where the pointer is not
+///     TooltipPosition { point, anchor: .Some(.At { at, below: true }) }
+pub fn Tip.place(tip: Tip, at: map.gui.sprites.TooltipPosition, screen: [f32; 2], rules: Result<map.gui.sprites.TooltipDefines, str>) -> [f32; 2] { sys.missing() }
+
+pub struct Pointing {
+    hover: map.gui.sprites.HoverState
+    walk: map.gui.files.Walk
+    over: Option<u64>
+    /// One, or none; or why there is none for the region's text.
+    tips: Vec<Result<Tip, str>>
+    tip_corner: [f32; 2]
+}
+pub fn Pointing.new() -> Pointing { sys.missing() }
+/// Takes what the pointer does now. True: the picture is another one. The tooltip's text stays laid out while it is the same, also in another hour.
+/// When nothing changes it is the search for the region. Budget: 1 us, and no memory.
+pub fn Pointing.step(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Composition, pointer: PointerNow) -> bool { sys.missing() }
+pub fn Pointing.over(pointing: Pointing) -> Option<u64> { sys.missing() }
+pub fn Pointing.tip(pointing: Pointing) -> Option<view Tip> from { pointing } { sys.missing() }
+/// Counted from the window's corner, like `PointerNow.at`.
+pub fn Pointing.tip_at(pointing: Pointing) -> [f32; 2] { sys.missing() }
+/// The region whose tooltip should be shown and can't be drawn, and why. The app then writes its text itself.
+pub fn Pointing.tip_refusal(pointing: Pointing) -> Option<(u64, str)> { sys.missing() }
+
+/// What is lit: its place in `Composition.lights`, whether the button is held down, and for how many seconds. After one second nothing moves in it.
+@derive(Copy, Eq)
+pub struct Light { pub which: u32, pub is_down: bool, pub seconds: f32 }
+pub fn Pointing.light(pointing: Pointing, now: u64) -> Option<Light> { sys.missing() }
+/// Nanoseconds until something changes by itself: a tooltip that comes or goes, a light that still moves.
+pub fn Pointing.next_change(pointing: Pointing, now: u64) -> Option<u64> { sys.missing() }
+/// Whether a tooltip is about to come, for scripts that wait until the picture is finished.
+pub fn Pointing.waits(pointing: Pointing) -> bool { sys.missing() }
