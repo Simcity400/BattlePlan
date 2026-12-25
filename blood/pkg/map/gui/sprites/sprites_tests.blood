@@ -445,11 +445,11 @@ test "names that stand for files: portraits by their path, tactics by their name
     assert art.is_awaited(map.gui.files.SpriteId { at: 1 })
 }
 
+priv fn lined(kind: map.gui.files.SpriteKind) -> Shown { Shown { info: bare(kind, .Ok(map.gui.files.EffectId { at: 5 })), sheet: Sheet { picture: map.gui.files.PictureId { at: 1 }, frames: 1, size: [4, 4] }, second: .None, masking: .None, animations: [], alpha: [], half_width: 1.5f32 } }
 test "only a chart's sprite says what its lines are drawn with" {
     let art = Art.empty()
     art.names = [b"GFX_chart", b"GFX_plain"]
     art.declared = 2
-    let shown = { kind: map.gui.files.SpriteKind => Shown { info: bare(kind, .Ok(map.gui.files.EffectId { at: 5 })), sheet: Sheet { picture: map.gui.files.PictureId { at: 1 }, frames: 1, size: [4, 4] }, second: .None, masking: .None, animations: [], alpha: [], half_width: 1.5f32 } }
-    art.take(Delivery { first: true, shown: [(0, shown(.LineChart { size: [100, 50] })), (1, shown(.Plain))], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() })
+    art.take(Delivery { first: true, shown: [(0, lined(.LineChart { size: [100, 50] })), (1, lined(.Plain))], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() })
     assert art.line_chart(map.gui.files.SpriteId { at: 0 }) == .Some((map.gui.files.EffectId { at: 5 }, 1.5f32)) && art.line_chart(map.gui.files.SpriteId { at: 1 }) is .None
 }
