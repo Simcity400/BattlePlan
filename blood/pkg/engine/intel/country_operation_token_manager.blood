@@ -14,11 +14,11 @@ pub struct CountryOperationTokenManagerRow { pub owner: u32, pub target: u32, pu
 
 /// The game's table by the hash of a country. A place says how far its entry stands from where it belongs, plus one.
 @derive(Copy)
-priv struct OperationTokenMap {}
-priv const OperationTokenMap.DATA: engine.memory.Field<OperationTokenMap, u64> = engine.memory.Field { offset: 0x08 }
-priv const OperationTokenMap.COUNT: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x10 }
-priv const OperationTokenMap.MASK: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x14 }
-priv const OperationTokenMap.OVERFLOW: engine.memory.Field<OperationTokenMap, u8> = engine.memory.Field { offset: 0x18 }
+struct OperationTokenMap {}
+const OperationTokenMap.DATA: engine.memory.Field<OperationTokenMap, u64> = engine.memory.Field { offset: 0x08 }
+const OperationTokenMap.COUNT: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x10 }
+const OperationTokenMap.MASK: engine.memory.Field<OperationTokenMap, u32> = engine.memory.Field { offset: 0x14 }
+const OperationTokenMap.OVERFLOW: engine.memory.Field<OperationTokenMap, u8> = engine.memory.Field { offset: 0x18 }
 priv const EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x312b8c0 }
 priv const TOKEN_STRIDE: u64 = 0x28
 /// An entry begins like `engine.memory.HashBucket`, and has the list of tokens in the place of its value.

@@ -23,6 +23,11 @@ pub fn Made.put_list(mut made: Made, address: u64, data: u64, count: u32) {
 pub fn Made.put_text(mut made: Made, address: u64, text: [u8]) {
     made.put(address, engine.memory.made_text(address, 0, text))
 }
+/// Where the bytes of the text at an address lie. A short one keeps them in another place in each of the two games.
+pub fn Made.text_at(made: Made, address: u64) -> u64 {
+    let header = made.bytes[address - made.base..address - made.base + engine.memory.Text.STRIDE]
+    if engine.memory.TextPlace.of(address, header) is .Some(place) { place.source } else { 0 }
+}
 /// More bytes at the end, at a multiple of 16.
 pub fn Made.alloc(mut made: Made, length: u64) -> u64 {
     let address = (made.base + made.bytes.len() + 15) & ~15u64

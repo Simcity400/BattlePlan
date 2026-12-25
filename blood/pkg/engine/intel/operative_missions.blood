@@ -46,9 +46,9 @@ priv const OPERATIVE_CONTROLLER: engine.memory.Field<engine.parts.InGameIdler, u
 priv const WARNING_HANDLES: u64 = 0x1b8
 
 @derive(Copy)
-priv struct Resistance {}
-priv const Resistance.COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
-priv const Resistance.ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
+struct Resistance {}
+const Resistance.COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
+const Resistance.ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
 
 priv const STATIC_DATABASE_RVA: exe.Rva = exe.Rva { at: 0x33de590 }
 priv const NATIONALITY_MODIFIER: u64 = 0x130

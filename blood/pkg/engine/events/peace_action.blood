@@ -29,22 +29,22 @@ pub struct PeaceActionRow {
 priv fn is_carried_out(status: i32) -> bool { status != 3 && status != 4 }
 
 @derive(Copy)
-priv struct PeaceAction {}
+struct PeaceAction {}
 priv const PeaceAction.TABLE: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0 }
 priv const PeaceAction.TOKEN: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x8 }
-priv const PeaceAction.NAME: engine.memory.Field<PeaceAction, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+const PeaceAction.NAME: engine.memory.Field<PeaceAction, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
 priv const PeaceAction.TAKER: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x30 }
 priv const PeaceAction.GIVER: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x34 }
 priv const PeaceAction.NEGOTIATOR: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x38 }
 priv const PeaceAction.STATUS: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x3c }
 priv const PeaceAction.COST: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x40 }
-priv const PeaceAction.STATE: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x48 }
-priv const PeaceAction.FLAGS: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x4c }
-priv const PeaceAction.COUNTRY: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x50 }
-priv const PeaceAction.PUPPET_AUXILIARY: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x58 }
+const PeaceAction.STATE: engine.memory.Field<PeaceAction, i32> = engine.memory.Field { offset: 0x48 }
+const PeaceAction.FLAGS: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x4c }
+const PeaceAction.COUNTRY: engine.memory.Field<PeaceAction, u32> = engine.memory.Field { offset: 0x50 }
+const PeaceAction.PUPPET_AUXILIARY: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x58 }
 /// In a demand for a navy.
-priv const PeaceAction.SHIP: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x48 }
-priv const PeaceAction.RATIO: engine.memory.Field<PeaceAction, i64> = engine.memory.Field { offset: 0x50 }
+const PeaceAction.SHIP: engine.memory.Field<PeaceAction, u64> = engine.memory.Field { offset: 0x48 }
+const PeaceAction.RATIO: engine.memory.Field<PeaceAction, i64> = engine.memory.Field { offset: 0x50 }
 
 /// The classes by their form.
 priv const ACTION_TABLES: [exe.Rva; 5] = [exe.Rva { at: 0x2a4c7b0 }, exe.Rva { at: 0x2a4c8d0 }, exe.Rva { at: 0x2a4c9f0 }, exe.Rva { at: 0x2a4cb10 }, exe.Rva { at: 0x2a4cc30 }]

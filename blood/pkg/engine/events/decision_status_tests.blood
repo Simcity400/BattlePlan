@@ -109,8 +109,8 @@ test "a decision of another owner, of no kind or with an endless name is no empt
     let made = with_entry(undecided(), DecisionStatus.REMOVE.offset, DecisionCooldown.VTABLE_RVA, DecisionCooldown.DEFINITION.offset)
     let name = DECISION_KIND + Decision.TOKEN.offset
     made.put_64(name, 0x4000)
-    made.put_64(name + 16, 17)
-    made.put_64(name + 24, 31)
+    made.put_64(name + engine.memory.Text.LENGTH.offset, 17)
+    made.put_64(name + engine.memory.Text.CAPACITY.offset, 31)
     made.put(0x4000, std.bytes.of_str("a_long_definition"))
     let seen = decisions_in(made)
     assert seen.outcome == .Rows(1) && (seen.names.into_str() ?? "") == "a_long_definition"
