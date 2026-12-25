@@ -181,7 +181,7 @@ priv fn events_for(family: str) -> Vec<record.tables.Table> {
     }
 }
 /// Whether the recording keeps none of the tables that the events of a family are for.
-priv fn is_unheard(family: str, mode: record.file.CaptureMode) -> bool {
+pub fn is_unheard(family: str, mode: record.file.CaptureMode) -> bool {
     let tables = events_for(family)
     !tables.is_empty() && !tables.any({ table => table.is_recorded_in(mode) })
 }

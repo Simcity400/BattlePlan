@@ -1,0 +1,307 @@
+/// What a recording holds of each table after an hour that our units have told, held against what today's app has written of the same hour.
+namespace parity_collector
+
+/// A table in the file of recorded.rs.
+@derive(Copy)
+struct Standing { word: u8 = 0, missing: u32 = 0, rows: u64 = 0, from: u64 = 0, to: u64 = 0, is_as_before: bool = false }
+priv const WHOLE: u8 = 1
+priv const PART: u8 = 2
+priv const MISSING: u8 = 3
+priv const LEFT_OUT: u8 = 4
+
+struct Recorded { bytes: Vec<u8>, at: u64, hour: i32, last: i32, tables: Vec<Standing> }
+fn Recorded.open(move bytes: Vec<u8>) -> Recorded fails { Failure } {
+    if bytes.len() < 20 || bytes[..8] != std.bytes.of_str("BPROWS01") { fail Failure { text: "not a file of recorded.rs" } }
+    let count = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if count != record.tables.TABLE_COUNT { fail Failure { text: "the recording's app knows $count tables" } }
+    let first = std.bytes.load_u32_le(bytes, 12).to_i32()
+    let last = std.bytes.load_u32_le(bytes, 16).to_i32()
+    Recorded { bytes: move bytes, at: 20, hour: first - 1, last, tables: Vec.filled(count, Standing {}) }
+}
+priv fn Recorded.word(mut recorded: Recorded) -> u32 {
+    recorded.at += 4
+    std.bytes.load_u32_le(recorded.bytes, recorded.at - 4)
+}
+/// Goes to the next hour. False behind the last.
+fn Recorded.next(mut recorded: Recorded) -> bool {
+    if recorded.hour >= recorded.last { return false }
+    recorded.hour += 1
+    for table in 0..recorded.tables.len() {
+        let word = recorded.bytes[recorded.at]
+        recorded.at += 5
+        if word == 0 {
+            recorded.tables[table].is_as_before = true
+            continue
+        }
+        let now = Standing { word }
+        if word == PART { now.missing = recorded.word() }
+        if word == WHOLE || word == PART { now.rows = recorded.word().to_u64() }
+        let length: u64 = if word == LEFT_OUT { 0 } else { recorded.word().to_u64() }
+        now.from = recorded.at
+        now.to = recorded.at + length
+        recorded.at += length
+        recorded.tables[table] = now
+    }
+    true
+}
+fn Recorded.text(recorded: Recorded, standing: Standing) -> str { std.text.from_utf8_lossy(recorded.bytes.view_of()[standing.from..standing.to]) }
+
+/// How our recording stands with a table.
+@derive(Copy, Eq) enum Stand { Never, Whole, Part, Refused }
+struct Held { stand: Stand, rows: u64, bytes: Vec<u8>, missing: u32, why: str, on: Option<i32>, how: str, is_told: bool }
+/// What came of a table over all hours.
+@derive(Copy)
+struct Sum { hours: u64, rows: u64, wrong_hours: u64, wrong_rows: u64, same: u64, not_read: u64, changed: u64, whole: u64, refused: u64, stale: u64, shown: u64 }
+
+struct Judge {
+    recorded: Recorded
+    mode: record.file.CaptureMode
+    hour: i32
+    held: Vec<Held>
+    sums: Vec<Sum>
+    text: str
+    /// How many wrong hours of a table are shown with their rows.
+    shown: u64
+}
+fn Judge.new(move recorded: Recorded, mode: record.file.CaptureMode, shown: u64) -> Judge {
+    let held: Vec<Held> = [Held { stand: .Never, rows: 0, bytes: [], missing: 0, why: "", on: .None, how: "", is_told: false } for _ in 0..record.tables.TABLE_COUNT]
+    let sums: Vec<Sum> = [Sum { hours: 0, rows: 0, wrong_hours: 0, wrong_rows: 0, same: 0, not_read: 0, changed: 0, whole: 0, refused: 0, stale: 0, shown: 0 } for _ in 0..record.tables.TABLE_COUNT]
+    Judge { recorded: move recorded, mode, hour: 0, held: move held, sums: move sums, text: "", shown }
+}
+/// The hour that is told next. False when the recording hasn't got it.
+fn Judge.begin(mut judge: Judge, hour: i32) -> bool {
+    while judge.recorded.hour < hour { if !judge.recorded.next() { return false } }
+    judge.hour = hour
+    for i in 0..judge.held.len() { judge.held[i].is_told = false }
+    judge.recorded.hour == hour
+}
+
+priv fn encoded<R: record.rows.Row>(rows: [R]) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.put_rows(rows, mut out)?
+    out.view_of().to_vec()
+}
+priv fn decoded<R: record.rows.Row>(count: u64, bytes: [u8]) -> Vec<R> from {} fails { record.Invalid } {
+    let at: u64 = 0
+    record.rows.take_rows(count, bytes, mut at)?
+}
+/// The rows of the hour before with what the hour has changed.
+priv fn with_changes<R: record.rows.Row + std.Clone + std.Storable>(before: [R], rows: [R], gone: [uint.U128], kept: [u64]) -> Vec<R> from { before, rows } fails { record.Invalid } {
+    let all: Vec<R> = Vec.with_capacity(before.len() + rows.len())
+    let cells = record.rows.Cells.new()
+    let old: u64 = 0
+    let left: u64 = 0
+    for i in 0..rows.len() {
+        let key = record.rows.Row.key(rows[i])
+        while old < before.len() && record.rows.Row.key(before[old]).lt(key) {
+            let is_gone = left < gone.len() && gone[left] == record.rows.Row.key(before[old])
+            if is_gone { left += 1 } else { all.push(before[old].clone()) }
+            old += 1
+        }
+        let row = rows[i].clone()
+        if old < before.len() && record.rows.Row.key(before[old]) == key {
+            if !kept.is_empty() && kept[i] != 0 {
+                cells.clear()
+                record.rows.Row.put_cells(before[old], kept[i], mut cells)?
+                record.rows.Row.take_cells(mut row, kept[i], cells)?
+            }
+            old += 1
+        } else if !kept.is_empty() && kept[i] != 0 { fail record.Invalid { why: "a new row lacks columns" } }
+        all.push(move row)
+    }
+    while old < before.len() {
+        let is_gone = left < gone.len() && gone[left] == record.rows.Row.key(before[old])
+        if is_gone { left += 1 } else { all.push(before[old].clone()) }
+        old += 1
+    }
+    if left != gone.len() { fail record.Invalid { why: "a row went that wasn't there" } }
+    all
+}
+
+/// What a unit tells of a table, and what comes of it.
+fn Judge.table<R: record.rows.Row + std.Clone + std.Storable>(mut judge: Judge, table: record.tables.Table, told: collector.projection.Told<R>) {
+    let at = std.arena.Ordinal.index(table)
+    if judge.held[at].is_told { judge.text.push("E ${judge.hour} ${table.name()} is told twice\n") }
+    judge.held[at].is_told = true
+    if !table.is_recorded_in(judge.mode) {
+        if !(told is .NotRead | .Unavailable(_)) { judge.sums[at].stale += 1 }
+        return
+    }
+    let done = try judge.take(at, told)
+    if done is .Err(record.Invalid { why }) {
+        judge.text.push("E ${judge.hour} ${table.name()} can't be written: $why\n")
+        judge.held[at].stand = .Refused
+        judge.held[at].why = why.clone()
+        judge.held[at].on = .None
+        judge.held[at].how = "refused"
+    }
+    judge.compare<R>(at, table)
+}
+priv fn Judge.take<R: record.rows.Row + std.Clone + std.Storable>(mut judge: Judge, at: u64, told: collector.projection.Told<R>) fails { record.Invalid } {
+    let hour = judge.hour
+    match told {
+        .NotRead => {
+            judge.sums[at].not_read += 1
+            judge.held[at].how = "not read"
+        }
+        .Same { on } => {
+            judge.sums[at].same += 1
+            judge.held[at].how = "same"
+            if judge.held[at].on != .Some(on) { fail record.Invalid { why: "it is as at hour $on, which isn't the hour that was told last" } }
+            judge.held[at].on = .Some(hour)
+        }
+        .Changed { on, rows, gone, kept } => {
+            judge.sums[at].changed += 1
+            judge.held[at].how = "changed ${rows.len()} gone ${gone.len()}"
+            if judge.held[at].on != .Some(on) || judge.held[at].stand != .Whole { fail record.Invalid { why: "it stands on hour $on, which isn't the hour that was told last" } }
+            let before: Vec<R> = decoded(judge.held[at].rows, judge.held[at].bytes)?
+            let all = with_changes(before, rows, gone, kept)?
+            judge.held[at].bytes = encoded(all)?
+            judge.held[at].rows = all.len()
+            judge.held[at].on = .Some(hour)
+        }
+        .Whole(rows) => {
+            judge.sums[at].whole += 1
+            judge.held[at].how = "whole ${rows.len()}"
+            judge.held[at].bytes = encoded(rows)?
+            judge.held[at].rows = rows.len()
+            judge.held[at].stand = .Whole
+            judge.held[at].on = .Some(hour)
+        }
+        .Partial { rows, missing } => {
+            judge.held[at].how = "part ${rows.len()} without $missing"
+            judge.held[at].bytes = encoded(rows)?
+            judge.held[at].rows = rows.len()
+            judge.held[at].stand = .Part
+            judge.held[at].missing = missing
+            judge.held[at].on = .None
+        }
+        .Unavailable(why) => {
+            judge.sums[at].refused += 1
+            judge.held[at].how = "unavailable"
+            judge.held[at].stand = .Refused
+            judge.held[at].why = why.clone()
+            judge.held[at].on = .None
+        }
+    }
+}
+
+priv fn Judge.compare<R: record.rows.Row + std.Clone + std.Storable>(mut judge: Judge, at: u64, table: record.tables.Table) {
+    let theirs = judge.recorded.tables[at]
+    judge.sums[at].hours += 1
+    judge.sums[at].rows += theirs.rows
+    let sum = if judge.held[at].stand is .Whole | .Part { std.hash.crc32(judge.held[at].bytes) } else { std.hash.crc32(std.bytes.of_str(judge.held[at].why)) }
+    judge.text.push("T ${judge.hour} ${table.name()} ${std.text.fmt_hex_u64(sum.to_u64(), 8)} ")
+    let ours_word: u8 = match judge.held[at].stand {
+        .Never => 0
+        .Whole => WHOLE
+        .Part => PART
+        .Refused => MISSING
+    }
+    let is_equal = ours_word == theirs.word && (if ours_word == MISSING { judge.recorded.text(theirs) == judge.held[at].why } else { theirs.missing == judge.held[at].missing || ours_word == WHOLE } && (ours_word == MISSING || judge.held[at].bytes.view_of() == judge.recorded.bytes.view_of()[theirs.from..theirs.to]))
+    let how = judge.held[at].how.clone()
+    if is_equal {
+        judge.text.push("equal ${theirs.rows} | $how\n")
+        return
+    }
+    judge.sums[at].wrong_hours += 1
+    let is_stale = !theirs.is_as_before && (how == "same" || how == "not read")
+    if is_stale { judge.sums[at].stale += 1 }
+    let is_shown = judge.sums[at].shown < judge.shown
+    judge.sums[at].shown += 1
+    if ours_word != theirs.word || ours_word == MISSING {
+        judge.text.push("other | $how\n")
+        if is_shown { judge.text.push("  ours ${judge.stand_of(at)}, Rust ${rust_stand(judge.recorded, theirs)}\n") }
+        return
+    }
+    let ours: Vec<R> = decoded(judge.held[at].rows, judge.held[at].bytes) catch { record.Invalid { .. } => [] }
+    let rust: Vec<R> = decoded(theirs.rows, judge.recorded.bytes.view_of()[theirs.from..theirs.to]) catch { record.Invalid { why } => {
+        judge.text.push("unreadable | $how\n  Rust's rows can't be read: $why\n")
+        return
+    } }
+    let differ = record.rows.changed_rows(ours, rust)
+    judge.sums[at].wrong_rows += differ.changed.len() + differ.gone.len()
+    let columns: u64 = 0
+    let only_ours: u64 = 0
+    for one in differ.changed { if one.before is .None { only_ours += 1 } else { columns |= one.columns } }
+    judge.text.push("differs ${differ.changed.len() - only_ours} ours_only $only_ours rust_only ${differ.gone.len()} of ${theirs.rows}${if is_stale { " stale" } else { "" }} | $how |")
+    let names = record.rows.Row.columns<R>()
+    for i in 0..names.len() { if columns >> i & 1 != 0 { judge.text.push(" ${names[i].name}") } }
+    judge.text.push("\n")
+    if is_shown { push_rows(mut judge.text, differ, ours, rust) }
+}
+priv fn Judge.stand_of(judge: Judge, at: u64) -> str {
+    match judge.held[at].stand {
+        .Never => "never told"
+        .Whole => "${judge.held[at].rows} rows"
+        .Part => "${judge.held[at].rows} rows without ${judge.held[at].missing}"
+        .Refused => "unavailable: ${judge.held[at].why}"
+    }
+}
+priv fn rust_stand(recorded: Recorded, theirs: Standing) -> str {
+    match theirs.word {
+        1 => "${theirs.rows} rows"
+        2 => "${theirs.rows} rows without ${theirs.missing}"
+        3 => "unavailable: ${recorded.text(theirs)}"
+        4 => "not recorded"
+        5 => "refused by its codec: ${recorded.text(theirs)}"
+        _ => "nothing"
+    }
+}
+
+priv const SAMPLES: u64 = 4
+/// The first rows of each kind, each differing column with both values.
+priv fn push_rows<R: record.rows.Row + std.Clone + std.Storable>(mut text: str, differ: record.rows.RowChanges, ours: [R], rust: [R]) {
+    let names = record.rows.Row.columns<R>()
+    let (changed, new): (u64, u64) = (0, 0)
+    for one in differ.changed {
+        let key = record.rows.Row.key(ours[one.row])
+        if one.before is .Some(before) {
+            changed += 1
+            if changed > SAMPLES { continue }
+            text.push("  row $key\n")
+            let a = cells_of(ours[one.row], one.columns)
+            let b = cells_of(rust[before], one.columns)
+            for i in 0..names.len() { if one.columns >> i & 1 != 0 { text.push("    ${names[i].name}: ours ${shown(a, i)} Rust ${shown(b, i)}\n") } }
+        } else {
+            new += 1
+            if new <= SAMPLES { text.push("  only ours $key${whole_row(ours[one.row])}\n") }
+        }
+    }
+    for i in 0..std.num.min(differ.gone.len(), SAMPLES) {
+        for row in rust { if record.rows.Row.key(row) == differ.gone[i] { text.push("  only Rust ${differ.gone[i]}${whole_row(row)}\n") } }
+    }
+}
+priv fn cells_of<R: record.rows.Row>(row: R, columns: u64) -> record.rows.Cells {
+    let cells = record.rows.Cells.new()
+    record.rows.Row.put_cells(row, columns, mut cells) catch { record.Invalid { .. } => {} }
+    cells
+}
+priv fn whole_row<R: record.rows.Row>(row: R) -> str {
+    let names = record.rows.Row.columns<R>()
+    let cells = cells_of(row, std.u64.MAX)
+    let text = ""
+    for i in 0..names.len() { text.push(" ${names[i].name}=${shown(cells, i)}") }
+    text
+}
+priv fn shown(cells: record.rows.Cells, column: u64) -> str {
+    if column >= cells.len() { return "?" }
+    if cells.states[column] != .Value { return "none" }
+    let bytes = cells.bytes(column)
+    if bytes.is_empty() { return "${cells.numbers[column]}" }
+    let text = "x"
+    for i in 0..std.num.min(bytes.len(), 160) { text.push(std.text.fmt_hex_u64(bytes[i].to_u64(), 2)) }
+    if bytes.len() > 160 { text.push("..${bytes.len()}") }
+    text
+}
+
+/// One line for each table that somebody told or the recording has.
+fn Judge.end(mut judge: Judge) {
+    for at in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(at)
+        let unit = unit_of(table)
+        let s = judge.sums[at].clone()
+        if unit == "" && s.hours == 0 { continue }
+        judge.text.push("S ${if unit == "" { "-" } else { unit }} ${table.name()} hours ${s.hours} rows ${s.rows} wrong_hours ${s.wrong_hours} wrong_rows ${s.wrong_rows} same ${s.same} not_read ${s.not_read} changed ${s.changed} whole ${s.whole} refused ${s.refused} stale ${s.stale}\n")
+    }
+}

@@ -1,0 +1,815 @@
+/// An hour of all units, in the order that notes/units/collector-joined.md settles for K17: reading, and then telling. Each unit has what it needs of the others handed in, as K17 does it.
+namespace parity_collector
+
+struct DivisionUnits {
+    census: collector.divisions.CensusReader
+    divisions: collector.divisions.Divisions
+    provinces: collector.divisions.provinces.ProvinceUnits
+    models: collector.divisions.models.Models
+    speeds: collector.divisions.speeds.Speeds
+    panels: collector.divisions.panels.Panels
+}
+struct CharacterUnits {
+    characters: collector.characters.Characters
+    advisors: collector.characters.advisors.Advisors
+    abilities: collector.characters.abilities.Abilities
+    headquarters: collector.characters.headquarters.Headquarters
+}
+struct ProductionUnits {
+    orders: collector.production.orders.Orders
+    designs: collector.production.designs.Designs
+    equipment: collector.production.equipment.Equipment
+    industry: collector.production.industry.Industry
+    modifiers: collector.production.modifiers.Modifiers
+    organisations: collector.production.organisations.Organisations
+}
+struct GovernanceUnits {
+    politics: collector.governance.politics.Politics
+    research: collector.governance.research.Research
+    factions: collector.governance.factions.Factions
+    power: collector.governance.power.Power
+}
+struct DesignUnits {
+    templates: collector.designs.templates.Templates
+    subunits: collector.designs.subunits.Subunits
+    ships: collector.designs.ships.Ships
+    groups: collector.designs.groups.Groups
+    losses: collector.designs.losses.Losses
+}
+struct NavalUnits {
+    battles: collector.naval.battles.Battles
+    counters: collector.naval.counters.Counters
+    history: collector.naval.history.History
+    missions: collector.naval.missions.Missions
+    rails: collector.naval.rails.Rails
+    fleets: collector.naval.repairs.FleetRepairs
+    ports: collector.naval.repairs.PortRepairs
+    theatres: collector.naval.theatres.Theatres
+}
+struct ProjectUnits {
+    combats: collector.sorties.combats.Combats
+    patrols: collector.sorties.patrols.Patrols
+    partners: collector.sorties.partners.Partners
+    projects: collector.projects.Projects
+    programs: collector.projects.Programs
+    scientists: collector.projects.Scientists
+    arsenal: collector.projects.Arsenal
+    raids: collector.projects.raids.Raids
+    sights: collector.projects.raids.RaidSights
+    paths: collector.projects.raids.RaidPaths
+    intel: collector.projects.raids.RaidIntel
+    forces: collector.projects.raids.RaidForces
+    launch: collector.projects.raids.RaidLaunch
+    states: collector.projects.resources.States
+    trade: collector.projects.resources.Trade
+    guns: collector.projects.guns.Guns
+    supply: collector.projects.supply.Supply
+}
+struct WorldUnits {
+    states: collector.world.states.States
+    combats: collector.world.map.Combats
+    forces: collector.world.map.Forces
+    players: collector.world.map.Players
+    icons: collector.world.map.Icons
+    orders: collector.world.map.ArmyOrders
+    places: collector.world.places.Places
+    weather: collector.world.weather.Weather
+    wars: collector.world.wars.Wars
+    visibility: collector.world.visibility.Visibility
+    factories: collector.world.factories.Factories
+    theatres: collector.world.theatres.Theatres
+    definitions: collector.world.definitions.Definitions
+    ledgers: collector.world.ledgers.Ledgers
+    doctrines: collector.world.doctrines.Doctrines
+    events: collector.world.events.MapEvents
+}
+struct CombatUnits {
+    progress: collector.combat.progress.Progress
+    log: collector.combat.log.CombatLog
+    countries: collector.combat.countries.Countries
+    land: collector.combat.land.LandEvents
+    lines: collector.combat.output.Lines
+    construction: collector.combat.output.Construction
+}
+struct EconomyUnits {
+    buildings: collector.economy.buildings.Buildings
+    construction: collector.economy.construction.Construction
+    supply: collector.economy.supply.Supply
+    resources: collector.economy.resources.Resources
+    tension: collector.economy.tension.Tension
+    names: collector.economy.place_names.PlaceNames
+    stability: collector.economy.stability.Stability
+    plans: collector.economy.plans.Plans
+    fuel: collector.economy.fuel.Fuel
+    experience: collector.economy.experience.Experience
+    peace: collector.economy.peace.Peace
+    wars: collector.economy.wars.Wars
+}
+/// Parts of K2 that others stand on.
+struct WorkerUnits {
+    battles: collector.workers.battles.Battles
+    words: collector.workers.words.Words
+    divisions: collector.workers.divisions.NewDivisions
+}
+/// What one hour reads for another part of it, and what K17 will read itself.
+struct Between {
+    went: engine.ship.FleetCapture
+    transports: Option<Vec<engine.land.UnitRow>>
+    launch: record.tables.domains.presentation.LaunchNavalBases
+    countries: Vec<engine.country.CountryRow>
+    is_whole: bool
+    factions: Vec<collector.governance.factions.KnownFaction>
+    has_factions: bool
+    members: Vec<engine.country.MemberRow>
+    new_divisions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
+}
+
+struct Units {
+    mode: record.file.CaptureMode
+    divisions: DivisionUnits
+    characters: CharacterUnits
+    intel: collector.intel.Intel
+    production: ProductionUnits
+    governance: GovernanceUnits
+    designs: DesignUnits
+    air: collector.air.Air
+    naval: NavalUnits
+    projects: ProjectUnits
+    world: WorldUnits
+    combat: CombatUnits
+    economy: EconomyUnits
+    workers: WorkerUnits
+    between: Between
+    /// The look of the last reading of the battles.
+    battles_look: u32
+    times: collector.timing.TableTimes
+    spent: Spent
+}
+
+/// How long each unit has read and told, hour by hour.
+struct Spent { now: u64, lines: str, hour: i32 }
+fn Spent.begins(mut spent: Spent) { spent.now = std.perf.now_ns() }
+fn Spent.ends(mut spent: Spent, what: str) {
+    let now = std.perf.now_ns()
+    spent.lines.push("C ${spent.hour} $what ${now - spent.now}\n")
+    spent.now = std.perf.now_ns()
+}
+
+fn Units.new(mode: record.file.CaptureMode) -> Units fails { engine.memory.Refused } {
+    let none: Option<u64> = .None
+    Units {
+        mode
+        divisions: DivisionUnits {
+            census: collector.divisions.CensusReader.new(), divisions: collector.divisions.Divisions.new(), provinces: collector.divisions.provinces.ProvinceUnits.new()
+            models: collector.divisions.models.Models.new(), speeds: collector.divisions.speeds.Speeds.new(), panels: collector.divisions.panels.Panels.new()
+        }
+        characters: CharacterUnits {
+            characters: collector.characters.Characters.new(mode), advisors: collector.characters.advisors.Advisors.new(mode), abilities: collector.characters.abilities.Abilities.new()
+            headquarters: collector.characters.headquarters.Headquarters.new()
+        }
+        intel: collector.intel.Intel.new(none, mode)?
+        production: ProductionUnits {
+            orders: collector.production.orders.Orders.new(), designs: collector.production.designs.Designs.new(), equipment: collector.production.equipment.Equipment.new()
+            industry: collector.production.industry.Industry.new(), modifiers: collector.production.modifiers.Modifiers.new(), organisations: collector.production.organisations.Organisations.new()
+        }
+        governance: GovernanceUnits {
+            politics: collector.governance.politics.Politics.new(mode), research: collector.governance.research.Research.new(), factions: collector.governance.factions.Factions.new()
+            power: collector.governance.power.Power.new(0)?
+        }
+        designs: DesignUnits {
+            templates: collector.designs.templates.Templates.new(), subunits: collector.designs.subunits.Subunits.new(mode), ships: collector.designs.ships.Ships.new()
+            groups: collector.designs.groups.Groups.new(), losses: collector.designs.losses.Losses.new()
+        }
+        air: collector.air.Air.new(mode, true)
+        naval: NavalUnits {
+            battles: collector.naval.battles.Battles.new(), counters: collector.naval.counters.Counters.new(), history: collector.naval.history.History.new(none, mode)?
+            missions: collector.naval.missions.Missions.new(mode), rails: collector.naval.rails.Rails.new(mode), fleets: collector.naval.repairs.FleetRepairs.new(mode)
+            ports: collector.naval.repairs.PortRepairs.new(), theatres: collector.naval.theatres.Theatres.new(mode)
+        }
+        projects: ProjectUnits {
+            combats: collector.sorties.combats.Combats.new(), patrols: collector.sorties.patrols.Patrols.new(), partners: collector.sorties.partners.Partners.new()
+            projects: collector.projects.Projects.new(), programs: collector.projects.Programs.new(), scientists: collector.projects.Scientists.new(), arsenal: collector.projects.Arsenal.new()
+            raids: collector.projects.raids.Raids.new(), sights: collector.projects.raids.RaidSights.new(), paths: collector.projects.raids.RaidPaths.new(), intel: collector.projects.raids.RaidIntel.new()
+            forces: collector.projects.raids.RaidForces.new(), launch: collector.projects.raids.RaidLaunch.new()
+            states: collector.projects.resources.States.new(), trade: collector.projects.resources.Trade.new(), guns: collector.projects.guns.Guns.new(), supply: collector.projects.supply.Supply.new()
+        }
+        world: WorldUnits {
+            states: collector.world.states.States.new(collector.world.states.ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] })
+            combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), players: collector.world.map.Players.new(), icons: collector.world.map.Icons.new(), orders: collector.world.map.ArmyOrders.new()
+            places: collector.world.places.Places.new(), weather: collector.world.weather.Weather.new(), wars: collector.world.wars.Wars.new(), visibility: collector.world.visibility.Visibility.new()
+            factories: collector.world.factories.Factories.new(), theatres: collector.world.theatres.Theatres.new(), definitions: collector.world.definitions.Definitions.new()
+            ledgers: collector.world.ledgers.Ledgers.new(collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None })?
+            doctrines: collector.world.doctrines.Doctrines.new(), events: collector.world.events.MapEvents.new(1, 0)?
+        }
+        combat: CombatUnits {
+            progress: collector.combat.progress.Progress.new(), log: collector.combat.log.CombatLog.new(), countries: collector.combat.countries.Countries.new()
+            land: collector.combat.land.LandEvents.new(), lines: collector.combat.output.Lines.new(), construction: collector.combat.output.Construction.new()
+        }
+        economy: EconomyUnits {
+            buildings: collector.economy.buildings.Buildings.new(), construction: collector.economy.construction.Construction.new(), supply: collector.economy.supply.Supply.new()
+            resources: collector.economy.resources.Resources.new(), tension: collector.economy.tension.Tension.new(), names: collector.economy.place_names.PlaceNames.new(), stability: collector.economy.stability.Stability.new()
+            plans: collector.economy.plans.Plans.new(), fuel: collector.economy.fuel.Fuel.new(), experience: collector.economy.experience.Experience.new(), peace: collector.economy.peace.Peace.new(), wars: collector.economy.wars.Wars.new()
+        }
+        workers: WorkerUnits { battles: collector.workers.battles.Battles.new(), words: collector.workers.words.Words.new(), divisions: collector.workers.divisions.NewDivisions.new() }
+        between: Between {
+            went: engine.ship.FleetCapture { fleets: .Rows(0), task_forces: .Rows(0), ships: .Rows(0) }, transports: .None, launch: .Unavailable
+            countries: [], is_whole: false, factions: [], has_factions: false, members: [], new_divisions: .NotRead
+        }
+        battles_look: 0
+        times: collector.timing.TableTimes.new()
+        spent: Spent { now: 0, lines: "", hour: 0 }
+    }
+}
+
+bundle Reads = { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances, engine.equipment.PreImages }
+
+fn Units.is_full(units: Units) -> bool { units.mode == .Full }
+
+/// The gate is shut. False when the hour is given up.
+fn Units.read(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event]) -> bool needs { Reads } {
+    units.spent.begins()
+    units.read_orders(at)
+    if !units.read_divisions(at) { return false }
+    if !units.read_world(at) { return false }
+    if !units.read_forces(at, events) { return false }
+    if !units.read_air(at) { return false }
+    read_central(mut units.between, at)
+    if !units.read_governance(at, events) { return false }
+    units.read_combat(at, events)
+    if !units.read_characters(at) { return false }
+    if !units.read_intel(at, events) { return false }
+    units.read_production(at, events)
+    if !units.read_designs(at, stretch) { return false }
+    units.read_naval(at, events)
+    units.read_projects(at)
+    units.read_others(at, events)
+    units.read_economy(at, events)
+    true
+}
+
+priv fn Units.read_orders(mut units: Units, at: collector.projection.At) needs { Reads } {
+    units.production.orders.read_groups()
+    units.spent.ends("read K8 groups")
+    units.characters.headquarters.walk(at, units.production.orders.groups(), units.production.orders.groups_outcome(), mut units.times)
+    units.spent.ends("read K6 headquarters")
+    units.designs.groups.walk(at, units.production.orders.groups(), units.production.orders.groups_outcome(), mut units.times)
+    units.spent.ends("read K10 groups")
+    units.naval.theatres.read(at, units.production.orders.groups(), units.production.orders.groups_outcome(), mut units.times)
+    units.spent.ends("read K12 theatres")
+    units.production.orders.read()
+    units.spent.ends("read K8 orders")
+}
+
+priv fn Units.read_divisions(mut units: Units, at: collector.projection.At) -> bool needs { Reads } {
+    collector.divisions.CENSUS.close()
+    if !collector.divisions.CENSUS.open(units.divisions.census.read(at)) { return false }
+    units.spent.ends("read K5 census")
+    let _ = collector.divisions.CENSUS.look { census => read_of_census(mut units, at, census) }
+    let variants = collector.divisions.panels.Variants { terrain: collector.production.designs.FIGURES, lifetimes: collector.production.designs.LIVES }
+    units.divisions.panels.read(at, variants, true)
+    units.spent.ends("read K5 panels")
+    let due: record.tables.Table = .DivisionEquipment
+    units.production.equipment.read(at, units.divisions.divisions.sources(), units.divisions.divisions.outcome())
+    units.spent.ends("read K8 equipment")
+    units.between.new_divisions = if due.should_walk(at.hour, at.is_forced) { units.workers.divisions.begin_day() } else { units.workers.divisions.read(units.divisions.divisions.sources(), units.divisions.divisions.outcome()) }
+    units.spent.ends("read K2 divisions")
+    let _ = collector.divisions.CENSUS.look { census => read_icons(mut units, at, census) }
+    units.spent.ends("read K14 icons")
+    true
+}
+priv fn read_of_census(mut units: Units, at: collector.projection.At, census: collector.divisions.Census) needs { Reads } {
+    units.divisions.divisions.read(at, census)
+    units.divisions.provinces.read(at, census)
+    if !units.is_full() { units.divisions.models.read(at, census) }
+    units.spent.ends("read K5 divisions")
+    units.air.read_viewers(at, census.viewers, census.viewers_outcome, mut units.times)
+    units.spent.ends("read K11 viewers")
+    let templates = collector.divisions.speeds.Templates { templates: collector.designs.templates.TEMPLATES, subunits: collector.designs.subunits.LOCAL_SUBUNITS }
+    units.divisions.speeds.read(at, census, templates, true)
+    units.spent.ends("read K5 speeds")
+}
+priv fn read_icons(mut units: Units, at: collector.projection.At, census: collector.divisions.Census) needs { Reads } {
+    units.world.icons.read(at, units.divisions.divisions.sources(), units.divisions.divisions.outcome(), census.seeds, mut units.times)
+}
+
+priv fn Units.read_world(mut units: Units, at: collector.projection.At) -> bool needs { Reads } {
+    if !units.world.states.read(at, mut units.times) { return false }
+    units.spent.ends("read K14 states")
+    if units.world.states.has_border_conflict() { units.divisions.panels.refuse_status("a border conflict: K17 chooses its divisions") }
+    let _ = collector.divisions.CENSUS.look { census => read_plans(mut units, at, census) }
+    units.spent.ends("read K16 plans")
+    if units.is_full() { units.combat.progress.begin(at) }
+    let land = read_combats(mut units.world.combats, mut units.combat.progress, at, units.mode == .Full, mut units.times)
+    if units.is_full() { units.combat.progress.finish(land) }
+    units.spent.ends("read K14 combats")
+    true
+}
+priv fn read_plans(mut units: Units, at: collector.projection.At, census: collector.divisions.Census) needs { Reads } {
+    units.economy.plans.read(at, units.production.orders.walked(), units.production.orders.plan_parts(), mut units.times)
+    units.between.transports = (try units.economy.plans.transports(at, units.production.orders.walked(), census.seeds, census.outcome)).ok()
+}
+priv fn read_combats(mut combats: collector.world.map.Combats, mut progress: collector.combat.progress.Progress, at: collector.projection.At, is_full: bool, mut times: collector.timing.TableTimes) -> engine.memory.Outcome needs { Reads } {
+    combats.read(at, mut times) { battle => if is_full { progress.visit(battle) } }
+}
+
+priv fn Units.read_forces(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) -> bool needs { Reads } {
+    units.world.forces.has_crews = true
+    units.between.went = units.world.forces.read(at, mut units.times)
+    units.spent.ends("read K14 forces")
+    if !units.designs.ships.walk(at, units.world.forces.pointers(), units.world.forces.ships(), units.world.forces.tasks(), units.between.went.ships, mut units.times) { return false }
+    units.spent.ends("read K10 ships")
+    let went = units.between.went.clone()
+    units.naval.fleets.read(at, events, units.world.forces.met(), units.world.forces.pointers(), units.world.forces.ships(), went, true, mut units.times)
+    units.spent.ends("read K12 fleet repairs")
+    let bases = read_places(mut units.world.places, mut units.naval.ports, at, mut units.times)
+    units.spent.ends("read K14 places")
+    units.naval.ports.read(at, events, bases, true, mut units.times)
+    units.spent.ends("read K12 port repairs")
+    true
+}
+priv fn read_places(mut places: collector.world.places.Places, mut ports: collector.naval.repairs.PortRepairs, at: collector.projection.At, mut times: collector.timing.TableTimes) -> engine.memory.Outcome needs { Reads } {
+    places.read(at, mut times) { address, base => ports.visit(address, base) }
+}
+
+priv fn Units.read_air(mut units: Units, at: collector.projection.At) -> bool needs { Reads } {
+    let hooks = collector.air.Hooks { places: true, preferences: true, crews: true }
+    let went = units.air.read(at, hooks, mut units.times)
+    units.spent.ends("read K11 air")
+    went
+}
+
+/// What K17 will read for its own tables, as far as others need it.
+priv fn read_central(mut between: Between, at: collector.projection.At) needs { Reads } {
+    between.countries.clear()
+    between.is_whole = (try engine.country.Country.walk(at.game, mut between.countries)).is_ok()
+    if !between.is_whole { between.countries.clear() }
+    let rows: Vec<engine.country.FactionRow> = []
+    let names: Vec<u8> = []
+    let known: Vec<collector.governance.factions.KnownFaction> = []
+    let (walked, _) = engine.country.Faction.walk(at.game, mut rows, mut names) { address, id => known.push(collector.governance.factions.KnownFaction { address, id }) }
+    between.has_factions = walked.outcome is .Rows(_)
+    between.factions = move known
+    between.members.clear()
+    if (try engine.country.FactionSystem.walk_members(at.game, mut between.members)) is .Err(_) { between.members.clear() }
+}
+
+priv fn Units.read_governance(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) -> bool needs { Reads } {
+    units.spent.begins()
+    if !units.governance.politics.read(at, true, mut units.times) { return false }
+    units.spent.ends("read K9 politics")
+    if !units.is_full() { return true }
+    if !units.governance.research.read(at, true, mut units.times) { return false }
+    units.spent.ends("read K9 research")
+    let hooks = collector.governance.factions.Hooks { goals: .None, companions: .None }
+    units.governance.factions.read(at, units.between.factions, units.between.has_factions, units.between.members, events, hooks, collector.intel.variables.STORES, mut units.times)
+    units.spent.ends("read K9 factions")
+    true
+}
+
+priv fn Units.read_combat(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) needs { Reads } {
+    if units.workers.words.is_due(at.hour, at.is_forced) { units.workers.words.walk() }
+    units.spent.ends("read K2 words")
+    units.between.launch = collector.naval.launch_bases(at)
+    units.combat.countries.walk(at)
+    units.spent.ends("read K15 countries")
+    let since = units.battles_look
+    units.workers.battles.read(at.game) { holder => since != 0 && collector.observe.changes.leaders.MODIFIER_TREES.is_same(holder, since) }
+    units.battles_look = at.look
+    units.spent.ends("read K2 battles")
+    if units.is_full() {
+        units.combat.log.walk(at, events, collector.combat.log.Hooks { prune: .None, writers: .None })
+        units.spent.ends("read K15 log")
+    }
+}
+
+priv fn Units.read_characters(mut units: Units, at: collector.projection.At) -> bool needs { Reads } {
+    units.characters.characters.walk(at, .None, mut units.times)
+    units.spent.ends("read K6 characters")
+    units.characters.advisors.walk(at, mut units.times)
+    units.spent.ends("read K6 advisors")
+    units.characters.abilities.walk(at, mut units.times)
+    units.spent.ends("read K6 abilities")
+    true
+}
+priv fn Units.read_intel(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) -> bool needs { Reads } {
+    let is_full = units.is_full()
+    let hooks = collector.intel.Hooks { operation_outcomes: is_full, propaganda_changes: is_full, intel_sources: is_full, network_auxiliary: is_full }
+    let went = units.intel.walk(at, events, hooks, mut units.times)
+    units.spent.ends("read K7 intel")
+    went
+}
+priv fn Units.read_production(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) needs { Reads } {
+    units.production.designs.read(at, events, .None)
+    units.spent.ends("read K8 designs")
+    units.production.industry.read(at)
+    units.spent.ends("read K8 industry")
+    units.production.organisations.read(at, collector.intel.variables.STORES, collector.intel.flags.MANAGERS)
+    units.spent.ends("read K8 organisations")
+    units.production.modifiers.read(at)
+    units.spent.ends("read K8 modifiers")
+}
+priv fn Units.read_designs(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch) -> bool needs { Reads } {
+    if !units.designs.subunits.walk(at, stretch, mut units.times) { return false }
+    units.spent.ends("read K10 subunits")
+    if !units.designs.templates.walk(at, mut units.times) { return false }
+    units.spent.ends("read K10 templates")
+    true
+}
+priv fn Units.read_naval(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) needs { Reads } {
+    units.naval.battles.read(at, mut units.times)
+    units.spent.ends("read K12 battles")
+    units.naval.counters.read(at, true, .None, collector.designs.ships.SHIP_PARTS, mut units.times)
+    units.spent.ends("read K12 counters")
+    units.naval.history.read(at, events, hour_of(units.is_full()), mut units.times)
+    units.spent.ends("read K12 history")
+    units.naval.missions.read(at, mut units.times)
+    units.spent.ends("read K12 missions")
+    units.naval.rails.read(at, mut units.times)
+    units.spent.ends("read K12 rails")
+}
+fn hour_of(is_hooked: bool) -> collector.observe.changes.HourOfEvents { collector.observe.changes.HourOfEvents { world: 1, is_unbroken: true, is_hooked } }
+
+priv fn Units.read_projects(mut units: Units, at: collector.projection.At) needs { Reads } {
+    units.projects.combats.read(at)
+    units.projects.patrols.read(at)
+    units.projects.partners.read(at)
+    units.spent.ends("read K13 sorties")
+    units.projects.projects.read(at, collector.intel.variables.STORES)
+    units.projects.programs.read(at)
+    units.projects.scientists.read(at)
+    units.projects.arsenal.read(at)
+    units.spent.ends("read K13 projects")
+    units.projects.raids.read(at)
+    units.projects.sights.read(at)
+    units.projects.paths.read(at)
+    units.projects.intel.read(at)
+    units.projects.forces.read(at, collector.production.designs.Quiet.now())
+    units.projects.launch.read(at, collector.designs.subunits.EQUIPMENT_CONTENT)
+    units.spent.ends("read K13 raids")
+    units.projects.states.read(at)
+    units.projects.trade.read(at, collector.observe.changes.world_inputs.is_map_stable(true))
+    units.spent.ends("read K13 resources")
+    let _ = collector.core.LOCATED.look { found => units.projects.guns.read(at, found.keywords) }
+    units.projects.supply.read(at)
+    units.spent.ends("read K13 supply")
+}
+
+priv fn Units.read_others(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) needs { Reads } {
+    units.world.weather.read(at, mut units.times)
+    units.spent.ends("read K14 weather")
+    units.world.wars.read(at, mut units.times)
+    units.world.players.read(at, mut units.times)
+    units.world.visibility.read(at, mut units.times)
+    units.spent.ends("read K14 visibility")
+    units.world.factories.read(at, mut units.times)
+    units.spent.ends("read K14 factories")
+    units.world.theatres.read(at, mut units.times)
+    units.world.definitions.read(at, mut units.times)
+    units.world.ledgers.read(at, mut units.times)
+    units.world.doctrines.read(at, events, true, mut units.times)
+    units.spent.ends("read K14 doctrines")
+}
+
+priv fn Units.read_economy(mut units: Units, at: collector.projection.At, events: [collector.core.Event]) needs { Reads } {
+    units.economy.buildings.read(at, mut units.times)
+    units.spent.ends("read K16 buildings")
+    units.economy.construction.read(at, mut units.times)
+    units.spent.ends("read K16 construction")
+    units.economy.supply.read(at, mut units.times)
+    units.spent.ends("read K16 supply")
+    units.economy.resources.read(at, mut units.times)
+    units.economy.tension.read(at, mut units.times)
+    units.economy.names.read(at, mut units.times)
+    units.spent.ends("read K16 resources")
+    units.economy.stability.read(at, true, mut units.times)
+    units.spent.ends("read K16 stability")
+    if !units.is_full() { return }
+    let hour = hour_of(true)
+    units.economy.fuel.read(at, events, hour, mut units.times)
+    units.economy.experience.read(at, events, hour, mut units.times)
+    units.economy.peace.read(at, events, hour, mut units.times)
+    units.economy.wars.read(at, events, hour, mut units.times)
+    units.spent.ends("read K16 awards")
+}
+
+/// Another function for each unit, for what one tells the judge takes at once.
+bundle Tells = { collector.core.Afterwards }
+
+/// The game goes on. What an hour says about each table, handed to the judge.
+fn Units.tell(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    units.spent.begins()
+    units.tell_divisions(at, stretch, mut judge)
+    units.tell_air(at, stretch, mut judge)
+    units.tell_countries(at, stretch, mut judge)
+    units.tell_land(at, stretch, events, mut judge)
+    units.tell_production(at, stretch, events, mut judge)
+    units.tell_characters(at, stretch, mut judge)
+    units.tell_governance(at, stretch, events, mut judge)
+    units.tell_designs(at, stretch, events, mut judge)
+    units.tell_naval(at, stretch, mut judge)
+    units.tell_projects(at, stretch, mut judge)
+    units.tell_world(at, stretch, events, mut judge)
+    units.tell_economy(at, stretch, mut judge)
+    collector.divisions.CENSUS.close()
+}
+
+priv fn tell_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, stretch: collector.projection.Stretch, hour: i32) -> collector.workers.battles.TablesTold { battles.tell(stretch, hour) { member => panels.tells(member) } }
+priv fn Units.tell_divisions(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let divisions = units.divisions.divisions.tell(at, stretch)
+    let provinces = units.divisions.provinces.tell(at, stretch)
+    let speeds = units.divisions.speeds.tell(at, stretch)
+    let transports: Option<[engine.land.UnitRow]> = if units.between.transports is .Some(rows) { .Some(rows.view_of()) } else { .None }
+    let panels = units.divisions.panels.tell(at, stretch, units.divisions.speeds, transports)
+    units.spent.ends("tell K5")
+    let battles = tell_battles(mut units.workers.battles, units.divisions.panels, stretch, at.hour)
+    units.spent.ends("tell K2 battles")
+    judge.take_divisions_divisionstold(divisions)
+    judge.table(.ProvinceUnitOrder, provinces)
+    judge.take_divisions_speeds_speedstold(speeds)
+    judge.take_divisions_panels_panelstold(panels)
+    judge.take_workers_battles_tablestold(battles)
+    if !units.is_full() { judge.table(.DivisionModelInputs, units.divisions.models.tell(at, stretch)) }
+    let new = std.mem.replace(mut units.between.new_divisions, .NotRead)
+    judge.table(.NewDivisionEquipment, new)
+    units.spent.begins()
+}
+priv fn Units.tell_air(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let told = units.air.tell(at, stretch, units.production.orders.groups(), mut units.times)
+    units.spent.ends("tell K11")
+    judge.take_air_airtables(told)
+    units.spent.begins()
+}
+priv fn Units.tell_countries(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let theatres = units.naval.theatres.tell(at, stretch, try units.air.memberships(), units.combat.countries.has_reserved_prefix(), mut units.times)
+    units.spent.ends("tell K12 theatres")
+    let intel = units.intel.tell(at, stretch, mut units.times)
+    units.spent.ends("tell K7")
+    let neighbours = collector.combat.countries.Neighbours { launch_bases: .Some(units.between.launch.clone()), land_theatres: theatres.reserved_count, country_intel: intel.country_intel_sample.clone() }
+    let countries = units.combat.countries.tell(at, stretch, neighbours)
+    units.spent.ends("tell K15 countries")
+    judge.take_naval_theatres_tables(theatres)
+    judge.take_intel_tables(intel)
+    judge.take_combat_countries_tables(countries)
+    units.spent.begins()
+}
+priv fn Units.tell_land(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    if !units.is_full() { return }
+    let progress = units.combat.progress.tell(at, stretch)
+    let hooks = collector.combat.land.Hooks { events: .None, edges: .None, damage: .None }
+    let land = units.combat.land.tell(at, events, stretch, hooks, units.combat.progress.lost_reads())
+    let log = units.combat.log.tell(at, stretch)
+    units.spent.ends("tell K15 land")
+    judge.take_combat_progress_tables(progress)
+    judge.take_combat_land_tables(land)
+    judge.take_combat_log_tables(log)
+    units.spent.begins()
+}
+priv fn Units.tell_production(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    let industry = units.production.industry.tell(stretch, at)
+    let designs = units.production.designs.tell(stretch, at)
+    let equipment = units.production.equipment.tell(stretch, at)
+    let organisations = units.production.organisations.tell(stretch, at)
+    let modifiers = units.production.modifiers.tell(stretch, at)
+    units.spent.ends("tell K8")
+    judge.take_production_industry_industrytables(industry)
+    judge.take_production_designs_designtables(designs)
+    judge.take_production_equipment_equipmenttables(equipment)
+    judge.take_production_organisations_organisationtables(organisations)
+    judge.take_production_modifiers_modifiertables(modifiers)
+    if !units.is_full() { return }
+    units.spent.begins()
+    let queue = collector.combat.output.queued_lines(units.production.industry.lines_outcome(), units.production.industry.lines())
+    let output = units.combat.lines.tell(at, events, stretch, .None, queue)
+    units.spent.ends("tell K15 lines")
+    judge.take_combat_output_linetables(output)
+    units.spent.begins()
+}
+priv fn Units.tell_characters(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let characters = units.characters.characters.tell(stretch, at, mut units.times)
+    let advisors = units.characters.advisors.tell(stretch, at, mut units.times)
+    let abilities = units.characters.abilities.tell(stretch, at, mut units.times)
+    let headquarters = units.characters.headquarters.tell(stretch, at, mut units.times)
+    units.spent.ends("tell K6")
+    judge.take_characters_charactertables(characters)
+    judge.take_characters_advisors_advisortables(advisors)
+    judge.table(.ActiveAbilities, abilities)
+    judge.take_characters_headquarters_headquarterstables(headquarters)
+    units.spent.begins()
+}
+priv fn Units.tell_governance(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    let words = units.workers.words.tell(stretch.at(.LexicalTokens, at.hour))
+    units.spent.ends("tell K2 words")
+    let politics = units.governance.politics.tell(stretch, mut units.times)
+    judge.table(.LexicalTokens, words)
+    judge.take_governance_politics_tables(politics)
+    if !units.is_full() { return }
+    units.spent.begins()
+    let research = units.governance.research.tell(stretch, mut units.times)
+    let factions = units.governance.factions.tell(stretch, mut units.times)
+    let power = units.governance.power.tell(at, stretch, events, units.between.countries, units.between.is_whole, units.workers.words, .None, mut units.times)
+    units.spent.ends("tell K9")
+    judge.take_governance_research_tables(research)
+    judge.take_governance_factions_tables(factions)
+    judge.take_governance_power_tables(power)
+    units.spent.begins()
+}
+priv fn Units.tell_designs(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    let templates = units.designs.templates.tell(at, stretch, mut units.times)
+    let subunits = units.designs.subunits.tell(at, stretch, mut units.times)
+    let ships = units.designs.ships.tell(at, stretch, mut units.times)
+    let groups = units.designs.groups.tell(at, stretch, mut units.times)
+    let hooks = collector.designs.losses.Hooks { has_losses: true, no_deletions: if units.is_full() { .None } else { .Some("not recorded in this capture mode") } }
+    let losses = units.designs.losses.tell(at, events, stretch, hooks, mut units.times)
+    units.spent.ends("tell K10")
+    judge.take_designs_templates_tables(templates)
+    judge.take_designs_subunits_tables(subunits)
+    judge.table(.ShipModels, ships)
+    judge.table(.OrdersGroupCounterInputs, groups)
+    judge.take_designs_losses_tables(losses)
+    units.spent.begins()
+}
+priv fn Units.tell_naval(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let battles = units.naval.battles.tell(at, stretch, mut units.times)
+    let counters = units.naval.counters.tell(at, stretch, mut units.times)
+    let history = units.naval.history.tell(at, stretch, mut units.times)
+    let missions = units.naval.missions.tell(at, stretch, mut units.times)
+    let rails = units.naval.rails.tell(at, stretch, mut units.times)
+    let fleets = units.naval.fleets.tell(at, stretch, mut units.times)
+    let ports = units.naval.ports.tell(at, stretch, mut units.times)
+    units.spent.ends("tell K12")
+    judge.take_naval_battles_tables(battles)
+    judge.take_naval_counters_tables(counters)
+    judge.take_naval_history_tables(history)
+    judge.take_naval_missions_tables(missions)
+    judge.take_naval_rails_tables(rails)
+    judge.take_naval_repairs_fleettables(fleets)
+    judge.take_naval_repairs_porttables(ports)
+    units.spent.begins()
+}
+priv fn Units.tell_projects(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    judge.table(.AirRegionCombat, units.projects.combats.tell(at, stretch))
+    judge.table(.AirNavalPatrolHistories, units.projects.patrols.tell(at, stretch))
+    judge.table(.AirCountryRelations, units.projects.partners.tell(at, stretch))
+    judge.take_projects_projecttables(units.projects.projects.tell(at, stretch))
+    judge.take_projects_programtables(units.projects.programs.tell(at, stretch))
+    judge.take_projects_scientisttables(units.projects.scientists.tell(at, stretch))
+    judge.take_projects_arsenaltables(units.projects.arsenal.tell(at, stretch))
+    judge.take_projects_raids_raidtables(units.projects.raids.tell(at, stretch))
+    judge.take_projects_raids_raidsighttables(units.projects.sights.tell(at, stretch))
+    judge.table(.RaidPathDistances, units.projects.paths.tell(at, stretch))
+    judge.table(.RaidIntelInputs, units.projects.intel.tell(at, stretch))
+    judge.take_projects_raids_raidforcetables(units.projects.forces.tell(at, stretch))
+    judge.take_projects_raids_raidlaunchtables(units.projects.launch.tell(at, stretch))
+    judge.take_projects_resources_statetables(units.projects.states.tell(at, stretch))
+    judge.take_projects_resources_tradetables(units.projects.trade.tell(at, stretch))
+    judge.take_projects_guns_guntables(units.projects.guns.tell(at, stretch))
+    judge.take_projects_supply_supplytables(units.projects.supply.tell(at, stretch))
+    units.spent.ends("tell K13 with the judge")
+}
+priv fn Units.tell_world(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    let states = units.world.states.tell(stretch, mut units.times)
+    let combats = units.world.combats.tell(stretch, mut units.times)
+    let forces = units.world.forces.tell(stretch, mut units.times)
+    let players = units.world.players.tell(stretch, mut units.times)
+    let icons = units.world.icons.tell(stretch, mut units.times)
+    let orders = units.world.orders.tell(stretch, at, units.production.orders.outcome(), units.production.orders.rows(), units.production.orders.geometry(), mut units.times)
+    let places = units.world.places.tell(stretch, mut units.times)
+    let weather = units.world.weather.tell(stretch, mut units.times)
+    let wars = units.world.wars.tell(stretch, mut units.times)
+    let visibility = units.world.visibility.tell(stretch, mut units.times)
+    let factories = units.world.factories.tell(stretch, mut units.times)
+    let theatres = units.world.theatres.tell(stretch, mut units.times)
+    let definitions = units.world.definitions.tell(stretch, mut units.times)
+    let others = collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: true, equipment: true }
+    let hooks = collector.world.ledgers.Hooks { air_losses: true, bombing: true, strikes: true, engagements: true, others }
+    let ledgers = units.world.ledgers.tell(stretch, at, events, hooks, mut units.times)
+    let doctrines = units.world.doctrines.tell(stretch, mut units.times)
+    let map_events = units.world.events.tell(stretch, at, events, [true; 8], mut units.times)
+    units.spent.ends("tell K14")
+    judge.take_world_states_tables(states)
+    judge.take_world_map_combattables(combats)
+    judge.take_world_map_forcetables(forces)
+    judge.take_world_map_playertables(players)
+    judge.table(.ArmyIconInputs, icons)
+    judge.table(.ArmyOrders, orders)
+    judge.take_world_places_tables(places)
+    judge.take_world_weather_tables(weather)
+    judge.table(.WarRelations, wars)
+    judge.take_world_visibility_tables(visibility)
+    judge.take_world_factories_tables(factories)
+    judge.take_world_theatres_tables(theatres)
+    judge.table(.ModifierDefinitions, definitions)
+    judge.take_world_ledgers_tables(ledgers)
+    judge.take_world_doctrines_tables(doctrines)
+    judge.table(.MapEvents, map_events)
+    units.spent.begins()
+}
+priv fn Units.tell_economy(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, mut judge: Judge) needs { Tells } {
+    let buildings = units.economy.buildings.tell(at, stretch, mut units.times)
+    let construction = units.economy.construction.tell(at, stretch, mut units.times)
+    let supply = units.economy.supply.tell(at, stretch, mut units.times)
+    let resources = units.economy.resources.tell(at, stretch, mut units.times)
+    let tension = units.economy.tension.tell(at, stretch, mut units.times)
+    let names = units.economy.names.tell(at, stretch, mut units.times)
+    let stability = units.economy.stability.tell(at, stretch, mut units.times)
+    let plans = units.economy.plans.tell(at, stretch, mut units.times)
+    units.spent.ends("tell K16")
+    judge.take_economy_buildings_buildingtables(buildings)
+    judge.take_economy_construction_constructiontables(construction)
+    judge.take_economy_supply_supplytables(supply)
+    judge.take_economy_resources_resourcetables(resources)
+    judge.take_economy_tension_tensiontables(tension)
+    judge.table(.ProvinceNames, names)
+    judge.take_economy_stability_stabilitytables(stability)
+    judge.take_economy_plans_plantables(plans)
+}
+/// What only a full recording has, and stands on the events of the hour.
+fn Units.tell_awards(mut units: Units, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], mut judge: Judge) needs { Tells } {
+    if !units.is_full() { return }
+    units.spent.begins()
+    let queue = collector.combat.output.queued_constructions(units.economy.construction.queue_outcomes(), units.economy.construction.buildings(), units.economy.construction.railways())
+    let output = units.combat.construction.tell(at, events, stretch, .None, queue)
+    let fuel = units.economy.fuel.tell(at, stretch, mut units.times)
+    let experience = units.economy.experience.tell(at, stretch, mut units.times)
+    let peace = units.economy.peace.tell(at, stretch, mut units.times)
+    let wars = units.economy.wars.tell(at, stretch, mut units.times)
+    units.spent.ends("tell K16 awards")
+    judge.table(.ConstructionLineOutput, output)
+    judge.take_economy_fuel_fueltables(fuel)
+    judge.take_economy_experience_experiencetables(experience)
+    judge.take_economy_peace_peacetables(peace)
+    judge.take_economy_wars_wartables(wars)
+}
+
+/// The frame is in the recording.
+fn Units.settled(mut units: Units) needs { collector.memory.Keeping, collector.slots.Native } {
+    units.characters.characters.settled()
+    units.characters.advisors.settled()
+    units.characters.abilities.settled()
+    units.characters.headquarters.settled()
+    units.intel.settled()
+    units.production.designs.settled()
+    units.governance.politics.settled()
+    units.designs.templates.settled()
+    units.designs.subunits.settled()
+    units.designs.ships.settled()
+    units.designs.groups.settled()
+    units.air.settled()
+    units.naval.battles.settled()
+    units.naval.counters.settled()
+    units.naval.history.settled()
+    units.naval.missions.settled()
+    units.naval.rails.settled()
+    units.naval.fleets.settled()
+    units.naval.ports.settled()
+    units.naval.theatres.settled()
+    units.projects.combats.settled()
+    units.projects.patrols.settled()
+    units.projects.partners.settled()
+    units.projects.projects.settled()
+    units.projects.programs.settled()
+    units.projects.scientists.settled()
+    units.projects.arsenal.settled()
+    units.projects.raids.settled()
+    units.projects.sights.settled()
+    units.projects.paths.settled()
+    units.projects.intel.settled()
+    units.projects.forces.settled()
+    units.projects.launch.settled()
+    units.projects.states.settled()
+    units.projects.trade.settled()
+    units.projects.guns.settled()
+    units.projects.supply.settled()
+    units.settle_world()
+}
+priv fn Units.settle_world(mut units: Units) needs { collector.memory.Keeping, collector.slots.Native } {
+    units.world.states.settled()
+    units.world.weather.settled()
+    units.world.wars.settled()
+    units.world.visibility.settled()
+    units.world.ledgers.settled()
+    units.world.doctrines.settled()
+    units.world.events.settled()
+    units.combat.countries.settled()
+    units.economy.buildings.settled()
+    units.economy.construction.settled()
+    units.economy.supply.settled()
+    units.economy.resources.settled()
+    units.economy.tension.settled()
+    units.economy.names.settled()
+    units.economy.stability.settled()
+    units.economy.plans.settled()
+    if !units.is_full() { return }
+    units.governance.research.settled()
+    units.governance.factions.settled()
+    units.governance.power.settled()
+    units.combat.progress.settled()
+    units.combat.log.settled()
+    units.combat.land.settled()
+    units.combat.lines.settled()
+    units.combat.construction.settled()
+    units.economy.fuel.settled()
+    units.economy.experience.settled()
+    units.economy.peace.settled()
+    units.economy.wars.settled()
+}
