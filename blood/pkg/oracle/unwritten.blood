@@ -4,16 +4,14 @@
 namespace oracle
 
 /// A folder of `oracle/rest` to come, and where its call belongs. The order of the calls is that of crates/recorder-oracle/src/oracle.rs.
-priv const UNWRITTEN: [(str, str); 30] = [
+priv const UNWRITTEN: [(str, str); 28] = [
     ("military", "compare_countries: divisions behind compare_map; naval units, naval combats, their sources, air wings and army orders behind compare_players; land combats and BattleSounds before compare_province_names; the rest in compare_extended")
     ("faction_theatres", "compare_countries: behind relations.compare")
     ("plans", "compare_extended: behind compare_reserved")
-    ("map_inputs", "compare_extended: behind plans")
-    ("counters", "compare_extended: behind map_inputs")
+    ("map_inputs", "compare_extended: behind plans, before counters")
     ("railway_guns", "compare_extended: behind counters")
     ("unit_combat_references", "compare_extended: behind railway_guns")
-    ("selected_routes", "compare_extended: behind unit_combat_references")
-    ("pass_inputs", "compare_extended: behind selected_routes; calls naval_missions.compare, counters and country_rosters")
+    ("selected_routes", "compare_extended: behind unit_combat_references, before pass_inputs")
     ("supply_trains", "compare_extended: behind pass_inputs")
     ("combat_details", "compare_extended: behind supply_trains")
     ("modifier_breakdowns", "compare_extended: PowerBalanceModifierBreakdowns, before compare_state_flags")

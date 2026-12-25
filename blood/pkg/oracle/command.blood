@@ -241,6 +241,8 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     report.record_country_emissions(save)
     report.refuse_uncaptured_reserved_operands()
     oracle.state.relations.compare_reserved(captured, save, mut report)
+    oracle.rest.counters.compare(captured, save, mut report)
+    oracle.rest.pass_inputs.compare(captured, save, mut report)
     oracle.state.core.compare_state_flags(captured, save, mut report)
     // Here, and only here, the report says that the recording has no words.
     let _ = try captured.tokens(mut report)

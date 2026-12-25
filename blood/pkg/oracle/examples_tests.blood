@@ -86,7 +86,6 @@ test "examples" {
         report.set_load_hour(start)
         if roster is .Some(fitted) { oracle.state.characters.note_saved_roster(mut report, fitted) }
         let _ = report.attempt_table(.StateFlags) { mut report => try compare_flags(captured, save, mut report) }
-        oracle.rest.naval_missions.compare(captured, save, mut report)     // until pass_inputs calls it
         let membership = content.save.PartialMapMembership { provinces: std.BTreeMap.new(), known_states: std.BTreeSet.new(), excluded_states: std.BTreeMap.new(), notes: [] }
         report.membership_content(membership)
         report.membership_skip("Provinces", 5, membership, std.BTreeSet.new())
