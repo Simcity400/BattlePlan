@@ -47,7 +47,6 @@ uint64_t cp_take(Event *out, size_t room) {
     return taken;
 }
 
-/* The game's memory, laid at the addresses that it had. */
 #ifdef _WIN32
 #include <windows.h>
 enum { BLOCK = 1 << 16, PLACES = 1 << 17 };
@@ -74,7 +73,6 @@ static Block *laid(uint64_t number, uint32_t poison) {
     if (poison) memset((void *)(number * BLOCK), (int)poison, BLOCK);
     return block;
 }
-/* Bytes that somebody will read later on hold what he will find, until then. */
 uint32_t cp_foresee(uint64_t address, const uint8_t *changes, size_t length) {
     for (size_t done = 0; done < length; done++) {
         uint64_t here = address + done, byte = here % BLOCK;
@@ -87,7 +85,6 @@ uint32_t cp_foresee(uint64_t address, const uint8_t *changes, size_t length) {
     }
     return 1;
 }
-/* Words that today's app has seen in a register on their way into the game's memory, and what the trace takes to lie there. */
 enum { WORDS = 4096 };
 static struct { uint64_t address, base; } words[WORDS];
 static uint32_t written;
@@ -106,7 +103,6 @@ static void put_back(uint64_t address, uint64_t length) {
         memmove(&words[i], &words[i + 1], (--written - i) * sizeof *words);
     }
 }
-/* What is laid at an address is XORed onto what was there, and stands for itself where nothing was. What nobody ever read holds `poison`. */
 uint32_t cp_lay(uint64_t address, const uint8_t *changes, size_t length, uint32_t poison, uint32_t is_late) {
     if (written) put_back(address, length);
     for (size_t done = 0; done < length;) {
@@ -142,7 +138,6 @@ void cp_take_back(void) {
         if (!before.was_known) block->known[byte / 8] &= (uint8_t)~(1 << byte % 8);
     }
 }
-/* How many of the bytes there somebody has read. */
 uint64_t cp_known(uint64_t address, uint64_t length) {
     uint64_t sum = 0;
     for (uint64_t here = address; here < address + length; here++) {
@@ -152,7 +147,6 @@ uint64_t cp_known(uint64_t address, uint64_t length) {
     return sum;
 }
 
-/* Reads that touch bytes nobody ever read, since the last question: how many, and the first of them. */
 enum { NOTED = 12 };
 static uint64_t strange, first_strange[NOTED][3];
 void cp_reads(uint64_t address, uint64_t length) {
@@ -174,7 +168,6 @@ uint64_t cp_strange(uint64_t *out, size_t room) {
     return all;
 }
 
-/* What the guarded reads tell of themselves once `wrong.py plant` has put calls into them. */
 static uint64_t counted[3];
 static uint32_t turn = 1;
 void cp_read(uint64_t address, uint64_t length) {

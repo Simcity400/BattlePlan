@@ -77,7 +77,6 @@ def judge(rust, ours):
         for text, name, how, rule in compare.judge(a[2], b[2], ahead):
             if not rule:
                 kind = name.split()[-1]
-                # Of a strike: which of its rows the two sides tell otherwise.
                 row = text.split()[4] if kind == "strike" and len(text.split()) > 4 else ""
                 for key in (kind, f"{kind}/{how}", f"{kind}-{row}", *(f"{kind}@{site}" for site in calls if len(calls) == 1)):
                     told[key] += 1

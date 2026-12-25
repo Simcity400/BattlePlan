@@ -8,13 +8,11 @@ here = Path(__file__).resolve().parent
 packages = here.parents[2] / "pkg"
 collector = packages / "collector"
 UNITS = {"divisions": "K5", "characters": "K6", "intel": "K7", "production": "K8", "governance": "K9", "designs": "K10", "air": "K11", "naval": "K12", "sorties": "K13", "projects": "K13", "world": "K14", "combat": "K15", "economy": "K16", "workers": "K2", "observe": "K3"}
-# Parts that another unit hands on.
 LEFT = {"collector.sorties.SortieTables"}
 
 rows = {}
 for name, row in re.findall(r"^    (\w+)\(Vec<([\w.]+)>\)$", (packages / "record/tables/rows.blood").read_text(encoding="utf-8"), re.M):
     rows.setdefault(row, []).append(name)
-# Where several tables have the same rows, the field decides.
 FIELDS = {}
 for line in (here / "fields.txt").read_text(encoding="utf-8").splitlines():
     if line.strip():

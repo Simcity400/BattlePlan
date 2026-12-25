@@ -1,9 +1,3 @@
-//! recorded RECORDING OUT: every table at every hour of a recording, as today's app reads it, for `parity_collector`.
-//!
-//! OUT, little-endian: "BPROWS01", the number of tables u32, the first and the last hour i32. Then for each hour, for each table by its number: a word u8, and
-//! the hour at which it was read last i32 (`i32::MIN` if nobody says). The word is 0 when everything behind it is as in the hour before, 1 for all rows and 2 for a part
-//! of them (first how many are missing u32), both with the number of rows u32, their length u32 and the rows as the recorder's own codec writes them; 3 with the reason why
-//! the table can't be told, 4 when the recording leaves it out, 5 with the reason why the codec refused the rows. A reason is its length u32 and its text.
 use recording::{At, Choices, Generation, Limits, Reader};
 use replay_frame::frame::TableView;
 use replay_frame::rows::TableId;

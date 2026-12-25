@@ -15,10 +15,7 @@ import sys
 from rows import NAMES
 
 ROOT = Path(__file__).resolve().parents[3]
-# Rows that today's collector makes for its own tables in one place, K17's.
 CENTRAL = {"Clock", "Campaign", "Countries", "CountryLinks", "Provinces", "BorderConflicts", "Factions", "FactionMembers", "SliceReads"}
-# Differences that are agreed: table, a word of the line, why. Those of the tables in NEVER stand on what is written there. All others are values that today's app tells an hour later: at least this many of a
-# hundred rows have to stand just so in its next hour (the others change in between).
 NEXT_HOUR, NEVER = 95, {"EquipmentAvailability", "ResearchTechnologies", "DesignOrganisationLiveness", "ConstructionLineOutput"}
 ALLOWED = [line.split("\t") for line in (Path(__file__).with_name("allowed.tsv")).read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
 

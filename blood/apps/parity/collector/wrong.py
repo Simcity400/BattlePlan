@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 
 packages = Path(__file__).resolve().parents[3] / "pkg"
-# Where, a line by its beginning, what there, what instead, the table that must differ.
 MISTAKES = [
     ("collector/divisions/provinces/provinces.blood", "    collector.observe.changes.touch_row(PROVINCE_UNITS", "Province.ID.offset", "Province.ID.offset + 4", "ProvinceUnitOrder"),
     ("collector/intel/relations.blood", "        for status in touched {", "in touched {", "in touched[..touched.len() / 2] {", "RelationOpinions"),

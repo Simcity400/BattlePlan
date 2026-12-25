@@ -610,8 +610,6 @@ class Table:
         self.place, self.freezing, self.recorder, self.programs, self.patience = place, freezing, None, started.Programs(), patience
         self.within, self.over = ANSWERS_WITHIN * patience, None
         pipe = rf"\\.\pipe\battleplan-asks-{os.getpid()}-{folder.name}" if os.name == "nt" else str(folder / "recorder")
-        # Each data folder keeps what was worked out for itself, as in the Rust tests. In one place for all of them a table could be
-        # answered from what another profile saw, with another game or mod.
         apart = {part: value for part, value in environment.items() if part != "BATTLEPLAN_FORM_CACHE"}
         self.environment = {**apart, "BATTLEPLAN_BUNDLED_FONTS": "1", "BATTLEPLAN_RECORDER_PIPE": pipe, **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
@@ -1261,7 +1259,6 @@ def main(argv):
     failed, cut = [], []
     for names, kind in ([name for name in scripts if name not in drawn], "light"), *(([name], "card") for name in drawn):
         for name, seconds, trouble, folder in beside(names, run, lambda: blood.ticket([kind], f"asks {', '.join(names[:3])}"), asked.at_once if kind == "light" else 1):
-            # A table that is too much for the Rust program waits for ours. Ours has to be done within the limit.
             waits = isinstance(trouble, Cut) and asked.program == "rust"
             print(f"{'cut ' if waits else 'FAIL' if trouble else 'pass'} {name} ({seconds:.0f} s)" + (f": {trouble}" if trouble else "") + (f"\n    its folder is {folder}" if folder else ""), flush=True)
             (cut if waits else failed if trouble else []).append(name)
