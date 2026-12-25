@@ -137,20 +137,20 @@ priv fn Burning.read_nights(burning: Burning, area: u32) -> i64 fails { content.
 
 /// What the wings of a pool burn in an hour.
 priv fn Burning.pool(mut burning: Burning, base: record.tables.domains.air.AirBaseRow, row: record.tables.domains.air.AirBaseRegistrationRow, pool: record.tables.domains.air.CarrierAirPool, at_most: bool) -> i64 fails { content.Refused } {
-    let limits = burning.desk.cards.fuel
+    let weight: Result<i64, str> = burning.desk.cards.fuel.weight.clone()
     let sum = 0i64
     if pool.wing_count == 0 { return 0 }
-    let highest = if at_most { limits.highest_cost()? } else { 0 }
+    let highest = if at_most { burning.desk.cards.fuel.highest_cost()? } else { 0 }
     for id in row.wings[pool.wing_start.to_u64()..pool.wing_start.to_u64() + pool.wing_count.to_u64()] {
         let wing = burning.desk.wing(id)?
         if at_most {
             let amount = wing.planes.to_i64().wrapping_mul(burning.modified(wing)?).wrapping_mul(ONE) / ONE
-            sum = sum.wrapping_add((amount.wrapping_mul(lent(limits.weight)?.to_owned()) / ONE).wrapping_mul(highest) / ONE)
+            sum = sum.wrapping_add((amount.wrapping_mul(lent(weight)?.to_owned()) / ONE).wrapping_mul(highest) / ONE)
             continue
         }
         let found = burning.mission_cost(wing, base, pool)?
         let .Some(cost) = found else { continue }
-        let amount = (burning.modified(wing)?.wrapping_mul(lent(limits.weight)?.to_owned()) / ONE).wrapping_mul(cost) / ONE
+        let amount = (burning.modified(wing)?.wrapping_mul(lent(weight)?.to_owned()) / ONE).wrapping_mul(cost) / ONE
         let read = told(try wing.fuel_context_mode.require("AirWings.fuel_context_mode"))?.to_owned()
         let mode = present(read, "state Air fuel context mode unavailable")?
         if mode > 255 { fail refused("state Air fuel context mode unavailable") }

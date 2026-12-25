@@ -185,7 +185,7 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
         let area: Option<u32> = if still is .Ok(counters) { counters.region(province) } else { .None }
         out.fleet.add_force(set, force, route, ordinal, { kind => map.reads.counters.is_mission_skipped(kind, told, mission, current, area) }, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, { place, kind => basis.stacks.scale(place, kind) }, mut out.choices, { _, items => given.holds(items) }, mut out.room)
     }
-    out.fleet.add_land_units(set, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, mut out.room)?
+    out.fleet.add_land_units(set, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, mut out.choices, mut out.room)?
 }
 
 /// The task forces in the ground in view, in the order of their numbers.

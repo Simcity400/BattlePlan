@@ -139,7 +139,10 @@ priv const NATIONALITY_KEY: str = "root_out_resistance_effectiveness_factor"
 
 /// What an hour's icons of intelligence are worked out with.
 /// The buildings of the files, or `nothing` when no file declares any.
-fn buildings_of(basis: map.world.Basis, nothing: content.names.buildings.Buildings) -> view content.names.buildings.Buildings from { basis, nothing } { if basis.names.buildings is .Some(own) { own } else { nothing } }
+fn buildings_of(basis: map.world.Basis, nothing: content.names.buildings.Buildings) -> view content.names.buildings.Buildings from { basis, nothing } {
+    let .Some(own) = map.cards.there_in(basis.names.buildings) else { return nothing }
+    own
+}
 fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { map.cards.lent(raids.intel)? }
 
 /// Finishes what hangs on several files, and tells what a person should hear of them, in the app's words.

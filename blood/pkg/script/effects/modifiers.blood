@@ -57,7 +57,7 @@ fn Telling.is_featured(telling: Telling, mut w: Work, definition: record.tables.
     if telling.features(mut w)? is .Some(features) { features.dlc_mask & definition.feature_selector != 0 } else { fail refused("simulation features has no unique feature mask") }
 }
 
-priv fn undefined(own: content.script.modifiers.Modifier) -> content.Refused { refused("idea modifier ${own.key} has no recorded definition") }
+priv fn undefined(what: str, own: content.script.modifiers.Modifier) -> content.Refused { refused("$what modifier ${own.key} has no recorded definition") }
 /// The modifiers in the order of the recorded definitions, and the tooltips behind them.
 fn Telling.modifier_lines(telling: Telling, mut w: Work, modifiers: content.script.modifiers.Modifiers, prefix: str, listing: Listing) -> str fails { content.Refused } {
     if modifiers.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
@@ -65,7 +65,7 @@ fn Telling.modifier_lines(telling: Telling, mut w: Work, modifiers: content.scri
     telling.whole(mut w, .LexicalTokens)?
     let values: Vec<(i64, u64)> = []
     for modifier in modifiers.listed() {
-        let .Some(at) = telling.definition_place(mut w, modifier.name)? else { fail undefined(modifier) }
+        let .Some(at) = telling.definition_place(mut w, modifier.name)? else { fail undefined("idea", modifier) }
         values.push((modifier.value, at))
     }
     values.sort_by { a, b => a.1.cmp(b.1) }
@@ -238,7 +238,7 @@ fn Telling.state_modifier(telling: Telling, mut w: Work, item: content.parser.It
     telling.whole(mut w, .LexicalTokens)?
     let text = ""
     for modifier in modifiers.listed() {
-        let .Some(definition) = telling.definition(mut w, modifier.name)? else { fail refused("state modifier ${modifier.key} has no recorded definition") }
+        let .Some(definition) = telling.definition(mut w, modifier.name)? else { fail undefined("state", modifier) }
         if !telling.is_featured(mut w, definition)? { continue }
         let line = telling.value_line(definition, game.values.modifiers.clamped(definition.flags, modifier.value), "state modifier argument", Listing.usual())?
         text.push("\n\u{11}\u{1}$line\u{11}!")

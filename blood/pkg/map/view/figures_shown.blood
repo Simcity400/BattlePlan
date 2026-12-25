@@ -405,25 +405,24 @@ fn Shows.table(shows: Shows) -> map.models.TableOptions { map.models.TableOption
 /// down begin to burn when the table is moved.
 fn FiguresShown.advance(mut own: FiguresShown, turn: FiguresTurn, mut glides: map.reads.routes.Glides, mut lines: map.lines.LinesView) needs { sys.maths.C } {
     let (world, now, times, graphics) = (turn.world, turn.now, turn.times, turn.shows.graphics)
-    let parts: view map.world.Parts = world.parts
     let layers = world.basis().layers()
     let given = map.buildings.FiguresGiven { camera: now.camera, size: now.size, time: times.ambient, copies: now.copies, is_on: true, jumps: times.jumps }
-    if !parts.trains.is_empty() {
-        let _ = own.trains.crowd.recover(parts.trains[0].library, layers)
+    if !world.parts.trains.is_empty() {
+        let _ = own.trains.crowd.recover(world.parts.trains[0].library, layers)
         // They run on unseen as long as railways show, for their smoke does too.
         let plan: view map.lines.TrainPlan = if turn.slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }
-        own.trains.advance(parts.trains[0], plan, map.buildings.FiguresGiven { is_on: own.rail_fade.shows(), ..given })
+        own.trains.advance(world.parts.trains[0], plan, map.buildings.FiguresGiven { is_on: own.rail_fade.shows(), ..given })
         own.is_on[FigureKind.Trains.place()] = own.train_fade.shows() && graphics.supply_trains()
     }
     own.advance_units(turn, given, mut glides)
-    if !parts.rails.is_empty() && !lines.rails.is_empty() {
-        let _ = lines.rails[0].bridges.recover(parts.rails[0].library, layers)
+    if !world.parts.rails.is_empty() && !lines.rails.is_empty() {
+        let _ = lines.rails[0].bridges.recover(world.parts.rails[0].library, layers)
         own.is_on[FigureKind.Bridges.place()] = own.rail_fade.shows() && graphics.railway_bridges()
     }
-    if !parts.sprawl.is_empty() {
+    if !world.parts.sprawl.is_empty() {
         let is_on = graphics.city_sprawl && turn.shows.near_towns
-        let _ = own.sprawl.crowd.recover(parts.sprawl[0].library, layers)
-        own.sprawl.advance(parts.sprawl[0], map.buildings.FiguresGiven { is_on, ..given })
+        let _ = own.sprawl.crowd.recover(world.parts.sprawl[0].library, layers)
+        own.sprawl.advance(world.parts.sprawl[0], map.buildings.FiguresGiven { is_on, ..given })
         own.is_on[FigureKind.Sprawl.place()] = is_on
     }
     own.advance_planes(turn)

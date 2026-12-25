@@ -30,20 +30,18 @@ fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails {
     let terms = desk.terms()?
     told(try map.base.sight.arrival(terms, timing_of(desk.given.world)?, lent(desk.cards.units)?, division, ours))?
 }
-/// The same where a timing without them is only not told.
-priv fn Desk.known_terms(desk: Desk) -> Option<record.derive.movement.HourTerms> from { desk } {
-    let read = desk.terms() catch { _ => return .None }
-    .Some(read)
-}
-priv fn known_timing(world: map.world.World) -> Option<map.base.sight.MovementContent> from { world } {
-    let read = timing_of(world) catch { _ => return .None }
-    .Some(read)
-}
+/// The terms of the hour, or why there are none.
+@derive(Copy)
+struct KnownTerms { own: Option<view record.derive.movement.HourTerms>, why: view str }
 /// The timing of each of some divisions. A division without a way costs nothing.
 fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
+    let terms = desk.terms() catch { _ => return desk.timings_with(divisions, .None) }
+    desk.timings_with(divisions, .Some(terms))
+}
+priv fn Desk.timings_with(desk: Desk, divisions: [u64], terms: Option<view record.derive.movement.HourTerms>) -> Vec<Timing> {
     let unknown = Timing { next: .None, kind: .None }
     let out: Vec<Timing> = []
-    let (terms, ways) = (desk.known_terms(), known_timing(desk.given.world))
+    let ways = try timing_of(desk.given.world)
     for division in divisions {
         let found = try desk.maybe<record.tables.domains.land.DivisionMovementRow>(division)
         let stands = try desk.maybe<record.tables.domains.land.DivisionRow>(division)
@@ -51,10 +49,10 @@ fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
             out.push(unknown)
             continue
         }
-        let own: Option<view content.map.movement.MovementMap> = if ways is .Some(content_) { .Some(content_.map) } else { .None }
+        let own: Option<view content.map.movement.MovementMap> = if ways is .Ok(content_) { .Some(content_.map) } else { .None }
         let place = map.reads.routes.UnitRoute.division(movement).place(row.province, own, { id => desk.has_stack_place(id) })
         let next: Option<i64> = .None
-        if terms is .Some(hour) && ways is .Some(content_) && good_in(desk.cards.units) is .Some(units) {
+        if terms is .Some(hour) && ways is .Ok(content_) && good_in(desk.cards.units) is .Some(units) {
             if (try map.base.sight.arrival_hours(hour, content_, units, division)) is .Ok((soon, _)) { next = .Some(soon) }
         }
         out.push(Timing { next, kind: if place.is_resolved { .Some(place.kind) } else { .None } })
@@ -269,11 +267,10 @@ priv fn Desk.route_duration(desk: Desk, ways: map.base.sight.MovementContent, te
     told(try record.derive.movement.estimate_route(movement, division.province, route, { id => ways.province(id) }, { a, b => ways.map.distance(a, b) }, { a, b => try own.edge(terms, ground, ways.rules, a, b) }, own.speed, ways.rules))?
 }
 /// The same for any unit that a counter stands for.
-fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: Result<record.derive.movement.HourTerms, content.Refused>, unit: map.base.Unit, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
+fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: KnownTerms, unit: map.base.Unit, goal: u32, local_option: bool) -> Preview fails { content.Refused } {
     match unit {
         .Division(handle) => {
-            if terms is .Err(refusal) { fail refused(refusal.why) }
-            let .Some(hour) = good_in(terms) else { fail refused("") }
+            let .Some(hour) = terms.own else { fail refused(terms.why) }
             desk.division_preview(moves, hour, handle, goal, local_option)?
         }
         .RailwayGun(handle) => desk.gun_preview(moves, handle, goal, local_option)?

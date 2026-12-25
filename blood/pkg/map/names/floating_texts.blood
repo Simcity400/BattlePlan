@@ -282,7 +282,7 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
         }
         own.advance(before, now, speeds)
         if !own.waiting.is_empty() { is_moving = true }
-        if own.rising.any({ text => speeds[text.style.place()] > 0.0f32 }) { is_moving = true }
+        if own.moves(speeds) { is_moving = true }
     }
     texts.is_moving = is_moving
     texts.provinces.retain { own => !own.waiting.is_empty() || !own.rising.is_empty() }
@@ -290,6 +290,8 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
 fn TextStyle.place(style: TextStyle) -> u64 { if style == .CombatLoss { 0 } else { 1 } }
 fn Letters.speed(letters: Letters, style: TextStyle) -> f32 { match letters.floating.of(style) { .Ok(own) => own.text.speed, .Err(_) => 0.0f32 } }
 
+/// Whether one of them rises by itself.
+priv fn RisingTexts.moves(own: RisingTexts, speeds: [f32; 2]) -> bool { own.rising.any({ text => speeds[text.style.place()] > 0.0f32 }) }
 /// Every step one waiting text may begin.
 fn RisingTexts.advance(mut own: RisingTexts, before: u64, now: u64, speeds: [f32; 2]) {
     for text in mut own.rising { text.step(speeds[text.style.place()], now.saturating_sub(before)) }

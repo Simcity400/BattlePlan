@@ -129,24 +129,22 @@ pub struct ViewSound {
     pub in_combat: bool
 }
 
+priv fn FiguresShown.heard(own: FiguresShown, lines: map.lines.LinesView, kind: FigureKind, is_person: bool) -> view map.models.Crowd from { own, lines } { if is_person { own.person.crowd } else { own.crowd(lines, kind) } }
 /// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
 /// come from the layer of sounds. Once a picture; some ns for each.
 pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) {
-    for at in 0..FIGURE_KINDS {
-        let kind = FigureKind.of(at)
-        if !view_.figures.is_on[at] { continue }
+    // Behind the figures of all kinds comes the one that somebody walks as.
+    for at in 0..FIGURE_KINDS + 1 {
+        let is_person = at == FIGURE_KINDS
+        if if is_person { !view_.figures.person.is_there() } else { !view_.figures.is_on[at] } { continue }
+        let kind = if is_person { view_.figures.person.kind() } else { FigureKind.of(at) }
         let .Some(library) = view_.figures.library(world, kind) else { continue }
-        view_.figures.crowd(view_.passes.lines, kind).each_sound(library) { event =>
+        view_.figures.heard(view_.passes.lines, kind, is_person).each_sound(library) { event =>
             if library.event(event).sound is .Some(name) {
                 // On the table only what comes down belongs to a fight.
-                let in_combat = if kind == .Table { !world.parts.table.is_empty() && view_.figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
+                let in_combat = if kind == .Table && !is_person { !world.parts.table.is_empty() && view_.figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
                 tell(name.clone(), ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
             }
-        }
-    }
-    if view_.figures.person.is_there() && view_.figures.library(world, view_.figures.person.kind()) is .Some(library) {
-        view_.figures.person.crowd.each_sound(library) { event =>
-            if library.event(event).sound is .Some(name) { tell(name.clone(), ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
         }
     }
     for own in view_.figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
