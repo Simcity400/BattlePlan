@@ -1,0 +1,138 @@
+/// The air mode: who rules the air over each strategic region (crates/viewer-map-modes/src/map_mode/strategic).
+namespace map.modes
+
+priv const SCORE_FRIENDS: map.hour.NumberColumn = map.hour.number(.RaidAirScores, "friendly")
+priv const SCORE_ENEMIES: map.hour.NumberColumn = map.hour.number(.RaidAirScores, "enemy")
+priv const SCORE_OUR_MISSIONS: map.hour.NumberColumn = map.hour.number(.RaidAirScores, "friendly_missions")
+priv const SCORE_THEIR_MISSIONS: map.hour.NumberColumn = map.hour.number(.RaidAirScores, "enemy_missions")
+priv const OWNED_STATES: map.hour.NumberColumn = map.hour.number(.CountryCounterInputs, "owned_state_count")
+
+/// Adds the columns that the air mode reads.
+fn air_columns(mut wanted: map.hour.Wanted) {
+    for column in [SCORE_FRIENDS, SCORE_ENEMIES, SCORE_OUR_MISSIONS, SCORE_THEIR_MISSIONS, OWNED_STATES] { wanted.number(column) }
+    wanted.table(.WarRelations)
+}
+
+/// What the viewer has over a region.
+@derive(Copy)
+struct AirScore { friendly: i64, enemy: i64, our_missions: i64, their_missions: i64 }
+
+priv const AIR_BAD: u64 = 0
+priv const AIR_GOOD: u64 = 1
+priv const AIR_AVERAGE: u64 = 2
+priv const AIR_NEUTRAL: u64 = 3
+
+/// Which of the four colours a region has. Our missions only count where `counts` says so.
+fn AirScore.color(score: AirScore, counts: bool) -> u64 fails { map.hour.Withheld } {
+    if score.friendly == 0 && score.enemy == 0 {
+        let ours = if counts { score.our_missions } else { 0 }
+        if ours == 0 && score.their_missions == 0 { return AIR_NEUTRAL }
+        return if ours > score.their_missions { AIR_GOOD } else { AIR_BAD }
+    }
+    let total = score.friendly.wrapping_add(score.enemy)
+    if total == 0 || score.friendly == std.i64.MIN || score.friendly == std.i64.MIN + 1 || score.friendly == std.i64.MAX { return AIR_GOOD }
+    let raised = score.friendly.wrapping_mul(100_000)
+    if raised == std.i64.MIN && total == -1 { fail map.hour.withheld("air-superiority ratio division overflow") }
+    let ratio = raised / total
+    if ratio > 60_000 { AIR_GOOD } else if ratio < 40_000 { AIR_BAD } else { AIR_AVERAGE }
+}
+
+/// A region whose colour is withheld: the open sea's colour, and nothing of it but the strength of its band.
+priv fn unpainted_sky(region_id: u32, color: u32) -> Area { Area { key: region_id.wrapping_add(1), color, attributes: 0, alpha: 0, pulses: false, fill: 1.0f32 } }
+
+/// Whether nobody has any planes over the region, so that our missions decide.
+priv fn AirScore.needs_counts(score: AirScore) -> bool { score.friendly == 0 && score.enemy == 0 && score.our_missions != 0 }
+
+/// Lays every region in the colour of who rules its air.
+fn Painting.paint_air(mut painting: Painting, given: PaintGiven) fails { map.hour.Withheld } {
+    let areas: view Areas = given.modes.areas
+    painting.strategic.begin(areas.region_of.len(), .None)
+    painting.room.reasons.clear()
+    let closed = painting.air_gap(given)?
+    if closed is .Some(why) {
+        if areas.regions.is_empty() { return }
+        painting.warnings.push("Air map mode: ${areas.regions.len()} strategic-region colours withheld: $why")
+        for region_id in areas.regions { let _ = painting.strategic.add(unpainted_sky(region_id, given.modes.open_sea)) }
+        painting.strategic.area_of.clear()
+        painting.strategic.area_of.append_copy(areas.region_of)
+        return
+    }
+    let scores = given.hour.whole(.RaidAirScores)?
+    let .Some(rows) = scores.rows() else { fail map.hour.withheld("RaidAirScores has no keys") }
+    let columns = [scores.numbers(SCORE_FRIENDS)?, scores.numbers(SCORE_ENEMIES)?, scores.numbers(SCORE_OUR_MISSIONS)?, scores.numbers(SCORE_THEIR_MISSIONS)?]
+    let counts: Option<Result<bool, str>> = .None
+    for place in 0..areas.regions.len() {
+        let region_id = areas.regions[place]
+        // Of several numbers of the viewer the highest that has a row counts.
+        let found: Option<u64> = .None
+        for number in given.viewer.numbers_of(given.viewer.ours) { if rows.find(record.derive.pair_key(number, region_id)) is .Some(row) && scores.holds(row) { found = .Some(row) } }
+        let color: Result<u64, str> = .Ok(AIR_NEUTRAL)
+        if found is .Some(row) {
+            let score = AirScore { friendly: columns[0].value(row) ?? 0, enemy: columns[1].value(row) ?? 0, our_missions: columns[2].value(row) ?? 0, their_missions: columns[3].value(row) ?? 0 }
+            let allowed: Result<bool, str> = .Ok(false)
+            if score.needs_counts() {
+                if counts is .None { counts = .Some(worded(try do_missions_count(given))) }
+                if counts is .Some(held) { allowed = held.clone() }
+            }
+            color = match allowed {
+                .Ok(own) => worded(try score.color(own))
+                .Err(why) => .Err(why.clone())
+            }
+        }
+        match color {
+            .Ok(which) => { let _ = painting.strategic.add(Area.plain(region_id.wrapping_add(1), given.modes.looks.air[which], .None)) }
+            .Err(why) => {
+                count_reason(mut painting.room.reasons, why)
+                let _ = painting.strategic.add(unpainted_sky(region_id, given.modes.open_sea))
+            }
+        }
+    }
+    // Every region has an area, so their places are the same.
+    painting.strategic.area_of.clear()
+    painting.strategic.area_of.append_copy(areas.region_of)
+    painting.room.reasons.sort()
+    for at in 0..painting.room.reasons.len() { painting.warnings.push("Air map mode: ${painting.room.reasons[at].1} strategic-region colours withheld: ${painting.room.reasons[at].0}") }
+}
+
+priv fn worded<T>(move answer: Result<T, map.hour.Withheld>) -> Result<T, str> {
+    match move answer {
+        .Ok(value) => .Ok(value)
+        .Err(map.hour.Withheld { why }) => .Err(why)
+    }
+}
+
+/// Why no region has a colour, or none when the scores can be read.
+priv fn Painting.air_gap(painting: Painting, given: PaintGiven) -> Option<str> fails { map.hour.Withheld } {
+    if place_of_slot(given.viewer.slots, given.viewer.ours) is .None { return .Some("viewing country has no Countries row") }
+    if gap_of(given.hour, .RaidAirScores)? is .Some(why) { return .Some("hour ${given.hour.hour() ?? 0} $why") }
+    .None
+}
+
+/// Whether the viewer's missions decide where nobody has planes: he owns a state and is at war.
+priv fn do_missions_count(given: PaintGiven) -> bool fails { map.hour.Withheld } {
+    let viewer = given.viewer
+    let inputs = whole_at(given.hour, .CountryCounterInputs)?
+    let owned: Option<i64> = .None
+    let column = inputs.numbers(OWNED_STATES)?
+    for number in viewer.numbers_of(viewer.ours) { if owned is .None && inputs.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) { owned = .Some(column.value(row) ?? 0) } }
+    let .Some(count) = owned else { fail map.hour.withheld("viewing country's owned-state count is absent") }
+    if count < 1 { return false }
+    if viewer.ours == 0 { fail map.hour.withheld("Country0's enemy roster is not recorded") }
+    let wars = whole_at(given.hour, .WarRelations)?
+    let .Some(rows) = wars.rows() else { return false }
+    let any = false
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !wars.holds(row) { continue }
+        let key = rows.key(row).low
+        let (first, second) = ((key >> 32).to_u32(), key.to_u32())
+        let (is_first, is_second) = (viewer.slot(first) == .Some(viewer.ours), viewer.slot(second) == .Some(viewer.ours))
+        if !is_first && !is_second { continue }
+        if is_first && is_second { fail map.hour.Withheld { why: "WarRelations joins country slot ${viewer.ours} to itself" } }
+        let other = if is_first { second } else { first }
+        let .Some(slot) = viewer.slot(other) else { fail map.hour.Withheld { why: "WarRelations names country $other, which CountryLinks lacks" } }
+        if slot == 0 { fail map.hour.Withheld { why: "WarRelations links country $other to the reserved slot" } }
+        any = true
+    }
+    any
+}

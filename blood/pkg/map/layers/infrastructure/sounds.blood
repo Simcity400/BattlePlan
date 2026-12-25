@@ -95,6 +95,7 @@ priv fn read_fronts(table: map.hour.TableAt, tables: Option<MakeupTables>, cues:
     let rows = table.there(mut rows_)
     let provinces = table.numbers(FIGHT_PROVINCE)?.of_rows(rows, NO_NUMBER, mut values)
     let (attackers, defenders) = (table.bytes(FIGHT_ATTACKERS)?, table.bytes(FIGHT_DEFENDERS)?)
+    let (attacker_classes, defender_classes) = (table.bytes(ATTACKER_CLASSES)?, table.bytes(DEFENDER_CLASSES)?)
     let room: Vec<u8> = []
     let (own, others): (Vec<u64>, Vec<u64>) = ([], [])
     let (own_classes, other_classes): (Vec<u32>, Vec<u32>) = ([], [])
@@ -105,8 +106,8 @@ priv fn read_fronts(table: map.hour.TableAt, tables: Option<MakeupTables>, cues:
         lay_units(defenders, row, mut room, mut others)
         let (province, units) = (provinces[at].to_u32(), own.len() + others.len())
         if lent(tables) is .Some(known) {
-            lay_numbers(table.bytes(ATTACKER_CLASSES)?, row, mut room, mut own_classes)
-            lay_numbers(table.bytes(DEFENDER_CLASSES)?, row, mut room, mut other_classes)
+            lay_numbers(attacker_classes, row, mut room, mut own_classes)
+            lay_numbers(defender_classes, row, mut room, mut other_classes)
             let divisions = media.sound.divisions_of(own, own_classes, others, other_classes)
             fronts.add(province, units, divisions, { division, mut kinds => makeups.add(known, cues, division, mut kinds) })
         } else {

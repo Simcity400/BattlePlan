@@ -121,7 +121,7 @@ priv fn suffix_of(is_skinned: bool, is_casting: bool) -> str { if is_casting { i
 pub fn Library.programs(library: Library, kind: Kind) -> Vec<map.world.ProgramAsk> {
     let out: Vec<map.world.ProgramAsk> = []
     for model in library.models { for body in model.bodies { for piece in body.pieces {
-        let shape: view Shape = library.shapes[piece.shape.to_u64()]
+        let shape: view Shape = library.shape_at(piece.shape)
         let defines = defines_of(shape.has_second)
         let at = std.slice.find_index(out, { own => own.file == piece.shader_file && own.defines == defines }) ?? out.len()
         if at == out.len() { out.push(map.world.ProgramAsk { file: piece.shader_file.clone(), techniques: [], defines }) }

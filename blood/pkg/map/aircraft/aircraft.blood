@@ -13,34 +13,258 @@ pub struct Aircraft {
     pub ranges: map.reads.air.RangeDefines
     /// Why no plane flies with these files, in the app's words.
     pub off: Option<str>
+    scenes: Vec<Scene>
+    /// By `scene_place` the scene, or `NO_SCENE` for one that is not flown.
+    scene_of: Vec<u32>
+    rules: Result<FlightDefines, str>
+    sorties: Result<record.derive.air.SortieDefines, str>
+    ground: Result<GroundContact, str>
+    areas: map.reads.air.AreaContent
+    /// By region its provinces, each once in the order of the files.
+    listed: std.BTreeMap<u32, Vec<u32>>
+    /// By province the region that it lies in, 0 for none, and whether it is sea.
+    area_of: Vec<u32>
+    seas: Vec<bool>
+    /// Where bases stand in their states, or why nobody knows.
+    sites: Result<map.base.SiteSlots, str>
+    /// How long a missile waits at most before it leaves.
+    most_delay: Result<f32, str>
+    /// All planes that the files declare for a kind of equipment, rising, and names of equipment that are one word to the game.
+    planes: Vec<map.units.EntityId>
+    one_word: Vec<str>
+}
+const NO_SCENE: u32 = 0xffff_ffff
+
+/// What one try to read it gives.
+priv struct AircraftParts {
+    scenes: Vec<ReadScene>
+    rules: Result<FlightDefines, str>
+    sorties: Result<record.derive.air.SortieDefines, str>
+    ground: Result<GroundContact, str>
+    sites: Result<map.base.SiteSlots, str>
+    most_delay: Result<f32, str>
+    planes: Vec<map.units.EntityId>
+    one_word: Vec<str>
 }
 
-pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Aircraft needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Aircraft needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let layers = basis.layers()
+    let rules: view content.defines_values.Defines = basis.rules
+    let made = layers.artwork("aircraft") { stack => try read_aircraft(basis, stack) }
+    let most_mines: i64 = if made is .Ok(own) && own.sorties is .Ok(sorties) { sorties.mine_maximum_raw } else { 0 }
+    let ranges = range_defines(rules)?
+    let out = Aircraft {
+        lines: AirLineDefines.read(rules), ranges, off: .None, scenes: [], scene_of: Vec.filled(SCENE_KINDS.to_u64() * 4, NO_SCENE), rules: .Err(""), sorties: .Err(""), ground: .Err(""), areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, most_mines)
+        listed: std.BTreeMap.new(), area_of: [], seas: [], sites: .Err(""), most_delay: .Err(""), planes: [], one_word: []
+    }
+    let AircraftParts { scenes, rules: flights, sorties, ground, sites, most_delay, planes, one_word } = match move made {
+        .Ok(own) => own
+        .Err(failure) => {
+            out.off = .Some(failure.why.clone())
+            return out
+        }
+    }
+    basis.provinces.definitions.for_each { id, own => if id < 65_536 {
+        while out.seas.len() <= id.to_u64() { out.seas.push(false) }
+        out.seas[id.to_u64()] = own.kind == .Sea
+    } }
+    for read in scenes {
+        for note in read.notes { notes.push(note.clone()) }
+        for scene in read.scene {
+            out.scene_of[read.place] = out.scenes.len().to_u32()
+            out.scenes.push(scene.clone())
+        }
+    }
+    if out.areas.skipped > 0 { notes.push("strategic regions list ${out.areas.skipped} provinces missing from the map definitions; the game skips them") }
+    out.areas.provinces.for_each { area, provinces =>
+        let once: Vec<u32> = []
+        let seen: Set<u32> = Set.new()
+        for province in provinces {
+            if seen.insert(province) { once.push(province) }
+            // A number that no province of the game can have makes no room for itself.
+            if province >= 65_536 { continue }
+            while out.area_of.len() <= province.to_u64() { out.area_of.push(0) }
+            out.area_of[province.to_u64()] = area
+        }
+        out.listed.insert(area, once)
+    }
+    match sites {
+        .Ok(own) => own.refused.for_each { name, count => notes.push("Building slot $name ($count admitted records) is refused for state base positions: it names a building declared more than once differently, which could change where its state's base stands") }
+        .Err(why) => notes.push("State air bases, rocket sites and gun emplacements have no position, so their flights and launch effects are not drawn: the building sites do not read: $why")
+    }
+    out.rules = move flights
+    out.sorties = move sorties
+    out.ground = move ground
+    out.sites = move sites
+    out.most_delay = move most_delay
+    out.planes = move planes
+    out.one_word = move one_word
+    out
+}
+
+/// How far planes reach: the game's scale of the map, and what an ace adds. A setting that does not read refuses the part with its reason, as
+/// `RaidDefines::read` does: a ring of a guessed size would be believed.
+priv fn range_defines(rules: content.defines_values.Defines) -> map.reads.air.RangeDefines fails { content.Failure } {
+    let map_scale = rules.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?
+    let ace_wing_size = rules.fixed5("NAir", "ACE_WING_SIZE")?
+    map.reads.air.RangeDefines { map_scale, ace_wing_size, ace_wing_size_max_bonus: rules.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
+}
+
+priv fn read_aircraft(basis: map.world.Basis, stack: content.layers.Layers) -> AircraftParts needs { map.world.Loading } fails { content.Failure } {
+    let art: Option<view content.defines_values.Defines> = if stack.shows_visual_mods() { basis.art_rules.get_view(0) } else { .None }
+    let rules: view content.defines_values.Defines = basis.rules
+    let (planes, one_word) = declared_planes(basis.names.equipment, map.ground.models_of(basis, stack)?.roster)?
+    let rocket = stack.graphics_define("aircraft rockets", art, rules, { own => read_or(try own.number("NAirGfx", "ROCKET_SPEED"), "NDefines.NAirGfx.ROCKET_SPEED is unreadable") })
+    let rocket_speed: Result<f32, str> = match move rocket { .Ok(speed) => .Ok(speed.to_f32()), .Err(failure) => .Err(failure.why.clone()) }
+    let band = stack.graphics_define("aircraft bands", art, rules, { own => try GroundContact.read(own) })
+    let ground: Result<GroundContact, str> = match move band { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    let scenes = read_scenes(basis, stack, SceneRules { rocket_speed, band: ground })?
+    let sorties: Result<record.derive.air.SortieDefines, str> = match move (try map.reads.air.read_sortie_defines(rules)) { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    let flights: Result<FlightDefines, str> = match move stack.graphics_define("aircraft flights", art, rules, { own => try FlightDefines.read(own) }) { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    let sites: Result<map.base.SiteSlots, str> = match move (try read_sites(basis, stack)) { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+    let delay = stack.graphics_define("missile launches", art, rules, { own => read_or(try own.fixed5("NAirGfx", "RANDOM_SCENARIO_ANIMATION_MAX_DELAY"), "NDefines.NAirGfx.RANDOM_SCENARIO_ANIMATION_MAX_DELAY is unreadable") })
+    let most_delay: Result<f32, str> = match move delay { .Ok(raw) => .Ok(std.num.max(raw, 0).to_f32() / 100000.0f32), .Err(failure) => .Err(failure.why.clone()) }
+    AircraftParts { scenes, rules: flights, sorties, ground, sites, most_delay, planes, one_word }
+}
+/// The value, or a refusal in the app's words.
+priv fn read_or<T>(move told: Result<T, content.Failure>, why: str) -> Result<T, content.Failure> { match move told { .Ok(own) => .Ok(own), .Err(_) => .Err(content.Failure.invalid(why.clone())) } }
+
+/// Where the bases of states stand (Rust: `launches::sites`).
+priv fn read_sites(basis: map.world.Basis, stack: content.layers.Layers) -> map.base.SiteSlots needs { map.world.Loading } fails { content.Failure } {
+    let .Some(buildings) = basis.names.buildings else { fail content.Failure.invalid("the types of buildings do not read") }
+    let positions = content.map.positions.read_buildings(stack)?
+    let pixels = map.base.ProvinceMap.of(basis.provinces)
+    let models = map.ground.models_of(basis, stack)?
+    map.base.SiteSlots.of(positions, buildings, { x, z => pixels.at(x, z) }, { spawn, position, province => map.base.admit_slot(spawn, position, province, basis.provinces, basis.states, { name => models.roster.has_entity(name) }) == .Admitted })
+}
+
+/// The entities whose names end in that of a kind of equipment, of its archetype or of its picture, and the names of equipment that differ
+/// only in their letters' size (Rust: `declared_planes`, `TokenKeys::ambiguous`).
+priv fn declared_planes(database: content.names.equipment.Database, roster: content.map.mesh.descriptors.Roster) -> (Vec<map.units.EntityId>, Vec<str>) fails { content.Failure } {
+    let keys: Set<str> = Set.new()
+    let folded: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for at in 0..database.equipment.len() {
+        let own: view content.names.equipment.Equipment = database.equipment[at]
+        let name = equipment_text(own.name, "name")?
+        let archetype = if own.archetype is .Some(place) { equipment_text(database.equipment[place].name, "name")? } else { "" }
+        let sprite = equipment_text(own.sprite, "$name sprite")?
+        let word = std.text.ascii_lower_str(name)
+        let spelled = folded.remove(word) ?? []
+        if !spelled.contains(name) { spelled.push(name.clone()) }
+        folded.insert(word, move spelled)
+        for key in [name, archetype, sprite] { if !key.is_empty() { let _ = keys.insert(key.clone()) } }
+    }
+    let one_word: Vec<str> = []
+    folded.for_each { _, spelled => if spelled.len() > 1 {
+        let sorted = spelled.clone()
+        sorted.sort()
+        one_word.push("equipment ${std.text.join(sorted, ", ")} are one token under the lexer's fold")
+    } }
+    // The numbers are those of `map.units.Figures`: places among all names, those included that only a damaged file declares.
+    let names = roster.entity_names()
+    roster.unreadable_names.for_each { name, _ => names.push(name.clone()) }
+    names.sort()
+    names.dedup()
+    let planes: Vec<map.units.EntityId> = []
+    for at in 0..names.len() { if is_plane(names[at], keys) { planes.push(map.units.EntityId { at: at.to_u32() }) } }
+    (planes, one_word)
+}
+priv fn equipment_text(bytes: [u8], what: str) -> str fails { content.Failure } {
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(text) = read else { fail content.Failure.invalid("equipment $what: it is not UTF-8") }
+    text
+}
+priv const ENTITY: str = "_entity"
+fn is_plane(name: str, keys: Set<str>) -> bool {
+    let bytes = std.bytes.of_str(name)
+    if bytes.len() < ENTITY.len() || !std.bytes.ends_with(bytes, std.bytes.of_str(ENTITY)) { return false }
+    let end = bytes.len() - ENTITY.len()
+    if keys.contains(name[..end]) { return true }
+    for at in 0..end { if bytes[at] == '_' && keys.contains(name[at + 1..end]) { return true } }
+    false
+}
 
 /// None: which shaders planes need is known with their models (`map.units.Fetched.programs`).
 pub fn Aircraft.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn Aircraft.release(part: Aircraft) needs { wgpu.Gpu } { sys.missing() }
+/// It holds nothing on the card.
+pub fn Aircraft.release(part: Aircraft) needs { wgpu.Gpu } {}
 
 /// All planes that the files declare for a kind of equipment. The Rust app loads them with the map. Here they are fetched beside the first
 /// pictures near the ground, so that no plane is missing in a drag.
-pub fn Aircraft.fleet(aircraft: Aircraft) -> view Vec<map.units.EntityId> from { aircraft } { sys.missing() }
+pub fn Aircraft.fleet(aircraft: Aircraft) -> view Vec<map.units.EntityId> from { aircraft } { aircraft.planes }
 
 /// What the files refuse, for the list of limitations.
-pub fn Aircraft.refusals(aircraft: Aircraft, stock: map.units.Stock) -> Vec<str> { sys.missing() }
+pub fn Aircraft.refusals(aircraft: Aircraft, stock: map.units.Stock) -> Vec<str> {
+    let out: Vec<str> = []
+    if aircraft.off is .Some(why) { out.push(why.clone()) }
+    for entity in aircraft.planes { if stock.why(entity) is .Some(why) { out.push("entity ${stock.name(entity)}: $why") } }
+    for line in aircraft.one_word { out.push(line.clone()) }
+    if aircraft.off is .None {
+        if aircraft.sorties is .Err(why) { out.push(why.clone()) }
+        if aircraft.rules is .Err(why) { out.push(why.clone()) }
+    }
+    for line in stock.told() { out.push(line.clone()) }
+    out
+}
 
 /// The plane that a person flies (M23).
 @derive(Copy, Eq)
 pub struct PlayerAircraft { pub entity: map.units.EntityId, pub model: u32 }
 
 /// None while its model is missing: fetch the entity of that name first. It fails with the app's reason why it cannot be flown.
-pub fn Aircraft.player(aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, name: str) -> Option<PlayerAircraft> fails { content.Refused } { sys.missing() }
+pub fn Aircraft.player(aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, name: str) -> Option<PlayerAircraft> fails { content.Refused } {
+    let _ = aircraft
+    let .Some(entity) = figures.entity(name) else { fail content.Refused { why: "the content declares no such entity" } }
+    if figures.source(entity) is .Unreadable(why) { fail content.Refused { why } }
+    match stock.find(entity) {
+        .Missing => .None
+        .Refused => fail content.Refused { why: if stock.why(entity) is .Some(why) { why.to_owned() } else { "its mesh did not load" } }
+        .Here(model) => {
+            let own: view map.models.Model = stock.library.models[model.to_u64()]
+            if !std.slice.any(own.bodies, { body => !body.pieces.is_empty() }) { fail content.Refused { why: "it has no drawable geometry" } }
+            .Some(PlayerAircraft { entity, model })
+        }
+    }
+}
 
 /// When a plane that comes too near to the ground explodes, and when it is gone.
 @derive(Copy, Eq)
 pub struct GroundContact { pub offset: f32, pub explosion: f32 }
-pub fn Aircraft.ground_contact(aircraft: Aircraft) -> GroundContact fails { content.Refused } { sys.missing() }
+priv fn GroundContact.read(defines: content.defines_values.Defines) -> GroundContact fails { content.Failure } {
+    let offset = read_or(try defines.number("NAirGfx", "AIRPLANES_GROUND_COLLISION_OFFSET_Y"), "NDefines.NAirGfx.AIRPLANES_GROUND_COLLISION_OFFSET_Y is unreadable")?
+    let explosion = read_or(try defines.number("NAirGfx", "AIRPLANES_GROUND_EXPLOSION_TIME_DELAY"), "NDefines.NAirGfx.AIRPLANES_GROUND_EXPLOSION_TIME_DELAY is unreadable")?
+    GroundContact { offset: offset.to_f32(), explosion: explosion.to_f32() }
+}
+pub fn Aircraft.ground_contact(aircraft: Aircraft) -> GroundContact fails { content.Refused } {
+    match aircraft.ground {
+        .Ok(own) => own
+        .Err(why) => fail content.Refused { why: if aircraft.off is .Some(reason) { reason.clone() } else { why.clone() } }
+    }
+}
 
 /// Whether its explosion has come so far that the plane is gone. `progress` is `Crowd.progress` of it.
-pub fn GroundContact.is_over(contact: GroundContact, progress: map.models.Progress) -> bool { sys.missing() }
+pub fn GroundContact.is_over(contact: GroundContact, progress: map.models.Progress) -> bool {
+    match progress {
+        .Unknown => false
+        .Still => 0.0f32 >= contact.explosion
+        .At(position, _) => position >= contact.explosion
+    }
+}
+
+/// Where the base of a state stands (Rust: `launches::Content::site`).
+fn Aircraft.site(aircraft: Aircraft, state: u32, kind: i32) -> [f32; 3] fails { content.Refused } {
+    let own: map.base.SiteKind = if kind == 1 { .RocketSite } else if kind == 2 { .GunEmplacement } else { .AirBase }
+    let .Ok(sites) = aircraft.sites else { fail content.Refused { why: "the content's building sites do not read" } }
+    let .Some(told) = sites.base(state, own) else {
+        fail content.Refused { why: match own { .RocketSite => "its state has no admitted rocket-site slot", .GunEmplacement => "its state has no admitted gun-emplacement slot", _ => "its state has no admitted air-base slot of an air-base type" } }
+    }
+    let .Some(place) = told else { fail content.Refused { why: map.base.SITE_UNDECIDED } }
+    place
+}
+/// The scene of a kind with its end, or none for one that is not flown.
+fn Aircraft.scene(aircraft: Aircraft, kind: u8, outcome: u8) -> Option<u32> {
+    let at = scene_place(kind, outcome)
+    if at < aircraft.scene_of.len() && aircraft.scene_of[at] != NO_SCENE { .Some(aircraft.scene_of[at]) } else { .None }
+}

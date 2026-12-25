@@ -2,7 +2,7 @@
 namespace parity_m9
 
 /// Who plays and what happens on them, as reference/access.py tells it.
-priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: std.BTreeSet<map.models.ActorKey>, mut out: Vec<str>) {
+priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: std.BTreeSet<map.models.ActorKey>, numbers: Vec<u32>, mut out: Vec<str>) {
     let sum = Sum {}
     for event in crowd.events {
         let own: view content.map.mesh.descriptors.EntityEvent = library.event(event)
@@ -27,11 +27,18 @@ priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: st
         heard += 1
     }
     out.push("sounds $heard ${sounds.told()}")
-    let (keys, count) = (Sum {}, 0u64)
+    // By the model that is drawn, which for a visual mod's may be the recording's own.
+    let playing: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
     known.for_each { key => if crowd.player(key) is .Some(_) {
+        let model: view map.models.Model = library.models[key.model.to_u64()]
+        let shown = if std.slice.any(crowd.stood_in, { own => own.0 == model.name }) { model.instead ?? key.model } else { key.model }
+        let _ = playing.insert(map.models.ActorKey { model: if numbers.is_empty() { shown } else { numbers[shown.to_u64()] }, ..key })
+    } }
+    let (keys, count) = (Sum {}, 0u64)
+    playing.for_each { key =>
         for word in [key.model, key.seed, key.identity] { keys.word(word) }
         count += 1
-    } }
+    }
     out.push("players $count ${keys.told()}")
     crowd.silent.for_each { why, times => out.push("silent $times $why") }
 }
@@ -85,7 +92,7 @@ fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
                 recover(bench, mut scene, number)
                 play(mut scene, number, step, ground, copies)
                 let own: view Kind = scene.kinds[number]
-                happened(scene.libraries[number], own.crowd, own.known, mut out)
+                happened(scene.libraries[number], own.crowd, own.known, own.numbers, mut out)
                 let kind = take(mut scene, number)
                 looked(scene.libraries[number], mut kind.crowd, map.models.Eyes.of(step.camera, step.size, copies, kind.label == 0), kind.name(), mut out)
                 scene.kinds[number] = move kind
@@ -193,7 +200,7 @@ fn table(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
             shown.advance(own, camera, size, time, options)
             for figure in 0u32..shown.crowd.len().to_u32() { let _ = known.insert(shown.crowd.figure(figure).key()) }
             out.push("step $at figures=${shown.crowd.len()} seen=${shown.strikes.is_seen(camera, size, options)}")
-            happened(own.library, shown.crowd, known, mut out)
+            happened(own.library, shown.crowd, known, [], mut out)
             looked(own.library, mut shown.crowd, map.models.Eyes.of(camera, size, copies_of(camera.visible_ground(size, 16.0f32), camera.map.x()), true), "map frame", mut out)
         }
     }

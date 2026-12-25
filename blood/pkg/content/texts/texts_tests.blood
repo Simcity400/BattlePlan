@@ -58,6 +58,26 @@ test "a deferred argument is asked for when the text comes to it" {
     assert all.localise_with_deferred("A", [], ["OTHER", "NAME"]) is .Needs(at) && at == 1
     assert all.localise_with_deferred("C", [], ["NAME"]) is .Told(told) && told == .Ok("c")
 }
+/// What somebody hears who knows only that he looks texts up.
+priv fn looked_up<T: game.values.localisation.Lookup>(texts: T, key: str, arguments: [(str, str)], deferred: [str]) -> str {
+    let given: Vec<game.values.localisation.Argument> = []
+    for one in arguments { given.push(game.values.localisation.Argument { name: one.0.clone(), text: one.1.clone() }) }
+    let plain = match (try game.values.localisation.Lookup.localise(texts, key)) { .Ok(text) => text, .Err(refused) => "!${refused.why}" }
+    let filled = match game.values.localisation.Lookup.localise_texts(texts, key, given, deferred) { .Done(text) => text, .Refused(why) => "!$why", .Deferred(at) => "?$at" }
+    let withheld = if game.values.localisation.Lookup.withheld(texts, key) is .Some(why) { why } else { "-" }
+    "${game.values.localisation.Lookup.defines(texts, key)} $withheld | $plain | $filled"
+}
+test "whoever only looks texts up hears what the texts themselves say" {
+    let all = words()?.withholding("C", "nobody recorded it")
+    assert looked_up(all, "END", [], []) == r#"true - | half $open | half $open"#
+    assert looked_up(all, "C", [], []) == "true nobody recorded it | !localisation C: nobody recorded it | !localisation C: nobody recorded it"
+    assert looked_up(all, "nothing", [], []) == "false - | nothing | nothing"
+    // The argument is put in and not looked up, and a deferred one is asked for by its place.
+    let whole = words()?
+    assert looked_up(whole, "A", [("NAME", "me")], []) == r#"true - | a b  $ . | a b me $ ."#
+    assert looked_up(whole, "A", [], ["OTHER", "NAME"]) == r#"true - | a b  $ . | ?1"#
+    assert !game.values.localisation.Lookup.is_empty(whole) && game.values.localisation.Lookup.is_empty(Localisation.from_pairs("english", [])?)
+}
 test "numbers as a text asks for them" {
     for (value, format, shown) in [
         (Argument.Int32(5), "", "5"), (Argument.Int32(5), "%", "500%"), (Argument.Int32(5), "%%", "5%"), (Argument.Int32(-5), "+", "\x11R-5\x11!"), (Argument.Int32(-5), "-", "\x11G-5\x11!"), (Argument.Int32(0), "+", "\x11Y0\x11!")

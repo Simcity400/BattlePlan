@@ -84,6 +84,8 @@ pub linear struct Basis {
     boxes: Vec<Option<[f32; 4]>>
     pub regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>
     pub states: content.map.states.States
+    /// The middle of each state, for radar, for how far planes reach, for the search and for the camera that opens a map.
+    pub centers: map.base.StateCenters
     pub adjacencies: Vec<content.map.adjacencies.Adjacency>
     pub terrain: content.script.terrain.TerrainDefinitions
     pub files: content.script.terrain.DefaultMap
@@ -154,6 +156,10 @@ pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade
 
 /// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part, `Basis.keep` before it writes.
 pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
+
+/// Tells the store that nobody draws with the shader files of this map any more: whoever closes a map asks this before `Basis.close`,
+/// because one store serves every map of the app.
+pub fn Basis.release_effects(basis: Basis, shaders: shade.Store) { for read in basis.effects { if read is .Ok(effect) { shaders.release(effect) } } }
 
 pub fn Basis.close(move basis: Basis) {
     let Basis { mount, .. } = move basis

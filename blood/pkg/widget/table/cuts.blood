@@ -1,0 +1,145 @@
+/// How much of each name of a column has to be read to tell it from the others, kept while names come and go: only a name that begins like
+/// one that is new or gone is looked at again. The rule is that of `widget.core.unique_ends`.
+namespace widget.table
+
+/// The names of a set, each once however many rows have it. `counts`: for each beginning that ends with a word, and for each whole name, how
+/// many of them have it, and their places added up: of a single one that is its place. `ends`: how much of each is needed, and `widths` how wide that is, below 0 where nobody has asked. `free`: places without
+/// a name.
+pub struct Cuts { priv counts: Map<str, (u32, u64)> = Map.new(), priv places: Map<str, u64> = Map.new(), priv names: Vec<str> = [], priv uses: Vec<u32> = [], priv ends: Vec<u64> = [], priv widths: Vec<f32> = [], priv free: Vec<u64> = [] }
+
+/// Adds a name of a row. Answers its place, which it keeps until all of its rows are gone.
+pub fn Cuts.add(mut c: Cuts, name: str) -> u64 {
+    if c.places.lookup(name) is .Some(at) { c.uses[at] += 1; return at }
+    let place = c.free.try_pop() ?? c.names.len()
+    if place == c.names.len() { c.names.push(name.clone()); c.uses.push(1); c.ends.push(0); c.widths.push(-1.0) } else { c.names[place] = name.clone(); c.uses[place] = 1; c.widths[place] = -1.0 }
+    let _ = c.places.insert(name.clone(), place)
+    let ends = ends_of(name)
+    c.count(name, ends, place, true)
+    c.ends[place] = c.end_of(name, ends)
+    place
+}
+/// Takes away one that was added.
+pub fn Cuts.take(mut c: Cuts, place: u64) {
+    c.uses[place] -= 1
+    if c.uses[place] > 0 { return }
+    let name = std.mem.replace(mut c.names[place], "")
+    let _ = c.places.remove(name)
+    c.free.push(place)
+    c.count(name, ends_of(name), place, false)
+}
+/// Where the words of a name end, and the name.
+priv fn ends_of(name: str) -> Vec<u64> {
+    let ends = widget.core.word_ends(name)
+    if ends.is_empty() || ends[ends.len() - 1] < name.len() { ends.push(name.len()) }
+    ends
+}
+pub fn Cuts.count(mut c: Cuts, name: str, ends: [u64], place: u64, is_there: bool) {
+    for end in ends {
+        let before = c.counts.lookup(name[..end]) ?? (0u32, 0u64)
+        let now = if is_there { (before.0 + 1, before.1 + place) } else { (before.0 - 1, before.1 - place) }
+        if now.0 == 0 { let _ = c.counts.remove(name[..end]) } else { let _ = c.counts.insert("${name[..end]}", now) }
+        // The one other name that has it is no longer or again told by it.
+        if before.0 + now.0 != 3 { continue }
+        let other = if is_there { before.1 } else { now.1 }
+        let own = c.end_of(c.names[other], ends_of(c.names[other]))
+        if own != c.ends[other] { c.ends[other] = own; c.widths[other] = -1.0 }
+    }
+}
+priv fn Cuts.end_of(c: Cuts, name: str, ends: [u64]) -> u64 {
+    for end in ends { if c.counts.lookup(name[..end]) is .Some(own) { if own.0 == 1 { return end } } }
+    name.len()
+}
+pub fn Cuts.end(c: Cuts, place: u64) -> u64 { c.ends[place] }
+pub fn Cuts.is_used(c: Cuts, place: u64) -> bool { c.uses[place] > 0 }
+pub fn Cuts.count_places(c: Cuts) -> u64 { c.names.len() }
+pub fn Cuts.name(c: Cuts, place: u64) -> view str { c.names[place] }
+/// The part that is needed, with a sign that more follows it.
+pub fn Cuts.cut(c: Cuts, place: u64) -> str { cut_name(c.names[place], c.ends[place]) }
+pub fn Cuts.width(mut c: Cuts, place: u64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    if c.widths[place] < 0.0 { c.widths[place] = cx.width(c.cut(place), cx.styles.table.name_font) }
+    c.widths[place]
+}
+
+/// Which names count in the set of a column: those of its cells, or those that stand beside a flag, also where only the row says which.
+@derive(Copy, Eq)
+pub enum NameSet { Cells, Flags { is_country: bool } }
+/// The names of the rows that are shown. `place`: by row, where its name is in the set, `NOWHERE` if it is not shown, `SILENT` if it has none.
+pub struct RowCuts { priv set: NameSet, priv cuts: Cuts = Cuts {}, priv place: Vec<u64> = [], priv is_due: bool = true }
+priv const SILENT: u64 = 0xffff_ffff_ffff_fffe
+pub fn RowCuts.of(set: NameSet) -> RowCuts { RowCuts { set } }
+pub fn RowCuts.is_of(own: RowCuts, set: NameSet) -> bool { own.set == set }
+/// Other rows are shown, or some say something else.
+pub fn RowCuts.put_off(mut own: RowCuts) { own.is_due = true }
+/// The model that follows: rows are at other places, and those of `cells` say something else.
+pub fn RowCuts.follow(mut own: RowCuts, changes: Changes, cells: [u64]) {
+    own.is_due = true
+    for at in changes.gone { own.let_go(at) }
+    if !changes.is_in_place { own.place = [if at != NOWHERE && at < own.place.len() { own.place[at] } else { NOWHERE } for at in changes.was_at] }
+    for row in cells { own.let_go(row) }
+}
+pub fn RowCuts.let_go(mut own: RowCuts, row: u64) {
+    if row >= own.place.len() { return }
+    if own.place[row] < SILENT { own.cuts.take(own.place[row]) }
+    own.place[row] = NOWHERE
+}
+/// Asks the rows that are shown now and were not before for their names, and lets go of the others.
+pub fn RowCuts.look(mut own: RowCuts, basis: Basis, column: u64) needs { value.missing.Met } {
+    if !own.is_due { return }
+    own.is_due = false
+    while own.place.len() < basis.model.rows.len() { own.place.push(NOWHERE) }
+    let next: u64 = 0
+    for row in 0..own.place.len() {
+        let is_shown = next < basis.placed.len() && basis.placed[next] == row
+        if is_shown { next += 1 }
+        if !is_shown { own.let_go(row); continue }
+        if own.place[row] != NOWHERE && own.is_of_cell(basis.model.rows[row].cells[column]) { continue }
+        own.let_go(row)
+        own.place[row] = if own.name(basis, row, column) is .Some(name) { own.cuts.add(name) } else { SILENT }
+    }
+}
+/// Whether the name goes by the cell alone, and not also by the country of its row or by what stands for a missing name.
+pub fn RowCuts.is_of_cell(own: RowCuts, cell: Cell) -> bool {
+    if own.set is .Cells { return true }
+    let .Who(who) = cell else { return true }
+    let .Some(art) = who.view().art else { return true }
+    art.is_flag() && who.view().name is .Known(_)
+}
+pub fn RowCuts.name(own: RowCuts, basis: Basis, row: u64, column: u64) -> Option<str> needs { value.missing.Met } {
+    let model = basis.model
+    let cell = model.rows[row].cells[column]
+    let .Flags { is_country } = own.set else { return cell_name(cell) }
+    if cell is .Flags(list) { return if list.items.len() == 1 { said_text(list.items[0].name) } else { .None } }
+    let .Who(who) = cell else { return .None }
+    let .Some(art) = who.view().art else { return .None }
+    let tag: Option<str> = if is_country { country_tag(model, row, who.view()) } else { .None }
+    if !art.is_flag() && tag is .None { return .None }
+    if who.view().name is .Known(known) { return .Some("${known.text()}") }
+    if value_item(model, row, column) is .Some(item) { .Some(value.format.name_or_tag(item.text, tag).drawn.clone()) } else { .None }
+}
+/// Where the name of a row is in the set, if it has one.
+pub fn RowCuts.at(own: RowCuts, row: u64) -> Option<u64> { if row < own.place.len() && own.place[row] < SILENT { .Some(own.place[row]) } else { .None } }
+/// How much of its name a row has to show at least.
+pub fn RowCuts.end(own: RowCuts, row: u64) -> Option<u64> { if own.at(row) is .Some(place) { .Some(own.cuts.end(place)) } else { .None } }
+/// How wide that is.
+pub fn RowCuts.width(mut own: RowCuts, row: u64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { if own.at(row) is .Some(place) { own.cuts.width(place, cx) } else { 0.0 } }
+pub fn RowCuts.strong_width(own: RowCuts, row: u64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { if own.at(row) is .Some(place) { cx.width(own.cuts.cut(place), .BodyStrong) } else { 0.0 } }
+/// The widest of the names as short as they can be.
+pub fn RowCuts.widest(mut own: RowCuts, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let widest: f32 = 0.0
+    for place in 0..own.cuts.count_places() { if own.cuts.is_used(place) { let width = own.cuts.width(place, cx); widest = widest.max(width) } }
+    widest
+}
+/// The narrowest of them, 0 without any. Only `most` of those with the fewest letters are measured.
+pub fn RowCuts.narrowest(mut own: RowCuts, most: u64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let found: Vec<(u64, u64)> = [(widget.family.letter_count(own.cuts.cut(place)), place) for place in 0..own.cuts.count_places() if own.cuts.is_used(place) && !own.cuts.name(place).is_empty()]
+    if found.len() > most {
+        found.sort_by({ a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(own.cuts.name(a.1), own.cuts.name(b.1)) } })
+        found.truncate(most)
+    }
+    let least = std.f32.INFINITY
+    for one in found {
+        let width = own.cuts.width(one.1, cx)
+        if width > 0.0 { least = least.min(width) }
+    }
+    if least.is_finite() { least } else { 0.0 }
+}

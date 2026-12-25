@@ -59,17 +59,12 @@ pub fn Wanted.wish(wanted: Wanted) -> record.hour.Wish {
 /// A table of a frame out of the columns that `Wanted.wish` asked for.
 pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted, move planes: record.hour.Planes) -> Held needs { record.file.Reading, std.tasks.Tasks } {
     let table = wanted.table
-    let stand = stand_of(table, planes)
+    let stand = stand_of(table, planes.standing, planes.at.hour)
     if !stand.has_rows() { return Held.without(table, stand) }
     let .Some(run) = on.run(planes.at.run) else { return Held.without(table, stand) }
     let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return Held.without(table, stand) }
     let described = table.columns()
-    for column in 0..described.len() {
-        if wanted.mask >> column & 1 == 0 { continue }
-        let .Some(declared) = directory.column(.Value(column.to_u16())) else { continue }
-        let expected: record.file.ColumnKind = if described[column].kind.is_number() { .Number } else { .Bytes }
-        if declared.kind != expected { return Held.without(table, .Unavailable { reason: "changed table: ${table.name()} column $column was recorded in another kind" }) }
-    }
+    if other_kind(table, described, directory, wanted.mask) is .Some(why) { return Held.without(table, .Unavailable { reason: why }) }
     let keys = on.keys_of(kept, directory) catch { refused => return Held.without(table, .Unavailable { reason: record.hour.Damage { epoch: .None, why: .Some(refused) }.told_of(table.name(), planes.at.hour) }) }
     let places: Vec<u32> = Vec.with_capacity(keys.len())
     let sorted = true
@@ -78,20 +73,37 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
         if !places.is_empty() && keys[row] < keys[places[places.len() - 1].to_u64()] { sorted = false }
         places.push(row.to_u32())
     }
+    let record.hour.Planes { columns, .. } = move planes
+    held_from(table, move stand, described, wanted.mask, keys, move places, sorted, move columns)
+}
+
+/// Why the rows of a table can't be told: one of the columns that `mask` wants was recorded in another kind than this build knows.
+fn other_kind(table: record.tables.Table, described: [record.rows.Column], directory: record.file.TableDirectory, mask: u64) -> Option<str> {
+    for column in 0..described.len() {
+        if mask >> column & 1 == 0 { continue }
+        let .Some(declared) = directory.column(.Value(column.to_u16())) else { continue }
+        let expected: record.file.ColumnKind = if described[column].kind.is_number() { .Number } else { .Bytes }
+        if declared.kind != expected { return .Some("changed table: ${table.name()} column $column was recorded as ${declared.kind.name()}; this build's schema expects ${expected.name()}") }
+    }
+    .None
+}
+
+/// A table out of the cells of its wanted columns, in the order of the columns. `keys` and the cells are found by the `places`,
+/// which `sorted` says rise by their keys.
+fn held_from(table: record.tables.Table, move stand: Stand, described: [record.rows.Column], mask: u64, keys: [record.file.Key], move places: Vec<u32>, sorted: bool, move columns: Vec<record.file.Plane>) -> Held {
     if !sorted { places.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
     let shown = [keys[place.to_u64()] for place in places]
-    let record.hour.Planes { columns, .. } = move planes
     let held: Vec<record.file.Plane> = []
     let next: u64 = 0
     for plane in move columns {
-        while wanted.mask >> next & 1 == 0 {
+        while mask >> next & 1 == 0 {
             held.push(record.file.Plane.with_capacity(.Number, 0))
             next += 1
         }
         held.push(move plane)
         next += 1
     }
-    Held.of_planes(table, stand, move shown, move places, wanted.mask, move held)
+    Held.of_planes(table, move stand, move shown, move places, mask, move held)
 }
 
 /// A table of a frame out of columns that somebody has at hand, such as the hour of the map. `columns` stand by column number, one that
@@ -109,6 +121,18 @@ pub fn Held.of_planes(table: record.tables.Table, move stand: Stand, move keys: 
         return Held.without(table, .Unavailable { reason: why })
     }
     Held { table, stand, sampled: .None, keys, places, mask, columns: held }
+}
+
+/// Some columns with all their cells, and where the cells of each of `keys` stand in them, for whoever keeps rows of another shape. A column
+/// that was not read comes empty.
+pub fn Held.cells_of(held: Held, columns: [u16]) -> (Vec<u32>, Vec<record.file.Plane>) {
+    let described = held.table.columns()
+    let out: Vec<record.file.Plane> = Vec.with_capacity(columns.len())
+    for number in columns {
+        let at = number.to_u64()
+        if at < held.columns.len() { out.push(held.columns[at].clone()) } else { out.push(record.file.Plane.with_capacity(if described[at].kind.is_number() { .Number } else { .Bytes }, 0)) }
+    }
+    (held.places.clone(), out)
 }
 
 /// A cell that its row has no way to tell, as a rule because an older recorder did not know the column.
@@ -132,13 +156,13 @@ priv fn unsayable(columns: [record.file.Plane], places: [u32], described: [recor
     first
 }
 
-priv fn stand_of(table: record.tables.Table, planes: record.hour.Planes) -> Stand {
-    match planes.standing {
+fn stand_of(table: record.tables.Table, standing: record.hour.Standing, hour: i32) -> Stand {
+    match standing {
         .Complete => .Complete
         .Truncated { missing } => .Truncated { missing }
         .NotRecorded { capture, .. } => .NotRecorded { capture }
         .Unavailable { reason } | .Withheld { reason } => .Unavailable { reason: reason.clone() }
-        .Unreadable(damage) => .Unavailable { reason: damage.told_of(table.name(), planes.at.hour) }
+        .Unreadable(damage) => .Unavailable { reason: damage.told_of(table.name(), hour) }
         .NotInSession => .Unavailable { reason: "${table.name()} ${record.tables.NOT_IN_SESSION}" }
     }
 }

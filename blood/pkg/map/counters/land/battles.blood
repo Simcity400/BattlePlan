@@ -1,0 +1,265 @@
+/// The icons of battles on land (land_windows.rs, and `land_combats`, `combat_anchors`, `combat_midpoint` of combat_markers.rs).
+namespace map.counters.land
+
+/// Where the icon of a battle stands, and which way it points, in radians.
+@derive(Copy, Eq)
+pub struct BattlePlace { pub at: [f32; 3], pub angle: f32 }
+
+/// Halfway between the defenders and the first attacker that is on the map, or over the defenders without one. `attacker` is `LandMarker.attacker`:
+/// a province and the place for stacks that he takes there. Also for the window that finds a battle (M21). Fails in the app's words when the files
+/// have no place for one of them. A few looks into lists; may be asked for each battle in each picture.
+///
+/// ```
+/// let place = battle_place(world.basis(), marker.province, marker.attacker)?
+/// ```
+pub fn battle_place(basis: map.world.Basis, province: u32, attacker: Option<(u32, u32)>) -> BattlePlace needs { sys.maths.C } fails { map.hour.Withheld } {
+    let defended = basis.stacks.at(province, map.base.DEFENDING)
+    if defended is .None { defended = basis.stacks.at(province, map.base.STANDSTILL) }
+    let .Some(defender) = defended else { fail map.hour.Withheld { why: "the content places neither a Defending nor a Standstill unit-stack anchor for combat province $province" } }
+    let .Some((from_, kind)) = attacker else { return between(basis.size().x(), defender, defender) }
+    let attacked = basis.stacks.at(from_, kind)
+    if attacked is .None { attacked = basis.stacks.at(from_, map.base.STANDSTILL) }
+    let .Some(other) = attacked else { fail map.hour.Withheld { why: "the content places neither a unit-stack anchor of kind $kind nor a Standstill one for the first mapped attacker's province $from_" } }
+    between(basis.size().x(), defender, other)
+}
+
+/// The middle of two places, also over the seam of the map, and the way from the attacker to the defender.
+fn between(width: f32, defender: [f32; 3], attacker: [f32; 3]) -> BattlePlace needs { sys.maths.C } {
+    let x = map.gui.sprites.unwrap_x(width, defender[0], attacker[0])
+    let angle = sys.maths.C.atan2(x - defender[0], -(attacker[2] - defender[2]))
+    BattlePlace { at: [(x + defender[0]) * 0.5f32, (attacker[1] + defender[1]) * 0.5f32, (attacker[2] + defender[2]) * 0.5f32], angle }
+}
+
+/// A battle that wants an icon. `marker` is its place among the hour's battles, `terrain` that of its kind of land among `BattleWindows.lands`, 0 for
+/// none.
+@derive(Copy)
+struct PlacedBattle { id: u64, marker: u32, terrain: u32, is_seen: bool, screen: [f32; 2], depth: f32, place: BattlePlace }
+
+/// The icons of one view, kept from picture to picture. One whose battle goes as before is neither written nor laid out nor painted again.
+/// Aim: 1 us for each battle in view, 5 us for one whose percentage is another; no memory after the first pictures.
+pub struct BattleWindows {
+    pool: map.gui.sprites.PoolView<u64>
+    owners: Vec<map.gui.sprites.Owner<u64>>
+    placed: Vec<PlacedBattle>
+    /// The kind of land that each window was written for: the game sets that picture only when it is another. None for a window that was never
+    /// written.
+    terrains: Vec<Option<u32>>
+    /// The kinds of land that were seen, each once. The first one stands for none.
+    lands: Vec<str>
+    /// With which pictures `terrains` were written, and for which size of the picture: a picture that was not there then is asked for again, and
+    /// another size gets new windows, of which none was written.
+    art: u64
+    viewport: [i32; 2]
+    order: Vec<(f32, u64, u32)>
+    /// The texts are laid out in a room of their own, because the windows lie in the other one meanwhile.
+    text_walk: map.gui.files.Walk
+    /// What a click chooses, in the order of drawing. Empty without `Picture.wants_hits`.
+    pub hits: Vec<map.reads.combat.Hit>
+    /// `LandNoteGroup.Battles`, and what the windows lack.
+    pub notes: LandNotes
+}
+pub fn BattleWindows.new() -> BattleWindows {
+    BattleWindows { pool: map.gui.sprites.PoolView.new(), owners: [], placed: [], terrains: [], lands: [""], art: 0, viewport: [0, 0], order: [], text_walk: map.gui.files.Walk.new(), hits: [], notes: LandNotes.nothing() }
+}
+
+pub fn BattleWindows.clear(mut windows: BattleWindows) {
+    windows.pool.clear()
+    windows.owners.clear()
+    windows.placed.clear()
+    windows.terrains.clear()
+    windows.hits.clear()
+    windows.notes.clear()
+}
+
+/// Before M17's `SeaWindows.present`, because the icons of battles at sea are numbered behind these. Takes `made.land_markers` and
+/// `made.countries`.
+pub fn BattleWindows.present(mut windows: BattleWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    windows.hits.clear()
+    windows.notes.clear()
+    windows.owners.clear()
+    windows.placed.clear()
+    let read = try now.world.land_counters()
+    let .Ok(part) = read else { return }
+    let mode = now.options.mode.shows()
+    if made.land_markers is .Some(markers) && mode.province_icons && is_near(now.camera, part.defines.land_combat_cutoff) { windows.place(now, markers) }
+    // Without an icon now and before there are no windows to put away.
+    if windows.owners.is_empty() && windows.pool.window() is .None { return }
+    windows.write(now, made, mut walk)
+    windows.paint(now, part.defines.priority(mode.priorities, .LandCombat), part.defines.land_combat_cutoff, mut batch)
+}
+
+priv fn BattleWindows.place(mut windows: BattleWindows, now: map.counters.naval.Picture, markers: map.layers.counters.LandMarkers) needs { sys.maths.C } {
+    let (basis, extent) = (now.world.basis(), map.gui.files.gui_viewport(now.viewport, now.ui_scale))
+    let still = try now.world.counters()
+    for at in 0..markers.markers.len() {
+        let marker = markers.markers[at]
+        let found = try battle_place(basis, marker.province, marker.attacker)
+        let place = match found {
+            .Ok(own) => own
+            .Err(refused) => {
+                if now.options.report { windows.notes.tell_battle("icon omitted: ${refused.why}", marker.id) }
+                continue
+            }
+        }
+        let .Some(shown) = now.camera.project_map_icon_with(now.matrix, place.at, extent) else { continue }
+        let terrain: u32 = 0
+        if still is .Ok(own) && own.terrain.combat_terrain.get_view(marker.province) is .Some(land) {
+            if std.slice.find_index(windows.lands, { known => known == land }) is .Some(at_land) { terrain = at_land.to_u32() } else {
+                terrain = windows.lands.len().to_u32()
+                windows.lands.push(land.clone())
+            }
+        }
+        if now.options.report && marker.progress is .Some(progress) && (try progress_text(basis.texts, progress)) is .Err(refused) { windows.notes.tell_battle("progress text refused: ${refused.why()}", marker.id) }
+        windows.placed.push(PlacedBattle { id: marker.id, marker: at.to_u32(), terrain, is_seen: marker.seen, screen: shown.position, depth: shown.depth, place })
+        windows.owners.push(map.gui.sprites.Owner { id: marker.id, screen: shown.position, version: .Some(version_of(marker, terrain, place.angle)) })
+    }
+}
+/// All that a window shows of its battle.
+priv fn version_of(marker: map.layers.counters.LandMarker, terrain: u32, angle: f32) -> u64 {
+    let mixed = Mixed.new()
+    mixed.add_two(terrain, angle.to_bits())
+    mixed.add_flags([marker.seen, marker.bombardment, marker.progress is .Some(_), marker.frame is .Some(_), marker.tint is .Some(_)])
+    mixed.add((marker.progress ?? 0).to_u64())
+    mixed.add((marker.frame ?? 0).to_u64())
+    mixed.add_colour(marker.tint ?? [0.0f32, 0.0f32, 0.0f32, 0.0f32])
+    mixed.own
+}
+fn progress_text(texts: content.texts.localisation.Localisation, progress: i64) -> str fails { content.texts.localisation.Unlocalised } { texts.localise_with("COMBAT_ICON_PROGRESS", [("VAL", .Fixed5(progress))])? }
+
+/// Fills the windows of battles that go otherwise than before, and lays them out.
+priv fn BattleWindows.write(mut windows: BattleWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let basis = now.world.basis()
+    let given = map.gui.files.Given.of(basis.interface, basis.texts, now.art)
+    let viewport = map.gui.files.gui_viewport(now.viewport, now.ui_scale)
+    if windows.art != now.art.art.version || windows.viewport != viewport {
+        windows.art = now.art.art.version
+        windows.viewport = viewport
+        windows.terrains.clear()
+    }
+    // What the closure changes is taken out meanwhile: it runs while the windows are changed.
+    let terrains = std.mem.replace(mut windows.terrains, [])
+    let texts = std.mem.replace(mut windows.text_walk, map.gui.files.Walk.new())
+    let (placed, lands): (view Vec<PlacedBattle>, view Vec<str>) = (windows.placed, windows.lands)
+    windows.pool.present(
+        map.gui.sprites.Presenting { given, viewport, time: .Some(now.time), stamp: now.art.art.version, flag_stamp: if made.countries is .Some(countries) { .Some(countries.flag_stamp) } else { .None } }
+        map.gui.sprites.Plan { name: map.gui.files.LAND_COMBAT_WINDOW, kind: .LandCombat, alignment: 0x12, regions: now.wants_hits }
+        windows.owners
+        { owner, slot, mut instance, window =>
+            let .Some(place) = std.slice.find_index(placed, { own => own.id == owner }) else { return Option<str>.None }
+            let .Some(markers) = made.land_markers else { return Option<str>.None }
+            while terrains.len() <= slot.at.to_u64() { terrains.push(.None) }
+            let own = placed[place]
+            let is_other = terrains[slot.at.to_u64()] != .Some(own.terrain)
+            let written = try write_battle(mut instance, window, given, markers.markers[own.marker.to_u64()], own, if is_other { .Some(lands[own.terrain.to_u64()]) } else { .None }, mut texts)
+            if written is .Err(refused) { return .Some(refused.why.clone()) }
+            terrains[slot.at.to_u64()] = .Some(own.terrain)
+            .None
+        }
+        mut walk
+        mut windows.notes.held[std.arena.Ordinal.index(LandNoteGroup.MapIcons)]
+    )
+    windows.terrains = move terrains
+    windows.text_walk = move texts
+}
+
+priv fn control_named(window: map.gui.files.Window, kind: content.gui.native.Kind, name: str) -> map.gui.files.Spot fails { content.Refused } {
+    let .Some(spot) = window.find(window.root(), kind, name) else { fail content.Refused { why: "no control named $name" } }
+    spot
+}
+
+/// `land` is given when the window was written for another kind of land: empty for none.
+priv fn write_battle(mut instance: map.gui.files.Instance, window: map.gui.files.Window, given: map.gui.files.Given<map.gui.sprites.WindowArt>, marker: map.layers.counters.LandMarker, own: PlacedBattle, land: Option<view str>, mut texts: map.gui.files.Walk) fails { content.Refused } {
+    let background = control_named(window, .Button, "bg_btn")?
+    let direction = control_named(window, .Icon, "battle_indicator_direction")?
+    let air = control_named(window, .Icon, "air_superiority_icon")?
+    let frame = control_named(window, .Icon, "mapicon_land_combat_frame")?
+    let bombardment = control_named(window, .Icon, "mapicon_land_combat_bombardment")?
+    let progress = control_named(window, .TextBox, "combat_progress")?
+    if land is .Some(name) {
+        let .Some(button) = window.element(background).button() else { fail content.Refused { why: "bg_btn is not a standard button" } }
+        let variant = button.sprite.clone()
+        if !name.is_empty() {
+            variant.push_str("_")
+            variant.push_str(name)
+        }
+        let art: view map.gui.sprites.Art = given.pictures.art
+        let is_there = art.find(variant) is .Some(id) && art.sprite(id) is .Some(_)
+        let sprite: [u8] = if is_there { variant } else { button.sprite }
+        instance.set_sprite(given, window, background, sprite, .ButtonStandard)
+    }
+    instance.hide(window, air)
+    instance.show(window, progress)
+    let text = if marker.progress is .Some(value) { (try progress_text(given.texts, value)).ok() ?? "" } else { "?" }
+    instance.set_text(given, window, progress, text, mut texts)
+    let shown: i32 = 0
+    if marker.frame is .Some(number) { shown = number.wrapping_add(1).to_i32() } else {
+        let .Some(icon) = window.element(frame).icon() else { fail content.Refused { why: "mapicon_land_combat_frame is not a standard icon" } }
+        shown = icon.frame
+    }
+    instance.show(window, frame)
+    instance.set_frame(window, frame, shown)
+    if marker.tint is .Some(tint) {
+        instance.show(window, background)
+        instance.control(window, background, { mut control => control.color = .Some(tint) })
+        if marker.seen {
+            instance.control(window, background, { mut control => control.enabled = .Some(true) })
+            instance.show(window, direction)
+            instance.control(window, direction, { mut control =>
+                control.color = .Some(tint)
+                control.rotation = .Some(own.place.angle)
+            })
+        } else { instance.hide(window, direction) }
+    } else {
+        instance.hide(window, background)
+        instance.hide(window, direction)
+    }
+    if marker.bombardment { instance.show(window, bombardment) } else { instance.hide(window, bombardment) }
+}
+
+/// Farther ones first, and of two that lie equally far the one with the lower number.
+priv fn BattleWindows.paint(mut windows: BattleWindows, now: map.counters.naval.Picture, priority: i8, cutoff: f32, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    windows.order.clear()
+    for at in 0..windows.pool.drawn.len() {
+        let owner = windows.pool.drawn[at].owner
+        if std.slice.find_index(windows.placed, { own => own.id == owner }) is .Some(place) { windows.order.push((windows.placed[place].depth, at, place.to_u32())) }
+    }
+    let placed: view Vec<PlacedBattle> = windows.placed
+    windows.order.sort_by { a, b => game.number.total_cmp_f32(b.0, a.0).then(placed[a.2.to_u64()].id.cmp(placed[b.2.to_u64()].id)) }
+    let icons = std.arena.Ordinal.index(LandNoteGroup.MapIcons)
+    for next in 0..windows.order.len() {
+        let (_, at, place) = windows.order[next]
+        let own = windows.placed[place.to_u64()]
+        let drawn = windows.pool.drawn[at]
+        let layer = map.gui.sprites.layer(priority, windows.notes.counts.battles.to_u32(), 0)
+        batch.at_layer(layer)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: own.place.at, cutoff, family: .Combats }))
+        let painted = try windows.pool.paint(drawn, now.art.art, mut batch)
+        if painted is .Err(lacking) {
+            map.gui.sprites.count_lacking(mut windows.notes.held[icons], map.gui.files.LAND_COMBAT_WINDOW, now.world.basis().interface, lacking)
+            continue
+        }
+        if now.wants_hits { windows.add_hit(now, drawn, layer) }
+        windows.notes.counts.battles += 1
+        if !own.is_seen { windows.notes.counts.hidden_battles += 1 }
+    }
+    batch.at_anchor(.None)
+}
+
+/// A battle is chosen by the button that lies behind its icon.
+priv fn BattleWindows.add_hit(mut windows: BattleWindows, now: map.counters.naval.Picture, drawn: map.gui.sprites.Drawn<u64>, layer: u64) {
+    let .Some(window) = windows.pool.window() else { return }
+    let .Some(instance) = windows.pool.instance(drawn.slot) else { return }
+    let .Some(spot) = window.find(window.root(), .Button, "bg_btn") else { return }
+    let .Some(layout) = instance.layout() else { return }
+    let found = map.gui.sprites.hit_rectangle(window, spot, layout, drawn.origin, now.art, .Drawn, mut windows.notes.held[std.arena.Ordinal.index(LandNoteGroup.MapIcons)])
+    if found is .Some(hit) { windows.hits.push(map.reads.combat.Hit { selection: .Land(drawn.owner), rect: hit.rect, layer, order: hit.order, supported: hit.supported }) }
+}
+
+/// How many icons the picture has: M17 numbers battles at sea on from there (`Canvas.order.battles`).
+pub fn BattleWindows.count(windows: BattleWindows) -> u32 { windows.notes.counts.battles.to_u32() }
+
+/// Whether the next picture shows something else although nothing was changed.
+pub fn BattleWindows.is_running(windows: BattleWindows) -> bool { windows.pool.is_running() }
+
+/// How many icons still wait, because the game had too few windows. They are there with the next pictures.
+pub fn BattleWindows.retry(windows: BattleWindows) -> Option<map.gui.files.Retry> { windows.pool.retry() }

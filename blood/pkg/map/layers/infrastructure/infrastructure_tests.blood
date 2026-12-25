@@ -117,6 +117,26 @@ test "who has a node with an end of its own in a province, also beyond the map" 
     assert room.ends_in(70000, 2) && !room.ends_in(70000, 1)
 }
 
+test "trains pass where whoever holds the land lets them, and find a railway from both ends" {
+    let tables = TrainTables {
+        are_whole: true, looks_are_whole: true, tokens_are_whole: true, no_reserved: .None, no_provinces: .None, countries: .None, looks: .None, tokens: .None
+        provinces: .None, reserved: .None, nodes: .None, inventory: .None, variants: .None, edges: .None, cooldowns: .None
+    }
+    let room = TrainRoom.nothing()
+    room.holders = [NO_NUMBER, 0, 7]
+    let viewer = map.reads.Viewer.nothing()
+    let network = map.lines.RailNetwork.nothing()
+    network.begin()
+    network.edge(1, 2, 3)
+    network.finish()
+    let rows = HourTrains.of(tables, room, viewer, network)
+    // Province 0 has no row, nobody holds province 1, and the map does not know province 3.
+    assert rows.holder_of(0) is .None && rows.holder_of(1) == .Some(0) && rows.holder_of(2) == .Some(7) && rows.holder_of(3) is .None
+    // Land that nobody holds is asked for under the slot 0. The number 7 stands for no country here.
+    assert rows.allows(1, [1]) && !rows.allows(1, [0]) && !rows.allows(1, []) && !rows.allows(2, [1, 1]) && !rows.allows(0, [1])
+    assert rows.has_rail(1, 2) && rows.has_rail(2, 1) && !rows.has_rail(1, 3)
+}
+
 test "the bytes of a sparse list lie at their places and end with the list" {
     let out: Vec<u8> = []
     lay_out(record.tables.domains.land.SparseBytes { len: 6, runs: [record.tables.domains.land.ByteRun { start: 1, bytes: [1, 2] }, record.tables.domains.land.ByteRun { start: 5, bytes: [7, 8] }] }, mut out)

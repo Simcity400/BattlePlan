@@ -1,40 +1,552 @@
 /// Which figures stand in a picture: which unit stands for its province, how figures grow and shrink, how the ships of a task force keep their
-/// places, and battles at sea with their hits and wrecks (Rust: the crate viewer-unit-history, without its schedule, its budget of time and its
-/// checks for rest).
+/// places, and who sails around on a mission (Rust: the crate viewer-unit-history as pull request #2060 has it, without its schedule, its
+/// budget of time and its checks for rest).
+///
+/// Two lists of figures are swapped from picture to picture, so a picture takes no memory once they have grown. Of the hour the view keeps
+/// what a picture needs, because it goes on drawing while a layer works out the next one.
 namespace map.units
 
 /// What decides about a picture.
 @derive(Copy)
 pub struct UnitsSeen {
+    pub basis: view map.world.Basis
     pub camera: map.base.Camera
     pub size: [u32; 2]
     /// Which provinces the camera sees.
     pub admission: view map.base.Admission
     /// The clock of the pictures.
     pub time: f32
-    pub graphics: content.settings.map_display.MapGraphics
+    /// Whether the map mode shows units on land as figures.
+    pub land_models: bool
     /// The units that are chosen: they stand for their provinces.
     pub selected: [map.base.Unit]
     /// Whether everything stands whole at once: in a drag, a still picture, or after a jump.
     pub jumps: bool
 }
 
+/// A figure of the last picture. Those of one unit stand beside each other and are equally large.
+@derive(Copy)
+priv struct ShownFigure {
+    standing: Standing
+    identity: u32
+    epoch: u32
+    graphics: u64
+    scale: f32
+    is_shrinking: bool
+}
+priv fn ShownFigure.is_ship(figure: ShownFigure) -> bool { figure.standing.unit is .TaskForce(_) }
+
+/// How far a unit has come on its way, as the game counts it to say who stands for a province. The way itself is a stretch of `ways`.
+@derive(Copy)
+priv struct Progress {
+    unit: map.base.Unit
+    province: u32
+    path: Span
+    /// The way of the hour, while the unit still arrives on the one before.
+    pending: Span
+    points: u32
+    next_arc: f32
+    has_arrived: bool
+    deadline: Option<i32>
+    arc: f32
+}
+
+/// Where a unit is by the recording, for those that glide.
+@derive(Copy)
+priv struct StoodAt { unit: map.base.Unit, at: [f32; 3], rotation: f32, scale: f32 }
+
+/// How a unit that glides stands away from where the hour has it.
+@derive(Copy)
+priv struct Glide { unit: map.base.Unit, base: [f32; 3], at: [f32; 3], turn: f32, scale: f32 }
+
+/// A figure on land that somebody can point at. `placed` is its place in `UnitsShown.placed`.
+@derive(Copy, Eq)
+pub struct LandFigure { pub province: u32, pub order: u32, pub placed: u32 }
+
+/// The picture before: what it showed at its height, and from where.
+@derive(Copy)
+priv struct LastPicture { time: f32, camera: map.base.Camera, size: [u32; 2], shown: [bool; 2] }
+
 pub struct UnitsShown {
     /// For `Crowd.place`, by province.
     pub placed: Vec<map.models.Placed> = []
+    /// No unit has a clock of its own.
     pub clocks: map.models.Clocks = map.models.Clocks {}
+    /// The figures on land as they stand in this picture (Rust: `land_figures`), and a number that is another one with every picture, for
+    /// `FigureFile.keep`.
+    pub on_land: Vec<LandFigure> = []
+    pub version: u64 = 0
+    figures: Vec<ShownFigure> = []
+    before: Vec<ShownFigure> = []
+    /// The hour: figures on land by province and unit, candidates by province and ordinal, and the formations by force.
+    lands: Vec<Standing> = []
+    candidates: Vec<Candidate> = []
+    formations: Vec<Formation> = []
+    hulls: Vec<Hull> = []
+    places: Vec<StoodAt> = []
+    glides: Vec<Glide> = []
+    day: i32 = 0
+    /// By unit. The ways of the hour and of the one before.
+    progress: Vec<Progress> = []
+    progress_before: Vec<Progress> = []
+    ways: Vec<u32> = []
+    ways_before: Vec<u32> = []
+    /// Provinces that had units in view in the last picture, rising, with what was shown there.
+    provinces: Vec<(u32, [bool; 2])> = []
+    provinces_before: Vec<(u32, [bool; 2])> = []
+    last: Option<LastPicture> = .None
+    identity: u32 = 0
+    grows: bool = false
+    patrols: Patrols = Patrols.new()
+    chosen: Vec<u32> = []
 }
-pub fn UnitsShown.new() -> UnitsShown { sys.missing() }
+pub fn UnitsShown.new() -> UnitsShown { UnitsShown {} }
 
 /// Takes another hour. `fleet` is none while no ship is shown.
-pub fn UnitsShown.take(mut shown: UnitsShown, figures: Figures, standings: [Standing], places: [UnitPlace], fleet: Option<view Fleet>, jumps: bool) { sys.missing() }
+pub fn UnitsShown.take(mut shown: UnitsShown, standings: [Standing], places: [UnitPlace], fleet: Option<view Fleet>, jumps: bool) {
+    shown.lands.clear()
+    for own in standings { shown.lands.push(own) }
+    shown.lands.sort_by { a, b => a.province.cmp(b.province).then(a.unit.cmp(b.unit)) }
+    shown.places.clear()
+    // Railway guns stand where the hour has them.
+    for own in places { if !(own.unit is .RailwayGun(_)) { shown.places.push(StoodAt { unit: own.unit, at: own.position.at(), rotation: own.rotation, scale: own.scale }) } }
+    shown.candidates.clear()
+    shown.formations.clear()
+    shown.hulls.clear()
+    std.mem.swap(mut shown.progress, mut shown.progress_before)
+    std.mem.swap(mut shown.ways, mut shown.ways_before)
+    shown.progress.clear()
+    shown.ways.clear()
+    if jumps { shown.progress_before.clear() }
+    if fleet is .Some(own) {
+        for place in own.places { shown.places.push(StoodAt { unit: place.unit, at: place.position.at(), rotation: place.rotation, scale: place.scale }) }
+        shown.day = own.day
+        shown.candidates.append_copy(own.candidates)
+        shown.formations.append_copy(own.formations)
+        shown.hulls.append_copy(own.hulls)
+        shown.formations.sort_by { a, b => a.force.cmp(b.force) }
+        // By unit first, to go beside the ways of the hour before.
+        shown.candidates.sort_by { a, b => a.unit.cmp(b.unit) }
+        shown.follow_ways(own.paths)
+        shown.candidates.sort_by { a, b => a.province.cmp(b.province).then(a.ordinal.cmp(b.ordinal)) }
+    }
+    shown.places.sort_by { a, b => a.unit.cmp(b.unit) }
+    shown.patrols.take(fleet)
+}
+
+/// Hands each candidate's progress on to the new hour. A unit that has just reached the next province first goes there to the end.
+priv fn UnitsShown.follow_ways(mut shown: UnitsShown, paths: [u32]) {
+    let at: u64 = 0
+    for index in 0..shown.candidates.len() {
+        let own = shown.candidates[index]
+        while at < shown.progress_before.len() && shown.progress_before[at].unit < own.unit { at += 1 }
+        let path = paths[own.path.first.to_u64()..(own.path.first + own.path.count).to_u64()]
+        let made = Progress { unit: own.unit, province: own.province, path: Span { first: 0, count: 0 }, pending: Span { first: 0, count: 0 }, points: own.points, next_arc: own.next_arc, has_arrived: false, deadline: .None, arc: 0.0 }
+        if at < shown.progress_before.len() && shown.progress_before[at].unit == own.unit {
+            let old = shown.progress_before[at]
+            let route: [u32] = shown.ways_before.view_of()[old.path.first.to_u64()..(old.path.first + old.path.count).to_u64()]
+            if old.province == own.province && route == path { made.arc = old.arc } else {
+                let arrives = old.points != 0 && !route.is_empty() && route[0] == own.province && route[1..] == path
+                let in_time = if old.deadline is .Some(last) { shown.day < last } else { true }
+                if arrives && own.may_arrive && in_time {
+                    made = old
+                    made.has_arrived = true
+                    let first = shown.ways.len().to_u32()
+                    for step in route { shown.ways.push(step) }
+                    made.path = Span { first, count: route.len().to_u32() }
+                    let next = shown.ways.len().to_u32()
+                    for step in path { shown.ways.push(step) }
+                    made.pending = Span { first: next, count: path.len().to_u32() }
+                    shown.progress.push(made)
+                    continue
+                }
+            }
+        }
+        let first = shown.ways.len().to_u32()
+        for step in path { shown.ways.push(step) }
+        made.path = Span { first, count: path.len().to_u32() }
+        shown.progress.push(made)
+    }
+}
+
+/// How many days a unit may still arrive where it was going.
+priv const ARRIVAL_DAYS: i32 = 6
+priv fn Progress.begin_anew(mut own: Progress, candidate: Candidate) {
+    if own.has_arrived { own.path = own.pending }
+    own.province = candidate.province
+    own.points = candidate.points
+    own.next_arc = candidate.next_arc
+    own.has_arrived = false
+    own.deadline = .None
+    own.arc = 0.0
+}
+priv fn Progress.advance(mut own: Progress, candidate: Candidate, day: i32, passed: f32, whole: bool) {
+    if own.has_arrived {
+        if own.deadline is .None { own.deadline = .Some(day + ARRIVAL_DAYS) }
+        own.arc = if whole { own.next_arc } else { (own.arc + passed * candidate.speed).clamp(0.0f32, own.next_arc) }
+        if own.arc == own.next_arc { own.begin_anew(candidate) }
+        return
+    }
+    own.arc = if own.path.count == 0 || own.points == 0 { 0.0 } else if whole { 1.0 } else { (own.arc + passed * candidate.speed).clamp(candidate.least_arc, 1.0f32) }
+}
+
+/// Pictures of stacks are numbered below this.
+priv const STACK_KINDS: u64 = 0x26
+/// The game looks at so many units of one kind in a province.
+priv const MOST_OF_A_KIND: u16 = 0x400
+
+/// Writes into `chosen` the formations that stand for a province, whose candidates lie from `first` to `end`: for each picture of a stack the
+/// unit that comes first, if it is a force (Rust: `representatives`).
+fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureStep, selected: [map.base.Unit]) {
+    shown.chosen.clear()
+    // By kind the candidate that stands there now, how it ranks, and how many there were.
+    let held: [u32; 0x26] = [NOBODY; 0x26]
+    let ranks: [u8; 0x26] = [0; 0x26]
+    let counts: [u16; 0x26] = [0; 0x26]
+    for at in first..end {
+        let own = shown.candidates[at]
+        let kind = own.kind.to_u64()
+        if kind >= STACK_KINDS || counts[kind] == MOST_OF_A_KIND { continue }
+        counts[kind] = counts[kind] + 1
+        let place = shown.progress_of(own.unit)
+        shown.progress[place].advance(own, shown.day, step.passed, step.whole)
+        let (arc, goes) = (shown.progress[place].arc, shown.progress[place].points != 0)
+        let is_ship = own.unit is .TaskForce(_)
+        if (is_ship && !step.now[1]) || (!is_ship && (!own.may_stand_on_land || !step.now[0])) { continue }
+        let rank: u8 = if own.is_ours && std.slice.any(selected, { one => one == own.unit }) { 4 } else { own.priority }
+        if held[kind] == NOBODY {
+            held[kind] = at.to_u32()
+            ranks[kind] = rank
+            continue
+        }
+        let other = shown.candidates[held[kind].to_u64()]
+        if goes && arc > shown.progress[shown.progress_of(other.unit)].arc { held[kind] = at.to_u32() } else if rank > ranks[kind] || (rank == ranks[kind] && own.is_ours) {
+            if !other.is_ours || own.is_ours { held[kind] = at.to_u32() }
+        } else { continue }
+        ranks[kind] = rank
+    }
+    for kind in 0..STACK_KINDS {
+        if held[kind] == NOBODY { continue }
+        let own = shown.candidates[held[kind].to_u64()]
+        let .TaskForce(force) = own.unit else { continue }
+        if own.kind == map.base.ATTACKING || own.kind == map.base.DEFENDING || own.kind == map.base.SHIP_IN_PORT { continue }
+        let place = shown.formations.view_of().partition_point({ held => held.force < force })
+        if place < shown.formations.len() && shown.formations[place].force == force && shown.formations[place].kind == own.kind && shown.formations[place].province == own.province { shown.chosen.push(place.to_u32()) }
+    }
+    // Figures stand by their unit.
+    shown.chosen.sort()
+}
+priv fn UnitsShown.progress_of(shown: UnitsShown, unit: map.base.Unit) -> u64 { shown.progress.view_of().partition_point({ own => own.unit < unit }) }
 
 /// Works out a picture. `before` runs before the units of each province, in rising order, with how many new figures may still come, and once
 /// more at the end with `std.u32.MAX`: buildings take theirs first (M7). In a drag 0.1 ms for 200 figures, and no memory.
-pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures, seen: UnitsSeen, mut glides: map.reads.routes.Glides, before: |u32, mut u32| -> ()) needs { sys.maths.C } { sys.missing() }
+pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures, seen: UnitsSeen, mut glides: map.reads.routes.Glides, before: |u32, mut u32| -> ()) needs { sys.maths.C } {
+    if shown.last is .Some(last) && seen.time < last.time { shown.forget() }
+    let passed: f32 = if shown.last is .Some(last) { (seen.time - last.time).max(0.0f32) } else { 0.0 }
+    let heights = [seen.land_models && seen.camera.height < seen.basis.limits.units, seen.camera.height < seen.basis.limits.ships]
+    let allowed: u32 = if seen.jumps { std.u32.MAX } else { figures.defines.most_new }
+    shown.patrols.advance(figures.waters, figures.defines, seen, passed, mut shown.identity)
 
-/// What the report says of figures that are not shown.
-pub fn UnitsShown.told(shown: UnitsShown) -> Vec<str> { sys.missing() }
+    std.mem.swap(mut shown.figures, mut shown.before)
+    std.mem.swap(mut shown.provinces, mut shown.provinces_before)
+    shown.figures.clear()
+    shown.provinces.clear()
+    shown.grows = false
+    let was_seen = LastSight { picture: shown.last, admission: [], is_same: shown.last is .Some(last) && last.camera == seen.camera && last.size == seen.size }
+    let (land, ship, old, known): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    while land < shown.lands.len() || ship < shown.candidates.len() || old < shown.before.len() {
+        let province = std.u32.MAX
+        if land < shown.lands.len() { province = std.num.min(province, shown.lands[land].province) }
+        if ship < shown.candidates.len() { province = std.num.min(province, shown.candidates[ship].province) }
+        if old < shown.before.len() { province = std.num.min(province, shown.before[old].standing.province) }
+        let (land_end, ship_end, old_end) = (land, ship, old)
+        while land_end < shown.lands.len() && shown.lands[land_end].province == province { land_end += 1 }
+        while ship_end < shown.candidates.len() && shown.candidates[ship_end].province == province { ship_end += 1 }
+        while old_end < shown.before.len() && shown.before[old_end].standing.province == province { old_end += 1 }
+        while known < shown.provinces_before.len() && shown.provinces_before[known].0 < province { known += 1 }
+        before(province, mut allowed)
+        // Whoever goes out of view is gone.
+        if seen.basis.box_of(province) is .Some(bounds) && seen.admission.admits(bounds) {
+            let was: [bool; 2] = if known < shown.provinces_before.len() && shown.provinces_before[known].0 == province { shown.provinces_before[known].1 } else if seen.jumps { [false, false] } else { was_seen.shown(bounds) }
+            let step = PictureStep { was, now: heights, passed, whole: seen.jumps, defines: figures.defines }
+            shown.choose(ship, ship_end, step, seen.selected)
+            shown.stand_lands(step, land, land_end, old, old_end, allowed)
+            shown.lay_ships(step, old, old_end, mut allowed)
+            // Where not all could come, the rest grows as if the province were seen for the first time.
+            let now = was
+            for kind in 0u64..2 { if allowed != 0 || !heights[kind] { now[kind] = heights[kind] } }
+            shown.provinces.push((province, now))
+        }
+        land = land_end
+        ship = ship_end
+        old = old_end
+    }
+    before(std.u32.MAX, mut allowed)
+    shown.last = .Some(LastPicture { time: seen.time, camera: seen.camera, size: seen.size, shown: heights })
+    shown.glide(mut glides)
+    shown.place(stock)
+    shown.patrols.place(stock, figures.defines.mission_scale, mut shown.placed)
+}
+/// Everything begins anew when the clock of the pictures goes back.
+priv fn UnitsShown.forget(mut shown: UnitsShown) {
+    shown.figures.clear()
+    shown.provinces.clear()
+    shown.patrols.forget()
+    shown.last = .None
+    for at in 0..shown.candidates.len() {
+        let own = shown.candidates[at]
+        let place = shown.progress_of(own.unit)
+        shown.progress[place].begin_anew(own)
+    }
+}
 
-/// Whether some figure still grows, shrinks or sinks, so that another picture is due.
-pub fn UnitsShown.is_growing(shown: UnitsShown) -> bool { sys.missing() }
+/// Whether a province that had no unit was in view in the picture before. The view of that picture is worked out only when somebody asks.
+priv struct LastSight { picture: Option<LastPicture>, admission: Vec<map.base.Admission>, is_same: bool }
+priv fn LastSight.shown(mut sight: LastSight, bounds: [f32; 4]) -> [bool; 2] needs { sys.maths.C } {
+    let .Some(last) = sight.picture else { return [false, false] }
+    if sight.is_same { return last.shown }
+    if sight.admission.is_empty() { sight.admission.push(map.base.Admission.new(last.camera, last.size)) }
+    if sight.admission[0].admits(bounds) { last.shown } else { [false, false] }
+}
+
+/// How figures come and go in a province in this picture: what was shown there before and is now, on land and at sea.
+@derive(Copy)
+priv struct PictureStep { was: [bool; 2], now: [bool; 2], passed: f32, whole: bool, defines: FigureDefines }
+priv fn PictureStep.grown(step: PictureStep, scale: f32) -> f32 { if step.whole { 1.0 } else { (scale + step.passed * step.defines.grow).min(1.0f32) } }
+priv fn PictureStep.first_scale(step: PictureStep, kind: u64) -> f32 { if step.whole || step.was[kind] { 1.0 } else { 0.0 } }
+/// How large a figure still is that nobody wants any more. None when it is gone.
+priv fn PictureStep.shrunk(step: PictureStep, scale: f32, kind: u64) -> Option<f32> {
+    if step.whole || (step.now[kind] && step.was[kind]) || scale <= 0.0f32 { return .None }
+    let speed = if kind == 0 { step.defines.shrink } else { step.defines.ships_shrink }
+    let left = (scale - step.passed * speed).max(0.0f32)
+    // In the first picture above their height figures shrink twice, as in the game's own way of counting.
+    if !step.now[kind] && step.was[kind] {
+        if left <= 0.0f32 { return .None }
+        left = (left - step.passed * speed).max(0.0f32)
+    }
+    .Some(left)
+}
+priv fn UnitsShown.new_identity(mut shown: UnitsShown, whole: bool) -> (u32, u32) {
+    shown.identity = shown.identity.wrapping_add(1)
+    (shown.identity, if whole { 0 } else { shown.identity })
+}
+priv fn UnitsShown.note_growth(mut shown: UnitsShown, step: PictureStep, scale: f32, is_shrinking: bool, kind: u64) {
+    if step.whole { return }
+    let speed = if kind == 0 { step.defines.shrink } else { step.defines.ships_shrink }
+    if (is_shrinking && (scale <= 0.0f32 || speed > 0.0f32)) || (!is_shrinking && scale < 1.0f32 && step.defines.grow > 0.0f32) { shown.grows = true }
+}
+
+/// Puts the figures on land of a province into the new picture. `allowed` is how many may come new in it; they count for nobody else.
+fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, end: u64, old: u64, old_end: u64, allowed: u32) {
+    let (at, before, come) = (first, old, 0u32)
+    while before < old_end && shown.before[before].is_ship() { before += 1 }
+    while at < end || (before < old_end && !shown.before[before].is_ship()) {
+        let has_old = before < old_end && !shown.before[before].is_ship()
+        let is_wanted = at < end && (!has_old || shown.lands[at].unit <= shown.before[before].standing.unit)
+        let is_kept = has_old && (!is_wanted || shown.before[before].standing.unit == shown.lands[at].unit)
+        if is_kept && (!is_wanted || !step.now[0]) {
+            // It goes, or nobody sees it from so high.
+            let figure = shown.before[before]
+            if step.shrunk(figure.scale, 0) is .Some(left) {
+                figure.scale = left
+                figure.is_shrinking = true
+                shown.note_growth(step, left, true, 0)
+                shown.figures.push(figure)
+            }
+        } else if is_kept {
+            let figure = shown.before[before]
+            let is_same = figure.standing.entity == shown.lands[at].entity
+            let entity = figure.standing.entity
+            figure.standing = shown.lands[at]
+            if !is_same && come < allowed {
+                let (identity, epoch) = shown.new_identity(step.whole)
+                figure.identity = identity
+                figure.epoch = epoch
+                figure.scale = step.first_scale(0)
+                come += 1
+            } else {
+                if !is_same {
+                    // Its other model waits for its turn, so another picture is due.
+                    figure.standing.entity = entity
+                    shown.grows = true
+                }
+                figure.scale = step.grown(figure.scale)
+            }
+            figure.is_shrinking = false
+            shown.note_growth(step, figure.scale, false, 0)
+            shown.figures.push(figure)
+        } else if is_wanted && step.now[0] {
+            if come < allowed {
+                let (identity, epoch) = shown.new_identity(step.whole)
+                let scale = step.first_scale(0)
+                shown.note_growth(step, scale, false, 0)
+                shown.figures.push(ShownFigure { standing: shown.lands[at], identity, epoch, graphics: 0, scale, is_shrinking: false })
+                come += 1
+            } else { shown.grows = true }
+        }
+        if is_wanted { at += 1 }
+        if is_kept { before += 1 }
+    }
+}
+
+/// The great ship of a formation, and the kinds that lie around it.
+priv const CAPITAL_SHIPS: u64 = 0x40_0040
+
+/// Puts the formations that were chosen for a province into the new picture.
+fn UnitsShown.lay_ships(mut shown: UnitsShown, step: PictureStep, old: u64, old_end: u64, mut allowed: u32) {
+    let (at, before) = (0u64, old)
+    while before < old_end && !shown.before[before].is_ship() { before += 1 }
+    while (at < shown.chosen.len() && step.now[1]) || before < old_end {
+        let wanted: u64 = if at < shown.chosen.len() && step.now[1] { shown.formations[shown.chosen[at].to_u64()].force } else { std.u64.MAX }
+        let held = if before < old_end { force_of(shown.before[before]) } else { std.u64.MAX }
+        let next = before
+        while next < old_end && force_of(shown.before[next]) == held { next += 1 }
+        if held < wanted || at >= shown.chosen.len() || !step.now[1] {
+            for own in before..next {
+                let figure = shown.before[own]
+                if step.shrunk(figure.scale, 1) is .Some(left) {
+                    figure.scale = left
+                    figure.is_shrinking = true
+                    shown.note_growth(step, left, true, 1)
+                    shown.figures.push(figure)
+                }
+            }
+            before = next
+            continue
+        }
+        let formation = shown.formations[shown.chosen[at].to_u64()]
+        let berths: [Option<ShownFigure>; 4] = [.None; 4]
+        let scale = step.first_scale(1)
+        if held == wanted {
+            for own in before..next {
+                berths[shown.before[own].standing.part.to_u64()] = .Some(shown.before[own])
+                scale = shown.before[own].scale
+            }
+            before = next
+        }
+        shown.lay_formation(step, formation, mut berths, mut allowed)
+        scale = step.grown(scale)
+        shown.note_growth(step, scale, false, 1)
+        for part in 0u64..4 {
+            let .Some(figure) = berths[part] else { continue }
+            figure.scale = scale
+            figure.is_shrinking = false
+            shown.figures.push(figure)
+        }
+        at += 1
+    }
+}
+priv fn force_of(figure: ShownFigure) -> u64 { if figure.standing.unit is .TaskForce(force) { force } else { std.u64.MAX } }
+
+/// Gives the ships of a force their places. A ship keeps its place while others come and go (Rust: `Formation.update`).
+priv fn UnitsShown.lay_formation(mut shown: UnitsShown, step: PictureStep, formation: Formation, mut berths: [Option<ShownFigure>; 4], mut allowed: u32) {
+    let (first, end) = (formation.hulls.first.to_u64(), (formation.hulls.first + formation.hulls.count).to_u64())
+    if first < end && shown.hulls[first].flags & CAPITAL_SHIPS != 0 { shown.berth(step, first, 0, mut berths, mut allowed) } else { berths[0] = .None }
+    for part in 1u64..4 {
+        let stays: Option<u64> = .None
+        if berths[part] is .Some(figure) { for at in first..end { if stays is .None && has_model(shown.hulls[at]) && shown.hulls[at].ship == figure.standing.occupant && shown.hulls[at].graphics == figure.graphics { stays = .Some(at) } } }
+        if stays is .Some(at) {
+            shown.renew(at, part, mut berths)
+            continue
+        }
+        berths[part] = .None
+        let next: Option<u64> = .None
+        for wanted in [FIRST_AROUND, THEN_AROUND] {
+            for at in first..end { if next is .None && shown.hulls[at].flags & wanted != 0 && has_model(shown.hulls[at]) && !lies_around(berths, shown.hulls[at].ship) { next = .Some(at) } }
+        }
+        if next is .Some(at) { shown.berth(step, at, part, mut berths, mut allowed) }
+    }
+}
+priv fn has_model(hull: Hull) -> bool {
+    for place in hull.places { if place.is_some() { return true } }
+    false
+}
+priv fn lies_around(berths: [Option<ShownFigure>; 4], ship: u64) -> bool {
+    for part in 1u64..4 { if berths[part] is .Some(figure) && figure.standing.occupant == ship { return true } }
+    false
+}
+/// The ship lies where the hour has it now. Its model stays.
+priv fn UnitsShown.renew(mut shown: UnitsShown, hull: u64, part: u64, mut berths: [Option<ShownFigure>; 4]) {
+    let (.Some(standing), .Some(figure)) = (shown.hulls[hull].places[part], berths[part]) else { return }
+    let entity = figure.standing.entity
+    figure.standing = standing
+    figure.standing.entity = entity
+    berths[part] = .Some(figure)
+}
+/// Puts a ship into a place, if one more figure may come.
+priv fn UnitsShown.berth(mut shown: UnitsShown, step: PictureStep, hull: u64, part: u64, mut berths: [Option<ShownFigure>; 4], mut allowed: u32) {
+    let .Some(standing) = shown.hulls[hull].places[part] else { return }
+    let graphics = shown.hulls[hull].graphics
+    if berths[part] is .Some(figure) && figure.standing.occupant == standing.occupant && figure.graphics == graphics { return shown.renew(hull, part, mut berths) }
+    if allowed == 0 {
+        shown.grows = true
+        return
+    }
+    if allowed != std.u32.MAX { allowed -= 1 }
+    let (identity, epoch) = shown.new_identity(step.whole)
+    berths[part] = .Some(ShownFigure { standing, identity, epoch, graphics, scale: 1.0, is_shrinking: false })
+}
+
+/// Works out where the units glide that the hour has in view: all of them, so that who comes to stand for a province later is as far as it
+/// should be.
+priv fn UnitsShown.glide(mut shown: UnitsShown, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
+    shown.glides.clear()
+    for index in 0..shown.places.len() {
+        let own = shown.places[index]
+        let drawn = glides.drawn(own.unit, true)
+        // Between the places of two hours a unit goes straight and keeps its turn.
+        let between = glides.between_hours(own.unit)
+        let made = Glide { unit: own.unit, base: own.at, at: own.at, turn: 0.0, scale: 1.0 }
+        if drawn is .Some(there) {
+            made.at = there.at
+            if between is .None && there.heading is .Some(heading) { made.turn = heading + MESH_FORWARD - own.rotation }
+            if there.scale is .Some(size) && own.scale > 0.0f32 { made.scale = size / own.scale }
+        } else if between is .None { continue }
+        if between is .Some(at) { made.at = at }
+        shown.glides.push(made)
+    }
+}
+priv fn UnitsShown.glide_of(shown: UnitsShown, unit: map.base.Unit) -> Option<Glide> {
+    let at = shown.glides.view_of().partition_point({ own => own.unit < unit })
+    if at < shown.glides.len() && shown.glides[at].unit == unit { .Some(shown.glides[at]) } else { .None }
+}
+
+/// Writes the picture for the crowd: each figure as large as it is now, and where its unit glides.
+priv fn UnitsShown.place(mut shown: UnitsShown, stock: Stock) needs { sys.maths.C } {
+    shown.placed.clear()
+    shown.on_land.clear()
+    shown.version += 1
+    for index in 0..shown.figures.len() {
+        let figure = shown.figures[index]
+        let .Here(model) = stock.find(figure.standing.entity) else { continue }
+        let instance = figure.standing.instance
+        instance.identity = figure.identity
+        instance.epoch = figure.epoch
+        // A unit on land that goes shrinks from the size of the game, not from its own.
+        instance.scale = if figure.is_shrinking && !figure.is_ship() { figure.scale } else { instance.scale * figure.scale }
+        if figure.is_ship() { for axis in 0u64..3 { instance.position[axis] = figure.standing.origin[axis] + (instance.position[axis] - figure.standing.origin[axis]) * figure.scale } }
+        if shown.glide_of(figure.standing.unit) is .Some(own) { instance = own.moved(instance) }
+        if !figure.is_ship() && !figure.is_shrinking { shown.on_land.push(LandFigure { province: figure.standing.province, order: figure.standing.order, placed: shown.placed.len().to_u32() }) }
+        shown.placed.push(map.models.Placed { model, instance })
+    }
+}
+priv fn Glide.moved(glide: Glide, instance: map.models.Instance) -> map.models.Instance needs { sys.maths.C } {
+    let (sin, cos) = (sys.maths.C.sin(glide.turn), sys.maths.C.cos(glide.turn))
+    let (x, y, z) = ((instance.position[0] - glide.base[0]) * glide.scale, (instance.position[1] - glide.base[1]) * glide.scale, (instance.position[2] - glide.base[2]) * glide.scale)
+    let out = instance
+    out.position = [glide.at[0] + x * cos - z * sin, glide.at[1] + y, glide.at[2] + x * sin + z * cos]
+    out.rotation += glide.turn
+    out.scale *= glide.scale
+    out
+}
+
+/// Whether some figure still grows, shrinks or waits for its turn to come, so that another picture is due.
+pub fn UnitsShown.is_growing(shown: UnitsShown) -> bool { shown.grows }
+/// Whether ships sail in view: then the next picture is due at once, also while the game's clock stands.
+pub fn UnitsShown.is_sailing(shown: UnitsShown) -> bool { shown.patrols.are_sailing() }
+
+/// Writes the figures on land for `FigureFile.keep`, by their places in `on_land`.
+pub fn UnitsShown.land_figures(shown: UnitsShown, mut out: Vec<map.models.Placed>) {
+    out.clear()
+    for own in shown.on_land { out.push(shown.placed[own.placed.to_u64()]) }
+}

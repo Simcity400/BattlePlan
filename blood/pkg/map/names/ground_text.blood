@@ -42,7 +42,7 @@ pub struct GroundTexts {
     stamped: u64
     begun: u64
     /// Goes up whenever a letter that stood in the list is another than before. As long as it stays, the list has only grown, and only what
-    /// is new has to go to the card.
+    /// is new has to go to the card. No other `GroundTexts` has the same one, see `first_version`.
     epoch: u64
     /// Where the letters are put when they move closer together.
     priv spare: Vec<GroundLetter>
@@ -51,7 +51,12 @@ pub struct GroundTexts {
 /// So many letters may lie idle before the list is tidied, on top of as many as are in use.
 priv const IDLE_LETTERS: u64 = 4096
 
-pub fn GroundTexts.new() -> GroundTexts { GroundTexts { letters: [], texts: [], stamped: 0, begun: 0, epoch: 0, spare: [] } }
+pub fn GroundTexts.new() -> GroundTexts { GroundTexts { letters: [], texts: [], stamped: 0, begun: 0, epoch: first_version(), spare: [] } }
+
+/// Where a count begins by which a view knows what it has seen. A layer that is not shown for a while is dropped, and when it comes back it is a
+/// new value: a count that began at 0 again would reach numbers that the view knows from the one before, and an old hour would stay in the
+/// picture. No count goes up as fast as this clock.
+fn first_version() -> u64 { std.perf.now_ns() }
 
 /// Empties both lists. Stamps go on, so nothing new is ever taken for something old.
 pub fn GroundTexts.clear(mut texts: GroundTexts) {

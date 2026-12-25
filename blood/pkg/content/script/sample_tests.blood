@@ -21,6 +21,7 @@ fn sample_words() -> Vocabulary {
         order_types: .Ok([])
         selectors: .Ok([])
         category_families: .Ok(CategoryFamilies { land: 7, air: 0, naval: 0, ship_designer: 0, tank_designer: 4, plane_designer: 0 })
+        air_detection_override_prefix: .Ok("DETECTION SET TO ")
     }
     Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, ["fixed_bonus"], true, [])), .Ok(registries), .Ok(auxiliary), .Ok(exe.variables.VariableTables.empty()))
 }

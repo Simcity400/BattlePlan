@@ -1,0 +1,87 @@
+/// Icons of the map whose window holds other windows, a row for each resource or a badge for each modifier.
+namespace map.names
+
+/// An icon in its place. The farthest comes first.
+@derive(Copy)
+struct RankedIcon {
+    /// Its state or province, and its place among those that it was found in.
+    id: u32
+    at: u32
+    world: [f32; 3]
+    screen: [f32; 2]
+    depth: f32
+    /// Whether the camera is near enough for its words or badges.
+    is_near: bool
+}
+fn rank_icons(mut icons: Vec<RankedIcon>) { icons.sort_unstable_by { a, b => game.number.total_cmp_f32(b.depth, a.depth).then(a.at.cmp(b.at)) } }
+
+/// The windows inside one icon's window. They stay with its slot, and what was put together of them stays until one of them is another.
+struct ItemWindows {
+    entries: Vec<map.gui.files.Instance>
+    /// Which badge each of them shows.
+    badges: Vec<Option<ModifierId>>
+    /// How many of them the icon has now.
+    count: u64
+    is_written: bool
+    /// The layout of the icon's own window that they were put into, and the pictures and flags it was made with.
+    parent: u64
+    stamp: u64
+    flag_stamp: Option<u64>
+    /// Another number for every time that they were put together.
+    version: u64
+    is_refused: bool
+    /// What is told of them in every picture.
+    told: std.BTreeMap<str, u64>
+    text_region: Option<map.gui.files.Region>
+    badge_regions: Vec<(map.gui.files.Region, ModifierId)>
+}
+fn ItemWindows.new() -> ItemWindows { ItemWindows { entries: [], badges: [], count: 0, is_written: true, parent: 0, stamp: 0, flag_stamp: .None, version: 0, is_refused: false, told: std.BTreeMap.new(), text_region: .None, badge_regions: [] } }
+
+/// Whether what was put together still holds.
+fn ItemWindows.stands(own: ItemWindows, parent: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> bool { !own.is_written && own.parent == parent && own.stamp == now.stamp && own.flag_stamp == now.flag_stamp }
+
+/// Notes for what it is put together now.
+fn ItemWindows.begin(mut own: ItemWindows, parent: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, version: u64) {
+    own.is_written = false
+    own.parent = parent
+    own.stamp = now.stamp
+    own.flag_stamp = now.flag_stamp
+    own.version = version
+    own.is_refused = false
+    own.told.clear()
+    own.text_region = .None
+    own.badge_regions.clear()
+}
+
+fn ItemWindows.tell(own: ItemWindows, mut notes: std.BTreeMap<str, u64>) {
+    if own.told.is_empty() { return }
+    own.told.for_each { line, count => map.gui.sprites.count_note(mut notes, line, count) }
+}
+
+/// The windows of a slot, which are made when it is seen for the first time.
+fn make_items(mut items: Vec<ItemWindows>, slot: map.gui.files.SlotId) -> u64 {
+    while items.len() <= slot.at.to_u64() { items.push(ItemWindows.new()) }
+    slot.at.to_u64()
+}
+
+/// Shows an element, or hides it from everything that shows its window.
+fn set_shown(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: map.gui.files.Spot, is_shown: bool) {
+    if is_shown {
+        instance.set_hide_flag(window, spot, false)
+        instance.show(window, spot)
+    } else {
+        instance.hide(window, spot)
+        instance.set_hide_flag(window, spot, true)
+    }
+}
+/// Shows the flag of a country, or none.
+fn bind_flag(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: map.gui.files.Spot, country: Option<u32>) {
+    if country is .Some(slot) { instance.control(window, spot, { mut own => own.shield = .Some(slot.to_i32()) }) }
+    set_shown(mut instance, window, spot, country is .Some(_))
+}
+
+/// The holder of an element in a layout.
+fn holder_of(layout: map.gui.files.Layout, spot: map.gui.files.Spot) -> Option<u64> { std.slice.find_index(layout.holders, { own => own.path == spot }) }
+
+/// All refusals in one line.
+fn described(refusals: [map.gui.files.Refusal]) -> str { std.text.join([own.text() for own in refusals], "; ") }

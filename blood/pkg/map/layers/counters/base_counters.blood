@@ -1,9 +1,10 @@
-/// The base_counters layer. Unit M15 writes it.
+/// The base_counters layer: the air bases, launch sites and gun emplacements of every state with the planes on them, and the radars.
 namespace map.layers.counters
 
-/// What it makes of an hour.
-pub struct BaseCounters {}
+/// What it makes of an hour. What it is and how it is asked stands with `map.counters.naval.AirSites`.
+pub struct BaseCounters { pub sites: map.counters.naval.AirSites }
 
-pub fn BaseCounters.nothing() -> BaseCounters { BaseCounters {} }
+pub fn BaseCounters.nothing() -> BaseCounters { BaseCounters { sites: map.counters.naval.AirSites.nothing() } }
 
-pub fn BaseCounters.build(mut out: BaseCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Built when a base, a wing's planes or place, a radar or a holder of a province changes: at nearly every hour in an air war.
+pub fn BaseCounters.build(mut out: BaseCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { map.counters.naval.AirSites.build(mut out.sites, given)? }

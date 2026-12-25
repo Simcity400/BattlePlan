@@ -86,7 +86,7 @@ priv fn site_slots(basis: map.world.Basis, roster: content.map.mesh.descriptors.
 priv fn count<T, E>(held: Result<T, E>) -> u64 { if held is .Ok(_) { 1 } else { 0 } }
 
 /// The rules about one hour.
-fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent, basis: map.world.Basis, mut lines: Vec<str>) needs { All } {
+fn hour_cost(at: str, run: u32, frames: Frames, index: map.base.sight.CountryIndex, own: HourContent, basis: map.world.Basis, mut lines: Vec<str>) needs { All } {
     let links: view record.derive.Links = index.links
     let raws = raws_of(links)
     let slots = index.tags.keys_cloned()
@@ -119,11 +119,11 @@ fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: H
         sum
     })
     let states: Vec<record.tables.domains.world.StateRow> = frames.asked.complete() catch { record.Invalid { .. } => [] }
-    let told = try map.base.sight.ResourceWords.read(frames.words, own.types)
-    taken(mut lines, "words of the resources|$at", { => count(try map.base.sight.ResourceWords.read(frames.words, own.types)) })
+    let told = try map.base.sight.ResourceWords.read(frames.words, run, own.types)
+    taken(mut lines, "words of the resources|$at", { => count(try map.base.sight.ResourceWords.read(frames.words, run, own.types)) })
     taken(mut lines, "resources of all states|$at", { =>
         let .Ok(words) = told else { return 0 }
-        let hour = map.base.sight.ResourceHour.read(frames.resources, own.resources, words) catch { record.Invalid { .. } => return 0 }
+        let hour = map.base.sight.ResourceHour.read(frames.resources, run, own.resources, words) catch { record.Invalid { .. } => return 0 }
         let sum: u64 = 0
         for row in states { if (try hour.icon(row.id)) is .Ok(.Some(icon)) { sum += icon.rows.len() } }
         sum
@@ -161,6 +161,38 @@ fn hour_cost(at: str, frames: Frames, index: map.base.sight.CountryIndex, own: H
         for place in 0u64..4 { if place * 191 < states.len() { sum += count(try map.base.sight.border_power(own.border, frames.board.border, states[place * 191].controller, links, states[place * 191].id)) } }
         sum
     })
+}
+
+/// What a start with a filled cache pays for the shaders of all techniques of the map's files: `asked` as the load does it, which first asks
+/// the store what is missing and then has the part take its answers, and once without the question. Ours alone: X4 compares a start with Rust.
+fn shaders_cost(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
+    let lines: Vec<str> = []
+    // The first start fills the cache.
+    for round in 0u32..7 {
+        let asked = round % 2 == 1
+        let (asking, taking, count, compiled) = one_start(args, ask, stop, asked)?
+        lines.push("start $round, ${if asked { "asked before" } else { "not asked" }}: question $asking, answers $taking thousand ticks, $count techniques, $compiled compiled")
+    }
+    for line in lines { std.sys.Stdio.eprintln(line) }
+    out.lines("shaders of a start", lines)
+}
+priv fn one_start(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, asked: bool) -> (u64, u64, u64, u64) needs { All } fails { Broken } {
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/start"))
+    defer shaders.close()
+    let basis = basis_with(args, ask, shaders, stop)?
+    defer basis.close()
+    let (asking, taking, count) = (0u64, 0u64, 0u64)
+    for file in map.world.EFFECTS {
+        let effect = map.world.shown_effect(basis, shaders, map.world.ProgramAsk { file: file.clone(), techniques: [] }) catch { shade.ShaderFault { .. } => continue }
+        let names = [own.name.clone() for own in effect.program.techniques]
+        let begun = sys.process.Native.cycle_counter()
+        if asked { let _ = shaders.missing(effect, names) }
+        let between = sys.process.Native.cycle_counter()
+        for name in names { if (try shaders.compiled(effect, name)) is .Ok(_) { count += 1 } }
+        asking += between - begun
+        taking += sys.process.Native.cycle_counter() - between
+    }
+    (asking / 1000, taking / 1000, count, shaders.told().compiled)
 }
 
 /// What the whole basis costs as the map loads it, and the ground's pictures behind it.

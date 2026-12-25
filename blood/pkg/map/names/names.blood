@@ -7,8 +7,9 @@ namespace map.names
 /// The names of an hour. Some map modes have other names near the ground than from afar.
 pub struct Names {
     pub far: NamedLand
-    pub near: NamedLand
-    /// Goes up whenever anything in here is another than before.
+    /// Empty where the names near the ground are those of afar: ask `near_ground`.
+    near: NamedLand
+    /// Goes up whenever anything in here is another than before. No other `Names` has the same one.
     pub version: u64
     /// How many names were fitted for this hour, for reports. All others were kept.
     pub fitted: u32
@@ -39,10 +40,16 @@ priv struct NameJob { is_near: bool, area: u32 }
 
 pub fn Names.nothing() -> Names {
     Names {
-        far: NamedLand.nothing(), near: NamedLand.nothing(), version: 0, fitted: 0, world: 0, font: .None, recording: 0, layers: NO_NAMES, is_whole: false, countries: CountryNames.new()
+        far: NamedLand.nothing(), near: NamedLand.nothing(), version: first_version(), fitted: 0, world: 0, font: .None, recording: 0, layers: NO_NAMES, is_whole: false, countries: CountryNames.new()
         slot_of: [], rows: [], values: [], rooms: [], jobs: [], order: [], found: []
     }
 }
+
+/// Whether the same names stand near the ground as from afar, as in the modes of factions, players, regions and raids. They are fitted once.
+fn Names.are_the_same(names: Names) -> bool { names.layers.near == names.layers.far }
+
+/// The names near the ground.
+pub fn Names.near_ground(names: Names) -> view NamedLand from { names } { if names.are_the_same() { names.far } else { names.near } }
 
 priv const NO_NAMES: map.modes.NameLayers = map.modes.NameLayers { far: .Nothing, near: .Nothing }
 priv const CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
@@ -67,6 +74,8 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
         out.near.forget()
     }
     if has_countries(layers.far) || has_countries(layers.near) {
+        // Of several tables that are missing the Rust app names this one.
+        let _ = core_table(given.hour, .Provinces)?
         // The plain map alone does without the country that has no number, as in the Rust app.
         let is_plain = layers.far == .Countries && layers.near == .Nothing
         out.countries.read(given.hour, viewer, !is_plain, is_other_map)?
@@ -74,7 +83,7 @@ pub fn Names.build(mut out: Names, given: map.layers.run.LayerGiven) needs { map
     }
     let source = NameSource { hour: given.hour, viewer, modes, letters, basis }
     out.far.read(layers.far, source, mut out.countries, out.slot_of)?
-    out.near.read(layers.near, source, mut out.countries, out.slot_of)?
+    out.near.read(if layers.near == layers.far { .Nothing } else { layers.near }, source, mut out.countries, out.slot_of)?
     if sprites.fonts.map is .Some(font) {
         let fit_given = FitGiven { land: map.base.ProvinceMap.of(basis.provinces), heights: basis.heights(), shapes: letters.shapes, font: sprites.art.font(font), colors: sprites.art.text_colors() }
         out.fit_new(fit_given, letters.kinds, is_other_map)

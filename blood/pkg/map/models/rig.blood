@@ -93,18 +93,22 @@ pub enum Binding {
 @derive(Copy, Eq)
 pub enum Lookup { Attachment, Dummy, Naval, Event }
 
-/// How a part of an entity hangs on another.
+/// How a part of an entity hangs on another, by name.
 pub struct Attached {
     pub parent: u32
     pub joint: str
     /// By which the parent's states speak to it.
     pub handle: str
-    place: Option<Binding>
+}
+/// The same as every picture asks it. The entity itself has none.
+@derive(Copy, Eq)
+struct Holder {
+    parent: u32 = NO_NODE
+    place: Option<Binding> = .None
     /// Whether a joint of the parent moves that place.
     leans: bool = false
-    /// By state of the parent the one that it asks this part for.
-    states: Vec<StateId>
 }
+const NO_NODE: u32 = std.u32.MAX
 
 /// The entity itself or one that hangs on it.
 pub struct Node {
@@ -121,6 +125,9 @@ pub struct Node {
     pub default: StateId
     pub follows_parent: bool
     pub attached: Option<Attached>
+    holder: Holder = Holder {}
+    /// By state of the part that holds it the one that it asks this part for.
+    asks: Vec<StateId> = []
     pub scale: f32
     pub mesh_scale: f32
     pub entity_scale: f32

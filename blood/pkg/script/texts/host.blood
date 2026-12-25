@@ -37,8 +37,8 @@ impl script.triggers.Host<Expander> for Teller {
         if words.tactics.get_cloned(stored.to_vec()) is .Some(name) { name } else { fail refused(words.no_tactic.clone()) }
     }
     fn terrain_name(host: Self, mut _x: Expander, operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } {
-        if host.texts.content.terrains.why is .Some(why) { fail refused(why.clone()) }
-        let .Some(terrains) = host.texts.content.terrains.value else { return .None }
+        if host.texts.content.terrains.why is .None && host.texts.content.terrains.value is .None { return .None }
+        let terrains = lent(host.texts.content.terrains, "")?
         if terrains.category(operand) is .Some(at) { .Some(terrains.categories[at].name.clone()) } else { .None }
     }
 }

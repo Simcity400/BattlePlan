@@ -1,0 +1,284 @@
+/// The curves of offensive lines, of arrows, invasions and paradrops.
+namespace map.cards.plans
+
+priv const SIDE_TOLERANCE: i64 = 20_000
+priv const IMPASSABLE: u8 = 4
+
+/// Whether units can go from one province straight to the other.
+priv fn Land.adjacent(land: Land, a: u32, b: u32) -> bool {
+    let .Some(beside) = land.ways.neighbours(a) else { return false }
+    beside.contains(b) && land.ways.crossing_kind(a, b) is .Some(kind) && kind != IMPASSABLE
+}
+
+/// An offensive line that lies on the border before it: the pairs of the border, and on which side it stands.
+@derive(Eq)
+struct Snap { pairs: Vec<[u32; 2]>, side: i32 }
+
+/// The mean way of the line around a place, of length one. None where a province of it has no middle.
+@overflow(wrap)
+priv fn mean_way(land: Land, line: [u32], from_: i64, to: i64) -> Option<[i64; 2]> {
+    let sum: [i64; 2] = [0, 0]
+    let count: i64 = 0
+    for at in from_..to + 1 {
+        if at < 0 { continue }
+        if at >= line.len().to_i64() - 1 { break }
+        let (a, b) = (land.point(line[at.to_u64()])?, land.point(line[at.to_u64() + 1])?)
+        sum = [sum[0] + b[0] - a[0], sum[1] + b[1] - a[1]]
+        count += 1
+    }
+    if count > 0 { sum = map.view.ribbons.divided(sum, count) }
+    .Some(map.view.ribbons.unit_way(sum))
+}
+/// The way of the last steps of an arrow, or none where it goes nowhere.
+@overflow(wrap)
+priv fn last_way(land: Land, approach: [u32]) -> Option<[i64; 2]> {
+    let sum: [i64; 2] = [0, 0]
+    let count: i64 = 0
+    let at = approach.len()
+    while at > 1 && at + 2 > approach.len() {
+        let (a, b) = (land.point(approach[at - 2])?, land.point(approach[at - 1])?)
+        sum = [sum[0] + b[0] - a[0], sum[1] + b[1] - a[1]]
+        count += 1
+        at -= 1
+    }
+    if count > 0 { sum = map.view.ribbons.divided(sum, count) }
+    if sum == [0, 0] { .None } else { .Some(map.view.ribbons.unit_way(sum)) }
+}
+
+/// The border that a line stands for, seen from where the arrow `approach` comes to it.
+@overflow(wrap)
+fn snapped(line: [u32], approach: [u32], land: Land) -> Option<Snap> {
+    if approach.len() < 2 || line.is_empty() { return .None }
+    let incoming = last_way(land, approach)?
+    let end = approach[approach.len() - 1]
+    let at = std.slice.find_index(line, { own => own == end })?
+    let single = line.len() == 1
+    let across = map.view.ribbons.quarter_turn(incoming)
+    let tangent = if single { across } else { mean_way(land, line, at.to_i64() - 2, at.to_i64() + 1)? }
+    let side = map.view.ribbons.cross_y(tangent, incoming)
+    let candidates: Vec<u32> = []
+    for place in 0..line.len() {
+        let along: Option<[i64; 2]> = if single { .Some(across) } else { mean_way(land, line, place.to_i64() - 1, place.to_i64()) }
+        let .Some(way) = along else { continue }
+        if way == [0, 0] { continue }
+        let .Some(center) = land.point(line[place]) else { continue }
+        let .Some(beside) = land.ways.neighbours(line[place]) else { continue }
+        for neighbour in beside {
+            if line.contains(neighbour) { continue }
+            let .Some(other) = land.point(neighbour) else { continue }
+            let v = map.view.ribbons.unit_way([other[0] - center[0], other[1] - center[1]])
+            let value = v[0] * way[1] / SCALE - v[1] * way[0] / SCALE
+            if (if value < 0 { side < 0 || value >= -SIDE_TOLERANCE } else { side >= 0 || value <= SIDE_TOLERANCE }) { candidates.push(neighbour) }
+        }
+    }
+    if candidates.is_empty() { return .None }
+    let best: Vec<[u32; 2]> = []
+    for seed in 0..candidates.len() {
+        let pairs = walked(line, candidates, seed, land)
+        if pairs.len() > best.len() { best = move pairs }
+    }
+    let total = candidates.len().to_i64()
+    if total - best.len().to_i64() <= std.num.max(total / 5, 1) { .Some(Snap { pairs: move best, side: if side > 0 { -1 } else { 1 } }) } else { .None }
+}
+/// The pairs of the border, walked along the line, with the candidate `seed` as the first one outside.
+priv fn walked(line: [u32], candidates: [u32], seed: u64, land: Land) -> Vec<[u32; 2]> {
+    let left = candidates.to_vec()
+    let outside = taken(mut left, seed)
+    let pairs: Vec<[u32; 2]> = []
+    for province in line {
+        if !land.adjacent(province, outside) { continue }
+        pairs.push([province, outside])
+        loop {
+            let place: Option<u64> = .None
+            for at in 0..left.len() {
+                if land.adjacent(left[at], province) && land.adjacent(left[at], outside) && !pairs.contains([province, left[at]]) {
+                    place = .Some(at)
+                    break
+                }
+            }
+            let .Some(next) = place else { break }
+            outside = taken(mut left, next)
+            pairs.push([province, outside])
+        }
+    }
+    pairs
+}
+/// Takes one out of the list and puts the last one in its place.
+priv fn taken(mut list: Vec<u32>, at: u64) -> u32 {
+    let own = list[at]
+    list[at] = list[list.len() - 1]
+    list.truncate(list.len() - 1)
+    own
+}
+
+/// On which side a line without a border has its teeth: away from where the arrow comes.
+@overflow(wrap)
+fn unsnapped_side(points: [[i64; 2]], approach: [u32], land: Land) -> Option<i32> {
+    if approach.len() < 2 || points.len() < 2 { return .None }
+    let destination = approach[approach.len() - 1]
+    let before: Option<u32> = .None
+    for id in approach { if id != destination { before = .Some(id) } }
+    let previous = before?
+    if previous.to_i32() < 0 { return .None }
+    let target = land.point(destination)?
+    let nearest: Option<u64> = .None
+    let distance: i64 = 0x17_4875_6160
+    for at in 0..points.len() {
+        let (dx, dz) = (points[at][0] - target[0], points[at][1] - target[1])
+        let own = dx * dx / SCALE + dz * dz / SCALE
+        if own >= 0 && own < distance {
+            distance = own
+            nearest = .Some(at)
+        }
+    }
+    let middle = nearest?.to_i64()
+    let sum: [i64; 2] = [0, 0]
+    let count: i64 = 0
+    for at in std.num.max(middle - 4, 0)..middle + 5 {
+        if at >= points.len().to_i64() - 1 { break }
+        let (a, b) = (points[at.to_u64()], points[at.to_u64() + 1])
+        sum = [sum[0] + b[0] - a[0], sum[1] + b[1] - a[1]]
+        count += 1
+    }
+    if count == 0 { return .None }
+    let tangent = map.view.ribbons.unit_way(map.view.ribbons.divided(sum, count))
+    let from_ = land.point(previous)?
+    let v = map.view.ribbons.unit_way([target[0] - from_[0], target[1] - from_[1]])
+    .Some(if v[0] * tangent[1] / SCALE - v[1] * tangent[0] / SCALE > 0 { -1 } else { 1 })
+}
+
+priv const MOST_RAY_STEPS: u64 = 1_025
+priv const MOST_RAY_POINTS: u64 = 8_192
+
+/// A line of one province: from border to border through its middle, across the arrow that comes to it.
+@overflow(wrap)
+fn single_line(province: u32, approach: [u32], land: Land) -> Vec<[i64; 2]> {
+    let .Some(middle) = land.geometry.center(province) else { return [] }
+    let way = map.view.ribbons.unit_way([SCALE, SCALE])
+    let before: Option<u32> = .None
+    for id in approach { if id != province { before = .Some(id) } }
+    if before is .Some(previous) && previous != std.u32.MAX {
+        let (.Some(target), .Some(from_)) = (land.point(province), land.point(previous)) else { return [] }
+        way = map.view.ribbons.quarter_turn(map.view.ribbons.unit_way([target[0] - from_[0], target[1] - from_[1]]))
+    }
+    let center: [i64; 2] = [middle[0] * SCALE, middle[1] * SCALE]
+    let step: [i64; 2] = [way[0] * 50_000 / SCALE, way[1] * 50_000 / SCALE]
+    let out: Vec<[i64; 2]> = []
+    for sign in [1i64, -1] {
+        let own = center
+        for _ in 0..MOST_RAY_STEPS {
+            own = [own[0] + step[0] * sign, own[1] + step[1] * sign]
+            let there = land.province_at(map.view.ribbons.rounded(own[0]), map.view.ribbons.rounded(own[1]))
+            if there == 0 || there != province {
+                add_ray_point(mut out, own)
+                break
+            }
+        }
+    }
+    out
+}
+@overflow(wrap)
+priv fn ray_distance(a: [i64; 2], b: [i64; 2]) -> i64 {
+    let (x, z) = (b[0] - a[0], b[1] - a[1])
+    x * x / SCALE + z * z / SCALE
+}
+@overflow(wrap)
+priv fn add_ray_point(mut points: Vec<[i64; 2]>, point: [i64; 2]) {
+    let count = points.len()
+    if count >= MOST_RAY_POINTS { return }
+    if count < 2 {
+        points.push(point)
+        points.push(point)
+        return
+    }
+    let threshold = std.num.min(count.to_i64() * 2_500, SCALE) * 300_000 / SCALE + 800
+    if ray_distance(points[count - 2], point) <= threshold {
+        points[count - 1] = point
+        return
+    }
+    let previous = points[count - 1]
+    let distance = (ray_distance(previous, point).to_f32() / 100000.0f32).sqrt()
+    let parts = (distance / (threshold.to_f32() / 100000.0f32).sqrt()).to_i32()
+    if parts > 1 {
+        let whole = parts.to_i64() * SCALE
+        let step: [i64; 2] = [(point[0] - previous[0]) * SCALE / whole, (point[1] - previous[1]) * SCALE / whole]
+        for _ in 0..parts - 1 {
+            previous = [previous[0] + step[0], previous[1] + step[1]]
+            points.push(previous)
+            if points.len() >= MOST_RAY_POINTS - 1 { break }
+        }
+    }
+    points.push(point)
+}
+
+/// The middles of a path's provinces with the crossings between them. None where one has no middle. `is_move`: an arrow begins at its first crossing.
+fn path_points(path: [u32], land: Land, is_move: bool) -> Option<Vec<[i64; 2]>> {
+    let out: Vec<[i64; 2]> = Vec.with_capacity(path.len() * 2)
+    for at in 0..path.len() {
+        let own = land.point(path[at])?
+        let crossing: Option<[i32; 2]> = if at + 1 < path.len() { land.ways.neighbour_crossing(path[at], path[at + 1]) } else { .None }
+        if is_move && at == 0 && crossing is .Some(over) { own = map.view.ribbons.from_pixel(over) }
+        out.push(own)
+        if crossing is .Some(over) { out.push(map.view.ribbons.from_pixel(over)) }
+    }
+    .Some(out)
+}
+/// The provinces that an arrow is drawn over: of a long path every second one.
+fn thinned(path: [u32]) -> Vec<u32> {
+    let count = path.len()
+    if count < 5 { return path.to_vec() }
+    let out: Vec<u32> = [path[0], path[1]]
+    let at: u64 = 3
+    while at < count - 2 {
+        out.push(path[at])
+        at += 2
+    }
+    out.push(path[count - 2])
+    out.push(path[count - 1])
+    out
+}
+
+/// Moves `x` over the seam of the map to the side that is nearer to `reference`.
+@overflow(wrap)
+priv fn near_side(reference: i64, x: i64, width: i64) -> i64 {
+    if width <= 0 { return x }
+    let half = width / 2 * SCALE
+    let own = x
+    while (reference - own).abs() > half { own += (if reference - own < 0 { -width } else { width }) * SCALE }
+    own
+}
+fn invasion_points(path: [u32], width: i64, land: Land) -> Option<Vec<[i64; 2]>> {
+    let out: Vec<[i64; 2]> = Vec.with_capacity(path.len() * 2)
+    for at in 0..path.len() {
+        push_near(mut out, land.point(path[at])?, width)
+        if at + 1 < path.len() && land.ways.neighbour_crossing(path[at], path[at + 1]) is .Some(over) { push_near(mut out, map.view.ribbons.from_pixel(over), width) }
+    }
+    .Some(out)
+}
+priv fn push_near(mut points: Vec<[i64; 2]>, point: [i64; 2], width: i64) { points.push(if points.is_empty() { point } else { [near_side(points[points.len() - 1][0], point[0], width), point[1]] }) }
+fn paradrop_points(source: [i64; 2], target: [i64; 2], width: i64) -> Vec<[i64; 2]> { spaced([source, [near_side(source[0], target[0], width), target[1]]], .None) }
+
+/// The point of a curve that is nearest to a place, on the copy of the map where that place lies. `width` in the game's numbers.
+@overflow(wrap)
+fn nearest_point(points: [[i64; 2]], target: [i64; 2], width: i64) -> Option<[i64; 2]> {
+    let best: Option<[i64; 2]> = .None
+    let distance = game.number.Wide.from_i64(0x2540_a5d60)
+    for own in points {
+        let x = own[0]
+        if width > 0 {
+            if x > width { x -= width } else if x < 0 { x += width }
+            if (x - target[0]).abs() > width / 2 { x += if target[0] < x { -width } else { width } }
+        }
+        // Half the way in each direction, so that the squares fit.
+        let far = wide_square((x - target[0]) / 2).wrapping_add(wide_square((own[1] - target[1]) / 2))
+        if far.cmp(distance) == .Less {
+            distance = far
+            best = .Some([x, own[1]])
+        }
+    }
+    best
+}
+priv fn wide_square(value: i64) -> game.number.Wide {
+    let own = game.number.Wide.from_i64(value)
+    own.wrapping_mul(own).checked_div(game.number.Wide.from_i64(SCALE)) ?? own
+}

@@ -1,0 +1,196 @@
+namespace map.names
+
+/// Five provinces: four that meet in a corner, and one east of them, which the map's seam joins to the west.
+priv const FIVE: [u32; 24] = [
+    1, 1, 2, 2, 5, 5
+    1, 1, 2, 2, 5, 5
+    3, 3, 4, 4, 5, 5
+    3, 3, 4, 4, 5, 5
+]
+priv fn small_land(ids: [u32], width: u32) -> map.base.ProvinceMap from { ids } { map.base.ProvinceMap { width, height: ids.len().to_u32() / width, ids } }
+
+priv fn near_of(ids: [u32], width: u32, count: u64, adjacencies: [content.map.adjacencies.Adjacency]) -> Near needs { std.tasks.Tasks } fails { content.Failure } {
+    let land = small_land(ids, width)
+    let geometry = map.base.ProvinceGeometry.build(land)?
+    Near.read(land, geometry.borders, adjacencies, count)
+}
+priv fn made_known(move near: Near) -> Letters {
+    let Near { first, beside, shapes } = move near
+    let count = shapes.len()
+    let defined = map.base.BitMask.of(count)
+    for at in 1..count { defined.set(at, true) }
+    Letters { first, beside, shapes, defined, kinds: Vec.filled(count, OUTSIDE), names: .Err("none"), floating: FloatingStyles { combat_loss: .Err("no loss"), siege: .Err("no siege"), effect: .Err("no shader"), cutoff: .Err("no cutoff") } }
+}
+
+test "provinces lie side by side over a border, a corner, the seam and a strait" {
+    provide { std.tasks.PoolTasks } {
+        let letters = made_known(near_of(FIVE, 6, 7, [])?)
+        assert letters.near(1) == [2u32, 3u32, 5u32] && letters.near(2) == [1u32, 3u32, 4u32, 5u32]
+        // Of the four around the corner only the south-western and the north-eastern one touch.
+        assert letters.near(3) == [1u32, 2u32, 4u32, 5u32] && letters.near(4) == [2u32, 3u32, 5u32]
+        assert letters.is_alone(6) && !letters.is_alone(5) && letters.is_defined(6) && !letters.is_defined(0) && !letters.is_defined(9)
+        let strait = content.map.adjacencies.Adjacency { r#from: 1, to: 4, kind: 0, through: 5, start: (-1, -1), stop: (-1, -1), rule: .None }
+        let joined = made_known(near_of(FIVE, 6, 7, [strait])?)
+        assert joined.near(1) == [2u32, 3u32, 4u32, 5u32] && joined.near(4) == [1u32, 2u32, 3u32, 5u32]
+        // Its pixels, counted from the south: columns 2 and 3 of the rows 2 and 3.
+        assert letters.shapes[2] == ProvinceShape { n: 4, sx: 10, sy: 10, sxy: 25, sxx: 26, syy: 26, low: [2u32, 2u32], high: [3u32, 3u32] }
+    }
+}
+
+/// Gives the provinces to these owners, as an hour of the recording does.
+priv fn settle_land(mut land: NamedLand, letters: Letters, marks: [u32], names: [str]) {
+    land.is_changed = false
+    land.is_renamed = false
+    std.mem.swap(mut land.marks, mut land.marks_before)
+    for at in 0..names.len() { land.seat(at, at) }
+    land.marks.clear()
+    for own in marks { land.marks.push(own) }
+    blank(mut land.touched, names.len() + 1, false)
+    for at in 0..names.len() { if land.owners[at].shown != names[at] { land.call(at, "c$at", .Ok(names[at].clone()), true, 1) } }
+    land.find_pieces(letters)
+}
+
+test "a piece of land keeps its name as long as its provinces and its text stay" {
+    provide { std.tasks.PoolTasks } {
+        let letters = made_known(near_of(FIVE, 6, 6, [])?)
+        let land = NamedLand.nothing()
+        settle_land(mut land, letters, [0, 1, 2, 2, 1, 0], ["ONE", "TWO"])
+        // The first owner has two pieces, the second one that hangs together in the corner.
+        assert land.is_changed && [own.provinces for own in land.areas] == [1u32, 1u32, 2u32] && land.area_of == [0u32, 1u32, 3u32, 3u32, 2u32, 0u32]
+        let nothing: Option<(u32, u32)> = .None
+        assert land.place_names([], [nothing, nothing, nothing], 0) == 3
+        settle_land(mut land, letters, [0, 1, 2, 2, 1, 0], ["ONE", "TWO"])
+        assert !land.is_changed && land.areas.len() == 3
+        // A province changes hands: only the piece that grew needs a new name.
+        settle_land(mut land, letters, [0, 1, 2, 2, 2, 0], ["ONE", "TWO"])
+        assert land.is_changed && [own.is_new for own in land.places] == [false, true] && land.provinces_in(1) == 3
+        let _ = land.place_names([], [nothing], 0)
+        // Another name for the second owner, and the first one keeps his.
+        settle_land(mut land, letters, [0, 1, 2, 2, 2, 0], ["ONE", "THREE"])
+        assert [own.is_new for own in land.places] == [false, true] && land.areas[1].text == "THREE" && land.areas[1].key == "c1"
+        // Back to the first hour after another way: the same as from the start.
+        let _ = land.place_names([], [nothing], 0)
+        settle_land(mut land, letters, [0, 1, 2, 2, 1, 0], ["ONE", "TWO"])
+        assert [own.provinces for own in land.areas] == [1u32, 1u32, 2u32] && land.area_of == [0u32, 1u32, 3u32, 3u32, 2u32, 0u32] && [own.is_new for own in land.places] == [false, true, true]
+    }
+}
+
+/// A font whose letters are all five pixels wide and eight high.
+priv fn even_font() -> map.gui.files.Font {
+    let set = content.gui.native.fonts.GlyphSet.default()
+    set.line_height = .Some(10)
+    for letter in 0x20u32..0x7f { let _ = set.glyphs.insert(letter, content.gui.native.fonts.Glyph { page: 0, x: 0, y: 0, width: 4, height: if letter == ' ' { 0 } else { 8 }, xoffset: 0, yoffset: 1, xadvance: 5, kernings: std.BTreeMap.new() }) }
+    let facts = content.gui.native.fonts.FontFacts {
+        name: b"made", color: 0xffff_ffff, border_color: 0, files: [], icons_add_height: false, icon_scale: 1.0, text_colors: std.BTreeMap.new(), offsets: [0, 0, 0, 0], viewport: [.None, .None], aux_color: [1.0, 1.0, 1.0, 1.0], refusals: []
+    }
+    map.gui.files.Font.new(facts, set, [map.gui.files.FontPage { picture: map.gui.files.PictureId { at: 9 }, size: [64, 64], missing: .None }], [])
+}
+
+/// A map of 64 by 32 pixels where a land of 40 by 10 lies in the rows 10 to 19 from the south, from the column `west` on. What goes over the
+/// east end is another province than the rest of it.
+priv fn long_land(west: u64) -> Vec<u32> {
+    Vec.from_fn(64 * 32) { at =>
+        let (x, y) = (at % 64, 31 - at / 64)
+        if y < 10 || y > 19 { 3u32 } else if x >= west && x < west + 40 { 1u32 } else if x + 64 < west + 40 { 2u32 } else { 3u32 }
+    }
+}
+
+test "a name fills a long land, and goes on over the map's seam" {
+    provide { std.tasks.PoolTasks } {
+        let font = even_font()
+        let colors: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+        let ground: Vec<u8> = Vec.filled(64 * 32, 100u8)
+        let heights = map.base.HeightField { width: 64, height: 32, values: ground }
+        let room = FitRoom.new()
+        let (ids, over) = (long_land(10), long_land(44))
+        let near = near_of(ids, 64, 4, [])?
+        room.begin([OUTSIDE, OUTSIDE, OUTSIDE, WATER], true)
+        room.fit(FitGiven { land: small_land(ids, 64), heights, shapes: near.shapes, font, colors }, [1], "Ab", 7)
+        assert room.fitted.len() == 1 && room.letters.len() == 2 && room.kinds == [OUTSIDE, OUTSIDE, OUTSIDE, WATER]
+        let own = room.fitted[0]
+        assert own.job == 7 && own.count == 2 && !own.wrapped && own.spaces > 0 && own.font_size > 0.0f32
+        for letter in room.letters {
+            assert letter.page == map.gui.files.PictureId { at: 9 } && letter.color == [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+            for corner in letter.corners { assert corner[0] >= 10.0f32 && corner[0] <= 50.0f32 && corner[2] >= 9.0f32 && corner[2] <= 21.0f32 && (corner[1] - 10.0f32).abs() < 0.001f32 }
+            // The top lies north of the bottom, and the right side east of the left one.
+            assert letter.corners[0][2] > letter.corners[3][2] && letter.corners[1][0] > letter.corners[0][0]
+        }
+        assert room.letters[1].corners[0][0] > room.letters[0].corners[1][0]
+        // The same land half beyond the seam gets the same name, further east. Its line is another one: beyond the seam only the middle one is tried.
+        let further = near_of(over, 64, 4, [])?
+        room.fit(FitGiven { land: small_land(over, 64), heights, shapes: further.shapes, font, colors }, [1, 2], "Ab", 8)
+        assert room.fitted.len() == 2 && room.fitted[1].wrapped && room.fitted[1].spaces == own.spaces && (room.fitted[1].font_size - own.font_size).abs() < 0.001f32
+        for at in 0u64..2 { for corner in 0u64..4 { assert (room.letters[at + 2].corners[corner][0] - room.letters[at].corners[corner][0] - 34.0f32).abs() < 2.0f32 } }
+        // No name for nobody, and none where there is no land.
+        room.fit(FitGiven { land: small_land(ids, 64), heights, shapes: near.shapes, font, colors }, [1], "", 9)
+        room.fit(FitGiven { land: small_land(ids, 64), heights, shapes: near.shapes, font, colors }, [2], "Ab", 9)
+        assert room.fitted.len() == 2 && room.letters.len() == 4
+    }
+}
+
+test "a big name is judged by numbers of 128 bits" {
+    assert product_difference(3, 5, 2, 7) == 1.0 && product_difference(2, 7, 3, 5) == -1.0 && product_difference(4, 4, 2, 8) == 0.0
+    let big: u64 = 1u64 << 40u64
+    assert product_difference(big, big, 0, 1) == 1_208_925_819_614_629_174_706_176.0 && product_difference(0, 1, big, big) == -1_208_925_819_614_629_174_706_176.0
+}
+
+test "writing on the ground keeps its letters until many of them are idle" {
+    let texts = GroundTexts.new()
+    let letter = GroundLetter { corners: [[1.0f32, 5.0f32, 2.0f32], [3.0f32, 5.0f32, 2.0f32], [3.0f32, 6.0f32, 1.0f32], [1.0f32, 5.0f32, 1.0f32]], uv: [0.0f32, 0.0f32, 1.0f32, 1.0f32], color: [1.0f32, 1.0f32, 1.0f32, 1.0f32], page: map.gui.files.PictureId { at: 3 } }
+    assert texts.end(1.0f32) is .None
+    texts.letter(letter)
+    texts.take_back()
+    assert texts.letters.is_empty() && texts.end(1.0f32) is .None
+    for _ in 0..5000 { texts.letter(letter) }
+    assert texts.end(1.0f32) == .Some(0)
+    texts.letter(letter)
+    assert texts.end_with(0.5f32, true) == .Some(1)
+    let own = texts.texts[1]
+    assert own.first == 5000 && own.count == 1 && own.low == [1.0f32, 5.0f32, 1.0f32] && own.high == [3.0f32, 6.0f32, 2.0f32] && own.wrapped && own.stamp == 2
+    // As long as the first text is shown nothing moves.
+    let epoch = texts.epoch
+    texts.tidy()
+    assert texts.epoch == epoch && texts.letters.len() == 5001
+    texts.texts.clear()
+    assert texts.again(own) == 0
+    texts.tidy()
+    assert texts.epoch == epoch + 1 && texts.letters.len() == 1 && texts.texts[0].first == 0 && texts.texts[0].stamp == 2
+    texts.letter(letter)
+    assert texts.end(1.0f32) == .Some(1) && texts.texts[1].first == 1 && texts.texts[1].stamp == 3
+}
+
+test "what is told of names that are missing" {
+    let nine: Vec<str> = ["n$at" for at in 0..9]
+    assert placement_warnings([], [], []).is_empty()
+    let told = placement_warnings(nine, ["group 1: a", "group 2: b"], ["B (2 provinces)", "A (1 provinces)"])
+    assert told == [
+        "9 country names show their tag (n0; n1; n2; n3; n4; n5; n6; n7; \u{2026})"
+        "2 group names are not drawn (group 1: a; group 2: b)"
+        "2 country areas carry no name because the engine's placement has no line to fit (A (1 provinces), B (2 provinces))"
+    ]
+}
+
+test "names fade within a second, and begin anew over another region" {
+    assert label_alpha(1.0f32) == 1.0f32 && label_alpha(0.0f32) == 0.0f32 && (label_alpha(0.25f32) - 0.4902f32).abs() < 0.0001f32
+    let half = NamesFade { far: 0.5f32 }
+    assert half.pointed(false, .Some(4), .Some(3)).far == 0.0f32 && half.pointed(true, .Some(4), .Some(3)) == half && half.pointed(false, .Some(4), .Some(4)) == half && half.pointed(false, .None, .Some(4)) == half
+}
+
+priv fn plain_cells() -> NameCells { NameCells { name_tag: b"GER", own_tag: b"D01", cosmetic: [], leader: [], has_politics: true, ruling: .Some(2), token: .Some(b"fascism"), overlord: 0, above: .None, above_tag: .None, state: .None, are_whole: [true, true, true, true] } }
+
+test "the cells of a country make up its name, or say what is missing" {
+    let plain = plain_cells().operands()?
+    assert plain.tag == "GER" && plain.group_suffix == "_fascism" && plain.subtype_suffix == "" && plain.overlord is .None
+    let below = NameCells { name_tag: [], overlord: 9, above: .Some(4), above_tag: .Some(b"ITA"), state: .Some(b"autonomy_puppet"), leader: b"nazism", ..plain_cells() }.operands()?
+    assert below.tag == "D01" && below.overlord == .Some(4) && below.overlord_suffix == "_ITA" && below.autonomy_suffix == "_autonomy_puppet" && below.subtype_suffix == "_nazism"
+    let cases: Vec<(NameCells, str)> = [
+        (NameCells { name_tag: [255u8], ..plain_cells() }, "original tag is not UTF-8")
+        (NameCells { has_politics: false, ..plain_cells() }, "no politics row recorded")
+        (NameCells { token: .None, ..plain_cells() }, "ruling party has no recorded row")
+        (NameCells { overlord: 9, ..plain_cells() }, "the overlord has no recorded country link")
+        (NameCells { overlord: 9, above: .Some(4), state: .Some([]), ..plain_cells() }, "current autonomy has no definition")
+        (NameCells { overlord: 9, above: .Some(4), state: .Some(b"free"), ..plain_cells() }, "overlord slot 4 has no country")
+        (NameCells { overlord: 9, above: .Some(4), are_whole: [true, true, true, false], ..plain_cells() }, "autonomy is incomplete this hour")
+    ]
+    for (cells, why) in cases { assert (try cells.operands()) is .Err(refused) && refused.why == why }
+}

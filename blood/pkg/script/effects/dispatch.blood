@@ -1,0 +1,483 @@
+/// Which words each effect has of its own. The effects that hold others say theirs in `blocks.blood`.
+namespace script.effects
+
+/// Effects that no game or mod we know uses.
+priv fn unused() -> content.Refused { refused("zero reach across the inventory effective stacks; native description is not ported") }
+
+/// What the effect says by itself, without the effects inside. Nothing: we don't reproduce it, or the game has no such effect.
+fn Telling.leaf(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    if class == 0 || class == SCRIPTED { telling.proven(mut w, "scripted effects", key_bytes(item))? }
+    if class == 0 { return .None }
+    let own: Option<str> = telling.block_words(mut w, item, class, scopes)?
+    if own is .None { own = telling.variable_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.idea_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.amount_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.person_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.commander_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.politics_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.research_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.decision_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.diplomacy_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.state_words(mut w, item, class, scopes)? }
+    if own is .None { own = telling.unit_words(mut w, item, class, scopes)? }
+    own
+}
+
+/// Blocks of effects, lists of them, and everything that says nothing.
+priv fn Telling.block_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    if Going.of(class) is .Some(_) { return .Some("") }
+    let said: str = match class {
+        exe.effects.CONTEXT => if telling.context_header(mut w, item, scopes)? is .Some(found) { found.1.clone() } else { "" }
+        exe.effects.GOVERNMENT_DETAIL => telling.set_politics(mut w, item, scopes)?
+        exe.effects.WEIGHTED_CHOICES => telling.random_list(mut w, item, scopes)?
+        exe.effects.OVERRIDE_TEXT => telling.override_own(mut w, item, scopes)?
+        exe.effects.COLLECTION_MEMBERS | exe.effects.CHARACTER_ROSTER | exe.effects.ARRAY_MEMBER | exe.effects.CONDITIONAL | exe.effects.SCRIPTED => ""
+        exe.effects.LOOP_SCOPES | exe.effects.EXPAND_TEXT | exe.effects.CHANCE_BRANCH | TOOLTIP_GROUP | HIDDEN_GROUP => ""
+        // Variables and lists that the game changes without a word.
+        0x1427f3098 | 0x1427fb900 | 0x1427fb9d0 | 0x1427f2820 | 0x1427fbc40 | 0x1427fbd10 | 0x1427fbf80 | 0x1427fc050 | 0x1427f2e28 | 0x1427f2ef8 => ""
+        0x1427fbaa0 | 0x1427fbb70 | 0x1427fbde0 | 0x1427fbeb0 | 0x1427f2bd8 | 0x1427f2ac0 | 0x142835f10 | 0x1428360c8 | 0x142836268 | exe.effects.INACTIVE_VARIABLE => ""
+        // Flags, orders to the computer players and the like.
+        exe.effects.EMPTY_DESCRIPTION | exe.effects.EMPTY_OVERRIDE | exe.effects.EMPTY_COUNTED_LOOP | exe.effects.EMPTY_CONDITIONAL_LOOP | exe.effects.LAUNCH_STRIKE | exe.effects.FOCUS_HIGHLIGHT | 0x1427f7808 => ""
+        0x1427f0140 | 0x1427e6688 | 0x1427bd1a0 | 0x1427ede58 | 0x1427e9c20 | 0x1427ee810 | 0x1427f6da0 | 0x1427f7bf0 | 0x1427f8410 | 0x1427f0780 => ""
+        0x1427f7cd8 | 0x1427f0b38 | 0x1427f78f8 | 0x1427cd688 | 0x1427f5650 | 0x1427f84e0 | 0x1427f86c8 | 0x1427fd0e0 | 0x1427fd1c0 | 0x1427bd0c8 => ""
+        0x1427e9dd0 | 0x142a319d8 | 0x1427cb480 | 0x1427f2650 | 0x1427f6fd8 | 0x1427bcff0 | 0x1427e41d8 | 0x1427bdf30 | 0x1427be000 | 0x1427be0d0 => ""
+        0x1427f7f78 | 0x1427f7da8 | 0x1427e9b48 | 0x1427bdca8 | 0x1427bdd80 | 0x1427bde58 | 0x1427f8980 | 0x1427f8db0 | 0x1427f8f18 | 0x1427e4808 => ""
+        0x1427bd878 | 0x142837840 | 0x14283da60 | 0x1427cb380 | 0x1427cb108 | 0x1427cb030 | 0x1427f85b0 | 0x1427f0c10 | 0x1427b91c8 | 0x1427c3d30 => ""
+        0x1427c3b80 | 0x1427e9cf8 | 0x1427e9ea8 | 0x1427cb558 => ""
+        0x1427ce410 | 0x1427ce540 | 0x1428376f8 | 0x1427e9a48 | 0x1427f7408 | 0x1427e6008 | 0x1427c57f8 | 0x1427c55b8 | 0x1427c58e8 | 0x1427c56c0 => fail unused()
+        0x1427c4a48 | 0x1427c3720 | 0x1427c4738 | 0x1427c4f70 | 0x1427c3ef8 => fail unused()
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.variable_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.SET_VARIABLE => telling.variable(mut w, item, scopes, "set_variable", false)?
+        exe.effects.ADD_TO_VARIABLE => telling.variable(mut w, item, scopes, "add_to_variable", false)?
+        exe.effects.SUBTRACT_FROM_VARIABLE => telling.variable(mut w, item, scopes, "subtract_from_variable", false)?
+        exe.effects.MULTIPLY_VARIABLE => telling.variable(mut w, item, scopes, "multiply_variable", false)?
+        exe.effects.DIVIDE_VARIABLE => telling.variable(mut w, item, scopes, "divide_variable", false)?
+        exe.effects.SET_TEMP_VARIABLE => telling.variable(mut w, item, scopes, "set_temp_variable", true)?
+        exe.effects.ADD_TO_TEMP_VARIABLE => telling.variable(mut w, item, scopes, "add_to_temp_variable", true)?
+        exe.effects.SUBTRACT_FROM_TEMP_VARIABLE => telling.variable(mut w, item, scopes, "subtract_from_temp_variable", true)?
+        exe.effects.MULTIPLY_TEMP_VARIABLE => telling.variable(mut w, item, scopes, "multiply_temp_variable", true)?
+        exe.effects.DIVIDE_TEMP_VARIABLE => telling.variable(mut w, item, scopes, "divide_temp_variable", true)?
+        exe.effects.CLAMP_TEMP_VARIABLE => telling.temp_variable(mut w, item, scopes, .Clamp)?
+        exe.effects.MODULO_TEMP_VARIABLE => telling.temp_variable(mut w, item, scopes, .Modulo)?
+        exe.effects.SET_TEMP_VARIABLE_TO_RANDOM => telling.temp_variable(mut w, item, scopes, .Random)?
+        exe.effects.GET_SUPPLY_VEHICLES_TEMP => telling.temp_variable(mut w, item, scopes, .Vehicles)?
+        exe.effects.BEST_COUNTRY => telling.scored_countries(mut w, item, scopes, false)?
+        exe.effects.RANKED_COUNTRIES => telling.scored_countries(mut w, item, scopes, true)?
+        exe.effects.LOCAL_TARGET => telling.save_target(mut w, item, scopes, false)?
+        exe.effects.GLOBAL_TARGET => telling.save_target(mut w, item, scopes, true)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.idea_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.TEMPORARY_IDEA => telling.timed_idea(mut w, item, scopes)?
+        exe.effects.GAIN_IDEAS => telling.ideas_effect(mut w, item, scopes, false, false)?
+        exe.effects.LOSE_IDEAS => telling.ideas_effect(mut w, item, scopes, true, false)?
+        exe.effects.IDEA_DETAILS => telling.ideas_effect(mut w, item, scopes, false, true)?
+        exe.effects.REMOVE_BY_TRAIT => telling.remove_ideas_with_trait(mut w, item, scopes)?
+        exe.effects.ADJUST_IDEA_DURATION => telling.modify_timed_idea(mut w, item, scopes)?
+        exe.effects.EXCHANGE_IDEAS => telling.swap_ideas(mut w, item, scopes)?
+        exe.effects.GRANT_OPINION => telling.opinion_modifier(mut w, item, scopes, false, false)?
+        exe.effects.RECEIVE_OPINION => telling.opinion_modifier(mut w, item, scopes, false, true)?
+        exe.effects.REVOKE_OPINION => telling.opinion_modifier(mut w, item, scopes, true, false)?
+        exe.effects.GRANT_RELATION => telling.relation_modifier(mut w, item, scopes, false)?
+        exe.effects.REVOKE_RELATION => telling.relation_modifier(mut w, item, scopes, true)?
+        exe.effects.GRANT_MODIFIER => telling.dynamic_modifier(mut w, item, scopes, false)?
+        exe.effects.REVOKE_MODIFIER => telling.dynamic_modifier(mut w, item, scopes, true)?
+        exe.effects.STATE_ADJUSTMENT => telling.state_modifier(mut w, item, scopes)?
+        exe.effects.PROVINCE_ADJUSTMENT => telling.province_modifier(mut w, item, scopes, false)?
+        0x1427cc930 => telling.province_modifier(mut w, item, scopes, true)?
+        exe.effects.BALANCE_BONUS => telling.balance_modifier(mut w, item, scopes, false)?
+        exe.effects.REVOKE_BALANCE_BONUS => telling.balance_modifier(mut w, item, scopes, true)?
+        exe.effects.SHIFT_BALANCE => telling.balance_value(mut w, item, scopes)?
+        exe.effects.END_BALANCE => telling.balance_remove(mut w, item, scopes)?
+        exe.effects.BEGIN_BALANCE => telling.balance_set(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+
+/// The text of an effect that only says an amount, and how it writes it. Nothing: it is another effect.
+fn amount_text(class: u64) -> Option<(str, Amount)> {
+    match class {
+        0x1427e5b28 => .Some(("POLITICS_ADD_POLITICAL_POWER", .Fixed))
+        exe.effects.ARMY_EXPERIENCE => .Some(("EFFECT_ADD_ARMY_EXPERIENCE", .Fixed))
+        exe.effects.FLEET_POINTS => .Some(("EFFECT_ADD_NAVY_EXPERIENCE", .Fixed))
+        exe.effects.AIR_POINTS => .Some(("EFFECT_ADD_AIR_EXPERIENCE", .Fixed))
+        exe.effects.RAID_UNIT_POINTS => .Some(("EFFECT_RAID_GIVE_UNIT_EXPERIENCE", .Fixed))
+        0x1427ec728 => .Some(("EFFECT_ADD_STABILITY", .Fixed))
+        exe.effects.WAR_SUPPORT_GAIN => .Some(("EFFECT_ADD_WAR_SUPPORT", .Fixed))
+        exe.effects.WAR_SUPPORT => .Some(("EFFECT_SET_WAR_SUPPORT", .Fixed))
+        exe.effects.POLITICAL_POINTS => .Some(("POLITICS_SET_POLITICAL_POWER", .Fixed))
+        exe.effects.FUEL_GAIN => .Some(("POLITICS_ADD_FUEL", .Fixed))
+        exe.effects.COMMAND_POINTS => .Some(("EFFECT_ADD_COMMAND_POWER", .Fixed))
+        0x1427f5008 => .Some(("EFFECT_ADD_LEGITIMACY", .Fixed))
+        0x1427e5c48 => .Some(("EFFECT_SET_FUEL_RATIO", .Fixed))
+        0x1427f5118 => .Some(("EFFECT_SET_LEGITIMACY", .Fixed))
+        0x1427ec810 => .Some(("EFFECT_SET_STABILITY", .Fixed))
+        0x1427c42e0 => .Some(("EFFECT_MIO_ADD_RESEARCH_ASSIGN_COST", .Fixed))
+        0x1427c48e0 => .Some(("EFFECT_MIO_ADD_DESIGN_CHANGE_ASSIGN_COST", .Fixed))
+        exe.effects.ORGANISATION_FUNDS => .Some(("EFFECT_MIO_ADD_FUNDS", .Fixed))
+        0x1427c4be8 => .Some(("EFFECT_MIO_ADD_FUNDS_GAIN_FACTOR", .Fixed))
+        0x1427c45d8 => .Some(("EFFECT_MIO_ADD_PRODUCTION_ASSIGN_COST", .Fixed))
+        0x1427c4e70 => .Some(("EFFECT_MIO_ADD_SIZEUP_REQUIREMENT_FACTOR", .Fixed))
+        exe.effects.ORGANISATION_ASSIGNMENT_COST => .Some(("EFFECT_MIO_SET_RESEARCH_ASSIGN_COST", .Fixed))
+        0x1427c4ce0 => .Some(("EFFECT_MIO_SET_FUNDS_GAIN_FACTOR", .Fixed))
+        exe.effects.ATTACK_GAIN => .Some(("ADD_ATTACK_SKILL", .Skill))
+        exe.effects.DEFENSE_GAIN => .Some(("ADD_DEFENSE_SKILL", .Skill))
+        exe.effects.LOGISTICS_GAIN => .Some(("ADD_LOGISTICS_SKILL", .Skill))
+        exe.effects.PLANNING_GAIN => .Some(("ADD_PLANNING_SKILL", .Skill))
+        exe.effects.MANEUVER_GAIN => .Some(("ADD_MANEUVER_SKILL", .Skill))
+        exe.effects.COORDINATION_GAIN => .Some(("ADD_COORDINATION_SKILL", .Skill))
+        exe.effects.SKILL_GAIN => .Some(("ADD_SKILL_LEVEL", .Skill))
+        exe.effects.STOCKPILE_GAIN => .Some(("EFFECT_ADD_NUKE", .Rounded))
+        exe.effects.INDUSTRIAL_GAIN => .Some(("EFFECT_ADD_CIC", .Truncated))
+        exe.effects.TASK_SLOTS => .Some(("EFFECT_MIO_ADD_TASK_CAPACITY", .Truncated))
+        exe.effects.ORGANISATION_GROWTH => .Some(("EFFECT_MIO_ADD_SIZE_SINGULAR", .Size))
+        exe.effects.EXPERIENCE_GAIN => .Some(("EFFECT_GAIN_XP", .Experience))
+        exe.effects.THREAT_CHANGE => .Some(("EFFECT_ADD_THREAT", .Threat))
+        exe.effects.GARRISON_READINESS => .Some(("EFFECT_SET_GARRISON_STRENGTH", .Garrison))
+        _ => .None
+    }
+}
+priv fn Telling.amount_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    if amount_text(class) is .Some(own) { return .Some(telling.amount(mut w, item, scopes, own.0, own.1)?) }
+    let said: str = match class {
+        exe.effects.COLLABORATION_GAIN => telling.collaboration(mut w, item, scopes)?
+        exe.effects.DECRYPTION_GAIN => telling.decryption(mut w, item, scopes)?
+        exe.effects.INTEL_GAIN => telling.intel(mut w, item, scopes)?
+        exe.effects.MINE_TOTAL => telling.mines(mut w, item, scopes)?
+        exe.effects.IMPORT_ORDER => telling.import_order(mut w, item, scopes)?
+        exe.effects.LICENSED_PRODUCTION => telling.licence(mut w, item, scopes)?
+        exe.effects.TRUCE_LENGTH => telling.truce(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+
+/// Characters: what they are like, the leaders of countries, advisors and scientists.
+priv fn Telling.person_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.GRANT_CHARACTER_TRAIT => telling.character_trait(mut w, item, scopes, false)?
+        exe.effects.REVOKE_CHARACTER_TRAIT => telling.character_trait(mut w, item, scopes, true)?
+        exe.effects.GRANT_COUNTRY_TRAIT => telling.leader_trait(mut w, item, scopes, false)?
+        exe.effects.REVOKE_COUNTRY_TRAIT => telling.leader_trait(mut w, item, scopes, true)?
+        exe.effects.GRANT_UNIT_TRAIT => telling.commander_trait(mut w, item, scopes, false, false)?
+        exe.effects.REVOKE_UNIT_TRAIT => telling.commander_trait(mut w, item, scopes, true, false)?
+        exe.effects.GRANT_TIMED_UNIT_TRAIT => telling.commander_trait(mut w, item, scopes, false, true)?
+        exe.effects.SWAP_RULER_TRAITS => telling.swap_traits(mut w, item, scopes, false)?
+        exe.effects.SWAP_CHARACTER_TRAITS => telling.swap_traits(mut w, item, scopes, true)?
+        exe.effects.CHOOSE_UNIT_TRAIT => telling.random_trait(mut w, item, scopes)?
+        exe.effects.RAISE_TRAIT_LIMIT => telling.max_traits(mut w, item, scopes)?
+        exe.effects.SCIENTIST_EXPERIENCE => telling.teach_scientist(mut w, item, scopes, false)?
+        exe.effects.SCIENTIST_LEVEL => telling.teach_scientist(mut w, item, scopes, true)?
+        exe.effects.SCIENTIST_INJURY => telling.injure_scientist(mut w, item, scopes)?
+        0x1427e9110 => telling.generate_scientist(mut w, item, scopes)?
+        exe.effects.GRANT_SCIENTIST_TRAIT => telling.scientist_trait(mut w, item, scopes)?
+        exe.effects.DISMISS_SCIENTIST => telling.remove_scientist(mut w, item, scopes)?
+        exe.effects.ASSIGN_SCIENTIST => telling.add_scientist(mut w, item, scopes)?
+        exe.effects.CREATE_COUNTRY_LEADER => telling.create_country_leader(mut w, item, scopes)?
+        exe.effects.ASSIGN_COUNTRY_LEADER => telling.add_leader_role(mut w, item, scopes)?
+        exe.effects.PROMOTE_CHARACTER => telling.promote_character(mut w, item, scopes)?
+        0x1427e8598 => telling.retire_character(mut w, item, scopes)?
+        exe.effects.RETIRE_LEADER => telling.retire_this(mut w, scopes)?
+        exe.effects.RETIRE_RULER => telling.remove_party_leader(mut w, item, scopes, false, false)?
+        0x1427e3f20 => telling.remove_party_leader(mut w, item, scopes, false, true)?
+        0x1427e4018 => telling.remove_party_leader(mut w, item, scopes, true, false)?
+        0x1427e4108 => telling.remove_party_leader(mut w, item, scopes, true, true)?
+        0x1427e8838 => telling.remove_leader_role(mut w, item, scopes)?
+        exe.effects.ADVISOR_ACTIVATION | 0x1427e8c18 => telling.activate_advisor(mut w, item, scopes)?
+        exe.effects.ASSIGN_ADVISOR_ROLE => telling.add_advisor_role(mut w, item, scopes)?
+        0x1427e8d20 => telling.remove_advisor_role(mut w, item, scopes)?
+        exe.effects.ADVISOR_DISMISSAL => telling.advisor_dismissal(mut w, item, scopes)?
+        0x1427e8398 => telling.recruit_character(mut w, item, scopes)?
+        exe.effects.CHANGE_CHARACTER_NATIONALITY => telling.set_nationality(mut w, item, scopes)?
+        exe.effects.AIR_ACE => telling.add_ace(mut w, item, scopes)?
+        exe.effects.FACTION_LEADER => telling.lead_faction(mut w, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+/// Generals, admirals, operatives and the divisions under them, and design companies' traits.
+priv fn Telling.commander_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.AGREE_CEASEFIRE => telling.peace(mut w, item, scopes, false)?
+        exe.effects.BEGIN_CONFERENCE => telling.peace(mut w, item, scopes, true)?
+        exe.effects.FREE_OPERATIVE => telling.free_operative(mut w, item, scopes)?
+        exe.effects.CAPTURE_OPERATIVE => telling.operative_act(mut w, item, scopes, .Captured)?
+        exe.effects.KILL_OPERATIVE => telling.operative_act(mut w, item, scopes, .Killed)?
+        exe.effects.TURN_OPERATIVE => telling.operative_act(mut w, item, scopes, .Turned)?
+        exe.effects.HIDE_OPERATIVE => telling.operative_days(mut w, item, scopes, false)?
+        exe.effects.HARM_OPERATIVE => telling.operative_days(mut w, item, scopes, true)?
+        exe.effects.ADD_OPERATIVE_NATIONALITY => telling.add_nationality(mut w, item, scopes)?
+        exe.effects.UNIT_LEADER_EVENT => telling.commander_event(mut w, item, scopes)?
+        exe.effects.AGENT_EVENT => telling.operative_event(mut w, item, scopes)?
+        exe.effects.ASSIGN_CORPS_COMMANDER => telling.add_command(mut w, item, scopes, 1)?
+        0x1427e95c8 => telling.add_command(mut w, item, scopes, 0)?
+        0x1427e9768 => telling.add_command(mut w, item, scopes, 2)?
+        0x1427e8128 => telling.create_commander(mut w, item, scopes, 1)?
+        0x1427e81f8 => telling.create_commander(mut w, item, scopes, 0)?
+        0x1427e82c8 => telling.create_commander(mut w, item, scopes, 2)?
+        exe.effects.CREATE_OPERATIVE => telling.create_operative(mut w, item, scopes)?
+        exe.effects.SHOW_UNIT_LEADERS => telling.show_commander(mut w, item, scopes)?
+        exe.effects.PROMOTE_LEADER => telling.change_rank(mut w, scopes, true)?
+        exe.effects.DEMOTE_LEADER => telling.change_rank(mut w, scopes, false)?
+        exe.effects.REMOVE_UNIT_LEADER => telling.remove_commander(mut w, item, scopes)?
+        exe.effects.REMOVE_COMMANDER_ROLE => telling.remove_command(mut w, item, scopes)?
+        exe.effects.CAPTURE_LEADER => telling.captured_by(mut w, item, scopes)?
+        exe.effects.FREE_LEADER => telling.localised(mut w, "EFFECT_RELEASE_FROM_CAPTIVITY", [], scopes, false)?
+        exe.effects.FREE_GENERALS => telling.release_generals(mut w, item, scopes)?
+        exe.effects.DIVISION_EXPERIENCE => telling.division_experience(mut w, item, scopes)?
+        exe.effects.UNIT_MEDAL => telling.division_medal(mut w, scopes)?
+        exe.effects.UNIT_RANDOM_TRAIT => telling.division_trait(mut w, item, scopes)?
+        exe.effects.RAID_HISTORY => telling.raid_history(mut w, scopes)?
+        exe.effects.DIVISION_HISTORY => telling.division_history(mut w, scopes)?
+        exe.effects.UNLOCK_ORGANISATION_TRAIT => telling.organisation_trait(mut w, item, scopes, false)?
+        exe.effects.COMPLETE_ORGANISATION_TRAIT => telling.organisation_trait(mut w, item, scopes, true)?
+        _ => return .None
+    }
+    .Some(said)
+}
+
+priv fn Telling.politics_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.POPULARITY_SHIFT => telling.popularity(mut w, item, scopes)?
+        exe.effects.PARTY_SUPPORT => telling.popularities(mut w, item, scopes)?
+        exe.effects.PARTY_TITLE => telling.party_title(mut w, item, scopes)?
+        exe.effects.COSMETIC_IDENTITY => telling.cosmetic_tag(mut w, item, scopes)?
+        exe.effects.CHANGE_COUNTRY_TAG => telling.change_tag(mut w, item, scopes)?
+        exe.effects.GRANT_CORE => telling.on_core(mut w, item, scopes, "EFFECT_ADD_CORE_OF")?
+        exe.effects.REVOKE_CORE => telling.on_core(mut w, item, scopes, "EFFECT_REMOVE_CORE_OF")?
+        exe.effects.GRANT_CLAIM => telling.on_claim(mut w, item, scopes, "EFFECT_ADD_CLAIM_BY")?
+        exe.effects.REVOKE_CLAIM => telling.on_claim(mut w, item, scopes, "EFFECT_REMOVE_CLAIM_BY")?
+        exe.effects.CLAIM_OCCUPATION => telling.contested_owner(mut w, item, scopes, "EFFECT_ADD_CONTESTED_OWNER")?
+        exe.effects.REVOKE_OCCUPATION => telling.contested_owner(mut w, item, scopes, "EFFECT_REMOVE_CONTESTED_OWNER")?
+        exe.effects.LOAD_ROSTER => telling.battle_order(mut w, item, scopes, "EFFECT_LOAD_OOB")?
+        exe.effects.NAVAL_ROSTER | 0x1427ef758 => telling.battle_order(mut w, item, scopes, "EFFECT_SET_OOB")?
+        exe.effects.FOCUS_TREE => telling.focus_tree(mut w, item, scopes)?
+        exe.effects.FOCUS_COST => telling.focus_cost(mut w, item, scopes)?
+        exe.effects.FINISH_FOCUS => telling.focus(mut w, item, scopes, .Completed)?
+        exe.effects.ALLOW_FOCUS => telling.focus(mut w, item, scopes, .Unlocked)?
+        exe.effects.RESET_FOCUS => telling.focus(mut w, item, scopes, .Reset)?
+        exe.effects.COUNTRY_RULE => telling.country_rules(mut w, item, scopes, false)?
+        exe.effects.PARTY_RULE => telling.country_rules(mut w, item, scopes, true)?
+        exe.effects.GRANT_OVERRIDE => telling.relation_rule(mut w, item, scopes, false)?
+        exe.effects.REVOKE_OVERRIDE => telling.relation_rule(mut w, item, scopes, true)?
+        exe.effects.JOIN_RESEARCH_GROUP => telling.technology_sharing(mut w, item, scopes, false)?
+        exe.effects.LEAVE_RESEARCH_GROUP => telling.technology_sharing(mut w, item, scopes, true)?
+        exe.effects.RESEARCH_GROUP_BONUS => telling.sharing_bonus(mut w, item, scopes)?
+        exe.effects.RELEASE_COUNTRY | 0x1427fb660 => telling.on_country(mut w, item, scopes, "EFFECT_RELEASE_NATION", false)?
+        exe.effects.IMPOSE_EMBARGO => telling.on_country(mut w, item, scopes, "EFFECT_SEND_EMBARGO", false)?
+        exe.effects.LIFT_EMBARGO => telling.on_country(mut w, item, scopes, "EFFECT_BREAK_EMBARGO", false)?
+        exe.effects.WITHDRAW_VOLUNTEERS => telling.on_country(mut w, item, scopes, "EFFECT_RECALL_VOLUNTEERS_FROM", true)?
+        exe.effects.WITHDRAW_ATTACHE => telling.on_country(mut w, item, scopes, "EFFECT_RECALL_ATTACHE", true)?
+        exe.effects.CALL_ELECTION => telling.on_country(mut w, item, scopes, "POLITICS_HOLD_ELECTION", false)?
+        exe.effects.NAMED_THREAT => telling.named_threat(mut w, item, scopes)?
+        exe.effects.MAJOR_STATUS => telling.major_status(mut w, item, scopes)?
+        exe.effects.COUNTRY_SOUND | 0x1427ef0d0 => telling.sound(mut w, item, scopes, true)?
+        exe.effects.SOUND_CUE | 0x1427eefe0 => telling.sound(mut w, item, scopes, false)?
+        exe.effects.AGENCY_UPGRADE => telling.agency_upgrade(mut w, item, scopes)?
+        exe.effects.FOUND_AGENCY => telling.create_agency(mut w, scopes)?
+        exe.effects.GRANT_TOKEN => telling.operation_token(mut w, item, scopes, false)?
+        exe.effects.REVOKE_TOKEN => telling.operation_token(mut w, item, scopes, true)?
+        exe.effects.ALLOW_TACTIC => telling.unlock_tactic(mut w, item, scopes)?
+        exe.effects.ORGANISATION_TITLE => telling.organisation_title(mut w, item, scopes)?
+        exe.effects.ORGANISATION_ICON => telling.line(mut w, "EFFECT_MIO_SET_ICON", [], scopes, true)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.research_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.RESEARCH_STATUS => telling.set_technology(mut w, item, scopes)?
+        exe.effects.RESEARCH_DISCOUNT => telling.technology_bonus(mut w, item, scopes)?
+        exe.effects.SHARED_RESEARCH => telling.inherit_technology(mut w, item, scopes)?
+        exe.effects.CAPTURE_RESEARCH => telling.steal_technology(mut w, item, scopes)?
+        exe.effects.EXTRA_RESEARCHERS => telling.research_slots(mut w, item, scopes, false)?
+        exe.effects.RESEARCH_CAPACITY => telling.research_slots(mut w, item, scopes, true)?
+        exe.effects.DISCOVERY_PROGRESS => telling.breakthrough(mut w, item, scopes, true)?
+        exe.effects.DISCOVERY_POINTS => telling.breakthrough(mut w, item, scopes, false)?
+        exe.effects.MASTERY_PROGRESS => telling.mastery(mut w, item)?
+        exe.effects.MASTERY_BOOST => telling.mastery_bonus(mut w, item, scopes, false)?
+        exe.effects.DAILY_MASTERY_GAIN => telling.mastery_bonus(mut w, item, scopes, true)?
+        exe.effects.SELECT_OVERALL_DOCTRINE => telling.set_doctrine(mut w, item, scopes, false)?
+        exe.effects.SELECT_BRANCH_DOCTRINE => telling.set_doctrine(mut w, item, scopes, true)?
+        exe.effects.DOCTRINE_DISCOUNT => telling.doctrine_reduction(mut w, item, scopes)?
+        exe.effects.PROJECT_GAIN => telling.project_progress(mut w, item, scopes)?
+        exe.effects.FINISH_PROJECT => telling.complete_project(mut w, item, scopes)?
+        exe.effects.RAID_PROJECT_LOSS => telling.raid_progress(mut w, item, scopes)?
+        exe.effects.ORGANISATION_RESEARCH_GAIN => telling.organisation_research(mut w, item, scopes, false)?
+        exe.effects.ORGANISATION_RESEARCH_VALUE => telling.organisation_research(mut w, item, scopes, true)?
+        exe.effects.ALLIANCE_REACH => telling.power_projection(mut w, item, scopes)?
+        exe.effects.ALLIANCE_RESEARCH_ENABLED => telling.faction_research(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.decision_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.WRITTEN_TOOLTIP => telling.custom_tooltip(mut w, item, scopes)?
+        exe.effects.ANNOUNCE_EVENT | 0x1427ea068 => telling.country_event(mut w, item, scopes)?
+        exe.effects.NOTIFY_STATE => telling.state_event(mut w, item, scopes)?
+        exe.effects.OPTION_DETAILS => telling.event_option(mut w, item, scopes)?
+        exe.effects.DECISION_DESCRIPTION | 0x1427f1cf0 | 0x1427f1a18 | 0x1427f1b08 | 0x1427f17a8 => telling.decision_effect(mut w, item, scopes)?
+        exe.effects.DECISION_PREVIEW => telling.unlock_decision(mut w, item, scopes)?
+        exe.effects.SELECT_DECISION_TARGET => telling.activate_targeted(mut w, item, scopes)?
+        exe.effects.RELEASE_DECISION_TARGET => telling.remove_targeted(mut w, item, scopes)?
+        exe.effects.MISSION_CLOCK => telling.mission_days(mut w, item, scopes)?
+        exe.effects.REMOVAL_CLOCK => telling.decision_days(mut w, item, scopes)?
+        exe.effects.DECISION_GROUP => telling.decision_category(mut w, item, scopes)?
+        exe.effects.DECISION_COOLDOWN => telling.decision_cooldown(mut w, item, scopes)?
+        exe.effects.ORGANISATION_DETAILS => telling.show_organisation(mut w, item, scopes)?
+        exe.effects.OFFER_ORGANISATION => telling.unlock_organisation(mut w, item, scopes)?
+        exe.effects.OFFER_POLICY => telling.unlock_policy(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.diplomacy_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.DECLARE_CONFLICT => telling.on_pair(mut w, item, scopes, "EFFECT_DECLARE_WAR", "COUNTRY")?
+        exe.effects.ANNEX_TARGET => telling.on_pair(mut w, item, scopes, "EFFECT_ANNEX_COUNTRY", "TARGET")?
+        exe.effects.END_SUBJECT_STATUS => telling.on_pair(mut w, item, scopes, "EFFECT_END_PUPPET", "COUNTRY")?
+        exe.effects.REVOKE_OBJECTIVE => telling.on_pair(mut w, item, scopes, "EFFECT_REMOVE_WARGOAL", "COUNTRY")?
+        exe.effects.WAR_OBJECTIVE => telling.create_wargoal(mut w, item, scopes)?
+        exe.effects.JOIN_WAR => telling.join_war(mut w, item, scopes)?
+        exe.effects.CIVIL_CONFLICT => telling.start_civil_war(mut w, item, scopes)?
+        exe.effects.CIVIL_TARGET => telling.on_country(mut w, item, scopes, "EFFECT_ADD_CIVIL_WAR_TARGET", false)?
+        exe.effects.END_CIVIL_TARGET => telling.on_country(mut w, item, scopes, "EFFECT_REMOVE_CIVIL_WAR_TARGET", false)?
+        exe.effects.BILATERAL_RELATION => telling.relation(mut w, item, scopes)?
+        exe.effects.GUARANTEE_COUNTRY => telling.on_country(mut w, item, scopes, "EFFECT_GIVE_GUARANTEE", false)?
+        exe.effects.MILITARY_ACCESS => telling.on_country(mut w, item, scopes, "EFFECT_GIVE_MILITARY_ACCESS", false)?
+        exe.effects.MARKET_ACCESS => telling.on_country(mut w, item, scopes, "EFFECT_MARKET_GIVE_MARKET_ACCESS", true)?
+        exe.effects.PURCHASE_ORDER => telling.purchase_contract(mut w, item, scopes)?
+        exe.effects.AUTONOMY_RATIO => telling.autonomy_points(mut w, item, scopes, true)?
+        exe.effects.AUTONOMY_POINTS => telling.autonomy_points(mut w, item, scopes, false)?
+        exe.effects.SUBJECT_RELEASE => telling.autonomy_level(mut w, item, scopes, true)?
+        exe.effects.SUBJECT_LEVEL => telling.autonomy_level(mut w, item, scopes, false)?
+        exe.effects.MAKE_SUBJECT => telling.make_puppet(mut w, item, scopes)?
+        exe.effects.FREE_SUBJECT | 0x1427fb820 => telling.on_country(mut w, item, scopes, "EFFECT_RELEASE_PUPPET", false)?
+        exe.effects.EXILE_HOST => telling.become_exiled(mut w, item, scopes)?
+        exe.effects.END_EXILE_STATUS => telling.end_exile(mut w, item, scopes)?
+        exe.effects.CLEAR_EXILE_STATUS => telling.remove_exile_tag(mut w, scopes)?
+        exe.effects.BORDER_STATUS => telling.border_status(mut w, item, scopes)?
+        exe.effects.BORDER_FACTS => telling.update_border(mut w, item, scopes)?
+        exe.effects.CANCEL_BORDER => telling.end_border(mut w, item, scopes, false)?
+        exe.effects.SETTLE_BORDER => telling.end_border(mut w, item, scopes, true)?
+        _ => return telling.faction_words(mut w, item, class, scopes)?
+    }
+    .Some(said)
+}
+priv fn Telling.faction_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.INVITE_COUNTRY => telling.invite(mut w, item, scopes)?
+        exe.effects.NEW_ALLIANCE => telling.create_faction(mut w, item, scopes)?
+        exe.effects.ALLIANCE_TEMPLATE => telling.faction_from_template(scopes)?
+        exe.effects.END_ALLIANCE => telling.dismantle_faction(mut w, scopes)?
+        exe.effects.EXIT_ALLIANCE => telling.leave_faction(mut w, scopes)?
+        exe.effects.EXPEL_MEMBER => telling.expel_member(mut w, item, scopes)?
+        exe.effects.ALLIANCE_TITLE => telling.faction_title(mut w, item, scopes)?
+        exe.effects.INTELLIGENCE_LEAD => telling.faction_spymaster(mut w, scopes)?
+        exe.effects.INFLUENCE_RATIO => telling.faction_influence(mut w, item, scopes, true)?
+        exe.effects.INFLUENCE_SCORE => telling.faction_influence(mut w, item, scopes, false)?
+        exe.effects.ALLIANCE_INITIATIVE => telling.faction_initiative(mut w, item, scopes)?
+        exe.effects.ALLIANCE_ACCESS => telling.faction_access(mut w, item, scopes)?
+        exe.effects.GOAL_SLOT => telling.faction_goal_slot(mut w, item, scopes)?
+        exe.effects.ALLIANCE_GOAL | 0x142847008 | 0x142846c18 => telling.faction_part(mut w, scopes, FACTION_GOALS)?
+        exe.effects.MINIMUM_MEMBER_UPGRADE => telling.faction_part(mut w, scopes, FACTION_UPGRADES)?
+        exe.effects.ALLIANCE_RULE => telling.faction_part(mut w, scopes, FACTION_RULES)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.state_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.CLAIM_REGION => telling.on_state(mut w, item, scopes, "EFFECT_ADD_STATE_CLAIM")?
+        exe.effects.END_REGION_CLAIM => telling.on_state(mut w, item, scopes, "EFFECT_REMOVE_STATE_CLAIM")?
+        exe.effects.REGION_CORE => telling.on_state(mut w, item, scopes, "EFFECT_ADD_STATE_CORE")?
+        exe.effects.END_REGION_CORE => telling.on_state(mut w, item, scopes, "EFFECT_REMOVE_STATE_CORE")?
+        exe.effects.HANDOVER_REGION => telling.on_state(mut w, item, scopes, "EFFECT_TRANSFER_STATE")?
+        exe.effects.REGION_OWNER => telling.on_state(mut w, item, scopes, "EFFECT_SET_STATE_OWNER")?
+        exe.effects.REGION_CONTROLLER => telling.on_state(mut w, item, scopes, "EFFECT_SET_STATE_CONTROLLER")?
+        exe.effects.NEW_REGION_OWNER => telling.state_to(mut w, item, scopes, "EFFECT_SET_STATE_OWNER_TO")?
+        exe.effects.NEW_REGION_CONTROLLER => telling.state_to(mut w, item, scopes, "EFFECT_SET_STATE_CONTROLLER_TO")?
+        exe.effects.REGION_RECIPIENT => telling.state_to(mut w, item, scopes, "EFFECT_TRANSFER_STATE_TO")?
+        exe.effects.CAPITAL_LOCATION => telling.set_capital(mut w, item, scopes)?
+        exe.effects.REGION_TITLE => telling.state_title(mut w, item, scopes, false)?
+        exe.effects.RESTORE_REGION_TITLE => telling.state_title(mut w, item, scopes, true)?
+        exe.effects.REGION_CATEGORY => telling.state_category(mut w, item, scopes)?
+        exe.effects.START_BORDER_CONFLICT => telling.start_border(mut w, item, scopes)?
+        exe.effects.CONSTRUCTION_ORDER | exe.effects.BUILDING_LEVEL | exe.effects.EXTERNAL_BUILDING => telling.construct(mut w, item, class, scopes)?
+        exe.effects.PROVINCE_CONSTRUCTION => telling.construct_somewhere(mut w, item, scopes)?
+        exe.effects.BUILDING_DAMAGE => telling.damage_building(mut w, item, scopes)?
+        exe.effects.DISMANTLE_BUILDING => telling.remove_building(mut w, item, scopes)?
+        exe.effects.BUILDING_RESOURCES => telling.building_resources(mut w, item, scopes)?
+        exe.effects.CONSTRUCTION_CAPACITY => telling.shared_slots(mut w, item, scopes)?
+        exe.effects.STRATEGIC_LOCATION => telling.strategic_location(mut w, item, scopes)?
+        exe.effects.RAILWAY_ROUTE => telling.build_railway(mut w, item, scopes)?
+        exe.effects.RAIL_GUN => telling.create_railway_gun(mut w, item, scopes)?
+        exe.effects.RESOURCE_GAIN => telling.add_resource(mut w, item, scopes)?
+        exe.effects.RESOURCE_RIGHTS => telling.give_resources(mut w, item, scopes)?
+        exe.effects.REVOKE_RESOURCES => telling.revoke_resources(mut w, item, scopes)?
+        exe.effects.COMPLIANCE_GAIN => telling.occupation(mut w, item, scopes, "EFFECT_ADD_COMPLIANCE", .Some(true))?
+        exe.effects.RESISTANCE_GAIN => telling.occupation(mut w, item, scopes, "EFFECT_ADD_RESISTANCE", .Some(false))?
+        exe.effects.COMPLIANCE_LEVEL => telling.occupation(mut w, item, scopes, "EFFECT_SET_COMPLIANCE", .None)?
+        exe.effects.RESISTANCE_LEVEL => telling.occupation(mut w, item, scopes, "EFFECT_SET_RESISTANCE", .None)?
+        exe.effects.RESISTANCE_TARGET => telling.resistance_target(mut w, item, scopes)?
+        exe.effects.RESISTANCE_ACTIVITY => telling.force_resistance(mut w, item, scopes)?
+        exe.effects.RESISTANCE_START => telling.start_resistance(mut w, item, scopes)?
+        exe.effects.CANCEL_RESISTANCE => telling.localised(mut w, "EFFECT_CANCEL_RESISTANCE", [], scopes, false)?
+        exe.effects.MILITARY_RESTRICTION => telling.demilitarised(mut w, item, scopes)?
+        exe.effects.SUPPLY_CHANGE => telling.supply_units(mut w, item, scopes)?
+        exe.effects.VISIT_PROVINCE => telling.on_province(mut w, item, scopes, true)?
+        exe.effects.PROVINCE_CONTROL => telling.on_province(mut w, item, scopes, false)?
+        exe.effects.VISIT_REGION => telling.go_to_state(mut w, item, scopes)?
+        exe.effects.VICTORY_VALUE => telling.victory_points(mut w, item, scopes, false)?
+        exe.effects.VICTORY_GAIN => telling.victory_points(mut w, item, scopes, true)?
+        exe.effects.PROVINCE_TITLE => telling.rename_province(mut w, item, scopes)?
+        exe.effects.RESTORE_PROVINCE_TITLE => telling.reset_province(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}
+priv fn Telling.unit_words(telling: Telling, mut w: Work, item: content.parser.Item, class: u64, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let said: str = match class {
+        exe.effects.RAISE_UNIT => telling.create_unit(mut w, item, scopes)?
+        exe.effects.LAUNCH_SHIP => telling.create_ship(mut w, item, scopes)?
+        exe.effects.SCRAP_SHIPS => telling.destroy_ships(mut w, item, scopes)?
+        exe.effects.DISSOLVE_UNIT => telling.destroy_division(mut w, scopes)?
+        exe.effects.READINESS_LEVEL => telling.set_organisation(mut w, item, scopes)?
+        exe.effects.REVISE_UNIT_TEMPLATE => telling.change_template(mut w, item, scopes)?
+        exe.effects.TEMPLATE_MEMBERS => telling.add_to_template(mut w, item, scopes)?
+        exe.effects.DISSOLVE_TEMPLATE => telling.delete_template(mut w, item, scopes)?
+        exe.effects.RETIRE_FORMATION => telling.template_act(mut w, item, scopes, .Delete)?
+        exe.effects.LOCK_TEMPLATE => telling.template_act(mut w, item, scopes, .Lock)?
+        exe.effects.CLEAR_TEMPLATE_LIMIT => telling.template_act(mut w, item, scopes, .ClearCap)?
+        exe.effects.TEMPLATE_LIMIT => telling.template_act(mut w, item, scopes, .Cap)?
+        exe.effects.ALLOW_RECRUITMENT => telling.template_act(mut w, item, scopes, .Recruit)?
+        exe.effects.LOCK_COUNTRY_TEMPLATES => telling.lock_templates(mut w, item, scopes)?
+        exe.effects.RECRUIT_POOL => telling.add_manpower(mut w, item, scopes)?
+        exe.effects.MOVE_FLEET => telling.transfer(mut w, item, scopes, true)?
+        exe.effects.MOVE_SHARE => telling.transfer(mut w, item, scopes, false)?
+        exe.effects.RAID_DAMAGE => telling.raid_damage(mut w, item, scopes)?
+        exe.effects.ALLOW_SUBUNIT => telling.unlock_sub_unit(mut w, item, scopes)?
+        exe.effects.UNIT_STAT_BONUS => telling.unit_bonuses(mut w, children(item), scopes)?
+        exe.effects.EQUIPMENT_CHANGE => telling.equipment_bonus(mut w, item, scopes)?
+        exe.effects.EQUIPMENT_MODEL => telling.create_design(mut w, item, scopes)?
+        exe.effects.DESIGN_BONUS => telling.design_bonus(mut w, item, scopes)?
+        exe.effects.EQUIPMENT_ORDER => telling.equipment_order(mut w, item, scopes)?
+        exe.effects.WAREHOUSE_DELIVERY => telling.stockpile(mut w, item, scopes)?
+        exe.effects.EQUIPMENT_DELIVERY => telling.send_equipment(mut w, item, scopes)?
+        exe.effects.SEND_SHARE => telling.equipment_share(mut w, item, scopes, true)?
+        exe.effects.EQUIPMENT_SHARE => telling.equipment_share(mut w, item, scopes, false)?
+        exe.effects.EQUIPMENT_CREDIT => telling.subsidy(mut w, item, scopes)?
+        _ => return .None
+    }
+    .Some(said)
+}

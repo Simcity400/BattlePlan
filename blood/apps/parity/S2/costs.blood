@@ -43,7 +43,7 @@ fn costs_told(asked: Asked, read: Read, layers: content.layers.Layers, recording
         if parts.len() != 2 { continue }
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        world.learn(layers)
+        learn(mut world, layers)
         let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
         if is_first {
             is_first = false

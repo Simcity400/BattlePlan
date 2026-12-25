@@ -14,7 +14,14 @@ pub struct LinesOf {
 }
 
 /// Those of a map.
-pub fn LinesOf.of(world: map.world.World) -> LinesOf from { world } { sys.missing() }
+pub fn LinesOf.of(world: map.world.World) -> LinesOf from { world } {
+    let parts: view map.world.Parts = world.parts
+    LinesOf {
+        borders: if parts.borders.is_empty() { .None } else { .Some(parts.borders[0]) }
+        rivers: if parts.rivers.is_empty() { .None } else { .Some(parts.rivers[0]) }
+        rails: if parts.rails.is_empty() { .None } else { .Some(parts.rails[0]) }
+    }
+}
 
 /// What an hour says of them. None for a layer that is refused or not shown: its lines are not drawn.
 @derive(Copy)
@@ -51,34 +58,98 @@ pub struct LinesView {
 
 pub fn LinesView.new() -> LinesView { LinesView {} }
 
+priv const NO_CLASSES: BorderClasses = BorderClasses {}
+priv const NO_STRIPS: RailStrips = RailStrips {}
+
 /// Takes an hour. Ask it whenever the hour or an outline is another one, and behind a view that was just opened. Whether something is
 /// drawn otherwise than before.
 ///
 /// A frame: nothing when classes, outlines and strips are the same, else one job for each stretch of the map that differs. A step of a
 /// drag changes up to 1 MB of lists, the first hour lays out all of them (some 11 MB).
-pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> bool needs { std.tasks.Tasks } { sys.missing() }
+pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> bool needs { std.tasks.Tasks } {
+    let changed = false
+    if of.borders is .Some(borders) {
+        for own in mut lines.borders {
+            let taken = if hour.classes is .Some(classes) { own.take(borders, classes, hour.outlines) } else { own.take(borders, NO_CLASSES, hour.outlines) }
+            if taken { changed = true }
+        }
+    }
+    if of.rails is .Some(rails) {
+        for own in mut lines.rails {
+            let taken = if hour.strips is .Some(strips) { own.take(rails, strips) } else { own.take(rails, NO_STRIPS) }
+            if taken { changed = true }
+        }
+    }
+    changed
+}
 
 /// Adds the constants of the lines and writes what the card lacks. Call it once a picture behind the frame constants and before
 /// `Constants.settle`. It sets `Constants.behind_borders` and `behind_borders_known`, which rivers, trees and water read. Whether commands
 /// finished ahead no longer fit.
 ///
-/// A frame: a dozen blocks of constants, and the copies of what `take` laid out.
-pub fn LinesView.prepare(mut lines: LinesView, of: LinesOf, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+/// A frame: a dozen blocks of constants, and the lists that `take` found to be old.
+pub fn LinesView.prepare(mut lines: LinesView, of: LinesOf, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let before = constants.behind_borders
+    let known = constants.behind_borders_known
+    // Where no border is drawn, those behind find the light grid, as the land left it.
+    constants.behind_borders = constants.light_grid
+    constants.behind_borders_known = 16
+    let changed = false
+    if of.borders is .Some(borders) { for own in mut lines.borders { if own.prepare(borders, given, card, mut constants, mut writes)? { changed = true } } }
+    if of.rivers is .Some(rivers) { for own in mut lines.rivers { if own.prepare(rivers, given, mut constants) { changed = true } } }
+    if of.rails is .Some(_) { for own in mut lines.rails { if own.prepare(given, card, mut constants, mut writes)? { changed = true } } }
+    changed || constants.behind_borders != before || constants.behind_borders_known != known
+}
 
 /// Ties buffers and pictures to the passes, behind `Constants.settle`. With the same ones as before it does nothing. Whether anything was
 /// tied anew.
-pub fn LinesView.bind(mut lines: LinesView, of: LinesOf, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn LinesView.bind(mut lines: LinesView, of: LinesOf, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    let changed = false
+    if of.borders is .Some(borders) { for own in mut lines.borders { if own.bind(borders, relief, pictures, passes, constants, card)? { changed = true } } }
+    if of.rivers is .Some(rivers) { for own in mut lines.rivers { if own.bind(rivers, relief, pictures, passes, constants, card)? { changed = true } } }
+    if of.rails is .Some(rails) { for own in mut lines.rails { if own.bind(rails, relief, pictures, passes, constants, card)? { changed = true } } }
+    changed
+}
 
 /// Draws the borders on land, the rivers and the railways of a copy of the map, in this order.
-pub fn LinesView.draw_on_land(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+pub fn LinesView.draw_on_land(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if of.borders is .Some(borders) { for own in lines.borders { own.draw_land(borders, constants, copy, mut pass) } }
+    if of.rivers is .Some(rivers) { for own in lines.rivers { own.draw(rivers, constants, copy, mut pass) } }
+    if of.rails is .Some(_) { for own in lines.rails { own.draw(constants, copy, mut pass) } }
+}
 
 /// Draws the borders at sea, the edges of demilitarised zones with the outlines, and the straits of a copy, in this order.
-pub fn LinesView.draw_on_sea(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+pub fn LinesView.draw_on_sea(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if of.borders is .Some(borders) { for own in lines.borders { own.draw_sea(borders, constants, copy, mut pass) } }
+}
 
 /// How the lines on land and those at sea move by themselves while the hour stands still.
-pub fn LinesView.motion(lines: LinesView, fog: bool) -> [map.base.Motion; 2] { sys.missing() }
+pub fn LinesView.motion(lines: LinesView, fog: bool) -> [map.base.Motion; 2] {
+    let out: [map.base.Motion; 2] = [.Still, .Still]
+    for own in lines.borders {
+        let both = own.motion(fog)
+        out = [out[0].or(both[0]), out[1].or(both[1])]
+    }
+    for own in lines.rivers { out[0] = out[0].or(own.motion(fog)) }
+    for own in lines.rails { out[0] = out[0].or(own.motion(fog)) }
+    out
+}
 
 /// What was prepared last never reached the card: the next picture brings everything.
-pub fn LinesView.lost(mut lines: LinesView) { sys.missing() }
+pub fn LinesView.lost(mut lines: LinesView) {
+    for own in mut lines.borders { own.lost() }
+    for own in mut lines.rails { own.lost() }
+}
 
-pub fn LinesView.release(mut lines: LinesView) needs { wgpu.Gpu } { sys.missing() }
+/// Lets go of the pictures that a view is drawn into, before they are released. The next `bind` ties the new ones.
+pub fn LinesView.untie(mut lines: LinesView) needs { wgpu.Gpu } {
+    for own in mut lines.borders { own.untie() }
+    for own in mut lines.rivers { own.untie() }
+    for own in mut lines.rails { own.untie() }
+}
+
+pub fn LinesView.release(mut lines: LinesView) needs { wgpu.Gpu } {
+    for own in mut lines.borders { own.release() }
+    for own in mut lines.rivers { own.release() }
+    for own in mut lines.rails { own.release() }
+}

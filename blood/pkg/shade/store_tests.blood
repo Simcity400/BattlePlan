@@ -8,42 +8,85 @@ priv fn made_up(words: u64) -> Vec<u8> {
     out
 }
 
-priv fn text_with(key: [u8; 32]) -> StageText { StageText { stage: .Pixel, hlsl: "float a;", lean: "float a;", words: [], declared: Declared { blocks: [], samplers: [] }, key } }
+priv fn made_answer(words: u64) -> Answer { Answer { words: made_up(words), hash: std.crypto.sha256(made_up(words)) } }
+
+/// A pixel stage as a shader file could have it.
+priv fn text_of(hlsl: str) -> StageText {
+    let declared = Declared { blocks: [1], samplers: [] }
+    StageText { stage: .Pixel, hlsl: hlsl.clone(), declared, key: key_of(WHOLE, .Pixel, declared, hlsl) }
+}
 
 test "an answer is believed only when it is whole, and what was cut off ends the file" {
     let (key, other) = ([7u8; 32], [8u8; 32])
-    let file = envelope(key, made_up(3))
+    let file = answer_entry(key, made_answer(3))
     let first = file.len()
-    file.push_bytes(envelope(other, made_up(5)))
+    file.push_bytes(answer_entry(other, made_answer(5)))
     let whole = Shelf.of(file.clone())
-    assert whole.words(hex(key)) == .Some(made_up(3)) && whole.words(hex(other)) == .Some(made_up(5)) && whole.words(hex([9u8; 32])) is .None && !whole.torn
+    assert whole.answer(Name.of(key)) == .Some(made_answer(3)) && whole.answer(Name.of(other)) == .Some(made_answer(5)) && whole.answer(Name.of([9u8; 32])) is .None && !whole.torn
     for at in first..file.len() {
         // A cut in the second answer leaves the first one, and a changed byte is never handed out.
         let cut = Shelf.of(file.view_of()[..at].to_vec())
-        assert cut.words(hex(key)) == .Some(made_up(3)) && cut.words(hex(other)) is .None && cut.end == first && cut.torn == (at > first)
+        assert cut.answer(Name.of(key)) == .Some(made_answer(3)) && cut.answer(Name.of(other)) is .None && cut.end == first && cut.torn == (at > first)
         let broken = file.clone()
         broken[at] = broken[at] ^ 1
         let shelf = Shelf.of(move broken)
-        assert shelf.words(hex(key)) == .Some(made_up(3)) && shelf.words(hex(other)) is .None
+        assert shelf.answer(Name.of(key)) == .Some(made_answer(3)) && shelf.answer(Name.of(other)) is .None
     }
     // The later of two answers with one key counts.
-    file.push_bytes(envelope(key, made_up(4)))
-    assert Shelf.of(move file).words(hex(key)) == .Some(made_up(4))
+    file.push_bytes(answer_entry(key, made_answer(4)))
+    assert Shelf.of(move file).answer(Name.of(key)) == .Some(made_answer(4))
+}
+
+test "a link says which answer is a text's, and a damaged one says nothing" {
+    let (text, answer) = ([5u8; 32], [6u8; 32])
+    let file = link_entry(text, answer)
+    let whole = Shelf.of(file.clone())
+    assert whole.links.lookup(Name.of(text)) == .Some(answer) && whole.places.is_empty() && !whole.torn && whole.end == HEAD + 32
+    for at in 0..file.len() {
+        let broken = file.clone()
+        broken[at] = broken[at] ^ 1
+        let own = Shelf.of(move broken).links.lookup(Name.of(text))
+        assert own is .None
+    }
 }
 
 test "an answer comes from the file, and a broken one is told and does not count" {
     provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
         let folder = "shaders"
-        let (whole, broken) = (text_with([1u8; 32]), text_with([2u8; 32]))
+        let (whole, broken) = (text_of("float a;\nfloat main() { return a; }\n"), text_of("float b;\nfloat main() { return b; }\n"))
         std.sys.Fs.make_dir_all(folder)?
-        let file = envelope(broken.key, made_up(2))
+        let file = answer_entry(broken.lean()?.key, made_answer(2))
         file[HEAD + 21] = 9
-        file.push_bytes(envelope(whole.key, made_up(2)))
+        file.push_bytes(answer_entry(whole.lean()?.key, made_answer(2)))
         std.sys.Fs.write(std.path.join(folder, "stages.bin"), file)?
         let store = Store.open("no such library", .Some(folder))
         let ran = try asked(store, whole, broken)
         Store.close(move store)
         assert ran is .Ok(true)
+    } }
+}
+
+test "a text that changed only where main can't reach has the answer it had, and the next start finds it by the text alone" {
+    provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
+        let path = std.path.join("shaders", "stages.bin")
+        let (before, after) = (text_of("float a;\nfloat main() { return a; }\n"), text_of("float a; // told\nfloat Other() { return 1; }\nfloat main() { return a; }\n"))
+        let key = before.lean()?.key
+        assert before.key != after.key && after.lean()?.key == key && text_of("float a;\nfloat main() { return 1; }\n").lean()?.key != key
+        std.sys.Fs.make_dir_all("shaders")?
+        std.sys.Fs.write(path, answer_entry(key, made_answer(2)))?
+        for turn in 0u64..2 {
+            let store = Store.open("no such library", .Some("shaders"))
+            let nothing_waits = store.waiting([before.clone(), after.clone()]).is_empty()
+            let (a, b) = (try store.answer(before), try store.answer(after))
+            let told = store.told()
+            Store.close(move store)
+            assert nothing_waits && a is .Ok(own) && own == made_up(2) && b is .Ok(other) && other == made_up(2) && told.from_files == 1 && told.compiled == 0 && told.warnings.is_empty()
+            // The first start has written both links behind the answer, the second nothing.
+            let file = std.sys.Fs.read(path)?
+            assert file.len() == 3 * HEAD + made_up(2).len() + 64
+            let shelf = Shelf.of(move file)
+            assert shelf.links.lookup(Name.of(before.key)) == .Some(key) && shelf.links.lookup(Name.of(after.key)) == .Some(key)
+        }
     } }
 }
 
@@ -53,30 +96,32 @@ test "a new answer goes behind the others, and behind the last whole one where a
         let (first, second, third) = ([1u8; 32], [2u8; 32], [3u8; 32])
         for cut in [false, true] {
             let store = Store.open("no such library", .Some("shaders"))
-            store.to_file(first, made_up(2))
-            store.to_file(second, made_up(3))
+            store.to_file(answer_entry(first, made_answer(2)))
+            store.to_file(answer_entry(second, made_answer(3)))
             Store.close(move store)
             if cut {
                 let bytes = std.sys.Fs.read(path)?
                 std.sys.Fs.write(path, bytes.view_of()[..bytes.len() - 5].to_vec())?
             }
             let again = Store.open("no such library", .Some("shaders"))
-            let there = (again.on_file(hex(first)), again.on_file(hex(second)), again.told().warnings.len())
-            again.to_file(third, made_up(4))
-            again.to_file(second, made_up(5))
+            let there = (again.on_file(Name.of(first)), again.on_file(Name.of(second)), again.told().warnings.len())
+            again.to_file(answer_entry(third, made_answer(4)))
+            again.to_file(answer_entry(second, made_answer(5)))
             let told = again.told().warnings.len()
             Store.close(move again)
             assert there == (true, !cut, 0) && told == 0
             let file = std.sys.Fs.read(path)?
             let shelf = Shelf.of(move file)
-            assert !shelf.torn && shelf.words(hex(first)) == .Some(made_up(2)) && shelf.words(hex(second)) == .Some(made_up(5)) && shelf.words(hex(third)) == .Some(made_up(4))
+            assert !shelf.torn && shelf.answer(Name.of(first)) == .Some(made_answer(2)) && shelf.answer(Name.of(second)) == .Some(made_answer(5)) && shelf.answer(Name.of(third)) == .Some(made_answer(4))
             std.sys.Fs.remove(path)?
         }
     }
 }
 
 priv fn asked(store: Store, whole: StageText, broken: StageText) -> bool needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let fine = store.waiting([whole.clone(), whole.clone(), text_with([3u8; 32])]) == [Waiting { at: 2, weight: 8 }]
+    let new = text_of("float c;\nfloat main() { return c; }\n")
+    let lean = new.lean()?
+    let fine = store.waiting([whole.clone(), whole.clone(), new, text_of("float c;\n\nfloat main() { return c; }\n")]) == [Waiting { at: 2, weight: lean.text.len(), key: lean.key }]
     fine = fine && store.answer(whole)? == made_up(2)
     let failed = try store.answer(broken)
     fine = fine && failed is .Err(fault) && fault.why.starts_with("Pixel DXC: DXC not found")

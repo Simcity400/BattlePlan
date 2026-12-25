@@ -1,0 +1,432 @@
+/// Whom an effect is aimed at, and what those are called.
+namespace script.effects
+
+/// The scope that a word stands for. Nothing: it is none of those that every scope has.
+priv fn linked_keyword(selector: script.triggers.Selector) -> Option<content.script.scopes.Keyword> {
+    match selector { .This => .Some(.This), .Root => .Some(.Root), .Prev => .Some(.Prev), .From => .Some(.From), _ => .None }
+}
+
+/// The last field of the name. Several that name a scope leave traces of each other in the game's reader, which are not reproduced.
+fn Telling.target_field(telling: Telling, item: content.parser.Item, name: str) -> Option<view content.parser.Item> from { item } fails { content.Refused } {
+    let items = children(item)
+    let (count, selects, chains): (u64, bool, bool) = (0, false, false)
+    for own in items {
+        if !own.keyword_is(name) { continue }
+        count += 1
+        if operand_of(own) is .Some(_) { selects = true }
+        if own.value.scalar() is .Some(value) && std.bytes.find_byte(value, 0, value.len(), '.') < value.len() { chains = true }
+    }
+    if count > 1 && (selects || chains && content.script.effect_keys.key_readers.reads_scope_chain(telling.texts.given.words, item.keyword() ?? b"", name)?) {
+        fail refused("repeated $name fields retain selector flags or appended scope links; auxiliary reader replay is unavailable")
+    }
+    field(items, name)
+}
+
+/// The country that an effect is aimed at: its value, or its field `target`. Nothing: nobody.
+fn Telling.country_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    let aimed: view content.parser.Item = item
+    if item.value.scalar() is .None {
+        if !content.script.effect_keys.key_readers.is_own_field(telling.texts.given.words, item.keyword() ?? b"", "target")? { let _ = scalar_operand(item)? }
+        let .Some(target) = telling.target_field(item, "target")? else { return .None }
+        aimed = target
+    }
+    let found = telling.named_country(mut w, aimed, scopes)?
+    if found is .Some(slot) && slot > 0 { found } else { .None }
+}
+priv fn Telling.named_country(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    let .Some(operand) = operand_of(item) else { return telling.scoped_country(mut w, scalar_operand(item)?, scopes)? }
+    let selector: script.triggers.Selector = match operand {
+        .Capital => return .None
+        .Target(name) => {
+            return match telling.saved_target(mut w, name, scopes)? {
+                .Nothing => .None
+                .Object(.Country(slot)) => .Some(slot)
+                .Object(_) => .None
+                .Recorded { country, .. } => telling.saved_country(mut w, country, name)?
+            }
+        }
+        .Selector(own) => own
+    }
+    match selector {
+        .StateOwner => return telling.state_country(mut w, .Owner, scopes)?
+        .StateController => return telling.state_country(mut w, .Controller, scopes)?
+        .StateOccupier => return telling.occupied_country(mut w, scopes)?
+        _ => ()
+    }
+    let .Some(keyword) = linked_keyword(selector) else { return .None }
+    let .Some(entered) = telling.enter(mut w, .Keyword(keyword), scopes)? else { return .None }
+    if entered is .State(id) && id != script.triggers.NULL_STATE {
+        let .Some(state) = telling.valid_state(mut w, id)? else { fail refused("invalid nonzero state $id: country selection needs the missing state's owner") }
+        if state.0 == 0 { return .None }
+        if telling.slot(mut w, state.0) is .Some(slot) { return .Some(slot) }
+        fail refused("country links lacks state $id owner ${state.0}")
+    }
+    country_in(entered)
+}
+/// Whom the state stands in the resistance table under.
+priv fn Telling.occupied_country(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    let state = match scopes.this {
+        .State(id) => id
+        .Country(_) | .CountryLeader { .. } => return .None
+        _ => fail refused("occupied selector needs the event scope's state ID; this projected scope does not expose that field")
+    }
+    if telling.valid_state(mut w, state)? is .None { return .None }
+    telling.whole(mut w, .StateResistance)?
+    let rows = telling.texts.rows().state_resistance
+    let .Some(at) = script.triggers.at_number(rows, state) else { fail refused("state resistance lacks country for state $state") }
+    if rows[at].country == 0 { return .None }
+    if telling.slot(mut w, rows[at].country) is .Some(slot) { .Some(slot) } else { fail refused("country links lacks occupied country ${rows[at].country}") }
+}
+priv fn Telling.state_country(telling: Telling, mut w: Work, keyword: content.script.scopes.Keyword, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    match scopes.this {
+        .Country(_) | .CountryLeader { .. } => .None
+        .State(id) => {
+            if id == script.triggers.NULL_STATE { return .None }
+            if telling.enter(mut w, .Keyword(keyword), scopes)? is .Some(entered) { country_in(entered) } else { .None }
+        }
+        _ => fail refused("state owner/controller selector needs the event scope's state ID; this projected scope does not expose that field")
+    }
+}
+
+/// The state's owner and controller as they were recorded.
+fn Telling.valid_state(telling: Telling, mut w: Work, id: u32) -> Option<(u32, u32)> fails { content.Refused } {
+    telling.whole(mut w, .States)?
+    if id.to_i32() > 0 { telling.texts.given.world.state_row(mut w.e.notes, id) } else { .None }
+}
+
+/// The state that an effect is aimed at; 0 is none.
+fn Telling.state_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    let .Some(operand) = operand_of(item) else { return telling.scoped_state(mut w, scalar_operand(item)?, scopes)? }
+    let parsed: content.script.scopes.Scope = match operand {
+        .Target(name) => {
+            return match telling.saved_target(mut w, name, scopes)? { .Object(.State(state)) => state, .Recorded { state, .. } => state.to_u32(), _ => 0 }
+        }
+        .Selector(selector) => {
+            let .Some(keyword) = linked_keyword(selector) else { return 0 }
+            .Keyword(keyword)
+        }
+        .Capital => {
+            match scopes.this {
+                .State(id) => {
+                    if id == script.triggers.NULL_STATE { return 0 }
+                    let .Some(state) = telling.valid_state(mut w, id)? else { fail refused("capital selector has an invalid state; country selection needs the missing state owner") }
+                    if state.0 == 0 { fail refused("capital selector needs the reserved country zero's capital state; no recording writer captures it") }
+                }
+                .Country(_) | .CountryLeader { .. } => return 0
+                _ => fail refused("capital selector needs the event scope's state/country fields; the projected scope does not expose them")
+            }
+            .Chain { head: .Owner, then: Box.new(content.script.scopes.Scope.Keyword(.CapitalScope)) }
+        }
+    }
+    if telling.enter(mut w, parsed, scopes)? is .Some(.State(id)) { id } else { 0 }
+}
+
+/// What was saved under a name: something that the description or the event saved, or what the recording holds.
+enum SavedTarget { Nothing, Object(script.triggers.EventObject), Recorded { country: i32, state: i32 } }
+fn Telling.saved_target(telling: Telling, mut w: Work, asked: [u8], scopes: script.triggers.Scopes) -> SavedTarget fails { content.Refused } {
+    let name = content.parser.c_string(asked)
+    if scopes.cursor is .Some(at) {
+        let owner = w.storage_of(at)?
+        let found: Option<script.triggers.EventObject> = if !name.is_empty() && lent(w.e.graph) is .Some(graph) { graph.tooltip_target(owner, name)? } else { .None }
+        if found is .Some(object) && !(object is .Country(0) | .State(0) | .UnitLeader(0)) { return .Object(telling.checked_target(mut w, name, object)?) }
+    }
+    let row = telling.texts.given.world.saved_target(mut w.e.notes, name) catch { why => fail told(why) }
+    if row is .Some(own) && script.triggers.is_valid_target(own) { .Recorded { country: own.country, state: own.state } } else { .Nothing }
+}
+/// The end of the chain of FROM: whose saved targets count.
+priv fn Work.storage_of(w: Work, start: u64) -> u64 fails { content.Refused } {
+    let at = start
+    for _ in 0..w.scope_count() {
+        let .Some(scope) = w.scope_at(at) else { fail refused("effect target scope is not given") }
+        let next = match scope.r#from {
+            .Itself => at
+            .Scope(to) => if to < w.scope_count() { to } else { fail refused("effect saved-target FROM storage link is not known") }
+            .Unknown => fail refused("effect saved-target FROM storage link is not known")
+        }
+        if next == at { return at }
+        at = next
+    }
+    fail refused("effect saved-target FROM storage cycle has no terminal")
+}
+/// Fails where the game would look whether the thing still lives and nobody knows it.
+priv fn Telling.checked_target(telling: Telling, mut w: Work, name: [u8], object: script.triggers.EventObject) -> script.triggers.EventObject fails { content.Refused } {
+    let world = telling.texts.given.world
+    match object {
+        .Country(_) | .State(_) => ()
+        .Project { owner, id } => { let _ = world.project(mut w.e.notes, owner, id) catch { why => fail told(why) } }
+        .Raid(reference) => { let _ = world.raid(mut w.e.notes, reference) catch { why => fail told(why) } }
+        .Unit(reference) => { let _ = world.unit(mut w.e.notes, reference) catch { why => fail told(why) } }
+        _ => fail refused("saved effect target ${lossy(name)}: projected ${said_object(object)} lacks liveness for the independent state/country probe; target projection support is unavailable")
+    }
+    object
+}
+priv fn said_object(object: script.triggers.EventObject) -> str {
+    match object {
+        .Country(id) => "Country($id)"
+        .Combat => "Combat"
+        .CountryState { country, state } => "CountryState { country: $country, state: $state }"
+        .State(id) => "State($id)"
+        .Province(id) => "Province($id)"
+        .UnitLeader(id) => "UnitLeader($id)"
+        .CountryUnitLeader { country, leader } => "CountryUnitLeader { country: $country, leader: $leader }"
+        .Character(id) => "Character($id)"
+        .IndustrialOrganisation(id) => "IndustrialOrganisation($id)"
+        .Project { owner, id } => "Project { owner: $owner, id: $id }"
+        .Raid(id) => "Raid($id)"
+        .Unit(id) => "Unit($id)"
+    }
+}
+priv fn Telling.saved_country(telling: Telling, mut w: Work, raw: i32, name: [u8]) -> Option<u32> fails { content.Refused } {
+    if raw <= 0 { return .None }
+    if telling.slot(mut w, raw.to_u32()) is .Some(slot) { .Some(slot) } else { fail refused("saved event target ${lossy(content.parser.c_string(name))}: country reference $raw is not in country links") }
+}
+
+/// The only row of the features that the simulation has. Nothing: there is none, or several.
+fn Telling.features(telling: Telling, mut w: Work) -> Option<view record.tables.domains.presentation.SimulationFeatureRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .SimulationFeatures)?
+    let rows = telling.texts.rows().simulation_features
+    if rows.len() == 1 { .Some(rows[0]) } else { .None }
+}
+fn Telling.clock_seed(telling: Telling, mut w: Work) -> Option<i32> fails { content.Refused } {
+    telling.whole(mut w, .Clock)?
+    let rows = telling.texts.rows().clock
+    if rows.is_empty() { .None } else { .Some(rows[0].seed) }
+}
+
+/// The place of the country's row in a table that has one for each country.
+fn Telling.country_place<T: record.rows.Row>(telling: Telling, rows: [T], slot: u32) -> Option<u64> {
+    for raw in telling.texts.given.world.numbers_of(slot) { if script.triggers.at_number(rows, raw) is .Some(at) { return .Some(at) } }
+    .None
+}
+/// The places of the country's rows in a table that has many for each. `country`: whose a row is.
+fn Telling.country_places<T: record.rows.Row>(telling: Telling, rows: [T], slot: u32) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for raw in telling.texts.given.world.numbers_of(slot) {
+        let (start, end) = script.triggers.span(rows, script.triggers.pair(raw, 0), script.triggers.pair(raw, std.u32.MAX))
+        for at in start..end { places.push(at) }
+    }
+    places
+}
+
+/// What the country calls the party of an ideology.
+fn Telling.selected_party_name(telling: Telling, mut w: Work, country: u32, ideology: [u8]) -> str fails { content.Refused } {
+    telling.whole(mut w, .PoliticalParties)?
+    let rows = telling.texts.rows().political_parties
+    for at in telling.country_places(rows, country) {
+        if content.parser.same_word(rows[at].token, ideology) {
+            let tag = telling.tag(mut w, country)?
+            return telling.texts.party_name(mut w.x, rows[at], tag, false)?
+        }
+    }
+    fail refused("political parties lacks the party selected by ideology")
+}
+
+/// The character of a scope: himself, or whose commander's role it is.
+fn Telling.character(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+    let id: u32 = match scope {
+        .Character(own) => own
+        .Leader(reference) => {
+            let .Some(row) = telling.leader_row(mut w, reference)? else { return .None }
+            row.character_id
+        }
+        .CountryLeader { leader, .. } => {
+            let .Some(row) = telling.leader_row(mut w, leader)? else { return .None }
+            row.character_id
+        }
+        _ => return .None
+    }
+    telling.character_row(mut w, id)?
+}
+fn Telling.character_row(telling: Telling, mut w: Work, id: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .Characters)?
+    let rows = telling.texts.rows().characters
+    if script.triggers.at_number(rows, id) is .Some(at) { .Some(rows[at]) } else { .None }
+}
+fn Telling.leader_row(telling: Telling, mut w: Work, reference: u64) -> Option<view record.tables.domains.intelligence.UnitLeaderRow> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .UnitLeaders)?
+    let rows = telling.texts.rows().unit_leaders
+    if script.triggers.at_key(rows, uint.U128.from_u64(reference)) is .Some(at) { .Some(rows[at]) } else { .None }
+}
+/// The character that an operand names, by a scope or by his token among those of the country, also the retired. Without one: that of the scope.
+fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+    if operand is .Some(name) {
+        if telling.scoped_scope(mut w, name, scopes)? is .Some(selected) && telling.character(mut w, selected)? is .Some(own) { return .Some(own) }
+        if telling.roster_country(mut w, scopes)? is .Some(country) && telling.token_of(mut w, name)? is .Some(token) {
+            telling.whole(mut w, .Characters)?
+            let rows = telling.texts.rows()
+            telling.whole(mut w, .CountryCharacters)?
+            if telling.in_service(mut w, rows.country_characters, country, token)? is .Some(id) { return telling.character_row(mut w, id)? }
+            telling.whole(mut w, .CountryRetiredCharacters)?
+            if telling.in_service(mut w, rows.country_retired_characters, country, token)? is .Some(id) { return telling.character_row(mut w, id)? }
+        }
+    }
+    telling.character(mut w, scopes.this)?
+}
+/// Whose characters a name means.
+priv fn Telling.roster_country(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    if country_in(scopes.root) is .Some(slot) && slot > 0 { return .Some(slot) }
+    if scopes.root is .State(state) && state != script.triggers.NULL_STATE {
+        let .Some(held) = telling.texts.given.world.state_row(mut w.e.notes, state) else { fail refused("ROOT state is not recorded") }
+        if held.0.to_i32() > 0 { return .None }
+    }
+    country_in(scopes.this)
+}
+/// The first character on the country's list with the token.
+priv fn Telling.in_service(telling: Telling, mut w: Work, list: [record.tables.domains.intelligence.CountryCharacterRow], country: u32, token: u32) -> Option<u32> fails { content.Refused } {
+    let people = telling.texts.rows().characters
+    let first: Option<(u32, u32)> = .None
+    for row in list {
+        let .Some(owner) = telling.slot(mut w, row.country) else { fail refused("country links lacks character roster country ${row.country}") }
+        if owner != country { continue }
+        let .Some(id) = row.character else { continue }
+        let .Some(at) = script.triggers.at_number(people, id) else { fail refused("country characters references missing character $id") }
+        if people[at].name_token_id.to_u32() != token { continue }
+        if first is .Some(known) && known.0 <= row.ordinal { continue }
+        first = .Some((row.ordinal, id))
+    }
+    if first is .Some(own) { .Some(own.1) } else { .None }
+}
+fn Telling.character_name(telling: Telling, row: record.tables.domains.intelligence.CharacterRow) -> str fails { content.Refused } { telling.stored(row.name, "character ${row.id} name")? }
+/// By his number; 0 is nobody.
+fn Telling.character_label(telling: Telling, mut w: Work, id: u32) -> str fails { content.Refused } {
+    if id == 0 { return "" }
+    let row = telling.texts.given.world.character(mut w.e.notes, id) catch { why => fail told(why) }
+    if row is .Some(own) { telling.character_name(own)? } else { fail refused("Characters lacks scope target") }
+}
+
+/// The commander that a character is: with a row of his own, or known only by reference, as operatives are. The place of the row.
+@derive(Copy, Eq)
+enum Commander { Direct(u64), Referenced(u64) }
+fn Telling.commander(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<Commander> fails { content.Refused } {
+    let .Some(own) = telling.character(mut w, scope)? else { return .None }
+    telling.commander_of(mut w, own.id)?
+}
+fn Telling.commander_of(telling: Telling, mut w: Work, character: u32) -> Option<Commander> fails { content.Refused } {
+    telling.whole_people(.UnitLeaders)?
+    let found: Vec<u64> = []
+    telling.texts.given.world.commanders().each_of(character, { at =>
+        found.push(at)
+        found.len() < 2
+    })
+    if found.len() > 1 { fail refused("character $character has more than one unit leaders row, and a character holds one direct unit leader") }
+    if found.len() == 1 { return .Some(.Direct(found[0])) }
+    telling.whole_people(.CharacterOperatives)?
+    let rows = telling.texts.rows().character_operatives
+    if script.triggers.at_number(rows, character) is .Some(at) && rows[at].resolved { .Some(.Referenced(at)) } else { .None }
+}
+priv fn Telling.whole_people(telling: Telling, table: record.tables.Table) fails { content.Refused } {
+    if telling.texts.rows().state(table).refusal(table, telling.texts.given.world.hour()) is .Some(why) { fail refused("${table.words()} is not complete this hour: $why") }
+}
+/// 0 a general, 1 an admiral, 3 an operative.
+fn Telling.category(telling: Telling, who: Commander) -> i32 {
+    let rows = telling.texts.rows()
+    match who { .Direct(at) => rows.unit_leaders[at].category, .Referenced(at) => rows.character_operatives[at].category }
+}
+fn Telling.commander_name(telling: Telling, mut w: Work, who: Commander) -> str fails { content.Refused } {
+    let rows = telling.texts.rows()
+    let reference: u64 = match who {
+        .Direct(at) => return telling.leader_name(rows.unit_leaders[at])?
+        .Referenced(at) => at
+    }
+    let row = rows.character_operatives[reference]
+    if row.name is .Value(.Some(name)) { return telling.stored(name, "character ${row.character} referenced unit leader name")? }
+    if telling.leader_row(mut w, row.reference)? is .Some(own) { return telling.leader_name(own)? }
+    fail refused("character ${row.character} referenced unit leader name ${if row.name is .NotRecorded { "not recorded" } else { "capture unavailable" }}")
+}
+fn Telling.leader_name(telling: Telling, row: record.tables.domains.intelligence.UnitLeaderRow) -> str fails { content.Refused } { telling.stored(row.inherited_text_b, "unit leader ${row.id} name")? }
+/// The name under which an operative works.
+fn Telling.codename(telling: Telling, mut w: Work, who: Commander) -> str fails { content.Refused } {
+    let what = "operative codename"
+    let rows = telling.texts.rows()
+    let recorded: view record.rows.Recorded<Option<record.tables.base.NameOperands>> = match who { .Direct(at) => rows.unit_leaders[at].codename, .Referenced(at) => rows.character_operatives[at].codename }
+    let held = recorded.require(what) catch { why => fail from_rows(why) }
+    let .Some(name) = held else { fail refused("$what capture unavailable") }
+    if name.kind != 2 { fail refused("$what has naming kind ${name.kind}, expected 2") }
+    if !name.custom.is_empty() { return if name.programmatic != 0 { telling.stored(name.custom, what)? } else { utf8(name.custom, "$what custom name is not UTF-8")? } }
+    let group = utf8(name.group, "$what group is not UTF-8")?
+    w.need_bare(.RaidNameGroups, telling.lent.content.raid_name_groups)?.name(group, name.order, name.ordered != 0)?
+}
+
+/// A country with a state, in a scope without anything before it.
+fn Work.country_state_scope(mut w: Work, country: u32, state: u32) -> script.triggers.Scopes fails { content.Refused } {
+    let at = w.push_scope(script.triggers.EventScope.of(.CountryState { country, state }))
+    w.project(at)?
+}
+
+/// The text of a key as the country calls it, if it has a word of its own.
+fn Telling.tagged_key(telling: Telling, mut w: Work, country: u32, key: str) -> str fails { content.Refused } {
+    let tagged = "${telling.tag(mut w, country)?}_$key"
+    if telling.texts.localisation.defines(tagged) { tagged } else { key.clone() }
+}
+fn Telling.project_name(telling: Telling, mut w: Work, owner: u32, id: u32) -> str fails { content.Refused } {
+    let row = telling.texts.given.world.project(mut w.e.notes, owner, id) catch { why => fail told(why) }
+    let .Some(bytes) = telling.token(mut w, row.definition_id)? else { fail refused("lexical tokens lacks project definition") }
+    let token = utf8(bytes, "project definition is not UTF-8")?
+    let .Some(definition) = telling.project_called(token)? else { fail refused("special-project content lacks $token") }
+    if definition.refusal is .Some(why) { fail refused(why.clone()) }
+    let key = if definition.name is .Some(own) && !own.is_empty() { own.clone() } else { token }
+    let .Some(country) = telling.slot(mut w, owner) else { fail refused("country links lacks project owner") }
+    let shown = telling.tagged_key(mut w, country, key)?
+    let scopes = w.country_state_scope(country, 0)?
+    telling.localised(mut w, shown, [], scopes, true)?
+}
+/// A project's definition, whatever the case of the letters.
+fn Telling.project_called(telling: Telling, token: str) -> Option<view content.military.special_projects.Project> from { telling } fails { content.Refused } {
+    let all = telling.projects()?
+    if all.projects.contains(token) { return all.projects.get_view(token) }
+    let spelled: Option<str> = .None
+    all.projects.for_each { own, _ => if spelled is .None && std.text.eq_ignore_ascii_case(own, token) { spelled = .Some(own.clone()) } }
+    all.projects.get_view(spelled ?? "")
+}
+/// The special projects with their fields of research.
+fn Telling.project_catalog(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
+    let all = telling.texts.given.facts.projects
+    let .Some(catalog) = lent(all.value) else { fail unread(all.why) }
+    catalog
+}
+/// The same for a project's definition: all of them have to be certain.
+priv fn Telling.projects(telling: Telling) -> view content.military.special_projects.Catalog from { telling } fails { content.Refused } {
+    let catalog = telling.project_catalog()?
+    if catalog.unsettled is .Some(why) { fail refused(why.clone()) }
+    catalog
+}
+
+/// The name of an air wing or a division.
+fn Telling.unit_name(telling: Telling, mut w: Work, reference: u64) -> str fails { content.Refused } {
+    let hexadecimal = exe.build.hexadecimal(reference)
+    if telling.is_whole(mut w, .AirWings) {
+        let wings = telling.lent.operands.air_wings
+        if script.triggers.at_key(wings, uint.U128.from_u64(reference)) is .Some(at) {
+            if wings[at].name is .Value(held) {
+                let .Some(bytes) = held else { fail refused("air wings UNIT $hexadecimal stored name unavailable: guarded read or name arena refusal") }
+                return telling.stored(bytes, "air wing name")?
+            }
+            return telling.raid_wing(reference)?
+        }
+    }
+    let world = telling.texts.given.world
+    if world.rows.state(.Divisions).refusal(.Divisions, world.hour()) is .Some(why) {
+        if (try script.texts.units.raid_wing_name(world, reference)) is .Ok(bytes) { return telling.stored(bytes, "raid wing name")? }
+        fail refused(why.clone())
+    }
+    if script.triggers.at_key(world.rows.divisions, uint.U128.from_u64(reference)) is .None {
+        let bytes = script.texts.units.raid_wing_name(world, reference) catch { content.Refused { why } => fail refused("Divisions lacks UNIT $hexadecimal; $why") }
+        return telling.stored(bytes, "raid wing name")?
+    }
+    telling.whole(mut w, .DivisionStatus)?
+    let rows = telling.lent.operands.division_status
+    let .Some(at) = script.triggers.at_key(rows, uint.U128.from_u64(reference)) else { fail refused("UNIT $hexadecimal name: cached army name is not recorded") }
+    let row = rows[at]
+    let lists: Option<view content.texts.division_names.Database> = .None
+    if needs_name_lists(row) {
+        telling.proven_whole(mut w, "division name groups")?
+        lists = .Some(w.need(.DivisionNames, telling.lent.content.division_names)?)
+    }
+    script.texts.units.army_name(row.division, row.name, row.naming, script.texts.variants.Words { localisation: telling.texts.localisation, recorded: telling.texts.content.recorded_language }, lists)?
+}
+priv fn Telling.raid_wing(telling: Telling, reference: u64) -> str fails { content.Refused } { telling.stored(script.texts.units.raid_wing_name(telling.texts.given.world, reference)?, "raid wing name")? }
+/// Older recordings say only which name of which list it is.
+priv fn needs_name_lists(row: record.tables.domains.land.DivisionStatusRow) -> bool {
+    if !(row.name is .NotRecorded) { return false }
+    if row.naming is .Value(.Some(own)) { own.kind == 0 && (own.custom.is_empty() || own.programmatic != 0 && !own.group.is_empty()) } else { false }
+}

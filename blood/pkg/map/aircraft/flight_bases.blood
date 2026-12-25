@@ -1,0 +1,252 @@
+/// Where wings start from, whose supplies they use, and who takes part in the war in the air: read for one base, one wing or one country at a
+/// time out of the hour's columns (Rust: `CarrierSources`, `AirRegistrySources`, `MissionCountrySources`, `RelationRows`).
+namespace map.aircraft
+
+/// All that `Flights.read` asks besides the models of the planes (`map.units.PLANE_CHOICE_READS`). The layer names these.
+pub const FLIGHT_READS: [record.derive.Reads; 41] = [
+    record.derive.Reads { table: .AirWings, columns: "owner air_base base_override country_override planes mission_mask mission_region mission_active eligibility_veto eligibility_counter eligibility_limit attached_orders_group pool_ordinal strategic_bombing_raw" }
+    record.derive.Reads { table: .AirMissionInputs, columns: "coverage_raw reassignment_penalty_raw last_target_province reached_count reached_provinces definition_map_flags cas_ratio_raw" }
+    record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }
+    record.derive.Reads { table: .AirReferenceWitnesses, columns: "base_kind state province host host_owner host_without_task_force" }
+    record.derive.Reads { table: .AirBases, columns: "state province host kind" }
+    record.derive.Reads { table: .AirSortieBaseCountries, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
+    record.derive.Reads { table: .AirSortieSpecialBases, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .AirCountryRelations, columns: "other" }
+    record.derive.Reads { table: .VolunteerHosts, columns: "host" }
+    record.derive.Reads { table: .AirNavalPatrolCombats, columns: "province region" }
+    record.derive.Reads { table: .AirNavalPatrolHistories, columns: "enemy_ships_sunk_raw our_fighters_lost_raw scenario_channels window" }
+    record.derive.Reads { table: .WingEquipment, columns: "variant amount_raw" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .TaskForces, columns: "province roster_owner logical_owner combat_references" }
+    record.derive.Reads { table: .TaskForceMapMotion, columns: "combat_role target path alternate_path" }
+    // What `map.reads.air.Targets` looks at besides.
+    record.derive.Reads { table: .Provinces, columns: "state controller" }
+    record.derive.Reads { table: .States, columns: "controller" }
+    record.derive.Reads { table: .NavalBases, columns: "" }
+    record.derive.Reads { table: .ProvinceUnitOrder, columns: "mixed naval" }
+    record.derive.Reads { table: .Divisions, columns: "orders_group province logical_owner" }
+    record.derive.Reads { table: .DivisionMovement, columns: "naval_transfer combat_count" }
+    record.derive.Reads { table: .LandCombats, columns: "province attackers defenders" }
+    record.derive.Reads { table: .LandCombatSides, columns: "attacker_primary defender_primary" }
+    record.derive.Reads { table: .NavalCombats, columns: "province" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "province sides" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "member_source group_index state detection_state" }
+    record.derive.Reads { table: .StateBuildings, columns: "level active" }
+    record.derive.Reads { table: .ProvinceBuildings, columns: "level active" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .NavalRegionalMines, columns: "amount" }
+    // Those of the ties between countries (`map.reads.Viewer`).
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .Factions, columns: "" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .LocalPlayer, columns: "country observer_country" }
+]
+
+priv const WITNESS_PROVINCE: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "province")
+priv const WITNESS_OWNER: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "host_owner")
+priv const WITNESS_LACKS: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "host_without_task_force")
+priv const BASE_PROVINCE: map.hour.NumberColumn = map.hour.number(.AirBases, "province")
+priv const VOLUNTEER_HOST: map.hour.NumberColumn = map.hour.number(.VolunteerHosts, "host")
+priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const PROVINCE_HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const FORCE_ROSTER: map.hour.NumberColumn = map.hour.number(.TaskForces, "roster_owner")
+priv const MOTION_ROLE: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "combat_role")
+priv const MOTION_TARGET: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "target")
+priv const MOTION_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "path")
+priv const MOTION_OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "alternate_path")
+priv const RELATION_OTHER: map.hour.NumberColumn = map.hour.number(.AirCountryRelations, "other")
+
+/// A table with all its rows, or none where the hour does not have them all. Fails for a table that the layer did not name.
+fn whole_or_none(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } { if hour.seen(table)? == .Complete { .Some(hour.whole(table)?) } else { .None } }
+fn small(number: Option<i64>) -> Option<u32> { if number is .Some(own) { .Some(own.to_u32()) } else { .None } }
+
+/// A base as flights ask for it.
+@derive(Copy, Eq)
+struct FlightBase { id: u64, state: Option<u32>, province: Option<u32>, host: u64, kind: i32, owner: Option<u32>, lacks_force: bool }
+/// None for a base that nothing in the hour points at.
+fn BaseBook.flight_base(book: BaseBook, base: u64) -> Option<FlightBase> fails { map.hour.Withheld } {
+    let .Some(row) = book.witnesses.find(by_id(base)) else { return .None }
+    let out = FlightBase { id: base, state: .None, province: .None, host: 0, kind: 0, owner: small(book.witnesses.numbers(WITNESS_OWNER)?.value(row)), lacks_force: (book.witnesses.numbers(WITNESS_LACKS)?.value(row) ?? 0) != 0 }
+    if book.witnesses.numbers(WITNESS_KIND)?.value(row) is .Some(kind) {
+        out.kind = kind.to_i32()
+        out.state = small(book.witnesses.numbers(WITNESS_STATE)?.value(row))
+        out.province = small(book.witnesses.numbers(WITNESS_PROVINCE)?.value(row))
+        out.host = (book.witnesses.numbers(WITNESS_HOST)?.value(row) ?? 0).to_u64()
+        return .Some(out)
+    }
+    // It names the base only; the table of bases has the rest. `BaseBook.check` refused the hour where that lacks it.
+    let bases = book.hour.whole(.AirBases)?
+    let .Some(listed) = bases.find(by_id(base)) else { fail withheld("handle-only air base witness has no AirBases row") }
+    out.kind = (bases.numbers(BASE_KIND)?.value(listed) ?? 0).to_i32()
+    out.state = small(bases.numbers(BASE_STATE)?.value(listed))
+    out.province = small(bases.numbers(BASE_PROVINCE)?.value(listed))
+    out.host = (bases.numbers(BASE_HOST)?.value(listed) ?? 0).to_u64()
+    .Some(out)
+}
+/// As the rules of sorties want it.
+fn FlightBase.row(base: FlightBase) -> record.tables.domains.air.AirBaseRow { record.tables.domains.air.AirBaseRow { id: base.id, state: base.state, province: base.province, host: base.host, capacity: 0, kind: base.kind, carrier: .NotRecorded } }
+
+/// The tables that tell where a carrier is, as far as each is whole.
+struct FleetTables { ships: Option<map.hour.TableAt>, forces: Option<map.hour.TableAt>, motions: Option<map.hour.TableAt>, provinces: Option<map.hour.TableAt> }
+fn FleetTables.of(hour: map.hour.Hour) -> FleetTables from { hour } fails { map.hour.Withheld } {
+    FleetTables { ships: whole_or_none(hour, .Ships)?, forces: whole_or_none(hour, .TaskForces)?, motions: whole_or_none(hour, .TaskForceMapMotion)?, provinces: whole_or_none(hour, .Provinces)? }
+}
+
+/// The row of the task force that has a carrier, or why there is none.
+priv fn FleetTables.force_of(tables: FleetTables, base: FlightBase) -> Result<u64, str> fails { map.hour.Withheld } {
+    if base.host == 0 { return .Err("the stateless base has no host") }
+    let .Some(ships) = tables.ships else { return .Err("the ship census is incomplete") }
+    let .Some(ship) = ships.find(by_id(base.host)) else { return .Err("the carrier is outside the recorded ship roster") }
+    let .Some(forces) = tables.forces else { return .Err("the task-force census is incomplete") }
+    let .Some(force) = forces.find(by_id((ships.numbers(SHIP_FORCE)?.value(ship) ?? 0).to_u64())) else { return .Err("the carrier's task force is outside the recorded roster") }
+    .Ok(force)
+}
+/// The province of a base on a ship.
+fn FleetTables.province_of(tables: FleetTables, base: FlightBase) -> Result<u32, str> fails { map.hour.Withheld } {
+    if base.lacks_force { return .Err("the carrier has no task force") }
+    let found = tables.force_of(base)?
+    let .Ok(force) = found else { return .Err(if found is .Err(why) { why.clone() } else { "" }) }
+    let .Some(forces) = tables.forces else { return .Err("the task-force census is incomplete") }
+    let province = (forces.numbers(FORCE_PROVINCE)?.value(force) ?? 0).to_u32()
+    if province == 0 { .Err("the carrier's task force has no province") } else { .Ok(province) }
+}
+
+/// Room in which the way of a carrier is worked out.
+struct CarrierRoom { bytes: Vec<u8> = [], path: Vec<u32> = [], other_path: Vec<u32> = [], way: map.reads.routes.WayRoom }
+
+priv fn read_steps(cells: map.hour.Bytes, row: u64, mut bytes: Vec<u8>, mut out: Vec<u32>) {
+    out.clear()
+    if cells.value(row, mut bytes) is .Some(own) { for at in 0..own.len() / 4 { out.push(std.bytes.load_u32_le(own, 4 * at)) } }
+}
+
+/// Where the planes of a carrier start: where its task force is drawn (Rust: `TaskForceMotions::settled_origin`).
+fn FleetTables.start_of(tables: FleetTables, base: FlightBase, basis: map.world.Basis, place: (u32, u32) -> Option<[f32; 3]>, mut room: CarrierRoom) -> Result<[f32; 3], str> needs { sys.maths.C } fails { map.hour.Withheld } {
+    if base.lacks_force { return .Err("the carrier has no task force") }
+    let found = tables.force_of(base)?
+    let .Ok(force) = found else { return .Err(if found is .Err(why) { why.clone() } else { "" }) }
+    let .Some(forces) = tables.forces else { return .Err("the task-force census is incomplete") }
+    let .Some(owner) = base.owner else { return .Err("the carrier registry host does not resolve") }
+    if owner != (forces.numbers(FORCE_ROSTER)?.value(force) ?? 0).to_u32() { return .Err("the carrier's registry and fleet owners disagree") }
+    let .Some(motions) = tables.motions else { return .Err("task-force motion census incomplete") }
+    let .Some(row) = motions.find(forces.key(force)) else { return .Err("task-force motion row absent") }
+    read_steps(motions.bytes(MOTION_PATH)?, row, mut room.bytes, mut room.path)
+    read_steps(motions.bytes(MOTION_OTHER_PATH)?, row, mut room.bytes, mut room.other_path)
+    let role = (motions.numbers(MOTION_ROLE)?.value(row) ?? 0).to_u8()
+    let target = (motions.numbers(MOTION_TARGET)?.value(row) ?? 0).to_u32()
+    let route = map.reads.routes.UnitRoute {
+        class: .TaskForce, combat_role: role, combat_count: if role != 0 { 1 } else { 0 }, combat_province: 0, target, naval_transfer: false
+        path_total: room.path.len().to_u32(), path: room.path, alternate_total: room.other_path.len().to_u32(), alternate_path: room.other_path
+    }
+    let read = try basis.movement()
+    let world: Option<map.reads.routes.RouteWorld> = if read is .Ok(own) { .Some(map.reads.routes.RouteWorld { ways: own.map, heights: basis.heights(), width: basis.size().x() }) } else { .None }
+    let province = (forces.numbers(FORCE_PROVINCE)?.value(force) ?? 0).to_u32()
+    let placed = map.reads.routes.place_task_force(province, route, world, { id => is_land(basis, world, id) }, place, { _, _ => 1.0f32 }, mut room.way)
+    let .Some(own) = placed else { return .Err(map.reads.routes.NO_FORCE_PLACE.clone()) }
+    if own.lost is .Some(lost) { return .Err(lost.reason()) }
+    .Ok(own.position.at())
+}
+priv fn is_land(basis: map.world.Basis, world: Option<map.reads.routes.RouteWorld>, province: u32) -> bool {
+    if world is .Some(own) && own.ways.terrain(province) is .Some(ground) { return ground.flags & 1 != 0 }
+    if basis.provinces.definitions.get_view(province) is .Some(known) { known.kind == .Land } else { false }
+}
+
+/// Who hosts whose volunteers, as pairs of slots, rising. None when that is not known for every country.
+fn read_hosts(hour: map.hour.Hour, viewer: map.reads.Viewer, mut out: Vec<(u32, u32)>) -> bool fails { map.hour.Withheld } {
+    out.clear()
+    let .Some(table) = whole_or_none(hour, .VolunteerHosts)? else { return false }
+    let hosts = table.numbers(VOLUNTEER_HOST)?
+    for row in 0..table.count {
+        if !table.holds(row) { continue }
+        let .Some(country) = slot_or_zero(viewer, (table.key(row).low >> 32).to_u32()) else { return false }
+        if slot_or_zero(viewer, (hosts.value(row) ?? 0).to_u32()) is .Some(host) { out.push((country, host)) }
+    }
+    out.sort()
+    true
+}
+fn slot_or_zero(viewer: map.reads.Viewer, number: u32) -> Option<u32> { if number == 0 { .Some(0) } else { viewer.slot(number) } }
+
+/// The slot of the country whose supplies a wing uses: that of a host of its volunteers when it stands on one of its bases. None when nobody
+/// can tell. `hosts` are the pairs of `read_hosts`, `bases` the wing's base and the one that it goes to.
+fn mission_slot(viewer: map.reads.Viewer, tables: FleetTables, hosts: [(u32, u32)], owner: u32, bases: [Option<FlightBase>; 2]) -> Option<u32> fails { map.hour.Withheld } {
+    let own = slot_or_zero(viewer, owner)?
+    let first = hosts.partition_point({ pair => pair.0 < own })
+    if first == hosts.len() || hosts[first].0 != own { return .Some(own) }
+    for known in bases {
+        let .Some(base) = known else { continue }
+        let raw = holder_of(tables, base)?
+        let .Some(number) = raw else { return .None }
+        let .Some(controller) = slot_or_zero(viewer, number) else { return .None }
+        if hosts.contains((own, controller)) { return .Some(if number.to_i32() > 0 { controller } else { own }) }
+    }
+    .Some(own)
+}
+/// The number of the country that holds a base.
+priv fn holder_of(tables: FleetTables, base: FlightBase) -> Option<u32> fails { map.hour.Withheld } {
+    let .Some(state) = base.state else { return if base.host == 0 { .Some(0) } else if base.lacks_force { .None } else { .Some(base.owner ?? 0) } }
+    let (.Some(provinces), .Some(province)) = (tables.provinces, base.province) else { return .None }
+    let .Some(row) = provinces.find(by_id(province.to_u64())) else { return .None }
+    if (provinces.numbers(PROVINCE_STATE)?.value(row) ?? 0).to_u32() != state { return .None }
+    small(provinces.numbers(PROVINCE_HOLDER)?.value(row) ?? 0)
+}
+
+/// Whom the planes of countries stand with and against.
+@derive(Copy)
+priv struct AirRelations { table: view map.hour.TableAt, rows: map.hour.RunRows, other: map.hour.Numbers, links: view record.derive.Links }
+priv const NOT_IN_ORDER: str = "air relation positions are not contiguous or name an unlinked country"
+/// Hands the relations of a slot to `take`: which kind, and the number of the other country.
+priv fn AirRelations.each(relations: AirRelations, slot: u32, only_donors: bool) -> Result<map.reads.air.CountryRelations, record.Invalid> {
+    let out = map.reads.air.CountryRelations { donors: [], allies: [], enemies: [] }
+    let place = map.reads.first_place(relations.rows, record.file.Key { high: slot.to_u64() >> 30, low: slot.to_u64() << 34 })
+    while place < relations.rows.len() {
+        let row = relations.rows.by_key(place)
+        let key = relations.rows.key(row)
+        if (key.high << 30 | key.low >> 34).to_u32() != slot { break }
+        place += 1
+        if !relations.table.holds(row) { continue }
+        let kind = (key.low >> 32 & 3).to_u8()
+        if only_donors && kind != record.tables.domains.air.AirCountryRelationRow.DONOR { break }
+        let other = (relations.other.value(row) ?? 0).to_u32()
+        let count = if kind == record.tables.domains.air.AirCountryRelationRow.DONOR { out.donors.len() } else if kind == record.tables.domains.air.AirCountryRelationRow.ALLY { out.allies.len() } else if kind == record.tables.domains.air.AirCountryRelationRow.ENEMY { out.enemies.len() } else { return .Err(record.Invalid { why: "air relation has an invalid kind" }) }
+        if key.low.to_u32().to_u64() != count || relations.links.slot(other) is .None { return .Err(record.Invalid { why: NOT_IN_ORDER }) }
+        if kind == record.tables.domains.air.AirCountryRelationRow.DONOR { out.donors.push(other) } else if kind == record.tables.domains.air.AirCountryRelationRow.ALLY { out.allies.push(other) } else { out.enemies.push(other) }
+    }
+    .Ok(out)
+}
+
+/// The countries whose wings are looked at, ours first: the slot of each, where its number stands for one, and its side. Kept as long as nothing
+/// changes that it is read from.
+struct Participants { since: map.units.Since, ours: u32, list: Vec<(Option<u32>, u8)>, is_known: bool }
+fn Participants.new() -> Participants { Participants { since: map.units.Since.never(), ours: 0, list: [], is_known: false } }
+fn Participants.follow(mut own: Participants, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let since = map.units.since_of(hour, [(.AirCountryRelations, [RELATION_OTHER.column]), (.VolunteerHosts, [VOLUNTEER_HOST.column]), (.CountryLinks, [map.units.LINK_SLOT.column])])
+    if since.is_known && own.since == since && own.ours == viewer.ours { return }
+    own.since = map.units.Since.never()
+    own.ours = viewer.ours
+    own.is_known = false
+    own.list.clear()
+    own.list.push((.Some(viewer.ours), 0))
+    let (relations, volunteers) = (whole_or_none(hour, .AirCountryRelations)?, whole_or_none(hour, .VolunteerHosts)?)
+    let (.Some(table), .Some(hosting)) = (relations, volunteers) else { return }
+    let hosted: Vec<(u32, u32)> = []
+    let hosts = hosting.numbers(VOLUNTEER_HOST)?
+    for row in 0..hosting.count {
+        let key = hosting.key(row).low
+        if hosting.holds(row) && viewer.slot((key >> 32).to_u32()) == .Some(viewer.ours) { hosted.push((key.to_u32(), (hosts.value(row) ?? 0).to_u32())) }
+    }
+    hosted.sort()
+    let numbers = [pair.1 for pair in hosted]
+    let .Some(rows) = table.rows() else { return }
+    let asked = AirRelations { table, rows, other: table.numbers(RELATION_OTHER)?, links: viewer.links }
+    let told = map.reads.air.ordered_participants(viewer.ours, numbers, viewer.links, { slot => asked.each(slot, false) }, { slot => match move asked.each(slot, true) { .Ok(found) => .Ok(found.donors.clone()), .Err(refused) => .Err(refused) } }) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    for number in told.ours { own.list.push((viewer.slot(number), 0)) }
+    for number in told.theirs { own.list.push((viewer.slot(number), 1)) }
+    own.is_known = true
+    own.since = since
+}

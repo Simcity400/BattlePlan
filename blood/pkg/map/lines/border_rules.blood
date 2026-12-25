@@ -1,0 +1,81 @@
+/// What the game's files say of the border between two provinces, whoever holds them.
+namespace map.lines
+
+struct BorderRules {
+    /// By province whether it is water, and whether the files declare it as land.
+    water: Vec<bool>
+    dry: Vec<bool>
+    /// By province whether it is land that touches no other land. No border is drawn around such an island.
+    alone: Vec<bool>
+    /// By province its strategic region.
+    area: Vec<u32>
+    /// By province whether it lies in an impassable state.
+    impassable: Vec<bool>
+    /// By pair, the smaller number first, the kind of the last crossing that the files give it.
+    crossings: Map<(u32, u32), u8>
+}
+
+@inline
+fn is_marked(marks: [bool], province: u32) -> bool { province.to_u64() < marks.len() && marks[province.to_u64()] }
+
+fn in_order_of_number(a: u32, b: u32) -> (u32, u32) { if a <= b { (a, b) } else { (b, a) } }
+
+fn BorderRules.of(land: content.map.MapData, states: std.BTreeMap<u32, content.map.states.StateDefinition>, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>, adjacencies: [content.map.adjacencies.Adjacency]) -> BorderRules {
+    let largest: u32 = 0
+    for id in land.province_ids { largest = std.num.max(largest, id) }
+    land.definitions.for_each { id, _ => largest = std.num.max(largest, id) }
+    let count = largest.to_u64() + 1
+    let rules = BorderRules { water: Vec.filled(count, false), dry: Vec.filled(count, false), alone: [], area: Vec.filled(count, 0u32), impassable: Vec.filled(count, false), crossings: Map.new() }
+    land.definitions.for_each { id, own =>
+        rules.water[id.to_u64()] = own.kind != .Land
+        rules.dry[id.to_u64()] = own.kind == .Land
+    }
+    regions.for_each { _, own => for province in own.provinces { if province.to_u64() < count { rules.area[province.to_u64()] = own.id } } }
+    states.for_each { _, own => if own.impassable { for province in own.provinces { if province.to_u64() < count { rules.impassable[province.to_u64()] = true } } } }
+    for own in adjacencies { let _ = rules.crossings.insert(in_order_of_number(own.r#from, own.to), own.kind) }
+    rules.alone = lone_land(land, rules.dry)
+    rules
+}
+
+/// Land without a border to other land. At a corner where four provinces meet, the one to the east and the one to the south count as
+/// neighbours too.
+priv fn lone_land(land: content.map.MapData, dry: Vec<bool>) -> Vec<bool> {
+    let alone = dry.clone()
+    if !alone.is_empty() { alone[0] = false }
+    let (width, height) = (land.width.to_u64(), land.height.to_u64())
+    let ids: [u32] = land.province_ids
+    for y in 0..height {
+        for x in 0..width {
+            let a = ids[y * width + x]
+            let next = if x + 1 == width { 0u64 } else { x + 1 }
+            let right = ids[y * width + next]
+            let has_below = y + 1 < height
+            let below = if has_below { ids[(y + 1) * width + x] } else { a }
+            if a == right && a == below { continue }
+            meet(dry, mut alone, a, right)
+            if !has_below { continue }
+            meet(dry, mut alone, a, below)
+            let diagonal = ids[(y + 1) * width + next]
+            if a != 0 && right != 0 && below != 0 && diagonal != 0 && a != right && a != below && a != diagonal && right != below && right != diagonal && below != diagonal { meet(dry, mut alone, right, below) }
+        }
+    }
+    alone
+}
+
+priv fn meet(dry: Vec<bool>, mut alone: Vec<bool>, a: u32, b: u32) {
+    if a == b || a == 0 || b == 0 || !is_marked(dry, a) || !is_marked(dry, b) { return }
+    alone[a.to_u64()] = false
+    alone[b.to_u64()] = false
+}
+
+/// How the border between two provinces is drawn before an hour says more, or none where it only shows when it is outlined: along
+/// coasts and around land that stands alone.
+fn BorderRules.class_of(rules: BorderRules, a: u32, b: u32) -> Option<BorderClass> {
+    let is_wet = is_marked(rules.water, a)
+    if a == b || is_marked(rules.alone, a) || is_marked(rules.alone, b) || is_wet != is_marked(rules.water, b) { return .None }
+    if is_wet { return .Some(if rules.area_of(a) != rules.area_of(b) { .SeaRegion } else { .Sea }) }
+    let is_closed = is_marked(rules.impassable, a) != is_marked(rules.impassable, b) || rules.crossings.lookup(in_order_of_number(a, b)) == .Some(content.map.adjacencies.IMPASSABLE)
+    .Some(if is_closed { .Impassable } else { .Province })
+}
+
+priv fn BorderRules.area_of(rules: BorderRules, province: u32) -> u32 { if province.to_u64() < rules.area.len() { rules.area[province.to_u64()] } else { 0 } }

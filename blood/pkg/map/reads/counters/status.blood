@@ -45,7 +45,8 @@ pub fn Mean.value(mean: Mean) -> Option<i64> { if mean.count == 0 { .None } else
 pub fn Mean.fill(mean: Mean) -> f32 { if mean.value() is .Some(own) { bar_fill(own) } else { 0.0 } }
 
 pub fn bar_fill(mean: i64) -> f32 { mean.to_f32() / 100_000.0f32 }
-priv fn bar_step(fill: f32, length: f32) -> i64 {
+/// Up to which pair of pixels a bar is filled, for a bar that is drawn pair by pair: below 0 for none.
+pub fn bar_step(fill: f32, length: f32) -> i64 {
     let t = length * fill * 0.5f32
     let up: f32 = if 0.0f32 <= t { 1.0 } else { 0.0 }
     ((up + t * 100_000.0f32) - 0.5f32).to_i64() / WHOLE

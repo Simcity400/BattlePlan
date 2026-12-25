@@ -1,0 +1,184 @@
+/// The pins of our faction's theatres (faction_pings.rs), kept from picture to picture.
+namespace map.counters.base
+
+/// A pin under the pointer.
+@derive(Copy)
+pub struct PinHover { pub rect: [f32; 4], pub theatre: map.layers.counters.TheatreKey, pub layer: u64 }
+
+/// A pin that lies before the camera. `pin` is its place among the hour's pins, `area` the region that its theatre goes by.
+@derive(Copy)
+struct PlacedPin { pin: u32, area: u32, theatre: map.layers.counters.TheatreKey, at: [f32; 3], screen: [f32; 2], depth: f32 }
+
+/// A window whose pin shows the same as before is only moved. There are about ten pins. Aim: 5 microseconds of one thread where only the camera
+/// moved, no memory after the first pictures.
+pub struct PinWindows {
+    pool: map.gui.sprites.PoolView<u32>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// In the order of drawing: farther ones first.
+    placed: Vec<PlacedPin>
+    /// The texts are laid out in a room of their own, because the windows lie in the other one meanwhile.
+    text_walk: map.gui.files.Walk
+    notes: std.BTreeMap<str, u64>
+    /// How many are drawn.
+    pub count: u64
+    /// Where the drawn ones lie, those drawn last behind the others. Empty without `Picture.wants_hits`.
+    pub hovers: Vec<PinHover>
+}
+pub fn PinWindows.new() -> PinWindows { PinWindows { pool: map.gui.sprites.PoolView.new(), owners: [], placed: [], text_walk: map.gui.files.Walk.new(), notes: std.BTreeMap.new(), count: 0, hovers: [] } }
+
+priv const PIN_PRIORITY: i8 = 0
+/// The place of the pins' layer in `Made.versions`.
+priv const PIN_VERSION: u64 = 2
+
+pub fn PinWindows.clear(mut windows: PinWindows) {
+    windows.pool.clear()
+    windows.begin()
+}
+/// Forgets what the last picture showed, but not its windows.
+fn PinWindows.begin(mut windows: PinWindows) {
+    windows.owners.clear()
+    windows.placed.clear()
+    windows.hovers.clear()
+    windows.count = 0
+    if !windows.notes.is_empty() { windows.notes = std.BTreeMap.new() }
+}
+
+/// Takes `made.pins`, and `made.countries` for flags in texts.
+pub fn PinWindows.present(mut windows: PinWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    windows.begin()
+    if made.pins is .Some(pins) { windows.place(now, pins, made.versions[PIN_VERSION]) }
+    // Without a pin now and before there are no windows to put away.
+    if windows.owners.is_empty() && windows.pool.window() is .None { return }
+    windows.write(now, made, mut walk)
+    windows.paint(now, mut batch)
+}
+
+/// Finds out where the pins lie. One whose first region the camera does not see gets no window, but it keeps its number among the others.
+priv fn PinWindows.place(mut windows: PinWindows, now: map.counters.naval.Picture, pins: map.layers.counters.Pins, version: u64) {
+    let read = try now.world.counters()
+    let .Ok(still) = read else { return }
+    let extent = map.gui.files.gui_viewport(now.viewport, now.ui_scale)
+    for at in 0..pins.pins.len() {
+        let pin = pins.pins[at]
+        let .Some(shown) = now.camera.project_map_icon_with(now.matrix, pin.at, extent) else { continue }
+        windows.placed.push(PlacedPin { pin: at.to_u32(), area: pin.first_region, theatre: pin.theatre, at: pin.at, screen: shown.position, depth: shown.depth })
+    }
+    windows.placed.sort_by { a, b => game.number.total_cmp_f32(b.depth, a.depth).then(a.pin.cmp(b.pin)) }
+    for own in windows.placed {
+        if sees_any(now, still.region_provinces(own.area)) { windows.owners.push(map.gui.sprites.Owner { id: own.area, screen: own.screen, version: .Some(version) }) }
+    }
+}
+/// Whether the camera sees some of one of the provinces.
+priv fn sees_any(now: map.counters.naval.Picture, provinces: [u32]) -> bool {
+    let basis = now.world.basis()
+    for province in provinces { if basis.box_of(province) is .Some(sides) && now.admission.admits(sides) { return true } }
+    false
+}
+
+/// Fills the windows of pins that show something else than before, and lays them out.
+priv fn PinWindows.write(mut windows: PinWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let basis = now.world.basis()
+    let given = map.gui.files.Given.of(basis.interface, basis.texts, now.art)
+    let viewport = map.gui.files.gui_viewport(now.viewport, now.ui_scale)
+    // Taken out meanwhile: the closure changes it while the windows are changed.
+    let texts = std.mem.replace(mut windows.text_walk, map.gui.files.Walk.new())
+    let placed: view Vec<PlacedPin> = windows.placed
+    windows.pool.present(
+        map.gui.sprites.Presenting { given, viewport, time: .Some(now.time), stamp: now.art.art.version, flag_stamp: if made.countries is .Some(countries) { .Some(countries.flag_stamp) } else { .None } }
+        map.gui.sprites.Plan { name: map.gui.files.FACTION_PING_WINDOW, kind: .Ping, alignment: 0x12 }
+        windows.owners
+        { owner, _, mut instance, window =>
+            let .Some(place) = std.slice.find_index(placed, { own => own.area == owner }) else { return Option<str>.None }
+            let .Some(pins) = made.pins else { return Option<str>.None }
+            let pin = pins.pins[placed[place].pin.to_u64()]
+            let written = try write_pin(mut instance, window, given, "${pin.country_count}", pins.emblem_of(pin), mut texts)
+            if written is .Err(refused) { return .Some(refused.why.clone()) }
+            .None
+        }
+        mut walk
+        mut windows.notes
+    )
+    windows.text_walk = move texts
+}
+priv fn write_pin(mut instance: map.gui.files.Instance, window: map.gui.files.Window, given: map.gui.files.Given<map.gui.sprites.WindowArt>, count: str, emblem: [u8], mut texts: map.gui.files.Walk) fails { content.Refused } {
+    let .Some(number) = window.find_within(window.root(), .TextBox, "count") else { fail content.Refused { why: "no text box named count" } }
+    let .Some(icon) = window.find_within(window.root(), .Icon, "faction_icon") else { fail content.Refused { why: "no icon named faction_icon" } }
+    instance.set_text(given, window, number, count, mut texts)
+    if !map.gui.files.sprite_resolves(given, emblem) { fail content.Refused { why: "faction emblem ${std.text.from_utf8_lossy(emblem)} cannot replace ${window.element(icon).path}" } }
+    instance.set_sprite(given, window, icon, emblem, .Icon)
+}
+
+/// A pin of which nobody knows where the pointer hits it is not drawn, as in the app.
+priv fn PinWindows.paint(mut windows: PinWindows, now: map.counters.naval.Picture, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    for ordinal in 0..windows.placed.len() {
+        let own = windows.placed[ordinal]
+        let .Some(at) = windows.pool.drawn.find_index({ drawn => drawn.owner == own.area }) else { continue }
+        let drawn = windows.pool.drawn[at]
+        let told = try windows.hover_of(drawn, now.art)
+        let .Ok(hover) = told else {
+            if told is .Err(refused) { map.gui.sprites.count_note(mut windows.notes, "${map.gui.files.FACTION_PING_WINDOW} hover: ${refused.why}", 1) }
+            continue
+        }
+        let layer = map.gui.sprites.layer(PIN_PRIORITY, ordinal.to_u32(), 0)
+        batch.at_layer(layer)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: own.at, cutoff: std.f32.INFINITY, family: .Pins }))
+        let painted = try windows.pool.paint(drawn, now.art.art, mut batch)
+        if painted is .Err(lacking) {
+            map.gui.sprites.count_lacking(mut windows.notes, map.gui.files.FACTION_PING_WINDOW, now.world.basis().interface, lacking)
+            continue
+        }
+        windows.count += 1
+        if now.wants_hits && hover is .Some(rect) { windows.hovers.push(PinHover { rect, theatre: own.theatre, layer }) }
+    }
+    batch.at_anchor(.None)
+}
+
+/// Where the pointer is on a pin: its button. None where the files keep the pointer off it. Fails where nobody can tell.
+priv fn PinWindows.hover_of(windows: PinWindows, drawn: map.gui.sprites.Drawn<u32>, art: map.gui.sprites.WindowArt) -> Option<[f32; 4]> fails { content.Refused } {
+    let (.Some(window), .Some(instance)) = (windows.pool.window(), windows.pool.instance(drawn.slot)) else { return .None }
+    let .Some(layout) = instance.layout() else { return .None }
+    let .Some(spot) = window.find_within(window.root(), .Button, "button") else { fail content.Refused { why: "no button named button" } }
+    let element: view map.gui.files.Element = window.element(spot)
+    let .Some(button) = element.button() else { return .None }
+    if element.hide || button.always_transparent || !button.enabled { return .None }
+    let place = std.slice.find_index(layout.parts, { own => own.path.window == window.number && window.elements[own.path.at.to_u64()].known == element.known })
+    let .Some(at) = place else { return .None }
+    let part = layout.parts[at]
+    let .Sprite { sprite, geometry, .. } = part.kind else { fail content.Refused { why: "button hover needs a native sprite frame" } }
+    if geometry.rotation != 0.0f32 { fail content.Refused { why: "button rotated hover placement unavailable" } }
+    let .Some(info) = art.art.sprite(sprite) else { fail content.Refused { why: "button hover sprite unavailable" } }
+    match info.hit {
+        .Through => return .None
+        .Alpha => fail content.Refused { why: "button hover needs native texture alpha" }
+        .Frame => {}
+    }
+    let .Some(own) = layout.rect(part) else { return .None }
+    hover_within(own, part.clip, drawn.origin)
+}
+/// A rectangle of a window on the screen, as far as its clip leaves it.
+fn hover_within(own: [f32; 4], clip: Option<[i32; 4]>, origin: [i32; 2]) -> Option<[f32; 4]> {
+    let rect = own
+    rect[0] += origin[0].to_f32()
+    rect[1] += origin[1].to_f32()
+    if clip is .Some(sides) {
+        let right = (rect[0] + rect[2]).min((origin[0] + sides[2]).to_f32())
+        let bottom = (rect[1] + rect[3]).min((origin[1] + sides[3]).to_f32())
+        rect[0] = rect[0].max((origin[0] + sides[0]).to_f32())
+        rect[1] = rect[1].max((origin[1] + sides[1]).to_f32())
+        rect[2] = right - rect[0]
+        rect[3] = bottom - rect[1]
+    }
+    if rect[2] > 0.0f32 && rect[3] > 0.0f32 { .Some(rect) } else { .None }
+}
+
+/// The pin under a point of the interface: of several the one that lies above.
+pub fn PinWindows.at(windows: PinWindows, point: [f32; 2]) -> Option<PinHover> {
+    let found: Option<PinHover> = .None
+    for own in windows.hovers { if map.base.rect_holds(own.rect, point) { found = .Some(own) } }
+    found
+}
+
+pub fn PinWindows.is_running(windows: PinWindows) -> bool { windows.pool.is_running() }
+pub fn PinWindows.retry(windows: PinWindows) -> Option<map.gui.files.Retry> { windows.pool.retry() }
+/// The finished lines about pins that are not drawn, in the app's words.
+pub fn PinWindows.put_lines(windows: PinWindows, mut lines: Vec<str>) { windows.notes.for_each { why, count => lines.push("Faction pins: $count $why") } }

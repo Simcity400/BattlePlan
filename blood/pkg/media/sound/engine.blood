@@ -41,13 +41,13 @@ fn Random.fraction(mut random: Random) -> f32 { random.word().to_f32() * OF_RAND
 /// Which of the weights a word falls on. Weights of nothing and below are never met.
 fn weighted(weights: [i64], word: u32, fallback: Option<u64>) -> Option<u64> {
     let total: i64 = 0
-    for weight in weights { if weight > 0 { total += weight } }
+    for weight in weights { if weight > 0 { total = total.saturating_add(weight) } }
     if total == 0 { return fallback }
     let target = (word.to_f64() * OF_RANDOM.to_f64() * total.to_f64()).to_u64()
     let sum: u64 = 0
     for at in 0..weights.len() {
         if weights[at] > 0 {
-            sum += weights[at].to_u64()
+            sum = sum.saturating_add(weights[at].to_u64())
             if target < sum { return .Some(at) }
         }
     }

@@ -4,7 +4,7 @@
     python blood/apps/parity/M4/wrong.py run COMMAND RUST.txt PROGRAM ARGUMENTS..   on the machine that has both programs' folder
 
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
-COMMAND into a copy (`plain` needs no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
+COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
 
 WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
 """
@@ -15,6 +15,7 @@ import sys
 
 MARK = b"M4-BROKEN-IS-@"
 W = "map.reads.is_wrong({})"
+ALONE = ("plain", "straits")
 
 WRONG = [
     ("fold.blood", "if province != 0 && !fold.reveal(given, province.to_u32(), 250) { return false }", "if province != 0 && !fold.reveal(given, province.to_u32(), if W { 230 } else { 250 }) { return false }", "sight", "provinces"),
@@ -42,6 +43,8 @@ WRONG = [
     ("moves/moves.blood", "moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0", "(moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0) != W", "moves", "reaches"),
     ("moves/selected.blood", "if moves.fights_raw(receiver, .Slot(target))? { return false }", "if moves.fights_raw(receiver, .Slot(target))? { return W }", "moves", "messages"),
     ("routes/glide.blood", "let step = glides.delta * glides.units[at].current.speed(frame.speeds)", "let step = glides.delta * glides.units[at].current.speed(frame.speeds) * (if W { 1.5f32 } else { 1.0 })", "glides", "glides"),
+    ("moves/straits.blood", "let next = track.partition_point({ own => own.hour <= at.hour })", "let next = track.partition_point({ own => own.hour <= at.hour - (if W { 1i32 } else { 0 }) })", "straits", "straits"),
+    ("moves/sea.blood", "if wars.holds(a, b) { return true }", "if wars.holds(a, b) { return !W }", "straits", "straits"),
 ]
 
 
@@ -64,7 +67,7 @@ def run(command, rust, program, *arguments):
     sys.path.insert(0, str(Path(__file__).parent))
     from compare import questions
 
-    right, bytes_of = questions(rust) if command != "plain" else {}, Path(program).read_bytes()
+    right, bytes_of = questions(rust) if command not in ALONE else {}, Path(program).read_bytes()
     assert bytes_of.count(MARK) == 1, f"the text stands {bytes_of.count(MARK)} times in {program}"
     missed = 0
     for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command]:
@@ -73,7 +76,7 @@ def run(command, rust, program, *arguments):
         copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))
         subprocess.run(["wine", str(copy), command, *arguments[:3], "wrong.txt", *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         copy.unlink()
-        if command == "plain":
+        if command in ALONE:
             last = Path("wrong.txt").read_text(encoding="utf-8").splitlines()[-1]
             good = last.endswith(", 0 differ") != bool(wanted)
             missed += not good
