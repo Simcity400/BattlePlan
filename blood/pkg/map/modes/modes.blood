@@ -523,7 +523,7 @@ pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> 
 }
 
 /// The name that a player gave himself. Who gave none is recorded with that of his account, which nobody is shown (`settle_player` for whole rows; Rust: `PlayerRow::settle_name`).
-fn chosen_name(name: [u8], account: [u8]) -> game.values.player_name.PlayerName { game.values.player_name.PlayerName.of(if !account.is_empty() && name == account { [] } else { name }) }
+fn chosen_name(name: [u8], account: [u8]) -> game.values.player_name.PlayerName { if !account.is_empty() && name == account { .NotSet } else { game.values.player_name.PlayerName.of(name) } }
 
 @derive(Copy)
 struct PlayerSeat { slot: u32, id: i32, ordinal: Option<i64>, row: u32 }
