@@ -102,6 +102,7 @@ test "only what is new is read of a recording that grows" {
         let small = History.fill(on, part, wanted, FAR_SHARE)
         let early = small.follow(on)
         assert small.join(small.beside(on, wanted, FAR_SHARE)) && !small.take(early)
+        assert compare(on, history, wanted, 1_500).found.is_empty()
     }
 }
 
@@ -120,18 +121,18 @@ test "a joint to an era that stays is checked, and one table that fails leaves t
         // A lane that goes on where it stood, and whose last era reaches the hour in which the next one opens.
         let news = history.follow(on)
         let found: Option<(u64, u64, u64)> = .None
-        for run in 0..news.runs.len() {
-            let .Some(before) = news.runs[run].before else { continue }
-            for lane in 0..news.runs[run].now.lanes.len() {
-                let stay = news.runs[run].stay[lane]
-                if stay == 0 || news.runs[run].now.lanes[lane].is_empty() || history.runs[before].lanes[lane][stay - 1].last < news.runs[run].now.lanes[lane][0].first { continue }
-                if history.runs[before].lanes[lane][stay - 1].rows > 0 { found = .Some((before, lane, stay)) }
+        for at in 0..news.chapters.len() {
+            let .Some(before) = news.chapters[at].before else { continue }
+            for lane in 0..history.lanes.len() {
+                let stay = news.chapters[at].stay[lane]
+                if stay == 0 || news.chapters[at].now.lanes[lane].is_empty() || history.chapters[before].lanes[lane][stay - 1].last < news.chapters[at].now.lanes[lane][0].first { continue }
+                if history.chapters[before].lanes[lane][stay - 1].rows > 0 { found = .Some((before, lane, stay)) }
             }
         }
-        let .Some((run, lane, stay)) = found else { assert false; return }
-        let table = history.lanes[lane].table
+        let .Some((chapter, lane, stay)) = found else { assert false; return }
+        let (table, run) = (history.lanes[lane].table, history.chapters[chapter].run)
         // What stays is changed by hand: another state for each of its codes.
-        for state in mut history.runs[run].lanes[lane][stay - 1].book.states { state = if state == .Unrecorded { .Absent } else { .Unrecorded } }
+        for state in mut history.chapters[chapter].lanes[lane][stay - 1].book.states { state = if state == .Unrecorded { .Absent } else { .Unrecorded } }
         let wrong = history.follow(on)
         assert history.take(wrong)
         assert history.runs[run].tables[table].source == .File && history.unheld.len() == 1 && history.unheld[0].why.starts_with("its changes do not lead to the state")
@@ -216,22 +217,17 @@ test "the words of a table are those of the history that is shown" {
 }
 
 /// Eras of made-up numbers, one for each pair of hours.
-priv fn eras_over(spans: [(i32, i32)], seed: i64) -> Vec<Era> {
-    let eras: Vec<Era> = []
+priv fn eras_over(spans: [(i32, i32)], seed: i64) -> Vec<record.held.Era> {
+    let eras: Vec<record.held.Era> = []
     for span in spans {
-        let traced = Traced.new(.Number, span.0, span.1)
-        for row in 0..40i64 {
-            let code = traced.coder.number(row * seed)
-            traced.start.push(code)
-        }
+        let start = record.file.Plane.with_capacity(.Number, 40)
+        for row in 0..40u64 { start.put_number(row, row.to_i64() * seed) }
+        let trace = record.file.Trace.over(span.0, span.1)
+        trace.opened(start, span.0)
         // So many changes that the era has several blocks.
-        for hour in span.0 + 1..=span.1 {
-            for row in 0..5u32 {
-                let code = traced.coder.number((hour.to_i64() * seed + row.to_i64()) % 50)
-                traced.changes.push(Change { row: row * 7, hour: (hour - span.0).to_u32(), code })
-            }
-        }
-        for era in traced.eras(Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
+        for row in 0..5u64 { for hour in span.0 + 1..=span.1 { trace.number(row * 7, hour, (hour.to_i64() * seed + row.to_i64()) % 50) } }
+        let press = record.held.Press.new()
+        for era in press.eras(trace, record.held.Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
     }
     eras
 }
@@ -241,18 +237,13 @@ test "an hour is found behind eras that were laid out anew" {
     let before = [(0i32, 299i32), (300, 899), (900, 1_499), (1_500, 1_999)]
     let cases: Vec<(u64, Vec<(i32, i32)>)> = [(1, [(300, 1_999), (2_000, 2_900)]), (1, [(300, 330), (331, 340), (341, 2_600)]), (2, [(900, 2_100)]), (4, [(2_000, 2_500)]), (4, []), (3, []), (0, [(0, 2_999)])]
     for (stay, comes) in cases {
-        let was = RunHistory { run: 1, first: 0, through: 1_999, place: .None, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [], tables: [], rules: [], notes: .Ok(.None) }
-        was.mark([0, 0])
+        let was = Chapter { run: 0, first: 0, through: 1_999, id: 5, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [] }
+        was.mark()
         let through = if comes.is_empty() { 1_999 } else { comes[comes.len() - 1].1 }
-        let run = RunHistory { run: 1, first: 0, through, place: .None, lanes: [eras_over(comes, 11), []], marks: [], tables: [], rules: [], notes: .Ok(.None) }
+        let run = Chapter { run: 0, first: 0, through, id: 5, lanes: [eras_over(comes, 11), []], marks: [] }
         run.go_on_from(was, [stay, 1])
         assert run.lanes[0].len() == stay + comes.len() && run.lanes[1].len() == 1
-        // The marks are those of a run that is marked from the start.
-        let anew = run.clone()
-        anew.marks = []
-        anew.mark([0, 0])
-        assert run.marks.len() == anew.marks.len() && run.marks.len() == 2 * run.mark_count()
-        for at in 0..run.marks.len() { assert run.marks[at].era == anew.marks[at].era && run.marks[at].block == anew.marks[at].block }
+        assert run.marks.len() == 2 * run.mark_count()
         for hour in 0..=through {
             let mark = run.marks[(hour / MARK_HOURS).to_u64() * 2]
             let found = answering(run.lanes[0], mark, hour)

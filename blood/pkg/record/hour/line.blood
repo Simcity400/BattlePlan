@@ -125,6 +125,8 @@ fn candidate_of(parent: record.file.Parent) -> Candidate { Candidate { run: pare
 
 /// Reads how the runs go on from each other. The game's own counters are read only where a run may have read an hour again.
 pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> Histories needs { record.file.Reading } {
+    let walker = recording.container.walker()
+    defer walker.close()
     let runs: Vec<RunLink> = []
     for run in recording.runs {
         let start = run.directory.start
@@ -139,7 +141,7 @@ pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.
         let offered = runs[i].candidates.clone()
         if runs[i].parent is .Some(parent) { offered.push(parent) }
         for held in offered {
-            if recording.reads_again(recording.runs[i], held, mut unpacker) { runs[i].reread.push(held) }
+            if recording.reads_again(recording.runs[i], held, mut walker, mut unpacker) { runs[i].reread.push(held) }
         }
     }
     Histories { runs }

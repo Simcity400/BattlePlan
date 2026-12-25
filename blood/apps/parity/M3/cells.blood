@@ -54,12 +54,14 @@ fn every_table(on: record.file.Recording, logs: bool) -> Vec<map.hour.Wanted> {
 
 /// The history as the map gets it: some columns at once, the others filled beside the first pictures and joined. Here every second
 /// column of each table joins, and `every` has the tables whose rows it knows from the start.
-fn in_two_parts(on: record.file.Recording, wanted: map.hour.Wanted, every: map.hour.Wanted) -> map.hour.History needs { record.file.Reading, std.tasks.Tasks } {
+fn in_two_parts(on: record.file.Recording, wanted: map.hour.Wanted, every: map.hour.Wanted, cut_weight: i64) -> map.hour.History needs { record.file.Reading, std.tasks.Tasks } {
     let far = map.hour.Wanted.nothing()
     for table in wanted.tables {
         for place in 0..table.fields.len() { if place % 2 == 0 { far.add(record.file.Column { table: table.table, field: table.fields[place] }) } }
     }
-    let history = map.hour.History.fill(on, far, every, map.hour.FAR_SHARE)
+    let history = map.hour.History.begun(on, far, every, map.hour.FAR_SHARE)
+    history.cut_weight = cut_weight
+    let _ = history.take(history.follow(on))
     let beside = history.beside(on, wanted, map.hour.NEAR_SHARE)
     // Without the join the rest is left to the file, and whoever compares is told so.
     let _ = history.join(beside)
@@ -68,7 +70,7 @@ fn in_two_parts(on: record.file.Recording, wanted: map.hour.Wanted, every: map.h
 
 priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [Asked], words: [Words], way: Way, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks } {
     let nothing = map.hour.Wanted.nothing()
-    let history = if way == .History { in_two_parts(on, wanted, wanted) } else { map.hour.History.fill(on, nothing, wanted, map.hour.FAR_SHARE) }
+    let history = if way == .History { in_two_parts(on, wanted, wanted, 1) } else { map.hour.History.fill(on, nothing, wanted, map.hour.FAR_SHARE) }
     for unheld in history.unheld { out.push_str("not held: ${unheld.text()}\n") }
     let shown = map.hour.HourColumns.of(history, wanted)
     let chosen = shown.choose(wanted)

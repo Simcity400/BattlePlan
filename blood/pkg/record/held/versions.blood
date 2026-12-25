@@ -1,6 +1,6 @@
 /// Texts and lists that change a little at a time. A new version of a long list is held as its difference from an older one that
 /// is held whole, so that reading it copies two pieces of memory together and never more.
-namespace map.hour
+namespace record.held
 
 /// Values one behind the other, each whole or as a difference. A record begins with 0 and the value, or with one more than the
 /// number of the whole one it differs from, the length of the value, and then in turn: how many bytes to take over, how many of
@@ -68,9 +68,9 @@ fn Versions.push_whole(mut versions: Versions, value: [u8]) {
 }
 
 /// Adds a value as its difference from the whole one with the number `base`, or whole when that is no shorter. Returns the bytes that
-/// the difference took, or nothing when the value was added whole.
-fn Versions.push_after(mut versions: Versions, value: [u8], base: u64) -> Option<u64> {
-    let record: Vec<u8> = []
+/// the difference took, or nothing when the value was added whole. `record` is room.
+fn Versions.push_after(mut versions: Versions, value: [u8], base: u64, mut record: Vec<u8>) -> Option<u64> {
+    record.clear()
     push_varint(mut record, base.to_u32() + 1)
     push_varint(mut record, value.len().to_u32())
     describe(versions.whole(base), value, mut record)
@@ -93,6 +93,77 @@ fn Versions.push_like(mut versions: Versions, others: Versions, at: u64, base: u
     versions.ends.push(versions.heap.len().to_u32())
 }
 
+/// The values of all cells of an epoch, one for each cell: whole, or as the difference from the last whole one that its row had.
+/// None when it is a column of numbers.
+fn Versions.of(trace: record.file.Trace) -> Versions {
+    let values = Versions.new()
+    if trace.kind != .Bytes { return values }
+    let bases: Vec<Base> = Vec.filled(trace.rows(), Base { cell: 0, weight: 0 })
+    let room: Vec<u8> = []
+    values.push_whole([])
+    // The cells are numbered in the order in which they come, so the next new one is always the one with the next number.
+    for row in 0..trace.start.len() { if trace.start[row].to_u64() == values.ends.len() { values.push_next(trace, mut bases[row], mut room) } }
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] { if change & 0xffff_ffff == values.ends.len() { values.push_next(trace, mut bases[run.row.to_u64()], mut room) } }
+        at += run.changes.to_u64()
+    }
+    values
+}
+
+/// The last value of a row that is held whole, and what its later versions took.
+@derive(Copy)
+priv struct Base {
+    cell: u32
+    weight: u64
+}
+
+priv fn Versions.push_next(mut values: Versions, trace: record.file.Trace, mut base: Base, mut room: Vec<u8>) {
+    let cell = values.ends.len()
+    let value = trace.cells.bytes(cell)
+    if trace.cells.states[cell] != .Value { return values.push_whole([]) }
+    // A whole value again once the differences from the last one weigh as much: that bounds what both take together.
+    if base.cell != 0 && base.weight < values.whole(base.cell.to_u64()).len() {
+        if values.push_after(value, base.cell.to_u64(), mut room) is .Some(bytes) {
+            base.weight += bytes
+            return
+        }
+    } else { values.push_whole(value) }
+    base = Base { cell: cell.to_u32(), weight: 0 }
+}
+
+/// Those of the cells `picked`, in this order, in just as much memory as they need.
+fn Versions.picked(values: Versions, picked: [u32]) -> Versions {
+    let out = Versions { ends: Vec.with_capacity(picked.len()), heap: [] }
+    if is_every(picked, values.ends.len()) {
+        out.ends.append_copy(values.ends)
+        out.heap = values.heap.clone()
+        return out
+    }
+    let places = Vec.filled(values.ends.len(), std.u32.MAX)
+    for at in 0..picked.len() { places[picked[at].to_u64()] = at.to_u32() }
+    let room: Vec<u8> = []
+    for cell in picked {
+        let held = cell.to_u64()
+        if values.is_whole(held) {
+            out.push_whole(values.whole(held))
+            continue
+        }
+        let base = places[values.base(held)]
+        // Where an epoch is cut in two, the whole value may stand in the other half.
+        if base == std.u32.MAX { out.push_whole(values.value(held, mut room)) } else { out.push_like(values, held, base.to_u64()) }
+    }
+    out.heap = out.heap.clone()
+    out
+}
+
+/// Whether these are the numbers of all of so many cells, in their order.
+priv fn is_every(picked: [u32], count: u64) -> bool {
+    if picked.len() != count { return false }
+    for at in 0..count { if picked[at].to_u64() != at { return false } }
+    true
+}
+
 /// So many bytes must be alike again before a stretch counts as taken over.
 priv const ALIKE: u64 = 4
 /// How far behind a difference it is looked for where both go on alike. Not finding it costs memory, never a wrong value.
@@ -102,8 +173,7 @@ priv const REACH: u64 = 24
 priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
     let (from, at) = (0u64, 0u64)
     loop {
-        let kept: u64 = 0
-        while from + kept < base.len() && at + kept < value.len() && base[from + kept] == value[at + kept] { kept += 1 }
+        let kept = alike(base[from..base.len()], value[at..value.len()])
         from += kept
         at += kept
         if from == base.len() && at == value.len() {
@@ -112,9 +182,24 @@ priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
         }
         let (passed, added) = goes_on(base[from..base.len()], value[at..value.len()])
         push_piece(mut out, kept, passed, value[at..at + added])
+        // No shorter than the value already, so nobody will use it.
+        if out.len() >= value.len() { return }
         from += passed
         at += added
     }
+}
+
+/// How many bytes both begin with, looked at eight at a time.
+priv fn alike(one: [u8], other: [u8]) -> u64 {
+    let most = std.num.min(one.len(), other.len())
+    let at: u64 = 0
+    while at + 8 <= most {
+        let differ = std.bytes.load_u64_le(one, at) ^ std.bytes.load_u64_le(other, at)
+        if differ != 0 { return at + differ.trailing_zeros() / 8 }
+        at += 8
+    }
+    while at < most && one[at] == other[at] { at += 1 }
+    at
 }
 
 /// How many bytes each of the two has before they go on alike, the least of both together. When that is not near, it is where the
@@ -124,7 +209,7 @@ priv fn goes_on(base: [u8], value: [u8]) -> (u64, u64) {
         for passed in 0..=both {
             let added = both - passed
             if passed + ALIKE > base.len() || added + ALIKE > value.len() { continue }
-            if base[passed] == value[added] && base[passed..passed + ALIKE] == value[added..added + ALIKE] { return (passed, added) }
+            if std.bytes.load_u32_le(base, passed) == std.bytes.load_u32_le(value, added) { return (passed, added) }
         }
     }
     let most = std.num.min(base.len(), value.len())

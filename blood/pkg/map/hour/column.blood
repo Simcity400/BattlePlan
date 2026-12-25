@@ -15,6 +15,15 @@ pub fn number(table: record.tables.Table, field: str) -> NumberColumn { NumberCo
 
 pub fn bytes(table: record.tables.Table, field: str) -> ByteColumn { ByteColumn { column: named(table, field, .Bytes) } }
 
+/// The colour of a land battle's mark, a supply crate or the sign of attrition: what the numbers mean stands at `record.looks.Look`.
+pub fn look(look: record.looks.Look) -> NumberColumn {
+    assert look.kind() == .Number
+    NumberColumn { column: look.column() }
+}
+
+/// The countries that fight in a naval battle.
+pub fn look_of_countries() -> ByteColumn { ByteColumn { column: record.looks.Look.Countries.column() } }
+
 /// A column whatever it holds, for a list of what somebody reads.
 pub fn column(table: record.tables.Table, field: str) -> record.file.Column {
     let columns = table.columns()
@@ -42,6 +51,7 @@ fn name_of(table: record.file.TableId) -> str {
 
 /// What this build expects a column to hold, where it knows the table.
 fn expected_kind(column: record.file.Column) -> Option<record.file.ColumnKind> {
+    if record.looks.Look.of(column) is .Some(look) { return .Some(look.kind()) }
     let (.Recorded(id), .Value(field)) = (column.table, column.field) else { return .None }
     let .Some(table) = record.tables.Table.of(id) else { return .None }
     let columns = table.columns()

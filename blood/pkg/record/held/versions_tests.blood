@@ -1,4 +1,4 @@
-namespace map.hour
+namespace record.held
 
 @overflow(wrap)
 priv fn drawn(mut state: u64) -> u64 {
@@ -8,7 +8,8 @@ priv fn drawn(mut state: u64) -> u64 {
 
 test "every version of a list comes back, and later ones take little" {
     let state: u64 = 11
-    let coder = Coder.new(.Bytes)
+    let trace = record.file.Trace.over(0, 400)
+    trace.opened(record.file.Plane.with_capacity(.Bytes, 0), 0)
     let values: Vec<Vec<u8>> = []
     let codes: Vec<u32> = []
     let written: u64 = 0
@@ -36,32 +37,33 @@ test "every version of a list comes back, and later ones take little" {
         }
         // An empty list and a short one are values too.
         let value: Vec<u8> = if turn % 50 == 49 { [] } else if turn % 50 == 48 { [7] } else { now.clone() }
-        let code = coder.bytes(turn % 3, value)?
-        codes.push(code)
+        trace.bytes(turn % 3, turn.to_i32() + 1, value)
+        codes.push(trace.changes()[turn].to_u32())
         written += value.len()
         values.push(value)
     }
+    let held = Versions.of(trace)
     let room: Vec<u8> = []
     for at in 0..values.len() {
-        assert coder.values.value(codes[at].to_u64(), mut room) == values[at]
-        assert coder.values.is(codes[at].to_u64(), values[at])
+        assert held.value(codes[at].to_u64(), mut room) == values[at]
+        assert held.is(codes[at].to_u64(), values[at])
         // Another value is not taken for it.
         let other = values[at].clone()
         if !other.is_empty() {
             other[other.len() / 2] = other[other.len() / 2] ^ 1
-            assert !coder.values.is(codes[at].to_u64(), other)
+            assert !held.is(codes[at].to_u64(), other)
         }
         other.push(1)
-        assert !coder.values.is(codes[at].to_u64(), other)
+        assert !held.is(codes[at].to_u64(), other)
     }
-    assert 4 * coder.values.memory() < written
+    assert 4 * held.memory() < written
     // A book of every other code, last first, tells the same: some of the whole values are not among them.
     let picked: Vec<u32> = [0]
     for at in 0..values.len() { if at % 2 == 1 && !picked.contains(codes[values.len() - at]) { picked.push(codes[values.len() - at]) } }
-    let book = coder.book(picked, .Bytes)
+    let book = Book.of(trace, held, picked)
     let differences: u64 = 0
     for at in 0..picked.len() {
-        assert book.bytes(at, mut room).to_vec() == coder.values.value(picked[at].to_u64(), mut room)
+        assert book.bytes(at, mut room).to_vec() == held.value(picked[at].to_u64(), mut room)
         if !book.values.is_whole(at) { differences += 1 }
     }
     assert differences > 50 && differences < picked.len()

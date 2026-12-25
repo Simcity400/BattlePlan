@@ -4,25 +4,36 @@ priv fn keys(low: [u64]) -> Vec<record.file.Key> { [record.file.Key { high: 7, l
 
 /// The rows after the keys of these runs were read. A run that is there already is read again, the others stay.
 priv fn grown(move rows: RowsOfTable, move read: Vec<(u32, Result<Vec<record.file.Key>, str>)>) -> RowsOfTable {
-    let news = RowsNews { keys: [], runs: [], read: 0 }
+    let news = RowsNews.nothing()
     let added: Map<record.file.Key, u32> = Map.new()
-    for at in 0..rows.runs.len() { if !read.any({ one => one.0 == rows.runs[at].run }) { news.runs.push(.Same(at)) } }
+    for at in 0..rows.runs.len() { if !read.any({ one => one.0 == rows.runs[at].run }) { news.runs.push(RunRowsNews.same(rows.runs[at].run, at)) } }
     for one in move read {
         let (run, held) = move one
         news.add(rows, run, [], move held, mut added)
     }
-    rows.take(news)
+    // Each run is one chapter with all of its rows.
+    let order: Vec<ChapterFrom> = []
+    for at in 0..news.runs.len() {
+        news.add_chapter(rows, news.runs[at].run, .None)
+        order.push(.New(at))
+    }
+    rows.take(news, order)
     rows
+}
+
+priv fn in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+    let chapter = rows.tables[0].runs.find_index({ one => one.run == run }) ?? 99
+    rows.in_chapter(table, chapter, run)?
 }
 
 test "a key has one number in all runs, and a run that cannot be read spoils no other" {
     let table = record.file.TableId.Recorded(200)
     // 40 begins in the third run, and the fifth must find it again.
-    let made = grown(RowsOfTable { table, keys: [], runs: [] }, [(1, .Ok(keys([10, 20, 30]))), (2, .Err("page 9 is damaged")), (3, .Ok(keys([30, 10, 40]))), (4, .Ok([])), (5, .Ok(keys([20, 40])))])
+    let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys([10, 20, 30]))), (2, .Err("page 9 is damaged")), (3, .Ok(keys([30, 10, 40]))), (4, .Ok([])), (5, .Ok(keys([20, 40])))])
     let rows = MapRows { tables: [made] }
     let told: Vec<Vec<u32>> = []
     for run in [1u32, 3, 4, 5] {
-        let .Some(there) = rows.in_run(table, run)? else { assert false; return }
+        let .Some(there) = in_run(rows, table, run)? else { assert false; return }
         told.push(there.numbers.to_vec())
         // Every row is found by its key, and the keys rise in the order that is told.
         for row in 0..there.len() { assert there.find(there.key(row)) == .Some(row) }
@@ -30,16 +41,16 @@ test "a key has one number in all runs, and a run that cannot be read spoils no 
         for missing in keys([0, 15, 25, 35, 99]) { assert there.find(missing) is .None }
     }
     assert told == [[0u32, 1, 2], [2, 0, 3], [], [1, 3]]
-    assert rows.in_run(table, 6)? is .None
-    assert (try rows.in_run(table, 2)) is .Err(why) && why.why.ends_with(" cannot be read: page 9 is damaged")
-    assert (try rows.in_run(.Recorded(201), 1)) is .Err(why) && why.why.ends_with(" is not known to the history, so nobody knows its rows")
+    assert in_run(rows, table, 6)? is .None
+    assert (try in_run(rows, table, 2)) is .Err(why) && why.why.ends_with(" cannot be read: page 9 is damaged")
+    assert (try in_run(rows, .Recorded(201), 1)) is .Err(why) && why.why.ends_with(" is not known to the history, so nobody knows its rows")
 }
 
 test "two rows that stand the wrong way round are put in order" {
     let table = record.file.TableId.Recorded(200)
-    let made = grown(RowsOfTable { table, keys: [], runs: [] }, [(1, .Ok(keys([20, 10])))])
+    let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys([20, 10])))])
     let rows = MapRows { tables: [made] }
-    let .Some(there) = rows.in_run(table, 1)? else { assert false; return }
+    let .Some(there) = in_run(rows, table, 1)? else { assert false; return }
     assert there.by_key(0) == 1 && there.by_key(1) == 0 && there.find(keys([10])[0]) == .Some(1)
 }
 
@@ -47,14 +58,14 @@ test "rows keep their numbers while a run grows, and stand in the order of their
     let table = record.file.TableId.Recorded(200)
     let steps: Vec<(Vec<u64>, Vec<u64>, Vec<u64>)> = [([10, 30, 50], [60, 70], [80]), ([10, 30, 50], [20, 60], [5, 55]), ([30, 10, 50], [20, 40], [60]), ([30, 10, 50], [], [1]), ([], [20, 10], [15])]
     for (first, second, third) in steps {
-        let made = grown(RowsOfTable { table, keys: [], runs: [] }, [(1, .Ok(keys(first))), (2, .Ok(keys([99, 20])))])
+        let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys(first))), (2, .Ok(keys([99, 20])))])
         let all = first.clone()
         for more in [second.clone(), third.clone()] {
             let before = made.runs.clone()
             all.append_copy(more)
             made = grown(move made, [(1, .Ok(keys(all)))])
             let rows = MapRows { tables: [made.clone()] }
-            let (.Some(one), .Some(other)) = (rows.in_run(table, 1)?, rows.in_run(table, 2)?) else { assert false; return }
+            let (.Some(one), .Some(other)) = (in_run(rows, table, 1)?, in_run(rows, table, 2)?) else { assert false; return }
             assert one.len() == all.len() && other.len() == 2 && other.key(0).low == 99 && other.key(1).low == 20
             for run in before { for row in 0..run.numbers.len() { assert (if run.run == 1 { one } else { other }).numbers[row] == run.numbers[row] } }
             for row in 0..all.len() { assert one.key(row).low == all[row] && one.find(one.key(row)) == .Some(row) }
@@ -66,9 +77,40 @@ test "rows keep their numbers while a run grows, and stand in the order of their
         }
     }
     // A run that was written anew with other keys keeps none of its old numbers by mistake.
-    let made = grown(RowsOfTable { table, keys: [], runs: [] }, [(1, .Ok(keys([10, 20, 30])))])
+    let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys([10, 20, 30])))])
     made = grown(move made, [(1, .Ok(keys([10, 25, 30])))])
     let rows = MapRows { tables: [made] }
-    let .Some(one) = rows.in_run(table, 1)? else { assert false; return }
+    let .Some(one) = in_run(rows, table, 1)? else { assert false; return }
     assert one.numbers.to_vec() == [0u32, 3, 2] && one.key(1).low == 25
 }
+
+test "a chapter has the rows that it names, in its own order" {
+    let table = record.file.TableId.Recorded(200)
+    let made = grown(RowsOfTable { table, keys: [], runs: [], chapters: [] }, [(1, .Ok(keys([50, 20, 40, 10, 30])))])
+    let cases: Vec<(Vec<u32>, Vec<u64>)> = [([1, 3, 4], [20, 10, 30]), ([0, 2], [50, 40]), ([], []), ([1, 2, 9], [20, 40]), ([0, 1, 2, 3, 4], [50, 20, 40, 10, 30]), ([3, 0], [10, 50])]
+    for (wanted, low) in cases {
+        let news = made.follow_nothing()
+        news.add_chapter(made, 1, .Some(wanted.clone()))
+        assert news.chapters[0].is_there && news.chapters[0].is_whole == (low.len() == 5)
+        let rows = MapRows { tables: [RowsOfTable { chapters: news.chapters.clone(), ..made.clone() }] }
+        // Its rows in the run, and what a chapter becomes that goes on with the row 4, or with all of them.
+        let had: Vec<u32> = [row for row in wanted if row < 5]
+        assert rows.listed_in(table, 0, 1) == (if low.len() == 5 { .None } else { .Some(had.clone()) })
+        for more in [Option<Vec<u32>>.None, .Some([4])] {
+            let grown = rows.tables[0].grown(0, 1, more.clone(), 5)
+            let all: Vec<u32> = more ?? [0, 1, 2, 3, 4]
+            let right = had.clone()
+            for row in all { if !had.contains(row) { right.push(row) } }
+            assert (grown ?? [0, 1, 2, 3, 4]) == right
+        }
+        let .Some(there) = rows.in_chapter(table, 0, 1)? else { assert false; return }
+        for place in 0..low.len() { assert there.key(place).low == low[place] && there.find(there.key(place)) == .Some(place) }
+        for missing in keys([5, 25, 99]) { assert there.find(missing) is .None }
+        for place in 1..there.len() { assert there.key(there.by_key(place)) > there.key(there.by_key(place - 1)) }
+    }
+    let news = made.follow_nothing()
+    news.add_chapter(made, 2, .Some([0]))
+    assert !news.chapters[0].is_there
+}
+
+priv fn RowsOfTable.follow_nothing(rows: RowsOfTable) -> RowsNews { RowsNews { keys: [], runs: [RunRowsNews.same(rows.runs[at].run, at) for at in 0..rows.runs.len()], read: 0, chapters: [], listed: [] } }
