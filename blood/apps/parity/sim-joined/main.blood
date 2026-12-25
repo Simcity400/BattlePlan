@@ -44,7 +44,7 @@ fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.
         "hunt" => asked.write(battles(asked, opened.own, asked.setups()?, true)?)?
         "rounds" => rounds(asked, opened.own)?
         "time" => times(asked, opened.own)?
-        "histories" => histories(asked, opened.own, opened.mount.layers())?
+        "histories" => histories(asked, opened)?
         _ => fail Failed { why: "$command is no command\n$USAGE" }
     }
 }
