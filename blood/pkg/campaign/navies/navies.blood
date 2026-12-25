@@ -1,0 +1,36 @@
+/// Fleets and battles out of a recording, as the plain data that the simulator takes (`naval.setup`).
+///
+/// All of it runs in jobs, nothing in a frame. `on` is a campaign that nobody changes meanwhile, `line` the place of a history in `on.lines`.
+/// No file of the game is read here: names come from `facts.kit.Content`, designs, planes and settings from the lab's content (`own`), which
+/// has to be that of the same recording. What the recording does not hold is no failure: the rest is given, with a sentence for the user.
+///
+///     on.prepare(campaign.navies.needed())?
+///     let shown = campaign.navies.listed(on, line, hour)                          // shown.recorded.battles[3] is "battle 3"
+///     let key = shown.battles[3]
+///     let fought = campaign.navies.battle(on, line, key, key.first_hour, own)?    // then the lab settles `fought.setup`
+///
+/// This file: what there is to choose from.
+namespace campaign.navies
+
+/// What the campaign has to be made ready for before anything here is asked, as for a page. Without it there are no battles in the list, and
+/// its `battle_gaps` say why.
+pub fn needed() -> Vec<facts.all.Dataset> { sys.missing() }
+
+/// A battle that the recording saw going on. The game gives the number of a battle that is over to a later one, so the first hour belongs to it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct BattleKey { pub combat: u64, pub first_hour: i32 }
+
+/// What a history offers. `battles` are the keys of `recorded.battles`, place for place. Keep them with the list: in a recording that is still
+/// written, the next list may number the battles in another way.
+pub struct Listed { pub recorded: naval.setup.Recorded, pub battles: Vec<BattleKey> }
+
+/// The task forces with ships at an hour, and all battles of the history up to its end. Never fails: what could not be read stands in
+/// `fleet_gaps` and `battle_gaps`.
+///
+/// Decodes the ships' task forces and six small tables at the hour, and the countries at the last hour of each battle, all in one reading;
+/// then makes a name for each force and each battle. Some milliseconds (a guess), more with the number of battles.
+pub fn listed(on: campaign.open.Campaign, line: u64, hour: i32) -> Listed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } { sys.missing() }
+
+/// The keys alone, in the same order: by the first hour, then the last, then the number of the battle. For `simulator setup "battle N"`.
+/// Reads nothing: a walk through what the runs have found, some microseconds (a guess).
+pub fn battles(on: campaign.open.Campaign, line: u64) -> Vec<BattleKey> { sys.missing() }

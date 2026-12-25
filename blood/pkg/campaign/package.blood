@@ -6,5 +6,7 @@ Package {
     deps: [
         Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Fs, .Scheduler], allow_ffi: true }
+        // For `navies` (NS8): battles as plain data, and the lab's content.
+        Dep { name: "naval" }, Dep { name: "simulator", caps: [.Fs, .Scheduler] }, Dep { name: "sys", allow_ffi: true }
     ]
 }
