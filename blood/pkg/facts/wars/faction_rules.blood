@@ -1,0 +1,451 @@
+/// `wars.faction-rules`: the rules of each faction and the upgrades that its members share, and since when each of them stands.
+///
+/// The hour tells which there are. Since when is a finding: from when until when each stood in a run, and in which hours it could be told
+/// that something was not there. What stood already when the line came to a run brings its date along (`FactionRulesEntry`).
+namespace facts.wars
+
+/// Which rule or upgrade. `Member`: one that a member brought in, by its account, its slot and the group of the upgrade.
+@derive(Copy, Eq, Ord, Hash)
+pub enum RulePlace { Rule(u32), Programme(u32), Minimum(u32), Member { account: u32, slot: u32, group: u32 }, Doctrine(u32) }
+/// The kinds, in the order in which their rows stand.
+priv const RULE: u8 = 0
+priv const PROGRAMME: u8 = 1
+priv const MINIMUM: u8 = 2
+priv const MEMBER: u8 = 3
+priv const DOCTRINE: u8 = 4
+priv const KINDS: u8 = 5
+
+/// The rules or upgrades of one kind were all read from `first` to `last` without a break: what is new in such hours began then.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundWhole { pub kind: u8, pub first: i32, pub last: i32 }
+/// From this hour on a faction had this in a place: a word of the game, or a programme by its project and its number. `kind`, `a`, `b`, `c`:
+/// the `RulePlace`. `last`: the last hour it was there, or `facts.kit.STILL`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRule { pub first: i32, pub last: i32, pub faction: u64, pub kind: u8, pub a: u32, pub b: u32, pub c: u32, pub token: Option<u32>, pub reference: u64 }
+priv fn FoundRule.spot(rule: FoundRule) -> RuleSpot { RuleSpot { kind: rule.kind, faction: rule.faction, a: rule.a, b: rule.b, c: rule.c } }
+/// What one run tells of the rules and upgrades of factions. `rules`: by kind, faction and place, then by hour. `whole`: by kind and hour.
+@derive(Eq, record.rows.Value)
+pub struct FactionRules { pub rules: Vec<FoundRule>, pub whole: Vec<FoundWhole> }
+pub fn FactionRules.nothing() -> FactionRules { FactionRules { rules: [], whole: [] } }
+impl facts.sweep.Lasting for FactionRules {
+    fn name() -> str { "faction-rules" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: FactionRules, first: i32, through: i32) -> bool {
+        for at in 0..found.rules.len() {
+            let rule = found.rules[at]
+            if rule.kind >= KINDS || !is_stretch(rule.first, rule.last, first, through) { return false }
+            if at == 0 { continue }
+            let before = found.rules[at - 1]
+            if rule.spot() < before.spot() || (rule.spot() == before.spot() && rule.first <= before.last) { return false }
+        }
+        found.whole.all({ stretch => stretch.kind < KINDS && is_stretch(stretch.first, stretch.last, first, through) })
+    }
+    fn memory(found: FactionRules) -> u64 { facts.sweep.list_bytes(found.rules) + facts.sweep.list_bytes(found.whole) }
+}
+fn is_stretch(from: i32, to: i32, first: i32, through: i32) -> bool { from >= first && from <= through && to >= from && (to <= through || to == facts.kit.STILL) }
+fn FactionRules.is_whole_at(found: FactionRules, kind: u8, hour: i32) -> bool { found.whole.any({ stretch => stretch.kind == kind && stretch.first <= hour && hour <= stretch.last }) }
+
+/// A place that a rule or an upgrade can take.
+@derive(Copy, Eq, Ord, Hash)
+struct RuleSpot { kind: u8, faction: u64, a: u32, b: u32, c: u32 }
+/// What stands there in an hour. `token`: the word of the game, or the definition of a programme's project, if that is known.
+@derive(Copy, Eq)
+struct RuleNow { spot: RuleSpot, token: Option<u32>, reference: u64 }
+/// All of one kind in an hour, by place. `is_read`: whether its rows could be told. `is_whole`: whether everything it rests on could, so that
+/// what is new in the next hour began then. `is_torn`: a list could not be read.
+struct RulesNow { rules: Vec<RuleNow>, is_read: bool, is_whole: bool, is_torn: bool }
+
+priv const RULE_WORD: facts.kit.Field = RULE_FIELDS[0]
+priv const DOCTRINE_TOKEN: facts.kit.Field = RULE_FIELDS[1]
+priv const REFERENCE: facts.kit.Field = RULE_FIELDS[2]
+priv const MINIMUM_GROUP: facts.kit.Field = RULE_FIELDS[3]
+priv const MINIMUM_WORD: facts.kit.Field = RULE_FIELDS[4]
+priv const ACCOUNT_GROUPS: facts.kit.Field = RULE_FIELDS[5]
+priv const ACCOUNT_WORDS: facts.kit.Field = RULE_FIELDS[6]
+priv const OWNER_FACTION: facts.kit.Field = RULE_FIELDS[7]
+priv const OWNER_SLOT: facts.kit.Field = RULE_FIELDS[8]
+priv const OWNER_IS_MEMBER: facts.kit.Field = RULE_FIELDS[9]
+priv const PROGRAMME_OWNER: facts.kit.Field = RULE_FIELDS[10]
+priv const ACTIVE_PROJECT: facts.kit.Field = RULE_FIELDS[11]
+priv const DEFINITION: facts.kit.Field = RULE_FIELDS[12]
+priv const PROJECT_REFERENCE: facts.kit.Field = RULE_FIELDS[13]
+
+/// The tables that a kind rests on.
+priv fn tables_of(kind: u8) -> Vec<facts.kit.Table> {
+    match kind {
+        RULE => [facts.kit.FACTION_RULES]
+        PROGRAMME => [facts.kit.FACTION_PROGRAMS, facts.kit.PROJECT_PROGRAMS, facts.kit.PROJECTS]
+        MINIMUM => [facts.kit.FACTION_MINIMUM_UPGRADES]
+        MEMBER => [facts.kit.FACTION_ACCOUNT_OWNERS, facts.kit.FACTION_ACCOUNTS]
+        _ => [facts.kit.FACTION_DOCTRINE]
+    }
+}
+/// The rules or upgrades of one kind at the hour of the tables: a pass over some dozens of rows.
+fn RulesNow.at(tables: facts.kit.Tables, kind: u8) -> RulesNow {
+    let all_whole = tables_of(kind).all({ table => tables.at(table).complete() })
+    let now = RulesNow { rules: [], is_read: if kind == PROGRAMME { tables.at(facts.kit.FACTION_PROGRAMS).complete() } else { all_whole }, is_whole: all_whole, is_torn: false }
+    if !now.is_read { return now }
+    match kind {
+        RULE => now.take_words(tables.at(facts.kit.FACTION_RULES), RULE_WORD, kind)
+        DOCTRINE => now.take_words(tables.at(facts.kit.FACTION_DOCTRINE), DOCTRINE_TOKEN, kind)
+        PROGRAMME => {
+            let programmes: view facts.kit.TableAt = tables.at(facts.kit.FACTION_PROGRAMS)
+            for row in programmes.rows() {
+                let (faction, ordinal) = place_in_pool(programmes.key(row))
+                let .Some(number) = programmes.number(REFERENCE, row) else { continue }
+                let project = programme_at(tables, number.to_u64())
+                if project.is_idle { continue }
+                now.rules.push(RuleNow { spot: RuleSpot { kind, faction, a: ordinal, b: 0, c: 0 }, token: project.definition, reference: number.to_u64() })
+            }
+        }
+        MINIMUM => now.take_minimums(tables.at(facts.kit.FACTION_MINIMUM_UPGRADES))
+        _ => now.take_members(tables)
+    }
+    now
+}
+priv fn RulesNow.take_words(mut now: RulesNow, table: facts.kit.TableAt, word: facts.kit.Field, kind: u8) {
+    for row in table.rows() {
+        let (faction, ordinal) = place_in_pool(table.key(row))
+        let .Some(token) = small(table.number(word, row)) else { continue }
+        now.rules.push(RuleNow { spot: RuleSpot { kind, faction, a: ordinal, b: 0, c: 0 }, token: .Some(token), reference: 0 })
+    }
+}
+/// Of several upgrades of one group the first counts.
+priv fn RulesNow.take_minimums(mut now: RulesNow, table: facts.kit.TableAt) {
+    let met: Set<(u64, u32)> = Set.new()
+    for row in table.rows() {
+        let faction = place_in_pool(table.key(row)).0
+        let (group, token) = (small(table.number(MINIMUM_GROUP, row)), small(table.number(MINIMUM_WORD, row)))
+        if group is .Some(own) && token is .Some(_) { if met.insert((faction, own)) { now.rules.push(RuleNow { spot: RuleSpot { kind: MINIMUM, faction, a: own, b: 0, c: 0 }, token, reference: 0 }) } }
+    }
+    now.rules.sort_by_key { rule => rule.spot }
+}
+/// What each member brought in. Of one group named twice the last counts.
+priv fn RulesNow.take_members(mut now: RulesNow, tables: facts.kit.Tables) {
+    let owners: view facts.kit.TableAt = tables.at(facts.kit.FACTION_ACCOUNT_OWNERS)
+    let accounts: view facts.kit.TableAt = tables.at(facts.kit.FACTION_ACCOUNTS)
+    let all: Vec<RuleNow> = []
+    for row in owners.rows() {
+        let faction = (owners.number(OWNER_FACTION, row) ?? 0).to_u64()
+        if faction == 0 || owners.number(OWNER_IS_MEMBER, row) != .Some(1) { continue }
+        let .Some(slot) = small(owners.number(OWNER_SLOT, row)) else { continue }
+        let account = owners.key(row).low.to_u32()
+        let .Some(own) = accounts.find(account.to_u64(), 0) else { continue }
+        let (groups, words) = (accounts.bytes(ACCOUNT_GROUPS, own), accounts.bytes(ACCOUNT_WORDS, own))
+        if groups is .Some(group_bytes) && numbers_of(group_bytes) is .None { now.is_torn = true; continue }
+        if words is .Some(word_bytes) && numbers_of(word_bytes) is .None { now.is_torn = true; continue }
+        if groups is .None || words is .None { continue }
+        let (of, tokens) = (numbers_of(groups ?? []) ?? [], numbers_of(words ?? []) ?? [])
+        for at in 0..std.num.min(of.len(), tokens.len()) { all.push(RuleNow { spot: RuleSpot { kind: MEMBER, faction, a: account, b: slot, c: of[at] }, token: .Some(tokens[at]), reference: 0 }) }
+    }
+    all.sort_by_key { rule => rule.spot }
+    for at in 0..all.len() { if at + 1 == all.len() || all[at + 1].spot != all[at].spot { now.rules.push(all[at]) } }
+}
+
+/// The project that a shared programme works on. `is_idle`: it works on none, so there is nothing to show. `owner`: the country whose it is.
+/// `why`: why the project is not known.
+struct ProgrammeNow { definition: Option<u32>, owner: u32, why: str, is_idle: bool }
+priv fn ProgrammeNow.unknown(why: str) -> ProgrammeNow { ProgrammeNow { definition: .None, owner: 0, why: why.clone(), is_idle: false } }
+fn programme_at(tables: facts.kit.Tables, reference: u64) -> ProgrammeNow {
+    let programmes: view facts.kit.TableAt = tables.at(facts.kit.PROJECT_PROGRAMS)
+    let projects: view facts.kit.TableAt = tables.at(facts.kit.PROJECTS)
+    if !programmes.complete() { return ProgrammeNow.unknown(programmes.refusal().why) }
+    let .Some(row) = programmes.find(0, reference >> 32) else { return ProgrammeNow.unknown("Shared programme is not recorded") }
+    let .Some(active) = small(programmes.number(ACTIVE_PROJECT, row)) else { return ProgrammeNow { definition: .None, owner: 0, why: "", is_idle: true } }
+    let .Some(owner) = small(programmes.number(PROGRAMME_OWNER, row)) else { return ProgrammeNow.unknown("Shared programme owner is not recorded") }
+    if !projects.complete() { return ProgrammeNow.unknown(projects.refusal().why) }
+    let .Some(project) = projects.find(0, (owner.to_u64() << 32) | active.to_u64()) else { return ProgrammeNow.unknown("Shared programme's active project is not recorded") }
+    if projects.number(PROJECT_REFERENCE, project) != .Some(reference.to_i64()) { return ProgrammeNow.unknown("Shared programme's active project reference does not match") }
+    let .Some(definition) = small(projects.number(DEFINITION, project)) else { return ProgrammeNow.unknown("This shared programme's project was not recorded") }
+    ProgrammeNow { definition: .Some(definition), owner, why: "", is_idle: false }
+}
+
+/// `open`: by place, where in `found.rules` stands what is there now. `whole`: by kind, where in `found.whole` the stretch stands that goes on.
+pub struct FactionRulesSweep { found: FactionRules, open: Map<RuleSpot, u64>, whole: Vec<Option<u64>> }
+pub fn FactionRulesSweep.new() -> FactionRulesSweep { FactionRulesSweep { found: FactionRules.nothing(), open: Map.new(), whole: [Option<u64>.None for _ in 0..KINDS] } }
+pub fn FactionRulesSweep.found(mut sweep: FactionRulesSweep) -> FactionRules {
+    let found = std.mem.replace(mut sweep.found, FactionRules.nothing())
+    found.rules.sort_by_key { rule => (rule.spot(), rule.first) }
+    found.whole.sort_by_key { stretch => (stretch.kind, stretch.first) }
+    found
+}
+impl facts.sweep.Sweep for FactionRulesSweep {
+    fn reads(sweep: FactionRulesSweep) -> Vec<facts.kit.Field> { let _ = sweep.whole.len(); [field for field in RULE_FIELDS] }
+    fn hour(mut sweep: FactionRulesSweep, mut past: facts.sweep.Past) {
+        for kind in 0..KINDS {
+            if !past.whole && !tables_of(kind).any({ table => past.moved(table) || past.moves(table).stood }) { continue }
+            let now = RulesNow.at(past.tables, kind)
+            sweep.note_whole(kind, now.is_whole, past.hour)
+            sweep.follow(kind, now.rules, past.hour)
+        }
+    }
+    fn wake(sweep: FactionRulesSweep) -> i32 { let _ = sweep.whole.len(); std.i32.MAX }
+    fn remembers(sweep: FactionRulesSweep) -> i32 { let _ = sweep.whole.len(); std.i32.MAX }
+    fn end(mut sweep: FactionRulesSweep, through: i32) { let _ = (sweep.whole.len(), through) }
+}
+priv fn FactionRulesSweep.note_whole(mut sweep: FactionRulesSweep, kind: u8, is_whole: bool, hour: i32) {
+    let open = sweep.whole[kind.to_u64()]
+    if (open is .Some(_)) == is_whole { return }
+    if open is .Some(at) {
+        sweep.found.whole[at].last = hour.saturating_sub(1)
+        sweep.whole[kind.to_u64()] = .None
+    } else {
+        sweep.whole[kind.to_u64()] = .Some(sweep.found.whole.len())
+        sweep.found.whole.push(FoundWhole { kind, first: hour, last: facts.kit.STILL })
+    }
+}
+/// What is not there any more has ended, also when it only could not be told: nobody knows then whether it began anew.
+priv fn FactionRulesSweep.follow(mut sweep: FactionRulesSweep, kind: u8, now: [RuleNow], hour: i32) {
+    let there: Set<RuleSpot> = Set.new()
+    for rule in now { let _ = there.insert(rule.spot) }
+    let gone: Vec<RuleSpot> = [spot for spot in sweep.open.keys_view() if spot.kind == kind && !there.contains(spot)]
+    for spot in gone { if sweep.open.remove(spot) is .Some(at) { sweep.found.rules[at].last = hour.saturating_sub(1) } }
+    for rule in now {
+        if sweep.open.get_cloned(rule.spot) is .Some(at) {
+            let held = sweep.found.rules[at]
+            if held.token == rule.token && held.reference == rule.reference { continue }
+            sweep.found.rules[at].last = hour.saturating_sub(1)
+        }
+        sweep.open.insert(rule.spot, sweep.found.rules.len())
+        sweep.found.rules.push(FoundRule { first: hour, last: facts.kit.STILL, faction: rule.spot.faction, kind, a: rule.spot.a, b: rule.spot.b, c: rule.spot.c, token: rule.token, reference: rule.reference })
+    }
+}
+
+/// Since when something stands. `Opening`: it stood already in the first hour that the line has.
+@derive(Copy, Eq)
+enum Since { Known(i32), Opening(i32), Unrecorded }
+@derive(Copy)
+priv struct HeldRule { rule: RuleNow, since: Since }
+/// Since when each rule and upgrade stood that was there when the line left the run before. `held`: by place. `whole`: by kind, whether what
+/// is new in the first hour of the run began in it. `from`: that hour.
+pub struct FactionRulesEntry { from: i32, is_first: bool, held: Vec<HeldRule>, whole: Vec<bool> }
+pub fn FactionRulesEntry.first(from: i32) -> FactionRulesEntry { FactionRulesEntry { from, is_first: true, held: [], whole: Vec.filled(KINDS.to_u64(), false) } }
+/// `found`: of the run that is left. Hours that nobody recorded leave the dates of what is there on both sides of them.
+pub fn FactionRulesEntry.handed_on(entry: FactionRulesEntry, over: facts.kit.Handover, found: FactionRules) -> FactionRulesEntry {
+    let hour = hour_left(over)
+    let held: Vec<HeldRule> = []
+    for rule in found.rules {
+        if rule.first > hour || rule.last < hour { continue }
+        held.push(HeldRule { rule: RuleNow { spot: rule.spot(), token: rule.token, reference: rule.reference }, since: entry.since(found, rule) })
+    }
+    let whole: Vec<bool> = [!has_gap(over) && found.is_whole_at(kind, hour) for kind in 0..KINDS]
+    FactionRulesEntry { from: over.from, is_first: false, held, whole }
+}
+/// Since when a stretch of the run stands.
+fn FactionRulesEntry.since(entry: FactionRulesEntry, found: FactionRules, rule: FoundRule) -> Since {
+    if rule.first > entry.from { return if found.is_whole_at(rule.kind, rule.first - 1) { .Known(rule.first) } else { .Unrecorded } }
+    // It was there in the first hour that counts.
+    let spot = rule.spot()
+    let at = entry.held.view_of().partition_point({ held => held.rule.spot < spot })
+    if at < entry.held.len() && entry.held[at].rule == (RuleNow { spot, token: rule.token, reference: rule.reference }) { return entry.held[at].since }
+    if entry.whole[rule.kind.to_u64()] { .Known(entry.from) } else if entry.is_first { .Opening(entry.from) } else { .Unrecorded }
+}
+/// The stretch of the run in which something stands at an hour.
+priv fn FactionRules.at(found: FactionRules, spot: RuleSpot, hour: i32) -> Option<FoundRule> {
+    let next = found.rules.view_of().partition_point({ rule => rule.spot() < spot || (rule.spot() == spot && rule.first <= hour) })
+    if next == 0 || found.rules[next - 1].spot() != spot || found.rules[next - 1].last < hour { .None } else { .Some(found.rules[next - 1]) }
+}
+
+pub fn faction_rules_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, RULE_FIELDS)
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+/// The figures: the hour since which it stands, and 1 where nobody saw it begin. Texts: the faction, the section and the name; one list, the
+/// parts of the line below the name.
+pub const RULES_SINCE: u64 = 0
+pub const RULES_HELD_BEFORE: u64 = 1
+pub const RULES_FACTION: u64 = 0
+pub const RULES_SECTION: u64 = 1
+pub const RULES_NAME: u64 = 2
+priv const SINCE_UNRECORDED: str = "It began in hours that were not recorded, so when is not recorded"
+
+/// The ids of a row: its kind or `UNREAD_KIND`, the faction, the word of its name or why there is none, the group of an upgrade or the
+/// slot of the country whose programme it is, and the slot of the member that brought it in.
+priv const RULE_IDS: u64 = 5
+priv const UNREAD_KIND: u64 = 9
+/// The keys: `high` one more than the kind, and the faction; `low` the place, and the group for what a member brought in. An account belongs
+/// to one country, so its slot need not stand there.
+priv fn rule_key(spot: RuleSpot) -> facts.kit.RowKey { facts.kit.RowKey { high: ((spot.kind.to_u64() + 1) << 60) | spot.faction, low: (spot.a.to_u64() << 32) | spot.c.to_u64() } }
+priv const RULES_UNREAD: u64 = 1
+priv const UPGRADES_UNREAD: u64 = 2
+
+/// `RulesUnread` and `UpgradesUnread` say in their name why the rules or some upgrades could not be told; they belong to no faction.
+@derive(Copy, Eq)
+pub enum RuleRow { RulesUnread, UpgradesUnread, Of { faction: u64, place: RulePlace } }
+/// Looks into the row's key and ids; free in a loop.
+pub fn rule_row(answer: facts.kit.Answer, row: u64) -> RuleRow {
+    let key = answer.keys[row]
+    let kind = number_id(answer, row * RULE_IDS)
+    if kind == UNREAD_KIND { return if key.low == RULES_UNREAD { .RulesUnread } else { .UpgradesUnread } }
+    let a = (key.low >> 32).to_u32()
+    let place: RulePlace = match kind.to_u8() {
+        RULE => .Rule(a)
+        PROGRAMME => .Programme(a)
+        MINIMUM => .Minimum(a)
+        MEMBER => .Member { account: a, slot: number_id(answer, row * RULE_IDS + 4).to_u32(), group: key.low.to_u32() }
+        _ => .Doctrine(a)
+    }
+    .Of { faction: number_id(answer, row * RULE_IDS + 1), place }
+}
+/// First what could not be told, then rules, programmes, minimums, the members' upgrades and doctrines, each by faction. In a frame: about a
+/// hundred rows, with a search by halves in the finding for each.
+pub fn faction_rules(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: FactionRules, entry: FactionRulesEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [0, 0])
+    let kinds: Vec<RulesNow> = [RulesNow.at(tables, kind) for kind in 0..KINDS]
+    if !kinds[RULE.to_u64()].is_read { put_unread(RULES_UNREAD, "The faction's rules were not read at this hour", mut answer) }
+    let upgrades = [facts.kit.FACTION_DOCTRINE, facts.kit.FACTION_PROGRAMS, facts.kit.FACTION_MINIMUM_UPGRADES, facts.kit.FACTION_ACCOUNTS, facts.kit.FACTION_ACCOUNT_OWNERS]
+    if upgrades.any({ table => !tables.at(table).complete() }) { put_unread(UPGRADES_UNREAD, "The faction's upgrades were not read in full at this hour", mut answer) } else if kinds[MEMBER.to_u64()].is_torn { put_unread(UPGRADES_UNREAD, "The faction members' upgrades could not be read from the recording", mut answer) }
+    let unrecorded: u16 = 0
+    for kind in 0..kinds.len() {
+        for rule in kinds[kind].rules {
+            answer.keys.push(rule_key(rule.spot))
+            answer.ids.push(.Number(kind))
+            answer.ids.push(.Number(rule.spot.faction))
+            put_rule_ids(tables, desk, rule, mut answer)
+            let since: Since = if found.at(rule.spot, at.hour) is .Some(stretch) { entry.since(found, stretch) } else { .Unrecorded }
+            if since == .Unrecorded && unrecorded == 0 { unrecorded = answer.say(.NotRecorded, value.Reason.of(SINCE_UNRECORDED)) }
+            match since {
+                .Known(hour) | .Opening(hour) => answer.push_said(RULES_SINCE, hour.to_i64(), 0)
+                .Unrecorded => answer.push_said(RULES_SINCE, 0, unrecorded)
+            }
+            answer.push_said(RULES_HELD_BEFORE, if since is .Known(_) { 0 } else { 1 }, 0)
+        }
+    }
+    answer
+}
+priv fn put_unread(low: u64, why: str, mut answer: facts.kit.Answer) {
+    answer.keys.push(facts.kit.RowKey { high: 0, low })
+    answer.ids.push(.Number(UNREAD_KIND))
+    answer.ids.push(.Nothing)
+    let said = why_not(mut answer, why)
+    answer.ids.push(said)
+    // Which of the two sections the row stands in.
+    answer.ids.push(.Number(low))
+    answer.ids.push(.Nothing)
+    answer.push(RULES_SINCE, .Nothing)
+    answer.push(RULES_HELD_BEFORE, .Nothing)
+}
+priv fn put_rule_ids(tables: facts.kit.Tables, desk: facts.shared.Desk, rule: RuleNow, mut answer: facts.kit.Answer) {
+    if rule.spot.kind != PROGRAMME {
+        answer.ids.push(.Number((rule.token ?? 0).to_u64()))
+        answer.ids.push(match rule.spot.kind { MINIMUM => .Number(rule.spot.a.to_u64()), MEMBER => .Number(rule.spot.c.to_u64()), _ => .Nothing })
+        answer.ids.push(if rule.spot.kind == MEMBER { .Number(rule.spot.b.to_u64()) } else { .Nothing })
+        return
+    }
+    let project = programme_at(tables, rule.reference)
+    let who: facts.kit.NameId = if project.definition is .Some(word) { .Number(word.to_u64()) } else { why_not(mut answer, project.why) }
+    answer.ids.push(who)
+    // A project may be called otherwise in another country.
+    let can_place = project.definition is .Some(_) && tables.at(facts.kit.COUNTRY_LINKS).complete() && desk.holding().refused is .None
+    let slot: Option<u32> = if can_place { desk.standing_slot(tables, project.owner) } else { .None }
+    answer.ids.push(if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
+    answer.ids.push(.Nothing)
+}
+
+/// The names of rules and upgrades. Most of them are shared by several factions, but their rows are few, so each asks for itself.
+pub fn faction_rule_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 0, 0, 1)
+    let hour = answer.at.hour
+    for row in rows {
+        let at = row.to_u64() * RULE_IDS
+        let kind = number_id(answer, at)
+        let is_rule = kind == RULE.to_u64() || (kind == UNREAD_KIND && number_id(answer, at + 3) == RULES_UNREAD)
+        names.texts[RULES_FACTION].push(if answer.ids[at + 1] is .Number(faction) { .Some(facts.shared.plain_text(facts.shared.faction_key(faction))) } else { .None })
+        names.texts[RULES_SECTION].push(.Some(facts.shared.plain_text(if is_rule { "rule" } else { "upgrade" })))
+        let below: Vec<value.Value<value.Text>> = []
+        if answer.ids[at + 2] is .Said(said) { names.texts[RULES_NAME].push(.Some(name_of_said(answer, said))) } else {
+            let token = number_id(answer, at + 2).to_u32()
+            let told = facts.shared.spelling(tables, token)
+            names.texts[RULES_NAME].push(.Some(if kind == PROGRAMME.to_u64() {
+                let tag: Option<str> = if answer.ids[at + 3] is .Number(slot) { facts.shared.shown_tag(desk.holding(), slot.to_u32()) } else { .None }
+                programme_name(told, token, tag)
+            } else { rule_name(kind.to_u8(), told, token) }))
+        }
+        if kind == PROGRAMME.to_u64() { below.push(facts.shared.plain_text("Shared programme")) }
+        if kind == DOCTRINE.to_u64() { below.push(facts.shared.plain_text("Shared doctrine")) }
+        if kind == MINIMUM.to_u64() { below.push(facts.shared.plain_text("Faction minimum")) }
+        if kind == MEMBER.to_u64() {
+            below.push(member_name(desk, number_id(answer, at + 4).to_u32(), hour))
+            names.held = names.held.and(facts.kit.Content.countries_held(hour))
+        }
+        if kind == MINIMUM.to_u64() || kind == MEMBER.to_u64() { below.push(group_name(facts.shared.spelling(tables, number_id(answer, at + 3).to_u32()))) }
+        names.lists[0].push(below)
+    }
+    names.held = names.held.and(desk.held([.Holding, .Vacant, .Words]))
+    names
+}
+/// A word of the game in place of a name, and why there is none.
+priv fn word_only(spelling: str, why: str) -> value.Value<value.Text> { if (try value.Text.of(spelling)) is .Ok(text) { .Part { value: text, reason: value.Reason.of(why), bound: .Partial } } else { unnamed(why) } }
+priv fn unspelled(told: Result<Option<str>, str>, token: u32, what: str) -> value.Value<value.Text> { if told is .Err(why) { unnamed(why) } else { unnamed("$what token $token has no recorded spelling") } }
+priv fn rule_name(kind: u8, told: Result<Option<str>, str>, token: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let what = match kind { RULE => "Faction rule", DOCTRINE => "Shared doctrine", _ => "Faction upgrade" }
+    let .Ok(.Some(spelling)) = told else { return unspelled(told, token, what) }
+    let name = match kind {
+        RULE => facts.kit.text_of(spelling)
+        DOCTRINE => match facts.kit.Content.doctrine_folder(spelling) {
+            .Ok(.Some(folder)) => match folder.name_key {
+                .Ok(.Some(key)) => facts.kit.text_of(key)
+                .Ok(.None) => facts.kit.text_of(spelling)
+                .Err(why) => word_only(spelling, why)
+            }
+            .Ok(.None) => facts.kit.text_of(spelling)
+            .Err(why) => if why == facts.rules.NOT_OPENED { facts.kit.text_of(spelling) } else { word_only(spelling, why) }
+        }
+        _ => match facts.kit.Content.faction_upgrade_name_key(spelling) {
+            .Ok(.Some(key)) => facts.kit.text_of(key)
+            .Ok(.None) => word_only(spelling, "This faction upgrade is not in the recording's game content")
+            .Err(why) => word_only(spelling, why)
+        }
+    }
+    without_script(name, "$what $spelling")
+}
+priv fn programme_name(told: Result<Option<str>, str>, token: u32, tag: Option<str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Ok(.Some(spelling)) = told else { return unspelled(told, token, "Shared project") }
+    let name = match facts.kit.Content.special_project(spelling, tag) {
+        .Ok(.Some(project)) => facts.kit.text_of(project.name_key)
+        .Ok(.None) => word_only(spelling, "This shared project is not in the recording's game content")
+        .Err(why) => word_only(spelling, why)
+    }
+    without_script(name, "Shared project $spelling")
+}
+/// A part of the line below the name always has words. Where there is no name they say so, with the reason.
+priv fn with_words(name: value.Value<value.Text>, words: str) -> value.Value<value.Text> {
+    let why: str = if name is .Absent { gap, reason } && gap != .Pending { reason.text().to_owned() } else { return name.clone() }
+    word_only(words, why)
+}
+priv const NO_GROUP_NAME: str = "Upgrade group not recorded"
+priv fn group_name(told: Result<Option<str>, str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let spelling: str = match told {
+        .Ok(.Some(own)) => own.clone()
+        .Ok(.None) => return word_only(NO_GROUP_NAME, "This faction upgrade group's name was not recorded")
+        .Err(why) => return word_only(NO_GROUP_NAME, why)
+    }
+    with_words(match facts.kit.Content.faction_upgrade_group_name_key(spelling) {
+        .Ok(.Some(key)) => without_script(facts.kit.text_of(key), "Faction upgrade group $spelling")
+        .Ok(.None) => word_only(spelling, "This faction upgrade group is not in the recording's game content")
+        .Err(why) => word_only(spelling, why)
+    }, NO_GROUP_NAME)
+}
+priv const NO_MEMBER_NAME: str = "Member name not recorded"
+priv fn member_name(desk: facts.shared.Desk, slot: u32, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if desk.holding().refused is .Some(missing) { return word_only(NO_MEMBER_NAME, missing.why) }
+    if !is_told(desk, slot) { return word_only(NO_MEMBER_NAME, "This country was not held at this hour") }
+    with_words(facts.shared.country_identity(desk, slot, hour).name, NO_MEMBER_NAME)
+}
+
+/// `faction#7/rule#0`, `faction#7/programme#0`, `faction#7/minimum#12`, `faction#7/member#3#1#12`, `faction#7/doctrine#0`, `status/rules`.
+pub fn faction_rule_key(answer: facts.kit.Answer, row: u64) -> str {
+    match rule_row(answer, row) {
+        .RulesUnread => "status/rules"
+        .UpgradesUnread => "status/upgrades"
+        .Of { faction, place } => "${facts.shared.faction_key(faction)}/${match place {
+            .Rule(ordinal) => "rule#$ordinal"
+            .Programme(ordinal) => "programme#$ordinal"
+            .Minimum(group) => "minimum#$group"
+            .Member { account, slot, group } => "member#$account#$slot#$group"
+            .Doctrine(ordinal) => "doctrine#$ordinal"
+        }}"
+    }
+}

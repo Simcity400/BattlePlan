@@ -237,6 +237,40 @@ pub enum Dataset {
     /// The thirteen of `naval.*` (F11); what they say of themselves stands in `naval.blood`.
     Naval(facts.naval.NavalDataset)
     // What all families share (F3).
+    /// `wars.casualty-breakdown`
+    CasualtyBreakdown
+    /// `wars.casualty-pairs`
+    CasualtyPairs
+    /// `wars.casualty-totals`
+    CasualtyTotals
+    /// `wars.faction-goals`
+    FactionGoals
+    /// `wars.faction-history`
+    FactionHistory
+    /// `wars.faction-names`
+    FactionNames
+    /// `wars.faction-pools`
+    FactionPools
+    /// `wars.faction-rules`
+    FactionRules
+    /// `wars.faction-strength`
+    FactionStrength(facts.wars.Strength)
+    /// `wars.factions`
+    Factions
+    /// `wars.occupied-states`
+    OccupiedStates
+    /// `wars.occupiers`
+    Occupiers
+    /// `wars.scoreboard`
+    Scoreboard
+    /// `wars.territory-transfers`
+    TerritoryTransfers
+    /// `wars.contributions`
+    WarContributions
+    /// `wars.war-labels`
+    WarLabels
+    /// `wars.participants`
+    WarParticipants
     /// `land.army`
     Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
     /// `world.countries`
@@ -469,6 +503,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_descriptor(dataset)
         .Naval(own) => naval_descriptor(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_descriptor(dataset)
         .Army { count, parts } => army_descriptor(count, parts)
         .Countries => countries_descriptor()
         .Factories => factories_descriptor()
@@ -569,6 +604,7 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, key)
         .Naval(own) => naval_country_of(own, answer, row)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_country_of(dataset, key)
         .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
         .StatPanels => .None
         .Agencies | .NetworkCoverage | .Decryption | .OperativePairs | .Operatives | .Raids | .ResearchSlots | .Projects => .Some(key.high.to_u32())
@@ -588,6 +624,8 @@ pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row:
         .LicenceTotals | .Licences => facts.economy.licence_sides(key).1
         .Trade | .TradeTotals => if key.low == facts.economy.NO_SLOT { .None } else { .Some(key.low.to_u32()) }
         .Volunteers => if key.low == facts.diplomacy.NO_OTHER { .None } else { .Some(key.low.to_u32()) }
+    match dataset {
+        .CasualtyPairs => wars_other_country_of(dataset, answer.keys[row])
         _ => .None
     }
 }
@@ -607,6 +645,7 @@ pub fn every_dataset() -> Vec<Dataset> {
     all.append_copy(every_research())
     all.append_copy(every_air_world())
     all.append_copy(every_naval())
+    all.append_copy(every_wars())
     all
 }
 fn every_intelligence() -> Vec<Dataset> { [.Agencies, .AgencyUpgradeDefinitions, .AgencyUpgrades, .NetworkCoverage, .Decryption, .OperationsLog, .OperativePairs, .Operatives, .RaidLog, .Raids] }
@@ -705,6 +744,7 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
             | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_reads(dataset)
         .Naval(own) => naval_reads(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_reads(dataset)
         .Army { parts, .. } => facts.shared.army_reads(parts)
         .Countries => facts.shared.countries_reads()
         .Factories => facts.shared.factories_reads()
@@ -772,6 +812,7 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_name_reads(dataset)
         .Naval(own) => naval_name_reads(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_name_reads(dataset)
         .Army { parts, .. } => facts.shared.army_name_reads(parts)
         .Countries => facts.shared.countries_reads()
         .Factories => facts.shared.countries_reads()
@@ -807,6 +848,7 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_key_reads(dataset)
         // The desk has who holds which tag.
         .Naval(_) => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_key_reads(dataset)
         .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
         .Holders { .. } | .StatPanels => []
         .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [field for field in facts.kit.HOLDING_READS]
@@ -872,6 +914,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_findings(dataset)
         .Naval(own) => naval_findings(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_findings(dataset)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
@@ -972,6 +1015,14 @@ pub enum Brought {
     NavalLosses(Box<facts.naval.LossesEntry>)
     NavalRefits(Box<facts.naval.RefitsEntry>)
     Politics(Box<facts.politics.PoliticsEntry>)
+    /// Of the datasets of wars.
+    Breakdown(Box<facts.wars.BreakdownEntry>)
+    Casualties(Box<facts.wars.CasualtyEntry>)
+    FactionNames(Box<facts.wars.FactionNamesEntry>)
+    FactionRules(Box<facts.wars.FactionRulesEntry>)
+    Scoreboard(Box<facts.kit.Banked<u32>>)
+    Transfers(Box<facts.wars.TransfersEntry>)
+    Wars(Box<facts.wars.WarsEntry>)
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
@@ -1017,6 +1068,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_begins(dataset, run, from, found)
         .Naval(own) => naval_begins(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_begins(dataset, run, from, found)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
@@ -1055,6 +1107,10 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_counted_in(dataset)
         .Naval(own) => naval_counted_in(own)
+        .CasualtyBreakdown => [facts.kit.CASUALTY_LIFETIMES]
+        .CasualtyPairs | .CasualtyTotals => [facts.kit.CASUALTY_LIFETIMES, facts.kit.CASUALTY_TOTALS]
+        .Scoreboard => [facts.kit.PRODUCED_VALUES]
+        .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => []
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
@@ -1199,6 +1255,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_handed_on(dataset, tables, over, into, before, found)
         .Naval(own) => naval_handed_on(own, tables, over, before, found)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_handed_on(dataset, tables, over, into, before, found)
         .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
@@ -1249,7 +1306,8 @@ pub enum AnyDrawing {
     AirSides(Box<facts.air.SidesDrawing>), AirSuperiority(Box<facts.air.SuperiorityDrawing>), Tension(Box<facts.world.TensionDrawing>)
     NavalConvoys(Box<facts.naval.ConvoysDrawing>), NavalLosses(Box<facts.naval.LossesDrawing>), NavalSupremacy(Box<facts.naval.SupremacyDrawing>)
     Weather(Box<facts.world.WeatherDrawing>), Produced(Box<facts.production.ProducedDrawing>), SpendingMonths(Box<facts.production.MonthsDrawing>)
-    Stockpile(Box<facts.production.StockpileDrawing>), Politics(Box<facts.politics.PoliticsDrawing>)
+    Stockpile(Box<facts.production.StockpileDrawing>), Politics(Box<facts.politics.PoliticsDrawing>), FactionStrength(Box<facts.wars.StrengthDrawing>)
+    Occupiers(Box<facts.wars.OccupiersDrawing>)
 }
 /// Asked once a question, never beside other threads: a drawing gets here what it needs of the game's files. `lists`: those of the question.
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
@@ -1278,6 +1336,9 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
         .ProducedTypes { .. } | .ProducedModels | .EquipmentLost { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .Politics(own) => politics_over_time(own)
+        .FactionStrength(strength) => .Drawn(.FactionStrength(Box.new(facts.wars.StrengthDrawing.of(strength))))
+        .Occupiers => .Drawn(.Occupiers(Box.new(facts.wars.OccupiersDrawing {})))
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => .Never
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
         .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
@@ -1391,6 +1452,7 @@ pub fn Dataset.span_rows(dataset: Dataset, found: Found, entry: Entry) -> Option
         .Pacts => if lent(found.pacts) is .Some(own) { .Some(own.spans.clone()) } else { .None }
         .Subjects => if lent(found.subjects) is .Some(own) { .Some(own.numbered()) } else { .None }
         .Politics(own) => politics_span_rows(own, found)
+        .FactionHistory | .WarParticipants => wars_span_rows(dataset, found, entry.brought)
         _ => .None
     }
 }

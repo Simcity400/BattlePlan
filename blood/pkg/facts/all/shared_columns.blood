@@ -210,6 +210,7 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .EquipmentStockpile => [.Holding, .Vacant, .Designs, .Words]
         .Feed => [.Words]
         .Politics(own) => politics_desk_parts(own)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .WarContributions => wars_desk_parts(dataset)
         _ => []
     }
 }

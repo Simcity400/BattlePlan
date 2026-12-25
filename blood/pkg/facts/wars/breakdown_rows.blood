@@ -1,0 +1,473 @@
+/// The rows of `wars.casualty-breakdown`: for each country all that it took, then its wars, then the enemies in each. The order is that of the
+/// Rust app: first what could not be told, then all countries, then the wars of all, then their enemies.
+namespace facts.wars
+
+/// The places of the figures, and those of the texts.
+pub const PARTS_VALUE: u64 = 0
+pub const PARTS_LAST_HOUR: u64 = 1
+pub const PARTS_OWNER: u64 = 0
+pub const PARTS_PART: u64 = 1
+pub const PARTS_PARENT: u64 = 2
+pub const PARTS_NAME: u64 = 3
+pub const PARTS_COMPOSITION: u64 = 4
+
+/// An enemy, or one that never held a slot while somebody looked.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Enemy { Witnessed(Witnessed), Unnamed(u32) }
+/// What a row is about. `Status` says why nothing, or not all, can be told.
+///
+///     match facts.wars.breakdown_row(answer, row) {
+///         .Whole(who) => ..                       // all that the country took
+///         .War { of, war } => ..                  // in one war
+///         .Enemy { of, war, enemy } => ..         // from one enemy in it
+///         .Status => ..
+///     }
+@derive(Copy, Eq)
+pub enum BreakdownRow { Status, Whole(Witnessed), War { of: Witnessed, war: WarBucket }, Enemy { of: Witnessed, war: WarBucket, enemy: Enemy } }
+
+// A row's key: the owner's slot and ordinal in the upper half. In the lower, from the top: 2 bits for what the row is, 1 for an enemy that
+// nobody saw, 2 for the kind of war, 27 for the war's place among all that the line has seen, and the enemy: 22 bits for its slot and 10
+// for its ordinal. The slots of relations have 24 bits in the recording, and the game has some hundred.
+priv const KIND_WHOLE: u64 = 1
+priv const KIND_WAR: u64 = 2
+priv const KIND_ENEMY: u64 = 3
+priv fn part_key(owner: Witnessed, kind: u64, war: WarBucket, place: u32, enemy: Option<Enemy>) -> facts.kit.RowKey {
+    let of_war = kind_of(war)
+    let (is_unnamed, code): (u64, u64) = if enemy is .Some(who) {
+        match who { .Witnessed(seen) => (0, ((seen.slot & 0x3f_ffff).to_u64() << 10) | (seen.ordinal & 0x3ff).to_u64()), .Unnamed(slot) => (1, (slot & 0x3f_ffff).to_u64() << 10) }
+    } else { (0, 0) }
+    facts.kit.RowKey { high: (owner.slot.to_u64() << 32) | owner.ordinal.to_u64(), low: (kind << 62) | (is_unnamed << 61) | (of_war << 59) | ((place & 0x7ff_ffff).to_u64() << 32) | code }
+}
+priv fn kind_of(war: WarBucket) -> u64 { match war { .Client(_) => 0, .Own(_) => 1, .NotRead => 2, .Unread => 3 } }
+/// Whose row it is, or nothing for the one that says what could not be told.
+pub fn breakdown_country(key: facts.kit.RowKey) -> Option<u32> { if key.low >> 62 == 0 { .None } else { .Some((key.high >> 32).to_u32()) } }
+
+/// The ids of a row: its country, the war by `WarId.rank`, the enemy, what stands beside the name, and three of which its name is made.
+/// Of a war: two as in `wars.war-labels`, and the `naming_number` of its country, because a war that the game does not name is called by its
+/// enemies, and two of one name are told apart. Of an enemy: the hour as in which it is called, if that is an earlier one, nothing, and the kind
+/// of its war, because two wars of different kinds may have the same rank.
+const PART_IDS: u64 = 7
+/// Looks into the row's ids and its key; free in a loop.
+pub fn breakdown_row(answer: facts.kit.Answer, row: u64) -> BreakdownRow {
+    let key = answer.keys[row]
+    let kind = key.low >> 62
+    if kind == 0 { return .Status }
+    let of = Witnessed { slot: (key.high >> 32).to_u32(), ordinal: key.high.to_u32() }
+    if kind == KIND_WHOLE { return .Whole(of) }
+    let id = WarId.of_rank(number_id(answer, row * PART_IDS + 1))
+    let war: WarBucket = match (key.low >> 59) & 3 { 0 => .Client(id), 1 => .Own(id), 2 => .NotRead, _ => .Unread }
+    if kind == KIND_WAR { return .War { of, war } }
+    let (slot, ordinal) = (((key.low >> 10) & 0x3f_ffff).to_u32(), (key.low & 0x3ff).to_u32())
+    .Enemy { of, war, enemy: if (key.low >> 61) & 1 == 1 { .Unnamed(slot) } else { .Witnessed(Witnessed { slot, ordinal }) } }
+}
+
+priv const LIST_IN_PART: str = "The game's war casualty list was only partly recorded"
+priv const ENDED_NOT_RECORDED: str = "An ended war relation's final casualties were not recorded"
+priv const OWN_WAR: str = "Grouped as this country's own war overview groups its wars. The game names a war only in the recording country's war overview, so this one is named by its enemies."
+
+/// A sum on its way, or why there is none.
+priv struct PartSum { units: game.number.Wide, why: str }
+priv const NOT_YET: PartSum = PartSum { units: game.number.Wide.ZERO, why: "" }
+priv fn PartSum.add(mut sum: PartSum, units: game.number.Wide, why: str) {
+    if !sum.why.is_empty() { return }
+    if why.is_empty() { sum.units = sum.units.wrapping_add(units) } else { sum.why = why.clone() }
+}
+/// What a country took in one war. `first`, `last`: the hours from which until which it fought, `last` nothing while it still does.
+priv struct WarSum { war: WarBucket, sum: PartSum, first: i32, last: Option<i32> }
+/// What it took from one enemy in it. `enemy`: its place among the countries, or `NOBODY`, and then `slot` says which.
+priv struct EnemySum { war: u64, enemy: u32, slot: u32, sum: PartSum, goes_on: bool, last: Option<i32> }
+
+/// Status, then wholes, wars and enemies, each by country. In a frame: twice the relations of the line, some hundreds to a thousand rows in a
+/// long war. A page that shows one country asks for it alone (`Which.countries`), and then it is that country's relations only.
+pub fn casualty_breakdown(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: BreakdownFound, entry: BreakdownEntry, which: facts.kit.Which) -> facts.kit.Answer {
+    let lifetimes: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_LIFETIMES)
+    if !lifetimes.complete() && lifetimes.stand != .InPart { return facts.kit.Answer.refused(at, [0, 0], value.missing.Missing.whole("War casualties were not recorded at this hour")) }
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why) }
+    let truncated: str = if lifetimes.complete() { "" } else { lifetimes.refusal().why }
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.CASUALTY_TOTALS)
+    let not_whole: str = if totals.complete() { "" } else { totals.refusal().why }
+
+    let countries: view LineCountries = entry.casualties.countries
+    let now = countries.at(found.casualties.holders, found.casualties.tags, desk, at.hour)
+    let lives = entry.lives_at(lifetimes, found.casualties, at.hour, !truncated.is_empty())
+    let in_part: Vec<bool> = [from <= at.hour for from in entry.casualties.short_from]
+    for life in 0..lives.len() {
+        if !lives[life].is_seen || !lives[life].now.lower { continue }
+        for place in [entry.casualties.lives[life].a, entry.casualties.lives[life].b] { if place != NOBODY { in_part[place.to_u64()] = true } }
+    }
+    let answer = facts.kit.Answer.new(at, [0, 0])
+    let rows = PartRows { wholes: [], wars: [], enemies: [] }
+    let next: u64 = 0
+    for owner in 0..now.len() {
+        let first = next
+        while next < entry.sides.len() && entry.sides[next].owner.to_u64() == owner { next += 1 }
+        if now[owner].standing == .Unseen || !which.takes_country(countries.list[owner].slot) { continue }
+        let issue: str = if !not_whole.is_empty() { not_whole.clone() } else if in_part[owner] { LIST_IN_PART } else { "" }
+        // Only a country that has fought by now, or whose list is not whole, has rows.
+        let has_fought = in_part[owner]
+        for side in first..next { if lives[entry.sides[side].life.to_u64()].is_seen { has_fought = true } }
+        if !has_fought { continue }
+        entry.sum_up(owner, first, next, lives, at.hour, issue, truncated, mut rows)
+    }
+    let status = if truncated.is_empty() { not_whole.clone() } else { truncated.clone() }
+    if !status.is_empty() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: 0 })
+        for _ in 0..3 { answer.ids.push(.Nothing) }
+        let beside = answer.word(status)
+        answer.ids.push(beside)
+        for _ in 0..3 { answer.ids.push(.Nothing) }
+        answer.push(PARTS_VALUE, facts.kit.Figure.missing(status))
+        answer.push(PARTS_LAST_HOUR, .Nothing)
+    }
+    for row in rows.wholes { entry.push_part(row, now, found, at.hour, mut answer) }
+    for row in rows.wars { entry.push_part(row, now, found, at.hour, mut answer) }
+    for row in rows.enemies { entry.push_part(row, now, found, at.hour, mut answer) }
+    note_unplaced(desk, mut answer)
+    answer
+}
+
+/// A relation at the hour: `is_seen` whether the line knows it by then, `is_unread` whether its counts were not read in this very hour.
+@derive(Copy)
+priv struct PartLife { is_seen: bool, is_unread: bool, now: LifeNow }
+priv const PartLife.NOTHING: PartLife = PartLife { is_seen: false, is_unread: false, now: LifeNow { taken: .None, living: false, lower: false, first: 0, last: 0 } }
+/// By relation. In an hour that was read in part only the rows read in it count; of the others nobody can say.
+priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt, found: Casualties, hour: i32, is_part: bool) -> Vec<PartLife> {
+    let lives: Vec<PartLife> = Vec.filled(entry.casualties.lives.len(), PartLife.NOTHING)
+    let next: u64 = 0
+    entry.casualties.each_life(table, found, hour, { life, now =>
+        while entry.casualties.lives[next].key != life.key { next += 1 }
+        lives[next] = PartLife { is_seen: true, is_unread: false, now }
+    })
+    if !is_part { return lives }
+    let dark_from = hour
+    for hours in found.dark { if hours.first <= hour && hour <= hours.last { dark_from = hours.first } }
+    for at in 0..lives.len() {
+        let life = entry.casualties.lives[at]
+        if !lives[at].is_seen { continue }
+        if lives[at].now.living {
+            if table.find(life.key.high, life.key.low) is .Some(row) { lives[at].is_unread = !table.witnessed(row) }
+        } else if entry.casualties.stretch_at(life, found, hour) is .Some(stretch) {
+            // It went in hours that nobody could tell, this one among them.
+            if found.lives[stretch].unseen && found.lives[stretch].last.saturating_add(1) >= dark_from { lives[at].is_unread = true }
+        }
+    }
+    lives
+}
+
+/// A row before it is put into the answer. `value`: the figure with what is said about it. `beside`: what stands beside the name.
+priv struct PartRow { owner: u32, kind: u64, war: WarBucket, enemy: u32, slot: u32, value: PartSum, doubt: str, beside: str, last: Option<i32>, called_at: Option<i32>, naming: u64 }
+priv struct PartRows { wholes: Vec<PartRow>, wars: Vec<PartRow>, enemies: Vec<PartRow> }
+
+/// Adds up what one country took. The sides from `first` to `end` are its own, those of one enemy together. `issue`: why its figures may not
+/// be all. `truncated`: why relations are missing in this hour.
+priv fn BreakdownEntry.sum_up(entry: BreakdownEntry, owner: u64, first: u64, end: u64, lives: [PartLife], hour: i32, issue: str, truncated: str, mut rows: PartRows) {
+    let wars: Vec<WarSum> = []
+    let enemies: Vec<EnemySum> = []
+    for at in first..end {
+        let side = entry.sides[at]
+        let life: view PartLife = lives[side.life.to_u64()]
+        if !life.is_seen { continue }
+        let taken = if side.is_a { first_of(life.now.taken) } else { second_of(life.now.taken) }
+        let why: str = if life.is_unread { truncated.clone() } else if taken is .None { if life.now.living { COUNTER_NOT_RECORDED } else { ENDED_NOT_RECORDED } } else { "" }
+        if why.is_empty() && taken == .Some(0) && issue.is_empty() { continue }
+        let stands = entry.placed_at(side.life.to_u64(), hour) ?? (WarBucket.NotRead, WarBucket.NotRead)
+        let war = if side.is_a { stands.0 } else { stands.1 }
+        let goes_on = life.now.living || life.is_unread
+        let last: Option<i32> = if goes_on { .None } else { .Some(life.now.last) }
+        let place = wars.find_index({ held => held.war == war }) ?? wars.len()
+        if place == wars.len() { wars.push(WarSum { war, sum: NOT_YET, first: life.now.first, last }) } else {
+            wars[place].first = std.num.min(wars[place].first, life.now.first)
+            wars[place].last = if wars[place].last is .Some(before) && last is .Some(own) { .Some(std.num.max(before, own)) } else { .None }
+        }
+        let slot = entry.enemy_slot(side)
+        let units = game.number.Wide.from_i64(taken ?? 0)
+        // Those of one enemy stand together, so it is among the last ones if it is there.
+        let known: Option<u64> = .None
+        let back = enemies.len()
+        while back > 0 && enemies[back - 1].enemy == side.enemy && enemies[back - 1].slot == slot {
+            back -= 1
+            if enemies[back].war == place { known = .Some(back) }
+        }
+        let own = known ?? enemies.len()
+        if known is .None { enemies.push(EnemySum { war: place, enemy: side.enemy, slot, sum: NOT_YET, goes_on: false, last: .None }) }
+        enemies[own].sum.add(units, why)
+        if goes_on {
+            enemies[own].goes_on = true
+            enemies[own].last = .None
+        } else if !enemies[own].goes_on { enemies[own].last = .Some(std.num.max(enemies[own].last ?? life.now.last, life.now.last)) }
+    }
+    if wars.is_empty() && issue.is_empty() && truncated.is_empty() { return }
+    let order: Vec<u64> = [at for at in 0..wars.len()]
+    order.sort_by { a, b => wars[a].war.cmp(wars[b].war) }
+    let naming = naming_number(wars, order, enemies)
+    for enemy in enemies { wars[enemy.war].sum.add(enemy.sum.units, enemy.sum.why) }
+    let whole = NOT_YET
+    for war in order {
+        whole.add(wars[war].sum.units, wars[war].sum.why)
+        let beside: str = match wars[war].war {
+            .Client(_) | .Unread => ""
+            .Own(_) => OWN_WAR
+            .NotRead => not_read_between(wars[war].first, wars[war].last)
+        }
+        rows.wars.push(PartRow { owner: owner.to_u32(), kind: KIND_WAR, war: wars[war].war, enemy: NOBODY, slot: 0, value: wars[war].sum.clone(), doubt: issue.clone(), beside, last: .None, called_at: .None, naming })
+        for enemy in enemies {
+            if enemy.war != war { continue }
+            rows.enemies.push(PartRow {
+                owner: owner.to_u32(), kind: KIND_ENEMY, war: wars[war].war, enemy: enemy.enemy, slot: enemy.slot, value: enemy.sum.clone(), doubt: issue.clone()
+                beside: if enemy.last is .Some(day) { "Last fought ${value.date.format_day(day)}" } else { "" }, last: if enemy.enemy == NOBODY { enemy.last } else { .None }, called_at: enemy.last, naming: kind_of(wars[war].war)
+            })
+        }
+    }
+    let nothing = PartRow { owner: owner.to_u32(), kind: KIND_WHOLE, war: .Unread, enemy: NOBODY, slot: 0, value: whole.clone(), doubt: "", beside: "", last: .None, called_at: .None, naming: 0 }
+    if !truncated.is_empty() {
+        let missing = PartSum { units: game.number.Wide.ZERO, why: truncated.clone() }
+        rows.wars.push(PartRow { kind: KIND_WAR, value: missing.clone(), beside: truncated.clone(), ..nothing.clone() })
+        rows.wholes.push(PartRow { value: missing, beside: truncated.clone(), ..nothing })
+    } else if !whole.why.is_empty() { rows.wholes.push(PartRow { beside: whole.why.clone(), ..nothing }) } else if wars.is_empty() {
+        rows.wholes.push(PartRow { value: PartSum { units: game.number.Wide.ZERO, why: issue.clone() }, beside: issue.clone(), ..nothing })
+    } else { rows.wholes.push(PartRow { doubt: issue.clone(), beside: issue.clone(), ..nothing }) }
+}
+/// The slot of the enemy in a relation that nobody was seen for, or 0.
+priv fn BreakdownEntry.enemy_slot(entry: BreakdownEntry, side: LifeSide) -> u32 {
+    if side.enemy != NOBODY { return 0 }
+    let key = entry.casualties.lives[side.life.to_u64()].key
+    let ends = game.model.casualties.Lifetime.of(uint.U128.from_halves(key.high, key.low))
+    if side.is_a { ends.b.0 } else { ends.a.0 }
+}
+priv fn not_read_between(first: i32, last: Option<i32>) -> str {
+    let from = value.date.format_day(first)
+    if last is .Some(day) { "Wars were not recorded while these countries fought, from $from to ${value.date.format_day(day)}" } else { "Wars were not recorded while these countries fought, from $from" }
+}
+/// A number that is another one whenever the wars of a country may be called otherwise: which wars it has, and in each the order of the enemies
+/// by what was lost to them, with those that are equal. `order`: the wars in the order of their rows.
+priv fn naming_number(wars: [WarSum], order: [u64], enemies: [EnemySum]) -> u64 {
+    let number: u64 = 0
+    for war in order {
+        number = mixed(number, kind_of(wars[war].war) + 1)
+        if wars[war].war is .Client(id) { number = mixed(number, id.rank()) }
+        if wars[war].war is .Own(id) { number = mixed(number, id.rank()) }
+        let own: Vec<u64> = [at for at in 0..enemies.len() if enemies[at].war == war]
+        own.sort_by { a, b => if is_costlier(enemies[a], enemies[b]) { Ordering.Less } else if is_costlier(enemies[b], enemies[a]) { Ordering.Greater } else { a.cmp(b) } }
+        for at in 0..own.len() {
+            let enemy: view EnemySum = enemies[own[at]]
+            number = mixed(number, (enemy.enemy.to_u64() << 32) | enemy.slot.to_u64())
+            if at > 0 && !is_costlier(enemies[own[at - 1]], enemy) { number = mixed(number, 1) }
+        }
+    }
+    number
+}
+priv fn mixed(number: u64, more: u64) -> u64 {
+    let next = (number ^ more).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    next ^ (next >> 32)
+}
+priv fn is_costlier(a: EnemySum, b: EnemySum) -> bool {
+    if a.sum.why.is_empty() != b.sum.why.is_empty() { return a.sum.why.is_empty() }
+    a.sum.why.is_empty() && a.sum.units.cmp(b.sum.units) is .Greater
+}
+
+/// Puts a row at the end of the answer.
+priv fn BreakdownEntry.push_part(entry: BreakdownEntry, row: PartRow, now: [CountryNow], found: BreakdownFound, hour: i32, mut answer: facts.kit.Answer) {
+    let countries: view LineCountries = entry.casualties.countries
+    let (holders, tags) = (found.casualties.holders.view_of(), found.casualties.tags.view_of())
+    let of = countries.list[row.owner.to_u64()]
+    let enemy: Option<Enemy> = if row.kind != KIND_ENEMY { .None } else if row.enemy == NOBODY { .Some(.Unnamed(row.slot)) } else {
+        let own = countries.list[row.enemy.to_u64()]
+        .Some(.Witnessed(Witnessed { slot: own.slot, ordinal: own.ordinal }))
+    }
+    let place = if row.kind == KIND_WHOLE { 0 } else { entry.bucket_places.get_cloned(row.war) ?? 0 }
+    answer.keys.push(part_key(Witnessed { slot: of.slot, ordinal: of.ordinal }, row.kind, row.war, place, enemy))
+    countries.push_id(now[row.owner.to_u64()], tags, holders, row.owner.to_u64(), mut answer)
+    answer.ids.push(match row.war { .Client(id) | .Own(id) => .Number(id.rank()), _ => .Nothing })
+    if row.kind != KIND_ENEMY { answer.ids.push(.Nothing) } else if row.enemy == NOBODY {
+        let word = answer.word("#${row.slot}")
+        answer.ids.push(word)
+    } else { countries.push_id(now[row.enemy.to_u64()], tags, holders, row.enemy.to_u64(), mut answer) }
+    if row.beside.is_empty() { answer.ids.push(.Nothing) } else {
+        let word = answer.word(row.beside)
+        answer.ids.push(word)
+    }
+    if row.kind == KIND_WAR && row.war is .Client(id) { entry.wars.push_label_ids(found.overview, id, hour, mut answer) } else {
+        let called_at: Option<i32> = if row.kind == KIND_ENEMY && row.enemy != NOBODY { row.called_at } else { .None }
+        answer.ids.push(if called_at is .Some(when) { .Number(when.to_u32().to_u64()) } else { .Nothing })
+        answer.ids.push(.Nothing)
+    }
+    answer.ids.push(.Number(row.naming))
+    if row.value.why.is_empty() { push_sum(mut answer, PARTS_VALUE, .Some(row.value.units), if row.doubt.is_empty() { .None } else { .Some((.Partial, row.doubt)) }, "") } else { answer.push(PARTS_VALUE, facts.kit.Figure.missing(row.value.why)) }
+    let last: Option<i32> = if row.kind == KIND_WHOLE { gone_at(now[row.owner.to_u64()]) } else if row.kind == KIND_ENEMY && row.enemy != NOBODY { gone_at(now[row.enemy.to_u64()]) } else { row.last }
+    answer.push(PARTS_LAST_HOUR, if last is .Some(when) { .Known(when.to_i64()) } else { .Nothing })
+}
+priv fn gone_at(now: CountryNow) -> Option<i32> { if now.is_live() { .None } else { .Some(now.last) } }
+
+const UNNAMED_OPPONENT: str = "Unnamed Opponent"
+priv const UNNAMED_ENEMY: str = "Country not named at this hour"
+priv const OWN_UNNAMED: str = "The game names a war only in the recording country's war overview, and this war is not in it"
+priv const NO_PART_NAME: str = "The recording holds no name for this part."
+
+/// The names, the keys of the row and of what it belongs to, and what stands beside the name. A war that the game does not name is called by
+/// its costliest enemies, so the name of a war looks at all rows below it, asked for or not, and at the other wars of its country.
+pub fn casualty_breakdown_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    let owners: Vec<u64> = [answer.keys[row.to_u64()].high for row in rows if breakdown_row(answer, row.to_u64()) is .War { .. }]
+    owners.sort()
+    owners.dedup()
+    let stands = if owners.is_empty() { Stands.nothing() } else { Stands.at(tables) }
+    let called: Map<u32, value.Value<value.Text>> = Map.new()
+    for owner in owners { name_wars(tables, desk, stands, answer, owner, mut called) }
+    let hour = answer.at.hour
+    if !owners.is_empty() { names.held = names.held.and(facts.kit.Content.countries_held(hour)) }
+    for row in rows {
+        let at = row.to_u64() * PART_IDS
+        let owner: str = if told_country(answer, at) is .Some(told) { told.spelled(desk) } else { "~status" }
+        names.texts[PARTS_OWNER].push(.Some(part_text(owner)))
+        let beside = word_id(answer, at + 3)
+        names.texts[PARTS_COMPOSITION].push(if beside.is_empty() { .None } else { .Some(part_text(beside)) })
+        let paint: Option<facts.kit.PartPaint> = .None
+        let art: Option<value.Art> = .None
+        match breakdown_row(answer, row.to_u64()) {
+            .Status => { push_part_texts(mut names, .None, .None, .Some(part_text("Casualties Status"))) }
+            .Whole(_) => { push_part_texts(mut names, .None, .None, .None) }
+            .War { war, .. } => { push_part_texts(mut names, .Some(war.text()), .None, .Some(called.get_cloned(row) ?? value.not_recorded(value.Reason.of(NO_WAR_LABEL)))) }
+            .Enemy { war, .. } => {
+                let identity = enemy_identity(desk, answer, at, hour, mut names)
+                let key: str = if told_country(answer, at + 2) is .Some(told) { told.spelled(desk) } else { "" }
+                push_part_texts(mut names, .Some(key), .Some(war.text()), .Some(opponent(identity.name)))
+                paint = facts.shared.recorded_paint(identity.paint)
+                art = identity.art.clone()
+            }
+        }
+        names.paints[0].push(paint)
+        names.arts[0].push(art)
+    }
+    names
+}
+priv fn part_text(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_PART_NAME)) }
+priv fn push_part_texts(mut names: facts.kit.Names, part: Option<str>, parent: Option<str>, name: Option<value.Value<value.Text>>) {
+    names.texts[PARTS_PART].push(if part is .Some(own) { .Some(part_text(own)) } else { .None })
+    names.texts[PARTS_PARENT].push(if parent is .Some(own) { .Some(part_text(own)) } else { .None })
+    names.texts[PARTS_NAME].push(name.clone())
+}
+/// An enemy that still fights is called as it is now, one that does not as when it fought last, or as long as it stood.
+priv fn enemy_identity(desk: facts.shared.Desk, answer: facts.kit.Answer, at: u64, hour: i32, mut names: facts.kit.Names) -> facts.rules.Identity needs { facts.kit.Content } {
+    let .Some(told) = told_country(answer, at + 2) else { return facts.rules.Identity.unknown("", UNNAMED_ENEMY) }
+    if told.key.starts_with("#") { return facts.rules.Identity { name: value.not_recorded(value.Reason.of(UNNAMED_ENEMY)), paint: .None, art: .None } }
+    let fought: Option<i32> = if answer.ids[at + 4] is .Number(when) { .Some(when.to_u32().to_i32()) } else { .None }
+    if told.standing != .Gone && fought is .None {
+        names.held = names.held.and(facts.kit.Content.countries_held(hour))
+        if told.standing == .Plain { return facts.shared.country_identity(desk, told.slot, hour) }
+        return facts.kit.Content.country(told.tag, .Some(told.slot), hour)
+    }
+    let when = std.num.min(fought ?? hour, if told.standing == .Gone { told.last } else { hour })
+    let tag: str = if told.standing == .Plain { if desk.holding().holder(told.slot) is .One { tag, .. } { tag } else { "" } } else { told.tag }
+    facts.kit.Content.country(tag, .Some(told.slot), when)
+}
+/// A name for an enemy, also where there is none.
+fn opponent(name: value.Value<value.Text>) -> value.Value<value.Text> {
+    if name is .Absent { gap, reason } && gap != .Pending { if (try value.Text.of(UNNAMED_OPPONENT)) is .Ok(text) { return .Part { value: text, reason: reason.clone(), bound: .Partial } } }
+    name.clone()
+}
+/// Names all wars of one country, by the places of their rows.
+priv fn name_wars(tables: facts.kit.Tables, desk: facts.shared.Desk, stands: Stands, answer: facts.kit.Answer, owner: u64, mut called: Map<u32, value.Value<value.Text>>) needs { facts.kit.Content } {
+    let own: Vec<(u32, WarBucket)> = []
+    for row in 0..answer.keys.len() { if answer.keys[row].high == owner && answer.keys[row].low >> 62 == KIND_WAR { if breakdown_row(answer, row) is .War { war, .. } { own.push((row.to_u32(), war)) } } }
+    let wars: Vec<WarNaming> = []
+    let unused = facts.kit.Names.of(0, 0)
+    for one in own {
+        let enemies: Vec<(str, value.Value<value.Text>, value.Value<value.number.Fixed>)> = []
+        for row in 0..answer.keys.len() {
+            if answer.keys[row].high != owner || answer.keys[row].low >> 62 != KIND_ENEMY { continue }
+            let is_own = if breakdown_row(answer, row) is .Enemy { war, .. } { war == one.1 } else { false }
+            if !is_own { continue }
+            let at = row * PART_IDS
+            let key: str = if told_country(answer, at + 2) is .Some(told) { told.spelled(desk) } else { "" }
+            enemies.push((key, opponent(enemy_identity(desk, answer, at, answer.at.hour, mut unused).name), answer.figure(PARTS_VALUE, row)))
+        }
+        let name: value.Value<value.Text> = match one.1 {
+            .Client(_) => label_of_ids(tables, stands, answer, one.0.to_u64() * PART_IDS + 4)
+            .Own(_) => value.not_recorded(value.Reason.of(OWN_UNNAMED))
+            .NotRead => part_text("Not Recorded")
+            .Unread => part_text("Unread War Relations")
+        }
+        wars.push(WarNaming { war: one.1, name, enemies })
+    }
+    let told = war_names(wars)
+    for at in 0..own.len() { called.insert(own[at].0, told[at].clone()) }
+}
+/// `GER#1`, `GER#1/60823000.1`, `GER#1/60823000.1/FRA#7`, `~status`.
+pub fn casualty_breakdown_key(desk: facts.shared.Desk, answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * PART_IDS
+    let owner: str = if told_country(answer, at) is .Some(told) { told.spelled(desk) } else { "" }
+    match breakdown_row(answer, row) {
+        .Status => "~status"
+        .Whole(_) => owner
+        .War { war, .. } => "$owner/${war.text()}"
+        .Enemy { war, .. } => "$owner/${war.text()}/${if told_country(answer, at + 2) is .Some(told) { told.spelled(desk) } else { "" }}"
+    }
+}
+
+/// A war of one country on its way to its name. `enemies`: key, name and what was lost to them.
+pub struct WarNaming { pub war: WarBucket, pub name: value.Value<value.Text>, pub enemies: Vec<(str, value.Value<value.Text>, value.Value<value.number.Fixed>)> }
+/// What the wars of one country are called side by side: "War With France, Poland And 1 Other"; those that share a name get their year behind
+/// it, then the costliest enemy. `casualty_breakdown_names` calls it, so replies for agents and widgets name a war alike.
+pub fn war_names(wars: [WarNaming]) -> Vec<value.Value<value.Text>> {
+    let names: Vec<value.Value<value.Text>> = []
+    let marks: Vec<Vec<str>> = []
+    for war in wars {
+        let enemies = war.enemies.clone()
+        enemies.sort_by { a, b => costliest_first(a, b) }
+        let why: str = if war.name.reason() is .Some(told) { told.text().to_owned() } else { NO_WAR_LABEL }
+        names.push(match war.war {
+            .NotRead => called_by_enemies(enemies, NO_WAR_LABEL)
+            .Unread => if war.name.measured() is .Some(_) { war.name.clone() } else { value.not_recorded(value.Reason.of(NO_PART_NAME)) }
+            .Own(_) => called_by_enemies(enemies, OWN_UNNAMED)
+            .Client(_) => if war.name.measured() is .Some(_) { war.name.clone() } else { called_by_enemies(enemies, why) }
+        })
+        // What tells two of one name apart: the year in which the war was grouped first, then its costliest enemy.
+        let own: Vec<str> = []
+        let id: Option<WarId> = match war.war { .Client(known) | .Own(known) => .Some(known), _ => .None }
+        if id is .Some(known) {
+            if value.date.date_parts(known.first_hour) is .Some(day) { own.push(day.year.clone()) }
+            if !enemies.is_empty() { own.push(text_or_unnamed(enemies[0].1)) }
+        }
+        marks.push(own)
+    }
+    let shown: Vec<Option<str>> = [if name.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None } for name in names]
+    let deepest: u64 = 0
+    for own in marks { deepest = std.num.max(deepest, own.len()) }
+    for depth in 0..deepest {
+        let counts: Map<str, u64> = Map.new()
+        for one in shown { if one is .Some(text) { counts.insert(text.clone(), (counts.get_cloned(text) ?? 0) + 1) } }
+        let clashes: Vec<u64> = []
+        for at in 0..shown.len() { if shown[at] is .Some(text) && (counts.get_cloned(text) ?? 0) > 1 { clashes.push(at) } }
+        if clashes.is_empty() { break }
+        for at in clashes {
+            if depth >= marks[at].len() { continue }
+            let before: str = if shown[at] is .Some(text) { text.clone() } else { "" }
+            shown[at] = .Some("$before \u{b7} ${marks[at][depth]}")
+        }
+    }
+    [if shown[at] is .Some(text) { value.relabelled(names[at], text) } else { names[at].clone() } for at in 0..names.len()]
+}
+/// The largest loss first, those that are not known last, and equal ones by their keys.
+fn costliest_first(a: (str, value.Value<value.Text>, value.Value<value.number.Fixed>), b: (str, value.Value<value.Text>, value.Value<value.number.Fixed>)) -> Ordering {
+    let (left, right) = (a.2.figure(), b.2.figure())
+    if left is .Some(mine) && right is .Some(theirs) { return theirs.trunc().cmp(mine.trunc()).then(a.0.cmp(b.0)) }
+    (left is .None).cmp(right is .None).then(a.0.cmp(b.0))
+}
+fn text_or_unnamed(name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().to_owned() } else { UNNAMED_OPPONENT } }
+priv fn called_by_enemies(enemies: [(str, value.Value<value.Text>, value.Value<value.number.Fixed>)], unnamed: str) -> value.Value<value.Text> {
+    if enemies.is_empty() { return value.not_recorded(value.Reason.of(unnamed)) }
+    let first = text_or_unnamed(enemies[0].1)
+    let text: str = if enemies.len() == 1 { "War With $first" } else {
+        let second = text_or_unnamed(enemies[1].1)
+        if enemies.len() == 2 { "War With $first And $second" } else if enemies.len() == 3 { "War With $first, $second And 1 Other" } else { "War With $first, $second And ${enemies.len() - 2} Others" }
+    }
+    let .Ok(name) = try value.Text.of(text) else { return value.not_recorded(value.Reason.of(unnamed)) }
+    for at in 0..std.num.min(enemies.len(), 2) {
+        match enemies[at].1 {
+            .Part { reason, .. } => return .Part { value: name, reason: reason.clone(), bound: .Partial }
+            .Absent { gap, reason } => if gap == .NotRecorded { return .Part { value: name, reason: reason.clone(), bound: .Partial } }
+            _ => ()
+        }
+    }
+    .Known(name)
+}

@@ -7,10 +7,10 @@ pub enum Finding {
     EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research, MarketDeals, TradeRates, LicenceRates, CivilWars
     Pacts, PeaceDeals, Subjects, Aces, AirLossHoles, Bombing, Threats, Temperatures, NavalBattles, NavalCounts, NavalSinkings, RefitLines, DockyardRepairs
     CivilianUse, EquipmentConversions, ShipsLost, SpendingMonths, ConstructionProjects, EquipmentTypeNames, Ideas, IdeaNames, Focuses, RulingParty
-    GovernmentChanges
+    GovernmentChanges, Casualties, FactionHistory, FactionNames, FactionRules, OwnWars, PeaceRows, WarOverview
 }
 /// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good: they would take 7 percent of a file.
-pub const FINDINGS: [Finding; 47] = [
+pub const FINDINGS: [Finding; 54] = [
     Finding.EquipmentLosses, Finding.Commanders, Finding.LeaderCommands, Finding.LandBattles, Finding.BattleCourses, Finding.DivisionEvents,
     Finding.DivisionsSeen, Finding.ServiceRecords, Finding.MenLost, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed,
     Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research,
@@ -18,7 +18,8 @@ pub const FINDINGS: [Finding; 47] = [
     Finding.Aces, Finding.AirLossHoles, Finding.Bombing, Finding.Threats, Finding.NavalBattles, Finding.NavalCounts, Finding.NavalSinkings,
     Finding.RefitLines, Finding.DockyardRepairs, Finding.CivilianUse, Finding.EquipmentConversions, Finding.ShipsLost, Finding.SpendingMonths,
     Finding.ConstructionProjects, Finding.EquipmentTypeNames, Finding.Ideas, Finding.IdeaNames, Finding.Focuses, Finding.RulingParty,
-    Finding.GovernmentChanges
+    Finding.GovernmentChanges, Finding.Casualties, Finding.FactionHistory, Finding.FactionNames, Finding.FactionRules, Finding.OwnWars,
+    Finding.PeaceRows, Finding.WarOverview
 ]
 
 /// Its name in the recording and the version of its sweep.
@@ -73,6 +74,13 @@ fn Finding.called(finding: Finding) -> (str, u32) {
         .RefitLines => mark_of<facts.naval.RefitLines>()
         // No recording has a table of this name.
         .Temperatures => ("temperatures", 0)
+        .Casualties => mark_of<facts.wars.Casualties>()
+        .FactionHistory => mark_of<facts.wars.FactionHistory>()
+        .FactionNames => mark_of<facts.wars.FactionNames>()
+        .FactionRules => mark_of<facts.wars.FactionRules>()
+        .OwnWars => mark_of<facts.wars.OwnWars>()
+        .PeaceRows => mark_of<facts.wars.PeaceRows>()
+        .WarOverview => mark_of<facts.wars.WarOverview>()
     }
 }
 
@@ -115,6 +123,13 @@ pub struct Found {
     pub ruling: Option<facts.politics.RulingFound> = .None
     pub governments: Option<facts.politics.GovernmentFound> = .None
     pub tenures: Option<facts.shared.TenureRows> = .None
+    pub casualties: Option<facts.wars.Casualties> = .None
+    pub faction_history: Option<facts.wars.FactionHistory> = .None
+    pub faction_names: Option<facts.wars.FactionNames> = .None
+    pub faction_rules: Option<facts.wars.FactionRules> = .None
+    pub own_wars: Option<facts.wars.OwnWars> = .None
+    pub peace_rows: Option<facts.wars.PeaceRows> = .None
+    pub war_overview: Option<facts.wars.WarOverview> = .None
     /// What is worked out once when a recording is opened and stands in no file (`Dataset.join_log`): the log that goes on through the runs
     /// of a line, and what the game's files say of the decisions and of the industry that was paid in trades and for licences.
     pub choice_log: Option<facts.politics.ChoiceLog> = .None
@@ -205,6 +220,13 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.focuses) is .Some(own) { bytes += own.memory() }
     if lent(found.ruling) is .Some(own) { bytes += own.memory() }
     if lent(found.governments) is .Some(own) { bytes += own.memory() }
+    if lent(found.casualties) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_history) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_names) is .Some(own) { bytes += own.memory() }
+    if lent(found.faction_rules) is .Some(own) { bytes += own.memory() }
+    if lent(found.own_wars) is .Some(own) { bytes += own.memory() }
+    if lent(found.peace_rows) is .Some(own) { bytes += own.memory() }
+    if lent(found.war_overview) is .Some(own) { bytes += own.memory() }
     bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
@@ -258,11 +280,18 @@ pub fn Found.has(found: Found, finding: Finding) -> bool {
         .NavalCounts => found.naval_counts is .Some(_)
         .NavalSinkings => found.naval_sinkings is .Some(_)
         .RefitLines => found.refit_lines is .Some(_)
+        .Casualties => found.casualties is .Some(_)
+        .FactionHistory => found.faction_history is .Some(_)
+        .FactionNames => found.faction_names is .Some(_)
+        .FactionRules => found.faction_rules is .Some(_)
+        .OwnWars => found.own_wars is .Some(_)
+        .PeaceRows => found.peace_rows is .Some(_)
+        .WarOverview => found.war_overview is .Some(_)
     }
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, naval_battles, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, repairs, civilian_use, conversions, ships_lost, spent_months, construction, type_names, construction_log, ideas, idea_names, focuses, ruling, governments, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, commanders, leader_commands, land_battles, battle_courses, division_events, divisions_seen, service_records, men_lost, battle_join, is_service_joined, service_from, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, deals, trade_rates, licence_rates, civil_wars, pacts, peaces, subjects, deal_log, trade_priced, licence_priced, aces, air_loss_holes, bombing, threats, temperatures, naval_battles, naval_counts, naval_sinkings, refit_lines, battles_log, sinkings_log, repairs, civilian_use, conversions, ships_lost, spent_months, construction, type_names, construction_log, ideas, idea_names, focuses, ruling, governments, casualties, faction_history, faction_names, faction_rules, own_wars, peace_rows, war_overview, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
@@ -281,6 +310,13 @@ pub fn Found.take_in(mut found: Found, move more: Found) {
     if ruling is .Some(_) { found.ruling = move ruling }
     if governments is .Some(_) { found.governments = move governments }
     if tenures is .Some(_) { found.tenures = move tenures }
+    if casualties is .Some(_) { found.casualties = move casualties }
+    if faction_history is .Some(_) { found.faction_history = move faction_history }
+    if faction_names is .Some(_) { found.faction_names = move faction_names }
+    if faction_rules is .Some(_) { found.faction_rules = move faction_rules }
+    if own_wars is .Some(_) { found.own_wars = move own_wars }
+    if peace_rows is .Some(_) { found.peace_rows = move peace_rows }
+    if war_overview is .Some(_) { found.war_overview = move war_overview }
     if choice_log is .Some(_) { found.choice_log = move choice_log }
     if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
     if commanders is .Some(_) { found.commanders = move commanders }
@@ -381,6 +417,13 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
         .NavalCounts => found.naval_counts = facts.sweep.from_bytes(bytes, first, through)
         .NavalSinkings => found.naval_sinkings = facts.sweep.from_bytes(bytes, first, through)
         .RefitLines => found.refit_lines = facts.sweep.from_bytes(bytes, first, through)
+        .Casualties => found.casualties = facts.sweep.from_bytes(bytes, first, through)
+        .FactionHistory => found.faction_history = facts.sweep.from_bytes(bytes, first, through)
+        .FactionNames => found.faction_names = facts.sweep.from_bytes(bytes, first, through)
+        .FactionRules => found.faction_rules = facts.sweep.from_bytes(bytes, first, through)
+        .OwnWars => found.own_wars = facts.sweep.from_bytes(bytes, first, through)
+        .PeaceRows => found.peace_rows = facts.sweep.from_bytes(bytes, first, through)
+        .WarOverview => found.war_overview = facts.sweep.from_bytes(bytes, first, through)
     }
 }
 /// Its table in the recording, or nothing when it was not found.
@@ -434,6 +477,13 @@ priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<
         .NavalSinkings => stored_as(found.naval_sinkings, found.run, nanoseconds)
         .RefitLines => stored_as(found.refit_lines, found.run, nanoseconds)
         .Temperatures => .None
+        .Casualties => stored_as(found.casualties, found.run, nanoseconds)
+        .FactionHistory => stored_as(found.faction_history, found.run, nanoseconds)
+        .FactionNames => stored_as(found.faction_names, found.run, nanoseconds)
+        .FactionRules => stored_as(found.faction_rules, found.run, nanoseconds)
+        .OwnWars => stored_as(found.own_wars, found.run, nanoseconds)
+        .PeaceRows => stored_as(found.peace_rows, found.run, nanoseconds)
+        .WarOverview => stored_as(found.war_overview, found.run, nanoseconds)
     }
 }
 priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: u32, nanoseconds: u64) -> Option<record.write.FoundTable> {
@@ -483,6 +533,9 @@ enum AnySweep {
     SpendingMonths(Box<facts.production.MonthSweep>), ConstructionProjects(Box<facts.production.ProjectSweep>)
     EquipmentTypeNames(Box<facts.production.TypeNameSweep>), Ideas(Box<facts.politics.IdeaSweep>), IdeaNames(Box<facts.politics.IdeaNameSweep>)
     Focuses(Box<facts.politics.FocusSweep>), RulingParty(Box<facts.politics.RulingSweep>), GovernmentChanges(Box<facts.politics.GovernmentSweep>)
+    Casualties(Box<facts.wars.CasualtySweep>), FactionHistory(Box<facts.wars.FactionHistorySweep>), FactionNames(Box<facts.wars.FactionNamesSweep>)
+    FactionRules(Box<facts.wars.FactionRulesSweep>), OwnWars(Box<facts.wars.OwnWarsSweep>), PeaceRows(Box<facts.wars.PeaceSweep>)
+    WarOverview(Box<facts.wars.OverviewSweep>)
 }
 /// `run`: the number of the run it goes through.
 priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
@@ -537,6 +590,13 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         // No sweep finds them. `find` has to call `facts.world.find_temperatures`, which goes through the hours of a run side by side
         // (needs/settled-charts.md, F2 entry 7); whoever asks a sweep for them is stopped here.
         .Temperatures => { assert false; .Aces(Box.new(facts.air.AceSweep.new())) }
+        .Casualties => .Casualties(Box.new(facts.wars.CasualtySweep.new()))
+        .FactionHistory => .FactionHistory(Box.new(facts.wars.FactionHistorySweep.new()))
+        .FactionNames => .FactionNames(Box.new(facts.wars.FactionNamesSweep.new()))
+        .FactionRules => .FactionRules(Box.new(facts.wars.FactionRulesSweep.new()))
+        .OwnWars => .OwnWars(Box.new(facts.wars.OwnWarsSweep.new()))
+        .PeaceRows => .PeaceRows(Box.new(facts.wars.PeaceSweep.new()))
+        .WarOverview => .WarOverview(Box.new(facts.wars.OverviewSweep.new()))
     }
 }
 priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
@@ -719,6 +779,20 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let own = held.take()
             found.refit_lines = .Some(own.found())
         }
+        .Casualties(boxed) => {
+            found.casualties = .Some(own.found())
+        .FactionHistory(boxed) => {
+            found.faction_history = .Some(own.found())
+        .FactionNames(boxed) => {
+            found.faction_names = .Some(own.found())
+        .FactionRules(boxed) => {
+            found.faction_rules = .Some(own.found())
+        .OwnWars(boxed) => {
+            found.own_wars = .Some(own.found())
+        .PeaceRows(boxed) => {
+            found.peace_rows = .Some(own.found())
+        .WarOverview(boxed) => {
+            found.war_overview = .Some(own.found())
     }
 }
 

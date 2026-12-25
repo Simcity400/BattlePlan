@@ -1,0 +1,90 @@
+/// `wars.factions`: who is in which faction. The hour tells all of it. The goals of factions stand in `faction_goals.blood`, what their
+/// members put together in `faction_pools.blood`.
+///
+/// A faction is called by its number in the game, which stands in the key of each row. As text it is `faction#7` (`facts.shared.faction_key`).
+namespace facts.wars
+
+pub fn factions_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, MEMBER_FIELDS)
+    take_fields(mut fields, FACTION_FIELDS)
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+pub const FACTIONS_NAME: u64 = 0
+pub const FACTIONS_TAG: u64 = 1
+pub const FACTIONS_FACTION: u64 = 2
+pub const FACTIONS_FACTION_NAME: u64 = 3
+pub const FACTIONS_FLAG: u64 = 0
+pub const FACTIONS_LEADER_FLAG: u64 = 1
+/// The ids of a row: the member's slot, the faction, and the slot of its leader.
+priv const FACTION_IDS: u64 = 3
+
+@derive(Copy)
+priv struct MemberSeat { slot: u32, faction: u64 }
+/// A row for each member: `key.high` its slot, `key.low` the number of its faction. It has no figures. Texts: the name, the tag, the faction
+/// and the faction's name; pictures: the flag and that of the faction's leader. In a frame: the members of all factions, about a hundred.
+pub fn factions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    for table in [facts.kit.FACTION_MEMBERS, facts.kit.COUNTRY_LINKS, facts.kit.FACTIONS] {
+        if !tables.at(table).complete() {
+            answer.missing = .Some(tables.at(table).stand.refused("Faction memberships are"))
+            return answer
+        }
+    }
+    if desk.holding().refused is .Some(_) {
+        answer.missing = .Some(value.missing.Missing.whole("Faction memberships are not known at this hour"))
+        return answer
+    }
+    let members: view facts.kit.TableAt = tables.at(facts.kit.FACTION_MEMBERS)
+    let seats: Vec<MemberSeat> = []
+    // A faction with two leaders has none that could be shown.
+    let leaders: Map<u64, Option<u32>> = Map.new()
+    let lost: i64 = 0
+    for row in members.rows() {
+        let faction = (members.number(MEMBER_FIELDS[0], row) ?? 0).to_u64()
+        if faction == 0 { continue }
+        let .Some(slot) = desk.standing_slot(tables, members.key(row).low.to_u32()) else { lost += 1; continue }
+        if members.number(MEMBER_FIELDS[1], row) == .Some(0) {
+            let leader: Option<u32> = if leaders.contains(faction) { .None } else { .Some(slot) }
+            leaders.insert(faction, leader)
+        }
+        seats.push(MemberSeat { slot, faction })
+    }
+    // Of two that stand in one slot the last counts.
+    seats.sort_by_key { seat => seat.slot }
+    for place in 0..seats.len() {
+        let seat = seats[place]
+        if place + 1 < seats.len() && seats[place + 1].slot == seat.slot { continue }
+        answer.keys.push(facts.kit.RowKey { high: seat.slot.to_u64(), low: seat.faction })
+        answer.ids.push(.Number(seat.slot.to_u64()))
+        answer.ids.push(.Number(seat.faction))
+        let leader = leaders.get_cloned(seat.faction) ?? .None
+        answer.ids.push(if leader is .Some(slot) { .Number(slot.to_u64()) } else { .Nothing })
+    }
+    if lost > 0 {
+        let them = if lost == 1 { "it" } else { "them" }
+        answer.population.refused = .Some(value.Reason.of("${facts.shared.counted_words(lost, "faction member is", "faction members are")} not shown: the recording gives no country link or holder for $them at this hour"))
+    }
+    answer
+}
+priv const LEADER_SPOT: facts.shared.CountrySpots = facts.shared.CountrySpots { name: .None, tag: .None, paint: .None, art: .Some(FACTIONS_LEADER_FLAG) }
+/// The members of a faction share its name, so it is made once for all of them.
+pub fn faction_member_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(4, 2, 1, 0)
+    let called: Map<u64, value.Value<value.Text>> = Map.new()
+    for row in rows {
+        let at = row.to_u64() * FACTION_IDS
+        let faction = number_id(answer, at + 1)
+        facts.shared.name_country(desk, .Some(number_id(answer, at).to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+        let leader: Option<u32> = if answer.ids[at + 2] is .Number(slot) { .Some(slot.to_u32()) } else { .None }
+        facts.shared.name_country(desk, leader, answer.at.hour, LEADER_SPOT, mut names)
+        if !called.contains(faction) { called.insert(faction, desk.factions().name(faction, desk.words())) }
+        names.texts[FACTIONS_FACTION].push(.Some(facts.shared.plain_text(facts.shared.faction_key(faction))))
+        names.texts[FACTIONS_FACTION_NAME].push(called.get_cloned(faction))
+    }
+    names.held = names.held.and(desk.held([.Factions, .Words]))
+    names
+}
+/// `GER#1`
+pub fn faction_member_key(desk: facts.shared.Desk, key: facts.kit.RowKey) -> str { facts.shared.country_key(desk.holding(), key.high.to_u32()) }

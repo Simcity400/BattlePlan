@@ -1,0 +1,336 @@
+/// `wars.war-labels` and `wars.contributions`: what each war of the overview is called, who capitulated in it, and how much each member did.
+///
+/// A war that goes on is told by its hour. One that has ended keeps the name and the figures of the last hour in which it was seen, which
+/// the finding holds (`WarOverview`), and those of earlier runs come with `WarsEntry`.
+namespace facts.wars
+
+/// What the names rest on, and what a line has to read when it leaves a run. No size of an army is among them: those move in every hour.
+pub fn war_labels_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, RELATION_FIELDS)
+    take_fields(mut fields, OWNED_FIELDS)
+    fields.push(MEMBER_FACTION)
+    fields.push(SCORE_SUBJECT)
+    fields.push(SCORE_AVAILABLE)
+    fields.push(NAME_PREFIX)
+    take_fields(mut fields, WAR_GOAL_FIELDS)
+    take_fields(mut fields, NAMING_FIELDS)
+    take_fields(mut fields, STATE_NAME_FIELDS)
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+/// The places of the figures of `wars.war-labels`. The first four are of rows of wars, the last two of capitulations; the others are `Nothing`.
+pub const LABELS_VIEWPOINT: u64 = 0
+pub const LABELS_VIEWPOINT_ATTACKS: u64 = 1
+pub const LABELS_INSTIGATOR: u64 = 2
+pub const LABELS_DEFENDER: u64 = 3
+pub const LABELS_SLOT: u64 = 4
+pub const LABELS_HOUR: u64 = 5
+/// The places of its texts.
+pub const LABELS_KIND: u64 = 0
+pub const LABELS_WAR: u64 = 1
+pub const LABELS_LABEL: u64 = 2
+pub const LABELS_NAME: u64 = 3
+pub const LABELS_TAG: u64 = 4
+const NO_ORIENTATION: str = "Which side attacks in this war is not recorded"
+
+/// The ids of a row: what it is, the war, two numbers, and a text. A war that goes on: the slot of the viewpoint, and the one who began it
+/// beside the other. One that is over: its name, which `KIND_UNNAMED` has as the reason why there is none. A capitulation: the slot and
+/// whether another has its tag, the hour in which it was seen beside that in which it came, and the tag.
+priv const LABEL_IDS: u64 = 5
+priv const KIND_FALL: u64 = 0
+priv const KIND_OPEN: u64 = 1
+priv const KIND_NAMED: u64 = 2
+priv const KIND_UNNAMED: u64 = 3
+priv const UNKNOWN_ENDS: u64 = std.u64.MAX
+fn number_id(answer: facts.kit.Answer, at: u64) -> u64 { if answer.ids[at] is .Number(number) { number } else { 0 } }
+fn word_id(answer: facts.kit.Answer, at: u64) -> str { if answer.ids[at] is .Word(word) { answer.words[word.to_u64()].clone() } else { "" } }
+priv fn two_hours(seen: i32, came: i32) -> u64 { (seen.to_u32().to_u64() << 32) | came.to_u32().to_u64() }
+
+/// What a row of `wars.war-labels` is about.
+///
+///     if facts.wars.label_row(answer, row) is .War(war) { let began_it = answer.figure(facts.wars.LABELS_INSTIGATOR, row) }
+@derive(Copy, Eq)
+pub enum LabelRow { War(WarId), Capitulation { war: WarId, slot: u32, hour: i32 } }
+/// Looks into the row's ids; free in a loop.
+pub fn label_row(answer: facts.kit.Answer, row: u64) -> LabelRow {
+    let at = row * LABEL_IDS
+    let war = WarId.of_rank(number_id(answer, at + 1))
+    if number_id(answer, at) != KIND_FALL { return .War(war) }
+    .Capitulation { war, slot: (number_id(answer, at + 2) >> 1).to_u32(), hour: number_id(answer, at + 3).to_u32().to_i32() }
+}
+/// First the capitulations in the order in which they were seen, then the wars by `WarId.rank`. In a frame: a search by halves for the
+/// look and some dozens of rows; no table is looked at, and the names are made from the ids and only for the rows that are shown. In an hour
+/// whose overview cannot be read everything stays as it was.
+pub fn war_labels(at: record.file.RunHour, found: WarOverview, entry: WarsEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0])
+    let hour = at.hour
+    for place in 0..entry.falls.len() {
+        let fall: view LineFall = entry.falls[place]
+        if fall.hour > hour { continue }
+        for war in fall.wars {
+            answer.keys.push(facts.kit.RowKey { high: 0, low: answer.keys.len() })
+            answer.ids.push(.Number(KIND_FALL))
+            answer.ids.push(.Number(war.rank()))
+            answer.ids.push(.Number((fall.slot.to_u64() << 1) | (if fall.shared { 1u64 } else { 0 })))
+            answer.ids.push(.Number(two_hours(fall.hour, fall.capitulated)))
+            let tag = answer.word(fall.tag)
+            answer.ids.push(tag)
+            for column in 0..LABELS_SLOT { answer.push(column, .Nothing) }
+            answer.push(LABELS_SLOT, .Known(fall.slot.to_i64()))
+            answer.push(LABELS_HOUR, .Known(fall.capitulated.to_i64()))
+        }
+    }
+    let look = entry.look_at(hour)
+    let is_lit = !is_dark_at(found.dark, hour)
+    for war in 0..entry.wars.len() {
+        let own: view LineWar = entry.wars[war]
+        if own.known.is_empty() && own.first > hour { continue }
+        answer.keys.push(facts.kit.RowKey { high: own.id.rank(), low: 0 })
+        let roster: Option<u64> = if is_lit { entry.roster_in(look, war) } else { .None }
+        if roster is .Some(place) {
+            let sight = entry.rosters[place].sights[0]
+            let ends = ends_of(found.sights[sight.to_u64()])
+            let view = entry.view_in(found, look ?? 0)
+            push_war_figures(mut answer, view, found.viewpoint_attacks(sight), ends)
+            answer.ids.push(.Number(KIND_OPEN))
+            answer.ids.push(.Number(own.id.rank()))
+            answer.ids.push(.Number(view.to_u64()))
+            answer.ids.push(.Number(if ends is .Some((instigator, defender)) { (instigator.to_u64() << 32) | defender.to_u64() } else { UNKNOWN_ENDS }))
+            answer.ids.push(.Nothing)
+            continue
+        }
+        let (kind, told): (u64, str) = if entry.last_note(war, hour) is .Some(note) {
+            push_war_figures(mut answer, note.view, note.attacks, note.ends)
+            if note.label.exact() is .Some(name) { (KIND_NAMED, name.text().to_owned()) } else { (KIND_UNNAMED, if note.label.reason() is .Some(why) { why.text().to_owned() } else { NO_WAR_LABEL }) }
+        } else {
+            push_war_figures(mut answer, 0, .None, .None)
+            (KIND_UNNAMED, NO_WAR_LABEL)
+        }
+        answer.ids.push(.Number(kind))
+        answer.ids.push(.Number(own.id.rank()))
+        answer.ids.push(.Nothing)
+        answer.ids.push(.Nothing)
+        let word = answer.word(told)
+        answer.ids.push(word)
+    }
+    answer.held = entry.held_around(found, hour)
+    answer
+}
+priv fn push_war_figures(mut answer: facts.kit.Answer, view: u32, attacks: Option<bool>, ends: Option<(u32, u32)>) {
+    answer.push(LABELS_VIEWPOINT, .Known(view.to_i64()))
+    answer.push(LABELS_VIEWPOINT_ATTACKS, yes_or_no(attacks))
+    answer.push(LABELS_INSTIGATOR, if ends is .Some(own) { .Known(own.0.to_i64()) } else { facts.kit.Figure.missing(NO_ORIENTATION) })
+    answer.push(LABELS_DEFENDER, if ends is .Some(own) { .Known(own.1.to_i64()) } else { facts.kit.Figure.missing(NO_ORIENTATION) })
+    answer.push(LABELS_SLOT, .Nothing)
+    answer.push(LABELS_HOUR, .Nothing)
+}
+priv fn yes_or_no(answer: Option<bool>) -> facts.kit.Figure { if answer is .Some(yes) { .Known(if yes { 1 } else { 0 }) } else { facts.kit.Figure.missing(NO_ORIENTATION) } }
+/// The hours around one in which the same wars stand the same way and nobody capitulates.
+priv fn WarsEntry.held_around(entry: WarsEntry, found: WarOverview, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    let edges: Vec<i32> = []
+    if entry.look_at(hour) is .Some(look) {
+        edges.push(entry.looks[look].hour)
+        if look + 1 < entry.looks.len() { edges.push(entry.looks[look + 1].hour) }
+    } else if !entry.looks.is_empty() { edges.push(entry.looks[0].hour) }
+    for dark in found.dark {
+        edges.push(dark.first)
+        edges.push(dark.last.saturating_add(1))
+    }
+    for fall in entry.falls { edges.push(fall.hour) }
+    for edge in edges { if edge <= hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) } }
+    held
+}
+
+/// The name of a war as the game puts it together, or why there is none. That costs up to three country names and some looks into the game's
+/// texts for each war that goes on, so a page asks for it again only when `Names.held` ends.
+pub fn war_label_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    let needs_stands = rows.any({ row => number_id(answer, row.to_u64() * LABEL_IDS) == KIND_OPEN })
+    let stands = if needs_stands { Stands.at(tables) } else { Stands.nothing() }
+    for row in rows {
+        let at = row.to_u64() * LABEL_IDS
+        let kind = number_id(answer, at)
+        names.texts[LABELS_KIND].push(.Some(facts.shared.plain_text(if kind == KIND_FALL { "capitulation" } else { "war" })))
+        names.texts[LABELS_WAR].push(.Some(facts.shared.plain_text(WarId.of_rank(number_id(answer, at + 1)).text())))
+        if kind == KIND_FALL {
+            names.texts[LABELS_LABEL].push(.None)
+            put_fallen(answer, at, mut names)
+            continue
+        }
+        names.texts[LABELS_LABEL].push(.Some(match kind {
+            KIND_NAMED => value.text_or(.Some(word_id(answer, at + 4)), value.Reason.of(NO_WAR_LABEL))
+            KIND_OPEN => {
+                names.held = names.held.and(facts.kit.Content.countries_held(answer.at.hour))
+                label_at(tables, stands, number_id(answer, at + 2).to_u32(), pair_of_ends(number_id(answer, at + 3)), answer.at.hour)
+            }
+            _ => value.not_recorded(value.Reason.of(word_id(answer, at + 4)))
+        }))
+        put_no_name(LABEL_SPOTS, mut names)
+    }
+    names
+}
+priv const LABEL_SPOTS: facts.shared.CountrySpots = facts.shared.CountrySpots { name: .Some(LABELS_NAME), tag: .Some(LABELS_TAG), paint: .Some(0), art: .Some(0) }
+priv fn pair_of_ends(ends: u64) -> Option<(u32, u32)> { if ends == UNKNOWN_ENDS { .None } else { .Some(game.model.war_overview.pair((ends >> 32).to_u32(), ends.to_u32())) } }
+/// The two ids by which a row of another dataset names a war. One that goes on: the slot of the viewpoint, and the one who began it beside
+/// the other. One that is over: its name and 1, or the reason why it has none and nothing.
+fn WarsEntry.push_label_ids(entry: WarsEntry, found: WarOverview, war: WarId, hour: i32, mut answer: facts.kit.Answer) {
+    let place = entry.wars.view_of().partition_point({ held => held.id < war })
+    if place < entry.wars.len() && entry.wars[place].id == war {
+        let look = entry.look_at(hour)
+        let roster: Option<u64> = if is_dark_at(found.dark, hour) { .None } else { entry.roster_in(look, place) }
+        if roster is .Some(at) {
+            let ends = ends_of(found.sights[entry.rosters[at].sights[0].to_u64()])
+            answer.ids.push(.Number(entry.view_in(found, look ?? 0).to_u64()))
+            answer.ids.push(.Number(if ends is .Some((instigator, defender)) { (instigator.to_u64() << 32) | defender.to_u64() } else { UNKNOWN_ENDS }))
+            return
+        }
+        if entry.last_note(place, hour) is .Some(note) {
+            let (is_named, told): (bool, str) = if note.label.exact() is .Some(name) { (true, name.text().to_owned()) } else { (false, if note.label.reason() is .Some(why) { why.text().to_owned() } else { NO_WAR_LABEL }) }
+            let word = answer.word(told)
+            answer.ids.push(word)
+            answer.ids.push(if is_named { .Number(1) } else { .Nothing })
+            return
+        }
+    }
+    let word = answer.word(NO_WAR_LABEL)
+    answer.ids.push(word)
+    answer.ids.push(.Nothing)
+}
+/// The name that they stand for, at the hour of the answer.
+fn label_of_ids(tables: facts.kit.Tables, stands: Stands, answer: facts.kit.Answer, at: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if answer.ids[at] is .Number(view) { return label_at(tables, stands, view.to_u32(), pair_of_ends(number_id(answer, at + 1)), answer.at.hour) }
+    let told = word_id(answer, at)
+    if answer.ids[at + 1] is .Number(_) { value.text_or(.Some(told), value.Reason.of(NO_WAR_LABEL)) } else { value.not_recorded(value.Reason.of(told)) }
+}
+/// A country that capitulated is called as in the hour in which that was seen.
+priv fn put_fallen(answer: facts.kit.Answer, at: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let (place, hours, tag) = (number_id(answer, at + 2), number_id(answer, at + 3), word_id(answer, at + 4))
+    put_noted((place >> 1).to_u32(), tag, place & 1 == 1, (hours >> 32).to_u32().to_i32(), LABEL_SPOTS, mut names)
+}
+/// Name, colour, flag and tag of a country as it was at an hour that is noted. `shared`: another slot had its tag then.
+fn put_noted(slot: u32, tag: str, shared: bool, hour: i32, spots: facts.shared.CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let identity = facts.kit.Content.country(tag, .Some(slot), hour)
+    if spots.name is .Some(at) { names.texts[at].push(.Some(identity.name)) }
+    if spots.paint is .Some(at) { names.paints[at].push(facts.shared.recorded_paint(identity.paint)) }
+    if spots.art is .Some(at) { names.arts[at].push(identity.art) }
+    if spots.tag is .Some(at) { names.texts[at].push(.Some(value.text_or(.Some(if shared { "$tag#$slot" } else { tag.clone() }), value.Reason.of(NO_TAG)))) }
+}
+/// `w:60823000.1` for a war, `c:60823000.1:FRA#7@60829999` for a capitulation.
+pub fn war_label_key(answer: facts.kit.Answer, row: u64) -> str {
+    match label_row(answer, row) {
+        .War(war) => "w:${war.text()}"
+        .Capitulation { war, slot, hour } => "c:${war.text()}:${word_id(answer, row * LABEL_IDS + 4)}#$slot@$hour"
+    }
+}
+
+pub fn war_contributions_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, RELATION_FIELDS)
+    take_fields(mut fields, PARTICIPATION_FIELDS)
+    take_fields(mut fields, DELIVERY_FIELDS)
+    fields
+}
+/// The places of the figures of `wars.contributions`; the texts are the name, the tag and the war.
+pub const SHARES_SIDE: u64 = 0
+pub const SHARES_ATTACKS: u64 = 1
+pub const SHARES_PARTICIPANTS: u64 = 2
+pub const SHARES_ACTIVE: u64 = 3
+pub const SHARES_AS_OF: u64 = 4
+pub const SHARES_OUTSIDE: u64 = 5
+pub const SHARES_SLOT: u64 = 6
+/// What a member did, in the order of the columns. All are in hundred thousandths.
+///
+///     answer.figure(facts.wars.WarMeasure.Occupation.figure(), row)
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum WarMeasure { Participation, EquipmentDamage, Occupation, AirDamage, StrategicBombing, ShipDamage, ConvoyDamage, Casualties, UnknownCasualties, LendLeaseSent, LendLeaseReceived, Score }
+/// The place of a measure among the figures: 7 for the first. Free.
+pub fn WarMeasure.figure(measure: WarMeasure) -> u64 { FIRST_MEASURE + std.arena.Ordinal.index(measure) }
+priv const FIRST_MEASURE: u64 = 7
+priv const SHARE_DECIMALS: [u8; 19] = [0, 0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]
+/// The ids of a row: the war, the slot, the hour of the figures where that is an earlier one, and the tag that the country had then, with
+/// its slot where another had the same.
+priv const SHARE_IDS: u64 = 4
+
+/// A row for each member of each war that the line has seen: `key.high` `WarId.rank`, `key.low` the member's slot. `needs` the game's four
+/// factors for lend-lease. In a frame: the ledgers of all wars that go on, some hundreds in a world war, and the rows of their members; those
+/// that ended are taken over as they are. In an hour whose overview cannot be read the rows stand as they were, beside the reason.
+pub fn war_contributions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: WarOverview, entry: WarsEntry) -> facts.kit.Answer needs { facts.kit.Content } {
+    let answer = facts.kit.Answer.new(at, SHARE_DECIMALS)
+    let hour = at.hour
+    let is_lit = !is_dark_at(found.dark, hour)
+    let look = entry.look_at(hour)
+    // In peace nothing has to be reckoned, and the answer holds until somebody fights.
+    let has_open = if look is .Some(shown) { is_lit && !entry.seats_of(shown).is_empty() } else { false }
+    let slots: Map<u32, u32> = if has_open { slots_by_number(tables, { slot => is_told(desk, slot) }) } else { Map.new() }
+    let ledgers = if has_open { ledgers_at(tables, slots) } else { Ledgers { failed: "", scores: Map.new(), histories: Map.new() } }
+    let fighting: Set<(u32, u32)> = if has_open { fighting_at(tables, slots) } else { Set.new() }
+    let factors: Result<LeaseFactors, str> = if has_open { LeaseFactors.read() } else { .Err("") }
+    for war in 0..entry.wars.len() {
+        let own: view LineWar = entry.wars[war]
+        if own.known.is_empty() && own.first > hour { continue }
+        let place: Option<u64> = if is_lit { entry.roster_in(look, war) } else { .None }
+        if place is .Some(seat) {
+            let roster: view Roster = entry.rosters[seat]
+            // The hour names the members, so no tag is looked up.
+            let sides = both_sides(roster.shown is .Some(_), ledgers, roster.first, roster.second, { a, b => fighting.contains(game.model.war_overview.pair(a, b)) })
+            let rows = share_rows(roster, sides, found.viewpoint_attacks(roster.sights[0]), hour, factors)
+            let now: Vec<u32> = [row.slot for row in rows]
+            // Members that left while nobody saw it stand among the others, by slot.
+            let older = entry.older_rows(found, war, look, hour, now)
+            let next: u64 = 0
+            if entry.last_note(war, hour) is .Some(note) {
+                for row in rows {
+                    while next < older.len() && note.members[older[next]].slot < row.slot { push_share(mut answer, own.id, note.members[older[next]], false, false); next += 1 }
+                    push_share(mut answer, own.id, row, true, true)
+                }
+                while next < older.len() { push_share(mut answer, own.id, note.members[older[next]], false, false); next += 1 }
+            } else { for row in rows { push_share(mut answer, own.id, row, true, true) } }
+        } else if entry.last_note(war, hour) is .Some(note) { for row in note.members { push_share(mut answer, own.id, row, false, false) } }
+    }
+    if !is_lit { answer.missing = .Some(value.missing.Missing.whole("War contributions are not known at this hour")) } else { note_unplaced(desk, mut answer) }
+    // Every row of a war that goes on says of which hour it is.
+    answer.held = if has_open { record.hour.Held.at(hour) } else { entry.held_around(found, hour) }
+    answer
+}
+priv fn push_share(mut answer: facts.kit.Answer, war: WarId, row: ShareRow, is_active: bool, is_named_by_hour: bool) {
+    answer.keys.push(facts.kit.RowKey { high: war.rank(), low: row.slot.to_u64() })
+    answer.ids.push(.Number(war.rank()))
+    answer.ids.push(.Number(row.slot.to_u64()))
+    if is_named_by_hour {
+        answer.ids.push(.Nothing)
+        answer.ids.push(.Nothing)
+    } else {
+        answer.ids.push(.Number((row.as_of.to_u32().to_u64() << 1) | (if row.shared { 1u64 } else { 0 })))
+        let tag = answer.word(row.tag)
+        answer.ids.push(tag)
+    }
+    answer.push_said(SHARES_SIDE, row.side.to_i64(), 0)
+    answer.push(SHARES_ATTACKS, yes_or_no(row.attacks))
+    answer.push_said(SHARES_PARTICIPANTS, row.participants.to_i64(), 0)
+    answer.push_said(SHARES_ACTIVE, if is_active { 1 } else { 0 }, 0)
+    answer.push_said(SHARES_AS_OF, row.as_of.to_i64(), 0)
+    answer.push_said(SHARES_OUTSIDE, row.outside.to_i64(), 0)
+    answer.push_said(SHARES_SLOT, row.slot.to_i64(), 0)
+    let said: u16 = if row.unknown.is_empty() { 0 } else { answer.say(.NotRecorded, value.Reason.of(row.unknown)) }
+    for at in 0..12u64 { answer.push_said(FIRST_MEASURE + at, row.figures[at], said) }
+}
+/// A member of a war that has ended is called as in the last hour of the war.
+pub fn war_contribution_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(3, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * SHARE_IDS
+        let slot = number_id(answer, at + 1).to_u32()
+        if answer.ids[at + 2] is .Number(when) { put_noted(slot, word_id(answer, at + 3), when & 1 == 1, (when >> 1).to_u32().to_i32(), facts.shared.CountrySpots.FIRST, mut names) } else { facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
+        names.texts[2].push(.Some(facts.shared.plain_text(WarId.of_rank(number_id(answer, at)).text())))
+    }
+    names
+}
+/// `60823000.1:GER#1`
+pub fn war_contribution_key(desk: facts.shared.Desk, answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * SHARE_IDS
+    let slot = number_id(answer, at + 1).to_u32()
+    let war = WarId.of_rank(number_id(answer, at)).text()
+    if answer.ids[at + 2] is .Number(_) { "$war:${word_id(answer, at + 3)}#$slot" } else { "$war:${facts.shared.country_key(desk.holding(), slot)}" }
+}
