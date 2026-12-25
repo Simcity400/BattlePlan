@@ -2,8 +2,9 @@
 ///
 /// ```
 /// let shelf = layers.shelf("sprites", "1", [])
-/// let read = std.tasks.par_map_dynamic(paths, 4) { path => layers.part(shelf, path, { stack => try read_one(stack, path) }) }
-/// let files = layers.parts(shelf, read)?
+/// let (held, left) = layers.taken<Sprites>(shelf, paths)
+/// let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, paths[at], { stack => try read_one(stack, paths[at]) }) }
+/// let files = layers.parts(shelf, held, made)?
 /// ```
 ///
 /// All parts of one name lie in one file of the cache folder, each with the answers that it was made from. So a recording, or an installed game that
@@ -36,14 +37,39 @@ pub fn Layers.shelf(layers: Layers, name: str, form: str, after: [str]) -> PartS
     shelf.beside = beside ?? []
     shelf
 }
-/// What the parts say, in the order in which they are given, and keeps those that had to be made. The first that failed fails them all.
-pub fn Layers.parts<T>(layers: Layers, shelf: PartShelf, move read: Vec<Result<Part<T>, content.Failure>>) -> Vec<T> needs { content.Reading } fails { content.Failure } {
-    let out: Vec<T> = Vec.with_capacity(read.len())
-    let used: Vec<(u64, u64)> = Vec.with_capacity(read.len())
+/// Those of `names` whose files are as they were, each at its place, and the places of the others, which are to be made. One thread unpacks them all:
+/// that is mostly asking for memory, in which several only hinder each other.
+pub fn Layers.taken<T: content.kept.Keep>(layers: Layers, shelf: PartShelf, names: [Vec<u8>]) -> (Vec<Option<Part<T>>>, Vec<u64>) needs { content.Reading } {
+    let held: Vec<Option<Part<T>>> = Vec.with_capacity(names.len())
+    let left: Vec<u64> = []
+    for at in 0..names.len() {
+        let own: Option<Part<T>> = layers.held_part(shelf, names[at])
+        if own is .None { left.push(at) }
+        held.push(own)
+    }
+    (held, left)
+}
+priv fn Layers.held_part<T: content.kept.Keep>(layers: Layers, shelf: PartShelf, name: Vec<u8>) -> Option<Part<T>> needs { content.Reading } {
+    let .Some(places) = shelf.places.get_view(name) else { return .None }
+    for (from, to) in places.view_of() {
+        let taken: Result<Option<Part<T>>, std.Malformed> = try layers.taken_part(shelf.bytes[..to], from)
+        if move taken is .Ok(.Some(own)) { return .Some(own) }
+    }
+    .None
+}
+/// What all parts say, in the order of their names: those that were `held`, and in the gaps those that were made. Keeps the latter. The first that failed
+/// fails them all.
+pub fn Layers.parts<T>(layers: Layers, shelf: PartShelf, move held: Vec<Option<Part<T>>>, move made: Vec<Result<Part<T>, content.Failure>>) -> Vec<T> needs { content.Reading } fails { content.Failure } {
+    let fresh_ones: Vec<Part<T>> = Vec.with_capacity(made.len())
+    for one in move made { fresh_ones.push((move one)?) }
+    fresh_ones.reverse()
+    let out: Vec<T> = Vec.with_capacity(held.len())
+    let used: Vec<(u64, u64)> = Vec.with_capacity(held.len())
     let fresh: Vec<WaitingLeaf> = []
     let (asked, words): (Vec<Asked>, Vec<u32>) = ([], [])
-    for one in move read {
-        let Part { name, value, asked: own, words: seen, notes, place, made } = (move one)?
+    for one in move held {
+        let own_part = match move one { .Some(own) => own, .None => std.Vec.pop(mut fresh_ones) ?? fail content.Failure.invalid("a part of ${shelf.name} was not made") }
+        let Part { name, value, asked: own, words: seen, notes, place, made } = move own_part
         out.push(value)
         if shelf.place is .None { continue }
         if !notes.is_empty() { layers.notes.add { mut all => all.merge(notes) } }
@@ -91,17 +117,10 @@ priv fn shelved(path: str, key: [u8; 32], before: [u8; 32]) -> PartShelf needs {
     }
     PartShelf { name: "", place: .None, bytes, places }
 }
-/// One part, from the shelf if one of its name was made of the same files. `make` may ask the layers that it is given, use what the shelf's `after`
-/// names, and nothing else that can change. Any thread may ask.
+/// Makes one part. `make` may ask the layers that it is given, use what the shelf's `after` names, and nothing else that can change. Any thread may ask.
 pub fn Layers.part<T: content.kept.Keep>(layers: Layers, shelf: PartShelf, name: Vec<u8>, make: (Layers) -> Result<T, content.Failure>) -> Result<Part<T>, content.Failure> needs { content.Reading } { try layers.part_of(shelf, name, make) }
 priv fn Layers.part_of<T: content.kept.Keep>(layers: Layers, shelf: PartShelf, name: Vec<u8>, make: (Layers) -> Result<T, content.Failure>) -> Part<T> needs { content.Reading } fails { content.Failure } {
     if shelf.place is .None { return Part { name: name.clone(), value: (make(layers))?, asked: [], words: [], notes: Notes.new(), place: .None, made: .None } }
-    if shelf.places.get_view(name) is .Some(places) {
-        for (from, to) in places.view_of() {
-            let taken: Result<Option<Part<T>>, std.Malformed> = try layers.taken_part(shelf.bytes[..to], from)
-            if move taken is .Ok(.Some(own)) { return own }
-        }
-    }
     let failed = layers.mount.failed_reads()
     let (book, trail) = (Notebook.new(), Trail.new())
     let made = make(layers.noting(book).trailed(trail))

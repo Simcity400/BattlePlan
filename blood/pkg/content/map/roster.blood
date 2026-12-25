@@ -328,8 +328,9 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     let object_paths = content.map.object_file_order(interface, gfx)
     let asset_paths = content.layers.load_order("gfx/", ".asset", gfx)
     let objects_shelf = layers.shelf("objects", "1", [])
-    let object_read = std.tasks.par_map_dynamic(object_paths, 4) { path => layers.part(objects_shelf, path, { stack => .Ok(read_file(stack, path, .Objects)) }) }
-    let object_files = layers.parts(objects_shelf, object_read)?
+    let (object_read_held, object_read_left) = layers.taken<FileOutcome>(objects_shelf, object_paths)
+    let object_read = std.tasks.par_map_dynamic(object_read_left, 1) { at => layers.part(objects_shelf, object_paths[at], { stack => .Ok(read_file(stack, object_paths[at], .Objects)) }) }
+    let object_files = layers.parts(objects_shelf, object_read_held, object_read)?
 
     let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
@@ -348,8 +349,9 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     for (name, mesh) in move objects.into_entries() { if move mesh is .Some(own) { building.roster.descriptors.meshes.insert(name, own) } }
 
     let assets_shelf = layers.shelf("assets", "1", [])
-    let asset_read = std.tasks.par_map_dynamic(asset_paths, 4) { path => layers.part(assets_shelf, path, { stack => .Ok(read_file(stack, path, .Assets)) }) }
-    let asset_files = layers.parts(assets_shelf, asset_read)?
+    let (asset_read_held, asset_read_left) = layers.taken<FileOutcome>(assets_shelf, asset_paths)
+    let asset_read = std.tasks.par_map_dynamic(asset_read_left, 1) { at => layers.part(assets_shelf, asset_paths[at], { stack => .Ok(read_file(stack, asset_paths[at], .Assets)) }) }
+    let asset_files = layers.parts(assets_shelf, asset_read_held, asset_read)?
     let animations: std.BTreeMap<str, Vec<AnimationDefinition>> = std.BTreeMap.new()
     at = 0
     for outcome in move asset_files {

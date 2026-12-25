@@ -215,8 +215,9 @@ pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs 
     for file in files { if layers.unproven_layer(file.layer) is .Some(_) { add_keys(mut unproven, file.layer, read_one(layers, file, own)?.entries) } }
     let parts = [files[at].path.clone() for at in proven]
     let shelf = layers.shelf("texts", "1 $own", [])
-    let asked = std.tasks.par_map_dynamic(proven, 4) { at => layers.part(shelf, files[at].path, { stack => match (try read_one(stack, files[at], own)) { .Ok(parsed) => .Ok(FileTexts.of(parsed)), .Err(failure) => .Err(failure) } }) }
-    let read = layers.parts(shelf, asked)?
+    let (held, left) = layers.taken<FileTexts>(shelf, parts)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, parts[at], { stack => match (try read_one(stack, files[proven[at]], own)) { .Ok(parsed) => .Ok(FileTexts.of(parsed)), .Err(failure) => .Err(failure) } }) }
+    let read = layers.parts(shelf, held, made)?
     let (bytes, count): (u64, u64) = (0, 0)
     for file in read {
         bytes += file.texts.len()

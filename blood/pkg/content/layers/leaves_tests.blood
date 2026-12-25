@@ -7,13 +7,15 @@ fn each_idea(mount: Mount) -> str needs { content.Reading } fails { content.Fail
     let after = layers.followed("two", { stack => try text_at(stack, "common/two.txt") })?
     let paths = layers.listed("common/ideas/", ".txt")?
     let shelf = layers.shelf("each", "1", ["two"])
-    let read = std.tasks.par_map_dynamic(paths, 1) { path => layers.part(shelf, path, { stack =>
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let read = std.tasks.par_map_dynamic(left, 1) { place => layers.part(shelf, paths[place], { stack =>
+        let path: [u8] = paths[place]
         stack.note_refused("noted ${std.text.from_utf8_lossy(path)}")
         match (try text_at(stack, std.text.from_utf8_lossy(path))) { .Ok(text) => .Ok("$text$after"), .Err(failure) => .Err(failure) }
     }) }
     let out: str = ""
     let at: u64 = 0
-    for text in move layers.parts(shelf, read)? {
+    for text in move layers.parts(shelf, held, read)? {
         let name = std.text.from_utf8_lossy(paths[at])
         if !layers.notes.so_far().refused.contains("noted $name") { fail content.Failure.invalid("$name has lost its note") }
         out.push("$name=$text;")
@@ -153,9 +155,10 @@ fn chained(layers: Layers) -> (str, Vec<str>) needs { content.Reading } fails { 
     let names = layers.kept_after("names", "1", ["rules"], { stack => match (try text_at(stack, "common/two.txt")) { .Ok(two) => .Ok("$two of $rules"), .Err(failure) => .Err(failure) } })?
     let colours = layers.kept_after("colours", "1", ["names"], { _ => .Ok("colours of $names") })?
     let shelf = layers.shelf("each", "1", ["names"])
+    let (held, _) = layers.taken<str>(shelf, [b"one"])
     let read: Vec<Result<Part<str>, content.Failure>> = []
     read.push(layers.part(shelf, b"one", { _ => .Ok("part of $names") }))
-    (colours, layers.parts(shelf, read)?)
+    (colours, layers.parts(shelf, held, read)?)
 }
 test "a recording's files beside the installed ones lie as if all had been sorted together" {
     let rng: u64 = 7

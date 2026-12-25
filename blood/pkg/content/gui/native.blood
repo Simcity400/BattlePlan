@@ -1000,8 +1000,9 @@ pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> 
 priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut context: Context, paths: Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
     // At once, as if none had an element without a name, and those again where that was wrong.
     let shelf = layers.shelf("windows", "1", [])
-    let read = std.tasks.par_map_dynamic(paths, 4) { path => layers.part(shelf, path, { stack => try read_from(stack, path, 0) }) }
-    let first = layers.parts(shelf, read)?
+    let (read_held, read_left) = layers.taken<(Gui, i32)>(shelf, paths)
+    let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, paths[at], { stack => try read_from(stack, paths[at], 0) }) }
+    let first = layers.parts(shelf, read_held, read)?
     layers.check_stop()?
     let again: Vec<(u64, i32)> = []
     for at in 0..paths.len() {
@@ -1012,7 +1013,9 @@ priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut
         context.unnamed = context.unnamed.wrapping_add(named)
     }
     let numbered = layers.shelf("numbered-windows", "1", [])
-    let others = std.tasks.par_map_dynamic(again, 1) { one => layers.part(numbered, std.bytes.of_str("${one.1} ${std.text.from_utf8_lossy(paths[one.0])}"), { stack => try read_from(stack, paths[one.0], one.1) }) }
+    let numbered_names = [std.bytes.of_str("${one.1} ${std.text.from_utf8_lossy(paths[one.0])}") for one in again]
+    let (others_held, others_left) = layers.taken<(Gui, i32)>(numbered, numbered_names)
+    let others = std.tasks.par_map_dynamic(others_left, 1) { at => layers.part(numbered, numbered_names[at], { stack => try read_from(stack, paths[again[at].0], again[at].1) }) }
     let from = files.len()
     let at: u64 = 0
     for (gui, _) in move first {
@@ -1020,7 +1023,7 @@ priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut
         at += 1
     }
     at = 0
-    for (gui, _) in move layers.parts(numbered, others)? {
+    for (gui, _) in move layers.parts(numbered, others_held, others)? {
         files[from + again[at].0].1 = gui
         at += 1
     }

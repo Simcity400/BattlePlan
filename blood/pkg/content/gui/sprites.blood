@@ -309,10 +309,11 @@ priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(s
     layers.check_stop()?
     let dynamic = layers.followed("dynamic words", { stack => try read_dynamic_tokens(stack) })?
     let shelf = layers.shelf("sprites", "1", ["dynamic words"])
-    let read = std.tasks.par_map_dynamic(order, 4) { path => layers.part(shelf, path, { stack => try read_one(stack, path, dynamic) }) }
+    let (read_held, read_left) = layers.taken<Sprites>(shelf, order)
+    let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, order[at], { stack => try read_one(stack, order[at], dynamic) }) }
     let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())
     let at: u64 = 0
-    for file in move layers.parts(shelf, read)? {
+    for file in move layers.parts(shelf, read_held, read)? {
         if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
         out.push((std.text.from_utf8_lossy(order[at]), file))
         at += 1

@@ -46,9 +46,10 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let paths = content.layers.script_files(layers, FOLDER, ".txt")?
     let shelf = layers.shelf("effect-names", "1", [])
-    let read = std.tasks.par_map_dynamic(paths, 4) { path => layers.part(shelf, path, { stack => try names_in(stack, path) }) }
+    let (read_held, read_left) = layers.taken<Vec<Vec<u8>>>(shelf, paths)
+    let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, paths[at], { stack => try names_in(stack, paths[at]) }) }
     let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for file in move layers.parts(shelf, read)? { for name in move file { let _ = names.insert(name) } }
+    for file in move layers.parts(shelf, read_held, read)? { for name in move file { let _ = names.insert(name) } }
     names
 }
 priv fn names_in(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {

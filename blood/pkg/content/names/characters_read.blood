@@ -444,8 +444,10 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 pub fn tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let tokens: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     let shelf = layers.shelf("character-names", "1", [])
-    let read = std.tasks.par_map_dynamic(paths(layers)?, 4) { path => layers.part(shelf, path, { stack => try tokens_from(stack, path) }) }
-    for file in move layers.parts(shelf, read)? { for token in move file { let _ = tokens.insert(token) } }
+    let files = paths(layers)?
+    let (held, left) = layers.taken<Vec<Vec<u8>>>(shelf, files)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, files[at], { stack => try tokens_from(stack, files[at]) }) }
+    for file in move layers.parts(shelf, held, made)? { for token in move file { let _ = tokens.insert(token) } }
     tokens
 }
 priv fn tokens_from(layers: content.layers.Layers, path: Vec<u8>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { tokens_in(layers.grammar(), layers.read(path)?) }
