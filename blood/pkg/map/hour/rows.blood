@@ -43,6 +43,19 @@ priv enum RunRowsNews {
     New(TableInRun)
 }
 
+fn RowsOfTable.nothing(table: record.file.TableId) -> RowsOfTable { RowsOfTable { table, keys: [], runs: [] } }
+
+/// Makes room for the rows of one run alone, as a view keeps them. Says whether its keys have to be read: they are not here, or the file
+/// has them elsewhere by now.
+fn RowsOfTable.turn_to(mut rows: RowsOfTable, run: u32, blocks: Vec<record.file.KeyBlock>) -> bool {
+    if rows.runs.len() != 1 || rows.runs[0].run != run {
+        rows.keys = []
+        rows.runs = []
+        return true
+    }
+    rows.runs[0].refused is .Some(_) || rows.runs[0].blocks != blocks
+}
+
 /// Reads the keys that these runs of the recording have elsewhere in the file than before.
 fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = RowsNews { keys: [], runs: [], read: 0 }
@@ -159,7 +172,7 @@ fn MapRows.memory(rows: MapRows) -> u64 {
 /// The rows of a table in one run.
 @derive(Copy)
 pub struct RunRows {
-    /// The campaign's number of each row.
+    /// The campaign's number of each row. In a table that a view had to look up for itself (`LastChange.is_own`) every run counts anew.
     pub numbers: [u32]
     /// The key of each of the campaign's rows.
     pub keys: [record.file.Key]
@@ -174,9 +187,13 @@ fn MapRows.has(rows: MapRows, table: record.file.TableId) -> bool { rows.tables.
 fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
     let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { fail Withheld { why: "${name_of(table)} is not known to the history, so nobody knows its rows" } }
     let held: view RowsOfTable = rows.tables[at]
-    let .Some(place) = held.runs.find_index({ one => one.run == run }) else { return .None }
-    if held.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(table)} cannot be read: $why" } }
-    .Some(held.in_place(place))
+    held.in_run(run)?
+}
+
+fn RowsOfTable.in_run(rows: RowsOfTable, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+    let .Some(place) = rows.runs.find_index({ one => one.run == run }) else { return .None }
+    if rows.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(rows.table)} cannot be read: $why" } }
+    .Some(rows.in_place(place))
 }
 
 priv fn RowsOfTable.in_place(rows: RowsOfTable, place: u64) -> RunRows from { rows } { RunRows { numbers: rows.runs[place].numbers, keys: rows.keys, rising: rows.runs[place].rising, order: rows.runs[place].order } }

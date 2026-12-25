@@ -1,17 +1,6 @@
 /// A world out of tables that somebody has read already, for whoever asks the same triggers over many hours and knows which tables they need.
 namespace script.triggers
 
-/// What is said of a table that nobody gave.
-const NOT_GIVEN: str = "nobody read it for this question"
-
-/// The world of these tables alone. Every other table is unavailable, and a trigger that needs one says which. Without any table it answers
-/// what hangs on the campaign's files alone.
-pub fn World.of_held(hour: i32, held: [record.derive.Held]) -> World {
-    let rows = Rows.empty(hour)
-    for table in TABLES { rows.set_state(table, .Unavailable { reason: NOT_GIVEN.clone() }) }
-    World.of(move rows).with_held(hour, held)
-}
-
 /// The world at another hour, with these tables in place of what it had of them. What was made out of the others stays.
 pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]) -> World {
     let earlier = before
@@ -22,7 +11,7 @@ pub fn World.with_held(move before: World, hour: i32, held: [record.derive.Held]
         if !is_in_world(own.table) { continue }
         same.tables[place_of(own.table)] = false
         let old: Vec<ProvinceRow> = if own.table == .Provinces { std.mem.take(mut rows.provinces) } else { [] }
-        rows.take_held(own)
+        rows.take_cells_of(own)
         if own.table == .Provinces { same.members = same_members(old, rows.provinces) }
     }
     earlier.follow(move rows, same)
@@ -37,7 +26,7 @@ pub fn reads_of(table: record.tables.Table) -> record.derive.Wanted {
 /// Whether the world has the table.
 pub fn is_in_world(table: record.tables.Table) -> bool { std.slice.any(TABLES, { own => own == table }) }
 
-priv fn Rows.take_held(mut rows: Rows, held: record.derive.Held) {
+priv fn Rows.take_cells_of(mut rows: Rows, held: record.derive.Held) {
     rows.set_state(held.table, match held.stand {
         .Complete => .Complete
         .Truncated { missing } => .Truncated { missing }

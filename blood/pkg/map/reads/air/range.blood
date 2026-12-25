@@ -31,10 +31,10 @@ const RANGE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RANGE_READ
 
 pub struct FrameSources {
     links: Result<record.derive.Column, record.Invalid>
-    ranges: Result<record.derive.Column, record.Invalid>
-    effectiveness: Result<record.derive.Column, record.Invalid>
-    bonuses: Result<record.derive.Column, record.Invalid>
-    planes: Result<record.derive.Column, record.Invalid>
+    ranges: Result<record.derive.LooseColumn, record.Invalid>
+    effectiveness: Result<record.derive.LooseColumn, record.Invalid>
+    bonuses: Result<record.derive.LooseColumn, record.Invalid>
+    planes: Result<record.derive.LooseColumn, record.Invalid>
     /// By ace. One that two rows tell of differently is refused.
     aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid>
 }
@@ -43,17 +43,17 @@ pub fn FrameSources.read(frame: record.derive.Frame) -> FrameSources from { fram
     frame.check_reads(RANGE_NEEDS)?
     let aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid> = try frame.complete()
     FrameSources {
-        links: try frame.loose_column(.CountryLinks, "canonical_slot"), ranges: try frame.loose_column(.RaidCountryInputs, "air_range_factor"), effectiveness: try frame.loose_column(.CountryCommandPower, "ace_effectiveness_factor")
+        links: try frame.column(.CountryLinks, "canonical_slot"), ranges: try frame.loose_column(.RaidCountryInputs, "air_range_factor"), effectiveness: try frame.loose_column(.CountryCommandPower, "ace_effectiveness_factor")
         bonuses: try frame.loose_column(.CountryCommandPower, "air_ace_bonuses_factor"), planes: try frame.loose_column(.AirWings, "planes"), aces
     }
 }
 /// A number by country slot, which the game may not have.
-priv fn factor_of(told: Result<record.derive.Column, record.Invalid>, table: str, slot: u32) -> Option<i64> fails { record.Invalid } {
+priv fn factor_of(told: Result<record.derive.LooseColumn, record.Invalid>, table: str, slot: u32) -> Option<i64> fails { record.Invalid } {
     match told {
         .Err(refused) => fail record.Invalid { why: refused.why.clone() }
         .Ok(column) => {
             let .Some(place) = column.find(slot.to_u64()) else { fail record.Invalid { why: "country slot $slot has no $table row" } }
-            column.optional(place)
+            column.optional(place)?
         }
     }
 }
@@ -68,7 +68,7 @@ impl RangeSources for FrameSources {
     fn planes(sources: FrameSources, wing: u64) -> Option<i32> fails { record.Invalid } {
         match sources.planes {
             .Err(refused) => fail record.Invalid { why: refused.why.clone() }
-            .Ok(column) => if column.find(wing) is .Some(place) { .Some(column.number(place).to_i32()) } else { .None }
+            .Ok(column) => if column.find(wing) is .Some(place) && column.optional(place)? is .Some(own) { .Some(own.to_i32()) } else { .None }
         }
     }
     fn ace(sources: FrameSources, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {

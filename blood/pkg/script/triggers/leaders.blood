@@ -57,18 +57,29 @@ priv fn Evaluator.recorded_role(mut e: Evaluator, given: Given, row: record.tabl
     match move placed { .Ok(visible) => .Conditioned(visible), .Err(why) => fail e.notes.refuse("$what$why") }
 }
 /// The files in which characters were made while the game ran, with the roles that open in them, or why they can't be read.
-struct Placed { priv files: Map<Vec<u8>, Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str>> }
-fn Placed.nothing() -> Placed { Placed { files: Map.new() } }
-
-/// Reads the files in which the hour's commanders got their roles while the game ran. Call it with every new world before anybody asks it:
-/// a role whose file was not read is refused. What the world before had read is not read again.
-pub fn World.learn(mut world: World, layers: content.layers.Layers) needs { content.Reading } {
-    let missing: Vec<Vec<u8>> = []
-    for row in world.rows.unit_leaders { if row.visible_origin is .Value(.Some(origin)) && !world.placed.files.contains(origin.file) && !missing.contains(origin.file) { missing.push(origin.file.clone()) } }
-    for file in missing {
+pub struct RoleFiles { priv files: Map<Vec<u8>, Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str>> }
+fn RoleFiles.nothing() -> RoleFiles { RoleFiles { files: Map.new() } }
+/// Reads these files, by the paths that were recorded. One that can't be read says why when a role in it is asked for.
+pub fn RoleFiles.read(layers: content.layers.Layers, files: [Vec<u8>]) -> RoleFiles needs { content.Reading } {
+    let own = RoleFiles.nothing()
+    for file in files {
         let roles = roles_in(layers, file)
-        world.placed.files.insert(file.clone(), roles)
+        own.files.insert(file.clone(), roles)
     }
+    own
+}
+pub fn RoleFiles.add(mut own: RoleFiles, move more: RoleFiles) { more.files.for_each { file, roles => own.files.insert(file.clone(), roles.clone()) } }
+
+/// Takes in what was read of the files in which the hour's commanders got their roles while the game ran, and says which are still missing: a
+/// role whose file was not read is refused. Call it with every new world before anybody asks it. The world after this one keeps what it knows.
+pub fn World.learn(mut world: World, read: RoleFiles) -> Vec<Vec<u8>> {
+    if world.learned { return [] }
+    let wanted: Vec<Vec<u8>> = []
+    for row in world.rows.unit_leaders { if row.visible_origin is .Value(.Some(origin)) && !world.placed.files.contains(origin.file) && !wanted.contains(origin.file) { wanted.push(origin.file.clone()) } }
+    let missing: Vec<Vec<u8>> = []
+    for file in move wanted { if read.files.get_cloned(file) is .Some(roles) { world.placed.files.insert(file, roles) } else { missing.push(file) } }
+    world.learned = missing.is_empty()
+    missing
 }
 priv fn roles_in(layers: content.layers.Layers, file: Vec<u8>) -> Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str> needs { content.Reading } {
     let name = lossy(file)
@@ -80,7 +91,7 @@ priv fn roles_in(layers: content.layers.Layers, file: Vec<u8>) -> Result<Vec<con
     }
 }
 /// What the role asks for that opens at this line of the file.
-priv fn Placed.at(placed: Placed, file: [u8], line: u32) -> Result<Vec<content.parser.Item>, str> {
+priv fn RoleFiles.at(placed: RoleFiles, file: [u8], line: u32) -> Result<Vec<content.parser.Item>, str> {
     let name = lossy(file)
     let .Some(read) = placed.files.get_view(file.to_vec()) else { return .Err("the recorded mod stack's content is not open") }
     match read {

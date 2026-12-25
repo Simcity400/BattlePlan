@@ -10,7 +10,7 @@ test "a world of some tables answers what they say, names the others, and takes 
     let nothing = World.of_held(NOW, [])
     assert asked_of(nothing, facts, "has_dlc = \"Made DLC\"", ger) == "yes"
     let missing = asked_of(nothing, facts, "has_war_with = ENG", ger)
-    assert missing.contains(NOT_GIVEN)
+    assert missing.contains(record.derive.NOT_SELECTED)
     let held: Vec<record.derive.Held> = [table_of(sample.country_links)?, table_of(sample.countries)?, table_of(sample.war_relations)?, table_of(sample.country_counter_inputs)?, table_of(sample.reserved_country_naming)?]
     let world = World.of_held(NOW, held)
     for other in ["ENG", "FRA"] { assert asked_of(world, facts, "has_war_with = $other", ger) == asked_of(sample_world(), facts, "has_war_with = $other", ger) }
@@ -18,6 +18,9 @@ test "a world of some tables answers what they say, names the others, and takes 
     let later = world.with_held(NOW + 1, [table_of(peace)?])
     assert later.hour() == NOW + 1 && later.rows.countries.len() == sample.countries.len()
     for other in ["ENG", "FRA"] { assert asked_of(later, facts, "has_war_with = $other", ger) == "no" }
+    // One of the last tables of the list: a table that `take_held` lacks would pass for one without rows.
+    let player = [record.tables.domains.presentation.LocalPlayerRow { country: 3, observer_country: 0 }]
+    assert World.of_held(NOW, [table_of(player)?]).rows.local_player == player && World.of_held(NOW, []).with_held(NOW, [table_of(player)?]).rows.local_player == player
 }
 
 test "which triggers hang on rows alone" {

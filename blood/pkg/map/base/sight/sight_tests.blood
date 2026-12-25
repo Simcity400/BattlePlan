@@ -153,8 +153,16 @@ test "words count by their letters, and two of one spelling refuse whoever asks 
     let frame = record.derive.Frame.empty(7)
     // `Stool` looks like `Steel` until it is read whole.
     frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(5, "Stool"), word(6, "harbour")], .Complete, .None)?)
-    let words = ResourceWords.read(frame, types)?
+    let words = ResourceWords.read(frame, 1, types)?
     assert record.derive.kept(words.grants)?.get_cloned(3) == .Some(.Ok([(4, 200_000)])) && record.derive.kept(words.grants)?.len() == 1
     frame.put(record.derive.Held.of_rows([word(3, "mine"), word(4, "STEEL"), word(8, "steel")], .Complete, .None)?)
-    assert ResourceWords.read(frame, types)?.grants is .Err(refused) && refused.why == "steel folds to several tokens"
+    assert ResourceWords.read(frame, 1, types)?.grants is .Err(refused) && refused.why == "steel folds to several tokens"
+}
+
+test "words that were kept from another run are refused" {
+    let words = ResourceWords { run: 4, grants: .Ok(std.BTreeMap.new()) }
+    let content_ = ResourceContent { resources: [], bonuses: [0, 0], oil: "oil" }
+    let frame = record.derive.Frame.without_rows(7, RESOURCE_READS)
+    assert (try ResourceHour.read(frame, 5, content_, words)) is .Err(refused) && refused.why == "hour 7 is of run 5, but the names of its resources were looked up in run 4"
+    assert (try ResourceHour.read(frame, 4, content_, words)) is .Err(other) && !other.why.contains("looked up")
 }

@@ -87,13 +87,13 @@ priv fn Body.level_at(body: Body, position: [f32; 3], eye: [f32; 3]) -> Option<u
 /// Says where the pose of a figure is.
 priv fn Crowd.bent(mut crowd: Crowd, library: Library, at: u64) -> Bent needs { sys.maths.C } {
     let seat = crowd.seats[at]
-    if crowd.players[seat.to_u64()].player is .Some(_) { return .Seat(seat) }
+    if !crowd.players[seat.to_u64()].player.is_empty() { return .Seat(seat) }
     let own = crowd.placed[at]
     let is_frozen = !(own.instance.play is .Stopped | .Default)
     let known = std.slice.find_index(crowd.still, { one => one.model == own.model && one.is_frozen == is_frozen })
     if known is .Some(place) { return .Still(place.to_u32()) }
     let pose = Pose {}
-    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, samples: [], frozen: is_frozen })
+    pose.make(Moment { rig: library.models[own.model.to_u64()].rig, movements: library.movements, more: NO_MOVEMENTS, samples: [], frozen: is_frozen })
     crowd.still.push(StillPose { model: own.model, is_frozen, pose })
     .Still((crowd.still.len() - 1).to_u32())
 }

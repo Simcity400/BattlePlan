@@ -61,7 +61,7 @@ pub struct Event {
 /// Whether it belongs to a fight.
 pub fn Event.is_combat(event: Event) -> bool { event.play is .Attack | .Defend }
 
-/// What a part plays now.
+/// What a part plays now. `clip` is `NO_CLIP` for one that plays nothing.
 priv struct Playing {
     requested: StateId
     clip: u32
@@ -75,6 +75,8 @@ priv struct Playing {
     random: Random
     completed: bool
 }
+priv const NO_CLIP: u32 = std.u32.MAX
+priv fn Playing.none() -> Playing { Playing { requested: IDLE, clip: NO_CLIP, start: 0.0f32, event_time: 0.0f32, phase_offset: 0.0f32, previous: .None, admitted: [], propagates: false, random: Random.new(0), completed: false } }
 
 /// Smoke that lives on behind its state.
 @derive(Copy)
@@ -97,7 +99,7 @@ priv struct Lost { node: u32, clip: u32, ordinal: u32, why: str }
 priv struct Heard { clip: u32, age: f32, entered: bool }
 
 pub struct Player {
-    parts: Vec<Option<Playing>>
+    parts: Vec<Playing>
     samples: Vec<Option<Sample>>
     last: f32 = -1.0f32
     phase: Option<(f32, f32)> = .None
@@ -116,7 +118,7 @@ pub struct Player {
     is_begun: bool = false
 }
 
-pub fn Player.new(rig: Rig) -> Player { Player { parts: [Option<Playing>.None for _ in 0..rig.nodes.len()], samples: Vec.filled(rig.nodes.len(), .None) } }
+pub fn Player.new(rig: Rig) -> Player { Player { parts: [Playing.none() for _ in 0..rig.nodes.len()], samples: Vec.filled(rig.nodes.len(), .None) } }
 pub fn Player.with_native_choice(rig: Rig) -> Player { Player { native_choice: true, ..Player.new(rig) } }
 
 /// As if it were new, but with its memory.
@@ -201,17 +203,14 @@ priv fn Player.played(player: Player, node: Node, at: u64) -> Option<Sample> {
 }
 
 priv fn Player.event_key(player: Player, actor: ActorKey, node: u64, event: u64) -> EventKey {
-    let (clip, since): (u32, u32) = (0, 0)
-    if player.parts[node] is .Some(playing) {
-        clip = playing.clip
-        since = playing.event_time.to_bits()
-    }
-    EventKey { actor, node: node.to_u32(), clip, since, event: event.to_u32() }
+    let playing: view Playing = player.parts[node]
+    if playing.clip == NO_CLIP { return EventKey { actor, node: node.to_u32(), clip: 0, since: 0, event: event.to_u32() } }
+    EventKey { actor, node: node.to_u32(), clip: playing.clip, since: playing.event_time.to_bits(), event: event.to_u32() }
 }
 priv fn Player.event_seed(player: Player, instance: Instance, node: u64, event: u64) -> u32 {
     let state: u32 = 0
     if instance.play.is_direct() {
-        if player.parts[node] is .Some(playing) { state = playing.clip.rotate_left(16) ^ playing.event_time.to_bits().rotate_left(3) }
+        if player.parts[node].clip != NO_CLIP { state = player.parts[node].clip.rotate_left(16) ^ player.parts[node].event_time.to_bits().rotate_left(3) }
         state = state ^ instance.epoch.rotate_left(11)
     }
     instance.seed ^ node.to_u32().rotate_left(8) ^ event.to_u32() ^ state
@@ -219,9 +218,11 @@ priv fn Player.event_seed(player: Player, instance: Instance, node: u64, event: 
 
 /// Smoke of the state that ends now goes on without it.
 priv fn Player.keep_events(mut player: Player, node: Node, at: u64, time: f32, actor: ActorKey, instance: Instance, phase: Option<f32>) {
-    let .Some(playing) = player.parts[at].clone() else { return }
-    let clip: view Clip = node.clips[playing.clip.to_u64()]
-    let elapsed = time - playing.start + playing.phase_offset
+    let number = player.parts[at].clip
+    if number == NO_CLIP { return }
+    let clip: view Clip = node.clips[number.to_u64()]
+    let elapsed = time - player.parts[at].start + player.parts[at].phase_offset
+    let known: Vec<(u32, f32)> = if phase is .Some(_) { player.parts[at].admitted.clone() } else { [] }
     for ordinal in 0..clip.events.len() {
         let event: view content.map.mesh.descriptors.EntityEvent = clip.events[ordinal]
         if !event.keep_particle || event.particle is .None { continue }
@@ -229,12 +230,12 @@ priv fn Player.keep_events(mut player: Player, node: Node, at: u64, time: f32, a
         let begins = (event.time - clip.start) / clip.speed
         let retained: Option<(f32, f32)> = .None
         if phase is .Some(own) {
-            for (admitted, origin) in playing.admitted { if admitted.to_u64() == ordinal { retained = .Some((own - origin, origin)) } }
+            for (admitted, origin) in known { if admitted.to_u64() == ordinal { retained = .Some((own - origin, origin)) } }
         } else if clock >= begins {
             retained = .Some((clock - begins, time - (clock - begins)))
         }
         if retained is .Some(own) {
-            let kept = Kept { node: at.to_u32(), clip: playing.clip, ordinal: ordinal.to_u32(), start: own.1, end: own.0, seed: player.event_seed(instance, at, ordinal), key: player.event_key(actor, at, ordinal), number: player.numbers }
+            let kept = Kept { node: at.to_u32(), clip: number, ordinal: ordinal.to_u32(), start: own.1, end: own.0, seed: player.event_seed(instance, at, ordinal), key: player.event_key(actor, at, ordinal), number: player.numbers }
             player.kept.push(kept)
             player.numbers = player.numbers.wrapping_add(1)
         }
@@ -278,9 +279,10 @@ priv fn Player.follow_seen(mut player: Player, rig: Rig, movements: Vec<Movement
             player.phase = .Some(cursor)
         }
         player.step(rig, movements, actor, instance, request.time, admitted && !has_phase, mut dropped)
-        let current: Option<StateId> = if player.parts[0] is .Some(playing) { .Some(root.clips[playing.clip.to_u64()].name) } else { .None }
+        let current: Option<StateId> = if player.parts[0].clip != NO_CLIP { .Some(root.clips[player.parts[0].clip.to_u64()].name) } else { .None }
         if root.has_state(request.state) && (has_phase || current != .Some(request.state)) {
-            if player.parts[0] is .Some(_) { player.forget_request() }
+            // The entity takes its next state anew, whatever it was asked for before.
+            player.parts[0].requested = StateId { at: std.u32.MAX }
             instance.play = .Direct(request.state)
             instance.phase_is_range = player.requested == 0 && given.phase_is_range
             player.direct = .Some(instance.play)
@@ -298,22 +300,10 @@ priv fn Player.follow_seen(mut player: Player, rig: Rig, movements: Vec<Movement
     if admitted && has_phase { player.finish_phase(rig, movements, actor, instance, clock.time) }
 }
 
-/// The entity takes its next state anew, whatever it was asked for before.
-priv fn Player.forget_request(mut player: Player) {
-    if std.mem.replace(mut player.parts[0], .None) is .Some(playing) { player.parts[0] = .Some(Playing { requested: StateId { at: std.u32.MAX }, ..playing }) }
-}
-
 priv fn Player.shift_phase(mut player: Player, rig: Rig, extra: f32, root_advances: bool) {
     for at in 0..player.parts.len() {
-        let moves = false
-        if player.parts[at] is .Some(playing) { moves = at == 0 && root_advances || rig.nodes[at].plays(playing.clip) }
-        if moves { player.add_offset(at, extra) }
-    }
-}
-priv fn Player.add_offset(mut player: Player, at: u64, extra: f32) {
-    if std.mem.replace(mut player.parts[at], .None) is .Some(playing) {
-        let offset = playing.phase_offset + extra
-        player.parts[at] = .Some(Playing { phase_offset: offset, ..playing })
+        let clip = player.parts[at].clip
+        if clip != NO_CLIP && (at == 0 && root_advances || rig.nodes[at].plays(clip)) { player.parts[at].phase_offset = player.parts[at].phase_offset + extra }
     }
 }
 
@@ -324,7 +314,8 @@ priv fn Player.finish_phase(mut player: Player, rig: Rig, movements: Vec<Movemen
         turn -= 1
         let at = turn
         let node: view Node = rig.nodes[at]
-        let .Some(playing) = player.parts[at].clone() else { continue }
+        if player.parts[at].clip == NO_CLIP { continue }
+        let playing = player.parts[at].clone()
         let clip: view Clip = node.clips[playing.clip.to_u64()]
         let age = time - playing.start + playing.phase_offset
         let played = player.played(node, at)
@@ -338,11 +329,11 @@ priv fn Player.finish_phase(mut player: Player, rig: Rig, movements: Vec<Movemen
         let random = playing.random
         let picked = node.pick(clip.next ?? clip.name, mut random, true)
         let .Some(next) = picked else {
-            player.parts[at] = .Some(Playing { random, ..playing })
+            player.parts[at].random = random
             continue
         }
         let phase: Option<f32> = if player.phase is .Some(own) { .Some(own.1) } else { .None }
-        player.parts[at] = .Some(Playing { random, ..playing.clone() })
+        player.parts[at].random = random
         if instance.play.is_direct() { player.keep_events(node, at, time, actor, instance, phase) }
         let range = node.clips[next.to_u64()].random_start
         let offset = 0.0f32
@@ -351,7 +342,7 @@ priv fn Player.finish_phase(mut player: Player, rig: Rig, movements: Vec<Movemen
             offset = drawn * range / node.clips[next.to_u64()].speed
         }
         let previous: Option<(u32, f32)> = if played is .Some(sample) { .Some((sample.clip, sample.age)) } else { .Some((playing.clip, age)) }
-        player.parts[at] = .Some(Playing { requested: playing.requested, clip: next, start: time, event_time: phase ?? time, phase_offset: offset, previous, admitted: [], propagates: true, random, completed: false })
+        player.parts[at] = Playing { requested: playing.requested, clip: next, start: time, event_time: phase ?? time, phase_offset: offset, previous, admitted: [], propagates: true, random, completed: false }
         let none: Vec<Event> = []
         player.step(rig, movements, actor, instance, time, false, mut none)
     }
@@ -368,21 +359,22 @@ priv fn Player.choose(player: Player, rig: Rig, at: u64, instance: Instance) -> 
     let node: view Node = rig.nodes[at]
     // What the part it hangs on asks for, and whether that has just begun.
     let above: Option<(StateId, bool)> = .None
-    if node.attached is .Some(own) && player.heard[own.parent.to_u64()] is .Some(parent) { above = .Some((own.states[parent.clip.to_u64()], parent.entered)) }
+    if node.holder.parent != NO_NODE && player.heard[node.holder.parent.to_u64()] is .Some(parent) { above = .Some((node.asks[parent.clip.to_u64()], parent.entered)) }
     let requested = node.default
     if at == 0 { requested = instance.play.state() } else if node.follows_parent && above is .Some(own) { requested = own.0 }
     let exists = node.has_state(requested)
     let chosen = if exists { requested } else { node.default }
-    let part: view Option<Playing> = player.parts[at]
-    if !exists && at != 0 && part is .Some(playing) { chosen = playing.requested }
+    let playing: view Playing = player.parts[at]
+    let is_idle = playing.clip == NO_CLIP
+    if !exists && at != 0 && !is_idle { chosen = playing.requested }
     if at == 0 && instance.play is .Stage { intro, .. } {
-        let .Some(playing) = part else { return (true, chosen) }
+        if is_idle { return (true, chosen) }
         let current = node.clips[playing.clip.to_u64()].name
         if current == chosen || intro == .Some(current) { return (false, chosen) }
         let .Some(first) = intro else { return (true, chosen) }
         return if node.has_state(first) { (true, first) } else { (false, chosen) }
     }
-    let .Some(playing) = part else { return (true, chosen) }
+    if is_idle { return (true, chosen) }
     let begins_above = if above is .Some(own) { own.1 } else { false }
     (playing.requested != chosen || player.phase is .Some(_) && node.follows_parent && exists && begins_above, chosen)
 }
@@ -392,14 +384,14 @@ priv fn Player.enter(mut player: Player, node: Node, at: u64, chosen: StateId, i
     let has_phase = player.phase is .Some(_)
     let random = Random.new(SEED ^ instance.seed ^ at.to_u32().wrapping_mul(0x9e3779b9))
     let previous: Option<(u32, f32)> = .None
-    if player.parts[at] is .Some(playing) {
-        random = playing.random
-        if !node.has_mesh { previous = .Some((playing.clip, time - playing.start + playing.phase_offset)) }
+    if player.parts[at].clip != NO_CLIP {
+        random = player.parts[at].random
+        if !node.has_mesh { previous = .Some((player.parts[at].clip, time - player.parts[at].start + player.parts[at].phase_offset)) }
     }
     if node.has_mesh && player.played(node, at) is .Some(sample) { previous = .Some((sample.clip, sample.age)) }
     let picked = node.pick(chosen, mut random, has_phase || player.native_choice)
     let .Some(number) = picked else {
-        player.parts[at] = .None
+        player.parts[at] = Playing.none()
         return
     }
     let clip: view Clip = node.clips[number.to_u64()]
@@ -424,7 +416,7 @@ priv fn Player.enter(mut player: Player, node: Node, at: u64, chosen: StateId, i
         }
     }
     let event_time = if player.phase is .Some(own) { own.1 } else { start }
-    player.parts[at] = .Some(Playing { requested: chosen, clip: number, start, event_time, phase_offset: if has_phase { phase / clip.speed } else { 0.0f32 }, previous, admitted: [], propagates: has_phase, random, completed: false })
+    player.parts[at] = Playing { requested: chosen, clip: number, start, event_time, phase_offset: if has_phase { phase / clip.speed } else { 0.0f32 }, previous, admitted: [], propagates: has_phase, random, completed: false }
 }
 priv const SEED: u32 = 0x414e494d
 
@@ -436,7 +428,7 @@ priv fn Player.step(mut player: Player, rig: Rig, movements: Vec<Movement>, acto
     player.pending_event = false
     let first_event = events.len()
     if time < player.last { for at in 0..player.parts.len() {
-        player.parts[at] = .None
+        player.parts[at] = Playing.none()
         player.samples[at] = .None
     } }
     player.last = time
@@ -464,70 +456,68 @@ priv fn Player.step(mut player: Player, rig: Rig, movements: Vec<Movement>, acto
 /// Takes a part to `time` in its state, or into the ones that follow.
 priv fn Player.move_on(mut player: Player, rig: Rig, at: u64, actor: ActorKey, instance: Instance, time: f32, admitted: bool, timeline: f32) -> Option<Heard> {
     let node: view Node = rig.nodes[at]
-    let .Some(held) = std.mem.replace(mut player.parts[at], .None) else {
+    let number = player.parts[at].clip
+    if number == NO_CLIP {
         player.samples[at] = .None
         return .None
     }
-    let playing = held
-    let entered = playing.propagates
-    playing.propagates = false
+    let entered = player.parts[at].propagates
+    player.parts[at].propagates = false
     let has_phase = player.phase is .Some(_)
-    let age = time - playing.start + playing.phase_offset
+    let age = time - player.parts[at].start + player.parts[at].phase_offset
     if at == 0 && instance.play == .Train { age = instance.phase + time }
-    let has_played = node.plays(playing.clip) || player.played(node, at) is .Some(_)
+    let has_played = node.plays(number) || player.played(node, at) is .Some(_)
     let above: Option<Heard> = .None
     let above_position = 0.0f32
-    if node.follows_parent && node.attached is .Some(own) && player.heard[own.parent.to_u64()] is .Some(parent) {
+    if node.follows_parent && node.holder.parent != NO_NODE && player.heard[node.holder.parent.to_u64()] is .Some(parent) {
         above = .Some(parent)
-        let state: view Clip = rig.nodes[own.parent.to_u64()].clips[parent.clip.to_u64()]
+        let state: view Clip = rig.nodes[node.holder.parent.to_u64()].clips[parent.clip.to_u64()]
         above_position = parent.age * state.speed + state.start
     }
     if admitted && above is .Some(parent) && (!has_phase || !has_played) {
         age = parent.age
         if has_phase {
-            let state: view Clip = node.clips[playing.clip.to_u64()]
+            let state: view Clip = node.clips[number.to_u64()]
             age = (above_position - state.start) / state.speed
-            playing.phase_offset = age - (time - playing.start)
+            player.parts[at].phase_offset = age - (time - player.parts[at].start)
         }
     } else if admitted && !has_phase {
+        let native = player.native_choice
         for _ in 0..MOST_TURNS {
-            let clip: view Clip = node.clips[playing.clip.to_u64()]
+            let clip: view Clip = node.clips[number.to_u64()]
             let length = clip.duration
             if clip.looping || length <= 0.0f32 || age < length { break }
-            let picked = node.pick(clip.next ?? playing.requested, mut playing.random, player.native_choice)
+            let wanted = clip.next ?? player.parts[at].requested
+            let picked = node.pick(wanted, mut player.parts[at].random, native)
             let .Some(next) = picked else { break }
-            if instance.play.is_direct() {
-                let ends = playing.start + length
-                player.parts[at] = .Some(playing.clone())
-                player.keep_events(node, at, ends, actor, instance, .None)
-            }
-            playing.previous = .Some((playing.clip, length))
-            playing.clip = next
-            playing.start = playing.start + length
-            playing.event_time = playing.start
-            playing.completed = true
-            age = time - playing.start + playing.phase_offset
+            let ends = player.parts[at].start + length
+            if instance.play.is_direct() { player.keep_events(node, at, ends, actor, instance, .None) }
+            player.parts[at].previous = .Some((number, length))
+            number = next
+            player.parts[at].clip = next
+            player.parts[at].start = ends
+            player.parts[at].event_time = ends
+            player.parts[at].completed = true
+            age = time - ends + player.parts[at].phase_offset
         }
     }
-    let clip: view Clip = node.clips[playing.clip.to_u64()]
+    let clip: view Clip = node.clips[number.to_u64()]
     let moves = clip.movement is .Some(_)
     let local = age
     if has_phase && moves { local = (clip.position(age) - clip.start) / clip.speed } else if clip.looping && clip.duration > 0.0f32 { local = age.rem_euclid(clip.duration) }
     let previous: Option<Leaving> = .None
-    if playing.previous is .Some(before) {
-        let elapsed = if player.phase is .Some(own) { own.1 - playing.event_time } else { time - playing.start }
+    if player.parts[at].previous is .Some(before) {
+        let elapsed = if player.phase is .Some(own) { own.1 - player.parts[at].event_time } else { time - player.parts[at].start }
         let weight = if clip.blend > 0.0f32 { elapsed / clip.blend } else { 1.0f32 }
         if weight < 1.0f32 && node.clips[before.0.to_u64()].movement is .Some(_) && moves { previous = .Some(Leaving { clip: before.0, age: before.1 + (if has_phase { elapsed } else { 0.0f32 }), weight }) }
     }
-    let sample = Sample { clip: playing.clip, age, time: timeline, previous }
+    let sample = Sample { clip: number, age, time: timeline, previous }
     // A state without a movement leaves the one before it running.
     if !moves && node.has_mesh && player.played(node, at) is .Some(before) {
         sample = node.advanced(before, timeline)
         local = (node.clips[sample.clip.to_u64()].position(sample.age) - clip.start) / clip.speed
     }
     player.samples[at] = .Some(sample)
-    let number = playing.clip
-    player.parts[at] = .Some(playing)
     .Some(Heard { clip: number, age: local, entered })
 }
 
@@ -571,12 +561,12 @@ priv fn Player.tell_one(mut player: Player, node: Node, at: u64, state: u32, pla
     let is_kept = told.kept is .Some(_)
     let once = event.trigger_once && !is_kept
     let clock = told.age
-    if has_phase && once && player.parts[at] is .Some(playing) {
-        if time - playing.start > clip.duration && (player.played(node, at) is .None || clip.looping) { return }
+    if has_phase && once && player.parts[at].clip != NO_CLIP {
+        if time - player.parts[at].start > clip.duration && (player.played(node, at) is .None || clip.looping) { return }
     }
     if once && !has_phase {
         if instance.epoch != 0 || instance.play.is_place() || instance.play.is_named() {
-            if player.parts[at] is .Some(playing) { clock = time - playing.start + playing.phase_offset }
+            if player.parts[at].clip != NO_CLIP { clock = time - player.parts[at].start + player.parts[at].phase_offset }
         } else {
             clock = time + instance.phase
         }
@@ -628,7 +618,7 @@ priv fn Player.event_place(mut player: Player, rig: Rig, movements: Vec<Movement
     let binding = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()]
     let local = IDENTITY
     player.begin_pose(rig, movements)
-    let moment = Moment { rig, movements, samples: player.samples }
+    let moment = Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }
     if binding is .Some(own) { local = if player.played(node, at) is .Some(_) { player.pose.reach(moment, at, own)? } else { node.place(own, .None)? } }
     // The entity itself stands where the figure does, whatever it plays.
     if at == 0 { return multiply(multiply(IDENTITY, scaling(node.entity_scale)), local) }
@@ -642,12 +632,10 @@ priv fn Player.admit(mut player: Player, rig: Rig, event: Event, phase: f32) {
     let at = event.key.node.to_u64()
     let own: view content.map.mesh.descriptors.EntityEvent = rig.nodes[at].clips[event.clip.to_u64()].events[event.ordinal.to_u64()]
     if !own.keep_particle || own.particle is .None { return }
-    let .Some(playing) = std.mem.replace(mut player.parts[at], .None) else { return }
-    let mine = playing
+    if player.parts[at].clip == NO_CLIP { return }
     let origin = phase - event.age
-    let known = std.slice.find_index(mine.admitted, { one => one.0 == event.key.event })
-    if known is .Some(place) { mine.admitted[place] = (event.key.event, origin) } else { mine.admitted.push((event.key.event, origin)) }
-    player.parts[at] = .Some(mine)
+    let known = std.slice.find_index(player.parts[at].admitted, { one => one.0 == event.key.event })
+    if known is .Some(place) { player.parts[at].admitted[place] = (event.key.event, origin) } else { player.parts[at].admitted.push((event.key.event, origin)) }
 }
 
 /// Smoke that nobody sees any more ends.
@@ -655,23 +643,23 @@ fn Player.finish(mut player: Player, number: u32) { player.kept = [kept for kept
 
 priv fn Player.begin_pose(mut player: Player, rig: Rig, movements: Vec<Movement>) {
     if player.is_begun { return }
-    player.pose.begin(Moment { rig, movements, samples: player.samples })
+    player.pose.begin(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples })
     player.is_begun = true
 }
 /// Works out where a part of it stands now.
 pub fn Player.stand(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.stand(Moment { rig, movements, samples: player.samples }, node, false)
+    player.pose.stand(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }, node, false)
 }
 /// Works out the joints of a part of it as they are now.
 pub fn Player.bend_part(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.bend(Moment { rig, movements, samples: player.samples }, node)
+    player.pose.bend(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples }, node)
 }
 /// Works out all of it.
 pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) needs { sys.maths.C } {
     player.begin_pose(rig, movements)
-    player.pose.make(Moment { rig, movements, samples: player.samples })
+    player.pose.make(Moment { rig, movements, more: NO_MOVEMENTS, samples: player.samples })
 }
 
 /// What happens on it that has no place, each with how often, sorted.
@@ -721,7 +709,8 @@ pub struct StateTiming {
 pub fn Player.root_clip(player: Player, rig: Rig) -> Option<(StateTiming, f32, bool)> {
     if rig.nodes.is_empty() || player.parts.is_empty() { return .None }
     let node: view Node = rig.nodes[0]
-    let .Some(playing) = player.parts[0] else { return .None }
+    let playing: view Playing = player.parts[0]
+    if playing.clip == NO_CLIP { return .None }
     let (number, age) = (playing.clip, player.last - playing.start + playing.phase_offset)
     if player.samples[0] is .Some(sample) {
         number = sample.clip

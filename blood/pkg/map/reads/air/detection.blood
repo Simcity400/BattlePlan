@@ -51,7 +51,7 @@ pub struct Countries {
     /// Of each country the slot and the place of its row, by slot.
     rows: Vec<(u32, u64)>
     /// What was read of them, which only the countries are asked for that have planes somewhere.
-    values: record.derive.Column
+    values: record.derive.LooseColumn
     /// What the modifiers mean that are asked for here, by their numbers.
     definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)>
     features: Option<u32>

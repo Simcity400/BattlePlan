@@ -107,7 +107,7 @@ pub fn World.resource_operands(world: World, facts: Facts, mut notes: Notes, sta
     } else { .None }
     world.whole(mut notes, .StateBaseResources)?
     let base = if at_key(world.rows.state_base_resources, pair(state, resource)) is .Some(held) { world.rows.state_base_resources[held].amount } else { 0 }
-    let grants = world.building_grants(database.buildings, mut notes, state, resource, controller)?
+    let grants = world.building_grants(database, mut notes, state, resource, controller)?
     content.tables.state_resources.resource_operands(base, stored, input.gate != 0, input.global_factor, origin, database.bonuses, grants)
 }
 /// Whether a supply route reaches the state. The recorder reads it only now and then, so it counts for that hour alone.
@@ -121,11 +121,15 @@ priv fn World.supply_route(world: World, mut notes: Notes, input: record.tables.
     fail notes.input(.StateResourceInputs, "supply_route", .Some(.State(input.state)), "state ${input.state}'s supply route was not recorded for hour ${world.hour()} ($why)")
 }
 /// What the state's buildings give of the resource.
-priv fn World.building_grants(world: World, database: content.names.buildings.Buildings, mut notes: Notes, state: u32, resource: u32, controller: Option<u32>) -> i64 fails { Failure } {
+fn World.building_grants(world: World, database: Building, mut notes: Notes, state: u32, resource: u32, controller: Option<u32>) -> i64 fails { Failure } {
     world.whole(mut notes, .StateBuildings)?
     let (first, until) = rows_of(world.rows.state_buildings, state, { row => row.location })
     let buildings = [(row.building_type, row.healthy_level) for row in world.rows.state_buildings[first..until]]
     world.whole(mut notes, .CountryBuildingResources)?
+    world.whole(mut notes, .ResourceDefinitions)?
+    let known = world.given_by(database, buildings, resource)
+    // Most buildings give nothing, and then nobody has to look what the country adds.
+    if known is .Some(given) && given.is_empty() { return 0 }
     let overrides: Vec<content.tables.state_resources.Override> = []
     if controller is .Some(slot) {
         for raw in world.numbers_of(slot) {
@@ -134,13 +138,45 @@ priv fn World.building_grants(world: World, database: content.names.buildings.Bu
         }
         overrides.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
     }
-    world.whole(mut notes, .ResourceDefinitions)?
-    let lists = content.tables.state_resources.grant_lists(database, { token => world.resource_active(token) }, { name => world.token_of(mut notes, name)? })?
+    if known is .Some(given) {
+        return content.tables.state_resources.building_grants_from(buildings, overrides, resource, { building => content.tables.state_resources.grant_of(given, building) })
+    }
+    let lists = content.tables.state_resources.grant_lists(database.buildings, { token => world.resource_active(token) }, { name => world.token_of(mut notes, name)? })?
     content.tables.state_resources.building_grants_from(buildings, overrides, resource, { building =>
         let .Some(list) = lists.get_view(building) else { fail notes.refuse("state $state has a building type the content lacks") }
         match list { .Ok(grants) => content.tables.state_resources.grant_of(grants, resource), .Err(why) => fail notes.refuse(why.clone()) }
     })?
 }
+/// Which of the buildings give the resource, and how much each level. Nothing: `grant_lists` has to work it out, or say why it can't.
+fn World.given_by(world: World, database: Building, buildings: [(u32, i16)], resource: u32) -> Option<Vec<(u32, i64)>> {
+    if !world.rows.is_complete(.LexicalTokens) || !world.has_clear_names(database) { return .None }
+    let tokens = world.rows.lexical_tokens.view_of()
+    let .Some(wanted) = at_number(tokens, resource) else { return .None }
+    let given: Vec<(u32, i64)> = []
+    for own in buildings {
+        let .Some(at) = at_number(tokens, own.0) else { return .None }
+        let .Some(gives) = database.gives.get_view(content.parser.lower(tokens[at].literal)) else { return .None }
+        for one in gives.view_of() {
+            if !content.parser.same_word(one.0, tokens[wanted].literal) { continue }
+            if world.resource_active(resource) { given.push((own.0, one.1)) }
+            break
+        }
+    }
+    .Some(given)
+}
+priv fn World.has_clear_names(world: World, database: Building) -> bool {
+    let held = world.lists.clear.at(0)
+    if held == 0 {
+        held = 1
+        database.buildings.types.for_each { name, own =>
+            if !world.is_single(name) { held = 2 }
+            for one in own.local_resources { if !world.is_single(one.0) { held = 2 } }
+        }
+        world.lists.clear.set(0, held)
+    }
+    held == 1
+}
+priv fn World.is_single(world: World, name: [u8]) -> bool { if world.places_called(.Tokens, name) is .Some(found) { found.0 == found.1 } else { true } }
 priv fn World.resource_active(world: World, token: u32) -> bool {
     let active = false
     for row in world.rows.resource_definitions { if row.token == token { active = row.active != 0 } }
