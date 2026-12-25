@@ -159,6 +159,7 @@ priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFa
 }
 
 priv fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    if ask.is_unsent { fail CardFault { why: "A card that drops what it is sent is not written yet (T4)" } }
     if ask.backends == .None && std.os.target() is .Windows { find_on_windows(ask, window)? } else { find(ask.backends, ask, window)? }
 }
 

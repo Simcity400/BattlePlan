@@ -1,0 +1,70 @@
+/// The examples of the signatures, as A7 and the commands call them. They are never run, because the bodies are missing: the compiler looks into a signature only once somebody calls it.
+namespace gate
+
+/// An answer that an example would look at.
+priv fn look_at(_answer: bool) {}
+
+/// An app that is made up: it shows what it was asked for two turns later. The real one stands in `app.turn`.
+priv struct MadeUp { asked: Option<i32>, turns: u32 }
+priv fn MadeUp.turn(mut own: MadeUp, take: Take) {
+    own.turns += 1
+    for event in take.events { if event is .Playback(.Seek(hour)) { own.asked = .Some(hour); own.turns = 0 } }
+    look_at(take.seconds >= 0.0 && take.input.is_empty())
+}
+priv fn MadeUp.stands(own: MadeUp) -> Stands {
+    let hour = own.asked ?? 0
+    Stands {
+        drew: true, location: .Analytics, page: .Some(settings.pages.PageId { text: "a" }), visible: 1, pending: if own.turns < 2 { 1 } else { 0 }, is_settled: own.turns >= 2
+        sample: .Some(game.time.Sample { branch: 0, position: hour.to_f64(), playing: false, hours_per_second: 1.0, generation: 1 }), extent: .Some(game.time.Extent { first: 0, last: 50_000 })
+    }
+}
+
+/// The loop of the app while something is measured.
+priv fn conducted(mut gate: Gate, mut own: MadeUp) needs { Timing } {
+    let stands = Stands {}
+    while gate.is_busy() {
+        let told: Option<u64> = .None
+        let found: Vec<Found> = []
+        match gate.next(stands) {
+            .Turn(take) => own.turn(take)
+            .Await { seconds } | .Rest { seconds } => look_at(seconds > 0.0)
+            .Present => {}
+            .Forget(what) => look_at(what == .Caches || what == .Map { is_kept: true } || what == .Recording)
+            .Find(what) => if what == .Room { found.push(Found { kind: .Room, rect: [0.0f32, 40.0f32, 1920.0f32, 1080.0f32] }) }
+            .Tell { picture } => {
+                look_at(picture is .None)
+                let said = Said.new(own.asked ?? 0, .None)
+                said.add("cell", "Divisions", "24", [10.0f32, 20.0f32, 60.0f32, 40.0f32])
+                told = .Some(said.digest())
+                pace.sent(0)
+            }
+            .Done => { return }
+        }
+        stands = own.stands()
+        stands.said = told
+        stands.found = move found
+    }
+}
+
+/// `battleplan dev pace`, up to where the app would begin.
+priv fn paced(words: [str], recording: str) needs { Timing } fails { NotMeasured } {
+    let .Some(ask) = PaceAsk.read(words)? else { return }
+    look_at(!ask.is_without_card && !ask.words.is_empty())
+    let gate = Gate.paced(Subject { recording: settings.paths.Path.of(recording), pages: [settings.pages.PageId { text: "start" }, settings.pages.PageId { text: "a" }, settings.pages.PageId { text: "b" }], pictures: ask.pictures.clone() })
+    let own = MadeUp { asked: .None, turns: 0 }
+    conducted(mut gate, mut own)
+}
+
+/// A step of a script and the report behind the last one.
+priv fn scripted(given: std.json.Value) -> std.json.Value needs { Timing } fails { NotMeasured } {
+    let gate = Gate.scripted()
+    let own = MadeUp { asked: .None, turns: 0 }
+    gate.begin("seeks", given)?
+    conducted(mut gate, mut own)
+    if gate.take_answer() is .Some(.Err(refused)) { fail NotMeasured { why: refused.why.clone() } }
+    gate.begin("report", .Null)?
+    match move gate.take_answer() {
+        .Some(.Ok(report)) => move report
+        _ => .Null
+    }
+}

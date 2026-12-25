@@ -372,7 +372,7 @@ def table(options, _):
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
         print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}{f', the {one_of_all(one)[0]} counts' if one_of_all(one)[0] else ''}")
-        for key in ("times", "fault", "beside", "needs", "now", "provides"):
+        for key in ("times", "fault", "beside", "unit", "call", "script", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")
         print(f"  memory: at most {', '.join(f'{name} {mib}' for name, mib in one['memory_mib'].items())}, and no more than Rust, on the card too")

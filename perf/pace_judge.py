@@ -105,6 +105,7 @@ def operations():
     held, scenes = {one["name"]: one for one in baseline["operation"]}, {one["name"]: one["baseline_mib"] for one in baseline["memory"]}
     told, groups = [one["name"] for one in ours["operation"]], ours["group"]
     faults = [f"{name} is told {told.count(name)} times" for name in held if told.count(name) != 1] + [f"{name} is no operation" for name in told if name not in held]
+    faults += [f"[answers] names {name}, which is no operation" for name in ours["answers"] if name not in held] + [f"nobody answers for {name}" for name in told if set(ours["answers"].get(name, ())) != {"unit", "call", "script"}]
     if baseline["recording"]["sha256"] not in ours["recording"]["files"]:
         faults.append("the recording of the baseline is not among those that a row may be judged on")
     rows = []
@@ -112,7 +113,7 @@ def operations():
         if one["group"] not in groups:
             faults.append(f"{one['name']}: there is no group {one['group']}")
             continue
-        row = {**groups[one["group"]], **one, "number": number}
+        row = {**groups[one["group"]], **one, **ours["answers"].get(one["name"], {}), "number": number}
         faults += [f"{row['name']}: the baseline has no memory called {name}" for name in row["memory"] if name not in scenes]
         if (row["name"].endswith("_p95") or "goal_ms" in row) and row.get("at") != 95:
             faults.append(f"{row['name']} is not judged at its 95th percentile")

@@ -44,6 +44,9 @@ A row is judged on Spain, on one of the files of [recording], both programs on t
 What a run cannot tell leaves its row open: a wait or a send that was not told of, a goal that holds only without what waits took
 longer than they should, an input that was left out, another operation or recording, more than four cores, too few rounds, a round
 without an answer, a run that was broken off.
+
+[answers] at the end says of each row which unit answers for it in our app, what the app is given and which call does the work then, and
+which step of the old script (tools/check-desktop-perf.py) reads it. What stands beside a row is operation 100 + its number.
 """
 
 [recording.files]
@@ -56,8 +59,8 @@ what = "turn(events, count, dt): hands over the input and runs one turn; dt is a
 rust = "Driver::turn in app-runtime/src/headless.rs; the map's camera goes by last_frame.elapsed() and needs camera_step set (viewer/src/app.rs:684, 5526)"
 
 [provides.ready]
-unit = "H3 for the page, M2 for the map, A7 joins them"
-what = "ready(hour, page): whether every visible widget or the map shows the asked hour. The picture is compared with the Rust app's after the clock, so a wrong yes is found"
+unit = "H3 for the page (Page.waiting), M23 for the map (LiveMap.stands), A7 joins them (App.stands, a gate.Stands)"
+what = "whether every visible widget or the map shows the asked hour, how many do not, and how far the farthest is off. What the picture says is compared with the Rust app's after the clock, so a wrong yes is found"
 rust = "measure::census"
 
 [provides.poll_card]
@@ -81,13 +84,13 @@ what = "pace.aside(true) and pace.aside(false) by the helper itself, around each
 rust = "the page prewarm, the playback caches and every other reading ahead (T4). Without it Rust's own figure is too long: `run` prints how much of it others did in waits"
 
 [provides.release_caches]
-unit = "H1 for the campaign, H3 for the pages, M1 for the map"
-what = "drops everything worked out from the recording after it was opened and held only in memory"
+unit = "H1 for the campaign (Campaign.release), H3 for the pages (Page.clear), M3 for the map's hours (History), A7 joins them (gate.Forget)"
+what = "drops everything worked out from the recording after it was opened and held only in memory. Two more, for the rows that are done once in a process: the whole map as if none was shown, and the recording as if none was open"
 rust = "Shell::release_all_caches"
 
 [provides.target]
-unit = "D2"
-what = "the finished picture, to compare it with the Rust app's after the clock (pace.answer), and how far the hour that it shows lies from the one asked for (pace.behind), the farthest of all visible widgets"
+unit = "A7 (App.spoken, App.shoot), T4 (gate.Said)"
+what = "what the finished picture says, to compare it with the Rust app's after the clock (pace.answer): texts, values and places as a reader gets them, the hour and the camera. Not its pixels: one shade of one letter would make a run count for nothing. The pixels are compared by themselves, once for each input (gate.py --pictures). And how far the hour that it shows lies from the one asked for (pace.behind), the farthest of all visible widgets"
 rust = "headless.rs:17"
 
 [provides.settled]
@@ -96,7 +99,7 @@ what = "when pace.settled() says so, a frame is not finished before its picture 
 rust = "Pace::wait_woken until measure::census has every widget at the hour"
 
 [provides.command]
-unit = "A6"
+unit = "T4 (blood/pkg/gate), started and served by A7"
 what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], takes INPUT + round modulo the row's inputs, brings itself into the state before that input outside the clock (the storm's page and hour before change i, the camera before step i), because a turn may begin with any input and pace.py asks for it again and again, and answers with a digest of the picture and of the hour it shows, or with none where no picture came"
 rust = "the same loop beside measure.rs on a branch of the reference, linked with blood/pkg/pace/native/pace.c (T4)"
 
@@ -690,3 +693,66 @@ inputs = 16
 times = "one frame for each of 16 steps of the slider"
 fault = "timed whatever it shows"
 blood_now = false
+
+# `unit` repairs the row when it does not hold. `call`: what `App.turn` is given (`gate.Take`), and behind the colon who does the work in it.
+# `script`: the step of the old way, and where in its report the figure stands. Cold rows have a `gate.Forget` of the caches before them.
+[answers]
+recording_first_open = { unit = "H1", call = "[.Load(FILE)], then turns until nothing is left to work out three times in a row: Campaign.start, want, make, take until progress() is .Settled; beside it H2's Files.open", script = "measure, three times settle, lap: ms" }
+dashboard_load_cold = { unit = "H3", call = "[.Pages(.Show(A))] until no widget is pending: Page.show, Page.read (H1's Campaign.turn), Page.build, Page.send", script = "until-pictured: picturedMs" }
+dashboard_page_switch_cold = { unit = "H3", call = "[.Pages(.Show(B))] until no widget is pending: as dashboard_load_cold", script = "until-pictured: picturedMs" }
+dashboard_page_switch_warm = { unit = "H3", call = "[.Pages(.Show(A))] until no widget is pending: Page.show finds the page that it kept", script = "until-pictured: picturedMs" }
+dashboard_seek_cold_p50 = { unit = "H3", call = "[.Playback(.Seek(HOUR))] until no widget is pending: Page.read (H1's Campaign.turn, out of the file), Page.build", script = "seeks: cold.p50" }
+dashboard_seek_warm_p50 = { unit = "H3", call = "[.Playback(.Seek(HOUR))] until no widget is pending: Page.read, Page.build", script = "seeks: warm.p50" }
+dashboard_play_start_cold = { unit = "H3", call = "[.Playback(.Speed(Speed.at(5))), .Playback(.Play)], one turn: Page.read with the next hour, Page.build", script = "play: runs.0.startMs" }
+dashboard_play_start_warm = { unit = "H3", call = "as dashboard_play_start_cold", script = "play: runs.0.startMs" }
+dashboard_play_frame_p50 = { unit = "H3", call = "a turn of a sixtieth of a second and no events, while time plays: Page.read, Page.build", script = "play: runs.0.frameMs.p50" }
+dashboard_play_frame_p95 = { unit = "H3", call = "as dashboard_play_frame_p50", script = "play: runs.0.frameMs.p95" }
+dashboard_scroll_cold_p50 = { unit = "H3", call = "[Moved, Wheel 3 lines down] at the page's right edge: Page.scroll_to, Page.read and build for what comes into sight, Page.steps", script = "interactions: scroll.cold.p50" }
+dashboard_scroll_warm_p50 = { unit = "H3", call = "[Moved, Wheel 3 lines up] at the page's right edge: Page.scroll_to, Page.steps", script = "interactions: scroll.warm.p50" }
+dashboard_zoom_cold_p50 = { unit = "W4", call = "[Moved, Wheel 3 lines up] over the first chart: Page.input, then widget.chart through Page.build", script = "interactions: zoom.cold.p50" }
+dashboard_zoom_warm_p50 = { unit = "W4", call = "[Moved, Wheel 3 lines down] over the first chart: as dashboard_zoom_cold_p50", script = "interactions: zoom.warm.p50" }
+dashboard_pan_cold_p50 = { unit = "W4", call = "[Moved] with the first button down in the chart: Page.input, then widget.chart through Page.build", script = "interactions: pan.cold.p50" }
+dashboard_pan_warm_p50 = { unit = "W4", call = "as dashboard_pan_cold_p50, the way back", script = "interactions: pan.warm.p50" }
+dashboard_drag_cold_p50 = { unit = "H3", call = "[.Playback(.ScrubMove(HOUR))], one turn: Page.read (H1's Campaign.turn), Page.build", script = "drag: sweeps.0.presentMs.p50" }
+dashboard_drag_warm_p50 = { unit = "H3", call = "as dashboard_drag_cold_p50", script = "drag: sweeps.0.presentMs.p50" }
+dashboard_drag_settle = { unit = "H3", call = "[.Playback(.ScrubEnd)] until no widget is pending: the last hour stands already, so a turn without news", script = "drag: sweeps.*.settledAfterMs of both, the slowest" }
+dashboard_hover_cold_p50 = { unit = "H3", call = "[Moved] onto a mark until its widget's card shows: Page.input, the card through A2's Surfaces.card", script = "interactions: hover.cold.p50" }
+dashboard_hover_warm_p50 = { unit = "H3", call = "as dashboard_hover_cold_p50", script = "interactions: hover.warm.p50" }
+dashboard_expand_cold = { unit = "H3", call = "[.Expand(.Toggle(FIRST))] until no widget is pending: Page.show with `Expanded`, Page.read, Page.build", script = "interactions: expand.coldMs" }
+dashboard_expand_warm = { unit = "H3", call = "as dashboard_expand_cold", script = "interactions: expand.warmMs" }
+dashboard_drill_cold = { unit = "H3", call = "[Moved, Button down, Button up] on a mark that leads down, two turns, until its widget shows the step: Page.input, Page.read, Page.build", script = "interactions: drill.coldMs" }
+dashboard_drill_warm = { unit = "H3", call = "as dashboard_drill_cold", script = "interactions: drill.warmMs" }
+dashboard_storm_change = { unit = "H3", call = "change i of seed 1444, [.Playback(.Seek(HOUR))] or [.Pages(.Show(PAGE))], until no widget is pending", script = "storm: 1000 / perSecond" }
+dashboard_storm_seek_near_p50 = { unit = "H3", call = "as dashboard_seek_warm_p50, at most 24 hours away", script = "storm: changes.seek-near.wallMs.p50" }
+dashboard_storm_seek_near_p95 = { unit = "H3", call = "as dashboard_storm_seek_near_p50", script = "storm: changes.seek-near.wallMs.p95" }
+dashboard_storm_seek_far_p50 = { unit = "H3", call = "as dashboard_seek_warm_p50, anywhere", script = "storm: changes.seek-far.wallMs.p50" }
+dashboard_storm_seek_far_p95 = { unit = "H3", call = "as dashboard_storm_seek_far_p50", script = "storm: changes.seek-far.wallMs.p95" }
+dashboard_storm_page_p50 = { unit = "H3", call = "as dashboard_page_switch_warm", script = "storm: changes.page.wallMs.p50" }
+dashboard_storm_page_p95 = { unit = "H3", call = "as dashboard_page_switch_warm", script = "storm: changes.page.wallMs.p95" }
+map_load_cold = { unit = "M1", call = "[.Go(.Map)] in an empty data folder until the map shows the hour: app.turn.map's read_basis and read_hours beside the turns, StillMap.settle, LiveMap.open, go, draw", script = "until-pictured: picturedMs" }
+map_load_repeat = { unit = "M1", call = "as map_load_cold, in the folder that such a process has left", script = "until-pictured in the second process: picturedMs" }
+map_seek_cold_p50 = { unit = "M2", call = "[.Playback(.Seek(HOUR))] until the map shows it: LiveMap.go (M3's History), LiveMap.draw", script = "seeks: cold.p50" }
+map_seek_warm_p50 = { unit = "M2", call = "as map_seek_cold_p50", script = "seeks: warm.p50" }
+map_zoom_cold_p50 = { unit = "M2", call = "[Moved, Wheel 2 lines up] at the middle of the map: LiveMap.hear, go with a camera that glides by the turn's seconds, draw", script = "map-interactions: zoom.cold.p50" }
+map_zoom_warm_p50 = { unit = "M2", call = "[Moved, Wheel 2 lines down]: as map_zoom_cold_p50", script = "map-interactions: zoom.warm.p50" }
+map_pan_cold_p50 = { unit = "M2", call = "[Moved] by 24 and 10 points with the middle button down: LiveMap.hear, go, draw", script = "map-interactions: pan.cold.p50" }
+map_pan_warm_p50 = { unit = "M2", call = "as map_pan_cold_p50, the way back", script = "map-interactions: pan.warm.p50" }
+map_drag_cold_p50 = { unit = "M2", call = "[.Playback(.ScrubMove(HOUR))], one turn: LiveMap.go (M3's History, the first send), LiveMap.draw (the second)", script = "drag: sweeps.0.presentMs.p50" }
+map_drag_warm_p50 = { unit = "M2", call = "as map_drag_cold_p50", script = "drag: sweeps.0.presentMs.p50" }
+map_drag_settle = { unit = "M2", call = "[.Playback(.ScrubEnd)] until the map shows the hour: LiveMap.go with the glides that a drag leaves out", script = "drag: sweeps.*.settledAfterMs of both, the slowest" }
+map_hover_cold_p50 = { unit = "M23", call = "[Moved] onto a place of the map: LiveMap.hear, go, card", script = "map-interactions: hover.cold.p50" }
+map_hover_warm_p50 = { unit = "M23", call = "as map_hover_cold_p50", script = "map-interactions: hover.warm.p50" }
+map_click_cold = { unit = "M23", call = "[Moved, Button down, Button up] at the middle, two turns, until nothing is worked on: LiveMap.hear, next_job, take, go, draw", script = "map-interactions: click.coldMs" }
+map_click_warm = { unit = "M23", call = "as map_click_cold, 40 and -20 points beside it", script = "map-interactions: click.warmMs" }
+map_storm_change = { unit = "M2", call = "change i of seed 1444, [.Playback(.Seek(HOUR))], until the map shows it", script = "storm: 1000 / perSecond" }
+map_storm_seek_near_p50 = { unit = "M2", call = "as map_seek_warm_p50, at most 24 hours away", script = "storm: changes.seek-near.wallMs.p50" }
+map_storm_seek_near_p95 = { unit = "M2", call = "as map_storm_seek_near_p50", script = "storm: changes.seek-near.wallMs.p95" }
+map_storm_seek_far_p50 = { unit = "M2", call = "as map_seek_warm_p50, anywhere", script = "storm: changes.seek-far.wallMs.p50" }
+map_storm_seek_far_p95 = { unit = "M2", call = "as map_storm_seek_far_p50", script = "storm: changes.seek-far.wallMs.p95" }
+map_storm_used_change = { unit = "M2", call = "change i of seed 1445 on a map that was zoomed, moved, clicked and dragged before: as map_storm_change", script = "storm: 1000 / perSecond" }
+map_storm_used_p95 = { unit = "M2", call = "as map_storm_used_change", script = "storm: wallMs.p95" }
+analytics_return = { unit = "H3", call = "[.Go(.Analytics)] until no widget is pending: LiveMap.leave, Page.show finds the page that it kept, Page.read", script = "until-pictured: picturedMs" }
+map_reopen = { unit = "M23", call = "[.Go(.Map)] until the map shows the hour: LiveMap.go and draw on the still map that was kept", script = "until-pictured: picturedMs" }
+export_preview_scrub_cold_p50 = { unit = "G3", call = "[.Export(.Seek(HOUR))] until the preview shows it: Studio.follow, Studio.draw", script = "export-scrub: jumpsSummary.p50" }
+export_preview_scrub_warm_p50 = { unit = "G3", call = "as export_preview_scrub_cold_p50", script = "export-scrub: warmJumpsSummary.p50" }
+export_preview_drag_frame_p50 = { unit = "G3", call = "[Moved] with the first button down on A4's Preview Date slider, one turn: Studio.draw", script = "export-scrub: drag.frameMs.p50" }
