@@ -1058,6 +1058,7 @@ world.GameState	0x340	0x340	recorder-linux/src/native/game.rs:668
 world.GameState	0x358	0x358	recorder-linux/src/native/game.rs:669
 world.GameState	0x370	0x370	recorder-linux/src/native/game/air/rosters/launch.rs:27
 world.GameState	0x388	0x388	recorder-linux/src/native/game.rs:670
+world.GameState	0x3a0	0x3a0	hoi4:0x20dc210
 world.GameState	0x3d8	0x3d0	recorder-linux/src/native/game/supply.rs:22
 world.GameState	0x3e0	0x3d8	recorder-linux/src/native/game/supply/rail.rs:15
 world.GameState	0x3e8	0x3e0	recorder-linux/src/native/game/market.rs:19
