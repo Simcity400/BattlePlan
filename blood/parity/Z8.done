@@ -1,21 +1,34 @@
 Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
-commit     c47aa843b7 on blood/Z8 (joined branch with X1 merged in): check with both compilers, tests, answers, the self-test with the card on
-           the RTX 5090, the pairs. After it only words changed
+commit     0602584c70 on blood/Z8 (joined branch with W4 merged in): check, lint, tests, answers, the self-test with the card on the RTX 5090.
+           After it only words changed. The pairs are those of c47aa843b7: since then blood/pkg/pace and blood/apps/parity/Z8 are the same to
+           the letter, and in perf/ only what rows called _p50 are judged by has changed, which none of the pairs is
            The rows marked "before" and the free machine were timed with older programs (ours22 and rust22 of the third repair, those of
            e3754e4fee) and not again: nothing they use has changed. Their raw files are of the form before and `judge` refuses them now
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py. Every operation calls the app's own code: its reader, its PNG
            library, its allocator, wgpu. Only the loop around the drag (oracle/src/drag.rs) imitates the app's: ask a helper, wait for it
            a millisecond, show what is there
-compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1 and not with --final, which comes with P1: these figures prove the
-           method, those of P1 and P2 say how fast the foundations are. Our patched compiler accepts the unit and runs its tests
-reader     four independent ones (twelve findings, nine, seven, six). All are answered. The changed lines of the last repair are unread
+compiler   the pin of blood/toolchain/pin.toml. The self-test and the answers are those of programs built as --final builds them, which comes
+           with P1: FRESH=1 python tools/blood.py build z8.main --lto thin. The pairs were timed with FRESH=1 alone: they prove the method,
+           those of P1 and P2 say how fast the foundations are. Our patched compiler accepted the unit and ran its tests at c47aa843b7
+reader     four independent ones (twelve findings, nine, seven, six). All are answered. The changed lines of the last two rounds are unread
 
 JUDGING
 python perf/pace.py prove
-    314 checks: the harness counts right
+    339 checks: the harness counts right
     Each made-up run breaks one rule or one condition of a row, or leaves it open, and that one and no other has to be named; `run`,
     `chain` and `judge` are called as a user calls them, on made-up programs; 1,000 made-up runs hold the true ratio in 95.3 percent
-The fourth reader's cases, his own scripts on the final tree (z8-review4/holes4.py and holes4b.py, on Boat), before and now
+Rows called _p50 are judged by the median of their inputs, because their baseline is the median (lead, 25 December). Three runs each by the
+commands, with the verdict of `judge` and what the mean of the same rounds says
+    map_pan_cold_p50, Rust 5 ms seven times and 300 once, Blood 3 each time                              NOT met, by the mean MET
+    dashboard_seek_warm_p50, nearly free at one input of three, 1.1 times the goal at the others (*)     NOT met, by the mean MET
+    dashboard_storm_seek_near_p50, nearly free at 42 inputs of 125, 1.1 times the goal at the others (*) NOT met, by the mean MET
+    map_pan_warm_p50, Blood 0.6 ms seven times and 15 once, Rust 15 seven times and 45 once              MET, by the mean NOT met
+    dashboard_seek_warm_p50, a quarter of the goal at two inputs of three, five times the goal at one    MET, by the mean NOT met
+    dashboard_storm_seek_near_p50, a quarter of the goal at 84 inputs of 125, five times at the others   MET, by the mean NOT met
+    (*) in the run with the cache emptied, half of that in the others
+    dashboard_play_frame_p50, Rust ten times slower in a quarter of its frames, each time in others: 0.200 of Rust, as by its baseline; the
+    median of each input's own mean would say 0.062
+The fourth reader's cases, his own scripts at c47aa843b7 (z8-review4/holes4.py and holes4b.py, on Boat), before and now
     dashboard_storm_change (goal 6.378 ms), the last 60 changes of 300 at 60 ms      MET at 2.995 ms, now NOT met at 15.400, the mean of all
     the same, the first 60 at 40 ms                                                  MET at 2.927, now NOT met at 11.003
     map_storm_change (goal 7.918), the first 40 of 200 at 60 ms                      MET at 3.689, now NOT met at 15.838
@@ -30,8 +43,8 @@ The fourth reader's cases, his own scripts on the final tree (z8-review4/holes4.
 
 KNOWN WORK
 python perf/pace.py prove --card --program COMMAND, on this computer while it was 99 to 100 percent busy
-    the program of the final tree, Blood, RTX 5090: "393 checks: the harness counts right"
-    the program of the final tree, Rust, RTX 5090: "393 checks: the harness counts right"
+    the program of the final tree, Blood, RTX 5090: "418 checks: the harness counts right"
+    the program of the final tree, Rust, RTX 5090: "418 checks: the harness counts right"
     one unit of own work, a helper's two and another's one, and one on the card behind the clock: the chain 4 units, with what the wait took
     longer 5, which is what passes; one unit and a wait for one on the card: 2 and 2
     a lock that a helper holds for 38 us is found in 58 to 60 of 60 rounds; 20 rounds of 23 ms of plain work, interrupted 3 to 56 times
@@ -100,22 +113,25 @@ every value and every standing of 99 and of 346 columns at 20 hours of fixture8 
 of a drag; columns that no recording has, alone and among others; every pixel of two pictures
 
 WRONG VALUES
-for the lines of this repair, all 18 found: 12 in perf/pace*.py and 2 in perf/operations.toml (z8-work/wrong_py8.py, on Boat), 4 in pace.c
+for the rows of the median, all 13 found (z8-work/wrong_py9.py): the mean, the middle between two inputs, the median of each turn or of each
+input's own mean, Rust by its mean, all that passed by the mean, a goal at the 95th percentile taken for a median, a verdict without its reason
+for the lines of the repair before, all 18 found: 12 in perf/pace*.py and 2 in perf/operations.toml (z8-work/wrong_py8.py, on Boat), 4 in pace.c
 (z8-work/linux9/clocks9.py: an awaited send told as any other, any other as awaited, an awaited one missing in the card's time, or in ticks;
 the last was missed at first, and the self-test now reads that time back)
 from the repairs before, not run again: 223 of 224, of them 60 of 61 in the programs, 154 in perf/pace*.py and 9 in perf/operations.toml. Not
 found is number 63: the system is not asked once more behind the harness's own counting of threads. At worst that leaves a row open
 
 TESTS
-python tools/blood.py test pkg/pace
+python tools/blood.py test pkg/pace, the first line at 0602584c70, the others at c47aa843b7, the folder being the same
     test: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
     test patched: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
     test scrub: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
     test guard: ok listed=0 picked=2 executed=2 passed=2 failed=0 skipped=0 refused=0
-check: ok with both compilers. lint of the two folders: 0 findings
+check: ok with the pinned compiler, at c47aa843b7 with the patched one too. lint of the two folders: 0 findings
 
 NOT PROVED
-Rows called _p50 are judged by the mean of their inputs, their baseline is the median: notes/later/Z8.md says where that goes wrong, both ways.
+A row called _p50 does not see inputs or first turns that are slow, as long as they are fewer than half: its baseline doesn't either. The rows of
+the mean and of the 95th percentile see them where there are such, and in every row the first and the slowest round beside Rust's.
 None of the 59 operations was timed whole in Blood: the app does not exist yet. The Rust app has not been linked with pace.c (T4), so
 a row that is met has been seen on made-up runs only.
 A helper's work for later frames that the Rust app does not say to be aside makes Rust's chain too long. `run` prints how much of each
