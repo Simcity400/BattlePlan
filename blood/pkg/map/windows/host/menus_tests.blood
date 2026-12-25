@@ -22,9 +22,9 @@ const CHOICE: str = "
 	windowType = { name = Old size = { x = 30 y = 40 } }"
 
 /// The place with that name among all that the pointer can hit.
-priv fn region_named(form: Form, name: str) -> Option<view Region> from { form } {
+priv fn region_named(form: Form, name: str) -> Option<Region> {
     let all: view Vec<Region> = whole_of(form).regions
-    for at in 0..all.len() { if std.text.ends_with(all[at].path, name) { return .Some(all[at]) } }
+    for at in 0..all.len() { if std.text.ends_with(all[at].path, name) { return .Some(all[at].clone()) } }
     .None
 }
 

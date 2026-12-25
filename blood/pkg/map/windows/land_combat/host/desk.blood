@@ -101,9 +101,10 @@ fn own_tag(frame: record.derive.Frame, slot: u32) -> Result<str, str> {
 pub fn Desk.has_sprite(desk: Desk, name: str) -> bool { desk.sprite_size(name) is .Some(_) }
 /// Notes that a sprite is still to be read, for a window that opens waits for it.
 priv fn Desk.nothing_yet(desk: Desk, art: map.gui.sprites.Art, id: map.gui.files.SpriteId) -> Option<[f32; 2]> {
-    if art.is_awaited(id) { desk.lacks.store(1, .Relaxed) }
+    if art.is_awaited(id) { note_lack(desk.lacks) }
     .None
 }
+priv fn note_lack(cell: std.sync.Atomic<u32>) { let _ = cell.fetch_or(1u32, .Relaxed) }
 pub fn Desk.sprite_size(desk: Desk, name: str) -> Option<[f32; 2]> {
     let .Some(art) = desk.words.art else { return .None }
     let .Some(id) = art.find(name) else { return .None }

@@ -84,7 +84,7 @@ priv fn every_case(bench: Bench, hour: Hour, mut parts: map.world.Parts, mut car
         let out: Vec<str> = ["case ${std.text.join(words, " ")}"]
         let began = std.perf.now_ns()
         if (try one_case(bench, hour, words, mut parts, mut card, mut room, mut out)) is .Err(broken) { out.push("failed ${word(std.bytes.of_str(broken.why))}") }
-        std.sys.Stdio.println("${words[0]}: ${out.len()} lines in ${millis_since(began)}")
+        std.sys.Stdio.eprintln("${words[0]}: ${out.len()} lines in ${millis_since(began)}")
         out.push("")
         std.sys.Fs.write("${bench.args[3]}/${words[0]}.txt", std.bytes.of_str(std.text.join(out, "\n"))) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot write $path" } }
     }
@@ -157,14 +157,14 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
             if own.wants(on_screen, world) {
                 let began = std.perf.now_ns()
                 own.offer(room.read(window_given(bench, hour, world)?, ask))
-                std.sys.Stdio.println("  read in ${millis_since(began)}")
+                std.sys.Stdio.eprintln("  read in ${millis_since(began)}")
             }
             let _ = own.show(.Some(on_screen))
             let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
             let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
             let began = std.perf.now_ns()
             let _ = own.present(picture, mut walk)
-            std.sys.Stdio.println("  laid out in ${millis_since(began)}")
+            std.sys.Stdio.eprintln("  laid out in ${millis_since(began)}")
         }
         if !read_more(bench, mut parts, mut card)? {
             let world = parts.world(bench.basis)
@@ -253,7 +253,7 @@ priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world
     let world = parts.world(bench.basis)
     let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
     for line in own.warnings() { out.push("warning ${word(std.bytes.of_str(line))}") }
-    for one in own.placed() { out.push("control ${word(std.bytes.of_str(one.control.key()))} ${numbers(one.rect)} ${if one.is_disabled { 1 } else { 0 }}") }
+    for one in own.placed() { out.push("control ${word(std.bytes.of_str(one.control.key()))} ${numbers(one.rect)} ${bit(one.is_disabled)}") }
     hover_lines(mut out, own.hovers())
     let batch = map.gui.sprites.Batch.new()
     batch.begin(sprites.art)

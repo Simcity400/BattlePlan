@@ -1,6 +1,8 @@
 /// What a window holds, line by line, as reference/values.rs writes it.
 namespace parity_map_windows
 
+/// A yes or no as both sides write it.
+fn bit(on: bool) -> str { if on { "1" } else { "0" } }
 priv fn say(mut line: Line, key: str, value: Option<str>) {
     if value is .Some(own) {
         line.raw(key)
@@ -26,7 +28,7 @@ fn anchor_word(anchor: map.windows.land_combat.host.HoverAnchor) -> str {
         .Pointer => "Pointer"
         .NavalWindow => "NavalWindow"
         .Authored(_) => "Authored"
-        .At { x, y, below } => "At/$x/$y/${if below { 1 } else { 0 }}"
+        .At { x, y, below } => "At/$x/$y/${bit(below)}"
     }
 }
 
@@ -82,7 +84,7 @@ fn binding_lines(mut out: Vec<str>, own: map.windows.land_combat.host.Bindings) 
         let row: view map.windows.land_combat.host.NavalEntry = own.naval_entries[at]
         let layout = match row.layout { .Ship => "Ship", .Sunk => "Sunk", .AirLeft => "AirLeft", .AirRight => "AirRight" }
         let slots = std.text.join([("$slot") for slot in row.battle_slots], ",")
-        out.push("ship $at ${row.side} $layout ${if row.unknown { 1 } else { 0 }} ${word(std.bytes.of_str(row.grid))} ${numbers(row.size)} [$slots]")
+        out.push("ship $at ${row.side} $layout ${bit(row.unknown)} ${word(std.bytes.of_str(row.grid))} ${numbers(row.size)} [$slots]")
         if row.offset is .Some(offset) { out.push("ship_at $at ${numbers(offset)}") }
         value_lines(mut out, "ship#$at/", row.values)
     }
@@ -110,8 +112,8 @@ fn drawn_lines(mut out: Vec<str>, own: map.windows.land_combat.host.Drawn) {
     named_rect(mut out, "tactics_button", own.tactics_button)
     named_rect(mut out, "tactics_close", own.tactics_close)
     named_rect(mut out, "tactics", own.tactics_rect)
-    for list in own.lists { out.push("list ${if list.target.popup { 1 } else { 0 }} ${word(std.bytes.of_str(list.target.path))} ${if list.target.vertical { 1 } else { 0 }} ${numbers(list.rect)}") }
-    for button in own.scroll_buttons { out.push("scroll ${if button.target.popup { 1 } else { 0 }} ${word(std.bytes.of_str(button.target.path))} ${button.direction} ${numbers(button.rect)}") }
+    for list in own.lists { out.push("list ${bit(list.target.popup)} ${word(std.bytes.of_str(list.target.path))} ${bit(list.target.vertical)} ${numbers(list.rect)}") }
+    for button in own.scroll_buttons { out.push("scroll ${bit(button.target.popup)} ${word(std.bytes.of_str(button.target.path))} ${button.direction} ${numbers(button.rect)}") }
     hover_lines(mut out, own.hovers)
     own.refused.for_each { why, count => out.push("undrawn $count ${word(std.bytes.of_str(why))}") }
 }
