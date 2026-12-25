@@ -39,7 +39,7 @@ priv fn one_window(other: map.windows.equipment.EquipmentGiven, layers: content.
     let hour = DivisionHour.nothing()
     if !is_brought(mut hour, view_) { return 1 }
     let files = DivisionFiles.read(layers)
-    let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, facts: other.facts }
+    let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, facts: other.scripts.given.facts }
     let source = NoPictures { asked: 0 }
     let portraits = map.windows.equipment.Portraits.new()
     let window = DivisionWindow.new()
