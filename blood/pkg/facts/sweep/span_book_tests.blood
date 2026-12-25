@@ -1,0 +1,146 @@
+/// Histories against a plain model of the Rust app's replay (`HistoryReplay` in `dataset/src/stream_replay.rs`): made-up hours, some of them
+/// dark, some that no run read, runs that are left and entered in the middle.
+namespace facts.sweep
+
+/// What holds in an hour, by key; or why nothing is known.
+priv struct Known { dark: Option<str>, held: std.BTreeMap<u64, (u64, i64, bool)> }
+
+/// A small generator, always the same for a seed.
+priv struct Dice { state: u64 }
+@overflow(wrap)
+priv fn Dice.next(mut dice: Dice, sides: u64) -> u64 {
+    dice.state = dice.state * 6364136223846793005 + 1442695040888963407
+    (dice.state >> 33) % sides
+}
+
+/// The hours of a run. A thing holds on until the dice say otherwise; it may begin anew without a break.
+priv fn made_run(mut dice: Dice, first: i32, through: i32, before: std.BTreeMap<u64, (u64, i64, bool)>) -> Vec<Known> {
+    let hours: Vec<Known> = []
+    let held: std.BTreeMap<u64, (u64, i64)> = std.BTreeMap.new()
+    before.for_each { key, one => if dice.next(4) > 0 { held.insert(key, (one.0, one.1)) } }
+    let dark: Option<str> = .None
+    for _ in first..=through {
+        if dice.next(8) == 0 { dark = if dice.next(3) == 0 { .Some("dark ${dice.next(2)}") } else { .None } }
+        let began: std.BTreeSet<u64> = std.BTreeSet.new()
+        for _ in 0..dice.next(3) {
+            let key = dice.next(4)
+            let roll = dice.next(5)
+            if roll == 0 { let _ = held.remove(key) } else if roll == 1 { let _ = began.insert(key); held.insert(key, (dice.next(2), dice.next(2).to_i64())) } else { held.insert(key, (dice.next(2), dice.next(2).to_i64())) }
+        }
+        let now = Known { dark: dark.clone(), held: std.BTreeMap.new() }
+        if dark is .None { held.for_each { key, one => now.held.insert(key, (one.0, one.1, began.contains(key))) } }
+        hours.push(move now)
+    }
+    hours
+}
+/// Writes a run down as a sweep does: only what is another than in the hour before.
+priv fn swept(hours: [Known], first: i32) -> facts.kit.SpanRows {
+    let book = SpanBook.new()
+    for at in 0..hours.len() {
+        let hour = first + at.to_i32()
+        let again = book.go_to(hour, hours[at].dark) || at == 0
+        if hours[at].dark is .Some(_) { continue }
+        hours[at].held.for_each { key, one =>
+            let same = if at > 0 { hours[at - 1].held.get_cloned(key) is .Some(held) && held.0 == one.0 && held.1 == one.1 && !one.2 } else { false }
+            if again || !same { book.holds(key, one.0, one.1, one.2) }
+        }
+        if at > 0 { hours[at - 1].held.for_each { key, _ => if !hours[at].held.contains(key) { book.ended(key) } } }
+    }
+    book.finish(first + hours.len().to_i32() - 1)
+}
+
+/// The Rust app's replay, hour by hour.
+priv struct Replay { out: facts.kit.Spans, open: std.BTreeMap<u64, u64>, dark: Option<str>, begun: bool }
+priv fn Replay.hour(mut replay: Replay, hour: i32, known: Known, is_gap: bool) {
+    let count = replay.out.gaps.len()
+    if known.dark is .Some(why) {
+        let keys: Vec<u64> = []
+        replay.open.for_each { key, _ => keys.push(key) }
+        for key in keys { replay.close(key, hour, true) }
+        if known.dark != replay.dark {
+            if replay.dark is .Some(_) { replay.out.gaps[count - 1].last = .Some(hour - 1) }
+            let number = if replay.out.reasons.find_index({ held => held == why }) is .Some(at) { at } else { replay.out.reasons.push(why.clone()); replay.out.reasons.len() - 1 }
+            replay.out.gaps.push(facts.kit.SpanGap { first: hour, last: .None, light: if is_gap { .Gap(number.to_u32()) } else { .Blind(number.to_u32()) } })
+        }
+        replay.dark = known.dark.clone()
+        return
+    }
+    if replay.dark is .Some(_) { replay.out.gaps[count - 1].last = .Some(hour - 1) }
+    replay.dark = .None
+    let gone: Vec<u64> = []
+    replay.open.for_each { key, place =>
+        let span = replay.out.spans[place]
+        let goes_on = if known.held.get_cloned(key) is .Some(one) { !one.2 && one.0 == span.lane && one.1 == span.id } else { false }
+        if !goes_on { gone.push(key) }
+    }
+    for key in gone { replay.close(key, hour, false) }
+    known.held.for_each { key, one =>
+        if !replay.open.contains(key) {
+            replay.open.insert(key, replay.out.spans.len())
+            replay.out.spans.push(facts.kit.Span { key, lane: one.0, id: one.1, start: hour, end: .None, held_before: !one.2, unseen: false })
+        }
+    }
+}
+priv fn Replay.close(mut replay: Replay, key: u64, hour: i32, unseen: bool) {
+    let .Some(place) = replay.open.remove(key) else { return }
+    replay.out.spans[place].end = .Some(std.num.max(hour - 1, replay.out.spans[place].start))
+    replay.out.spans[place].unseen = unseen
+}
+
+priv fn told_of(spans: [facts.kit.Span], seed: u64, stretches: [facts.kit.SpanStretch]) -> str {
+    let out: str = "seed $seed"
+    for stretch in stretches { out.push(" [${stretch.first}..${stretch.last}]") }
+    for span in spans { out.push("; ${span.key} ${span.lane}/${span.id} from ${span.start}${if span.held_before { "-" } else { "" }} to ${span.end ?? 0}${if span.unseen { "?" } else { "" }}") }
+    out
+}
+
+test "histories over runs, gaps and dark hours are those of the app's own replay" {
+    let (ends, unseen, before, gaps) = (0u64, 0u64, 0u64, 0u64)
+    for seed in 0..3_000u64 {
+        let dice = Dice { state: seed }
+        let replay = Replay { out: facts.kit.Spans { spans: [], gaps: [], reasons: [] }, open: std.BTreeMap.new(), dark: .None, begun: false }
+        let stretches: Vec<facts.kit.SpanStretch> = []
+        let next: i32 = 100
+        let carried: std.BTreeMap<u64, (u64, i64, bool)> = std.BTreeMap.new()
+        for _ in 0..=dice.next(3) {
+            // The run began before the line enters it, and goes on behind the hour at which it leaves.
+            let began = next - dice.next(4).to_i32()
+            let last = next + dice.next(12).to_i32()
+            let through = last + dice.next(4).to_i32()
+            let hours = made_run(mut dice, began, through, carried)
+            let rows = swept(hours, began)
+            assert is_sound_history(rows, began, through)
+            for hour in next..=last { replay.hour(hour, hours[(hour - began).to_u64()], false) }
+            stretches.push(facts.kit.SpanStretch { first: next, last, rows })
+            carried = hours[(last - began).to_u64()].held.clone()
+            next = last + 1
+            if dice.next(3) == 0 {
+                next += 1 + dice.next(4).to_i32()
+                stretches[stretches.len() - 1].last = last
+                let gap = Known { dark: .Some(facts.kit.NOT_READ), held: std.BTreeMap.new() }
+                for hour in last + 1..next { replay.hour(hour, gap, true) }
+            }
+        }
+        // A gap at the end is nobody's: the line ends with a run.
+        let end = stretches[stretches.len() - 1].last
+        if next > end + 1 {
+            replay.out.gaps.truncate(replay.out.gaps.len() - 1)
+            for span in mut replay.out.spans { if span.unseen && span.end == .Some(end) { span.unseen = false; span.end = .None } }
+        }
+        replay.out.spans.sort_by_key { span => (span.start, span.key) }
+        let shown = facts.kit.Spans.over(stretches)
+        let (ours, theirs) = (told_of(shown.spans, seed, stretches), told_of(replay.out.spans, seed, stretches))
+        if ours != theirs { fail record.Invalid { why: "$ours | $theirs" } }
+        for gap in shown.gaps {
+            gaps += 1
+            if next == end + 1 { assert replay.out.gaps.any({ held => held.first == gap.first && held.last == gap.last }) }
+        }
+        for span in shown.spans {
+            if span.end is .Some(_) { ends += 1 }
+            if span.unseen { unseen += 1 }
+            if span.held_before { before += 1 }
+        }
+    }
+    // The dice made each kind often enough to say something.
+    assert ends > 5_000 && unseen > 500 && before > 5_000 && gaps > 500
+}

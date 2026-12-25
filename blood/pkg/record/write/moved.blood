@@ -1,0 +1,28 @@
+/// Tells everything that names a section where the section lies now.
+namespace record.write
+
+fn moved_epochs(epochs: record.file.EpochList, place: (record.file.Extent) -> record.file.Extent) -> record.file.EpochList {
+    let list = record.file.EpochList.new()
+    for entry in epochs.entries {
+        let parts: Vec<record.file.EpochPart> = epochs.parts_of(entry).to_vec()
+        for part in mut parts { part.section.extent = place(part.section.extent) }
+        list.add(entry, parts)
+    }
+    list
+}
+
+/// What the year pages name is theirs: only their own place changes here.
+fn move_directory(mut directory: record.file.RunDirectory, place: (record.file.Extent) -> record.file.Extent) {
+    for extent in mut directory.lexicon { extent = place(extent) }
+    for table in mut directory.tables {
+        for block in mut table.key_blocks { block.section.extent = place(block.section.extent) }
+        for block in mut table.log_blocks { block.section.extent = place(block.section.extent) }
+        for block in mut table.amendments { block.extent = place(block.extent) }
+        for column in mut table.columns {
+            for year in mut column.years {
+                if year is .Some(extent) { year = .Some(place(extent)) }
+            }
+            column.recent = moved_epochs(column.recent, place)
+        }
+    }
+}

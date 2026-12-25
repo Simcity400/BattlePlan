@@ -2,7 +2,7 @@
 /// line is `QUESTION(ARGUMENTS) = ANSWER` in Rust's own spelling. A question that is not in it has no answer, and that is told.
 namespace parity_z10
 
-struct Image { answers: Map<str, str> }
+pub struct Image { answers: Map<str, str> }
 
 /// `Shared { inner: X, hash: N }` is how that app counts copies of X; only X is part of the question.
 priv fn without_hashes(line: str) -> str {
@@ -24,7 +24,7 @@ priv fn without_hashes(line: str) -> str {
     out
 }
 
-fn Image.read(text: str) -> Image {
+pub fn Image.read(text: str) -> Image {
     let answers: Map<str, str> = Map.new()
     let from: u64 = 0
     while from < text.len() {
@@ -95,6 +95,44 @@ priv fn text_result(answer: str) -> Result<Option<str>, str> {
         .Ok(held) => .Ok(option_text(held))
         .Err(why) => .Err(why)
     }
+}
+
+/// What stands between two marks of a text, or nothing at all.
+priv fn part_of(text: str, from: str, to: str) -> str {
+    let .Ok(at) = try text.find(from) else { return "" }
+    let rest: str = text[at + from.len()..].clone()
+    let .Ok(length) = try rest.find(to) else { return "" }
+    rest[..length].clone()
+}
+
+/// `UNITS, scale: SCALE`
+priv fn fixed_of(text: str) -> Option<value.number.Fixed> {
+    let units = (try std.num.parse_i64(part_of("<$text", "<", ", scale: "))).ok()?
+    let scale = (try std.num.parse_u32(part_of("$text>", ", scale: ", ">"))).ok()?
+    (try value.number.Fixed.from_i64(units, scale.to_u8())).ok()
+}
+/// The items of a list as Rust prints it: what stands between the commas that are in no quotes and no brackets.
+priv fn items_of(list: str) -> Vec<str> {
+    let items: Vec<str> = []
+    let (from, depth, at) = (0u64, 0u64, 0u64)
+    let is_quoted = false
+    while at < list.len() {
+        let mark = list.byte(at)
+        if mark == '\\' {
+            at += 2
+            continue
+        }
+        if mark == '"' { is_quoted = !is_quoted }
+        if !is_quoted && (mark == '(' || mark == '{' || mark == '[') { depth += 1 }
+        if !is_quoted && (mark == ')' || mark == '}' || mark == ']') { depth -= 1 }
+        if !is_quoted && depth == 0 && mark == ',' {
+            items.push(list[from..at].clone())
+            from = at + 2
+        }
+        at += 1
+    }
+    if from < list.len() { items.push(list[from..].clone()) }
+    items
 }
 
 /// Questions without an answer in the image.
@@ -219,6 +257,69 @@ pub layer Pictured(image: view Image): facts.kit.Content needs { Unanswered } {
         }
         Unanswered.note(question)
         .Err("")
+    }
+    fn idea(token: str) -> Result<Option<facts.rules.Idea>, str> {
+        let question = "idea(${game.text.quoted(token)},)"
+        let .Some(answer) = image.answers.get_cloned(question) else {
+            Unanswered.note(question)
+            return .Ok(.None)
+        }
+        match result_of(answer) {
+            .Err(why) => .Err(why)
+            .Ok(held) => {
+                let .Some(idea) = inside(held, "Some(Idea ") else { return .Ok(.None) }
+                .Ok(.Some(facts.rules.Idea { name_key: option_text(part_of(idea, "name_key: ", ", law: ")), law: part_of(idea, ", law: ", ", slot: ") == "true", slot: unquoted(part_of(idea, ", slot: ", " }")) }))
+            }
+        }
+    }
+    fn idea_category(slot: str) -> Result<Option<str>, str> {
+        let question = "idea_category(${game.text.quoted(slot)},)"
+        if image.answers.get_view(question) is .Some(answer) { return text_result(answer) }
+        Unanswered.note(question)
+        .Ok(.None)
+    }
+    fn decision(token: str) -> Result<Option<facts.rules.Decision>, str> {
+        let question = "decision(${game.text.quoted(token)},)"
+        let .Some(answer) = image.answers.get_cloned(question) else {
+            Unanswered.note(question)
+            return .Ok(.None)
+        }
+        match result_of(answer) {
+            .Err(why) => .Err(why)
+            .Ok(held) => {
+                let .Some(decision) = inside(held, "Some(Decision ") else { return .Ok(.None) }
+                .Ok(.Some(facts.rules.Decision { category: unquoted(part_of(decision, "category: ", ", state_in_title: ")), state_in_title: part_of(decision, ", state_in_title: ", ", cost: ") == "true", cost: fixed_of(part_of(decision, ", cost: Some(Fixed { units: ", " })")) }))
+            }
+        }
+    }
+    fn static_modifier(name: str, effect: str) -> Result<i64, str> {
+        let question = "static_modifier(${game.text.quoted(name)}, ${game.text.quoted(effect)})"
+        if image.answers.get_view(question) is .Some(answer) {
+            return match result_of(answer) {
+                .Ok(held) => .Ok(std.num.parse_i64(held) ?? 0)
+                .Err(why) => .Err(why)
+            }
+        }
+        Unanswered.note(question)
+        .Err("")
+    }
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str> {
+        let question = "event(${game.text.quoted(token)},)"
+        let .Some(answer) = image.answers.get_cloned(question) else {
+            Unanswered.note(question)
+            return .Ok(.None)
+        }
+        match result_of(answer) {
+            .Err(why) => .Err(why)
+            .Ok(held) => {
+                let .Some(event) = inside(held, "Some(Event ") else { return .Ok(.None) }
+                let title_key = text_result(part_of(event, "title_key: ", ", description_key: "))
+                let description_key = text_result(part_of(event, "description_key: ", ", picture: "))
+                let picture = text_result(part_of(event, "picture: ", ", option_keys: "))
+                let option_keys: Vec<Result<Option<str>, str>> = [text_result(item) for item in items_of(part_of(event, "option_keys: [", "], hidden: "))]
+                .Ok(.Some(facts.rules.Event { title_key, description_key, picture, option_keys, hidden: event.contains("hidden: true") }))
+            }
+        }
     }
 }
 

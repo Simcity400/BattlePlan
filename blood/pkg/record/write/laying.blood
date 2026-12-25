@@ -1,0 +1,289 @@
+/// Lays runs out anew: decides which sections are joined, which share one, and how long each stays. Nothing is packed here.
+namespace record.write
+
+/// The most raw bytes, and the most columns, in one bundle.
+const BUNDLE_BYTES: u64 = 524_288
+/// The most raw bytes in a pack of one table's epochs.
+const TABLE_PACK_BYTES: u64 = 524_288
+/// The longest epoch that is packed with those of other tables, and the most raw bytes of such a pack.
+const MIXED_ITEM_BYTES: u64 = 65_536
+const MIXED_PACK_BYTES: u64 = 262_144
+/// Pieces from this length on stay where they are put.
+const LASTING_BYTES: u64 = 16_384
+/// Shorter sections are not packed again.
+priv const WORTH_REPACKING: u32 = 256
+
+struct WorkAt {
+    part: u64
+    work: Work
+}
+
+struct Laying {
+    from: u64
+    /// Whether the session ends, so that there is time for smaller sections.
+    ends: bool
+    groups: Grouping
+    /// Whether sections that several epochs share are taken apart, to be shared in another way.
+    regroups: bool
+    /// How they are shared then.
+    shares: Shares
+    /// Whether the recording has the codings of format 1, so that no section is taken over as it is.
+    is_early: bool
+    /// The epochs that get more states.
+    cuts: Cuts
+    /// The raw length of each slot of the packs that were looked at.
+    priv slots: Map<u64, Vec<u32>>
+    image: Image
+    works: Vec<WorkAt>
+    /// Parts of the image that stand for a section as it is, or packed again, by its place and role.
+    priv copied: Map<u64, u64>
+}
+
+/// What builds on what. Whoever reads a section that builds on another unpacks both.
+@derive(Copy, Eq)
+pub enum Builds {
+    /// Words and keys.
+    Rows
+    /// And the first states of a run on those of an earlier one.
+    Openings
+    /// And every other section on the last one of the same column that doesn't build on another.
+    Everything
+}
+
+/// Which short epochs share a section when they are grouped for reading one hour: a read unpacks the whole section, so what
+/// doesn't hold the hour is read for nothing.
+@derive(Copy)
+pub struct Shares {
+    /// The most raw bytes of epochs that hold about the same hours, and of others.
+    pub together: u64
+    pub apart: u64
+    /// Whether the others follow each other by column and not by time.
+    pub by_column: bool
+    /// The fewest raw bytes of a bundle.
+    pub bundled: u64
+    /// The most raw bytes of epochs that nobody reads all the time. They follow each other by column, which packs best.
+    pub unread: u64
+    /// What a stored byte of a state is worth to begin with (`record.layout.KAPPA`).
+    pub kappa: u64
+    /// Which sections may build on an earlier one that holds the same.
+    pub builds: Builds
+}
+
+/// Which columns share sections.
+@derive(Copy, Eq)
+pub enum Grouping {
+    /// Any of a table, as the Rust app does it.
+    ByTable
+    /// Only those that the same readers ask for.
+    ByReader
+}
+
+priv fn role_number(role: Role) -> u64 { match role { .Final => 0, .Piece => 1, .Block => 2, .Log => 3, .Tail => 4 } }
+
+fn Laying.add(mut laying: Laying, role: Role, move source: Source) -> record.file.Extent {
+    laying.image.parts.push(ImagePart { role, source })
+    part_extent(laying.image.parts.len() - 1)
+}
+
+fn Laying.work(mut laying: Laying, role: Role, move work: Work) -> record.file.Extent {
+    let extent = laying.add(role, .Missing)
+    laying.works.push(WorkAt { part: laying.image.parts.len() - 1, work })
+    extent
+}
+
+/// Takes a section over as it is. Several that name the same one share it.
+fn Laying.carry(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
+    // What a section builds on may be given up, so it gets to stand on its own.
+    if extent.codec == .ZstdOn { return laying.repack(role, extent) }
+    let key = extent.offset * 16 + role_number(role) * 2
+    if laying.copied.get_cloned(key) is .Some(part) { return part_extent(part) }
+    let placed = laying.add(role, .Copied(extent))
+    laying.copied.insert(key, laying.image.parts.len() - 1)
+    placed
+}
+
+fn Laying.repack(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
+    let key = extent.offset * 16 + role_number(role) * 2 + 1
+    if laying.copied.get_cloned(key) is .Some(part) { return part_extent(part) }
+    let placed = laying.work(role, .Repack(extent))
+    laying.copied.insert(key, laying.image.parts.len() - 1)
+    placed
+}
+
+/// Takes a section over, packed better when the session ends and it stays for good.
+fn Laying.take(mut laying: Laying, role: Role, extent: record.file.Extent) -> record.file.Extent {
+    if laying.ends && role == .Final && extent.codec == .Zstd && extent.raw >= WORTH_REPACKING { laying.repack(role, extent) } else { laying.carry(role, extent) }
+}
+
+/// Takes a section over that may be one of a pack, as a section of its own.
+fn Laying.take_out(mut laying: Laying, role: Role, section: record.file.SectionRef) -> record.file.Extent {
+    if section.slot is .Some(_) { laying.work(role, .Unpack(section)) } else { laying.take(role, section.extent) }
+}
+
+/// Adds a section that was written just now. A long one lasts.
+fn Laying.block(mut laying: Laying, role: Role, move raw: Vec<u8>) -> record.file.Extent {
+    laying.work(if role != .Tail && raw.len() >= LASTING_BYTES { .Final } else { role }, .Raw(raw))
+}
+
+/// An epoch while it gets its new place.
+struct LaidEpoch {
+    entry: record.file.EpochEntry
+    /// Its parts in the file. None when it is made out of others.
+    parts: Vec<record.file.EpochPart>
+    is_done: bool
+    /// The epochs in the file that it is made out of.
+    sources: Vec<SourceEpoch>
+    /// The raw bytes that it takes, when the lengths of its sections don't tell. 0 when they do.
+    raw: u64
+}
+
+/// Whether all of the epoch may move, and doesn't share a section already unless those are `regrouped`.
+fn LaidEpoch.is_free(epoch: LaidEpoch, from: u64, regrouped: bool) -> bool {
+    if !epoch.sources.is_empty() { return !epoch.is_done }
+    if epoch.is_done || epoch.parts.is_empty() || (!regrouped && epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_)) { return false }
+    for part in epoch.parts {
+        if part.section.extent.offset < from || part_of(part.section.extent) is .Some(_) { return false }
+    }
+    true
+}
+
+fn LaidEpoch.raw_bytes(epoch: LaidEpoch) -> u64 {
+    if epoch.raw > 0 { return epoch.raw }
+    let bytes: u64 = 0
+    for part in epoch.parts { bytes += part.section.extent.raw.to_u64() }
+    bytes
+}
+
+fn LaidEpoch.through(epoch: LaidEpoch) -> i32 { if !epoch.sources.is_empty() { epoch.entry.last } else { epoch.parts[epoch.parts.len() - 1].through } }
+
+fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
+    if !epoch.sources.is_empty() { return epoch.entry.changes }
+    let changes: u32 = 0
+    for part in epoch.parts { changes += part.changes }
+    changes
+}
+
+fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, sources: epoch.sources.clone() } }
+
+/// Puts the whole epoch into one section, which it may share.
+fn LaidEpoch.move_to(mut epoch: LaidEpoch, extent: record.file.Extent, slot: Option<u16>) {
+    epoch.entry.coding = .Compact
+    epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot } }]
+    epoch.sources = []
+    epoch.is_done = true
+}
+
+/// The raw length of a section, or of its part of a shared one.
+fn Laying.raw_length(mut laying: Laying, container: record.file.Container, section: record.file.SectionRef, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(slot) = section.slot else { return section.extent.raw.to_u64() }
+    if !laying.slots.contains(section.extent.offset) {
+        let raw = container.section(section.extent, mut unpacker)?
+        laying.slots.insert(section.extent.offset, slot_lengths(raw)?)
+    }
+    let lengths = laying.slots.get_cloned(section.extent.offset) ?? []
+    if slot.to_u64() < lengths.len() { lengths[slot.to_u64()].to_u64() } else { 0 }
+}
+
+/// The raw length of every slot of a pack. The changes of a bundle's columns lie across each other, so each column counts for as
+/// much of them as it has.
+priv fn slot_lengths(raw: [u8]) -> Vec<u32> fails { record.file.Refused } {
+    if record.file.SectionKind.of(raw)? != .Bundle {
+        let c = record.file.open_section(.Pack, raw)?
+        return [length.to_u32() for length in record.file.pack_lengths(mut c)?]
+    }
+    let c = record.file.open_section(.Bundle, raw)?
+    let head = record.file.BundleHead.read(mut c)?
+    let (states, changes) = (0u64, 0u64)
+    for column in head.columns {
+        states += column.snapshot_bytes
+        changes += column.changes
+    }
+    let run = raw.len().saturating_sub(states)
+    [(column.snapshot_bytes + run * column.changes / std.num.max(changes, 1)).to_u32() for column in head.columns]
+}
+
+/// Epochs of one column that stand together: those of a year's page, or the ones in no page yet.
+struct LaidList {
+    column: u64
+    year: Option<u64>
+    epochs: Vec<LaidEpoch>
+}
+
+fn LaidList.of(column: u64, year: Option<u64>, epochs: record.file.EpochList) -> LaidList {
+    let list = LaidList { column, year, epochs: [] }
+    for entry in epochs.entries { list.epochs.push(LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, sources: [], raw: 0 }) }
+    list
+}
+
+fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
+    let epochs = record.file.EpochList.new()
+    for epoch in list.epochs { epochs.add(epoch.entry, epoch.parts) }
+    epochs
+}
+
+/// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
+fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
+    if !epoch.sources.is_empty() || epoch.entry.coding.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+        let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
+        return epoch.move_to(extent, .None)
+    }
+    let kept: u64 = 0
+    while kept < epoch.parts.len() && epoch.parts[kept].section.extent.offset < laying.from { kept += 1 }
+    for part in epoch.parts[kept..] {
+        if part.section.extent.offset < laying.from { fail record.file.damaged("an epoch", "of hour ${epoch.entry.first} names a settled part after a tail part") }
+    }
+    let count = epoch.parts.len() - kept
+    if count == 0 { return }
+    let first = epoch.parts[kept]
+    let changes: u32 = 0
+    for part in epoch.parts[kept..] { changes += part.changes }
+    let through = epoch.through()
+    let section = if count > 1 {
+        let extent = laying.work(role, .Join { kind, stretch: Stretch { from: kept, ..epoch.stretch() } })
+        record.file.SectionRef { extent, slot: .None }
+    } else if first.section.slot is .Some(_) {
+        record.file.SectionRef { extent: laying.carry(role, first.section.extent), slot: first.section.slot }
+    } else {
+        record.file.SectionRef { extent: laying.take(role, first.section.extent), slot: .None }
+    }
+    epoch.parts.truncate(kept)
+    epoch.parts.push(record.file.EpochPart { after: first.after, through, changes, section })
+}
+
+/// The roles of a table's sections.
+@derive(Copy)
+struct Roles {
+    /// Epochs that ended, and the one that goes on.
+    closed: Role
+    open: Role
+    /// The last block of a log, and that of the keys.
+    short: Role
+    rest: Role
+}
+
+/// An epoch that may share a section, and what decides with which ones.
+@derive(Copy)
+struct Candidate {
+    table: u64
+    list: u64
+    epoch: u64
+    kind: record.file.ColumnKind
+    raw: u64
+}
+
+/// Cuts candidates into batches of at most so many, and so many raw bytes together.
+fn batches_of(candidates: [Candidate], most: u64, bytes: u64) -> Vec<Vec<Candidate>> {
+    let batches: Vec<Vec<Candidate>> = []
+    let held: u64 = 0
+    for candidate in candidates {
+        let count = batches.len()
+        if count == 0 || batches[count - 1].len() >= most || held + candidate.raw > bytes {
+            batches.push([candidate])
+            held = candidate.raw
+        } else {
+            batches[count - 1].push(candidate)
+            held += candidate.raw
+        }
+    }
+    batches
+}

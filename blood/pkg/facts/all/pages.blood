@@ -21,20 +21,15 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
     out.pages.truncate(questions.len())
     for place in 0..questions.len() {
         let question: view PageQuestion = questions[place]
-        let runs = runs_until(line, question.hour ?? hour)
-        let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
-        let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[runs.len() - 1].run }, hour: question.hour ?? hour }
+        let runs = runs_of(question.dataset, line, question.hour ?? hour)
+        let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
+        let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[answering(runs)].run }, hour: question.hour ?? hour }
         if place < out.pages.len() {
             let given: view GivenPage = out.pages[place]
             if given.page.answer.version > 0 && given.dataset == question.dataset && given.line == line.id && given.ask == question.ask && given.page.answer.held.holds(at.hour) {
                 out.pages[place].page.answer.at = at
                 continue
             }
-        }
-        // What no run hands over is the business of the run that answers: such a log begins with it.
-        if question.dataset.carry() is .Nothing && runs.len() > 1 {
-            runs = [runs[runs.len() - 1]]
-            places = [places[places.len() - 1]]
         }
         // A page at an hour of its own keeps the tables of that hour.
         let aside: Option<Laid> = if place < out.pages.len() { std.mem.replace(mut out.pages[place].aside, .None) } else { .None }
@@ -68,11 +63,28 @@ priv fn Answers.put_back(mut out: Answers, page: u64, is_aside: bool, move laid:
     out.hours[0] = tables
     out.desks[0] = desk
 }
-priv fn runs_until(line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours> { [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last } for stretch in line.stretches if stretch.first <= hour] }
+/// The runs whose rows a log shows at an hour of a line. The last one counts from the hour that it read again when it has no other yet. A log
+/// that no run hands over has those of the answering run alone, and one whose rows go on from run to run begins with the last run that does
+/// not say that it goes on from the one before.
+priv fn runs_of(dataset: Dataset, line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours> {
+    let runs: Vec<facts.kit.RunHours> = [facts.kit.RunHours { run: stretch.run, first: stretch.first, last: stretch.last, from: stretch.read_from } for stretch in line.stretches if (if stretch.first > stretch.last { stretch.read_from } else { stretch.first }) <= hour]
+    if runs.is_empty() { return runs }
+    match dataset.carry() {
+        .Nothing => { let own = answering(runs); runs.slice(own, own + 1) }
+        .Carried { .. } => {
+            let from = runs.len() - 1
+            while from > 0 && line.joins.any({ join => join.child == runs[from].run && join.carried }) { from -= 1 }
+            runs.slice(from, runs.len())
+        }
+        _ => runs
+    }
+}
+/// Which of them answers for the hour: one that has only an hour that it read again leaves it to the run before.
+priv fn answering(runs: [facts.kit.RunHours]) -> u64 { if runs.len() > 1 && runs[runs.len() - 1].first > runs[runs.len() - 1].last { runs.len() - 2 } else { runs.len() - 1 } }
 /// How many rows of a log are found under each value of an indexed column at an hour, by value. `.None` for a log that nobody made ready.
 pub fn count_log(found: [Found], line: record.hour.Line, dataset: Dataset, column: u8, hour: i32) -> Option<Vec<(u64, u64)>> {
-    let runs = runs_until(line, hour)
-    let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
+    let runs = runs_of(dataset, line, hour)
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
     if !places.all({ own => own < found.len() && dataset.log_rows(found[own]) is .Some(_) }) { return .None }
     .Some(facts.kit.count_chosen(FoundLog { dataset, found, places: places.view_of() }, runs, hour, column))
 }

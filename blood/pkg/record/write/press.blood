@@ -1,0 +1,147 @@
+/// Packs sections the way each stage of a recording asks for.
+namespace record.write
+
+/// How hard a section is packed.
+@derive(Copy, Eq)
+pub enum Press {
+    /// While the game runs: quick.
+    Live
+    /// A piece that stays where it is: sections up to 16 KiB in LZ4, longer ones harder.
+    Settled
+    /// Tables that are worked out after the game.
+    Final
+    /// After play, when nobody waits.
+    Tight
+    /// The same for a section that another one stands in front of.
+    TightOnBase
+}
+
+/// A section that is ready to be stored. Its extent has no place yet.
+pub struct Pressed {
+    pub bytes: Vec<u8>
+    pub raw: u32
+    pub codec: record.file.Codec
+}
+
+const LIVE: codec.zstd.Effort = codec.zstd.Effort { level: 6, window_log: 18, long_distance: false }
+const SETTLED: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_log: 18, long_distance: false }
+/// For long settled sections, which repeat over a long way.
+const SETTLED_LONG: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_log: 22, long_distance: true }
+const FINAL: codec.zstd.Effort = codec.zstd.Effort { level: 17, window_log: 20, long_distance: false }
+const TIGHT: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 18, long_distance: false }
+const TIGHT_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 23, long_distance: false }
+
+const SETTLED_LONG_BYTES: u64 = 8_388_608
+/// Shorter sections stay as they are.
+const LEAST_PACKED: u64 = 48
+/// Settled sections up to this length are packed in LZ4, which opens faster.
+const QUICK_BYTES: u64 = 16_384
+/// Longer sections go through the library's own buffers, which gives other bytes.
+const ONE_GO: u64 = 262_144
+
+/// The packers of one thread. Each is made when it is first used.
+pub linear struct Presses {
+    priv held: Vec<codec.zstd.Packer>
+    priv efforts: Vec<codec.zstd.Effort>
+}
+
+pub fn Presses.new() -> Presses { Presses { held: Vec.new_linear(), efforts: [] } }
+
+pub fn Presses.close(move presses: Presses) needs { codec.zstd.Library } {
+    let Presses { held, .. } = move presses
+    held.drain_with { move packer => packer.close() }
+}
+
+/// The place of the packer for an effort.
+priv fn Presses.at(mut presses: Presses, effort: codec.zstd.Effort) -> u64 needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    if presses.efforts.find_index({ held => held == effort }) is .Some(at) { return at }
+    presses.held.push_linear(codec.zstd.Packer.open(effort)?)
+    presses.efforts.push(effort)
+    presses.efforts.len() - 1
+}
+
+/// Packs a section, or leaves it as it is when that is no longer.
+pub fn Presses.press(mut presses: Presses, press: Press, move raw: Vec<u8>) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    let length = section_length(raw.len())?
+    if press == .Settled && raw.len() > 0 && raw.len() <= QUICK_BYTES {
+        let quick = codec.lz4.compress(raw)
+        if quick.len() < raw.len() { return Pressed { bytes: exactly(quick), raw: length, codec: .Lz4 } }
+    }
+    presses.shorter(effort_of(press, raw.len()), move raw, length)?
+}
+
+priv fn effort_of(press: Press, bytes: u64) -> codec.zstd.Effort {
+    match press {
+        .Live => LIVE
+        .Settled => if bytes >= SETTLED_LONG_BYTES { SETTLED_LONG } else { SETTLED }
+        .Final => FINAL
+        .Tight => TIGHT
+        .TightOnBase => TIGHT_ON_BASE
+    }
+}
+
+/// Appends the frame of `raw`, which continues from `whole`, to `out`. Asks `go_on` after every step.
+fn Presses.press_on(mut presses: Presses, press: Press, whole: [u8], raw: [u8], move out: Vec<u8>, go_on: () -> bool) -> Vec<u8> needs { codec.zstd.Library } fails { NotWritten } {
+    let at = presses.at(effort_of(press, raw.len())) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+    let ended = presses.held[at].pack_on(whole, raw, mut out, go_on) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+    if !ended { fail .Stopped }
+    out
+}
+
+/// Packs a section that is finished as small as it gets, or leaves it as it is when that is no longer. Looks after every step
+/// whether to stop.
+fn Presses.press_tight(mut presses: Presses, move raw: Vec<u8>, stop: Stop) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    // A short section that LZ4 makes shorter stays with that, which opens faster.
+    let quick: Option<Pressed> = if raw.len() <= QUICK_BYTES { .Some(presses.press(.Settled, raw.clone())?) } else { .None }
+    if quick is .Some(held) && held.codec != .Zstd { return held.clone() }
+    let length = section_length(raw.len())?
+    // A long one repeats over a long way.
+    let press: Press = if raw.len() >= SETTLED_LONG_BYTES { .TightOnBase } else { .Tight }
+    let out = presses.press_on(press, [], raw, [], { => !stop.is_asked() })?
+    if quick is .Some(held) && held.bytes.len() <= out.len() { return held.clone() }
+    if out.len() < raw.len() { Pressed { bytes: exactly(out), raw: length, codec: .Zstd } } else { Pressed { bytes: move raw, raw: length, codec: .Packed } }
+}
+
+/// Packs in zstd, or leaves the section as it is when that is no longer.
+priv fn Presses.shorter(mut presses: Presses, effort: codec.zstd.Effort, move raw: Vec<u8>, length: u32) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    if raw.len() < LEAST_PACKED { return Pressed { bytes: move raw, raw: length, codec: .Packed } }
+    let out: Vec<u8> = []
+    presses.pack(effort, raw, mut out) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+    if out.len() < raw.len() { Pressed { bytes: exactly(out), raw: length, codec: .Zstd } } else { Pressed { bytes: move raw, raw: length, codec: .Packed } }
+}
+
+priv fn Presses.pack(mut presses: Presses, effort: codec.zstd.Effort, raw: [u8], mut out: Vec<u8>) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let at = presses.at(effort)?
+    if raw.len() > ONE_GO { presses.held[at].pack_long(raw, mut out)? } else { presses.held[at].pack(raw, mut out)? }
+}
+
+priv fn Presses.pack_parts(mut presses: Presses, effort: codec.zstd.Effort, parts: [Vec<u8>], mut out: Vec<u8>) needs { codec.zstd.Library } fails { codec.zstd.Refused } {
+    let at = presses.at(effort)?
+    presses.held[at].pack_parts(parts, mut out)?
+}
+
+/// Packs a section that is made of a head, a snapshot and changes, live or settled. Long ones go to the library one after the
+/// other, which gives other bytes than the parts joined. LZ4 is never tried.
+pub fn Presses.press_parts(mut presses: Presses, press: Press, move parts: Vec<Vec<u8>>) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    let total: u64 = 0
+    for part in parts { total += part.len() }
+    let length = section_length(total)?
+    let effort = effort_of(press, total)
+    if total > ONE_GO {
+        let out: Vec<u8> = []
+        presses.pack_parts(effort, parts, mut out) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+        if out.len() < total { return Pressed { bytes: exactly(out), raw: length, codec: .Zstd } }
+    }
+    let whole: Vec<u8> = Vec.with_capacity(total)
+    for part in parts { whole.push_bytes(part) }
+    presses.shorter(effort, move whole, length)?
+}
+
+/// The length of a section, which the format keeps in 32 bits.
+priv fn section_length(bytes: u64) -> u32 fails { NotWritten } {
+    if bytes > std.u32.MAX.to_u64() { fail .TooLong }
+    bytes.to_u32()
+}
+
+/// The same bytes in no more memory than they need: a packer makes room for far more than it fills.
+fn exactly(bytes: [u8]) -> Vec<u8> { bytes.to_vec() }

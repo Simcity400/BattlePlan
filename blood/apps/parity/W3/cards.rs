@@ -136,7 +136,6 @@ fn a_world(d: &mut Draws) -> World {
     World { seed: d.next(), format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], things: (0..d.below(count + 1)).map(|_| a_thing(d, 12)).collect(), heroes: (0..d.below(most + 1)).map(|_| a_thing(d, 4)).collect(), turns: None }
 }
 fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> CardModel {
-    // The head is one of the rows that change now and then.
     let mut own_draws = turned(&w.turns, w.seed, 0);
     let d = own_draws.as_mut().unwrap_or(d);
     let mut o = Draws::new(&w.seed.to_string());
@@ -226,7 +225,6 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> CardModel {
 pub fn cards(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_cards(d, given, out, false);
 }
-/// The same, but from hour to hour only a few rows change.
 pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_cards(d, given, out, true);
 }

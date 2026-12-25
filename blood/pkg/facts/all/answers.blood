@@ -150,7 +150,14 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .PowerSpending { currency } => {
+            let .Spending(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
+        }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
+        // A log is asked for its pages (`pages`).
+        .EventChoices | .Decisions | .Feed => return not_ready(ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         .Army { count, parts } => facts.shared.army(tables, desk, ask.at, count, parts)
         .Countries => facts.shared.countries(tables, desk, ask.at)
@@ -160,8 +167,22 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
     }
     answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
     if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
-    if !ask.which.is_all() { answer.keep_only(rows_taken(ask, answer)) }
-    answer
+    let shown = as_untold(ask.dataset.untold(), move answer)
+    if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
+    shown
+}
+/// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
+/// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason
+/// (`every dataset shows an hour that cannot be told as the app does`).
+fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit.Answer {
+    if untold != .Some(Untold.Reason) || answer.missing is .None || answer.keys.is_empty() { return answer }
+    let scales: Vec<value.number.Scale> = [column.scale for column in answer.figures]
+    let bare = facts.kit.Answer.with_scales(answer.at, scales)
+    bare.missing = answer.missing.clone()
+    bare.population = answer.population.clone()
+    bare.held = answer.held
+    bare.note = answer.note.clone()
+    bare
 }
 /// The Rust app's words for a count that a line could not take along.
 priv const NOT_CARRIED: str = "counts from the start of this session, not of the branch: what the branch held before the load is not carried into it: This session's value is its own: the session that came before it was not known for certain when it began"
@@ -180,7 +201,7 @@ priv fn drawn_rows(tables: facts.kit.Tables, found: [Found], entry: Entry, ask: 
     let scales = scales_of(ask.dataset)
     let .Drawn(drawing) = ask.dataset.over_time(ask.lists) else { return facts.kit.Answer.with_scales(ask.at, scales) }
     let own = drawing
-    let place = found.find_index({ held => held.run == ask.at.run }) ?? found.len()
+    let place = place_of_run(found, ask.at.run) ?? found.len()
     if place < found.len() { return facts.sweep.rows_of(tables, found[place], entry, mut own, scales, ask.at) }
     let nothing = Found.nothing(ask.at.run)
     facts.sweep.rows_of(tables, nothing, entry, mut own, scales, ask.at)
@@ -228,6 +249,10 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
         let names = match dataset {
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
+            // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
+            .PowerSpending { .. } => sys.missing()
+            // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
+            .EventChoices | .Decisions | .Feed => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
             .Army { .. } => facts.shared.army_names(desk, answer, unnamed)
             .Countries => facts.shared.countries_names(desk, answer, unnamed)
@@ -273,10 +298,15 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .PowerSpending { .. } => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
+        }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
+        .EventChoices | .Decisions | .Feed => []
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

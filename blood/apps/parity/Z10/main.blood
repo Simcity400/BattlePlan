@@ -13,14 +13,15 @@ exact RECORDING --hours FILE --image DIR\n    the losses of each month from ever
 undeclared RECORDING --image DIR\n    whether a table stands without a column that the recording does not know yet
 held RECORDING --hours FILE --only DATASET --image DIR\n    whether an answer is the same at both ends of the hours that it says it holds for
 weigh RECORDING --hours FILE --only DATASET --image DIR\n    the bytes that opening the recording and one question touch
-sections RECORDING --only NUMBER --image DIR\n    where the keys and the epochs of a recorded table lie in the file, for damaged.py"
+sections RECORDING --only NUMBER --image DIR\n    where the keys and the epochs of a recorded table lie in the file, for damaged.py
+spend RECORDING --only DATASET --image DIR --line BRANCH --from HOUR [--stride N] [--count N] [--prepare off]\n    opens a page with a dataset and asks it for one hour after another with the names of 40 rows, for cost.py to time"
 
-struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str, steps: bool }
+struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str, steps: bool, line: u64 = 0, from: i32 = 0, stride: i32 = 1, count: i32 = 0, prepare: bool = true }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 2 || !["answers", "exact", "undeclared", "held", "weigh", "sections"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
+        if args.len() < 2 || !["answers", "exact", "undeclared", "held", "weigh", "sections", "spend"].any({ word => word == args[0] }) { fail Failed { message: USAGE } }
         let asked = asked_of(args)?
         let image = Image.read(std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } })
         provide { std.tasks.PoolTasks, codec.zstd.Library, Gathered } {
@@ -31,6 +32,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                     "held" => check_held(asked, image)?
                     "weigh" => weigh(asked)?
                     "sections" => list_sections(asked)?
+                    "spend" => spend(asked)?
                     _ => answers(asked, image)?
                 }
             }
@@ -55,6 +57,11 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
             "--full" => asked.full = word == "on"
             "--after" => asked.after = word
             "--steps" => asked.steps = word == "on"
+            "--line" => asked.line = std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no history" } }
+            "--from" => asked.from = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no hour" } }
+            "--stride" => asked.stride = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no number" } }
+            "--count" => asked.count = std.num.parse_i32(word) catch { _ => fail Failed { message: "$word is no number" } }
+            "--prepare" => asked.prepare = word == "on"
             _ => fail Failed { message: "${args[at]} is no option" }
         }
         at += 2
@@ -69,6 +76,7 @@ fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
 }
 priv fn every_choice(name: str) -> Vec<facts.all.Dataset> {
     if name == "production.lines" { return [.ProductionLines] }
+    if name == "politics.power-spending" { return [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }] }
     let datasets: Vec<facts.all.Dataset> = []
     if name == "land.equipment-losses-months" {
         for ledger in [facts.land.Ledger.Combat, facts.land.Ledger.Attrition, facts.land.Ledger.Recovered, facts.land.Ledger.Enemy] {

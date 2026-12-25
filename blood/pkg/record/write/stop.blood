@@ -1,0 +1,17 @@
+/// How somebody ends long work: the game was started again, or the recorder closes.
+namespace record.write
+
+/// One thread works with it and any other may ask for the end. A callback can't do this, because the compiler lets none into the
+/// threads that pack side by side.
+pub struct Stop { priv asked: std.sync.Atomic<bool> }
+
+pub fn Stop.new() -> Stop { Stop { asked: std.sync.Atomic.new(false) } }
+
+/// Asks for the end. The work fails with `NotWritten.Stopped` as soon as each of its threads has looked, which every one does
+/// after some hundredths of a second at most.
+pub fn Stop.ask(stop: Stop) { stop.asked.store(true, .Release) }
+
+pub fn Stop.is_asked(stop: Stop) -> bool { stop.asked.load(.Acquire) }
+
+/// Fails when the end was asked for.
+pub fn Stop.check(stop: Stop) fails { NotWritten } { if stop.is_asked() { fail .Stopped } }

@@ -3,7 +3,7 @@ namespace facts.sweep
 
 /// What moved in one table in one hour. Each row stands in it once.
 pub struct Moves {
-    /// Rows that are there and whose key or cells are new.
+    /// Rows that are there and whose key or cells are new. Of a log, those that came in this hour.
     pub touched: Vec<u32>
     /// Rows that moved and are not there now.
     pub died: Vec<u32>
@@ -37,6 +37,8 @@ pub struct Past {
     /// What moved since the earliest hour that some sweep may go back to, and how much of it is done.
     others: Vec<Other>
     done: u64
+    /// The rows of the logs that are at hand.
+    logs: Vec<LogHours>
     viewers: Vec<Viewer>
     /// Whose standings the tables show.
     viewer: u64
@@ -45,7 +47,7 @@ pub struct Past {
 fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
     let first = Viewer { now: [table.stand for table in tables], stood: [false for _ in tables], others: [], done: 0 }
-    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0 }
+    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0, logs: [] }
 }
 /// So many look at the tables. Nothing has moved yet.
 fn Past.shown_to(mut past: Past, count: u64) { while past.viewers.len() < count { past.viewers.push(past.viewers[0].clone()) } }
@@ -60,10 +62,16 @@ fn Past.turn_to(mut past: Past, viewer: u64) {
 /// Of the tables that are named, no other rows are looked at.
 fn Past.look_only_at(mut past: Past, only: [facts.kit.KeyRange]) { for table in mut past.tables.held { table.only = [range for range in only if range.table == table.table] } }
 pub fn Past.at(past: Past, table: facts.kit.Table) -> view facts.kit.TableAt from { past } { past.tables.at(table) }
-pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.tables.place(table.id)] }
+pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.place_of(table)] }
+/// Where a table stands. Stops for one that no sweep said it reads.
+priv fn Past.place_of(past: Past, table: facts.kit.Table) -> u64 {
+    let place = past.tables.place(table.id)
+    assert place < past.moves.len()
+    place
+}
 /// Whether a row of a table came, went or changed in this hour, or everything is new.
 pub fn Past.moved(past: Past, table: facts.kit.Table) -> bool {
-    let moves: view Moves = past.moves[past.tables.place(table.id)]
+    let moves: view Moves = past.moves[past.place_of(table)]
     past.whole || !moves.touched.is_empty() || !moves.died.is_empty()
 }
 
@@ -87,7 +95,24 @@ pub fn Past.go_to(mut past: Past, hour: i32) {
         past.exchange_stand(past.viewers[viewer].done)
         past.viewers[viewer].done += 1
     }
+    past.show_logs(hour)
     past.tables.hour = hour
+}
+/// Every log shows the rows that came in an hour.
+priv fn Past.show_logs(mut past: Past, hour: i32) { for log in past.logs { past.tables.held[log.table].show(log.at(hour)) } }
+/// The same for the hour that the sweep has come to, in which they are news.
+fn Past.log_hour(mut past: Past) {
+    past.show_logs(past.hour)
+    for log in past.logs {
+        let (from, to) = log.at(past.hour)
+        for row in from..to { past.moves[log.table].touched.push(row) }
+    }
+}
+/// The next hour in which a row comes into a log.
+fn Past.next_row(past: Past) -> i32 {
+    let next = NOTHING_LEFT
+    for log in past.logs { next = std.num.min(next, log.after(past.hour)) }
+    next
 }
 priv fn Past.exchange_stand(mut past: Past, at: u64) {
     let other = past.viewers[past.viewer].others[at]
