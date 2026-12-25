@@ -15,6 +15,17 @@ test "a slot keeps its number and wraps" {
     }
 }
 
+test "whoever waits on a slot goes on once it is announced, and does not wait for what has happened" {
+    provide { Native } {
+        NUMBER.store(1)
+        NUMBER.announce()
+        assert NUMBER.load() == 2
+        // It holds another number than the one seen, so this comes back at once.
+        NUMBER.wait(1)
+        NUMBER.store(0)
+    }
+}
+
 test "a root is one value until it is closed" {
     provide { Native } {
         assert NAMES.with { mut names => names.len() } is .None
@@ -24,5 +35,52 @@ test "a root is one value until it is closed" {
         assert NAMES.with { mut names => std.text.join(names, "") } is .Some("ac")
         NAMES.close()
         assert NAMES.with { mut names => names.len() } is .None
+    }
+}
+
+priv const LISTS: Fixed<Vec<u64>> = Fixed.at(.TestLists)
+
+test "a fixed value is read by many threads at once, one look inside another, and is gone once it is closed" {
+    provide { std.tasks.PoolTasks, Native } {
+        assert LISTS.look { all => all.len() } is .None
+        for round in 0u64..50 {
+            assert LISTS.open([i + round for i in 0u64..1000])
+            assert !LISTS.open([1])
+            let threads = [thread for thread in 0u64..8]
+            let right = std.tasks.par_map(threads) { thread =>
+                let right: u64 = 0
+                for i in 0u64..200 {
+                    let place = (i * 7 + thread) % 1000
+                    let seen = LISTS.look { all => LISTS.look { again => all[place] + again[place] } ?? 0 } ?? 0
+                    if seen == (place + round) * 2 { right += 1 }
+                }
+                right
+            }
+            assert right == Vec.filled(8, 200u64)
+            LISTS.close()
+            LISTS.close()
+            assert LISTS.look { all => all.len() } is .None
+        }
+    }
+}
+
+test "whoever still reads a fixed value keeps it when it is closed" {
+    provide { std.tasks.PoolTasks, Native } {
+        assert LISTS.open([i for i in 0u64..5000])
+        let threads = [thread for thread in 0u64..8]
+        let right = std.tasks.par_map(threads) { thread =>
+            if thread == 0 {
+                LISTS.close()
+                return 1u64
+            }
+            // Either all of it or nothing.
+            let sum = LISTS.look { all =>
+                let sum: u64 = 0
+                for one in all { sum += one }
+                sum
+            }
+            if sum is .None || sum == .Some(12_497_500) { 1u64 } else { 0u64 }
+        }
+        assert right == Vec.filled(8, 1u64) && LISTS.look { all => all.len() } is .None
     }
 }

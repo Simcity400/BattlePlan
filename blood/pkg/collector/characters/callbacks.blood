@@ -1,0 +1,37 @@
+/// The family `advisor_changes` (Rust: `advisor_changes.rs`): 19 functions of the game that change a character, his roles or his name. Each tells the watches of `collector.observe.changes.characters` whom it is about, before the game's own
+/// function; once is enough, because these hooks wait at the gate.
+///
+/// The family stands whole or not at all. In Rust the last eight could be missing while the eleven others stood; here their watches are blind then, and everything is read at every hour.
+namespace collector.characters
+
+priv fn map_changed(map: u64, change: collector.observe.changes.characters.AdvisorMapChange) -> bool needs { collector.observe.changes.Naming } {
+    collector.observe.changes.characters.advisor_map_changed(map, change)
+    true
+}
+priv fn map_of(character: u64) -> u64 { character.saturating_add(engine.equipment.Character.ADVISOR_MAP_HEAD.offset) }
+/// The map of the character that an adviser's part names. 0 when that can't be told: then it may be anybody's.
+priv fn map_of_role(role: u64) -> u64 needs { engine.memory.Memory } {
+    let character = engine.memory.read<u64>(role.wrapping_add(engine.equipment.Advisor.CHARACTER.offset)) ?? 0
+    if character == 0 { 0 } else { map_of(character) }
+}
+
+pub fn advisor_construct_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of(call.arguments[1]), .Part) }
+pub fn advisor_destroy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of_role(call.arguments[0]), .Part) }
+pub fn advisor_set_idea_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of_role(call.arguments[0]), .Part) }
+pub fn advisor_read_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of_role(call.arguments[0]), .Part) }
+pub fn advisor_insert_map_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(call.arguments[0], .Members) }
+pub fn advisor_insert_map_value_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(call.arguments[0], .Members) }
+pub fn advisor_erase_map_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(call.arguments[0], .Members) }
+pub fn advisor_clear_map_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(call.arguments[0], .Part) }
+pub fn advisor_merge_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of(call.arguments[0]), .Character) }
+pub fn advisor_read_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of(call.arguments[0]), .Character) }
+pub fn advisor_destroy_character_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { map_changed(map_of(call.arguments[0]), .Character) }
+
+pub fn country_leader_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.leader_role_changed(call.arguments[0]); true }
+pub fn country_leader_destroy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.leader_role_changed(call.arguments[0]); true }
+pub fn country_leader_map_insert_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.leader_role_inserted(call.arguments[0]); true }
+pub fn country_leader_create_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.leader_role_created(call.arguments[1]); true }
+pub fn advisor_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.advisor_role_changed(call.arguments[0]); true }
+pub fn country_leader_ideology_before(mut _call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.leader_ideology_changed(); true }
+pub fn character_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.renamed(call.arguments[0]); true }
+pub fn character_repair_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.characters.repaired(call.arguments[0]); true }

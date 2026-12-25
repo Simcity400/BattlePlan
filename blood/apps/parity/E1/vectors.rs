@@ -3,7 +3,6 @@ use engine_native_memory::{
     Memory, capture_text::{Owned, Value}, cpdx_array::{self, Array},
     memory::{Gathered, RecordField, RecordLayout, SliceMemory, gather_records, packed_fields, packed_map, packed_stride, postern_fields},
     msvc_string::{self, Descriptor, Literal, Text}, msvc_tree_node, pdx_robin_hood_table as table, read,
-    read_plan::{Control, Hint, Outcome as End, PreparedPlan, Read},
     walk::{self, Buffer, Outcome},
 };
 use std::fmt::Write as _;
@@ -238,37 +237,6 @@ fn hashes(r: &mut Random, c: &mut Cases) {
     c.put(4, &w, &numbers, &[], s);
 }
 
-fn plans(r: &mut Random, c: &mut Cases) {
-    let mut w = World { bytes: vec![], globals: vec![] }; let len = 64 + r.below(400) as usize; let at = w.room(len); for i in 0..len { w.bytes[at + i] = r.next() as u8 }
-    let size = 32 + r.below(200) as usize; let (mut reads, mut checks, mut hints, mut expected) = (vec![], vec![], vec![], vec![]);
-    let mut shadow = vec![0u8; size]; let mut numbers = vec![size as u64];
-    for _ in 0..1 + r.below(8) {
-        let n = r.below(20) as usize; let (far, wide) = (if r.one_in(4) { 30 } else { 0 }, if r.one_in(30) { 30 } else { 0 }); let from = r.below(len as u64 + far) as usize; let to = r.below(size as u64 + wide) as usize;
-        let n = if r.one_in(8) { n } else { n.min(len.saturating_sub(from)).min(size.saturating_sub(to)) };
-        reads.push(Read { address: if r.one_in(60) { 0 } else { BASE + from }, destination_offset: to, len: n });
-        if from + n <= len && to + n <= size { shadow[to..to + n].copy_from_slice(&w.bytes[from..from + n]) }
-        for _ in 0..r.below(3) { let k = r.below(9) as usize; let o = r.below((size - k) as u64) as usize; checks.push(Control { after_reads: match r.below(60) { 0 | 1 => 99, 2 => r.below(reads.len() as u64) as usize, _ => reads.len() }, offset: o, len: k, expected_offset: expected.len() }); expected.extend_from_slice(&shadow[o..o + k]); if r.one_in(8) && k > 0 { *expected.last_mut().unwrap() ^= 1 } }
-        if r.one_in(3) { hints.push(match r.below(40) {
-            0 => Hint { after_reads: r.below(reads.len() as u64 + 2) as usize, address: BASE, len: 8 },
-            1 => Hint { after_reads: reads.len(), address: BASE, len: [(1 << 47) + 1, 1 << 48, 1 << 63, usize::MAX][r.below(4) as usize] },
-            2 => Hint { after_reads: reads.len(), address: 0, len: r.below(2) as usize },
-            _ => Hint { after_reads: reads.len(), address: BASE, len: 8 },
-        }) }
-    }
-    numbers.push(reads.len() as u64); for x in &reads { numbers.extend([x.address as u64, x.destination_offset as u64, x.len as u64]) }
-    numbers.push(checks.len() as u64); for x in &checks { numbers.extend([x.after_reads as u64, x.offset as u64, x.len as u64, x.expected_offset as u64]) }
-    numbers.push(hints.len() as u64); for x in &hints { numbers.extend([x.after_reads as u64, x.address as u64, x.len as u64]) }
-    let blob = expected.clone();
-    let s = match PreparedPlan::try_new(reads, checks, expected, size).unwrap().and_then(|p| p.try_with_hints(hints).unwrap()) {
-        None => "none".to_string(),
-        Some(p) => {
-            let mut out = vec![0xccu8; size]; let end = w.execute_read_plan(&p, &mut out);
-            match end { Some(End::Complete) => format!("complete {}", hex(&out)), Some(End::ControlChanged { completed_reads }) => format!("changed {completed_reads} {}", hex(&out)), Some(End::ReadFailed { completed_reads }) => format!("unreadable {completed_reads}"), None => "short".into() }
-        }
-    };
-    c.put(5, &w, &numbers, &[&blob], s);
-}
-
 const SPANS: [(usize, usize); 5] = [(0x00, 8), (0x0c, 4), (0x10, 16), (0x21, 1), (0x2a, 2)];
 const FIELDS: [RecordField; 5] = packed_fields(SPANS);
 const LAYOUT: RecordLayout<'static> = RecordLayout::new(&FIELDS, packed_stride(SPANS)).unwrap();
@@ -381,7 +349,7 @@ fn main() {
     let count: usize = a[3].parse().unwrap();
     let mut r = Random(0x9e37_79b9_7f4a_7c15); let mut c = Cases { bytes: vec![], answers: String::new() };
     chains(&mut c);
-    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c); wings(&mut r, &mut c) }
+    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c); wings(&mut r, &mut c) }
     std::fs::write(&a[1], &c.bytes).unwrap(); std::fs::write(&a[2], &c.answers).unwrap();
     let refused = c.answers.lines().filter(|l| l.contains('!')).count(); println!("{} cases, {} with a refusal", c.answers.lines().count(), refused);
 }

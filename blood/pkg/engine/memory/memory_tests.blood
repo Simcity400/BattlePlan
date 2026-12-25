@@ -46,19 +46,6 @@ test "values keep all their bits, and a value that is not whole is refused" {
     }
 }
 
-test "what was read is counted" {
-    provide { Memory.Recorded(two_things()) } {
-        provide { Memory.Counted } {
-            let _ = read_both(Object { address: 0x1000 })
-            assert Counts.take() == ReadCounts { words: 3, copies: 1, batches: 0, bytes: 28 }
-            let rows: [u8; 12] = [0; 12]
-            let _ = Memory.rows([0x1000, 0, 0x2000], [Part { from: 0, length: 4 }], 4, mut rows)
-            assert Counts.take() == ReadCounts { words: 0, copies: 0, batches: 1, bytes: 8 }
-            assert Counts.take() == ReadCounts {}
-        }
-    }
-}
-
 /// Addresses that a broken object once held, and others that belong to nobody.
 priv const NOWHERE: [u64; 9] = [0, 1, 8, 0x0072_6f74_6361_665f, 0x6f74_6361_665f_7374, 0x0000_8000_0000_0000, 0x0000_7fff_ffff_fff9, 0xffff_0000_0000_0000, 0xffff_ffff_ffff_fff9]
 
@@ -130,4 +117,27 @@ test "nothing longer than the user's half of the addresses can be read" {
     assert is_readable_range(1, end - 1) && !is_readable_range(1, end) && !is_readable_range(2, end - 1)
     assert is_readable_range(end - 8, 8) && !is_readable_range(end - 7, 8) && !is_readable_range(0, 8)
     for length in [end, end + 1, 1u64 << 48, 1u64 << 63, std.u64.MAX - 0x1000, std.u64.MAX] { for address in [0u64, 1, 0x1000, end - 1, end, std.u64.MAX] { assert !is_readable_range(address, length) } }
+}
+
+test "live spans are copied up to the first that is not whole" {
+    provide { Native, Memory.Live } {
+        let page = sys.memory.Guarded.test_page(1)
+        let end = page + 4096
+        let lengths: [u64; 8] = [1, 2, 4, 8, 16, 3, 100, 700]
+        // Addresses that belong to nobody, one that runs out of the page, one of no length that lies elsewhere, and one that would go beyond the copy.
+        let bad: Vec<Copied> = [Copied { address: end - 7, start: 900, length: 8 }, Copied { address: sys.memory.Guarded.test_page(2), start: 900, length: 1 }, Copied { address: page, start: 40_000, length: 1 }, Copied { address: page, start: 39_999, length: 2 }, Copied { address: page, start: std.u32.MAX, length: 2 }]
+        for address in NOWHERE { bad.push(Copied { address, start: 900, length: 8 }) }
+        for one in bad {
+            for at in [0u64, 1, 15, 16, 17, 39] {
+                let spans: Vec<Copied> = [if i == at { one } else { Copied { address: end - lengths[i % 8], start: (i * 1000).to_u32(), length: lengths[i % 8].to_u32() } } for i in 0u64..40]
+                let to = Vec.filled(40_000, 0xa5u8)
+                assert Memory.spans(spans, mut to) == at
+                // What lies where the bad one was to go says nothing.
+                for i in 0..40_000u64 { if i < 900 || i >= 908 { assert to[i] == (if i / 1000 < at && i % 1000 < lengths[i / 1000 % 8] { 1 } else { 0xa5 }) } }
+            }
+        }
+        let none: Vec<Copied> = []
+        let nowhere: Vec<u8> = []
+        assert Memory.spans(none, mut nowhere) == 0
+    }
 }

@@ -1,0 +1,87 @@
+/// How divisions are called. What the player typed, the group of names and the name itself lie behind three pointers, and mostly nobody touches them.
+namespace collector.divisions.panels
+
+/// The name of a division, as it was read last.
+struct Name {
+    /// Where the game keeps it, 0 for a division without one.
+    member: u64
+    /// `.None`: it couldn't be read, and is tried again in the next hour.
+    naming: Option<Naming>
+    /// What the player typed, where the game shows it, and the key of the group that the name is from.
+    custom: Vec<u8>
+    group: Vec<u8>
+    /// The name as the game last worked it out.
+    text: Option<Vec<u8>>
+    /// Whether anybody typed something, shown or not, and whether the template has a group.
+    is_typed: bool
+    has_group: bool
+    /// The look at which one of the three texts was another one than before.
+    at: u32
+}
+/// What a name is made of, but for its texts.
+@derive(Copy, Eq)
+struct Naming { kind: i32, order: i32, ordered: u8, programmatic: u8, template: u64 }
+/// The kind of an operative's code name, whose group may go at any time.
+priv const CODE_NAME: i32 = 2
+/// Where the length of the typed name lies in a member.
+priv const TYPED_LENGTH: u64 = engine.army.NameGroupMember.OVERRIDE_NAME.offset + engine.memory.Text.LENGTH.offset
+
+fn Name.nobody() -> Name { Name { member: 0, naming: .None, custom: [], group: [], text: .None, is_typed: false, has_group: false, at: 0 } }
+
+/// **Vouched for by** `ARMY_STATS`, which knows a name by the address of its member. A name that nobody touched is as it was, but for the group: that is the template's, and no hook tells when a template
+/// gets another one. So the group of each template is looked up every hour, once for all its divisions.
+fn read_names(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour) needs { collector.core.Reading } {
+    let groups = engine.army.GroupKeys.new()
+    let bytes: Vec<u8> = []
+    // The places of those to read, and whether the name itself stands.
+    let torn: Vec<(u64, bool)> = []
+    for i in 0..seeds.len() {
+        let member = seeds[i].name_member ?? 0
+        if member == 0 {
+            if kept[i].name.member != 0 { kept[i].name = Name { at: hour.at.look, ..Name.nobody() } }
+            continue
+        }
+        let has_text = kept[i].name.member == member && kept[i].name.text.is_some() && is_same(collector.observe.changes.divisions.ARMY_STATS, member, hour.since)
+        if has_text && kept[i].name.stands(mut groups, mut bytes) { continue }
+        torn.push((i, has_text))
+    }
+    if torn.is_empty() { return }
+    let members = engine.memory.gather([seeds[one.0].name_member ?? 0 for one in torn], engine.army.NameGroupMember.MEMBER)
+    engine.army.NameGroupMember.hint_cached_names(members)
+    for n in 0..torn.len() {
+        let (i, has_text) = torn[n]
+        let now = Name { member: seeds[i].name_member ?? 0, ..Name.nobody() }
+        let copied = try engine.army.NameGroupMember.member_in(members, n)
+        if copied is .Ok(member) { now.read_inputs(member, mut groups, mut bytes) }
+        let is_alike = now.custom == kept[i].name.custom && now.group == kept[i].name.group
+        if has_text { std.mem.swap(mut now.text, mut kept[i].name.text) } else {
+            if copied is .Ok(member) && (try engine.army.NameGroupMember.cached_name_of(member, mut bytes)) is .Ok(span) { now.text = .Some(span.of(bytes).to_vec()) }
+            is_alike = is_alike && now.text == kept[i].name.text
+        }
+        now.at = if is_alike { kept[i].name.at } else { hour.at.look }
+        kept[i].name = move now
+    }
+}
+/// Whether a name whose member nobody touched is still made of the same.
+priv fn Name.stands(name: Name, mut groups: engine.army.GroupKeys, mut bytes: Vec<u8>) -> bool needs { engine.memory.Game } {
+    let .Some(naming) = name.naming else { return false }
+    if naming.kind == CODE_NAME { return false }
+    // Only a name that the game made for a template goes by the template's group.
+    if naming.kind != 0 || (naming.programmatic == 0 && !name.custom.is_empty()) { return true }
+    if !name.custom.is_empty() { return false }
+    match (try groups.of_template(naming.template, mut bytes)) {
+        .Ok(.Some(key)) => name.has_group && key.of(bytes) == name.group.view_of()
+        .Ok(.None) => !name.has_group && !name.is_typed
+        .Err(_) => false
+    }
+}
+priv fn Name.read_inputs(mut name: Name, member: [u8; 170], mut groups: engine.army.GroupKeys, mut bytes: Vec<u8>) needs { engine.memory.Game } {
+    name.is_typed = std.bytes.load_u64_le(member, TYPED_LENGTH) != 0
+    let read = try engine.army.NameGroupMember.inputs_of(name.member, member, mut groups, mut bytes)
+    let .Ok(inputs) = read else { return }
+    name.naming = .Some(Naming { kind: inputs.kind, order: inputs.order, ordered: inputs.ordered, programmatic: inputs.programmatic, template: inputs.template })
+    name.custom = inputs.custom.of(bytes).to_vec()
+    name.group = inputs.group.of(bytes).to_vec()
+    // It was looked up just now, so this costs nothing.
+    if inputs.kind == 0 && name.custom.is_empty() && (try groups.of_template(inputs.template, mut bytes)) is .Ok(.Some(_)) { name.has_group = true }
+}

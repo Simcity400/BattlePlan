@@ -1,0 +1,72 @@
+/// The steps that the walks of this unit are made of. A walk copies behind the closed gate what the readers of `pkg/engine` will ask for once it is open, and judges nothing: where it can't go on it stops,
+/// and the reader finds the same place, says why in its own words and refuses its table. What a walk copies is found again as long as one copy holds all of what the reader asks for in one go, so an object is
+/// copied in one piece, from its head to the last field that anybody wants.
+namespace collector.production
+
+/// A walk's log belongs to its tables as a whole.
+const HERE: u32 = 1
+const NOTHING: collector.raw.Taken = collector.raw.Taken { at: 0, whole: 0 }
+
+/// Copies a list, its header and its elements.
+fn copy_list(address: u64, stride: u64, mut log: collector.raw.Log) -> collector.raw.Taken needs { engine.memory.Memory } {
+    let .Some(header) = log.take(address, engine.memory.List.HEADER, HERE) else { return NOTHING }
+    copy_elements(header, stride, mut log)
+}
+/// The same for a list whose header lies at this place of the log already.
+fn copy_elements(header: u64, stride: u64, mut log: collector.raw.Log) -> collector.raw.Taken needs { engine.memory.Memory } {
+    let .Some(list) = list_in(log, header, stride) else { return NOTHING }
+    log.take_elements(list.data, stride, list.count.to_u64(), HERE)
+}
+fn list_in(log: collector.raw.Log, header: u64, stride: u64) -> Option<engine.memory.List> { engine.memory.List.from_header(log.bytes()[header..header + engine.memory.List.HEADER], stride) }
+
+priv const HEAD: [engine.memory.Part; 1] = [engine.memory.Part { from: 0, length: 16 }]
+/// Copies the first 16 bytes, by which a design, a template and every other thing with a handle is known, of whatever the elements begin with a pointer to.
+fn copy_heads(elements: collector.raw.Taken, stride: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    if elements.whole == 0 { return }
+    let objects: Vec<u64> = Vec.with_capacity(elements.whole)
+    for i in 0..elements.whole { objects.push(log.value<u64>(elements.at + i * stride)) }
+    let _ = log.take_rows(objects, HEAD, 16, HERE)
+}
+fn copy_head(object: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } { let _ = log.take(object, 16, HERE) }
+
+/// Copies the bytes of a text with the zero behind them, if they lie outside its object. Its 32 bytes lie at this place of the log already.
+fn copy_text(text: u64, mut log: collector.raw.Log) needs { engine.memory.Memory } {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, log.bytes()[text..text + engine.memory.Text.STRIDE])
+    if engine.memory.heap_span(header) is .Some(span) { let _ = log.take(span.from, span.length, HERE) }
+}
+
+/// Copies everything by which `CountryReader` finds its way again over the copy, and answers the countries that it finds now, up to the first that it refuses.
+fn copy_countries(world: u64, mut log: collector.raw.Log) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let slots = copy_list(world.wrapping_add(engine.world.GameState.COUNTRIES.offset), 8, mut log)
+    let _ = copy_list(world.wrapping_add(engine.world.GameState.COUNTRY_LINKS.offset), 4, mut log)
+    for i in 0..slots.whole {
+        let country = log.value<u64>(slots.at + i * 8)
+        if country != 0 { let _ = log.take(country, engine.country.Country.ID.offset + 4, HERE) }
+    }
+    countries_of(world)
+}
+/// The countries of the world, up to the first that the reader refuses.
+fn countries_of(world: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let found: Vec<engine.memory.Country> = []
+    let reader = engine.country.CountryReader.new(world) catch { engine.memory.Refused { .. } => return found }
+    for slot in 1..std.num.max(reader.count(), 1) {
+        let country = reader.at(slot) catch { engine.memory.Refused { .. } => return found }
+        if country is .Some(one) { found.push(one) }
+    }
+    found
+}
+
+/// One log of what several jobs have copied, ready to be read. For when the gate is open again.
+fn joined(move logs: Vec<collector.raw.Log>) -> collector.raw.Log {
+    let one = collector.raw.Log.new()
+    for log in logs { one.add(log) }
+    one.prepare()
+    one
+}
+
+/// A text among the bytes that a reader pushed.
+fn text_of(bytes: [u8], span: engine.equipment.TextSpan) -> [u8] from { bytes } { bytes[span.start..span.start + span.len] }
+
+/// What a reader that pushes its rows came to.
+fn outcome_of(end: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if end is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }

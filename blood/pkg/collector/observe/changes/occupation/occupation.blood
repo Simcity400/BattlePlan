@@ -1,0 +1,51 @@
+/// Resistance and compliance, and all that they hang on (Rust: `occupation_changes.rs`).
+///
+/// Whoever is touched is known by an address: a state, for its resistance; the modifiers that it has from its country (`modifiers_of`); a country; the diplomacy of one;
+/// the status between two; or the occupation status of a country. A reader asks for each of those that a row of its own hangs on.
+namespace collector.observe.changes.occupation
+
+pub const OCCUPATION: collector.timing.Watch = collector.timing.Watch.of(.Occupation)
+
+/// The key of the modifiers of a state.
+pub fn modifiers_of(state: u64) -> u64 { state.wrapping_add(engine.world.State.COUNTRY_MODIFIERS.offset) }
+/// A state gets another owner or controller, other resources, or is loaded anew.
+pub fn state_changed(state: u64) needs { collector.timing.Marking } {
+    OCCUPATION.touch_also(state)
+    OCCUPATION.touch_also(modifiers_of(state))
+}
+/// The garrison laws, templates or active definitions of an occupation status change (templates, K10). `.None` when nobody can say whose.
+pub fn holder_changed(holder: Option<u64>) needs { collector.timing.Marking } {
+    let status = holder ?? 0
+    if status != 0 { OCCUPATION.touch_also(status) } else { OCCUPATION.touch_every() }
+}
+/// The occupation status that a part of it belongs to.
+priv fn holder_of(data: u64) -> Option<u64> needs { engine.memory.Memory } {
+    if data == 0 { return .None }
+    engine.memory.read<u64>(data.wrapping_add(engine.projects.CountryOccupationData.PARENT_STATUS.offset))
+}
+
+pub fn update_resistance_levels_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn update_resistance_speeds_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn reset_resistance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn stop_resistance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn start_resistance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn change_occupied_country_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn transfer_compliance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn reset_resistance_target_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn add_resistance_spread_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn update_resistance_effects_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn build_local_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn change_compliance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn change_resistance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn set_compliance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn set_resistance_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn remove_resistance_target_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn add_resistance_target_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn daily_diplomacy_update_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { OCCUPATION.touch_also(call.arguments[0]); collector.observe.changes.war_goals.goals_expire(call.arguments[0]); true }
+pub fn rebuild_relation_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0]); true }
+pub fn check_resistance_activation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn initialize_occupation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn rebuild_state_active_definitions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn clear_state_active_definitions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0].wrapping_sub(engine.world.State.RESISTANCE.offset)); true }
+pub fn rebuild_core_active_definitions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { holder_changed(holder_of(call.arguments[0])); true }
+pub fn clear_holder_active_definitions_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { OCCUPATION.touch_also(call.arguments[0]); true }

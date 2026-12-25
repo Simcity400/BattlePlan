@@ -1,0 +1,87 @@
+/// The walk over the provinces at each capture of a recorded day, with the touches that `changes.rs` has noted between the captures. Rows are written when they are others than in the hour before.
+namespace parity_k4
+
+fn walks(game: str, trace_path: str, marks: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.timing.Marking } fails { Failure } {
+    let program = read_file(game)?
+    let bytes = read_file(trace_path)?
+    let trace = engine.trace.File.open(move bytes) catch { halt => fail Failure { text: halt.text() } }
+    let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }
+    let words = installed.tables.fixed_words()
+    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16) != 0 }
+    let hours = (read_file(marks)?.into_str() ?? "").split("hour ")
+    let walk = collector.observe.changes.territory.ProvinceWalk.new()
+    walk.capture.is_carrying = true
+    walk.capture.has_areas = true
+    let last: Vec<str> = []
+    let text: str = ""
+    let hour: u64 = 0
+    provide { engine.trace.Replayed(move trace), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => fail Failure { text: "hour $hour: ${halt.text()}" } }
+            let .Some(step) = next else { break }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            hour += 1
+            if hour >= hours.len() { break }
+            touch(hours[hour])
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let look = collector.timing.Marking.look()
+            let read = try walk.walk(state, look)
+            text.push("hour $hour ${if read is .Err(refused) { refused.why.clone() } else { "read" }} ${walk.capture.rows.len()}\n")
+            if read is .Err(_) { continue }
+            let c = walk.capture.province_store.counts()
+            text.push("counts ${c.carried} ${c.read} ${c.refreshed} ${c.quiet} ${c.full}\n")
+            for i in 0..walk.capture.rows.len() {
+                let r = walk.capture.rows[i]
+                let line = "${r.id} ${r.state} ${r.owner} ${r.controller} ${r.victory_points} ${r.fort_positive} ${r.move_gate} ${r.port_sea} ${or_not(r.fort_bunker)} ${or_not(r.controller_area)} ${or_not(r.owner_area)} ${or_not(r.area_node)}\n"
+                if i >= last.len() { last.push("") }
+                if last[i] != line {
+                    text.push(line)
+                    last[i] = line
+                }
+            }
+            for node in walk.capture.area_nodes.nodes {
+                text.push("area ${node.label} ${or_not(node.first_land)}")
+                if walk.capture.area_nodes.neighbours(node) is .Some(near) { for id in near { text.push(" $id") } } else { text.push(" -") }
+                text.push("\n")
+            }
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
+}
+/// The lines of an hour: a watch and its keys, or `every`.
+priv fn touch(lines: str) needs { collector.timing.Marking } {
+    for line in lines.split("\n") {
+        let parts = line.split(" ")
+        for (name, table) in watches() {
+            if name != parts[0] { continue }
+            let watch = collector.timing.Watch.of(table)
+            for i in 1..parts.len() { if parts[i] == "every" { watch.touch_every() } else { watch.touch_also(std.num.parse_u64(parts[i]) ?? 0) } }
+        }
+    }
+}
+
+/// The steps of a trace between two numbers, to see why a call comes back when it does.
+fn steps(trace_path: str, first: u64, last: u64) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let bytes = read_file(trace_path)?
+    let trace = engine.trace.File.open(move bytes) catch { halt => fail Failure { text: halt.text() } }
+    loop {
+        let next = trace.next() catch { halt => fail Failure { text: halt.text() } }
+        let .Some(step) = next else { break }
+        if step.number > last { break }
+        if step.number < first { continue }
+        let word = if step.body.len() >= 8 { step.word(0) ?? 0 } else { 0 }
+        let kind = match step.kind {
+            .Hook => "hook"
+            .FamilyIn => "in"
+            .FamilyOut => "out"
+            .OriginalCalled => "called"
+            .OriginalReturned => "returned"
+            .More => "more"
+            .Loose => "loose"
+            .Late => "late"
+            _ => "other"
+        }
+        std.sys.Stdio.eprintln("${step.number} $kind what ${step.what} thread ${step.thread} body ${step.body.len()} ${std.text.fmt_hex_u64(word, 0)} spans ${step.spans.len()}")
+    }
+}

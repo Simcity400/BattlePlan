@@ -1,0 +1,370 @@
+/// Makes the rows of those who were read, and tells the tables. The gate is open again: nothing here looks at the game or asks a watch.
+///
+/// Whoever was read keeps his bit in `Person.due` until his rows stand here. One of whom something was missing keeps it for the next hour, as Rust's carries do (`can_hold`).
+namespace collector.characters
+
+/// Puts these rows in the place of the old ones. They are told if they are other ones.
+priv fn replace<R: std.Eq>(mut old: Vec<R>, move rows: Vec<R>, owner: u32, mut owners: Vec<u32>) {
+    if old == rows { return }
+    owners.push(owner)
+    old = move rows
+}
+priv fn People.done(mut people: People, slot: u32, bits: u32) { people.all[slot.to_u64()].due &= ~bits }
+
+fn People.tell_persons(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CharacterRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.person.refusal is .Some(why) { people.ledgers.person.refuse(why.clone()) }
+        for i in 0..batch.person.slots.len() {
+            let slot = batch.person.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.person.rows(i)
+            let (roster, ordinal) = people.list_place(slot)
+            let rows = [person_row(batch.persons[k], roster, ordinal, batch.texts) for k in from..to]
+            replace(mut people.kept[at].person, move rows, people.all[at].face.id, mut people.ledgers.person.owners)
+            people.done(slot, PERSON)
+        }
+    }
+    tell_table(mut people.ledgers.person, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.person.len() { .Some(kept.person[i].clone()) } else { .None } })
+}
+priv fn text_in(texts: [u8], start: u64, length: u64) -> Vec<u8> { texts[start..start + length].to_vec() }
+priv fn person_row(row: engine.equipment.CharacterRow, roster: u8, ordinal: u32, texts: [u8]) -> record.tables.domains.intelligence.CharacterRow {
+    record.tables.domains.intelligence.CharacterRow {
+        id: row.id
+        country: row.country
+        name_token_id: row.name_token_id
+        roster
+        ordinal
+        name: text_in(texts, row.name_start, row.name_len)
+        token: text_in(texts, row.token_start, row.token_len)
+        template_present: if row.template != 0 { 1 } else { 0 }
+        template_tag: row.template_identity.tag
+        template_file: text_in(texts, row.template_file_start, row.template_file_len)
+        template_line: row.template_identity.line
+        template_generated: row.template_identity.generated
+        gender: row.gender
+    }
+}
+
+fn People.tell_rulers(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CountryLeaderRoleRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.rules.refusal is .Some(why) { people.ledgers.rules.refuse(why.clone()) }
+        for i in 0..batch.rules.slots.len() {
+            let slot = batch.rules.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.rules.rows(i)
+            let rows = [
+                record.tables.domains.intelligence.CountryLeaderRoleRow { character: row.character, ideology: row.ideology, country: row.country, current_ideology: .Value(row.current_ideology) } for row in batch.rulers[from..to]
+            ]
+            replace(mut people.kept[at].rules, move rows, people.all[at].face.id, mut people.ledgers.rules.owners)
+            people.done(slot, RULES)
+        }
+    }
+    tell_table(mut people.ledgers.rules, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.rules.len() { .Some(kept.rules[i]) } else { .None } })
+}
+
+fn People.tell_advisers(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.AdvisorRoleRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.advises.refusal is .Some(why) { people.ledgers.advises.refuse(why.clone()) }
+        for i in 0..batch.advises.slots.len() {
+            let slot = batch.advises.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.advises.rows(i)
+            let is_whole = true
+            for row in batch.advisers[from..to] { if !row.tooltip_recorded { is_whole = false } }
+            let rows = [adviser_row(row, batch.texts) for row in batch.advisers[from..to]]
+            replace(mut people.kept[at].advises, move rows, people.all[at].face.id, mut people.ledgers.advises.owners)
+            // A tooltip that couldn't be read is tried again in the next hour.
+            if is_whole { people.done(slot, ADVISES) }
+        }
+    }
+    tell_table(mut people.ledgers.advises, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.advises.len() { .Some(kept.advises[i].clone()) } else { .None } })
+}
+priv fn adviser_row(row: engine.equipment.AdvisorRow, texts: [u8]) -> record.tables.domains.intelligence.AdvisorRoleRow {
+    let modifiers: Option<record.tables.domains.intelligence.AdvisorModifierCache> = .None
+    if row.modifier_recorded {
+        let stride = engine.parts.ModifierEntry.STRIDE
+        let entries: Vec<record.tables.domains.intelligence.CachedModifier> = Vec.with_capacity(row.modifier_len / stride)
+        for i in 0..row.modifier_len / stride {
+            let entry = row.modifier_start + i * stride
+            entries.push(record.tables.domains.intelligence.CachedModifier {
+                definition: std.bytes.load_u32_le(texts, entry + engine.parts.ModifierEntry.KEY.offset), value: std.bytes.load_i64_le(texts, entry + engine.parts.ModifierEntry.VALUE.offset)
+            })
+        }
+        modifiers = .Some(record.tables.domains.intelligence.AdvisorModifierCache { entries })
+    }
+    record.tables.domains.intelligence.AdvisorRoleRow {
+        character: row.character
+        ordinal: row.ordinal
+        country: row.country
+        key: text_in(texts, row.key_start, row.key_len)
+        idea: text_in(texts, row.idea_start, row.idea_len)
+        slot: text_in(texts, row.slot_start, row.slot_len)
+        modifier_cache: .Value(move modifiers)
+        tooltip_keys: .Value(if row.tooltip_recorded { .Some(keys_in(texts[row.tooltip_start..row.tooltip_start + row.tooltip_len])) } else { .None })
+    }
+}
+/// The keys of a tooltip, each behind its length in 8 bytes.
+priv fn keys_in(bytes: [u8]) -> Vec<Vec<u8>> {
+    let keys: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let length = std.bytes.load_u64_le(bytes, at)
+        keys.push(text_in(bytes, at + 8, length))
+        at += 8 + length
+    }
+    keys
+}
+
+fn People.tell_commanders(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.UnitLeaderRow> {
+    if people.has_twin_leaders { people.map_leaders_anew() }
+    for held in batches {
+        let batch = held.view()
+        if batch.commands.refusal is .Some(why) { people.ledgers.commands.refuse(why.clone()) }
+        for i in 0..batch.commands.slots.len() {
+            let (from, to) = batch.commands.rows(i)
+            if from == to { people.done(batch.commands.slots[i], COMMANDS | NOON) } else { people.take_commander(batch.commands.slots[i], batch.commanders[from], batch) }
+        }
+    }
+    let refusal = people.ledgers.commands.refusal.clone()
+    if refusal is .Some(why) {
+        // What a commander has learned is read with him. And the next hour reads them all, with the experience that they have then, as in Rust. Without that somebody who waits for nothing but this noon would keep that of the day before until the next one.
+        people.ledgers.training.refuse(why.clone())
+        people.noon = people.noon.wrapping_add(1)
+        people.want_of_all(COMMANDS)
+    }
+    tell_table(mut people.ledgers.commands, moment, people.kept, people.order, people.by_leader, people.has_twin_leaders, { kept, i => if i < kept.commands.len() { .Some(kept.commands[i].clone()) } else { .None } })
+}
+priv fn People.take_commander(mut people: People, slot: u32, command: Command, batch: Batch) {
+    let at = slot.to_u64()
+    let row = commander_row(command, batch.texts)
+    let id = row.id
+    people.leads(slot, id)
+    // Between two noons his experience is told as it was at the last one, or when he was first seen.
+    if !command.is_noon && !people.kept[at].commands.is_empty() && people.all[at].noon == people.noon { row.experience = people.kept[at].commands[0].experience } else { people.all[at].noon = people.noon }
+    if command.is_noon {
+        if command.learning_refusal is .Some(why) { people.ledgers.training.refuse(why.clone()) } else {
+            replace(mut people.kept[at].training, training_rows(id, command.learning, batch.learning), id, mut people.ledgers.training.owners)
+            // One of whom something is missing is read at the next noon too, touched or not.
+            if command.is_lasting { people.done(slot, NOON) }
+        }
+    }
+    let rows: Vec<record.tables.domains.intelligence.UnitLeaderRow> = [move row]
+    replace(mut people.kept[at].commands, move rows, id, mut people.ledgers.commands.owners)
+    if command.is_lasting { people.done(slot, COMMANDS) }
+}
+priv fn operands_of(name: engine.army.NameGroupMemberInputs, texts: [u8]) -> record.tables.base.NameOperands {
+    record.tables.base.NameOperands { kind: name.kind, order: name.order, ordered: name.ordered, programmatic: name.programmatic, custom: name.custom.of(texts).to_vec(), group: name.group.of(texts).to_vec() }
+}
+priv fn commander_row(command: Command, texts: [u8]) -> record.tables.domains.intelligence.UnitLeaderRow {
+    let own: view engine.army.UnitLeaderRow = command.row
+    let codename: Option<record.tables.base.NameOperands> = .None
+    if command.codename is .Some(name) { codename = .Some(operands_of(name, texts)) }
+    let origin: Option<record.tables.domains.intelligence.ScientistTemplateOrigin> = .None
+    if command.origin is .Some((start, length, line)) { origin = .Some(record.tables.domains.intelligence.ScientistTemplateOrigin { file: text_in(texts, start, length), line }) }
+    record.tables.domains.intelligence.UnitLeaderRow {
+        id: own.id
+        reference_type: own.reference_type
+        character_type: own.character_type
+        character_id: own.character_id
+        category: own.category
+        experience: own.experience
+        kind: own.kind
+        skill_status: own.skill_status
+        skill_valid: own.skill_valid
+        skill_level: own.skill_level
+        skill_required_experience: own.skill_required_experience
+        skill_category: own.skill_category
+        components_0: own.components[0]
+        components_1: own.components[1]
+        components_2: own.components[2]
+        components_3: own.components[3]
+        inherited_text_a: command.token.of(texts).to_vec()
+        inherited_text_b: command.name.of(texts).to_vec()
+        owner: own.owner
+        captured: own.captured
+        visibility_choice: own.visibility_choice
+        template_visibility: own.template_visibility
+        exile_country: .Value(own.exile_country)
+        codename: .Value(move codename)
+        formation_reference: .Value(command.formation)
+        visible_state: .Value(command.visible)
+        visible_origin: .Value(move origin)
+        deployment_command_power: .Value(command.cost)
+    }
+}
+priv fn reference_of(leader: u32) -> u64 { (leader.to_u64() << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64() }
+/// List 0 is what he learns, list 1 what speeds it up.
+priv fn training_rows(leader: u32, learning: (u64, u64, u64), all: [Learning]) -> Vec<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow> {
+    let rows: Vec<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow> = Vec.with_capacity(learning.2 - learning.0)
+    for (list, from, to) in [(0u8, learning.0, learning.1), (1u8, learning.1, learning.2)] {
+        for i in from..to {
+            rows.push(record.tables.domains.intelligence.UnitLeaderTraitExperienceRow {
+                leader_reference: reference_of(leader), list, ordinal: (i - from).to_u32(), token_id: all[i].token, definition_ordinal: all[i].definition, experience: all[i].amount
+            })
+        }
+    }
+    rows
+}
+/// After `tell_commanders`, which has taken what was read for it.
+fn People.tell_training(mut people: People, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow> {
+    tell_table(mut people.ledgers.training, moment, people.kept, people.order, people.by_leader, people.has_twin_leaders, { kept, i => if i < kept.training.len() { .Some(kept.training[i]) } else { .None } })
+}
+
+/// After `tell_commanders` as well: the rows are found by the commanders' numbers.
+fn People.tell_learners(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.learned.refusal is .Some(why) { people.ledgers.learned.refuse(why.clone()) }
+        for i in 0..batch.learned.slots.len() {
+            let slot = batch.learned.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.learned.rows(i)
+            let rows = [
+                record.tables.domains.intelligence.UnitLeaderTraitRow {
+                    leader_reference: reference_of(row.leader_id), ordinal: row.ordinal, token_id: row.token_id, definition_ordinal: row.definition_ordinal, token: text_in(batch.texts, row.token_start, row.token_len)
+                } for row in batch.learners[from..to]
+            ]
+            // A commander without traits has no row to name him by, and then no rows of another one either: those went with his number.
+            if !rows.is_empty() { people.leads(slot, leader_of(rows[0].leader_reference)) }
+            if people.all[at].leader is .Some(id) { replace(mut people.kept[at].learned, move rows, id, mut people.ledgers.learned.owners) }
+            people.done(slot, LEARNED)
+        }
+    }
+    tell_table(mut people.ledgers.learned, moment, people.kept, people.order, people.by_leader, people.has_twin_leaders, { kept, i => if i < kept.learned.len() { .Some(kept.learned[i].clone()) } else { .None } })
+}
+
+fn People.tell_traits(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CharacterRoleTraitRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.traits.refusal is .Some(why) { people.ledgers.traits.refuse(why.clone()) }
+        for i in 0..batch.traits.slots.len() { people.take_traits(batch.traits.slots[i], batch.traits.rows(i), false, batch.inputs) }
+        for i in 0..batch.science.slots.len() { people.take_traits(batch.science.slots[i], batch.science.rows(i), true, batch.inputs) }
+    }
+    tell_table(mut people.ledgers.traits, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.traits.len() { .Some(kept.traits[i].clone()) } else { .None } })
+}
+/// Takes his traits as a scientist, or all others. Those of the other sort stay. The scientist's stand last.
+priv fn People.take_traits(mut people: People, slot: u32, span: (u64, u64), is_science: bool, inputs: engine.projects.CharacterInputsTables) {
+    let at = slot.to_u64()
+    let scientist = record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST
+    let rows: Vec<record.tables.domains.intelligence.CharacterRoleTraitRow> = []
+    if is_science { for row in people.kept[at].traits { if row.kind != scientist { rows.push(row.clone()) } } }
+    for row in inputs.traits[span.0..span.1] { rows.push(trait_row(row, inputs.trait_values)) }
+    if !is_science { for row in people.kept[at].traits { if row.kind == scientist { rows.push(row.clone()) } } }
+    replace(mut people.kept[at].traits, move rows, people.all[at].face.id, mut people.ledgers.traits.owners)
+    people.done(slot, if is_science { SCIENCE } else { TRAITS })
+}
+priv fn trait_row(row: engine.projects.TraitRow, values: [engine.projects.CharacterInputsTrait]) -> record.tables.domains.intelligence.CharacterRoleTraitRow {
+    let (kind, role) = match row.role {
+        .CountryLeader(ideology) => (record.tables.domains.intelligence.CharacterRoleTraitRow.COUNTRY_LEADER, ideology.to_u32())
+        .Advisor(ordinal) => (record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, ordinal)
+        .Scientist => (record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST, 0u32)
+    }
+    let tokens: Vec<u32> = Vec.with_capacity(row.len)
+    let definitions: Vec<u32> = []
+    for value in values[row.start..row.start + row.len] {
+        tokens.push(value.token)
+        if value.ordinal is .Some(ordinal) { definitions.push(ordinal) }
+    }
+    record.tables.domains.intelligence.CharacterRoleTraitRow { character: row.character, kind, role, tokens, definitions }
+}
+
+/// `look` is that of the walk that has read them.
+fn People.tell_operatives(mut people: People, batches: [Box<Batch>], look: u32, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.CharacterOperativeRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.operates.refusal is .Some(why) { people.ledgers.operates.refuse(why.clone()) }
+        for i in 0..batch.operates.slots.len() {
+            let slot = batch.operates.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.operates.rows(i)
+            // One whose object isn't there is looked for at every hour, and one with a name that couldn't be read is read again.
+            let is_lasting = from == to || batch.agents[i] != 0 && batch.inputs.operatives[from].name_reason.is_none() && batch.inputs.operatives[from].codename_reason.is_none()
+            let rows = [operative_row(row, batch.inputs) for row in batch.inputs.operatives[from..to]]
+            replace(mut people.kept[at].operates, move rows, people.all[at].face.id, mut people.ledgers.operates.owners)
+            people.all[at].agent = batch.agents[i]
+            people.all[at].agent_looked = look
+            if is_lasting { people.done(slot, OPERATES) }
+        }
+    }
+    tell_table(mut people.ledgers.operates, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.operates.len() { .Some(kept.operates[i].clone()) } else { .None } })
+}
+priv fn operative_row(row: engine.projects.OperativeRow, inputs: engine.projects.CharacterInputsTables) -> record.tables.domains.intelligence.CharacterOperativeRow {
+    let leader = row.leader ?? engine.projects.CharacterInputsLeader { category: 0, owner: 0, skill_level: .None }
+    let codename: Option<record.tables.base.NameOperands> = .None
+    if row.codename is .Some(name) { codename = .Some(operands_of(name, inputs.bytes)) }
+    let name: Option<Vec<u8>> = .None
+    if row.name is .Some(span) { name = .Some(span.of(inputs.bytes).to_vec()) }
+    record.tables.domains.intelligence.CharacterOperativeRow {
+        character: row.character
+        reference: row.reference
+        resolved: row.leader.is_some()
+        category: leader.category
+        owner: leader.owner
+        skill_level: leader.skill_level
+        trait_definitions: inputs.definitions[row.start..row.start + row.len].to_vec()
+        codename: .Value(move codename)
+        name: .Value(move name)
+    }
+}
+
+fn People.tell_portraits(mut people: People, batches: [Box<Batch>], moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.presentation.CharacterPortraitRow> {
+    for held in batches {
+        let batch = held.view()
+        if batch.pictures.refusal is .Some(why) { people.ledgers.pictures.refuse(why.clone()) }
+        for i in 0..batch.pictures.slots.len() {
+            let slot = batch.pictures.slots[i]
+            let at = slot.to_u64()
+            let (from, to) = batch.pictures.rows(i)
+            let portraits = [
+                record.tables.domains.presentation.CharacterPortrait { category: one.category, size: one.size, is_set: one.is_set, kind: one.kind, identity: one.identity.clone() } for one in batch.portraits[from..to]
+            ]
+            let id = people.all[at].face.id
+            let rows: Vec<record.tables.domains.presentation.CharacterPortraitRow> = [record.tables.domains.presentation.CharacterPortraitRow { character: id, portraits }]
+            replace(mut people.kept[at].pictures, move rows, id, mut people.ledgers.pictures.owners)
+            people.done(slot, PICTURES)
+        }
+        // The game has changed these meanwhile.
+        for slot in batch.outdated { people.want(slot, PICTURES) }
+    }
+    tell_table(mut people.ledgers.pictures, moment, people.kept, people.order, people.by_id, people.has_twins, { kept, i => if i < kept.pictures.len() { .Some(kept.pictures[i].clone()) } else { .None } })
+}
+
+/// Pushes the rows that are kept of one character. `row_at` answers the row with that number, as long as there is one.
+priv fn push_rows<R>(kept: Kept, row_at: (Kept, u64) -> Option<R> from {}, mut rows: Vec<R>) {
+    let i: u64 = 0
+    loop {
+        let .Some(row) = row_at(kept, i) else { return }
+        rows.push(move row)
+        i += 1
+    }
+}
+/// Tells the rows of all whose rows are other ones, or the whole table where a part won't do. `slots` leads from an owner to whom his rows are kept with.
+priv fn tell_table<R: record.rows.Row>(mut ledger: Ledger, moment: collector.projection.Moment, kept: [Kept], order: [u32], slots: Map<u32, u32>, has_twins: bool, row_at: (Kept, u64) -> Option<R> from {}) -> collector.projection.Told<R> {
+    let owners = std.mem.take(mut ledger.owners)
+    let refusal = std.mem.replace(mut ledger.refusal, .None)
+    let rows: Vec<R> = []
+    if refusal is .Some(why) { return ledger.keys.tell_whole(moment, .Unavailable(why.clone()), move rows) }
+    if has_twins { ledger.keys.forget() }
+    if !ledger.keys.stands(moment) {
+        for slot in order { push_rows(kept[slot.to_u64()], row_at, mut rows) }
+        let count = rows.len()
+        return ledger.keys.tell_whole(moment, .Rows(count), move rows)
+    }
+    owners.sort()
+    owners.dedup()
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(owners.len())
+    for owner in owners {
+        covers.push(collector.projection.Range.from_owner<R>(owner))
+        if slots.lookup(owner) is .Some(slot) { push_rows(kept[slot.to_u64()], row_at, mut rows) }
+    }
+    ledger.keys.tell(moment, covers, move rows)
+}
+/// A table that isn't told in this hour, or never. What an hour refused says nothing about a later one.
+fn Ledger.pass(mut ledger: Ledger, is_recorded: bool) {
+    ledger.refusal = .None
+    if !is_recorded { ledger.owners.clear() }
+}
+fn Ledger.missed<R>(mut ledger: Ledger, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<R> { ledger.keys.missed(table, moment, is_forced, why) }

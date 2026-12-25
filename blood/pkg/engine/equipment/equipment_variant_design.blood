@@ -63,14 +63,14 @@ const BonusSource.IDEA: engine.memory.Field<BonusSource, u64> = engine.memory.Fi
 priv const TRAIT_BONUS_SIZE: u64 = 0xa0
 const BonusSource.TRAIT_NAME: engine.memory.Field<BonusSource, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 @derive(Copy)
-struct NamedBonus {}
-const NamedBonus.STRIDE: u64 = 200
-const NamedBonus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ecff8 }
+pub struct NamedBonus {}
+pub const NamedBonus.STRIDE: u64 = 200
+pub const NamedBonus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ecff8 }
 const NamedBonus.SPECIFIC: engine.memory.Field<NamedBonus, BonusSource> = engine.memory.Field { offset: 0x08 }
 const NamedBonus.NAME: engine.memory.Field<NamedBonus, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 const NamedBonus.DESCRIPTION: engine.memory.Field<NamedBonus, engine.memory.Text> = engine.memory.Field { offset: 0xa0 }
-const NamedBonus.HANDLE: engine.memory.Field<NamedBonus, u32> = engine.memory.Field { offset: 0xc0 }
-priv const COUNTRY_NAMED_BONUSES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x178 }
+pub const NamedBonus.HANDLE: engine.memory.Field<NamedBonus, u32> = engine.memory.Field { offset: 0xc0 }
+pub const COUNTRY_NAMED_BONUSES: engine.memory.Field<ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x178 }
 
 priv const DESIGN_LOST: str = "variant address overflow"
 priv const FIELD_LOST: str = "variant design field unreadable"

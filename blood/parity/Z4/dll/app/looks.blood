@@ -1,0 +1,18 @@
+/// Doors that only a test's build has.
+namespace collector_dll
+
+/// All pieces of the functions of a whole program, in our order. Answers how many the functions have when each is looked up by
+/// its beginning.
+@export("core_functions")
+pub fn list_functions(base: u64, mut out: [collector.core.Piece]) -> u64 {
+    provide { engine.memory.Native, engine.memory.Memory.Live } {
+        let functions = collector.core.Functions.of(base) catch { collector.core.Unreadable {} => return 0 }
+        let found: u64 = 0
+        for i in 0..std.num.min(functions.pieces.len(), out.len()) {
+            let p = functions.pieces[i]
+            out[i] = p
+            if p.first == p.begin { found += functions.code_of(base + p.first.to_u64()).len() }
+        }
+        found
+    }
+}
