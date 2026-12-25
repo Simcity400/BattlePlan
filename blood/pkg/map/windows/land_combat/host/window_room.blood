@@ -394,8 +394,8 @@ priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven) needs { content
     let before_names = std.mem.replace(mut own.names, [])
     let last = (try before_names.pop()).ok()
     own.names.push(match move last {
-        .Some(names) => script.texts.Names.after(names, basis.layers(), basis.names.names, given.scripts, own.world)
-        .None => script.texts.Names.read(basis.layers(), basis.names.names, given.scripts, own.world)
+        .Some(names) => script.texts.Names.after(names, basis.layers().words(), basis.names.names, given.scripts, own.world)
+        .None => script.texts.Names.read(basis.layers().words(), basis.names.names, given.scripts, own.world)
     })
     own.operands.read(given.on, given.kept, at, given.moment.read_from, [])
     own.at = .Some(at)
