@@ -56,9 +56,11 @@ pub fn RateInputBook.new(measures: u64) -> RateInputBook { RateInputBook { measu
 pub fn RateInputBook.put(mut book: RateInputBook, key: RateKey, measure: u64, count: i64, power: i64, impact: i64) { book.put_cell(key, measure, RateCell { count, power, impact, why: 0 }) }
 /// The rate is not known, and why. "" stands for the words that nobody has better ones for.
 pub fn RateInputBook.put_unread(mut book: RateInputBook, key: RateKey, measure: u64, why: str) {
-    let reason = reason_place(mut book.rows.reasons, if why.is_empty() { "The rate was not recorded at some hours, so the total is at least what was counted" } else { why })
+    let reason = reason_place(mut book.rows.reasons, if why.is_empty() { RATE_UNREAD } else { why })
     book.put_cell(key, measure, RateCell { why: reason + 1, ..NO_RATE })
 }
+/// An empty reason would read as a rate that is known.
+priv const RATE_UNREAD: str = "The rate was not recorded at some hours, so the total is at least what was counted"
 priv fn RateInputBook.put_cell(mut book: RateInputBook, key: RateKey, measure: u64, cell: RateCell) {
     // The measures of a pair are put in one after another.
     let at = book.now.len()
@@ -137,7 +139,7 @@ pub fn RateInputs.priced(inputs: RateInputs, measures: u64, independent: bool, r
             let (units, reason): (i64, u32) = if step.why != 0 { (0, step.why) } else if step.count == 0 { (0, 0) } else {
                 match rate(step) {
                     .Known(own) => (own, 0)
-                    .Unread(words) => { let place = reason_place(mut rows.reasons, words); (0, place + 1) }
+                    .Unread(words) => { let place = reason_place(mut rows.reasons, if words.is_empty() { RATE_UNREAD } else { words }); (0, place + 1) }
                 }
             }
             if !is_new && units == now && reason == why { continue }
