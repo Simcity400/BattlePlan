@@ -3,11 +3,29 @@ namespace map.input
 
 /// Carries out what was heard since the last turn. True: something of the interface looks different.
 fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2]) -> bool needs { MapTurning } {
+    own.follow_flags(source)
+    // They lie beside the map while its windows look at them.
+    let flags = std.mem.replace(mut own.flags, [])
+    let is_other = own.carry_with(given, source, now, extent, flags)
+    own.flags = move flags
+    is_other
+}
+/// Copies the flags when another hour has other ones: a window shows a country's flag by its number or by the name of the picture.
+priv fn LiveMap.follow_flags(mut own: LiveMap, source: map.view.Source) {
+    let made = map.layers.counters.Made.of(own.view_[0].slot.layers, own.view_[0].slot.hour(source.held.history))
+    let .Some(countries) = made.countries else { return }
+    if !own.flags.is_empty() && own.flags[0].0 == countries.flag_stamp { return }
+    let fresh = (countries.flag_stamp, countries.flags.clone())
+    own.flags = [fresh]
+}
+priv fn LiveMap.carry_with(mut own: LiveMap, given: map.view.MapGiven, source: map.view.Source, now: MapNow, extent: [i32; 2], flags: Vec<(u64, map.gui.sprites.CountryFlags)>) -> bool needs { MapTurning } {
     let has_interface = own.has_interface(now)
     let sprites = given.world.sprites() catch { _ => return false }
     if own.over[0].painters.is_empty() { return false }
     let basis = given.world.basis()
-    let art = sprites.window_art(.None, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
+    let shown_flags: Option<view map.gui.sprites.CountryFlags> = if flags.is_empty() { .None } else { .Some(flags[0].1) }
+    let flag_stamp: u64 = if flags.is_empty() { 0 } else { flags[0].0 }
+    let art = sprites.window_art(shown_flags, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
     own.over[0].settle()
     if own.limits.asks_first {
         // The game asks before a wing leaves its army; here nobody can order anything, so either answer only closes the question.
@@ -22,7 +40,7 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     let holder = own.holder()
     let (over_window, over_controls, over_question) = (own.for_one(input, holder, under, .Window), own.for_one(input, holder, under, .Controls), own.for_one(input, holder, under, .Question))
     let picture = map.windows.land_combat.host.WindowPicture {
-        given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [extent[0].to_f32(), extent[1].to_f32()], time: now.seconds.to_f32(), art_stamp: sprites.art.version, flag_stamp: 0, input: .Some(over_window)
+        given: map.gui.files.Given.of(basis.interface, basis.texts, art), extent: [extent[0].to_f32(), extent[1].to_f32()], time: now.seconds.to_f32(), art_stamp: sprites.art.version, flag_stamp, input: .Some(over_window)
     }
     let is_other = false
     if has_interface {

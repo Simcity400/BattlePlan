@@ -48,6 +48,8 @@ pub linear struct LiveMap {
     reads_for: Option<(u64, u64)> = .None
     /// Which additions to the game the campaign has, once an hour told it.
     features: Option<u32> = .None
+    /// The flags of the hour's countries, which its windows show, and the number that they had there: nothing or one.
+    flags: Vec<(u64, map.gui.sprites.CountryFlags)> = []
     cursors: Vec<map.units.Cursors> = []
     /// What was wrong with what arrived, for the list of limitations, and the jobs that were refused.
     faults: std.BTreeMap<str, u64> = std.BTreeMap.new()
