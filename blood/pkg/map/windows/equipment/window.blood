@@ -143,12 +143,12 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
     if lack is .Some(why) { late.push("save_button: $why") }
     if design.levels is .Unknown { why, .. } && (!kind.is_modular() || !upgrade_places(form, kind).is_empty()) { late.push("Upgrade levels are unknown because VariantUpgrades is unavailable at this hour ($why).") }
     let scenery = Scenery { icon: .None, label: .None, emblem: .None, gallery: Gallery.nothing(), badges, roles: site.roles(design), role_icons }
-    if source.refusal() is .Some(why) { late.push(why) } else {
+    if source.refusal() is .Some(why) { late.push(why.clone()) } else {
         if kind.is_modular() { scenery.gallery = site.gallery(form, source, design, mut late) }
         site.find_picture(mut form, mut source, design, mut scenery, mut late)
     }
     if design.company is .Known(look) && look.sprite is .Some(sprite) {
-        if has_sprite(given, sprite) { scenery.emblem = .Some(sprite) } else { late.push("Manufacturer '${text_or_key(texts, look.name)}' emblem sprite '$sprite' is missing from the loaded interface registry.") }
+        if has_sprite(given, sprite) { scenery.emblem = .Some(sprite.clone()) } else { late.push("Manufacturer '${text_or_key(texts, look.name)}' emblem sprite '$sprite' is missing from the loaded interface registry.") }
     }
 
     let edit: view Edit = design.edit
@@ -181,12 +181,13 @@ priv fn Site.write<S: DesignSource>(site: Site, mut form: map.windows.host.Form,
         form.text(given, name_field, name)
         form.change(name_field) { mut own => own.caret = caret }
     }
-    if newer is .Some(leads) { form.press("auto_upgrade_button", map.windows.host.Press { act: .Show(leads) }) }
+    if newer is .Some(leads) { form.press("auto_upgrade_button", map.windows.host.Press { act: .Show(leads.clone()) }) }
 
     form.lay(given)
     if kind.is_modular() { site.write_inside(mut form, design, scenery, scale, view_.unlocked_only, mut portraits) } else { site.write_raised(mut form, design, scenery, scale) }
     let back: Option<map.windows.host.Act> = if is_choosing { .Some(.Show(edit.design_text())) } else { .None }
-    let told_ = map.windows.host.Told { title: .Some(view_.design_name ?? site.full_title(design)), back, is_edited, lacks_design_button: buttons.lacks_button(form) }
+    let title: str = if view_.design_name is .Some(own) { own.clone() } else { site.full_title(design) }
+    let told_ = map.windows.host.Told { title: .Some(title), back, is_edited, lacks_design_button: buttons.lacks_button(form) }
     buttons.name_field(mut form, name_field, site.display_name(design))
     show_badges(mut form, given, kind, scenery.badges, mut portraits)
     if site.write_teams(mut form, design) { return form.tell(told_) }
