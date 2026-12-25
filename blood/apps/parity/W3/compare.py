@@ -7,7 +7,7 @@ without it tools/blood.py builds and runs one.
 
 One difference is known and counted for itself: in a frame in which a widget was built the Rust app shows some rolling digits where they
 will end, ours show them on their way. A picture counts as such only if the sheet was built in that very frame and all but its digits is equal,
-line by line; the next frame has to be equal again. Anything else makes the exit code 1. A digit that is on its way may be two for a moment.
+line by line, and its digits stand at the same places in the same colours; the next frame has to be equal again. Anything else makes the exit code 1. A digit that is on its way may be two for a moment.
 
 Also counted for itself: a frame in which both show the same, but only one of them had to be built for it, so that the other is due at another time.
 """
@@ -40,7 +40,9 @@ def rolls(rust, blood):
     """Whether two pictures of a sheet that was just built are the same but for digits: how many of them, and nothing else."""
     built = rust[0].startswith("step ") or rust[0].startswith("frame ") and rust[0].endswith(" true")
     still = lambda lines: [line for line in lines if not digit(line)]
-    return built and still(rust) == still(blood)
+    # Which digit it is, how much of it is seen and the number of its picture may differ; where it stands, its colour and what cuts it may not.
+    places = lambda lines: {(*(w := line.split(" "))[3:5], w[5][-6:], *w[6:9]) for line in lines if digit(line)}
+    return built and still(rust) == still(blood) and places(rust) == places(blood)
 
 
 def compared(name, rust, blood):
@@ -56,7 +58,7 @@ def compared(name, rust, blood):
         if widget == own and a[0].startswith("frame ") and b[0].startswith("frame ") and a[1:] == b[1:]:
             built += 1
             continue
-        i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y and not (digit(x) and digit(y))), min(len(a), len(b)) - 1)
+        i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)) - 1)
         other.append(f"  line {at + i + 1}, {widget}, {a[0]}\n    Rust  {a[i][:200]}\n    Blood {b[i][:200]}")
     if len(ours) != len(theirs):
         other.append(f"  {len(theirs)} steps and {len(ours)}")
