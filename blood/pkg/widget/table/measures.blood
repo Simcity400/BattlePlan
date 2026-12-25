@@ -393,7 +393,7 @@ pub fn Measures.total_name(mut m: Measures, basis: Basis, column: u64) -> f32 ne
     let widest: f32 = 0.0
     for row in basis.model.rows {
         if !row.info.is_total { continue }
-        if row.cells[column] is .Who(who) { if who.view().art is .None { if said_text(who.view().name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
+        if row.cells[column] is .Who(who) { let own = who.view(); if own.art is .None { if said_text(own.name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
     }
     m.keep(column, .TotalName, widest.min(basis.cx.styles.table.text_width).ceil())
 }
@@ -894,7 +894,7 @@ pub fn Measures.own_figures(mut m: Measures, basis: Basis, column: u64) -> f32 n
 pub fn Measures.notes(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
     if m.held(column, .Note) is .Some(width) { return width }
     let texts: Vec<str> = []
-    for row in basis.placed { if basis.model.rows[row].cells[column] is .Figure(boxed) { if boxed.view().note is .Some(note) { texts.push(" ${note.text()}") } } }
+    for row in basis.placed { if basis.model.rows[row].cells[column] is .Figure(boxed) { let figure = boxed.view(); if figure.note is .Some(note) { texts.push(" ${note.text()}") } } }
     m.keep(column, .Note, draw.text.Measure.widest(texts, basis.cx.letters(basis.cx.styles.table.note_font)).ceil())
 }
 

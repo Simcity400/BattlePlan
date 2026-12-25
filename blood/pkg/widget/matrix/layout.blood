@@ -298,7 +298,10 @@ priv struct Inks { canvas: draw.marks.Rgba, light: draw.marks.Rgba, dark: draw.m
 priv fn look_of(c: RowCx, i: u64, k: u64, said: CellSaid, cx: widget.core.Cx) -> (CellLook, widget.family.Shown) needs { sys.maths.C64 } {
     let own = c.own
     if said.is_own { return (.Own, .Exact) }
-    match entry_at(own, i, k) {
+    entry_look(c, i, k, entry_at(own, i, k), said, cx)
+}
+priv fn entry_look(c: RowCx, i: u64, k: u64, entry: Entry, said: CellSaid, cx: widget.core.Cx) -> (CellLook, widget.family.Shown) needs { sys.maths.C64 } {
+    match entry {
         .Figure(figure) => figure_look(c, i, k, figure, said)
         .Word(word) => (if word.is_empty() { .Nothing } else { .Track }, .Exact)
         .Category(_) => (category_look(c, said.category, cx), .Exact)
