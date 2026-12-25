@@ -264,7 +264,7 @@ test "the last midnight at which the game went through a country's losses" {
     let later = record.file.RunHour { run: 0, hour: 80 }
     assert rosters.visiting_pass(at, 1)? == .Some(48) && rosters.visiting_pass(at, 2)? is .None && rosters.visiting_pass(later, 2)? == .Some(72) && rosters.visiting_pass(later, 1)? == .Some(48)
     assert rosters.visited(record.file.RunHour { run: 0, hour: 48 }, 1)? && !rosters.visited(record.file.RunHour { run: 0, hour: 72 }, 1)?
-    assert (try rosters.visiting_pass(at, 5)) is .Err(_) && (try rosters.visiting_pass(record.file.RunHour { run: 9, hour: 60 }, 1)) is .Err(_) && (try AirRosters.nothing().visiting_pass(at, 1)) is .Err(_)
+    assert (try rosters.visiting_pass(at, 5)) is .Err(_) && (try rosters.visiting_pass(record.file.RunHour { run: 9, hour: 60 }, 1)) is .Err(_) && (try AirRosters.nothing().visiting_pass(at, 1)) is .Err(record.Invalid { why }) && why == "the daily lists of air losses are still being read"
 }
 test "a list that changes in the hour of the pass decides nothing" {
     let rosters = AirRosters { version: 1, line: 4, stretches: [RosterStretch { run: 0, first: 0, last: 100, lists: [list(0, 0b10, 0b10), list(48, 0b10, 0)] }] }

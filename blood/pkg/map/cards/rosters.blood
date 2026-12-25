@@ -146,6 +146,8 @@ priv fn RosterList.is_eligible(list: RosterList, hour: i32, slot: u32) -> bool f
 }
 
 priv fn AirRosters.stretch(rosters: AirRosters, at: record.file.RunHour) -> view RosterStretch from { rosters } fails { record.Invalid } {
+    // Before the first pictures' reading is through there is nothing: that is no fault of the recording.
+    if rosters.stretches.is_empty() { fail record.Invalid { why: "the daily lists of air losses are still being read" } }
     let place = rosters.stretches.find_index({ own => own.run == at.run })
     let .Some(own) = place else { fail record.Invalid { why: "branch ${rosters.line} is not recorded" } }
     rosters.stretches[own]
