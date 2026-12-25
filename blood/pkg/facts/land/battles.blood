@@ -381,7 +381,10 @@ pub fn battle_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle
 pub fn battle_sides(answer: facts.kit.Answer, row: u64) -> [Vec<u32>; 2] { [slots_told(word_at(answer, row * BATTLE_IDS + 2) ?? ""), slots_told(word_at(answer, row * BATTLE_IDS + 4) ?? "")] }
 fn slots_told(text: str) -> Vec<u32> {
     let slots: Vec<u32> = []
-    for part in std.text.split(text, ",") { if (try std.num.parse_u32(part)) is .Ok(slot) { slots.push(slot) } }
+    for part in std.text.split(text, ",") {
+        let slot: Option<u32> = try std.num.parse_u32(part)
+        if slot is .Some(own) { slots.push(own) }
+    }
     slots
 }
 /// `Untold`: it ended, and nobody knows how, or it is not known whether it goes on.

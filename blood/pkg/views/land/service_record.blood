@@ -124,13 +124,13 @@ fn service_record(options: views.shared.Options, on: views.shared.Ground, mut wo
 fn entry_flags(owner: Option<widget.table.Who>, other: Option<widget.table.Who>, is_removed: bool) -> Vec<widget.table.Who> {
     let flags: Vec<widget.table.Who> = []
     if is_removed && other is .Some(killer) {
-        flags.push(killer)
-        if owner is .Some(own) { flags.push(own) }
+        flags.push(killer.clone())
+        if owner is .Some(own) { flags.push(own.clone()) }
         return flags
     }
     let called: Option<str> = .None
-    if owner is .Some(own) { called = text_in(own.name); flags.push(own) }
-    if other is .Some(more) { if text_in(more.name) != called { flags.push(more) } }
+    if owner is .Some(own) { called = text_in(own.name); flags.push(own.clone()) }
+    if other is .Some(more) { if text_in(more.name) != called { flags.push(more.clone()) } }
     flags
 }
 fn entry_status(word: value.Value<value.Text>) -> widget.table.Status {
@@ -193,5 +193,6 @@ fn summary_words(medals: value.Value<value.number.Fixed>, killed: value.Value<va
 priv fn count_words(figure: value.Value<value.number.Fixed>, words: (str, str, str), mut parts: Vec<str>, mut missing: Vec<str>) {
     let count: Option<i64> = if figure.figure() is .Some(x) { whole_of(x) } else { .None }
     if count is .Some(n) { parts.push("${value.format.grouped_signed(n)} ${if n == 1 { words.0 } else { words.1 }}"); return }
-    missing.push("${words.2}: ${if figure.reason() is .Some(why) { why.text() } else { "not recorded" }}")
+    let why: str = if figure.reason() is .Some(own) { own.text().to_owned() } else { "not recorded" }
+    missing.push("${words.2}: $why")
 }

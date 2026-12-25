@@ -117,7 +117,7 @@ fn templates(options: views.shared.Options, on: views.shared.Ground, mut work: v
     {
         let answer = work.answer(0)?
         // As the roster of the game has them; those without a place come last.
-        rows.sort_by_key { row => (if exact_at(answer, ROSTER_ORDER, row.to_u64()) is .None { 1 } else { 0 }, exact_at(answer, ROSTER_ORDER, row.to_u64()) ?? 0, answer.keys[row.to_u64()].low) }
+        rows.sort_by_key { row => (if exact_at(answer, ROSTER_ORDER, row.to_u64()) is .None { 1u8 } else { 0u8 }, exact_at(answer, ROSTER_ORDER, row.to_u64()) ?? 0, answer.keys[row.to_u64()].low) }
     }
     let names = views.shared.Work.names(on, mut work, 0, rows)?
     let answer = work.answer(0)?
@@ -151,15 +151,19 @@ priv fn TemplateSheet.line(sheet: TemplateSheet, place: u64, parent: Option<str>
     let line = widget.table.Line.new("${sheet.answer.keys[row].low}")
     line.put(columns.who, widget.table.Who { name: views.shared.text_at(sheet.names, TEMPLATE_NAME, place, NOT_AT_THIS_HOUR), art: sheet.names.arts[0][place].clone() })
     line.put(columns.priority, widget.table.Words { text: views.shared.text_at(sheet.names, TEMPLATE_PRIORITY, place, NOT_AT_THIS_HOUR) })
-    for at in 0..sheet.order.len() { line.amount(columns.stats[at], views.shared.figure_at(sheet.answer, FIRST_STAT + sheet.order[at], row, NOT_AT_THIS_HOUR)) }
-    for at in 0..RULES.len() { line.put(columns.rules[at], widget.table.Words { text: permission(views.shared.figure_at(sheet.answer, RULES[at].3, row, NOT_AT_THIS_HOUR)) }) }
-    for at in 0..columns.own.len() { line.amount(columns.own[at].0, views.shared.figure_at(sheet.answer, columns.own[at].1, row, NOT_AT_THIS_HOUR)) }
+    put_figures(sheet.columns, sheet.answer, sheet.order, row, mut line)
     line.info.tips = template_tips(views.shared.text_at(sheet.names, TEMPLATE_LINE, place, NOT_AT_THIS_HOUR), views.shared.text_at(sheet.names, TEMPLATE_SUPPORT, place, NOT_AT_THIS_HOUR), hour_at(sheet.answer, OBSOLETE_SINCE, row))
     line.info.detail = .Some(designer_detail(sheet.answer, row))
     line.info.parent = parent.clone()
     line.info.collect = .Some(widget.table.Collect { into: COMPARISON.clone(), option: COMPARED_TEMPLATES.clone() })
     line.info.country = sheet.tag.clone()
     line
+}
+/// The figures of the designer, what the template may do, and the figures that were recorded.
+priv fn put_figures(columns: TemplateColumns, answer: facts.kit.Answer, order: [u64], row: u64, mut line: widget.table.Line) {
+    for at in 0..order.len() { line.amount(columns.stats[at], views.shared.figure_at(answer, FIRST_STAT + order[at], row, NOT_AT_THIS_HOUR)) }
+    for at in 0..RULES.len() { line.put(columns.rules[at], widget.table.Words { text: permission(views.shared.figure_at(answer, RULES[at].3, row, NOT_AT_THIS_HOUR)) }) }
+    for at in 0..columns.own.len() { line.amount(columns.own[at].0, views.shared.figure_at(answer, columns.own[at].1, row, NOT_AT_THIS_HOUR)) }
 }
 /// A row above some templates, which has no figures of its own: `why`. Nothing without any.
 priv fn TemplateSheet.put_group(sheet: TemplateSheet, key: str, name: value.Value<value.Text>, why: str, places: [u64], mut table: widget.table.Builder) {
@@ -179,7 +183,7 @@ priv fn TemplateSheet.put_group(sheet: TemplateSheet, key: str, name: value.Valu
 /// What the template is made of, and since when nobody uses it.
 fn template_tips(battalions: value.Value<value.Text>, support: value.Value<value.Text>, since: Option<i32>) -> Vec<widget.table.TipLine> {
     let tips: Vec<widget.table.TipLine> = []
-    for (label, own) in [("Line Battalions", battalions), ("Support Companies", support)] {
+    for (label, own) in [("Line Battalions", battalions.clone()), ("Support Companies", support.clone())] {
         if own is .Absent { gap: .NotApplicable, .. } { continue }
         tips.push(widget.table.TipLine { strong: true, divider: tips.is_empty(), ..widget.table.TipLine.words(label, own) })
     }

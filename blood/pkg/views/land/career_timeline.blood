@@ -42,10 +42,11 @@ fn career_timeline(options: views.shared.Options, on: views.shared.Ground, mut w
 fn shown_gaps(gaps: [widget.chart.DarkSpan], first: i32, hour: i32) -> Vec<widget.chart.DarkSpan> {
     let shown: Vec<widget.chart.DarkSpan> = []
     for gap in gaps {
-        let from = std.num.max(gap.first, first)
-        if gap.last is .Some(last) {
-            if last >= first { shown.push(widget.chart.DarkSpan { first: from, last: .Some(std.num.max(std.num.min(last, hour), from)), ..gap }) }
-        } else { shown.push(widget.chart.DarkSpan { first: from, ..gap }) }
+        if (gap.last ?? std.i32.MAX) < first { continue }
+        let own = gap.clone()
+        own.first = std.num.max(gap.first, first)
+        if gap.last is .Some(last) { own.last = .Some(std.num.max(std.num.min(last, hour), own.first)) }
+        shown.push(own)
     }
     shown
 }

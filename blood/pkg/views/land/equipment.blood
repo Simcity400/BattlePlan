@@ -46,7 +46,11 @@ fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut
         let row = rows[place].to_u64()
         // The first row that does not tell of designs warns of it. As in the Rust app a design's own row counts as one, although it has none.
         let told = views.shared.text_at(names, DESIGNS_TOLD, place, NOT_AT_THIS_HOUR)
-        if !is_warned && told is .Absent { gap: .NotRecorded, reason } { table.warn(reason.text()); is_warned = true }
+        if !is_warned && told is .Absent { gap: .NotRecorded, reason } {
+            let why = reason.text().to_owned()
+            table.warn(why)
+            is_warned = true
+        }
         let line = widget.table.Line.new(keys[place])
         line.put(who, widget.table.Who { name: views.shared.text_at(names, EQUIPMENT_NAME, place, NOT_AT_THIS_HOUR), art: names.arts[0][place].clone() })
         line.amount(held, views.shared.figure_at(answer, HELD, row, NOT_AT_THIS_HOUR))

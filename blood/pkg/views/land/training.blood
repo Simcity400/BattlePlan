@@ -37,8 +37,14 @@ priv fn Queue.compare(queue: Queue, a: u64, b: u64) -> Ordering {
 }
 /// The rows below one of them, or the orders themselves.
 priv fn Queue.below(queue: Queue, key: Option<str>) -> Vec<u64> from {} {
-    let places: Vec<u64> = [place for place in 0..queue.rows.len() if queue.above[place] == key]
+    let places = places_below(queue.above, key)
     places.sort_by { a, b => queue.compare(a, b) }
+    places
+}
+/// The places of those that stand below a key, or below nothing.
+fn places_below(above: [Option<str>], key: Option<str>) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for place in 0..above.len() { if above[place] == key { places.push(place) } }
     places
 }
 /// The divisions of an order, those that have trained least first. One of which that is not known comes last.
@@ -53,7 +59,6 @@ priv fn Queue.divisions(queue: Queue, order: u64) -> Vec<u64> from {} {
 }
 
 /// The columns of the table.
-@derive(Copy)
 priv struct QueueColumns { who: widget.table.Col<widget.table.Who>, trained: widget.table.Col<widget.table.Figure>, equipped: widget.table.Col<widget.table.Figure>, men: widget.table.Col<widget.table.Figure>, priority: widget.table.Col<widget.table.Words> }
 priv fn QueueColumns.put(mut table: widget.table.Builder) -> QueueColumns {
     let absent = no_figure(NOT_AT_THIS_HOUR)

@@ -107,9 +107,9 @@ fn country_prompt(words: str) -> Option<views.shared.Prompt> { .Some(views.share
 /// The first choice is the one at first.
 fn choice_option(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(own.0.clone(), own.1.clone()) for own in choices], default: choices[0].0.clone() } } }
 /// These, then the legend and what it hides.
-fn with_legend(move first: Vec<views.shared.Offer>, more: [views.shared.Offer]) -> Vec<views.shared.Offer> {
+fn with_legend(move first: Vec<views.shared.Offer>, move more: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
     let all = move first
-    for own in more { all.push(own.clone()) }
+    for own in move more { all.push(move own) }
     all.push(views.shared.legend_option())
     all.push(views.shared.hidden_option())
     all

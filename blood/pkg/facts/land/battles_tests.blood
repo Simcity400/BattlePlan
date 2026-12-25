@@ -193,3 +193,5 @@ test "findings of battles are the same when they come out of their bytes" {
     let again: Option<BattleCourses> = facts.sweep.from_bytes(more, 1000, 1020)
     assert again == .Some(courses)
 }
+
+test "the slots of a side are read out of its text" { assert slots_told("12,40") == [12u32, 40] && slots_told("").is_empty() && slots_told("7") == [7u32] }
