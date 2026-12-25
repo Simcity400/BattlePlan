@@ -92,8 +92,8 @@ fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Readi
     let words = std.mem.replace(mut hour.names, [])
     let last = (try words.pop()).ok()
     hour.names.push(match move last {
-        .Some(own) => script.texts.Names.after(own, layers, key_names, given.scripts, hour.world)
-        .None => script.texts.Names.read(layers, key_names, given.scripts, hour.world)
+        .Some(own) => script.texts.Names.after(own, layers.words(), key_names, given.scripts, hour.world)
+        .None => script.texts.Names.read(layers.words(), key_names, given.scripts, hour.world)
     })
     hour.operands.read(given.on, given.kept, at, given.moment.read_from, [])
     hour.at = .Some(at)
