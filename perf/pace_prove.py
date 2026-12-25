@@ -649,6 +649,11 @@ def prove_gate(check):
         check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
         check("a row with three right runs: Blood's length, ms", line.figures["Blood ms"], 0.08 * 0.8 * row["baseline_ms"], 0.02)
         check("a row with three right runs: that eight cores and the old way are not told", float(line.figures.get("Blood 8 cores") is None and line.figures["old Rust"] is None), 1, 0)
+        storm, both = row_named("dashboard_storm_page_p95"), []
+        gate.once = lambda options, side, rows, *more: both.append(side) or {one["name"]: [f"{at}{side * (one is storm and at in (3, 4, 9))}" for at in range(one["inputs"])] for one in rows}
+        apart = [gate.unlike(options, [row, storm]) for _ in range(2)][1]
+        check("two apps that say something else to three of 91 inputs of a storm: the inputs, and that they are asked once", float(apart == {row["name"]: [], storm["name"]: [3, 4, 9]} and both == ["rust", "blood"]), 1, 0)
+        check("two apps that say something else: that the table names the inputs", float("3 of 91 inputs (3 to 4, 9)" in " ".join(gate.lines(options, [storm])[0].reasons)), 1, 0)
 
 
 def prove_clocks(check, program, with_card):

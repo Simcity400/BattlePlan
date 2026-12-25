@@ -10,8 +10,10 @@ EXE is the app as it is released; both are started as `EXE dev pace --recording 
 
     python tools/blood.py ticket timing,card -- python perf/gate.py ..
 
-What it does for a row, all of it with `pace.py run --row` and `judge`, and nothing by itself:
-    four cores   `--runs` runs at different times, the last of them with the processor's cache emptied before each round. These judge
+What it does for a row, all of the timing with `pace.py run --row` and `judge`, and none by itself:
+    said         before anything is timed, every input once in both apps, whose answers have to be equal (`gate.Said`: texts, values,
+                 places, hour and camera). A row in which they aren't is not timed, for its runs would count for nothing
+    four cores `--runs` runs at different times, the last of them with the processor's cache emptied before each round. These judge
     eight cores  one run, only told
     the chip     with --chip NAME one run more on the graphics card inside the processor, only told (WGPU_ADAPTER_NAME)
     free         with --free SNAPSHOT three runs of `chain --row --wall` on a machine of its own (alone.py), one with the cache
@@ -52,7 +54,7 @@ import sys
 import tempfile
 
 import pace
-from pace_judge import BESIDE_IT, COUNTS, FOR_NOTHING, NOT_MET, Failed, Run, beside, judge, median, operations, row_named, tell
+from pace_judge import BESIDE_IT, COUNTS, FOR_NOTHING, NOT_MET, Failed, Run, beside, judge, median, operations, row_named, spans, tell
 from pace_program import Program
 
 HERE = Path(__file__).resolve().parent
@@ -79,8 +81,7 @@ A_TURN = 20
 
 @dataclass(frozen=True)
 class Planned:
-    """One run of a row: what it is for (`four`, `emptied`, `eight`, `chip`, `free`, `free emptied`), its file, and the words behind
-    `pace.py`."""
+    """One run of a row on this computer: what it is for (`four`, `emptied`, `eight`, `chip`), its file, and the words behind `pace.py`."""
     row: str
     purpose: str
     raw: Path
@@ -277,43 +278,81 @@ def old_way(options, side):
     return tuple({name: (one["median"], one["spread"]) for name, one in said[what].items()} for what in ("operations", "memory"))
 
 
+def once(options, side, rows, *more):
+    """What one app says to every input of these rows, each done once and not timed, with all the time it wants for the exact hour:
+    {row: [answer, ..]}. One process does them all, so the recording is opened once; where it ends, the next row gets another."""
+    said, program = {}, None
+    with tempfile.TemporaryDirectory(prefix="battleplan-gate-", ignore_cleanup_errors=True) as within:
+        try:
+            for row in rows:
+                print(f"  {side}: {row['name']}", flush=True)
+                answers = said[row["name"]] = []
+                try:
+                    program = program or Fresh(app_command(options, side, *more), 0, within, row="").ready()
+                    for at in range(0, row["inputs"], A_TURN):
+                        rounds, _ = program.turn(row["number"], at, 0, min(A_TURN, row["inputs"] - at), settled=True)
+                        answers += [one["answer"] for one in rounds]
+                except Failed as failed:
+                    print(f"  {side}: {failed}", flush=True)
+                    if program:
+                        program.end()
+                    program = None
+                answers += [None] * (row["inputs"] - len(answers))
+        finally:
+            if program:
+                program.end()
+    return said
+
+
+def kept_in(options, name):
+    """What an earlier pass has written for these two programs, by row."""
+    kept = held_at(options) / name
+    return json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
+
+
+def keep(options, name, found):
+    folder = held_at(options)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(kept_in(options, name) | found, indent=1) + "\n", encoding="utf-8")
+
+
+def unlike(options, rows):
+    """The inputs of each row to which the two apps say something else, or one of them nothing, from 0 on. A run of such a row counts for
+    nothing, however long it takes, so this is asked before anything is timed, once for two programs."""
+    new = [row for row in rows if row["name"] not in kept_in(options, "said.json")]
+    if new:
+        print("\n=== what both apps say, before anything is timed", flush=True)
+        rust, blood = (once(options, side, new) for side in ("rust", "blood"))
+        keep(options, "said.json", {name: [at for at, (theirs, ours) in enumerate(zip(rust[name], blood[name], strict=True)) if theirs is None or theirs != ours] for name in rust})
+    said = kept_in(options, "said.json")
+    return {row["name"]: said[row["name"]] for row in rows}
+
+
 def pictures(options, rows):
-    """For each input of each row how many pixels differ between the two apps, and by how much at most, both without a clock. Rust is
-    given all the time it wants for the exact hour. {row: [(input, pixels, most)]}; pixels is None where one of them has no picture."""
+    """For each input of each row how many pixels differ between the two apps, and by how much at most, both without a clock.
+    {row: [(input, pixels, most)]}; pixels is None where one of them has no picture."""
     sys.path.insert(0, str(ROOT / "tools" / "blood"))
     from agree import pixels
-    found = {}
-    with tempfile.TemporaryDirectory(prefix="battleplan-gate-", ignore_cleanup_errors=True) as within:
-        for row in rows:
-            print(f"\n=== {row['name']}, pictures", flush=True)
-            folders = {side: held_at(options) / "pictures" / side for side in ("rust", "blood")}
-            for side, folder in folders.items():
-                folder.mkdir(parents=True, exist_ok=True)
-                program = Fresh(app_command(options, side, "--pictures", folder.resolve().as_posix()), 0, within, row["name"])
-                try:
-                    program.ready()
-                    for at in range(0, row["inputs"], A_TURN):
-                        program.turn(row["number"], at, 0, min(A_TURN, row["inputs"] - at), settled=True)
-                except Failed as failed:
-                    print(f"  {side}: {failed}")
-                finally:
-                    program.end()
-            told = found[row["name"]] = []
-            for at in range(row["inputs"]):
-                both = [folder / f"{row['number']}-{at}.png" for folder in folders.values()]
-                if not all(one.is_file() for one in both):
-                    told.append((at, None, None))
-                    continue
-                rust, blood = (pixels(one.read_bytes()).astype("int16") for one in both)
-                if rust.shape != blood.shape:
-                    told.append((at, max(rust.shape[0] * rust.shape[1], blood.shape[0] * blood.shape[1]), 255))
-                    continue
-                apart = abs(rust - blood).max(axis=2)
-                told.append((at, int((apart > 0).sum()), int(apart.max())))
-    kept = held_at(options) / "pictures.json"
-    before = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
-    kept.write_text(json.dumps(before | found, indent=1) + "\n", encoding="utf-8")
-    return found
+    print("\n=== pictures", flush=True)
+    found, folders = {}, {side: held_at(options) / "pictures" / side for side in ("rust", "blood")}
+    for side, folder in folders.items():
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        once(options, side, rows, "--pictures", folder.resolve().as_posix())
+    for row in rows:
+        told = found[row["name"]] = []
+        for at in range(row["inputs"]):
+            both = [folder / f"{row['number']}-{at}.png" for folder in folders.values()]
+            if not all(one.is_file() for one in both):
+                told.append((at, None, None))
+                continue
+            rust, blood = (pixels(one.read_bytes()).astype("int16") for one in both)
+            if rust.shape != blood.shape:
+                told.append((at, max(rust.shape[0] * rust.shape[1], blood.shape[0] * blood.shape[1]), 255))
+                continue
+            apart = abs(rust - blood).max(axis=2)
+            told.append((at, int((apart > 0).sum()), int(apart.max())))
+    keep(options, "pictures.json", found)
 
 
 def quiet(*_):
@@ -332,13 +371,14 @@ def read_run(raw):
 def lines(options, rows):
     """The table: `judge` of the raw files that are there, and what else was read. Makes no run."""
     old = {side: ({}, {}) if options.no_old else old_way(options, side) for side in ("rust", "blood")}
-    kept = held_at(options) / "pictures.json"
-    seen = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
-    return [line_of(options, row, old, seen.get(row["name"])) for row in rows]
+    said, seen = kept_in(options, "said.json"), kept_in(options, "pictures.json")
+    return [line_of(options, row, old, said.get(row["name"]), seen.get(row["name"])) for row in rows]
 
 
-def line_of(options, row, old, seen):
+def line_of(options, row, old, apart_at, seen):
     line = Line(row["name"], row["unit"])
+    if apart_at:
+        line.reasons.append(f"the two apps say something else to {len(apart_at)} of {row['inputs']} inputs ({spans(apart_at)}), so nothing is timed: compare their pictures")
     line.figures["goal ms"] = pace.goal_ms(row)
     for side in ("rust", "blood"):
         line.figures[f"old {side.capitalize()}"] = old[side][0].get(row["name"], (None, None))[0]
@@ -435,12 +475,14 @@ def main(words=None):
     try:
         rows = rows_asked(options)
         if not options.table:
-            for planned in plan(options, rows):
-                make(options, planned)
-            if options.free:
-                free_runs(options, rows)
             if options.pictures:
                 pictures(options, rows)
+            apart = unlike(options, rows)
+            alike = [row for row in rows if not apart[row["name"]]]
+            for planned in plan(options, alike):
+                make(options, planned)
+            if options.free:
+                free_runs(options, alike)
         made = lines(options, rows)
     except Failed as failed:
         print(failed, file=sys.stderr)
