@@ -238,7 +238,8 @@ pub enum LinkError { NullLink, UnreadableNode, ExcessNodes, MissingNodes }
 /// Where the payload of a chain's link begins.
 priv const LINK_PAYLOAD: u64 = 16
 
-/// Calls `visit` with the address of each payload and a copy of its first `length` bytes, in the order of the chain.
+/// Calls `visit` with the address of each payload and a copy of its first `length` bytes, in the order of the chain. With the
+/// length 0 nothing of the payload is asked for.
 pub fn Chain.walk(chain: Chain, length: u64, visit: (u64, [u8]) -> () fails E) needs { Memory } fails { LinkError, E } {
     let .Some(first) = engine.memory.read<u64>(chain.head) else { fail .UnreadableNode }
     walk_links(HashedMap { first, end: chain.head, count: chain.count }, LINK_PAYLOAD, length) { at, bytes => visit(at, bytes)? }?
@@ -258,7 +259,7 @@ priv fn walk_links(links: HashedMap, payload: u64, length: u64, visit: (u64, [u8
         if node == links.end { fail .MissingNodes }
         if node == 0 { fail .NullLink }
         let .Some(next) = engine.memory.read<u64>(node) else { fail .UnreadableNode }
-        if !Memory.copy(node + payload, mut bytes) { fail .UnreadableNode }
+        if length > 0 && !Memory.copy(node + payload, mut bytes) { fail .UnreadableNode }
         visit(node + payload, bytes[..])?
         node = next
         if node == earlier { fail .ExcessNodes }

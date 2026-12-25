@@ -59,6 +59,8 @@ pub fn empty_text(_address: u64) -> [u8; 32] {
     header[Text.CAPACITY.offset] = Text.INLINE_CAPACITY.to_u8()
     header
 }
+/// Whether the 32 bytes at `address` are a text as the game makes it when nobody gives it any words. This game clears them all.
+pub fn is_empty_text(address: u64, header: [u8]) -> bool { empty_text(address) == header }
 
 /// How many bytes of a map `Tree.of` wants, from where the field of the map begins.
 pub const Tree.HEADER: u64 = 16

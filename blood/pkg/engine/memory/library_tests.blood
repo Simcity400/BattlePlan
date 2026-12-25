@@ -44,6 +44,10 @@ test "a text of the Windows game is short when its capacity says so" {
     bytes.put_u64_le(Text.CAPACITY.offset, 31)
     assert TextPlace.of(0x1000, header_of(bytes)) == .Some(TextPlace { source: 0x5000, length: 7, is_inline: false })
     assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 8 })
+    let empty = empty_text(0x1000)
+    assert is_empty_text(0x1000, empty)
+    empty[15] = 1
+    assert !is_empty_text(0x1000, empty)
 }
 
 test "a map of the Windows game is told by its mark" {

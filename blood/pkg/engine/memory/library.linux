@@ -67,6 +67,12 @@ pub fn empty_text(address: u64) -> [u8; 32] {
     for i in 0u64..8 { header[Text.DATA.offset + i] = (place >> (i * 8)).to_u8() }
     header
 }
+/// Whether the 32 bytes at `address` are a text as the game makes it when nobody gives it any words. This game writes no more
+/// than the pointer, the length and one zero, and what lay behind that before stays there.
+pub fn is_empty_text(address: u64, header: [u8]) -> bool {
+    let .Some(place) = TextPlace.of(address, header) else { return false }
+    place.is_inline && place.length == 0 && place.held(header)[0] == 0
+}
 
 /// How many bytes of a map `Tree.of` wants, from where the field of the map begins.
 pub const Tree.HEADER: u64 = 40
