@@ -147,7 +147,8 @@ priv fn asks_file(what: facts.shared.PictureOf) -> bool { if what is .Portrait {
 priv struct Got { done: Vec<(u64, Result<Image, Unavailable>)> = [], flags: Vec<(u64, Image)> = [], batches: Vec<Batch> = [] }
 priv fn Got.one(at: u64, move image: Result<Image, Unavailable>) -> Got { Got { done: [(at, image)] } }
 
-/// How many sprites, flags or files are read before they are drawn. All of a round lie in memory at once, and the card is waited for in each.
+/// How many flags are read before they are drawn. A sprite's sheet or a picture's file weighs as much as four of them. All of a round lie in memory
+/// at once, and the card is waited for in each.
 priv const ROUND: u64 = 64
 
 /// Reads those pictures that are not kept yet, side by side, and draws those that need a shader, a round in one go. `costs`: what each of them took.
@@ -162,7 +163,11 @@ priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mu
     let cycles: Vec<u64> = std.Vec.filled(fresh.len(), 0u64)
     let from: u64 = 0
     while from < groups.len() {
-        let to = std.num.min(from + ROUND, groups.len())
+        let (to, weight) = (from, 0u64)
+        while to < groups.len() && weight < ROUND {
+            weight += if fresh[groups[to][0]].what is .Flag(_) { 1 } else { 4 }
+            to += 1
+        }
         pictures.known.bring_round(files, own, shaders, artwork, fresh, groups.view_of()[from..to], mut images, mut cycles, stop)
         from = to
     }
