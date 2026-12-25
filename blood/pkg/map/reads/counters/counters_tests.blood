@@ -118,7 +118,10 @@ test "the picture of a leader: a sprite, a file, or that of nobody" {
     let leader = record.tables.domains.presentation.LeaderPortraitRow { leader: 9, character: 5, portrait_c0: [], portrait_e0: [], portrait_100: [] }
     assert hq_portrait(.Some(leader), .Some(1), .Some(person), .None) == .Sprite { name: std.bytes.of_str("GFX_someone"), may_fail: false }
     assert hq_portrait(.Some(leader), .Some(2), .Some(person), .None) == .File { path: std.bytes.of_str("gfx/admiral.dds"), may_fail: false }
-    assert hq_portrait(.Some(leader), .Some(3), .Some(person), .None) == .Unrecorded(.Generated) && hq_portrait(.Some(leader), .None, .Some(person), .None) == .Unrecorded(.Category)
+    // Who has no picture of his kind has the first one of that size, and only then none.
+    assert hq_portrait(.Some(leader), .Some(3), .Some(person), .None) == .Sprite { name: std.bytes.of_str("GFX_someone"), may_fail: false }
+    person.portraits = [record.tables.domains.presentation.CharacterPortrait { size: ON_COUNTER + 1, ..entry }]
+    assert hq_portrait(.Some(leader), .Some(1), .Some(person), .None) == .Unrecorded(.Generated) && hq_portrait(.Some(leader), .None, .Some(person), .None) == .Unrecorded(.Category)
     assert hq_portrait(.None, .None, .None, .None) == .Sprite { name: std.bytes.of_str(UNKNOWN_LEADER), may_fail: false }
     leader.character = 0
     leader.portrait_100 = std.bytes.of_str("GFX_general")

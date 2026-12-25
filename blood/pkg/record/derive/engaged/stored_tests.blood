@@ -142,7 +142,7 @@ priv fn rows_table<T: record.rows.Row + record.derive.Tabled>() -> record.file.T
     record.write.table_of(.Recorded(record.derive.Tabled.table<T>().id()), .State, fields)
 }
 
-/// A run in which the country 1 fights: battles come, take in units and go, another country is played for a while, and long nothing happens.
+/// A run in which the country 1 fights: one battle is there in the saved game, others come, take in units and go, another country is played for a while, and long nothing happens.
 priv fn write_fights(path: str) needs { record.write.Writing } fails { record.write.NotWritten, record.Invalid, std.sys.IoError } {
     let writer = record.write.Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, record.write.LIVE_RULES)?
     defer writer.close()
@@ -154,15 +154,15 @@ priv fn write_fights(path: str) needs { record.write.Writing } fails { record.wr
     for hour in FIRST..LAST + 1 {
         if hour == FIRST { for id in [1u32, 3] { put_row(mut writer.runs[run].states[0], record.tables.domains.world.CountryLinkRow { id, canonical_slot: id })? } }
         if hour == FIRST || hour == 1_008 || hour == 1_012 { put_row(mut writer.runs[run].states[1], record.tables.domains.presentation.LocalPlayerRow { country: if hour == 1_008 { 3 } else { 1 }, observer_country: 0 })? }
-        for battle in [7u64, 9] {
-            let begins = if battle == 7 { 1_003i32 } else { 1_006 }
+        for battle in [5u64, 7, 9] {
+            let begins = if battle == 5 { FIRST } else if battle == 7 { 1_003i32 } else { 1_006 }
             if hour == begins || hour == begins + 4 {
                 let combat: record.tables.domains.land.LandCombatRow = record.rows.blank_row(uint.U128.from_u64(battle))?
                 combat.attackers = if hour == begins { [10] } else { [10, 11] }
                 combat.defenders = [20]
                 put_row(mut writer.runs[run].states[2], combat)?
                 let sides: record.tables.domains.land.LandCombatSideRow = record.rows.blank_row(uint.U128.from_u64(battle))?
-                sides.attacker_primary = [if hour == begins { 3 } else { 1 }]
+                sides.attacker_primary = [if hour == begins && battle != 5 { 3 } else { 1 }]
                 sides.defender_primary = [3]
                 put_row(mut writer.runs[run].states[3], sides)?
             }
@@ -189,7 +189,8 @@ test "a run that is followed piece by piece tells the same as one that is read h
             slow.advance(hour, .Some(frame), hour == FIRST, false)?
             hours.push(MarksAtHour.of(slow).rows())
         }
-        assert hours[4] != hours[0] && hours[20] != hours[4] && hours[59].len() == 1
+        // The loaded game tells at once who is told of its battle.
+        assert hours[0].contains(MarkRow { key: side_key(.Land, 5, 0), number: Engaged.Yes.code().to_i64() }) && hours[4] != hours[0] && hours[20] != hours[4] && hours[59].len() == 1
         // At once, in two pieces that meet at each hour, and told only from an hour on, also from one in which nothing happens.
         for at in FIRST..LAST + 1 {
             let fold = MarksFold.of_run(on.runs[0].directory)
