@@ -114,7 +114,7 @@ priv fn offer_among(offers: [SiteOffer], province: u32) -> Option<SiteOffer> {
 
 /// What the offers were made of. With the same they stand.
 @derive(Copy, Eq)
-priv struct LaidSites { countries: u64, bases: u64, air: u64, installations: u64, picked: u64, world: u64, shows: [bool; 3], is_strategic: bool }
+priv struct LaidSites { countries: u64, bases: u64, vision: u64, air: u64, installations: u64, picked: u64, world: u64, shows: [bool; 3], is_strategic: bool }
 
 @derive(Copy)
 priv struct DrawnSite { icon: GroundIcon, depth: f32, own: map.gui.sprites.Drawn<u32> }
@@ -196,7 +196,7 @@ pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.lay
     canvas.notes.counts.hidden_air_bases += windows.hidden
     let ask = NavyAsk.of(now, made, defines)
     for at in 0..windows.families.len() {
-        windows.families[at].find_seen(now, still, ask.shared)
+        windows.families[at].find_seen(now, ask.shared)
         windows.families[at].show(now, made, ask, mut windows.kit, mut windows.walk, mut canvas)
         for own in windows.families[at].view_.drawn {
             let found = std.slice.partition_point(windows.families[at].owners, { owner => owner.id < own.owner })
@@ -221,12 +221,12 @@ fn Installations.tell(list: Installations, with_locations: bool, mut notes: SeaN
 }
 
 /// Lists the icons whose province the camera sees. The others give their windows back, as in the game.
-priv fn GroundWindows.find_seen(mut own: GroundWindows, now: Picture, still: map.counters.base.Counters, shared: u64) {
+priv fn GroundWindows.find_seen(mut own: GroundWindows, now: Picture, shared: u64) {
     own.owners.clear()
     own.seen.clear()
     for at in 0..own.offers.len() {
         let offer = own.offers[at]
-        if !now.admits(still, offer.province) { continue }
+        if !now.admits(offer.province) { continue }
         let .Some(projected) = now.project(offer.place) else { continue }
         // Counters of wings show flags, and colours that go by the settings.
         let version = if offer.grid == .Nobody { offer.stamp } else { stamped(offer.stamp, shared) }
@@ -374,8 +374,10 @@ priv fn SiteWindows.lay_out(mut windows: SiteWindows, now: Picture, made: map.la
         is_on && map.counters.land.is_near(now.camera, defines.facility_cutoff)
     ]
     let is_strategic = mode.priorities == .StrategicAir
+    // Whether planes on a base are seen is asked of the vision itself, so its own number counts, and not only that of the bases built after it.
     let key = LaidSites {
-        countries: if is_strategic { made.versions[0] } else { 0 }, bases: made.versions[7], air: if is_strategic { made.versions[8] } else { 0 }, installations: made.versions[10], picked: now.picked.version, world: now.world.version(), shows, is_strategic
+        countries: if is_strategic { made.versions[0] } else { 0 }, bases: made.versions[7], vision: if shows[0] { made.versions[13] } else { 0 }, air: if is_strategic { made.versions[8] } else { 0 }
+        installations: made.versions[10], picked: now.picked.version, world: now.world.version(), shows, is_strategic
     }
     if windows.laid == .Some(key) { return }
     windows.laid = .Some(key)
@@ -384,8 +386,8 @@ priv fn SiteWindows.lay_out(mut windows: SiteWindows, now: Picture, made: map.la
     for own in mut windows.families { own.offers.clear() }
     if !is_on { return }
     windows.find_places(now, still)
-    if made.bases is .Some(bases) && made.vision is .Some(vision) {
-        if shows[0] { for (icon, kind) in [(GroundIcon.AirBase, map.base.SiteKind.AirBase), (.RocketSite, .RocketSite), (.GunEmplacement, .GunEmplacement)] {
+    if made.bases is .Some(bases) {
+        if shows[0] && made.vision is .Some(vision) { for (icon, kind) in [(GroundIcon.AirBase, map.base.SiteKind.AirBase), (.RocketSite, .RocketSite), (.GunEmplacement, .GunEmplacement)] {
             if !bases.sites.all_bases { windows.lack(.MapIcons, "${icon.window()} icons may be missing: the air bases are not all recorded", 1) }
             for at in 0..windows.places[kind.index()].len() { windows.lay_site(icon, kind, at, now, made, bases.sites, vision.seen, is_strategic) }
         } }

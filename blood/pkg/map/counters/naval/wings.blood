@@ -369,7 +369,7 @@ priv fn WingKit.write_item(kit: WingKit, mut tile: WingTile, item: WingItem, sho
         let fill = wing_ratio(item.planes, room).to_f32() / 100_000.0f32
         match kit.bar {
             .Ok(height) => {
-                let offset = bar_offset(fill, height)
+                let offset = map.reads.counters.bar_step(fill, height.to_f32()).to_i32()
                 tile.instance.control(window, spots.bar, { mut control =>
                     control.stretch = .Some(fill)
                     control.offset = .Some([offset, 0])

@@ -258,11 +258,11 @@ pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) nee
     out.clear(vision.seen.ours)
     for rule in still.aggression { out.aggression.push(rule) }
     out.ships_are_whole = is_whole(hour, .Ships)?
-    if wants_ports { out.lay_ports(hour, still, ground)? }
+    if wants_ports { out.lay_ports(hour, still, basis, ground)? }
     let recorded_forces = recorded(hour, .TaskForces)?
     out.are_all_recorded = is_whole(hour, .TaskForces)?
     if recorded_forces is .Some(forces) {
-        out.choose(forces, still, ground)?
+        out.choose(forces, basis, ground)?
         out.read_owners(forces, { number => relations.slot(number) })?
         out.read_inputs(hour)?
         out.read_fleets(hour, forces)?
@@ -310,7 +310,7 @@ priv fn SeaForces.clear(mut out: SeaForces, ours: u32) {
 }
 
 /// The naval bases in view.
-priv fn SeaForces.lay_ports(mut out: SeaForces, hour: map.hour.Hour, still: map.counters.base.Counters, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
+priv fn SeaForces.lay_ports(mut out: SeaForces, hour: map.hour.Hour, still: map.counters.base.Counters, basis: map.world.Basis, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
     out.are_bases_whole = is_whole(hour, .NavalBases)?
     out.is_order_recorded = is_whole(hour, .ProvinceUnitOrder)?
     let .Some(bases) = recorded(hour, .NavalBases)? else { return }
@@ -321,7 +321,7 @@ priv fn SeaForces.lay_ports(mut out: SeaForces, hour: map.hour.Hour, still: map.
             out.unplaced_ports += 1
             continue
         }
-        if still.is_in_view(province, ground) { out.ports.push(Port { province, place, members: map.gui.files.Span { from: 0, to: 0 }, undecided: .None }) }
+        if ground.shows(basis, province) { out.ports.push(Port { province, place, members: map.gui.files.Span { from: 0, to: 0 }, undecided: .None }) }
     }
 }
 
@@ -332,7 +332,7 @@ fn SeaForces.port_at(forces: SeaForces, province: u32) -> Option<u64> {
 }
 
 /// Takes the task forces in view, in the order of the table.
-priv fn SeaForces.choose(mut out: SeaForces, forces: map.hour.TableAt, still: map.counters.base.Counters, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
+priv fn SeaForces.choose(mut out: SeaForces, forces: map.hour.TableAt, basis: map.world.Basis, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
     by_key(forces, mut out.room.rows)
     let provinces = forces.numbers(FORCE_PROVINCE)?.of_rows(out.room.rows, 0, mut out.room.values)
     // Forces of one province often stand one behind the other.
@@ -343,7 +343,7 @@ priv fn SeaForces.choose(mut out: SeaForces, forces: map.hour.TableAt, still: ma
         out.recorded.push(id)
         if last != .Some(province) {
             last = .Some(province)
-            admitted = still.is_in_view(province, ground)
+            admitted = ground.shows(basis, province)
         }
         if !admitted { continue }
         out.room.work.push(ForceWork.begun(row, id, province))
@@ -727,7 +727,7 @@ priv fn SeaForces.place_at_sea(mut out: SeaForces, hour: map.hour.Hour, relation
             class: .TaskForce, combat_role: role, combat_count: if role != 0 { 1 } else { 0 }, combat_province: 0, target, naval_transfer: false
             path_total: out.room.path.len().to_u32(), path: out.room.path, alternate_total: out.room.alternate.len().to_u32(), alternate_path: out.room.alternate
         }
-        let placed = map.reads.routes.place_task_force(own.province, route, world, { id => still.is_land(basis, id) }, { id, kind => still.place(id, kind) }, { id, kind => still.scale(id, kind) }, mut out.room.way)
+        let placed = map.reads.routes.place_task_force(own.province, route, world, { id => still.is_land(basis, id) }, { id, kind => basis.stacks.at(id, kind) }, { id, kind => basis.stacks.scale(id, kind) }, mut out.room.way)
         let .Some(spot) = placed else {
             tell(mut out.refused, map.reads.routes.NO_FORCE_PLACE, own.id)
             continue

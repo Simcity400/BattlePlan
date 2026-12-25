@@ -42,10 +42,13 @@ pub struct SeaCounts {
     pub unplaced: u64
 }
 
-/// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`.
+/// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`. A picture mostly lacks what the one before it lacked, so
+/// every reason stays for one picture more with nothing counted: telling it again takes no memory.
 pub struct SeaNotes {
     pub counts: SeaCounts
-    /// By reason how often, one for each `Tally`.
+    /// What is missing, why, and how often in this picture.
+    lines: Vec<(Tally, str, u64)>
+    /// What M12's windows count by themselves: by reason how often, one for each `Tally`.
     held: Vec<std.BTreeMap<str, u64>>
     /// Task forces that are not drawn, and those that stand still although they move, by reason.
     refused: Vec<(str, Vec<u64>)>
@@ -81,25 +84,50 @@ enum Tally {
 }
 priv const TALLIES: u64 = 18
 
-pub fn SeaNotes.nothing() -> SeaNotes { SeaNotes { counts: SeaCounts.default(), held: Vec.from_fn(TALLIES) { _ => std.BTreeMap.new() }, refused: [], standing: [], battle_gaps: [], battle_limits: [] } }
+pub fn SeaNotes.nothing() -> SeaNotes { SeaNotes { counts: SeaCounts.default(), lines: [], held: Vec.from_fn(TALLIES) { _ => std.BTreeMap.new() }, refused: [], standing: [], battle_gaps: [], battle_limits: [] } }
 
+/// For the next picture. Reasons that the last one did not tell go.
 fn SeaNotes.clear(mut notes: SeaNotes) {
     notes.counts = SeaCounts.default()
+    notes.lines.retain({ own => own.2 != 0 })
+    for own in mut notes.lines { own.2 = 0 }
     for own in mut notes.held { if !own.is_empty() { own = std.BTreeMap.new() } }
-    notes.refused.clear()
-    notes.standing.clear()
-    notes.battle_gaps.clear()
-    notes.battle_limits.clear()
+    keep_reasons(mut notes.refused)
+    keep_reasons(mut notes.standing)
+    keep_reasons(mut notes.battle_gaps)
+    keep_reasons(mut notes.battle_limits)
+}
+priv fn keep_reasons(mut told: Vec<(str, Vec<u64>)>) {
+    told.retain({ one => !one.1.is_empty() })
+    for one in mut told { one.1.clear() }
 }
 
 /// Counts something that is missing. Nearly always there is nothing to count.
 fn SeaNotes.count(mut notes: SeaNotes, tally: Tally, why: str, more: u64) {
     if more == 0 { return }
-    let at = std.arena.Ordinal.index(tally)
-    let before = notes.held[at].get_cloned(why) ?? 0
-    notes.held[at].insert(why.clone(), before + more)
+    for own in mut notes.lines { if own.0 == tally && own.1 == why {
+        own.2 += more
+        return
+    } }
+    notes.lines.push((tally, why.clone(), more))
 }
-priv fn SeaNotes.total(notes: SeaNotes, tally: Tally) -> u64 { notes.held[std.arena.Ordinal.index(tally)].get_cloned("") ?? 0 }
+/// The same, once, for a line that is put together of three parts. That is done only for a line that is not there yet.
+fn SeaNotes.count_parts(mut notes: SeaNotes, tally: Tally, name: str, link: str, why: str) {
+    for own in mut notes.lines { if own.0 == tally && is_joined(own.1, name, link, why) {
+        own.2 += 1
+        return
+    } }
+    notes.lines.push((tally, "$name$link$why", 1))
+}
+fn is_joined(line: str, name: str, link: str, why: str) -> bool {
+    line.len() == name.len() + link.len() + why.len() && line.starts_with(name) && line.ends_with(why) && line[name.len()..name.len() + link.len()] == link
+}
+/// How often something was counted that has no reason.
+priv fn SeaNotes.total(notes: SeaNotes, tally: Tally) -> u64 {
+    let out: u64 = 0
+    for own in notes.lines { if own.0 == tally { out += own.2 } }
+    out
+}
 
 /// Takes over reasons with what they are about. What a reason has already is not told twice.
 fn take_told(mut into: Vec<(str, Vec<u64>)>, told: [(str, Vec<u64>)]) { for one in told { for about in one.1 { tell(mut into, one.0, about) } } }
@@ -150,7 +178,13 @@ pub fn SeaNotes.put_lines(notes: SeaNotes, group: NoteGroup, mut lines: Vec<str>
     }
 }
 
-priv fn SeaNotes.each(notes: SeaNotes, tally: Tally, visit: (str, u64) -> ()) { notes.held[std.arena.Ordinal.index(tally)].for_each { why, count => visit(why, count) } }
+/// Goes through the reasons of a kind in rising order, as the app lists them.
+priv fn SeaNotes.each(notes: SeaNotes, tally: Tally, visit: (str, u64) -> ()) {
+    let all: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    notes.held[std.arena.Ordinal.index(tally)].for_each { why, count => map.gui.sprites.count_note(mut all, why, count) }
+    for own in notes.lines { if own.0 == tally && own.2 != 0 { map.gui.sprites.count_note(mut all, own.1, own.2) } }
+    all.for_each { why, count => visit(why, count) }
+}
 
 priv fn SeaNotes.put_mission_lines(notes: SeaNotes, mut lines: Vec<str>) {
     notes.each(.MissionLimits, { why, _ => lines.push("Naval mission icons are not drawn this hour: $why.") })
@@ -168,6 +202,7 @@ priv fn SeaNotes.put_mission_lines(notes: SeaNotes, mut lines: Vec<str>) {
 /// Reasons and what they are about, both rising.
 priv fn in_order(told: Vec<(str, Vec<u64>)>) -> Vec<(str, Vec<u64>)> {
     let sorted = told.clone()
+    sorted.retain({ one => !one.1.is_empty() })
     settle(mut sorted)
     sorted
 }

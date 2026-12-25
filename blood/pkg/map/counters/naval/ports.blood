@@ -217,7 +217,7 @@ fn PortWindows.show(mut ports: PortWindows, now: Picture, made: map.layers.count
     ports.tell_forces(now, made, mut canvas.notes)
     ports.owners.clear()
     for offer in ports.offers {
-        if !now.admits(still, offer.province) { continue }
+        if !now.admits(offer.province) { continue }
         let .Some(projected) = now.project(offer.place) else { continue }
         ports.owners.push(map.gui.sprites.Owner { id: offer.province, screen: projected.position, dirty: true, version: .Some(offer.stamp) })
     }

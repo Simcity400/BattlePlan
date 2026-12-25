@@ -340,14 +340,14 @@ priv fn MissionWindows.find_seen(mut windows: MissionWindows, ask: NavyAsk, stil
     let now = ask.now
     for offer in windows.offers {
         let .Some(place) = offer.place else {
-            for province in still.region_provinces(offer.area) { if now.admits(still, province) {
+            for province in still.region_provinces(offer.area) { if now.admits(province) {
                 notes.count(.UnplacedMissions, "", 1)
                 notes.count(.MissionGaps, "$MISSION_WINDOW is not drawn: its strategic region has no icon position", 1)
                 break
             } }
             continue
         }
-        let .Some(first) = windows.places.first_seen(place, now, still) else { continue }
+        let .Some(first) = windows.places.first_seen(place, now) else { continue }
         let .Some(projected) = now.project(place.place) else {
             notes.count(.MissionGaps, "$MISSION_WINDOW is not drawn: its icon position cannot be projected", 1)
             continue

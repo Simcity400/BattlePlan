@@ -63,7 +63,7 @@ pub fn SeaWindows.present(mut windows: SeaWindows, now: Picture, made: map.layer
     let defines: view map.counters.land.CounterDefines = land.defines
     let ask = NavyAsk.of(now, made, defines)
     // First who has which window, for all kinds; then they are drawn, those of missions below all others.
-    windows.battles.show(ask, still, mut canvas)
+    windows.battles.show(ask, mut canvas)
     windows.ports.show(now, made, still, defines, mut canvas)
     windows.missions.show(ask, still, mut canvas)
     // The app counts the plates at sea with the bases, before it draws the first port.

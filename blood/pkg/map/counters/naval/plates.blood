@@ -223,8 +223,8 @@ fn NavyKit.write_held(kit: NavyKit, mut tile: NavyTile, own: Flotilla, opacity: 
 /// Counts what a counter lacks, in every picture that shows it. Answers whether it is drawn.
 fn NavyTile.tell(tile: NavyTile, mut notes: SeaNotes) -> bool {
     for line in tile.lacking { notes.count(.Counters, line, 1) }
-    if tile.gaps.reason() is .Some(why) {
-        notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: $why", 1)
+    if !tile.gaps.parts.is_empty() {
+        notes.count_parts(.Counters, map.gui.files.NAVY_WINDOW, " is not drawn: ", tile.gaps.why)
         return false
     }
     let refused = tile.instance.refused()
@@ -498,7 +498,7 @@ priv fn NavyKit.write_bars(kit: NavyKit, mut tile: NavyTile, own: Flotilla) {
             for (spot, fill, at) in [(kit.spots.strength, strength, 0u64), (kit.spots.organisation, organisation, 1u64)] {
                 let offset: Option<[i32; 2]> = .None
                 match kit.bars[at] {
-                    .Ok(height) => { offset = .Some([bar_offset(fill, height), 0]) }
+                    .Ok(height) => { offset = .Some([map.reads.counters.bar_step(fill, height.to_f32()).to_i32(), 0]) }
                     .Err(why) => {
                         is_measured = false
                         tile.gaps.refuse(.Bars, why)

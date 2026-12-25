@@ -45,7 +45,7 @@ fn NavyKit.put_wings(kit: NavyKit, mut wings: WingKit, mut tile: NavyTile, own: 
 /// Counts what is missing of them. `where_` says which kind of counter it is.
 fn NavyTile.tell_wings(tile: NavyTile, where_: str, mut notes: SeaNotes) {
     if !tile.wings.is_offered { return }
-    if !tile.wings.fault.is_empty() { notes.count(.MapIcons, "$where_ carrier wing grid: ${tile.wings.fault}", 1) }
+    if !tile.wings.fault.is_empty() { notes.count_parts(.MapIcons, where_, " carrier wing grid: ", tile.wings.fault) }
     tile.wings.tell(map.gui.files.NAVY_WINDOW, "wings_box", mut notes)
 }
 

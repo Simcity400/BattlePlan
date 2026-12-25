@@ -16,15 +16,15 @@ test "a text in a colour of the interface" {
 
 test "a counter is left out as long as one part of it is unknown" {
     let gaps = Gaps.none()
-    assert gaps.reason() is .None
+    assert gaps.parts.is_empty()
     gaps.refuse(.Supply, "first")
     gaps.refuse(.Bars, "second")
     gaps.refuse(.Bars, "second")
-    assert gaps.parts.len() == 2 && gaps.reason() is .Some(why) && why == "second"
+    assert gaps.parts.len() == 2 && gaps.why == "second"
     gaps.settle(.Bars)
-    assert gaps.reason() is .Some(left) && left == "second"
+    assert gaps.parts == [Part.Supply] && gaps.why == "second"
     gaps.settle(.Supply)
-    assert gaps.reason() is .None
+    assert gaps.parts.is_empty()
 }
 
 test "a window that is asked for at a pixel begins there" {
@@ -176,10 +176,46 @@ test "the lines about icons that the hour leaves out" {
     assert lines.len() == 4 && lines[0] == "Counters: 4 naval base icons not drawn: a." && lines[3] == "Map icons: 3 x d."
 }
 
-test "how far a bar is moved" {
-    assert bar_offset(0.5f32, 100) == 25 && bar_offset(1.0f32, 33) == 16 && bar_offset(0.0f32, 40) == 0 && bar_offset(1.0f32, 0) == 0
+test "a bar is moved by half of what is filled" {
+    assert map.reads.counters.bar_step(0.5f32, 100.0f32) == 25 && map.reads.counters.bar_step(1.0f32, 33.0f32) == 16 && map.reads.counters.bar_step(0.0f32, 40.0f32) == 0 && map.reads.counters.bar_step(1.0f32, 0.0f32) == 0
     // A wing with more planes than room: nothing cuts the bar.
-    assert bar_offset(1.5f32, 20) == 15 && bar_offset(3.0f32, 20) == 30
+    assert map.reads.counters.bar_step(1.5f32, 20.0f32) == 15 && map.reads.counters.bar_step(3.0f32, 20.0f32) == 30
+}
+
+priv fn tell_all(mut notes: SeaNotes, has_more: bool) {
+    notes.clear()
+    notes.count(.MapIcons, "a base lacks its room", 3)
+    notes.count(.KeptFrames, "", 1)
+    notes.count(.KeptFrames, "", 1)
+    notes.count_parts(.Counters, "navy", " is not drawn: ", "its count is unknown")
+    notes.count_parts(.Counters, "navy", " is not drawn: ", "its count is unknown")
+    tell(mut notes.refused, "no way", 5 << 32)
+    if has_more { notes.count(.MapIcons, "a radar has no place", 1) }
+}
+@budget(max_heap_allocs: 0)
+priv fn tell_again(mut notes: SeaNotes) { tell_all(mut notes, false) }
+test "a picture that lacks what the last one lacked takes no memory to say so" {
+    let notes = SeaNotes.nothing()
+    tell_all(mut notes, true)
+    tell_again(mut notes)
+    tell_again(mut notes)
+    let lines: Vec<str> = []
+    for group in [NoteGroup.Forces, .MapIcons, .KeptWindows, .Counters] { notes.put_lines(group, mut lines) }
+    assert lines.len() == 4 && lines[0] == "Counters: 1 task forces not drawn: no way; task forces 5." && lines[1] == "Map icons: 3 x a base lacks its room."
+    assert lines[2].starts_with("Naval combat icons: 2 keep the frame") && lines[3] == "Naval counters: 2 not drawn: navy is not drawn: its count is unknown."
+    // What nobody tells any more is let go of a picture later.
+    assert notes.lines.len() == 3
+    notes.clear()
+    lines.clear()
+    for group in [NoteGroup.Forces, .MapIcons, .KeptWindows, .Counters] { notes.put_lines(group, mut lines) }
+    assert lines.is_empty() && notes.refused.len() == 1
+    notes.clear()
+    assert notes.lines.is_empty() && notes.refused.is_empty()
+}
+
+test "a line of three parts" {
+    assert is_joined("navy is not drawn: why", "navy", " is not drawn: ", "why") && !is_joined("navy is not drawn: why", "navy", " is not shown: ", "why")
+    assert !is_joined("navy is not drawn: who", "navy", " is not drawn: ", "why") && !is_joined("navy", "navy", " is not drawn: ", "why") && is_joined("a", "", "a", "")
 }
 
 test "the sign of a country that fights a civil war" {
@@ -284,7 +320,7 @@ test "a map without its still part draws no window and waits for none" {
     let viewport: [u32; 2] = [1920, 1080]
     let made = map.layers.counters.Made {
         viewer: .None, vision: .None, engagements: .None, countries: .None, relations: .None, pins: .None, counters: .None, guns: .None, land_markers: .None, naval_markers: .None, bases: .None, air_missions: .None
-        naval_forces: .None, installations: .None, naval_missions: .None, geography: .None, versions: [0; 13]
+        naval_forces: .None, installations: .None, naval_missions: .None, geography: .None, versions: [0; 14]
     }
     provide { sys.maths.C, sys.maths.C64 } {
         let camera = map.base.Placement.over([1000.0f32, 900.0f32], 100.0f32).on(map.base.MapSize { width: 5632, height: 2048 }, TEST_DEFINES)

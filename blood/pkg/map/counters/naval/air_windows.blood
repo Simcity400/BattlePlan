@@ -136,13 +136,7 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
     let land = now.world.land_counters() catch { _ => return }
     let defines: view map.counters.land.CounterDefines = land.defines
     let missions: Option<view AirMissions> = if is_strategic && made.air_missions is .Some(air) { .Some(air.missions) } else { .None }
-    if missions is .Some(own) {
-        match own.withheld {
-            .Some(why) => canvas.notes.count(.MapIcons, why, 1)
-            .None => {}
-        }
-        for (why, count) in own.gaps { canvas.notes.count(.MapIcons, why, count) }
-    }
+    if missions is .Some(own) { own.tell(mut canvas.notes) }
     if is_strategic && map.counters.land.is_near(now.camera, defines.naval_mission_cutoff) { windows.find_seen(now, still) }
     for own in windows.seen { windows.owners.push(map.gui.sprites.Owner { id: own.area, screen: own.screen, dirty: true, version: .Some(area_stamp(missions, own.area)) }) }
     windows.show(now, made, missions, mut canvas)
@@ -153,12 +147,21 @@ pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layer
     batch.at_anchor(.None)
 }
 
+/// Counts what the hour leaves out of the missions.
+fn AirMissions.tell(missions: AirMissions, mut notes: SeaNotes) {
+    match missions.withheld {
+        .Some(why) => { notes.count(.MapIcons, why, 1) }
+        .None => {}
+    }
+    for (why, count) in missions.gaps { notes.count(.MapIcons, why, count) }
+}
+
 /// The regions in view, in the order of the first province of each that the camera sees.
 priv fn AirWindows.find_seen(mut windows: AirWindows, now: Picture, still: map.counters.base.Counters) {
     windows.places.follow(now, still)
     for at in 0..windows.places.areas.len() {
         let own = windows.places.areas[at]
-        let .Some(first) = windows.places.first_seen(own, now, still) else { continue }
+        let .Some(first) = windows.places.first_seen(own, now) else { continue }
         let .Some(projected) = now.project(own.place) else { continue }
         windows.seen.push(SeenArea { first, area: own.area, place: own.place, screen: projected.position })
     }
@@ -284,7 +287,7 @@ priv fn AirWindows.draw(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>
         .Ok(_) => if now.wants_hits { windows.put_hits(own, holder, spots, key, now, missions, mut canvas) }
         .Err(lacking) => map.gui.sprites.count_lacking(mut canvas.notes.held[tally_at(.MapIcons)], map.gui.files.AIR_MISSION_WINDOW, now.world.basis().interface, lacking)
     }
-    if missions is .Some(all) && !all.all_supply { canvas.notes.count(.MapIcons, "${map.gui.files.AIR_MISSION_WINDOW} regional Air supply withheld: ${if all.supply_unrecorded { SUPPLY_UNRECORDED } else { SUPPLY_REFUSAL }}", 1) }
+    if missions is .Some(all) && !all.all_supply { canvas.notes.count_parts(.MapIcons, map.gui.files.AIR_MISSION_WINDOW, " regional Air supply withheld: ", if all.supply_unrecorded { SUPPLY_UNRECORDED } else { SUPPLY_REFUSAL }) }
 }
 
 /// Finds the places of the missions in the list. They stay until the window around them is laid out anew or lists others.

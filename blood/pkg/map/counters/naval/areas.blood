@@ -22,7 +22,7 @@ fn AreaPlaces.follow(mut places: AreaPlaces, now: Picture, still: map.counters.b
         provinces.clear()
         let bounds: Option<[f32; 4]> = .None
         for province in still.region_provinces(area) {
-            let .Some(own) = still.bounds_of(province) else { continue }
+            let .Some(own) = now.world.basis().box_of(province) else { continue }
             provinces.push(province)
             bounds = .Some(if bounds is .Some(all) { [all[0].min(own[0]), all[1].min(own[1]), all[2].max(own[2]), all[3].max(own[3])] } else { own })
         }
@@ -40,8 +40,8 @@ fn AreaPlaces.find(places: AreaPlaces, area: u32) -> Option<AreaPlace> {
 }
 
 /// The first province of a region that the camera sees, by number. The box around all of them answers for most regions.
-fn AreaPlaces.first_seen(places: AreaPlaces, own: AreaPlace, now: Picture, still: map.counters.base.Counters) -> Option<u32> {
+fn AreaPlaces.first_seen(places: AreaPlaces, own: AreaPlace, now: Picture) -> Option<u32> {
     if !now.admission.admits(own.bounds) { return .None }
-    for at in own.provinces.from.to_u64()..own.provinces.to.to_u64() { if now.admits(still, places.provinces[at]) { return .Some(places.provinces[at]) } }
+    for at in own.provinces.from.to_u64()..own.provinces.to.to_u64() { if now.admits(places.provinces[at]) { return .Some(places.provinces[at]) } }
     .None
 }
