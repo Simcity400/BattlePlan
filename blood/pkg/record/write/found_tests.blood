@@ -365,6 +365,118 @@ test "nothing that a recorder wrote can be lost without being noticed" {
     }
 }
 
+/// How many logs of what the recorder read a run has once what format 1 can't name was added to it.
+priv fn reads_after_naming(path: str) -> u64 needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let writer = Writer.create(std.sys.Fs.open("$path.named", .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    for form in container.root.forms { let _ = writer.form(form) }
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    let laid = directory.clone()
+    let laying = Laying.over(container, Begun { length: container.length, from: record.file.HEADER_BYTES }, Manner { ends: true, groups: .ByReader, budget: 0 })
+    let reads = record.write.hours.reads_table(mut writer)
+    laying.name_the_rest(container, mut laid, directory, reads, mut unpacker, Stop.new())?
+    laid.tables.filter({ table => table.table == reads.table }).len()
+}
+
+test "a run gets the log of what was read only when it has none" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_carried("with", record.write.hours.READS)?
+        write_carried("without", "")?
+        assert reads_after_naming("with")? == 1 && reads_after_naming("without")? == 1
+        // The sentence for what was not read comes behind the words that are there, once.
+        let once = words_with_reason([])
+        let reason = once[0].clone()
+        let (behind, between): (Vec<str>, Vec<str>) = (["a", "b", reason.clone()], ["a", reason, "b"])
+        assert once.len() == 1 && words_with_reason(once) == once && words_with_reason(between) == between && words_with_reason(["a", "b"]) == behind
+    }
+}
+
+/// A run with a table of the kind `FoundTable`, which its directory names so many times.
+priv fn write_named_often(path: str, times: u64) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    let form = writer.form(found_table("finding.one", false, 1)?.form())
+    let table = made_table(0, false)
+    table.table = .Form(form)
+    let _ = writer.declare(0, table)?
+    for _ in 1..times {
+        let again = writer.runs[0].directory.tables[1].clone()
+        writer.runs[0].directory.tables.push(again)
+    }
+    write_hours(mut writer, 1_000, 1_100)?
+    writer.finish_run(0, [])?
+}
+
+test "a recording that names a table twice is not taken for the same" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 1_100, true)?
+        write_named_often("once", 1)?
+        write_named_often("twice", 2)?
+        assert differs_from_first("once")? == "" && differs_from_first("twice")? == "the tightened recording differs in table finding.one of run 0"
+    }
+}
+
+test "a table that is damaged in the recording may come out as another one, and no other may" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let (other, right) = (found_table("finding.one", false, 1)?, found_table("finding.one", false, 1)?)
+        other.columns[0].put_number(2, 5)
+        add_and_commit("a", [other, found_table("finding.two", true, 1)?])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [right.clone()], [], [], SHARES, Stop.new())?
+        assert differs_from_first("b")? == "the tightened recording differs in table finding.one of run 0"
+        // A byte of one of its sections turns.
+        let extents: Vec<record.file.Extent> = []
+        for table in container.run_directory(container.runs[0], mut unpacker)?.tables { if finding_name(container.root.forms, table.table) == .Some("finding.one") { table_extents(table, mut extents) } }
+        let bytes = std.sys.Fs.read("a")?
+        let place = extents[extents.len() - 1].offset
+        bytes[place] = bytes[place] ^ 1
+        std.sys.Fs.write("a", bytes)?
+        let damaged = record.file.Container.open("a", .Today)?
+        defer damaged.close()
+        let treated = treat(damaged, std.sys.Fs.open("c", .ReadWriteCreate)?, [right], [], [], SHARES, Stop.new())?
+        assert treated.left_out == 0 && differs_from_first("c")? == "" && told("c")? == "finding.one 1: 3 rows, 0 193 finding.one 2; finding.two 1: 3 rows, 1050 193 finding.two 2; "
+    }
+}
+
+test "a recording that another version laid out is weighed as it was before" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let first = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        {
+            let laid = record.file.Container.open("b", .Today)?
+            defer laid.close()
+            let unpacker = laid.unpacker()
+            defer unpacker.close()
+            let mark = mark_of(laid, mut unpacker) ?? { fail NotWritten.Misused { why: "there is no mark" } }
+            let writer = Writer.resume(std.sys.Fs.open("b", .ReadWrite)?, laid, LIVE_RULES)?
+            defer writer.close()
+            mark.version += 1
+            writer.put_named(LAYOUT_NAME, mark.encode())?
+            writer.mark_tight(mark.origin)?
+            writer.commit()?
+        }
+        let later = record.file.Container.open("b", .Today)?
+        defer later.close()
+        let unpacker = later.unpacker()
+        defer unpacker.close()
+        assert laid_out_by(later, mut unpacker) == .Some(record.layout.VERSION.to_u64() + 1) && left_out(later, mut unpacker).is_empty()
+        let again = treat(later, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
+        assert again.plain == first.plain && again.is_laid_out && same_after("a", "c")?
+    }
+}
+
 test "a recording that was written on and then only packed is not laid out" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_first("a", 5_000, true)?
