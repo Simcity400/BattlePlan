@@ -1,0 +1,35 @@
+/// Ids as plain numbers, for whoever keeps them where no value of Blood can lie: the C interface. One that is made of zeroes
+/// names nothing, and is refused like any other bad one.
+namespace bgpu_core
+
+@derive(Copy, Eq) pub struct RawId { pub index: u32 = 0, pub epoch: u32 = 0, pub device: u32 = 0 }
+
+priv fn Ref.raw(r: Ref) -> RawId { RawId { index: r.index, epoch: r.epoch, device: r.device } }
+priv fn RawId.at(r: RawId) -> Ref { Ref { index: r.index, epoch: r.epoch, device: r.device } }
+
+pub fn BufferId.raw(id: BufferId) -> RawId { id.at.raw() }
+pub fn BufferId.from_raw(raw: RawId) -> BufferId { BufferId { at: raw.at() } }
+pub fn TextureId.raw(id: TextureId) -> RawId { id.at.raw() }
+pub fn TextureId.from_raw(raw: RawId) -> TextureId { TextureId { at: raw.at() } }
+pub fn TextureViewId.raw(id: TextureViewId) -> RawId { id.at.raw() }
+pub fn TextureViewId.from_raw(raw: RawId) -> TextureViewId { TextureViewId { at: raw.at() } }
+pub fn SamplerId.raw(id: SamplerId) -> RawId { id.at.raw() }
+pub fn SamplerId.from_raw(raw: RawId) -> SamplerId { SamplerId { at: raw.at() } }
+pub fn QuerySetId.raw(id: QuerySetId) -> RawId { id.at.raw() }
+pub fn QuerySetId.from_raw(raw: RawId) -> QuerySetId { QuerySetId { at: raw.at() } }
+pub fn ShaderModuleId.raw(id: ShaderModuleId) -> RawId { id.at.raw() }
+pub fn ShaderModuleId.from_raw(raw: RawId) -> ShaderModuleId { ShaderModuleId { at: raw.at() } }
+pub fn BindGroupLayoutId.raw(id: BindGroupLayoutId) -> RawId { id.at.raw() }
+pub fn BindGroupLayoutId.from_raw(raw: RawId) -> BindGroupLayoutId { BindGroupLayoutId { at: raw.at() } }
+pub fn PipelineLayoutId.raw(id: PipelineLayoutId) -> RawId { id.at.raw() }
+pub fn PipelineLayoutId.from_raw(raw: RawId) -> PipelineLayoutId { PipelineLayoutId { at: raw.at() } }
+pub fn BindGroupId.raw(id: BindGroupId) -> RawId { id.at.raw() }
+pub fn BindGroupId.from_raw(raw: RawId) -> BindGroupId { BindGroupId { at: raw.at() } }
+pub fn ComputePipelineId.raw(id: ComputePipelineId) -> RawId { id.at.raw() }
+pub fn ComputePipelineId.from_raw(raw: RawId) -> ComputePipelineId { ComputePipelineId { at: raw.at() } }
+pub fn RenderPipelineId.raw(id: RenderPipelineId) -> RawId { id.at.raw() }
+pub fn RenderPipelineId.from_raw(raw: RawId) -> RenderPipelineId { RenderPipelineId { at: raw.at() } }
+pub fn PipelineCacheId.raw(id: PipelineCacheId) -> RawId { id.at.raw() }
+pub fn PipelineCacheId.from_raw(raw: RawId) -> PipelineCacheId { PipelineCacheId { at: raw.at() } }
+pub fn CommandBufferId.raw(id: CommandBufferId) -> RawId { id.at.raw() }
+pub fn CommandBufferId.from_raw(raw: RawId) -> CommandBufferId { CommandBufferId { at: raw.at() } }

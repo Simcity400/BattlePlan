@@ -1,0 +1,12 @@
+/// The trains layer. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Trains {}
+
+pub fn Trains.nothing() -> Trains { Trains {} }
+
+pub fn Trains.build(mut out: Trains, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the report of the map says about it.
+pub fn Trains.notes(made: Trains, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

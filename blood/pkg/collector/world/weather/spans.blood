@@ -1,0 +1,52 @@
+/// Lists of different lengths for the places of a table, one behind the other in one piece of memory (Rust: `weather/entries.rs`). A place may have none, because it couldn't be read.
+namespace collector.world.weather
+
+struct Spans<T> {
+    priv places: Vec<(u32, u32)>
+    priv items: Vec<T>
+    /// How many of the items belong to a place. The others were replaced.
+    priv used: u64
+}
+/// In place of where a list begins.
+priv const NOTHING: u32 = 0xffff_ffff
+
+fn Spans.new<T>() -> Spans<T> { Spans { places: [], items: [], used: 0 } }
+/// So many places with nothing.
+fn Spans.of<T>(count: u64) -> Spans<T> { Spans { places: Vec.filled(count, (NOTHING, 0u32)), items: [], used: 0 } }
+fn Spans.len<T>(spans: Spans<T>) -> u64 { spans.places.len() }
+fn Spans.has<T>(spans: Spans<T>, place: u64) -> bool { spans.places[place].0 != NOTHING }
+/// Empty also where there is nothing.
+fn Spans.at<T>(spans: Spans<T>, place: u64) -> [T] from { spans } {
+    let (start, length) = spans.places[place]
+    if start == NOTHING { spans.items[..0] } else { spans.items[start.to_u64()..start.to_u64() + length.to_u64()] }
+}
+/// Puts a list in a place, or nothing. Answers whether something else stood there.
+fn Spans.set<T: std.Eq + std.Clone>(mut spans: Spans<T>, place: u64, list: Option<[T]>) -> bool {
+    let .Some(items) = list else {
+        if !spans.has(place) { return false }
+        spans.used -= spans.places[place].1.to_u64()
+        spans.places[place] = (NOTHING, 0)
+        return true
+    }
+    if spans.has(place) {
+        if spans.at(place) == items { return false }
+        spans.used -= spans.places[place].1.to_u64()
+    }
+    spans.tidy(items.len())
+    spans.places[place] = (spans.items.len().to_u32(), items.len().to_u32())
+    for item in items { spans.items.push(item.clone()) }
+    spans.used += items.len()
+    true
+}
+/// Throws out what was replaced, once it is more than what is used.
+priv fn Spans.tidy<T: std.Clone>(mut spans: Spans<T>, more: u64) {
+    if spans.items.len() <= 1024 + 2 * (spans.used + more) { return }
+    let items: Vec<T> = Vec.with_capacity(spans.used + more)
+    for place in 0..spans.places.len() {
+        let (start, length) = spans.places[place]
+        if start == NOTHING { continue }
+        spans.places[place] = (items.len().to_u32(), length)
+        for i in start.to_u64()..start.to_u64() + length.to_u64() { items.push(spans.items[i].clone()) }
+    }
+    spans.items = move items
+}

@@ -37,3 +37,34 @@ test "a window counts by whole steps" {
     assert history.at(47) is .None
 }
 test "a change costs sixteen bytes" { assert std.mem.size_of<Packed>() == 16 }
+
+/// What a line changes at, up to an hour.
+priv fn recorded_until(hour: i32) -> Series fails { Error } {
+    let series = Series.new(100, hour)?
+    for line in 0u64..3 {
+        let _ = series.add_line(value.RowKey.of("L$line"))?
+        for at in 100..=hour { if (at * 7 + line.to_i32() * 3) % 11 == 0 { series.record(line, at, .Known(value.number.Fixed.integer((at * 31 % 97).to_i64())))? } }
+    }
+    series.finish()
+    series
+}
+priv fn is_same_history(a: History, b: History, covered: u64) -> bool {
+    if a.len() != b.len() || a.filled() != b.filled() { return false }
+    for from in [0u64, 3, 16, 60] { for until in [17u64, 64, 200, 300] { if a.range(from, until) != b.range(from, until) { return false } } }
+    for at in 0..covered { if a.at(at) != b.at(at) { return false } }
+    true
+}
+test "a series that goes on hour by hour is the one that is made at the last hour" {
+    let series = recorded_until(100)?
+    for hour in 101i32..400 {
+        series.go_on(hour)?
+        for line in 0u64..3 { if (hour * 7 + line.to_i32() * 3) % 11 == 0 { series.record(line, hour, .Known(value.number.Fixed.integer((hour * 31 % 97).to_i64())))? } }
+        series.finish()
+        if hour % 37 != 0 && hour != 399 { continue }
+        let whole = recorded_until(hour)?
+        assert series.hour() == whole.hour() && series.covered() == whole.covered()
+        for line in 0u64..3 { assert is_same_history(series.lines()[line].history, whole.lines()[line].history, whole.covered()) }
+    }
+    let back = try series.go_on(300)
+    assert back is .Err(error) && "$error" == "hour 300 is before the hour the series has reached"
+}

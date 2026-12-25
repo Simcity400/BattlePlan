@@ -43,3 +43,47 @@ test "at least that much" {
     }
 }
 test "whole percentages add up" { assert whole_percents([1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0]) == .Some([34, 33, 33]) }
+
+/// A drawn number of one to nineteen digits.
+priv fn drawn_units(mut seed: u64) -> i64 {
+    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    let (digits, state) = ((seed >> 59) % 19 + 1, seed)
+    let out: u64 = 0
+    for _ in 0..digits {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Zeros at the end and in the middle are what goes wrong.
+        out = out * 10 + (if (state >> 40) % 3 == 0 { 0 } else { (state >> 33) % 10 })
+    }
+    if (seed >> 40) % 3 == 0 { -(out.to_i64()) } else { out.to_i64() }
+}
+test "a figure written in one go is the one that is put together from its digits" {
+    let seed: u64 = 77
+    let quick: u64 = 0
+    for _ in 0..40_000 {
+        let units = drawn_units(mut seed)
+        let d = Decimal { negative: units < 0, size: .Some(units.unsigned_abs()), scale: ((seed >> 35) % 24).to_i32() - 3 }
+        let places = (seed >> 30) % 7
+        let style = Style { places, signed: (seed >> 20) % 2 == 0, percent: (seed >> 21) % 4 == 0, tier: if (seed >> 22) % 4 == 0 { "K" } else { "" }, unit: if (seed >> 24) % 4 == 0 { .Some("t") } else { .None } }
+        for full in [false, true] {
+            if quick_text(d, places, style, full) is .Some(text) {
+                quick += 1
+                assert text == render(cut(d, places), style, full)
+            }
+        }
+    }
+    assert quick > 70_000
+}
+test "what a cell shows whole is the exact text as well" {
+    let seed: u64 = 99
+    let whole: u64 = 0
+    for _ in 0..20_000 {
+        let units = drawn_units(mut seed)
+        let x = value.number.Fixed.from_i64(units, ((seed >> 35) % 5).to_u8()) ?? value.number.Fixed.ZERO
+        for format in [Format.Integer, Format.Decimal1, Format.Amount, Format.Width, Format.Number(NumberFormat { decimals: 2, signed: true, unit: .Some("km") })] {
+            if x.is_zero() || !is_drawn_whole(x, format) { continue }
+            whole += 1
+            assert format_shown(x, format)? == format_exact(x, format)?
+        }
+    }
+    assert whole > 10_000
+}

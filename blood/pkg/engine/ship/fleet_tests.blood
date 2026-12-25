@@ -306,7 +306,7 @@ test "counters: a fleet whose colour or regions cannot be read refuses them in i
 
 test "counters: supply and name are had without each other, and neither changes the rest" {
     let made = with_orders()
-    made.put_text(GROUP + TASK_NAME.offset, "Navy")
+    made.put_text(GROUP + TaskForce.CACHED_NAME.offset, "Navy")
     made.put_i64(GROUP + engine.army.UnitSupplyInputs.ASKED.offset, 200_000)
     made.put_i64(GROUP + engine.army.UnitSupplyInputs.RECEIVED.offset, 31_000)
     made.put_i32(GROUP + engine.army.UnitSupplyInputs.SHIP_COUNT.offset, 2)
@@ -321,7 +321,7 @@ test "counters: supply and name are had without each other, and neither changes 
     }
     let whole = FleetCounters {}
     assert counters_of(made, mut whole).task_forces == .Rows(1)
-    made.put_u64(GROUP + TASK_NAME.offset + 24, 1)
+    made.put_u64(GROUP + TaskForce.CACHED_NAME.offset + 24, 1)
     let nameless = FleetCounters {}
     assert counters_of(made, mut nameless).task_forces == .Rows(1)
     let one = whole.task_forces[0].clone()

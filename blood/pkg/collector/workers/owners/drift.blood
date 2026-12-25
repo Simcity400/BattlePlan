@@ -1,0 +1,69 @@
+namespace collector.workers.owners
+
+/// Rows of which one or two fields run on by themselves, while the hooks vouch for all the others: the progress of the technologies that are being
+/// researched, the days banked in a research slot. Nobody tells of these fields, so they are read at every hour, eight bytes each, and nothing
+/// else of the row is.
+///
+///     drift.hold(owner, identity, places, rows)          // when the owner was read: only his rows that run on
+///     if drift.read(owner, identity) { mut row, _place, number => row.progress_raw = number }? {
+///         keys.tell(moment, [Range.one(key(row)) for row in drift.rows(owner)], ..)     // his other rows are as they were
+///     }
+///
+/// `identity` are the addresses that the places hang on (the country, his status, the head of a list). For another identity, and for an owner
+/// that nobody held, the answer is no: read him whole. Rust's `drift.rs` keeps all rows of all countries, packed with zstd, because its tables are told by
+/// owner; `collector.projection.Keys` takes single rows, so only those that run on are kept here.
+pub struct Drift<R> {
+    priv owners: OwnerSet
+    priv held: Vec<Drifting<R>>
+    /// The rows of an owner that nobody held.
+    priv none: Vec<R>
+}
+/// `held` stands in the order of `owners`.
+priv struct Drifting<R> { identity: Vec<u64>, places: Vec<u64>, rows: Vec<R> }
+
+pub fn Drift.new<R>() -> Drift<R> { Drift { owners: OwnerSet.new(), held: [], none: [] } }
+pub fn Drift.forget<R>(mut drift: Drift<R>) {
+    drift.owners.owners.clear()
+    drift.held.clear()
+}
+priv fn Drift.place<R>(drift: Drift<R>, owner: u32) -> Option<u64> { (try drift.owners.owners.binary_search(owner)).ok() }
+pub fn Drift.drop<R>(mut drift: Drift<R>, owner: u32) {
+    let .Some(at) = drift.place(owner) else { return }
+    let _ = try drift.owners.owners.remove(at)
+    let _ = try drift.held.remove(at)
+}
+pub fn Drift.holds<R>(drift: Drift<R>, owner: u32) -> bool { drift.place(owner).is_some() }
+/// Whether an owner is held who has a row that runs on.
+pub fn Drift.has<R>(drift: Drift<R>, owner: u32) -> bool { if drift.place(owner) is .Some(at) { !drift.held[at].rows.is_empty() } else { false } }
+/// Drops all owners but those that are there.
+pub fn Drift.keep_only<R>(mut drift: Drift<R>, selection: Selection) { for owner in drift.owners.owners.clone() { if !selection.is_there(owner) { drift.drop(owner) } } }
+
+/// `places` are the addresses of the fields, as many for each row as for any other. 0 is a field that a row hasn't got.
+pub fn Drift.hold<R>(mut drift: Drift<R>, owner: u32, identity: [u64], places: [u64], move rows: Vec<R>) {
+    assert if rows.is_empty() { places.len() == 0 } else { places.len() % rows.len() == 0 }
+    drift.drop(owner)
+    let _ = drift.owners.add(owner)
+    let at = drift.place(owner) ?? 0
+    let held = Drifting { identity: identity.to_vec(), places: places.to_vec(), rows: move rows }
+    // The place is at most the length, where alone an insert fails.
+    let _ = try drift.held.insert(at, move held)
+}
+
+/// Whether the rows of an owner stand but for the fields that run on, and these are then as they are now: `rows` has them. `change` puts one number into
+/// a row: the row, which of its places it is, and what stands there. After a refusal he has to be read whole.
+pub fn Drift.read<R>(mut drift: Drift<R>, owner: u32, identity: [u64], change: (mut R, u64, i64) -> ()) -> bool needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(at) = drift.place(owner) else { return false }
+    if drift.held[at].identity.view_of() != identity { return false }
+    let width = if drift.held[at].rows.is_empty() { 1 } else { drift.held[at].places.len() / drift.held[at].rows.len() }
+    for i in 0..drift.held[at].places.len() {
+        let place = drift.held[at].places[i]
+        if place == 0 { continue }
+        let .Some(number) = engine.memory.read<i64>(place) else {
+            drift.drop(owner)
+            fail engine.memory.Refused { why: "a field that runs on is unreadable" }
+        }
+        change(mut drift.held[at].rows[i / width], i % width, number)
+    }
+    true
+}
+pub fn Drift.rows<R>(drift: Drift<R>, owner: u32) -> [R] from { drift } { if drift.place(owner) is .Some(at) { drift.held[at].rows.view_of() } else { drift.none.view_of() } }

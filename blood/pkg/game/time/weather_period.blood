@@ -6,7 +6,7 @@ pub const HOURS_PER_YEAR: i32 = 8_760
 pub const PERIOD_DEFAULT_DATE: i32 = 43_808_760
 pub const PERIOD_DEFAULT_TEMPERATURE: [i64; 2] = [-1_000_000, 3_500_000]
 
-@derive(Copy, Eq, std.Json)
+@derive(Copy, Eq, std.Json, bind.Pack)
 pub struct Period { pub start: i32, pub end: i32, pub minimum: i64, pub maximum: i64 }
 
 pub fn normalize_to_year_one(date: i32) -> i32 {

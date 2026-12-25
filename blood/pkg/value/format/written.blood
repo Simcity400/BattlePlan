@@ -52,7 +52,21 @@ pub fn format_value(recorded: value.Value<value.number.Fixed>, format: Format, o
 priv fn written(x: value.number.Fixed, format: Format, compact: bool) -> Formatted fails { Error } {
     let shown = format_shown(x, format)?
     let short: Option<str> = if compact { compact_text(x, format) } else { .None }
-    figure(.Figure, short ?? shown.clone(), shown, format_exact(x, format)?)
+    // Most figures are drawn with every digit they have, and then both are the same text.
+    let exact = if is_drawn_whole(x, format) { shown.clone() } else { format_exact(x, format)? }
+    figure(.Figure, short ?? shown.clone(), shown, exact)
+}
+/// Whether nothing is cut off what a cell shows of a figure.
+priv fn is_drawn_whole(x: value.number.Fixed, format: Format) -> bool {
+    let wanted: u8 = match format {
+        .Integer => 0
+        .Decimal1 | .Width => 1
+        .Amount => MAX_DISPLAY_DECIMALS
+        .Number(number) => if number.percent is .Fraction { return false } else { number.decimals }
+        _ => return false
+    }
+    let decimal = digits_of(x)
+    own_places(decimal) <= shown_places(decimal, wanted)
 }
 pub fn format_share_value(recorded: value.Value<value.number.Ratio>, options: Options) -> Formatted needs { value.missing.Met } fails { Error } {
     match recorded {

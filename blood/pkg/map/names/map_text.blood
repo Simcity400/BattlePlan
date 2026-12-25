@@ -1,0 +1,9 @@
+/// The map_text layer. Unit M8 writes it.
+namespace map.names
+
+/// What it makes of an hour.
+pub struct MapText {}
+
+pub fn MapText.nothing() -> MapText { MapText {} }
+
+pub fn MapText.build(mut out: MapText, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

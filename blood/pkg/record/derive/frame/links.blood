@@ -16,7 +16,10 @@ const LINKS_NEEDS: Vec<Wanted> = gathered([Links.READS])
 /// When a number comes twice, the later slot counts.
 pub fn Links.of(pairs: [(u32, u32)]) -> Links {
     let sorted = pairs.to_vec()
-    sorted.sort_by { a, b => a.0.cmp(b.0) }
+    // A recording's rows rise already.
+    let rising = true
+    for at in 1..std.num.max(sorted.len(), 1) { if sorted[at - 1].0 > sorted[at].0 { rising = false } }
+    if !rising { sorted.sort_by { a, b => a.0.cmp(b.0) } }
     let links = Links { raws: Vec.with_capacity(sorted.len()), slots: Vec.with_capacity(sorted.len()) }
     for pair in sorted {
         let count = links.raws.len()
@@ -35,8 +38,9 @@ pub fn Links.of_rows(rows: [record.tables.domains.world.CountryLinkRow]) -> Link
 }
 pub fn Links.read(frame: Frame) -> Links fails { record.Invalid } {
     frame.check_reads(LINKS_NEEDS)?
-    let rows: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
-    Links.of_rows(rows)
+    let slots = frame.column(.CountryLinks, "canonical_slot")?
+    let pairs = [(slots.keys()[place].low.to_u32(), slots.number(place).to_u32()) for place in 0..slots.len()]
+    Links.of(pairs)
 }
 
 pub fn Links.slot(links: Links, raw: u32) -> Option<u32> {

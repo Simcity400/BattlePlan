@@ -1,0 +1,158 @@
+/// Whether a commander shows at all: the role in his character's template may ask for something.
+namespace script.triggers
+
+/// When a commander shows.
+pub enum LeaderVisibility {
+    Decided(Eval)
+    /// His role asks for nothing.
+    Unconditioned
+    /// What his role asks for.
+    Conditioned(Vec<content.parser.Item>)
+}
+
+/// When the commander shows.
+pub fn Evaluator.leader_visibility(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow) -> LeaderVisibility {
+    if row.visibility_choice == 0 && row.template_visibility == 0 { return .Decided(.True) }
+    match (try e.role_of(given, row)) { .Ok(found) => found, .Err(why) => .Decided(e.unknown(why)) }
+}
+priv fn Evaluator.role_of(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow) -> LeaderVisibility fails { Failure } {
+    let .Some(character) = given.world.character(mut e.notes, row.character_id)? else { fail e.notes.refuse("unit leader ${row.id}'s character ${row.character_id} is not recorded") }
+    if character.template_present == 0 { fail e.notes.refuse("unit leader ${row.id} has a visibility input, but its character has no template") }
+    if character.template_generated != 0 { return e.recorded_role(given, row)? }
+    let roles = given.facts.roles.of(mut e.notes)?
+    let tag: Option<str> = if given.world.token(mut e.notes, character.template_tag)? is .Some(literal) { (try std.text.from_utf8_slice(literal)).ok() } else { .None }
+    let .Some(name) = tag else { fail e.notes.refuse("character template tag token ${character.template_tag} has no recorded text") }
+    let place = "$name at ${lossy(character.template_file)}:${character.template_line}"
+    let found: Option<u64> = .None
+    if character.template_line >= 0 {
+        for at in roles.by_place.get_cloned((character.template_file.clone(), character.template_line.to_u32())) ?? [] {
+            if !content.parser.same_word(roles.templates[at].tag, name) { continue }
+            if found is .Some(_) { fail e.notes.refuse("several content character templates are $place") }
+            found = .Some(at)
+        }
+    }
+    let .Some(at) = found else { fail e.notes.refuse("no content character template is $place") }
+    match roles.templates[at].role {
+        .Err(why) => fail e.notes.refuse(why.clone()).within("character template $place is refused")
+        .Ok(.Some(visible)) => if visible.is_empty() { .Unconditioned } else { .Conditioned(visible.clone()) }
+        .Ok(.None) => {
+            if row.visibility_choice == 0 { return .Decided(.True) }
+            fail e.notes.refuse("unit leader ${row.id} has its own role choice, but its character's template has no unit leader role")
+        }
+    }
+}
+/// The role of a character that a script made: the recording says where in the files it stands.
+priv fn Evaluator.recorded_role(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow) -> LeaderVisibility fails { Failure } {
+    let what = "unit leader ${row.id}'s character template was made by generate_character, and "
+    let state = match row.visible_state {
+        .Value(.Some(state)) => state
+        .Value(.None) => fail e.notes.refuse("${what}its role could not be read when it was recorded")
+        .NotRecorded => fail e.notes.refuse("${what}this recording predates the record of its role's visibility")
+    }
+    if state == record.tables.domains.intelligence.UnitLeaderRow.NO_ROLE { return .Decided(.True) }
+    if state == record.tables.domains.intelligence.UnitLeaderRow.EMPTY_VISIBLE { return .Unconditioned }
+    if state != record.tables.domains.intelligence.UnitLeaderRow.VISIBLE { fail e.notes.refuse("${what}its role's visibility state $state is not known") }
+    let .Value(.Some(origin)) = row.visible_origin else { fail e.notes.refuse("${what}its role's visible has no recorded source") }
+    let placed: Result<Vec<content.parser.Item>, str> = if given.facts.roles.why is .Some(why) { .Err(why.clone()) } else { given.world.placed.at(origin.file, origin.line) }
+    match move placed { .Ok(visible) => .Conditioned(visible), .Err(why) => fail e.notes.refuse("$what$why") }
+}
+/// The files in which characters were made while the game ran, with the roles that open in them, or why they can't be read.
+pub struct RoleFiles { priv files: Map<Vec<u8>, Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str>> }
+fn RoleFiles.nothing() -> RoleFiles { RoleFiles { files: Map.new() } }
+/// Reads these files, by the paths that were recorded. One that can't be read says why when a role in it is asked for.
+pub fn RoleFiles.read(layers: content.layers.Layers, files: [Vec<u8>]) -> RoleFiles needs { content.Reading } {
+    let own = RoleFiles.nothing()
+    for file in files {
+        let roles = roles_in(layers, file)
+        own.files.insert(file.clone(), roles)
+    }
+    own
+}
+pub fn RoleFiles.add(mut own: RoleFiles, move more: RoleFiles) { more.files.for_each { file, roles => own.files.insert(file.clone(), roles.clone()) } }
+
+/// Takes in what was read of the files in which the hour's commanders got their roles while the game ran, and says which are still missing: a
+/// role whose file was not read is refused. Call it with every new world before anybody asks it. The world after this one keeps what it knows.
+pub fn World.learn(mut world: World, read: RoleFiles) -> Vec<Vec<u8>> {
+    if world.learned { return [] }
+    let wanted: Vec<Vec<u8>> = []
+    for row in world.rows.unit_leaders { if row.visible_origin is .Value(.Some(origin)) && !world.placed.files.contains(origin.file) && !wanted.contains(origin.file) { wanted.push(origin.file.clone()) } }
+    let missing: Vec<Vec<u8>> = []
+    for file in move wanted { if read.files.get_cloned(file) is .Some(roles) { world.placed.files.insert(file, roles) } else { missing.push(file) } }
+    world.learned = missing.is_empty()
+    missing
+}
+priv fn roles_in(layers: content.layers.Layers, file: Vec<u8>) -> Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str> needs { content.Reading } {
+    let name = lossy(file)
+    match (try layers.read(file)) {
+        .Err(failure) => .Err("$name cannot be read: ${failure.why}")
+        .Ok(bytes) => {
+            match (try content.names.characters.parse_leader_visibility_templates(bytes)) { .Ok(roles) => .Ok(roles.clone()), .Err(failure) => .Err("$name cannot be parsed: ${failure.why}") }
+        }
+    }
+}
+/// What the role asks for that opens at this line of the file.
+priv fn RoleFiles.at(placed: RoleFiles, file: [u8], line: u32) -> Result<Vec<content.parser.Item>, str> {
+    let name = lossy(file)
+    let .Some(read) = placed.files.get_view(file.to_vec()) else { return .Err("the recorded mod stack's content is not open") }
+    match read {
+        .Err(why) => .Err(why.clone())
+        .Ok(templates) => {
+            let found: Option<u64> = .None
+            for at in 0..templates.len() {
+                if templates[at].line != line { continue }
+                if found is .Some(_) { return .Err("several unit leader roles' visible open at $name:$line") }
+                found = .Some(at)
+            }
+            let .Some(at) = found else { return .Err("no unit leader role's visible opens at $name:$line") }
+            match templates[at].triggers { .Ok(items) => .Ok(items.clone()), .Err(why) => .Err("the unit leader role at $name:$line is refused: $why") }
+        }
+    }
+}
+
+/// Whether the commander shows.
+pub fn Evaluator.leader_visible(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow) -> Eval {
+    let visibility = e.leader_visibility(given, row)
+    e.decide_leader_visibility(given, row, visibility, false)
+}
+/// `roster`: he is asked in the roster of his country, where some triggers mean him and some the country.
+pub fn Evaluator.decide_leader_visibility(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow, visibility: LeaderVisibility, roster: bool) -> Eval {
+    let visible: [content.parser.Item] = match visibility { .Decided(value) => return value.clone(), .Unconditioned => [], .Conditioned(items) => items }
+    let .Some(slot) = given.world.slot(mut e.notes, row.owner) else {
+        let why = given.world.unlinked(mut e.notes, "unit leaders")
+        return e.unknown(why)
+    }
+    if e.enter_name(std.bytes.of_str("unit leader ${row.id}'s role")) is .Some(why) { return e.refused(why) }
+    let scope: Scope = if roster { .CountryLeader { country: slot, leader: (row.id.to_u64() << 32) | row.reference_type.to_u64() } } else { .Country(slot) }
+    let value = e.evaluate(given, visible, Scopes.of(scope))
+    e.leave_name()
+    value
+}
+/// `is_leader_visible`
+fn Evaluator.is_leader_visible(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> Eval fails { Failure } {
+    match e.scoped_scope(given, given.bytes(place), scopes)? {
+        .None => .False
+        .Some(.Leader(reference)) => if given.world.unit_leader(mut e.notes, reference)? is .Some(row) { e.leader_visible(given, row) } else { .False }
+        .Some(other) => {
+            let who = e.describe(given, other)
+            fail e.notes.refuse("the operand names $who, and what the trigger reads from a scope that is no unit leader is not reproduced")
+        }
+    }
+}
+/// `has_any_captured_general`
+fn Evaluator.any_captured_general(mut e: Evaluator, given: Given, slot: u32) -> Eval fails { Failure } {
+    given.world.whole(mut e.notes, .UnitLeaders)?
+    let result: Eval = .False
+    for row in given.world.rows.unit_leaders {
+        if row.captured == 0 { continue }
+        if given.world.slot(mut e.notes, row.owner) is .Some(owner) {
+            if owner != slot { continue }
+            let visible = e.leader_visible(given, row)
+            result = e.either(result, visible)
+            if result == .True { return result }
+            continue
+        }
+        let unlinked = e.refused("unit leaders names a country that no recorded country link holds")
+        result = e.either(result, unlinked)
+    }
+    result
+}
