@@ -300,3 +300,16 @@ test "a card knows when the table of who rules the seas was read" {
         assert asked > 0
     }
 }
+
+test "a country without a link is refused, and nobody needs no link" {
+    let links = [record.tables.domains.world.CountryLinkRow { id: 7, canonical_slot: 3 }]
+    let frame = record.derive.Frame.empty(100)
+    assert linked_slot(frame, 0)? == 0
+    assert why_of(try linked_slot(frame, 7)) == .Some("the country links table is unavailable this hour (${record.derive.NOT_SELECTED}), so country 7 is unresolved")
+    frame.put(record.derive.Held.of_rows(links, .Complete, .None)?)
+    assert linked_slot(frame, 7)? == 3 && linked_slot(frame, 0)? == 0 && why_of(try linked_slot(frame, 8)) == .Some("country 8 has no country links row")
+    let cut = record.derive.Frame.empty(100)
+    cut.put(record.derive.Held.of_rows(links, .Truncated { missing: 2 }, .None)?)
+    assert linked_slot(cut, 7)? == 3 && linked_slot(cut, 0)? == 0
+    assert why_of(try linked_slot(cut, 8)) == .Some("the country links table is truncated this hour (2 rows not reached) and holds no row for country 8")
+}
