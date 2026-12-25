@@ -63,6 +63,35 @@ test "a card stands in the hours that it was read for, and another thing under t
     assert card.title.is_empty() && card.rect is .None && card.wanted.is_empty()
 }
 
+test "a card that was made for one country says nothing to another" {
+    let card = CardHeld {}
+    let who = CardFor { viewer: .Some(2), fog: true, style: map.cards.CardStyle { nato: false, diagnostics: false } }
+    card.look_as(who)
+    let at = record.file.RunHour { run: 1, hour: 100 }
+    let still = map.windows.land_combat.host.StillStamp { parts: 2, art: 5 }
+    card.asked = [CardAsked { ask: .LandBattle(7), at, ticket: 9, still }]
+    card.take(9, CardMade { tip: map.base.Tooltip { title: "Battle", ..map.base.Tooltip.default() }, held: record.hour.Held.EVER })
+    card.look_as(who)
+    assert card.made.len() == 1
+    card.look_as(CardFor { viewer: .Some(3), ..who })
+    assert card.made.is_empty()
+    card.follow(CardUnder { now: .Ask(.LandBattle(7)), rect: [1.0f32, 2.0f32, 3.0f32, 4.0f32] }, at, still)
+    assert !card.is_whole && card.title.is_empty() && card.wanted.len() == 1
+}
+
+test "a key is told as the game's files write it" {
+    let mods = window.input.Mods { ctrl: true }
+    let written = [("f", settings.keys.Key.Char('f')), ("space", .Char(' ')), ("f12", .F(12)), ("escape", .Escape), ("enter", .Enter)]
+    for own in written { assert chord_of(map.input.heard.KeyDown { key: own.1, mods, repeat: false }) == .Some(map.windows.controls.KeyChord { ctrl: true, shift: false, alt: false, key: own.0.clone() }) }
+    assert chord_of(map.input.heard.KeyDown { key: .PageUp, mods, repeat: false }) is .None
+}
+
+test "whoever walks keeps his keys for himself" {
+    let keys = settings.keys.Keymap.usual()
+    assert is_among(keys, WALKING, .Char('w')) && !is_among(keys, WALKING, .F(12)) && is_among(keys, FLYING, .Left) && !is_among(keys, FLYING_FREE, .Left)
+    assert keys_of_slots(keys).is_empty()
+}
+
 test "an hour that is not there says why" {
     assert why_no_hour(.Outside { first: 3, last: 9 }) == "The recording holds the hours 3 to 9." && why_no_hour(.Beyond { through: 5 }) == "The recording has come as far as hour 5."
 }

@@ -180,7 +180,7 @@ fn BattleWindow.step(mut own: BattleWindow, given: map.view.MapGiven, source: ma
     let why: Option<BattleWhy> = if own.refused is .Some(_) { .Some(.Said(HOUR_MISSING.clone())) } else if own.window.is_loading_art() || !own.has_picture { .Some(.Busy) } else { .None }
     let shown: Option<(i32, u64)> = if own.refused is .Some(own_refusal) { .Some((own_refusal.0, own.answered)) } else if own.shown is .Some(screen) && !own.window.is_loading_art() { .Some((screen.at.hour, own.answered)) } else { .None }
     BattleTurned {
-        shown, why, extent: own.extent, missing: if own.refused is .Some(own_refusal) { .Some(own_refusal.1.clone()) } else { .None }, closes, tip_waits: own.window.tip_waits(), next_turn: own.next_turn(asked)
+        shown, why, extent: own.extent, missing: if own.refused is .Some(own_refusal) { .Some(own_refusal.1.clone()) } else { .None }, closes, tip_waits: own.window.tip_waits(), next_turn: own.next_turn(given, asked)
     }
 }
 fn selection_of(combat: game.model.battle_link.CombatSelection) -> map.reads.combat.Selection { match combat { .Land(id) => .Land(id), .Naval(id) => .Naval(id), .NavalResult(id) => .NavalResult(id) } }
@@ -407,10 +407,15 @@ fn BattleWindow.paint_all(mut own: BattleWindow, basis: map.world.Basis, art: ma
     }
     own.painters[0].batch.done()
 }
-fn BattleWindow.next_turn(own: BattleWindow, asked: BattleAsked) -> Option<f32> {
+fn BattleWindow.next_turn(own: BattleWindow, given: map.view.MapGiven, asked: BattleAsked) -> Option<f32> {
     if !own.queue.is_empty() { return .Some(0.0f32) }
     let due: Option<f32> = if own.window.is_active() || own.window.is_loading_art() { .Some(BATTLE_FRAME) } else { .None }
-    let _ = asked
+    // The tooltip comes by itself, some time after the pointer has come to rest.
+    let defines = map.gui.sprites.TooltipDefines.read(given.world.basis().rules) catch { _ => return due }
+    if own.window.next_tip_change(defines, (asked.seconds.max(0.0) * 1000000000.0).to_u64()) is .Some(nanoseconds) {
+        let seconds = (nanoseconds.to_f64() / 1000000000.0).to_f32()
+        if due is .None || due is .Some(before) && seconds < before { due = .Some(seconds) }
+    }
     due
 }
 /// What the window could not show and why, for the report. Lent; others only when `is_kept` was not said.
@@ -447,14 +452,24 @@ pub fn BattleWindow.take(mut own: BattleWindow, move done: MapDone) needs { wgpu
     passes.drain_with { move one => one.release() }
     targets.drain_with { move one => one.release() }
     sprites.drain_with { move one => discard_sprites(move one) }
+    // The hours behind the last that came are still to be read: a gap or the end of a round has cut the job short.
+    let reached: Option<i32> = .None
+    let first: i32 = if own.asked is .Some(asked) { asked.1 } else { own.start }
     own.asked = .None
     for one in not_done { own.queue.push((own.start, .None, .Some(one.why.clone()))) }
     for one in move told {
         match move one {
-            .Battle(hours) => for hour in move hours { own.take_hour(move hour) }
+            .Battle(hours) => {
+                own.next = .Some(first)
+                for hour in move hours {
+                    reached = .Some(hour.hour)
+                    own.take_hour(move hour)
+                }
+            }
             _ => {}
         }
     }
+    if reached is .Some(hour) { own.next = .Some(hour + 1) }
 }
 fn BattleWindow.take_hour(mut own: BattleWindow, move made: BattleHour) {
     let BattleHour { hour, at, read, flags } = move made
@@ -483,6 +498,12 @@ fn read_battle(move reads: BattleReads, mut bench: MapBench, given: map.view.Map
         if !reads.live.is_empty() && !reads.live.any({ span => span.contains(hour) }) {
             out.push(BattleHour { hour, at: .None, read: .Err(NOT_COVERED.clone()), flags: [] })
             continue
+        }
+        // In a gap of the history the layers would only say that they know nothing.
+        let there = try map.hour.Moment.of(reads.line, hour)
+        if there is .Err(refused) {
+            out.push(BattleHour { hour, at: .None, read: .Err("This hour of the battle is not recorded: ${why_no_hour(refused)}"), flags: [] })
+            break
         }
         let went = try slot.turn(map.view.Source { on: files.source.on, held, line: reads.line }, hour, map.view.HourAsk { options: reads.options, camera, ground, world: given.world }, .Every)
         if went is .Err(refused) {

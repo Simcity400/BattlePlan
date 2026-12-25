@@ -14,6 +14,8 @@ struct PointerHeld {
     wanted: Vec<PointerAsk> = []
     asked: Vec<(PointerAsk, u64, i32)> = []
     made: Vec<(PointerTold, u64, i32)> = []
+    /// For whom it was worked out.
+    who: Option<CardFor> = .None
 }
 
 fn LiveMap.is_strategic(own: LiveMap) -> bool { own.choices.options.mode.is(.StrategicAir) || own.choices.options.mode.is(.StrategicNavy) }
@@ -22,7 +24,7 @@ fn LiveMap.recorded_slot(own: LiveMap) -> Option<u32> {
     if out.viewer.is_empty() { .None } else { out.viewer[0].recorded_slot }
 }
 
-/// Behind `pointed`: whether the pointer that is shown needs another answer.
+/// Behind the picture's hour: whether the pointer that is shown needs another answer.
 fn LiveMap.want_pointer(mut own: LiveMap, under: Pointed) {
     own.march.wanted.clear()
     own.march.is_wanted = false

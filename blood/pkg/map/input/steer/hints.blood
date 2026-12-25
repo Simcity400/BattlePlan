@@ -31,6 +31,9 @@ pub fn Hint.left(mut hint: Hint, seconds: f64) -> Option<f64> {
     .None
 }
 
+/// In how many seconds it goes. None: it is not there, or nobody has seen it yet.
+pub fn Hint.goes_in(hint: Hint, seconds: f64) -> Option<f64> { if hint.is_open && hint.until is .Some(until) { .Some((until - seconds).max(0.0)) } else { .None } }
+
 priv fn cap(text: str) -> map.view.HudKey { .Cap(text.clone()) }
 priv fn hint_row(move keys: Vec<map.view.HudKey>, label: str) -> map.view.HudRow { map.view.HudRow { keys, label: label.clone() } }
 

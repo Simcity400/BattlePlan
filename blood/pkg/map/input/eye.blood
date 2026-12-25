@@ -29,6 +29,9 @@ struct MapEye {
     hint: map.input.steer.Hint = map.input.steer.Hint {}
     /// The camera of the last picture.
     last: Vec<map.base.Camera> = []
+    /// Whether whoever walks or flies without a plane has moved in this picture, or a key or the pointer still moves him; and how high the ground or the water lies below a walker.
+    is_stepping: bool = false
+    below: f32 = 0.0f32
     /// Whether a place to begin was chosen for this picture.
     starts: bool = false
     /// Where the pointer is while a place is chosen, in pixels.
@@ -200,12 +203,19 @@ struct EyeBody { figure: f32, plane: map.input.steer.Plane, wheel: f32 }
 fn MapEye.look(mut eye: MapEye, basis: map.world.Basis, keymap: settings.keys.Keymap, steering: map.input.steer.Steering, hand: EyeHand, body: EyeBody) -> Option<map.base.Camera> needs { sys.maths.C } {
     let own = eye.camera()?
     let to = own
+    eye.is_stepping = false
     if eye.is_free() {
         let on = map.input.steer.Footing.of(own, basis.heights())
         if eye.mode == .Walk {
+            let before = first_walker(eye.walk.walker)
             to = eye.walk.step(steering, keymap, body.wheel, own, eye.pick.at() ?? own.center, body.figure, on)
+            let after = first_walker(eye.walk.walker)
+            eye.is_stepping = before != after || steering.has_moved()
+            if after is .Some(walker) { eye.below = on.floor(walker.feet[0], walker.feet[2]) }
         } else {
+            let before = first_walker(eye.flying.free)
             to = eye.flying.step(steering, keymap, map.input.steer.FlyingGiven { from_map: own, at: eye.pick.at(), on, plane: body.plane, wheel: body.wheel })
+            eye.is_stepping = before != first_walker(eye.flying.free) || steering.has_moved()
         }
     }
     let seen = eye.passage.step(to, hand.size, hand.seconds, eye.starts, eye.is_choosing())
@@ -213,6 +223,8 @@ fn MapEye.look(mut eye: MapEye, basis: map.world.Basis, keymap: settings.keys.Ke
     eye.last = [seen]
     .Some(seen)
 }
+
+fn first_walker(list: [map.input.steer.Walker]) -> Option<map.input.steer.Walker> { if list.is_empty() { .None } else { .Some(list[0]) } }
 
 /// The figure that is seen of whoever walks or flies.
 fn MapEye.person(eye: MapEye, infantry: Option<map.units.EntityId>, plane: Option<map.units.EntityId>, figure: f32) -> Option<map.view.PersonFigure> needs { sys.maths.C } {

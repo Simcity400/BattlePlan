@@ -216,17 +216,22 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
 
 /// `settle`: goes on until nothing is missing, with every job done here.
 fn LiveMap.settle_here(mut own: LiveMap, mut parts: map.world.Parts, files: MapFiles, now: MapNow, wants: MapWants, mut bench: MapBench, mut card: wgpu.Card, mut ring: wgpu.Ring) -> Vec<str> needs { MapTurning, MapWorking } fails { wgpu.CardFault } {
+    // Portraits that could not be put in once are not asked for again and again.
+    let is_broken = false
     loop {
         let _ = own.turn(files.map(parts), files.source, now, wants, mut card, mut ring)?
         own.lay_out(files.map(parts), files.source, card, mut ring)?
         let has_worked = own.has_to_teach()
         if has_worked { own.teach(mut parts, files.load.basis) }
-        if still_job(mut parts) is .Some(job) {
+        if !is_broken && still_job(mut parts) is .Some(job) {
             has_worked = true
             let done = job.run(mut bench, files.map(parts), files)
             let notes: Vec<str> = []
             done.arrive(mut parts, mut card, mut notes) catch {
-                content.Failure { why, .. } => own.note_fault(why)
+                content.Failure { why, .. } => {
+                    is_broken = true
+                    own.note_fault(why)
+                }
                 wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
             }
             for note in notes { own.note_fault(note) }
