@@ -258,6 +258,24 @@ test "only what is not the same is listed" {
     ]
     assert differences([one, one], catalogue).is_empty() && differences([two], catalogue).is_empty() && differences([], catalogue).is_empty()
 }
+test "cases by the names that the user reads" {
+    let roles: [Role; 6] = [.Carrier, .Capital, .Screen, .Submarine, .Support, .Convoy]
+    let standings: [Standing; 6] = [.Arriving, .Waiting, .Engaged, .Escaping, .Escaped, .Sunk]
+    let origins: [Origin; 14] = [.Research, .GrandDoctrine, .Subdoctrine, .Spirit, .AdmiralSkill, .AdmiralTrait, .Headquarters, .Medal, .Terrain, .Weather, .Mines, .Experience, .Pride, .Edited]
+    assert [role.plural() for role in roles] == ["Carriers", "Capital Ships", "Screens", "Submarines", "Support Ships", "Convoys"]
+    assert [standing.name() for standing in standings] == ["Arriving", "Closing In", "Fighting", "Escaping", "Escaped", "Sunk"]
+    assert [origin.name() for origin in origins] == [
+        "Research", "Grand Doctrine", "Doctrine", "National Spirit", "Admiral Skill", "Admiral Trait", "Naval Headquarters", "Medal", "Sea", "Weather", "Mines", "Crew Experience"
+        "Pride Of The Fleet", "Your Change"
+    ]
+    assert [cause.name() for cause in Cause.ALL] == ["Heavy Guns", "Light Guns", "Torpedoes", "Depth Charges", "Aircraft", "Earlier Damage"]
+    assert [goal.name() for goal in Goal.ALL] == ["Best Production Trade", "Highest Win Chance", "Fewest Losses", "Most Capital Ships Sunk", "Most Convoys Sunk", "Cheapest Fleet That Wins"]
+    assert [weather.name() for weather in Weather.ALL] == ["Clear", "Light Rain", "Heavy Rain", "Snow", "Blizzard", "Sandstorm"]
+    assert [mission.name() for mission in Mission.ALL] == ["Patrol", "Strike Force", "Convoy Raiding", "Convoy Escort", "No Mission"]
+    assert [risk.name() for risk in Boldness.ALL] == ["Do Not Engage", "Low", "Medium", "High", "Always Engage"]
+    assert [level.name() for level in RepairPriority.ALL] == ["Never", "Low", "Medium", "High"] && [cargo.name() for cargo in Cargo.ALL] == ["Trade Goods", "Troops", "A Naval Invasion"]
+    assert Recorded.usual().battles.is_empty() && Progress.usual().best.is_empty() && Free.usual().orders && !Free.usual().doctrine
+}
 test "a goal, the limits and the trade" {
     let score = Score { cost: 12000.0, lost: 2.0, enemy_lost: 3.5, win: 0.62, capitals_sunk: 1.25, convoys_sunk: 0.0 }
     assert [goal.figure(score) for goal in Goal.ALL] == ["1.75 : 1", "62%", "2 lost", "1.2 sunk", "0 sunk", "12,000"]
