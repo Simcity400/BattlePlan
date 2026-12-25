@@ -1,0 +1,205 @@
+/// Calls every public function of `campaign.navies` and writes JSON matching pull request #2060's `navy` and `battleplan-cli`.
+namespace parity_ns8
+
+struct Failed { why: str }
+
+const USAGE: str = "listed|recorded|side|time-list --recording FILE --game DIR --user DIR --cache DIR [--hour H] [--part K/N] [--only A,B] [--forces ID,ID] [--rounds N] [--out FILE]"
+
+struct Asked { words: Vec<str>, named: std.BTreeMap<str, str> }
+priv fn Asked.read(from: Vec<str>) -> Asked fails { Failed } {
+    let asked = Asked { words: [], named: std.BTreeMap.new() }
+    let at: u64 = 0
+    while at < from.len() {
+        if !from[at].starts_with("--") { asked.words.push(from[at].clone()) } else {
+            if at + 1 >= from.len() { fail Failed { why: "${from[at]} needs a value" } }
+            asked.named.insert(from[at][2..].clone(), from[at + 1].clone())
+            at += 1
+        }
+        at += 1
+    }
+    asked
+}
+priv fn Asked.get(asked: Asked, name: str) -> Option<str> { asked.named.get_cloned(name) }
+priv fn Asked.needs(asked: Asked, name: str) -> str fails { Failed } { asked.get(name) ?? fail Failed { why: "--$name is missing" } }
+priv fn whole(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail Failed { why: "$text is no number" } } }
+priv fn signed(text: str) -> i32 fails { Failed } { std.num.parse_i32(text) catch { _ => fail Failed { why: "$text is no hour" } } }
+priv fn save(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
+}
+priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } {
+    std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail Failed { why: "cannot write stdout" } }
+}
+
+@derive(game.json.Serde)
+struct BattleRecord { name: str, setup: naval.setup.Setup }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let result = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, sys.process.Native } { try run(std.os.args()) }
+    if result is .Err(Failed { why }) {
+        std.sys.Stdio.eprintln("parity_ns8: $why")
+        return 1
+    }
+    0
+}
+
+priv fn opened_campaign(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail Failed { why: why.text() } }
+}
+
+priv fn rules_of(tables: exe.tables.Tables) -> Result<Vec<exe.auxiliary.Rule>, content.Refused> {
+    match (try tables.auxiliary.get_view()) { .Ok(own) => try content.politics.power_balance.rules(own), .Err(withheld) => .Err(content.Refused { why: withheld.reason.clone() }) }
+}
+
+priv fn rules_for(recording: record.file.Recording, game_dir: str, mut unpacker: record.file.Unpacker) -> Result<Vec<exe.auxiliary.Rule>, content.Refused> needs { campaign.content.Reading, record.file.Reading } {
+    let fact = (try recording.container.fact(campaign.content.SESSION_FACTS, mut unpacker)).ok() ?? .None
+    if move fact is .Some(held) {
+        let length = held.bytes.len()
+        if move (try content.layers.Pack.open(.Held(held.bytes), length)) is .Ok(pack) {
+            let owned = move pack
+            defer owned.close()
+            match owned.executable {
+                .Ok(bytes) => if (try exe.tables.Tables.from_recorded(bytes)) is .Ok(tables) { return rules_of(tables) }
+                .Err(_) => ()
+            }
+        }
+    }
+    match (try exe.tables.Tables.from_game(game_dir)) {
+        .Ok(program) => rules_of(program.tables)
+        .Err(std.sys.IoError { path, .. }) => .Err(content.Refused { why: "cannot read $path" })
+    }
+}
+
+priv fn run(words: Vec<str>) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C64, sys.process.Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let asked = Asked.read(words)?
+    if asked.words.is_empty() { fail Failed { why: USAGE.clone() } }
+    let command = asked.words[0].clone()
+    let path = asked.needs("recording")?
+    let places = content.layers.ResolveOptions { game_dir: asked.needs("game")?, user_dir: asked.needs("user")?, cache_dir: asked.needs("cache")? }
+    let beside = opened_campaign(path)?
+    defer beside.close()
+    let own = opened_campaign(path)?
+    defer own.close()
+    let .Some(line) = own.main_line() else { fail Failed { why: "$path holds no history" } }
+    let .Some(records) = beside.records() else { fail Failed { why: "$path does not say what it was recorded with" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let (stop, memory, book) = (content.layers.Stop.new(), content.layers.Memory.new(), campaign.content.NameBook.new())
+    let files = campaign.content.Files.open(beside.recording, records, places, stop, mut memory, mut unpacker)
+    defer files.close()
+    let known = campaign.content.Content.nothing(files)
+    defer known.close()
+    let parts: Vec<facts.kit.ContentPart> = [.Texts, .Regions, .Provinces, .ProvinceTerrain, .Terrain, .Countries]
+    known.read(files, parts, stop) catch { failure => fail Failed { why: failure.why.clone() } }
+    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail Failed { why: failure.why.clone() } }
+    let telling = campaign.content.Telling.new()
+    defer telling.close()
+
+    let stretches: view Vec<record.hour.Stretch> = own.lines[line].stretches
+    let last_hour = stretches[stretches.len() - 1].last
+    let hour = if asked.get("hour") is .Some(text) { signed(text)? } else { last_hour }
+
+    let began_prep = std.sys.Clock.now()
+    let proc_prep = sys.process.process_ns()
+    provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+        own.prepare(campaign.navies.needed()) catch { why => fail Failed { why: why.text() } }
+    }
+    let prep_wall = (std.sys.Clock.now() - began_prep) / 1_000_000
+    let prep_cpu = (sys.process.process_ns() - proc_prep) / 1_000_000
+    std.sys.Stdio.eprintln("prepare: $prep_wall ms wall, $prep_cpu ms cpu")
+
+    if command == "listed" {
+        let began = std.sys.Clock.now()
+        let proc = sys.process.process_ns()
+        let shown = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.listed(own, line, hour)
+        }
+        let wall = (std.sys.Clock.now() - began) / 1_000_000
+        let cpu = (sys.process.process_ns() - proc) / 1_000_000
+        std.sys.Stdio.eprintln("listed: ${shown.recorded.fleets.len()} fleets, ${shown.recorded.battles.len()} battles in $wall ms wall, $cpu ms cpu")
+        let keys = campaign.navies.battles(own, line)
+        if shown.battles != keys { fail Failed { why: "listed.battles differed from battles()" } }
+        let text = game.json.to_text(shown.recorded)
+        if asked.get("out") is .Some(out) { save(out, "$text\n")? } else { say(text)? }
+        return
+    }
+    if command == "time-list" {
+        let rounds = if asked.get("rounds") is .Some(text) { whole(text)? } else { 3 }
+        for round in 0..rounds {
+            let began = std.sys.Clock.now()
+            let thread = sys.process.thread_ns()
+            let proc = sys.process.process_ns()
+            let shown = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+                campaign.navies.listed(own, line, hour)
+            }
+            let wall = (std.sys.Clock.now() - began) / 1_000_000
+            let t_ms = (sys.process.thread_ns() - thread) / 1_000_000
+            let p_ms = (sys.process.process_ns() - proc) / 1_000_000
+            say("round $round: fleets=${shown.recorded.fleets.len()} battles=${shown.recorded.battles.len()} wall=${wall}ms thread=${t_ms}ms cpu=${p_ms}ms")?
+        }
+        return
+    }
+
+    let layers = files.layers() catch { refused => fail Failed { why: refused.why.clone() } }
+    let rules = rules_for(beside.recording, places.game_dir, mut unpacker)
+    let loadout = simulator.loadout.Content.read(layers, rules) catch { failure => fail Failed { why: failure.why.clone() } }
+    let centres = match (try content.map.province_geometry.ProvinceGeometry.read(layers)) {
+        .Ok(geometry) => campaign.navies.Centres.of(geometry)
+        .Err(failure) => campaign.navies.Centres.unread(failure.why)
+    }
+
+    if command == "side" {
+        let forces: Vec<u64> = []
+        let raw = asked.needs("forces")?
+        if !raw.is_empty() { for part in raw.split(",") { forces.push(whole(part)?) } }
+        let found = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.side(own, line, hour, forces, loadout) catch { campaign.navies.NotTaken { why } => fail Failed { why } }
+        }
+        simulator.lab.settle_side(loadout, mut found, std.BTreeMap.new())
+        let text = game.json.to_text(found)
+        if asked.get("out") is .Some(out) { save(out, "$text\n")? } else { say(text)? }
+        return
+    }
+
+    if command == "recorded" {
+        let part_text = (asked.get("part") ?? "0/1").split("/")
+        let (part, of) = (whole(part_text[0])?, whole(part_text[1])?)
+        let only: Vec<str> = if asked.get("only") is .Some(held) { held.split(",") } else { [] }
+        let shown = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+            campaign.navies.listed(own, line, last_hour)
+        }
+        let out = ""
+        let refused = ""
+        let count: u64 = 0
+        for at in 0..shown.battles.len() {
+            if at % of != part { continue }
+            let key = shown.battles[at]
+            let line_battle: view naval.setup.BattleLine = shown.recorded.battles[at]
+            let start = line_battle.start_hour
+            let middle = start + (line_battle.end_hour - start) / 2
+            let ask_hours: Vec<(str, i32)> = [("first", start)]
+            if middle > start { ask_hours.push(("middle", middle)) }
+            for (which, at_hour) in ask_hours {
+                let name = "battle-$at-$which"
+                if !only.is_empty() && !only.contains(name) { continue }
+                let read = provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } {
+                    try campaign.navies.battle(own, line, key, at_hour, loadout, centres)
+                }
+                match move read {
+                    .Ok(fought) => {
+                        let campaign.navies.Fought { setup, bonuses } = move fought
+                        simulator.lab.settle(loadout, mut setup, bonuses)
+                        out.push(game.json.to_text(BattleRecord { name, setup }))
+                        out.push("\n")
+                        count += 1
+                    }
+                    .Err(campaign.navies.NotTaken { why }) => refused.push("battle $at at hour $at_hour: $why\n")
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("$count setups read\n$refused")
+        if asked.get("out") is .Some(dest) { save(dest, out)? } else { std.sys.Stdio.write_out(out) catch { _ => () } }
+        return
+    }
+
+    fail Failed { why: "$command is no command\n$USAGE" }
+}

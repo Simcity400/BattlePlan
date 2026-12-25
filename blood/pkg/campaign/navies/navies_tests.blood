@@ -86,7 +86,7 @@ test "only warships that something sank count" {
 }
 
 test "an hour that the recording does not have is told, and the battles stand all the same" {
-    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
         std.sys.Fs.write("made.battleplan", file)?
         let unpacker = record.file.Unpacker.open()

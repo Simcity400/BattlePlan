@@ -128,7 +128,7 @@ fn ideas(held: Held, slot: u32, hired: [Hired], mut notes: Notes) -> std.BTreeSe
 /// The bonuses of advisors and of modifiers whose values a script sets, by their names.
 fn bonuses(held: Held, own: simulator.loadout.Content, slot: u32, hired: [Hired], mut notes: Notes) -> std.BTreeMap<str, std.BTreeMap<str, i64>> {
     let found: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
-    for one in hired { if one.gives is .Some(values) { found.insert(one.idea.clone(), values) } }
+    for one in hired { if one.gives is .Some(values) { found.insert(one.idea.clone(), values.clone()) } }
     for at in held.rows_of_slot(facts.kit.DYNAMIC_MODIFIERS, slot) {
         if at.number(DYNAMIC_ENABLED) == 0 { continue }
         let .Some(token) = at.text(DYNAMIC_TOKEN) else { continue }
@@ -136,7 +136,7 @@ fn bonuses(held: Held, own: simulator.loadout.Content, slot: u32, hired: [Hired]
         let given: Option<std.BTreeMap<str, i64>> = .None
         if known is .Some(dynamic) {
             if !simulator.loadout.is_naval(dynamic) { continue }
-            let values: Vec<i64> = at.decoded(DYNAMIC_VALUES) ?? []
+            let values: Vec<i64> = at.decoded<Vec<i64>>(DYNAMIC_VALUES) ?? []
             given = simulator.loadout.recorded_bonuses(dynamic, values)
         }
         if given is .Some(sums) { found.insert(token, sums) } else { notes.add("The naval bonuses of $token are left out because its definition does not match the recording.") }
@@ -158,7 +158,7 @@ fn targets(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Conten
     if variables.held.is_empty() { variables.held.push(Part.read(on, variable_fields(), placed(on, held.line, held.hour)?)?) }
     for name in wanted.to_vec_cloned() {
         let tag = aimed_at(held, variables.held[0].tables, name) ?? ""
-        found.insert(name, tag)
+        found.insert(name.clone(), tag)
     }
     found
 }
@@ -178,7 +178,7 @@ priv fn aimed_at(held: Held, tables: facts.kit.Tables, wanted: str) -> Option<st
     let value: Option<i64> = .None
     for country in countries {
         let .Some(row) = find_in(kept, 0, (COUNTRY_SCOPE << 32) | country.to_u64()) else { continue }
-        let entries: Vec<record.tables.domains.politics.ScriptVariableEntry> = (RowAt { table: kept, row }).decoded(VARIABLE_ENTRIES) ?? []
+        let entries: Vec<record.tables.domains.politics.ScriptVariableEntry> = (RowAt { table: kept, row }).decoded<Vec<record.tables.domains.politics.ScriptVariableEntry>>(VARIABLE_ENTRIES) ?? []
         for entry in entries { if same_word(entry.name, name) { value = .Some(entry.value_raw) } }
     }
     if value is .None { value = value_by_number(tables, countries, name) }

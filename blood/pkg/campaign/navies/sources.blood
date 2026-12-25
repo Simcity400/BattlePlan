@@ -111,7 +111,7 @@ fn Sources.harm(sources: Sources, held: Held, ship: u64) -> Option<naval.setup.H
 fn Sources.medal_bonuses(sources: Sources, held: Held, ship: u64) -> std.BTreeMap<str, i64> {
     let sum = simulator.battle.Factors.default()
     if sources.medals.get_view(ship) is .Some(terms) {
-        for term in terms { if held.modifier(term.key) is .Some(name) { if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, term.amount) } } }
+        for term in terms.view_of() { if held.modifier(term.key) is .Some(name) { if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, term.amount) } } }
     }
     factors_by_name(sum)
 }

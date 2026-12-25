@@ -73,7 +73,7 @@ priv fn described(held: Held, row: RowAt, mut notes: Notes) -> naval.setup.Comma
 /// The name of the picture of a character as an admiral.
 priv fn portrait_of(held: Held, character: u64) -> Option<str> {
     let row = held.row(facts.kit.CHARACTER_PORTRAITS, 0, character)?
-    let portraits: Vec<record.tables.domains.presentation.CharacterPortrait> = row.decoded(PORTRAITS)?
+    let portraits: Vec<record.tables.domains.presentation.CharacterPortrait> = row.decoded<Vec<record.tables.domains.presentation.CharacterPortrait>>(PORTRAITS)?
     let category = game.model.leader_career.portrait_category(game.model.leader_career.KIND_NAVY)
     let at = record.tables.domains.presentation.portrait_entry(portraits, category, record.tables.domains.presentation.PORTRAIT_LARGE)?
     if portraits[at].is_set == 0 { return .None }

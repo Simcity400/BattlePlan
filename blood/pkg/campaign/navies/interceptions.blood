@@ -123,6 +123,14 @@ fn Fighters.of(own: simulator.loadout.Content) -> Option<Fighters> {
 /// How a wing got through. `stats`: of its planes, as they were recorded first. `let_in`, `through`: the shares of those that could come and of
 /// the whole wing that got past, on average over its strikes.
 struct Reaching { stats: Option<[i64; 3]>, let_in: i64, through: i64, intercepted: Vec<naval.setup.Interception> }
+priv fn stopped_at(stopped: [Stopped], hour: i32) -> Option<Stopped> {
+    for held in stopped { if held.hour == hour { return .Some(held) } }
+    .None
+}
+priv fn first_stopped_stats(stopped: [Stopped], from: i32) -> Option<[i64; 3]> {
+    for held in stopped { if held.hour >= from { return .Some(held.stats) } }
+    .None
+}
 /// Nothing for a wing that no fighters ever met. `joins`: when it came; `leaves`: when it went, if it went before the end. `entries`: only for a
 /// wing from land.
 @overflow(wrap)
@@ -136,7 +144,7 @@ fn Met.reaching(met: Met, fighters: Fighters, area: Option<u32>, wing: u64, plan
     for hour in from..until {
         // Wings strike in a fixed step that begins in another hour for each area.
         if area is .Some(sea) && game.number.rem_euclid(sea.to_i64() - hour.to_i64(), period) != 0 { continue }
-        let one: Option<Stopped> = if stopped.find_index({ held => held.hour == hour }) is .Some(at) { .Some(stopped[at]) } else { .None }
+        let one: Option<Stopped> = stopped_at(stopped.view_of(), hour)
         let (ready, by, own, stats): (i32, i64, simulator.battle.Endurance, [i64; 3]) = if one is .Some(held) { (held.ready, held.by, held.own, held.stats) } else { (planes, 0, simulator.battle.Endurance.default(), [0, 0, 0]) }
         let (places, free) = (ready, ready)
         if entries is .Some(all) && all.get_view(WingHour { wing, hour }) is .Some(entry) {
@@ -149,9 +157,8 @@ fn Met.reaching(met: Met, fighters: Fighters, area: Option<u32>, wing: u64, plan
         intercepted.push(naval.setup.Interception { hour: held.hour, disruption: by, attack: own.attack, defence: own.defence, night: own.night, weather: own.weather, places, free })
     }
     let count = intercepted.len().to_i64()
-    let first = stopped.find_index({ held => held.hour >= from })
     .Some(Reaching {
-        stats: if first is .Some(at) { .Some(stopped[at].stats) } else { .None }
+        stats: first_stopped_stats(stopped.view_of(), from)
         let_in: if count > 0 { let_in / count } else { naval.setup.SCALE }
         through: if count > 0 { through / count } else { naval.setup.SCALE }
         intercepted

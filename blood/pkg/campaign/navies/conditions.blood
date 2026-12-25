@@ -68,7 +68,7 @@ fn daylight_of(own: simulator.loadout.Content, centres: Centres, province: u32, 
         .Ok(found) => found
         .Err(failure) => return .Err(failure.why.clone())
     }
-    if centres.unread is .Some(why) { return .Err(why) }
+    if centres.unread is .Some(why) { return .Err(why.clone()) }
     let .Some(centre) = centres.places.get_cloned(province) else { return .Err("the map does not place this battle") }
     let found = try daylight_at(record.tables.base.day_night.ProvinceClock.place(centre, [centres.width, centres.height], defines), hour, defines)
     match found {

@@ -108,7 +108,8 @@ priv fn texts_order(a: Option<str>, b: Option<str>) -> Ordering {
 /// A battle of a line in the last hour in which its run saw it. `run`: the place of what was found in that run; `sight`: what the tables said last.
 struct SeenBattle { key: BattleKey, end: i32, run: u64, sight: facts.naval.LiveSight }
 /// What the battles of a run are, lent: `is .Some(..)` on the field copies all of it.
-fn battles_in(found: facts.all.Found) -> Option<view facts.naval.NavalBattles> from { found } { if found.naval_battles is .Some(own) { .Some(own) } else { .None } }
+priv fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+fn battles_in(found: facts.all.Found) -> Option<view facts.naval.NavalBattles> from { found } { lent(found.naval_battles) }
 
 /// The battles of a line, in the order of the list. One that two runs saw under the same key counts as the later one has it.
 priv fn seen_battles(on: campaign.open.Campaign, line: u64) -> Vec<SeenBattle> {

@@ -227,7 +227,7 @@ priv fn headquarters(held: Held, ships: [Afloat], slot: u32, battle: Battle) -> 
     for ship in ships { if ship.slot == slot { let _ = forces.insert(ship.force) } }
     for force in forces.to_vec_cloned() {
         let .Some(row) = held.row(facts.kit.NAVAL_MISSION_TASK_FORCES, 0, force) else { continue }
-        let posts: Vec<u64> = row.decoded(SAILING_POSTS) ?? []
+        let posts: Vec<u64> = row.decoded<Vec<u64>>(SAILING_POSTS) ?? []
         for post in posts { let _ = characters.insert((post >> 32).to_u32()) }
     }
     let found: Vec<naval.setup.Headquarters> = []
@@ -329,7 +329,7 @@ priv fn groups(ships: [Afloat], sailing: Sailing, known: [Known], most: Option<i
         if ship.name is .None { notes.add("The recording does not hold some ships' own names, so they are numbered by design.") }
         if ship.damaged && ship.harm is .None { notes.add("Some ships have critical damage, but the recording holds the damaged parts only for ships in a battle, so none are marked.") }
         let experience = if most is .Some(top) { share(ship.experience, top) } else { naval.setup.TRAINED }
-        let names: Vec<str> = if ship.name is .Some(name) { [name] } else { [] }
+        let names: Vec<str> = if ship.name is .Some(name) { [name.clone()] } else { [] }
         put_alike(mut kinds, Alike {
             design, pride: ship.pride, strength: ship.strength, organisation: ship.organisation, crew: ship.crew, experience, harm: ship.harm.clone(), medals: ship.medals.clone(), count: 1, names
         })
