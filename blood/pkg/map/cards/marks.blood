@@ -6,7 +6,7 @@ const ACCIDENT_READS: [record.derive.Reads; 3] = [record.derive.Reads { table: .
 const HARBOUR_READS: [record.derive.Reads; 8] = [
     record.derive.Reads { table: .NavalBases, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "*" }, record.derive.Reads { table: .Provinces, columns: "*" }
     record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .SimulationFeatures, columns: "*" }, record.derive.Reads { table: .NavalRepairBases, columns: "*" }
-    record.derive.Reads { table: .NavalRepairQueue, columns: "province" }, record.derive.Reads { table: .TaskForces, columns: "province" }
+    record.derive.Reads { table: .NavalRepairQueue, columns: "ship" }, record.derive.Reads { table: .TaskForces, columns: "province" }
 ]
 const OCCUPATION_READS: [record.derive.Reads; 3] = [record.derive.Reads { table: .States, columns: "*" }, record.derive.Reads { table: .StateResistance, columns: "*" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
 
@@ -231,9 +231,10 @@ priv fn Desk.has_ships(desk: Desk, province: u32) -> bool fails { content.Refuse
 priv fn Desk.repair_queue(desk: Desk, province: u32) -> i32 fails { content.Refused } {
     let known = desk.maybe<record.tables.domains.naval.NavalRepairBaseRow>(province.to_u64())?
     if known is .None { fail refused("the repair queue of the naval base in province $province is not recorded") }
-    let queue = column_in(desk.frame(), .NavalRepairQueue, "province")?
+    // The province stands in the upper half of the key.
+    let queue = column_in(desk.frame(), .NavalRepairQueue, "ship")?
     let count = 0i32
-    for at in 0..queue.len() { if queue.number(at) == province.to_i64() { count += 1 } }
+    for at in 0..queue.len() { if queue.keys()[at].low >> 32 == province.to_u64() { count += 1 } }
     count
 }
 

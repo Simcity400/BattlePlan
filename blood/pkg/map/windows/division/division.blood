@@ -114,7 +114,8 @@ priv fn no_layout() -> record.tables.base.TemplateLayout {
 priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
     if has_definitions() && around.gap is .None && around.template.layout is .Ok(recorded) {
         let editing = Editing.of(given, around, recorded, designer, edit, view_)
-        return write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
+        let raised = write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
+        return raised
     }
     write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .None, raised_by)
 }

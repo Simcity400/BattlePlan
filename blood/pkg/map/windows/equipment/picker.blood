@@ -94,11 +94,14 @@ priv fn Site.condition_text(site: Site, mut e: script.triggers.Evaluator, items:
 }
 /// Whether conditions ask only which DLC there are. Such a module is not in this game at all, also where every module is offered.
 fn is_design_rule(items: [content.parser.Item]) -> bool {
-    std.slice.all(items, { item =>
-        if item.keyword_is("has_dlc") || item.keyword_is("always") { true } else if item.keyword_is("and") || item.keyword_is("or") || item.keyword_is("not") {
-            if item.value.items() is .Some(inner) { is_design_rule(inner) } else { false }
-        } else { false }
-    })
+    // A loop, for a build refuses a closure that calls the function around it.
+    for item in items {
+        if item.keyword_is("has_dlc") || item.keyword_is("always") { continue }
+        if !(item.keyword_is("and") || item.keyword_is("or") || item.keyword_is("not")) { return false }
+        let .Some(inner) = item.value.items() else { return false }
+        if !is_design_rule(inner) { return false }
+    }
+    true
 }
 
 /// An entry of the picker as it is written.

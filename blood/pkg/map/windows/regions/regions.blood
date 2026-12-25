@@ -202,7 +202,7 @@ priv const SEA_READS: [record.derive.Reads; 16] = [
 priv const AIR_READS: [record.derive.Reads; 21] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .AirCountryRelations, columns: "other" }
     record.derive.Reads { table: .VolunteerHosts, columns: "host" }, record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard air_efficiency" }
-    record.derive.Reads { table: .States, columns: "controller" }, record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .StateBuildings, columns: "building_type healthy_level" }
+    record.derive.Reads { table: .States, columns: "controller" }, record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .StateBuildings, columns: "healthy_level" }
     record.derive.Reads { table: .Cryptology, columns: "amount_raw bonus_active ordinal" }, record.derive.Reads { table: .RaidIntelInputs, columns: "crypto_strength" }, record.derive.Reads { table: .AirWings, columns: "*" }
     record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }, record.derive.Reads { table: .RaidAirScores, columns: "friendly enemy menu" }, record.derive.Reads { table: .AirRegionCombat, columns: "own foreign" }
     record.derive.Reads { table: .VariantDefinitions, columns: "*" }, record.derive.Reads { table: .VariantStats, columns: "*" }, record.derive.Reads { table: .VariantUpgrades, columns: "level" }
