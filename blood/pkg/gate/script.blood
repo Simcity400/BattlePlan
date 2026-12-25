@@ -308,7 +308,9 @@ priv fn Script.told_run(script: Script, end: Mark) -> std.json.Value {
         streak = if (one.ms ?? 0.0) > ms_of(FRAME_NS) { streak + 1 } else { 0 }
         late += if streak > 0 { 1 } else { 0 }
         longest = std.num.max(longest, streak)
-        last = one.hour ?? last
+        // A picture that shows nothing of the campaign is a frame, but its widgets count for nothing.
+        let .Some(hour) = one.hour else { continue }
+        last = hour
         seen += one.visible.to_u64()
         behind += one.pending.to_u64()
         behind_frames += if one.pending > 0 { 1 } else { 0 }
@@ -456,9 +458,13 @@ priv fn Gate.surfaced(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool
         gate.scenes.push(Scene { until: .Quiet(2), pause: .Woken, presents: .Each, limit: gate.script.step.seconds, slot: .Once, is_since_mark: true })
         return .Ok(true)
     }
-    let turns: u64 = 0
-    for one in gate.script.readings { turns += one.turns.to_u64() }
-    gate.tell_step([("finishedMs", hundredths(only(gate.script.readings, .Once))), ("frames", natural(turns)), ("pending", natural(stands.pending.to_u64())), ("page", stands.page_name())])
+    let (turns, finished): (u64, Option<f64>) = (0, .None)
+    for one in gate.script.readings {
+        turns += one.turns.to_u64()
+        // Two turns: nothing was ever waited for, so it was whole after the first. The second only looked again.
+        finished = if one.ms.is_some() && one.turns == 2 { one.one_ms } else { one.ms }
+    }
+    gate.tell_step([("finishedMs", hundredths(finished)), ("frames", natural(turns)), ("pending", natural(stands.pending.to_u64())), ("page", stands.page_name())])
 }
 
 priv fn Gate.startup(mut gate: Gate, stage: u32, stands: Stands) -> Result<bool, NotMeasured> needs { Timing } {

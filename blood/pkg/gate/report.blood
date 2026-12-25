@@ -87,6 +87,8 @@ struct Reading {
     cpu_ms: f64
     /// When something was seen of the recording for the first time.
     first_ms: Option<f64>
+    /// When its first turn was over.
+    one_ms: Option<f64>
     hour: Option<i32>
     visible: u32
     pending: u32

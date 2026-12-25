@@ -183,6 +183,9 @@ struct Watch {
     cpu: u64 = 0
     cpu_before: u64 = 0
     first_ms: Option<f64> = .None
+    one_ms: Option<f64> = .None
+    /// When the scene before this one was over. Only the old way keeps it.
+    ended: u64 = 0
 }
 /// How long the turn may not begin yet.
 priv fn Watch.rest(watch: Watch, now: u64) -> u64 { watch.beat.saturating_sub(now) }
@@ -232,7 +235,10 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
                     gate.part = .Answer
                     return .Tell { picture: gate.rows.picture() }
                 }
-                if !gate.is_paced { gate.note_first(stands) }
+                if !gate.is_paced {
+                    if gate.watch.turns == 1 { gate.watch.one_ms = .Some(gate.passed_ms()) }
+                    gate.note_first(stands)
+                }
                 match over {
                     .Not => gate.part = .Pause
                     .Seen if !gate.is_paced && gate.scenes[gate.at].presents is .Last => {
@@ -327,11 +333,12 @@ priv fn Gate.pass(mut gate: Gate) {
     gate.part = .Common
 }
 priv fn Gate.scene_begins(mut gate: Gate) needs { std.sys.Clock } {
-    gate.watch.from_ = if gate.scenes[gate.at].is_since_mark { gate.script.mark.at } else { std.sys.Clock.now() }
+    gate.watch.from_ = if gate.scenes[gate.at].is_since_mark { gate.script.mark.at } else if gate.scenes[gate.at].is_since_last && !gate.is_paced { gate.watch.ended } else { std.sys.Clock.now() }
     gate.watch.turns = 0
     gate.watch.quiet = 0
     gate.watch.cpu = 0
     gate.watch.first_ms = .None
+    gate.watch.one_ms = .None
 }
 priv fn Gate.turn_begins(mut gate: Gate) needs { std.sys.Clock, sys.process.Native } {
     if gate.is_paced { return }
@@ -363,10 +370,11 @@ priv fn Gate.leave(mut gate: Gate, stands: Stands, is_seen: bool) needs { Timing
         let (asked, shown): (Option<i32>, Option<i32>) = if stands.exported is .Some(own) { (.Some(own.asked), own.shown) } else { (.None, .None) }
         gate.script.readings.push(Reading {
             slot: gate.scenes[gate.at].slot, group: gate.scenes[gate.at].group, ms: if is_seen { .Some(gate.passed_ms()) } else { .None }, turns: gate.watch.turns, drawn: stands.drawn.saturating_sub(gate.watch.drawn_before).to_u32()
-            cpu_ms: ms_of(gate.watch.cpu), first_ms: gate.watch.first_ms, hour: if stands.sample is .Some(sample) { .Some(sample.hour()) } else { .None }, visible: stands.visible, pending: stands.pending, asked, shown
+            cpu_ms: ms_of(gate.watch.cpu), first_ms: gate.watch.first_ms, one_ms: gate.watch.one_ms, hour: if stands.sample is .Some(sample) { .Some(sample.hour()) } else { .None }, visible: stands.visible, pending: stands.pending, asked, shown
             is_playing: stands.sample is .Some(sample) && sample.playing
         })
     }
+    if !gate.is_paced { gate.watch.ended = std.sys.Clock.now() }
     gate.pass()
     if ends { gate.at = gate.scenes.len() }
 }

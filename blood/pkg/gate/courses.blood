@@ -219,7 +219,7 @@ fn slider_course(slider: [f32; 4], first: i32, steps: u32, seconds: f64) -> Vec<
         let at = near(left, way * (step.to_f32() / steps.to_f32()), 0.0f32)
         scenes.push(Scene { take: heard([.Moved(at)]), exact: .Released, pause: .Beat, presents: .Each, slot: .Frame })
     }
-    scenes.push(Scene { take: heard(up(near(left, way, 0.0f32))), until: .Released, pause: .Beat, presents: .Each, limit: seconds, slot: .Settle })
+    scenes.push(Scene { take: heard(up(near(left, way, 0.0f32))), until: .Released, pause: .Beat, presents: .Each, limit: seconds, slot: .Settle, is_since_last: true })
     scenes
 }
 

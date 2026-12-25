@@ -204,6 +204,31 @@ test "time plays at each speed for as long as it is asked to" {
     }
 }
 
+test "time plays on through pictures that show nothing of the campaign, and their widgets count for nothing" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), MadeUp { blind: 2, ..opened() })
+        let entry = stepped(mut gate, mut own, "play", "{\"name\": \"p\", \"speeds\": [5], \"from\": 0.25, \"seconds\": 0.2}")?
+        let frames = number_at(entry, "runs.0.frames")
+        assert own.blind == 0 && frames > 3.0 && number_at(entry, "runs.0.hoursAdvanced") > 5.0
+        assert number_at(entry, "runs.0.widgetFrames") == (frames - 2.0) * 5.0 && number_at(entry, "runs.0.framesWithWidgetsBehind") == 0.0
+    }
+}
+
+test "what is whole from the first turn on is finished then, and else when nothing is left twice in a row" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (Gate.scripted(), opened())
+        // The second turn, which only looks again, begins a sixtieth of a second after the first.
+        let at_once = stepped(mut gate, mut own, "surfaced", "{\"name\": \"w\", \"seconds\": 30}")?
+        assert number_at(at_once, "frames") == 2.0 && number_at(at_once, "finishedMs") >= 0.0 && number_at(at_once, "cpu.wallMs") - number_at(at_once, "finishedMs") >= 5.0
+        own.left = 3
+        let later = stepped(mut gate, mut own, "surfaced", "{\"name\": \"w\", \"seconds\": 30}")?
+        assert number_at(later, "frames") == 4.0 && number_at(later, "finishedMs") >= 45.0 && number_at(later, "pending") == 0.0
+        own.left = 1_000_000
+        let never = stepped(mut gate, mut own, "surfaced", "{\"name\": \"w\", \"seconds\": 0.01}")?
+        assert at_path(never, "finishedMs").is_null() && number_at(never, "pending") == 1.0
+    }
+}
+
 test "a page is pointed at, expanded, led down into, scrolled, zoomed and moved" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
         let (gate, own) = (Gate.scripted(), opened())
@@ -225,9 +250,10 @@ test "the map is zoomed, moved, pointed at and clicked, and the dialog's preview
         let scrub = "{\"name\": \"e\", \"at\": [0.2, 0.5, 0.8], \"drag_steps\": 16, \"seconds\": 5, \"release_caches\": true}"
         assert (try stepped(mut gate, mut own, "export-scrub", scrub)) is .Err(refused) && refused.why.contains("needs the export dialog")
         own.hears(.ExportOf(.Map))
+        // The wait for the beat before the button goes up belongs to the settling, as in the Rust app: a sixtieth of a second.
         let shown = stepped(mut gate, mut own, "export-scrub", scrub)?
         assert at_path(shown, "jumpsSummary.ms").len() == 3 && number_at(shown, "warmJumpsSummary.timedOut") == 0.0
-        assert number_at(shown, "drag.distinctPreviewHoursDuringDrag") == 16.0 && number_at(shown, "drag.distinctShownHoursDuringDrag") == 16.0 && number_at(shown, "drag.settleAfterUpMs") >= 0.0
+        assert number_at(shown, "drag.distinctPreviewHoursDuringDrag") == 16.0 && number_at(shown, "drag.distinctShownHoursDuringDrag") == 16.0 && number_at(shown, "drag.settleAfterUpMs") >= 5.0
     }
 }
 

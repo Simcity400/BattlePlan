@@ -32,6 +32,9 @@ struct MadeUp {
     shown: Option<i32> = .None
     camera: settings.map.Place = settings.map.Place { x: 1.0f32, z: 2.0f32, height: 300.0f32 }
     drawn: u64 = 0
+    /// So many turns in which time plays show nothing of the campaign, and whether this is one.
+    blind: u32 = 0
+    is_blind: bool = false
     /// Why nothing can be opened.
     refuses: bool = false
     /// The last turn it was given, how often what was dropped, how often it was asked for what it says, and how many hours each of those pictures had gone from the one before.
@@ -113,6 +116,8 @@ fn MadeUp.turn(mut own: MadeUp, move take: Take) {
     for event in take.input { own.feels(event) }
     if own.is_playing { own.position = (own.position + take.seconds * own.hours_per_second).min(LAST.to_f64()) }
     if own.left == 0 { own.shown = own.asked }
+    own.is_blind = own.is_playing && own.blind > 0
+    if own.is_blind { own.blind -= 1 }
     own.drawn += 1
     own.last = move take
 }
@@ -121,7 +126,7 @@ fn MadeUp.stands(own: MadeUp) -> Stands {
     if own.pointer is .Some(at) && !own.is_map { for widget in 1..WIDGETS { if holds_point(mark_of(widget), at) { under = .Some(widget) } } }
     Stands {
         drawn: own.drawn, location: if own.is_map { .Map } else { .Analytics }, page: .Some(settings.pages.PageId { text: PAGES[own.page].clone() })
-        sample: if own.is_open { .Some(game.time.Sample { branch: 1, position: own.position, playing: own.is_playing, hours_per_second: own.hours_per_second, generation: 1 }) } else { .None }
+        sample: if own.is_open && !own.is_blind { .Some(game.time.Sample { branch: 1, position: own.position, playing: own.is_playing, hours_per_second: own.hours_per_second, generation: 1 }) } else { .None }
         extent: if own.is_open { .Some(game.time.Extent { first: FIRST, last: LAST }) } else { .None }, visible: if own.is_map { 1 } else { WIDGETS }, pending: if own.left > 0 { 1 } else { 0 }, behind: if own.left > 0 { 24 } else { 0 }
         is_settled: own.left == 0, refused: if own.refuses { .Some("This file is no recording") } else { .None }, card_of: if under is .Some(widget) { .Some(id(widget)) } else { .None }, leads_down: under == .Some(LEADS_DOWN)
         has_map_window: own.has_window && own.left == 0, expanded: if own.expanded is .Some(widget) { .Some(id(widget)) } else { .None }, drilled: if own.drilled is .Some(widget) { .Some(id(widget)) } else { .None }
@@ -146,7 +151,9 @@ fn conducted(mut gate: Gate, mut own: MadeUp) needs { Timing } {
         match gate.next(stands) {
             .Turn(take) => own.turn(move take)
             .Rest { seconds } => std.sys.Clock.sleep(std.time.Duration { ns: (seconds * 1e9).to_i64() })
-            .Await { .. } | .Present | .Common(_) => {}
+            // In the old way nothing comes before its time is over. The rows would take a minute with that.
+            .Await { seconds } => if !gate.is_paced { std.sys.Clock.sleep(std.time.Duration { ns: (seconds * 1e9).to_i64() }) }
+            .Present | .Common(_) => {}
             .Forget(what) => {
                 own.forgot.push(what)
                 if (what is .Recording { .. }) {

@@ -133,6 +133,8 @@ struct Scene {
     group: u32 = 0
     /// The clock runs since the script's `measure`, not since the first turn.
     is_since_mark: bool = false
+    /// The clock of the old way runs since the scene before it ended: the wait for the beat belongs to it.
+    is_since_last: bool = false
     /// When it isn't seen in time, the scenes behind it are left out.
     ends_on_miss: bool = false
     only_if: OnlyIf = .Always
