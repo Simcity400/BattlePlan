@@ -606,7 +606,7 @@ pub fn Model.reply(mut model: Model, move reply: Reply) -> Vec<Effect> {
                 }
             }
         }
-        .Launched(result) => { if result is .Err(fault) { model.fail_with(failed_notice("Hearts of Iron IV Couldn\u{2019}t Start", fault, .Again), .Some(.Launch)) } }
+        .Launched(result) => { if result is .Err(fault) { model.fail_with(failed_notice(tray.state.NOT_LAUNCHED, fault, .Again), .Some(.Launch)) } }
     }
     []
 }

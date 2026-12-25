@@ -29,6 +29,9 @@ pub fn Refused.is_unconfigured(refused: Refused) -> bool { refused.code == UNCON
 fn unavailable(why: str) -> Refused { Refused { code: UNREACHABLE.clone(), kind: .Unavailable, why: why.clone() } }
 fn unconfigured(why: str) -> Refused { Refused { code: UNCONFIGURED.clone(), kind: .Unavailable, why: why.clone() } }
 
+/// What the recorder is called where something goes wrong with it.
+const WHO: str = "Proton recorder"
+
 /// What the caller knows: the folders that the user chose in BattlePlan's settings, and where the program keeps its own things.
 pub struct Setup {
     /// The game's folder, the player's folder of the game and the folder of the recordings, each only if the user chose one. Full paths.
@@ -76,8 +79,8 @@ fn answered(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env,
 }
 priv fn not_run(kind: std.sys.IoKind) -> Refused needs { sys.files.Native } { unavailable("Cannot run Proton: ${words(kind)}") }
 /// A success counts only when the program ended well.
-priv fn trusted(move answer: std.json.Value, status: std.sys.Exit) -> std.json.Value fails { Refused } {
-    if game.json.bool_at(answer, "ok") == .Some(true) && !is_success(status) { fail unavailable("The Proton recorder exited unexpectedly (${exit_words(status)}).") }
+priv fn trusted(move answer: std.json.Value, status: std.sys.Exit, who: str = WHO) -> std.json.Value fails { Refused } {
+    if game.json.bool_at(answer, "ok") == .Some(true) && !is_success(status) { fail unavailable("The $who exited unexpectedly (${exit_words(status)}).") }
     answer
 }
 
@@ -126,14 +129,15 @@ fn tool_args(tool: str, args: [str], here: str) -> Vec<str> fails { Refused } {
 }
 priv fn without_folder(tool: str) -> Refused { Refused { code: "dev.outRequired", kind: .Usage, why: "Use dev $tool with --out DIR and a path for each folder." } }
 
-/// Runs a tool to its end, prints what it prints, and gives its answer.
-fn followed(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env, std.sys.Process, std.sys.Stdio, sys.files.Native } fails { Refused } {
+/// Runs a tool to its end, prints what it prints, and gives its answer. `who` stands in the words of a refusal.
+fn followed(launch: Launch, command: str, who: str = WHO) -> std.json.Value needs { std.sys.Env, std.sys.Process, std.sys.Stdio, sys.files.Native } fails { Refused } {
     let asked = launch.raw()?
     // As in every program of Rust: whoever reads our lines may stop (`| head`), and the recording still goes on to its end.
     std.sys.Process.ignore_sigpipe()
-    let child = std.sys.spawn_stdout_raw(asked, as_this_one()) catch { std.sys.IoError { kind, .. } => fail not_run(kind) }
+    let child = std.sys.spawn_stdout_raw(asked, as_this_one()) catch { std.sys.IoError { kind, .. } => fail if who == WHO { not_run(kind) } else { unavailable("Cannot run the $who: ${words(kind)}") } }
     let answer: Option<std.json.Value> = .None
     let broken: Option<std.sys.IoKind> = .None
+    let program = if who == WHO { "Proton" } else { "The $who" }
     let came = std.bytes.Bytes.new()
     loop {
         let read = try child.read_some(mut came)
@@ -149,9 +153,9 @@ fn followed(launch: Launch, command: str) -> std.json.Value needs { std.sys.Env,
         if is_over { break }
     }
     let status = child.close() catch { std.sys.IoError { kind, .. } => fail unavailable(words(kind)) }
-    if broken is .Some(kind) { fail unavailable("Cannot read the Proton recorder reply: ${words(kind)}") }
-    let .Some(answer) = move answer else { fail unavailable("Proton exited without a recorder reply (${exit_words(status)}).") }
-    trusted(move answer, status)?
+    if broken is .Some(kind) { fail unavailable("Cannot read the $who reply: ${words(kind)}") }
+    let .Some(answer) = move answer else { fail unavailable("$program exited without a recorder reply (${exit_words(status)}).") }
+    trusted(move answer, status, who)?
 }
 /// Takes the first line out of what has come, with its end. When nothing comes any more, the rest counts as one.
 priv fn next_line(mut came: std.bytes.Bytes, is_over: bool) -> Option<Vec<u8>> {
@@ -181,37 +185,54 @@ pub shareable extern service Callbacks { @c_symbol("recorder_opens_panel") fn op
 pub fn open_panel(move relaunch: std.sys.Command) needs { System } fails { Refused } {
     let command = move relaunch
     command.args.push("--recorder")
+    if opened(.Words(move command)) is .Some(why) { fail unavailable("Cannot open BattlePlan Recorder: $why") }
+}
+/// Starts a program with its variables as one that outlives this one, and does not wait for it. It has no console, and hears no Ctrl+C from ours.
+fn open_beside(launch: Launch, who: str) needs { System } fails { Refused } {
+    if opened(.Bytes(launch.raw()?)) is .Some(why) { fail unavailable("Cannot start the $who: $why") }
+}
+/// Why it could not be started, if so.
+priv fn opened(move asked: Asked) -> Option<str> needs { System } {
     let (heard, teller) = sys.threads.line<Option<str>>(0)
-    if move sys.threads.alone(Callbacks.opens(), Opening { command: move command, teller }) is .Some(opening) {
+    if move sys.threads.alone(Callbacks.opens(), Opening { asked: move asked, teller }) is .Some(opening) {
         let Opening { teller, .. } = move opening
         let _ = teller.tell(.Some("the system gives no thread"))
         teller.close()
     }
     let said = heard.next(.None)
     heard.close()
-    if said is .Some(.Some(why)) { fail unavailable("Cannot open BattlePlan Recorder: $why") }
+    if said is .Some(why) { why.clone() } else { .None }
 }
-priv struct Opening { command: std.sys.Command, teller: sys.threads.Teller<Option<str>> }
+/// A program as the library takes it: in texts, or in bytes with all its variables.
+priv enum Asked { Words(std.sys.Command), Bytes(std.sys.RawCommand) }
+priv struct Opening { asked: Asked, teller: sys.threads.Teller<Option<str>> }
 /// Starts the program and waits for its end, or it would stay behind as a dead entry in the system's list for as long as this one runs.
 @c_fn("recorder_opens_panel")
 pub fn opens(key: u64) -> u32 {
-    let Opening { command, teller } = std.hot.box_into_inner<Opening>(key)
-    provide { std.sys.SystemProcess, sys.files.Native } {
-        // In a group of its own: Ctrl+C in this program's console is not meant for it.
-        let started = try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })
-        match move started {
+    let Opening { asked, teller } = std.hot.box_into_inner<Opening>(key)
+    // In a group of its own: Ctrl+C in this program's console is not meant for it.
+    provide { std.sys.SystemProcess, sys.files.Native } { match move asked {
+        .Words(command) => match move (try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true })) {
             .Ok(child) => {
-                let _ = teller.tell(.None)
-                teller.close()
+                tells(move teller, .None)
                 let _ = try child.close_exit()
             }
-            .Err(refused) => {
-                let _ = teller.tell(.Some(words(refused.kind)))
-                teller.close()
-            }
+            .Err(refused) => tells(move teller, .Some(words(refused.kind)))
         }
-    }
+        // Only a pipe lets it be started from bytes without waiting for its end. It is never written into, and nobody reads there.
+        .Bytes(command) => match move (try std.sys.spawn_stdin_raw(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })) {
+            .Ok(child) => {
+                tells(move teller, .None)
+                let _ = try child.close_exit()
+            }
+            .Err(refused) => tells(move teller, .Some(words(refused.kind)))
+        }
+    } }
     1
+}
+priv fn tells(move teller: sys.threads.Teller<Option<str>>, why: Option<str>) {
+    let _ = teller.tell(why.clone())
+    teller.close()
 }
 
 priv fn is_success(status: std.sys.Exit) -> bool { status == .Code { code: 0 } }

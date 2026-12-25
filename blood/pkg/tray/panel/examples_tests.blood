@@ -82,7 +82,7 @@ test "every call that shows the panel in a window compiles" {
         let news: std.sync.Channel<News> = std.sync.Channel.unbounded()
         provide { Far } {
             work_on(works, news)
-            let answer = tray.answers.status(tray.state.Recorder.snapshot(), tray.answers.Around { waiting: tray.state.Recorder.waiting(), settings: (try tray.state.Recorder.settings()).ok(), missed_hours: .Some(3) })
+            let answer = tray.answers.status(tray.state.Recorder.snapshot(), tray.answers.Around { waiting: tray.state.Recorder.waiting(), settings: (try tray.state.Recorder.settings()).ok() })
             assert answer.get_view("phase").is_some()
         }
         let model = Model.new(tray.state.Snapshot {}, Can.IN_A_WINDOW, false, .None)

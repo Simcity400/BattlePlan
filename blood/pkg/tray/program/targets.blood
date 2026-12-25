@@ -20,6 +20,10 @@ struct Places {
     settings: str
     /// BattlePlan on Linux started this one and decides about folders and updates.
     linux: Option<recorder.proton.FromLinux> = .None
+    /// The recorder of the native Linux game: without icon and panel, and it launches the game (unseen.blood).
+    is_unseen: bool = false
+    /// The player's folder that BattlePlan named at the start, for whoever chose none in the shared folders.
+    user: Option<str> = .None
     /// The environment as it was at the start: a task can't ask the system for it.
     variables: std.sys.EnvMap
     /// The program's name and version.
@@ -46,6 +50,7 @@ fn Places.shared(places: Places, exit: record.settings.Exit) -> (record.settings
         .Err(fault) => unread = fault.details.clone()
     }
     if places.linux is .Some(given) { given.lay_over(mut folders, mut default) }
+    if folders.user.is_none() { folders.user = places.user.clone() }
     (folders, default, unread)
 }
 fn Places.shelves(places: Places, exit: record.settings.Exit) -> Shelves needs { recorder.session.Files, std.sys.Stdio } {

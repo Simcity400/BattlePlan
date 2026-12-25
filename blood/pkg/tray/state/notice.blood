@@ -86,7 +86,7 @@ priv fn code_in(words: str) -> Option<u32> {
 pub fn Fault.reason(fault: Fault) -> Option<str> {
     match fault.cause {
         .Missing => .Some("Not found.")
-        .Denied => .Some("Windows denied access.")
+        .Denied => .Some(if std.os.target() is .Windows { "Windows denied access." } else { "The system denied access." })
         .InUse => .Some("Another program is using it.")
         .NotRecording => .Some("Not a BattlePlan recording.")
         .Gone => .Some("No longer on disk.")
@@ -154,6 +154,8 @@ pub fn Notice.of_recording(failed: recorder.session.Failed) -> Notice {
         Notice { fix: .Some(.ShowFolder), ..Notice.failed(DISK_FULL) }
     } else if failed.why.starts_with("Recordings folder ") || failed.why.starts_with("Save folder ") {
         Notice { fix: .Some(.ChooseFolder), ..Notice.failed(FOLDER_UNWRITABLE) }
+    } else if failed.is_not_launched() {
+        Notice { reason: .Some("Quit the game and launch it from here."), ..Notice.failed(NOTHING_RECORDED) }
     } else {
         match failed.trouble {
             .UnknownBuild => Notice { reason: .Some(UNRECOGNISED_BUILD), fix: .Some(.CheckForUpdates), ..Notice.failed(NOTHING_RECORDED) }

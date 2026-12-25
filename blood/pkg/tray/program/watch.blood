@@ -112,6 +112,7 @@ fn Held.record(held: Held) needs { Outside } {
 }
 /// One look. True: look again at once.
 priv fn Held.look(held: Held, mut watch: Watch) -> bool needs { Outside } {
+    if held.is_launching.load(.Acquire) { return false }
     let shelves = held.places.shelves(held.exit)
     let is_unblocked = if watch.blocked is .Some(before) { before.is_over(shelves) } else { false }
     if is_unblocked {
@@ -199,6 +200,7 @@ priv fn Held.pack_later(held: Held, mut watch: Watch, shelves: Shelves) needs { 
 }
 priv fn Held.stop_packing(held: Held, mut watch: Watch) {
     watch.closed_at = .None
+    held.has_packed.store(false, .Release)
     if watch.is_treating { held.stops_treating.store(true, .Release) }
     watch.is_treating = false
 }

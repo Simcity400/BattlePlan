@@ -228,6 +228,21 @@ pub fn Course.recording(mut course: Course, now: recorder.session.Progress, file
     if !course.is_ending && !course.shown.is_stopping && !says_nothing { course.follow(now, file, at) }
     course.publish(before)
 }
+/// What the recorder of the native game tells besides, after `recording`.
+pub fn Course.covers(mut course: Course, own: recorder.session.Coverage) {
+    let before = course.shown.clone()
+    course.shown.coverage = .Some(own.text.clone())
+    course.shown.missed_hours = .Some(own.missed_hours)
+    course.publish(before)
+}
+/// Somebody had the game launched from here. A fault stands until it has been seen, a recording begins or a later launch goes well.
+pub fn Course.launched(mut course: Course, fault: Option<Fault>) {
+    let before = course.shown.clone()
+    let is_ours = if course.sticky is .Some(held) { held.title == NOT_LAUNCHED } else { false }
+    if fault is .Some(own) { course.sticky = .Some(Notice.of(NOT_LAUNCHED, own)) } else if is_ours { course.sticky = .None } else { return }
+    course.shown.problem = course.sticky.clone()
+    course.publish(before)
+}
 priv fn Course.follow(mut course: Course, now: recorder.session.Progress, file: Option<FileNow>, at: u64) {
     let live = Live.of(now)
     course.names = now.names.clone()

@@ -85,6 +85,9 @@ pub struct Snapshot {
     pub waiting: u64 = 0
     @game.json.Serde(rename: "waitingName", leave_out: true) pub waiting_name: Option<str> = .None
     @game.json.Serde(rename: "foldersUnread", leave_out: true) pub folders_unread: Option<str> = .None
+    /// Only from the recorder of the native Linux game: what of the game it records, in sentences, and how many hours it missed.
+    @game.json.Serde(leave_out: true) pub coverage: Option<str> = .None
+    @game.json.Serde(rename: "missedHours", leave_out: true) pub missed_hours: Option<u64> = .None
     pub revision: u64 = 0
 }
 /// Whether a campaign is being recorded and nobody has asked for the end.

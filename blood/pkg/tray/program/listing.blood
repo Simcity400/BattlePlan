@@ -173,14 +173,16 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
         held.treats_wanted.acquire(1)
         if held.is_over.load(.Acquire) { return }
         let files = held.treats.with { mut files => std.mem.replace(mut files, []) }
-        if files.is_empty() || held.stops_treating.load(.Acquire) { continue }
-        match move (try recorder.session.Treating.start(files, held.places.folders)) {
+        if held.stops_treating.load(.Acquire) { continue }
+        if !files.is_empty() { match move (try recorder.session.Treating.start(files, held.places.folders)) {
             .Err(refused) => std.sys.Stdio.eprintln("Saved recordings are not packed tighter: ${refused.why}")
             .Ok(treating) => {
                 held.treat_with(treating)
                 treating.end()
             }
-        }
+        } }
+        // One that a game has stopped is done after that game.
+        if !held.stops_treating.load(.Acquire) { held.has_packed.store(true, .Release) }
     }
 }
 priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {

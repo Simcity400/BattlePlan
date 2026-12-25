@@ -109,4 +109,4 @@ fn is_hidden(path: str) -> bool needs { Native } {
     own != 0xffff_ffff && own & 0x2 != 0
 }
 /// Ends the program where it stands. Only when it should have ended by itself some time ago.
-fn end_program() needs { Native } { if std.os.target() is .Windows { Native.end_program(0) } }
+fn end_program() needs { Native, std.sys.Process } { if std.os.target() is .Windows { Native.end_program(0) } else { std.sys.Process.exit(0) } }

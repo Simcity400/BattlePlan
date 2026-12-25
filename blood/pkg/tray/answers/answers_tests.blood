@@ -92,3 +92,25 @@ test "settings are changed all at once, and a wrong word changes none" {
         assert asks("{\"command\":\"record settings\",\"args\":{\"campaign\":{\"x\":\"on\"}}}").contains("isn't a campaign id")
     } }
 }
+
+test "the recorder of the native game tells how much it records, and launches it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { Told(tray.state.Snapshot { phase: .Recording, coverage: .Some("Most of it."), missed_hours: .Some(2) }, 0, .None) } {
+            let said = asks("{\"command\":\"record status\"}")
+            assert said.contains("\"coverage\":\"Most of it.\"") && said.contains("\"missedHours\":2")
+            assert asks("{\"command\":\"record launch\",\"args\":{\"resumes\":true}}").contains("\"ok\":true")
+        }
+        provide { Told(tray.state.Snapshot {}, 0, .None) } { let said = asks("{\"command\":\"record status\"}"); assert !said.contains("coverage") && !said.contains("missedHours") }
+    }
+}
+
+test "it is quiet since the last answer, and not while somebody waits for one" {
+    let attendance = Attendance.new(100)
+    assert attendance.quiet_for(160) == 60
+    attendance.is_asked()
+    attendance.is_asked()
+    attendance.is_answered(200)
+    assert attendance.quiet_for(900) == 0
+    attendance.is_answered(300)
+    assert attendance.quiet_for(360) == 60 && attendance.quiet_for(250) == 0
+}
