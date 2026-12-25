@@ -417,3 +417,11 @@ test "deals over one resource between two countries are one flow" { provide { st
 test "a division counts for its owner, its host and the army group whose orders it follows" { provide { std.sys.Host, codec.zstd.Library } { play("army")? } }
 
 test "what sank and what the dockyards repair is known, or says since when not" { provide { std.sys.Host, codec.zstd.Library } { play("naval")? } }
+
+test "repairs follow a task force that leaves, changes hands or takes in a waiting ship" { provide { std.sys.Host, codec.zstd.Library } { play("repairs_moved")? } }
+
+test "a war whose end is known ahead ends in that hour" { provide { std.sys.Host, codec.zstd.Library } { play("truce")? } }
+
+test "a country's first and last air scores change what is known of the others" { provide { std.sys.Host, codec.zstd.Library } { play("air_witnesses")? } }
+
+test "the first ships of the country 0 bring in the recorded wars of the others" { provide { std.sys.Host, codec.zstd.Library } { play("naval_zero")? } }
