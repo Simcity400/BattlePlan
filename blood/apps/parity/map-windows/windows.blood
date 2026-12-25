@@ -1,0 +1,263 @@
+/// The hour, and each window of the list in it.
+namespace parity_map_windows
+
+/// What a campaign's scripts are answered from, read once.
+struct Scripted { facts: script.triggers.Facts, content: script.texts.Content, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> }
+priv fn scripted(bench: Bench) -> Scripted needs { All } fails { Broken } {
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try bench.installed.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
+    let numeric: Result<exe.numeric.Tables, content.Refused> = match (try bench.installed.tables.numeric.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+    let (basis, layers) = (bench.basis, bench.basis.layers())
+    let facts = script.triggers.Facts.read(layers, script.triggers.ReadBefore { defines: .Some(basis.rules), names: .Some(basis.names), states: .Some(basis.states) }, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let texts = script.texts.Content.read(layers, script.texts.ReadBefore { defines: basis.rules, names: basis.names.names, states: .Some(basis.states) }, "english", numeric, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    Scripted { facts, content: texts, rules }
+}
+
+/// The whole run in which the hour lies: the last of several that a save was loaded for.
+priv fn line_with(on: record.file.Recording, hour: i32) -> record.hour.Line fails { Broken } {
+    for back in 0..on.runs.len() {
+        let at = on.runs.len() - 1 - back
+        let (run, first, through) = (on.runs[at].directory.run, on.runs[at].directory.first, on.runs[at].directory.through)
+        if first <= hour && hour <= through { return record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false } }
+    }
+    fail Broken { why: "no run of the recording holds hour $hour" }
+}
+
+/// What every window of the hour is read from.
+@derive(Copy)
+struct Hour {
+    on: view record.file.Recording
+    kept: view record.hour.Kept
+    line: view record.hour.Line
+    moment: map.hour.Moment
+    memory: view map.view.Held
+    slot: view map.view.HourSlot
+    asked: view Scripted
+    events: view content.events.LazyEvents
+}
+
+fn with_hour(bench: Bench, on: record.file.Recording, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let hour = (number_of(bench.args[6]) ?? 0).to_i32()
+    let asked = scripted(bench)?
+    let line = line_with(on, hour)?
+    let moment = map.hour.Moment.of(line, hour) catch { _ => fail Broken { why: "hour $hour lies in a gap" } }
+    let options = every_option()
+    options.graphics.raid_icons = false
+    let heights = map.layers.run.Heights { height: 100.0f32, target: .None }
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let own = map.view.OwnReads.of(options, marked, 1)
+    let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
+    while memory.next() is .Some(step) {
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    let slot = map.view.HourSlot.new(memory.history)
+    slot.begin_with(start, memory.history)
+    let everywhere = map.layers.run.Ground { west: 0.0f32, east: bench.basis.size().x(), south: 0.0f32, north: bench.basis.size().y() }
+    {
+        let world = parts.world(bench.basis)
+        slot.turn(map.view.Source { on, held: memory, line }, hour, map.view.HourAsk { options, camera: heights, ground: everywhere, world }, .Every) catch { refused => fail Broken { why: refused.text() } }
+        let countries: Vec<u32> = if slot.shown is .Some(shown) && shown.viewer is .Some(ours) { [ours] } else { [] }
+        let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
+        let moves = rules.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
+        let news = memory.read_line(on, map.view.LineAsk { line, basis: bench.basis, facts: .Some(asked.facts), moves: .Some(moves), world: .Some(world), countries })
+        if memory.take(news) is .None { fail Broken { why: "the memories of the line were read for another state" } }
+        slot.turn(map.view.Source { on, held: memory, line }, hour, map.view.HourAsk { options, camera: heights, ground: everywhere, world }, .Every) catch { refused => fail Broken { why: refused.text() } }
+    }
+    for refusal in slot.layers.refusals() { std.sys.Stdio.eprintln("refused layer: ${refusal.1}") }
+    let kept = record.hour.Kept.nothing()
+    let events = content.events.LazyEvents.new()
+    let given = Hour { on, kept, line, moment, memory, slot, asked, events }
+    let done = try every_case(bench, given, mut parts, mut card)
+    events.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+priv fn every_case(bench: Bench, hour: Hour, mut parts: map.world.Parts, mut card: wgpu.Card) needs { All } fails { Broken } {
+    let cases = std.sys.Fs.read(bench.args[7]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let room = map.windows.land_combat.host.WindowRoom.new()
+    for line in std.text.from_utf8_lossy(cases).split("\n") {
+        let words = [own.clone() for own in std.text.trim(line).split(" ") if !own.is_empty()]
+        if words.len() < 2 { continue }
+        let out: Vec<str> = ["case ${std.text.join(words, " ")}"]
+        let began = std.perf.now_ns()
+        if (try one_case(bench, hour, words, mut parts, mut card, mut room, mut out)) is .Err(broken) { out.push("failed ${word(std.bytes.of_str(broken.why))}") }
+        std.sys.Stdio.println("${words[0]}: ${out.len()} lines in ${millis_since(began)}")
+        out.push("")
+        std.sys.Fs.write("${bench.args[3]}/${words[0]}.txt", std.bytes.of_str(std.text.join(out, "\n"))) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot write $path" } }
+    }
+}
+priv fn one_case(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world.Parts, mut card: wgpu.Card, mut room: map.windows.land_combat.host.WindowRoom, mut out: Vec<str>) needs { All } fails { Broken } {
+    let number: i64 = if words.len() > 2 { number_of(words[2]) ?? 0 } else { 0 }
+    let selector: map.windows.land_combat.host.Selector = match words[1] {
+        "battle" => .Id(number.to_u64())
+        "at" => .Province(number.to_u32())
+        "air" => .AirRegion(number.to_u32())
+        "state" => .State(number.to_u32())
+        "sea" => .NavalRegion(number.to_u32())
+        "controls" => return controls(bench, hour, words, mut parts, mut card, mut out)?
+        "list" => return listed(hour, mut out)
+        _ => fail Broken { why: "no kind of window is called ${words[1]}" }
+    }
+    let (frame, _) = record.derive.read_frame(hour.on, hour.kept, map.windows.land_combat.host.SELECTOR_READS, hour.moment.at)
+    let selection = selector.resolve(frame) catch { content.Refused { why } => fail Broken { why } }
+    window(bench, hour, selection, words[words.len() - 1] == "tactics", mut parts, mut card, mut room, mut out)?
+}
+
+/// The battles of the hour and their provinces.
+priv fn listed(hour: Hour, mut out: Vec<str>) needs { All } {
+    let (frame, _) = record.derive.read_frame(hour.on, hour.kept, map.windows.land_combat.host.SELECTOR_READS, hour.moment.at)
+    for table in [record.tables.Table.LandCombats, .NavalCombats, .NavalResults] {
+        let found = try frame.column(table, "province")
+        match found {
+            .Err(record.Invalid { why }) => out.push("${table.name()}: $why")
+            .Ok(provinces) => for at in 0..provinces.len() { out.push("${table.name()} ${provinces.keys()[at].low} at ${provinces.number(at)}") }
+        }
+    }
+}
+
+/// Puts what the pictures lacked into the still map. False: nothing was asked for.
+priv fn read_more(bench: Bench, mut parts: map.world.Parts, mut card: wgpu.Card) -> bool needs { All } fails { Broken } {
+    if parts.sprites.is_empty() { fail Broken { why: "the map has no pictures" } }
+    let notes: Vec<str> = []
+    let is_asked = parts.sprites[0].is_waiting()
+    if is_asked {
+        let read = parts.sprites[0].read_asked(bench.basis, bench.shaders, card, map.gui.sprites.Wanted.nothing()) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+        parts.sprites[0].arrive(move read, mut card, mut notes) catch {
+            content.Failure { why, .. } => fail Broken { why }
+            wgpu.CardFault { why, .. } => fail Broken { why }
+        }
+    }
+    for note in notes { std.sys.Stdio.eprintln("picture: $note") }
+    is_asked
+}
+
+/// A window names portraits and small pictures that nobody read before, so it is read again until nothing is missing: at most this often.
+priv const ROUNDS: u64 = 12
+
+priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, has_tactics: bool, mut parts: map.world.Parts, mut card: wgpu.Card, mut room: map.windows.land_combat.host.WindowRoom, mut out: Vec<str>) needs { All } fails { Broken } {
+    let own = map.windows.land_combat.host.CombatWindow.new()
+    own.open(selection, .None)
+    own.tactics_open = has_tactics
+    own.configure_air(false, 0, 0)
+    own.set_settled(true)
+    let walk = map.gui.files.Walk.new()
+    let on_screen = map.windows.land_combat.host.OnScreen { at: hour.moment.at, seek: 0 }
+    let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
+    for _ in 0..ROUNDS {
+        {
+            let world = parts.world(bench.basis)
+            let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
+            let .Some(ask) = own.ask(.Recorded, true, false) else { break }
+            if own.wants(on_screen, world) {
+                let began = std.perf.now_ns()
+                own.offer(room.read(window_given(bench, hour, world)?, ask))
+                std.sys.Stdio.println("  read in ${millis_since(began)}")
+            }
+            let _ = own.show(.Some(on_screen))
+            let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
+            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
+            let began = std.perf.now_ns()
+            let _ = own.present(picture, mut walk)
+            std.sys.Stdio.println("  laid out in ${millis_since(began)}")
+        }
+        if !read_more(bench, mut parts, mut card)? {
+            let world = parts.world(bench.basis)
+            let _ = own.ask(.Recorded, true, false)
+            if !own.wants(on_screen, world) { break }
+        }
+    }
+    let world = parts.world(bench.basis)
+    let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
+    if own.title() is .Some(title) { out.push("title ${word(std.bytes.of_str(title))}") }
+    if own.contents() is .Some(bindings) { binding_lines(mut out, bindings) }
+    let .Some(drawn) = own.drawn() else {
+        out.push("nothing ${word(std.bytes.of_str(own.not_shown() ?? if own.is_loading_art() { "pictures are still missing" } else { "" }))}")
+        return
+    }
+    if drawn.missing() is .Some(why) { fail Broken { why } }
+    drawn_lines(mut out, drawn)
+    let batch = map.gui.sprites.Batch.new()
+    batch.begin(sprites.art)
+    own.paint(1, 0, sprites.art, mut batch)
+    batch.done()
+    sprite_lines(mut out, bench, sprites.art, batch)
+}
+fn sprite_lines(mut out: Vec<str>, bench: Bench, art: map.gui.sprites.Art, batch: map.gui.sprites.Batch) needs { sys.maths.C } {
+    let teller = Teller { art, interface: bench.basis.interface, batch }
+    for at in 0..batch.now.quads.len() { out.push(teller.quad(at)) }
+    out.push("bounds ${if batch.bounds() is .Some(own) { "Some([${own[0]}, ${own[1]}, ${own[2]}, ${own[3]}])" } else { "None" }}")
+}
+priv fn flags_of(hour: Hour) -> Option<view map.gui.sprites.CountryFlags> from { hour } {
+    let .Some(slot) = hour.slot.layers.slot(.Countries) else { return .None }
+    if slot.out.countries.is_empty() { .None } else { .Some(slot.out.countries[0].flags) }
+}
+priv fn window_given(bench: Bench, hour: Hour, world: map.world.World) -> map.windows.land_combat.host.WindowGiven from { bench, hour, world } fails { Broken } {
+    let (.Some(viewers), .Some(sights), .Some(battles)) = (hour.slot.layers.slot(.Viewer), hour.slot.layers.slot(.Vision), hour.slot.layers.slot(.Engagements)) else { fail Broken { why: "the layers of the hour have no viewer" } }
+    let program: Option<view exe.auxiliary.Tables> = if (try bench.installed.tables.auxiliary.get_view()) is .Ok(tables) { .Some(tables) } else { .None }
+    map.windows.land_combat.host.WindowGiven {
+        on: hour.on, kept: hour.kept, line: hour.line, moment: hour.moment, world, viewer: viewers.out.viewer[0], vision: sights.out.vision[0], engagements: battles.out.engagements[0]
+        settled: record.hour.Held.at(hour.moment.at.hour), rosters: hour.memory.past.rosters, facts: hour.asked.facts, rules: hour.asked.rules, scripts: hour.asked.content, events: hour.events, program
+    }
+}
+
+/// The bar, the small map and the search in one picture, one above the other.
+priv fn controls(bench: Bench, hour: Hour, words: Vec<str>, mut parts: map.world.Parts, mut card: wgpu.Card, mut out: Vec<str>) needs { All } fails { Broken } {
+    let place: Vec<f32> = []
+    if words.len() > 2 { for one in words[2].split(",") { if content.parser.scan_f32(std.bytes.of_str(one)) is .Some(value) { place.push(value) } } }
+    let camera: Option<map.base.Camera> = if place.len() == 3 { .Some(map.base.Placement.over([place[0], place[1]], place[2]).on(bench.basis.size(), bench.basis.camera)) } else { .None }
+    let query = if words.len() > 3 { std.text.join(words.view_of()[3..].to_vec(), " ") } else { "" }
+    let .Some(viewers) = hour.slot.layers.slot(.Viewer) else { fail Broken { why: "the layers of the hour have no viewer" } }
+    let (frame, _) = record.derive.read_frame(hour.on, hour.kept, [record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }], hour.moment.at)
+    let features: Option<u32> = if (try frame.column(.SimulationFeatures, "dlc_mask")) is .Ok(masks) && masks.len() > 0 { .Some(masks.number(0).to_u32()) } else { .None }
+    let own = map.windows.controls.ControlsView.new()
+    let stack = map.windows.land_combat.host.Stack.new()
+    stack.raise(.Modes)
+    stack.raise(.Find)
+    let walk = map.gui.files.Walk.new()
+    let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
+    let toggles = map.windows.controls.Toggles { day_night: .None, player_counters: .Some(false), counter_colors: .Some(false), allied_plans: .None, fog: .Some(true), radar: .Some(true) }
+    let mode = map.modes.MapMode.Stock(.Default)
+    let is_open = false
+    for _ in 0..ROUNDS {
+        {
+            let world = parts.world(bench.basis)
+            let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
+            let fills = world.fills() catch { map.hour.Withheld { why } => fail Broken { why } }
+            let towns: map.windows.controls.SearchTowns = if hour.slot.layers.slot(.Labels) is .Some(slot) && !slot.out.labels.is_empty() { .Laid(slot.out.labels[0]) } else { .NotDrawn }
+            let given = map.windows.controls.ControlsGiven {
+                world, modes: fills.modes, capture: .Full, features, is_hidden: false, mode, slots: [], toggles, slot_keys: [], camera, size: bench.screen, quiet: .None, raids: .None, towns, stack, window: .None
+                text: map.windows.land_combat.host.TextScale {}
+            }
+            let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
+            let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
+            let _ = own.present(given, picture, mut walk)
+            if !query.is_empty() && !is_open {
+                is_open = true
+                let _ = own.press(given, .FindView, false)
+                own.type_text(query, 0.0f32)
+                own.focus_field(false, 0.0f32)
+                let folding: Result<view exe.folding.Table, view str> = match (try bench.installed.tables.folding.get_view()) { .Ok(table) => .Ok(table), .Err(_) => .Err("the game's program does not say how letters are folded") }
+                own.offer_names(map.windows.controls.SearchIndex.read(map.windows.controls.SearchGiven { on: hour.on, kept: hour.kept, moment: hour.moment, world, viewer: viewers.out.viewer[0], flags: sprites.small_flags, folding }))
+                let _ = own.present(given, picture, mut walk)
+            }
+            let _ = own.present(given, picture, mut walk)
+        }
+        if !read_more(bench, mut parts, mut card)? { break }
+    }
+    let world = parts.world(bench.basis)
+    let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
+    for line in own.warnings() { out.push("warning ${word(std.bytes.of_str(line))}") }
+    for one in own.placed() { out.push("control ${word(std.bytes.of_str(one.control.key()))} ${numbers(one.rect)} ${if one.is_disabled { 1 } else { 0 }}") }
+    hover_lines(mut out, own.hovers())
+    let batch = map.gui.sprites.Batch.new()
+    batch.begin(sprites.art)
+    let _ = own.paint(.BelowWindow, 1, 0, stack, sprites.art, mut batch)
+    batch.done()
+    sprite_lines(mut out, bench, sprites.art, batch)
+}
