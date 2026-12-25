@@ -228,11 +228,11 @@ priv fn HourStep.is_due(step: HourStep, is_new: bool) -> bool { is_new || (step.
 
 /// Hands on the nuclear strikes of the hours up to now. Behind a jump everything that burned is forgotten, so whatever else comes down is told after this.
 fn FiguresShown.take_strikes(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
-    let parts: view map.world.Parts = world.parts
     let strikes = taken.is_new(slot, .Strikes)
-    if !(strikes || step.is_other) || parts.table.is_empty() { return }
+    if !(strikes || step.is_other) || world.parts.table.is_empty() { return }
     let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
-    own.table.strikes.receive(parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
+    // By way of the parameter: where a local that lends the parts is used last in such a call, the compiler refuses it (UseUninit). So below, too.
+    own.table.strikes.receive(world.parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
 }
 
 /// Hands on what the other layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
@@ -264,7 +264,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
     if parts.weather.is_empty() { return }
     if own.weather.is_empty() { own.weather.push(map.ground.WeatherShown.new(parts.weather[0])) }
     let weather = taken.is_new(slot, .Weather)
-    if step.is_due(weather) { own.weather[0].take(parts.weather[0], if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }, !step.goes_on) }
+    if step.is_due(weather) { own.weather[0].take(world.parts.weather[0], if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }, !step.goes_on) }
 }
 
 priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
@@ -374,10 +374,9 @@ fn FiguresShown.begin(mut own: FiguresShown) {
 
 /// Moves the table and what comes down on it. In a far picture it comes before everything else, for the lamps on it are all that shines on the ground.
 fn FiguresShown.advance_table(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
-    let parts: view map.world.Parts = turn.world.parts
-    if parts.table.is_empty() { return }
-    let _ = own.table.crowd.recover(parts.table[0].library, turn.world.basis().layers())
-    own.table.advance(parts.table[0], turn.now.camera, turn.now.size, turn.times.ambient, turn.shows.table())
+    if turn.world.parts.table.is_empty() { return }
+    let _ = own.table.crowd.recover(turn.world.parts.table[0].library, turn.world.basis().layers())
+    own.table.advance(turn.world.parts.table[0], turn.now.camera, turn.now.size, turn.times.ambient, turn.shows.table())
     own.is_on[FigureKind.Table.place()] = true
 }
 
@@ -504,9 +503,9 @@ priv fn FiguresShown.advance_planes(mut own: FiguresShown, turn: FiguresTurn) ne
     }
     own.is_on[FigureKind.Aircraft.place()] = is_on
     own.impacts.clear()
-    own.flights.explosions(hour, times.ambient, mut own.impacts)
+    own.flights.explosions(hour, own.plane_stock, times.ambient, mut own.impacts)
     // Each comes down once, also where nobody sees it.
-    if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !parts.table.is_empty() { own.table.strikes.explode(parts.table[0], own.impacts, times.ambient) }
+    if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff && !parts.table.is_empty() { own.table.strikes.explode(turn.world.parts.table[0], own.impacts, turn.times.ambient) }
 }
 
 // ---- Smoke, rain and lamps.
@@ -535,7 +534,7 @@ fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.
     own.weather[0].advance(parts.weather[0], now.camera, now.size, times.ambient, graphics.weather, events, mut own.lights, mut own.finished)
     own.events = events
     own.finish_smoke()
-    if hears { own.weather[0].sounds_at(parts.weather[0], now.camera, times.ambient, mut own.sounds) }
+    if hears { own.weather[0].sounds_at(turn.world.parts.weather[0], turn.now.camera, turn.times.ambient, mut own.sounds) }
 }
 
 /// Whether what happens on the figures of a kind belongs to the picture, seen or unseen (scene_step.rs, `frame_events`).

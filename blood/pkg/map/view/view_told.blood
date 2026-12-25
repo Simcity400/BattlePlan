@@ -265,7 +265,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     out.append_cloned(view_.texts.warnings())
     // These are whole lines already.
     for own in passes.texts { for refusal in own.refusals { out.push(refusal.why.clone()) } }
-    view_.figures.told(world, passes.lines, mut out)
+    view_.figures.told(world, view_.passes.lines, mut out)
     if !parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(parts.trains[0], layer.trains[0].plan)) }
     out
 }

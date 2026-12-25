@@ -553,7 +553,7 @@ priv fn View.moves_at_once(view_: View, world: map.world.World, now: PictureNow,
     for one in passes.lines.motion(fog) { motion = motion.or(one) }
     if key.ribbons { motion = motion.or(passes.bands[0].motion()) }
     for kind in 0..3 { if key.signs[kind] { motion = motion.or(passes.signs[kind][0].motion()) } }
-    if key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && passes.moving[0].is_moving(world.parts.arrows[0].moving) { return true }
+    if key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving) { return true }
     motion.or(view_.figures.models.motion(fog)) != .Still
 }
 
