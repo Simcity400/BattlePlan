@@ -49,7 +49,8 @@ pub fn MapBench.new() -> MapBench { MapBench {} }
 /// `source`: a hand on the recording for the task that works, with what the map holds of it. `load`: what the still map is read from, with a second hand on the card
 /// (`wgpu.Card.again`): whoever draws holds the first one. `rules` and `facts`: those of the game's program, as `script.triggers.Facts.read` was given them. `scripts`: read once for the
 /// campaign (H2). `folding`: which letters the game takes for the same, or why nobody knows (`exe.Tables.folding`). `stop`: asked between two rows, a new one for each round; request it when
-/// `wants` says no to a job of the lane `Scripts`, or when the round is to end. Offers of raids that were stopped are asked for once more.
+/// `wants` says no to a job of the lane `Scripts`, or when the round is to end. A job that was
+/// stopped answers within some 10 ms with what it has or with nothing, and is asked for once more; what it had worked out stays in its bench, so the next one goes on from there.
 @derive(Copy)
 pub struct MapFiles {
     pub source: map.view.Source
