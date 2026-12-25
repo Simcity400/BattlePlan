@@ -27,7 +27,7 @@ priv fn name_for(own: FileNames, path: [u8]) -> Option<Vec<u8>> {
     .Some(joined(own.prefix, path[from..path.len() - TACTIC_ENDING.len()]))
 }
 priv fn joined(prefix: str, rest: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = std.bytes.of_str(prefix).to_vec()
+    let out: Vec<u8> = std.bytes.of_str(prefix)
     out.push_bytes(rest)
     out
 }

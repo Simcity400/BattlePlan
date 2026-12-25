@@ -54,7 +54,7 @@ priv fn collect(from_: PaintedFrom, name: str, parent: content.map.mesh.Transfor
         if joint is .None { joint = mesh.bind_pose(attachment.joint) }
         if joint is .Some(own) { collect(from_, attachment.entity, placement.compose(own), mut above, mut parts)? }
     }
-    let _ = above.pop()
+    above.truncate(above.len() - 1)
 }
 /// The points of a mesh where its bones hold them, as they are looked at.
 priv fn turned(sub: content.map.mesh.SubMesh, palette: Vec<content.map.mesh.Transform>, placement: content.map.mesh.Transform) -> Vec<[f32; 3]> {
