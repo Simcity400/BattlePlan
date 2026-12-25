@@ -28,10 +28,15 @@ blood/parity/UNIT.toml:
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
-    line = 'run 0 .* reason .*'                       a line of either side that this matches whole is left out. In JSON, which
-                                                      replies and answers write as one line, each value counts as a line,
-                                                      like "gaps":2, (agree.py, lines)
+    line = 'run 0 .* reason .*'                       a line of either side that this matches whole is left out
     lines = 4                                         how many, counted on both sides: any other number is a difference
+    file = "*.reason.txt"                             only in these files of the answer, if not in all
+    at = "result.rows[].hour"                         in JSON, which replies and answers write as one line, the place of the one
+                                                      value that may differ: [] is any element, [3] the fourth, and csv[3] a line
+                                                      of a table. All around it is compared. `line` beside it says how the
+                                                      value has to look, and alone it says nothing about JSON
+    side = "ours"                                     with `at`: that only this side has the value. It is left out with all it
+                                                      holds, a row for example, and `lines` counts each value and bracket in it
     reason = "why it has to differ"
     agreed = "2026-12-24"                             the day the lead said yes, and nothing else counts as a yes
 
@@ -39,8 +44,8 @@ Both commands get `--out DIR` behind their words and answer in files there; the 
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
 {answer:CASE}, the Rust side's answer to another case of the unit, for input that both sides need. No input may come
 from our side. In a case of kind `replies` both sides are the command line itself: every byte of its reply (reply.json), every
-byte it says beside it (beside.txt: progress, complaints) and how it ends (exit.txt) are the answer, but for the folders of the
-run and the second in which the program was built. `files` leaves out beside.txt where it tells how fast the computer was.
+byte it says beside it on the other stream (beside.txt: progress, complaints) and how it ends (exit.txt) are the answer, but for
+the folders of the run and the second in which the program was built. `files` leaves out beside.txt where it depends on the time.
 In one of kind `passes` the Rust side is the exporter's viewer, and `passes` names the render passes to write down by their
 labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
@@ -118,8 +123,10 @@ class Unit:
             if "stack" in case and case["kind"] != "replies":
                 raise Refused(f"{case['name']}: only replies take a `stack`; other commands name {{game:NAME}} and {{user:NAME}} themselves")
         for entry in self.allowed:
-            if entry.get("case") not in self.cases or not entry.get("line") or not entry.get("reason") or not isinstance(entry.get("lines"), int):
-                raise Refused(f"an allowed difference names a case, its line, how many lines it covers and its reason: {entry}")
+            if entry.get("case") not in self.cases or not (entry.get("line") or entry.get("at")) or not entry.get("reason") or not isinstance(entry.get("lines"), int):
+                raise Refused(f"an allowed difference names a case, its line or its place, how many lines it covers and its reason: {entry}")
+            if "side" in entry and (entry["side"] not in ("ours", "theirs") or not entry.get("at")):
+                raise Refused(f"`side` is ours or theirs and goes with the place of a value: {entry}")
             if not is_agreed(entry):
                 raise Refused(f"the lead has not agreed to this difference; `agreed` holds the day of the yes and nothing else counts: {entry}")
 
@@ -358,7 +365,7 @@ def chosen(folder, patterns, into):
 
 
 def compare(unit, case, program, diffs):
-    """Compares one case and returns what was found. An allowed line covers as many lines as it says, no more and no fewer."""
+    """Compares one case and returns what was found. An allowed difference covers as many lines as it says, no more and no fewer."""
     wanted = unit.rust(case["name"])
     allowed = agree.rules([entry for entry in unit.allowed if entry["case"] == case["name"]])
     with tempfile.TemporaryDirectory(prefix="parity-", ignore_cleanup_errors=True) as folder:
@@ -372,10 +379,11 @@ def compare(unit, case, program, diffs):
         if strange := agree.unexplained(wanted, case.get("chance")):
             raise Refused(f"the Rust side's answer holds versions that nobody has explained: {', '.join(strange)}")
         found = agree.folders(found_here, wanted, allowed, diffs / case["name"])
-    for _, used, entry in allowed:
-        if used[0] != entry["lines"]:
-            found.part(1, f"the allowed line {entry['line']!r} left out {used[0]} lines, but it was agreed for {entry['lines']}")
-    left_out = sum(used[0] for _, used, _ in allowed)
+    for rule in allowed:
+        if rule.used != rule.entry["lines"]:
+            named = " with ".join(repr(rule.entry[part]) for part in ("at", "line") if part in rule.entry)
+            found.part(1, f"what is allowed at {named} left out {rule.used} lines, but it was agreed for {rule.entry['lines']}")
+    left_out = sum(rule.used for rule in allowed)
     return found, (f", {left_out} lines left out as allowed" if left_out else "") + f"; the Rust side is by {maker(unit.place(case['name']))}"
 
 

@@ -52,7 +52,7 @@ class Compare(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "has not agreed"):
                 self.unit([{**ALLOWED, **wrong}])
         for missing in ("lines", "reason", "line"):
-            with self.assertRaisesRegex(Refused, "names a case, its line, how many"):
+            with self.assertRaisesRegex(Refused, "names a case, its line or its place, how many"):
                 self.unit([{name: held for name, held in ALLOWED.items() if name != missing}])
 
     def test_an_allowed_line_covers_what_was_agreed_and_no_more(self):
@@ -113,18 +113,23 @@ class Compare(unittest.TestCase):
         self.assertNotEqual(before[("--every-hour", "on")], after[("--every-hour", "on")])
 
     def test_an_agreed_value_of_a_reply_lets_no_other_pass(self):
-        entry = {**ALLOWED, "line": '.*"(gaps|dataset)":.*'}
-        unit = self.unit([entry], kind="replies", rust=["battleplan-cli", "data", "read"])
+        entry = {**{name: held for name, held in ALLOWED.items() if name != "line"}, "at": "result.gaps"}
+        words = ["battleplan-cli", "data", "read"]
         theirs = b'{"result":{"branch":"b1","from":60759371,"instance":{"country":81},"dataset":"politics.feed","rows":[{"hour":1,"kind":"war"},{"hour":2,"kind":"peace"}],"gaps":0}}\n'
-        judged = lambda ours: self.judged(unit, {"reply.json": ours, "exit.txt": b"0\n"}, {"reply.json": theirs, "exit.txt": b"0\n"})
+        judged = lambda ours, **more: self.judged(self.unit([{**entry, **more}], kind="replies", rust=words), {"reply.json": ours, "exit.txt": b"0\n"}, {"reply.json": theirs, "exit.txt": b"0\n"})
         ours = theirs.replace(b'"gaps":0', b'"gaps":1')
-        self.assertIn("left out 4 lines, but it was agreed for 2", judged(ours).first)
-        entry["lines"] = 4
-        unit = self.unit([entry], kind="replies", rust=["battleplan-cli", "data", "read"])
         self.assertEqual(judged(ours).differ, 0)
+        self.assertIn("at 'result.gaps' left out 2 lines, but it was agreed for 4", judged(ours, lines=4).first)
         for old, new in ((b'"b1"', b"null"), (b"60759371", b"null"), (b'{"country":81}', b"null"), (b'{"hour":1,"kind":"war"},', b""), (b'"peace"', b'"war"'), (b'"politics.feed"', b"[1]")):
             self.assertIn(old, ours)
             self.assertTrue(judged(ours.replace(old, new)).differ, new)
+        whole = {**ALLOWED, "line": '.*"(gaps|dataset)":.*'}
+        found = self.judged(self.unit([whole], kind="replies", rust=words), {"reply.json": ours, "exit.txt": b"0\n"}, {"reply.json": theirs, "exit.txt": b"0\n"})
+        self.assertIn("result.gaps", found.first)
+        self.assertEqual(found.differ, 2)
+        for wrong in ({"side": "both"}, {"side": "ours", "at": "", "line": "x"}):
+            with self.assertRaisesRegex(Refused, "goes with the place"):
+                judged(ours, **wrong)
 
     def said(self, run, text, built=1_766_600_000, beside=""):
         """What compare keeps of a reply by a program that was built at that second and works in the folder `run`."""
