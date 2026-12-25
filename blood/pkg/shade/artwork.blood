@@ -80,7 +80,8 @@ pub fn Artwork.close(move artwork: Artwork) needs { wgpu.Gpu } {
 
 /// Lets go of what is only kept for speed: the pictures on the card, the pipelines, and the shaders, of which the store hears
 /// (`Store.release`), for it holds what it knows of a shader until then. The next `draw` makes all of it anew, without the compiler, also
-/// one that is on its way in another task. For when the files of a campaign are closed, or nobody has asked for a while.
+/// one that is on its way in another task, and tries once more what had failed. For when the files of a campaign are closed, or nobody has
+/// asked for a while.
 pub fn Artwork.rest(artwork: Artwork, store: Store) needs { wgpu.Gpu } {
     let effects: Vec<Effect> = artwork.bench.with { mut bench =>
         bench.clear()
@@ -228,7 +229,7 @@ struct ArtShaders {
     held: Map<Name, ArtShader>
     /// What `ArtShader.why_not_mapped` said.
     checked: Map<Name, str>
-    /// The sets of files that they were taken from.
+    /// The sets of files that they were taken from. With one that isn't here what had failed is tried once more.
     seen: Set<Name>
 }
 
@@ -285,6 +286,7 @@ fn ArtShaders.forget(mut shaders: ArtShaders) -> Vec<Effect> {
     shaders.held.for_each { _, own => for effect in own.effects { effects.push(effect.clone()) } }
     shaders.held = Map.new()
     shaders.checked = Map.new()
+    shaders.seen = Set.new()
     effects
 }
 

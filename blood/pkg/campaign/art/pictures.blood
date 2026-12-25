@@ -40,13 +40,19 @@ struct Known {
     /// The size of the map, which every shader is told.
     map_size: Option<Result<[u32; 2], str>>
     resources: Option<Result<ResourceIcons, str>>
+    /// Whether the sprites that the part `.Sprites` hasn't were looked for: as the visual mods declare them, and the recorded ones of a campaign
+    /// whose names are withheld, for its pictures are shown all the same. One of each, or none; `no_sprites` says why of the latter.
+    has_sprites: bool
+    shown_sprites: Vec<content.graphics.gfx.SpriteSet>
+    recorded_sprites: Vec<content.graphics.gfx.SpriteSet>
+    no_sprites: str
     /// The shield of the top bar: one, or none and why.
     shields: Vec<Shield>
     no_shield: str
     /// Of the shaders of animated sprites, by file, how many pictures they take.
     slots: Map<str, Result<u32, str>>
 }
-fn Known.nothing() -> Known { Known { cells: .None, decode: .None, map_size: .None, resources: .None, shields: [], no_shield: "", slots: Map.new() } }
+fn Known.nothing() -> Known { Known { cells: .None, decode: .None, map_size: .None, resources: .None, has_sprites: false, shown_sprites: [], recorded_sprites: [], no_sprites: "", shields: [], no_shield: "", slots: Map.new() } }
 
 pub fn Pictures.new() -> Pictures { Pictures { kept: Map.new(), known: Known.nothing() } }
 /// Lets go of what is only kept for speed, here and in `artwork`, where another campaign's next picture brings back what it needs.
@@ -188,11 +194,51 @@ priv fn Known.prepare(mut known: Known, files: campaign.content.Files, mut own: 
     if (try own.read(files, parts, stop)) is .Err(_) { return }
     if wants_flags { known.cells = .Some(match (try flag_cells(files, own)) { .Ok(cells) => .Ok(cells), .Err(why) => .Err("Couldn’t read the flags of the installation: ${why.why}") }) }
     if known.decode is .None && (wants_sprites || wants_shield || fresh.any({ need => asks_file(need.what) })) { known.decode = .Some(decode_of(files)) }
+    if !known.has_sprites && (wants_sprites || wants_shield) { known.read_sprites(files, stop) }
     if known.resources is .None && fresh.any({ need => need.what is .Resource { .. } }) {
-        known.resources = .Some(match (try ResourceIcons.read(files, own)) { .Ok(icons) => .Ok(icons), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") })
+        let icons: Result<ResourceIcons, str> = match (try ResourceIcons.read(known, files, own)) { .Ok(held) => .Ok(held), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") }
+        known.resources = .Some(icons)
     }
     if wants_sprites || wants_shield { known.prepare_shaders(files, own, shaders, artwork, fresh, stop) }
     if stop.requested() { known = Known { decode: known.decode.clone(), ..Known.nothing() } }
+}
+/// Reads the sprites that the part `.Sprites` hasn't. Where a visual mod spoils those files the recorded ones count.
+priv fn Known.read_sprites(mut known: Known, files: campaign.content.Files, stop: content.layers.Stop) needs { campaign.content.Reading } {
+    // Without files every picture says so by itself.
+    let mounted = try files.art_layers()
+    let .Ok(unstopped) = mounted else { return }
+    let layers = unstopped.stopped_by(stop)
+    known.has_sprites = true
+    if files.refusal() is .Some(_) {
+        match (try content.graphics.gfx.read(layers.recorded_only())) {
+            .Ok(set) => known.recorded_sprites.push(set)
+            .Err(failure) => known.no_sprites = "$NO_ART${failure.why}"
+        }
+    }
+    let shown = layers.presentation()
+    if !shown.shows_visual_mods() { return }
+    match (try content.graphics.gfx.read(shown)) {
+        .Ok(set) => known.shown_sprites.push(set)
+        .Err(failure) => layers.note_overlay_refusal("interface sprites (${failure.why})")
+    }
+}
+/// Looks into the sprites. `is_shown`: as they are drawn, with the visual mods; else as the recording has them.
+fn Known.with_sprites<R>(known: Known, own: campaign.content.Content, is_shown: bool, f: (content.graphics.gfx.SpriteSet) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    if is_shown && !known.shown_sprites.is_empty() {
+        let answer = f(known.shown_sprites[0])
+        return (move answer)?
+    }
+    if !known.recorded_sprites.is_empty() {
+        let answer = f(known.recorded_sprites[0])
+        return (move answer)?
+    }
+    if !known.no_sprites.is_empty() { fail content.Refused { why: known.no_sprites.clone() } }
+    own.with_sprites(f)?
+}
+/// The kind of a sprite and the file that declares it. Nothing if none does. Fails for one that may not be shown.
+fn declaration_in(sprites: content.graphics.gfx.SpriteSet, name: str) -> Option<(content.gui.native.sprites.SpriteKind, str)> fails { content.Refused } {
+    if !sprites.declared(name)? { return .None }
+    match sprites.registry.sprite(name) { .Some(held) => .Some((held.kind.clone(), sprites.registry.sprite_file(name) ?? "")), .None => .None }
 }
 /// What is needed only for pictures that shaders draw.
 priv fn Known.prepare_shaders(mut known: Known, files: campaign.content.Files, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork, fresh: [Need], stop: content.layers.Stop) needs { Loading } {
@@ -217,8 +263,7 @@ priv fn Known.prepare_shaders(mut known: Known, files: campaign.content.Files, o
 priv fn Known.shield_in(known: Known, layers: content.layers.Layers, own: campaign.content.Content, shaders: shade.Store, artwork: shade.Artwork) -> Result<Shield, str> needs { Loading } {
     let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err("the top bar's $PLAYER_FLAG shield artwork is unavailable: $why"), .None => return .Err(NOT_READ.clone()) }
     let globals = match known.defines() { .Ok(held) => held, .Err(why) => return .Err(why) }
-    let cells = match known.cells { .Some(.Ok(held)) => held, .Some(.Err(why)) => return .Err(why.clone()), .None => return .Err(NOT_READ.clone()) }
-    usable_shield(layers, own, decode, cells, globals, shaders, artwork)
+    usable_shield(known, layers, own, decode, globals, shaders, artwork)
 }
 /// The width and the height of the picture of the provinces.
 priv fn map_size_in(layers: content.layers.Layers) -> [u32; 2] needs { campaign.content.Reading } fails { content.Failure } {
@@ -237,7 +282,7 @@ priv fn Known.defines(known: Known) -> Result<Vec<str>, str> {
 /// The shader of a sprite whose slots have to be counted and were not yet.
 priv fn Known.uncounted(known: Known, own: campaign.content.Content, what: facts.shared.PictureOf) -> Option<Vec<u8>> {
     let sprite = known.sprite_of(own, what) catch { _ => return .None }
-    let found: Result<Option<Vec<u8>>, content.Refused> = try own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(sprite.name) { .Some(held) => counted_effect(held.kind), .None => .None }) })
+    let found: Result<Option<Vec<u8>>, content.Refused> = try known.with_sprites(own, true, { sprites => .Ok(match sprites.registry.sprite(sprite.name) { .Some(held) => counted_effect(held.kind), .None => .None }) })
     if found is .Ok(.Some(effect)) && !known.slots.contains(as_text(effect)) { .Some(effect) } else { .None }
 }
 /// How the player's settings let the game decode its textures.
@@ -281,7 +326,8 @@ priv fn Known.sprite_in(known: Known, layers: content.layers.Layers, own: campai
 }
 priv fn Known.sprite_from(known: Known, stack: content.layers.Layers, own: campaign.content.Content, sprite: Sprite) -> Drawing needs { campaign.content.Reading } fails { Unfound } {
     let decode = match known.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" }, .None => fail Unfound { lack: .Failed, reason: NOT_READ.clone(), retry: true } }
-    let declared: Option<(content.gui.native.sprites.SpriteKind, str)> = own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(sprite.name) { .Some(held) => .Some((held.kind.clone(), sprites.registry.sprite_file(sprite.name) ?? "")), .None => .None }) }) catch {
+    // Out of the recorded files a sprite is drawn as the recording declares it, whatever a visual mod says of it.
+    let declared: Option<(content.gui.native.sprites.SpriteKind, str)> = known.with_sprites(own, stack.sees != .RecordedOnly, { sprites => try declaration_in(sprites, sprite.name) }) catch {
         content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET }
     }
     let .Some((kind, file)) = declared else { fail Unfound { lack: .Missing, reason: undeclared(sprite.name) } }
@@ -297,7 +343,7 @@ priv fn Known.paint(known: Known, layers: content.layers.Layers, own: campaign.c
     let globals = match known.defines() {
         .Ok(held) => held
         .Err(why) => {
-            for at in places { images[at] = never(why) }
+            for at in places { images[at] = if why == NOT_READ { later(why) } else { never(why) } }
             return
         }
     }
@@ -309,12 +355,14 @@ priv fn Known.paint(known: Known, layers: content.layers.Layers, own: campaign.c
     let told: Map<u64, str> = Map.new()
     if !with_mods.is_empty() {
         let answers = drawn(artwork, shaders, shown, globals, move with_mods)
+        // What a lost card or a stop refused is no fault of the mods.
+        let is_told = artwork.is_ready() && !stop.requested()
         for (at, what, image) in move answers {
             match move image {
                 .Ok(picture) => images[at] = .Ok(picture)
                 .Err(why) => {
                     images[at] = never(why)
-                    if layers.strict || fresh[at].in_shield { continue }
+                    if layers.strict || !is_told || fresh[at].in_shield { continue }
                     let again: Result<Drawing, Unavailable> = known.sprite_again(below, own, fresh[at].what)
                     if move again is .Ok(drawing) {
                         told.insert(at, "$what ($why)")
@@ -534,11 +582,14 @@ struct ResourceIcons { sprite: str, resources: content.names.resources.Resources
 const RESOURCE_ROW: str = "resources_info_entry"
 const RESOURCE_ICON: str = "resources_icon"
 
-priv fn ResourceIcons.read(files: campaign.content.Files, own: campaign.content.Content) -> ResourceIcons needs { campaign.content.Reading } fails { content.Refused } {
+priv fn ResourceIcons.read(known: Known, files: campaign.content.Files, own: campaign.content.Content) -> ResourceIcons needs { campaign.content.Reading } fails { content.Refused } {
     let layers = files.art_layers()?
-    let warnings: Vec<str> = []
-    let named = content.gui.native.windows.window_button_sprite_in_layers(layers, RESOURCE_ROW, RESOURCE_ICON, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
-    let sprite = created_sprite(own, named)?
+    let found = layers.artwork("interface windows") { stack =>
+        let warnings: Vec<str> = []
+        try content.gui.native.windows.window_button_sprite_in_layers(stack, RESOURCE_ROW, RESOURCE_ICON, mut warnings)
+    }
+    let named = match move found { .Ok(name) => name, .Err(failure) => fail content.Refused { why: failure.why.clone() } }
+    let sprite = known.created_sprite(own, true, named)?
     let (resources, _) = content.names.resources.read(layers) catch { failure => fail content.Refused { why: failure.why.clone() } }
     ResourceIcons { sprite, resources }
 }
@@ -550,11 +601,11 @@ fn ResourceIcons.frame(icons: ResourceIcons, token: str, ordinal: u32) -> u32 fa
     frame - 1
 }
 priv fn undeclared(sprite: str) -> str { "interface/*.gfx declares no sprite $sprite" }
-priv fn declares(own: campaign.content.Content, sprite: str) -> bool fails { Unavailable } {
-    own.declares_sprite(sprite) catch { content.Refused { why } => fail Unavailable { reason: why.clone(), retry: why == campaign.content.NOT_YET } }
+priv fn Known.declares(known: Known, own: campaign.content.Content, sprite: str) -> bool fails { Unavailable } {
+    known.with_sprites(own, true, { sprites => try sprites.declared(sprite) }) catch { content.Refused { why } => fail Unavailable { reason: why.clone(), retry: why == campaign.content.NOT_YET } }
 }
-priv fn declared(own: campaign.content.Content, sprite: str, frame: u32) -> Sprite fails { Unavailable } {
-    if !declares(own, sprite)? { fail Unavailable { reason: undeclared(sprite) } }
+priv fn Known.declared(known: Known, own: campaign.content.Content, sprite: str, frame: u32) -> Sprite fails { Unavailable } {
+    if !known.declares(own, sprite)? { fail Unavailable { reason: undeclared(sprite) } }
     Sprite { name: sprite.clone(), frame }
 }
 priv fn unit_sprite(unit: str) -> str { "GFX_unit_${unit}_icon_medium" }
@@ -562,27 +613,27 @@ priv fn unit_sprite(unit: str) -> str { "GFX_unit_${unit}_icon_medium" }
 /// The sprite that a name leads to, and which of its frames.
 priv fn Known.sprite_of(known: Known, own: campaign.content.Content, what: facts.shared.PictureOf) -> Sprite fails { Unavailable } {
     match what {
-        .EquipmentSprite(name) => declared(own, name, 0)?
-        .Sprite { name, frame } => declared(own, name, frame)?
+        .EquipmentSprite(name) => known.declared(own, name, 0)?
+        .Sprite { name, frame } => known.declared(own, name, frame)?
         .FirstSprite(names) => {
-            for name in names { if declares(own, name)? { return Sprite { name: name.clone(), frame: 0 } } }
+            for name in names { if known.declares(own, name)? { return Sprite { name: name.clone(), frame: 0 } } }
             fail Unavailable { reason: "interface/*.gfx declares none of the sprites ${std.text.join(names, ", ")}" }
         }
-        .Unit(unit) => declared(own, unit_sprite(unit), 0)?
+        .Unit(unit) => known.declared(own, unit_sprite(unit), 0)?
         .Portrait { identity, .. } => {
-            if !declares(own, identity)? { fail Unavailable { reason: "Content has no sprite $identity; the game generates this portrait." } }
+            if !known.declares(own, identity)? { fail Unavailable { reason: "Content has no sprite $identity; the game generates this portrait." } }
             Sprite { name: identity.clone(), frame: 0 }
         }
         .Template { custom, unit } => {
             let sprite = "GFX_div_templ_${custom}_large"
-            if declares(own, sprite)? { return Sprite { name: sprite, frame: 0 } }
+            if known.declares(own, sprite)? { return Sprite { name: sprite, frame: 0 } }
             let .Some(named) = unit else { fail Unavailable { reason: "${undeclared(sprite)}, and the template names no priority unit to draw instead" } }
             let before = "${undeclared(sprite)}, so the priority unit is drawn instead, and it is unavailable: "
-            let drawn = declared(own, unit_sprite(named), 0) catch { missing => fail Unavailable { reason: "$before${missing.reason}", retry: missing.retry } }
+            let drawn = known.declared(own, unit_sprite(named), 0) catch { missing => fail Unavailable { reason: "$before${missing.reason}", retry: missing.retry } }
             Sprite { before, ..drawn }
         }
         .Resource { token, ordinal } => match known.resources {
-            .Some(.Ok(icons)) => declared(own, icons.sprite, icons.frame(token, ordinal)?)?
+            .Some(.Ok(icons)) => known.declared(own, icons.sprite, icons.frame(token, ordinal)?)?
             .Some(.Err(why)) => fail Unavailable { reason: why.clone() }
             .None => fail Unavailable { reason: NOT_READ.clone(), retry: true }
         }
@@ -591,8 +642,8 @@ priv fn Known.sprite_of(known: Known, own: campaign.content.Content, what: facts
             let frame = numbered ?? 0
             if frame < 0 { fail Unavailable { reason: "Text icon $name names no frame" } }
             let (prefixed, plain) = (std.text.from_utf8_lossy(names[0]), std.text.from_utf8_lossy(names[1]))
-            if declares(own, prefixed)? { return Sprite { name: prefixed, frame: frame.to_u32() } }
-            if declares(own, plain)? { return Sprite { name: plain, frame: frame.to_u32() } }
+            if known.declares(own, prefixed)? { return Sprite { name: prefixed, frame: frame.to_u32() } }
+            if known.declares(own, plain)? { return Sprite { name: plain, frame: frame.to_u32() } }
             fail Unavailable { reason: "interface/*.gfx declares neither $prefixed nor $plain" }
         }
         // `plan_of` and `read` have taken these.

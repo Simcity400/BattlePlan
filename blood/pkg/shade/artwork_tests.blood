@@ -71,6 +71,8 @@ test "a shader that failed is tried again with new files, and one that two have 
     let let_go = shaders.forget()
     Store.close(move store)
     assert once.is_empty() && twice.len() == 1 && third == (true, [1]) && let_go.len() == 1 && !shaders.hold(wanted.view_of()[..1])
+    // After a rest the same files are new again: the Rust app forgets with them that it had tried.
+    assert shaders.lacking(first, wanted) == (true, [0, 1])
 }
 
 test "a pass that will lie over others gathers its opacity, and must lay its colours over what is there" {

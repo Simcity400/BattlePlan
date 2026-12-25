@@ -45,6 +45,15 @@ test "a frame is drawn out of its sheet, from the lowest row on" {
         assert why_undrawn(answers[5]) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
     }
 }
+test "a sprite is drawn as its files declare it, and one that may not be shown is refused" {
+    let whole = content.gui.native.sprites.SpriteFacts { name: b"GFX_a", load_type: 0, kind: .Plain(Box.new(plain_sprite("gfx/tank.dds", 2))), refusals: [] }
+    let broken = content.gui.native.sprites.SpriteFacts { name: b"GFX_b", kind: .Plain(Box.new(plain_sprite("gfx/tank.dds", -1))), ..whole.clone() }
+    let file = content.gui.native.sprites.Sprites { sprites: [whole, broken], objects: [], fonts: [], text_colors: .None, cursor_offset: .None, selection_offset: .None, refusals: [], overlay_fallback: .None }
+    let sprites = content.graphics.gfx.SpriteSet.of(content.gui.native.resources.Registry.from_files([("interface/a.gfx", file)]))
+    let found = declaration_in(sprites, "GFX_a")?
+    assert found is .Some((kind, name)) && name == "interface/a.gfx" && kind.keyword() == "spritetype"
+    assert declaration_in(sprites, "GFX_c")? is .None && (try declaration_in(sprites, "GFX_b")) is .Err(_)
+}
 test "a sprite that plays its frames is on its way to the next, and one of another kind is refused" {
     let plain = content.gui.native.sprites.Plain { flip_u: true, frame_direction: 2, ..plain_sprite("a", 4) }
     let playing: Option<content.gui.native.sprites.FrameAnimation> = .Some(content.gui.native.sprites.FrameAnimation { seconds_per_frame: 0.5, looping: true, play_on_show: false, pause_on_loop: 0.0 })

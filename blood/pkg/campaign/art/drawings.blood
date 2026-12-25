@@ -79,7 +79,8 @@ fn sprite_drawing(stack: content.layers.Layers, sprite: Sprite, kind: content.gu
         constants: [shade.ArtConstants { slot: 0, values: sprite_constants(plain, animation, size, part, sprite.frame), known: [shade.ByteRange { start: 0, end: 104 }] }]
     }
     if !plain.masking_texture.is_empty() {
-        if optional_texture(stack, plain.masking_texture, decode)? is .Some(mask) {
+        let found_mask = optional_texture(stack, plain.masking_texture, decode) catch { missing => fail Unfound { reason: "$what: ${missing.reason}", ..missing.clone() } }
+        if move found_mask is .Some(mask) {
             draw.defines = ["MASKING"]
             draw.textures.push((5, .Some(pictures.len())))
             pictures.push(mask)
@@ -87,7 +88,7 @@ fn sprite_drawing(stack: content.layers.Layers, sprite: Sprite, kind: content.gu
     }
     if counted_effect(kind) is .Some(effect) {
         let count = match slots ?? picture_slots(stack, effect) { .Ok(own) => own, .Err(why) => fail unrendered("$what: $why") }
-        if count >= 5 { add_animations(stack, plain, sheet, decode, mut draw, mut pictures)? }
+        if count >= 5 { add_animations(stack, plain, sheet, decode, mut draw, mut pictures) catch { missing => fail Unfound { reason: "$what: ${missing.reason}", ..missing.clone() } } }
     }
     Drawing { what, before: sprite.before.clone(), file: found.file, size, layered: false, draws: [draw], pictures, shows_mods: stack.shows_visual_mods() }
 }
@@ -215,11 +216,12 @@ priv const PLAYER_FLAG: str = "player_flag"
 struct Shield { name: str, is_small: bool, effect: Vec<u8>, mask: content.image.Texture, overlay: content.image.Texture, shows_mods: bool }
 
 /// Reads it as these files declare it.
-fn Shield.read(stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode) -> Shield needs { campaign.content.Reading } fails { content.Refused } {
+fn Shield.read(known: Known, stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode) -> Shield needs { campaign.content.Reading } fails { content.Refused } {
     let warnings: Vec<str> = []
     let named = content.gui.native.windows.window_button_sprite_in_layers(stack, TOP_BAR, PLAYER_FLAG, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
-    let name = created_sprite(own, named)?
-    let declared: Option<content.gui.native.sprites.MaskedShield> = own.with_sprites({ sprites => .Ok(match sprites.registry.sprite(name) { .Some(facts) => shield_of_kind(facts.kind), .None => .None }) })?
+    let is_shown = stack.sees != .RecordedOnly
+    let name = known.created_sprite(own, is_shown, named)?
+    let declared: Option<content.gui.native.sprites.MaskedShield> = known.with_sprites(own, is_shown, { sprites => .Ok(match sprites.registry.sprite(name) { .Some(facts) => shield_of_kind(facts.kind), .None => .None }) })?
     let .Some(shield) = declared else { fail content.Refused { why: "$name is not a maskedShieldType" } }
     if shield.effect_file.is_empty() { fail content.Refused { why: "$name declares no effectFile" } }
     if shield.texture2.is_empty() { fail content.Refused { why: "$name declares no textureFile2 (its mask)" } }
@@ -229,10 +231,12 @@ fn Shield.read(stack: content.layers.Layers, own: campaign.content.Content, deco
     Shield { name, is_small: shield.small, effect: shield.effect_file.clone(), mask, overlay: over, shows_mods: stack.shows_visual_mods() }
 }
 priv fn shield_of_kind(kind: content.gui.native.sprites.SpriteKind) -> Option<content.gui.native.sprites.MaskedShield> { match kind { .MaskedShield { shield, .. } => .Some(shield.view().to_owned()), _ => .None } }
-/// The sprite that the game draws for a name out of its windows: its own fallback for one that nobody declares.
-fn created_sprite(own: campaign.content.Content, named: str) -> str fails { content.Refused } {
-    if own.declares_sprite(named)? { return named.clone() }
-    let there = own.declares_sprite(facts.shared.FALLBACK) catch { content.Refused { why } => fail content.Refused { why: "$named is not declared, and its fallback: $why" } }
+/// The sprite that the game draws for a name out of its windows: its own fallback for one that nobody declares. `is_shown`: as in
+/// `Known.with_sprites`.
+fn Known.created_sprite(known: Known, own: campaign.content.Content, is_shown: bool, named: str) -> str fails { content.Refused } {
+    let is_declared = known.with_sprites(own, is_shown, { sprites => try sprites.declared(named) })?
+    if is_declared { return named.clone() }
+    let there = known.with_sprites(own, is_shown, { sprites => try sprites.declared(facts.shared.FALLBACK) }) catch { content.Refused { why } => fail content.Refused { why: "$named is not declared, and its fallback: $why" } }
     if !there { fail content.Refused { why: "$named is not declared, and its fallback: ${undeclared(facts.shared.FALLBACK)}" } }
     facts.shared.FALLBACK.clone()
 }
@@ -320,16 +324,17 @@ fn drawn(artwork: shade.Artwork, shaders: shade.Store, stack: content.layers.Lay
     out
 }
 
-/// Reads the shield, and makes sure that its shader maps the flag as we think. With visual mods a white flag is drawn as well: when any of it
-/// fails, the recorded files' own shield is taken.
-fn usable_shield(layers: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, cells: [[u32; 2]; 3], globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Result<Shield, str> needs { Loading } {
+/// Reads the shield, and makes sure that its shader maps the flag as we think. With visual mods a white pixel is drawn as a flag too, for how
+/// large a flag is changes nothing here: when any of it fails, the recorded files' own shield is taken.
+fn usable_shield(known: Known, layers: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Result<Shield, str> needs { Loading } {
     let shown = layers.presentation()
-    let first = try checked_shield(shown.strictly(), own, decode, cells, globals, shaders, artwork)
+    let first = try checked_shield(known, shown.strictly(), own, decode, globals, shaders, artwork)
     match move first {
         .Ok(shield) => .Ok(shield)
         .Err(refused) => {
-            if !shown.shows_visual_mods() || layers.strict { return .Err(refused.why) }
-            let below = try checked_shield(layers.recorded_only(), own, decode, cells, globals, shaders, artwork)
+            // Without a card nobody can say that the mods' shield is no good.
+            if !shown.shows_visual_mods() || layers.strict || !artwork.is_ready() { return .Err(refused.why) }
+            let below = try checked_shield(known, layers.recorded_only(), own, decode, globals, shaders, artwork)
             match move below {
                 .Ok(shield) => {
                     layers.note_overlay_refusal("shield $PLAYER_FLAG (${refused.why})")
@@ -340,12 +345,11 @@ fn usable_shield(layers: content.layers.Layers, own: campaign.content.Content, d
         }
     }
 }
-priv fn checked_shield(stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, cells: [[u32; 2]; 3], globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Shield needs { Loading } fails { content.Refused } {
-    let shield = Shield.read(stack, own, decode)?
+priv fn checked_shield(known: Known, stack: content.layers.Layers, own: campaign.content.Content, decode: content.image.Decode, globals: [str], shaders: shade.Store, artwork: shade.Artwork) -> Shield needs { Loading } fails { content.Refused } {
+    let shield = Shield.read(known, stack, own, decode)?
     artwork.check_flag(shaders, stack, globals, shield.effect) catch { shade.ShaderFault { why } => fail content.Refused { why: "shield ${shield.name}: $why" } }
     if !shield.shows_mods { return shield }
-    let cell = cells[if shield.is_small { 2 } else { 0 }]
-    let white = Image { name: "", pixels: content.image.Rgba { width: cell[0], height: cell[1], pixels: std.Vec.filled(cell[0].to_u64() * cell[1].to_u64() * 4, 255u8) } }
+    let white = Image { name: "", pixels: content.image.Rgba { width: 1, height: 1, pixels: std.Vec.filled(4, 255u8) } }
     for (_, _, image) in drawn(artwork, shaders, stack, globals, [(0, shield.drawing(white))]) { if image is .Err(why) { fail content.Refused { why: why.clone() } } }
     shield
 }
