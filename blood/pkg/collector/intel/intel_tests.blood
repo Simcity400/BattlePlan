@@ -240,13 +240,3 @@ test "the hours of flags, of variables and of the whole unit" {
         collector.observe.changes.end(all)
     }
 }
-
-test "the calls of the core fit" {
-    if std.u64.black_box(0) == 1 {
-        provide { collector.core.Core, collector.timing.Marking, collector.slots.Native } {
-            assert (try open()).is_ok()
-            before_look()
-            close()
-        }
-    }
-}

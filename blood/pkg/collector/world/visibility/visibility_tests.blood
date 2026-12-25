@@ -11,7 +11,7 @@ priv fn hour(mut visibility: Visibility, move image: engine.memory.Image, at: co
 }
 priv fn nothing() -> engine.memory.Image { engine.memory.Image.new([]) }
 
-/// The program's own bytes: the DLCs, whether the computer plays along, and whether decisions are instant.
+/// The program's own bytes: the DLCs, whether the computer plays along, and whether decisions are instant. The list of the units that are shown can't be read.
 priv fn program(instant: Option<u8>, player: [u32; 2]) -> collector.world.Made {
     let made = collector.world.Made.new(0x1000)
     let mask: Vec<u8> = []
@@ -21,7 +21,7 @@ priv fn program(instant: Option<u8>, player: [u32; 2]) -> collector.world.Made {
     if instant is .Some(byte) { made.put_elsewhere(0x33ddaa3, [byte]) }
     made.put_32(collector.world.GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, player[0])
     made.put_32(collector.world.GAME + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset + 4, player[1])
-    made
+    made.without(collector.world.GAME + engine.world.GameState.VIEWER_UNITS.offset, 16)
 }
 
 test "a number of the features that can't be read is missing in the row and counted, and the row stays" {

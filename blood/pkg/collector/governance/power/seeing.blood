@@ -136,8 +136,22 @@ fn look_at(place: Place, notice: collector.core.Notice) -> bool needs { collecto
 }
 priv fn has_room() -> bool needs { collector.core.Hooked } { collector.slots.Slot.PowerNoRoom.load() == 0 || collector.core.refuse("no memory for what a hook of political power saw") }
 
+/// Whether anybody plays these notes. A map recording has none of the five tables, and the hooks stand in it for the sake of the watches.
+priv fn is_heard() -> bool needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.is_heard(teller()) }
+/// What is left of the hooks then: what they touch.
+priv fn act_unheard(spot: Spot, is_after: bool, mut call: collector.core.Call) needs { Changing } {
+    let first = call.arguments[0]
+    match spot {
+        .Resets => if is_after { collector.observe.changes.countries.country_was_reset() } else { collector.observe.changes.countries.country_reset(first) }
+        .Daily => if is_after { collector.observe.changes.political_status.daily_ends(first, call.arguments[HELD_NUMBER]) } else { call.arguments[HELD_NUMBER] = collector.observe.changes.political_status.daily_begins(first) }
+        .Runs(reason) => if !is_after && (reason == .Focus || reason == .FocusRefund) { collector.observe.changes.countries.focus_changed(first) }
+        _ => {}
+    }
+}
+
 /// Only for the callbacks, and for whoever plays them.
 fn act(spot: Spot, is_after: bool, mut call: collector.core.Call) needs { Changing } {
+    if !is_heard() { return act_unheard(spot, is_after, mut call) }
     match spot {
         .Pays(payment) => if is_after { payment_ends(payment, call) } else { payment_begins(payment, mut call) }
         .Resets => if is_after { reset_ends(call) } else { reset_begins(mut call) }
@@ -486,6 +500,7 @@ priv fn set_ends(call: collector.core.Call) needs { Seeing } {
 
 /// The places in the middle of a function.
 fn act_at(place: Place, notice: collector.core.Notice) needs { Seeing } {
+    if !is_heard() { return }
     match place {
         .Signal => catch_up(collector.slots.Local.PowerPending.load() & IS_COMMAND == 0)
         .PowerSet => power_set(notice.register(.Rsi), notice.register(.Rcx))

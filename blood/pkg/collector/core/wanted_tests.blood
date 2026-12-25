@@ -28,22 +28,25 @@ test "a map recording does without the hooks whose events nobody plays there, an
         "event_feed_provenance", "market_changes", "fuel_awards", "experience_gains", "peace_settlements", "war_participation", "faction_goals", "faction_companions", "naval_result_sources"
     ] {
         assert unwanted(family, all, .Map) == .Some("not recorded in this capture mode") && unwanted(family, all, .Full) is .None
+        assert is_unheard(family, .Map) && !is_unheard(family, .Full)
     }
+    // Its hooks stand for the watches, and nobody plays what they could tell.
+    assert unwanted("politics_changes", all, .Map) is .None && is_unheard("politics_changes", .Map) && !is_unheard("politics_changes", .Full)
     for family in ["politics_changes", "party_leader_changes", "relation_changes", "building_changes", "territory_changes", "country_input_changes", "opinion_changes", "design_changes", "mission_changes", "portrait_changes", "nuclear_strikes", "building_bombing", "combat_engagement_refreshes", "player_commands"] {
-        assert unwanted(family, all, .Map) is .None && unwanted(family, all, .Full) is .None
+        assert unwanted(family, all, .Map) is .None && unwanted(family, all, .Full) is .None && (family == "politics_changes" || !is_unheard(family, .Map))
     }
 }
 
-test "a family that is out is known to be so, and no other" {
+test "a family whose events nobody plays is known to be so, and no other" {
     // Tests run side by side, so this one takes families that no other test asks about: one of the first 64, and the last of all.
     provide { collector.slots.Native } {
         let last: collector.timing.Family = .WorldLifetime
         for family in [collector.timing.Family.Batches, last] {
-            assert !is_out(family)
-            leave_out(std.arena.Ordinal.index(family))
-            assert is_out(family) && !is_out(.Hours)
+            assert is_played(family)
+            leave_unheard(std.arena.Ordinal.index(family))
+            assert !is_played(family) && is_played(.Hours)
         }
-        assert word_of(63) == .FamiliesOut && word_of(64) == .FamiliesOutBehind
+        assert word_of(63) == .FamiliesUnheard && word_of(64) == .FamiliesUnheardBehind
     }
 }
 

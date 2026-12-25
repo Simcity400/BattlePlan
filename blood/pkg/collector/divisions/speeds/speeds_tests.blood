@@ -96,7 +96,8 @@ test "a way over the sea asks for the ships that sail its region" {
         assert told.states == .Whole([]) && told.entries == .Whole([])
         // The way can't be read: nobody can say anything of it.
         assert hour(mut speeds, world.torn([WAY]), 11).transports is .Changed { .. }
-        // Neither can the battle that it is in.
+        // Neither can the battle that it is in. The terrain is another one here, which stands for a whole world, so this is one.
+        speeds.forget()
         world = moving_world()
         world.pointers(collector.divisions.A1 + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, WAY + 0x40, [BATTLE])
         let _ = hour(mut speeds, world.image(), 12)

@@ -151,8 +151,10 @@ priv fn build_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) 
     }
 }
 
-/// The tables that the events of a family are for, when nothing else needs its hooks: no watch of a table that any recording has hangs on them. Rust leaves the four of intelligence and of the feed out of a map recording. The others
-/// can't stay either: a hook keeps texts for its reader, and in a recording without his tables nobody would ever let go of them.
+/// The tables that the events of a family are for. Empty for one that a map recording needs, or that tells no events.
+///
+/// Where the recording keeps none of them the hooks stay out: Rust leaves those of intelligence and of the feed out of a map recording, and the others can't stay either, for a hook keeps texts for its reader, and without him nobody would
+/// ever let go of them. `politics_changes` stands all the same, because the watches of many tables rest on it, and tells nothing (`is_played`).
 priv fn events_for(family: str) -> Vec<record.tables.Table> {
     match family {
         "combat_log_history" | "combat_log_prune" => [.CombatLogGroups, .CombatLogMonths, .CombatLogEquipment]
@@ -173,8 +175,14 @@ priv fn events_for(family: str) -> Vec<record.tables.Table> {
         "faction_goals" => [.FactionGoalStatus, .FactionGoalEntries]
         "faction_companions" => [.FactionRules, .FactionPrograms, .FactionManpower, .FactionUnlocks, .FactionAccounts, .FactionProjection, .FactionResources, .FactionAdvisorModifiers, .FactionMinimumUpgrades, .FactionDoctrine]
         "naval_result_sources" => [.NavalResultSources]
+        "politics_changes" => [.CountryPowerDaily, .CountryPowerChanges, .CountryPowerDailyCosts, .GovernmentChanges]
         _ => []
     }
+}
+/// Whether the recording keeps none of the tables that the events of a family are for.
+priv fn is_unheard(family: str, mode: record.file.CaptureMode) -> bool {
+    let tables = events_for(family)
+    !tables.is_empty() && !tables.any({ table => table.is_recorded_in(mode) })
 }
 
 /// Why the recorder doesn't want a family, in the words of the Rust collector. `.None` when it does.
@@ -184,8 +192,7 @@ priv fn unwanted(family: str, config: Config, mode: record.file.CaptureMode) -> 
         return if config.operation_outcomes && completions.is_recorded_in(mode) { .None } else { .Some("operation outcomes disabled by attach config") }
     }
     if family == "politics_changes" { return if config.politics_capture { .None } else { .Some("politics_capture disabled by attach config") } }
-    let tables = events_for(family)
-    if !tables.is_empty() && !tables.any({ table => table.is_recorded_in(mode) }) { return .Some("not recorded in this capture mode") }
+    if is_unheard(family, mode) { return .Some("not recorded in this capture mode") }
     if !family.starts_with(MAP_EVENTS) { return .None }
     let is_wanted = if config.map_events is .Some(kinds) { kinds.any({ kind => kind == family[MAP_EVENTS.len()..] }) } else { true }
     if is_wanted { .None } else { .Some("map event family disabled by attach config") }
@@ -209,7 +216,7 @@ priv fn keep_out(family: u32, stage: str, cause: str, mut refusals: Vec<Refusal>
     if Core.family_refused(family) != 0 { return }
     let name = family_name(family)
     Core.family_refuse(family)
-    leave_out(family.to_u64())
+    leave_unheard(family.to_u64())
     let refusal = "hook family $name not installed: $cause"
     step(refusal, .None)
     refusals.push(Refusal { family: name.clone(), site: sites_of(family)?, stage: stage.clone(), cause: cause.clone(), refusal })
@@ -242,8 +249,9 @@ priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Ho
     let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
     let game = Game { functions, ours }
     let built: Vec<u32> = []
-    collector.slots.Slot.FamiliesOut.store(0)
-    collector.slots.Slot.FamiliesOutBehind.store(0)
+    collector.slots.Slot.FamiliesUnheard.store(0)
+    collector.slots.Slot.FamiliesUnheardBehind.store(0)
+    for family in 0u32..Core.families() { if is_unheard(family_name(family), session.start.mode) { leave_unheard(family.to_u64()) } }
     for of_worlds in [true, false] {
         for family in 0u32..Core.families() {
             if has_duty(family, VOIDS) != of_worlds || Core.family_refused(family) != 0 { continue }

@@ -162,6 +162,7 @@ test "an hour of the whole sea without the game" {
     } {
         let parts = Parts.new(.Full)?
         assert hour(mut parts, at, stretch) == 0 && parts.missed(at, stretch, "no world")
-        assert in_the_air(mut crews, at, 0x40000, 0x50000, 0x60000, 1).1.is_none()
+        // Somebody has just found that the country has nothing over this region, so nobody works there. Of another one nothing can be read.
+        assert in_the_air(mut crews, at, 0x40000, 0x50000, 0x60000, 1).1 == .Some(0) && crews.at_work(0x40000, 0x51000).is_none()
     }
 }

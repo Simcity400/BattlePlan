@@ -76,6 +76,7 @@ test "battles keep both sides in the game's order, and only one that differs is 
         // Another class of the same member.
         combats.classes[1] = 14
         combats.ships = [member(0, 7)]
+        combats.naval_went.participants = .Rows(1)
         let second = tell_combats(mut combats, 2)
         battle.attacker_classes = [0, 14]
         assert second.land == .Changed { on: 1, rows: [battle], gone: [], kept: [] } && second.naval == .Same { on: 1 }

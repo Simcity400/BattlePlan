@@ -14,7 +14,7 @@
 /// **A save that is loaded** begins one as well. In one case that hour can be told all the same: nothing was paid in between, and a save of the very hour that was told last has the same balances. Only `Power` can
 /// compare the two, so it has no `forget`.
 ///
-/// A map recording has none of these tables, so K17 doesn't ask this part at all then.
+/// A map recording has none of these tables, so K17 doesn't ask this part at all then. Its hooks stand there all the same, for the watches of others, and tell nothing.
 namespace collector.governance.power
 
 pub struct Tables {

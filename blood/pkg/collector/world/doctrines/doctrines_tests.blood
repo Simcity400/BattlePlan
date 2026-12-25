@@ -10,9 +10,10 @@ priv const FOLDER_WORD: u32 = 500
 priv struct Taught { made: collector.world.Made, status: u64, folder: u64, tracks: u64, grants: u64 }
 priv fn teach(days: i32) -> Taught {
     let (made, _) = collector.world.Made.with_countries(1, 0x40)
-    let nothing = made.alloc(0x40)
+    let size = engine.army.CombatTactic.ID.offset + 8
+    let nothing = made.alloc(size)
     made.put_table(nothing, engine.parts.NullCombatTactic.VTABLE_RVA)
-    let tactic = made.alloc(0x40)
+    let tactic = made.alloc(size)
     made.put_table(tactic, engine.army.CombatTactic.VTABLE_RVA)
     made.put_32(tactic + engine.army.CombatTactic.ID.offset, 1)
     let database = made.alloc(0x100)

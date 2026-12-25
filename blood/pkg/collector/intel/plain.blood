@@ -140,12 +140,9 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
         reads.cryptology = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: [] })
     }
     if given.is_due(.AgencyOperationBuffers) {
-        let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
-        let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
-        let speed = std.mem.replace(mut tables.speed, engine.intel.AgencyOperationBuffers.speed_key())
-        let result = times.timed(.AgencyOperationBuffers) { mut _within => withheld.reading(.AgencyOperationBuffers, { => try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed) }) }
-        tables.speed = move speed
-        reads.buffers = .Some(Read { outcome: engine.memory.Outcome.of(result, mut rows, 0), rows: move rows, parts: move entries })
+        // A function of its own: with the key among what the closure changes the compiler refuses the build.
+        let read = times.timed(.AgencyOperationBuffers) { mut _within => withheld.reading(.AgencyOperationBuffers, { => read_buffers(game, mut tables.speed) }) }
+        reads.buffers = .Some(move read)
     }
     if given.is_due(.Operations) {
         let rows: Vec<engine.equipment.OperationInstanceRow> = []
@@ -173,6 +170,13 @@ fn PlainTables.walk(mut tables: PlainTables, given: Given) needs { collector.cor
     tables.withheld = move withheld
 }
 
+priv fn read_buffers(game: u64, mut speed: engine.world.NamedKey) -> Read<engine.intel.AgencyOperationBuffersRow, engine.intel.AgencyOperationBuffersEntry> needs { collector.core.Reading } {
+    let rows: Vec<engine.intel.AgencyOperationBuffersRow> = []
+    let entries: Vec<engine.intel.AgencyOperationBuffersEntry> = []
+    let result = try engine.intel.AgencyOperationBuffers.walk(game, mut rows, mut entries, mut speed)
+    let outcome = engine.memory.Outcome.of(result, mut rows, 0)
+    Read { outcome, rows: move rows, parts: move entries }
+}
 priv fn read_capitulation(game: u64, mut rows: Vec<engine.country.CapitulationRow>, mut recipients: Vec<u32>, mut surrender: Vec<engine.intel.SurrenderInputs>, mut keys: engine.intel.ModifierKeys) needs { collector.core.Reading } fails { engine.memory.Refused } {
     engine.country.DiplomacyStatus.walk_capitulation(game, mut rows, mut recipients)?
     surrender = surrender_of(game, rows, mut keys)

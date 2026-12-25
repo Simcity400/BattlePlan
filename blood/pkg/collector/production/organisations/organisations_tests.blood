@@ -69,7 +69,8 @@ test "what nobody has touched is taken over from the day before, and what a hook
         let .Whole(rows) = told.organisations else { assert false; return }
         assert rows.len() == 2 && rows[1].organisation == 2u64 << 32 | 79 && rows[1].name == b"Rheinmetall-Borsig".to_vec() && rows[1].icon == b"icon".to_vec() && rows[1].ordinal == 1
         assert waiting(told.details) == [(1u64, 10u32), (2, 20)]
-        assert told.policies == .Whole([record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: 1, policies: [], cost_modifier_raw: .Value(.None) }]) && told.history == .Whole([])
+        // Without a modifier the policies cost what they cost: 0, and not unknown.
+        assert told.policies == .Whole([record.tables.domains.economy.IndustrialOrganisationPoliciesRow { country: 1, policies: [], cost_modifier_raw: .Value(.Some(0)) }]) && told.history == .Whole([])
         assert hour(mut organisations, ground, 9).details is .NotRead
 
         // Nobody says that the traits have changed. The points are read every day.

@@ -282,3 +282,20 @@ test "every caller of the reference build is known by what it pays for" {
     assert callers.cause(0x77dcd6) == .TargetedDecision && callers.cause(engine.events.PoliticsSites.TIMED_PP_CALLER.at) == .TimedActivity && callers.cause(0x77dcd7) == .NotIdentified
     assert callers.is_nested(0x732467) && !callers.is_nested(0x77dcd6)
 }
+
+/// A map recording: these hooks stand, and nobody plays what they could tell.
+priv layer Unheard(): collector.observe.events.notes.Telling {
+    fn tell(_fields: [u64; 6]) { assert false }
+    fn tell_as(_hook: u32, _fields: [u64; 6]) { assert false }
+    fn is_heard(_hook: u32) -> bool { false }
+}
+test "where nobody plays the notes of power its hooks tell nothing, not even that they can't read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Unheard() } {
+        for spot in [Spot.Pays(.AddPoliticalPower), .Pays(.SpendCommandPower), .Resets, .Daily, .Costs(.Relation), .Runs(.AddIdea), .Runs(.Decision), .Runs(.Focus), .AbilityCost, .OnAction, .SetEffect] {
+            let call = collector.observe.changes.call_of(TELLER, [0x9000, 0x9000, 0x9000])
+            act(spot, false, mut call)
+            act(spot, true, mut call)
+        }
+        for place in [Place.PowerSet, .AbilityKeptUp, .RulingPartySet, .RulingPartyForced, .PoliticsSetUp, .RulingPartyFallenBack, .DailyRate, .DailyModifier, .Signal] { act_at(place, stop_at([])) }
+    }
+}
