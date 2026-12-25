@@ -8,27 +8,37 @@ priv enum Way { Follows, Hangs, Leaves, Refuses }
 priv fn is_linux() -> bool { std.os.target() is .Linux }
 bundle Trying = { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native }
 
-/// Answers so many callers, one after the other: `generation` names the run. Keeps what it was asked.
-priv fn plays(mut listener: agent.channel.Listener, ways: [Way], generation: str, asked: Mutex<Vec<str>>) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks } {
-    for way in ways {
-        let stream = match move (try listener.accept()) { .Ok(.Some(own)) => own, .Ok(.None) | .Err(_) => return }
-        let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
-        if request is .Some(own) { asked.with { mut asked => asked.push(sys.json.text(own)) } }
-        let reply: Option<agent.Reply> = match way {
-            .Follows => {
-                let snapshot = tray.state.Snapshot { phase: .Recording, session_key: .Some(1), revision: 3 }
-                let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("generation", game.json.of_text(generation)), ("snapshot", snapshot.to_json())]))]))
-                let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("settings", game.json.of_bool(true))]))]))
-                .None
-            }
-            // Until the caller has had enough.
-            .Hangs => { let _ = try agent.channel.read_frame(mut stream); .None }
-            .Leaves => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.LEAVING, "It ends.")))
-            .Refuses => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.BUSY, "Another profile.").with_details(tray.state.Fault.said("x").to_json())))
+/// Whoever listens, on the way to the task that answers.
+priv fn on_its_way(move listener: agent.channel.Listener) -> std.sync.Channel<agent.channel.Listener> needs { agent.channel.System } {
+    let way: std.sync.Channel<agent.channel.Listener> = std.sync.Channel.unbounded()
+    match move way.send(move listener) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.close() }
+    way
+}
+/// Answers so many callers, one after the other, and listens no more: `generation` names the run. Keeps what it was asked.
+priv fn plays(listeners: std.sync.Channel<agent.channel.Listener>, ways: Vec<Way>, generation: str, asked: Mutex<Vec<str>>) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks } {
+    let .Ok(listener) = move listeners.try_recv() else { return }
+    for way in ways { if !answers(mut listener, way, generation, asked) { break } }
+    listener.close()
+}
+priv fn answers(mut listener: agent.channel.Listener, way: Way, generation: str, asked: Mutex<Vec<str>>) -> bool needs { agent.channel.System, std.sys.Net, std.tasks.Tasks } {
+    let stream = match move (try listener.accept()) { .Ok(.Some(own)) => own, .Ok(.None) | .Err(_) => return false }
+    let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
+    if request is .Some(own) { asked.with { mut asked => asked.push(sys.json.text(own)) } }
+    let reply: Option<agent.Reply> = match way {
+        .Follows => {
+            let snapshot = tray.state.Snapshot { phase: .Recording, session_key: .Some(1), revision: 3 }
+            let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("generation", game.json.of_text(generation)), ("snapshot", snapshot.to_json())]))]))
+            let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("settings", game.json.of_bool(true))]))]))
+            .None
         }
-        if reply is .Some(own) { let _ = try agent.channel.write_frame(stream, own.clone().envelope("x")) }
-        stream.close()
+        // Until the caller has had enough.
+        .Hangs => { let _ = try agent.channel.read_frame(mut stream); .None }
+        .Leaves => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.LEAVING, "It ends.")))
+        .Refuses => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.BUSY, "Another profile.").with_details(tray.state.Fault.said("x").to_json())))
     }
+    if reply is .Some(own) { let _ = try agent.channel.write_frame(stream, own.clone().envelope("x")) }
+    stream.close()
+    true
 }
 priv fn socket_in(folder: str) -> str { "$folder/recorder" }
 
@@ -38,18 +48,19 @@ test "a question ends when its time is over or its asker has gone, whatever the 
         let folder = std.r#test.TempDir.with_prefix("asks")?.keep()
         let name = socket_in(folder)
         let absent = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
-        let listener = agent.channel.Listener.bind(name)?
+        let listeners = on_its_way(agent.channel.Listener.bind(name)?)
         let asked = Mutex.new<Vec<str>>([])
+        let ways: Vec<Way> = [.Hangs, .Hangs]
         let began = std.sys.Clock.now()
         let (late, gone) = scope {
-            let other = fork { plays(mut listener, [.Hangs, .Hangs], "1", asked) }
+            let other = fork { plays(listeners, ways, "1", asked) }
             let late = try ask_within(name, request("x", "/p", .None, []), 200_000_000, { => false })
             let gone = try ask_within(name, request("x", "/p", .Some("1"), []), 60 * SECOND, { => std.sys.Clock.now() - began > 400_000_000 })
             std.tasks.Task.join_ok(move other)
             (late, gone)
         }
         let took = std.sys.Clock.now() - began
-        listener.close()
+        listeners.release()
         // The name goes with the listener.
         let after = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
         let is_left = std.sys.Fs.exists(name) ?? true
@@ -73,13 +84,14 @@ test "the line tells a recorder from the one before, and how it ended" {
     provide { Trying } {
         let folder = std.r#test.TempDir.with_prefix("line")?.keep()
         let name = socket_in(folder)
-        let listener = agent.channel.Listener.bind(name)?
+        let listeners = on_its_way(agent.channel.Listener.bind(name)?)
         let asked = Mutex.new<Vec<str>>([])
+        let ways: Vec<Way> = [.Follows, .Leaves, .Refuses]
         let (words, desk): (std.sync.Channel<Word>, std.sync.Channel<window.Told>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
         let (ends, stopped, runs): (Vec<LineEnd>, Vec<str>, Vec<Option<str>>) = ([], [], [])
         provide { There.Live(name, "/p") } {
             scope {
-                let other = fork { plays(mut listener, [.Follows, .Leaves, .Refuses], "1", asked) }
+                let other = fork { plays(listeners, ways, "1", asked) }
                 ends.push(follow(words, desk))
                 runs.push(There.generation())
                 There.loses()
@@ -90,7 +102,7 @@ test "the line tells a recorder from the one before, and how it ended" {
                 ends.push(follow(words, desk))
                 std.tasks.Task.join_ok(move other)
             }
-            listener.close()
+            listeners.release()
             ends.push(follow(words, desk))
         }
         let said = words_of(words)
@@ -108,11 +120,12 @@ test "a window that closes ends what it still asks" {
     provide { Trying } {
         let folder = std.r#test.TempDir.with_prefix("closes")?.keep()
         let name = socket_in(folder)
-        let listener = agent.channel.Listener.bind(name)?
+        let listeners = on_its_way(agent.channel.Listener.bind(name)?)
         let asked = Mutex.new<Vec<str>>([])
+        let ways: Vec<Way> = [.Hangs]
         let took: u64 = 0
         provide { There.Live(name, "/p") } { scope {
-            let other = fork { plays(mut listener, [.Hangs], "1", asked) }
+            let other = fork { plays(listeners, ways, "1", asked) }
             let asking = fork { (try ask_there("panel list", [], false)).is_err() }
             let _ = try std.tasks.sleep(std.time.millis(200))
             let began = std.sys.Clock.now()
@@ -121,7 +134,7 @@ test "a window that closes ends what it still asks" {
             took = std.sys.Clock.now() - began
             std.tasks.Task.join_ok(move other)
         } }
-        listener.close()
+        listeners.release()
         let _ = Mutex.into_inner(move asked)
         std.sys.Fs.remove_tree(folder)?
         assert took < SECOND
