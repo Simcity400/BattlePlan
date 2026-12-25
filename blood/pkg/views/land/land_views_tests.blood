@@ -41,6 +41,7 @@ fn tip_said(tip: widget.table.TipLine) -> str {
     match tip.figure {
         .Amount { amount, .. } => "$mark${tip.label}: ${figure_said(amount)}"
         .Words(words) => "$mark${tip.label}: ${words_said(words)}"
+        .TableHour => "$mark${tip.label}: the table's hour"
     }
 }
 fn tips_said(tips: [widget.table.TipLine]) -> Vec<str> { [tip_said(tip) for tip in tips] }

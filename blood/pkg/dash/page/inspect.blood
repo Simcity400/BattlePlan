@@ -46,8 +46,8 @@ pub fn Page.read_counts(page: Page, at: u64) -> ReadCounts {
     let leaf: view Leaf = page.leaves[page.at]
     let tile: view Tile = leaf.tiles[at]
     let counts = ReadCounts { changed: tile.changed }
-    let place = leaf.fields.find_index({ own => own.is_open && tile.role == .Some(own.role) })
-    if place is .Some(of) {
+    for of in 0..leaf.fields.len() {
+        if !leaf.fields[of].is_open || tile.role != .Some(leaf.fields[of].role) { continue }
         let board: view campaign.open.Board = leaf.fields[of].board
         let shown: view campaign.open.Shown = board.shown(tile.key())
         counts.asked = .Some(board.asked(tile.key()))

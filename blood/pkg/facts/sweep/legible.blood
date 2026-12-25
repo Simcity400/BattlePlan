@@ -78,7 +78,7 @@ fn readable_in(container: record.file.Container, column: record.file.ColumnDirec
     match move answering {
         .Ok(found) => if found is .Some(place) { year = record.file.year_of(run_first, place.entry.first) }
         .Err(why) => {
-            if !is_damage(why) { fail why }
+            if !why.is_damage() { fail why }
             is_damaged = true
         }
     }
