@@ -127,7 +127,7 @@ priv fn push_war_figures(mut answer: facts.kit.Answer, view: u32, attacks: Optio
 }
 priv fn yes_or_no(answer: Option<bool>) -> facts.kit.Figure { if answer is .Some(yes) { .Known(if yes { 1 } else { 0 }) } else { facts.kit.Figure.missing(NO_ORIENTATION) } }
 /// The hours around one in which the same wars stand the same way and nobody capitulates.
-priv fn WarsEntry.held_around(entry: WarsEntry, found: WarOverview, hour: i32) -> record.hour.Held {
+fn WarsEntry.held_around(entry: WarsEntry, found: WarOverview, hour: i32) -> record.hour.Held {
     let held = record.hour.Held.EVER
     let edges: Vec<i32> = []
     if entry.look_at(hour) is .Some(look) {

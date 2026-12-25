@@ -36,6 +36,13 @@ test "a group that joined a war for a relation of another group is a war of its 
     assert again.next_look(100, std.i32.MAX) == .Some(123) && again.next_look(123, 125) is .None && again.next_look(125, std.i32.MAX) is .None
     assert looks_of(again) == [(100, ["100.0"]), (120, ["100.0"]), (123, ["100.0", "123.0"])]
 }
+test "what rests on the wars holds until they stand another way" {
+    let found = two_fronts([])
+    let entry = WarsEntry.empty(100, Following.nothing())
+    entry.follow_scenes(found)
+    let held = entry.held_around(found, 110)
+    assert held.from == 100 && held.until == 120 && entry.held_around(found, 120).from == 120
+}
 
 test "a war may end where a group is followed by none, or several by fewer" {
     let found = two_fronts([])

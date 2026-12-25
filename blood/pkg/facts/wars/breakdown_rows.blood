@@ -123,6 +123,8 @@ pub fn casualty_breakdown(tables: facts.kit.Tables, desk: facts.shared.Desk, at:
     for row in rows.wars { entry.push_part(row, now, found, at.hour, mut answer) }
     for row in rows.enemies { entry.push_part(row, now, found, at.hour, mut answer) }
     note_unplaced(desk, mut answer)
+    // The wars also change with the size of armies and with whose view it is, and none of the columns that are read tells either.
+    answer.held = entry.wars.held_around(found.overview, at.hour)
     answer
 }
 
