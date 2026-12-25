@@ -47,10 +47,10 @@ pub struct WingGrids {
     priv rows: Vec<u32>
     priv bytes: Vec<u8>
     priv links: Bonds
-    /// What was looked up in the files already, and for which recording and version of the world: a country has few kinds of planes.
+    /// What was looked up in the files already, and for which recording, run and version of the world: a country has few kinds of planes.
     priv kinds: Vec<WingKind>
     priv units: Vec<PoolUnit>
-    priv read_for: Option<(u64, u64)>
+    priv read_for: Option<(u64, u32, u64)>
 }
 pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], looks: [], refused: [], capacity_gaps: [], withheld: .None, rows: [], bytes: [], links: Bonds.nothing(), kinds: [], units: [], read_for: .None } }
 
@@ -98,9 +98,12 @@ pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) nee
     out.withheld = .None
     if !given.mode().is(.StrategicAir) { return }
     let (hour, ours) = (given.hour, given.vision()?.seen.ours)
-    let read_for = (hour.recording(), given.world.version())
-    if out.read_for != .Some(read_for) {
-        out.read_for = .Some(read_for)
+    // The numbers of words belong to one run of the campaign. `last_change` names the run without making this a result of one hour alone, as
+    // `Hour.moment` would.
+    let read_for: Option<(u64, u32, u64)> = .None
+    if recorded(hour, .LexicalTokens)? is .Some(words) && words.last_change([])? is .Some(change) { read_for = .Some((hour.recording(), change.run, given.world.version())) }
+    if read_for is .None || read_for != out.read_for {
+        out.read_for = read_for
         out.kinds.clear()
         out.units.clear()
     }
@@ -214,8 +217,9 @@ priv fn largest_part(parts: map.hour.TableAt, amounts: map.hour.Numbers, wing: u
 
 /// The place among `kinds` of the equipment with this token.
 priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour.TableAt>, is_told: bool, equipment: content.names.equipment.Database) -> u64 fails { map.hour.Withheld } {
-    // The same token stands for the same word in all of a recording. One that could not be read is looked up again.
-    for at in 0..out.kinds.len() { if out.kinds[at].token == token && out.kinds[at].told is .Ok(_) { return at } }
+    // The same token stands for the same word in all of a run. One that could not be read is looked up again and keeps its place.
+    let known = out.kinds.find_index({ own => own.token == token })
+    if known is .Some(at) && out.kinds[at].told is .Ok(_) { return at }
     let told: Result<(Option<u32>, i32), str> = .Err("")
     match token_word(token, words, is_told, mut out.bytes)? {
         .Err(refused) => { told = .Err(refused.text()) }
@@ -223,8 +227,9 @@ priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour
             told = if equipment.named(name) is .Some(own) { .Ok((if own.archetype is .Some(place) { .Some(place.to_u32()) } else { .None }, own.air_map_icon_frame)) } else { .Err("wing equipment $name is not in the recorded content") }
         }
     }
-    out.kinds.push(WingKind { token, told })
-    out.kinds.len() - 1
+    let place = known ?? out.kinds.len()
+    if place == out.kinds.len() { out.kinds.push(WingKind { token, told }) } else { out.kinds[place] = WingKind { token, told } }
+    place
 }
 
 /// The word of a token, or why nobody can read it.

@@ -246,7 +246,7 @@ priv fn add_enemies(hour: map.hour.Hour, provinces: [u32], forces: map.hour.Tabl
 
 /// Whether one of our forces looks for another one. `cells` are what the hour says of their searches.
 priv fn is_looked_for(hour: map.hour.Hour, cells: map.hour.Bytes, row: u64, bonds: Bonds, ours: u32, mut room: Vec<u8>) -> bool fails { map.hour.Withheld } {
-    if cells.state(row) == .Unrecorded { fail map.hour.Withheld { why: "TaskForceCounterInputs.port_mission is not recorded" } }
+    if cells.state(row) == .Unrecorded { fail map.hour.Withheld { why: "TaskForceCounterInputs.port_mission not recorded" } }
     let told: Option<record.tables.domains.presentation.NavalPortMissionInputs> = .None
     if cells.value(row, mut room) is .Some(bytes) {
         let at: u64 = 0
