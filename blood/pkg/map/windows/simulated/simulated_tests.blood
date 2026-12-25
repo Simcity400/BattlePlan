@@ -44,7 +44,7 @@ priv fn by_hand() -> Shown {
 }
 
 /// NS12 and A7, from the opening of the page to its end.
-priv fn whole_life(move own: map.windows.host.Host, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) needs { map.world.Loading } {
+priv fn whole_life(move own: map.windows.host.Host, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) needs { map.world.Loading, sys.maths.C64 } {
     let card: wgpu.Card = sys.missing()
     let passes: shade.Passes = sys.missing()
     let opened = try Theatre.open(card, passes, own.art, .Rgba8Unorm)
@@ -56,7 +56,8 @@ priv fn whole_life(move own: map.windows.host.Host, setup: naval.setup.Setup, ca
             look_at(brought is .Ok(_))
             let drawn = try a_picture(mut theatre, pictures, own, texts, card, passes)
             look_at(drawn is .Ok(_))
-            alone(own.given(texts, pictures.flags(), 1.0), pictures)
+            let art = own.window_art(pictures.flags(), 1.0)
+            alone(own.given(texts, art), pictures)
             theatre.leave()
             theatre.lost()
             pictures.release(mut own)
@@ -85,22 +86,22 @@ priv fn between_two_pictures(mut theatre: Theatre, mut pictures: Pictures, mut h
     look_at(theatre.arrive(scene, .Ok(by_hand())) && !theatre.arrive(scene, .Err(.Failed("the job broke off"))))
 }
 
-priv fn a_picture(mut theatre: Theatre, pictures: Pictures, host: map.windows.host.Host, texts: content.texts.localisation.Localisation, card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading } fails { Bad } {
+priv fn a_picture(mut theatre: Theatre, pictures: Pictures, host: map.windows.host.Host, texts: content.texts.localisation.Localisation, card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let now: u64 = 5
-    let given = host.given(texts, pictures.flags(), 1.5)
+    let art = host.window_art(pictures.flags(), 1.5)
+    let given = host.given(texts, art)
     let is_new = theatre.turn(given, pictures, 1.5)
     if theatre.take_wanted() is .Some(wanted) { look_at(wanted.sprites.is_empty()) }
     let place = StagePlace { corner: [320.0, 96.0], width: 1100.0, seen: [320, 96, 1100, 700], pointer: .Some([500.0, 200.0]), is_down: false }
     let is_moved = theatre.point(host, given, .Some(place), [1920, 1080], now)
-    look_at(is_new || is_moved || theatre.disengages() || theatre.next_change(now) is .Some(_) || theatre.awaits().is_empty() || theatre.version() > 0)
+    look_at(is_new || is_moved || theatre.disengages() || theatre.next_change(now) is .Some(_) || theatre.awaits().is_empty() || theatre.version() > 0 || theatre.tip_refusal() is .Some(_))
     match theatre.stage() {
         .Setting => ()
         .Failed(why) => fail Bad { why: why.to_owned() }
         .Shown(own) => look_at(own.size[0] > 0.0 && !own.said.is_empty() && own.tip is .None)
     }
-    let art = given.pictures.art
-    theatre.follow(card, passes, art)
-    let filled = try theatre.fill(card, passes, art)
+    theatre.follow(card, passes, given.pictures.art)
+    let filled = try theatre.fill(card, passes, given)
     if filled is .Err(_) { fail Bad { why: "the card is lost" } }
     let ring = wgpu.Ring.new()
     let pieces: Vec<wgpu.Piece> = Vec.new_linear<wgpu.Piece>()
@@ -121,7 +122,7 @@ priv fn a_picture(mut theatre: Theatre, pictures: Pictures, host: map.windows.ho
 }
 
 /// A comparison of quads: the window without a page around it.
-priv fn alone(given: map.gui.files.Given<map.gui.sprites.WindowArt>, pictures: Pictures) needs { sys.maths.C } {
+priv fn alone(given: map.gui.files.Given<map.gui.sprites.WindowArt>, pictures: Pictures) needs { sys.maths.C, sys.maths.C64 } {
     let window = BattleWindow.new()
     let shown = try window.show(given, by_hand(), pictures, map.windows.host.WindowView { scale: 1.0 })
     look_at(shown is .Ok(.New))

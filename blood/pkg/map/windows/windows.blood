@@ -12,6 +12,7 @@ pub enum AnyWindow {
 pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } {
     if event_of(window) is .Some(own) { return form_of_event(own) }
     if organisation_of(window) is .Some(own) { return form_of_organisation(own) }
+    if simulated_of(window) is .Some(own) { return form_of_simulated(own) }
     let .Some(own) = refusal_of(window) else { assert false }
     form_of_refusal(own)
 }
@@ -28,5 +29,10 @@ priv fn form_of_organisation(own: Box<map.windows.organisation.OrganisationWindo
 priv fn refusal_of(window: AnyWindow) -> Option<view Box<map.windows.host.RefusalWindow>> from { window } { match window { .Refusal(own) => .Some(own), _ => .None } }
 priv fn form_of_refusal(own: Box<map.windows.host.RefusalWindow>) -> view map.windows.host.Form from { own } {
     let window: view map.windows.host.RefusalWindow = own.view()
+    window.form
+}
+priv fn simulated_of(window: AnyWindow) -> Option<view Box<map.windows.simulated.BattleWindow>> from { window } { match window { .Simulated(own) => .Some(own), _ => .None } }
+priv fn form_of_simulated(own: Box<map.windows.simulated.BattleWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.simulated.BattleWindow = own.view()
     window.form
 }

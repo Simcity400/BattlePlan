@@ -1,0 +1,521 @@
+/// What the window says of a side in an hour (Rust: `naval-hovers`). The sentences are those of `map.windows.land_combat.texts` and `map.windows.naval_combat`; here a report fills in their values.
+///
+/// Amounts are the game's, in 1/100,000, and wrap as in the app: a setup may hold any number.
+namespace map.windows.simulated
+
+/// The game's modifiers that count for everybody in a battle. The last six are those of the weather.
+priv const STATICS: [str; 9] = [
+    "screening_bonus", "capital_screening_bonus", "night", "weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_arctic_water"
+]
+priv const FRONT_SCREENS: u64 = 0
+priv const REAR_SCREENS: u64 = 1
+priv const NIGHT: u64 = 2
+const ARCTIC_WATER: str = "weather_arctic_water"
+priv const POSITIONING: str = "positioning"
+priv const FIRST_ATTACK: str = "naval_enemy_positioning_in_initial_attack"
+/// The second counts once the first hours of the battle are over.
+priv const RETREAT: [str; 2] = ["naval_retreat_speed", "naval_retreat_speed_after_initial_combat"]
+priv const SUBMARINE_RETREAT: str = "sub_retreat_speed"
+priv const CONVOY_RETREAT: str = "convoy_retreat_speed"
+/// The second is for fighters alone.
+priv const SORTIES: [str; 2] = ["sortie_efficiency", "fighter_sortie_efficiency"]
+priv const TRAFFIC: str = "carrier_traffic"
+priv const NIGHT_TRAFFIC: str = "carrier_night_traffic"
+/// What the experience of a crew is called when it harms, and when it helps.
+priv const CREW: [str; 2] = ["carrier_experience_malus_min", "carrier_experience_bonus_max"]
+
+/// What the texts need of the game's files.
+struct RoomFiles {
+    definitions: map.windows.land_combat.texts.Definitions
+    commanders: map.windows.land_combat.texts.Commanders
+    seas: map.windows.naval_combat.Seas
+    terrain: content.script.terrain.TerrainDefinitions
+    defines: content.tables.naval_combat_defines.Defines
+    /// In the order of `STATICS`. One that can't be read gives nothing, as in the app.
+    statics: Vec<content.script.modifiers.Modifiers>
+    pride_color: Result<[f32; 4], str>
+}
+/// Reads them. Every fault but that of a single modifier, and of the colour, is one of all: then there is no window.
+fn RoomFiles.read(files: map.windows.land_combat.texts.CommanderFiles) -> RoomFiles needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let known = files.layers.words().keyword_table() catch { content.Refused { why } => fail content.Failure.content(why) }
+    let definitions = listed_definitions(known.modifier_names)
+    let names: Vec<str> = [name.clone() for name in STATICS]
+    let read = content.politics.static_modifiers.read_blocks(files.layers, files.names, names)?
+    let content.politics.static_modifiers.Blocks { blocks, .. } = move read
+    let statics: Vec<content.script.modifiers.Modifiers> = []
+    for block in move blocks { statics.push(match move block { .Ok(own) => own, .Err(_) => content.script.modifiers.Modifiers.default() }) }
+    let notes: Vec<str> = []
+    let commanders = map.windows.land_combat.texts.Commanders.read(files, .Some(definitions), mut notes)?
+    let seas = seas_of(commanders, files.rules) catch { content.Refused { why } => fail content.Failure.content(why) }
+    let defines = content.tables.naval_combat_defines.from_numbers(files.rules)?
+    let pride_color = (try map.windows.naval_combat.pride_color(files.rules)).map_err({ move refusal => refusal.why })
+    RoomFiles { definitions, commanders, seas, terrain: files.terrain.to_owned(), defines, statics, pride_color }
+}
+priv fn seas_of(commanders: map.windows.land_combat.texts.Commanders, rules: content.defines_values.Defines) -> map.windows.naval_combat.Seas fails { content.Refused } { map.windows.naval_combat.Seas.of(commanders.unit_kinds()?, rules)? }
+/// The modifiers of battles at sea, by the numbers that the game's program gives them. How each is written is NS3's table.
+fn listed_definitions(names: [str]) -> map.windows.land_combat.texts.Definitions {
+    let rows: Vec<record.tables.domains.politics.ModifierDefinitionRow> = []
+    let numbers: Vec<(str, u32)> = []
+    for at in 0..names.len() {
+        let name = std.text.ascii_lower_str(names[at])
+        let .Some(format) = naval.setup.wording.format_of(name) else { continue }
+        let index = at.to_u32()
+        rows.push(record.tables.domains.politics.ModifierDefinitionRow {
+            index, token: 0, name_key: std.bytes.of_str(format.key), postfix_key: [], argument: [], flags: format.flags, category_mask: 1, feature_selector: 0, precision: format.precision, eligibility: 0
+        })
+        numbers.push((name, index))
+    }
+    map.windows.land_combat.texts.Definitions.listed(rows, numbers)
+}
+
+/// Texts that were told already, each with all that it was told from, besides the files. The app tells every one of them anew in every hour.
+struct Kept {
+    /// By the side, and there by the number of the ship.
+    ships: [Vec<KeptShip>; 2]
+    traits: Vec<KeptTrait>
+    skills: Vec<KeptSkill>
+    /// What the terrain does. One, or none.
+    terrain: Vec<KeptTerrain>
+    /// By the name of the weather.
+    badges: Vec<(str, str)>
+}
+fn Kept.new() -> Kept { Kept { ships: [[], []], traits: [], skills: [], terrain: [], badges: [] } }
+struct KeptShip { is_told: bool, member: map.windows.naval_combat.Member, text: Result<str, content.Refused> }
+priv fn KeptShip.untold() -> KeptShip {
+    let nobody = map.windows.naval_combat.Member { tag: "", name: "", kind: "", state: 0, gone: false, strength: 0, organisation: 0, arrival_hours: 0, escape: "", sunk_by: "", criticals: 0, received: [0; 5], evacuation: "", shot_down: [] }
+    KeptShip { is_told: false, member: nobody, text: .Ok("") }
+}
+priv struct KeptTrait { token: str, tag: str, level: i32, hover: map.windows.land_combat.texts.HoverTexts }
+/// `which` is the place in `SKILLS`.
+priv struct KeptSkill { which: u64, level: i32, text: str }
+priv struct KeptTerrain { name: str, tag: str, text: Result<str, content.Refused> }
+
+/// The text of a ship. Told once for as long as nothing about it changes, which is so for most ships in most hours.
+fn Kept.ship(mut kept: Kept, side: u64, at: u64, move member: map.windows.naval_combat.Member, words: map.windows.land_combat.texts.Wording) -> Result<str, content.Refused> {
+    while kept.ships[side].len() <= at { kept.ships[side].push(KeptShip.untold()) }
+    if !kept.ships[side][at].is_told || kept.ships[side][at].member != member {
+        let text = try map.windows.naval_combat.member_text(words, member)
+        kept.ships[side][at] = KeptShip { is_told: true, member, text }
+    }
+    kept.ships[side][at].text.clone()
+}
+
+/// The words of a text, or why it can't be told, which stands in its place as in the app.
+fn words_of(move told: Result<str, content.Refused>) -> str { match move told { .Ok(text) => text, .Err(refused) => refused.why } }
+fn plain(move told: Result<str, content.Refused>) -> map.windows.land_combat.texts.HoverTexts { map.windows.land_combat.texts.HoverTexts { text: words_of(told), later: "" } }
+fn both(move told: Result<str, content.Refused>, move later: Result<str, content.Refused>) -> map.windows.land_combat.texts.HoverTexts { map.windows.land_combat.texts.HoverTexts { text: words_of(told), later: words_of(later) } }
+
+/// `value` as far as `share` counts.
+priv fn scaled(value: i64, share: i64) -> i64 { map.windows.land_combat.texts.times(value, share) }
+/// What the ships in the rear have of their screens: those in front of the capital ships count for them too.
+@overflow(wrap)
+priv fn rear_cover(cover: [i64; 2]) -> i64 { naval.setup.SCALE - scaled(naval.setup.SCALE - cover[1], naval.setup.SCALE - cover[0]) }
+priv fn static_at(name: str) -> Option<u64> {
+    for at in 0..STATICS.len() { if STATICS[at] == name { return .Some(at) } }
+    .None
+}
+
+/// Who holds a place among the commanders of a side.
+fn commander_at(setup: naval.setup.Setup, side: u64, place: Option<u64>) -> Option<view naval.setup.Commander> from { setup } {
+    let wanted = place?
+    let at: u64 = 0
+    for commander in setup.sides[side].commanders() {
+        if at == wanted { return .Some(commander) }
+        at += 1
+    }
+    .None
+}
+fn title_of(commander: Option<view naval.setup.Commander>) -> str {
+    let .Some(own) = commander else { return "" }
+    if own.title() is .Some(title) { title.to_owned() } else { "" }
+}
+
+/// A side in an hour, as its texts see it.
+struct Told {
+    files: view RoomFiles
+    words: map.windows.land_combat.texts.Wording
+    given: StageGiven
+    hour: view naval.setup.Hour
+    side: u64
+    /// Who commands this side and who the other one. Empty: nobody.
+    commanders: [str; 2]
+    /// The side's first country.
+    tag: str
+    weather: Option<str>
+}
+/// The hour has to be one of the report's.
+fn Told.new(files: RoomFiles, given: StageGiven, side: u64) -> Told from { files, given } {
+    let hour: view naval.setup.Hour = given.report.hours[given.hour]
+    let (own, enemy) = (title_of(commander_at(given.setup, side, hour.sides[side].watch.commander)), title_of(commander_at(given.setup, 1 - side, hour.sides[1 - side].watch.commander)))
+    Told {
+        files, words: map.windows.land_combat.texts.Wording.bare(given.texts), given, hour, side, commanders: [own, enemy], tag: first_tag(given.setup, side)
+        weather: given.setup.conditions.weather_at(hour.hour).modifier()
+    }
+}
+priv fn first_tag(setup: naval.setup.Setup, side: u64) -> str { if setup.sides[side].nations.len() > 0 { setup.sides[side].nations[0].tag.clone() } else { "" } }
+priv fn Told.watch(told: Told) -> view naval.setup.Watch from { told } { told.hour.sides[told.side].watch }
+priv fn Told.own(told: Told) -> view naval.setup.SideReport from { told } { told.given.report.sides[told.side] }
+priv fn Told.foes(told: Told) -> view naval.setup.Roll from { told } { told.given.report.sides[1 - told.side].roll }
+/// The tag of one of the side's countries. An older report may name one that the setup no longer has; then it is that of the first.
+priv fn Told.tag_of(told: Told, nation: u64) -> str {
+    let nations: view Vec<naval.setup.Nation> = told.given.setup.sides[told.side].nations
+    if nation < nations.len() { nations[nation].tag.clone() } else { told.tag.clone() }
+}
+/// The first hour of the report with this one's number, whose levels and whose strength of the enemy count.
+priv fn Told.first_hour(told: Told) -> view naval.setup.Hour from { told } {
+    let hours: view Vec<naval.setup.Hour> = told.given.report.hours
+    for at in 0..hours.len() { if hours[at].hour == told.hour.hour { return hours[at] } }
+    told.hour
+}
+
+// Bonuses
+
+/// What a thing of the game is called: by the catalogue, or by the game's texts for whatever that doesn't know.
+priv fn Told.named(told: Told, key: str) -> str fails { content.Refused } {
+    let name: view str = told.given.catalogue.named(key)
+    if name == key { told.words.token(key, [])? } else { name.to_owned() }
+}
+/// A bonus with its name as a line of its own. Nothing for 0, and for a modifier that the program doesn't have.
+priv fn Told.line(told: Told, name: str, factor: str, value: i64, prefix: str) -> str fails { content.Refused } {
+    if value == 0 { return "" }
+    let .Some(index) = told.files.definitions.index(factor)? else { return "" }
+    let row = told.files.definitions.row(index)?
+    let text = map.windows.land_combat.texts.value_text(told.words, row, value, 2, false, false)?
+    "$prefix$name: $text\n"
+}
+/// What one of `STATICS` gives.
+@overflow(wrap)
+priv fn Told.fixed(told: Told, which: u64, factor: str) -> i64 {
+    let sum: i64 = 0
+    for own in told.files.statics[which].values { if std.text.eq_ignore_ascii_case(own.name, factor) { sum += own.value } }
+    sum
+}
+/// The name of what gives a bonus. None for what has its place further below, or none at all.
+priv fn Told.source_name(told: Told, source: naval.setup.Source, crew: bool) -> Option<str> fails { content.Refused } {
+    match source.origin {
+        .Research => .Some("\u{13}tech_mod ${told.named(source.key)?}")
+        .GrandDoctrine | .Subdoctrine => .Some("\u{13}doctrine_mod ${told.named(source.key)?}")
+        .Spirit | .Medal | .Mines | .Pride | .Edited | .Headquarters => .Some(told.named(source.key)?)
+        .Experience => if crew { .Some(told.named(CREW[if source.value > 0 { 1u64 } else { 0u64 }])?) } else { .None }
+        .Terrain | .Weather | .AdmiralSkill | .AdmiralTrait => .None
+    }
+}
+/// All that gives a bonus, a line each: research and the like, weather, night, terrain, the admiral. `lead` is what the admiral gives; `crew` says whether the crew's experience counts.
+priv fn Told.bonuses(told: Told, terms: Vec<naval.setup.Term>, lead: Vec<(str, i64)>, factor: str, prefix: str, crew: bool) -> str fails { content.Refused } {
+    let text = ""
+    let found = std.slice.find_index(terms, { term => term.key == factor })
+    if found is .Some(at) {
+        for source in terms[at].sources { if told.source_name(source, crew)? is .Some(name) { text.push(told.line(name, factor, source.value, prefix)?) } }
+    }
+    if told.weather is .Some(weather) && static_at(weather) is .Some(which) { text.push(told.line(told.named(weather)?, factor, told.fixed(which, factor), prefix)?) }
+    text.push(told.line(told.named(STATICS[NIGHT])?, factor, scaled(told.fixed(NIGHT, factor), told.watch().darkness), prefix)?)
+    if found is .Some(at) {
+        for source in terms[at].sources { if source.origin == .Terrain { text.push(told.line(told.named(source.key)?, factor, source.value, prefix)?) } }
+    }
+    let leader: i64 = if std.slice.find_index(lead, { own => own.0 == factor }) is .Some(at) { lead[at].1 } else { 0 }
+    text.push(told.line(told.commanders[0], factor, leader, prefix)?)
+    text
+}
+
+// The header
+
+priv const SKILLS: [(content.names.unit_leader.skills.Component, str); 4] = [(.Attack, "attack"), (.Defense, "defense"), (.Maneuvering, "maneuvering"), (.Coordination, "coordination")]
+/// The sprites of the four weapons and the keys of their hovers, in the order of `map.windows.naval_combat.Weapon`.
+priv const WEAPONS: [(str, str); 4] = [
+    ("stat_light_gun", "combat_stat_light_guns_info"), ("stat_heavy_gun", "combat_stat_heavy_guns_info"), ("stat_torpedo", "combat_stat_torpedoes_info"), ("stat_depth_charges", "combat_stat_depth_charges_info")
+]
+priv const WEAPON_KINDS: [map.windows.naval_combat.Weapon; 4] = [.LightGuns, .HeavyGuns, .Torpedoes, .DepthCharges]
+
+/// How the elements of a side are called in the window: by its part in the battle, and by where it stands.
+fn part_of(side: u64) -> str { if side == 0 { "attacker" } else { "defender" } }
+fn wing_of(side: u64) -> str { if side == 0 { "left" } else { "right" } }
+
+/// Adds the hovers of a side's half of the header, by the paths of their elements.
+fn Told.header(told: Told, mut kept: Kept, mut out: Vec<(str, map.windows.land_combat.texts.HoverTexts)>) {
+    let (who, wing) = (part_of(told.side), wing_of(told.side))
+    let words = told.words
+    if !told.commanders[0].is_empty() {
+        let portrait = map.windows.land_combat.texts.PortraitAsk { name: std.bytes.of_str(told.commanders[0]), category: map.windows.land_combat.texts.ADMIRAL }
+        out.push(("header_container/leader_$who", plain(try map.windows.land_combat.texts.portrait_text(words, portrait))))
+    }
+    let skills = told.first_hour().sides[told.side].skills
+    for which in 0..SKILLS.len() {
+        let text = told.skill(mut kept, which, skills[which])
+        for kind in ["icon", "text"] { out.push(("header_container/${who}_stats/leader_stat_${SKILLS[which].1}_$kind", map.windows.land_combat.texts.HoverTexts { text: text.clone(), later: "" })) }
+    }
+    let dealt = told.dealt()
+    out.push(("header_container/flag_$who", both(try told.country(), try map.windows.naval_combat.flag_description(words, dealt))))
+    let room = told.watch().room
+    out.push(("header_container/carrier_penalty_$who", plain(try map.windows.land_combat.texts.carrier_penalty_text(words, room[0], whole_or_most(room[1]), told.files.defines.summary_integer[2]))))
+    for at in 0..WEAPONS.len() {
+        let later = try map.windows.naval_combat.weapon_description(words, dealt, WEAPON_KINDS[at], .Some(told.files.defines))
+        push_stat(mut out, wing, WEAPONS[at].0, both(try words.say(WEAPONS[at].1, []), later))
+    }
+    push_stat(mut out, wing, "stat_anti_air", plain(try words.say("combat_stat_anti_air", [])))
+    push_stat(mut out, wing, "stat_positioning", plain(try told.positioning()))
+    for is_rear in [false, true] {
+        let name = if is_rear { "carrier" } else { "capital" }
+        out.push(("${wing}_wnd_${name}_screening_efficiency", both(try words.say("screening_efficiency_info", []), try told.screening(is_rear))))
+    }
+    if told.side == 0 { out.push(("header_container/progress_attacker", both(try map.windows.land_combat.texts.outlook(words, [0, 0], [false, false]), try words.say("COMBAT_PROGRESS_DESC", [])))) }
+}
+/// A number and what lies behind it say the same.
+priv fn push_stat(mut out: Vec<(str, map.windows.land_combat.texts.HoverTexts)>, wing: str, name: str, move hover: map.windows.land_combat.texts.HoverTexts) {
+    out.push(("header_container/${wing}_wnd/$name", hover.clone()))
+    out.push(("header_container/${wing}_wnd/${name}_bg", hover))
+}
+/// A number of ships that 32 bits can't hold counts as the most that they can.
+priv fn whole_or_most(value: i64) -> i32 { if value >= std.i32.MIN.to_i64() && value <= std.i32.MAX.to_i64() { value.to_i32() } else { std.i32.MAX } }
+
+/// A level of one of `SKILLS`. The same for every admiral.
+priv fn Told.skill(told: Told, mut kept: Kept, which: u64, level: i32) -> str {
+    for own in kept.skills { if own.which == which && own.level == level { return own.text.clone() } }
+    let text = words_of(try told.files.commanders.skill(SKILLS[which].0, level, map.windows.land_combat.texts.ADMIRAL, told.files.definitions, told.words))
+    kept.skills.push(KeptSkill { which, level, text: text.clone() })
+    text
+}
+/// The user's first country, on both flags.
+priv fn Told.country(told: Told) -> str fails { content.Refused } {
+    let tag = first_tag(told.given.setup, 0)
+    let countries: view Vec<naval.setup.Country> = told.given.catalogue.countries
+    let name = if std.slice.find_index(countries, { own => own.tag == tag }) is .Some(at) { countries[at].name.clone() } else { map.base.country_localised(told.words.texts, .Ok(tag), tag)? }
+    "\u{11}H$name\u{11}!"
+}
+/// The damage that the side has done.
+@overflow(wrap)
+priv fn Told.dealt(told: Told) -> map.windows.naval_combat.Dealt {
+    let watch = told.watch()
+    let total: i64 = 0
+    for hit in watch.history { for damage in hit { total += damage } }
+    let by_unit: Vec<(Result<str, content.Refused>, i64)> = Vec.with_capacity(watch.by_unit.len())
+    for own in watch.by_unit {
+        let name = try map.base.country_localised(told.words.texts, .Ok(told.tag.clone()), own.0)
+        by_unit.push((name, own.1))
+    }
+    map.windows.naval_combat.Dealt { history: watch.history, total, by_unit, enemy_health: told.first_hour().sides[told.side].watch.enemy_health }
+}
+priv fn Told.positioning(told: Told) -> str fails { content.Refused } {
+    let own = told.watch().position
+    let terms = map.windows.naval_combat.Terms { value: own[0], base: own[1], escort: own[4], detection: own[5], ship_ratio: own[6], carrier_ratio: own[7], recent_join: own[8], early_defender: own[3] != 0 }
+    map.windows.naval_combat.positioning_description(told.words, terms, try told.positioning_sources(own[3]), told.files.defines)?
+}
+/// `first` is what the enemy's admiral takes in the first attack.
+priv fn Told.positioning_sources(told: Told, first: i64) -> str fails { content.Refused } {
+    let text = told.bonuses(told.own().command, told.watch().command, POSITIONING, "", false)?
+    text.push(told.line(told.commanders[1], FIRST_ATTACK, first, "")?)
+    text
+}
+priv fn Told.screening(told: Told, is_rear: bool) -> str fails { content.Refused } {
+    let watch = told.watch()
+    let count = watch.census
+    let census = map.windows.naval_combat.Census { screens: count[0].to_i64(), capitals: count[1].to_i64(), carriers: count[2].to_i64(), convoys: count[3].to_i64(), eligible_submarines: count[4].to_i64() }
+    let screening = map.windows.naval_combat.Screening { capital: watch.cover[0], carrier: watch.cover[1], country_bonus_applied: false }
+    let bonus: view content.script.modifiers.Modifiers = told.files.statics[if is_rear { REAR_SCREENS } else { FRONT_SCREENS }]
+    let (text, _) = map.windows.naval_combat.screening_description(told.words, is_rear, census, screening, told.files.defines, "", .Ok(bonus), .Ok(told.files.definitions))?
+    text
+}
+
+// Sea and sky
+
+/// What one of `STATICS` gives, as far as `share` counts.
+priv fn Told.block(told: Told, which: u64, share: i64) -> map.windows.land_combat.texts.Block fails { content.Refused } {
+    let (block, _) = map.windows.land_combat.texts.Block.build(told.files.definitions, told.files.statics[which])?
+    block.change({ value => scaled(value, share) })
+    block
+}
+/// The hover over the picture of the sea, for the weathers that there are.
+fn Told.sky(told: Told, mut kept: Kept, weathers: Vec<str>) -> str fails { content.Refused } {
+    let prefix = told.terrain(mut kept)?
+    let weather = map.windows.land_combat.texts.Block.default()
+    for name in weathers {
+        let .Some(which) = static_at(name) else { continue }
+        // Only the values are added up: neither texts nor hidden names of one weather count for another.
+        let own = told.block(which, naval.setup.SCALE)?
+        for (index, value) in own.values.entries_cloned() {
+            let before = weather.values.get_cloned(index) ?? 0
+            weather.values.insert(index, before.wrapping_add(value))
+        }
+    }
+    let darkness = told.watch().darkness
+    let night = if darkness > 0 { told.block(NIGHT, darkness)? } else { map.windows.land_combat.texts.Block.default() }
+    map.windows.naval_combat.sky_text(told.words, prefix, weather, night, weathers, told.files.definitions)?
+}
+/// What the terrain does to each kind of ship. It stays the same for the whole battle.
+priv fn Told.terrain(told: Told, mut kept: Kept) -> str fails { content.Refused } {
+    let name: view str = told.given.setup.conditions.terrain
+    if kept.terrain.is_empty() || kept.terrain[0].name != name || kept.terrain[0].tag != told.tag {
+        let dropped: Vec<str> = []
+        let text = try told.files.seas.prefix(told.words, told.files.terrain, name, told.files.definitions, .Ok(told.tag.clone()), mut dropped)
+        kept.terrain = [KeptTerrain { name: name.to_owned(), tag: told.tag.clone(), text }]
+    }
+    match kept.terrain[0].text { .Ok(text) => text.clone(), .Err(refused) => fail content.Refused { why: refused.why.clone() } }
+}
+/// The hover of a weather's badge.
+fn Told.badge(told: Told, mut kept: Kept, name: str) -> str {
+    for own in kept.badges { if own.0 == name { return own.1.clone() } }
+    let text = words_of(try told.weather_text(name))
+    kept.badges.push((name.clone(), text.clone()))
+    text
+}
+priv fn Told.weather_text(told: Told, name: str) -> str fails { content.Refused } {
+    let .Some(which) = static_at(name) else { fail content.Refused { why: "an unlisted weather" } }
+    map.windows.naval_combat.weather_tooltip(told.words, name, told.block(which, naval.setup.SCALE)?, told.files.definitions)?
+}
+fn Told.leader_trait(told: Told, mut kept: Kept, token: str) -> map.windows.land_combat.texts.HoverTexts {
+    let level = told.watch().level
+    for own in kept.traits { if own.level == level && own.token == token && own.tag == told.tag { return own.hover.clone() } }
+    let made = try told.files.commanders.trait_hover(token, told.tag, level, told.files.definitions, told.words)
+    let hover: map.windows.land_combat.texts.HoverTexts = match move made { .Ok(own) => own, .Err(refused) => map.windows.land_combat.texts.HoverTexts { text: refused.why, later: "" } }
+    kept.traits.push(KeptTrait { token: token.clone(), tag: told.tag.clone(), level, hover: hover.clone() })
+    hover
+}
+
+// Ships
+
+/// The place of the class that a ship is of, if its admiral's bonuses for it are there too.
+priv fn Told.class_of(told: Told, ship: u64) -> Option<u64> {
+    let own = told.own()
+    if ship >= own.roll.ships.len() { return .None }
+    let class = own.roll.ships[ship].class?
+    if class < own.classes.len() && class < told.watch().leads.len() { .Some(class) } else { .None }
+}
+/// The hover of the ships that share an entry, by their numbers.
+fn Told.group(told: Told, mut kept: Kept, ships: Vec<u64>) -> map.windows.land_combat.texts.HoverTexts {
+    let watch = told.watch()
+    let is_hidden = ships.len() > 0 && ships[0] < watch.ships.len() && watch.ships[ships[0]].hidden && watch.ships[ships[0]].standing != .Some(.Sunk)
+    let members: Vec<Result<str, content.Refused>> = Vec.with_capacity(ships.len())
+    for at in ships { members.push(told.ship(mut kept, at)) }
+    let made = try map.windows.naval_combat.group_text(told.words, is_hidden, members)
+    let text: str = match move made { .Ok(own) => own, .Err(unsaid) => std.text.join(unsaid.reasons, "; ") }
+    map.windows.land_combat.texts.HoverTexts { text, later: "" }
+}
+priv fn Told.ship(told: Told, mut kept: Kept, at: u64) -> Result<str, content.Refused> {
+    let made = try told.member(at)
+    match move made { .Ok(member) => kept.ship(told.side, at, member, told.words), .Err(refused) => .Err(refused) }
+}
+/// The game's numbers for how a ship stands.
+priv fn state_of(standing: Option<naval.setup.Standing>) -> u32 {
+    match standing {
+        .None => 0
+        .Some(own) => match own { .Waiting => 1, .Engaged => 2, .Arriving => 4, .Escaping => 8, .Escaped => 16, .Sunk => 32 }
+    }
+}
+/// A ship in this hour, as its text wants it.
+fn Told.member(told: Told, at: u64) -> map.windows.naval_combat.Member fails { content.Refused } {
+    let (watch, own, foes) = (told.watch(), told.own(), told.foes())
+    if at >= watch.ships.len() || at >= own.roll.ships.len() { fail content.Refused { why: "a ship outside the roll" } }
+    let sight: view naval.setup.Sighting = watch.ships[at]
+    let vessel: view naval.setup.Vessel = own.roll.ships[at]
+    let kind = told.named(vessel.hull)?
+    let is_sunk = sight.standing == .Some(.Sunk)
+    let shot_down: Vec<(i32, str)> = [(count, if wing < foes.squadrons.len() { foes.squadrons[wing].name.clone() } else { "" }) for (wing, count) in sight.shot_down]
+    let escape = if sight.standing == .Some(.Escaping) { told.escape(at, sight)? } else { "" }
+    let sunk_by: str = if is_sunk && sight.sunk_by is .Some(by) && by < foes.ships.len() { foes.ships[by].name.clone() } else { "" }
+    map.windows.naval_combat.Member {
+        tag: told.tag_of(vessel.nation), name: vessel.name.clone(), kind, state: state_of(sight.standing), gone: is_sunk, strength: sight.strength, organisation: sight.organisation
+        arrival_hours: sight.arrives, escape, sunk_by, criticals: whole_or_most(sight.criticals.to_i64()), received: sight.received, evacuation: "", shot_down: [shot_down]
+    }
+}
+/// How far a ship has got away, and what makes it faster. A convoy goes by what counts for the whole side.
+@overflow(wrap)
+priv fn Told.escape(told: Told, at: u64, sight: naval.setup.Sighting) -> str fails { content.Refused } {
+    let (own, watch) = (told.own(), told.watch())
+    let class = told.class_of(at)
+    let role: naval.setup.Role = if class is .Some(which) { own.classes[which].role } else { .Convoy }
+    let factors: Vec<str> = match role {
+        .Convoy => [CONVOY_RETREAT.clone()]
+        .Submarine => [SUBMARINE_RETREAT.clone()]
+        .Carrier | .Capital | .Screen | .Support => if watch.settled { [RETREAT[0].clone(), RETREAT[1].clone()] } else { [RETREAT[0].clone()] }
+    }
+    let modifiers = ""
+    for factor in factors {
+        modifiers.push(if class is .Some(which) { told.bonuses(own.classes[which].terms, watch.leads[which], factor, "  ", true)? } else { told.bonuses(own.command, watch.command, factor, "  ", true)? })
+        let screened: i64 = if role is .Screen | .Submarine { 0 } else { scaled(told.fixed(FRONT_SCREENS, factor), watch.cover[0]) }
+        if role is .Carrier | .Convoy { screened += scaled(told.fixed(REAR_SCREENS, factor), rear_cover(watch.cover)) }
+        modifiers.push(map.windows.naval_combat.screening_line(told.words, screened)?)
+    }
+    let parts = map.windows.naval_combat.EscapeParts { base: sight.escapes[0], duration: sight.escapes[1], ship_speed: sight.escapes[2], detection: sight.escapes[3], total: sight.escapes[4] }
+    map.windows.naval_combat.escape_lines(told.words, sight.escape, parts, modifiers, if role == .Submarine { .Some(sight.hidden) } else { .None })?
+}
+
+// Planes
+
+/// The hover of the planes that share a row of the window.
+fn Told.wings(told: Told, line: u64) -> map.windows.land_combat.texts.HoverTexts { plain(try told.planes(line)) }
+priv fn Told.planes(told: Told, line: u64) -> str fails { content.Refused } {
+    let (roll, watch) = (told.own().roll, told.watch())
+    let flights: Vec<map.windows.naval_combat.Flight> = []
+    // The first flight of a carrier tells for all why they get off so well.
+    let prefix: Option<str> = .None
+    for flight in roll.flights {
+        let wings: Vec<u64> = [wing for wing in flight if wing < roll.squadrons.len() && wing < watch.wings.len()]
+        if wings.is_empty() { continue }
+        let kite: view naval.setup.Kite = roll.squadrons[wings[0]]
+        let lead: view naval.setup.Aloft = watch.wings[wings[0]]
+        if kite.line != line || !lead.aloft { continue }
+        let organisation = ""
+        if kite.carried {
+            if prefix is .None { prefix = .Some(map.windows.naval_combat.efficiency_prefix(told.words, told.sortie(lead), lead.sortie[7], lead.sortie[0], told.sorties(kite.from, kite.fighter)?)?) }
+            organisation = map.windows.naval_combat.carrier_org_suffix(told.words, scaled(lead.sortie[6], lead.sortie[7]), lead.sortie[6])?
+        }
+        flights.push(told.flight(wings, organisation)?)
+    }
+    map.windows.naval_combat.group_hover(told.words, flights, prefix ?? "", told.hour.hour, watch.room[0])?
+}
+/// What changes how many planes a carrier sends up. The values in `Aloft.sortie` are the base, bonuses, fighters, crowding, weather, night, organisation, the sum.
+@overflow(wrap)
+priv fn Told.sortie(told: Told, lead: naval.setup.Aloft) -> map.windows.naval_combat.Sortie {
+    let country: i64 = 0
+    for term in told.own().command {
+        if term.key != NIGHT_TRAFFIC { continue }
+        for source in term.sources { if !(source.origin is .Terrain | .AdmiralSkill | .AdmiralTrait) { country += source.value } }
+    }
+    let darkness = told.watch().darkness
+    let night: i64 = if lead.sortie[5] == naval.setup.SCALE { 0 } else { scaled(told.fixed(NIGHT, TRAFFIC), darkness) }
+    map.windows.naval_combat.Sortie { crowding: lead.sortie[3], weather: lead.sortie[4] - naval.setup.SCALE, province_night: if night == 0 { .None } else { .Some(night) }, country_night: country, darkness }
+}
+/// What the carrier, its admiral and its screens add. Nothing for a ship without a class.
+@overflow(wrap)
+priv fn Told.sorties(told: Told, ship: Option<u64>, is_fighter: bool) -> str fails { content.Refused } {
+    let .Some(from) = ship else { return "" }
+    let .Some(class) = told.class_of(from) else { return "" }
+    let (own, watch) = (told.own(), told.watch())
+    let text = ""
+    let count: u64 = if is_fighter { 2 } else { 1 }
+    for at in 0..count {
+        text.push(told.bonuses(own.classes[class].terms, watch.leads[class], SORTIES[at], "  ", true)?)
+        let screened = scaled(told.fixed(FRONT_SCREENS, SORTIES[at]), watch.cover[0]) + scaled(told.fixed(REAR_SCREENS, SORTIES[at]), rear_cover(watch.cover))
+        text.push(map.windows.naval_combat.screening_line(told.words, screened)?)
+    }
+    text
+}
+/// Wings that fly together, by their numbers. The first one says for which country and from where.
+@overflow(wrap)
+priv fn Told.flight(told: Told, wings: Vec<u64>, organisation: str) -> map.windows.naval_combat.Flight fails { content.Refused } {
+    let (roll, foes, watch) = (told.own().roll, told.foes(), told.watch())
+    let kite: view naval.setup.Kite = roll.squadrons[wings[0]]
+    let tag = told.tag_of(kite.nation)
+    let (initial, current, lost): (i32, i32, i32) = (0, 0, 0)
+    let kinds: Vec<str> = []
+    let kills: Vec<(u64, i32)> = []
+    let hits: Vec<map.windows.naval_combat.PlaneHit> = []
+    for wing in wings {
+        let held: view naval.setup.Aloft = watch.wings[wing]
+        initial += roll.squadrons[wing].planes
+        current += held.now
+        lost += held.lost
+        let short = map.base.wing_short_name(told.words.texts, tag, roll.squadrons[wing].unit)?
+        if !kinds.contains(short) { kinds.push(short) }
+        for (enemy, count) in held.kills { kills.push((if enemy < foes.squadrons.len() { foes.squadrons[enemy].category } else { 0 }, count)) }
+        for (ship, damage, is_last) in held.hits {
+            let name: str = if ship < foes.ships.len() { foes.ships[ship].name.clone() } else { "" }
+            let language: view str = told.words.texts.language
+            hits.push(map.windows.naval_combat.PlaneHit { ship: try content.tables.stored_text(language, language, name, "plane damaged-ship name"), damage, denominator: naval.setup.SCALE, last_hit: is_last })
+        }
+    }
+    let from: str = if kite.from is .Some(ship) && ship < roll.ships.len() { roll.ships[ship].name.clone() } else { "" }
+    map.windows.naval_combat.Flight {
+        from, kinds: std.text.join(kinds, ", "), from_outside: !kite.carried, initial, current, lost, joined: watch.wings[wings[0]].joined ?? 0, strikers: if kite.fighter { 0 } else { wings.len().to_i32() }
+        kills, hits, organisation: organisation.clone()
+    }
+}
