@@ -23,4 +23,26 @@ pub fn Workers.new() -> Workers { Workers { runs: std.sync.Atomic.new(0) } }
 ///
 /// Never in a frame: it takes seconds. `shown` runs on the caller's thread while nobody fights, so it should only hand the report
 /// on. A report holds the typical battle hour by hour with everything the battle window shows: keep one and lend it.
-pub fn simulate(own: simulator.loadout.Content, setup: naval.setup.Setup, most: u32, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Report) -> ()) needs { std.tasks.Tasks } fails { content.Failure, simulator.battle.Unfought } { sys.missing() }
+pub fn simulate(own: simulator.loadout.Content, setup: naval.setup.Setup, most: u32, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Report) -> ()) needs { std.tasks.Tasks } fails { content.Failure, simulator.battle.Unfought } {
+    workers.begin()
+    defer workers.end()
+    let run = Run { workers, stop, free: free_threads() }
+    let benches: Vec<Bench> = [Bench.new()]
+    let played = Played.new(own, setup, mut benches[0].drafts)?
+    let tallies: Vec<Tally> = [Tally.of(played.boards[0].classes)]
+    let goal = std.num.max(most, 1)
+    let next = std.num.min(FIRST_ROUND, goal)
+    loop {
+        let seeds = Seeds { from: tallies[0].battles, to: next }
+        run.fight(played.boards, seeds, mut benches, mut tallies)?
+        if run.is_stopped() { return }
+        let finished = is_enough(tallies[0], goal)
+        shown(played.report(setup, tallies[0], finished, mut benches[0].room)?)
+        if finished { return }
+        next = std.num.min(next.saturating_mul(4), goal)
+    }
+}
+priv const FIRST_ROUND: u32 = 256
+/// The chances are steady when they are off by no more than this.
+priv const STEADY: f64 = 0.02
+fn is_enough(tally: Tally, goal: u32) -> bool { tally.battles >= goal || (tally.battles >= 1_000 && tally.margin() <= STEADY) }

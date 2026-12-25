@@ -13,4 +13,321 @@ namespace simulator.fights
 /// files as `own`, with its index (`Catalogue.finish`).
 ///
 /// Never in a frame: it takes as long as its battles, some 40 for each fleet and enemy. `shown` runs on the caller's thread.
-pub fn search(own: simulator.loadout.Content, catalogue: naval.setup.Catalogue, request: naval.setup.Request, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Progress) -> ()) needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Failure, simulator.battle.Unfought } { sys.missing() }
+pub fn search(own: simulator.loadout.Content, catalogue: naval.setup.Catalogue, request: naval.setup.Request, workers: Workers, stop: std.sync.Atomic<bool>, shown: (move naval.setup.Progress) -> ()) needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Failure, simulator.battle.Unfought } {
+    workers.begin()
+    defer workers.end()
+    let run = Run { workers, stop, free: free_threads() }
+    let search = Search.new(own, catalogue, request)?
+    let base: view naval.setup.Side = request.setup.sides[search.breed.at]
+    // The first bench also keeps what designs cost while fleets are bred.
+    let benches: Vec<Bench> = [Bench.new()]
+    let battles: u64 = 0
+    let yours = search.judge([base.to_owned()], PROVING_BATTLES, run, mut benches, mut battles)?
+    if yours.is_empty() {
+        shown(naval.setup.Progress { done: true, problems: ["Your fleet has no ships that can fight."], ..naval.setup.Progress.usual() })
+        return
+    }
+    let chance = Chance { dice: simulator.battle.Dice.new(request.fleets ^ 0x9e37) }
+    let points: Vec<naval.setup.Point> = []
+    let pool: Vec<Candidate> = []
+    let waiting = search.first_fleets(base, mut chance, mut benches[0].drafts)
+    let tried: u32 = 0
+    while tried < request.fleets && !run.is_stopped() {
+        search.breed_more(base, pool, mut waiting, mut chance, mut benches[0].drafts)
+        if waiting.is_empty() { break }
+        let brood = take_front(mut waiting, (request.fleets - tried).to_u64())
+        let judged = search.judge(move brood, TRIAL_BATTLES, run, mut benches, mut battles)?
+        if run.is_stopped() { break }
+        tried += std.num.max(judged.len(), 1).to_u32()
+        for held in judged { points.push(naval.setup.Point { lost: held.score.lost, enemy_lost: held.score.enemy_lost, win: held.score.win, best: false }) }
+        for held in move judged { if held.score.cost <= search.budget { pool.push(move held) } }
+        best_first(mut pool)
+        pool.truncate(PARENTS)
+        search.prove(mut pool, run, mut benches, mut battles)?
+        shown(search.progress(pool, points, yours[0], tried, battles, false))
+        for bench in mut benches { bench.drafts.forget_unused() }
+    }
+    shown(search.progress(pool, points, yours[0], tried, battles, true))
+}
+
+/// How many fleets others are bred from, and how many are tried at once.
+priv const PARENTS: u64 = 16
+priv const BROOD: u64 = 48
+priv const TRIAL_BATTLES: u32 = 40
+priv const PROVING_BATTLES: u32 = 400
+/// How many fleets are told. Half as many are proven in each brood.
+priv const SHOWN: u64 = 8
+priv const SURE_WIN: f64 = 0.9
+priv const SAFE_WIN: f64 = 0.5
+
+struct Search {
+    own: view simulator.loadout.Content
+    breed: Breed
+    prices: content.names.equipment.design.ModuleXpRules
+    /// The changes of the user that set what a ship costs, as places in the edits, the last first.
+    typed: Vec<u64>
+    budget: f64
+    /// Why the files don't say which ships are convoys. No battle can be made then.
+    unsure: Option<str>
+}
+/// A fleet that was tried.
+struct Candidate { side: naval.setup.Side, score: naval.setup.Score, against: Vec<naval.setup.Score>, experience: i64, worth: f64, proven: bool }
+
+priv fn Search.new(own: simulator.loadout.Content, catalogue: naval.setup.Catalogue, request: naval.setup.Request) -> Search from { own, catalogue, request } fails { content.Failure } {
+    let prices = content.names.equipment.design.ModuleXpRules.load(own.defines)?
+    let typed: Vec<u64> = []
+    let edits = request.setup.edits.len()
+    for back in 0..edits {
+        let at = edits - 1 - back
+        if request.setup.edits[at] is .Stat(changed) && is_price(own, changed.name) { typed.push(at) }
+    }
+    let unsure: Option<str> = .None
+    if (try own.convoy()) is .Err(refused) { unsure = .Some(refused.why.clone()) }
+    let per_level = own.defines.int32("NMilitary", "COMMANDER_LEVEL_UP_STAT_COUNT") ?? 0
+    let breed = Breed { catalogue, request, at: std.num.min(request.side, 1).to_u64(), per_level, index: Places.of(catalogue) }
+    Search { own, breed, prices, typed, budget: plain(request.limits.production), unsure }
+}
+priv fn is_price(own: simulator.loadout.Content, stat: str) -> bool { content.names.equipment.stat_of(own.words, stat) == .Some(content.script.equipment_stats.BUILD_COST_IC_STAT) }
+
+/// The side that a fleet meets: first the one of the setup, then the further enemies.
+priv fn Search.enemy(search: Search, at: u64) -> view naval.setup.Side from { search } {
+    if at == 0 { search.breed.request.setup.sides[1 - search.breed.at] } else { search.breed.request.enemies[at - 1].1 }
+}
+priv fn Search.enemies(search: Search) -> u64 { search.breed.request.enemies.len() + 1 }
+
+/// What one ship of each design costs that sails in a side; 0 for the others. One that can't be worked out costs more than anybody has.
+priv fn Search.costs(search: Search, side: naval.setup.Side, mut drafts: simulator.loadout.Drafts) -> Vec<Vec<f64>> {
+    let all: Vec<Vec<f64>> = []
+    for nation in side.nations {
+        let own: Vec<f64> = Vec.filled(nation.designs.len(), 0.0)
+        for at in 0..own.len() { if is_sailed(nation, at) { own[at] = search.price(nation, at, mut drafts) } }
+        all.push(move own)
+    }
+    all
+}
+priv fn Search.price(search: Search, nation: naval.setup.Nation, design: u64, mut drafts: simulator.loadout.Drafts) -> f64 {
+    for at in search.typed {
+        if search.breed.request.setup.edits[at] is .Stat(changed) && simulator.loadout.applies(changed.reach, search.breed.at, nation.tag, nation.designs[design].name) { return plain(changed.value) }
+    }
+    let stats = drafts.stats(search.own, nation, design) catch { content.Refused { .. } => return std.f64.MAX }
+    if content.script.equipment_stats.BUILD_COST_IC_STAT < stats.len() { plain(stats[content.script.equipment_stats.BUILD_COST_IC_STAT]) } else { 0.0 }
+}
+priv fn Search.fits(search: Search, mut side: naval.setup.Side, mut chance: Chance, mut drafts: simulator.loadout.Drafts) -> bool {
+    let costs = search.costs(side, mut drafts)
+    search.breed.fits(mut side, costs, mut chance)
+}
+
+/// The user's own fleet cut to the budget, then the mixes of it.
+priv fn Search.first_fleets(search: Search, base: naval.setup.Side, mut chance: Chance, mut drafts: simulator.loadout.Drafts) -> Vec<naval.setup.Side> {
+    let mixes: Vec<naval.setup.Side> = []
+    if search.breed.request.free.numbers {
+        for favoured in FAVOURED {
+            for (more, less) in MIXES {
+                let .Some(mixed) = search.breed.mix(favoured, more, less) else { continue }
+                let side = move mixed
+                if search.fits(mut side, mut chance, mut drafts) { mixes.push(move side) }
+            }
+        }
+    }
+    // The dice of the mixes fall first, although the user's fleet is tried before them.
+    let all: Vec<naval.setup.Side> = []
+    let fitted = base.clone()
+    if search.fits(mut fitted, mut chance, mut drafts) { all.push(move fitted) }
+    all.append_move(move mixes)
+    if search.breed.request.free.admiral { for side in mut all { search.breed.within_level(mut side, mut chance) } }
+    all
+}
+/// Breeds until a whole brood waits, or until too many children were no use: too dear, or tried before.
+priv fn Search.breed_more(search: Search, base: naval.setup.Side, pool: [Candidate], mut waiting: Vec<naval.setup.Side>, mut chance: Chance, mut drafts: simulator.loadout.Drafts) {
+    let idle: u64 = 0
+    while waiting.len() < BROOD && idle < BROOD * 8 {
+        let is_first = pool.is_empty() || chance.often(5)
+        let parent: u64 = if is_first { 0 } else { chance.below(pool.len()) }
+        let child = if is_first { search.child(base, mut chance, mut drafts) } else { search.child(pool[parent].side, mut chance, mut drafts) }
+        let .Some(side) = move child else {
+            idle += 1
+            continue
+        }
+        if waiting.any({ held => held == side }) || pool.any({ held => held.side == side }) { idle += 1 } else { waiting.push(move side) }
+    }
+}
+/// A changed fleet that the limits allow.
+priv fn Search.child(search: Search, parent: naval.setup.Side, mut chance: Chance, mut drafts: simulator.loadout.Drafts) -> Option<naval.setup.Side> {
+    let .Some(made) = search.breed.child(parent, mut chance) else { return .None }
+    let side = move made
+    if !search.fits(mut side, mut chance, mut drafts) || search.experience(side) > search.breed.request.limits.navy_experience { return .None }
+    .Some(move side)
+}
+/// Takes the first `count` out, or all.
+fn take_front(mut waiting: Vec<naval.setup.Side>, count: u64) -> Vec<naval.setup.Side> {
+    let first = std.mem.take(mut waiting)
+    while first.len() > count { if first.try_pop() is .Some(side) { waiting.push(move side) } }
+    waiting.reverse()
+    first
+}
+
+/// What a task made of a fleet and an enemy: one board, or none for a fleet that can't fight.
+struct Made { boards: Vec<Board>, cost: f64, failure: Option<content.Failure> }
+/// The battle that a task prepares. Only the side that differs from the last one is copied into it.
+struct Desk { setup: naval.setup.Setup, enemy: u64 }
+priv fn Bench.prepare(mut bench: Bench, search: Search, side: naval.setup.Side, enemy: u64) {
+    let at = search.breed.at
+    bench.made = Made { boards: [], cost: 0.0, failure: .None }
+    if bench.desk.is_empty() { bench.desk.push(Desk { setup: search.breed.request.setup.clone(), enemy: 0 }) }
+    bench.desk[0].setup.sides[at] = side.clone()
+    if bench.desk[0].enemy != enemy {
+        bench.desk[0].setup.sides[1 - at] = search.enemy(enemy).to_owned()
+        bench.desk[0].enemy = enemy
+    }
+    let battle = simulator.loadout.assemble(search.own, bench.desk[0].setup, mut bench.drafts) catch { content.Failure { cause, why } => {
+        bench.made.failure = .Some(content.Failure { cause, why: why.clone() })
+        return
+    } }
+    if !battle.problems.is_empty() || battle.operation.plan.sides[at].ships.is_empty() { return }
+    bench.made.cost = plain(simulator.battle.cost(battle.operation.plan.sides[at].ships))
+    bench.made.boards.push(Board.new(battle, false))
+}
+
+/// Fights each fleet so many times against every enemy. Fleets that can't fight are left out, the others stay in their order. As many
+/// battles are prepared at a time as there are tasks, and no more are held. Once stopped it answers with what was fought.
+priv fn Search.judge(search: Search, move sides: Vec<naval.setup.Side>, battles: u32, run: Run, mut benches: Vec<Bench>, mut counted: u64) -> Vec<Candidate> needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Failure, simulator.battle.Unfought } {
+    let enemies = search.enemies()
+    let against: Vec<Vec<naval.setup.Score>> = Vec.from_fn(sides.len()) { _ => [] }
+    let refused: Vec<bool> = Vec.filled(sides.len(), false)
+    let from: u64 = 0
+    while from < sides.len() * enemies && !(from > 0 && run.is_stopped()) {
+        let wave = std.num.min(run.share(), sides.len() * enemies - from)
+        fill_up(mut benches, wave)
+        std.tasks.par_for_chunks_mut(mut benches.slice_mut(0, wave), 1) { at, mut own => own[0].prepare(search, sides[(from + at) / enemies], (from + at) % enemies) }
+        let boards: Vec<Board> = []
+        let fighting: Vec<(u64, f64)> = []
+        for at in 0..wave {
+            let made = std.mem.replace(mut benches[at].made, Made { boards: [], cost: 0.0, failure: .None })
+            let fleet = (from + at) / enemies
+            // What a fleet refused by one enemy would meet with the next is not asked.
+            if refused[fleet] { continue }
+            if made.failure is .Some(failure) { fail content.Failure { cause: failure.cause, why: failure.why.clone() } }
+            if search.unsure is .Some(why) { fail content.Failure.content(why.clone()) }
+            if made.boards.is_empty() {
+                refused[fleet] = true
+                continue
+            }
+            fighting.push((fleet, made.cost))
+            boards.append_move(move made.boards)
+        }
+        let tallies = [Tally.of(board.classes) for board in boards]
+        run.fight(boards, Seeds { from: 0, to: battles }, mut benches, mut tallies)?
+        for at in 0..fighting.len() {
+            let (fleet, cost) = fighting[at]
+            counted += tallies[at].battles.to_u64()
+            against[fleet].push(search.score(tallies[at], cost))
+        }
+        from += wave
+    }
+    let judged: Vec<Candidate> = []
+    let fleet: u64 = 0
+    for side in move sides {
+        let scores = std.mem.take(mut against[fleet])
+        let is_refused = refused[fleet] || scores.is_empty()
+        fleet += 1
+        if is_refused { continue }
+        let score = mean(scores)
+        let experience = search.experience(side)
+        judged.push(Candidate { side: move side, score, against: move scores, experience, worth: worth(search.breed.request.goal, score, search.budget), proven: battles >= PROVING_BATTLES })
+    }
+    judged
+}
+priv fn Search.score(search: Search, tally: Tally, cost: f64) -> naval.setup.Score {
+    let own = search.breed.at
+    naval.setup.Score {
+        cost, lost: tally.lost(own), enemy_lost: tally.lost(1 - own), win: tally.win(own), capitals_sunk: tally.capitals(1 - own), convoys_sunk: tally.convoys(1 - own)
+    }
+}
+/// The mean over all enemies.
+fn mean(scores: [naval.setup.Score]) -> naval.setup.Score {
+    let sum = naval.setup.Score { cost: -0.0, lost: -0.0, enemy_lost: -0.0, win: -0.0, capitals_sunk: -0.0, convoys_sunk: -0.0 }
+    for score in scores {
+        sum.cost += score.cost
+        sum.lost += score.lost
+        sum.enemy_lost += score.enemy_lost
+        sum.win += score.win
+        sum.capitals_sunk += score.capitals_sunk
+        sum.convoys_sunk += score.convoys_sunk
+    }
+    let count = std.num.max(scores.len(), 1).to_f64()
+    naval.setup.Score {
+        cost: sum.cost / count, lost: sum.lost / count, enemy_lost: sum.enemy_lost / count, win: sum.win / count, capitals_sunk: sum.capitals_sunk / count, convoys_sunk: sum.convoys_sunk / count
+    }
+}
+/// How good a fleet is for the goal: a number that only says which of two is better.
+fn worth(goal: naval.setup.Goal, score: naval.setup.Score, budget: f64) -> f64 needs { sys.maths.C64 } {
+    let whole = std.f64.max(budget, 1.0)
+    match goal {
+        // Losses of next to nothing must not count for everything.
+        .Trade => {
+            let cushion = std.f64.max(budget * 0.02, 1.0)
+            sys.maths.C64.ln((score.enemy_lost + cushion) / (score.lost + cushion))
+        }
+        .WinChance => score.win - score.lost / whole * 0.01
+        .FewestLosses => -score.lost / whole - std.f64.max(SAFE_WIN - score.win, 0.0) * 10.0
+        .CapitalsSunk => score.capitals_sunk - score.lost / whole * 0.1
+        .ConvoysSunk => score.convoys_sunk - score.lost / whole * 0.1
+        .CheapestWin => if score.win >= SURE_WIN { 2.0 - score.cost / whole } else { score.win }
+    }
+}
+/// The best in front, equals as they stood.
+priv fn best_first(mut pool: Vec<Candidate>) { pool.sort_by { a, b => game.number.total_cmp(b.worth, a.worth) } }
+
+/// Fights the best four that were not yet proven as often as the user's own fleet, and puts what came of it in their places.
+priv fn Search.prove(search: Search, mut pool: Vec<Candidate>, run: Run, mut benches: Vec<Bench>, mut counted: u64) needs { std.tasks.Tasks, sys.maths.C64 } fails { content.Failure, simulator.battle.Unfought } {
+    let places = [at for at in 0..std.num.min(pool.len(), SHOWN / 2) if !pool[at].proven]
+    if !places.is_empty() {
+        let proven = search.judge([pool[at].side.clone() for at in places], PROVING_BATTLES, run, mut benches, mut counted)?
+        if run.is_stopped() { return }
+        // All of them have fought before, so none is left out now.
+        let next: u64 = 0
+        for held in move proven {
+            if next < places.len() { pool[places[next]] = move held }
+            next += 1
+        }
+    }
+    if run.is_stopped() { return }
+    best_first(mut pool)
+}
+
+priv fn Search.progress(search: Search, pool: [Candidate], points: Vec<naval.setup.Point>, yours: Candidate, tried: u32, battles: u64, done: bool) -> naval.setup.Progress {
+    let request: view naval.setup.Request = search.breed.request
+    let told: Vec<(u64, f64)> = []
+    for at in 0..pool.len() {
+        if told.len() < SHOWN && pool[at].proven && pool[at].worth >= yours.worth { told.push((at, pool[at].score.trade() ?? std.f64.INFINITY)) }
+    }
+    if request.goal == .Trade { told.sort_by { a, b => game.number.total_cmp(b.1, a.1) } }
+    let marked = points.clone()
+    mark_best(mut marked)
+    naval.setup.Progress {
+        tried, planned: request.fleets, battles, yours: .Some(yours.score), points: marked, best: [search.found(pool[held.0]) for held in told], done, problems: []
+    }
+}
+priv fn Search.found(search: Search, held: Candidate) -> naval.setup.Found {
+    let against: Vec<(str, naval.setup.Score)> = []
+    for at in 0..held.against.len() { against.push((if at == 0 { "Enemy On Screen" } else { search.breed.request.enemies[at - 1].0.clone() }, held.against[at])) }
+    naval.setup.Found { side: held.side.clone(), score: held.score, against, changes: search.breed.differences(held.side), experience: held.experience }
+}
+
+/// Marks the fleets of which no other loses as little and does as much, or better in one of the two. In the order of the losses such a
+/// fleet does more than all before it, so one look at each is enough.
+fn mark_best(mut points: Vec<naval.setup.Point>) {
+    let order = [at for at in 0..points.len()]
+    order.sort_by { a, b => if points[a].lost < points[b].lost { .Less } else if points[a].lost > points[b].lost { .Greater } else { game.number.total_cmp(points[b].enemy_lost, points[a].enemy_lost) } }
+    // The most that a fleet does which loses less, and the first of those that lose the same: it does the most of them.
+    let before: f64 = std.f64.NEG_INFINITY
+    let first: u64 = 0
+    for at in 0..order.len() {
+        if points[order[at]].lost != points[order[first]].lost {
+            before = std.f64.max(before, points[order[first]].enemy_lost)
+            first = at
+        }
+        let most = points[order[first]].enemy_lost
+        points[order[at]].best = points[order[at]].enemy_lost == most && most > before
+    }
+}

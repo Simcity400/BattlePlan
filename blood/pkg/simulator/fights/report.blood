@@ -1,0 +1,290 @@
+/// The report of a battle that is fought many times.
+namespace simulator.fights
+
+/// A battle that is repeated, with everything that all its reports have in common.
+struct Played {
+    battle: simulator.loadout.Assembled
+    told: simulator.loadout.Explained
+    /// Just one.
+    boards: Vec<Board>
+    shown: [Shown; 2]
+    /// The picture of a convoy.
+    convoy: str
+    /// What a recording did not say about the two sides.
+    gaps: Vec<str>
+}
+/// What of a side stays the same from hour to hour.
+struct Shown {
+    wings: Vec<naval.setup.WingReport>
+    /// For each wing its place in `wings`.
+    lines: Vec<u64>
+    roll: naval.setup.Roll
+    /// For each class how many ships it has, and the first of them.
+    sizes: Vec<u32>
+    firsts: Vec<Option<u64>>
+    /// The types of ships that sail here, and for each ship the place of its type.
+    types: Vec<str>
+    type_of: Vec<u64>
+}
+
+/// Makes the battle ready. `drafts` may be those of any task.
+fn Played.new(own: simulator.loadout.Content, setup: naval.setup.Setup, mut drafts: simulator.loadout.Drafts) -> Played fails { content.Failure } {
+    let battle = simulator.loadout.assemble(own, setup, mut drafts)?
+    let hull = own.convoy() catch { content.Refused { why } => fail content.Failure.content(why) }
+    let picture = if hull is .Some(known) { content.script.native.lossy(known.sprite) } else { "" }
+    let name = if hull is .Some(known) { content.script.native.lossy(known.name) } else { "" }
+    let told = simulator.loadout.explain(own, setup, battle, mut drafts)?
+    let gaps: Vec<str> = []
+    for side in setup.sides { for gap in side.gaps { gaps.push(gap.clone()) } }
+    let boards: Vec<Board> = [Board.new(battle, true)]
+    let shown = [Shown.new(own, setup.sides[0], battle, 0, name), Shown.new(own, setup.sides[1], battle, 1, name)]
+    Played { battle, told, boards, shown, convoy: picture, gaps }
+}
+
+/// The categories of planes, for the pictures of wings.
+priv const PLANES: u64 = 0x1_0036_fc00
+
+priv fn Shown.new(own: simulator.loadout.Content, setup: naval.setup.Side, battle: simulator.loadout.Assembled, side: u64, convoy: str) -> Shown {
+    let (wings, lines) = lines_of(own, setup, battle.wings, side)
+    let sizes: Vec<u32> = Vec.filled(battle.classes[side].len(), 0)
+    let firsts: Vec<Option<u64>> = Vec.filled(battle.classes[side].len(), .None)
+    let vessels: Vec<naval.setup.Vessel> = []
+    let types: Vec<str> = []
+    let type_of: Vec<u64> = []
+    for at in 0..battle.operation.plan.sides[side].ships.len() {
+        let vessel = vessel_of(setup, battle, side, at, convoy)
+        if vessel.class is .Some(class) {
+            sizes[class] += 1
+            if firsts[class].is_none() { firsts[class] = .Some(at) }
+        }
+        let place = types.find_index({ known => known == vessel.unit }) ?? types.len()
+        if place == types.len() { types.push(vessel.unit.clone()) }
+        type_of.push(place)
+        vessels.push(move vessel)
+    }
+    let squadrons = [kite(own, setup, battle.wings.sides[side][at], lines[at]) for at in 0..lines.len()]
+    Shown { wings, lines, roll: naval.setup.Roll { ships: vessels, squadrons, flights: battle.wings.flights(side) }, sizes, firsts, types, type_of }
+}
+priv fn vessel_of(setup: naval.setup.Side, battle: simulator.loadout.Assembled, side: u64, at: u64, convoy: str) -> naval.setup.Vessel {
+    let ship: view simulator.battle.Ship = battle.operation.plan.sides[side].ships[at]
+    let nation = ship.country.to_u64()
+    if at < battle.berths[side].len() && battle.berths[side][at] is .Some(berth) {
+        return naval.setup.Vessel {
+            name: ship.name.clone(), hull: setup.nations[berth.nation].designs[berth.design].hull.clone(), unit: battle.classes[side][berth.class].unit.clone(), nation
+            force: .Some(berth.force), class: .Some(berth.class)
+        }
+    }
+    naval.setup.Vessel { name: "", hull: convoy.clone(), unit: "convoy", nation, force: .None, class: .None }
+}
+priv fn kite(own: simulator.loadout.Content, setup: naval.setup.Side, wing: simulator.battle.Wing, line: u64) -> naval.setup.Kite {
+    let nation = wing.country.to_u64()
+    let unit = ""
+    let category: u64 = 0
+    if setup.nations[nation].planes[wing.design.to_u64()].equipment is .Some(name) {
+        if own.flyer(name) is .Some(flyer) { unit = flyer.key.clone() }
+        if own.library.equipment.named(name) is .Some(plane) { category = own.library.equipment.category(plane) & PLANES }
+    }
+    naval.setup.Kite {
+        line, name: wing.name.clone(), unit, nation, category, from: wing.base, carried: wing.carrier.is_some(), fighter: wing.fighter, planes: wing.planes
+    }
+}
+
+/// Planes of one kind and country. `rank` is the place of the plane among all equipment, -1 for one that isn't there.
+priv struct Line { nation: u64, name: str, rank: i64, wing: naval.setup.WingReport }
+/// The rows of the battle window, one for each kind of plane, the last of the game's list first; and for each wing its row. Planes that
+/// strike together stand in the row of the first of them.
+priv fn lines_of(own: simulator.loadout.Content, setup: naval.setup.Side, wings: simulator.battle.Wings, side: u64) -> (Vec<naval.setup.WingReport>, Vec<u64>) {
+    let leads = [at for at in 0..wings.sides[side].len()]
+    for flight in wings.flights(side) { for wing in flight { leads[wing] = flight[0] } }
+    let kinds: Vec<Line> = []
+    let lines: Vec<u64> = []
+    for lead in leads {
+        let nation = wings.sides[side][lead].country.to_u64()
+        let group: view naval.setup.AirGroup = setup.nations[nation].planes[wings.sides[side][lead].design.to_u64()]
+        let name = group.equipment.clone() ?? group.name.clone()
+        let line = kinds.find_index({ held => held.nation == nation && held.name == name }) ?? kinds.len()
+        if line == kinds.len() {
+            let rank = if own.library.equipment.get(name) is .Some(at) { at.to_i64() } else { -1 }
+            let wing = naval.setup.WingReport { name: group.name.clone(), nation, icons: wing_icons(own, setup.nations[nation].tag, group) }
+            kinds.push(Line { nation, name, rank, wing })
+        }
+        lines.push(line)
+    }
+    let order = [at for at in 0..kinds.len()]
+    order.sort_by { a, b => kinds[b].rank.cmp(kinds[a].rank) }
+    let places: Vec<u64> = Vec.filled(kinds.len(), 0)
+    for at in 0..order.len() { places[order[at]] = at }
+    ([kinds[at].wing.clone() for at in order], [places[line] for line in lines])
+}
+/// The pictures of a plane, the best first.
+priv fn wing_icons(own: simulator.loadout.Content, tag: str, group: naval.setup.AirGroup) -> Vec<str> {
+    let .Some(name) = group.equipment else { return [] }
+    let .Some(plane) = own.library.equipment.named(name) else { return [] }
+    let frame = content.script.native.lossy(plane.name)
+    if plane.archetype is .Some(at) && at < own.library.equipment.equipment.len() { frame = content.script.native.lossy(own.library.equipment.equipment[at].name) }
+    let sprite = content.script.native.lossy(plane.sprite)
+    ["GFX_navalcombat_air_icon_${tag}_$frame", "GFX_navalcombat_air_icon_$frame", "GFX_navalcombat_air_icon_$sprite"]
+}
+
+/// What the battles so far say. The typical one is fought once more to be shown hour by hour.
+fn Played.report(played: Played, setup: naval.setup.Setup, tally: Tally, finished: bool, mut room: simulator.battle.Room) -> naval.setup.Report fails { simulator.battle.Unfought } {
+    let hours: Vec<naval.setup.Hour> = []
+    let sinkings: Vec<naval.setup.Sinking> = []
+    let frames: Vec<simulator.battle.Frame> = []
+    if tally.typical() is .Some(seed) {
+        let (outcome, watched) = played.boards[0].trial.watch(mut room, seed)?
+        frames = move watched
+        for frame in frames { hours.push(played.hour(frame)) }
+        sinkings = played.sinkings(outcome)
+    }
+    let sides = [played.side(setup.sides[0], tally, 0, frames), played.side(setup.sides[1], tally, 1, frames)]
+    let fought = tally.fought.len().to_f64()
+    let some = std.f64.max(fought, 1.0)
+    let meeting: Option<naval.setup.Meeting> = .None
+    if played.battle.operation.opening is .Hunting(_) {
+        meeting = .Some(naval.setup.Meeting {
+            met: tally.each(fought), mean_hours: tally.met_after.to_f64() / some, attacked: [tally.sides[0].attacked.to_f64() / some, tally.sides[1].attacked.to_f64() / some]
+            declined: [tally.each(tally.sides[0].declined.to_f64()), tally.each(tally.sides[1].declined.to_f64())], spotting: [played.spotting(0), played.spotting(1)]
+        })
+    }
+    let problems = played.battle.problems.clone()
+    for gap in played.gaps { problems.push(gap.clone()) }
+    played.battle.unknown.for_each { key => problems.push("$key is not in your game or mods, so it changes nothing here") }
+    let reasons = reasons_of(played.battle, tally, sides)
+    naval.setup.Report {
+        battles: tally.battles, wins: [tally.win(0), tally.win(1)], draws: tally.each(tally.draws.to_f64()), margin: tally.margin(), mean_hours: tally.hours.to_f64() / some, meeting
+        losses: [[plain(held.lost[0]).to_f32(), plain(held.lost[1]).to_f32()] for held in tally.fought], sides, hours, sinkings, reasons, settings: played.told.settings.clone(), problems
+        finished
+    }
+}
+
+priv fn Played.side(played: Played, setup: naval.setup.Side, tally: Tally, side: u64, frames: [simulator.battle.Frame]) -> naval.setup.SideReport {
+    let held: view SideTally = tally.sides[side]
+    let fought = std.num.max(tally.fought.len(), 1).to_f64()
+    let losses = [plain(battle.lost[side]) for battle in tally.fought]
+    losses.sort_by { a, b => game.number.total_cmp(a, b) }
+    naval.setup.SideReport {
+        cost: plain(simulator.battle.cost(played.battle.operation.plan.sides[side].ships)), mean_lost: tally.lost(side), lost_range: [percentile(losses, 0.1), percentile(losses, 0.9)]
+        mean_planes_lost: tally.each(held.planes.to_f64()), mean_sunk: tally.each(held.sunk.to_f64()), mean_convoys_sunk: tally.each(held.convoys.to_f64())
+        classes: [played.class(setup, tally, side, at) for at in 0..played.battle.classes[side].len()], dealt: shares(tally, held.dealt), command: played.command(side, frames)
+        positioning: if frames.is_empty() { [] } else { positioning(frames[0].standing[side].position) }, least_screening: plain(held.least_screening) / fought
+        first_positioning: plain(held.positioning) / fought, wings: played.shown[side].wings.clone(), convoy: played.convoy.clone(), roll: played.shown[side].roll.clone()
+    }
+}
+/// What one battle brings of each cause.
+priv fn shares(tally: Tally, all: [i64; 6]) -> [f64; 6] {
+    let out: [f64; 6] = [0.0; 6]
+    for at in 0u64..6 { out[at] = tally.each(plain(all[at])) }
+    out
+}
+priv fn Played.class(played: Played, setup: naval.setup.Side, tally: Tally, side: u64, at: u64) -> naval.setup.ClassReport {
+    let class: view simulator.loadout.Class = played.battle.classes[side][at]
+    let counted: view ClassTally = tally.classes[side][at]
+    let stats = [naval.setup.StatLine { key: stat.name(), value: class.stats.of(stat), designed: class.designed.of(stat), edited: class.edited.contains(stat.name()) } for stat in simulator.battle.Stat.ALL]
+    naval.setup.ClassReport {
+        nation: class.nation, design: class.design, name: setup.nations[class.nation].designs[class.design].name.clone(), sprite: class.sprite.clone(), rank: class.rank, role: class.role
+        count: played.shown[side].sizes[at], cost: plain(class.stats.cost), mean_sunk: tally.each(counted.sunk.to_f64()), dealt: shares(tally, counted.dealt)
+        received: shares(tally, counted.received), stats, terms: terms(class.factors, [played.told.classes[side][at].view_of()], { name => class.edited.contains(name) })
+    }
+}
+
+/// The parts of the positioning that are not 0. The last three take something away.
+@overflow(wrap)
+priv fn positioning(at: simulator.battle.Position) -> Vec<(str, f64)> {
+    let parts: [(str, i64); 8] = [
+        ("base", at.base), ("command", at.command), ("initial_defence", at.initial_defence), ("escort", at.escort), ("detection", at.detection), ("larger_fleet", 0 - at.larger_fleet)
+        ("carrier_air", 0 - at.carrier_air), ("late_arrivals", 0 - at.late_arrivals)
+    ]
+    let told: Vec<(str, f64)> = []
+    for part in parts { if part.1 != 0 { told.push((part.0.clone(), plain(part.1))) } }
+    told
+}
+
+/// What counts for the whole side: what its commander gives, then the sea and its first country. The commander is the first whom the
+/// typical battle shows, or without one the first of all; while he rests he gives nothing.
+priv fn Played.command(played: Played, side: u64, frames: [simulator.battle.Frame]) -> Vec<naval.setup.Term> {
+    let leaders = played.told.leaders[side].len()
+    let leader = if frames.is_empty() { 0 } else { leaders }
+    for frame in frames {
+        if frame.commands[side].is_empty() { continue }
+        if frame.commands[side][0].heeded { leader = frame.commands[side][0].admiral }
+        break
+    }
+    let sources: Vec<[simulator.loadout.Source]> = []
+    if leader < leaders { sources.push(played.told.leaders[side][leader].view_of()) }
+    sources.push(played.told.command[side].view_of())
+    let total = simulator.battle.Factors.default()
+    for list in sources { for source in list { for (factor, value) in source.gives { total.raise(factor, value) } } }
+    terms(total, sources, { _ => false })
+}
+
+/// Every bonus that has a source or is not 0, by its name, with everything it adds up from.
+fn terms(total: simulator.battle.Factors, sources: Vec<[simulator.loadout.Source]>, is_edited: str -> bool) -> Vec<naval.setup.Term> {
+    let found: Vec<naval.setup.Term> = []
+    // For each bonus its place in `found`, and one more.
+    let places: [u64; 88] = [0; 88]
+    for list in sources {
+        for source in list {
+            for (factor, value) in source.gives {
+                let at = std.arena.Ordinal.index(factor)
+                if places[at] == 0 {
+                    found.push(naval.setup.Term { key: factor.name(), value: 0, sources: [], edited: is_edited(factor.name()) })
+                    places[at] = found.len()
+                }
+                found[places[at] - 1].sources.push(naval.setup.Source { origin: source.origin, key: source.key.clone(), value })
+            }
+        }
+    }
+    for (factor, value) in total.listed() {
+        let at = std.arena.Ordinal.index(factor)
+        if places[at] == 0 {
+            found.push(naval.setup.Term { key: factor.name(), value: 0, sources: [], edited: is_edited(factor.name()) })
+            places[at] = found.len()
+        }
+        found[places[at] - 1].value = value
+    }
+    found.sort_by { a, b => a.key.cmp(b.key) }
+    found
+}
+
+/// The parts of the best chance to spot, by day in the first hour, without those that are 0. The sum and the hour's gain always stand there.
+priv fn Played.spotting(played: Played, side: u64) -> Vec<(str, f64)> {
+    let .Some(best) = played.battle.operation.outlook(played.battle.rules, side) else { return [] }
+    let base = best.base
+    let parts: [(str, i64); 8] = [
+        ("base", base.base), ("control", base.control), ("ships", base.ships), ("air", base.air), ("radar", base.radar), ("decryption", base.decryption), ("total", base.total), ("hourly", best.hourly)
+    ]
+    let told: Vec<(str, f64)> = []
+    for at in 0u64..8 { if parts[at].1 != 0 || at >= 6 { told.push((parts[at].0.clone(), plain(parts[at].1) / 100.0)) } }
+    told
+}
+
+/// The ships that sank or were saved from it, in the order of the hours.
+priv fn Played.sinkings(played: Played, outcome: simulator.battle.Outcome) -> Vec<naval.setup.Sinking> {
+    let all: Vec<naval.setup.Sinking> = []
+    for side in 0u64..2 {
+        for at in 0..outcome.fates[side].len() {
+            let fate: view simulator.battle.Fate = outcome.fates[side][at]
+            let .Some(hour) = fate.sunk_hour else { continue }
+            let .Some(killer) = fate.sunk_by else { continue }
+            let by: Option<str> = .None
+            if killer.1 is .Some(ship) && ship < played.battle.operation.plan.sides[1 - side].ships.len() { by = .Some(played.battle.operation.plan.sides[1 - side].ships[ship].name.clone()) }
+            all.push(naval.setup.Sinking {
+                hour, side: side.to_u8(), ship: played.battle.operation.plan.sides[side].ships[at].name.clone(), class: played.shown[side].roll.ships[at].class, cause: cause(killer.0), by
+                rescued: fate.rescued
+            })
+        }
+    }
+    all.sort_by_key { sinking => sinking.hour }
+    all
+}
+priv fn cause(killer: simulator.battle.Cause) -> naval.setup.Cause {
+    match killer {
+        .HeavyGuns => .HeavyGuns
+        .LightGuns => .LightGuns
+        .Torpedoes => .Torpedoes
+        .DepthCharges => .DepthCharges
+        .Aircraft => .Aircraft
+        .Damage => .Damage
+    }
+}
