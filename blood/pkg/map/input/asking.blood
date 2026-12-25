@@ -183,6 +183,17 @@ fn LiveMap.settle_here(mut own: LiveMap, mut parts: map.world.Parts, files: MapF
         let _ = own.turn(files.map(parts), files.source, now, wants, mut card, mut ring)?
         own.lay_out(files.map(parts), files.source, card, mut ring)?
         let has_worked = false
+        if still_job(mut parts) is .Some(job) {
+            has_worked = true
+            let done = job.run(mut bench, files.map(parts), files)
+            let notes: Vec<str> = []
+            done.arrive(mut parts, mut card, mut notes) catch {
+                content.Failure { why, .. } => own.faults.push(why)
+                wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+            }
+            for note in notes { own.faults.push(note.clone()) }
+            own.is_restless = true
+        }
         loop {
             if files.stop.requested() { return own.refused_now() }
             let next = own.ask_next(files.map(parts), files.source)

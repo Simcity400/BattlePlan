@@ -20,11 +20,25 @@ fn LiveMap.take_told(mut own: LiveMap, what: ui.route.Inner, area: draw.marks.Re
         .Moved(at) => own.ear.moved(in_area(at, area), seconds)
         .Left => own.ear.left()
         .Pressed { at, button, mods } => {
+            if button is .Primary && own.limits.press(at) { return true }
             own.ear.pressed(in_area(at, area), button, true, mods, seconds)
             own.has_ring = false
         }
-        .Released { at, button, mods } => own.ear.pressed(in_area(at, area), button, false, mods, seconds)
-        .Wheel { by, unit, .. } => own.ear.wheel(by.y, unit)
+        .Released { at, button, mods } => {
+            if button is .Primary && own.limits.held is .Some(part) {
+                own.limits.held = .None
+                if own.limits.part_at(at) == .Some(part) { own.press_limits(part) }
+                return true
+            }
+            own.ear.pressed(in_area(at, area), button, false, mods, seconds)
+        }
+        .Wheel { at, by, unit, .. } => {
+            if own.limits.is_open && lies_in(own.limits.parts.list, .Some(at)) {
+                own.limits.scrolled = (own.limits.scrolled - (if unit is .Points { by.y } else { by.y * 40.0f32 })).clamp(0.0f32, own.limits.most.max(0.0f32))
+                return true
+            }
+            own.ear.wheel(by.y, unit)
+        }
         .Tab { back } => return own.take_focus_key(if back { .BackTab } else { .Tab })
         .Key { key, mods, repeat } => return own.take_key(key, mods, repeat)
         .Typed(event) => return own.take_typed(event)
@@ -498,6 +512,7 @@ fn LiveMap.lay_out(mut own: LiveMap, given: map.view.MapGiven, source: map.view.
     done?
     filled?
     own.is_whole = own.has_all(given)
+    if own.limits.is_wanted { own.limits.lines = own.list_limits(given, source, .None) }
 }
 /// The ground is right already: only the interface is another one.
 priv fn lay_alone(mut view_: map.view.View, mut over: Overlay, now: LayGiven, source: map.view.Source) -> Result<(), wgpu.CardFault> needs { sys.maths.C, sys.maths.C64 } {

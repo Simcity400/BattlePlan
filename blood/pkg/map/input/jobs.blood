@@ -75,6 +75,7 @@ enum JobWhat {
     Sprites(map.gui.sprites.Wanted)
     Portraits(map.counters.land.PortraitsAsked)
     Cursors
+    Battle(BattleReads)
 }
 
 /// What came of a job; each gives exactly one. It may hold things of the card, so it is taken, or thrown away. `is_for_still`: it belongs into the still map (`arrive`) and to no map or
@@ -97,6 +98,7 @@ enum JobTold {
     Names(map.windows.controls.SearchIndex)
     Scripts(map.view.ScriptsRead)
     Cursors(map.units.Cursors)
+    Battle(Vec<BattleHour>)
     /// Why there is no answer. `lost`: the graphics card is gone.
     Refused { why: str, lost: bool }
 }
@@ -178,6 +180,11 @@ pub fn MapJob.run(move job: MapJob, mut bench: MapBench, given: map.view.MapGive
             let made = bench.windows.read(window_given(seen, bench.rosters, facts, given, files), ask)
             made.seek = seek
             MapDone.with(ticket, .Window(move made))
+        }
+        .Battle(reads) => {
+            let .Some(facts) = files.facts else { return refused(ticket, "$NO_FACTS") }
+            bench.follow(files, reads.line)
+            MapDone.with(ticket, .Battle(read_battle(move reads, mut bench, given, files, facts)))
         }
         .Names(seen) => {
             let sprites = given.world.sprites() catch { map.hour.Withheld { why } => return refused(ticket, why) }
@@ -302,6 +309,15 @@ priv fn arrive_all(move sprites: Vec<map.gui.sprites.SpriteArrival>, move portra
         if took is .Err(_) { uploads.discard() } else { uploads.send(mut card)? }
         took?
     }
+}
+/// The portraits that counters have looked for in vain. Between two rounds, for only then the still map may be changed: put it into the next round, and its answer goes to `arrive`. None: nothing
+/// is missing. Not while the one before it has not arrived. A look at each name that was ever shown.
+pub fn still_job(mut parts: map.world.Parts) -> Option<MapJob> {
+    if parts.sprites.is_empty() || parts.land_counters.is_empty() { return .None }
+    let is_first = parts.land_counters[0].types_picture is .None
+    let asked = parts.land_counters[0].take_asked()
+    if !is_first && !asked.shelf.is_waiting() { return .None }
+    .Some(MapJob { lane: .Making, ticket: std.perf.now_ns(), what: .Portraits(move asked) })
 }
 /// Nobody wants it.
 pub fn MapDone.discard(move done: MapDone) needs { wgpu.Gpu } {

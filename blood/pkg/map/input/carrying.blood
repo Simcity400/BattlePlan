@@ -9,6 +9,11 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
     let basis = given.world.basis()
     let art = sprites.window_art(.None, .Some([now.size[0].to_i32(), now.size[1].to_i32()]))
     own.over[0].settle()
+    if own.limits.asks_first {
+        // The game asks before a wing leaves its army; here nobody can order anything, so either answer only closes the question.
+        own.limits.asks_first = false
+        own.over[0].question.ask(words_for(basis, map.counters.base.AIR_ORDER_TITLE), words_for(basis, map.counters.base.AIR_ORDER_TEXT))
+    }
     let under: Vec<map.input.heard.UnderChange> = [own.under(given, art, change.at, has_interface) for change in own.ear.changes]
     if own.eye.is_choosing() { return own.choose_start(given, now, under) }
 
@@ -50,9 +55,10 @@ fn LiveMap.carry_out(mut own: LiveMap, given: map.view.MapGiven, source: map.vie
         own.press_keys(given, now)
     }
     own.type_and_edit(now)
-    own.next_click()
     is_other || !under.is_empty()
 }
+
+priv fn words_for(basis: map.world.Basis, key: str) -> str { (try basis.texts.localise(std.bytes.of_str(key))).ok() ?? key.clone() }
 
 // Who has the pointer.
 
@@ -508,9 +514,6 @@ priv fn LiveMap.click_ground(mut own: LiveMap, given: map.view.MapGiven, source:
     }
     own.ask_click(source, .Ground { province, met: move met }, mods)
 }
-/// Gives the first click that waits what is selected now, once the one before it has been answered.
-priv fn LiveMap.next_click(mut own: LiveMap) { if !own.clicks.is_empty() && !own.is_asked(.Click) { own.clicks[0].ask.selected = own.selected.clone() } }
-
 /// An answer to the first click that waits.
 fn LiveMap.take_click(mut own: LiveMap, move told: map.input.clicks.ClickTold) {
     if !own.clicks.is_empty() { let _ = own.clicks.remove(0) }

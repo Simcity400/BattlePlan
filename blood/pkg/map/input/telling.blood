@@ -8,6 +8,8 @@ struct ListOfLimits {
     scrolled: f32 = 0.0f32
     most: f32 = 0.0f32
     parts: map.report.OverParts = map.report.OverParts {}
+    /// The part that the button went down on.
+    held: Option<LimitsPart> = .None
     lines: Vec<str> = []
     scale_note: Option<str> = .None
     /// The window that has no room, the tooltip that is shown and in how many nanoseconds it changes.
@@ -26,6 +28,27 @@ struct ListOfLimits {
     seek: u64 = 0
     /// What a division is to say, once the last one is long enough ago.
     voice: Option<str> = .None
+}
+@derive(Copy, Eq)
+enum LimitsPart { Open, Copy, List }
+fn ListOfLimits.part_at(own: ListOfLimits, at: draw.marks.Point) -> Option<LimitsPart> {
+    if !own.is_wanted { return .None }
+    if lies_in(own.parts.limits, .Some(at)) { return .Some(.Open) }
+    if lies_in(own.parts.copy, .Some(at)) { return .Some(.Copy) }
+    if lies_in(own.parts.list, .Some(at)) { .Some(.List) } else { .None }
+}
+/// True: the press is on the list or one of its buttons, and not on the map.
+fn ListOfLimits.press(mut own: ListOfLimits, at: draw.marks.Point) -> bool {
+    own.held = own.part_at(at)
+    own.held is .Some(_)
+}
+fn LiveMap.press_limits(mut own: LiveMap, part: LimitsPart) {
+    match part {
+        .Open => { own.limits.is_open = !own.limits.is_open }
+        .Copy => { own.copied = .Some(std.text.join(own.limits.lines, "\n")) }
+        .List => {}
+    }
+    own.is_restless = true
 }
 struct OverPointer { at: Option<[f32; 2]> }
 fn stop_key(stop: map.windows.land_combat.host.Stop) -> draw.marks.Key { match stop.target { .Control(name) => draw.marks.Key.of("map control $name"), .Window(name) => draw.marks.Key.of("map window $name") } }
@@ -227,7 +250,7 @@ fn LiveMap.report_all(own: LiveMap, given: map.view.MapGiven, source: map.view.S
     for why in own.what_waits(given) { waiting.push(why.clone()) }
     let layers: Vec<map.report.LayerTold> = []
     let refusals = view_.slot.layers.refusals()
-    for at in 0..map.layers.run.LAYERS {
+    for at in 0..map.layers.run.LAYER_COUNT {
         let layer = map.layers.run.Layer.of(at)
         let .Some(slot) = view_.slot.layers.slot(layer) else { continue }
         let why: Option<str> = .None
@@ -327,7 +350,7 @@ fn LiveMap.let_hear(mut own: LiveMap, given: map.view.MapGiven, cues: Option<vie
     for own_sound in own.sounds { line.tap(own_sound.effect, own_sound.control) }
     own.sounds.clear()
     if own.limits.voice is .Some(name) {
-        let cool_down = (try given.world.basis().rules.number("NAudio", "VOICE_COOL_DOWN")).ok() ?? 0.0
+        let cool_down = (try given.world.basis().rules.number("NSound", "VOICE_OVER_COOL_DOWN")).ok() ?? 0.0
         if own.voice.admit(own.seconds, cool_down) { line.tap(name, .None) }
         own.limits.voice = .None
     }
