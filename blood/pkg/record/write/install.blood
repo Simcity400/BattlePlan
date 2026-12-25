@@ -1,0 +1,282 @@
+/// Puts an image into the file: its parts are written behind everything else, and the directories name them from then on.
+namespace record.write
+
+/// Where the parts of an image lie now.
+struct Placed {
+    /// By number.
+    extents: Vec<record.file.Extent>
+    /// The bytes that the image stands for: from `from` on and before `dead`.
+    from: u64
+    dead: u64
+}
+
+priv fn Placed.find(placed: Placed, extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed.extents[at] } else { extent } }
+
+/// Whether a section lies where nothing may lie any more.
+priv fn Placed.is_dead(placed: Placed, extent: record.file.Extent) -> bool { extent.offset >= placed.from && extent.offset < placed.dead }
+
+/// Begins a compaction: everything from the last lasting section on is to be laid out anew. Nothing when there is nothing to do.
+/// The bytes before `floor` never move.
+pub fn Writer.begin_compaction(mut writer: Writer, floor: u64, ends: bool) -> Option<Begun> needs { Writing } fails { NotWritten } {
+    let from = std.num.max(writer.settled()?.from(ends), floor)
+    let begun = Begun { length: writer.len(), from }
+    if from >= begun.length { return .None }
+    .Some(begun)
+}
+
+/// Notes in the file that a compaction has begun, so that a recorder that takes the recording up again finishes the same file.
+pub fn Writer.note_begun(mut writer: Writer, begun: Begun) needs { Writing } fails { NotWritten } { writer.put_named(BEGUN_NAME, begun.encode())? }
+
+pub fn Writer.forget_begun(mut writer: Writer) { writer.named.retain { held => held.name != BEGUN_NAME } }
+
+/// Gives a compaction up that no commit names yet. The file was `length` bytes long before it was noted.
+pub fn Writer.take_back_begun(mut writer: Writer, length: u64) needs { Writing } fails { NotWritten } {
+    writer.forget_begun()
+    if writer.len() > length { writer.file.cut(length)? }
+}
+
+/// How many hours the recording has.
+pub fn Writer.hours(writer: Writer) -> u64 {
+    let runs = writer.finished.clone()
+    for run in writer.runs { runs.push(run.reference()) }
+    hours_of(runs)
+}
+
+/// Whether everything is committed.
+pub fn Writer.is_at_rest(writer: Writer) -> bool { !writer.is_list_old && !writer.runs.any({ run => !run.is_at_rest() }) }
+
+/// Whether an image still fits: every run that it holds goes on, or ended after the image was begun.
+priv fn Writer.fits(writer: Writer, image: Image) -> bool needs { Writing } fails { NotWritten } {
+    if !writer.is_at_rest() || writer.len() < image.begun.length || writer.newest.number < image.revision { return false }
+    for laid in image.open {
+        if writer.runs.any({ run => run.number() == laid.run }) { continue }
+        let .Some(at) = writer.finished.find_index({ held => held.run == laid.run }) else { return false }
+        let .Some(directory) = writer.finished[at].directory else { return false }
+        if directory.offset < image.begun.length { return false }
+        if writer.finished[at].through == laid.through {
+            let begun = writer.begun()?
+            if begun is .None || (begun is .Some(held) && held.length != image.begun.length) { return false }
+        }
+    }
+    for new in image.finished {
+        if !writer.finished.any({ held => held.run == new.run }) { return false }
+    }
+    true
+}
+
+/// Installs an image and commits. False when the recording has changed so much meanwhile that the image is of no use.
+pub fn Writer.install(mut writer: Writer, move image: Image) -> bool needs { Writing } fails { NotWritten } {
+    writer.file.usable()?
+    if !writer.fits(image)? { return false }
+    let unpacker = record.file.Unpacker.open()
+    let done = try writer.put_in(image, mut unpacker)
+    unpacker.close()
+    writer.or_shut(move done)?
+    true
+}
+
+priv fn Writer.put_in(mut writer: Writer, move image: Image, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
+    let begins = writer.len()
+    let order = image.order()
+    let placed = Placed { extents: Vec.filled(image.parts.len(), nowhere()), from: image.begun.from, dead: image.begun.length }
+    let (finals, pieces) = (begins, begins)
+    for i in 0..order.parts.len() {
+        if i == order.finals { finals = writer.len() }
+        if i == order.pieces { pieces = writer.len() }
+        let at = order.parts[i]
+        placed.extents[at] = writer.put_part(std.mem.replace(mut image.parts[at].source, .Missing), placed)?
+    }
+    if order.finals == order.parts.len() { finals = writer.len() }
+    if order.pieces == order.parts.len() { pieces = writer.len() }
+    for chain in image.chains { writer.relink_chain(chain, image.links, placed, mut unpacker)? }
+    for laid in image.open { writer.splice_run(laid, placed, mut unpacker)? }
+    for new in image.finished {
+        for held in mut writer.finished {
+            if held.run == new.run {
+                held.directory = .Some(placed.find(new.extent))
+                held.page = .None
+            }
+        }
+        writer.is_list_old = true
+    }
+    for fact in image.facts {
+        for held in mut writer.facts {
+            if held.name == fact.name && placed.is_dead(held.extent) { held.extent = placed.find(fact.extent) }
+        }
+    }
+    for named in image.named {
+        for held in mut writer.named {
+            if held.name == named.name && placed.is_dead(held.extent) { held.extent = placed.find(named.extent) }
+        }
+    }
+    if writer.finished_list is .Some(extent) && placed.is_dead(extent) { writer.is_list_old = true }
+    writer.forget_begun()
+    writer.check_empty(placed)?
+    let moving = Moving { from: placed.from, dead: placed.dead, image: begins, finals, pieces }
+    writer.put_named(SETTLED_NAME, SettledTo { settled: placed.from, pieces: placed.from, hours: image.hours, revision: writer.newest.number + 1, moving: .Some(moving) }.encode())?
+    let open: Vec<record.file.RunRef> = []
+    for at in 0..writer.runs.len() {
+        let raw = encode_run_directory(writer.runs[at].directory)
+        writer.runs[at].saved = .Some(writer.put(.Live, raw)?)
+        writer.runs[at].last_page = .None
+        let through = writer.runs[at].next() - 1
+        writer.runs[at].page = DirectoryPage.at(through)
+        writer.runs[at].page_at.clear()
+        open.push(writer.runs[at].reference())
+    }
+    writer.publish(open)?
+}
+
+/// Writes one part of an image, whose names of earlier parts become places in the file.
+priv fn Writer.put_part(mut writer: Writer, move source: Source, placed: Placed) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    match source {
+        .Pressed(pressed) => writer.file.store(pressed)?
+        .Copied(extent) => {
+            let offset = writer.len()
+            let stored = writer.file.read(extent.offset, extent.stored.to_u64())?
+            if record.file.check_of(stored) != extent.check { fail .Held(record.file.damaged("an extent", "at ${extent.offset} differs from its check")) }
+            writer.file.append(stored)?
+            record.file.Extent { offset, ..extent }
+        }
+        .Page(epochs) => writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed.find(extent) })))?
+        .Directory(directory) => {
+            let held = directory.clone()
+            move_directory(mut held, { extent => placed.find(extent) })
+            writer.put(.Live, encode_run_directory(held))?
+        }
+        .Link { previous, chunk } => writer.put(.Live, encode_link(if previous is .Some(extent) { .Some(placed.find(extent)) } else { .None }, chunk))?
+        .Missing => fail .Misused { why: "a cycle holds a piece it never laid" }
+    }
+}
+
+/// Hangs the links that were written since the image was begun behind the ones in it.
+priv fn Writer.relink_chain(mut writer: Writer, chain: record.file.NamedExtent, links: [(u64, record.file.Extent)], placed: Placed, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
+    let .Some(newest) = writer.named_extent(chain.name) else { return }
+    if newest.offset < placed.dead { return writer.name(chain.name, placed.find(chain.extent)) }
+    let later: Vec<Vec<u8>> = []
+    let next: Option<record.file.Extent> = .Some(newest)
+    loop {
+        let .Some(extent) = next else { break }
+        if extent.offset < placed.dead { break }
+        let raw = writer.read(extent, mut unpacker)?
+        let (previous, at) = read_link(raw) catch { why => fail .Held(why) }
+        later.push(raw[at..].to_vec())
+        next = previous
+    }
+    let previous = next
+    if next is .Some(old) && old.offset >= placed.from {
+        let .Some(at) = links.find_index({ link => link.0 == old.offset }) else { fail .Misused { why: "a chain links to a section its cycle did not move" } }
+        previous = .Some(placed.find(links[at].1))
+    }
+    while later.try_pop() is .Some(chunk) { previous = .Some(writer.put(.Live, encode_link(previous, chunk))?) }
+    if previous is .Some(extent) { writer.name(chain.name, extent) }
+}
+
+/// Brings the directory of a run that went on, or ended, to the new places.
+priv fn Writer.splice_run(mut writer: Writer, laid: record.file.RunDirectory, placed: Placed, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
+    if writer.runs.find_index({ run => run.number() == laid.run }) is .Some(at) {
+        let directory = std.mem.replace(mut writer.runs[at].directory, record.file.RunDirectory.starting(0, record.file.RunStart.nowhere()))
+        let done = try writer.splice(mut directory, laid, placed, mut unpacker)
+        writer.runs[at].directory = move directory
+        return done?
+    }
+    let .Some(at) = writer.finished.find_index({ held => held.run == laid.run }) else { return }
+    let .Some(extent) = writer.finished[at].directory else { return }
+    let raw = writer.read(extent, mut unpacker)?
+    let directory = record.file.RunDirectory.decode(raw, .Compact) catch { why => fail .Held(why) }
+    writer.splice(mut directory, laid, placed, mut unpacker)?
+    writer.finished[at].directory = .Some(writer.put(.Live, encode_run_directory(directory))?)
+    writer.finished[at].page = .None
+    writer.is_list_old = true
+}
+
+/// Puts the image's sections in the place of the ones that are given up. What was written since then stays behind them.
+priv fn Writer.splice(mut writer: Writer, mut own: record.file.RunDirectory, laid: record.file.RunDirectory, placed: Placed, mut unpacker: record.file.Unpacker) needs { Writing } fails { NotWritten } {
+    for table in mut own.tables {
+        let .Some(held) = laid.table(table.table) else { continue }
+        for column in mut table.columns {
+            let .Some(other) = held.column(column.field) else { continue }
+            for year in 0..column.years.len() {
+                let .Some(extent) = column.years[year] else { continue }
+                if extent.offset >= placed.dead {
+                    let raw = writer.read(extent, mut unpacker)?
+                    let page = record.file.decode_year_page(raw, .Compact) catch { why => fail .Held(why) }
+                    let (moved, epochs) = spliced_epochs(page, other.recent, placed)?
+                    if moved { column.years[year] = .Some(writer.put(.Live, encode_year_page(epochs))?) }
+                } else if extent.offset >= placed.from {
+                    let new: Option<record.file.Extent> = if year < other.years.len() { other.years[year] } else { .None }
+                    let .Some(page) = new else { fail .Misused { why: "a cycle lost a year page" } }
+                    column.years[year] = .Some(placed.find(page))
+                }
+            }
+            let (_, recent) = spliced_epochs(column.recent, other.recent, placed)?
+            column.recent = recent
+        }
+        let keys: Vec<record.file.KeyBlock> = []
+        for block in held.key_blocks { keys.push(record.file.KeyBlock { first: block.first, count: block.count, section: record.file.SectionRef { extent: placed.find(block.section.extent), slot: block.section.slot } }) }
+        for block in table.key_blocks { if block.section.extent.offset >= placed.dead { keys.push(block) } }
+        table.key_blocks = keys
+        let logs: Vec<record.file.LogBlock> = []
+        for block in held.log_blocks { logs.push(record.file.LogBlock { section: record.file.SectionRef { extent: placed.find(block.section.extent), slot: block.section.slot }, ..block }) }
+        for block in table.log_blocks { if block.section.extent.offset >= placed.dead { logs.push(block) } }
+        table.log_blocks = logs
+        let amendments: Vec<record.file.AmendmentBlock> = []
+        for block in held.amendments { amendments.push(record.file.AmendmentBlock { extent: placed.find(block.extent), ..block }) }
+        for block in table.amendments { if block.extent.offset >= placed.dead { amendments.push(block) } }
+        table.amendments = amendments
+    }
+    let words: Vec<record.file.Extent> = [placed.find(extent) for extent in laid.lexicon]
+    for extent in own.lexicon { if extent.offset >= placed.dead { words.push(extent) } }
+    own.lexicon = words
+}
+
+/// Each epoch with the parts that the image has for it, and behind them the ones that were written since. True when any changed.
+priv fn spliced_epochs(epochs: record.file.EpochList, laid: record.file.EpochList, placed: Placed) -> (bool, record.file.EpochList) fails { NotWritten } {
+    let list = record.file.EpochList.new()
+    let moved = false
+    for entry in epochs.entries {
+        let parts = epochs.parts_of(entry)
+        if !parts.any({ part => placed.is_dead(part.section.extent) }) {
+            list.add(entry, parts)
+            continue
+        }
+        let .Some(at) = laid.entries.find_index({ held => held.first == entry.first }) else { fail .Misused { why: "a cycle lost an epoch it laid out" } }
+        let joined: Vec<record.file.EpochPart> = laid.parts_of(laid.entries[at]).to_vec()
+        for part in mut joined { part.section.extent = placed.find(part.section.extent) }
+        for part in parts { if part.section.extent.offset >= placed.dead { joined.push(part) } }
+        for part in joined { if placed.is_dead(part.section.extent) { fail .Misused { why: "a cycle left an epoch's part in the part it gives up" } } }
+        list.add(entry, joined)
+        moved = true
+    }
+    (moved, list)
+}
+
+/// Makes sure that nothing names a section that is given up.
+fn Writer.check_empty(writer: Writer, placed: Placed) fails { NotWritten } {
+    let extents: Vec<record.file.Extent> = []
+    for run in writer.runs { each_extent(run.directory, mut extents) }
+    for fact in writer.facts { extents.push(fact.extent) }
+    for held in writer.named { if held.name != SETTLED_NAME { extents.push(held.extent) } }
+    for run in writer.finished { if run.directory is .Some(extent) { extents.push(extent) } }
+    for extent in extents {
+        if placed.is_dead(extent) { fail .Misused { why: "a cycle left a section in the part it gives up" } }
+    }
+}
+
+/// Every section that a directory names, but for those that only its year pages name.
+fn each_extent(directory: record.file.RunDirectory, mut extents: Vec<record.file.Extent>) {
+    for extent in directory.lexicon { extents.push(extent) }
+    for table in directory.tables { table_extents(table, mut extents) }
+}
+
+fn table_extents(table: record.file.TableDirectory, mut extents: Vec<record.file.Extent>) {
+    for block in table.key_blocks { extents.push(block.section.extent) }
+    for block in table.log_blocks { extents.push(block.section.extent) }
+    for block in table.amendments { extents.push(block.extent) }
+    for column in table.columns {
+        for year in column.years { if year is .Some(extent) { extents.push(extent) } }
+        for entry in column.recent.entries {
+            for part in column.recent.parts_of(entry) { extents.push(part.section.extent) }
+        }
+    }
+}

@@ -1,0 +1,149 @@
+/// Blocks of a log's rows, and of the later changes to them.
+namespace record.write
+
+const LOG_SCALED: u8 = 0x80
+
+/// Writes the numbers of a log's field: which form, then the numbers.
+priv fn push_log_numbers(mut out: std.bytes.Bytes, numbers: [i64], may_step: bool) {
+    if may_step {
+        if Multiples.shorter(numbers, true) is .Some(multiples) {
+            let (form, _) = shortest_form(multiples.numbers, true)
+            out.push_byte(LOG_SCALED | log_form(form))
+            record.codec.push_zigzag(mut out, multiples.law.base)
+            record.codec.push_varint_u64(mut out, multiples.law.scale)
+            return push_form(mut out, multiples.numbers, form)
+        }
+    }
+    let (form, _) = shortest_form(numbers, may_step)
+    out.push_byte(log_form(form))
+    push_form(mut out, numbers, form)
+}
+
+priv fn log_form(form: NumberForm) -> u8 {
+    match form { .Packed => 0, .Varints => 1, .Steps => 2 }
+}
+
+/// Writes how many entries each hour has.
+priv fn push_hours(mut out: std.bytes.Bytes, hours: [i32]) {
+    let groups: Vec<(i32, u64)> = []
+    for hour in hours {
+        let known = groups.len()
+        if known > 0 && groups[known - 1].0 == hour { groups[known - 1].1 += 1 } else { groups.push((hour, 1)) }
+    }
+    record.codec.push_varint_u64(mut out, groups.len())
+    let before: i64 = 0
+    for (hour, count) in groups {
+        record.codec.push_zigzag(mut out, hour.to_i64() - before)
+        record.codec.push_varint_u64(mut out, count)
+        before = hour.to_i64()
+    }
+}
+
+/// What stands for a cell among the numbers of its field: a number itself, the length of bytes, the reason of a missing cell and
+/// 0 for other empty ones.
+priv fn number_of(cells: record.file.Plane, row: u64, kind: record.file.ColumnKind) -> i64 {
+    match cells.state(row) {
+        .Value => if kind == .Bytes { cells.bytes(row).len().to_i64() } else { cells.numbers[row] }
+        .Missing => cells.numbers[row]
+        .Unrecorded | .Absent => 0
+    }
+}
+
+/// An empty block of a log's rows from number `first_row` on.
+pub fn new_log_rows(first_row: u64, kinds: [record.file.ColumnKind]) -> record.file.LogRows {
+    record.file.LogRows { first_row, born: [], keys: [], columns: [record.file.Plane.with_capacity(kind, 0) for kind in kinds] }
+}
+
+/// Adds a row that is born in `hour`. Fields that `cells` has no cell for are unrecorded.
+pub fn add_log_row(mut rows: record.file.LogRows, hour: i32, key: record.file.Key, cells: [Cell]) fails { record.file.Refused } {
+    let row = rows.born.len()
+    rows.born.push(hour)
+    rows.keys.push(key)
+    for field in 0..rows.columns.len() { put_cell(mut rows.columns[field], row, if field < cells.len() { cells[field] } else { .Unrecorded })? }
+}
+
+/// Gives a row of a plane a cell.
+pub fn put_cell(mut plane: record.file.Plane, row: u64, cell: Cell) fails { record.file.Refused } {
+    match cell {
+        .Number(number) => plane.put_number(row, number)
+        .Bytes(bytes) => plane.put_bytes(row, bytes)?
+        .Missing(reason) => plane.clear(row, .Missing, reason.to_i64())
+        .Unrecorded => plane.clear(row, .Unrecorded, 0)
+        .Absent => plane.clear(row, .Absent, 0)
+    }
+}
+
+pub fn encode_log_rows(rows: record.file.LogRows) -> Vec<u8> {
+    let out = section(.LogRows)
+    record.codec.push_varint_u64(mut out, rows.first_row)
+    record.codec.push_varint_u64(mut out, rows.born.len())
+    push_hours(mut out, rows.born)
+    push_split_keys(mut out, rows.keys)
+    record.codec.push_varint_u64(mut out, rows.columns.len())
+    for cells in rows.columns {
+        out.push_byte(kind_tag(cells.kind))
+        push_flagged_marks(mut out, cells.states)
+        let numbers: Vec<i64> = Vec.with_capacity(cells.len())
+        for row in 0..cells.len() { numbers.push(number_of(cells, row, cells.kind)) }
+        push_log_numbers(mut out, numbers, cells.kind == .Number)
+        if cells.kind == .Bytes {
+            for row in 0..cells.len() { out.push_bytes(cells.bytes(row)) }
+        }
+    }
+    out.into_vec()
+}
+
+pub fn no_amendments() -> record.file.Amendments { record.file.Amendments { hours: [], rows: [], columns: [], cells: record.file.Plane.with_capacity(.Bytes, 0) } }
+
+pub fn add_amendment(mut amendments: record.file.Amendments, hour: i32, row: u64, field: u16, cell: Cell) fails { record.file.Refused } {
+    put_cell(mut amendments.cells, amendments.rows.len(), cell)?
+    amendments.hours.push(hour)
+    amendments.rows.push(row)
+    amendments.columns.push(field.to_u64())
+}
+
+/// The changes sorted by hour, row and field. Of several for one cell in one hour only the last one stays.
+pub fn settled_amendments(amendments: record.file.Amendments) -> record.file.Amendments fails { record.file.Refused } {
+    let order: Vec<(i32, u64, u64, u64)> = Vec.with_capacity(amendments.rows.len())
+    for at in 0..amendments.rows.len() { order.push((amendments.hours[at], amendments.rows[at], amendments.columns[at], at)) }
+    order.sort()
+    let settled = no_amendments()
+    for i in 0..order.len() {
+        let (hour, row, column, at) = order[i]
+        if i + 1 < order.len() && order[i + 1].0 == hour && order[i + 1].1 == row && order[i + 1].2 == column { continue }
+        settled.hours.push(hour)
+        settled.rows.push(row)
+        settled.columns.push(column)
+        settled.cells.push_cell(amendments.cells, at)?
+    }
+    settled
+}
+
+/// The block of settled changes, of which there is one or more: what the directory says of it, but for the place of its section.
+pub fn encode_amendments(amendments: record.file.Amendments, kinds: [record.file.ColumnKind]) -> (record.file.AmendmentBlock, Vec<u8>) {
+    let count = amendments.rows.len()
+    let (low, high) = (amendments.rows[0], amendments.rows[0])
+    for row in amendments.rows {
+        low = std.num.min(low, row)
+        high = std.num.max(high, row)
+    }
+    let out = section(.LogAmendments)
+    record.codec.push_varint_u64(mut out, count)
+    push_hours(mut out, amendments.hours)
+    record.codec.push_varint_u64(mut out, low)
+    let offsets: Vec<u64> = [row - low for row in amendments.rows]
+    push_packed(mut out, offsets)
+    push_packed(mut out, amendments.columns)
+    push_flagged_marks(mut out, amendments.cells.states)
+    let numbers: Vec<i64> = Vec.with_capacity(count)
+    for at in 0..count { numbers.push(number_of(amendments.cells, at, kinds[amendments.columns[at]])) }
+    push_log_numbers(mut out, numbers, true)
+    for at in 0..count {
+        if amendments.cells.states[at] == .Value && kinds[amendments.columns[at]] == .Bytes { push_blob(mut out, amendments.cells.bytes(at)) }
+    }
+    let block = record.file.AmendmentBlock { count: count.to_u32(), first: amendments.hours[0], last: amendments.hours[count - 1], low, high, extent: nowhere() }
+    (block, out.into_vec())
+}
+
+/// The extent of a section that is not in the file yet.
+pub fn nowhere() -> record.file.Extent { record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 } }

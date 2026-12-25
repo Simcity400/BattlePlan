@@ -1,0 +1,226 @@
+/// What each country occupies: the sums of resistance and compliance over its states, how many there are, and whether all of
+/// them have a garrison.
+namespace derived.world
+
+/// `controller` is the key of the country that holds the state, nothing when nobody knows it.
+@derive(Copy, Eq)
+priv struct OccupiedState { controller: Option<u64>, level: i64, compliance: i64 }
+
+@derive(Copy)
+priv struct StateHold { garrisons: u32, is_occupied: bool }
+
+priv struct Occupier {
+    resistance: i64
+    compliance: i64
+    occupied: i64
+    garrisons: i64
+    /// The states that it occupies or has garrisons in.
+    states: Map<u32, StateHold>
+    /// How many of those that it occupies have none.
+    bare: i64
+}
+
+priv fn Occupier.new() -> Occupier { Occupier { resistance: 0, compliance: 0, occupied: 0, garrisons: 0, states: Map.new(), bare: 0 } }
+
+/// Forgets a state that is neither occupied nor has a garrison.
+priv fn Occupier.settle(mut occupier: Occupier, state: u32, hold: StateHold) { if hold.garrisons == 0 && !hold.is_occupied { let _ = occupier.states.remove(state) } else { let _ = occupier.states.put(state, hold) } }
+
+@overflow(wrap)
+priv fn Occupier.occupy(mut occupier: Occupier, state: u32, now: OccupiedState, sign: i64) {
+    occupier.resistance += sign * now.level
+    occupier.compliance += sign * now.compliance
+    occupier.occupied += sign
+    let hold = occupier.states.lookup(state) ?? StateHold { garrisons: 0, is_occupied: false }
+    hold.is_occupied = sign > 0
+    if hold.garrisons == 0 { occupier.bare += sign }
+    occupier.settle(state, hold)
+}
+
+priv fn Occupier.garrison(mut occupier: Occupier, state: u32, sign: i64) {
+    occupier.garrisons += sign
+    let hold = occupier.states.lookup(state) ?? StateHold { garrisons: 0, is_occupied: false }
+    let was_bare = hold.garrisons == 0
+    hold.garrisons = if sign > 0 { hold.garrisons.saturating_add(1) } else { hold.garrisons.saturating_sub(1) }
+    if hold.is_occupied && was_bare != (hold.garrisons == 0) { occupier.bare -= sign }
+    occupier.settle(state, hold)
+}
+
+pub struct Occupation {
+    rebuild: bool
+    countries: derived.kit.Countries
+    occupied: Map<u32, OccupiedState>
+    /// Who holds each garrison, by the key of its row.
+    garrisons: Map<u64, Option<u64>>
+    occupiers: Map<u64, Occupier>
+    /// Occupied states, and garrisons, of a country that nobody knows.
+    unresolved: i64
+    unresolved_garrisons: i64
+    has_garrisons: bool
+    dirty: Set<u64>
+}
+
+pub fn Occupation.new() -> Occupation {
+    Occupation { rebuild: false, countries: derived.kit.Countries.default(), occupied: Map.new(), garrisons: Map.new(), occupiers: Map.new(), unresolved: 0, unresolved_garrisons: 0, has_garrisons: false, dirty: Set.new() }
+}
+
+priv const OCCUPIED_COUNTRY: u64 = derived.kit.column(.StateResistance, "country")
+priv const RESISTANCE: u64 = derived.kit.column(.StateResistance, "level")
+priv const COMPLIANCE: u64 = derived.kit.column(.StateResistance, "compliance")
+priv const IS_ACTIVE: u64 = derived.kit.column(.StateResistance, "active")
+priv const OCCUPATION: u64 = 1u64 << OCCUPIED_COUNTRY | 1u64 << RESISTANCE | 1u64 << COMPLIANCE | 1u64 << IS_ACTIVE
+
+/// The key of the country that a number means.
+priv fn Occupation.country(writer: Occupation, raw: u32) -> Option<u64> { if writer.countries.identity(raw) is .Some(identity) { .Some(derived.kit.identity_key(identity).low_u64()) } else { .None } }
+
+priv fn Occupation.occupy(mut writer: Occupation, state: u32, now: OccupiedState, sign: i64) {
+    let .Some(country) = now.controller else {
+        writer.unresolved += sign
+        return
+    }
+    let _ = writer.dirty.insert(country)
+    let at = writer.occupiers.ensure(country, Occupier.new())
+    writer.occupiers.with_value_mut(at, { mut occupier => occupier.occupy(state, now, sign) })
+    writer.drop_idle(country)
+}
+
+priv fn Occupation.garrison(mut writer: Occupation, controller: Option<u64>, state: u32, sign: i64) {
+    let .Some(country) = controller else {
+        writer.unresolved_garrisons += sign
+        return
+    }
+    let _ = writer.dirty.insert(country)
+    let at = writer.occupiers.ensure(country, Occupier.new())
+    writer.occupiers.with_value_mut(at, { mut occupier => occupier.garrison(state, sign) })
+    writer.drop_idle(country)
+}
+
+priv fn Occupation.drop_idle(mut writer: Occupation, country: u64) { if writer.occupiers.get_view(country) is .Some(occupier) && occupier.states.is_empty() { let _ = writer.occupiers.remove(country) } }
+
+/// The occupation of a state by its row, nothing when it isn't occupied.
+priv fn Occupation.read_state(writer: Occupation, hour: derived.kit.Hour, slot: u64) -> Option<OccupiedState> fails { record.Invalid } {
+    let (rows, states) = (hour.table(.StateResistance), hour.table(.States))
+    let country = derived.kit.needed(rows, .StateResistance, slot, OCCUPIED_COUNTRY)?.to_i32()
+    let is_active = derived.kit.needed(rows, .StateResistance, slot, IS_ACTIVE)? != 0
+    if !is_active || country <= 0 { return .None }
+    let controller: Option<u64> = .None
+    let at = states.find(uint.U128.from_u64(rows.key(slot).low_u64() & 0xffff_ffff))
+    if at != derived.kit.NONE { controller = writer.country(derived.kit.needed(states, .States, at, STATE_CONTROLLER)?.to_u32()) }
+    let level = derived.kit.needed(rows, .StateResistance, slot, RESISTANCE)?
+    .Some(OccupiedState { controller, level, compliance: derived.kit.needed(rows, .StateResistance, slot, COMPLIANCE)? })
+}
+
+priv fn Occupation.add_garrison(mut writer: Occupation, key: u64) {
+    let controller = writer.country((key >> 32).to_u32())
+    if writer.garrisons.replace(key, controller).is_none() { writer.garrison(controller, key.to_u32(), 1) }
+}
+
+priv fn Occupation.read_garrisons(mut writer: Occupation, hour: derived.kit.Hour, is_complete: bool) {
+    let held = std.mem.replace(mut writer.garrisons, Map.new())
+    held.for_each { key, controller => writer.garrison(controller, key.to_u32(), -1) }
+    writer.has_garrisons = is_complete
+    if !is_complete { return }
+    let rows = hour.table(.StateGarrisons)
+    for slot in derived.kit.slots_of(rows) { writer.add_garrison(rows.key(slot).low_u64()) }
+}
+
+priv fn Occupation.read_all(mut writer: Occupation, hour: derived.kit.Hour, is_complete: bool) fails { record.Invalid } {
+    writer.countries = derived.kit.Countries.read(hour)
+    writer.occupied.clear()
+    writer.garrisons.clear()
+    writer.occupiers.clear()
+    writer.unresolved = 0
+    writer.unresolved_garrisons = 0
+    let rows = hour.table(.StateResistance)
+    for slot in derived.kit.slots_of(rows) {
+        let .Some(now) = writer.read_state(hour, slot)? else { continue }
+        let state = rows.key(slot).low_u64().to_u32()
+        writer.occupy(state, now, 1)
+        let _ = writer.occupied.put(state, now)
+    }
+    writer.read_garrisons(hour, is_complete)
+}
+
+priv fn Occupation.apply_garrisons(mut writer: Occupation, hour: derived.kit.Hour) {
+    let changes = hour.changes(.StateGarrisons)
+    for gone in changes.deleted { if writer.garrisons.remove(gone.key.low_u64()) is .Some(controller) { writer.garrison(controller, gone.key.low_u64().to_u32(), -1) } }
+    let rows = hour.table(.StateGarrisons)
+    for slot in changes.inserted { writer.add_garrison(rows.key(slot.to_u64()).low_u64()) }
+}
+
+priv fn Occupation.apply_states(mut writer: Occupation, hour: derived.kit.Hour) fails { record.Invalid } {
+    let moved: Vec<u32> = []
+    for key in hour.edited_keys(.StateResistance, OCCUPATION) { moved.push(key.low_u64().to_u32()) }
+    for key in hour.edited_keys(.States, 1u64 << STATE_CONTROLLER) { if writer.occupied.contains(key.low_u64().to_u32()) { moved.push(key.low_u64().to_u32()) } }
+    moved.sort_unstable()
+    moved.dedup()
+    let rows = hour.table(.StateResistance)
+    for state in moved {
+        let at = rows.find(uint.U128.from_u64(state.to_u64()))
+        let now: Option<OccupiedState> = if at == derived.kit.NONE { .None } else { writer.read_state(hour, at)? }
+        let before = writer.occupied.lookup(state)
+        if before == now { continue }
+        if before is .Some(old) {
+            writer.occupy(state, old, -1)
+            let _ = writer.occupied.remove(state)
+        }
+        if now is .Some(new) {
+            writer.occupy(state, new, 1)
+            let _ = writer.occupied.put(state, new)
+        }
+    }
+}
+
+/// What every row rests on.
+priv fn Occupation.known(writer: Occupation) -> (bool, bool, bool) { (writer.unresolved == 0, writer.has_garrisons, writer.unresolved_garrisons == 0) }
+
+fn known_if(is_known: bool, amount: i64) -> record.rows.Recorded<i64> { if is_known { .Value(amount) } else { .NotRecorded } }
+
+priv fn Occupation.row(writer: Occupation, key: uint.U128) -> Option<record.tables.derived.OccupierTotalRow> {
+    let .Some(occupier) = writer.occupiers.get_view(key.low_u64()) else { return .None }
+    let (is_known, has_garrisons, are_known) = writer.known()
+    let (slot, id) = derived.kit.identity_of(key)
+    let is_held = is_known && has_garrisons && are_known && occupier.garrisons > 0 && occupier.bare == 0
+    .Some(record.tables.derived.OccupierTotalRow {
+        slot, id, resistance_sum: known_if(is_known, occupier.resistance), compliance_sum: known_if(is_known, occupier.compliance), states: known_if(is_known, occupier.occupied)
+        held_states: known_if(is_known, occupier.states.len().to_i64()), held_complete: if is_held { 1 } else { 0 }
+    })
+}
+
+impl derived.kit.Writer for Occupation {
+    fn plan(_writer: Occupation) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Occupation"
+            tables: [.State(.OccupierTotals)]
+            reads: [
+                derived.kit.Read { table: .StateResistance, columns: OCCUPATION, watch: .Changed, required: true }
+                derived.kit.Read { table: .States, columns: 1u64 << STATE_CONTROLLER, watch: .Changed, required: true }
+                derived.kit.Read { table: .StateGarrisons, columns: 0, watch: .Changed, required: false }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: Occupation) { writer = Occupation.new() }
+    fn hour(mut writer: Occupation, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let before = writer.known()
+        let is_complete = hour.is_complete(.StateGarrisons)
+        let whole = hour.fresh || writer.rebuild || derived.kit.countries_moved(hour)
+        if whole {
+            writer.read_all(hour, is_complete)?
+            writer.rebuild = false
+        } else {
+            if is_complete != writer.has_garrisons { writer.read_garrisons(hour, is_complete) } else if is_complete { writer.apply_garrisons(hour) }
+            writer.apply_states(hour)?
+        }
+        let is_every = whole || before != writer.known()
+        let countries = if is_every { writer.occupiers.keys_view().to_vec() } else { writer.dirty.items_view().to_vec() }
+        writer.dirty.clear()
+        out.write(.OccupierTotals, [uint.U128.from_u64(country) for country in countries], is_every, { key => writer.row(key) })
+    }
+    fn save(_writer: Occupation, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Occupation, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Occupation's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Occupation, _hour: derived.kit.Hour) {}
+}

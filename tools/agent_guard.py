@@ -8,8 +8,10 @@ Bash and PowerShell call (.claude/settings.json); any other harness can run the 
 """
 import hashlib
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 SEGMENT = re.compile(r"""(?:[^;&|\n"']|"(?:[^"\\]|\\.)*"|'[^']*')+""")
@@ -201,6 +203,23 @@ def check(command):
     return list(dict.fromkeys(refusals))
 
 
+def idle_threads(seconds=0.5):
+    """How many of this computer's threads had nothing to do just now."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+
+    def times():
+        idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+        ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
+        return idle.value, kernel.value + user.value
+
+    before = times()
+    time.sleep(seconds)
+    after = times()
+    return os.cpu_count() * (after[0] - before[0]) / max(1, after[1] - before[1])
+
+
 def on_boat(command):
     """While BattlePlan is rewritten in Blood, Rust compiles on Boat; tools/blood.py sends Blood there by itself. Goes at the switch."""
     for part in SEGMENT.findall(command):
@@ -214,8 +233,11 @@ def on_boat(command):
         words = [word.strip("(){}") for word in words]
         while words and (words[0] in SHELL_WORDS or re.fullmatch(r"\w+=.*", words[0]) or program(words[0]) in RUNNERS or RUNNER_OPTION.fullmatch(words[0])):
             words = words[1:]
-        if words and words[0].lower().endswith(".exe") and program(words[0]) not in FOREIGN_PROGRAMS and not re.search(r"\bHERE=\w", part) and not GAME.search(words[0]):
-            return [("runs-on-boat", "This computer is the narrow place: comparisons and test programs run on our sandboxes, each command with a Wine server of its own: `python C:/Users/aaugu/battleplan-blood/scripts/boat-run.py --send PROGRAM.exe -- \"PROGRAM.exe ARGUMENTS\"` (inputs below L:/battleplan-blood are there already). It stays here only when it must: put HERE=card (the graphics card), HERE=windows (priorities, windows, the test game's hooks), HERE=timing (a pair that is timed here) or HERE=short (over in ten seconds) before it.")]
+        if words and words[0].lower().endswith(".exe") and program(words[0]) not in FOREIGN_PROGRAMS and not re.search(r"\bHERE=(?!room\b)\w", part) and not GAME.search(words[0]):
+            idle = idle_threads() if re.search(r"\bHERE=room\b", part) else 0
+            if idle >= 5:
+                continue
+            return [("runs-on-boat", (f"There is no room here now: {idle:.1f} threads are idle and it takes 5. " if idle else "") + "Comparisons and test programs run on our sandboxes, each command with a Wine server of its own: `python C:/Users/aaugu/battleplan-blood/scripts/boat-run.py --send PROGRAM.exe -- \"PROGRAM.exe ARGUMENTS\"` (inputs below L:/battleplan-blood are there already). Put HERE=room before it to run it here whenever this computer has five idle threads at that moment: try that first, it is quicker. It stays here in any case when it must: HERE=card (the graphics card), HERE=windows (priorities, windows, the test game's hooks), HERE=timing (a pair that is timed here) or HERE=short (over in ten seconds).")]
     return []
 
 

@@ -16,11 +16,11 @@ pub struct Loaded { pub texture: Texture, pub zero: Zero }
 pub struct Room { max_texels: Option<u64>, padded: bool }
 
 /// The texture by what the bytes and the name say. No picture has more than `max_texels`, if that is given.
-pub fn decode_texture(name: [u8], bytes: [u8], decode: Decode, max_texels: Option<u64>) -> Texture fails { Undecoded } {
+pub fn decode_texture(name: [u8], move bytes: Vec<u8>, decode: Decode, max_texels: Option<u64>) -> Texture fails { Undecoded } {
     let room = Room { max_texels, padded: decode.force_pow2_textures }
     let steps: Vec<str> = []
     if bytes.len() > 3 && std.bytes.starts_with(bytes, "DDS ") {
-        if load_dds(bytes, room)? is .Some(loaded) { return finish(loaded, room)? }
+        if !left_to_others(bytes) { return finish(load_dds(move bytes, room)?, room)? }
         steps.push("DDS decoding refuses its DXT2/DXT4 code")
     } else {
         steps.push("DDS probe finds no `DDS ` magic")
@@ -64,25 +64,29 @@ priv fn pad(move texture: Texture, zero: Zero) -> Texture fails { Undecoded } {
     if width == texture.width && height == texture.height { return texture }
     let (side, unit) = texture.format.unit()
     let empty: [u8; 4] = if texture.format != .Rgba8 || zero == .Transparent { [0, 0, 0, 0] } else { [0, 0, 0, 255] }
+    let data = std.bytes.Bytes.new()
     for face in 0..texture.mips.len() {
         for index in 0..texture.mips[face].len() {
             let (padded_width, padded_height) = if index < 32 { (width >> index.to_u32(), height >> index.to_u32()) } else { (0u32, 0u32) }
             if padded_width == 0 || padded_height == 0 {
                 fail .Undefined("force_pow2_textures pads a ${texture.width}x${texture.height} image to ${width}x$height, whose level $index is ${padded_width}x$padded_height: power-of-two padding allocates it no texels, and texture creation uploads a texel from that empty buffer")
             }
-            let rows = units(texture.mips[face][index].height, side)
-            let row_bytes = units(texture.mips[face][index].width, side) * unit
+            let level = texture.mips[face][index]
+            let rows = units(level.height, side)
+            let row_bytes = units(level.width, side) * unit
             let pitch = units(padded_width, side) * unit
             let size = pitch * units(padded_height, side)
-            let data = std.bytes.Bytes.with_capacity(size)
+            let at = data.len()
+            data.reserve(size)
             for row in 0..size / pitch {
                 let from: u64 = if row < rows { row_bytes } else { 0 }
-                if from > 0 { data.push_bytes(texture.mips[face][index].data[row * row_bytes..(row + 1) * row_bytes]) }
-                for at in from..pitch { data.push_byte(empty[at % 4]) }
+                if from > 0 { data.push_bytes(texture.texels(level)[row * row_bytes..(row + 1) * row_bytes]) }
+                for i in from..pitch { data.push_byte(empty[i % 4]) }
             }
-            texture.mips[face][index] = MipLevel { width: padded_width, height: padded_height, data: data.into_vec() }
+            texture.mips[face][index] = MipLevel { width: padded_width, height: padded_height, at, bytes: size }
         }
     }
+    texture.data = data.into_vec()
     texture.width = width
     texture.height = height
     texture

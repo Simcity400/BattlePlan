@@ -28,14 +28,25 @@ pub fn take_varint(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid
 }
 
 priv fn take_groups(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
-    let value = uint.U128.ZERO
-    for index in 0u64..19 {
+    // Nine groups fit a word.
+    let low: u64 = 0
+    for index in 0u64..9 {
+        let byte = take_byte(bytes, mut at)?
+        let payload = byte & 0x7f
+        low |= payload.to_u64() << (index * 7)
+        if byte < 0x80 {
+            if index != 0 && payload == 0 { fail record.Invalid { why: "noncanonical overlong varint" } }
+            return uint.U128.from_u64(low)
+        }
+    }
+    let value = uint.U128.from_u64(low)
+    for index in 9u64..19 {
         let byte = take_byte(bytes, mut at)?
         let payload = byte & 0x7f
         if index == 18 && (payload > 3 || byte >= 0x80) { fail record.Invalid { why: "varint exceeds u128" } }
         value = value.bit_or(uint.U128.from_u8(payload).shl(index * 7))
         if byte < 0x80 {
-            if index != 0 && payload == 0 { fail record.Invalid { why: "noncanonical overlong varint" } }
+            if payload == 0 { fail record.Invalid { why: "noncanonical overlong varint" } }
             return value
         }
     }
@@ -43,12 +54,14 @@ priv fn take_groups(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invali
 }
 
 pub fn take_varint_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    if at < bytes.len() && bytes[at] < 0x80 { return take_byte(bytes, mut at)?.to_u64() }
     let value = take_varint(bytes, mut at)?
     if value.high_u64() != 0 { fail record.Invalid { why: "varint exceeds u64" } }
     value.low_u64()
 }
 
 pub fn take_varint_u32(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } {
+    if at < bytes.len() && bytes[at] < 0x80 { return take_byte(bytes, mut at)?.to_u32() }
     let value = take_varint(bytes, mut at)?
     if value.high_u64() != 0 || value.low_u64() > std.u32.MAX.to_u64() { fail record.Invalid { why: "varint exceeds u32" } }
     value.low_u64().to_u32()

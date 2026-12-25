@@ -172,21 +172,37 @@ part = "widgets"
 what = "widget.core: 700 whole widgets, each with moving rows, a list that scrolls both ways beside its rails and a plot that goes on under the pointer and shows the hour it is on, through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, themes, pictures that come or change, other hours of a kept sheet, pointer, presses, drags, wheel, keys, focus and screen reader; every mark, spoken node and hover card after every frame, what each input says of its place, whether a wheel was used, and which earlier layout was handed on. Then each goes to sleep when it says so, and anything that was left undone would be a line too many; 1,906,747 lines"
 
 [[allowed]]
-where = "widget.core: the keyboard's ring with and after a sheet with a fault"
-why = "The Rust app draws the header of a faulty sheet without the ring and keeps it until something in the header changes (widget-core/src/panel.rs, rebuild). Ours has the ring while the fault stands, where the keyboard still presses the header's controls, and as soon as the sheet is right again. In the part widgets no widget with the keyboard has a faulty sheet; the test 'the ring of the keyboard is there with a fault and after it' shows ours."
+case = "widgets"
+line = "the keyboard's ring with and after a sheet with a fault"
+lines = 0
+shown = "pkg/widget/core/drawing_tests.blood: the ring of the keyboard is there with a fault and after it"
+reason = "The Rust app draws the header of a faulty sheet without the ring and keeps it until something in the header changes (widget-core/src/panel.rs, rebuild). Ours has the ring while the fault stands, where the keyboard still presses the header's controls, and as soon as the sheet is right again. In the part widgets no widget with the keyboard has a faulty sheet; the test 'the ring of the keyboard is there with a fault and after it' shows ours."
 approved = true
+agreed = "the lead, 2026-12-24, 16:05: a flaw of the Rust app that is not copied, ours does it right"
 
 [[allowed]]
-where = "widget.core: a screen reader presses a control that is gone from the header"
-why = "The Rust app remembers what earlier sheets had and acts (widget-core/src/out.rs, claim and retain_targets), but only until it tidies up. Ours acts on what is there. The part widgets does not press what is gone; the test 'a control that is gone from the header cannot be pressed' shows ours."
+case = "widgets"
+line = "a screen reader presses a control that is gone from the header"
+lines = 0
+shown = "pkg/widget/core/drawing_tests.blood: a control that is gone from the header cannot be pressed"
+reason = "The Rust app remembers what earlier sheets had and acts (widget-core/src/out.rs, claim and retain_targets), but only until it tidies up. Ours acts on what is there. The part widgets does not press what is gone; the test 'a control that is gone from the header cannot be pressed' shows ours."
 approved = true
+agreed = "the lead, 2026-12-24, 16:05: a flaw of the Rust app that is not copied, ours does it right"
 
 [[allowed]]
-where = "widget.core: the keyboard's ring on a widget whose light breathes because the campaign plays"
-why = "The Rust app draws the ring in the slot of that light (widget-core/src/out.rs, with_frame_out hands the pulse on last and leaves its slot chosen), so it is seen at 18 percent or not at all. Ours is always seen. The part widgets leaves out widgets that have both; the test 'the ring of the keyboard is seen on a live widget' shows ours."
+case = "widgets"
+line = "the keyboard's ring on a widget whose light breathes because the campaign plays"
+lines = 0
+shown = "pkg/widget/core/drawing_tests.blood: the ring of the keyboard is seen on a live widget"
+reason = "The Rust app draws the ring in the slot of that light (widget-core/src/out.rs, with_frame_out hands the pulse on last and leaves its slot chosen), so it is seen at 18 percent or not at all. Ours is always seen. The part widgets leaves out widgets that have both; the test 'the ring of the keyboard is seen on a live widget' shows ours."
 approved = true
+agreed = "the lead, 2026-12-24, 16:05: a flaw of the Rust app that is not copied, ours does it right"
 
 [[allowed]]
-where = "widget.core: when a widget wants to be woken (Widget.next_step, KeptSheet.next_frame)"
-why = "After a jump in time the Rust app's pose says for 260 ms that it hurries (widget-core/src/pose.rs, due), but where nothing moves the widget is no longer stepped (widget-core/src/panel.rs, pose), so the time never passes and the app takes turn after turn until something else changes (app-runtime/src/shell/frame.rs, due_for with 0 seconds; read there, not measured in the app). The same while a list is dragged that was wheeled as well. Ours sleeps in both cases, and it also says when a fade, the words for loading or the look of a held picture is due, which the Rust app learns elsewhere. The part widgets compares the two times Rust's due() is made of, and lets each widget sleep; the tests 'after a jump in time a sheet at rest sleeps, and between the ends of a cue as well' and 'a widget at rest sleeps, and wakes for all that is still to come' show ours. Agreed by the lead on 24 December, 19:09: a fault of the Rust app (needless work in every frame), nothing visible differs."
+case = "widgets"
+line = "when a widget wants to be woken (Widget.next_step, KeptSheet.next_frame)"
+lines = 0
+shown = "pkg/widget/core/drawing_tests.blood: after a jump in time a sheet at rest sleeps, and between the ends of a cue as well"
+reason = "After a jump in time the Rust app's pose says for 260 ms that it hurries (widget-core/src/pose.rs, due), but where nothing moves the widget is no longer stepped (widget-core/src/panel.rs, pose), so the time never passes and the app takes turn after turn until something else changes (app-runtime/src/shell/frame.rs, due_for with 0 seconds; read there, not measured in the app). The same while a list is dragged that was wheeled as well. Ours sleeps in both cases, and it also says when a fade, the words for loading or the look of a held picture is due, which the Rust app learns elsewhere. The part widgets compares the two times Rust's due() is made of, and lets each widget sleep; the tests 'after a jump in time a sheet at rest sleeps, and between the ends of a cue as well' and 'a widget at rest sleeps, and wakes for all that is still to come' show ours."
 approved = true
+agreed = "the lead, 2026-12-24, 19:09: a fault of the Rust app, needless work in every frame, and nothing visible differs"
