@@ -314,7 +314,7 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, with_teams: bool, unloc
         let changed: Vec<(str, Option<u8>)> = []
         for (key, level) in entries {
             let name = std.text.ascii_lower_str(key)
-            if level is .Some(own) { design.recorded_levels.insert(name, own) }
+            if level is .Some(own) { design.recorded_levels.insert(name.clone(), own) }
             changed.push((key.clone(), if edit.levels.get_cloned(name) is .Some(own) { .Some(own) } else { level }))
         }
         design.levels = .Known { entries: changed, unspelled: unspelled.clone() }
@@ -331,7 +331,7 @@ fn Site.edited(site: Site, recorded: Design, edit: Edit, with_teams: bool, unloc
     if role is .Ok(own) && own != hour.at {
         design.at = own
         if (try database.equipment[own].name_str()) is .Ok(name) {
-            design.key = name
+            design.key = name.clone()
             design.air_frame = air_frame_of(database, name, own)
         }
     }

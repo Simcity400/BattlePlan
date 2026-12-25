@@ -191,6 +191,11 @@ fn Site.teams_for(site: Site, key: str, mut warnings: Vec<str>) -> Vec<Team> {
     match move read {
         .Err(why) => warnings.push("Design teams: ${why.why}")
         .Ok(rows) => {
+            if !site.given.frame.is_complete(.IndustrialOrganisationDetails) {
+                let lost: Result<Vec<record.tables.domains.economy.IndustrialOrganisationDetailsRow>, content.Refused> = try all_rows(site.given.frame)
+                if lost is .Err(why) { warnings.push("Design teams: ${why.why}") }
+                return out
+            }
             let own = [row.clone() for row in rows if row.country == site.hour.design.creator_link]
             own.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
             if (try site.traits()) is .Err(why) { warnings.push("Design teams: ${why.why}") } else if (try site.groups()) is .Err(why) { warnings.push("Design teams: ${why.why}") } else if site.database.get(key) is .Some(at) {

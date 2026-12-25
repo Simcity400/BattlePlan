@@ -325,7 +325,7 @@ priv fn Site.write_level(site: Site, mut form: map.windows.host.Form, container:
         .Known { entries, unspelled } => if at is .Some(own) && own < entries.len() {
             key = entries[own].0.clone()
             level = entries[own].1
-            why = unspelled ?? NOT_RECORDED
+            why = if unspelled is .Some(held) { held.clone() } else { NOT_RECORDED }
             write_steps(mut form, container, design.steps.get_cloned(std.text.ascii_lower_str(key)))
         }
         .Unknown { keys, why: reason } => if at is .Some(own) && own < keys.len() {
@@ -693,7 +693,7 @@ priv const NO_TEAM_ENTRY: str = "industrial_organisation_empty_list_item"
 /// The list of companies over the window, or the buttons that lead to it. True while the list is open: then nothing else lies in the window.
 priv fn Site.write_teams(site: Site, mut form: map.windows.host.Form, design: Design) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
-    let edit: view Edit = design.edit
+    let edit = design.edit.clone()
     let teams: Vec<Team> = if design.teams is .Some(all) { all.clone() } else { return false }
     let order: Option<TeamOrder> = if edit.menu is .Some(.Teams(own)) { .Some(own) } else { .None }
     if order is .None {
@@ -802,7 +802,7 @@ priv fn Gallery.current(gallery: Gallery, edit: Edit) -> str {
 }
 priv fn Site.write_gallery(site: Site, mut form: map.windows.host.Form, design: Design, gallery: Gallery, mut portraits: Portraits) needs { sys.maths.C, sys.maths.C64 } {
     let (given, texts) = (site.given.given, site.given.given.texts)
-    let edit: view Edit = design.edit
+    let edit = design.edit.clone()
     if edit.pick is .Some(_) || edit.is_role_list_open { return }
     match edit.menu {
         .Some(.Teams(_)) => ()

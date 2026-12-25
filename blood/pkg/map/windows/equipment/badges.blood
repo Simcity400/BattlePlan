@@ -24,7 +24,9 @@ priv fn Site.hit_profile(site: Site, design: Design) -> i64 fails { content.Refu
         .Ok(sheets) => {
             let .Some(unit) = sheets.subunit(key) else { fail refused("Missing naval sub-unit $key") }
             // Of several the last one counts.
-            for (word, value) in unit.sheet.words { if std.text.eq_ignore_ascii_case(word, "hit_profile_mult") { factor = content.parser.script_fixed5(value) ?? fail refused("Invalid hit_profile_mult on $key") } }
+            let last: Option<str> = .None
+            for (word, value) in unit.sheet.words { if std.text.eq_ignore_ascii_case(word, "hit_profile_mult") { last = .Some(value.clone()) } }
+            if last is .Some(value) { factor = content.parser.script_fixed5(value) ?? fail refused("Invalid hit_profile_mult on $key") }
         }
     }
     let visibility = site.ship_value(design, "sub_visibility")?

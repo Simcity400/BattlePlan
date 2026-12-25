@@ -70,7 +70,7 @@ priv fn Site.blocked_modules(site: Site, modules: [str], unlocked_only: bool, mu
     for module in modules {
         let .Some(conditions) = site.database.module_conditions(module) else { continue }
         let is_allowed_ = true
-        let limit: Vec<content.parser.Item> = conditions.limit ?? []
+        let limit: Vec<content.parser.Item> = if conditions.limit is .Some(own) { own.clone() } else { [] }
         for items in [limit, conditions.allowed.clone()] {
             if !is_allowed_ || items.is_empty() || !unlocked_only && !is_design_rule(items) { continue }
             let answer = try e.evaluate(scripts.given, items, scopes).decided()
@@ -216,7 +216,7 @@ priv fn Site.offer(site: Site, design: Design, slot: str, all: Listing, at: u64,
             let price = if is_recorded { site.price(recorded, own_name, mut unsaid) } else { site.price(recorded, own_name, mut costless) }
             let cost: Option<str> = .None
             if lacks is .Some(_) { cost = .Some(text_or_key(texts, "EQUIPMENT_MODULE_NOT_ALLOWED")) } else if !is_recorded && price is .Some(own) { cost = cost_text(texts, false, own, kind) }
-            let around = TipContext { slot: slot.clone(), category: design.categories, archetype: family_archetype(database, site.hour.at) ?? "", weapons: icons.weapons, is_ship: site.hour.kind == .Ship, blocked: lacks ?? .None }
+            let around = TipContext { slot: slot.clone(), category: design.categories, archetype: family_archetype(database, site.hour.at) ?? "", weapons: icons.weapons, is_ship: site.hour.kind == .Ship, blocked: if lacks is .Some(own) { own.clone() } else { .None } }
             let tip = speaker.module_tip(database, module, if price is .Some(own) { .Some((own, kind)) } else { .None }, site.module_resources(module), .Some(fitting), .Some(around))
             Offer {
                 entry: .Module(module.clone()), name: speaker.short_name(module), sprite: module_sprite(given, database, module)

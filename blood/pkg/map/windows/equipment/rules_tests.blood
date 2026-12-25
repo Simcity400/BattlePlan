@@ -86,6 +86,7 @@ test "another company costs its experience with the country's factors, and an un
     raised.upgrades_missing = .Some("no levels")
     assert (try upgrade_save_cost(raised, known, nothing, .Ok(0))) == .Err(refused("no levels")) && upgrade_save_cost(unchanged(0), Facts { is_known: false, asked_family: "" }, nothing, .Err("no DLC"))? == 0
 }
+priv fn why_not(read: Result<(), content.Refused>) -> str { match read { .Ok(_) => "", .Err(why) => why.why.clone() } }
 test "a level needs the technologies of all levels below it" {
     let made = content.names.equipment.design.UpgradeDesign { currency: .Land, r#linear: .None, resource_thresholds: [], max_level: .Some(5), level_requirements: [(3, .Ok([std.bytes.of_str("made_tech")]))] }
     let shown: view content.names.equipment.design.UpgradeDesign = made
@@ -95,8 +96,8 @@ test "a level needs the technologies of all levels below it" {
     let _ = all.insert("made_tech")
     let with_it: Result<std.BTreeSet<str>, str> = .Ok(all)
     assert (try reach(design, 2, .Some(without.clone()))) is .Ok(_) && (try reach(design, 5, .None)) is .Ok(_) && (try reach(design, 5, .Some(with_it.clone()))) is .Ok(_)
-    assert (try reach(design, 4, .Some(without.clone()))) == .Err(refused("Level 3 needs the technology made_tech")) && (try reach(design, 6, .None)) == .Err(refused("The upgrade goes no higher than level 5"))
-    assert (try reach(.None, 1, .None)) == .Err(refused("The upgrade is not in the recorded content")) && (try reach(design, 4, .Some(.Err("no technologies")))) == .Err(refused("no technologies"))
+    assert why_not(try reach(design, 4, .Some(without.clone()))) == "Level 3 needs the technology made_tech" && why_not(try reach(design, 6, .None)) == "The upgrade goes no higher than level 5"
+    assert why_not(try reach(.None, 1, .None)) == "The upgrade is not in the recorded content" && why_not(try reach(design, 4, .Some(.Err("no technologies")))) == "no technologies"
     assert can_raise(design, 1, without)? && !can_raise(design, 2, without)? && can_raise(design, 4, with_it)? && !can_raise(design, 5, with_it)?
 }
 test "the older designers offer to save, or only another name, or say what they do not know" {
