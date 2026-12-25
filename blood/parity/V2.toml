@@ -35,3 +35,8 @@ compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses
 kind = "refusals"
 inputs = "at every resume the saved state of all writers, 400 times with one byte changed"
 compares = "whether the writers take it, and else the words with which they refuse it"
+
+[[case]]
+kind = "scenes"
+inputs = "six scenes of hours made by hand in blood/pkg/derived/scenes, for rules that recorded hours seldom or never reach: army, naval, repairs_moved, truce, air_witnesses, naval_zero. The last shows the hour in which the country 0 first plays a part and the recorded wars of the others begin to count"
+compares = "as V1's scenes"
