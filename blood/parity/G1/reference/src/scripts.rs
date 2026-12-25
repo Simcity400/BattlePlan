@@ -264,6 +264,7 @@ fn late_reads(rng: &Random, app: &App) -> Value {
 }
 
 fn library_answer(rng: &Random, app: &App, token: &Value) -> (String, Value) {
+    if rng.chance(15) { return ("Read".to_owned(), late_reads(rng, app)); }
     let reading = json!(some_paths(rng, app));
     let looks = app.library().kind() == "listed";
     let kind = if rng.chance(6) { rng.pick(&["Named", "Listed", "Looked"]) } else if looks { "Looked" } else if rng.chance(20) { "Named" } else { "Listed" };
@@ -618,6 +619,7 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
         }
         90..=93 => json!({ "Input": input_event(rng, app) }),
         94 => json!({ "RecordingKey": rng.chance(20) }),
+        95 | 96 if rng.chance(15) && !app.sample().is_some_and(|sample| sample.playing) => json!({ "Playback": "Play" }),
         95 | 96 if rng.chance(40) && !app.details().windows().is_empty() => {
             let id = json!(rng.pick(app.details().windows()).id);
             return if rng.chance(70) { ("Seen".to_owned(), json!([id, rng.chance(50)])) } else { ("Late".to_owned(), id) };

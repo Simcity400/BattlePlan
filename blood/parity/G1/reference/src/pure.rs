@@ -384,6 +384,13 @@ fn paths(rng: &Random) -> String {
         let way = a.parent().and_then(|folder| folder.strip_prefix(b).ok()).filter(|way| !way.as_os_str().is_empty());
         out.push(named(way.map(Path::as_os_str)));
     }
+    let ends: Vec<usize> = one.char_indices().filter(|(_, letter)| matches!(letter, '/' | '\\')).map(|(at, _)| at + 1).collect();
+    let above = if ends.is_empty() { "C:/".to_owned() } else { one[..*rng.pick(&ends)].to_owned() };
+    let root = if rng.chance(40) { format!("{above}{}", rng.pick(&["a", "A", "b.mp4", "..", "."])) } else { above };
+    if PathSyntax::Windows.full(Path::new(&root)) {
+        let way = a.parent().and_then(|folder| folder.strip_prefix(&root).ok()).filter(|way| !way.as_os_str().is_empty());
+        out.push(format!("{root:?} {}", named(way.map(Path::as_os_str))));
+    }
     out.join("\n")
 }
 

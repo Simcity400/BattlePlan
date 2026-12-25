@@ -36,6 +36,17 @@ test "a window that waits stops nothing and takes no keyboard" {
     assert details.step(.Close(DetailId { number: 3 }))?.len() == 1 && details.is_holding() && details.waiting().is_none()
     assert details.step(.Close(first))?.len() == 1 && details.step(.Close(second))?.len() == 2 && !details.is_holding()
 }
+test "the clock goes on when no window that is seen stops it" {
+    let details = Details.new()
+    let _ = details.follow(shown(1))?
+    let first = DetailId { number: 1 }
+    let _ = details.step(.Open(opening("a", .None)))?
+    let _ = details.step(.Seen { id: first, playing: true })?
+    // The second one hasn't appeared yet, so it holds nothing.
+    let _ = details.step(.Open(opening("b", .None)))?
+    let closed = details.step(.Close(first))?
+    assert closed.len() == 2 && closed[1] is .Resume && !details.is_holding()
+}
 test "an area is moved into the window of the app" {
     let details = Details.new()
     let area = Area { x: 900.0f32, y: -5.0f32, w: 300.0f32, h: 200.0f32 }
