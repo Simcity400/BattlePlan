@@ -19,59 +19,36 @@ pub bundle Showing = { tray.panel.Painting, window.System, Forwarded, std.sys.En
 priv const PANEL: window.Id = window.Id { number: 1 }
 /// No window: `Redraw` of it only wakes the panel's task.
 priv const NOBODY: window.Id = window.Id { number: 0 }
-/// A window without a recorder to ask: nothing can be launched from it.
-priv const CAN_NOTHING: tray.panel.Can = tray.panel.Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
 
 /// Shows the window until somebody closes it, and gives the exit code. On the main thread. `data`: BattlePlan's own `--data`.
 ///
 /// Who plays the game under Proton gets the Windows recorder's own window instead. A game without a player's folder, or settings that can't be read, are said in the window, and the code is 1.
 pub fn run(data: Option<str>) -> u8 needs { Showing } {
     if !(std.os.target() is .Linux) { return 1 }
-    let setup = setup_of(data) catch { refused => return show_reason(sys.process.Folders.from_env(), refused.why) }
+    let setup = setup_of(data) catch { refused => return show_reason(sys.process.Folders.from_env(), data, refused.why) }
     match (try recorder.native.Chosen.find(setup)) {
         .Ok(.Some(_)) => show_recorder(setup, data)
-        .Ok(.None) => match (try recorder.proton.show_panel(setup)) { .Ok(_) => 0, .Err(refused) => show_reason(setup.folders, refused.why) }
-        .Err(refused) => show_reason(setup.folders, refused.why)
+        .Ok(.None) => match (try recorder.proton.show_panel(setup)) { .Ok(_) => 0, .Err(refused) => show_reason(setup.folders, data, refused.why) }
+        .Err(refused) => show_reason(setup.folders, data, refused.why)
     }
 }
 priv fn show_recorder(setup: recorder.proton.Setup, data: Option<str>) -> u8 needs { Showing } {
-    let name = tray.program.pipe_name() catch { broken => return show_reason(setup.folders, broken.why) }
-    let profile = setup.folders.config() catch { none => return show_reason(setup.folders, none.why) }
+    let name = tray.program.pipe_name() catch { broken => return show_reason(setup.folders, data, broken.why) }
+    let profile = setup.folders.config() catch { none => return show_reason(setup.folders, data, none.why) }
     let variables = std.sys.Env.snapshot()
     provide { There.Live(name, profile) } { provide { Remote(data, variables.clone()) } { show(setup, variables, true) } }
 }
-/// Says in the window why there is no recorder.
-priv fn show_reason(folders: sys.process.Folders, why: str) -> u8 needs { Showing } {
-    let setup = recorder.proton.Setup.new(folders)
+/// Says in the window why there is no recorder. BattlePlan can be opened from it, where that is mended.
+priv fn show_reason(folders: sys.process.Folders, data: Option<str>, why: str) -> u8 needs { Showing } {
+    let (setup, variables) = (recorder.proton.Setup.new(folders), std.sys.Env.snapshot())
     provide { There.Live("", "") } {
         There.hears(unavailable(why, 0))
-        provide { Nobody(why.clone()) } { let _ = show(setup, std.sys.EnvMap.empty(), false) }
+        provide { Remote(data, variables.clone()) } { let _ = show(setup, variables, false) }
     }
     1
 }
 /// What the panel shows while no recorder answers.
-fn unavailable(why: str, revision: u64) -> tray.state.Snapshot { tray.state.Snapshot { problem: .Some(tray.state.Notice.of("Recorder Unavailable", tray.state.Fault.said(why))), revision } }
-/// Every question gets the same answer.
-priv layer Nobody(move why: str): tray.state.Recorder needs { There } {
-    fn snapshot() -> tray.state.Snapshot { There.snapshot() }
-    fn begin() fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn begin_within(_limit: u64) -> Option<tray.state.Snapshot> { .None }
-    fn stop_trying() fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn stop_within(_discard: bool, _session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn cancel(_prompt: u64) fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn remains() -> tray.state.Remains { tray.state.Remains { why: why.clone(), recordings_folder: "" } }
-    fn change(_patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn recordings(_visit: u64, _is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } { tray.state.Recordings {} }
-    fn waiting() -> Vec<tray.state.Waited> { [] }
-    fn finish_waiting(_session: str, _campaign: str, _discard: bool) -> Option<str> fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn open(_what: tray.state.Opens) fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn launch(_resumes: bool) fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-    fn renew(_action: update.Action) -> Option<update.State> fails { tray.state.Fault } { fail tray.state.Fault.said(why) }
-}
-
+fn unavailable(why: str, revision: u64) -> tray.state.Snapshot { tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NO_RECORDER, tray.state.Fault.said(why))), revision } }
 /// What the panel's task hears beside the desk.
 enum Word {
     Answered(tray.panel.Reply)
@@ -367,7 +344,7 @@ priv fn Front.turn(mut front: Front, now: u64, mut out: Out) needs { tray.panel.
 /// The panel's task, until somebody closes the window. Answers the exit code. What it asked for ends by itself then: `There.close`.
 priv fn show_panel(folders: sys.process.Folders, follows: bool, told: std.sync.Channel<window.Told>, words: std.sync.Channel<Word>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { tray.panel.Painting, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, There, tray.state.Recorder } {
     let front = Front {
-        model: tray.panel.Model.new(There.snapshot(), if follows { tray.panel.Can.IN_A_WINDOW } else { CAN_NOTHING }, false, .None), panels: Vec.new_linear<tray.panel.PanelWindow>(), screens: [], is_dark: true, is_asked: false, is_shown: false
+        model: tray.panel.Model.new(There.snapshot(), if follows { tray.panel.Can.IN_A_WINDOW } else { tray.panel.Can.NOTHING }, false, .None), panels: Vec.new_linear<tray.panel.PanelWindow>(), screens: [], is_dark: true, is_asked: false, is_shown: false
         shows_at: std.sys.Clock.now() + SHOWS_ANYWAY, flags: [], fonts: .None, knows: !follows, again_at: .None, stays: true, code: 0
     }
     let orders: std.sync.Channel<tray.panel.Work> = std.sync.Channel.unbounded()

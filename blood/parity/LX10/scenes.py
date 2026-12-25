@@ -246,6 +246,12 @@ def window():
     shown = lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "BattlePlan Recorder"], capture_output=True, text=True, check=False).stdout.split()
     picture = lambda name: subprocess.run(["import", "-window", "root", str(here / "out" / f"{name}.png")], check=False)
 
+    def press_close():
+        """The cross in the panel's own bar, for no window manager runs here."""
+        told = subprocess.run(["xdotool", "getwindowgeometry", "--shell", shown()[-1]], capture_output=True, text=True, check=False).stdout.split()
+        x, y, width = (int(next(one for one in told if one.startswith(name + "=")).split("=")[1]) for name in ("X", "Y", "WIDTH"))
+        subprocess.run(["xdotool", "mousemove", str(x + width - 24), str(y + 18), "sleep", "0.2", "click", "1"], check=False)
+
     def opened():
         program = subprocess.Popen([str(here / "lx10"), "--recorder"], env=at.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return program, at.wait(lambda: bool(shown()), 30)
@@ -267,7 +273,7 @@ def window():
     os.kill(at.running()[0], signal.SIGSTOP)
     time.sleep(0.5)
     began = time.monotonic()
-    subprocess.run(["xdotool", "windowclose" if "--kill" in sys.argv else "windowquit", shown()[0]], check=False)
+    press_close()
     try:
         out = program.communicate(timeout=20)[0]
         took = time.monotonic() - began
@@ -284,7 +290,7 @@ def window():
     program, is_there = opened()
     time.sleep(2)
     picture("unconfigured")
-    subprocess.run(["xdotool", "windowquit", *shown()[:1]], check=False)
+    press_close()
     try:
         program.communicate(timeout=10)
     except subprocess.TimeoutExpired:

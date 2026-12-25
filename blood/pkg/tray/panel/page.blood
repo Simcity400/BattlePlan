@@ -547,7 +547,7 @@ priv fn Page.without_campaign(mut p: Page, at: At, mut letters: draw.shapes.Lett
         p.y += BODY_GAP
         p.launch(at, mut letters)
     }
-    if is_idle { return }
+    if is_idle || model.can == Can.NOTHING { return }
     p.y += BODY_GAP
     if model.settings is .Some(shown) {
         let open = p.group(at, mut letters, "")

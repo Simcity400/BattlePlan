@@ -41,6 +41,8 @@ priv const UNREAD: str = "BattlePlan Recorder answered with something that can\u
 /// Asks the recorder. `in_this_run`: only the run that the window shows may do it, because it names a session; everything else may also go to one that has just been started anew, but only if the
 /// first one didn't take it.
 fn ask_there(command: str, args: [(str, std.json.Value)], in_this_run: bool) -> std.json.Value needs { There, Asking } fails { tray.state.Fault } {
+    // The window only says why there is nobody to ask.
+    if There.name().is_empty() { if There.snapshot().problem is .Some(problem) { fail tray.state.Fault { cause: if problem.reason is .Some(reason) { .Said(reason) } else { .Unknown }, details: problem.details.clone() } } }
     let generation: Option<str> = if in_this_run { There.generation() } else { .None }
     if in_this_run && generation.is_none() { fail tray.state.Fault.said(STOPPED) }
     let given: Vec<(str, std.json.Value)> = [(own.0.clone(), own.1.clone()) for own in args]
@@ -89,6 +91,7 @@ layer Remote(data: Option<str>, variables: std.sys.EnvMap): tray.state.Recorder 
     fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { settings_in(ask_there("panel change", members_of(patch.to_json()), false)?)? }
     fn choose(_which: tray.state.ChosenFolder, _folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
     fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings fails { tray.state.Fault } {
+        if There.name().is_empty() { return tray.state.Recordings {} }
         let list = ask_there("panel list", [("isOpen", game.json.of_bool(is_open)), ("visit", game.json.of_u64(visit))], false)?
         game.json.from_value<tray.state.Recordings>(list) catch { refused => fail unread(refused.text()) }
     }

@@ -40,6 +40,8 @@ pub const Can.AT_THE_ICON: Can = Can { hides: true, starts_by_itself: true, chan
 pub const Can.UNDER_PROTON: Can = Can { hides: true, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
 /// The recorder of the native game (`tray.linux`).
 pub const Can.IN_A_WINDOW: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: true }
+/// The same window where there is no recorder to ask, and only a reason to read.
+pub const Can.NOTHING: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
 
 @derive(Copy, Eq)
 pub enum Retry { Stop { discard: bool, session_key: u64 }, Cancel { prompt: u64 } }
