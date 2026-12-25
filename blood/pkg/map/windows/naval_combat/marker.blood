@@ -21,14 +21,16 @@ pub fn marker_reads() -> Vec<record.derive.Reads> {
 /// ```
 pub fn marker_card(desk: map.windows.land_combat.host.Desk, battle: u64) -> map.base.Tooltip {
     let card = map.base.Tooltip.default()
-    if desk.engagements.provenance.limitation() is .Some(why) { card.refused.insert("naval marker $battle: $why", 1) }
-    match move (try card_text(desk, battle)) {
+    match move (try card_text(mut card, desk, battle)) {
         .Ok(text) => card.body = text
         .Err(refusal) => card.refused.insert("naval marker $battle: ${refusal.why}", 1)
     }
     card
 }
-priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails { content.Refused } {
+priv fn card_text(mut card: map.base.Tooltip, desk: map.windows.land_combat.host.Desk, id: u64) -> str fails { content.Refused } {
+    // Without all countries the app tells nothing at all. `desk.links` has those that are there.
+    let _ = told(try map.base.sight.core<record.tables.domains.world.CountryLinkRow>(desk.frame))?
+    if desk.engagements.provenance.limitation() is .Some(why) { card.refused.insert("naval marker $id: $why", 1) }
     let words = desk.words
     if map.windows.land_combat.texts.no_intel(words, desk.engagements.naval(id))? is .Some(text) { return text }
     let sea = Sea.of(desk)?
@@ -52,7 +54,7 @@ priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails
     for side in 0u64..2 {
         let convoys = 0i32
         for own in members { if own.side.to_u64() == side && own.live_convoy != 0 && own.state != 16 { convoys += 1 } }
-        let countries = map.windows.land_combat.texts.country_list(detail.sides[side].summary.countries, { raw => names.participant(raw)? })?
+        let countries = map.windows.land_combat.texts.country_list(detail.sides[side].summary.countries, { raw => sea.participant(names, raw)? })?
         let key = "NAVAL_COMBAT_TOOLTIP_${if side == 0 { "ATTACKER" } else { "DEFENDER" }}${if convoys != 0 { "_WITH_CONVOYS" } else { "" }}"
         let line = words.say(key, [("TCOUNT", .Int32(detail.sides[side].units.len().to_i32())), ("CONVOY_COUNT", .Int32(convoys)), ("COUNTRIES", .Text(countries)), ("HQCOUNT", .Int32(headquarters))])?
         text.push("$line\n")
@@ -61,9 +63,9 @@ priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails
     "${map.base.with_newlines(text, 1)}${words.say("NAVAL_COMBAT_CLICK_DESC", [])?}"
 }
 priv fn why_not(answer: Result<(), content.Refused>) -> Option<str> { if answer is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
-priv fn CountryNames.participant(names: CountryNames, country: u32) -> str fails { content.Refused } {
-    let .Some(slot) = names.sea.desk.links.slot(country) else { fail content.Refused { why: "CountryLinks lacks participant $country" } }
-    names.name(slot, "")?
+priv fn Sea.participant(sea: Sea, names: CountryNames, country: u32) -> str fails { content.Refused } {
+    let .Some(slot) = sea.desk.links.slot(country) else { fail content.Refused { why: "CountryLinks lacks participant $country" } }
+    names.name(sea.words().texts, slot, "")?
 }
 /// Refuses a table that is not whole, in the words of the card.
 priv fn Sea.card_table(sea: Sea, table: record.tables.Table) fails { content.Refused } {

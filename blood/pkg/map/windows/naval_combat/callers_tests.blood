@@ -4,7 +4,7 @@ namespace map.windows.naval_combat
 priv fn window_calls(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, detail: record.tables.domains.land.NavalCombatDetailsRow, weather: record.tables.domains.weather.WeatherRegionRow) {
     let read = reads(false)
     let more = marker_reads()
-    assert read.len() + more.len() > 0
+    assert read.len() + more.len() + sky_reads().len() > 0
     bind_environment(mut out, desk, mut speech, 7)
     bind_details(mut out, desk, mut speech, .Naval(7))
     bind_summary_hovers(mut out, desk, 7)

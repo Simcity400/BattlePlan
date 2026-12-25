@@ -196,7 +196,7 @@ pub fn reads(is_result: bool) -> Vec<record.derive.Reads> {
             record.derive.Reads { table: .AirBases, columns: "state host" }
             record.derive.Reads { table: .AirWings, columns: "owner air_base country_override planes" }
             record.derive.Reads { table: .States, columns: "owner custom_name owner_name" }
-            record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
+            record.derive.Reads { table: .WeatherRegions, columns: WEATHER_COLUMNS }
             record.derive.Reads { table: .Clock, columns: "speed" }
             record.derive.Reads { table: .VariantUpgrades, columns: "*" }
             record.derive.Reads { table: .VariantModules, columns: "*" }

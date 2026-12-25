@@ -50,15 +50,17 @@ fn Sea.fill_planes(sea: Sea, mut out: map.windows.land_combat.host.Bindings, id:
     orders.sort_by { a, b => a.0.side.cmp(b.0.side).then(b.0.model.cmp(a.0.model)).then(b.0.wing.cmp(a.0.wing)) }
     for at in 1..orders.len() { if orders[at - 1].0 == orders[at].0 { empty[orders[at].0.side] = true } }
     for side in 0u64..2 { if empty[side] { out.refuse("The ${side_name(side.to_u8())}'s carrier planes are not drawn: two plane groups sort equally, and the recording does not hold the game's order between them.") } }
-    let stacking = try sea.stacking(out, battle)
+    // A copy of both, because `out` is written while the entries are told.
+    let penalties = [out.naval_penalties[0].clone(), out.naval_penalties[1].clone()]
+    let stacking = try sea.stacking(penalties, battle)
     let trees = Trees.read(sea)
-    for (_, at) in orders { if !empty[groups[at].side] { sea.plane_entry(mut out, battle, groups[at], stacking, trees) } }
+    for (_, at) in orders { if !empty[groups[at].side] { trees.plane_entry(mut out, battle, groups[at], stacking) } }
     empty
 }
 /// What too many planes leave of a strike, for the side of the country that looks.
-priv fn Sea.stacking(sea: Sea, out: map.windows.land_combat.host.Bindings, battle: Battle) -> i64 fails { content.Refused } {
+priv fn Sea.stacking(sea: Sea, penalties: [Option<Result<map.windows.land_combat.host.CarrierPenalty, str>>; 2], battle: Battle) -> i64 fails { content.Refused } {
     let side = map.windows.land_combat.host.viewing_side(battle.detail.sides[0].summary.countries, "attacker", sea.desk.links, sea.desk.viewer.ours)?
-    let .Some(penalty) = out.naval_penalties[side] else { fail refused("the perspective carrier penalty has not been evaluated") }
+    let .Some(penalty) = penalties[side] else { fail refused("the perspective carrier penalty has not been evaluated") }
     lent(penalty)?.multiplier
 }
 /// The place of a plane's equipment among all equipment. Its archetype must be the one that the recording has.
@@ -73,7 +75,10 @@ priv fn Sea.plane_model(sea: Sea, plane: record.tables.domains.land.NavalCombatP
     at
 }
 
-priv fn Sea.plane_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>, trees: Trees) {
+// These work with the trees alone and take the sea from there. Whoever got both could not ask for a sprite: that notes the wish in the pictures, which both reach.
+
+priv fn Trees.plane_entry(trees: Trees, mut out: map.windows.land_combat.host.Bindings, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>) {
+    let sea = trees.sea
     let id = battle.detail.combat
     let what = "Naval combat $id air group model ${group.model + 1}"
     let first: view record.tables.domains.land.NavalCombatPlane = battle.detail.sides[group.side].planes[group.planes[0]]
@@ -92,7 +97,7 @@ priv fn Sea.plane_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings
         return
     }
     let hover: Option<str> = .None
-    match move (try sea.plane_hover(battle, group, stacking, trees)) {
+    match move (try trees.plane_hover(battle, group, stacking)) {
         .Ok(text) => hover = .Some(text)
         .Err(refusal) => out.refuse("$what hover is withheld: ${refusal.why}.")
     }
@@ -175,10 +180,11 @@ priv fn Sea.plane_label(sea: Sea, battle: Battle, group: PlaneGroup, country: u3
 
 priv fn is_from_carrier(plane: record.tables.domains.land.NavalCombatPlane) -> bool { plane.efficiency.source == 3 && !plane.wings[1].is_empty() }
 
-priv fn Sea.plane_hover(sea: Sea, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>, trees: Trees) -> str fails { content.Refused } {
+priv fn Trees.plane_hover(trees: Trees, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>) -> str fails { content.Refused } {
+    let sea = trees.sea
     let penalty = match stacking { .Ok(own) => own, .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
     let planes: [record.tables.domains.land.NavalCombatPlane] = battle.detail.sides[group.side].planes
-    let prefix = if is_from_carrier(planes[group.planes[0]]) { sea.sortie_text(battle, group.side, planes[group.planes[0]], trees)? } else { "" }
+    let prefix = if is_from_carrier(planes[group.planes[0]]) { trees.sortie_text(battle, group.side, planes[group.planes[0]])? } else { "" }
     let suffixes: Vec<str> = []
     for at in group.planes { suffixes.push(sea.organisation_text(battle, group.side, planes[at])?) }
     if !sea.is_whole(.AirWings) || !sea.is_whole(.AirBases) || !sea.is_whole(.Countries) || !sea.is_whole(.NavalCombatShips) { fail refused("naval air presentation input tables are incomplete") }
@@ -187,15 +193,17 @@ priv fn Sea.plane_hover(sea: Sea, battle: Battle, group: PlaneGroup, stacking: R
     group_hover(sea.words(), flights, prefix, sea.frame().hour, penalty)?
 }
 /// How well the planes of the first flight get off, and why.
-priv fn Sea.sortie_text(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane, trees: Trees) -> str fails { content.Refused } {
+priv fn Trees.sortie_text(trees: Trees, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane) -> str fails { content.Refused } {
+    let sea = trees.sea
     let .Some(efficiency) = sea.efficiency(battle, side, plane) else { fail refused("carrier efficiency operands are unavailable") }
     let base = sea.defines("matching carrier sortie defines are unavailable")?.base_carrier_sortie_efficiency
     if efficiency.sortie == ONE { return "" }
-    let lines = if plane.carrier_member_present == 0 { "" } else { sea.member_lines(battle, side, plane, trees)? }
+    let lines = if plane.carrier_member_present == 0 { "" } else { trees.member_lines(battle, side, plane)? }
     efficiency_prefix(sea.words(), sortie_of(plane.efficiency)?, efficiency.sortie, base, lines)?
 }
 /// What the carrier, its commander and its screens add.
-priv fn Sea.member_lines(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane, trees: Trees) -> str fails { content.Refused } {
+priv fn Trees.member_lines(trees: Trees, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane) -> str fails { content.Refused } {
+    let sea = trees.sea
     let .Some(at) = sea.carrier_of(battle, side, plane) else { fail refused("linked carrier member is unavailable") }
     let carrier: view record.tables.domains.land.NavalCombatShipRow = battle.ships[at]
     let text = ""

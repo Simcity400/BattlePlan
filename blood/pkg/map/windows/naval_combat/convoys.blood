@@ -9,19 +9,20 @@ priv fn weapon_stats(words: content.script.Vocabulary) -> Vec<u64> fails { conte
     for name in WEAPON_STATS { if content.script.equipment_stats.stat_index(words, name)? is .Some(index) { stats.push(index) } }
     stats
 }
+priv fn is_among(stats: [u64], stat: u64) -> bool { std.slice.any(stats, { own => own == stat }) }
 /// The stats that decide about the weapons: the reliability too, where weapons are scaled by it.
 priv fn deciding_stats(stats: [u64], equipment: content.names.equipment.Equipment) -> Vec<u64> {
     let out = stats.to_vec()
-    for term in equipment.scaled_by_reliability { if stats.contains(term.index) && !out.contains(content.script.equipment_stats.RELIABILITY_STAT) { out.push(content.script.equipment_stats.RELIABILITY_STAT) } }
+    for term in equipment.scaled_by_reliability { if is_among(stats, term.index) && !out.contains(content.script.equipment_stats.RELIABILITY_STAT) { out.push(content.script.equipment_stats.RELIABILITY_STAT) } }
     out
 }
 priv fn changes_weapons(group: content.names.equipment.design.StatGroup, stats: [u64]) -> bool {
-    for terms in [group.add.view_of(), group.average.view_of(), group.multiply.view_of()] { for term in terms { if stats.contains(term.index) { return true } } }
-    for term in group.unread { if stats.contains(term.0) { return true } }
+    for terms in [group.add.view_of(), group.average.view_of(), group.multiply.view_of()] { for term in terms { if is_among(stats, term.index) { return true } } }
+    for term in group.unread { if is_among(stats, term.0) { return true } }
     false
 }
 priv fn unread_among(terms: [(u64, str)], stats: [u64]) -> Option<str> {
-    for term in terms { if stats.contains(term.0) { return .Some(term.1.clone()) } }
+    for term in terms { if is_among(stats, term.0) { return .Some(term.1.clone()) } }
     .None
 }
 
@@ -93,7 +94,7 @@ priv fn modules_change_weapons(database: content.names.equipment.Database, equip
         for module in modules {
             if !reachable.contains(module.name) && !std.slice.any(slots, { own => own.1.contains(module.design.category) }) { continue }
             if changes_weapons(module.stats, stats) { return true }
-            if reachable.insert(module.name.clone()) { changed = true }
+            if reachable.insert(module.name.to_owned()) { changed = true }
             for (slot, category) in module.design.allowed_module_categories {
                 let .Some(place) = slots.find_index({ own => own.0 == slot }) else { continue }
                 if slots[place].1.contains(category) { continue }
@@ -672,7 +673,8 @@ priv fn Sea.design_range(sea: Sea, database: content.names.equipment.Database, k
 }
 /// A design with bonuses that have names carries its finished stats.
 priv fn kept_range(state: game.values.equipment.VariantDesignState<u64>, stats: [u64], what: str) -> [i64; 2] fails { content.Refused } {
-    let kept: [Option<i64>; 78] = [.None; 78]
+    // One more than equipment has here: the newest build's own stat stands behind the others in every recording of it.
+    let kept: Vec<Option<i64>> = Vec.filled(game.values.native.equipment_variant.MAX_STAT_COUNT, .None)
     for entry in state.stat_cache {
         if entry.index.to_u64() >= kept.len() { fail content.Refused { why: "$what named bonus residual index ${entry.index} outside native metadata" } }
         kept[entry.index.to_u64()] = .Some(entry.value)

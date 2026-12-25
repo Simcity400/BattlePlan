@@ -17,16 +17,17 @@ fn Sea.defines(sea: Sea, why: str) -> view content.tables.naval_combat_defines.D
     sea.part.defines[0]
 }
 /// All equipment of the game's files, unless its reader had to stop.
-fn Sea.equipment(sea: Sea) -> view content.names.equipment.Database from { sea } fails { content.Refused } {
-    let database: view content.names.equipment.Database = sea.basis().names.equipment
-    if database.lost is .Some(_) { fail refused("the stacked equipment database is unavailable") }
-    database
+fn Sea.equipment(sea: Sea) -> view content.names.equipment.Database from { sea } fails { content.Refused } { equipment_of(sea.basis())? }
+priv fn equipment_of(basis: map.world.Basis) -> view content.names.equipment.Database from { basis } fails { content.Refused } {
+    if basis.names.equipment.lost is .Some(_) { fail refused("the stacked equipment database is unavailable") }
+    basis.names.equipment
 }
 /// The kinds of units of the game's files. They are lent, because a look into the option itself would copy all of them.
 fn kinds_of_units(basis: map.world.Basis) -> Option<view content.script.sub_units.SubUnits> from { basis } { if basis.names.names.sub_units is .Some(own) { .Some(own) } else { .None } }
 const NO_UNITS: str = "the sub-unit files are unavailable"
-fn Sea.units(sea: Sea) -> view content.script.sub_units.SubUnits from { sea } fails { content.Refused } {
-    let .Some(units) = kinds_of_units(sea.basis()) else { fail refused(NO_UNITS) }
+fn Sea.units(sea: Sea) -> view content.script.sub_units.SubUnits from { sea } fails { content.Refused } { units_of(sea.basis())? }
+priv fn units_of(basis: map.world.Basis) -> view content.script.sub_units.SubUnits from { basis } fails { content.Refused } {
+    let .Some(units) = basis.names.names.sub_units else { fail refused(NO_UNITS) }
     units
 }
 /// The name of a kind of unit by its number (Rust: `SubUnits::name`). None: there are not so many.
@@ -100,7 +101,7 @@ fn Sea.state_name(sea: Sea, state: record.tables.domains.world.StateRow, absent:
 }
 priv fn Sea.file_name_of(sea: Sea, state: u32, absent: str, drawn: bool) -> str fails { content.Refused } {
     let .Some(own) = sea.basis().states.get(state) else { fail refused(absent) }
-    let key = lent(own.name_key)?
+    let key = lent(own.name_key)?.to_owned()
     if drawn { sea.words().token(key, [])? } else { map.base.localised(sea.words().texts, key, [])? }
 }
 
@@ -214,11 +215,11 @@ priv fn Sea.naming_tag(sea: Sea, design: record.tables.domains.economy.VariantDe
 fn Sea.check_family(sea: Sea, family: record.derive.modifiers.Family) fails { content.Refused } { told(try record.derive.modifiers.check_recording(sea.frame(), family, sea.part.modifier_names))? }
 
 /// The names of the countries of the hour, or why there are none.
-struct CountryNames { sea: Sea, naming: Result<record.derive.names.NamingOperands, str> }
-fn CountryNames.of(sea: Sea) -> CountryNames from { sea } { CountryNames { sea, naming: (try record.derive.names.NamingOperands.read(sea.frame())).map_err({ move refusal => refusal.why }) } }
+struct CountryNames { naming: Result<record.derive.names.NamingOperands, str> }
+fn CountryNames.of(sea: Sea) -> CountryNames { CountryNames { naming: (try record.derive.names.NamingOperands.read(sea.frame())).map_err({ move refusal => refusal.why }) } }
 /// `suffix` is nothing or `_DEF`.
-fn CountryNames.name(names: CountryNames, slot: u32, suffix: str) -> str fails { content.Refused } {
+fn CountryNames.name(names: CountryNames, texts: content.texts.localisation.Localisation, slot: u32, suffix: str) -> str fails { content.Refused } {
     // Not in one line: a `try` would take in what `lent` refuses.
     let naming = lent(names.naming)?
-    told(try naming.name_with(names.sea.words().texts, slot, suffix))?
+    told(try naming.name_with(texts, slot, suffix))?
 }
