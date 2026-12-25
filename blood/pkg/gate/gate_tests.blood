@@ -227,6 +227,7 @@ test "a storm does every change that its seed gives, and needs a recording" {
             assert number_at(entry, "changes.$kind.wallMs.p50") > 0.0 && number_at(entry, "changes.$kind.frames.max") >= 1.0
         }
         assert sum == 24.0 && at_path(entry, "changes").len() == 3
+        own.page = 1
         assert (try stepped(mut gate, mut own, "storm", "{\"name\": \"t\", \"seed\": 7, \"transitions\": 3, \"pages\": [\"a\"], \"mix\": {\"page\": 1}, \"seconds\": 30}")) is .Err(refused) && refused.why.contains("no transition it can make here")
         let closed = MadeUp {}
         assert (try stepped(mut gate, mut closed, "seeks", "{\"name\": \"s\", \"at\": [0.5], \"seconds\": 1}")) is .Err(nothing) && nothing.why == NEEDS_RECORDING

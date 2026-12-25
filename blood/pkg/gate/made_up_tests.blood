@@ -40,7 +40,9 @@ struct MadeUp {
     told: u32 = 0
 }
 fn MadeUp.hears(mut own: MadeUp, event: settings.app.AppEvent) {
-    own.left = own.late
+    // Whether time stands still or goes on, and how fast, brings nothing new to look at.
+    let is_news = !(event is .Playback(.Pause) || event is .Playback(.Play) || event is .Playback(.Speed(_)))
+    if is_news { own.left = own.late }
     match event {
         .Go(place) => {
             own.is_map = place is .Map

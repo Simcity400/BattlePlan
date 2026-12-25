@@ -135,7 +135,7 @@ import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, one_of_all, operations, quantile, least_of, row_named, shown, tell
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, beside, goal_ms, judge, median, one_of_all, operations, quantile, least_of, row_named, shown, tell
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -376,6 +376,9 @@ def table(options, _):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")
         print(f"  memory: at most {', '.join(f'{name} {mib}' for name, mib in one['memory_mib'].items())}, and no more than Rust, on the card too")
+        if "beside_inputs" in one:
+            other = beside(one)
+            print(f"  --row \"{other['name']}\": operation {other['number']}, {other['inputs']} input{'s' * (other['inputs'] > 1)}, {'goal ' + str(other['goal_ms']) + ' ms' if other.get('goal_ms') else 'goal a tenth of what Rust takes in the same run'}")
     print("\nwhat an app has to provide, once for all rows:")
     for name, one in ours["provides"].items():
         print(f"  {name} ({one['unit']}): {one['what']}\n    in Rust: {one['rust']}")
@@ -411,7 +414,7 @@ def main(words=None, begin=Program):
     two.add_argument("--wall", action="store_true")
     two.add_argument("--out", help="for judge")
     for each, starts, cores, threads in ((one, 20, 0, 2), (two, 6, CORES, 0)):
-        each.add_argument("--row", help="hold the run against this row of operations.toml")
+        each.add_argument("--row", help='hold the run against this row of operations.toml, or with "NAME beside" against what stands beside it')
         each.add_argument("--operation", type=int, help="the row's number if left out")
         each.add_argument("--input", type=int, default=0)
         each.add_argument("--starts", type=int, default=starts)

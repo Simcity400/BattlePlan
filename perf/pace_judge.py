@@ -11,9 +11,12 @@ from collections import Counter, defaultdict
 import json
 import math
 from pathlib import Path
+import re
 import tomllib
 
 HERE = Path(__file__).resolve().parent
+GATE_ROWS = HERE.parent / "blood" / "pkg" / "gate" / "rows.blood"
+BESIDE, BESIDE_IT = 100, " beside"
 FORM = 5
 CLOCKS = ("thread", "process", "card", "chain")
 CORES = 4
@@ -106,6 +109,8 @@ def operations():
     told, groups = [one["name"] for one in ours["operation"]], ours["group"]
     faults = [f"{name} is told {told.count(name)} times" for name in held if told.count(name) != 1] + [f"{name} is no operation" for name in told if name not in held]
     faults += [f"[answers] names {name}, which is no operation" for name in ours["answers"] if name not in held] + [f"nobody answers for {name}" for name in told if set(ours["answers"].get(name, ())) != {"unit", "call", "script"}]
+    if re.findall(r'^    \("(\w+)", \.', GATE_ROWS.read_text(encoding="utf-8"), re.MULTILINE) != told:
+        faults.append("the rows in blood/pkg/gate/rows.blood are not those of operations.toml in the same order: the app would answer with another row")
     if baseline["recording"]["sha256"] not in ours["recording"]["files"]:
         faults.append("the recording of the baseline is not among those that a row may be judged on")
     rows = []
@@ -115,6 +120,8 @@ def operations():
             continue
         row = {**groups[one["group"]], **one, **ours["answers"].get(one["name"], {}), "number": number}
         faults += [f"{row['name']}: the baseline has no memory called {name}" for name in row["memory"] if name not in scenes]
+        if "beside_goal_ms" in row and "beside_inputs" not in row:
+            faults.append(f"{row['name']} has a goal for what stands beside it, and nothing says how many inputs that has")
         if (row["name"].endswith("_p95") or "goal_ms" in row) and row.get("at") != 95:
             faults.append(f"{row['name']} is not judged at its 95th percentile")
         if "_cold" in row["name"] and row.get("warm") != 0:
@@ -133,10 +140,20 @@ def operations():
 
 
 def row_named(name):
-    found = [one for one in operations()[0] if one["name"] == name]
+    """A row by its name, or with " beside" behind the name what stands beside it."""
+    plain = name.removesuffix(BESIDE_IT)
+    found = [one for one in operations()[0] if one["name"] == plain and (plain == name or "beside_inputs" in one)]
     if not found:
         raise Failed(f"there is no row {name}")
-    return found[0]
+    return found[0] if plain == name else beside(found[0])
+
+
+def beside(row):
+    """What is timed beside a row because the row is timed as wrongly as its baseline: the same scene, other rounds, under a number of
+    its own. No baseline is of the same thing, so it is held against Rust in the same run, or against a goal of the user's own."""
+    goal = {"goal_ms": row["beside_goal_ms"], "at": 95} if "beside_goal_ms" in row else {}
+    return {key: value for key, value in row.items() if not key.startswith("beside")} | {
+        "name": row["name"] + BESIDE_IT, "number": row["number"] + BESIDE, "inputs": row["beside_inputs"], "times": row["beside"], "baseline_stood_still": True} | goal
 
 
 def goal_ms(row):

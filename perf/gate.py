@@ -1,11 +1,9 @@
 """Makes the table of the speed gate with one command: the 59 rows of perf/operations.toml, for the Rust app and ours (Python 3.11+).
 
     python perf/gate.py --rust EXE --blood EXE --recording FILE --game DIR --user DIR --out DIR [--rows NAME ..]
-                        [--blood-recording FILE] [--runs 3] [--chip NAME] [--free SNAPSHOT] [--no-old] [--pictures]
-    python perf/gate.py --table --out DIR
-
-NOT WRITTEN YET: this is what the command will be (T4). Everything it needs of the two apps stands under [provides] in
-operations.toml; `python perf/pace.py table` prints which unit answers for each row and what measures it.
+                        [--blood-recording FILE] [--runs 3] [--starts N] [--chip NAME] [--no-old] [--pictures]
+                        [--free SNAPSHOT --free-game DIR --free-user DIR]
+    python perf/gate.py --table --rust EXE --blood EXE --out DIR
 
 EXE is the app as it is released; both are started as `EXE dev pace --recording FILE --data NEW --game DIR --user DIR --size WxH`
 (blood/pkg/gate, and the same loop on a branch of the Rust app). It has to run when nobody else times, with the card:
@@ -17,46 +15,76 @@ What it does for a row, all of it with `pace.py run --row` and `judge`, and noth
     eight cores  one run, only told
     the chip     with --chip NAME one run more on the graphics card inside the processor, only told (WGPU_ADAPTER_NAME)
     free         with --free SNAPSHOT three runs of `chain --row --wall` on a machine of its own (alone.py), one with the cache
-                 emptied, for the four rows with a goal in milliseconds. The app draws nothing there (`--without-card`)
-    old          tools/check-desktop-perf.py over each app, unchanged, three trials. Its figure stands beside ours and judges nothing
+                 emptied, for the four with a goal in milliseconds. The app draws nothing there (`--without-card`). SNAPSHOT has
+                 Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user
+    old          tools/check-desktop-perf.py over each app, unchanged, three trials. Its figure stands beside ours and judges nothing.
+                 It only takes the recording that its baseline was measured on
     pictures     with --pictures each input once in both apps, not timed, and how many pixels of the two pictures differ
-Where operations.toml has something `beside` a row, because the row is timed wrongly in the baseline, that is timed the same way as
-operation 100 + the row's number, and stands in the line below the row.
+Where operations.toml has beside_inputs, because the row is timed as wrongly as its baseline, that is timed the same way as operation
+100 + the row's number, and stands in the line below the row. `--rows "NAME beside"` asks for it alone.
 
 EVERY PROCESS HAS A DATA FOLDER OF ITS OWN, new and empty but for perf/desktop-pages.json as its saved pages (`fresh_folder`): no
 saved picture of the map, no pipelines of the last run, no settings. So the first round of a start is what a user meets after an
 installation. One row is about the opposite: map_load_repeat begins in the folder that a process with map_load_cold has left.
 
-The three drags of decision 11 (map_drag_cold_p50, map_drag_warm_p50, export_preview_drag_frame_p50) have to stay below 4 ms at the
-95th percentile, with the exact hour in every frame: in all rounds, in the first turn after a start, in the very first round.
+The three drags of decision 11 have to stay below 4 ms at the 95th percentile, with the exact hour in every frame: right after an
+opening (map_drag_cold_p50 beside), later (map_drag_warm_p50), and in the export preview. In all rounds, in the first turn after a
+start, in the very first round.
+
+HOW LONG IT TAKES is told by Rust, whose every process opens the recording before its first round: 85 s for Spain until nothing is left to
+work out, twice in each start, because the control is Rust too. So a run of twelve starts opens for 34 minutes and one of twenty for 57
+before anything else, the four runs of a row for two hours and a quarter, and all rows for about a week. recording_first_open opens 30
+times in a run, the drag right after an opening 72 times: 45 and 100 minutes. Ask for the rows that you want to know of.
 
 Runs that are there already are not made again, so a pass that was broken off goes on where it was. A new program (by its SHA-256) begins
-anew. DIR holds one raw file a run, table.md and table.json.
+anew. DIR holds a folder for the two programs with one raw file a run, table.md and table.json.
 
 Exit code: 0 when all rows asked for are met, 4 when one is not, 3 when one stays open.
 """
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 
-BESIDE = 100
-"""What stands `beside` a row has the row's number and this."""
-COLUMNS = ("row", "unit", "goal ms", "Rust ms", "Blood ms", "at most", "times", "Rust 8 cores", "Blood 8 cores", "old Rust", "old Blood", "MiB Rust", "MiB Blood", "card Rust", "card Blood", "exact", "verdict")
+import pace
+from pace_judge import BESIDE_IT, COUNTS, FOR_NOTHING, NOT_MET, Failed, Run, beside, judge, median, operations, row_named, tell
+from pace_program import Program
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+PAGES = HERE / "desktop-pages.json"
+SIZE = "1920x1080"
+COLUMNS = ("row", "unit", "goal ms", "Rust ms", "Blood ms", "at most", "times", "Rust 8 cores", "Blood 8 cores", "Rust chip", "Blood chip", "old Rust", "old Blood", "MiB Rust", "MiB Blood", "card Rust", "card Blood", "exact", "verdict")
 """`Rust ms`, `Blood ms`: the chain on four cores, at the row's own percentile, in the worst run. `at most`: the upper end of Blood's
-interval. `times`: how many times as fast, by the end of the interval that is worse for Blood. `exact`: how many of Rust's rounds showed
-the hour that was asked for; Blood's have to in all. `verdict`: met, not met or open, with the reason in the lines below the table."""
+interval. `times`: how many times as fast, by the end of the interval that is worse for Blood. `MiB`: the most that a program held of
+its own, `card` of the card's memory. `exact`: the share of Rust's rounds that showed the hour that was asked for; Blood's have to in all.
+`verdict`: met, not met or open, with the reason in the lines below the table."""
+NEW_FOLDER = "{data}"
+"""Stands in a command where each process gets a folder of its own."""
+FIRST_MAP, NEXT_MAP = "map_load_cold", "map_load_repeat"
+OPENING, AFTER_OPENING = "recording_first_open", "map_drag_cold_p50" + BESIDE_IT
+SHORTER = {OPENING: ("--rust-count", "1", "--starts", "5", "--pairs", "1", "--count", "20"), AFTER_OPENING: ("--starts", "9", "--pairs", "1")}
+"""Rows in which Rust opens the recording in every round. They are judged by a goal of their own and not by Rust's length."""
+STARTS, MANY_STARTS, FEW_STARTS = 12, 20, 5
+"""A chain needs twelve starts to read the added work back, and twenty with the cache emptied (notes of Z8) and where the very first rounds
+have to meet a goal at the 95th percentile. A run that is only told needs as many as an interval does."""
+FREE_RUNS = 3
+A_TURN = 20
 
 
 @dataclass(frozen=True)
 class Planned:
     """One run of a row: what it is for (`four`, `emptied`, `eight`, `chip`, `free`, `free emptied`), its file, and the words behind
-    `pace.py`. `operation`: the row's number, or BESIDE more."""
+    `pace.py`."""
     row: str
     purpose: str
     raw: Path
     words: tuple[str, ...]
-    operation: int
 
 
 @dataclass
@@ -69,64 +97,357 @@ class Line:
     reasons: list[str] = field(default_factory=list)
 
 
-def missing():
-    raise NotImplementedError("perf/gate.py is not written yet (T4): the app without a window comes first (blood/app-joined)")
+def within_the_app(path, exe):
+    """A path as the app has to be told it: a Windows program under Wine sees the machine's own files on drive Z."""
+    said = Path(path).as_posix() if os.name == "nt" else str(path)
+    return f"Z:{said}" if os.name != "nt" and str(exe).lower().endswith(".exe") and said.startswith("/") else said
 
 
-def fresh_folder(within, pages, left_by=None):
+def command_of(exe, recording, game, user, *more):
+    """How an app is started, as pace.py takes commands. The recording is named as it lies here, because pace.py hashes it."""
+    words = [Path(exe).as_posix(), "dev", "pace", "--recording", Path(recording).as_posix(), "--data", NEW_FOLDER, "--game", within_the_app(game, exe), "--user", within_the_app(user, exe), "--size", SIZE, *more]
+    return " ".join(f'"{word}"' for word in words)
+
+
+def app_command(options, side, *more):
+    recording = options.blood_recording if side == "blood" and options.blood_recording else options.recording
+    return command_of(getattr(options, side), recording, options.game, options.user, *more)
+
+
+def fresh_folder(within, exe, pages=PAGES, left_by=None):
     """A new data folder for one process, with the gate's pages as its saved ones, where both apps look for them. `left_by`: the folder of
     a process that has ended, of which it is a copy. Deleted again when the process has ended."""
-    missing()
+    folder = Path(tempfile.mkdtemp(prefix="data-", dir=within))
+    if left_by:
+        shutil.copytree(left_by, folder, dirs_exist_ok=True)
+        return folder
+    app = folder / ("BattlePlan" if os.name == "nt" or str(exe).lower().endswith(".exe") else "battleplan")
+    app.mkdir()
+    shutil.copy2(pages, app / "pages.json")
+    return folder
 
 
-def begin_fresh(options, row):
-    """What `pace.main(words, begin)` takes to start a program: `pace_program.Program`, each with a folder of its own behind `--data`.
+class Fresh(Program):
+    """A program with a data folder of its own, which goes with it."""
+    left = {}
+    """The folder that a process with the first map has left, by the command that it was started with."""
 
-        pace.main([*planned.words], begin_fresh(options, row))
-    """
-    missing()
+    def __init__(self, command, threads, within, row):
+        self.within, self.row, self.folder = within, row, None
+        super().__init__(command, threads)
+
+    def start(self, words, threads):
+        exe = words[words[0] == "wine"]
+        self.folder = fresh_folder(self.within, exe, left_by=self.left_by(words, threads) if self.row == NEXT_MAP else None)
+        super().start([word.replace(NEW_FOLDER, within_the_app(self.folder, exe)) for word in words], threads)
+
+    def left_by(self, words, threads):
+        key = tuple(words)
+        if key not in self.left:
+            first = Fresh(words, threads, self.within, FIRST_MAP)
+            try:
+                first.ready()
+                first.turn(row_named(FIRST_MAP)["number"], 0, 0, 1)
+            except Failed:
+                first.end()
+                raise
+            first.leave()
+            self.left[key] = first.folder
+        return self.left[key]
+
+    def leave(self):
+        """Ends it and lets its folder be."""
+        super().end()
+
+    def end(self):
+        super().end()
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def begin_fresh(within, row):
+    """What `pace.main(words, begin)` takes to start a program."""
+    return lambda command, threads=0: Fresh(command, threads, within, row)
+
+
+def rows_asked(options):
+    """The rows in the order of the table, each followed by what stands beside it."""
+    if options.rows:
+        return [row_named(name) for name in options.rows]
+    return [one for row in operations()[0] for one in ((row, beside(row)) if "beside_inputs" in row else (row,))]
+
+
+def held_at(options):
+    """Where the runs of these two programs lie."""
+    return Path(options.out) / "-".join(pace.identity([str(Path(exe).resolve())]) for exe in (options.rust, options.blood))
+
+
+def is_whole(raw):
+    """Whether a run was brought to its end."""
+    if not raw.is_file():
+        return False
+    lines = raw.read_text(encoding="utf-8").splitlines()
+    return bool(lines) and "ended" in json.loads(lines[-1])
+
+
+def raw_of(options, row, purpose, at=0):
+    return held_at(options) / f"{row['name'].replace(' ', '-')}.{purpose.replace(' ', '-')}{at}.jsonl"
 
 
 def plan(options, rows):
     """The runs that the rows need, in the order in which they are made: each row's runs lie as far apart as the pass allows, because
-    three runs in one hour tell of that hour alone. Those whose raw file is there and is of the same two programs are left out."""
-    missing()
+    three runs in one hour tell of that hour alone. Those that are there already are left out."""
+    def paired(row, purpose, at=0, *more):
+        many = FEW_STARTS if purpose in ("eight", "chip") else MANY_STARTS if purpose == "emptied" or "goal_ms" in row else STARTS
+        starts = SHORTER.get(row["name"], ("--starts", str(options.starts or many)))
+        raw = raw_of(options, row, purpose, at)
+        return Planned(row["name"], purpose, raw, ("run", "--row", row["name"], "--rust", app_command(options, "rust"), "--blood", app_command(options, "blood"), "--out", str(raw), *starts, *more))
+
+    planned = [paired(row, "four", at) for at in range(options.runs - 1) for row in rows]
+    planned += [paired(row, "eight", 0, "--cores", "8") for row in rows]
+    planned += [paired(row, "chip") for row in rows if options.chip]
+    planned += [paired(row, "emptied", 0, "--empty-cache", "--added-share") for row in rows]
+    return [one for one in planned if not is_whole(one.raw)]
+
+
+def make(options, planned):
+    """Makes a run. What pace.py says of it stays on the screen; the table is made of the raw files."""
+    print(f"\n=== {planned.row}, {planned.purpose}", flush=True)
+    planned.raw.parent.mkdir(parents=True, exist_ok=True)
+    named = os.environ.pop("WGPU_ADAPTER_NAME", None)
+    if planned.purpose == "chip":
+        os.environ["WGPU_ADAPTER_NAME"] = options.chip
+    try:
+        with tempfile.TemporaryDirectory(prefix="battleplan-gate-", ignore_cleanup_errors=True) as within:
+            Fresh.left = {}
+            pace.main([*planned.words], begin_fresh(within, planned.row))
+    finally:
+        os.environ.pop("WGPU_ADAPTER_NAME", None)
+        if named is not None:
+            os.environ["WGPU_ADAPTER_NAME"] = named
+
+
+def free_runs(options, rows):
+    """The runs on a machine that does nothing else, all of them on one, for the rows with a goal in milliseconds."""
+    wanted = [(row, at, raw_of(options, row, "free", at)) for at in range(FREE_RUNS) for row in rows if "goal_ms" in row]
+    wanted = [one for one in wanted if not is_whole(one[2])]
+    if not wanted:
+        return
+    recording = Path(options.blood_recording or options.recording)
+    with tempfile.TemporaryDirectory(prefix="battleplan-alone-") as stage:
+        stage = Path(stage)
+        shutil.copytree(HERE, stage / "perf", ignore=shutil.ignore_patterns("__pycache__", "scenarios"))
+        rows_file = stage / "blood" / "pkg" / "gate" / "rows.blood"
+        rows_file.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "blood" / "pkg" / "gate" / "rows.blood", rows_file)
+        (stage / "app").mkdir()
+        exe = Path(options.blood)
+        for part in (exe, *exe.parent.glob("*.dll")):
+            shutil.copy2(part, stage / "app" / part.name)
+        commands = []
+        for row, at, raw in wanted:
+            words = ["python3", "perf/gate.py", "--alone", raw.name, "--rows", row["name"], "--blood", f"app/{exe.name}", "--recording", recording.name, "--game", options.free_game, "--user", options.free_user, "--out", "."]
+            commands.append(" ".join(f"'{word}'" for word in [*words, *(["--emptied"] if at == 1 else [])]))
+        raw_folder = held_at(options)
+        raw_folder.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, str(HERE / "alone.py"), "--from", options.free, "--minutes", "60", "--send", str(stage / "perf"), str(stage / "blood"), str(stage / "app"), str(recording),
+                        "--fetch", *(raw.name for *_, raw in wanted), "--to", str(raw_folder), "--", *commands], check=False)
+
+
+def alone(options):
+    """One run on the machine of its own, for `free_runs`."""
+    (row,) = options.rows
+    more = ("--starts", "6", "--pairs", "3", "--count", "20") if row == OPENING else ()
+    command = command_of(options.blood, options.recording, options.game, options.user, "--without-card")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as within:
+        return pace.main(["chain", "--row", row, "--wall", "--program", command, "--out", options.alone, *more, *(["--empty-cache"] if options.emptied else [])], begin_fresh(within, row))
 
 
 def old_way(options, side):
-    """What tools/check-desktop-perf.py reads of one app: its operations and its memory, a (median, spread) each over three trials."""
-    missing()
+    """What tools/check-desktop-perf.py reads of one app: its operations and its memory, a (median, spread) each over three trials. Empty
+    where it could not run; it says why itself."""
+    kept = held_at(options) / f"old-{side}.json"
+    if not kept.is_file() and not options.table:
+        print(f"\n=== the old way over {side}", flush=True)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, str(ROOT / "tools" / "check-desktop-perf.py"), "--exe", str(Path(getattr(options, side)).resolve()), "--recording", options.recording, "--game", options.game, "--user", options.user, "--json", str(kept)],
+                       cwd=ROOT, check=False)
+    if not kept.is_file():
+        return {}, {}
+    said = json.loads(kept.read_text(encoding="utf-8"))
+    return tuple({name: (one["median"], one["spread"]) for name, one in said[what].items()} for what in ("operations", "memory"))
 
 
 def pictures(options, rows):
     """For each input of each row how many pixels differ between the two apps, and by how much at most, both without a clock. Rust is
-    given all the time it wants for the exact hour."""
-    missing()
+    given all the time it wants for the exact hour. {row: [(input, pixels, most)]}; pixels is None where one of them has no picture."""
+    sys.path.insert(0, str(ROOT / "tools" / "blood"))
+    from agree import pixels
+    found = {}
+    with tempfile.TemporaryDirectory(prefix="battleplan-gate-", ignore_cleanup_errors=True) as within:
+        for row in rows:
+            print(f"\n=== {row['name']}, pictures", flush=True)
+            folders = {side: held_at(options) / "pictures" / side for side in ("rust", "blood")}
+            for side, folder in folders.items():
+                folder.mkdir(parents=True, exist_ok=True)
+                program = Fresh(app_command(options, side, "--pictures", folder.resolve().as_posix()), 0, within, row["name"])
+                try:
+                    program.ready()
+                    for at in range(0, row["inputs"], A_TURN):
+                        program.turn(row["number"], at, 0, min(A_TURN, row["inputs"] - at), settled=True)
+                except Failed as failed:
+                    print(f"  {side}: {failed}")
+                finally:
+                    program.end()
+            told = found[row["name"]] = []
+            for at in range(row["inputs"]):
+                both = [folder / f"{row['number']}-{at}.png" for folder in folders.values()]
+                if not all(one.is_file() for one in both):
+                    told.append((at, None, None))
+                    continue
+                rust, blood = (pixels(one.read_bytes()).astype("int16") for one in both)
+                if rust.shape != blood.shape:
+                    told.append((at, max(rust.shape[0] * rust.shape[1], blood.shape[0] * blood.shape[1]), 255))
+                    continue
+                apart = abs(rust - blood).max(axis=2)
+                told.append((at, int((apart > 0).sum()), int(apart.max())))
+    kept = held_at(options) / "pictures.json"
+    before = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
+    kept.write_text(json.dumps(before | found, indent=1) + "\n", encoding="utf-8")
+    return found
+
+
+def quiet(*_):
+    pass
+
+
+def read_run(raw):
+    """A run and what it says, or why it says nothing."""
+    try:
+        run = Run([json.loads(line) for line in raw.read_text(encoding="utf-8").splitlines()])
+        return run, tell(run, quiet), ""
+    except (Failed, ValueError, KeyError, IndexError) as failed:
+        return None, None, f"{raw.name}: {failed or type(failed).__name__}"
 
 
 def lines(options, rows):
     """The table: `judge` of the raw files that are there, and what else was read. Makes no run."""
-    missing()
+    old = {side: ({}, {}) if options.no_old else old_way(options, side) for side in ("rust", "blood")}
+    kept = held_at(options) / "pictures.json"
+    seen = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
+    return [line_of(options, row, old, seen.get(row["name"])) for row in rows]
+
+
+def line_of(options, row, old, seen):
+    line = Line(row["name"], row["unit"])
+    line.figures["goal ms"] = pace.goal_ms(row)
+    for side in ("rust", "blood"):
+        line.figures[f"old {side.capitalize()}"] = old[side][0].get(row["name"], (None, None))[0]
+    judged = [raw for purpose in ("four", "emptied") for raw in (raw_of(options, row, purpose, at) for at in range(options.runs)) if is_whole(raw)]
+    free = [raw for raw in (raw_of(options, row, "free", at) for at in range(FREE_RUNS)) if is_whole(raw)]
+    told = [(run, one) for run, one, why in map(read_run, judged) if run or line.reasons.append(why)]
+    paired = [(run, one) for run, one in told if "length_blood" in one]
+    if paired:
+        run, worst = max(paired, key=lambda pair: pair[1]["length_blood"][2] if "goal_ms" in row else pair[1]["high"])
+        line.figures |= {"Rust ms": worst["length_rust"][0] / 1e6, "Blood ms": worst["length_blood"][0] / 1e6, "at most": worst["length_blood"][2] / 1e6, "times": 1 / worst["high"], "exact": worst["exact_rust"]}
+        for side in ("rust", "blood"):
+            line.figures[f"MiB {side.capitalize()}"] = median(run.held(side, "peak_private"))
+            line.figures[f"card {side.capitalize()}"] = median(run.held(side, "card")) or None
+    for purpose, heading in (("eight", "8 cores"), ("chip", "chip")):
+        raw = raw_of(options, row, purpose)
+        _, one, why = read_run(raw) if is_whole(raw) else (None, None, "")
+        if one and "length_blood" in one:
+            line.figures |= {f"Rust {heading}": one["length_rust"][0] / 1e6, f"Blood {heading}": one["length_blood"][0] / 1e6}
+        if why:
+            line.reasons.append(why)
+    if judged:
+        said = []
+        try:
+            code = judge([[json.loads(one) for one in raw.read_text(encoding="utf-8").splitlines()] for raw in (*judged, *free)], said.append)
+        except Failed as failed:
+            code, said = FOR_NOTHING, [str(failed)]
+        line.verdict = {COUNTS: "met", NOT_MET: "NOT met", FOR_NOTHING: "open"}[code]
+        line.reasons += [part.strip() for one in said for part in one.splitlines()]
+    else:
+        line.reasons.append("no run yet")
+    if seen:
+        apart = [(pixels, most) for _, pixels, most in seen if pixels]
+        missing = sum(pixels is None for _, pixels, _ in seen)
+        line.reasons.append(f"pictures: {len(apart)} of {len(seen)} inputs differ" + (f", in {max(apart)[0]:,} pixels at most, by {max(most for _, most in apart)} of 255 at most" if apart else "") + (f"; {missing} are missing" if missing else ""))
+    return line
+
+
+def shown(heading, value):
+    if value is None:
+        return "-"
+    if heading == "exact":
+        return f"{value:.0%}"
+    if heading.startswith(("MiB", "card")):
+        return f"{value:.0f}"
+    return f"{value:.4g}"
+
+
+def write_table(options, made):
+    """table.md for people, table.json for programs. A row that lies outside of `--rows` is not in it."""
+    text = [f"| {' | '.join(COLUMNS)} |", f"|{'---|' * len(COLUMNS)}"]
+    for line in made:
+        cells = {"row": line.row, "unit": line.unit, "verdict": line.verdict}
+        text.append(f"| {' | '.join(cells[name] if name in cells else shown(name, line.figures.get(name)) for name in COLUMNS)} |")
+    met = sum(line.verdict == "met" for line in made)
+    text += ["", f"{met} of {len(made)} are met, {sum(line.verdict == 'NOT met' for line in made)} are not, {sum(line.verdict == 'open' for line in made)} stay open.", ""]
+    for line in made:
+        text += [f"**{line.row}**", *(f"- {reason}" for reason in line.reasons), ""]
+    folder = held_at(options)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "table.md").write_text("\n".join(text), encoding="utf-8")
+    (folder / "table.json").write_text(json.dumps([asdict(line) for line in made], indent=1) + "\n", encoding="utf-8")
+    print("\n".join(text))
+    print(f"{folder / 'table.md'}")
 
 
 def main(words=None):
     parser = argparse.ArgumentParser(prog="python perf/gate.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rust")
-    parser.add_argument("--blood")
+    parser.add_argument("--blood", required=True)
     parser.add_argument("--recording", help="one of [recording.files] in operations.toml, for both or for Rust alone")
     parser.add_argument("--blood-recording", help="the same campaign in the form that our recorder writes")
     parser.add_argument("--game")
     parser.add_argument("--user")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--rows", nargs="+", help="only these; all 59 if left out")
+    parser.add_argument("--rows", nargs="+", help="only these; all 59 and what stands beside them if left out")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--starts", type=int, help="of the programs in each run; if left out, as many as the kind of run needs")
     parser.add_argument("--chip", help="part of the name of the graphics card inside the processor")
-    parser.add_argument("--free", metavar="SNAPSHOT", help="of a Boat machine with Python and Wine 9")
+    parser.add_argument("--free", metavar="SNAPSHOT", help="of a Boat machine with Python, Wine 9 and the game's folders")
+    parser.add_argument("--free-game", help="the game's folder on that machine")
+    parser.add_argument("--free-user", help="the Paradox user folder on that machine")
     parser.add_argument("--no-old", action="store_true")
     parser.add_argument("--pictures", action="store_true")
     parser.add_argument("--table", action="store_true", help="only print what the runs in --out say")
-    parser.parse_args(words)
-    missing()
+    parser.add_argument("--alone", metavar="RAW", help=argparse.SUPPRESS)
+    parser.add_argument("--emptied", action="store_true", help=argparse.SUPPRESS)
+    options = parser.parse_args(words)
+    if options.alone:
+        return alone(options)
+    lacking = [name for name in ("rust", *(() if options.table else ("recording", "game", "user")), *(("free_game", "free_user") if options.free else ())) if not getattr(options, name)]
+    if lacking:
+        parser.error(f"{', '.join('--' + name.replace('_', '-') for name in lacking)} is missing")
+    os.environ.setdefault("WGPU_BACKEND", "vulkan")
+    try:
+        rows = rows_asked(options)
+        if not options.table:
+            for planned in plan(options, rows):
+                make(options, planned)
+            if options.free:
+                free_runs(options, rows)
+            if options.pictures:
+                pictures(options, rows)
+        made = lines(options, rows)
+    except Failed as failed:
+        print(failed, file=sys.stderr)
+        return 1
+    write_table(options, made)
+    verdicts = {line.verdict for line in made}
+    return NOT_MET if "NOT met" in verdicts else FOR_NOTHING if "open" in verdicts else COUNTS
 
 
 if __name__ == "__main__":

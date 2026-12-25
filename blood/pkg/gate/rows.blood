@@ -268,7 +268,7 @@ priv fn Gate.go_home(mut gate: Gate, home: Home) {
             return
         }
         // The hours of the campaign are known only then, so the way home goes on after this.
-        gate.scenes.push(Scene { take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Quiet(3) })
+        gate.scenes.push(Scene { take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Opened })
         gate.rows.has_recording = true
         return
     }
@@ -335,7 +335,7 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
         .Opening => {
             let forget: Option<Forget> = if gate.rows.has_recording { .Some(.Recording) } else { .None }
             gate.rows.has_recording = true
-            [Scene { forget, take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Quiet(3), slot: .Once, is_anchor: true }]
+            [Scene { forget, take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Opened, slot: .Once, is_anchor: true }]
         }
         .FirstPage => {
             // At the hour where the campaign opens: its last.

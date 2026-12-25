@@ -45,6 +45,8 @@ enum Until {
     Released
     /// Nothing was left to work out, so many turns in a row.
     Quiet(u32)
+    /// The same three times, as the script settles three times, and the recording is there.
+    Opened
 }
 /// `quiet`: how many turns in a row nothing was left to work out, this one included.
 fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
@@ -62,6 +64,7 @@ fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
         .Preview(hour) => stands.exported is .Some(own) && own.asked == hour && own.shown == .Some(hour)
         .Released => stands.exported is .Some(own) && own.shown == .Some(own.asked)
         .Quiet(turns) => quiet >= turns
+        .Opened => quiet >= 3 && stands.sample.is_some()
     }
 }
 /// Whether what is waited for can't come any more: no card appears where nothing is worked on.

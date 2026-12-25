@@ -108,7 +108,7 @@ pub struct Gate {
 }
 /// Without a word to `pace.py`.
 fn Gate.new(is_paced: bool, subject: Subject) -> Gate {
-    Gate { is_paced, is_under_way: is_paced, host: Host {}, scenes: [], at: 0, part: .Place, watch: Watch {}, known: Known {}, script: Script.new(), rows: Rows.new(subject) }
+    Gate { is_paced, is_under_way: is_paced, host: Host {}, scenes: [], at: 0, part: .Common, watch: Watch {}, known: Known {}, script: Script.new(), rows: Rows.new(subject) }
 }
 /// Answers the turns of `perf/pace.py` and says hello to it. Once, before the first turn of the app and by the task that draws, whose clock it is from then on.
 ///
@@ -141,7 +141,6 @@ pub fn Gate.begin(mut gate: Gate, step: str, given: std.json.Value) needs { Timi
     gate.script.begin(move next)
     gate.scenes = []
     gate.at = 0
-    gate.part = .Place
     gate.is_under_way = true
 }
 /// What came of the step, once: nothing while it runs. Steps answer `null`, for their readings go into the report; `report` answers with all of them, in the form that `check-desktop-perf.py`,
@@ -246,7 +245,12 @@ pub fn Gate.next(mut gate: Gate, stands: Stands) -> Do needs { Timing } {
             .Pause => {
                 gate.part = .Again
                 // Whoever is timed by `pace` waits for news and tells it of that wait. The old way sleeps.
-                if gate.is_paced { return .Await { seconds: A_FRAME } }
+                if gate.is_paced {
+                    // Where nothing is worked on there is no news, only the turns that show it.
+                    let counts_turns = gate.scenes[gate.at].until is .Quiet(_) || gate.scenes[gate.at].until is .Opened
+                    if counts_turns && gate.watch.quiet > 0 { continue }
+                    return .Await { seconds: A_FRAME }
+                }
                 let left = gate.watch.rest(std.sys.Clock.now())
                 match gate.scenes[gate.at].pause {
                     .Short => return .Rest { seconds: SHORT_NS.to_f64() / 1e9 }
@@ -325,6 +329,7 @@ priv fn Gate.pass(mut gate: Gate) {
 priv fn Gate.scene_begins(mut gate: Gate) needs { std.sys.Clock } {
     gate.watch.from_ = if gate.scenes[gate.at].is_since_mark { gate.script.mark.at } else { std.sys.Clock.now() }
     gate.watch.turns = 0
+    gate.watch.quiet = 0
     gate.watch.cpu = 0
     gate.watch.first_ms = .None
 }

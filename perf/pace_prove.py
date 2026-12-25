@@ -2,6 +2,7 @@
 programs, the clocks of a real program on work whose size is known. The harness in the program does that work itself, so any
 program that holds it can be tried.
 """
+import argparse
 from collections import deque
 import contextlib
 import io
@@ -18,6 +19,8 @@ from pace_program import COUNT_STAGES, EMPTY_CACHE, SETTLED, Program, lengths, o
 
 NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES, OTHERS_WORK_ON, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE, OTHERS_MARK, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK, CARD_COMES_AFTER, CARD_IS_AWAITED = range(28)
 SAID = "f23b0fd46474a52f"
+DRAG = "map_drag_cold_p50 beside"
+"""A row with six inputs and a goal of the user's own, 4 ms: the drag right after an opening."""
 PROGRAMS = ("rust", "blood", "control")
 SIDES = (*PROGRAMS, *(side + "_added" for side in PROGRAMS))
 
@@ -172,8 +175,16 @@ def prove_judging(check):
 
 def prove_rows(check):
     """Each condition of a row fails or stays open by itself in one made-up run, and in no other."""
-    ordinary, drag, still = (row_named(name) for name in ("dashboard_page_switch_cold", "map_drag_cold_p50", "map_pan_warm_p50"))
+    ordinary, drag, still = (row_named(name) for name in ("dashboard_page_switch_cold", DRAG, "map_pan_warm_p50"))
     spain, tighter = ordinary["recordings"]
+    check("what stands beside a row: its number, inputs, percentile, goal in ms and whether it is held against the row's baseline", drag["number"] + drag["inputs"] / 10 + drag["at"] / 1e4 + drag["goal_ms"] / 1e6, 141.609504, 1e-9)
+    alone = row_named("dashboard_scroll_cold_p50 beside")
+    check("the first notch alone: its number, one input, and no goal but a tenth of Rust in the same run", float((alone["number"], alone["inputs"], goal_ms(alone), pace_judge.one_of_all(alone)) == (111, 1, None, ("", None))), 1, 0)
+    cold = row_named("map_drag_cold_p50")
+    check("the drag with nothing in memory: a tenth of Rust and of the baseline, by the median", float((cold["number"], "at" in cold, round(goal_ms(cold), 6), pace_judge.one_of_all(cold)[0]) == (41, False, 0.206, "median")), 1, 0)
+    with contextlib.suppress(Failed):
+        row_named("dashboard_seek_cold_p50 beside")
+        check("a row that nothing stands beside is refused", 0, 1, 0)
 
     def row_run(row, share_of_baseline, **changes):
         count, several = row["inputs"] * math.ceil(10 / row["inputs"]), row["inputs"] > 1 and {"answers": lambda side, pair, place: str(place % row["inputs"])}
@@ -350,7 +361,7 @@ def prove_rows(check):
     judged("one run that misses, another recording in the others", NOT_MET, [row_run(ordinary, 0.8, ratio=0.3, **times[0]), *(row_run(ordinary, 0.8, recording="fixture", **times[at]) for at in (1, 2))], "a tenth of Rust fails in 1 of 3 runs")
     drags = drags_of(row_run, drag, times)
     judged("a goal in milliseconds without a free machine", FOR_NOTHING, drags, "0 runs at different times on a free machine")
-    judged("a goal in milliseconds, 3.2 ms pass on a free machine and 0.5 on the card", COUNTS, [*drags, *free(3.2)], "map_drag_cold_p50: MET; 3 of 3 pair runs count, 3 of 3 on a free machine")
+    judged("a goal in milliseconds, 3.2 ms pass on a free machine and 0.5 on the card", COUNTS, [*drags, *free(3.2)], f"{DRAG}: MET; 3 of 3 pair runs count, 3 of 3 on a free machine")
     judged("a goal in milliseconds, 3.8 ms pass on a free machine and 0.5 on the card", NOT_MET, [*drags, *free(3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, one frame in ten of 3.8 ms", NOT_MET, [*drags, *free(3.2)[:2], tenth_slower(on_a_free_machine(3.2, at=2), 3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, the first frame of a start on a free machine takes 5 ms", NOT_MET, [*drags, *free(3.2, first_ms=5)], "5.000 ms pass on a free machine in the first turn after the start")
@@ -369,7 +380,7 @@ def prove_rows(check):
     judged("a goal in milliseconds, no picture on the free machine", FOR_NOTHING, [*drags, *free(3.2, answer=lambda place: None)], "288 of 288 rounds showed no picture")
     judged("a goal in milliseconds, one answer to every input", FOR_NOTHING, [*drags, *free(3.2, answer=lambda place: "a")], "the input does nothing")
     judged("a goal in milliseconds, a free run that was broken off", FOR_NOTHING, [*drags, *free(3.2, ended=False)], "it was broken off")
-    judged("a goal in milliseconds, a stand-in on the free machine", FOR_NOTHING, [*drags, *free(3.2, operation=2011)], "operation 2011, the row's is 41")
+    judged("a goal in milliseconds, a stand-in on the free machine", FOR_NOTHING, [*drags, *free(3.2, operation=2011)], "operation 2011, the row's is 141")
     judged("a goal in milliseconds, another recording on the free machine", FOR_NOTHING, [*drags, *free(3.2, recordings={"blood": "fixture"})], "another recording")
     judged("a goal in milliseconds, another program on the free machine", FOR_NOTHING, [*drags, *free(3.2, program="c")], "not of the same programs")
     judged("a goal in milliseconds, another hour once on the free machine", NOT_MET, [*drags, *free(3.2, behind=24)], "another hour")
@@ -445,7 +456,7 @@ def prove_commands(check):
     pace.now = lambda: f"2026-01-01 10:{next(clock):05}"
     pace.threads_a_core = lambda: 2
     pace.machine_ticks = lambda: (next(ticks),) * 2
-    spain = next(iter(row_named("map_drag_cold_p50")["recordings"]))
+    spain = next(iter(row_named(DRAG)["recordings"]))
     pace.digest_of = lambda path: spain
 
     def made_up_program(*words):
@@ -464,7 +475,7 @@ def prove_commands(check):
         def program(*words):
             return f'{made_up_program(*words)} "{recording.as_posix()}"'
 
-        def paired(out, rust, blood, *more, row="map_drag_cold_p50"):
+        def paired(out, rust, blood, *more, row=DRAG):
             return call("run", "--row", row, "--rust", rust, "--blood", blood, "--starts", 5, "--pairs", 4, "--out", Path(folder) / out, *more)
 
         def kept(name):
@@ -496,7 +507,7 @@ def prove_commands(check):
         warm = paired("warm", program(50, "late"), program(4), row="dashboard_page_switch_warm")
         check("a made-up run of a warm row: rounds of the first turn, the one that warms up among them", len(Run(kept("warm")).starts[0]["first"]["blood"]["rounds"]), 6, 0)
         check("a made-up run of a warm row: how the answers come out where Rust is late in the first turn", sum(Run(kept("warm")).answers()[:3]) + warm[2]["counts"], 1, 0)
-        for first, more in (("three", ("--row", "map_drag_cold_p50")), ("two", ("--operation", 3))):
+        for first, more in (("three", ("--row", DRAG)), ("two", ("--operation", 3))):
             code, told, _ = call("chain", *more, "--program", blood, "--wall", "--starts", 1, "--pairs", 4, "--out", Path(folder) / "other")
             check(f"a chain whose rounds have two stages or three, {first} at first: how it ends", code, 0, 0)
             check(f"a chain whose rounds have two stages or three, {first} at first: rounds with a third", float(any(f"in {some} rounds" in told for some in ("8 of 20", "12 of 20", "12 of 24"))), 1, 0)
@@ -508,7 +519,7 @@ def prove_commands(check):
         names = ["first", "emptied", "last"]
 
         def alone(name, command, *more):
-            call("chain", "--row", "map_drag_cold_p50", "--program", command, "--wall", "--starts", 3, "--pairs", 8, "--out", Path(folder) / name, *more)
+            call("chain", "--row", DRAG, "--program", command, "--wall", "--starts", 3, "--pairs", 8, "--out", Path(folder) / name, *more)
             return name
 
         def judged(what, wanted, *free):
@@ -563,7 +574,7 @@ def prove_turns(check, paired, kept, program, folder, call):
     for how, what, holds in ((("card=2.2",), "the card takes 2.2 behind the clock", None), (("card=2.2", "awaited"), "that is the card's time", True)):
         _, _, held = of_a_run(seek, program(70), program(4, "held=2.2", *how))
         check(f"a seek of 4 ms with a wait 2.2 longer than what helpers did, and {what}: whether 8.4 ms or 6.2 are held against 7", float(held["a tenth of the baseline"][0] is holds), 1, 0)
-    for row, blood, more in (("recording_first_open", program(14, "same"), 100), ("map_drag_cold_p50", program(0.2), 0.4), ("map_drag_cold_p50", program(20), 2.2)):
+    for row, blood, more in (("recording_first_open", program(14, "same"), 100), (DRAG, program(0.2), 0.4), (DRAG, program(20), 2.2)):
         paired("added", program(50, "same"), blood, "--pairs", 1, row=row)
         check(f"{row}: work added to Blood, ms", median([line["added_ns"]["blood"] for line in kept("added") if "added_ns" in line]) / 1e6, more, 0.02 * more)
 
@@ -578,10 +589,10 @@ def prove_turns(check, paired, kept, program, folder, call):
 
     prove_medians(check, paired, kept, program, judged)
     few = ("--starts", 5, "--pairs", 1, "--count", 20)
-    said = judged("six jumps of 1.5 ms", COUNTS, "map_drag_cold_p50", program(6), program(1.5))
+    said = judged("six jumps of 1.5 ms", COUNTS, DRAG, program(6), program(1.5))
     check("six jumps of 1.5 ms, a goal at the 95th percentile: that the verdict says nothing of a median", float(BY_THE_MEDIAN not in said), 1, 0)
     judged("six jumps of 1.5 ms once more, with a round to warm up", COUNTS, "map_drag_warm_p50", program(6), program(1.5))
-    judged("six jumps of 1.5 ms, the last of 60", NOT_MET, "map_drag_cold_p50", program(6), program(1.5, "inputs=6,5,40"))
+    judged("six jumps of 1.5 ms, the last of 60", NOT_MET, DRAG, program(6), program(1.5, "inputs=6,5,40"))
     judged("openings of 40 ms", COUNTS, "recording_first_open", program(850, "same"), program(40, "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     said = judged("openings of 40 ms, the first of each start 4 s", NOT_MET, "recording_first_open", program(850, "same"), program(40, "slow", "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     check("openings of 40 ms, the first of each start 4 s: that both name the first round", float("the goal in the first round after the start fails in 3 of 3 runs" in said and "pass on a free machine in the first round after the start" in said), 1, 0)
@@ -610,6 +621,34 @@ def prove_medians(check, paired, kept, program, judged):
     check("eight inputs, four at 1 ms and four at 20, a tenth of it on the card: the fourth of them counts as in measure.rs, ms", told["length_blood"][0] / 1e6, 1.1, 0.01)
     told = paired("jumps", program(5, "jumps=0.25,10"), program(1), "--pairs", 0, row="dashboard_play_frame_p50")[2]
     check("frames of which Rust draws a quarter in ten times the time, each time others, and Blood each in a fifth of the usual: the ratio", told["ratio"], 0.2, 0.004)
+
+
+def prove_gate(check):
+    """The table of gate.py over made-up runs: what it plans, what it finds there already and what it says of a row."""
+    import gate
+    row = row_named("dashboard_page_switch_cold")
+    with tempfile.TemporaryDirectory() as folder:
+        for name in ("rust.exe", "blood.exe"):
+            (Path(folder) / name).write_bytes(name.encode())
+        options = argparse.Namespace(rust=f"{folder}/rust.exe", blood=f"{folder}/blood.exe", recording="r.battleplan", blood_recording=None, game="g", user="u", out=folder, rows=None, runs=3, starts=None, chip=None, no_old=True, table=True)
+        rows = gate.rows_asked(options)
+        check("lines of the table: the rows, and what stands beside nine of them", len(rows), 59 + 9, 0)
+        check("runs that a whole pass makes: three on four cores and one on eight for each", len(gate.plan(options, rows)), 4 * len(rows), 0)
+        check("the runs of one row lie apart: how many of others lie between its first two", [one.row for one in gate.plan(options, rows)].index(rows[0]["name"], 1) - 1, len(rows) - 1, 0)
+        nothing = gate.lines(options, [row])[0]
+        check("a row without a run: that it is open and has no figures but its goal", float(nothing.verdict == "open" and [name for name, value in nothing.figures.items() if value is not None] == ["goal ms"]), 1, 0)
+        for at, purpose in enumerate(("four", "four", "emptied", "eight")):
+            lines = made_up(row=row["name"], operation=row["number"], recording=next(iter(row["recordings"])), clock="chain", rust_ms=row["baseline_ms"] * 0.8, past=0.9, emptied=purpose == "emptied", cores=8 if purpose == "eight" else CORES,
+                            began=f"2026-01-01 1{at}:00:00", ended=None if purpose == "eight" else f"2026-01-01 1{at}:10:00", programs={"blood": "b"})
+            raw = gate.raw_of(options, row, purpose, at % 2 if purpose == "four" else 0)
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            raw.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        check("a pass that goes on: runs of the row that are left, the one that was broken off", float([one.purpose for one in gate.plan(options, [row])] == ["eight"]), 1, 0)
+        line = gate.lines(options, [row])[0]
+        check("a row with three right runs: that it is met", float(line.verdict == "met"), 1, 0)
+        check("a row with three right runs: how many times as fast at least", line.figures["times"], 12.45, 0.1)
+        check("a row with three right runs: Blood's length, ms", line.figures["Blood ms"], 0.08 * 0.8 * row["baseline_ms"], 0.02)
+        check("a row with three right runs: that eight cores and the old way are not told", float(line.figures.get("Blood 8 cores") is None and line.figures["old Rust"] is None), 1, 0)
 
 
 def prove_clocks(check, program, with_card):
@@ -769,6 +808,7 @@ def prove(command, with_card):
 
     prove_judging(check)
     prove_commands(check)
+    prove_gate(check)
     if command:
         program = Program(command, 2 * CORES).ready()
         try:
