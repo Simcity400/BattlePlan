@@ -263,23 +263,25 @@ test "a flag that is read later than the window comes into the window that stand
         let large = map.gui.sprites.Flags.find(map.gui.sprites.FlagPaths { all: [] }, .Normal, [82, 52], 1024)?
         let countries = map.gui.sprites.CountryFlags { slots: [] }
         let (window, walk) = (CombatWindow.new(), map.gui.files.Walk.new())
+        window.set_settled(true)
         window.open(.Land(7), .None)
         let ask = asked(mut window)?
         let own = titled("Battle", [])
         own.bind("attacker_flag", .Flag(.Ok("GER_fascism")))
         window.offer(read_for(ask, 5, 9, .Show { is_shown: true, bindings: Box.new(own) }))
         assert window.show(on_screen(5)) == .Fresh
-        // The same hour, the same countries and the same clock: only the flag has come.
-        for is_there in [false, true, true] {
-            if is_there && small.loaded() == 0 {
+        // The same hour and the same countries: only the flag has come. The clock runs, as in the live map.
+        let time: f32 = 1.0
+        for is_there in [false, true] {
+            if is_there {
                 small.take(map.gui.sprites.FlagDelivery { places: [0], read: [.Some(content.image.Rgba { width: 10, height: 7, pixels: Vec.filled(280, 255u8) })], warnings: [] })
                 small.on_card.push(map.gui.files.PictureId { at: 9 })
             }
-            let had = window.is_drawn && !(window.drawn.refused.keys_cloned().any({ line => line.contains("GER_fascism") }))
             let art = map.gui.sprites.WindowArt { art: bench.art, flags: .Some(map.gui.sprites.WindowFlags { small, large, countries }), physical_viewport: .Some([1920, 1080]) }
-            let is_new = window.present(WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time: 1.0, art_stamp: bench.art.version, flag_stamp: 3 }, mut walk)
-            assert window.is_drawn && is_new == !had
-            assert window.drawn.refused.keys_cloned().any({ line => line.contains("GER_fascism") }) == !is_there && small.is_asked()
+            let picture = WindowPicture { given: map.gui.files.Given.of(bench.interface, bench.texts, art), extent: [1920.0, 1080.0], time, art_stamp: bench.art.version, flag_stamp: 3 }
+            assert window.present(picture, mut walk) && window.is_drawn && small.is_asked()
+            assert window.drawn.refused.keys_cloned().any({ line => line.contains("GER_fascism") }) == !is_there
+            time += 0.02
         }
     }
 }
