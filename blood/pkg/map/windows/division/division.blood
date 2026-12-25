@@ -109,21 +109,28 @@ priv fn no_layout() -> record.tables.base.TemplateLayout {
     record.tables.base.TemplateLayout { regiments: grid.clone(), support: grid.clone(), regimental_support: grid }
 }
 
-/// Writes everything. Answers what would open a closed row of battalions, if that was asked for.
+/// Writes everything, and before that works out what the user may change, if the hour and the files tell. Answers what would open a closed row of
+/// battalions, if that was asked for.
 priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
+    if has_definitions() && around.gap is .None && around.template.layout is .Ok(recorded) {
+        let editing = Editing.of(given, around, recorded, designer, edit, view_)
+        return write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
+    }
+    write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .None, raised_by)
+}
+/// `editing`: none for a template that can't be changed.
+priv fn write_with<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, editing: Option<view Editing>, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
     let texts: view content.texts.localisation.Localisation = given.given.texts
     let is_hq = around.template.is_hq()
     let holder = if is_hq { "hq_view" } else { "non_hq_view" }
     let has_layout = around.template.layout is .Ok(_)
     let recorded: record.tables.base.TemplateLayout = if around.template.layout is .Ok(own) { own.clone() } else { no_layout() }
-    let is_open = has_definitions()
-    let made: Vec<Editing> = if is_open && has_layout && around.gap is .None { [Editing.of(given, around, recorded, designer, edit, view_)] } else { [] }
-    let layout = if made.is_empty() { edit.plain_layout(recorded) } else { made[0].layout(edit) }
+    let layout = if editing is .Some(own) { own.layout(edit) } else { edit.plain_layout(recorded) }
     let seen: Option<view record.tables.base.TemplateLayout> = if has_layout { .Some(layout) } else { .None }
-    let refused = refusal_of(given, around, is_open)
-    let worked = work_out(given, around, shown, edit, made.get_view(0), mut designer, recorded, seen, refused)
-    let gear = Gear.of(given, around, edit, made.get_view(0), designer, seen)
-    let is_picking = edit.open is .Some(_) && refused is .None && !made.is_empty()
+    let refused = refusal_of(given, around, has_definitions())
+    let worked = work_out(given, around, shown, edit, editing, mut designer, recorded, seen, refused)
+    let gear = Gear.of(given, around, edit, editing, designer, seen)
+    let is_picking = edit.open is .Some(_) && refused is .None && editing is .Some(_)
     let name: Result<str, str> = if view_.design_name is .Some(own) { .Ok(own.clone()) } else { around.template.name.clone() }
     let title = shown_name(name, texts)
 
@@ -144,18 +151,19 @@ priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.window
     form.lay(given.given)
 
     write_model(mut form, given, around, edit, seen, mut portraits)
-    for cost in [worked.save, worked.command_power] { if cost is .Err(why) { form.warn("save_button: $why") } }
+    if worked.save is .Err(why) { form.warn("save_button: $why") }
+    if worked.command_power is .Err(why) { form.warn("save_button: $why") }
     if given.content.sheets is .Err(why) { form.warn(no_sheets(why)) }
     let asked: Option<Result<Vec<str>, str>> = .None
-    if refused is .None && made.get_view(0) is .Some(editing) && has_closed_row(editing, layout) {
+    if refused is .None && editing is .Some(own) && has_closed_row(own, layout) {
         asked = if around.raised.is_empty() { .Some(match row_modifier(given.hour.frame) { .Ok(modifier) => raised_by(around.template.locals_of, modifier), .Err(why) => .Err(why) }) } else { .Some(around.raised[0].clone()) }
     }
     let part = if is_hq { "subunits_hq" } else { "subunits" }
     let gap: Option<str> = if has_layout { names_gap(given.hour.frame) } else if around.template.layout is .Err(why) { .Some(why.clone()) } else { .None }
     let current: str = if view_.sub_view is .Some(own) { own.clone() } else { edit.text() }
     if gap is .Some(why) { form.say(part, "Composition", .Err(why.clone())) } else {
-        let sources: Result<Vec<str>, str> = asked ?? .Ok([])
-        write_squares(mut form, Squares { given, edit, editing: if refused is .None { made.get_view(0) } else { .None }, layout, tag: around.tag, current, sources }, is_hq)
+        let sources: Result<Vec<str>, str> = if asked is .Some(own) { own.clone() } else { .Ok([]) }
+        write_squares(mut form, Squares { given, edit, editing: if refused is .None && editing is .Some(own) { .Some(own) } else { .None }, layout, tag: around.tag, current, sources }, is_hq)
     }
     if refused is .Some(why) && edit.open is .None { form.say(part, "Editing", .Err(why.clone())) }
     write_panels(mut form, given, worked.stats, needs_of(around, given.hour, designer, seen), around.tag)
@@ -167,11 +175,11 @@ priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.window
     gear.show(mut form, given, around, edit, source, around.tag, holder)
     let back = edit.closed().text()
     let leads_back = menus.show(mut form, given, mut portraits, edit, holder, view_.is_draft)
-    let escape: Option<map.windows.host.Act> = if leads_back is .Some(text) { .Some(.Show(text)) } else if buttons.is_choosing { .Some(.Show(back.clone())) } else { .None }
+    let escape: Option<map.windows.host.Act> = if leads_back is .Some(text) { .Some(.Show(text.clone())) } else if buttons.is_choosing { .Some(.Show(back.clone())) } else { .None }
     form.tell(map.windows.host.Told { title: .Some(title), back: escape, is_edited, lacks_design_button: buttons.lacks_button(form) })
-    if is_picking && made.get_view(0) is .Some(editing) {
-        let now = Standing { figures: worked.figures.clone(), totals: editing.totals(layout), cost: editing.cost(layout) }
-        write_choice(mut form, edit, editing, mut designer, layout, now, around.tag, back)
+    if is_picking && editing is .Some(own) {
+        let now = Standing { figures: worked.figures.clone(), totals: own.totals(layout), cost: own.cost(layout) }
+        write_choice(mut form, edit, own, mut designer, layout, now, around.tag, back)
     }
     asked
 }
