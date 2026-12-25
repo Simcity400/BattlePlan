@@ -42,6 +42,18 @@ test "join_in handles Windows plain, long-form, UNC, trailing separator and slas
     assert join_in(.Windows, "\\\\?\\C:\\Mod", "Été/file.txt") == "\\\\?\\C:\\Mod\\Été\\file.txt"
 }
 
+test "join_in resolves dot and parent segments lexically inside Windows long forms without escaping root" {
+    assert join_in(.Windows, "\\\\?\\C:\\work\\sub", "../a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "../../../a.txt") == "\\\\?\\C:\\a.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "..") == "\\\\?\\C:\\"
+    assert join_in(.Windows, "\\\\?\\C:\\work", ".") == "\\\\?\\C:\\work"
+    assert join_in(.Windows, "\\\\?\\C:\\work", "./a/./b/../c.txt") == "\\\\?\\C:\\work\\a\\c.txt"
+    assert join_in(.Windows, "\\\\?\\C:\\work\\.\\sub\\..", "a.txt") == "\\\\?\\C:\\work\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "../../a.txt") == "\\\\?\\UNC\\server\\share\\a.txt"
+    assert join_in(.Windows, "\\\\?\\UNC\\server\\share\\sub", "..") == "\\\\?\\UNC\\server\\share\\"
+    assert join_in(.Windows, "\\\\.\\C:\\work\\sub", "../a.txt") == "\\\\.\\C:\\work\\a.txt"
+}
+
 test "join opens files in plain, trailing-separator, long-form and over-260 folders on the host OS" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-join")?
@@ -72,7 +84,8 @@ test "join opens files in plain, trailing-separator, long-form and over-260 fold
             let v2 = join(verbatim, "sub/v2.txt")
             let v3 = join("$verbatim\\", "sub/v3.txt")
             let v4 = join("$verbatim/", "sub/v4.txt")
-            for p in [v1, v2, v3, v4] {
+            let v5 = join(verbatim, "./sub/../v5.txt")
+            for p in [v1, v2, v3, v4, v5] {
                 std.sys.Fs.write(p, b"verbatim")?
                 assert std.sys.Fs.read(p)? == b"verbatim"
                 assert why_unreadable(p).is_none()

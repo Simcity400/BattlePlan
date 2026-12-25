@@ -11,13 +11,15 @@ pub fn join(folder: str, name: str) -> str { join_in(std.path.host_flavor(), fol
 /// Joins `folder` and `name` under `flavor`.
 ///
 /// On POSIX this matches `std.path.join_in(.Posix, folder, name)`. On Windows it joins with `\`,
-/// turns `/` in `name` into `\` (collapsing repeated separators), and cleans any `/` or repeated `\`
-/// inside a verbatim `\\?\` or `\\.\` prefix so Win32 never rejects the result with error 123.
+/// turns `/` in `name` into `\` (collapsing repeated separators), and inside a verbatim `\\?\` or
+/// `\\.\` long form cleans `/` or repeated `\` and resolves `.` and `..` lexically without crossing
+/// the root so Win32 never rejects the result with error 123.
 pub fn join_in(flavor: std.path.PathFlavor, folder: str, name: str) -> str {
     if flavor is .Posix { return std.path.join_in(.Posix, folder, name) }
     let base = if is_verbatim_win(folder) { clean_verbatim_win(folder) } else { folder.clone() }
     let child = clean_win_child(name)
-    std.path.join_in(.Windows, base, child)
+    let joined = std.path.join_in(.Windows, base, child)
+    if is_verbatim_win(joined) { resolve_verbatim_win(joined) } else { joined }
 }
 
 priv fn is_verbatim_win(path: str) -> bool { path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") }
@@ -70,6 +72,50 @@ priv fn clean_win_child(name: str) -> str {
         push_win_clean(mut out, name[at..])
     } else {
         push_win_clean(mut out, name[..])
+    }
+    out
+}
+
+priv fn verbatim_root_end(path: str) -> u64 {
+    let bytes: [u8] = path
+    if bytes.len() >= 8 && std.text.eq_ignore_ascii_case(path[4..8], "UNC\\") {
+        let at: u64 = 8
+        while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+        if at >= bytes.len() { return bytes.len() }
+        at += 1
+        while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+        return at
+    }
+    let at: u64 = 4
+    while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+    at
+}
+
+priv fn resolve_verbatim_win(path: str) -> str {
+    let root_end = verbatim_root_end(path)
+    let bytes: [u8] = path
+    let parts: Vec<str> = []
+    let i = root_end
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == '\\' || bytes[i] == '/') { i += 1 }
+        if i >= bytes.len() { break }
+        let start = i
+        while i < bytes.len() && bytes[i] != '\\' && bytes[i] != '/' { i += 1 }
+        let seg: view str = path[start..i]
+        if seg == "." {
+            continue
+        } else if seg == ".." {
+            if !parts.is_empty() { let _ = try parts.pop() }
+        } else {
+            parts.push(seg.to_owned())
+        }
+    }
+    let out = std.text.with_capacity(path.len() + 1)
+    out.push(path[..root_end])
+    out.push("\\")
+    for idx in 0..parts.len() {
+        if idx > 0 { out.push("\\") }
+        out.push(parts[idx])
     }
     out
 }
