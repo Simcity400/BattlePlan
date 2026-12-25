@@ -173,7 +173,7 @@ def time_cmd(args):
         else:
             steps.append(f"mkdir -p cache-rust-{name}/own")
         caches.append(f"cache-ours-{name}")
-        steps.append(f"./{program.name} listed --recording {rec} --game {game} --user {user} --cache cache-ours-{name} --out /dev/null")
+        steps.append(f"./{program.name} listed --recording {rec} --game {game} --user {user} --cache cache-ours-{name} --out warm-{name}.json")
         for r in range(rounds):
             steps.append(
                 f'wine {PROGRAMS}/navy-shipped.exe setups recorded --part 9999/10000 --game {game} --user {user} --cache cache-rust-{name} --own cache-rust-{name}/own --recording {rec} --out rust.{name}.{r}.jsonl 2> rust.{name}.{r}.err'
