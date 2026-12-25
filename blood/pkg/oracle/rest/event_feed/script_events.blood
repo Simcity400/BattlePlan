@@ -33,12 +33,14 @@ fn compare_scripts(captured: oracle.Captured, document: content.save.countries.S
         .Err(reason) => report.incomplete(WINDOWS, "saved pending_events unreadable: $reason")
     }
     let countries = captured.countries()?
-    // The key is the country.
-    let lives: Vec<record.tables.domains.politics.CountryExperienceGainRow> = captured.frame.complete()?
+    let gains: Vec<record.tables.domains.politics.CountryExperienceGainRow> = captured.frame.complete()?
+    // The key is the country and its life, so the last life of a country counts.
+    let lives: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for row in gains { lives.insert(row.country, row.instance) }
     let owners: Vec<Owner> = Vec.with_capacity(countries.rows.len())
     for row in countries.rows {
         let known: Option<record.tables.domains.events.EventFeedCountry> = .None
-        if oracle.found(lives.len(), { at => lives[at].country.to_u64() }, row.id.to_u64()) is .Some(at) { known = .Some(record.tables.domains.events.EventFeedCountry { reference: row.id, id: row.id, instance: lives[at].instance }) }
+        if lives.get_cloned(row.id) is .Some(life) { known = .Some(record.tables.domains.events.EventFeedCountry { reference: row.id, id: row.id, instance: life }) }
         owners.push(Owner { tag: row.tag.clone(), country: known })
     }
     compare_pending(saved, countries, state, mut report)
