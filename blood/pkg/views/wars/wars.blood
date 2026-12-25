@@ -1,0 +1,371 @@
+/// Wars and factions: casualties, who did how much in which war, factions with their goals, pools and rules, occupied states, and the board on
+/// which all countries stand side by side.
+namespace views.wars
+
+/// In the order of the Rust app's list.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum WarsView {
+    OccupationLines, OccupationMix, OccupiedStates, PooledManpower, PooledResources, FactionGoals, StrengthLines, CasualtyButterfly, CasualtyRace, CasualtyMatrix
+    CasualtyOpponents, Scoreboard, OccupationRace, StrengthRace, ReserveBreakdown, ReserveHolders, PooledResearch, PooledDoctrine, FactionUpgrades, Factions
+    ContributionMeasure, WarsGantt, WarsCountries, TerritoryTransfers, ContributionSides, BreakdownParts, BreakdownRing, BreakdownMosaic
+}
+pub const WARS_VIEWS: [WarsView; 28] = [
+    WarsView.OccupationLines, WarsView.OccupationMix, WarsView.OccupiedStates, WarsView.PooledManpower, WarsView.PooledResources, WarsView.FactionGoals, WarsView.StrengthLines
+    WarsView.CasualtyButterfly, WarsView.CasualtyRace, WarsView.CasualtyMatrix, WarsView.CasualtyOpponents, WarsView.Scoreboard, WarsView.OccupationRace, WarsView.StrengthRace
+    WarsView.ReserveBreakdown, WarsView.ReserveHolders, WarsView.PooledResearch, WarsView.PooledDoctrine, WarsView.FactionUpgrades, WarsView.Factions, WarsView.ContributionMeasure
+    WarsView.WarsGantt, WarsView.WarsCountries, WarsView.TerritoryTransfers, WarsView.ContributionSides, WarsView.BreakdownParts, WarsView.BreakdownRing, WarsView.BreakdownMosaic
+]
+
+// The names of options that are the wars' own. A choice that is compared with has a name as well.
+/// Which average of occupied states is shown, by which of them both are put in order, and how exactly charts write them.
+const RANK_BOTH_BY: str = "rank"
+const DIGITS: str = "digits"
+const RESISTANCE: str = "resistance"
+const COMPLIANCE: str = "compliance"
+const BOTH: str = "both"
+/// Whether chosen countries occupy the states or are occupied.
+const ROLE: str = "role"
+const OCCUPIED: str = "occupied"
+const FACTION: str = "faction"
+const FACTIONS: str = "factions"
+const GOAL_STATUS: str = "status"
+const EVERY_GOAL: str = "all"
+const GOALS_IN_PROGRESS: str = "in-progress"
+const GOALS_COMPLETED: str = "completed"
+const FACTORY_COUNT: str = "count"
+const TERRITORY_MEASURE: str = "territoryMeasure"
+const TERRITORY_RULE: str = "rule"
+const FACTORIES: str = "factories"
+const TERRITORY: str = "territory"
+const INCLUDE_UNKNOWN: str = "includeUnknown"
+const WAR: str = "war"
+const SPLIT_BY: str = "splitBy"
+const BY_ENEMY: str = "enemy"
+const DEALT: str = "dealt"
+const RANK_BY: str = "rankBy"
+/// Whether factions that are dissolved and members that left are shown.
+const ENDED: str = "ended"
+const BY_NAME: str = "name"
+const BY_SIDE: str = "side"
+const CASUALTIES: str = "Casualties"
+
+priv fn toggled(name: str, label: str, default: bool) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default } } }
+priv fn chosen_from(name: str, label: str, choices: [(str, str)], default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: owned_choices(choices), default: default.clone() } } }
+/// The first is chosen at first.
+priv fn measured_by(choices: [(str, str)]) -> views.shared.Offer { views.shared.Offer { name: views.shared.MEASURE.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: owned_choices(choices), default: choices[0].0.clone() } } }
+priv fn owned_choices(choices: [(str, str)]) -> Vec<(str, str)> { [(own.0.clone(), own.1.clone()) for own in choices] }
+priv fn asks_country(words: str) -> Option<views.shared.Prompt> { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }) }
+
+priv fn occupation_measure_option() -> views.shared.Offer { measured_by([(RESISTANCE, "Resistance"), (COMPLIANCE, "Compliance"), (BOTH, "Both")]) }
+priv fn rank_both_option() -> views.shared.Offer { chosen_from(RANK_BOTH_BY, "Rank Both Measures By", [(RESISTANCE, "Resistance"), (COMPLIANCE, "Compliance")], RESISTANCE) }
+priv fn digits_option() -> views.shared.Offer { views.shared.Offer { name: DIGITS.clone(), label: "Decimals In Chart Labels", kind: .Count { min: 0, max: value.format.MAX_DISPLAY_DECIMALS.to_u32(), default: .Some(1) } } }
+/// What both charts of occupation offer behind the choice of countries.
+priv fn occupation_chart_options(move first: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
+    let all = move first
+    for own in move [occupation_measure_option(), rank_both_option(), digits_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()] { all.push(own) }
+    for own in move views.shared.plain_axis_options() { all.push(own) }
+    for own in move [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { all.push(own) }
+    all
+}
+/// The faction that a view of one shows. Without a choice it is that of the country in the header.
+fn faction_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .Factions, key: "faction", label: "faction-name", art: .Some("faction-flag"), choose: "Choose A Faction", find: "Find A Faction", unset: .Follow(views.shared.LeadRule { pick: leading_faction }) }
+    views.shared.Offer { name: FACTION.clone(), label: "Faction", kind: .Row(Box.new(choices)) }
+}
+priv fn factions_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .FactionNames, key: "faction", label: "name", choose: "Choose Factions", find: "Find A Faction", unset: .Every }
+    views.shared.Offer { name: FACTIONS.clone(), label: "Factions", kind: .Rows(Box.new(choices)) }
+}
+/// Which factions, and what of them is summed.
+priv fn strength_options(move last: Vec<views.shared.Offer>) -> Vec<views.shared.Offer> {
+    let offers = [
+        factions_option(), measured_by([(FACTORIES, "Factories"), (TERRITORY, "Territory")])
+        chosen_from(FACTORY_COUNT, "Factory Count", [("free", "Available"), ("built", "Built")], "free").shown(views.shared.equal(views.shared.MEASURE, FACTORIES))
+        chosen_from(TERRITORY_MEASURE, "Territory Measure", [("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")], "states").shown(views.shared.equal(views.shared.MEASURE, TERRITORY))
+        chosen_from(TERRITORY_RULE, "Territory Rule", [("controlled", "Controlled"), ("owned", "Owned")], "controlled").shown(views.shared.equal(views.shared.MEASURE, TERRITORY))
+    ]
+    for own in move last { offers.push(own) }
+    offers
+}
+priv fn unknown_option() -> views.shared.Offer { toggled(INCLUDE_UNKNOWN, "Include Unknown Attackers", false) }
+/// The war that a view of one shows. It says itself which there are.
+priv fn war_option() -> views.shared.Offer {
+    let choices = views.shared.Choices { dataset: .WarLabels, key: "war", label: "label", choose: "Wars", find: "Find A War", unset: .Choose }
+    views.shared.Offer { name: WAR.clone(), label: "War", kind: .Row(Box.new(choices)) }
+}
+priv fn colour_option() -> views.shared.Offer { chosen_from(views.shared.COLOUR, "Colour", [(WAR, "By War"), (BY_SIDE, "By Side")], BY_SIDE) }
+/// Only sides have colours that a legend explains.
+priv fn side_legend_option() -> views.shared.Offer { views.shared.legend_option().shown(views.shared.equal(views.shared.COLOUR, BY_SIDE)) }
+
+priv fn casualties_sheet(view: str, label: str, move offers: Vec<views.shared.Offer>) -> views.shared.Sheet { views.shared.Sheet { kind: "casualties", view: view.clone(), title: "War Casualties", label: label.clone(), family: .Bars, offers } }
+priv fn pools_sheet(view: str, label: str) -> views.shared.Sheet {
+    views.shared.Sheet { kind: "faction-pooled-strength", view: view.clone(), title: "Faction Pooled Strength", label: label.clone(), family: .Bars, offers: [views.shared.country_option(), faction_option()], prompt: asks_country("Choose a country to see its faction's pools") }
+}
+priv const BREAKDOWN: str = "casualties-breakdown"
+priv fn breakdown_sheet(view: str, label: str, move last: Vec<views.shared.Offer>) -> views.shared.Sheet {
+    let offers = [views.shared.country_option(), measured_by([("taken", "Casualties Taken"), (DEALT, "Casualties Dealt")]), chosen_from(SPLIT_BY, "Split By", [(WAR, "War"), (BY_ENEMY, "Enemy")], WAR)]
+    for own in move last { offers.push(own) }
+    views.shared.Sheet { kind: BREAKDOWN.clone(), view: view.clone(), title: BREAKDOWN_TITLE.clone(), label: label.clone(), family: .Breakdown, offers, prompt: asks_country(CHOOSE_TAKER) }
+}
+/// Asked once, when the list of all views is made.
+pub fn WarsView.sheet(view: WarsView) -> views.shared.Sheet {
+    match view {
+        .OccupationLines => views.shared.Sheet { kind: "occupation-trend", view: "lines", title: "Occupation Trend", label: "Lines", family: .Chart, offers: occupation_chart_options([views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()]) }
+        .OccupationMix => views.shared.Sheet { kind: "occupation-trend", view: "mix", title: "Occupation Trend", label: "Mix", family: .Chart, offers: occupation_chart_options([views.shared.country_option()]), prompt: asks_country("Choose a country to see its occupation trend") }
+        .OccupationRace => views.shared.Sheet {
+            kind: "occupation-trend", view: "race", title: "Occupation Trend", label: "Race", family: .Bars
+            offers: [
+                views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), occupation_measure_option(), rank_both_option(), digits_option()
+                views.shared.legend_option().shown(views.shared.equal(views.shared.MEASURE, BOTH)), views.shared.hidden_option()
+            ]
+        }
+        .OccupiedStates => views.shared.Sheet {
+            kind: "occupied-states", view: "default", title: "Occupied States", label: "Table", family: .Table
+            offers: [views.shared.one_country_option(), views.shared.single_option(), views.shared.multiple_option(), chosen_from(ROLE, "Filter By", [("occupier", "Occupier"), (OCCUPIED, "Occupied Country")], "occupier")]
+        }
+        .ReserveBreakdown => {
+            let offers = [views.shared.country_option()]
+            for own in move views.shared.plain_axis_options() { offers.push(own) }
+            offers.push(views.shared.legend_option())
+            offers.push(views.shared.hidden_option())
+            views.shared.Sheet { kind: "occupation-reserve-manpower", view: "breakdown", title: "Occupation Reserve Manpower", label: "Holder Breakdown", family: .Chart, offers, prompt: asks_country("Choose a country to see its occupation reserve manpower") }
+        }
+        .ReserveHolders => views.shared.Sheet {
+            kind: "occupation-reserve-manpower", view: "main", title: "Occupation Reserve Manpower", label: "Holders", family: .Bars
+            offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.legend_option(), views.shared.hidden_option()]
+        }
+        .PooledManpower => pools_sheet("manpower", "Manpower")
+        .PooledResources => pools_sheet("resources", "Resources")
+        .PooledResearch => pools_sheet("research", "Research")
+        .PooledDoctrine => pools_sheet("doctrine", "Doctrine")
+        .FactionGoals => views.shared.Sheet {
+            kind: "faction-goals", view: "default", title: "Faction Goals", label: "Table", family: .Table, prompt: asks_country("Choose a country to see its faction's goals")
+            offers: [views.shared.country_option(), faction_option(), chosen_from(GOAL_STATUS, "Status", [(EVERY_GOAL, "All"), (GOALS_IN_PROGRESS, "In Progress"), (GOALS_COMPLETED, "Completed")], EVERY_GOAL)]
+        }
+        .FactionUpgrades => views.shared.Sheet { kind: "faction-upgrades", view: "default", title: "Faction Upgrades & Rules", label: "Cards", family: .Card, offers: [views.shared.country_option(), faction_option()], prompt: asks_country("Choose a country to see its faction's rules") }
+        .StrengthLines => views.shared.Sheet { kind: "faction-strength", view: "lines", title: "Faction Strength", label: "Lines", family: .Chart, offers: strength_options([views.shared.legend_option(), views.shared.hidden_option()]) }
+        .StrengthRace => views.shared.Sheet { kind: "faction-strength", view: "race", title: "Faction Strength", label: "Race", family: .Bars, offers: strength_options([views.shared.hidden_option()]) }
+        .Factions => views.shared.Sheet {
+            kind: "factions", view: "default", title: "Factions", label: "Timeline", family: .Timeline
+            offers: [
+                views.shared.countries_option(), chosen_from(views.shared.ORDER, "Sort Factions", [("founded", "Date Founded"), (views.shared.MEMBERS, "Most Members"), (BY_NAME, "Name")], "founded")
+                chosen_from(views.shared.MEMBERS, "Sort Members", [("joined", "Date Joined"), (BY_NAME, "Name")], "joined"), toggled(ENDED, "Dissolved Factions And Former Members", true), views.shared.window_option(views.shared.WHOLE_TIME)
+            ]
+        }
+        .CasualtyButterfly => casualties_sheet("butterfly", "Butterfly", [unknown_option(), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.ratio_option()])
+        .CasualtyRace => casualties_sheet("race", "Race", [unknown_option(), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()])
+        .CasualtyMatrix => views.shared.Sheet {
+            kind: "casualties-between", view: "matrix", title: BETWEEN_TITLE.clone(), label: "Matrix", family: .Matrix
+            offers: [
+                views.shared.between_option([("touching", "Their Casualties With Anyone"), (views.shared.BETWEEN, "Only Casualties Between Them")]), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()
+                views.shared.matrix_order_option(), views.shared.legend_option(), views.shared.hidden_option()
+            ]
+        }
+        .CasualtyOpponents => views.shared.Sheet { kind: "casualties-between", view: "opponents", title: BETWEEN_TITLE.clone(), label: "Butterfly", family: .Bars, offers: [views.shared.country_option()], prompt: asks_country("Choose a country to see its casualties with each opponent") }
+        .BreakdownParts => breakdown_sheet("parts", "Parts", [views.shared.labels_on_bar_option()])
+        .BreakdownRing => breakdown_sheet("ring", "Ring", [views.shared.labels_on_ring_option(), views.shared.show_legend_option(), views.shared.hidden_option()])
+        .BreakdownMosaic => breakdown_sheet("mosaic", "Mosaic", [views.shared.legend_option(), views.shared.hidden_option()])
+        .Scoreboard => {
+            let offers = [chosen_from(RANK_BY, "Rank By", [(own.key.clone(), own.label.clone()) for own in BOARD], FACTORIES)]
+            for own in BOARD { offers.push(toggled(own.option, own.label, own.is_usual)) }
+            for own in move [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()] { offers.push(own) }
+            views.shared.Sheet { kind: "scoreboard", view: "default", title: "Scoreboard", label: "Table", family: .Table, offers }
+        }
+        .TerritoryTransfers => {
+            // Nobody is left out until somebody asks for it.
+            let top = views.shared.Offer { name: views.shared.TOP.clone(), label: "Countries Shown", kind: .Count { min: 1, max: 1_500, default: .None } }
+            views.shared.Sheet { kind: "territory-transfers", view: "default", title: "Territory Transfers", label: "Table", family: .Table, offers: [top, views.shared.follow_option(), views.shared.countries_option()] }
+        }
+        .ContributionMeasure => views.shared.Sheet { kind: "war-contribution", view: "measure", title: "War Contribution", label: "By Measure", family: .Bars, offers: [views.shared.country_option(), war_option(), measured_by([(own.key.clone(), own.label.clone()) for own in SHARE_MEASURES])] }
+        .ContributionSides => views.shared.Sheet { kind: "war-contribution", view: "sides", title: "War Contribution", label: "Sides", family: .Table, offers: [views.shared.country_option(), war_option()] }
+        .WarsGantt => views.shared.Sheet { kind: "wars", view: "gantt", title: "Wars Timeline", label: "Wars", family: .Timeline, offers: [views.shared.country_option(), colour_option(), views.shared.window_option(views.shared.WHOLE_TIME), side_legend_option(), views.shared.hidden_option()] }
+        .WarsCountries => views.shared.Sheet { kind: "wars", view: "countries", title: "Wars Timeline", label: "Countries", family: .Timeline, offers: [colour_option(), views.shared.window_option(views.shared.WHOLE_TIME), side_legend_option(), views.shared.hidden_option()] }
+    }
+}
+
+/// Puts the view's questions among those of the page.
+pub fn WarsView.ask(view: WarsView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .OccupationLines | .OccupationMix => { let _ = asks.lines(.Occupiers, views.shared.chart_reach(options, on.room)) }
+        .OccupationRace => { let _ = asks.rows(.Occupiers) }
+        .OccupiedStates => { let _ = asks.rows(.OccupiedStates) }
+        .ReserveBreakdown => {
+            let _ = asks.lines(.OccupationReserve, views.shared.chart_reach(options, on.room))
+            // Its parts are countries, called as they were then.
+            let _ = asks.rows(.Holders { by_look: false })
+        }
+        .ReserveHolders => {
+            let _ = asks.rows(.OccupationReserve)
+            let _ = asks.rows(.Countries)
+        }
+        .PooledManpower | .PooledResources | .PooledResearch | .PooledDoctrine => {
+            let _ = asks.rows(.FactionPools)
+            let _ = asks.rows(.Factions)
+        }
+        .FactionGoals => {
+            let _ = asks.rows(.FactionGoals)
+            let _ = asks.rows(.Factions)
+        }
+        .FactionUpgrades => {
+            let _ = asks.rows(.FactionRules)
+            let _ = asks.rows(.Factions)
+        }
+        .StrengthLines => {
+            let _ = asks.lines(.FactionStrength(chosen_strength(options)), views.shared.chart_reach(options, on.room))
+            let _ = asks.rows(.FactionNames)
+            let _ = asks.rows(.Factions)
+        }
+        .StrengthRace => {
+            let _ = asks.rows(.FactionNames)
+            let _ = asks.rows(.Factions)
+            let _ = asks.rows(.FactionStrength(chosen_strength(options)))
+        }
+        .Factions => {
+            let _ = asks.spans(.FactionHistory)
+            let _ = asks.rows(.FactionNames)
+        }
+        .CasualtyButterfly | .CasualtyRace => { let _ = asks.rows(.CasualtyTotals) }
+        .CasualtyMatrix => {
+            let _ = asks.rows(.CasualtyPairs)
+            let shown = options.countries(views.shared.COUNTRIES).to_vec()
+            if !shown.is_empty() { if options.country(views.shared.FOLLOW) is .Some(tag) { shown.push(tag.to_owned()) } }
+            ask_breakdown(shown, on, mut asks)
+        }
+        .CasualtyOpponents => { let _ = asks.rows(.CasualtyPairs) }
+        .BreakdownParts | .BreakdownRing | .BreakdownMosaic => {
+            ask_breakdown(if options.country(views.shared.COUNTRY) is .Some(tag) { [tag.to_owned()] } else { [] }, on, mut asks)
+            let _ = asks.rows(.CasualtyPairs)
+        }
+        .Scoreboard => {
+            let _ = asks.rows(.Scoreboard)
+            let _ = asks.rows(.Factories)
+            let _ = asks.rows(.CasualtyTotals)
+        }
+        .TerritoryTransfers => { let _ = asks.rows(.TerritoryTransfers) }
+        .ContributionMeasure => {
+            let _ = asks.rows(.WarContributions)
+            let _ = asks.rows(.WarLabels)
+        }
+        .ContributionSides => {
+            let _ = asks.rows(.WarContributions)
+            let _ = asks.rows(.WarLabels)
+            let _ = asks.spans(.WarParticipants)
+        }
+        .WarsGantt | .WarsCountries => {
+            let _ = asks.spans(.WarParticipants)
+            let _ = asks.rows(.WarLabels)
+        }
+    }
+}
+/// The wars of some countries, or of all when none is named. A country that is gone still has its casualties, so every slot is asked for that its
+/// tag ever had.
+priv fn ask_breakdown(tags: [str], on: views.shared.Known, mut asks: views.shared.Asks) {
+    let slots: Vec<u32> = []
+    for tag in tags { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot) } }
+    if slots.is_empty() { let _ = asks.rows(.CasualtyBreakdown) } else { let _ = asks.rows_of(.CasualtyBreakdown, facts.kit.Which.countries(slots)) }
+}
+
+/// The picture out of the answers. Only called when an answer, a name or an option is another one than the last time.
+pub fn WarsView.make(view: WarsView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .OccupationLines => .Chart(Box.new(occupation_lines(options, on, mut work)?))
+        .OccupationMix => .Chart(Box.new(occupation_mix(options, on, mut work)?))
+        .OccupationRace => .Bars(Box.new(occupation_race(options, on, mut work)?))
+        .OccupiedStates => .Table(Box.new(occupied_states(options, on, mut work)?))
+        .ReserveBreakdown => .Chart(Box.new(reserve_breakdown(options, on, mut work)?))
+        .ReserveHolders => .Bars(Box.new(reserve_holders(options, on, mut work)?))
+        .PooledManpower => .Bars(Box.new(pooled_manpower(options, on, mut work)?))
+        .PooledResources => .Bars(Box.new(pooled_resources(options, on, mut work)?))
+        .PooledResearch => .Bars(Box.new(pooled_research(options, on, mut work)?))
+        .PooledDoctrine => .Bars(Box.new(pooled_doctrine(options, on, mut work)?))
+        .FactionGoals => .Table(Box.new(goals_table(options, on, mut work)?))
+        .FactionUpgrades => .Card(Box.new(upgrades_card(options, on, mut work)?))
+        .StrengthLines => .Chart(Box.new(strength_lines(options, on, mut work)?))
+        .StrengthRace => .Bars(Box.new(strength_race(options, on, mut work)?))
+        .Factions => .Timeline(Box.new(factions_timeline(options, on, mut work)?))
+        .CasualtyButterfly => .Bars(Box.new(casualty_bars(options, on, true, mut work)?))
+        .CasualtyRace => .Bars(Box.new(casualty_bars(options, on, false, mut work)?))
+        .CasualtyMatrix => .Matrix(Box.new(casualty_matrix(options, on, mut work)?))
+        .CasualtyOpponents => .Bars(Box.new(casualty_opponents(options, on, mut work)?))
+        .BreakdownParts => .Breakdown(Box.new(casualty_breakdown(options, on, .Parts, mut work)?))
+        .BreakdownRing => .Breakdown(Box.new(casualty_breakdown(options, on, .Ring, mut work)?))
+        .BreakdownMosaic => .Breakdown(Box.new(casualty_breakdown(options, on, .Mosaic, mut work)?))
+        .Scoreboard => .Table(Box.new(scoreboard_table(options, on, mut work)?))
+        .TerritoryTransfers => .Table(Box.new(transfers_table(options, on, mut work)?))
+        .ContributionMeasure => .Bars(Box.new(contribution_bars(options, on, mut work)?))
+        .ContributionSides => .Table(Box.new(contribution_table(options, on, mut work)?))
+        .WarsGantt => .Timeline(Box.new(wars_timeline(options, on, mut work)?))
+        .WarsCountries => .Timeline(Box.new(fighters_timeline(options, on, mut work)?))
+    }
+}
+/// Why a choice does nothing with what else is chosen, in the words of the menu: in which war casualties were dealt only the other side knows.
+/// `value_of`: what another option holds.
+pub fn greyed(kind: str, option: str, choice: Option<str>, value_of: str -> Option<str>) -> Option<str> {
+    if kind == BREAKDOWN && option == SPLIT_BY && choice == .Some(WAR) && value_of(views.shared.MEASURE) == .Some(DEALT) { .Some("Recorded By Enemy Only") } else { .None }
+}
+
+// What several of the views do with names, keys and figures.
+
+/// Words that are known.
+fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("The text is empty")) }
+/// The words of a name, or "" where it has none.
+fn words_of(own: value.Value<value.Text>) -> str { if own.measured() is .Some(text) { text.text().to_owned() } else { "" } }
+/// The words of a text of a row, or "" where there are none.
+fn words_at(names: facts.kit.Names, column: u64, place: u64) -> str { if names.texts[column][place] is .Some(own) { words_of(own) } else { "" } }
+fn every_row(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len()] }
+/// A figure without what stands behind its point, or nothing where it is not known.
+fn whole_of(own: value.Value<value.number.Fixed>) -> Option<i64> { if own.figure() is .Some(x) { (try x.trunc().to_i64()).ok() } else { .None } }
+fn whole_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> { if answer.is_nothing(column, row) { .None } else { whole_of(answer.figure(column, row)) } }
+/// The hour in a column of hours.
+fn hour_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if whole_at(answer, column, row) is .Some(own) { game.number.fit_i32(own) } else { .None } }
+/// The country of a row as its dataset calls it, which may be how it was called when it went, in the colour that the user chose for it. The
+/// datasets of wars have one colour and one picture a row.
+fn row_who(options: views.shared.Options, names: facts.kit.Names, name: u64, place: u64, key: str, absent: str) -> views.shared.Who {
+    let paint: Option<widget.core.Paint> = if names.paints[0][place] is .Some(own) { .Some(views.shared.paint_of(own)) } else { .None }
+    let who = views.shared.Who { name: views.shared.text_at(names, name, place, absent), paint, art: names.arts[0][place].clone() }
+    who.painted(options, key)
+}
+/// The colour of a faction, which the game gives none.
+fn faction_paint(faction: u64) -> widget.core.Paint { widget.core.slot_of(faction) }
+
+/// Whether a row is that of a country as pages name it: `GER` is every country with this tag, `GER#1` the one in this slot, also when it is gone
+/// and its row is called `GER#1@60823000`. `tag`: the tag that people read, `GER` or `GER#1`.
+fn is_country(key: str, tag: str, want: str) -> bool {
+    if key == want { return true }
+    if want.contains("#") {
+        let mark = std.bytes.find_byte(key, 0, key.len(), '@')
+        return mark < key.len() && key[..mark] == want
+    }
+    let own = views.shared.tag_part(key)
+    (own.len() < key.len() && own == want) || views.shared.tag_part(tag) == want
+}
+/// The tag without a slot, out of the tag that people read or, where there is none, out of the key.
+fn plain_tag(key: str, tag: str) -> str { if tag.is_empty() { views.shared.tag_part(key).to_owned() } else { views.shared.tag_part(tag).to_owned() } }
+/// Which of some countries a page means.
+@derive(Copy, Eq)
+enum Meant { One(u64), Nobody, SeveralStand, SeveralGone }
+/// The one with this key, else the only one that stands, else the one that went last. `last`: the last hour of those that are gone.
+fn meant(keys: [str], tags: [str], last: [Option<i32>], want: str) -> Meant {
+    if keys.find_index({ key => key == want }) is .Some(at) { return .One(at) }
+    let own: Vec<u64> = [at for at in 0..keys.len() if is_country(keys[at], tags[at], want)]
+    if own.is_empty() { return .Nobody }
+    let standing: Vec<u64> = [at for at in own if last[at] is .None]
+    if standing.len() == 1 { return .One(standing[0]) }
+    if standing.len() > 1 { return .SeveralStand }
+    let latest = std.i32.MIN
+    for at in own { latest = std.num.max(latest, last[at] ?? std.i32.MIN) }
+    let gone: Vec<u64> = [at for at in own if last[at] == .Some(latest)]
+    if gone.len() == 1 { .One(gone[0]) } else { .SeveralGone }
+}
+/// What rows are called side by side: of those that share a name the ones that are gone get their last day, and what is still alike its place.
+fn told_apart(names: [str], last: [Option<i32>]) -> Vec<str> {
+    let entries: Vec<game.model.casualties.LabelEntry> = []
+    for at in 0..names.len() { entries.push(game.model.casualties.LabelEntry { label: names[at].clone(), departed_date: if last[at] is .Some(hour) { .Some(value.date.format_day(hour)) } else { .None }, fallback_suffix: "${at + 1}" }) }
+    game.model.casualties.disambiguate_labels(entries)
+}
+/// The larger one first, and those that are not known last.
+fn larger_first(a: value.Value<value.number.Fixed>, b: value.Value<value.number.Fixed>) -> Ordering {
+    let (x, y) = (a.figure(), b.figure())
+    if x is .Some(mine) && y is .Some(theirs) { return theirs.trunc().cmp(mine.trunc()) }
+    std.Ord.cmp(x is .None, y is .None)
+}

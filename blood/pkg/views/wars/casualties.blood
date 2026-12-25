@@ -1,0 +1,136 @@
+/// War casualties by country: a ranking of what each took, and what it took beside what it dealt.
+namespace views.wars
+
+/// The two sides of bars that show both, as heads.
+const TAKEN_SIDE: str = "Taken"
+const DEALT_SIDE: str = "Dealt"
+priv const DEALT_LABEL: str = "Casualties Dealt"
+priv const NO_READING_HERE: str ="The recording holds no reading for this country at this hour."
+priv const TOLL_NOT_SUMMED: str = "The recording could not sum this country's casualties at this hour"
+priv const UNKNOWN_NOT_TOLD: str = "Casualties from unknown attackers could not be told apart from the war relations' counters at this hour"
+
+/// A country with what it took and what it dealt. `base`: its name, or its key where it has none. `last`: its last hour, of one that is gone.
+/// `stands_by`: the figures that put it in order, the first of which ranks it.
+struct TollBar { key: value.RowKey, tag: str, base: str, who: views.shared.Who, last: Option<i32>, taken: value.Value<value.number.Fixed>, dealt: value.Value<value.number.Fixed>, stands_by: Vec<value.Value<value.number.Fixed>> }
+/// What a country took, with those that nobody can be named for where they are asked for.
+fn taken_with(taken: value.Value<value.number.Fixed>, unknown: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if taken.is_absent() { return taken.clone() }
+    if unknown.is_absent() { return unknown.clone() }
+    views.shared.sum_or([taken.clone(), unknown.clone()], TOLL_NOT_SUMMED)
+}
+priv fn toll_bars(options: views.shared.Options, names: facts.kit.Names, keys: [str], answer: facts.kit.Answer, is_butterfly: bool) -> Vec<TollBar> {
+    let has_unknown = options.toggle(INCLUDE_UNKNOWN)
+    let all: Vec<TollBar> = Vec.with_capacity(keys.len())
+    for row in 0..keys.len() {
+        let who = row_who(options, names, 0, row, keys[row], widget.bars.NO_NAME)
+        let raw = views.shared.figure_at(answer, facts.wars.TOTALS_TAKEN, row, TOLL_NOT_SUMMED)
+        let dealt = views.shared.figure_at(answer, facts.wars.TOTALS_DEALT, row, TOLL_NOT_SUMMED)
+        let taken = if has_unknown { taken_with(raw, views.shared.figure_at(answer, facts.wars.TOTALS_UNKNOWN, row, UNKNOWN_NOT_TOLD)) } else { raw.clone() }
+        let called = words_of(who.name)
+        all.push(TollBar {
+            key: value.RowKey.of(keys[row]), tag: words_at(names, 1, row), base: if called.is_empty() { keys[row].clone() } else { called }, last: hour_at(answer, facts.wars.TOTALS_LAST_HOUR, row)
+            stands_by: if is_butterfly { [dealt.clone(), taken.clone()] } else { [raw] }, who, taken, dealt
+        })
+    }
+    all
+}
+/// The row of a country that is asked for and was never seen.
+priv fn missing_toll(want: str) -> TollBar {
+    let why = value.Reason.of(NO_READING_HERE)
+    let missing: value.Value<value.number.Fixed> = value.not_recorded(why)
+    TollBar { key: value.RowKey.of(want), tag: want.clone(), base: want.clone(), who: views.shared.Who { name: value.text_or(.Some(want.clone()), why), paint: .None, art: .None }, last: .None, taken: missing.clone(), dealt: missing.clone(), stands_by: [missing] }
+}
+/// The one that a tag means: one that stands before one that is gone, and of those the one that went last.
+priv fn followed_toll(tolls: [TollBar], want: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for at in 0..tolls.len() {
+        if !is_country(tolls[at].key.text, tolls[at].tag, want) { continue }
+        if best is .Some(held) { if !is_followed_first(tolls[at], tolls[held]) { continue } }
+        best = .Some(at)
+    }
+    best
+}
+priv fn is_followed_first(a: TollBar, b: TollBar) -> bool {
+    if (a.last is .None) != (b.last is .None) { return a.last is .None }
+    let (mine, theirs) = (a.last ?? 0, b.last ?? 0)
+    if mine != theirs { mine > theirs } else { a.key.text.cmp(b.key.text) is .Less }
+}
+/// The countries that are shown, and which of them stays in sight. Of chosen tags every country that ever had them is.
+fn shown_tolls(all: [TollBar], chosen: [str], follow: Option<str>) -> (Vec<TollBar>, Option<value.RowKey>) {
+    let shown: Vec<TollBar> = if chosen.is_empty() { all.to_vec() } else { [] }
+    let seen: Set<str> = Set.new()
+    for want in chosen {
+        let has_new = false
+        for own in all {
+            if !is_country(own.key.text, own.tag, want) || !seen.insert(own.key.text.clone()) { continue }
+            shown.push(own.clone())
+            has_new = true
+        }
+        if !has_new && seen.insert(want.clone()) { shown.push(missing_toll(want)) }
+    }
+    let followed: Option<value.RowKey> = .None
+    if follow is .Some(want) {
+        if followed_toll(shown, want) is .Some(at) { followed = .Some(shown[at].key.clone()) } else if followed_toll(all, want) is .Some(at) {
+            followed = .Some(all[at].key.clone())
+            shown.push(all[at].clone())
+        }
+    }
+    (shown, followed)
+}
+/// Why the ranking is not whole, if it is not.
+priv fn unranked_tolls(population: value.missing.Population, ranks: [value.Value<value.number.Fixed>]) -> Option<str> {
+    if views.shared.withheld(population) is .Some(why) { return .Some(why.clone()) }
+    let missing: u64 = 0
+    for own in ranks { if own is .Absent { gap, .. } && gap != .NotApplicable { missing += 1 } }
+    if missing > 0 { return .Some(widget.bars.incomplete(missing, "not recorded")) }
+    let open = widget.bars.lower_bounds(ranks)
+    if open == 0 { .None } else { .Some(widget.bars.incomplete(open, widget.bars.LOWER_BOUND)) }
+}
+
+/// In a frame: nothing while the answer stands; else a pass over its rows and the names of those that were never named.
+fn casualty_bars(options: views.shared.Options, on: views.shared.Ground, is_butterfly: bool, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let keys = views.shared.Work.keys(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let follow: Option<str> = if options.country(views.shared.FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    let (shown, followed) = shown_tolls(toll_bars(options, names, keys, answer, is_butterfly), chosen, follow)
+    let ranks: Vec<value.Value<value.number.Fixed>> = [own.stands_by[0].clone() for own in shown]
+    let top: Option<u32> = if chosen.is_empty() { options.count(views.shared.TOP) } else { .None }
+    let spec = widget.bars.Spec { form: if is_butterfly { .Paired } else { .Race }, unit: .Some(CASUALTIES.clone()), unranked: unranked_tolls(answer.population, ranks), followed: followed.clone(), emphasis: options.look.emphasis }
+    if is_butterfly {
+        spec.sides = (TAKEN_SIDE.clone(), DEALT_SIDE.clone())
+        spec.name_header = .Some("Country")
+        if options.toggle(views.shared.RATIO) { spec.ratio = .Some(views.shared.RATIO_DECIMALS) }
+        spec.order = .Some(.Right)
+        spec.top = top
+        spec.foot = [if top is .Some(n) { widget.bars.top_by(n, DEALT_LABEL) } else { widget.bars.ranked_by(!chosen.is_empty(), DEALT_LABEL) }]
+    } else {
+        spec.label = "Casualties Taken"
+        spec.ranks = true
+    }
+
+    shown.sort_by({ a, b => value.compare_shown(a.stands_by, a.base, a.key, b.stands_by, b.base, b.key, .Descending) })
+    let is_all_zero = shown.all({ own => own.stands_by.all({ figure => figure.is_zero() }) })
+    if top is .Some(_) && !is_all_zero && !value.ranks_zero(.Descending, ranks) {
+        if value.keep_places(mut shown, { own => followed is .Some(key) && own.key == key }, { own => value.holds_place(own.stands_by) }) { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
+    }
+    let labels = told_apart([own.base.clone() for own in shown], [own.last for own in shown])
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in 0..shown.len() {
+        let own: view TollBar = shown[at]
+        let row = widget.bars.BarRow { key: own.key.clone(), name: value.relabelled(own.who.name, labels[at]), paint: own.who.paint, art: own.who.art.clone(), country: .Some(plain_tag(own.key.text, own.tag)) }
+        if is_butterfly {
+            row.left = .Some(own.taken.clone())
+            row.right = .Some(own.dealt.clone())
+        } else { row.figure = .Some(own.taken.clone()) }
+        rows.push(move row)
+    }
+    // With unknown attackers the bars stand in the order of what is known without them.
+    let sort: Option<value.Direction> = if is_butterfly || options.toggle(INCLUDE_UNKNOWN) { .None } else { .Some(.Descending) }
+    let bars = widget.bars.Bars.of(on.hour(), move spec, move rows, sort) catch { why => fail views.shared.not_built(why.why) }
+    // Those without anything are gone already, so the bars only have to know how many to show.
+    if !is_butterfly && top != .Some(0) { bars.spec.top = top }
+    bars
+}

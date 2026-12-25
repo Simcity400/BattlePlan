@@ -1,0 +1,281 @@
+/// All countries side by side: the board with their strength, and the states that peace deals gave and took.
+namespace views.wars
+
+/// Where the figures of a column of the board stand: in the answer about factories, on the board, or in that about casualties.
+@derive(Copy, Eq)
+enum BoardFrom { Available, Built, Board(facts.wars.BoardMeasure), Dealt, Taken }
+/// `option`: the switch that shows it. `is_usual`: shown until somebody switches it off, and what a country must have to be on the board.
+struct BoardColumn { key: str, option: str, label: str, short: str, is_usual: bool, of: BoardFrom }
+/// In the order of the table and of its switches.
+const BOARD: [BoardColumn; 14] = [
+    BoardColumn { key: "factories", option: "showFactories", label: "Factories", short: "Factories", is_usual: true, of: BoardFrom.Available }
+    BoardColumn { key: "manpower", option: "showManpower", label: "Fielded Manpower", short: "Fielded", is_usual: true, of: BoardFrom.Board(facts.wars.BoardMeasure.Manpower) }
+    BoardColumn { key: "states", option: "showStates", label: "States", short: "States", is_usual: true, of: BoardFrom.Board(facts.wars.BoardMeasure.States) }
+    BoardColumn { key: "dealt", option: "showDealt", label: "Casualties Dealt", short: "Dealt", is_usual: true, of: BoardFrom.Dealt }
+    BoardColumn { key: "taken", option: "showTaken", label: "Casualties Taken", short: "Taken", is_usual: true, of: BoardFrom.Taken }
+    BoardColumn { key: "planes", option: "showPlanes", label: "Aircraft", short: "Aircraft", is_usual: true, of: BoardFrom.Board(facts.wars.BoardMeasure.Planes) }
+    BoardColumn { key: "ships", option: "showShips", label: "Ships", short: "Ships", is_usual: true, of: BoardFrom.Board(facts.wars.BoardMeasure.Ships) }
+    BoardColumn { key: "factoriesBuilt", option: "showFactoriesBuilt", label: "Factories Built", short: "Built", is_usual: false, of: BoardFrom.Built }
+    BoardColumn { key: "produced", option: "showEquipmentProduced", label: "Equipment Produced", short: "Equipment Produced", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.Produced) }
+    BoardColumn { key: "political-power", option: "showPoliticalPower", label: "Political Power", short: "PP", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.PoliticalPower) }
+    BoardColumn { key: "command-power", option: "showCommandPower", label: "Command Power", short: "CP", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.CommandPower) }
+    BoardColumn { key: "stability", option: "showStability", label: "Stability", short: "Stability", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.Stability) }
+    BoardColumn { key: "war-support", option: "showWarSupport", label: "War Support", short: "War Support", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.WarSupport) }
+    BoardColumn { key: "nukes", option: "showNukes", label: "Nukes", short: "Nukes", is_usual: false, of: BoardFrom.Board(facts.wars.BoardMeasure.Nukes) }
+]
+priv fn board_format(of: BoardFrom) -> value.format.Format {
+    let .Board(measure) = of else { return .Integer }
+    match measure { .PoliticalPower | .CommandPower => .Decimal1, .Stability | .WarSupport => .RecordedPercent(0), _ => .Integer }
+}
+priv const NO_BOARD_FIGURE: str = "The recording holds no figure for this country at this hour."
+
+/// One of the answers that the board is put together from. `refused`: why it cannot be told, and then it has no rows. `rows`: by the key of
+/// a country, only of those that stand.
+priv struct BoardSource { refused: Option<str>, keys: Vec<str>, names: facts.kit.Names, rows: Map<str, u64> }
+priv fn board_source(on: views.shared.Ground, ask: u64, last_hour: Option<u64>, mut work: views.shared.Work) -> BoardSource needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let source = BoardSource { refused: .None, keys: [], names: facts.kit.Names.of(0, 0), rows: Map.new() }
+    if work.answer_or_why(ask) is .Err(why) { source.refused = .Some(why.why.clone()); return source }
+    let every = every_row(work.answer(ask)?)
+    source.keys = views.shared.Work.keys(on, mut work, ask, every)?
+    source.names = views.shared.Work.names(on, mut work, ask, every)?
+    let answer = work.answer(ask)?
+    for row in 0..source.keys.len() {
+        let stands = if last_hour is .Some(column) { answer.is_nothing(column, row) } else { true }
+        if stands { source.rows.insert(source.keys[row].clone(), row) }
+    }
+    source
+}
+/// A figure of a country, nothing where the answer has none, or why it could not be told.
+priv fn BoardSource.figure(source: BoardSource, answer: facts.kit.Answer, column: u64, key: str) -> Option<value.Value<value.number.Fixed>> {
+    if source.refused is .Some(why) { return .Some(value.not_recorded(value.Reason.of(why))) }
+    let .Some(row) = source.rows.get_cloned(key) else { return .None }
+    if answer.is_nothing(column, row) { .None } else { .Some(answer.figure(column, row)) }
+}
+/// The countries that stand here and not on the board.
+priv fn BoardSource.beside(source: BoardSource, board: BoardSource) -> Vec<str> { [key.clone() for key in source.keys if source.rows.contains(key) && !board.rows.contains(key)] }
+/// A country on the board. `figures`: by the places in `BOARD`; nothing where the recording says nothing.
+priv struct BoardRow { key: str, who: views.shared.Who, figures: Vec<Option<value.Value<value.number.Fixed>>> }
+/// The countries of the board, then those that only have factories or casualties, by their keys.
+priv fn board_rows(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Vec<BoardRow> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let board = board_source(on, 0, .None, mut work)?
+    let factories = board_source(on, 1, .None, mut work)?
+    let casualties = board_source(on, 2, .Some(facts.wars.TOTALS_LAST_HOUR), mut work)?
+    let columns = work.columns(1)
+    let (available, built) = (columns.figure("all.available"), columns.figure("all.built"))
+    let answer = work.answer(0)?
+    // One that could not be told is not looked into: its source says why.
+    let of_factories: view facts.kit.Answer = work.given(1).answer
+    let of_casualties: view facts.kit.Answer = work.given(2).answer
+
+    let keys = board.keys.clone()
+    let others = factories.beside(board)
+    for key in move casualties.beside(board) { others.push(key) }
+    others.sort()
+    others.dedup()
+    for key in move others { keys.push(key) }
+    let rows: Vec<BoardRow> = []
+    for key in keys {
+        let who = if board.rows.get_cloned(key) is .Some(row) { row_who(options, board.names, 0, row, key, widget.table.NO_NAME) } else if factories.rows.get_cloned(key) is .Some(row) { row_who(options, factories.names, 0, row, key, widget.table.NO_NAME) } else {
+            row_who(options, casualties.names, 0, casualties.rows.get_cloned(key) ?? 0, key, widget.table.NO_NAME)
+        }
+        let figures: Vec<Option<value.Value<value.number.Fixed>>> = []
+        for column in BOARD {
+            figures.push(match column.of {
+                .Available => factories.figure(of_factories, available, key)
+                .Built => factories.figure(of_factories, built, key)
+                .Board(measure) => board.figure(answer, std.arena.Ordinal.index(measure), key)
+                .Dealt => casualties.figure(of_casualties, facts.wars.TOTALS_DEALT, key)
+                .Taken => casualties.figure(of_casualties, facts.wars.TOTALS_TAKEN, key)
+            })
+        }
+        rows.push(BoardRow { key: key.clone(), who, figures })
+    }
+    rows
+}
+/// Whether each figure by which countries count is recorded and 0.
+priv fn BoardRow.has_nothing(row: BoardRow) -> bool {
+    for at in 0..BOARD.len() {
+        if !BOARD[at].is_usual { continue }
+        let .Some(own) = row.figures[at] else { return false }
+        if !own.is_zero() { return false }
+    }
+    true
+}
+/// The countries that a tag stands for: `GER#1` for one, `GER` for every one with this tag.
+fn rows_keyed(keys: [str], tag: str) -> Vec<u64> {
+    if keys.find_index({ key => key == tag }) is .Some(at) { return [at] }
+    [at for at in 0..keys.len() if views.shared.tag_part(keys[at]) == tag]
+}
+/// Which rows are shown, and the tags that have none of their own.
+priv struct ShownRows { places: Vec<u64>, missing: Vec<str> }
+priv fn shown_board(options: views.shared.Options, rows: [BoardRow], keys: [str]) -> ShownRows {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let wanted = chosen.to_vec()
+    if options.country(views.shared.FOLLOW) is .Some(tag) { if !wanted.contains(tag) { wanted.push(tag.to_owned()) } }
+    let shown = ShownRows { places: [], missing: [] }
+    for tag in wanted {
+        let own = rows_keyed(keys, tag)
+        if own.len() == 1 { shown.places.push(own[0]) } else { shown.missing.push(tag.clone()) }
+    }
+    if chosen.is_empty() { for at in 0..rows.len() { if !rows[at].has_nothing() && !shown.places.contains(at) { shown.places.push(at) } } }
+    shown.places.sort()
+    shown.places.dedup()
+    shown
+}
+
+fn scoreboard_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?.keys.len()
+    let shown: Vec<u64> = [at for at in 0..BOARD.len() if options.toggle(BOARD[at].option)]
+    if shown.is_empty() { fail views.shared.asking(.Choose, views.shared.titled("No Columns Chosen", .Some(.Pick(value.body.Pick.toggle(BOARD[0].option, true, "Show Factories"))))) }
+    let rows = board_rows(options, on, mut work)?
+    let keys: Vec<str> = [row.key.clone() for row in rows]
+    let absent: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(NO_BOARD_FIGURE))
+
+    let table = widget.table.Builder.new(on.hour())
+    let who: widget.table.Col<widget.table.Who> = table.names("country", "Country")
+    table.columns[who.at].short = .Some("Flag")
+    table.pin(who)
+    // The places of the columns in `BOARD`, with those in the table.
+    let columns: Vec<(u64, widget.table.Col<widget.table.Figure>)> = []
+    for at in shown {
+        let own: view BoardColumn = BOARD[at]
+        let column = table.figures(own.key, own.label, board_format(own.of))
+        table.columns[column.at].short = .Some(own.short.clone())
+        table.columns[column.at].has_bars = true
+        // Where there is little room the two that say most stay.
+        table.columns[column.at].priority = if !own.is_usual || own.key == "factories" || own.key == "states" { 1 } else { 2 }
+        table.fill(column, absent)
+        columns.push((at, column))
+    }
+    let chosen: str = options.choice(RANK_BY).to_owned()
+    let ranked = BOARD.find_index({ own => own.key == chosen }) ?? 0
+    let sorted: Option<u64> = columns.find_index({ own => own.0 == ranked })
+    if sorted is .None {
+        let own: view BoardColumn = BOARD[ranked]
+        let column = table.figures("sort:${own.key}", own.label, board_format(own.of))
+        table.columns[column.at].visibility = .Hidden
+        table.columns[column.at].can_hide = false
+        table.columns[column.at].can_sort = false
+        table.fill(column, absent)
+        sorted = .Some(columns.len())
+        columns.push((ranked, column))
+    }
+    table.sort(columns[sorted ?? 0].1, .Descending)
+    table.spec.ranks = .On
+    let answer = work.answer(0)?
+    views.shared.rank_countries(options, on, answer, mut table)
+    if options.country(views.shared.FOLLOW) is .Some(tag) {
+        let own = rows_keyed(keys, tag)
+        table.spec.followed = .Some(if own.len() == 1 { keys[own[0]].clone() } else { tag.to_owned() })
+    }
+
+    let picked = shown_board(options, rows, keys)
+    for place in picked.places {
+        let row: view BoardRow = rows[place]
+        let line = widget.table.Line.new(row.key)
+        line.put(who, widget.table.Who { name: row.who.name.clone(), paint: row.who.paint, art: row.who.art.clone() })
+        for own in columns { if row.figures[own.0] is .Some(figure) { line.amount(own.1, figure) } }
+        line.info.country = .Some(views.shared.tag_part(row.key).to_owned())
+        table.push(move line)
+    }
+    for tag in picked.missing {
+        let why = "More than one country is listed for $tag at this hour."
+        let line = widget.table.Line.new(tag)
+        line.put(who, views.shared.unheld_cell(on, tag, why))
+        for own in columns { line.amount(own.1, value.not_recorded(value.Reason.of(why))) }
+        line.info.country = .Some(tag.clone())
+        table.push(move line)
+    }
+    if !picked.missing.is_empty() { work.has_countries(on) }
+    if picked.places.is_empty() && picked.missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Countries" }) }
+    views.shared.built(move table)?
+}
+
+// What peace deals gave and took.
+
+priv const PEACE_IN_PART: str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted"
+priv const NO_TRANSFER_FIGURE: str = "The recording holds no territory transfer figure for this country at this hour."
+/// A country with its net gain and what it gained, as whole numbers.
+priv struct TransferRow { row: u64, key: str, tag: str, net: Option<i64>, gained: Option<i64> }
+/// The larger first, and those that are not known last.
+priv fn more_first(a: Option<i64>, b: Option<i64>) -> Ordering {
+    if a is .Some(x) && b is .Some(y) { return y.cmp(x) }
+    std.Ord.cmp(a is .None, b is .None)
+}
+fn transfers_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let every = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, every)?
+    let keys = views.shared.Work.keys(on, mut work, 0, every)?
+    let answer = work.answer(0)?
+    let refused: str = if answer.population.refused is .Some(why) { why.text().to_owned() } else { "" }
+    let is_partial = refused == PEACE_IN_PART
+    let transfers: i64 = 0
+    let rows: Vec<TransferRow> = []
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let follow: str = if options.country(views.shared.FOLLOW) is .Some(tag) { tag.to_owned() } else { "" }
+    for row in 0..answer.keys.len() {
+        let tag = words_at(names, 1, row)
+        if tag.is_empty() { tag = views.shared.tag_part(keys[row]).to_owned() }
+        let gained = whole_at(answer, facts.wars.TRANSFERS_GAINED, row)
+        if gained is .Some(count) { if count > 0 { transfers += count } }
+        if answer.figure(facts.wars.TRANSFERS_GAINED, row) is .Part { .. } { is_partial = true }
+        if chosen.is_empty() || chosen.any({ own => own == tag }) || tag == follow { rows.push(TransferRow { row, key: keys[row].clone(), tag, net: whole_at(answer, facts.wars.TRANSFERS_NET, row), gained }) }
+    }
+    if is_partial { rows.sort_by({ a, b => std.Ord.cmp(a.key, b.key) }) } else {
+        rows.sort_by({ a, b => more_first(a.net, b.net).then(more_first(a.gained, b.gained)).then(std.Ord.cmp(a.tag, b.tag)).then(std.Ord.cmp(a.key, b.key)) })
+    }
+
+    let table = widget.table.Builder.new(on.hour())
+    let absent: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(NO_TRANSFER_FIGURE))
+    let signed: value.format.Format = .Number(value.format.NumberFormat { decimals: 0, signed: true })
+    let who: widget.table.Col<widget.table.Who> = table.names("country", "Country")
+    table.pin(who)
+    table.columns[who.at].priority = 0
+    let gained = transfer_column("gained", "States Gained", "Gained", .Positive, 2, absent, mut table)
+    let lost = transfer_column("lost", "States Lost", "Lost", .Negative, 3, absent, mut table)
+    let net = table.figures_as("net", "Net States", signed, .TwoWay)
+    table.columns[net.at].short = .Some("Net")
+    table.columns[net.at].priority = 1
+    table.columns[net.at].widest = ["+9,999"]
+    table.fill(net, absent)
+    let points = table.figures("victory-points", "VP", signed)
+    table.columns[points.at].is_balance = true
+    table.columns[points.at].priority = 4
+    table.columns[points.at].widest = ["+9,999"]
+    table.fill(points, absent)
+    table.spec.bars = .All
+    if is_partial { table.spec.order = .Product } else {
+        table.sort(net, .Descending)
+        table.spec.order = .ProductTies
+    }
+    if !refused.is_empty() { table.warn(refused) }
+    if chosen.is_empty() { table.spec.top = options.count(views.shared.TOP) }
+    if !follow.is_empty() {
+        let own = rows_keyed(keys, follow)
+        table.spec.followed = .Some(if own.len() == 1 { keys[own[0]].clone() } else { follow.clone() })
+    }
+    table.spec.emphasis = options.look.emphasis
+    for own in rows {
+        let line = widget.table.Line.new(own.key)
+        let country = row_who(options, names, 0, own.row, own.key, widget.table.NO_NAME)
+        line.put(who, widget.table.Who { name: country.name.clone(), paint: country.paint, art: country.art.clone() })
+        line.amount(gained, views.shared.figure_at(answer, facts.wars.TRANSFERS_GAINED, own.row, NO_TRANSFER_FIGURE))
+        line.amount(lost, views.shared.figure_at(answer, facts.wars.TRANSFERS_LOST, own.row, NO_TRANSFER_FIGURE))
+        line.amount(net, views.shared.figure_at(answer, facts.wars.TRANSFERS_NET, own.row, NO_TRANSFER_FIGURE))
+        line.amount(points, views.shared.figure_at(answer, facts.wars.TRANSFERS_VICTORY_POINTS, own.row, NO_TRANSFER_FIGURE))
+        line.info.country = .Some(own.tag.clone())
+        table.push(move line)
+    }
+    if transfers > 0 { table.spec.end_note = .Some(value.format.counted(transfers, "Transfer", "Transfers")) }
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: if is_partial { "No Transfers Observed" } else { "No Territory Transfers Yet" } }) }
+    views.shared.built(move table)?
+}
+priv fn transfer_column(key: str, label: str, short: str, tone: widget.table.Tone, priority: u16, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let column = table.figures(key, label, .Integer)
+    table.columns[column.at].short = .Some(short.clone())
+    table.columns[column.at].priority = priority
+    table.columns[column.at].has_bars = true
+    table.columns[column.at].tone = tone
+    table.fill(column, absent)
+    column
+}
