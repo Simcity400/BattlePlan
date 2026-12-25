@@ -15,7 +15,7 @@ namespace map.windows.land_combat.texts
 @derive(Copy)
 pub struct Wording {
     pub texts: view content.texts.localisation.Localisation
-    /// Without any, each picture that a text names counts as there and has one frame.
+    /// Without any, each picture that a text names counts as there, whatever frame of it the text asks for.
     pub art: Option<view map.gui.sprites.Art>
 }
 /// For texts that a window of the interface shows.
@@ -24,41 +24,160 @@ pub fn Wording.of(texts: content.texts.localisation.Localisation, art: map.gui.s
 pub fn Wording.bare(texts: content.texts.localisation.Localisation) -> Wording from { texts } { Wording { texts, art: .None } }
 
 /// How many frames a small picture has, and which one its name asks for. None: the interface does not declare it, and a text leaves it out.
-pub fn Wording.icon(words: Wording, name: str) -> Option<(u32, i64)> { sys.missing() }
+pub fn Wording.icon(words: Wording, name: str) -> Option<(u32, i64)> {
+    let .Some(art) = words.art else { return .Some((1, 0)) }
+    let (names, frame) = content.texts.localisation.icon_lookup(name)
+    for own in names {
+        let .Some(id) = art.find(own) else { continue }
+        let .Some(info) = art.sprite(id) else { continue }
+        if info.frames >= 0 && info.missing is .None && info.refusals.is_empty() { return .Some((std.num.max(info.frames, 1).to_u32(), (frame ?? 0).to_i64())) }
+    }
+    .None
+}
 /// A text that the game's own code asks for (Rust: `builtin`). Refuses what cannot be drawn.
-pub fn Wording.say(words: Wording, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { sys.missing() }
+pub fn Wording.say(words: Wording, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { words.token(key, arguments)? }
 /// The text behind a key that a file or the recording holds as bytes (Rust: `token`, `token_with`).
-pub fn Wording.token(words: Wording, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { sys.missing() }
+pub fn Wording.token(words: Wording, key: [u8], arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } {
+    map.base.drawn_text(words.texts, key, arguments, { name => words.icon(name) })?
+}
 /// The text of a key in a country's own wording, if it has one (Rust: `country_localized`). `tag` is the country's, or why nobody knows it.
-pub fn Wording.of_country(words: Wording, tag: Result<str, str>, key: str) -> str fails { content.Refused } { sys.missing() }
+pub fn Wording.of_country(words: Wording, tag: Result<str, str>, key: str) -> str fails { content.Refused } {
+    let text = map.base.country_localised(words.texts, tag, key)?
+    words.held_by(key, text)?
+}
 /// The same text, if all that stands in it can be drawn (Rust: `displayable`).
-pub fn Wording.checked(words: Wording, text: str) -> str fails { content.Refused } { sys.missing() }
+pub fn Wording.checked(words: Wording, text: str) -> str fails { content.Refused } {
+    map.base.check_text(text, false, { name => words.icon(name) })?
+    text.clone()
+}
+/// The text that a key holds, or the refusal with its key.
+fn Wording.held_by(words: Wording, key: str, text: str) -> str fails { content.Refused } {
+    words.checked(text) catch { content.Refused { why } => fail content.Refused { why: "localisation $key holds $why" } }
+}
 
 /// The two texts of a hover: the one that comes at once, and the longer one that comes later.
 @derive(Eq, Default)
 pub struct HoverTexts { pub text: str, pub later: str }
 
 /// Without the line ends and blanks around it, or none if nothing is left (Rust: `hover_text`).
-pub fn trimmed(text: str) -> Option<str> { sys.missing() }
+pub fn trimmed(text: str) -> Option<str> {
+    let kept: view str = without_blanks(text)
+    if kept.is_empty() { .None } else { .Some(kept.to_owned()) }
+}
+/// Only the four that the game's own trimming knows.
+priv fn without_blanks(text: str) -> view str from { text } {
+    let bytes: [u8] = text
+    let (first, last): (u64, u64) = (0, bytes.len())
+    while first < last && bytes[first] is '\n' | '\t' | '\r' | ' ' { first += 1 }
+    while last > first && bytes[last - 1] is '\n' | '\t' | '\r' | ' ' { last -= 1 }
+    text[first..last]
+}
 
 /// The keys of a shortcut such as `ctrl+f`, each as the small picture of a key.
-pub fn keycaps(shortcut: str) -> str { sys.missing() }
+pub fn keycaps(shortcut: str) -> str {
+    let kept: view str = without_blanks(shortcut)
+    let whole: str = if kept == "," { "COMMA" } else if kept == "." { "PERIOD" } else { kept.to_owned() }
+    if whole.is_empty() { return "" }
+    // Of one or two letters the game does not look for a plus.
+    if whole.len() < 3 { return "\u{13}$whole " }
+    let out = ""
+    let at: u64 = 0
+    for part in whole.split("+") {
+        let key: view str = without_blanks(part)
+        if !key.is_empty() {
+            if at != 0 { out.push("+") }
+            out.push("\u{13}")
+            out.push(key)
+            out.push(" ")
+        }
+        at += 1
+    }
+    out
+}
+
+/// The game's product of two amounts in 1/100,000: it wraps and is cut toward 0.
+@overflow(wrap)
+pub fn times(a: i64, b: i64) -> i64 { a * b / game.number.SCALE }
+/// An amount in 1/100,000 as a whole number, halves away from 0.
+@overflow(wrap)
+pub fn rounded(value: i64) -> i32 { ((value + (if value < 0 { -50_000 } else { 50_000 })) / game.number.SCALE).to_i32() }
 
 /// How a battle goes and how long it may last. `scores` are the hours that each side holds out, `member` says on which side the country that looks stands.
 /// A battle at sea has `[0, 0]` and `[false, false]`: the game says no more of it.
-pub fn outlook(words: Wording, scores: [i64; 2], member: [bool; 2]) -> str fails { content.Refused } { sys.missing() }
+pub fn outlook(words: Wording, scores: [i64; 2], member: [bool; 2]) -> str fails { content.Refused } {
+    let (key, days) = outcome(scores, member)
+    let text = map.base.with_newlines(words.say(key, [])?, 1)
+    text.push(words.say(if days < 2 { "COMBAT_LAST_LESS_THAN_DAY" } else { "COMBAT_LAST_MORE_THAN_DAY" }, [("DAYS", .Int32(days))])?)
+    text
+}
+/// The key of the sentence, and the days that are left.
+@overflow(wrap)
+priv fn outcome(scores: [i64; 2], member: [bool; 2]) -> (str, i32) {
+    let (attacker, defender) = (scores[0], scores[1])
+    let attacker_leads = attacker > defender * 120_000 / 100_000
+    let defender_leads = defender > attacker * 120_000 / 100_000
+    let key = if member[0] || member[1] {
+        if (attacker_leads && member[0]) || (defender_leads && !member[0]) { "COMBAT_WE_ARE_WINNING" } else if attacker_leads || defender_leads { "COMBAT_WE_ARE_LOSING" } else { "COMBAT_UNDECIDED" }
+    } else if attacker_leads { "COMBAT_ATTACKER_WINNING" } else if defender_leads { "COMBAT_DEFENDER_WINNING" } else { "COMBAT_UNDECIDED" }
+    let left = if attacker_leads { defender } else { attacker }
+    // The game's division answers with the largest number of 32 bits for one that lies at either end of its range.
+    let days: i64 = if left.to_u64() + 0x7fff_ffff_ffff_fffe < 0xffff_ffff_ffff_fffd { left * 100_000 / 2_400_000 } else { 0xffff_ffff }
+    (key, rounded(days))
+}
 
 /// The names of countries in yellow, with commas between. `name` tells one by its number.
-pub fn country_list(countries: [u32], name: (u32) -> str fails E) -> str fails E { sys.missing() }
+pub fn country_list(countries: [u32], name: (u32) -> str fails E) -> str fails E {
+    let out = ""
+    for country in countries {
+        let own = name(country)?
+        if !out.is_empty() { out.push(", ") }
+        out.push("\u{11}Y$own\u{11}!")
+    }
+    out
+}
 
 /// What stands on the card of a battle that the country that looks is not told of. None: it is told, and the card goes on. Refused where nobody knows.
-pub fn no_intel(words: Wording, engaged: record.derive.engaged.Engaged) -> Option<str> fails { content.Refused } { sys.missing() }
+pub fn no_intel(words: Wording, engaged: record.derive.engaged.Engaged) -> Option<str> fails { content.Refused } {
+    match engaged {
+        .Yes => .None
+        .No => .Some(words.say("LAND_COMBAT_TOOLTIP_NO_INTEL", [])?)
+        .Ambiguous(why) => fail content.Refused { why: "engaged flag is Ambiguous(${if why == .Scope { "Scope" } else { "Order" }})" }
+        .Unknown => fail content.Refused { why: "engaged flag is Unknown" }
+    }
+}
 
 /// Too many carriers in one battle. `multiplier` is what is left of their planes' work in 1/100,000, `enemy_fleet` how many ships the enemy has, `minimum` from how many carriers it counts.
-pub fn carrier_penalty_text(words: Wording, multiplier: i64, enemy_fleet: i32, minimum: i32) -> str fails { content.Refused } { sys.missing() }
+pub fn carrier_penalty_text(words: Wording, multiplier: i64, enemy_fleet: i32, minimum: i32) -> str fails { content.Refused } {
+    words.say("CARRIER_STACK_PENALTY_DESC", [("PERC", .Fixed5(multiplier)), ("ENEMY_FLEET", .Int32(enemy_fleet)), ("MINIMUM", .Int32(minimum))])?
+}
 
 /// What a kind of terrain does to units: its adjusters, widths, modifiers, supply and cost of movement. Names that are no modifiers of the recording are added to `dropped`.
-pub fn terrain_effects(words: Wording, terrain: content.script.terrain.TerrainCategory, definitions: Definitions, mut dropped: Vec<str>) -> str fails { content.Refused } { sys.missing() }
+pub fn terrain_effects(words: Wording, terrain: content.script.terrain.TerrainCategory, definitions: Definitions, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    definitions.check()?
+    let own = terrain.common_adjuster
+    let text = ""
+    if own.movement != 0 || own.attack != 0 || own.defence != 0 {
+        text.push("\u{11}H${words.say("UNIT_TERRAIN_MODIFIER", [])?}\u{11}!\n")
+        for (name, value) in [("STAT_ADJUSTER_MOVEMENT", own.movement), ("STAT_ADJUSTER_ATTACK", own.attack), ("STAT_ADJUSTER_DEFENCE", own.defence)] {
+            if value == 0 { continue }
+            text.push(words.say(name, [])?)
+            text.push(words.say("${name}_VALUE", [("VALUE", .Fixed5(value.wrapping_add(game.number.SCALE)))])?)
+        }
+        text = map.base.with_newlines(text, 1)
+    }
+    if terrain.combat_width != 0 {
+        text.push(words.say("TERRAIN_COMBAT_WIDTH_COMB", [("VALUE", .Fixed5(terrain.combat_width)), ("ADD", .Fixed5(terrain.combat_support_width))])?)
+        text = map.base.with_newlines(text, 1)
+    }
+    let (block, unknown) = Block.build(definitions, terrain.modifiers)?
+    for name in unknown { dropped.push(name.clone()) }
+    text.push(block.describe(definitions, words, Describing {})?)
+    text = map.base.with_newlines(text, 1)
+    text.push(words.say("TERRAIN_SUPPLY_FLOW_REDUCTION", [("RIGHT", .Fixed5(terrain.supply_flow_penalty_factor))])?)
+    text = map.base.with_newlines(text, 1)
+    text.push(words.say("MOVEMENT_COST", [("VALUE", .Fixed5(terrain.movement_cost))])?)
+    text
+}
 
 /// The names that a state may have in the recording, for `state_text`.
 pub struct StateNames {
@@ -72,4 +191,12 @@ pub struct StateNames {
     pub key: Result<str, str>
 }
 /// The name of a state (Rust: `state_display_name`).
-pub fn state_text(words: Wording, names: StateNames) -> str fails { content.Refused } { sys.missing() }
+pub fn state_text(words: Wording, names: StateNames) -> str fails { content.Refused } {
+    map.base.state_name(words.texts, names.recorded_language, names.id, names.custom, names.owner, { => file_name(words, names)? })?
+}
+priv fn file_name(words: Wording, names: StateNames) -> str fails { content.Refused } {
+    match names.key {
+        .Ok(key) => words.say(key, []) catch { content.Refused { why } => fail content.Refused { why: "state ${names.id}'s name: $why" } }
+        .Err(reason) => fail content.Refused { why: "state ${names.id}'s definition name is unknown: $reason" }
+    }
+}

@@ -19,8 +19,12 @@ pub struct CommanderFiles {
 /// What the files say of traits and levels. Some traits read otherwise when a name in them is a modifier, which only the definitions tell: `settle`.
 pub struct Commanders {
     leaders: content.names.unit_leader.Leaders
-    /// The names that `leaders` was read with, or none if it was read without.
-    settled_with: Option<std.BTreeSet<str>>
+    /// Whether anything in the files depends on which names are modifiers.
+    is_open: bool
+    /// Whether `leaders` was read with definitions, and then every name that was asked of them with the answer. Other definitions with the same answers
+    /// read the same.
+    knows: bool
+    asked: Vec<(Vec<u8>, Option<bool>)>
     /// From which level on an advisor counts as specialist, expert and genius.
     advisor_ranks: Result<[i32; 3], str>
     /// How near a commander has to be: as a rule, close, and in between.
@@ -30,20 +34,110 @@ pub struct Commanders {
 }
 
 /// Reads them. With definitions it is settled at once.
-pub fn Commanders.read(files: CommanderFiles, definitions: Option<view Definitions>, mut notes: Vec<str>) -> Commanders needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Commanders.read(files: CommanderFiles, definitions: Option<view Definitions>, mut notes: Vec<str>) -> Commanders needs { content.Reading } fails { content.Failure } {
+    let leaders = read_leaders(files, { _ => .None })?
+    let units = told(try content.names.unit_leader.sub_units.sub_units(files.layers))
+    let advisor_traits = told(try read_advisor_traits(files))
+    for line in leaders.skills.warnings() { notes.push(line.clone()) }
+    note_files(leaders, units, mut notes)
+    let commanders = Commanders {
+        is_open: leaders.conditional(), leaders, knows: false, asked: []
+        advisor_ranks: whole_numbers(files.rules, "NCharacter", ["SPECIALIST_ADVISOR_MIN_RANK", "EXPERT_ADVISOR_MIN_RANK", "GENIUS_ADVISOR_MIN_RANK"])
+        proximity: whole_numbers(files.rules, "NMilitary", ["GENERAL_PROXIMITY_DEFAULT", "GENERAL_PROXIMITY_CLOSE", "GENERAL_PROXIMITY_MEDIUM"])
+        advisor_traits, units
+    }
+    if definitions is .Some(own) { commanders.settle(files, own)? }
+    commanders
+}
+priv fn read_leaders(files: CommanderFiles, registry: ([u8]) -> Option<bool>) -> content.names.unit_leader.Leaders needs { content.Reading } fails { content.Failure } {
+    content.names.unit_leader.Leaders.load(files.layers, files.names, .Some(files.terrain), registry)?
+}
+priv fn read_advisor_traits(files: CommanderFiles) -> content.military.leader_traits.LeaderTraits needs { content.Reading } fails { content.Failure } {
+    let (traits, _) = content.military.leader_traits.read(files.layers, files.names)?
+    traits
+}
+priv fn told<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) } }
+priv fn whole_numbers(rules: content.defines_values.Defines, section: str, names: [str; 3]) -> Result<[i32; 3], str> {
+    let out: [i32; 3] = [0, 0, 0]
+    for at in 0u64..3 {
+        match (try rules.int32(section, names[at])) {
+            .Ok(number) => out[at] = number
+            .Err(failure) => return .Err("$section.${names[at]} is unavailable (${failure.why})")
+        }
+    }
+    .Ok(out)
+}
+/// What a person should know about the files (Rust: `warnings`).
+priv fn note_files(leaders: content.names.unit_leader.Leaders, units: Result<content.script.sub_units.SubUnits, str>, mut notes: Vec<str>) {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for what in leaders.traits.unsupported { tally(mut counts, what) }
+    counts.for_each { what, count => notes.push("Commander trait content: $count malformed entries are refused ($what).") }
+    for what in leaders.misreads { notes.push("Commander trait content: $what; the hovers follow the game's reading.") }
+    if units is .Ok(own) { for line in own.warnings() { notes.push(line.clone()) } }
+}
+/// Counts a line once more.
+fn tally(mut counts: std.BTreeMap<str, u64>, line: str) {
+    let before = counts.get_cloned(line) ?? 0
+    counts.insert(line.clone(), before + 1)
+}
+
 /// Whether the traits read the same with these definitions. In nearly every game they do.
-pub fn Commanders.is_settled(commanders: Commanders, definitions: Definitions) -> bool { sys.missing() }
+pub fn Commanders.is_settled(commanders: Commanders, definitions: Definitions) -> bool {
+    if !commanders.is_open { return true }
+    if definitions.gap is .Some(_) { return !commanders.knows }
+    if !commanders.knows { return false }
+    for (name, answer) in commanders.asked { if is_registered(definitions, name) != answer { return false } }
+    true
+}
 /// Reads the traits again with these definitions, if it matters. For a thread beside the pictures.
-pub fn Commanders.settle(mut commanders: Commanders, files: CommanderFiles, definitions: Definitions) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Commanders.settle(mut commanders: Commanders, files: CommanderFiles, definitions: Definitions) needs { content.Reading } fails { content.Failure } {
+    if commanders.is_settled(definitions) { return }
+    let asked: Vec<(Vec<u8>, Option<bool>)> = []
+    if definitions.gap is .Some(_) {
+        // Without definitions nobody knows any name, as when the files were read first.
+        commanders.leaders = read_leaders(files, { _ => .None })?
+        commanders.knows = false
+    } else {
+        commanders.leaders = read_leaders(files, { name =>
+            let answer = is_registered(definitions, name)
+            asked.push((name.to_vec(), answer))
+            answer
+        })?
+        commanders.knows = true
+    }
+    commanders.asked = asked
+}
+/// None: the recording spells the name in two ways.
+priv fn is_registered(definitions: Definitions, name: [u8]) -> Option<bool> { match (try definitions.index(std.text.from_utf8_lossy(name))) { .Ok(found) => .Some(found is .Some(_)), .Err(_) => .None } }
+
+/// What the levels of attack, defense and so on give, for whoever holds the level that a recording selected.
+fn Commanders.levels(commanders: Commanders) -> view content.names.unit_leader.skills.Skills from { commanders } { commanders.leaders.skills }
+/// The kinds of units that the files define.
+fn Commanders.unit_kinds(commanders: Commanders) -> view content.script.sub_units.SubUnits from { commanders } fails { content.Refused } { known(commanders.units)? }
+/// What was read, or why it could not be.
+fn known<T>(read: Result<T, str>) -> view T from { read } fails { content.Refused } {
+    if read is .Err(why) { fail content.Refused { why: why.clone() } }
+    let .Ok(own) = read else { fail content.Refused { why: "" } }
+    own
+}
 
 /// A level of attack, defense and so on, with what it gives. `category` is the kind of commander.
 ///
 /// ```blood
 /// commanders.skill(.Maneuvering, 3, ADMIRAL, definitions, words)?       // "Skill level 3" and a line for each modifier
 /// ```
-pub fn Commanders.skill(commanders: Commanders, component: content.names.unit_leader.skills.Component, level: i32, category: i32, definitions: Definitions, words: Wording) -> str fails { content.Refused } { sys.missing() }
+pub fn Commanders.skill(commanders: Commanders, component: content.names.unit_leader.skills.Component, level: i32, category: i32, definitions: Definitions, words: Wording) -> str fails { content.Refused } {
+    let .Some(authored) = commanders.leaders.skills.component_modifiers(component, level, category)? else { return skill_text(words, level, .None, definitions)? }
+    let (block, _) = Block.build(definitions, authored)?
+    skill_text(words, level, .Some(block), definitions)?
+}
 /// A level, and below it what it gives. Without a block the level alone.
-pub fn skill_text(words: Wording, level: i32, held: Option<view Block>, definitions: Definitions) -> str fails { content.Refused } { sys.missing() }
+pub fn skill_text(words: Wording, level: i32, held: Option<view Block>, definitions: Definitions) -> str fails { content.Refused } {
+    let text = words.say("LEADER_SKILL_DESC", [("S", .Int32(level))])?
+    text.push("\n")
+    if held is .Some(block) { text.push(block.describe(definitions, words, Describing {})?) }
+    text
+}
 
 /// A trait that a commander is still learning.
 @derive(Eq)
@@ -53,7 +147,13 @@ pub struct LearningTrait {
     pub progress: i64
 }
 /// How far somebody has come with a trait, or none while it is at most `threshold` and not shown. Refused when nothing is required for it.
-pub fn learned(token: [u8], experience: i64, required: i32, threshold: i64) -> Option<LearningTrait> fails { content.Refused } { sys.missing() }
+pub fn learned(token: [u8], experience: i64, required: i32, threshold: i64) -> Option<LearningTrait> fails { content.Refused } {
+    let progress = game.number.fraction(experience, required.to_i64() * game.number.SCALE) catch {
+        game.number.Trapped {} => fail content.Refused { why: "learning trait ${std.text.from_utf8_lossy(token)}'s progress fraction: $DIVISION_STOPS" }
+    }
+    if progress <= threshold { .None } else { .Some(LearningTrait { token: token.to_vec(), progress }) }
+}
+const DIVISION_STOPS: str = "the native fixed5 division traps on this quotient (a wrapped product of i64::MIN over -1)"
 
 /// A commander as his portrait tells of him.
 pub struct PortraitAsk {
@@ -73,7 +173,42 @@ pub struct PortraitAsk {
 /// ```blood
 /// portrait_text(words, PortraitAsk { name: std.bytes.of_str("Andrew Cunningham"), category: ADMIRAL })?
 /// ```
-pub fn portrait_text(words: Wording, ask: PortraitAsk) -> str fails { content.Refused } { sys.missing() }
+pub fn portrait_text(words: Wording, ask: PortraitAsk) -> str fails { content.Refused } {
+    let name = words.token(ask.name, []) catch { content.Refused { why } => fail content.Refused { why: "the commander's name: $why" } }
+    let title = role_title(words, ask.category, ask.skill)?
+    let text = words.header("$title $name")?
+    if !ask.learning.is_empty() { text.push(learning_lines(words, ask)?) }
+    if ask.has_initiative {
+        text.push("\n")
+        text.push(words.say("LEADER_HAS_INITIATIVE", [])?)
+    }
+    text
+}
+/// A text as the first line of a hover.
+fn Wording.header(words: Wording, text: str) -> str fails { content.Refused } { words.say("HEADER", [("KEY", .Text(text.clone()))])? }
+priv fn role_title(words: Wording, category: i32, skill: i32) -> str fails { content.Refused } {
+    match category {
+        0 => words.say("fm_leader", [])?
+        1 => words.say("cc_leader", [])?
+        2 => words.say("navy_leader", [])?
+        3 => {
+            let own = "operative_skill_$skill"
+            words.say(if words.texts.get(own) is .Some(_) { own } else { "OPERATIVE" }, [])?
+        }
+        _ => ""
+    }
+}
+priv fn learning_lines(words: Wording, ask: PortraitAsk) -> str fails { content.Refused } {
+    let lines = ""
+    for own in ask.learning {
+        let token = std.text.from_utf8_slice(own.token) catch { std.Malformed {} => fail content.Refused { why: "learning trait token ${std.text.from_utf8_lossy(own.token)} is not UTF-8" } }
+        let name = words.of_country(ask.tag, token)?
+        lines.push(words.say("LEARNING_TRAITS", [("NAME", .Text(name)), ("PERC", .Fixed5(own.progress))])?)
+        lines.push("\n")
+    }
+    let title = words.say("LEARNING_TRAITS_TITLE", [])?
+    "\n${words.header(title)?}$lines"
+}
 
 /// What the text of a trait depends on besides the files.
 pub struct TraitAsk {
@@ -111,9 +246,244 @@ pub struct TraitNotes {
 /// let ask = TraitAsk { token: "bold", tag: .Ok("ENG"), viewing_tag: .Ok("ENG"), commands: true, advisors: .Some(true), skill: .Some(4) }
 /// let text = trait_text(words, commanders, ask, definitions, mut notes)?
 /// ```
-pub fn trait_text(words: Wording, commanders: Commanders, ask: TraitAsk, definitions: Definitions, mut notes: TraitNotes) -> str fails { content.Refused } { sys.missing() }
+pub fn trait_text(words: Wording, commanders: Commanders, ask: TraitAsk, definitions: Definitions, mut notes: TraitNotes) -> str fails { content.Refused } {
+    let token = ask.token.clone()
+    let name = words.of_country(ask.tag, token) catch { content.Refused { why } => fail content.Refused { why: "trait $token's name: $why" } }
+    let text = words.header(name)?
+    let .Some(definition) = commanders.leaders.traits.get(token) else { fail content.Refused { why: "trait $token is not in the content's leader traits" } }
+    for what in definition.ignored { tally(mut notes.ignored, "trait $token has $what") }
+    text.push("\n")
+    let dropped: Vec<str> = []
+    let lines = effects(words, commanders, ask, definition, definitions, mut dropped) catch {
+        content.Refused { why } => {
+            tally(mut notes.refused, "trait $token's effect lines are refused: $why")
+            fail content.Refused { why: "" }
+        }
+    }
+    text.push(lines)
+    for name in dropped { tally(mut notes.dropped, "trait $token authors $name") }
+    text = map.base.with_newlines(text, 1)
+    for key in definition.custom_tooltips {
+        text.push(words.say(key, [])?)
+        text.push("\n")
+    }
+    if ask.commands && definition.army_only {
+        text.push(words.say("TRAIT_NOT_ACTIVE_WHEN_COMMANDING_AN_ARMY", [])?)
+        text.push("\n")
+    }
+    if definition.advisor_slot is .Some(_) && ask.advisors != .Some(false) {
+        match (try advisor_line(words, commanders, ask, definition)) {
+            .Ok(line) => {
+                text = map.base.with_newlines(text, 2)
+                text.push(line)
+            }
+            .Err(refused) => tally(mut notes.advisor, "trait $token: ${refused.why}")
+        }
+    }
+    text
+}
 /// The sentence below it, `TOKEN_desc`.
-pub fn trait_description(words: Wording, token: str, tag: Result<str, str>) -> str fails { content.Refused } { sys.missing() }
+pub fn trait_description(words: Wording, token: str, tag: Result<str, str>) -> str fails { content.Refused } {
+    let key = "${token}_desc"
+    let text = map.base.country_description(words.texts, tag, key)?
+    words.held_by(key, text)?
+}
 
 /// Both texts of a trait for a commander of `tag` at that level, who leads now, in a game with advisors: what the simulator asks. A missing description is left empty.
-pub fn Commanders.trait_hover(commanders: Commanders, token: str, tag: str, skill: i32, definitions: Definitions, words: Wording) -> HoverTexts fails { content.Refused } { sys.missing() }
+pub fn Commanders.trait_hover(commanders: Commanders, token: str, tag: str, skill: i32, definitions: Definitions, words: Wording) -> HoverTexts fails { content.Refused } {
+    let ask = TraitAsk { token: token.clone(), tag: .Ok(tag.clone()), viewing_tag: .Ok(tag.clone()), commands: true, advisors: .Some(true), skill: .Some(skill) }
+    let notes = TraitNotes.default()
+    let text = trait_text(words, commanders, ask, definitions, mut notes)?
+    HoverTexts { text, later: trait_description(words, token, ask.tag) ?? "" }
+}
+
+/// The lines of what a trait does. Names that are no modifiers or no units go into `dropped`, each as the sentence that tells of it.
+priv fn effects(words: Wording, commanders: Commanders, ask: TraitAsk, definition: content.names.unit_leader.TraitEffects, definitions: Definitions, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    if !definition.unsupported.is_empty() {
+        let what = definition.unsupported[0].clone()
+        fail content.Refused { why: if what.starts_with("the game's parse of ") { unfollowed(what) } else { "unsupported content ($what)" } }
+    }
+    definitions.check_conditions(definition.conditions) catch { content.Refused { why } => fail content.Refused { why: unfollowed(why) } }
+    let out = ""
+    if !definition.override_tooltips.is_empty() {
+        for key in definition.override_tooltips {
+            out.push(words.say(key, [])?)
+            out.push("\n")
+        }
+        return out
+    }
+    let says_something = false
+    for block in definition.blocks { if !block.values.is_empty() || !block.tooltip_table().is_empty() || !block.children.is_empty() { says_something = true } }
+    for at in 0..definition.blocks.len() {
+        if says_something {
+            let (block, names) = Block.build(definitions, definition.blocks[at])?
+            for name in names { dropped.push(unknown_modifier(name)) }
+            out.push(block.describe(definitions, words, Describing {})?)
+        }
+        if at < 3 { out = map.base.with_newlines(out, 1) }
+    }
+    for own in definition.adjusters {
+        out = map.base.with_newlines(out, 1)
+        if own.attack == 0 && own.defence == 0 && own.movement == 0 { continue }
+        out.push("\u{11}H${words.say(own.key, [])?}\u{11}!\n")
+        out.push(adjuster_lines(words, own)?)
+    }
+    out.push(unit_lines(words, commanders, ask, definition, definitions, mut dropped)?)
+    out = skill_lines(words, definition.skills, out)?
+    if definition.proximity_offset != 0 {
+        let title = proximity_title(words, commanders, definition.proximity_offset)?
+        out = map.base.with_newlines(out, 1)
+        out.push(words.say("trait_bonus_leader_default_proximity_offset", [("NAME", .Text(title))])?)
+    }
+    for factor in definition.experience_factors {
+        out = map.base.with_newlines(out, 1)
+        let name = words.of_country(ask.viewing_tag, factor.0)?
+        out.push(words.say("trait_xp_factor", [("NAME", .Text(name)), ("VAL", .Fixed5(factor.1))])?)
+    }
+    map.base.with_newlines(out, 1)
+}
+priv fn unfollowed(reason: str) -> str { "the game's reading of the content is unknown here: $reason" }
+priv fn unknown_modifier(name: str) -> str { "the modifier $name, which no recorded modifier definition carries (the game reports and drops it)" }
+
+priv fn adjuster_lines(words: Wording, own: content.names.unit_leader.Adjuster) -> str fails { content.Refused } {
+    let out = ""
+    for (stat, value) in [("MOVEMENT", own.movement), ("ATTACK", own.attack), ("DEFENCE", own.defence)] {
+        if value == 0 { continue }
+        out.push(words.say("STAT_ADJUSTER_$stat", [])?)
+        out.push(words.say("STAT_ADJUSTER_${stat}_DIFF", [("VALUE", .Fixed5(value))])?)
+        out.push("\n")
+    }
+    out
+}
+
+/// What a trait gives to one kind of unit.
+priv struct UnitGain {
+    /// The kind's number in the order of the files.
+    index: u32
+    /// Where it stands in the trait.
+    at: u64
+    has_adjuster: bool
+    /// One, if the game keeps it.
+    block: Vec<Block>
+}
+priv fn unit_lines(words: Wording, commanders: Commanders, ask: TraitAsk, definition: content.names.unit_leader.TraitEffects, definitions: Definitions, mut dropped: Vec<str>) -> str fails { content.Refused } {
+    if definition.sub_units.is_empty() { return "" }
+    let kinds = commanders.unit_kinds() catch { content.Refused { why } => fail content.Refused { why: unordered(why) } }
+    definitions.check()?
+    let gains: Vec<UnitGain> = []
+    for at in 0..definition.sub_units.len() {
+        let key = definition.sub_units[at].adjuster.key.clone()
+        let index: u32 = match kinds.get(key) {
+            .Index(own) => own
+            .Unknown => {
+                dropped.push("the sub-unit $key, which the sub-unit database lacks (the game reports and drops it)")
+                continue
+            }
+            .Uncertain(why) => fail content.Refused { why: unordered("sub-unit $key's index is unknown: $why") }
+        }
+        if gains.view_of().find_index({ gain => gain.index == index }) is .Some(_) {
+            dropped.push("the sub-unit $key a second time, which the game drops as already specified")
+            continue
+        }
+        let own: view content.names.unit_leader.SubUnitModifiers = definition.sub_units[at]
+        let (block, names) = Block.build(definitions, own.block)?
+        for name in names { dropped.push(unknown_modifier(name)) }
+        // The game copies the table twice on its way here, and each copy may lie in another order.
+        block.custom_tooltips = text_keys(own.block.tooltip_table().copied().copied())
+        let has_adjuster = own.adjuster.attack != 0 || own.adjuster.defence != 0 || own.adjuster.movement != 0
+        let is_kept = block.kept(definitions)?
+        // One that gives nothing leaves its place free for another of the same kind.
+        if has_adjuster || is_kept { gains.push(UnitGain { index, at, has_adjuster, block: if is_kept { [block] } else { [] } }) }
+    }
+    gains.sort_by_key { gain => gain.index }
+    let out = ""
+    for gain in gains {
+        out = map.base.with_newlines(out, 1)
+        let key = kind_name(kinds, gain.index)?
+        out.push("\u{11}H${words.of_country(ask.viewing_tag, key)?}\u{11}!\n")
+        if gain.has_adjuster { out.push(adjuster_lines(words, definition.sub_units[gain.at].adjuster)?) }
+        for block in gain.block { out.push(block.describe(definitions, words, Describing { prefix: "  " })?) }
+    }
+    out
+}
+priv fn unordered(reason: str) -> str { "the sub-unit order sub_unit_modifiers needs ($reason)" }
+priv fn kind_name(kinds: content.script.sub_units.SubUnits, index: u32) -> str fails { content.Refused } {
+    let .Some(named) = kinds.name(index) else { fail content.Refused { why: unordered("no sub-unit has the index $index") } }
+    match named { .Ok(name) => name.clone(), .Err(why) => fail content.Refused { why: "unsupported content ($why)" } }
+}
+
+/// The levels that a trait adds, below what stands in `text`. The same for all that count for a kind of commander is one line.
+priv fn skill_lines(words: Wording, skills: [i32; 6], text: str) -> str fails { content.Refused } {
+    let (attack, defense, logistics, planning, maneuvering, coordination) = (skills[0], skills[1], skills[2], skills[3], skills[4], skills[5])
+    let out = text.clone()
+    if attack != 0 && attack == defense && ((attack == logistics && attack == planning) || (attack == maneuvering && attack == coordination)) {
+        out = map.base.with_newlines(out, 1)
+        out.push(words.say("trait_bonus_all", [("VAL", .Int32(attack))])?)
+        return out
+    }
+    for (key, value) in [("trait_bonus_attack", attack), ("trait_bonus_defense", defense), ("trait_bonus_planning", planning), ("trait_bonus_logistics", logistics), ("trait_bonus_maneuvering", maneuvering), ("trait_bonus_coordination", coordination)] {
+        if value == 0 { continue }
+        out = map.base.with_newlines(out, 1)
+        out.push(words.say(key, [("VAL", .Int32(value))])?)
+    }
+    out
+}
+/// How near the commander has to be with the trait.
+priv fn proximity_title(words: Wording, commanders: Commanders, offset: i32) -> str fails { content.Refused } {
+    let bounds: [i32; 3] = match commanders.proximity { .Ok(own) => own, .Err(why) => fail content.Refused { why: "a proximity offset needs $why" } }
+    let distance = offset.wrapping_add(bounds[0])
+    words.say(if distance < 1 { "LEADER_PROXIMITY_FRONTLINE_TITLE" } else if distance <= bounds[1] { "LEADER_PROXIMITY_CLOSE_TITLE" } else if distance <= bounds[2] { "LEADER_PROXIMITY_MEDIUM_TITLE" } else { "LEADER_PROXIMITY_FAR_TITLE" }, [])?
+}
+
+/// What advisor a commander with the trait could become.
+priv fn advisor_line(words: Wording, commanders: Commanders, ask: TraitAsk, definition: content.names.unit_leader.TraitEffects) -> str fails { content.Refused } {
+    if ask.advisors is .None { fail content.Refused { why: "the simulation DLC mask is unavailable" } }
+    let .Some(skill) = ask.skill else { fail content.Refused { why: "the leader's UnitLeaders skill row is unavailable" } }
+    let ranks: [i32; 3] = match commanders.advisor_ranks { .Ok(own) => own, .Err(why) => fail content.Refused { why: "the advisor rank define $why" } }
+    let chosen = chosen_trait(commanders, ask, definition, skill, ranks)?
+    let .Some(slot_key) = definition.advisor_slot else { fail content.Refused { why: "the trait names no advisor slot" } }
+    let slot = words.say(slot_key, [])?
+    let name = words.say(chosen, [])?
+    let text = words.say("TRAIT_UNLOCKS_ADVISOR_ROLE", [("ADVISORSLOT", .Text(slot)), ("ADVISORNAME", .Text(name))])?
+    if skill < ranks[0] {
+        text.push(words.say("TRAIT_UNLOCKED_BY_MIN_RANK", [("RANK", .Int32(ranks[0]))])?)
+        text.push("\n")
+    }
+    text
+}
+/// A trait of a country's leaders, by which the game knows the kind of advisor.
+priv struct AdvisorTrait { token: str, ordinal: u32 }
+/// The trait that the commander would have as an advisor. `ranks` are the levels of a specialist, an expert and a genius.
+priv fn chosen_trait(commanders: Commanders, ask: TraitAsk, definition: content.names.unit_leader.TraitEffects, skill: i32, ranks: [i32; 3]) -> str fails { content.Refused } {
+    let (specialist, expert, genius) = (ranks[0], ranks[1], ranks[2])
+    let found: Option<AdvisorTrait> = if skill >= genius { advisor_trait(commanders, definition.advisor_traits[2])? } else if skill < expert && skill < specialist { .None } else {
+        let roles = known(ask.roles)?
+        let for_genius = advisor_trait(commanders, definition.advisor_traits[2])?
+        let for_expert = advisor_trait(commanders, definition.advisor_traits[1])?
+        held_role(roles.view_of(), for_genius, for_expert, skill < expert)
+    }
+    if found is .Some(own) { return own.token.clone() }
+    let fallback = advisor_trait(commanders, definition.advisor_traits[0])?
+    if fallback is .Some(own) { return own.token.clone() }
+    fail content.Refused { why: "the trait's specialist_advisor_trait is null (never read, or naming no country-leader trait), which the game falls back to" }
+}
+/// The better of the two that the first of his roles with either has. Without such a role an expert has his own, and whoever `is_below` that nothing.
+priv fn held_role(roles: [record.tables.domains.intelligence.CharacterRoleTraitRow], for_genius: Option<AdvisorTrait>, for_expert: Option<AdvisorTrait>, is_below: bool) -> Option<AdvisorTrait> {
+    for role in roles {
+        if for_genius is .Some(own) && role.definitions.contains(own.ordinal) { return for_genius.clone() }
+        if is_below && for_expert is .Some(own) && role.definitions.contains(own.ordinal) { return for_expert.clone() }
+    }
+    if is_below { .None } else { for_expert.clone() }
+}
+priv fn advisor_trait(commanders: Commanders, reference: Option<content.names.unit_leader.TraitReference>) -> Option<AdvisorTrait> fails { content.Refused } {
+    let name: str = match reference {
+        .Some(own) => match own { .Name(name) => name.clone(), .Null(_) => return .None }
+        .None => return .None
+    }
+    let traits = known(commanders.advisor_traits) catch { content.Refused { why } => fail content.Refused { why: "advisor trait $name: the country-leader traits are unavailable ($why)" } }
+    let found = traits.by_token(content.parser.Token.c_str(name)) catch { gap => fail content.Refused { why: "advisor trait $name: whether it is a country-leader trait is unknown (${gap.text()})" } }
+    let .Some(own) = found else { return .None }
+    let ordinal = traits.first_ordinal(own.token) catch { gap => fail content.Refused { why: "advisor trait $name's definition ordinal is unknown (${gap.text()})" } }
+    let .Some(number) = ordinal else { fail content.Refused { why: "advisor trait $name has no content definition ordinal" } }
+    .Some(AdvisorTrait { token: own.token.clone(), ordinal: number })
+}
