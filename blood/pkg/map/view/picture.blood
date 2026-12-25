@@ -13,7 +13,7 @@ struct Sight {
     copies: Vec<f32>
     /// The cameras for what stands on the ground (`map.base.views`). The first one stands over the map itself.
     views: Vec<map.base.Camera>
-    /// How far to the east the map of each of them lies: seen from the camera, and from the first of them.
+    /// How far to the east the map of each of them lies: seen from the camera, for texts that rise, and from the first of them, for figures.
     offsets: Vec<f32>
     places: Vec<f32>
     /// What each of them sees of arrows.
@@ -67,19 +67,17 @@ struct Times {
     went_back: bool
     /// Whether everything stands where it ends up: in a step of a drag, and in a picture by itself.
     jumps: bool
-    /// Whether the time begins to run with this picture, and whether it is the first of a film.
-    starts: bool
+    /// Whether it is the first picture of a film.
     film_starts: bool
 }
 
 /// `before` is the picture before: its clocks and how its hour went on.
 fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
-    let out = Times { ambient: turn.clocks.ambient, gliding: turn.clocks.gliding, waited: 0.0f32, glided: 0.0f32, went_back: false, jumps: turn.pace.jumps(), starts: turn.pace.starts(), film_starts: turn.pace.starts() }
-    if before is .Some((clocks, pace)) {
+    let out = Times { ambient: turn.clocks.ambient, gliding: turn.clocks.gliding, waited: 0.0f32, glided: 0.0f32, went_back: false, jumps: turn.pace.jumps(), film_starts: turn.pace.starts() }
+    if before is .Some((clocks, _)) {
         out.waited = (out.ambient - clocks.ambient).max(0.0f32)
         out.glided = (out.gliding - clocks.gliding).max(0.0f32)
         out.went_back = out.gliding < clocks.gliding
-        if turn.pace is .Runs(_) && !(pace is .Runs(_)) { out.starts = true }
     }
     out
 }
@@ -93,6 +91,21 @@ fn Pace.rate(pace: Pace) -> Option<f64> {
         .Film { hours_per_second, .. } => .Some(hours_per_second)
         .Jumps | .Stands => .None
     }
+}
+
+/// So many hours a second the Rust app lays out at most. From there on it works ahead of the clock, so that the way to the next hour is known.
+priv const HOURS_LAID_OUT: f64 = 30.0
+
+/// The moment at which counters and figures stand between the places of two hours (app.rs, `take_frame_head`). While the campaign plays it lies a little behind
+/// the clock, for the hour of the picture is the newest whose places are known: in it alone everything would leap from hour to hour. In every other picture
+/// it is the clock itself, and everything stands where its hour has it.
+fn glide_head(mut held: map.gui.sprites.FrameHead, turn: ViewTurn) -> map.reads.routes.Head {
+    let speed: f64 = if turn.pace is .Runs(rate) { rate } else { 0.0 }
+    let behind: f64 = if speed >= HOURS_LAID_OUT { 1.0 } else { 0.0 }
+    let clock = turn.hour.to_f64() + turn.fraction.to_f64() - behind
+    let head = held.take(map.gui.sprites.Frame { clock, published: .Some(turn.hour), speed, moving: speed > 0.0, interval: 1.0 / HOURS_LAID_OUT })
+    let shown = map.gui.sprites.shown_head(head, .Some(turn.hour))
+    map.reads.routes.Head { hour: shown.hour, fraction: shown.fraction }
 }
 
 /// What a person wants to see and what is left out of a picture for a comparison, in one. The table stays without models, and so does snow on the ground

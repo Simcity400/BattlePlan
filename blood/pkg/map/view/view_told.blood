@@ -193,24 +193,43 @@ fn View.count(mut view_: View, world: map.world.World) {
     if !view_.passes.ground.is_empty() { view_.told_counts.squares = view_.passes.ground[0].squares() }
 }
 
-/// What a person should know about the picture: passes that are left out, in the app's words and order. It makes texts: not in a frame.
+/// What a person should know about the picture: passes that are left out, in the app's words and order (scene.rs, `pass_warnings`). It makes texts: not in
+/// a frame.
 pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
     let (parts, passes): (view map.world.Parts, view PassSet) = (world.parts, view_.passes)
-    let out: Vec<str> = []
+    let (refused, notes): (Vec<RefusedPass>, Vec<str>) = ([], [])
     for own in passes.ground {
-        tell_refusals(own.refusals, mut out)
-        if own.water_refusal(view_.constants) is .Some(why) { out.push(why) }
+        list_refusals(own.refusals, mut refused)
+        if own.water_refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("water", why)) }
+        notes.append_cloned(own.notes)
     }
-    for own in passes.trees { tell_refusals(own.refusals, mut out) }
-    let notes: Vec<str> = []
-    for own in passes.ground { notes.append_cloned(own.notes) }
-    for own in passes.trees { notes.append_cloned(own.notes) }
-    notes.sort()
-    out.append_cloned(notes)
+    for own in passes.lines.borders {
+        list_refusals(own.refusals, mut refused)
+        notes.append_cloned(own.notes)
+    }
+    for own in passes.lines.rivers {
+        list_refusals(own.refusals, mut refused)
+        if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("rivers", why)) }
+        notes.append_cloned(own.notes)
+    }
     for own in passes.lines.rails {
-        tell_refusals(own.refusals, mut out)
-        out.append_cloned(own.notes)
+        list_refusals(own.refusals, mut refused)
+        if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("railways", why)) }
+        notes.append_cloned(own.notes)
     }
+    for own in passes.trees {
+        list_refusals(own.refusals, mut refused)
+        notes.append_cloned(own.notes)
+    }
+    for own in passes.labels { list_refusals(own.refusals, mut refused) }
+    for own in passes.names { list_refusals(own.refusals, mut refused) }
+    for own in passes.finish { list_refusals(own.refusals, mut refused) }
+    refused.sort_by { a, b => a.place.cmp(b.place) }
+    let out: Vec<str> = []
+    for own in refused { out.push(own.line.clone()) }
+    notes.sort()
+    notes.dedup()
+    out.append_cloned(notes)
     for own in passes.bands { out.append_cloned(own.refusals) }
     for own in passes.moving {
         tell_arrows(own, mut out)
@@ -227,11 +246,9 @@ pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
     }
     out.append_cloned(view_.hour.refused)
     out.append_cloned(view_.hour.ways.refusals)
-    for own in passes.labels { tell_refusals(own.refusals, mut out) }
-    for own in passes.names { tell_refusals(own.refusals, mut out) }
     out.append_cloned(view_.texts.warnings())
-    for own in passes.texts { tell_refusals(own.refusals, mut out) }
-    for own in passes.finish { tell_refusals(own.refusals, mut out) }
+    // These are whole lines already.
+    for own in passes.texts { for refusal in own.refusals { out.push(refusal.why.clone()) } }
     view_.figures.told(world, passes.lines, mut out)
     if !parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(parts.trains[0], layer.trains[0].plan)) }
     out
@@ -244,7 +261,31 @@ priv fn tell_arrows(own: MovingArrows, mut out: Vec<str>) {
         if count > 0 { out.push("selected movement arrows: $count refused draws: ${refusal.why}") }
     }
 }
-priv fn tell_refusals(refusals: [map.base.Refusal], mut out: Vec<str>) { for own in refusals { out.push("Map shader ${own.pass}: 1 refused pass: ${own.why}") } }
+
+/// The line about a pass that is left out, and where the app lists it.
+@derive(Eq)
+struct RefusedPass { place: u32, line: str }
+
+/// `pass` as its owner calls it. The app's names and order stand in scene_passes.rs, `Pass`; what it has no name for comes last. `why` often begins with the
+/// same words once more, as in the app.
+fn RefusedPass.of(pass: str, why: str) -> RefusedPass {
+    let (place, name): (u32, str) = match pass {
+        "terrain" => (0, "terrain")
+        "borders" => (1, "land borders")
+        "rivers" => (2, "rivers")
+        "railways" => (3, "railways")
+        "trees" => (4, "trees")
+        "water" => (5, "water")
+        "straits" => (6, "straits")
+        "unknown snow and mud" => (7, "unknown snow and mud")
+        "order labels" => (8, "map arrows")
+        "country names" => (9, "country names")
+        "sky" => (10, "sky")
+        _ => (11, pass.clone())
+    }
+    RefusedPass { place, line: "Map shader $name: 1 refused pass: $why" }
+}
+priv fn list_refusals(refusals: [map.base.Refusal], mut out: Vec<RefusedPass>) { for own in refusals { out.push(RefusedPass.of(own.pass, own.why)) } }
 
 /// What the view takes on the card for its targets.
 pub fn View.bytes(view_: View) -> u64 { if view_.targets.is_empty() { 0 } else { view_.targets[0].bytes() } }

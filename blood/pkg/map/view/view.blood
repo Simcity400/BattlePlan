@@ -50,6 +50,8 @@ pub linear struct View {
     texts: map.names.FloatingTexts
     taken: Taken = Taken {}
     glides: map.reads.routes.Glides
+    /// How far what glides is behind the clock.
+    glide_head: map.gui.sprites.FrameHead = map.gui.sprites.FrameHead {}
     scripts: ScriptsHeld
     /// What the camera sees. One, once there was a picture.
     sight: Vec<Sight> = []
@@ -426,8 +428,11 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     let parts: view map.world.Parts = given.world.parts
     let speeds: [f32; 2] = if parts.figures.is_empty() { [0.0f32, 0.0f32] } else { parts.figures[0].defines.speeds }
     if step.is_other && !step.goes_on { view_.glides.clear() }
-    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, head: map.reads.routes.Head { hour: turn.hour, fraction: turn.fraction }, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, still: times.jumps, starts: times.starts })
-    if step.is_other || times.starts { view_.figures.offer_ways(given.world, view_.slot, mut view_.glides) }
+    // Who stood where his hour has him goes on from there, behind a drag and behind a jump. Who glides already goes on gliding, also when playing begins again.
+    let starts = times.film_starts || (!times.jumps && view_.glides.is_still())
+    let head = glide_head(mut view_.glide_head, turn)
+    view_.glides.begin(map.reads.routes.GlideFrame { time: times.gliding, hour: turn.hour, head, clock_speed: clock_speed(view_.slot.hour(source.held.history)), speeds, still: times.jumps, starts })
+    if step.is_other || starts || view_.figures.has_new_ways { view_.figures.offer_ways(given.world, view_.slot, mut view_.glides) }
     let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
     view_.figures.advance(moves, mut view_.glides, mut view_.passes.lines)
     view_.figures.place_person(turn.person, moves)

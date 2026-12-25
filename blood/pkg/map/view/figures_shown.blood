@@ -68,6 +68,8 @@ struct FiguresShown {
     units: map.units.UnitsShown
     convoys: map.units.ConvoysShown
     unit_crowd: map.models.Crowd = map.models.Crowd {}
+    /// Whether the hour has units whose ways nobody has offered yet: a camera that moves brings some in the middle of an hour.
+    has_new_ways: bool = false
     flights: map.aircraft.FlightsShown
     /// The one that a person walks as or flies.
     person: PersonShown = PersonShown {}
@@ -264,6 +266,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
 priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
     let parts: view map.world.Parts = world.parts
     let (units, ships, convoys) = (taken.is_new(slot, .Units), taken.is_new(slot, .Ships), taken.is_new(slot, .Convoys))
+    if units || ships { own.has_new_ways = true }
     if step.is_due(units || ships) {
         let standings: [map.units.Standing] = if slot.out(.Units) is .Some(out) { out.units[0].figures.view_of() } else { [] }
         let places: [map.units.UnitPlace] = if slot.out(.Units) is .Some(out) { out.units[0].places.view_of() } else { [] }
@@ -295,8 +298,9 @@ priv fn FiguresShown.miss(mut own: FiguresShown, which: u64) {
 }
 
 /// Offers the ways of the hour's units to what glides (Rust: unit_history's `route`). Units that stand have one too, for one that has just arrived still
-/// goes to its end. Only while the time runs.
+/// goes to its end. Not while everything stands. A way that was offered before changes nothing.
 fn FiguresShown.offer_ways(mut own: FiguresShown, world: map.world.World, slot: HourSlot, mut glides: map.reads.routes.Glides) {
+    own.has_new_ways = false
     if glides.is_still() { return }
     let basis = world.basis()
     let read = try basis.movement()

@@ -66,16 +66,43 @@ test "the clocks of a picture" {
     let options = options_of("default")
     let camera = camera_at(2816.0f32, 1800.0f32)
     let first = Times.of(turn_of(options, .Runs(2.0), camera), .None)
-    assert first.waited == 0.0f32 && !first.jumps && !first.starts && !first.went_back
+    assert first.waited == 0.0f32 && !first.jumps && !first.film_starts && !first.went_back
     let before = Clocks { ambient: 9.5f32, gliding: 21.0f32 }
     let next = Times.of(turn_of(options, .Runs(2.0), camera), .Some((before, .Stands)))
-    // Playing begins, and the clock of what glides went back.
-    assert next.waited == 0.5f32 && next.glided == 0.0f32 && next.went_back && next.starts && !next.film_starts
-    assert !Times.of(turn_of(options, .Runs(2.0), camera), .Some((before, .Runs(5.0)))).starts
+    // The clock of what glides went back.
+    assert next.waited == 0.5f32 && next.glided == 0.0f32 && next.went_back && !next.film_starts
     let film = Pace.Film { hours_per_second: 6.0, starts: true }
     let shot = Times.of(turn_of(options, film, camera), .None)
-    assert shot.starts && shot.film_starts && !shot.jumps && film.rate() == .Some(6.0)
+    assert shot.film_starts && !shot.jumps && film.rate() == .Some(6.0)
     assert Times.of(turn_of(options, .Jumps, camera), .None).jumps && Pace.Stands.rate() is .None
+}
+
+test "what glides lies behind the clock only while the campaign plays" {
+    let options = options_of("default")
+    let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32))
+    let held = map.gui.sprites.FrameHead.new()
+    // A step of a drag, an hour that stands and a film show their own moment. None lies beyond the hour whose places are known.
+    let own_hour = map.reads.routes.Head { hour: 100, fraction: 0.0f32 }
+    assert glide_head(mut held, turn) == own_hour
+    assert glide_head(mut held, ViewTurn { pace: .Stands, fraction: 0.5f32, ..turn }) == own_hour
+    assert glide_head(mut held, ViewTurn { pace: .Film { hours_per_second: 6.0, starts: false }, fraction: 0.5f32, ..turn }) == own_hour
+    // Sixty hours a second on a screen with 240 pictures: everything follows an hour behind and never goes back.
+    held.forget()
+    let last: f64 = 0.0
+    for step in 0u64..40 {
+        let quarter = step % 4
+        let head = glide_head(mut held, ViewTurn { pace: .Runs(60.0), hour: 100 + (step / 4).to_i32(), fraction: quarter.to_f32() * 0.25f32, ..turn })
+        let (at, clock) = (head.hour.to_f64() + head.fraction.to_f64(), 100.0 + step.to_f64() * 0.25)
+        assert at <= clock - 0.99 && at > clock - 4.0 && at >= last
+        last = at
+    }
+}
+
+test "passes that are left out are told in the app's order and words" {
+    let lines: Vec<RefusedPass> = [RefusedPass.of("sky", "a"), RefusedPass.of("finish", "b"), RefusedPass.of("borders", "c"), RefusedPass.of("order labels", "d")]
+    lines.sort_by { a, b => a.place.cmp(b.place) }
+    let told = [own.line.clone() for own in lines]
+    assert told.view_of() == ["Map shader land borders: 1 refused pass: c", "Map shader map arrows: 1 refused pass: d", "Map shader sky: 1 refused pass: a", "Map shader finish: 1 refused pass: b"]
 }
 
 test "what a person sees and what a comparison leaves out" {
