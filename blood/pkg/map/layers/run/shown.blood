@@ -85,7 +85,10 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Ships => map.layers.forces.Ships.wants(mut wanted)
         .Aircraft => map.layers.forces.Aircraft.wants(mut wanted)
         .Units => map.layers.forces.Units.wants(mut wanted)
-        .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
+        .Orders => {
+            for column in map.cards.plans.plan_columns(options.graphics.show_allied_plans) { wanted.add(column) }
+            map.reads.moves.SeaMoves.wants(mut wanted)
+        }
         .Names => if options.mode.has_near_names() {
             for column in OTHER_NAMES { wanted.add(column) }
             if options.mode.is(.Factions) || options.mode is .Scripted(_) { map.modes.NameLayer.Factions.wants(mut wanted) }

@@ -1,0 +1,110 @@
+/// Which kinds of units a stack of divisions consists of, as far as the viewer knows it.
+namespace map.cards
+
+/// How well a country's army has to be known for its templates to be told exactly: what intel is measured against, from when anything is known, from when all, and how
+/// wide the guess is at the least.
+struct CountLimits { whole: i64, guess: [i64; 3] }
+fn CountLimits.read(defines: content.defines_values.Defines) -> CountLimits fails { content.Failure } {
+    let wholes = defines.fixed5_array("NIntel", "COUNTRY_LEVEL_INTEL_MAXIMUMS")?
+    if wholes.len() != 4 { fail content.Failure.content("NIntel.COUNTRY_LEVEL_INTEL_MAXIMUMS must hold four values") }
+    CountLimits { whole: wholes[1], guess: [defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_MIN")?, defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_MAX")?, defines.fixed5("NIntel", "ARMY_TEMPLATE_UNIT_COUNT_INTEL_RANGE_AT_LOWEST_INTEL")?] }
+}
+
+@derive(Copy)
+priv struct Seen { owner: u32, rank: u8, template: u64, intel: u16 }
+/// The members by template, the templates in the order in which the card tells them.
+struct Muster { disclosed: bool, groups: Vec<(u64, i32)> }
+
+/// From which byte of intel on a division is known.
+const KNOWN_FROM: u16 = 250
+
+fn Desk.muster(desk: Desk, members: [u64]) -> Muster fails { content.Refused } {
+    if members.is_empty() { return Muster { disclosed: false, groups: [] } }
+    let first = desk.member(members[0])?
+    let disclosed = desk.shares(desk.linked(first.roster_owner)?)?
+    let units: Vec<Seen> = Vec.with_capacity(members.len())
+    for member in members {
+        let division = desk.member(member)?
+        let owner = desk.linked(division.roster_owner)?
+        let rank: u8 = if owner == desk.ours() { 3 } else if desk.shares(owner)? { 2 } else if desk.fights(owner)? { 0 } else { 1 }
+        units.push(Seen { owner, rank, template: division.template, intel: present(desk.seen().land_byte_known(member, owner, division.province), "division $member unit intel unavailable")? })
+    }
+    let fallback = first.template
+    if !disclosed {
+        let icon = desk.row<record.tables.domains.presentation.ArmyIconInputRow>(first.id, "ArmyIconInputs division ${first.id} is absent")?
+        if icon.alternate_template != 0 { fallback = icon.alternate_template }
+    }
+    Muster { disclosed, groups: grouped(units, disclosed, fallback) }
+}
+priv fn Desk.member(desk: Desk, division: u64) -> record.tables.domains.land.DivisionRow fails { content.Refused } { desk.row<record.tables.domains.land.DivisionRow>(division, "Divisions member $division is absent")? }
+priv fn Desk.linked(desk: Desk, raw: u32) -> u32 fails { content.Refused } { present(desk.links().slot(raw), "country $raw has no CountryLinks row")? }
+/// Ours first, then friends, others and enemies; of a country the later slot, of a template the later number first.
+priv fn grouped(mut units: Vec<Seen>, disclosed: bool, fallback: u64) -> Vec<(u64, i32)> {
+    units.sort_by { a, b => b.rank.cmp(a.rank).then(b.owner.cmp(a.owner)).then((b.template >> 32).cmp(a.template >> 32)) }
+    let out: Vec<(u64, i32)> = []
+    for unit in units {
+        if unit.intel < KNOWN_FROM { continue }
+        let template = if disclosed { unit.template } else { fallback }
+        if out.find_index({ own => own.0 == template }) is .Some(at) { out[at].1 = out[at].1.wrapping_add(1) } else { out.push((template, 1)) }
+    }
+    out
+}
+
+/// A kind of unit with how many there are: at the least and at the most.
+struct Battalions { index: u32, local_to: Option<u32>, name: str, category: u64, bounds: [i32; 2] }
+
+fn Desk.composition(desk: Desk, muster: Muster) -> str fails { content.Refused } {
+    let units = lent(desk.cards.units)?
+    let limits = lent(desk.cards.count_limits)?
+    if muster.groups.is_empty() { return "" }
+    desk.whole(.DivisionTemplateIcons)?
+    let clocks = desk.all<record.tables.domains.world.ClockRow>()?
+    if clocks.is_empty() { fail refused("unit composition Clock row is absent") }
+    let seed = clocks[0].seed
+    let entries: Vec<Battalions> = []
+    for (template, count) in muster.groups {
+        let icon = desk.row<record.tables.domains.presentation.DivisionTemplateIconRow>(template, "DivisionTemplateIcons template $template is absent")?
+        if icon.model_unreadable != 0 { fail refused("template $template unit composition was unreadable") }
+        let known: Option<u32> = if icon.country < 0 { .None } else { desk.links().slot(icon.country.to_u32()) }
+        let country = present(known, "template $template country ${icon.country} is unresolved")?
+        let intel = if !desk.seen().fog || desk.shares(country)? { ONE } else { map.base.fixed_ratio(desk.army_intel(country)?, limits.whole) }
+        for own in icon.subunits {
+            let (index, name, category) = (0u32, "", 0u64)
+            if own.token != 0 {
+                let spelling = token_word(desk.frame(), own.token)?
+                index = match units.get(spelling) {
+                    .Index(at) => at
+                    .Unknown => fail refused("unit composition sub-unit $spelling is absent from content")
+                    .Uncertain(why) => fail refused("unit composition sub-unit $spelling: $why")
+                }
+                let named = present(units.name(index), "unit composition sub-unit index $index has no name")?
+                name = answered(named)?
+                category = units.category(name)?
+            }
+            let local_to: Option<u32> = if own.local != 0 { .Some(country) } else { .None }
+            let range = map.base.guessed_count(count.wrapping_mul(own.count), intel, index.wrapping_add(0x4a2).wrapping_add(seed.to_u32()), desk.frame().hour, limits.guess)
+            if entries.find_index({ one => one.index == index && one.local_to == local_to }) is .Some(at) {
+                entries[at].bounds = [entries[at].bounds[0].wrapping_add(range[0]), entries[at].bounds[1].wrapping_add(range[1])]
+            } else { entries.push(Battalions { index, local_to, name, category, bounds: range }) }
+        }
+    }
+    told_battalions(entries, desk.texts(), desk.given.style.nato)?
+}
+/// What we know of a country's army.
+priv fn Desk.army_intel(desk: Desk, country: u32) -> i64 fails { content.Refused } {
+    for row in desk.all<record.tables.domains.intelligence.CountryIntelRow>()? { if row.target_index == country && desk.links().slot(row.owner_country) == .Some(desk.ours()) { return row.army } }
+    0
+}
+fn told_battalions(entries: [Battalions], texts: content.texts.localisation.Localisation, nato: bool) -> str fails { content.Refused } {
+    let out = ""
+    for at in 0..entries.len() {
+        let bounds = entries[at].bounds
+        let value = if bounds[0] == bounds[1] { say(texts, "SUB_UNIT_ACCURAT_VALUE", [("VALUE", .Int32(bounds[0]))])? } else { say(texts, "SUB_UNIT_RANGED_VALUE", [("MIN", .Int32(bounds[0])), ("MAX", .Int32(bounds[1]))])? }
+        out = "$out${if at == 0 { "" } else { "   " }}$value${unit_picture(entries[at].name, entries[at].category, nato)}"
+    }
+    out
+}
+/// The bits of all ships, whose pictures have another name.
+priv const SHIPS: u64 = 0x80_0040_03c1
+/// The small picture of a kind of unit, as a text names it.
+fn unit_picture(name: str, category: u64, nato: bool) -> str { "\u{13}${if category & SHIPS != 0 { "ship_" } else { "unit_" }}${name}_icon_small|${if nato { "2" } else { "1" }} " }

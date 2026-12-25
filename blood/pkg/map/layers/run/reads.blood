@@ -165,7 +165,6 @@ priv const CONVOYS: [record.file.Column; 28] = [
     c(.Provinces, "port_sea")
 ]
 
-priv const ORDERS_ROWS: [record.tables.Table; 9] = [.ArmyOrders, .OrdersGroups, .Divisions, .ArmyOrderPlans, .Fronts, .OrdersGroupPlans, .LandTheatres, .Provinces, .CountryLinks]
 
 priv const BUILDINGS: [record.file.Column; 25] = [
     c(.StateBuildings, "country")
@@ -336,8 +335,6 @@ priv const LABELS: [record.file.Column; 16] = [
     c(.LocalPlayer, "observer_country")
 ]
 
-const ALLIED_PLANS: [record.tables.Table; 6] = [.ReservedCountryNaming, .FactionMembers, .WarRelations, .Subjects, .SentVolunteers, .CountryCounterInputs]
-
 /// The columns that a layer names. The layers of the counters name theirs themselves.
 fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
     match layer {
@@ -378,7 +375,6 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
 /// The tables of which a layer reads whole rows.
 fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
     match layer {
-        .Orders => ORDERS_ROWS.to_vec()
         .Engagements => ENGAGEMENTS_ROWS.to_vec()
         .IntelIcons => INTEL_ICONS_ROWS.to_vec()
         _ => []

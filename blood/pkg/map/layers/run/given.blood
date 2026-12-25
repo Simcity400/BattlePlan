@@ -17,6 +17,7 @@ pub struct LayerGiven {
     priv kept_straits: Option<view map.reads.moves.StraitVerdicts>
     priv asked_scripts: Option<script.triggers.Given>
     priv asked_campaign: Option<script.triggers.Given>
+    priv lists: Option<view map.cards.AirRosters>
     priv eye: Heights
     priv in_view: Ground
     /// Filled with what the layer asked for.
@@ -35,12 +36,13 @@ struct Used {
     priv straits: std.sync.Atomic<bool>
     priv scripts: std.sync.Atomic<bool>
     priv campaign: std.sync.Atomic<bool>
+    priv rosters: std.sync.Atomic<bool>
 }
 
 fn Used.nothing() -> Used {
     Used {
         hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false)
-        straits: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false)
+        straits: std.sync.Atomic.new(false), scripts: std.sync.Atomic.new(false), campaign: std.sync.Atomic.new(false), rosters: std.sync.Atomic.new(false)
     }
 }
 
@@ -58,9 +60,11 @@ struct Holds {
     straits: Option<u64>
     scripts: Option<u64>
     campaign: Option<bool>
+    /// The same for the game's lists of its passes over the losses in the air.
+    rosters: Option<u64>
 }
 
-fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None } }
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None, straits: .None, scripts: .None, campaign: .None, rosters: .None } }
 
 fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
 
@@ -73,6 +77,8 @@ fn Used.crosses(used: Used) { used.straits.store(true, .Release) }
 fn Used.runs(used: Used) { used.scripts.store(true, .Release) }
 
 fn Used.weighs(used: Used) { used.campaign.store(true, .Release) }
+
+fn Used.follows_rosters(used: Used) { used.rosters.store(true, .Release) }
 
 fn Used.asks(used: Used, choice: Choice) { let _ = used.choices.fetch_or(choice.bit(), .AcqRel) }
 
@@ -87,6 +93,7 @@ fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
     holds.straits = if used.straits.load(.Acquire) { .Some(scene.version_of_straits()) } else { .None }
     holds.scripts = if used.scripts.load(.Acquire) { .Some(scene.version_of_scripts()) } else { .None }
     holds.campaign = if used.campaign.load(.Acquire) { .Some(scene.has_campaign()) } else { .None }
+    holds.rosters = if used.rosters.load(.Acquire) { .Some(scene.version_of_rosters()) } else { .None }
 }
 
 /// Whether every question about the hour and the camera has the same answer in the scene. Other options are noticed by `Layers.look_at`.
@@ -97,6 +104,7 @@ fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
     if holds.straits is .Some(straits) && straits != scene.version_of_straits() { return false }
     if holds.scripts is .Some(scripts) && scripts != scene.version_of_scripts() { return false }
     if holds.campaign is .Some(campaign) && campaign != scene.has_campaign() { return false }
+    if holds.rosters is .Some(rosters) && rosters != scene.version_of_rosters() { return false }
     holds.hours.hold(hour) && holds.readings.all({ reading => scene.hour.reading_of(reading.table) == reading })
 }
 
@@ -145,6 +153,12 @@ priv fn judge(given: script.triggers.Given, items: [content.parser.Item]) -> Res
         .False => .Ok(false)
         .Unknown(failures) => .Err(std.text.join([failure.message.clone() for failure in failures], "; "))
     }
+}
+
+/// When the game went through each country's losses in the air, as far as it is read. The layer is built anew when more of it arrives.
+pub fn LayerGiven.rosters(given: LayerGiven) -> Option<view map.cards.AirRosters> from { given } {
+    given.used.follows_rosters()
+    given.lists
 }
 
 // What somebody chose to see, part by part: a layer is built anew when a part is another that it asked for, and only then.
@@ -211,16 +225,18 @@ pub struct Scene {
     pub scripts_version: u64 = 0
     /// The same facts with a world that has read nothing (`script.triggers.World.of_held(0, [])`): made once for the campaign.
     pub campaign: Option<script.triggers.Given> = .None
+    pub rosters: Option<view map.cards.AirRosters> = .None
 }
 
 priv fn Scene.version_of_marks(scene: Scene) -> u64 { if scene.marks is .Some(held) { held.version } else { 0 } }
 priv fn Scene.version_of_straits(scene: Scene) -> u64 { if scene.straits is .Some(held) { held.version } else { 0 } }
 priv fn Scene.version_of_scripts(scene: Scene) -> u64 { if scene.scripts.is_some() { scene.scripts_version } else { 0 } }
 priv fn Scene.has_campaign(scene: Scene) -> bool { scene.campaign.is_some() }
+priv fn Scene.version_of_rosters(scene: Scene) -> u64 { if scene.rosters is .Some(held) { held.version } else { 0 } }
 
 /// What a layer of a wave is given.
 fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, eye: scene.camera, in_view: scene.ground, used, earlier }
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, kept_straits: scene.straits, asked_scripts: scene.scripts, asked_campaign: scene.campaign, lists: scene.rosters, eye: scene.camera, in_view: scene.ground, used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }
