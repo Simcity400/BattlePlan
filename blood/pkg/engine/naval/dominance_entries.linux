@@ -1,0 +1,30 @@
+/// The countries of a region in `naval_region_dominance.blood` as the native Linux game keeps them: a hash table like
+/// `engine.memory.HashTable`, but its buckets hold the figures themselves. The rows come in the order of the countries, as
+/// #1949 writes them, for the order of the buckets says nothing.
+namespace engine.naval
+
+/// Adds the row of every country of a region.
+priv fn push_rulers(dominance: engine.memory.Object<NavalRegionDominance>, sea: RuledRegion, mut output: Vec<NavalRegionDominanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "naval supremacy values table unreadable or invalid"
+    let header = bytes_at(dominance.address_of(NavalRegionDominance.ENTRIES), engine.memory.HashTable.MAX_DISTANCE.offset + 1, invalid)?
+    let size = u32_in(header, engine.memory.HashTable.SIZE.offset)
+    if size == 0 { return }
+    let data = u64_in(header, engine.memory.HashTable.DATA.offset)
+    let mask = u32_in(header, engine.memory.HashTable.CAPACITY_OR_MASK.offset)
+    if data == 0 || size > mask { return refused(invalid)? }
+    let span = mask.to_u64() + header[engine.memory.HashTable.MAX_DISTANCE.offset].to_u64() + 1
+    if span * DominanceValues.STRIDE > std.u64.MAX - data { return refused("naval supremacy values address overflow")? }
+    let rows: Vec<NavalRegionDominanceRow> = []
+    // As long as `DominanceValues.STRIDE` is in this game.
+    let bucket: [u8; 88] = [0; 88]
+    for index in 0..span {
+        if !engine.memory.read_bytes(data + index * DominanceValues.STRIDE, mut bucket) { return refused("naval supremacy values unreadable")? }
+        let distance = bucket[engine.memory.HashBucket.DISTANCE_PLUS_ONE.offset]
+        if distance == engine.memory.HashBucket.EMPTY_DISTANCE { continue }
+        if distance == engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE { return refused("naval supremacy iterator sentinel inside table")? }
+        rows.push(ruled_row(sea, u32_in(bucket, engine.memory.HashBucket.KEY.offset), bucket[DominanceValues.IN_ENTRY..])?)
+    }
+    if rows.len() != size.to_u64() { return refused("naval supremacy bucket count differs from header")? }
+    rows.sort_by { a, b => a.country.cmp(b.country) }
+    for row in rows { output.push(row) }
+}
