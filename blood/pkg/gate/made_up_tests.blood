@@ -178,7 +178,7 @@ fn conducted(mut gate: Gate, mut own: MadeUp) needs { Timing } {
             .Find(what) => found = own.finds(what)
             .Tell { .. } => {
                 // A round is told of only when it was seen in time.
-                assert gate.rows.is_seen && (gate.rows.off == 0 || own.window_left > 0)
+                assert (gate.rows.is_seen || own.drilled.is_none()) && (gate.rows.off == 0 || own.window_left > 0)
                 own.told += 1
                 said = .Some(Said.new(own.position.to_i32(), .None).digest())
                 pace.sent(0)

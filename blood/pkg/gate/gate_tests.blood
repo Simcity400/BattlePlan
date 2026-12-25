@@ -98,6 +98,21 @@ test "a turn may begin with any input, and the round is the same" {
     }
 }
 
+test "a click that leads nowhere leaves its round without an answer, and nobody waits for it" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (paced_gate(), MadeUp {})
+        gate.begin_turn(turn_of(24, 0, 1))
+        conducted(mut gate, mut own)
+        assert own.told == 1
+        // The mark that led down lies elsewhere now.
+        gate.rows.course = drill_course(id(LEADS_DOWN), window.input.Point { x: 5.0f32, y: 5.0f32 }, PATIENCE)
+        gate.rows.last = .None
+        gate.begin_turn(turn_of(24, 0, 1))
+        conducted(mut gate, mut own)
+        assert !gate.rows.is_seen && own.told == 2
+    }
+}
+
 test "the dialog's rows begin with the map where it lay first, whatever moved it before" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
         let (gate, own) = (paced_gate(), MadeUp {})

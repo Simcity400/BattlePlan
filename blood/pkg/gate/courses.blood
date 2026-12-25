@@ -61,7 +61,8 @@ priv const GLIDES: u64 = 40
 priv const LINES: f32 = 1000.0f32
 /// At the page's right edge no widget takes the wheel.
 priv fn edge(room: [f32; 4]) -> window.input.Point { window.input.Point { x: (room[2] - 16.0f32).max(room[0] + 8.0f32), y: middle(room).y } }
-priv fn glides(mut scenes: Vec<Scene>) { for _ in 0..GLIDES { scenes.push(Scene { take: heard([]), is_reset: true }) } }
+/// Everything on its way comes to rest: a page that scrolls or turns into another, a widget that grows or shrinks.
+fn glides(mut scenes: Vec<Scene>) { for _ in 0..GLIDES { scenes.push(Scene { take: heard([]), is_reset: true }) } }
 /// The page lies at its top and glides no more, wherever it was.
 priv fn push_to_top(mut scenes: Vec<Scene>, room: [f32; 4]) {
     glides(mut scenes)
