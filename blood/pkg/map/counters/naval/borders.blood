@@ -9,7 +9,7 @@ fn stack_at(basis: map.world.Basis, province: u32, kind: u32) -> Option<[f32; 3]
 struct SeaMap { graph: view content.map.province_graph.ProvinceGraph, geometry: view content.map.province_geometry.ProvinceGeometry }
 fn sea_map(world: map.world.World) -> SeaMap from { world } fails { map.hour.Withheld } {
     let own = move_content(world)?
-    SeaMap { graph: own.map, geometry: own.geometry }
+    SeaMap { graph: own.provinces, geometry: own.geometry }
 }
 /// What finding ways needs of the files.
 fn move_content(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { map.hour.Withheld } { world.unit_rules()?.moves()? }
