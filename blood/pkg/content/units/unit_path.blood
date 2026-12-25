@@ -96,6 +96,9 @@ pub trait MoveWorld {
     fn region_access(world: Self, country: u32, area: u32) -> u8 fails { content.Refused }
     fn evaluate(world: Self, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused }
     fn has_children(world: Self, triggers: [content.parser.Item]) -> bool fails { content.Refused }
+    /// How the rule stands for a country, if somebody has worked it out already. The inner none: it is switched off. The outer
+    /// none: ask its triggers.
+    fn known_verdict(world: Self, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<Option<content.map.adjacency_rules.Verdict>> fails { content.Refused } { .None }
 }
 
 priv fn refused<T>(move why: str) -> T fails { content.Refused } { fail content.Refused { why } }
@@ -583,7 +586,10 @@ pub fn MoveGraph.rule(graph: MoveGraph, rule: Result<u64, str>) -> view content.
 pub fn MoveGraph.rule_admits_army<W: MoveWorld>(graph: MoveGraph, world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> bool fails { content.Refused } {
     rule.permits(verdict(world, rule, country)?, content.map.adjacency_rules.ARMY)
 }
-pub fn verdict<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<content.map.adjacency_rules.Verdict> fails { content.Refused } { relation(world, rule, country)?.verdict() }
+pub fn verdict<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<content.map.adjacency_rules.Verdict> fails { content.Refused } {
+    if world.known_verdict(rule, country)? is .Some(known) { return known }
+    relation(world, rule, country)?.verdict()
+}
 pub fn relation<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> RuleReason fails { content.Refused } {
     relation_with(world, rule, country, { first, second, friendly => if friendly { discloses(world, first, second, true)? } else { world.at_war(first, second)? } })?
 }

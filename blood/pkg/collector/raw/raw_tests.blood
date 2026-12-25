@@ -331,8 +331,9 @@ test "whatever way a walk goes and whatever fails, it holds the same as one that
         let log = Log.new()
         let steps: Vec<Step> = [Step { way: draw(mut state, 9), address: 0x1000 + draw(mut state, 0x2000), size: 1 + draw(mut state, 24) } for _ in 0u64..40]
         for hour in 0u64..20 {
-            // Up to two of its objects are other ones now, read in the same way.
+            // Up to two of its objects are other ones now, read in the same way, and now and then a read has another length.
             for _ in 0..draw(mut state, 3) { steps[draw(mut state, 40)].address = 0x1000 + draw(mut state, 0x2000) }
+            if draw(mut state, 4) == 0 { steps[draw(mut state, 40)].size = 1 + draw(mut state, 24) }
             // In half of the walks one byte is gone in every second hour.
             let gone = if walk % 2 == 1 && hour % 2 == 1 { 0x1000 + draw(mut state, 0x2000) } else { 0u64 }
             let alone = Log.new()

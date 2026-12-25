@@ -702,6 +702,63 @@ static void lost_its_processor() {
     check_session(s, judge(s), 0);
     check_game();
 }
+constexpr DWORD64 STEPS = 0x100;
+static std::atomic<DWORD> walks;
+static std::atomic<int> steps_left, steps_done;
+static std::atomic<bool> stands_there, goes_on;
+static LONG CALLBACK step_by_step(EXCEPTION_POINTERS *what) {
+    if (what->ExceptionRecord->ExceptionCode != (DWORD)EXCEPTION_SINGLE_STEP || GetCurrentThreadId() != walks) return EXCEPTION_CONTINUE_SEARCH;
+    steps_done++;
+    if (--steps_left > 0) { what->ContextRecord->EFlags |= STEPS; return EXCEPTION_CONTINUE_EXECUTION; }
+    stands_there = true;
+    while (!goes_on) Sleep(1);
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void at_every_step() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    void *handler = AddVectoredExceptionHandler(1, step_by_step);
+    int places = 0, asleep = 0, held_up = 0, first = 0;
+    for (int at = 1; at < 5000 && !asleep && !held_up; at++) {
+        r.rehearse(AT_READ, WAIT, 1);
+        quiet_hour();
+        if (!wait_until([&] { return r.reached(AT_READ) != 0; })) break;
+        std::atomic<bool> through{false};
+        std::thread other([&] { set_stock(QUIET_ROW, 1, 0); through = true; });
+        wait_until([&] { return r.look().waiting == 1; });
+        steps_left = at;
+        steps_done = 0;
+        stands_there = goes_on = false;
+        std::thread walker([] {
+            walks = GetCurrentThreadId();
+            __writeeflags(__readeflags() | STEPS);
+            set_stock(QUIET_ROW, 1, 0);
+            __writeeflags(__readeflags() & ~STEPS);
+        });
+        int seen = -1;
+        for (int same = 0; !stands_there && same < 50; Sleep(1)) { same = steps_done == seen ? same + 1 : 0; seen = steps_done; }
+        asleep = !stands_there;
+        r.rehearse(AT_READ, NOTHING, 0);
+        if (stands_there) {
+            places++;
+            if (!wait_until([&] { return through.load(); }, 2000)) { held_up++; first = at; }
+        }
+        goes_on = true;
+        walker.join();
+        walks = 0;
+        other.join();
+        r.settle();
+    }
+    RemoveVectoredExceptionHandler(handler);
+    check(places > 50 && asleep, "a thread on its way to sleep at the gate was stopped at each of its %d steps", places);
+    check(!held_up, "wherever it lost its processor, the others go on when the gate opens: not behind step %d", first);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
 static void hurried() {
     closer = GetCurrentThreadId();
     Recorder r(dll, folder);
@@ -767,4 +824,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-batches", long_batches}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-lost", lost_its_processor}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-batches", long_batches}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-lost", lost_its_processor}, {L"still-steps", at_every_step}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

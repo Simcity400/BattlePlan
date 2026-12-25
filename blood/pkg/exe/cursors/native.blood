@@ -1,0 +1,48 @@
+/// The list of cursors of the native Linux game: one function pushes every path in turn, and the loader knows how many there are.
+namespace exe.cursors
+
+/// Places of 1.20.2.0.
+priv const NATIVE_BUILDER: (u32, u32) = (0x2030ea4, 0x2031ff0)
+priv const NATIVE_PUSH: u32 = 0x6d6840
+/// `cmp r12, count`
+priv const NATIVE_BOUND: u32 = 0x312b149
+
+pub fn CursorTable.decode_native(program: exe.program.Program, layout: exe.linux.Layout) -> CursorTable fails { exe.Invalid } {
+    let bound = program.bytes_at(layout.address(NATIVE_BOUND), 4)?
+    if bound[..3] != b"\x49\x83\xfc"[..] { fail invalid("native cursor loader has no verified slot count") }
+    let (from, to) = layout.span(NATIVE_BUILDER.0, NATIVE_BUILDER.1)
+    let slots = native_paths(program, from, to, layout.address(NATIVE_PUSH))?
+    if slots.len() != bound[3].to_u64() { fail invalid("native cursor path count differs from loader capacity") }
+    CursorTable.from_slots(move slots, PINNED_ACTION_SLOTS)
+}
+
+/// Each path is copied into a string of its own size (`mov edi, size`), its first 16 bytes from the program's texts, and pushed.
+priv fn native_paths(program: exe.program.Program, from: u32, to: u32, push: u32) -> Vec<CursorSlot> fails { exe.Invalid } {
+    let code: Vec<x86.Instruction> = []
+    let decoder = x86.Decoder.new(program.bytes_at(from, (to - from).to_u64())?, program.address_of(from))
+    while decoder.can_decode() { code.push(decoder.decode()) }
+    let paths: Vec<CursorSlot> = []
+    let size: Option<u32> = .None
+    let source: Option<u32> = .None
+    for at in 0..code.len() {
+        let i = code[at]
+        let mnemonic = i.mnemonic()
+        if mnemonic == .Mov && i.op0_register() == .EDI && i.op1_kind() == .Immediate32 {
+            // With the zero behind the path.
+            size = if i.immediate32() == 0 { .None } else { .Some(i.immediate32()) }
+        } else if mnemonic == .Movups && i.is_ip_rel_memory_operand() && i.op0_register() == .XMM0 && at + 1 < code.len() {
+            let store = code[at + 1]
+            let is_copied = store.mnemonic() == .Movups && store.memory_base() == .RAX && store.memory_displacement64() == 0 && store.op1_register() == .XMM0
+            if is_copied { source = .Some(i.ip_rel_memory_address().to_u32()) }
+        } else if mnemonic == .Call && i.op0_kind() == .NearBranch64 && i.near_branch_target() == push.to_u64() {
+            let .Some(start) = source else { fail invalid("native cursor push has no verified path") }
+            let .Some(len) = size else { fail invalid("native cursor push has no verified path") }
+            source = .None
+            size = .None
+            let path = program.bytes_at(start, len.to_u64())?
+            if path[path.len() - 1] != 0 { fail invalid("native cursor path length disagrees with its literal") }
+            paths.push(slot_of_bytes(path[..path.len() - 1]))
+        }
+    }
+    paths
+}

@@ -9,7 +9,8 @@ namespace collector.intel
 struct Relations {
     priv baseline: engine.country.RelationStatusBaseline
     priv prints: collector.workers.owners.Prints
-    priv selection: Option<collector.workers.owners.Selection>
+    /// Who was read when the tables were read last. Its `hour` says when that was.
+    selection: collector.workers.owners.Selection
     /// Opinions, then relations.
     priv keys: [collector.projection.Keys; 2]
     /// The look up to which the baseline knows of every touch.
@@ -28,7 +29,7 @@ priv const TABLES: [record.tables.Table; 2] = [.RelationOpinions, .RelationTuple
 
 fn Relations.new() -> Relations {
     Relations {
-        baseline: engine.country.RelationStatusBaseline.new(), prints: collector.workers.owners.Prints.new(), selection: .None, keys: [collector.projection.Keys.new(), collector.projection.Keys.new()]
+        baseline: engine.country.RelationStatusBaseline.new(), prints: collector.workers.owners.Prints.new(), selection: collector.workers.owners.Selection.staggered(0, false), keys: [collector.projection.Keys.new(), collector.projection.Keys.new()]
         sight: Sight.none(), epoch: 0, owners: [], needs_all: false, walked: .None, withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
     }
 }
@@ -43,7 +44,6 @@ fn Relations.forget(mut relations: Relations) {
     relations.walked = .None
 }
 fn Relations.settle(mut relations: Relations) { relations.sight.settle() }
-fn Relations.report(relations: Relations) -> Option<collector.workers.owners.SelectionReport> { if relations.selection is .Some(selection) { .Some(selection.report()) } else { .None } }
 
 @c_fn("collector_intel_relations")
 fn read_relations_part(job: u64) -> u32 {
@@ -102,7 +102,7 @@ priv fn Relations.read(mut relations: Relations, at: collector.projection.At, ac
     let .Some(walk) = move outcome else { return false }
     let is_read = walk.opinions is .Rows(_) && walk.tuples is .Rows(_)
     if is_read && active[0] { relations.sight.saw(at.look) } else { relations.sight = Sight.none() }
-    relations.selection = .Some(move selection)
+    relations.selection = move selection
     relations.walked = .Some(Walked { opinions: move opinions, tuples: move tuples, active, outcome: move walk })
     true
 }
@@ -146,11 +146,9 @@ priv fn Relations.owner_of(relations: Relations, diplomacy: u64) -> Option<u32> 
 fn Relations.tell(mut relations: Relations, at: collector.projection.At, stretch: collector.projection.Stretch, mut told: Tables) {
     let walked = std.mem.replace(mut relations.walked, .None)
     let .Some(walk) = move walked else { return }
-    let selection = std.mem.replace(mut relations.selection, .None)
-    let .Some(chosen) = move selection else { return }
     if walk.active[0] {
         let rows: Vec<record.tables.domains.politics.RelationOpinionRow> = [record.tables.domains.politics.RelationOpinionRow { owner_country: row.owner_country, target_country: row.target_country, opinion: row.opinion } for row in walk.opinions]
-        told.relation_opinions = tell_owners(mut relations.keys[0], TABLES[0], at, stretch, chosen, relations.owners, walk.outcome.opinions, move rows)
+        told.relation_opinions = tell_owners(mut relations.keys[0], TABLES[0], at, stretch, relations.selection, relations.owners, walk.outcome.opinions, move rows)
     }
     if walk.active[1] {
         let rows: Vec<record.tables.domains.politics.RelationTupleRow> = Vec.with_capacity(walk.tuples.len())
@@ -162,12 +160,11 @@ fn Relations.tell(mut relations: Relations, at: collector.projection.At, stretch
                 start_hour: row.start_hour, end_hour: row.end_hour, cancel: row.cancel, retired: row.retired
             })
         }
-        told.relation_tuples = tell_owners(mut relations.keys[1], TABLES[1], at, stretch, chosen, relations.owners, outcome, move rows)
+        told.relation_tuples = tell_owners(mut relations.keys[1], TABLES[1], at, stretch, relations.selection, relations.owners, outcome, move rows)
     }
     // A table that has nothing now is told whole in the next hour, and for that everybody is read.
     relations.needs_all = told.relation_opinions is .Unavailable(_) || told.relation_tuples is .Unavailable(_)
-    relations.owners = chosen.owners().to_vec()
-    relations.selection = .Some(move chosen)
+    relations.owners = relations.selection.owners().to_vec()
 }
 
 /// The rows of the countries that were read. Those of `before` that aren't there any more have none.

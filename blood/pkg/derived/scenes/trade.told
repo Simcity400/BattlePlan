@@ -1,0 +1,16 @@
+100 TradeFlows complete
+  + 300000900000500000800000002 delivered=150 factories=3 convoys_assigned=3 convoys_required=4 deals=2
+  + 500000800000300000900000001 delivered=9223372036854775807 factories=0 convoys_assigned=0 convoys_required=0 deals=1
+101 TradeFlows complete
+  + 300000900000500000800000003 delivered=100 factories=1 convoys_assigned=3 convoys_required=4 deals=1
+  ~ 300000900000500000800000002 delivered=50 factories=2 convoys_assigned=0 convoys_required=0 deals=1
+  ~ 500000800000300000900000001 delivered=? deals=2
+102 TradeFlows complete
+  + 3000009ffffffffffff00000001 delivered=7 factories=0 convoys_assigned=0 convoys_required=0 deals=1
+  ~ 500000800000300000900000001 delivered=9223372036854775807 deals=1
+103 TradeFlows complete
+  - 300000900000500000800000003
+103 saved 23 c23bf1d3b6fd2921
+104 TradeFlows complete
+  + 300000900000500000800000001 delivered=7 factories=0 convoys_assigned=0 convoys_required=0 deals=1
+  - 3000009ffffffffffff00000001

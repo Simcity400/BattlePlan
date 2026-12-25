@@ -6,9 +6,9 @@
 #include <tlhelp32.h>
 
 std::wstring dll, folder;
-extern "C" uint8_t game_drill[], game_repair[], game_build[], game_full_house[], game_full_house_odd[], game_passage[], game_survey[], game_world_reset[];
+extern "C" uint8_t game_drill[], game_muster[], game_repair[], game_build[], game_full_house[], game_full_house_odd[], game_passage[], game_survey[], game_world_reset[];
 static const void *const places[HOOKS] = {(void *)game_set_stock, (void *)game_grant, (void *)game_levy, (void *)game_tribute, (void *)game_rename, (void *)game_strike, (void *)game_forecast,
-    game_drill, game_repair, game_build, (void *)game_raze, game_full_house, game_full_house_odd, game_passage, game_survey,
+    game_drill, game_repair, game_build, (void *)game_raze, game_muster, game_full_house, game_full_house_odd, game_passage, game_survey,
     game_world_reset, (void *)game_world_delete, (void *)game_world_load, (void *)game_batch, (void *)game_hourly};
 Code::Code() { for (uint32_t i = 0; i < HOOKS; i++) memcpy(bytes[i], places[i], 16); }
 bool Code::same(uint32_t i) const { return !memcmp(bytes[i], places[i], 16); }
@@ -710,6 +710,8 @@ static void slow_writer() {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 5; i++) play_hour();
     r.settle();
+    r.settle_status();
+    r.settle_status();
     for (bool somebody_comes : {false, true}) {
         std::atomic<bool> go{false}, there{false}, through{false};
         std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
@@ -945,6 +947,8 @@ static void unreadable() {
             game_batch(&restore);
         }
     };
+    r.settle();
+    set_stock(7, 1, 0);
     play_blind(3);
     r.settle();
     r.settle_status();

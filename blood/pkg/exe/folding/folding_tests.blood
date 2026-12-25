@@ -57,5 +57,8 @@ test "short, broken, double or misshapen runs are refused" {
 test "pairs keep the game's rule and refuse what it would not fold to" {
     let table = Table.from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)])?
     assert table.letters == [(0xe9, 0x65), (0x10ffff, 0x7e)]
+    let native = std.bytes.Bytes.new()
+    for word in [0xe9u32, 0x65, 0xe9, 0x45, 0x10ffff, 0x7e] { native.push_u32_le(word) }
+    assert native_pairs(native)? == table && (try native_pairs(native.view_range(0, 23))).is_err()
     for pair in [(0x7fu32, 0x41u32), (0xd800, 0x41), (0x110000, 0x41), (0xe9, 0x20), (0xe9, 0x100)] { assert (try Table.from_pairs([pair])).is_err() }
 }

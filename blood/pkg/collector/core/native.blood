@@ -55,6 +55,11 @@
 /// shut the gate may lose his processor before he has woken the reader, on a full computer for 0.2 to 0.3 s. So everybody who comes to such a gate
 /// wakes the reader once more, and a reader that is woken for nothing sees by the number that there is nothing to read.
 ///
+/// **Who waits at the gate waits for an event of Windows, not by address.** `WaitOnAddress` takes a lock of its own on the way to sleep, and a
+/// thread that loses its processor there keeps everybody at that address asleep until it has its next turn, although the gate is open: in 15 of 1,500
+/// tries, and on a full computer for 0.2 to 0.7 s. The closings take two events in turn. So one who shuts the gate again doesn't take the event away
+/// from those who still wait for the last opening, and an opening that comes late doesn't open the next closing.
+///
 /// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
 /// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a
 /// thread that may stand in it for ever; what that thread reads from then on is thrown away.
@@ -257,6 +262,8 @@ pub shareable extern service Core {
     fn cpu(place: u32, mut out: collector.workers.CpuRow) -> u32 = "core_cpu"
     fn cpu_of_process(mut cycles: u64, mut user: u64, mut kernel: u64) -> u32 = "core_cpu_of_process"
     fn tick_ns() -> f64 = "core_tick_ns"
+    /// Makes what the game's threads wait for at the gate. 0 when Windows refuses it.
+    priv fn gate_begins() -> u32 = "core_gate_begins"
     /// Whether a hooked call is under way or a thread waits at the gate, as far as one can say while all run.
     priv fn occupied() -> u32 = "core_occupied"
     /// Lets captures read. `batches`: whether every batch is seen.

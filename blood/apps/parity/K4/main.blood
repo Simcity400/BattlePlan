@@ -105,7 +105,7 @@ fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.N
 priv fn made(game: str, input_path: str, out: str, is_day: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
     let input = Input { bytes: read_file(input_path)?, at: 0 }
     locate(game, input.number())?
-    let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, events: [NOTHING; 4096] }
+    let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, families: [], events: [NOTHING; 4096] }
     let games: u64 = 0
     if is_day {
         provide { Changing([]) } {
@@ -158,7 +158,10 @@ fn Script.rest(mut script: Script) -> str {
 }
 
 const NOTHING: collector.core.Event = collector.core.Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 }
-priv struct Playing { text: str, numbers: Numbers, look: u32, calls: u64, reads: u64, events: [collector.core.Event; 4096] }
+/// What the game's stack holds where a hooked call begins. The core clears it, but no callback should live by that.
+priv const FILLED: [u64; 2] = [0x14cb_7000_0000_05, 2]
+/// `families`: whose hooks were called in this step.
+priv struct Playing { text: str, numbers: Numbers, look: u32, calls: u64, reads: u64, families: Vec<collector.timing.Family>, events: [collector.core.Event; 4096] }
 priv bundle Played = { collector.core.Hooked, World, Words, std.sys.Stdio }
 
 priv fn Playing.go(mut playing: Playing, mut script: Script) needs { Played } fails { Failure } {
@@ -178,7 +181,8 @@ priv fn Playing.go(mut playing: Playing, mut script: Script) needs { Played } fa
 }
 /// What was touched and told since the last look, and a new one.
 priv fn Playing.tell(mut playing: Playing) needs { Played } {
-    push_touched(mut playing.text, playing.look)
+    push_touched(mut playing.text, playing.look, playing.families)
+    playing.families.clear()
     playing.look = collector.timing.Marking.look()
     let count = Words.take(mut playing.events)
     let text: str = ""
@@ -203,10 +207,23 @@ priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } 
         let _ = playing.run(mut script, false)?
         return
     }
+    if (if own is .Some(hook) { Option<collector.timing.Family>.Some(hook.family()) } else { family_saying(site) }) is .Some(family) { playing.families.push(family) }
+    if site == DAILY_GRANTS { playing.text.push("grants ${arguments[0]}\n") }
+    if site == DAILY_POLITICS { playing.text.push("whose ${or_not(owner_of(arguments[0]))}\n") }
     let call = collector.core.Call.made(own ?? .NuclearImpact, caller, arguments)
+    call.kept = FILLED
     if own.is_some() { assert call_before(site, mut call) } else if !foreign_before(site, mut call) { fail Failure { text: "nobody knows the site ${std.text.fmt_hex_u64(site, 0)}" } }
     call.result = playing.run(mut script, false)?
+    if site == DAILY_POLITICS { playing.text.push("whose ${or_not(owner_of(arguments[0]))}\n") }
     if own.is_some() { assert call_after(site, mut call) } else { foreign_after(site, call) }
+}
+/// `CDoctrineSystem::DailyUpdate` for one status, and the daily update of a country's politics. `compare.py` is told of whom they are.
+priv const DAILY_GRANTS: u64 = 0x1467b70
+priv const DAILY_POLITICS: u64 = 3
+/// The number of the country that a status of politics belongs to.
+priv fn owner_of(status: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let country = engine.memory.read<u64>(status.wrapping_add(engine.parts.PoliticalStatus.COUNTRY.offset))?
+    if country == 0 { .None } else { engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset)) }
 }
 /// What the game's function does, and what it gives back.
 /// With `is_step`, it is no function but the way to the one call of a step.

@@ -159,25 +159,30 @@ static uint32_t lowest(uint64_t bits) {
     return (uint32_t)__builtin_ctzll(bits);
 #endif
 }
+static inline __m128i traced(const Watch *w, uint64_t group, int part, uint32_t newest) {
+    return _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(w->traces + group) + part), _mm_set1_epi8((char)newest));
+}
 static uint64_t some_of(const Watch *w, uint64_t group, uint32_t since, int is_last) {
     uint32_t newest = GET(w->newest[group / GROUP]);
     if (newest <= since) return 0;
     if (!is_last || newest != since + 1) return ~0ull;
-    const __m128i *traces = (const __m128i *)(w->traces + group), wanted = _mm_set1_epi8((char)newest);
     uint64_t found = 0;
-    for (int i = 0; i < 4; i++) found |= (uint64_t)(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(traces + i), wanted)) << i * 16;
+    for (int i = 0; i < 4; i++) found |= (uint64_t)(uint32_t)_mm_movemask_epi8(traced(w, group, i, newest)) << i * 16;
     return found;
 }
-static uint32_t bits_in(uint64_t bits) {
-    bits -= bits >> 1 & 0x5555555555555555u;
-    bits = (bits & 0x3333333333333333u) + (bits >> 2 & 0x3333333333333333u);
-    return (uint32_t)(((bits + (bits >> 4)) & 0x0f0f0f0f0f0f0f0fu) * 0x0101010101010101u >> 56);
+static uint64_t count_of(const Watch *w, uint64_t group, uint32_t since, int is_last) {
+    uint32_t newest = GET(w->newest[group / GROUP]);
+    if (newest <= since) return 0;
+    if (!is_last || newest != since + 1) return GROUP;
+    __m128i minus = _mm_add_epi8(_mm_add_epi8(traced(w, group, 0, newest), traced(w, group, 1, newest)), _mm_add_epi8(traced(w, group, 2, newest), traced(w, group, 3, newest)));
+    __m128i halves = _mm_sad_epu8(_mm_sub_epi8(_mm_setzero_si128(), minus), _mm_setzero_si128());
+    return (uint64_t)_mm_cvtsi128_si64(halves) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(halves, halves));
 }
 uint64_t watch_most(uint32_t table, uint32_t since) {
     const Watch *w = &watches[table];
     uint64_t most = 0;
     int is_last = since + 2 == GET(coming);
-    for (uint64_t at = 0; at < w->places; at += GROUP) most += bits_in(some_of(w, at, since, is_last));
+    for (uint64_t at = 0; at < w->places; at += GROUP) most += count_of(w, at, since, is_last);
     return most;
 }
 uint64_t watch_touched(uint32_t table, uint32_t since, uint64_t *out, size_t room) {

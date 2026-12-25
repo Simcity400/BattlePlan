@@ -1,0 +1,68 @@
+100 PowerItems complete
+100 PowerDayParts complete
+100 PowerHolds complete
+100 PowerSpendCoverage complete
+  + 3 political=0 command=0 reason=11 political_since=- command_since=- daily_mismatch=0 input_reason=""
+100 PowerSpendDays complete
+100 PowerSpendPayments complete
+100 PowerSpendGains complete
+101 PowerItems complete
+  + 300000000 kind=0 currency=1 cause=28 component=- charged=1 site=8 action=0 item_token=- item_key="" slot_key="" character=- object_kind=1 object_reference=5 target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=101 first_read=101 first_country=9 first_epoch=1 first_sequence=1
+101 PowerHolds complete
+  + 3f337dd40cbd1bbce amount=700 check=-7023620462704862548 cause=28 object_kind=1 object_reference=5 ability=0 item_token=- item_key="" slot_key="" character=- target_country=- target_state=- target_region=- capture_country=9 capture_epoch=1
+101 PowerSpendCoverage complete
+  ~ 3 political=1 command=1 reason=0 political_since=101 command_since=101
+102 PowerItems complete
+  + 300000001 kind=0 currency=1 cause=28 component=- charged=1 site=8 action=0 item_token=- item_key="" slot_key="" character=7 object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=101 first_read=102 first_country=9 first_epoch=1 first_sequence=2
+102 PowerHolds complete
+  - 3f337dd40cbd1bbce
+103 PowerHolds complete
+  + 342399c4b297e4b06 amount=60 check=-895520116239226544 cause=28 object_kind=0 object_reference=- ability=0 item_token=- item_key="" slot_key="" character=7 target_country=- target_state=- target_region=- capture_country=9 capture_epoch=1
+104 PowerItems complete
+  + 300000002 kind=0 currency=1 cause=28 component=- charged=1 site=8 action=0 item_token=- item_key="ab" slot_key="" character=- object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=104 first_read=104 first_country=9 first_epoch=2 first_sequence=4
+104 PowerHolds complete
+  + 3a014e4551a045f04 amount=10 check=-6654422741928887768 cause=28 object_kind=0 object_reference=- ability=0 item_token=- item_key="ab" slot_key="" character=- target_country=- target_state=- target_region=- capture_country=9 capture_epoch=2
+  - 342399c4b297e4b06
+107 PowerHolds complete
+  - 3a014e4551a045f04
+107 PowerSpendCoverage complete
+  ~ 3 political_since=107 command_since=107
+108 PowerHolds complete
+  + 3a014e4551a045f04 amount=10 check=-6654422741928887768 cause=28 object_kind=0 object_reference=- ability=0 item_token=- item_key="ab" slot_key="" character=- target_country=- target_state=- target_region=- capture_country=9 capture_epoch=2
+109 PowerHolds complete
+  - 3a014e4551a045f04
+109 PowerSpendCoverage complete
+  ~ 3 political=0 command=0 reason=6 political_since=- command_since=-
+110 PowerItems complete
+  + 400000000 kind=0 currency=1 cause=28 component=- charged=1 site=8 action=0 item_token=- item_key="ab" slot_key="" character=- object_kind=0 object_reference=- target_country=- target_state=- target_region=- origin_kind=0 origin_token=- origin_key="" first_hour=110 first_read=110 first_country=9 first_epoch=2 first_sequence=6
+110 PowerHolds complete
+  + 4a014e4551a045f04 amount=10 check=-6654422741928887768 cause=28 object_kind=0 object_reference=- ability=0 item_token=- item_key="ab" slot_key="" character=- target_country=- target_state=- target_region=- capture_country=9 capture_epoch=2
+110 PowerSpendCoverage complete
+  + 4 political=1 command=1 reason=0 political_since=110 command_since=110 daily_mismatch=0 input_reason=""
+  - 3
+111 PowerDayParts unavailable:a test
+111 PowerHolds complete
+  - 4a014e4551a045f04
+111 PowerSpendCoverage complete
+  - 4
+111 PowerSpendDays unavailable:a test
+111 PowerSpendPayments unavailable:a test
+111 PowerSpendGains unavailable:a test
+112 PowerDayParts truncated:3
+112 PowerSpendDays truncated:3
+112 PowerSpendPayments truncated:3
+112 PowerSpendGains truncated:3
+113 PowerItems unavailable:a test
+113 PowerDayParts unavailable:a test
+113 PowerHolds unavailable:a test
+113 PowerSpendCoverage unavailable:a test
+113 PowerSpendDays unavailable:a test
+113 PowerSpendPayments unavailable:a test
+113 PowerSpendGains unavailable:a test
+114 PowerItems complete
+114 PowerDayParts truncated:3
+114 PowerHolds complete
+114 PowerSpendCoverage complete
+114 PowerSpendDays truncated:3
+114 PowerSpendPayments truncated:3
+114 PowerSpendGains truncated:3

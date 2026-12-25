@@ -73,6 +73,18 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
     let draws = Draws { state: 5 }
     let (touch, list) = (Rounds.new(), Rounds.new())
     let last = collector.timing.Marking.look()
+    let few = Rounds.new()
+    for _ in 0..ROUNDS {
+        // As many as a busy table is touched in an hour.
+        for _ in 0u64..300 { collector.timing.Marking.touch(TABLE, draws.below(20_000)) }
+        let now = collector.timing.Marking.look()
+        let names: Vec<u64> = []
+        let begun = begin()
+        assert push_touched(last, mut names)
+        few.end(begun)
+        last = now
+    }
+    report.say("list after 300 touches, 20000 rows", 1, few)
     for _ in 0..ROUNDS {
         let order: Vec<u64> = [draws.below(20_000) for _ in 0..TOUCHES]
         let begun = begin()

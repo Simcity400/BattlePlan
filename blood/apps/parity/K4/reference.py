@@ -438,7 +438,10 @@ door(sites, '''    use std::sync::atomic::AtomicUsize;
 ''')
 module(crates / "collector-air-relations" / "src" / "relation_changes.rs", [("&WATCHES", "-")], ALL, PLAIN)
 module(crates / "collector-governance" / "src" / "party_leader_changes.rs", [("&WATCHES.registry", "-")], ALL, TUPLES)
-module(crates / "collector-construction" / "src" / "building_changes.rs", [("&WATCHES.registry", "-")], ALL, TUPLES)
+module(crates / "collector-construction" / "src" / "building_changes.rs", [("&WATCHES.registry", "-")], ALL + """
+        if engine_sites::postern_1_20_2() {
+            let _ = building_bombing::watch_damage(|building| changed(DAMAGE_STEP, building));
+        }""", TUPLES)
 advisers = crates / "collector-characters" / "src" / "advisor_changes.rs"
 module(advisers, [], ALL + "\n        ROLE_ORIGINAL.iter().for_each(|one| one.store(original, Ordering::SeqCst));", "MUTATIONS.iter().chain(engine_mutations::character_role_mutations::MUTATIONS.iter()).map(|site| site.rva.0)", callbacks(advisers) + callbacks(advisers, 1))
 

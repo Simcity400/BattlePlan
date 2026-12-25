@@ -7,14 +7,14 @@ folders = ["pkg/collector/timing", "pkg/collector/memory", "pkg/collector/raw", 
 
 [[case]]
 kind = "vectors"
-what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, tables that the writer refused, branches and gaps. In every second game a part of a table leaves out the columns that are as they were. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
-rust = "rows tell ROWS OUT 200 80"
+what = "what an hour tells of a table: 22 tables with rows of real recordings, five of them read once a day or never again, in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, hours in which nobody reads the table, also after one that read it in part, tables that the writer refused, branches and gaps. In every second game a part of a table leaves out the columns that are as they were. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
+rust = "rows tell ROWS OUT 0 200 80"
 blood = "parity_k1 tell CASE OUT"
 
 [[case]]
 kind = "trace"
 inputs = "hoi4.exe and day.trace of Z6"
-what = "a walk over the countries and states into a log at 25 recorded hours, and the last one again 60 times with one word in 5,000 changed or gone: what was read, what was missed, for which table, and the same read again out of the log. Our readers get the game's sites as in the DLL, from `collector.core.LOCATED`"
+what = "a walk over the countries and states into a log at 25 recorded hours, each twice, and the last one again 60 times with one word in 5,000 and 60 times with one in 300 changed or gone: what was read, reads of one to four bytes among them whose object or length is another one each time and with one between them that always fails, what was missed, for which table, and the same read again out of the log. What our log answers beyond a read, because a longer one holds it, must be the game's bytes; Rust answers nothing there. Our readers get the game's sites as in the DLL, from `collector.core.LOCATED`"
 rust = "rows walk GAME_FILE day.trace 25 60 5000 OUT"
 blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
 
@@ -61,7 +61,7 @@ reading them out of the copy                 0.52, 0.50, 0.54                   
 
 [[case]]
 kind = "scenarios"
-what = "86 scenarios of Z4's test game with a reader that carries rows and objects by two watches and takes names as kept texts: torn, old and lost values, traps before, after and while reading, exceptions, worlds that come and go, refused memory; and what the hooks cost"
+what = "95 scenarios of Z4's test game with a reader that carries rows and objects by two watches and takes names as kept texts: torn, old and lost values, traps before, after and while reading, exceptions, worlds that come and go, refused memory; and what the hooks cost"
 blood = "python blood/parity/K1/run.py play HOST DLL OUT"
 
 [[case]]

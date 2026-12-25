@@ -1,5 +1,5 @@
 FAMILY(occupation_changes, "occupation_changes", OPTIONAL)
-MARKS(occupation, occupation_changes, USES(country_input_changes), USES(politics_changes), USES(raid_changes), USES(territory_changes), USES(opinion_changes), USES(template_changes))
+MARKS(occupation, occupation_changes, USES(country_input_changes), USES(politics_changes), USES(raid_changes), USES(territory_changes), USES(opinion_changes), USES(relation_changes), USES(template_changes))
 HOOK(update_resistance_levels, occupation_changes, NO_MARKS, WRITES, BEFORE, 0x101c5e0, u64, 4, (u64, u64, u64, u64))
 HOOK(update_resistance_speeds, occupation_changes, NO_MARKS, WRITES, BEFORE, 0x1020520, u64, 4, (u64, u64, u64, u64))
 HOOK(reset_resistance, occupation_changes, NO_MARKS, WRITES, BEFORE, 0x101c1f0, u64, 4, (u64, u64, u64, u64))

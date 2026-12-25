@@ -123,8 +123,9 @@ u32 core_reason(uint8_t *text, size_t room, u64 *length);
 void core_trapped(const char *what);
 void core_join(char *out, size_t room, const char *a, const char *b, const char *c);
 
-enum { READY, DETACH, DONE, IDLE, NAME, OUTPUT, RECORDING, WITNESS, DETAIL, PROGRESS, HANDLES };
+enum { READY, DETACH, DONE, IDLE, NAME, OUTPUT, RECORDING, WITNESS, DETAIL, PROGRESS, OPENS, OPENS_NEXT, HANDLES };
 u64 core_held(u32 which);
+void core_hold(u32 which, u64 handle);
 void core_stay(const uint8_t *text, size_t length);
 u32 core_is_called_off(void);
 
