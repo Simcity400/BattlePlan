@@ -1,0 +1,1240 @@
+From 0bd305dbfd6feaacdbeaae6361f5e03832040781 Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Tue, 22 Dec 2026 16:50:04 -0800
+Subject: [PATCH 26/33] perf(query): reuse verified facts across root
+ selections (1/3) (#342)
+
+## Summary
+Part 1 of 3 for reusing saved query facts across different root selections without inheriting another question's verdict.
+
+- **Before:** Query seals matched only when `seal.coverage == seal_coverage(request)`, so checking or inspecting a different `.Roots(...)` set at the same snapshot discarded the existing cache and started cold (even when both questions shared the same dependency cone).
+- **After:** Each `QueryIndex` records `facts` (question identity normalized across `scope` and verified content-addressed cohort rosters) alongside `coverage` (exact verdict identity). Selected-root `.BranchGreen` waves attach a matching seal to replay individual memos whose recorded reads hold, while keeping `at_pin` / `seal_hit`, `populate_exact_roots`, `resealable`, and `repeat_check` strictly gated on `seal.coverage`.
+- **Self-contained safety before part 2/3:** Because `.WhenClean` waves over a non-empty delta currently schedule all direct non-`demand_only` readers of touched inputs, part 1 restricts cross-root reuse over non-empty deltas to `.ReadOnly` and marks images published from cross-root reuse with sticky `QueryIndex.mixed = true` (declined on subsequent `.WhenClean` non-empty deltas, cleared on a fresh cold rebuild or ordinary workspace borrow). Part 2/3 will add demand-only skipping with skipped-reader retirement, refused-run `facts_only` saves, and generation-0 ancestor relaxation (removing `mixed` and bumping the seal domains again); part 3/3 will persist the staged tree beside `k2/HEAD`.
+
+### Changes
+- `compiler/query/cache/verdict.blood`: bump `SEAL_DOMAIN` (`v30 -> v31`) and `SELECTION_SEAL_DOMAIN` (`v24 -> v25`) in lockstep (keeping `CACHE_FORMAT = 29`); add `QueryIndex.facts` and `QueryIndex.mixed`; reject zero `facts` in `seal_shape_ok`; add `facts_coverage`, shared `bare_close_target_params`, `scope_matches_workspace`, and `is_workspace_borrow_coverage`.
+- `compiler/query/wave/engine.blood`: require matching `seal.coverage` in `at_pin`; tighten `strip_group_parameters` to verified `TEST_COHORT_ROSTER_DOMAIN` cohort rosters (`is_verified_cohort_param`); add `group_roots_pinned`; add `.BranchGreen`-only `attach_facts` honoring `attach_req.catalog`; wire into `attach_selected_parent`, `open_ancestor_cache` (`.ReadOnly` cross-root; exact non-`mixed` on `.WhenClean`), and `borrow_workspace_seal_at` (reusing `bare_close_target_params`); drop `mixed` parents returned by `open_or_reuse_cache` when `publication is .WhenClean && !at_owner` while preserving `opened` for CAS/slot rotation.
+- `compiler/query/cache/verdict_tests.blood`: update seal domain assertions (`v31`/`v25`) and legacy-trailer rejection checks (`v30`/`v24`).
+- `compiler/query/session/cutoff_tests.blood`: isolate `LenderStage` in `/cache-lender` so the cold mutual-loan-SCC test no longer relies on a scope change to separate it from `CutoffStage` under identical synthetic stage domains.
+- `compiler/query/cache/facts_tests.blood`: add 8 regression tests covering `facts_coverage`, zero-`facts` rejection, cross-root reuse and exact-root controls, read-only catalog pinning, scoped/workspace borrowing and dev-target bridging (inspect and publish), ancestor cohort pinning, rank-inversion rewinds, and laundered `mixed`-seal / unrelated broken-edit differential checks.
+
+## Verification
+- `blood 0.0.19` (`BLOOD_STD_STORE=0`):
+  - `blood check` on all 5 touched files: ok.
+  - `blood test compiler/query/cache/facts_tests.blood compiler/query/cache/verdict_tests.blood`: `17/17` passed (plus `8/8` on `facts_tests.blood` after the final doc/test assertion tweak).
+  - `blood test` across `borrowed_tests.blood`, `readonly_tests.blood`, `std_proofs_tests.blood`, `resident_tests.blood`, `cutoff_tests.blood`, `link_replay_tests.blood`, `close/delta_tests.blood`, and `drive/lint/cache_tests.blood`: `161/161` passed (`0` failed, `0` skipped, `0` refused).
+- Independent dual cross-family review: `0 / 0 / 0` + `0 / 0 / 0`.
+- Full CI (`ci-merge-gate`, compiler tests, Linux/macOS self-builds) running on this PR.
+
+## Read
+5 files in `compiler/query/` (2 core implementation files, 2 updated test files, 1 new test file). Internal change; does not touch `.github/`, release/install machinery, security/capabilities/FFI, or `compiler/own/`.
+
+(cherry picked from commit 0bd305dbfd6feaacdbeaae6361f5e03832040781)
+---
+ compiler/query/cache/facts_tests.blood    | 785 ++++++++++++++++++++++
+ compiler/query/cache/verdict.blood        |  62 +-
+ compiler/query/cache/verdict_tests.blood  |   8 +-
+ compiler/query/session/cutoff_tests.blood |   5 +
+ compiler/query/wave/engine.blood          | 146 +++-
+ 5 files changed, 970 insertions(+), 36 deletions(-)
+ create mode 100644 compiler/query/cache/facts_tests.blood
+
+diff --git a/compiler/query/cache/facts_tests.blood b/compiler/query/cache/facts_tests.blood
+new file mode 100644
+index 00000000..b490faf4
+--- /dev/null
++++ b/compiler/query/cache/facts_tests.blood
+@@ -0,0 +1,785 @@
++namespace blood.query;
++
++test "facts_coverage ignores scope and verified cohort rosters but isolates parameters, durable, upstream, and forged groups" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            let q = cutoff_request()
++            assert q.durable.len() == 0 && q.upstream is .None
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws_check = real_check(src, q.clone())?
++            defer ws_check.close()
++            assert ws_check.is_clean()
++            let id1 = find_def_id(mut ws_check, "a", 16)?
++            let id2 = find_def_id(mut ws_check, "b", 16)?
++            let ws = QueryRequest { scope: .Workspace([]), ..q.clone() }
++            let def = QueryRequest { scope: .Default(["app"]), ..q.clone() }
++            let roots1 = QueryRequest { scope: .Roots([member_product(id1, .Access)]), ..q.clone() }
++            let roots2 = QueryRequest { scope: .Roots([member_product(id2, .Check)]), ..q.clone() }
++            let base = facts_coverage(ws)
++            assert facts_coverage(def) == base
++            assert facts_coverage(roots1) == base && facts_coverage(roots2) == base
++            assert seal_coverage(def) != seal_coverage(ws)
++            assert seal_coverage(roots1) != seal_coverage(roots2)
++            assert seal_coverage(roots1) != seal_coverage(ws)
++
++            let (_, d, raw) = test_cohort_roster([id1])
++            let roster = q.clone()
++            roster.parameters.insert(test_cohort_param_key(d), raw.clone())
++            assert facts_coverage(roster) == base
++            assert seal_coverage(roster) != seal_coverage(q)
++
++            let forged = q.clone()
++            forged.parameters.insert(test_cohort_param_key(d), [1u8, 2u8])
++            assert facts_coverage(forged) != base
++
++            let forged_arg = q.clone()
++            forged_arg.parameters.insert(
++                blood_core.InputKey { subject: .Group(d), kind: .Parameter, argument: .None }, raw.clone())
++            assert facts_coverage(forged_arg) != base
++
++            let pkg_meta = q.clone()
++            pkg_meta.parameters.insert(pkg_meta_key("app"), [1u8])
++            assert facts_coverage(pkg_meta) != base
++
++            let durable = QueryRequest { durable: ["app"], ..q.clone() }
++            assert facts_coverage(durable) != base
++
++            let upstream = QueryRequest { upstream: .Some(blood_core.input_digest(b"upstream")), ..q.clone() }
++            assert facts_coverage(upstream) != base
++
++            let bare = CloseTarget { triple: "aarch64-apple-darwin" }
++            let target = q.clone()
++            target.parameters.insert(close_target_key(), blood_core.packed(bare))
++            let dev = target.clone()
++            dev.parameters.insert(close_target_key(), blood_core.packed(CloseTarget { triple: "aarch64-apple-darwin", dev_image: true }))
++            assert facts_coverage(target) != facts_coverage(dev)
++
++            let seal = read_seal(q.cache_dir)?
++            assert !blood_core.ContentDigest.is_zero(seal.facts)
++            assert seal.facts == facts_coverage(q)
++            assert !seal.mixed
++            let zero = QueryIndex { facts: blood_core.ContentDigest.zero(), ..seal }
++            let zero_bytes = seal_bytes(zero, .BranchGreen, .None)
++            std.sys.Fs.write_atomic(seal_path(q.cache_dir, .BranchGreen), zero_bytes.view_of())?
++            assert (try read_seal(q.cache_dir)) is .Err(.Damaged)
++            assert !seal_shape_ok(zero)
++        }
++    }
++}
++
++test "attach_facts reuses shared memos across roots without inheriting verdict or seal_hit" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/selected")?
++            std.sys.Fs.make_dir_all("/cache/cold-b")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws_q = cutoff_request()
++            let ws = real_check(src, ws_q)?
++            defer ws.close()
++            assert ws.is_clean()
++
++            let leaf_id = find_def_id(mut ws, "leaf", 16)?
++            let a_id = find_def_id(mut ws, "a", 16)?
++            let b_id = find_def_id(mut ws, "b", 16)?
++            let leaf_contract = member_product(leaf_id, .Contract)
++            let leaf_check = member_product(leaf_id, .Check)
++            let leaf_access = member_product(leaf_id, .Access)
++            let a_acc = member_product(a_id, .Access)
++            let b_acc = member_product(b_id, .Access)
++
++            let q_a = cutoff_request()
++            q_a.cache_dir = "/cache/selected"
++            q_a.scope = .Roots([a_acc])
++            let res_a = QuerySession.check(real_owner(src)?, q_a.clone())?
++            defer res_a.close()
++            assert res_a.is_clean()
++            let seal_a = read_seal("/cache/selected")?
++            assert seal_a.coverage == seal_coverage(q_a)
++            assert !seal_a.mixed
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/selected"
++            q_b.scope = .Roots([b_acc])
++            let cold_b_q = QueryRequest { mode: .Cold, cache_dir: "/cache/cold-b", ..q_b.clone() }
++            let cold_b = QuerySession.check(real_owner(src)?, cold_b_q)?
++            defer cold_b.close()
++            assert cold_b.is_clean()
++            assert cold_b.reader.wave.produced.contains(leaf_contract)
++            assert cold_b.reader.wave.produced.contains(leaf_access)
++            assert cold_b.reader.wave.produced.contains(b_acc)
++
++            let res_b = QuerySession.check(real_owner(src)?, q_b.clone())?
++            defer res_b.close()
++            assert res_b.is_clean()
++            assert res_b.result.stats.rebuilds == 0
++            assert !res_b.result.stats.seal_hit
++            assert res_b.reader.wave.produced.contains(b_acc)
++            assert !res_b.reader.wave.produced.contains(leaf_contract)
++            assert !res_b.reader.wave.produced.contains(leaf_access)
++            assert res_b.result.stats.producers < cold_b.result.stats.producers
++            if cold_b.reader.wave.produced.contains(leaf_check) {
++                assert !res_b.reader.wave.produced.contains(leaf_check)
++            }
++            let seal_b = read_seal("/cache/selected")?
++            assert seal_b.coverage == seal_coverage(q_b)
++            assert seal_b.coverage != seal_a.coverage
++            assert seal_b.facts == seal_a.facts
++            assert seal_b.mixed
++            assert reusable(seal_b, res_b.result.evaluated, q_b)
++            assert !reusable(seal_b, res_b.result.evaluated, q_a)
++            assert res_b.reader.cache.parent == .Some(seal_b)
++            let pos_wave = Wave { domains: q_b.domains, parameters: Map.new() }
++            populate_exact_roots(res_b.reader.cache, q_b.clone(), true, [b_acc], mut pos_wave)
++            assert pos_wave.exact_roots.contains(b_acc)
++            let exact_wave = Wave { domains: q_a.domains, parameters: Map.new() }
++            populate_exact_roots(res_b.reader.cache, q_a.clone(), true, [a_acc], mut exact_wave)
++            assert exact_wave.exact_roots.is_empty()
++
++            let res_a2 = QuerySession.check(real_owner(src)?, q_a.clone())?
++            defer res_a2.close()
++            assert res_a2.is_clean()
++            assert res_a2.result.stats.rebuilds == 0
++            assert res_a2.result.stats.producers == 0
++            assert !res_a2.result.stats.seal_hit
++            assert read_seal("/cache/selected")?.coverage == seal_coverage(q_a)
++            assert read_seal("/cache/selected")?.mixed
++
++            let res_a3 = QuerySession.check(real_owner(src)?, q_a.clone())?
++            defer res_a3.close()
++            assert res_a3.is_clean()
++            assert res_a3.result.stats.seal_hit && res_a3.result.stats.producers == 0
++        }
++    }
++}
++
++test "attach_facts preserves read-only catalog pin at accepted head and refreshes on WhenClean" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/selected")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws_q = cutoff_request()
++            let ws = real_check(src, ws_q)?
++            defer ws.close()
++            assert ws.is_clean()
++
++            let a_id = find_def_id(mut ws, "a", 16)?
++            let b_id = find_def_id(mut ws, "b", 16)?
++            let leaf_contract = member_product(find_def_id(mut ws, "leaf", 16)?, .Contract)
++            let a_acc = member_product(a_id, .Access)
++            let b_acc = member_product(b_id, .Access)
++            let cat_a = blood_core.digest("test.catalog", b"a")
++            let cat_b = blood_core.digest("test.catalog", b"b")
++            let co_a = blood_core.input_digest(b"co-a")
++            let co_b = blood_core.input_digest(b"co-b")
++
++            let q_a = cutoff_request()
++            q_a.cache_dir = "/cache/selected"
++            q_a.scope = .Roots([a_acc])
++            q_a.catalog = .Some(cat_a)
++            q_a.checkout = .Some(co_a)
++            let sel_a = QuerySession.check(real_owner(src)?, q_a.clone())?
++            defer sel_a.close()
++            assert sel_a.is_clean()
++            assert read_seal("/cache/selected")?.catalog == .Some(cat_a)
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/selected"
++            q_b.scope = .Roots([b_acc])
++            q_b.catalog = .Some(cat_b)
++            q_b.checkout = .Some(co_b)
++
++            let q_b_same_cat = QueryRequest { catalog: .Some(cat_a), ..q_b.clone() }
++            let ro_ok = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, q_b_same_cat)?
++            defer ro_ok.close()
++            assert ro_ok.is_clean() && ro_ok.result.stats.rebuilds == 0 && ro_ok.reader.cache.parent is .Some(_)
++            assert !ro_ok.reader.wave.produced.contains(leaf_contract)
++            let held = read_seal("/cache/selected")?
++            assert held.catalog == .Some(cat_a) && held.checkout == .Some(co_a) && held.coverage == seal_coverage(q_a)
++
++            let ro = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, q_b.clone())?
++            defer ro.close()
++            assert ro.is_clean()
++            assert ro.result.stats.rebuilds == 1
++            assert ro.reader.cache.parent is .None
++            assert read_seal("/cache/selected")? == held
++
++            let refreshed = QuerySession.check(blood.store_v2.recover_tip("/store")?, q_b.clone())?
++            defer refreshed.close()
++            assert refreshed.is_clean()
++            assert refreshed.result.stats.rebuilds == 0
++            assert !refreshed.result.stats.seal_hit
++            assert !refreshed.reader.wave.produced.contains(leaf_contract)
++            let seal_b = read_seal("/cache/selected")?
++            assert seal_b.catalog == .Some(cat_b)
++            assert seal_b.checkout == .Some(co_b)
++            assert seal_b.coverage == seal_coverage(q_b)
++        }
++    }
++}
++
++test "borrow_workspace_seal_at falls back to attach_facts for scoped seals and bare target bridging" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/ws")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let base = CloseTarget { triple: "aarch64-apple-darwin" }
++            let ws_q = cutoff_request()
++            ws_q.parameters.insert(close_target_key(), blood_core.packed(base.clone()))
++            let ws = real_check(src, ws_q)?
++            defer ws.close()
++            assert ws.is_clean()
++
++            let leaf_id = find_def_id(mut ws, "leaf", 16)?
++            let a_id = find_def_id(mut ws, "a", 16)?
++            let b_id = find_def_id(mut ws, "b", 16)?
++            let leaf_contract = member_product(leaf_id, .Contract)
++            let a_link = member_product(a_id, .Link)
++            let b_link = member_product(b_id, .Link)
++            let b_acc = member_product(b_id, .Access)
++
++            let ws_roots_q = QueryRequest {
++                cache_dir: "/cache/ws",
++                scope: .Roots([a_link, b_link]),
++                ..ws_q.clone()
++            }
++            let ws_roots = QuerySession.check(real_owner(src)?, ws_roots_q.clone())?
++            defer ws_roots.close()
++            assert ws_roots.is_clean()
++            let ws_seal = read_seal("/cache/ws")?
++            assert ws_seal.coverage == seal_coverage(ws_roots_q)
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/sel-bare"
++            q_b.borrow_dir = .Some("/cache/ws")
++            q_b.scope = .Roots([b_acc])
++            q_b.parameters.insert(close_target_key(), blood_core.packed(base.clone()))
++            let bare_res = QuerySession.inspect(real_owner(src)?, q_b)?
++            defer bare_res.close()
++            assert bare_res.is_clean()
++            assert bare_res.result.stats.rebuilds == 0
++            assert !bare_res.reader.cache.options_changed
++            assert !bare_res.reader.wave.produced.contains(leaf_contract)
++            assert bare_res.result.replayed_from == .Some(ws_seal.pin)
++
++            let q_dev = cutoff_request()
++            q_dev.cache_dir = "/cache/sel-dev"
++            q_dev.borrow_dir = .Some("/cache/ws")
++            q_dev.scope = .Roots([b_link])
++            q_dev.parameters.insert(close_target_key(), blood_core.packed(CloseTarget { triple: "aarch64-apple-darwin", dev_image: true }))
++            let dev = QuerySession.inspect(real_owner(src)?, q_dev.clone())?
++            defer dev.close()
++            assert dev.is_clean()
++            assert dev.result.stats.rebuilds == 0
++            assert dev.reader.cache.options_changed && dev.reader.cache.instance_changed
++            assert dev.result.replayed_from is .None
++            assert dev.reader.wave.produced.contains(b_link)
++            assert dev.reader.wave.produced.contains(member_product(b_id, .Instance))
++            assert !dev.reader.wave.produced.contains(leaf_contract)
++            let dev_cold = QuerySession.inspect(real_owner(src)?, QueryRequest { mode: .Cold, ..q_dev.clone() })?
++            defer dev_cold.close()
++            assert dev.replay_evidence()?.0 == dev_cold.replay_evidence()?.0
++
++            let q_opt = cutoff_request()
++            q_opt.cache_dir = "/cache/sel-opt"
++            q_opt.borrow_dir = .Some("/cache/ws")
++            q_opt.scope = .Roots([b_link])
++            q_opt.parameters.insert(close_target_key(), blood_core.packed(CloseTarget { triple: "aarch64-apple-darwin", dev_image: false, options: CloseOptions { unchecked_bounds: true } }))
++            let opt = QuerySession.inspect(real_owner(src)?, q_opt.clone())?
++            defer opt.close()
++            assert opt.is_clean()
++            assert opt.result.stats.rebuilds == 0
++            assert opt.reader.cache.options_changed && !opt.reader.cache.instance_changed
++            assert opt.result.replayed_from is .None
++            assert opt.reader.wave.produced.contains(b_link)
++            assert !opt.reader.wave.produced.contains(leaf_contract)
++            let opt_cold = QuerySession.inspect(real_owner(src)?, QueryRequest { mode: .Cold, ..q_opt.clone() })?
++            defer opt_cold.close()
++            assert opt.replay_evidence()?.0 == opt_cold.replay_evidence()?.0
++
++            std.sys.Fs.make_dir_all("/cache/sel-pub")?
++            let q_pub = cutoff_request()
++            q_pub.cache_dir = "/cache/sel-pub"
++            q_pub.borrow_dir = .Some("/cache/ws")
++            q_pub.scope = .Roots([b_acc])
++            q_pub.parameters.insert(close_target_key(), blood_core.packed(base.clone()))
++            let ws_head = std.sys.Fs.read("/cache/ws/HEAD")?
++            let pub_res = QuerySession.check(real_owner(src)?, q_pub.clone())?
++            defer pub_res.close()
++            assert std.sys.Fs.read("/cache/ws/HEAD")? == ws_head
++            assert pub_res.is_clean()
++            assert pub_res.result.stats.rebuilds == 0
++            assert read_seal("/cache/sel-pub")?.coverage == seal_coverage(q_pub)
++            assert read_seal("/cache/sel-pub")?.mixed
++            assert !pub_res.reader.wave.produced.contains(leaf_contract)
++
++            std.sys.Fs.make_dir_all("/cache/sel-dev-pub")?
++            let q_dev_pub = QueryRequest { cache_dir: "/cache/sel-dev-pub", ..q_dev.clone() }
++            let dev_pub = QuerySession.check(real_owner(src)?, q_dev_pub.clone())?
++            defer dev_pub.close()
++            assert dev_pub.is_clean() && dev_pub.result.stats.rebuilds == 0
++            assert dev_pub.reader.cache.options_changed && dev_pub.reader.cache.instance_changed
++            assert std.sys.Fs.read("/cache/ws/HEAD")? == ws_head
++            let dev_seal = read_seal("/cache/sel-dev-pub")?
++            assert dev_seal.mixed && dev_seal.unverified_ranks && dev_seal.coverage == seal_coverage(q_dev_pub)
++
++            let q_dev_a = QueryRequest { scope: .Roots([a_link]), borrow_dir: .None, ..q_dev_pub.clone() }
++            let dev_a = QuerySession.check(real_owner(src)?, q_dev_a.clone())?
++            defer dev_a.close()
++            assert dev_a.is_clean() && dev_a.result.stats.rebuilds == 0
++            assert !dev_a.reader.wave.ranked
++            assert !dev_a.reader.wave.produced.contains(leaf_contract)
++            assert dev_a.reader.wave.produced.contains(a_link)
++            assert read_seal("/cache/sel-dev-pub")?.mixed
++            let cold_dev_a = QuerySession.inspect(real_owner(src)?, QueryRequest { mode: .Cold, ..q_dev_a.clone() })?
++            defer cold_dev_a.close()
++            assert dev_a.replay_evidence()?.0 == cold_dev_a.replay_evidence()?.0
++
++            std.sys.Fs.make_dir_all("/cache/sel-ws")?
++            let q_ws_b = QueryRequest { cache_dir: "/cache/sel-ws", borrow_dir: .Some("/cache"), scope: .Roots([b_acc]), ..ws_q.clone() }
++            let ws_b = QuerySession.check(real_owner(src)?, q_ws_b)?
++            defer ws_b.close()
++            assert ws_b.is_clean()
++            assert ws_b.result.stats.rebuilds == 0
++            assert !ws_b.reader.wave.produced.contains(leaf_contract)
++            assert !read_seal("/cache/sel-ws")?.mixed
++
++            let q_meta = cutoff_request()
++            q_meta.cache_dir = "/cache/sel-miss"
++            q_meta.borrow_dir = .Some("/cache/ws")
++            q_meta.scope = .Roots([b_acc])
++            q_meta.parameters.insert(close_target_key(), blood_core.packed(base.clone()))
++            q_meta.parameters.insert(pkg_meta_key("app"), [1u8])
++            let miss = QuerySession.inspect(real_owner(src)?, q_meta)?
++            defer miss.close()
++            assert miss.is_clean()
++            assert miss.reader.cache.parent is .None
++            assert miss.result.stats.rebuilds == 1
++        }
++    }
++}
++
++test "open_ancestor_cache matches facts across roots and cohort roots stay pinned" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/ws")?
++            std.sys.Fs.make_dir_all("/cache/sel")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws_q = cutoff_request()
++            ws_q.cache_dir = "/cache/ws"
++            let ws1 = real_check(src, ws_q.clone())?
++            defer ws1.close()
++            assert ws1.is_clean()
++
++            let leaf_id = find_def_id(mut ws1, "leaf", 16)?
++            let a_id = find_def_id(mut ws1, "a", 16)?
++            let b_id = find_def_id(mut ws1, "b", 16)?
++            let leaf_contract = member_product(leaf_id, .Contract)
++            let a_acc = member_product(a_id, .Access)
++            let b_acc = member_product(b_id, .Access)
++
++            let q_a = cutoff_request()
++            q_a.cache_dir = "/cache/sel"
++            q_a.borrow_dir = .Some("/cache/ws")
++            q_a.scope = .Roots([a_acc])
++            let sel_a = QuerySession.check(real_owner(src)?, q_a.clone())?
++            defer sel_a.close()
++            assert sel_a.is_clean()
++            let sel_a_seal = read_seal("/cache/sel")?
++            assert sel_a_seal.coverage == seal_coverage(q_a)
++
++            std.sys.Fs.make_dir_all("/cache/ws2")?
++            let src2 = "$src\nfn extra() -> u64 { 9 }"
++            let ws2_q = QueryRequest { cache_dir: "/cache/ws2", ..ws_q.clone() }
++            let ws2 = real_check(src2, ws2_q)?
++            defer ws2.close()
++            assert ws2.is_clean()
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/sel"
++            q_b.borrow_dir = .Some("/cache/ws")
++            q_b.scope = .Roots([b_acc])
++
++            let (_, d, raw) = test_cohort_roster([a_id])
++            let (_, d2, raw2) = test_cohort_roster([a_id, b_id])
++
++            let anc_g1 = QueryRequest { scope: .Roots([test_cohort_product(d)]), ..q_b.clone() }
++            anc_g1.parameters.insert(test_cohort_param_key(d), raw.clone())
++            let anc_missing = QueryRequest { scope: .Roots([test_cohort_product(d)]), ..q_b.clone() }
++            let anc_bad = QueryRequest { scope: .Roots([test_cohort_product(d)]), ..q_b.clone() }
++            anc_bad.parameters.insert(test_cohort_param_key(d), [9u8])
++            let anc_mixed = QueryRequest { scope: .Roots([test_cohort_product(d), test_cohort_product(d2)]), ..q_b.clone() }
++            anc_mixed.parameters.insert(test_cohort_param_key(d), raw.clone())
++
++            let o_anc = blood.store_v2.recover_tip("/store")?
++            let ok_anc = open_ancestor_cache(mut o_anc, ws2.result.owner, anc_g1.clone(), sel_a_seal, true) ?? fail CacheFault.Missing
++            ok_anc.close()
++            assert open_ancestor_cache(mut o_anc, ws2.result.owner, anc_g1.clone(), sel_a_seal, false) is .None
++            assert open_ancestor_cache(mut o_anc, ws2.result.owner, q_b.clone(), sel_a_seal, false) is .None
++            let ok_exact = open_ancestor_cache(mut o_anc, ws2.result.owner, q_a.clone(), sel_a_seal, false) ?? fail CacheFault.Missing
++            ok_exact.close()
++            assert open_ancestor_cache(mut o_anc, ws2.result.owner, anc_missing.clone(), sel_a_seal, true) is .None
++            assert open_ancestor_cache(mut o_anc, ws2.result.owner, anc_bad.clone(), sel_a_seal, true) is .None
++            assert open_ancestor_cache(mut o_anc, ws2.result.owner, anc_mixed.clone(), sel_a_seal, true) is .None
++
++            let sel_b_ro = QuerySession.inspect(real_owner(src2)?, q_b.clone())?
++            defer sel_b_ro.close()
++            assert sel_b_ro.is_clean()
++            assert sel_b_ro.result.stats.rebuilds == 0
++            assert sel_b_ro.reader.cache.ancestor
++            assert !sel_b_ro.reader.wave.produced.contains(leaf_contract)
++
++            let sel_b_wc = QuerySession.check(real_owner(src2)?, q_b.clone())?
++            defer sel_b_wc.close()
++            assert sel_b_wc.is_clean()
++            assert sel_b_wc.result.stats.rebuilds == 1
++            assert !sel_b_wc.reader.cache.ancestor
++            assert read_seal("/cache/sel")?.coverage == seal_coverage(q_b)
++
++            let seal = read_seal("/cache/sel")?
++
++            let o0 = blood.store_v2.recover_tip("/store")?
++            let gen0 = blood_core.PublishFence { generation: blood_core.CheckoutGen { value: 0 }, ..seal.pin.fence }
++            assert open_ancestor_cache(mut o0, gen0, q_b.clone(), seal, true) is .None
++            assert open_ancestor_cache(mut o0, seal.pin.fence, q_b.clone(), seal, true) is .None
++
++            let req_g1 = cutoff_request()
++            req_g1.scope = .Roots([test_cohort_product(d)])
++            req_g1.parameters.insert(test_cohort_param_key(d), raw.clone())
++            assert group_roots_pinned(req_g1)
++            let sel_kind = QueryRequest { index: .Selection, ..req_g1.clone() }
++            assert attach_facts(seal.pin, sel_kind, "/cache/sel", seal) is .None
++            let g1 = attach_facts(seal.pin, req_g1, "/cache/sel", seal) ?? fail CacheFault.Missing
++            g1.close()
++
++            let req_missing = cutoff_request()
++            req_missing.scope = .Roots([test_cohort_product(d)])
++            assert !group_roots_pinned(req_missing)
++            assert attach_facts(seal.pin, req_missing.clone(), "/cache/sel", seal) is .None
++            assert borrow_workspace_seal_at(seal.pin, req_missing.clone(), "/cache/sel", seal, true) is .None
++
++            let req_bad = cutoff_request()
++            req_bad.scope = .Roots([test_cohort_product(d)])
++            req_bad.parameters.insert(test_cohort_param_key(d), [9u8])
++            assert !group_roots_pinned(req_bad)
++            assert attach_facts(seal.pin, req_bad.clone(), "/cache/sel", seal) is .None
++
++            let req_mixed = cutoff_request()
++            req_mixed.scope = .Roots([test_cohort_product(d), test_cohort_product(d2)])
++            req_mixed.parameters.insert(test_cohort_param_key(d), raw.clone())
++            assert !group_roots_pinned(req_mixed)
++            assert attach_facts(seal.pin, req_mixed.clone(), "/cache/sel", seal) is .None
++            assert borrow_workspace_seal_at(seal.pin, req_mixed.clone(), "/cache/sel", seal, true) is .None
++
++            let req_g2 = cutoff_request()
++            req_g2.scope = .Roots([test_cohort_product(d2)])
++            req_g2.parameters.insert(test_cohort_param_key(d2), raw2.clone())
++            assert group_roots_pinned(req_g2)
++            let g2 = attach_facts(seal.pin, req_g2, "/cache/sel", seal) ?? fail CacheFault.Missing
++            g2.close()
++        }
++    }
++}
++
++test "ancestor facts reuse invalidates edited unvisited memos, preserves rank safety, and refuses broken edits" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/ws")?
++            std.sys.Fs.make_dir_all("/cache/sel")?
++            std.sys.Fs.make_dir_all("/cache/ws2")?
++            std.sys.Fs.make_dir_all("/cache/ws3")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src1 = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 1 }\nfn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let bare = CloseTarget { triple: "aarch64-apple-darwin" }
++            let ws_q = cutoff_request()
++            ws_q.cache_dir = "/cache/ws"
++            ws_q.parameters.insert(close_target_key(), blood_core.packed(bare.clone()))
++            let ws1 = real_check(src1, ws_q.clone())?
++            defer ws1.close()
++            assert ws1.is_clean()
++
++            let helper_id = find_def_id(mut ws1, "helper", 16)?
++            let leaf_id = find_def_id(mut ws1, "leaf", 16)?
++            let a_id = find_def_id(mut ws1, "a", 16)?
++            let b_id = find_def_id(mut ws1, "b", 16)?
++            let helper_acc = member_product(helper_id, .Access)
++            let leaf_contract = member_product(leaf_id, .Contract)
++            let a_link = member_product(a_id, .Link)
++            let a_acc = member_product(a_id, .Access)
++            let b_acc = member_product(b_id, .Access)
++
++            let q_a_init = cutoff_request()
++            q_a_init.cache_dir = "/cache/sel"
++            q_a_init.scope = .Roots([helper_acc, a_link, a_acc])
++            q_a_init.parameters.insert(close_target_key(), blood_core.packed(bare.clone()))
++            let sel_a_init = QuerySession.check(real_owner(src1)?, q_a_init.clone())?
++            defer sel_a_init.close()
++            assert sel_a_init.is_clean()
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/sel"
++            q_b.scope = .Roots([b_acc])
++            q_b.parameters.insert(close_target_key(), blood_core.packed(bare.clone()))
++            let sel_b = QuerySession.check(real_owner(src1)?, q_b.clone())?
++            defer sel_b.close()
++            assert sel_b.is_clean()
++            assert read_seal("/cache/sel")?.coverage == seal_coverage(q_b)
++            assert read_seal("/cache/sel")?.mixed
++
++            let src_bad_a = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 1 }\nfn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { false }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let cold_only_b = QuerySession.inspect(real_owner(src_bad_a)?, QueryRequest { mode: .Cold, ..q_b.clone() })?
++            defer cold_only_b.close()
++            assert cold_only_b.is_clean()
++
++            let chk_only_b = QuerySession.check(real_owner(src_bad_a)?, q_b.clone())?
++            defer chk_only_b.close()
++            assert chk_only_b.is_clean()
++            assert chk_only_b.result.stats.rebuilds == 0
++            assert !chk_only_b.reader.wave.produced.contains(leaf_contract)
++
++            // Cross-root QuerySession.check on a staged broken unrelated edit runs .ReadOnly via attach_facts.
++            let q_b2 = QueryRequest { scope: .Roots([member_product(b_id, .Check)]), ..q_b.clone() }
++            let chk_only_b2 = QuerySession.check(real_owner(src_bad_a)?, q_b2.clone())?
++            defer chk_only_b2.close()
++            assert chk_only_b2.is_clean()
++            assert chk_only_b2.result.stats.rebuilds == 0
++            assert !chk_only_b2.reader.wave.produced.contains(leaf_contract)
++            let cold_only_b2 = QuerySession.inspect(real_owner(src_bad_a)?, QueryRequest { mode: .Cold, ..q_b2.clone() })?
++            defer cold_only_b2.close()
++            assert cold_only_b2.is_clean()
++
++            let src2 = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 1 }\nfn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) + 5 }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws2_q = QueryRequest { cache_dir: "/cache/ws2", ..ws_q.clone() }
++            let ws2 = real_check(src2, ws2_q)?
++            defer ws2.close()
++            assert ws2.is_clean()
++            assert find_def_id(mut ws2, "a", 16)? == a_id
++
++            let q_b_anc = QueryRequest { borrow_dir: .Some("/cache/ws"), ..q_b.clone() }
++            let step3_ro = QuerySession.inspect(real_owner(src2)?, q_b_anc.clone())?
++            defer step3_ro.close()
++            assert step3_ro.is_clean()
++            assert step3_ro.result.stats.rebuilds == 0
++            assert step3_ro.reader.cache.ancestor
++            assert !step3_ro.reader.wave.produced.contains(leaf_contract)
++
++            let step3 = QuerySession.check(real_owner(src2)?, q_b_anc.clone())?
++            defer step3.close()
++            assert step3.is_clean()
++            assert step3.result.stats.rebuilds == 1
++            assert !step3.reader.cache.ancestor
++            assert !read_seal("/cache/sel")?.mixed
++
++            let q_a_link = cutoff_request()
++            q_a_link.cache_dir = "/cache/sel"
++            q_a_link.borrow_dir = .Some("/cache/ws")
++            q_a_link.scope = .Roots([a_link])
++            q_a_link.parameters.insert(close_target_key(), blood_core.packed(bare.clone()))
++            let step4 = QuerySession.check(real_owner(src2)?, q_a_link.clone())?
++            defer step4.close()
++            assert step4.is_clean()
++            assert step4.result.stats.rebuilds == 0
++            assert !step4.result.stats.seal_hit
++            assert step4.reader.wave.produced.contains(a_link)
++            let cold_a2 = QuerySession.inspect(real_owner(src2)?, QueryRequest { mode: .Cold, ..q_a_link.clone() })?
++            defer cold_a2.close()
++            assert step4.replay_evidence()?.0 == cold_a2.replay_evidence()?.0
++
++            std.sys.Fs.make_dir_all("/cache/sel-rank")?
++            let q_rank = cutoff_request()
++            q_rank.cache_dir = "/cache/sel-rank"
++            q_rank.scope = .Roots([helper_acc, a_link, b_acc])
++            q_rank.parameters.insert(close_target_key(), blood_core.packed(bare.clone()))
++            let rank_init = QuerySession.check(real_owner(src2)?, q_rank.clone())?
++            defer rank_init.close()
++            assert rank_init.is_clean()
++            assert !read_seal("/cache/sel-rank")?.mixed
++
++            let src3 = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 1 }\nfn leaf(x: u64) -> u64 { helper(x) + 1 }\nfn a(x: u64) -> u64 { leaf(x) + 5 }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws3_q = QueryRequest { cache_dir: "/cache/ws3", ..ws_q.clone() }
++            let ws3 = real_check(src3, ws3_q)?
++            defer ws3.close()
++            assert ws3.is_clean()
++            assert find_def_id(mut ws3, "leaf", 16)? == leaf_id
++
++            let p3_b = QuerySession.check(real_owner(src3)?, QueryRequest { borrow_dir: .Some("/cache/ws"), ..q_rank.clone() })?
++            defer p3_b.close()
++            assert p3_b.is_clean()
++            assert p3_b.result.stats.rebuilds == 0
++            assert p3_b.reader.cache.ancestor
++            assert p3_b.reader.wave.ranked
++            assert p3_b.reader.cache.graph.rewinds.len() > 0
++            assert !read_seal("/cache/sel-rank")?.mixed
++
++            let p3_a = QuerySession.check(real_owner(src3)?, QueryRequest { scope: .Roots([a_link]), ..q_rank.clone() })?
++            defer p3_a.close()
++            assert p3_a.is_clean()
++            assert p3_a.result.stats.rebuilds == 0
++            assert read_seal("/cache/sel-rank")?.mixed
++            let cold_a3 = QuerySession.inspect(real_owner(src3)?, QueryRequest { mode: .Cold, scope: .Roots([a_link]), ..q_rank.clone() })?
++            defer cold_a3.close()
++            assert p3_a.replay_evidence()?.0 == cold_a3.replay_evidence()?.0
++
++            let src3b = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 10 }\nfn leaf(x: u64) -> u64 { helper(x) + 1 }\nfn a(x: u64) -> u64 { leaf(x) + 5 }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let p3b_b = QuerySession.inspect(real_owner(src3b)?, QueryRequest { scope: .Roots([b_acc]), ..q_rank.clone() })?
++            defer p3b_b.close()
++            assert p3b_b.is_clean()
++            assert p3b_b.result.stats.rebuilds == 0
++            assert p3b_b.reader.cache.parent is .Some(_)
++            let p3b_a = QuerySession.inspect(real_owner(src3b)?, QueryRequest { scope: .Roots([a_link]), ..q_rank.clone() })?
++            defer p3b_a.close()
++            assert p3b_a.is_clean()
++            assert p3b_a.result.stats.rebuilds == 0
++            assert p3b_a.reader.cache.parent is .Some(_)
++            let cold_a3b = QuerySession.inspect(real_owner(src3b)?, QueryRequest { mode: .Cold, scope: .Roots([a_link]), ..q_rank.clone() })?
++            defer cold_a3b.close()
++            assert p3b_a.replay_evidence()?.0 == cold_a3b.replay_evidence()?.0
++
++            let src4 = "fn d0(x: u64) -> u64 { x }\nfn d1(x: u64) -> u64 { d0(x) + 1 }\nfn helper(x: u64) -> u64 { d1(x) + 1 }\nfn leaf(x: u64) -> bool { false }\nfn a(x: u64) -> u64 { leaf(x) + 5 }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let bad_b = QuerySession.inspect(real_owner(src4)?, QueryRequest { scope: .Roots([b_acc]), ..q_rank.clone() })?
++            defer bad_b.close()
++            assert !bad_b.is_clean()
++            assert bad_b.result.stats.rebuilds == 0
++            assert bad_b.reader.cache.parent is .Some(_)
++            let cold_bad = QuerySession.inspect(real_owner(src4)?, QueryRequest { mode: .Cold, scope: .Roots([b_acc]), ..q_rank.clone() })?
++            defer cold_bad.close()
++            assert !cold_bad.is_clean()
++            let warm_issues = reported_issues(bad_b.result.issues.view_of())
++            let cold_issues = reported_issues(cold_bad.result.issues.view_of())
++            assert warm_issues.len() == cold_issues.len()
++            for i in 0..warm_issues.len() {
++                assert warm_issues[i].member == cold_issues[i].member && warm_issues[i].fault == cold_issues[i].fault
++            }
++        }
++    }
++}
++
++test "cross-root ancestor stays clean on committed broken unrelated edit" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/ws")?
++            std.sys.Fs.make_dir_all("/cache/sel")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src1 = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws_q = cutoff_request()
++            ws_q.cache_dir = "/cache/ws"
++            let ws1 = real_check(src1, ws_q.clone())?
++            defer ws1.close()
++            assert ws1.is_clean()
++
++            let leaf_id = find_def_id(mut ws1, "leaf", 16)?
++            let a_id = find_def_id(mut ws1, "a", 16)?
++            let b_id = find_def_id(mut ws1, "b", 16)?
++            let leaf_contract = member_product(leaf_id, .Contract)
++            let a_acc = member_product(a_id, .Access)
++            let b_acc = member_product(b_id, .Access)
++
++            let q_a = cutoff_request()
++            q_a.cache_dir = "/cache/sel"
++            q_a.borrow_dir = .None
++            q_a.scope = .Roots([a_acc])
++            let sel_a = QuerySession.check(real_owner(src1)?, q_a.clone())?
++            defer sel_a.close()
++            assert sel_a.is_clean()
++
++            let q_b_local = QueryRequest { scope: .Roots([b_acc]), ..q_a.clone() }
++            let sel_b_local = QuerySession.check(real_owner(src1)?, q_b_local.clone())?
++            defer sel_b_local.close()
++            assert sel_b_local.is_clean()
++            assert sel_b_local.result.stats.rebuilds == 0
++            assert read_seal("/cache/sel")?.coverage == seal_coverage(q_b_local)
++            assert read_seal("/cache/sel")?.mixed
++
++            let src_bad_a = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { false }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let o = real_owner(src_bad_a)?
++            let pub_cuts = blood.store_v2.Cuts {}
++            o.publish(mut pub_cuts)?
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/sel"
++            q_b.borrow_dir = .Some("/cache/ws")
++            q_b.scope = .Roots([b_acc])
++            let cold = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, QueryRequest { mode: .Cold, ..q_b.clone() })?
++            defer cold.close()
++            assert cold.is_clean()
++            let ro = QuerySession.inspect(blood.store_v2.recover_tip("/store")?, q_b.clone())?
++            defer ro.close()
++            assert ro.is_clean()
++            assert ro.result.stats.rebuilds == 0
++            assert ro.reader.cache.ancestor
++            assert !ro.reader.wave.produced.contains(leaf_contract)
++            let wc = QuerySession.check(blood.store_v2.recover_tip("/store")?, q_b.clone())?
++            defer wc.close()
++            assert wc.is_clean()
++            assert wc.result.stats.rebuilds == 1
++            assert !wc.reader.cache.ancestor
++            assert !read_seal("/cache/sel")?.mixed
++        }
++    }
++}
++test "direct WhenClean cross-root run stays clean on staged broken unrelated edit" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            std.sys.Fs.make_dir_all("/cache/sel")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "app", mut cuts)?
++            let src1 = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { leaf(x) }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let ws1 = real_check(src1, cutoff_request())?
++            defer ws1.close()
++            assert ws1.is_clean()
++            let a_id = find_def_id(mut ws1, "a", 16)?
++            let b_id = find_def_id(mut ws1, "b", 16)?
++
++            let q_a = cutoff_request()
++            q_a.cache_dir = "/cache/sel"
++            q_a.scope = .Roots([member_product(a_id, .Access)])
++            let sel_a = QuerySession.check(real_owner(src1)?, q_a)?
++            defer sel_a.close()
++            assert sel_a.is_clean()
++
++            let q_b = cutoff_request()
++            q_b.cache_dir = "/cache/sel"
++            q_b.scope = .Roots([member_product(b_id, .Check)])
++            let sel_b = QuerySession.check(real_owner(src1)?, q_b.clone())?
++            defer sel_b.close()
++            assert sel_b.is_clean()
++            assert sel_b.result.stats.rebuilds == 0
++            assert read_seal("/cache/sel")?.coverage == seal_coverage(q_b)
++            assert read_seal("/cache/sel")?.mixed
++
++            let src_bad_a = "fn leaf(x: u64) -> u64 { x + 1 }\nfn a(x: u64) -> u64 { false }\nfn b(x: u64) -> u64 { leaf(x) + 2 }"
++            let cold = QuerySession.inspect(real_owner(src_bad_a)?, QueryRequest { mode: .Cold, ..q_b.clone() })?
++            defer cold.close()
++            assert cold.is_clean()
++
++            // Exact coverage `q_b` matches HEAD, yet `!at_owner && .WhenClean && seal.mixed` drops
++            // the mixed parent (preserving `opened`) so the new seal installs cleanly.
++            let wc = run_query(real_owner(src_bad_a)?, QueryStage<WaveRecorder> {}, q_b, .WhenClean)?
++            defer wc.reader.close()
++            assert wc.result.issues.len() == 0
++            assert wc.result.stats.rebuilds == 1
++            assert wc.result.replayed_from is .None
++            assert wc.result.stats.install_failures == 0
++            assert !read_seal("/cache/sel")?.mixed
++        }
++    }
++}
+diff --git a/compiler/query/cache/verdict.blood b/compiler/query/cache/verdict.blood
+index 9eec1110..fc2d7290 100644
+--- a/compiler/query/cache/verdict.blood
++++ b/compiler/query/cache/verdict.blood
+@@ -5,10 +5,10 @@ namespace blood.query;
+ // question's roots and parameters, the ban epoch and the interner prefix before a hit.
+ // The file sits beside the log as HEAD and is replaced whole, never appended or synced.
+ 
+-const SEAL_DOMAIN: str = "b2.query.seal.v30"
++const SEAL_DOMAIN: str = "b2.query.seal.v31"
+ /// Lockstep with `SEAL_DOMAIN`: bump alongside `SEAL_DOMAIN` whenever `QueryIndex` or its payload
+ /// semantics change so `selection.index` (`IndexKind.Selection`) never trails `HEAD`.
+-priv const SELECTION_SEAL_DOMAIN: str = "b2.query.selection.v24"
++priv const SELECTION_SEAL_DOMAIN: str = "b2.query.selection.v25"
+ priv const SEAL_COVERAGE_DOMAIN: str = "b2.query.coverage.v3"
+ priv const SEAL_TRAILER: u64 = 32
+ priv const SEAL_LIMIT: u64 = 4096
+@@ -21,6 +21,10 @@ pub struct QueryIndex {
+     domains: StageDomains
+     opened: BanFence
+     coverage: blood_core.ContentDigest
++    /// Question identity shared across root selections, excluding verified content-addressed
++    /// cohort-roster parameters. Individual memos still require matching pin, domains, ban fence,
++    /// and valid recorded reads.
++    facts: blood_core.ContentDigest = blood_core.ContentDigest.zero()
+     checkout: Option<blood_core.ContentDigest>
+     catalog: Option<blood_core.ContentDigest>
+     intern_len: u32
+@@ -39,6 +43,11 @@ pub struct QueryIndex {
+     /// may have left surviving memos whose stored ranks no longer dominate their
+     /// providers. Disables `wave.ranked` until a fresh cold cache rebuilds ranks.
+     unverified_ranks: bool = false
++    /// True when this `.BranchGreen` image inherited unvisited memos from a different root set
++    /// via cross-root facts reuse (so a later `.WhenClean` delta declines reusing it until
++    /// demand-only skipping retires unasked readers). Cleared on a fresh cold rebuild or an
++    /// ordinary workspace borrow.
++    mixed: bool = false
+ }
+ 
+ /// The seal's log metadata is checked here; the log bytes themselves are opened by the cache
+@@ -153,6 +162,11 @@ priv fn publish_seal(cache: Cache, image: Image, request: QueryRequest, current:
+     if bad != 0 || pending != 0 || (wave.gap is .Some(_)) { fail CacheFault.Invariant }
+     let opened = request.ban
+     let coverage = seal_coverage(request)
++    let facts = facts_coverage(request)
++    let mixed = match cache.parent {
++        .Some(prior) => prior.mixed || (request.index is .BranchGreen && request.scope is .Roots && prior.coverage != coverage && (!cache.foreign || !is_workspace_borrow_coverage(prior.coverage, request, cache.options_changed)))
++        .None => false
++    }
+     let (intern_len, intern_digest) = match pending_ix {
+         .Some(ix) => (ix.flushed_len, ix.digest)
+         .None => (cache.ordinals.flushed_len, cache.ordinals.digest)
+@@ -162,6 +176,7 @@ priv fn publish_seal(cache: Cache, image: Image, request: QueryRequest, current:
+         domains: wave.domains,
+         opened,
+         coverage,
++        facts,
+         library: cache.library,
+         intern_len, intern_digest,
+         image,
+@@ -170,6 +185,7 @@ priv fn publish_seal(cache: Cache, image: Image, request: QueryRequest, current:
+         certified: true,
+         unverified_roots: wave.unverified_roots,
+         unverified_ranks: wave.unverified_ranks,
++        mixed,
+     }
+     if !seal_shape_ok(seal) { fail CacheFault.Invariant }
+     let shared = if request.index is .Selection { Option.Some(shared_question(request)) } else { Option<blood_core.ContentDigest>.None }
+@@ -191,6 +207,7 @@ priv fn index_domain(kind: IndexKind) -> str {
+ /// the ordinal prefix the log may name.
+ priv fn seal_shape_ok(h: QueryIndex) -> bool {
+     if !h.certified || h.bad != 0 || h.pending != 0 { return false }
++    if blood_core.ContentDigest.is_zero(h.facts) { return false }
+     if !seal_stamp_ok(h.pin) { return false }
+     if !h.opened.permits(h.opened, h.domains.check.space) || !seal_domains_ok(h.domains) { return false }
+     if h.library > h.intern_len || !seal_intern_ok(h.intern_len, h.intern_digest) { return false }
+@@ -277,6 +294,47 @@ pub fn seal_coverage(request: QueryRequest) -> blood_core.ContentDigest {
+     question_coverage(request, request.parameters)
+ }
+ 
++/// Question identity shared across root selections (normalizing `scope` and stripping verified
++/// content-addressed cohort-roster parameters). Two seals that agree here were computed under the
++/// same durable tier, upstream digest, non-cohort parameters, and comptime mode; their cached
++/// product sets and exact verdicts may still differ, so each memo replays only when its own reads
++/// hold.
++priv fn facts_coverage(request: QueryRequest) -> blood_core.ContentDigest {
++    question_coverage(
++        QueryRequest { scope: .Workspace([]), ..request.clone() },
++        strip_group_parameters(request.parameters),
++    )
++}
++
++/// Replace `close_target_key()` in `base_params` with its bare `(triple, runtime)` `CloseTarget`,
++/// returning `(params, dev_image)` when the target actually carried extra fields or options.
++priv fn bare_close_target_params(base_params: Map<blood_core.InputKey, Vec<u8>>) -> Option<(Map<blood_core.InputKey, Vec<u8>>, bool)> {
++    let key = close_target_key()
++    let raw = base_params.get_view(key) ?? return .None
++    let target = blood_core.unpacked<CloseTarget>(raw.view_of()) ?? return .None
++    let dev_image = target.dev_image
++    let bare_bytes = blood_core.packed(CloseTarget { triple: move target.triple, runtime: move target.runtime })
++    if std.bytes.eq(bare_bytes.view_of(), raw.view_of()) { return .None }
++    let params = base_params.clone()
++    params.insert(key, move bare_bytes)
++    .Some((move params, dev_image))
++}
++
++priv fn scope_matches_workspace(cov: blood_core.ContentDigest, request: QueryRequest, params: Map<blood_core.InputKey, Vec<u8>>) -> bool {
++    let def_q = QueryRequest { scope: .Default(request.durable.clone()), ..request.clone() }
++    if question_coverage(def_q, params) == cov { return true }
++    let ws_q = QueryRequest { scope: .Workspace([]), ..request.clone() }
++    question_coverage(ws_q, params) == cov
++}
++
++priv fn is_workspace_borrow_coverage(prior_cov: blood_core.ContentDigest, request: QueryRequest, options_changed: bool) -> bool {
++    let base_params = strip_group_parameters(request.parameters)
++    if scope_matches_workspace(prior_cov, request, base_params) { return true }
++    if !options_changed { return false }
++    let .Some((bare_params, _)) = bare_close_target_params(base_params) else { return false }
++    scope_matches_workspace(prior_cov, request, bare_params)
++}
++
+ priv fn question_coverage(request: QueryRequest, params: Map<blood_core.InputKey, Vec<u8>>) -> blood_core.ContentDigest {
+     question_coverage_in(request, params, blood.comptime.comptime_mode_stamp())
+ }
+diff --git a/compiler/query/cache/verdict_tests.blood b/compiler/query/cache/verdict_tests.blood
+index 1cff353c..60a23ee7 100644
+--- a/compiler/query/cache/verdict_tests.blood
++++ b/compiler/query/cache/verdict_tests.blood
+@@ -39,14 +39,14 @@ test "verdict: pinned seal.catalog is checked in admits_parent, reusable, and re
+             // Seal domains use the lockstep constants (`v29` / `v23`) and reject prior trailers.
+             assert index_domain(.BranchGreen) == SEAL_DOMAIN
+             assert index_domain(.Selection) == SELECTION_SEAL_DOMAIN
+-            assert SEAL_DOMAIN == "b2.query.seal.v30"
+-            assert SELECTION_SEAL_DOMAIN == "b2.query.selection.v24"
++            assert SEAL_DOMAIN == "b2.query.seal.v31"
++            assert SELECTION_SEAL_DOMAIN == "b2.query.selection.v25"
+             assert index_domain(.Selection) != index_domain(.BranchGreen)
+ 
+             let raw_green = blood_core.packed(seal)
+             let legacy_green = std.bytes.Bytes.with_capacity(raw_green.len() + SEAL_TRAILER)
+             legacy_green.push_bytes(raw_green.view_of())
+-            blood_core.digest("b2.query.seal.v23", raw_green.view_of()).append_le(mut legacy_green)
++            blood_core.digest("b2.query.seal.v30", raw_green.view_of()).append_le(mut legacy_green)
+             std.sys.Fs.write_atomic(seal_path(request.cache_dir, .BranchGreen), legacy_green.view_of())?
+             assert (try read_index(request.cache_dir, .BranchGreen)) is .Err(.Damaged)
+ 
+@@ -54,7 +54,7 @@ test "verdict: pinned seal.catalog is checked in admits_parent, reusable, and re
+             let raw = blood_core.packed((seal, shared))
+             let legacy = std.bytes.Bytes.with_capacity(raw.len() + SEAL_TRAILER)
+             legacy.push_bytes(raw.view_of())
+-            blood_core.digest("b2.query.selection.v17", raw.view_of()).append_le(mut legacy)
++            blood_core.digest("b2.query.selection.v24", raw.view_of()).append_le(mut legacy)
+             std.sys.Fs.write_atomic(seal_path(request.cache_dir, .Selection), legacy.view_of())?
+             assert (try read_index(request.cache_dir, .Selection)) is .Err(.Damaged)
+ 
+diff --git a/compiler/query/session/cutoff_tests.blood b/compiler/query/session/cutoff_tests.blood
+index d59c91de..1e474467 100644
+--- a/compiler/query/session/cutoff_tests.blood
++++ b/compiler/query/session/cutoff_tests.blood
+@@ -345,6 +345,11 @@ test "a cold mutual loan SCC reaches all six arguments before any member is publ
+             let prior = cutoff_start(request)?
+             let a = blood_core.DefId { hi: 7, lo: 1 }
+             let b = blood_core.DefId { hi: 7, lo: 2 }
++            // Use a separate cache directory so `LenderStage` (which shares `cutoff_request()`'s
++            // synthetic stage domains with `CutoffStage`) starts genuinely cold rather than reusing
++            // `CutoffStage`'s cached `a.Access` fact.
++            std.sys.Fs.make_dir_all("/cache-lender")?
++            request.cache_dir = "/cache-lender"
+             request.scope = .Roots([member_product(a, .Access)])
+             let owner = blood.store_v2.recover_tip("/store")?
+             let result = run_query(move owner, LenderStage<WaveRecorder> {}, request, .WhenClean)?.result
+diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+index 8e7a3949..b87f3e61 100644
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
+@@ -388,9 +388,17 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             // head keep `request.catalog` pinned.
+             let attach_req = if at_owner && publication is .ReadOnly { request.clone() } else { QueryRequest { catalog: .None, ..request.clone() } }
+             let own = try { open_or_reuse_cache(parent, attach_req, move resident, mut reused_cache)? } catch { fault => fail QueryFault.Cache(fault) }
++            let own = if publication is .WhenClean && !at_owner && (own.parent is .Some(seal) && seal.mixed) {
++                let opened = own.opened
++                own.close()
++                reused_cache = false
++                let fresh = engine_fresh(pin, request)
++                fresh.opened = opened
++                fresh
++            } else { own }
+             if own.parent is .None && request.scope is .Roots && request.index is .BranchGreen &&
+                 !request.collect_dependencies && own.mode is .Incremental {
+-                match attach_selected_parent(mut owner, before, parent, request, attach_req, publication, own.opened, mut borrowed) {
++                match attach_selected_parent(mut owner, before, parent, request, attach_req, at_owner, publication, own.opened, mut borrowed) {
+                     .Some(attached) => {
+                         own.close()
+                         attached
+@@ -485,7 +493,8 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+         // A checkout can select the same snapshot at a new generation. Its
+         // answers still hold, but only a seal at the full new pin can repeat.
+         let (at_pin, same_files) = match cache.parent {
+-            .Some(seal) => (!cache.options_changed && seal.pin == pin, seal.checkout == request.checkout && seal.catalog == request.catalog)
++            // Facts from another question are reusable, its verdict is not: record this one.
++            .Some(seal) => (!cache.options_changed && seal.pin == pin && seal.coverage == seal_coverage(request), seal.checkout == request.checkout && seal.catalog == request.catalog)
+             .None => (false, false)
+         }
+         let replayed_from: Option<CacheStamp> = match cache.parent {
+@@ -624,9 +633,9 @@ priv fn access_only_roots(scope: QueryScope) -> bool {
+     true
+ }
+ 
+-priv fn borrow_workspace(parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, publication: Publication, opened: Option<QueryIndex>) -> Option<Cache> needs { std.sys.Fs } {
++priv fn borrow_workspace(parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, publication: Publication, opened: Option<QueryIndex>, allow_cross_root: bool) -> Option<Cache> needs { std.sys.Fs } {
+     let .Some((ws_dir, seal, foreign)) = borrow_candidate(request, publication, opened) else { return .None }
+-    let attached = borrow_workspace_seal_at(parent, attach_req, ws_dir, seal) ?? return .None
++    let attached = borrow_workspace_seal_at(parent, attach_req, ws_dir, seal, allow_cross_root) ?? return .None
+     attached.opened = opened
+     attached.foreign = foreign
+     .Some(move attached)
+@@ -635,22 +644,32 @@ priv fn borrow_workspace(parent: CacheStamp, request: QueryRequest, attach_req:
+ /// Prefer the exact-head workspace seal over a stale generation-N selected ancestor for
+ /// `.Access`-only scoped checks so generation advances reuse the workspace seal directly;
+ /// non-access roots (such as builds) keep the ancestor-first order to preserve target memos.
+-priv fn attach_selected_parent(mut owner: blood.store_v2.Session, before: blood_core.PublishFence, parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, publication: Publication, opened: Option<QueryIndex>, mut borrowed: bool) -> Option<Cache> needs { std.sys.Fs } {
++priv fn attach_selected_parent(mut owner: blood.store_v2.Session, before: blood_core.PublishFence, parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, at_owner: bool, publication: Publication, opened: Option<QueryIndex>, mut borrowed: bool) -> Option<Cache> needs { std.sys.Fs } {
++    // Cross-root facts reuse over a non-empty delta stays `.ReadOnly` until demand-only
++    // `.WhenClean` skipping lands; otherwise `wave_roots` would schedule unvisited cached readers
++    // of touched inputs and could surface out-of-scope diagnostics that a cold run omits.
++    let allow_cross_root = !(publication is .WhenClean) || at_owner
+     let prefer_borrow = access_only_roots(request.scope)
+     if prefer_borrow {
+-        match borrow_workspace(parent, request, attach_req, publication, opened) {
++        match borrow_workspace(parent, request, attach_req, publication, opened, allow_cross_root) {
+             .Some(attached) => { borrowed = true; return .Some(move attached) }
+             .None => ()
+         }
+     }
++    if allow_cross_root && opened is .Some(prior) {
++        match attach_facts(parent, attach_req, request.cache_dir, prior) {
++            .Some(attached) => { attached.opened = opened; return .Some(move attached) }
++            .None => ()
++        }
++    }
+     if opened is .Some(prior) && request.borrow_dir is .Some(_) {
+-        match open_ancestor_cache(mut owner, before, request, prior) {
++        match open_ancestor_cache(mut owner, before, request, prior, publication is .ReadOnly) {
+             .Some(attached) => { attached.opened = opened; return .Some(move attached) }
+             .None => ()
+         }
+     }
+     if !prefer_borrow {
+-        match borrow_workspace(parent, request, attach_req, publication, opened) {
++        match borrow_workspace(parent, request, attach_req, publication, opened, allow_cross_root) {
+             .Some(attached) => { borrowed = true; return .Some(move attached) }
+             .None => ()
+         }
+@@ -660,11 +679,16 @@ priv fn attach_selected_parent(mut owner: blood.store_v2.Session, before: blood_
+ 
+ /// Reuse an older seal from this same selected cache directory when the workspace head
+ /// moved forward (for example after `blood check`) and K2 still holds that exact snapshot.
+-priv fn open_ancestor_cache(mut owner: blood.store_v2.Session, before: blood_core.PublishFence, request: QueryRequest, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
++priv fn open_ancestor_cache(mut owner: blood.store_v2.Session, before: blood_core.PublishFence, request: QueryRequest, seal: QueryIndex, allow_cross_root: bool) -> Option<Cache> needs { std.sys.Fs } {
+     if seal.pin.fence.scope != before.scope || seal.pin.fence.generation.value >= before.generation.value { return .None }
+     if !seal_shape_ok(seal) || seal.domains != request.domains { return .None }
+     if !seal.opened.permits(request.ban, request.domains.check.space) { return .None }
+-    if seal.coverage != seal_coverage(request) { return .None }
++    let match_ok = if allow_cross_root {
++        request.index is .BranchGreen && group_roots_pinned(request) && seal.facts == facts_coverage(request)
++    } else {
++        !seal.mixed && seal.coverage == seal_coverage(request)
++    }
++    if !match_ok { return .None }
+     let base = seal.pin.fence.head
+     if owner.view().version(base) != .Some(seal.pin.snapshot) {
+         let admitted: Option<()> = try owner.admit_delta(base)
+@@ -678,6 +702,39 @@ priv fn open_ancestor_cache(mut owner: blood.store_v2.Session, before: blood_cor
+     })
+ }
+ 
++/// Attach a cache at this exact pin that was sealed for a different list of roots. Every memo in
++/// it is a fact about one definition and replays only when its own reads hold, and
++/// `populate_exact_roots` refuses a seal whose `coverage` differs, so no verdict is taken on the
++/// old question's word. Honors `request.catalog` from `attach_req` so read-only waves at the
++/// accepted head keep their catalog pin.
++///
++/// Unvisited memos surviving in a published `.BranchGreen` image stay sound across edits because
++/// `wave_roots` schedules every non-`demand_only` reader of changed inputs, `retire_deferred` /
++/// `withdraw` evicts uncomputed `demand_only` readers transitively, `retire_member` evicts deleted
++/// members, `retire_target_readers` evicts uncomputed direct target readers (marking
++/// `unverified_ranks` when non-transitive), and `store_ticket` preserves prior ranks while
++/// recording `ceiling` inversions into `cache.graph.rewinds` for `clean_prefix`.
++///
++/// Precondition: `seal` was decoded as `.BranchGreen` (`HEAD` under `SEAL_DOMAIN`, rejecting
++/// `.Selection` trailers under `SELECTION_SEAL_DOMAIN`); callers reach here only when
++/// `request.index is .BranchGreen` (via `open_or_reuse_cache` or `borrow_candidate` -> `read_seal`).
++/// Cross-root facts reuse on a `.WhenClean` wave passes only `at_owner` requests (empty delta against
++/// `parent`), so `wave_roots` does not wake unrelated cached readers; non-empty-delta cross-root
++/// reuse stays `.ReadOnly`. Seals published from a cross-root attachment carry
++/// `QueryIndex.mixed = true` (propagated until a cold rebuild), and `.WhenClean` waves with a
++/// non-empty delta decline `mixed` seals in `run_query_resident` right after `open_or_reuse_cache` (when `!at_owner`) and
++/// `open_ancestor_cache` / `borrow_workspace_seal_at`.
++priv fn attach_facts(parent: CacheStamp, request: QueryRequest, dir: str, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
++    if !(request.index is .BranchGreen) { return .None }
++    if !group_roots_pinned(request) || !admits_parent(seal, parent, request) || seal.facts != facts_coverage(request) { return .None }
++    let (pack_dir, ordinals) = (try seal.open_packs(dir)).ok() ?? return .None
++    .Some(Cache {
++        pack_dir, ordinals, library: seal.library, pin: parent, mode: request.mode,
++        parent: .Some(seal), image: .Some(seal.image),
++        cache_cap_bytes: query_cache_cap_from_env()
++    })
++}
++
+ /// Locate a workspace seal to borrow: `borrow_dir` (foreign, so the caller can still
+ /// install its own seal under `request.cache_dir`), or `request.cache_dir` itself strictly
+ /// when the evaluation is read-only.
+@@ -692,43 +749,72 @@ priv fn borrow_candidate(request: QueryRequest, publication: Publication, opened
+     .None
+ }
+ 
+-/// Borrow an accepted workspace seal from `ws_dir` for a selected-root evaluation.
+-/// Matches either the exact `CloseTarget` or the bare `blood check` target
+-/// (`dev_image: false`, no exports/state/options) for the same `triple` and
+-/// `runtime`; when `CloseTarget` differs, `options_changed = true` marks
+-/// `close_target_key()` dirty (and `instance_changed = target.dev_image` marks
+-/// `instance_target_key()` dirty) so every target-sensitive stage re-evaluates
+-/// soundly while `.Contract` / `.Check` / `.Access` proofs reuse at 0 checks.
++/// True when `(key, raw)` is a self-authenticating `test_cohort_param_key(d)` entry whose bytes
++/// digest to `d` under `TEST_COHORT_ROSTER_DOMAIN`. Unverified `Group` parameters remain in the
++/// map so mismatched inputs stay isolated by `seal_coverage` and `facts_coverage`.
++priv fn is_verified_cohort_param(key: blood_core.InputKey, raw: [u8]) -> bool {
++    let .Group(d) = key.subject else { return false }
++    key == test_cohort_param_key(d) && blood_core.digest(TEST_COHORT_ROSTER_DOMAIN, raw) == d
++}
++
++/// True when every `Subject.Group` root in `request.scope` carries its matching verified cohort
++/// roster parameter in `request.parameters`, preventing a facts-matched parent seal from
++/// replaying a cached group product when its roster input is missing or mismatched.
++priv fn group_roots_pinned(request: QueryRequest) -> bool {
++    let .Roots(products) = request.scope else { return true }
++    for p in products {
++        if p.subject is .Group(d) {
++            let raw = request.parameters.get_view(test_cohort_param_key(d)) ?? return false
++            if blood_core.digest(TEST_COHORT_ROSTER_DOMAIN, raw.view_of()) != d { return false }
++        }
++    }
++    true
++}
++
+ /// Cohort roster parameters are content-addressed and read only by their own `Subject.Group`
+ /// link task, never by a workspace `Contract` / `Check` / `Access` proof.
+ priv fn strip_group_parameters(params: Map<blood_core.InputKey, Vec<u8>>) -> Map<blood_core.InputKey, Vec<u8>> {
+     let out = Map.with_capacity<blood_core.InputKey, Vec<u8>>(params.len())
+     for key in params.keys_view() {
+-        if key.subject is .Group(_) && key.kind is .Parameter { continue }
+-        if params.get_cloned(key) is .Some(raw) { out.insert(key, raw) }
++        if key.subject is .Group(_) && key.kind is .Parameter {
++            if params.get_view(key) is .Some(raw) && is_verified_cohort_param(key, raw.view_of()) { continue }
++        }
++        if params.get_cloned(key) is .Some(raw) { out.insert(key, move raw) }
+     }
+     out
+ }
+ 
+-priv fn borrow_workspace_seal_at(parent: CacheStamp, request: QueryRequest, ws_dir: str, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
++/// Borrow an accepted seal (workspace or selected-root) from `ws_dir` for a selected-root evaluation.
++/// Matches either the exact `CloseTarget` or the bare `blood check` target
++/// (`dev_image: false`, no exports/state/options) for the same `triple` and
++/// `runtime`; when `CloseTarget` differs, `options_changed = true` marks
++/// `close_target_key()` dirty (and `instance_changed = target.dev_image` marks
++/// `instance_target_key()` dirty) so every target-sensitive stage re-evaluates
++/// soundly while `.Contract` / `.Check` / `.Access` proofs reuse at 0 checks.
++priv fn borrow_workspace_seal_at(parent: CacheStamp, request: QueryRequest, ws_dir: str, seal: QueryIndex, allow_cross_root: bool) -> Option<Cache> needs { std.sys.Fs } {
++    if !group_roots_pinned(request) { return .None }
++    if !allow_cross_root && seal.mixed { return .None }
+     let base_params = strip_group_parameters(request.parameters)
+     let q = QueryRequest { cache_dir: ws_dir.clone(), scope: .Default(request.durable.clone()), parameters: base_params.clone(), ..request.clone() }
+     if !reusable(seal, parent, q) { q.scope = .Workspace([]) }
+     if reusable(seal, parent, q) {
+         return (try engine_attach(parent, q, .Some((seal, .None)))).ok()
+     }
+-    let key = close_target_key()
+-    let raw = base_params.get_view(key) ?? return .None
+-    let target = blood_core.unpacked<CloseTarget>(raw.view_of()) ?? return .None
+-    let dev_image = target.dev_image
+-    let bare_bytes = blood_core.packed(CloseTarget { triple: move target.triple, runtime: move target.runtime })
+-    if std.bytes.eq(bare_bytes.view_of(), raw.view_of()) { return .None }
+-    let params = move base_params
+-    params.insert(key, move bare_bytes)
++    if allow_cross_root {
++        match attach_facts(parent, q, ws_dir, seal) {
++            .Some(found) => return .Some(move found)
++            .None => ()
++        }
++    }
++    let (params, dev_image) = bare_close_target_params(base_params) ?? return .None
+     let q_bare = QueryRequest { cache_dir: ws_dir.clone(), scope: .Default(request.durable.clone()), parameters: params, ..request.clone() }
+     if !reusable(seal, parent, q_bare) { q_bare.scope = .Workspace([]) }
+-    if !reusable(seal, parent, q_bare) { return .None }
+-    let attached = (try engine_attach(parent, q_bare, .Some((seal, .None)))).ok() ?? return .None
++    let found: Option<Cache> = if reusable(seal, parent, q_bare) {
++        (try engine_attach(parent, q_bare, .Some((seal, .None)))).ok()
++    } else if allow_cross_root {
++        attach_facts(parent, q_bare, ws_dir, seal)
++    } else { .None }
++    let attached = move found ?? return .None
+     attached.options_changed = true
+     attached.instance_changed = dev_image
+     .Some(move attached)
+-- 
+2.52.0.windows.1
+

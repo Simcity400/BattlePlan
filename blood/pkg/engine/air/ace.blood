@@ -86,26 +86,21 @@ priv fn ace_row(ace: engine.memory.Object<engine.parts.Ace>, country: engine.mem
     }
 }
 
-/// A text of an ace by its header, and whether it lies in the ace itself.
-@derive(Copy)
-priv struct AceText { source: u64, length: u64, is_inline: bool }
-priv fn ace_text(header: [u8; 32], address: u64) -> AceText fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("ace name header invalid")? }
-    if capacity == engine.memory.Text.INLINE_CAPACITY {
-        if header[length] != 0 { return refused("ace inline name terminator invalid")? }
-        return AceText { source: address, length, is_inline: true }
+/// Where a text of an ace lies whose header was copied from `address`.
+priv fn ace_text(header: [u8; 32], address: u64) -> engine.memory.TextPlace fails { engine.memory.Refused } {
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { return refused("ace name header invalid")? }
+    if place.is_inline {
+        if place.held(header)[place.length] != 0 { return refused("ace inline name terminator invalid")? }
+        return place
     }
-    let source = std.bytes.load_u64_le(header, 0)
-    if source == 0 { return refused("ace name pointer null or overflow")? }
-    if length > std.u64.MAX - source { return refused("ace name address overflow")? }
-    AceText { source, length, is_inline: false }
+    if place.source == 0 { return refused("ace name pointer null or overflow")? }
+    if place.length > std.u64.MAX - place.source { return refused("ace name address overflow")? }
+    place
 }
-priv fn push_ace_text(text: AceText, header: [u8; 32], mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn push_ace_text(text: engine.memory.TextPlace, header: [u8; 32], mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
     let start = names.len()
     let why = "ace name bytes or terminator unreadable or invalid"
-    if text.is_inline { names.push_bytes(header[..text.length]) } else {
+    if text.is_inline { names.push_bytes(text.held(header)[..text.length]) } else {
         if engine.memory.read<u8>(text.source + text.length) != .Some(0) { return refused(why)? }
         engine.memory.push_bytes(text.source, text.length, mut names, why)?
     }

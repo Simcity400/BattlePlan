@@ -47,7 +47,7 @@ fn read_logs(container: record.file.Container, run: record.file.Run, tables: [fa
                 if !whole { walks[walk].readable.cut(run.directory.first, run.directory.through) }
             }
             .Err(why) => {
-                if !is_damage(why) { fail why }
+                if !why.is_damage() { fail why }
                 let (first, last) = block_hours(run, numbers[walk], block)
                 walks[walk].readable.cut(first, last)
             }

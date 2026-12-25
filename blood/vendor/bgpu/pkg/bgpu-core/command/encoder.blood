@@ -221,6 +221,17 @@ pub fn CommandEncoder.transition_resources(mut e: CommandEncoder, buffers: [bgpu
 /// The errors of all that was recorded are told here, except that something was destroyed: that is no mistake until the
 /// command buffer is submitted.
 pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBufferId needs { bgpu_hal.Gpu, std.Log } {
+    match e.finish_as(label, false) {
+        .Once(id) => id,
+        .Kept(_) => CommandBufferId {},
+    }
+}
+
+/// The same for commands that will run again and again: [[Device.lend]] gives a command buffer for each time, at next to no cost.
+/// What went wrong is told as `finish` does, and then there is an invalid command buffer.
+pub fn CommandEncoder.finish_to_keep(mut e: CommandEncoder, label: str) -> Finished needs { bgpu_hal.Gpu, std.Log } { e.finish_as(label, true) }
+
+priv fn CommandEncoder.finish_as(mut e: CommandEncoder, label: str, keeps: bool) -> Finished needs { bgpu_hal.Gpu, std.Log } {
     if e.state is .Locked { let _ = e.fail_locked() }
     let error: Option<CommandEncoderError> = match e.state {
         .Recording | .Locked => .None,
@@ -230,12 +241,26 @@ pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBuffer
     let was = e.state
     e.state = .Consumed
     let maps = std.mem.take(mut e.maps)
-    let request = FinishRequest { maps: move maps, number: e.number, raw: e.raw, is_open: !(was is .Consumed), label: label.clone(), encoder_label: e.label.clone(), error: move error }
+    let request = FinishRequest { maps: move maps, number: e.number, raw: e.raw, is_open: !(was is .Consumed), label: label.clone(), encoder_label: e.label.clone(), error: move error, keeps }
     let tag = e.link.tag
-    let (i, id, away) = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> (u32, CommandBufferId, Option<bgpu_hal.CommandEncoder>) {
-        let (i, away) = finish_encoder(mut l.state[0], mut l.gear[0], move request, mut e.tape)
-        (i, CommandBufferId { at: l.state[0].command_buffers.ref_to(i, tag) }, move away)
+    let (i, id, away, keeper) = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> (u32, Finished, Option<bgpu_hal.CommandEncoder>, Option<AwayKeeper>) {
+        let (i, away, is_kept) = finish_encoder(mut l.state[0], mut l.gear[0], move request, mut e.tape)
+        if !is_kept { return (i, .Once(CommandBufferId { at: l.state[0].command_buffers.ref_to(i, tag) }), move away, .None) }
+        let id = KeptId { at: l.state[0].kept.ref_to(i, tag) }
+        match move try { begin_copy(mut l.state[0], mut l.gear[0], i)? } {
+            .Ok(k) => (i, .Kept(id), move away, .Some(move k)),
+            .Err(why) => {
+                l.state[0].handle_error(.CommandEncoder(.Device(move why)), e.label, "CommandEncoder::finish")
+                (i, .Kept(id), move away, .None)
+            }
+        }
     })
+    if move keeper is .Some(k) {
+        let failed = k.play()
+        std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| {
+            if end_copy(mut l.state[0], mut l.gear[0], i, move k, failed, false) is .None { l.state[0].handle_error(.CommandEncoder(.Device(.Lost)), e.label, "CommandEncoder::finish") }
+        })
+    }
     if move away is .Some(x) {
         // What takes the driver's time is done without the lock, so that several threads can finish encoders at once.
         let failed: Option<bgpu_hal.DeviceError> = .None
@@ -247,6 +272,6 @@ pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBuffer
 
 /// What `finish` needs to know of an encoder beside its tape. `is_open` says whether it still has something of the
 /// device's.
-struct FinishRequest { maps: Vec<DeferredMap>, number: u64, raw: Option<u32>, is_open: bool, label: str, encoder_label: str, error: Option<CommandEncoderError> }
+struct FinishRequest { maps: Vec<DeferredMap>, number: u64, raw: Option<u32>, is_open: bool, label: str, encoder_label: str, error: Option<CommandEncoderError>, keeps: bool }
 
 pub fn Device.drop_command_buffer(d: Device, id: CommandBufferId) needs { bgpu_hal.Gpu } { d.drop_resource(.CommandBuffer, id.at) }

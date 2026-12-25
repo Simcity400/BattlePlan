@@ -25,9 +25,9 @@ priv struct Ways {
     areas: std.BTreeMap<u32, u32>
     state_provinces: std.BTreeMap<u32, Vec<u32>>
     impassable: std.BTreeSet<u32>
-    combat_minimum_time: i32
+    combat_minimum_time: Result<i32, str>
     naval_combat_minimum: Result<i32, str>
-    avoid_enemy: bool
+    avoid_enemy: Result<bool, str>
 }
 
 /// What `map.reads.air.AirTransportContent` lends besides the ways.
@@ -88,8 +88,8 @@ priv fn ways_of(basis: map.world.Basis) -> Ways needs { map.world.Loading } fail
     let (graph, geometry) = content.map.province_graph.ProvinceGraph.read(basis.layers(), basis.names.names)?
     let ways = Ways {
         graph: content.units.unit_path.MoveGraph.new(graph, geometry), provinces: graph, geometry, areas: std.BTreeMap.new(), state_provinces: std.BTreeMap.new(), impassable: std.BTreeSet.new()
-        combat_minimum_time: (try basis.rules.int32("NMilitary", "COMBAT_MINIMUM_TIME")).ok() ?? 0, naval_combat_minimum: (try basis.rules.int32("NNavy", "COMBAT_MIN_DURATION")).map_err({ move refusal => refusal.why })
-        avoid_enemy: (try basis.rules.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")).ok() ?? false
+        combat_minimum_time: (try basis.rules.int32("NMilitary", "COMBAT_MINIMUM_TIME")).map_err({ move refusal => refusal.why }), naval_combat_minimum: (try basis.rules.int32("NNavy", "COMBAT_MIN_DURATION")).map_err({ move refusal => refusal.why })
+        avoid_enemy: (try basis.rules.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")).map_err({ move refusal => refusal.why })
     }
     basis.regions.for_each { id, area => for province in area.provinces { let _ = ways.areas.replace(province, id) } }
     basis.states.definitions().for_each { id, state =>
@@ -104,8 +104,8 @@ pub fn UnitRules.moves(rules: UnitRules) -> map.reads.moves.MoveContent from { r
     if rules.ways.is_empty() { fail map.hour.Withheld { why: "ways of units cannot be found from this content: ${rules.no_ways}" } }
     let own: view Ways = rules.ways[0]
     map.reads.moves.MoveContent {
-        graph: own.graph, provinces: own.provinces, geometry: own.geometry, areas: own.areas, state_provinces: own.state_provinces, impassable: own.impassable, combat_minimum_time: own.combat_minimum_time
-        naval_combat_minimum: own.naval_combat_minimum.clone(), avoid_enemy: own.avoid_enemy
+        graph: own.graph, provinces: own.provinces, geometry: own.geometry, areas: own.areas, state_provinces: own.state_provinces, impassable: own.impassable, combat_minimum_time: own.combat_minimum_time.clone()
+        naval_combat_minimum: own.naval_combat_minimum.clone(), avoid_enemy: own.avoid_enemy.clone()
     }
 }
 

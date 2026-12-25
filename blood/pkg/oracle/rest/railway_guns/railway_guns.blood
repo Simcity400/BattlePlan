@@ -38,9 +38,9 @@ priv fn check_guns(captured: oracle.Captured, guns: [record.tables.domains.prese
 }
 /// The first thing that is wrong with a gun.
 priv fn fault_of(gun: record.tables.domains.presentation.RailwayGunCounterInputRow, known: Known, countries: oracle.Countries, tokens: oracle.Tokens) -> Option<str> {
-    if gun.roster_owner == 0 || countries.of_number(gun.roster_owner).is_none() { return .Some("has no live roster owner") }
-    if gun.expeditionary_owner.to_i32() > 0 && countries.of_number(gun.expeditionary_owner).is_none() { return .Some("has unknown expeditionary owner ${gun.expeditionary_owner}") }
-    if gun.logical_owner.to_i32() > 0 && countries.of_number(gun.logical_owner).is_none() { return .Some("has unknown logical owner ${gun.logical_owner}") }
+    if gun.roster_owner == 0 || countries.by_number(gun.roster_owner).is_none() { return .Some("has no live roster owner") }
+    if gun.expeditionary_owner.to_i32() > 0 && countries.by_number(gun.expeditionary_owner).is_none() { return .Some("has unknown expeditionary owner ${gun.expeditionary_owner}") }
+    if gun.logical_owner.to_i32() > 0 && countries.by_number(gun.logical_owner).is_none() { return .Some("has unknown logical owner ${gun.logical_owner}") }
     if gun.province != 0 && !known.provinces.contains(gun.province.to_u64()) { return .Some("has unknown province ${gun.province}") }
     if (known.located.get_cloned(gun.gun) ?? 0) != gun.province { return .Some("location ${gun.province} disagrees with the mixed province roster") }
     if gun.province == 0 && gun.railway_building_level.is_some() { return .Some("has a railway building level without a province") }

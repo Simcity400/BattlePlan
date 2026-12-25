@@ -13,7 +13,7 @@ const Ability.COOLDOWN_HOURS: engine.memory.Field<Ability, i32> = engine.memory.
 
 /// An ability whose name was checked and not yet read.
 priv struct AbilityDefinition {
-    /// The 32 bytes of the name, and where its bytes lie when they lie outside the object.
+    /// The name when it lies in the object, or else where it lies.
     token: [u8; 32]
     source: Option<u64>
     token_length: u64
@@ -34,21 +34,22 @@ priv fn read_ability(pointer: u64) -> AbilityDefinition needs { engine.memory.Ga
     fill(ability.address_of(Ability.TARGET_KIND), mut target, lost)?
     let hours: [u8; 8] = [0; 8]
     fill(ability.address_of(Ability.DURATION_HOURS), mut hours, lost)?
-    let token_length = std.bytes.load_u64_le(token, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(token, engine.memory.Text.CAPACITY.offset)
-    if token_length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refuse("active ability token header invalid")? }
+    let .Some(place) = engine.memory.TextPlace.of(ability.address_of(Ability.TOKEN), token) else { return refuse("active ability token header invalid")? }
+    let token_length = place.length
     let source: Option<u64> = .None
     let unended = "active ability token terminator unreadable or invalid"
-    if capacity == engine.memory.Text.INLINE_CAPACITY {
-        if token[token_length] != 0 { return refuse(unended)? }
+    let name: [u8; 32] = [0; 32]
+    if place.is_inline {
+        sys.bytes.copy(mut name[..16], place.held(token))
+        if name[token_length] != 0 { return refuse(unended)? }
     } else {
-        let data = std.bytes.load_u64_le(token, 0)
+        let data = place.source
         if data == 0 { return refuse("active ability token pointer invalid")? }
         if engine.memory.read<u8>(need(plus(data, token_length), "active ability token address overflow")?) != .Some(0) { return refuse(unended)? }
         source = .Some(data)
     }
     AbilityDefinition {
-        token
+        token: name
         source
         token_length
         target_kind: std.bytes.load_i32_le(target, 0)

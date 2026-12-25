@@ -30,6 +30,65 @@ const TOKENS: [str; 17] = [
 
 pub fn Stock.token(stock: Stock) -> str { TOKENS[std.arena.Ordinal.index(stock)].clone() }
 
+/// All of them in the order of the game. The place of a mode here is also the frame of its picture in the picker.
+pub const STOCKS: [Stock; 17] = [
+    .Default, .StrategicAir, .StrategicNavy, .Operatives, .States, .Supply, .Resistance, .Compliance, .Resources, .Diplomacy, .Factions
+    .Players, .Infrastructure, .Manpower, .Ideology, .Terrain, .Raids
+]
+
+/// The key of its tooltip in the game's texts, as `MAPMODE_DEFAULT`. `_NAME` and `_DESCRIPTION` behind it give the other two.
+pub fn Stock.key(stock: Stock) -> str { if stock == .Supply { "MAPMODE_SUPPLY_MAP_MODE" } else { "MAPMODE_${std.text.ascii_upper_str(TOKENS[std.arena.Ordinal.index(stock)])}" } }
+
+/// The tables without which the mode has nothing to show.
+fn Stock.needs_tables(stock: Stock) -> Vec<record.tables.Table> {
+    match stock {
+        .Default | .States | .Manpower | .Terrain | .Supply => []
+        .Players => [.Players]
+        .Ideology => [.Politics, .PoliticalParties]
+        .Factions => [.Factions, .FactionMembers]
+        .Diplomacy => [.Capitulation, .Subjects, .FactionMembers, .RelationOpinions]
+        .Resistance | .Compliance => [.StateResistance]
+        .Operatives => [.IntelNetworks]
+        .Infrastructure => [.States, .LexicalTokens]
+        .StrategicAir => [.RaidAirScores, .CountryCounterInputs]
+        .StrategicNavy => [.RaidAirScores, .CountryCounterInputs, .NavalSupremacy, .RelationTuples]
+        .Resources => [.StateResources]
+        .Raids => [.RaidTargetStatuses]
+    }
+}
+
+/// Why nobody can choose the mode in a recording of this kind, in the app's words with the game's red around them, or none when he can.
+pub fn MapMode.unavailable_in(mode: MapMode, capture: record.file.CaptureMode) -> Option<str> {
+    let .Stock(stock) = mode else { return if capture == .Full { .None } else { .Some(not_recorded("the data its scripts read")) } }
+    if stock == .Supply { return .Some(not_recorded("supply sources and hub amounts")) }
+    let missing = [part_name(table) for table in stock.needs_tables() if !table.is_recorded_in(capture)]
+    if missing.is_empty() { .None } else { .Some(not_recorded(std.text.join(missing, ", "))) }
+}
+
+priv fn not_recorded(parts: str) -> str { "\u{11}RNot in this recording: $parts\u{11}!" }
+
+/// The name of a table in small words, a space before every letter that was large.
+fn part_name(table: record.tables.Table) -> str {
+    let name = table.name()
+    let words = std.bytes.Bytes.with_capacity(name.len() + 8)
+    for at in 0..name.len() {
+        let letter = name.byte(at)
+        let is_large = letter >= 'A' && letter <= 'Z'
+        if is_large && at > 0 { words.push_byte(' ') }
+        words.push_byte(if is_large { letter + 32 } else { letter })
+    }
+    words.to_str() catch { std.Malformed { .. } => name }
+}
+
+/// Adds the columns that `Painting.build` reads for this mode besides those of `Territory.wants` and `Dominance.wants`, and for a scripted one
+/// those of `Modes.script`. Its scripts read a world of their own.
+pub fn MapMode.wants(mode: MapMode, mut wanted: map.hour.Wanted) {
+    let .Stock(stock) = mode else { return script_columns(mut wanted) }
+    country_columns(stock, mut wanted)
+    state_columns(stock, mut wanted)
+    if stock == .StrategicAir { air_columns(mut wanted) }
+}
+
 @derive(Eq)
 pub enum MapMode {
     Stock(Stock)

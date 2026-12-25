@@ -65,8 +65,15 @@ pub fn routes(tape: str) -> str {
             if is_covered { layers.push(ui.route.Layer { is_popup: true, ..ui.route.Layer.new(draw.marks.Key.of("menu")) }) }
             if !is_chrome(focus) { router.focused = .Some(surface_key(focus)) } else { if !is_covered { router.focused = .None } }
             let told: Vec<ui.route.Told> = []
+            let is_press = event is .Button { pressed: true, .. }
             router.turn(layers, [event], now, mut told)
             for one in told { if one is .Into { key, what } { for name in names { if surface_key(name) == key { put_given(mut out, name, what) } } } }
+            // Who has the keyboard after a press.
+            if is_press {
+                let has_it = "-"
+                for name in names { if router.focused == .Some(surface_key(name)) { has_it = name.clone() } }
+                out.push("o $has_it\n")
+            }
         }
         out.push(".\n")
     }

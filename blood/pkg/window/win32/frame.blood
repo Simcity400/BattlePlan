@@ -117,8 +117,8 @@ pub fn force_to_front(handle: u64) needs { Win32 } {
     let _ = Win32.to_front(handle)
 }
 
-/// A window for messages, of a class of its own. 0 when Windows refuses.
-pub fn open_window(class: str, procedure: std.ffi.CFn<u64>, extended: u32, style: u32, parent: u64) -> u64 needs { Win32, window.sdl.Sdl } {
+/// A window for messages, of a class of its own; nobody sees its title. 0 when Windows refuses.
+pub fn open_window(class: str, title: Option<str>, procedure: std.ffi.CFn<u64>, extended: u32, style: u32, parent: u64) -> u64 needs { Win32, window.sdl.Sdl } {
     let name = wide(class)
     let instance = Win32.module(.None)
     let held = window.sdl.keep_wide(name)
@@ -126,5 +126,5 @@ pub fn open_window(class: str, procedure: std.ffi.CFn<u64>, extended: u32, style
     // A second window of the class finds it registered already.
     let _ = Win32.register_class(mut described)
     window.sdl.Sdl.free(held)
-    Win32.create_window(extended, name, .None, style, 0, 0, 0, 0, parent, 0, instance, 0)
+    Win32.create_window(extended, name, if title is .Some(own) { .Some(wide(own)) } else { .None }, style, 0, 0, 0, 0, parent, 0, instance, 0)
 }

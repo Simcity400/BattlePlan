@@ -3,7 +3,7 @@ namespace recorder.session
 
 /// The texts of one content in one installation, or why there are none, and when it is worth looking again.
 priv struct TextsOf { identity: record.identity.Identity, installation: Installation, texts: Result<content.texts.localisation.Localisation, str>, looked: u64, delay: u64 }
-struct Stacks { priv held: Vec<TextsOf>, priv memory: content.layers.Memory }
+struct Stacks { priv held: Vec<TextsOf>, memory: content.layers.Memory }
 fn Stacks.none() -> Stacks { Stacks { held: [], memory: content.layers.Memory.new() } }
 
 priv const NAMING_RETRY: u64 = 30 * SECOND

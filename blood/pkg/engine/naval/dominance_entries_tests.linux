@@ -1,0 +1,38 @@
+/// The countries of a region as the native Linux game keeps them, with the names of `dominance_entries_tests.blood`, and what
+/// holds only for that game.
+namespace engine.naval
+
+/// Where the region's container says how many countries it has.
+priv const RULER_COUNT: u64 = DOMINANCE + 0x48
+/// Gives the region these countries. The entry of each lies at `FIGURES`, one behind the other, and two empty ones follow.
+priv fn put_rulers(mut made: Made, countries: [u32]) {
+    made.header(DOMINANCE + 0x40, FIGURES, countries.len().to_u32())
+    made.u8(DOMINANCE + 0x50, 1)
+    made.zeros(FIGURES, (countries.len() + 2) * DominanceValues.STRIDE)
+    for i in 0..countries.len() {
+        let entry = FIGURES + i * DominanceValues.STRIDE
+        made.u8(entry + 4, 1)
+        made.u32(entry + 8, countries[i])
+        put_figures(mut made, entry + DominanceValues.IN_ENTRY, countries[i])
+    }
+}
+
+test "the countries of a region come in the order of their numbers" {
+    let made = ruled(0)
+    put_rulers(mut made, [std.u32.MAX, 1])
+    let rows = rulers(made, made_program())?
+    assert rows.len() == 2 && rows[0].country == 1 && rows[1].country == std.u32.MAX
+}
+test "a region's table that does not hold what it says is refused" {
+    for (place, number, reason) in [
+        (RULER_COUNT, 1u8, "naval supremacy bucket count differs from header"), (FIGURES + 4, 0, "naval supremacy bucket count differs from header")
+        (FIGURES + 4, 0xff, "naval supremacy iterator sentinel inside table"), (RULER_COUNT, 3, "naval supremacy values table unreadable or invalid")
+    ] {
+        let made = ruled(0)
+        made.u8(place, number)
+        assert why(try rulers(made, made_program())) == reason
+    }
+    let made = ruled(0)
+    made.u64(DOMINANCE + 0x40, 0)
+    assert why(try rulers(made, made_program())) == "naval supremacy values table unreadable or invalid"
+}

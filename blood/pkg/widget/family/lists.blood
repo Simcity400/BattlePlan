@@ -9,14 +9,9 @@ pub fn show_at_once(mut w: widget.core.Widget) {
     w.scroll_across(across + 1.0, across + 1.0)
     w.scroll_across(across, across)
 }
-/// Forgets what the list of the widget had: its place, what it pointed at and the row of the keyboard.
-pub fn forget_list(mut w: widget.core.Widget) {
-    if w.list != (widget.core.ListState {}) { w.kept.is_due = true }
-    w.list = widget.core.ListState {}
-}
-/// The same after an input. A list that was scrolled stands at its beginning at once.
+/// Forgets the place of the list after an input. A list that was scrolled stands at its beginning at once.
 pub fn start_list(mut w: widget.core.Widget) {
     let was_scrolled = is_scrolled(w)
-    forget_list(mut w)
+    w.forget_list()
     if was_scrolled { show_at_once(mut w) }
 }

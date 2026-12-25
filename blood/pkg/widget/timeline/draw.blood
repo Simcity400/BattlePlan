@@ -14,8 +14,8 @@ priv fn feed_mark(mark: LaneMark, mut d: draw.marks.Digest) {
         .Stripes { rect, radius } => { draw.marks.Keyed.feed((3u8, radius), mut d); feed_box(rect, mut d) }
         .Stroke { from, to, width, ink } => { draw.marks.Keyed.feed((4u8, width, ink), mut d); feed_point(from, mut d); feed_point(to, mut d) }
         .Words { at, line, ink } => { draw.marks.Keyed.feed((5u8, ink), mut d); feed_point(at, mut d); widget.family.feed_line(line, mut d) }
-        .Picture { rect, art, radius, is_alone } => draw.marks.Keyed.feed((6u8, rect, art.handle.clone(), (radius, is_alone)), mut d)
-        .Plated { rect, art } => draw.marks.Keyed.feed((7u8, rect, art.handle.clone()), mut d)
+        .Picture { rect, art, radius, is_alone } => draw.marks.Keyed.feed((6u8, rect, (art.handle.clone(), art.short.clone()), (radius, is_alone)), mut d)
+        .Plated { rect, art } => draw.marks.Keyed.feed((7u8, rect, art.handle.clone(), art.short.clone()), mut d)
         .Ring(rect) => draw.marks.Keyed.feed((8u8, rect), mut d)
         .Chip(chip) => { d.u8(9); widget.chart.feed_chip(chip, mut d) }
         .Diamond { centre, half, fill, edge, stroke } => { draw.marks.Keyed.feed((10u8, centre.x, centre.y, half), mut d); draw.marks.Keyed.feed((fill, edge, stroke), mut d) }

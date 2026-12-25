@@ -51,7 +51,7 @@ fn asked(captured: Captured, save: content.save.Save, mut report: Report) -> str
     let names = words.spellings()
     let same = words.respelled(names, b"war", "a subject")? == captured.fixed(.WarRelation)?.view_of()
     let fixed = fixed_at(words.fixed_id(.WarRelation)?, words.word(5), .WarRelation)? && words.fixed(.WarRelation).is_some()
-    let known = countries.of_tag(b"GER").is_some() && countries.of_number(5).is_some() && countries.of_slot(slot).is_some()
+    let known = countries.by_tag(b"GER").is_some() && countries.by_number(5).is_some() && countries.by_slot(slot).is_some()
     let keys = oracle.state.characters.leader_role_keys(captured)?
     let _ = report.packet_fresh({ => "a packet" }, .Stamped(5), 5)
     report.equal_text({ => "a text" }, b"a", b"a")

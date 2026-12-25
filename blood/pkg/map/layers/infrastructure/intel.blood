@@ -1,12 +1,90 @@
-/// The intel layer. Unit M14 writes it.
+/// The intel layer: how well the viewing country sees each province, for the fog of war. `IntelShown` has the card draw it.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Intel {}
+pub struct Intel {
+    /// By province how well it is seen, four in a word, the lowest number in the lowest byte. 255 is in full, also where nobody can tell.
+    /// As many as `IntelCells.provinces`; empty when no fog is drawn.
+    pub bytes: Vec<u32> = []
+    /// Whether fog lies on the map at all: it is switched on, and everything that decides it was recorded.
+    pub is_drawn: bool = false
+}
 
 pub fn Intel.nothing() -> Intel { Intel {} }
 
-pub fn Intel.build(mut out: Intel, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Refused only when the vision is.
+///
+/// A frame: one byte for each province, some 13,400, whenever the vision was built anew.
+pub fn Intel.build(mut out: Intel, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let cells = given.world.intel()?
+    let seen: view map.base.sight.Vision = given.vision()?.seen
+    out.bytes.clear()
+    let fog = seen.province_fog()
+    out.is_drawn = fog is .Some(_)
+    if fog is .Some(bytes) { pack(bytes, cells.provinces.to_u64(), mut out.bytes) }
+}
 
-/// What the report of the map says about it.
-pub fn Intel.notes(made: Intel, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+/// Four provinces in a word. One without a byte counts as seen in full, and so does what fills up the last word.
+fn pack(bytes: [Option<u8>], count: u64, mut out: Vec<u32>) {
+    out.clear()
+    out.reserve(words_for(count))
+    let word: u32 = 0
+    for at in 0..words_for(count) * 4 {
+        let own: u8 = if at < bytes.len() { bytes[at] ?? 255 } else { 255 }
+        word |= own.to_u32() << ((at & 3) * 8).to_u32()
+        if at & 3 == 3 {
+            out.push(word)
+            word = 0
+        }
+    }
+}
+
+/// How many words so many bytes take. A buffer without anything in it is none.
+fn words_for(bytes: u64) -> u64 { std.num.max((bytes + 3) / 4, 1) }
+
+/// How well a province is seen. 255 for one that the map does not know, and for every one when no fog is drawn.
+pub fn Intel.province(made: Intel, province: u32) -> u8 {
+    let at = province.to_u64() / 4
+    if !made.is_drawn || at >= made.bytes.len() { return 255 }
+    (made.bytes[at] >> ((province & 3) * 8)).to_u8()
+}
+
+/// How many cells of the map fog lies on. For the report, never for a picture: it goes through all cells, some 320,000.
+pub fn Intel.fogged(made: Intel, cells: IntelCells) -> u64 {
+    if !made.is_drawn { return 0 }
+    let count: u64 = 0
+    for cell in 0..cells.count() { if cells.land.fog(cell, made) > 0 { count += 1 } }
+    count
+}
+
+/// The line of a dump about the fog, in the Rust app's words (`intel_line`). `is_on` is the switch, `height` the camera's.
+pub fn Intel.line(made: Intel, cells: IntelCells, defines: map.base.MapDefines, height: f32, is_on: bool) -> str {
+    if !is_on { return "Fog of war: switched off, so none is drawn, as the game's fow console switch draws none" }
+    if !made.is_drawn { return "Fog of war: none drawn; this frame has no recorded per-province visibility for its viewing country" }
+    let (fogged, sum) = (0u64, 0.0f64)
+    for cell in 0..cells.count() {
+        let own = cells.land.fog(cell, made)
+        if own > 0 { fogged += 1 }
+        sum += own.to_f64()
+    }
+    let all = std.num.max(cells.count(), 1).to_f64()
+    let mean = sum / all
+    "Fog of war: $fogged of ${cells.count()} intel texels carry fog (${game.text.fixed(100.0 * fogged.to_f64() / all, 1)}% of the map), mean intel ${game.text.fixed(mean / 255.0, 3)}; FOWFadeFactor ${game.text.fixed_f32(fog_fade(defines.fog, height), 4)} at camera height ${game.text.fixed_f32(height, 1)}"
+}
+
+/// How strongly the shaders lay the fog on from this height. `fog` is where it ends, and over which stretch it fades.
+priv fn fog_fade(fog: [f32; 2], height: f32) -> f32 {
+    if height <= fog[0] - fog[1] { return 1.0f32 }
+    let fade = ((fog[0] - height) / fog[1]).max(0.0f32)
+    fade * fade
+}
+
+/// What the report of the map says about it: how many cells lie in fog. Without `cells` the map has none, and there is nothing to say.
+pub fn Intel.notes(made: Intel, hour: map.hour.Hour, cells: Option<view IntelCells>) -> map.layers.run.Notes {
+    let notes = map.layers.run.Notes.nothing()
+    let .Some(own) = cells else { return notes }
+    let told = map.base.Limitations.told([])
+    told.note_fog_of_war(made.fogged(own), 0.0f32)
+    notes.first = told.lines.clone()
+    notes
+}

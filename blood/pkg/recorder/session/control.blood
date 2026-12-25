@@ -20,16 +20,21 @@ priv struct Asked {
 }
 
 /// One for the recorder, lent to every thread and used for one recording after the other. It also remembers the games in which a
-/// collector may still turn up after somebody gave up waiting for it. It has to be closed, but isn't marked `linear`: the compiler lends
-/// no value with that mark to a task.
-pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings }
+/// collector may still turn up after somebody gave up waiting for it, and the native game that it has launched (launch.blood). It has to be
+/// closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings, priv launching: Mutex<Launching> }
 
-pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new() } }
+pub fn Control.new() -> Control { Control { asked: Mutex.new<Asked>(Asked {}), loadings: publish.games.Loadings.new(), launching: Mutex.new<Launching>(Launching.nothing()) } }
+/// A game that was launched plays on, and what is recorded in it is recorded until it ends.
 pub fn Control.close(move control: Control) needs { Looking } {
-    let Control { asked, loadings } = move control
+    let Control { asked, loadings, launching } = move control
     let _ = Mutex.into_inner(move asked)
     loadings.close()
+    let held = Mutex.into_inner(move launching)
+    Launching.let_go(move held)
 }
+/// The lock is held for as long as a game is being launched, up to three minutes, and otherwise for some microseconds.
+fn Control.launching(control: Control) -> view Mutex<Launching> from { control } { control.launching }
 
 /// Asks the recording to stop. False when somebody asked for another end before, or when it is already being saved; the same wish twice is
 /// true twice. The recording hears of it within a tenth of a second.

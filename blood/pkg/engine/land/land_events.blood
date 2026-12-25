@@ -281,8 +281,10 @@ pub fn ResultPlan.without_candidates(plan: ResultPlan) -> ResultPlan {
 
 pub fn ResultPlan.read(pointer: u64, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } { ResultPlan.read_header(combat_header(pointer)?, border_verdict)? }
 
+/// A set of countries is 20 bytes.
+priv const RESULT_BLOCK: engine.memory.Part = engine.army.LandCombatant.VTABLE_FIELD.through(engine.army.LandCombatant.SECONDARY_COUNTRIES.span(20))
 /// Up to behind the second set of countries. The flags and the progress lie further on.
-priv const RESULT_SIDE: engine.memory.Shape<engine.army.LandCombatant> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 100 }, SIDE_PROGRESS.part(), SIDE_FLAGS.part()])
+priv const RESULT_SIDE: engine.memory.Shape<engine.army.LandCombatant> = engine.memory.Shape.new([RESULT_BLOCK, SIDE_PROGRESS.part(), SIDE_FLAGS.part()])
 
 /// `border_verdict` is what the hooks have seen of the end of a border war.
 pub fn ResultPlan.read_header(header: CombatHeader, border_verdict: Option<([u8; 3], [u8; 2])>) -> ResultPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -298,7 +300,7 @@ pub fn ResultPlan.read_header(header: CombatHeader, border_verdict: Option<([u8;
     let progress: [i64; 2] = [0; 2]
     let words: u64 = 10
     for n in 0u64..2 {
-        let block = need(rows.bytes(n, 0, 100), lost)?
+        let block = need(rows.bytes(n, RESULT_BLOCK.from, RESULT_BLOCK.length), lost)?
         if std.bytes.load_u64_le(block, 0) != expected { return refuse("land result side identity mismatch")? }
         if std.bytes.load_u64_le(block, engine.army.LandCombatant.COMBAT.offset) != header.pointer { return refuse("land result side backlink mismatch")? }
         sets[n * 2] = country_set(block[engine.army.LandCombatant.COUNTRIES.offset..], limit)?

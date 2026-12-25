@@ -1,0 +1,114 @@
+/// A campaign of a few provinces, for the tests of this package and of the recorder.
+namespace publish.made
+
+pub const CAMPAIGN: str = "0123abcd-0123-4567-89ab-0123456789ab"
+pub const FIRST: i32 = game.time.HOUR_EPOCH + 1_936 * game.time.weather_period.HOURS_PER_YEAR
+
+/// Hours of a branch that follow each other. `load`: the mark of the save that was loaded for it, 0 for none.
+@derive(Copy)
+pub struct Stretch { pub branch: u64, pub first: i32, pub count: i32, pub load: i64, pub players: u32 }
+
+pub fn a_session(id: u64) -> record.records.Session {
+    let identity = record.identity.Identity {
+        game_version: "1.20.2", exe_hash: [1; 32], exe_size: 5, vanilla_hash: [2; 32], dlc: [], mods: [], coverage_policy: 1, language: "l_english", recorder_version: "0.2", collector_hash: [3; 32]
+        verification: .Unchecked
+    }
+    record.records.Session { id, process_id: 4, process_start_time: 9, qpc_frequency: 10_000_000, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }
+}
+
+/// Who owns a province in an hour, so that a test can tell whether an hour is the right one.
+fn owner_at(province: u32, hour: i32) -> u32 { province + (hour - FIRST).to_u32() / 3 % 7 }
+
+priv fn an_hour(stretch: Stretch, hour: i32) -> record.frame.HourGiven fails { record.Invalid } {
+    let given = record.frame.HourGiven { branch: stretch.branch, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
+    let clock: record.tables.domains.world.ClockRow = record.rows.blank_row(uint.U128.ZERO)?
+    clock.hour = hour
+    clock.play_session_started_at = stretch.load
+    clock.unit = .Some((hour - FIRST) * 10)
+    let campaign: record.tables.domains.world.CampaignRow = record.rows.blank_row(uint.U128.ZERO)?
+    campaign.id = std.bytes.of_str(CAMPAIGN)
+    let players: Vec<record.tables.domains.world.PlayerRow> = []
+    for id in 0..stretch.players {
+        let player: record.tables.domains.world.PlayerRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        player.name = std.bytes.of_str("player $id")
+        players.push(player)
+    }
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = []
+    for id in 1..40u32 {
+        let province: record.tables.domains.world.ProvinceRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        province.owner = owner_at(id, hour)
+        province.controller_area = .Value(.None)
+        provinces.push(province)
+    }
+    given.tables[place_of(.Clock)] = .Whole(.Clock([clock]))
+    given.tables[place_of(.Campaign)] = .Whole(.Campaign([campaign]))
+    given.tables[place_of(.Players)] = .Whole(.Players(players))
+    given.tables[place_of(.Provinces)] = .Whole(.Provinces(provinces))
+    for table in [record.tables.Table.Clock, record.tables.Table.Campaign, record.tables.Table.Players, record.tables.Table.Provinces] { given.metrics.table_ns[place_of(table)] = 5 }
+    given
+}
+
+priv fn place_of(table: record.tables.Table) -> u64 { std.arena.Ordinal.index(table) }
+
+/// The spool's segment of a session with these hours.
+pub fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let out: Vec<u8> = record.spool.SpoolRecord.SessionStart(a_session(session)).encode()?
+    for stretch in stretches {
+        let start = record.records.BranchStart {
+            id: stretch.branch, session, loaded_hour: if stretch.load == 0 { .None } else { .Some(stretch.first) }, first_hour: stretch.first, parent: .Unknown
+            reason: if stretch.load == 0 { .SessionStart } else { .LoadSignal }
+        }
+        out.push_bytes(record.spool.SpoolRecord.BranchStart(start).encode()?)
+        let run = record.journal.RunWriter.new()
+        let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, true))
+        for hour in stretch.first..stretch.first + stretch.count {
+            let given = an_hour(stretch, hour)?
+            assert run.admit(mut given)?.is_empty()
+            let made = run.frame(mut frames, move given)?
+            let ready = run.prepare(made)?
+            frames.commit(made)?
+            run.commit(ready)?
+            let sealed = record.spool.Sealed.frame(mut made)?
+            out.push_bytes(sealed.bytes)
+            let qpc = (stretch.branch * 1_000_000).wrapping_add((hour - FIRST).to_u64())
+            out.push_bytes(record.spool.SpoolRecord.Control(.ClockWitness { session, qpc, hour, load_signal: if stretch.load == 0 { .None } else { .Some(stretch.load) } }).encode()?)
+        }
+    }
+    out
+}
+
+/// How many hours of the recording at `path` hold the provinces as the game had them. Fails a test when one doesn't.
+pub fn count_right_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_newest(path, mut unpacker)?
+    defer recording.close()
+    count_right_in(recording)?
+}
+
+/// The same of what a player sees: the hours up to the last save.
+fn count_right_saved_hours(path: str) -> u64 needs { publish.Outside } fails { record.file.Refused, record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker)?
+    defer recording.close()
+    count_right_in(recording)?
+}
+
+priv fn count_right_in(recording: record.file.Recording) -> u64 needs { publish.Outside } fails { record.file.Refused } {
+    let kept = record.hour.Kept.nothing()
+    let count: u64 = 0
+    for run in recording.runs {
+        for hour in run.directory.first..=run.directory.through {
+            let (frame, _) = record.derive.read_frame(recording, kept, [record.derive.Reads { table: .Provinces, columns: "owner" }], record.file.RunHour { run: run.directory.run, hour })
+            let rows: Vec<record.tables.domains.world.ProvinceRow> = frame.complete() catch { record.Invalid { why } => fail .Inconsistent { why } }
+            assert rows.len() == 39
+            for row in rows { assert row.owner == owner_at(row.id, hour) }
+            count += 1
+        }
+    }
+    count
+}
+
+/// A folder of its own and what a test needs from outside.
+fn an_installation() -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" } }

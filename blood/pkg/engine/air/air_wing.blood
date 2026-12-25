@@ -381,8 +381,8 @@ priv fn WingWalk.group_handle(mut walk: WingWalk, group: u64) -> Option<u64> nee
     found
 }
 
-/// The figure for bombing buildings: 0x32 of those for that mission, or of the wing's own.
-priv const BOMBING_STAT: u64 = 0x32 * 8
+/// The figure for bombing buildings: number 50 of those for that mission, or of the wing's own.
+priv const BOMBING_STAT: u64 = 50 * 8
 priv fn bombing(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, wing: u64) -> Option<i64> needs { engine.memory.Game } {
     let index = rows.read(at, engine.memory.Field<engine.parts.AirWing, i8> { offset: engine.parts.AirWing.MISSION_STATS.now().offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3 })?
     if index == -1 { return rows.read(at, engine.memory.Field<engine.parts.AirWing, i64> { offset: engine.parts.AirWing.DEFAULT_STATS.offset + BOMBING_STAT }) }

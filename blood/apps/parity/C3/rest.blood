@@ -21,7 +21,7 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
     out.push_str("battle ${battle.effect} ${bits(battle.falloff_default)} ${battle.min_unit_count}\n")
     for at in -5i32..60 { out.push_str("height $at ${bits(own.height_volume(at.to_f32() * 23.7f32))}\n") }
     for (line, count) in content.sound.Catalog.read(layers)?.notes.entries() { out.push_str("sound note $count ${one_line(line)}\n") }
-    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => looked_up(wanted) })
+    let ranges = try content.weather.temperature_ranges(layers, { _, wanted => .Ok(looked_up(wanted)) })
     match ranges {
         .Err(failure) => failed(mut out, "ranges", failure)
         .Ok(all) => {

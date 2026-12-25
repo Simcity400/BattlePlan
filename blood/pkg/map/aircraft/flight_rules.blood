@@ -1,0 +1,105 @@
+/// How many planes are shown for which mission and how they fly, by the game's settings (NDefines.NAirGfx; Rust: `FlightDefines`).
+namespace map.aircraft
+
+priv const AIR: str = "NAirGfx"
+
+/// How planes of a wing become planes on the map: so many for one, three together from `triple` on, and at most `limit` scenes in a region.
+@derive(Copy, Eq)
+struct Family { factor: i32, triple: i32, limit: u64 }
+priv fn Family.read(defines: content.defines_values.Defines, factor: str, movement: str, limit: str) -> Family fails { content.Failure } {
+    let divides = defines.int32(AIR, factor)?
+    if divides == 0 { fail content.Failure.invalid("NDefines.NAirGfx.$factor is zero") }
+    let triple = defines.int32(AIR, "AIRPLANES_3_${movement}_ANIM")?
+    Family { factor: divides, triple, limit: most(defines, limit)? }
+}
+priv fn most(defines: content.defines_values.Defines, name: str) -> u64 fails { content.Failure } { std.num.max(defines.int32(AIR, name)?, 1).to_u64() }
+fn Family.units(family: Family, planes: i32) -> i32 { if planes > 0 { std.num.max(planes / family.factor, 1) } else { 0 } }
+
+/// The same for a mission that is also flown by one plane alone, from `single` on.
+@derive(Copy, Eq)
+struct Stepped { sizing: Family, single: i32 }
+priv fn Stepped.read(defines: content.defines_values.Defines, factor: str, movement: str, limit: str) -> Stepped fails { content.Failure } {
+    let sizing = Family.read(defines, factor, movement, limit)?
+    let single = defines.int32(AIR, "AIRPLANES_1_${movement}_ANIM")?
+    if sizing.triple <= 0 || single <= 0 { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_1/3_${movement}_ANIM must be positive") }
+    Stepped { sizing, single }
+}
+/// How many planes fly together, and how many scenes there are.
+fn Stepped.batches(family: Stepped, units: i32) -> Option<(u8, u64)> {
+    if units >= family.sizing.triple { .Some((3, (units / family.sizing.triple).to_u64())) } else if units >= family.single { .Some((1, (units / family.single).to_u64())) } else { .None }
+}
+
+struct FlightDefines {
+    fighter: Stepped
+    scout: Stepped
+    bomber: Family
+    bomber_single: i32
+    dogfight: Stepped
+    fire_threshold: i64
+    carpet_threshold: i64
+    transport: Stepped
+    training: Stepped
+    /// Or why no missile flies.
+    missile: Result<Family, str>
+    clock_speed: f32
+    ways: WayRules
+}
+/// How ways are laid and planes glide on them.
+@derive(Copy, Eq)
+struct WayRules {
+    density: f32
+    extrapolation: f32
+    elevation: f32
+    takeoff: f32
+    landing: f32
+    least_scale: f32
+    smooth_move: f32
+    smooth_turn: f32
+}
+
+fn FlightDefines.read(defines: content.defines_values.Defines) -> FlightDefines fails { content.Failure } {
+    let fighter = Stepped.read(defines, "FIGHTERS_DIVISION_FACTOR", "FIGHTER_PATROL", "MAX_PATROL_SCENARIOS")?
+    let transport = Stepped.read(defines, "TRANSPORT_DIVISION_FACTOR", "TRANSPORT_SUPPLY", "MAX_TRANSPORT_SCENARIOS")?
+    let training = Stepped { sizing: Family { factor: transport.sizing.factor, triple: fighter.sizing.triple, limit: most(defines, "MAX_TRAINING_SCENARIOS")? }, single: fighter.single }
+    let scout = Stepped.read(defines, "SCOUT_PLANE_DIVISION_FACTOR", "SCOUT_PLANE_PATROL", "MAX_SCOUT_SCENARIOS")?
+    let bomber = Family.read(defines, "BOMBERS_DIVISION_FACTOR", "BOMBER_BOMBING", "MAX_BOMBING_SCENARIOS")?
+    let bomber_single = defines.int32(AIR, "AIRPLANES_1_BOMBER_BOMBING_ANIM")?
+    let against_three = defines.int32(AIR, "AIRPLANES_3_FIGHTER_VS_3_FIGHTER_ANIM")?
+    let most_dogfights = most(defines, "MAX_DOGFIGHTS_SCENARIOS")?
+    let dogfight = Stepped { sizing: Family { factor: fighter.sizing.factor, triple: against_three, limit: most_dogfights }, single: defines.int32(AIR, "AIRPLANES_1_FIGHTER_VS_1_FIGHTER_ANIM")? }
+    let fire_threshold = threshold(real(defines, "STRAT_BOMBER_FIREBOMB_THRESHOLD")?)
+    let carpet_threshold = threshold(real(defines, "STRAT_BOMBER_CARPETBOMB_THRESHOLD")?)
+    let speeds = defines.numbers(AIR, "AIRPLANES_ANIMATION_GLOBAL_SPEED_PER_GAMESPEED")?
+    if speeds.is_empty() { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_ANIMATION_GLOBAL_SPEED_PER_GAMESPEED is empty") }
+    let clock_speed = speeds[0].to_f32()
+    let ways = WayRules {
+        density: real(defines, "AIRPLANES_CURVE_POINT_DENSITY")?, extrapolation: real(defines, "AIRPLANES_CURVE_MAX_EXTRAPOLATION")?, elevation: real(defines, "AIRPLANES_CURVE_MIN_ELEVATION")?
+        takeoff: real(defines, "AIRPLANES_SCALE_TAKEOFF_DIST")?, landing: real(defines, "AIRPLANES_SCALE_LANDING_DIST")?, least_scale: real(defines, "AIRPLANES_SCALE_MIN")?
+        smooth_move: real(defines, "AIRPLANES_SMOOTH_INTERPOLATION_MOVE")?, smooth_turn: real(defines, "AIRPLANES_SMOOTH_INTERPOLATION_TURN")?
+    }
+    if dogfight.single <= 0 || dogfight.sizing.triple <= 0 { fail content.Failure.invalid("NAirGfx fighter pairing steps must be positive") }
+    if !(clock_speed.is_finite() && clock_speed > 0.0f32) { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_ANIMATION_GLOBAL_SPEED_PER_GAMESPEED[0] non-positive playback is unsupported") }
+    // It decides how many points a way has. One that asks for a million on a way across the map comes from a damaged file.
+    if ways.density > 0.0f32 && ways.density < 0.006f32 { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_CURVE_POINT_DENSITY is too small to lay a way") }
+    if ways.density.is_nan() || ways.density <= 0.0f32 { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_CURVE_POINT_DENSITY must be positive") }
+    FlightDefines { fighter, scout, bomber, bomber_single, dogfight, fire_threshold, carpet_threshold, transport, training, missile: missile_family(defines), clock_speed, ways }
+}
+priv fn real(defines: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { defines.number(AIR, name)?.to_f32() }
+priv fn missile_family(defines: content.defines_values.Defines) -> Result<Family, str> {
+    let (factor, limit) = (try defines.int32(AIR, "MISSILES_DIVISION_FACTOR"), try defines.int32(AIR, "MAX_MISSILE_BOMBING_SCENARIOS"))
+    let .Ok(divides) = factor else { return .Err("NDefines.NAirGfx.MISSILES_DIVISION_FACTOR is unreadable") }
+    if divides == 0 { return .Err("NDefines.NAirGfx.MISSILES_DIVISION_FACTOR is zero") }
+    let .Ok(own) = limit else { return .Err("NDefines.NAirGfx.MAX_MISSILE_BOMBING_SCENARIOS is unreadable") }
+    .Ok(Family { factor: divides, triple: 0, limit: std.num.max(own, 1).to_u64() })
+}
+
+/// A setting in hundred thousandths, as the game rounds it. One that does not fit is the least number.
+fn threshold(value: f32) -> i64 {
+    let rounded = value * 100000.0f32 + (if value >= 0.0f32 { 1.0f32 } else { 0.0f32 }) - 0.5f32
+    if rounded >= -9223372036854775808.0f32 && rounded < 9223372036854775808.0f32 { rounded.to_i64() } else { std.i64.MIN }
+}
+
+/// How large a plane is that has come so far on its way out, and on its way home.
+fn WayRules.takeoff_scale(rules: WayRules, t: f32) -> f32 { rules.at_least(if t <= rules.takeoff { t / rules.takeoff } else { 1.0f32 }) }
+fn WayRules.landing_scale(rules: WayRules, t: f32) -> f32 { rules.at_least(if rules.landing <= t { 1.0f32 - (t - rules.landing) / (1.0f32 - rules.landing) } else { 1.0f32 }) }
+priv fn WayRules.at_least(rules: WayRules, scale: f32) -> f32 { if scale <= rules.least_scale { rules.least_scale } else { scale } }

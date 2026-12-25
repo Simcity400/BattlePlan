@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:11:28 +1100
+Subject: [PATCH 12/33] fix(syntax): refuse a line-leading tight `-b` after a
+ bare value at a block's end
+
+`a` and then `-b` on the next line, as a block's last lines, dropped `a` and returned `-b`. It was
+already refused in the middle of a block. After a call, a `let` or a control form it stays allowed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/syntax/parse/control.blood    | 26 +++++++++++++++++++++--
+ compiler/syntax/parse_expr_tests.blood | 29 ++++++++++++++++++++++++++
+ 2 files changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/syntax/parse/control.blood b/compiler/syntax/parse/control.blood
+index e98028bf..aa028013 100644
+--- a/compiler/syntax/parse/control.blood
++++ b/compiler/syntax/parse/control.blood
+@@ -251,6 +251,7 @@ pub fn empty_body(c: ParseCursor) -> bool { at_punct(c, Punct.LBrace) && next_ki
+ 
+ priv const STMT_SEP_MSG: str = "expected a newline or ';'"
+ priv const TIGHT_MINUS_STMT_MSG: str = "a line-leading `-` with no space starts a new statement whose value is dropped; add a space after `-` (e.g. `- x`) to subtract from the previous line, or write `let _ = ...` to discard it"
++priv const TIGHT_MINUS_TAIL_MSG: str = "a line-leading `-` with no space starts a new expression, so the block's value is only this line and the line before it is dropped; add a space after `-` (e.g. `- x`) to subtract, or end the line before with `;`"
+ priv const CATCH_MINUS_STMT_MSG: str = "a line-leading `-` after postfix `catch { ... }` starts a new statement whose value is dropped; parenthesize the `catch` expression (e.g. `(...) - x`) to subtract, or write `let _ = ...` to discard it"
+ 
+ @derive(Copy)
+@@ -282,6 +283,19 @@ priv fn expr_ends_in_postfix_catch(c: ParseCursor, tree: Surface, id: SurfaceExp
+     }
+ }
+ 
++/// Whether the statement `id` is written for its value alone: a name, literal, field, element,
++/// operator or parenthesized one of those. Such a statement does nothing, so a tail `-b` on the next
++/// line was meant to subtract from it. A call may be run for its effect, and a control form or an
++/// assignment has no value to subtract from, so a negative tail may follow either.
++priv fn expr_is_bare_value(tree: Surface, id: SurfaceExprId) -> bool {
++    match tree.exprs[id.index()].kind {
++        SurfaceExprKind.Lit { .. } | SurfaceExprKind.Path { .. } | SurfaceExprKind.Pinned { .. }
++        | SurfaceExprKind.Unary { .. } | SurfaceExprKind.Binary { .. } | SurfaceExprKind.Field { .. }
++        | SurfaceExprKind.Index { .. } | SurfaceExprKind.ByteSlice { .. } => true
++        _ => false
++    }
++}
++
+ priv fn block_prev_stmt(c: ParseCursor, tree: Surface, id: SurfaceExprId) -> BlockPrevStmt {
+     if expr_ends_in_postfix_catch(c, tree, id) { BlockPrevStmt.PostfixCatch } else { BlockPrevStmt.Expr }
+ }
+@@ -290,13 +304,15 @@ priv fn block_prev_stmt(c: ParseCursor, tree: Surface, id: SurfaceExprId) -> Blo
+ /// An empty block spans the braces and synthesizes a zero-width `()` tail at `end.lo`.
+ /// Non-tail statements starting with a newline-leading tight `-` (or any newline-leading `-` after
+ /// an unparenthesized postfix `catch { ... }`) are refused after a semicolon-less `let` or
+-/// expression; tail expressions stay allowed (including after diverging statements).
++/// expression; tail expressions stay allowed (including after diverging statements), except one
++/// after a bare value (`a` then `-b`), which would silently drop `a` ([[expr_is_bare_value]]).
+ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> SurfaceExprId fails { Rejected } {
+     let bind_base = c.binds.len()
+     defer { while c.binds.len() > bind_base { let _ = c.binds.pop() ?? break } }
+     let stmts: Vec<SurfaceExprId> = Vec.new()
+     let tail: Option<SurfaceExprId> = Option.None
+     let prev_stmt = BlockPrevStmt.None
++    let prev_bare = false
+     loop {
+         if peek_kind(c) is Tok.Punct { p: Punct.RBrace } { break }
+         let at = peek_lo(c)
+@@ -360,6 +376,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
+             let semi = eat_punct(mut c, Punct.Semi)
+             if !semi && !peek_newline(c) && !at_punct(c, Punct.RBrace) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
+             prev_stmt = if semi || has_else { BlockPrevStmt.None } else { block_prev_stmt(c, tree, value) }
++            prev_bare = false
+         } else {
+             let drop_kind = if at_punct(c, Punct.Minus) && peek_newline(c) {
+                 match prev_stmt {
+@@ -371,7 +388,11 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
+             let minus_span = if !(drop_kind is BlockPrevStmt.None) { peek_span(c) } else { TextSpan { lo: at, hi: at } }
+             let id = parse_expr(mut c,mut tree)?
+             let semi = if peek_kind(c) is Tok.Punct { p: Punct.Semi } { skip_token(mut c); true } else { false }
+-            if peek_kind(c) is Tok.Punct { p: Punct.RBrace } { tail = Option.Some(id); break }
++            if peek_kind(c) is Tok.Punct { p: Punct.RBrace } {
++                if drop_kind is BlockPrevStmt.Expr && prev_bare { fail parse_gap_span(minus_span, Code.Syntax, TIGHT_MINUS_TAIL_MSG) }
++                tail = Option.Some(id)
++                break
++            }
+             if !semi && !peek_newline(c) { fail parse_gap(peek_lo(c), STMT_SEP_MSG) }
+             if !(peek_kind(c) is Tok.End) {
+                 match drop_kind {
+@@ -382,6 +403,7 @@ pub fn parse_brace_rest(mut c: ParseCursor, mut tree: Surface, lo: u32) -> Surfa
+             }
+             stmts.push(id);
+             prev_stmt = if semi { BlockPrevStmt.None } else { block_prev_stmt(c, tree, id) }
++            prev_bare = expr_is_bare_value(tree, id)
+         }
+         continue
+     };
+diff --git a/compiler/syntax/parse_expr_tests.blood b/compiler/syntax/parse_expr_tests.blood
+index 6bd41fa9..4723603d 100644
+--- a/compiler/syntax/parse_expr_tests.blood
++++ b/compiler/syntax/parse_expr_tests.blood
+@@ -2662,6 +2662,35 @@ test "a newline-leading tight minus in non-tail statement position is refused wi
+     }
+ }
+ 
++test "a newline-leading tight minus after a bare value is refused as the block's tail too" {
++    let repro = "fn diff(a: i64, b: i64) -> i64 {\n    a\n        -b\n}"
++    let d0 = parse_first_refusal(repro)?
++    assert (d0.code is Code.Syntax) && refusal_word(d0) == TIGHT_MINUS_TAIL_MSG && refusal_span(d0) == (47u32, 48u32)
++    for bad: str in [
++        "fn f(a: i64, b: i64) -> i64 {\n    a + b\n    -1\n}",
++        "fn f(p: P) -> i64 {\n    p.x\n    -p.y\n}",
++        "fn f(v: [i64]) -> i64 {\n    v[0]\n    -v[1]\n}",
++        "fn f(a: i64, b: i64) -> i64 {\n    (a * 2)\n    -(b)\n}",
++        "fn f(a: i64, b: i64) -> i64 {\n    if a > b {\n        a\n        -b\n    } else { 0 }\n}",
++        "fn f(a: i64) -> i64 {\n    g(1) * a\n    -a;\n}",
++    ] {
++        let d = parse_first_refusal(bad)?
++        assert (d.code is Code.Syntax) && refusal_word(d) == TIGHT_MINUS_TAIL_MSG
++    }
++    for ok_src: str in [
++        "fn f(a: i64, b: i64) -> i64 {\n    a\n        - b\n}",
++        "fn f(a: i64, b: i64) -> i64 {\n    a;\n    -b\n}",
++        "fn f() -> i64 {\n    work()\n    -1\n}",
++        "fn f(a: i64) -> i64 {\n    if a > 0 { return a }\n    -a\n}",
++        "fn f(a: i64) -> i64 {\n    a += 1\n    -a\n}",
++        "fn f(a: i64) -> i64 {\n    let b = a\n    -b\n}",
++        "fn f(o: Opt) -> i64 {\n    o.run()?\n    -1\n}",
++        "fn f(a: i64) -> i64 {\n    for x in a { g(x) }\n    -1\n}",
++    ] {
++        let _ = parse(ok_src)?
++    }
++}
++
+ test "a canonical brace closure is unaffected by the pipe lookahead" {
+     let inline_arg = parse("fn f() { apply(\n    a\n    { x => x + 1 }\n) }")?
+     let inline_found = for e in inline_arg.exprs {
+-- 
+2.52.0.windows.1
+

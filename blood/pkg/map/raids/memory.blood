@@ -1,0 +1,617 @@
+/// The recorded raids over all hours of a line, worked out beside the pictures: where the icon of each stands, for whom it shows, how its arrow
+/// goes and how far its unit has come. A recording has few raids, and what they hang on lies in thirty tables, in scripts and in searches of
+/// ways, for which a picture has no time. So a picture looks it up, and raids that were recorded are exact in every one, also in a drag.
+///
+/// What it works out at an hour holds until one of the tables that it looked at changes, and only then it looks again: an hour without raids
+/// costs nothing, not even a read.
+namespace map.raids
+
+pub struct RaidMemory {
+    /// Goes up whenever more hours are known. `RaidIcons` are built anew then.
+    pub version: u64
+    runs: Vec<RunRaids>
+    ways: RaidWays
+    /// Every text once. Place 0 is no text, and one with several reasons has each on a line of its own.
+    words: Vec<str>
+    /// The slots of those who hear how a raid ended, each list once. Place 0 is nobody.
+    lists: Vec<Vec<u32>>
+    priv known: Map<str, u32>
+}
+
+/// The hours of one run from `first` to `last`.
+struct RunRaids {
+    run: u32
+    first: i32
+    last: i32
+    /// By key, rising.
+    raids: Vec<RaidTrack>
+    faults: Vec<RaidFault>
+}
+struct RaidTrack {
+    /// The key of its row.
+    key: u64
+    /// Since when what holds.
+    looks: Vec<(i32, RaidLook)>
+    moves: Vec<(i32, RaidMove)>
+}
+/// From an hour on, why no icon can be shown at all, and why no arrow: places in `words`.
+@derive(Copy, Eq)
+struct RaidFault { hour: i32, icons: u32, arrows: u32 }
+
+/// Nothing: no province, no kind of raid, no country, no way.
+const NOWHERE: u32 = 0xffff_ffff
+
+@derive(Copy, Eq)
+enum Open { Yes, No, Unknown }
+
+/// What the icon and the arrow of a raid are made of. Whatever ends in `why` is a place in `RaidMemory.words`.
+@derive(Copy, Eq)
+struct RaidLook {
+    is_there: bool
+    /// The slot of the country that raids, its place among that country's raids, and whether the recorder read the country's raids at all.
+    owner: u32
+    has_owner: bool
+    ordinal: u32
+    phase: i32
+    outcome: i32
+    /// Whether the country that is raided knows of it.
+    is_detected: bool
+    aimed: u32 = NOWHERE
+    aimed_why: u32 = 0
+    /// Who hears how it ended: a place in `RaidMemory.lists`.
+    told_to: u32
+    /// The province by which raids are gathered into one icon, and the one over which that stands.
+    group: u32 = NOWHERE
+    anchor: u32 = NOWHERE
+    anchor_why: u32 = 0
+    /// Its kind: a place in `Raids.catalog.types`, or one in `uncertain`.
+    kind: u32 = NOWHERE
+    uncertain: u32 = NOWHERE
+    kind_why: u32 = 0
+    glyph: u32 = NO_GLYPH
+    building_why: u32 = 0
+    /// Whether the category of its kind is open to the country.
+    category: Open = .Unknown
+    category_why: u32 = 0
+    /// The arrow: where it starts, its way in `RaidMemory.ways` if it follows one, its colour, and why there is none.
+    start: u32 = NOWHERE
+    way: u32 = NOWHERE
+    is_ready: bool = false
+    arrow_why: u32 = 0
+}
+
+/// How the unit of a raid that is under way goes, and what it is.
+@derive(Copy, Eq)
+struct RaidMove {
+    /// Why there is no unit.
+    why: u32 = 0
+    travelled: i64 = 0
+    speed: i64 = 0
+    distance: i64 = 0
+    /// Names for its model in the order in which the game looks for them, each on a line.
+    names: u32 = 0
+    /// The design whose model comes first, and the design that most planes of its wing have. 0: none.
+    designer: u64 = 0
+    plane: u64 = 0
+    /// Why nobody knows what its wing has.
+    plane_why: u32 = 0
+    /// The wing that flies, or 0.
+    wing: u64 = 0
+    /// The number that the country has in the recording.
+    owner: u32 = 0
+}
+
+/// Nothing is known yet. `RaidIcons.waits` says so where it matters.
+pub fn RaidMemory.nothing() -> RaidMemory { RaidMemory { version: 0, runs: [], ways: RaidWays.new(), words: [""], lists: [[]], known: Map.new() } }
+
+/// Works it out for every raid of the line. Once for each line that is shown, beside the pictures. The recording's epochs should be held. 0 in a
+/// frame.
+///
+/// ```blood
+/// let memory = map.raids.RaidMemory.read(on, kept, line, world, facts)
+/// // when the recording has grown, or another line is shown
+/// memory.follow(on, kept, line, world, facts)
+/// ```
+pub fn RaidMemory.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts) -> RaidMemory needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    let memory = RaidMemory.nothing()
+    memory.follow(on, kept, line, world, facts)?
+    memory
+}
+
+/// Takes in the hours of the line that are not known yet. Fails, and stays as it was, while the still part of raids is not there. 0 in a frame.
+pub fn RaidMemory.follow(mut memory: RaidMemory, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    let raids = world.raids()?
+    let rules = world.unit_rules()?
+    let ways = rules.moves()?
+    let basis = world.basis()
+    let nothing = content.names.buildings.Buildings.default()
+    let buildings = buildings_of(basis, nothing)
+    let code = script.triggers.Code.new(.Caller)
+    let asking = Asking { raids, buildings, ways, basis, facts, code }
+    let has_grown = false
+    for stretch in line.stretches {
+        if stretch.first > stretch.last { continue }
+        let place = memory.runs.find_index({ own => own.run == stretch.run }) ?? memory.runs.len()
+        let fresh = RunRaids { run: stretch.run, first: stretch.first, last: stretch.first.saturating_sub(1), raids: [], faults: [] }
+        if place == memory.runs.len() { memory.runs.push(fresh) } else if stretch.first < memory.runs[place].first { memory.runs[place] = fresh }
+        let first = memory.runs[place].last.saturating_add(1)
+        if first > stretch.last { continue }
+        memory.follow_run(place, on, kept, asking, first, stretch.last)
+        memory.runs[place].last = stretch.last
+        has_grown = true
+    }
+    // It begins at a clock, also when somebody goes on with `nothing`: another memory never has the same number, or a layer would take the raids
+    // of another line or recording for these.
+    if has_grown { memory.version = if memory.version == 0 { std.perf.now_ns() } else { memory.version + 1 } }
+}
+
+/// What stays the same for all hours.
+@derive(Copy)
+priv struct Asking {
+    raids: view Raids
+    buildings: view content.names.buildings.Buildings
+    ways: view map.reads.moves.MoveContent
+    basis: view map.world.Basis
+    facts: view script.triggers.Facts
+    code: view script.triggers.Code
+}
+priv fn Asking.hour(asking: Asking, world: script.triggers.World, frame: record.derive.Frame) -> RaidHour from { asking, world, frame } {
+    let given = script.triggers.Given { world, facts: asking.facts, words: asking.basis.mount.words, battle: .None, code: asking.code, texts: .Some(asking.basis.texts) }
+    RaidHour { raids: asking.raids, buildings: asking.buildings, equipment: asking.basis.names.equipment, ways: asking.ways, given, frame }
+}
+
+/// A table that is looked at.
+struct Source {
+    wanted: record.derive.Wanted
+    for_scripts: bool
+    /// The hours for which its values are in hand.
+    held: record.hour.Held
+    /// Whether the hour that is worked out looks at it. The others may grow old.
+    is_used: bool
+}
+struct Sources { list: Vec<Source> }
+
+priv fn Sources.new() -> Sources { Sources { list: [Source { wanted: whole(.Raids), for_scripts: false, held: record.hour.Held.NEVER, is_used: true }] } }
+fn whole(table: record.tables.Table) -> record.derive.Wanted { record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: "*" }) } }
+
+/// Begins an hour: whether there are raids at all says one table.
+fn Sources.begin(mut sources: Sources) { for own in mut sources.list { own.is_used = own.wanted.table == .Raids } }
+
+fn Sources.want(mut sources: Sources, wanted: record.derive.Wanted, for_scripts: bool) {
+    let at = sources.list.find_index({ own => own.wanted.table == wanted.table }) ?? sources.list.len()
+    if at == sources.list.len() {
+        sources.list.push(Source { wanted, for_scripts, held: record.hour.Held.NEVER, is_used: true })
+        return
+    }
+    sources.list[at].is_used = true
+    if sources.list[at].wanted.mask | wanted.mask == sources.list[at].wanted.mask && (sources.list[at].for_scripts || !for_scripts) { return }
+    sources.list[at].wanted.mask = sources.list[at].wanted.mask | wanted.mask
+    sources.list[at].for_scripts = sources.list[at].for_scripts || for_scripts
+    sources.list[at].held = record.hour.Held.NEVER
+}
+fn Sources.reads(mut sources: Sources, table: record.tables.Table, columns: str) { sources.want(record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: columns.clone() }) }, false) }
+
+/// The tables that these raids are worked out from. What scripts read besides is found out when one misses it (`miss`).
+priv fn Sources.want_for(mut sources: Sources, rows: [record.tables.domains.projects.RaidRow]) {
+    for own in mut sources.list { if own.for_scripts { own.is_used = true } }
+    for table in [record.tables.Table.CountryLinks, .Countries, .Provinces, .States, .LexicalTokens] { sources.want(script.triggers.reads_of(table), true) }
+    for table in [record.tables.Table.RaidTargets, .RaidCountries] { sources.want(whole(table), false) }
+    for row in rows {
+        if row.phase == ENDED { continue }
+        if row.source_kind is .Some(kind) && (kind == game.values.raids.source.KIND_CARRIER || kind == game.values.raids.source.KIND_SUBMARINE) {
+            sources.reads(.Ships, "task_force")
+            sources.reads(.TaskForces, "province roster_owner")
+        }
+        if row.phase == PREPARED {
+            for table in [record.tables.Table.RaidEquipment, .RaidCooldowns] { sources.want(whole(table), false) }
+            if row.unit != 0 { sources.reads(.Divisions, "province") }
+            if row.air_wing != 0 {
+                sources.reads(.AirWings, "air_base")
+                sources.reads(.AirBases, "province")
+            }
+        }
+        if row.phase == LAUNCHED {
+            for table in [record.tables.Table.RaidSpeedInputs, .CountryCommandPower, .RaidPathDistances] { sources.want(whole(table), false) }
+            sources.reads(.NavalBases, "")
+            sources.reads(.AvailableEquipmentVariants, "variant")
+            sources.reads(.VariantDefinitions, "classifier_flags")
+            for read in record.derive.names.MODEL_READS { sources.reads(read.table, read.columns) }
+            if row.air_wing != 0 {
+                sources.reads(.AirWings, "")
+                sources.want(whole(.WingEquipment), false)
+            }
+        }
+    }
+}
+/// Adds the tables that a script missed. False when nobody missed one that is not there already.
+priv fn Sources.miss(mut sources: Sources, missed: [record.tables.Table]) -> bool {
+    let is_new = false
+    for table in missed {
+        if sources.list.any({ own => own.wanted.table == table && own.for_scripts }) { continue }
+        sources.want(script.triggers.reads_of(table), true)
+        is_new = true
+    }
+    is_new
+}
+
+/// Whether the rows of the hour are in hand.
+fn Sources.has(sources: Sources, table: record.tables.Table, hour: i32) -> bool { sources.list.any({ own => own.wanted.table == table && own.held.holds(hour) }) }
+
+/// Reads what the hour looks at and nobody has in hand into the frame. The tables that scripts ask for too are the answer.
+fn Sources.bring(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, mut frame: record.derive.Frame) -> Vec<record.derive.Held> needs { record.file.Reading, std.tasks.Tasks } {
+    let stale = [place for place in 0..sources.list.len() if sources.list[place].is_used && !sources.list[place].held.holds(at.hour)]
+    frame.hour = at.hour
+    let fresh: Vec<record.derive.Held> = []
+    if stale.is_empty() { return fresh }
+    let wishes = [sources.list[place].wanted.wish() for place in stale]
+    let read = record.hour.read(on, kept, wishes, [at])
+    let next: u64 = 0
+    for planes in move read {
+        let place = stale[next]
+        next += 1
+        sources.list[place].held = planes.held
+        let own = record.derive.held_of(on, kept, sources.list[place].wanted, move planes)
+        if sources.list[place].for_scripts { fresh.push(move own) } else { frame.put(move own) }
+    }
+    fresh
+}
+/// The same for whoever has a world of the scripts, which takes in its tables.
+priv fn Sources.refresh(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, move world: script.triggers.World, mut frame: record.derive.Frame) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
+    let fresh = sources.bring(on, kept, at, mut frame)
+    let now = world.with_held(at.hour, fresh)
+    for own in move fresh { frame.put(move own) }
+    now
+}
+/// The first hour behind `now` at which one of the tables that the hour looked at is another one.
+priv fn Sources.next(sources: Sources, now: i32) -> i32 {
+    let next = std.i32.MAX
+    for own in sources.list { if own.is_used { next = std.num.min(next, own.held.until) } }
+    std.num.max(next, now.saturating_add(1))
+}
+
+/// What an hour says of its raids, in the order of their rows.
+priv struct HourTold {
+    looks: Vec<RaidLook>
+    /// None for a raid that has no unit under way.
+    moves: Vec<Option<RaidMove>>
+    icons: u32
+    arrows: u32
+    missed: Vec<record.tables.Table>
+    /// Whether a script was asked whose answer may change from hour to hour without a table that does.
+    is_hourly: bool
+}
+
+/// Follows a run from `first` to `last`, from one change to the next.
+priv fn RaidMemory.follow_run(mut memory: RaidMemory, run: u64, on: record.file.Recording, kept: record.hour.Kept, asking: Asking, first: i32, last: i32) needs { record.file.Reading, std.tasks.Tasks } {
+    let sources = Sources.new()
+    let world = script.triggers.World.of_held(first, [])
+    let frame = record.derive.Frame.empty(first)
+    // Whether the answers of a kind of raid hang on tables alone: those of its category, and those about its start.
+    let steady: Map<(u32, bool), bool> = Map.new()
+    let now = first
+    while now <= last {
+        let at = record.file.RunHour { run: memory.runs[run].run, hour: now }
+        sources.begin()
+        world = sources.refresh(on, kept, at, move world, mut frame)
+        let read: Result<Vec<record.tables.domains.projects.RaidRow>, record.Invalid> = try frame.complete()
+        let is_hourly = false
+        match read {
+            .Err(invalid) => {
+                let (icons, arrows) = (memory.word("raid icons are withheld: ${invalid.why}"), memory.word(invalid.why))
+                memory.note(run, now, [], HourTold { looks: [], moves: [], icons, arrows, missed: [], is_hourly: false })
+            }
+            .Ok(rows) => {
+                let told = HourTold { looks: [], moves: [], icons: 0, arrows: 0, missed: [], is_hourly: false }
+                if !rows.is_empty() {
+                    sources.want_for(rows)
+                    let is_open = true
+                    while is_open {
+                        world = sources.refresh(on, kept, at, move world, mut frame)
+                        told = memory.work_out(asking.hour(world, frame), rows, mut steady)
+                        is_open = sources.miss(told.missed)
+                    }
+                }
+                is_hourly = told.is_hourly
+                memory.note(run, now, rows, told)
+            }
+        }
+        if now >= last { return }
+        now = if is_hourly { now + 1 } else { sources.next(now) }
+    }
+}
+
+/// The place of a text.
+priv fn RaidMemory.word(mut memory: RaidMemory, text: str) -> u32 {
+    if text.is_empty() { return 0 }
+    if memory.known.get_cloned(text) is .Some(place) { return place }
+    let place = memory.words.len().to_u32()
+    memory.words.push(text.clone())
+    memory.known.insert(text.clone(), place)
+    place
+}
+priv fn RaidMemory.list(mut memory: RaidMemory, slots: Vec<u32>) -> u32 {
+    if memory.lists.find_index({ own => own == slots }) is .Some(place) { return place.to_u32() }
+    memory.lists.push(slots.clone())
+    (memory.lists.len() - 1).to_u32()
+}
+
+/// Works out all raids of an hour.
+priv fn RaidMemory.work_out(mut memory: RaidMemory, hour: RaidHour, rows: [record.tables.domains.projects.RaidRow], mut steady: Map<(u32, bool), bool>) -> HourTold {
+    let out = HourTold { looks: [], moves: [], icons: 0, arrows: 0, missed: [], is_hourly: false }
+    let e = script.triggers.Evaluator.new()
+    e.notes.begin_capture()
+    let gap = hour.given.world.core_gap(mut e.notes)
+    if gap is .Some(failure) {
+        out.icons = memory.word("raid icons need the core tables: ${failure.message}")
+        out.arrows = memory.word(failure.message)
+    }
+    for table in [record.tables.Table.RaidCountries, .RaidTargets] {
+        let .Err(invalid) = (try hour.frame.check_complete(table)) else { continue }
+        if out.icons == 0 { out.icons = memory.word("raid icons are withheld: ${invalid.why}") }
+        if table == .RaidTargets && out.arrows == 0 { out.arrows = memory.word(invalid.why) }
+    }
+    // Many raids have the same country and kind.
+    let answers: Map<(u32, u32), (Open, u32)> = Map.new()
+    for row in rows {
+        let look = memory.begin_look(hour, mut e, row)
+        let moving: Option<RaidMove> = .None
+        if out.arrows == 0 {
+            let read: Result<Option<record.tables.domains.projects.RaidTargetRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(row.id, row.reference_type))
+            match read {
+                .Ok(.Some(target)) => {
+                    memory.look_at_target(hour, mut e, target, mut look)
+                    memory.look_at_kind(hour, mut e, target, mut look, mut answers)
+                    if look.kind != NOWHERE && !is_steady(hour, look.kind, false, mut steady) { out.is_hourly = true }
+                    if look.phase != ENDED && look.category == .Yes {
+                        if look.phase == PREPARED && !is_steady(hour, look.kind, true, mut steady) { out.is_hourly = true }
+                        memory.look_at_arrow(hour, mut e, row, target.scope(), mut look)
+                        if look.phase == LAUNCHED && look.arrow_why == 0 { moving = .Some(memory.move_of(hour, row, target.scope(), look.kind)) }
+                    }
+                }
+                .Ok(.None) => {
+                    look.kind_why = memory.word("a raid without a recorded target")
+                    if look.has_owner && out.icons == 0 { out.icons = memory.word("a raid has no recorded target") }
+                }
+                .Err(invalid) => { look.kind_why = memory.word(invalid.why) }
+            }
+        }
+        out.looks.push(look)
+        out.moves.push(moving)
+    }
+    for failure in e.notes.end_capture() {
+        for identity in failure.identities { if identity is .Input { table, .. } && script.triggers.is_in_world(table) && !out.missed.contains(table) { out.missed.push(table) } }
+    }
+    out
+}
+
+/// Whether the answers about a kind of raid change only where a table does.
+priv fn is_steady(hour: RaidHour, kind: u32, of_start: bool, mut known: Map<(u32, bool), bool>) -> bool {
+    if known.get_cloned((kind, of_start)) is .Some(told) { return told }
+    let own: view content.raids.RaidType = hour.raids.catalog.types[kind.to_u64()]
+    let steady = true
+    if hour.category_of(own) is .Some(category) { for items in [category.visible.view_of(), category.available.view_of()] { steady = steady && script.triggers.Leaning.of(hour.given, items).is_steady } }
+    if of_start {
+        for items in [own.visible.view_of(), own.show_target.view_of(), own.available.view_of(), own.launchable.view_of(), own.launchable_from.view_of()] { steady = steady && script.triggers.Leaning.of(hour.given, items).is_steady }
+    }
+    known.insert((kind, of_start), steady)
+    steady
+}
+
+/// What the raid's own row says.
+priv fn RaidMemory.begin_look(mut memory: RaidMemory, hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow) -> RaidLook {
+    let owner: Option<record.derive.Spot> = hour.frame.spot(.RaidCountries, record.file.Key { high: 0, low: raid.parent_slot.to_u64() })
+    let slots: Vec<u32> = []
+    if raid.phase == ENDED { for number in raid.show_for { if hour.given.world.slot(mut e.notes, number) is .Some(slot) { slots.push(slot) } } }
+    RaidLook { is_there: true, owner: raid.parent_slot, has_owner: owner is .Some(_), ordinal: raid.ordinal, phase: raid.phase, outcome: raid.outcome, is_detected: false, told_to: memory.list(slots) }
+}
+
+/// Whose the target is, and where its icon stands.
+priv fn RaidMemory.look_at_target(mut memory: RaidMemory, hour: RaidHour, mut e: script.triggers.Evaluator, target: record.tables.domains.projects.RaidTargetRow, mut look: RaidLook) {
+    let scope = target.scope()
+    look.is_detected = target.detected != 0
+    match (try hour.target_country(mut e, scope)) {
+        .Ok(slot) => { look.aimed = slot ?? NOWHERE }
+        .Err(refusal) => { look.aimed_why = memory.word(refusal.why) }
+    }
+    look.group = hour.province_of(scope) ?? NOWHERE
+    match (try hour.anchor_province(mut e, scope)) {
+        .Ok(province) => { look.anchor = province ?? NOWHERE }
+        .Err(refusal) => { look.anchor_why = memory.word(refusal.why) }
+    }
+}
+
+/// Its kind, its sign, and whether the game shows raids of that kind to the country that raids.
+priv fn RaidMemory.look_at_kind(mut memory: RaidMemory, hour: RaidHour, mut e: script.triggers.Evaluator, target: record.tables.domains.projects.RaidTargetRow, mut look: RaidLook, mut answers: Map<(u32, u32), (Open, u32)>) {
+    match (try hour.raid_type(mut e, target.raid_type)) {
+        .Ok(.Known(at)) => { look.kind = at }
+        .Ok(.Uncertain(at)) => { look.uncertain = at }
+        .Err(refusal) => { look.kind_why = memory.word(refusal.why) }
+    }
+    let building: Option<str> = .None
+    if target.scope_building_type != 0 {
+        match (try hour.building_name(mut e, target.scope_building_type)) {
+            .Ok(name) => { building = .Some(name) }
+            .Err(refusal) => { look.building_why = memory.word(refusal.why) }
+        }
+    }
+    if look.kind == NOWHERE {
+        look.glyph = hour.raids.glyph(UNKNOWN_GLYPH)
+        return
+    }
+    look.glyph = hour.raids.glyph_of(look.kind, building)
+    let known = answers.get_cloned((look.owner, look.kind)) ?? {
+        let told = hour.category_admits(mut e, look.owner, hour.raids.catalog.types[look.kind.to_u64()])
+        let own: (Open, u32) = match told { .True => (.Yes, 0), .False => (.No, 0), .Unknown(_) => (.Unknown, memory.word(std.text.join(reasons_of(told), "\n"))) }
+        answers.insert((look.owner, look.kind), own)
+        own
+    }
+    look.category = known.0
+    look.category_why = known.1
+}
+
+/// Where the arrow starts and which way it goes, and whether a prepared raid could start.
+priv fn RaidMemory.look_at_arrow(mut memory: RaidMemory, hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, mut look: RaidLook) {
+    let kind: view content.raids.RaidType = hour.raids.catalog.types[look.kind.to_u64()]
+    let read = try hour.start_of(mut e, raid)
+    let .Ok(start) = read else {
+        if read is .Err(refusal) { look.arrow_why = memory.word(refusal.why) }
+        return
+    }
+    look.start = start.province
+    if raid.phase == PREPARED {
+        let told = hour.can_start(mut e, raid, kind, scope, start)
+        look.is_ready = told is .True
+        if told is .Unknown(_) {
+            look.arrow_why = memory.word("a prepared raid (phase 3): READY or PREPARING needs ${std.text.join(reasons_of(told), "; ")}")
+            return
+        }
+    }
+    let path: content.map.province_graph.RaidPath = if kind.arrow == .Naval { .Naval } else { .Land }
+    if kind.arrow != .Naval && kind.arrow != .Land { return }
+    if look.group == NOWHERE { look.arrow_why = memory.word("a path raid whose target has no province") } else { look.way = memory.ways.find(hour.ways, start.province, look.group, path) }
+}
+
+priv const VARIANT_FLAGS: u64 = record.derive.column_at(.VariantDefinitions, "classifier_flags")
+priv const PLANE_UNRECORDED: str = map.view.ribbons.PLANE_UNRECORDED
+
+/// How the raid's unit goes, and which models it may have.
+priv fn RaidMemory.move_of(mut memory: RaidMemory, hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: u32) -> RaidMove {
+    let made = try hour.unit_of(raid, scope, hour.raids.catalog.types[kind.to_u64()], mut memory.ways)
+    match made {
+        .Ok(unit) => {
+            let names = memory.word(std.text.join(unit.names, "\n"))
+            RaidMove { names, plane_why: memory.word(unit.plane_why), ..unit.moving }
+        }
+        .Err(refusal) => RaidMove { why: memory.word(refusal.why) }
+    }
+}
+/// The same before its texts have places.
+priv struct UnitTold { moving: RaidMove, names: Vec<str>, plane_why: str }
+
+priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, mut found: RaidWays) -> UnitTold fails { content.Refused } {
+    let .Some(travelled) = raid.travelled else { fail refused(PLANE_UNRECORDED) }
+    let speed = hour.speed_of(raid, kind)?
+    let distance = hour.distance_of(raid, scope, mut found)?
+    let countries = record.derive.names.model_countries(hour.frame) catch { record.Invalid { why } => fail refused(why) }
+    let .Some(at) = countries.find_index({ own => own.slot == raid.parent_slot }) else { fail refused("the raid owner has no CountryAppearance row") }
+    let .Some(culture) = countries[at].graphical_culture else { fail refused("the raid owner's graphical culture is unreadable") }
+    let owner = hour.number_of(raid.parent_slot)?
+    let moving = RaidMove { travelled, speed, distance, owner, designer: hour.first_design(raid.parent_slot, kind.unit_model.equipment)?, ..RaidMove {} }
+    if raid.air_wing != 0 {
+        hour.frame.check_complete(.AirWings) catch { record.Invalid { why } => fail refused(why) }
+        if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(_) { moving.wing = raid.air_wing }
+    }
+    let plane_why = ""
+    if moving.wing != 0 {
+        let read: Result<Vec<record.tables.domains.air.WingEquipmentRow>, record.Invalid> = try hour.frame.between(record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 }, record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 | 0xffff_ffff })
+        // What is missing here is told only when the wing's planes are what is shown.
+        match read { .Ok(rows) => { moving.plane = map.reads.air.primary_variant(rows, raid.air_wing) ?? 0 }, .Err(invalid) => { plane_why = invalid.why.clone() } }
+    }
+    let names: Vec<str> = []
+    if kind.unit_model.entity is .Some(entity) && !entity.is_empty() { for name in ["${countries[at].tag}_$entity", "${culture}_$entity", entity.clone()] { names.push(name.clone()) } }
+    if kind.unit_model.default_entity is .Some(entity) && !entity.is_empty() { names.push(entity.clone()) }
+    UnitTold { moving, names, plane_why }
+}
+/// The lowest number that stands for a country.
+priv fn RaidHour.number_of(hour: RaidHour, slot: u32) -> u32 fails { content.Refused } {
+    let links = hour.given.world.rows.country_links.view_of()
+    for link in links { if link.canonical_slot == slot { return link.id } }
+    fail refused("the raid owner has no CountryLinks row")
+}
+/// The first design among those that a country can build whose kind of equipment the raid's unit is shown with, or 0.
+priv fn RaidHour.first_design(hour: RaidHour, slot: u32, equipment: u64) -> u64 fails { content.Refused } {
+    for table in [record.tables.Table.VariantDefinitions, .AvailableEquipmentVariants] { hour.frame.check_complete(table) catch { record.Invalid { why } => fail refused(why) } }
+    let listed: Vec<(u32, u64)> = []
+    for link in hour.given.world.rows.country_links {
+        if link.canonical_slot != slot { continue }
+        // The key holds the country, then the kind of list, then the place in it. List 0 has what is built.
+        let begin = link.id.to_u64()
+        let first = record.file.Key { high: begin >> 30, low: begin << 34 }
+        let read: Result<Vec<record.tables.domains.economy.AvailableEquipmentVariantRow>, record.Invalid> = try hour.frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff })
+        match read { .Ok(rows) => for row in rows { listed.push((row.ordinal, row.variant)) }, .Err(invalid) => fail refused(invalid.why) }
+    }
+    listed.sort()
+    let found: u64 = 0
+    for one in listed {
+        let .Some(design) = hour.frame.spot(.VariantDefinitions, record.file.Key { high: 0, low: one.1 }) else { fail refused("equipment variant ${one.1} has no definition") }
+        if found == 0 && equipment & design.number(VARIANT_FLAGS).to_u64() != 0 { found = one.1 }
+    }
+    found
+}
+
+/// Keeps what an hour says where it is something else than before.
+priv fn RaidMemory.note(mut memory: RaidMemory, run: u64, hour: i32, rows: [record.tables.domains.projects.RaidRow], told: HourTold) {
+    let fault = RaidFault { hour, icons: told.icons, arrows: told.arrows }
+    let count = memory.runs[run].faults.len()
+    let before = if count > 0 { memory.runs[run].faults[count - 1] } else { RaidFault { hour, icons: 0, arrows: 0 } }
+    if before.icons != fault.icons || before.arrows != fault.arrows { memory.runs[run].faults.push(fault) }
+    // Both lists rise by their keys.
+    let next: u64 = 0
+    for at in 0..memory.runs[run].raids.len() {
+        while next < rows.len() && key_of(rows[next]) < memory.runs[run].raids[at].key { next += 1 }
+        if next < rows.len() && key_of(rows[next]) == memory.runs[run].raids[at].key { continue }
+        let known = memory.runs[run].raids[at].looks.len()
+        let last = memory.runs[run].raids[at].looks[known - 1].1
+        if last.is_there { memory.runs[run].raids[at].looks.push((hour, RaidLook { is_there: false, ..last })) }
+    }
+    for at in 0..rows.len() {
+        let key = key_of(rows[at])
+        let place = memory.runs[run].raids.view_of().partition_point({ own => own.key < key })
+        if place == memory.runs[run].raids.len() || memory.runs[run].raids[place].key != key { let _ = try memory.runs[run].raids.insert(place, RaidTrack { key, looks: [], moves: [] }) }
+        memory.runs[run].raids[place].take(hour, told.looks[at], told.moves[at])
+    }
+}
+priv fn key_of(raid: record.tables.domains.projects.RaidRow) -> u64 { raid.id.to_u64() << 32 | raid.reference_type.to_u64() }
+
+fn RaidTrack.take(mut track: RaidTrack, hour: i32, look: RaidLook, moving: Option<RaidMove>) {
+    let looks = track.looks.len()
+    if looks == 0 || track.looks[looks - 1].1 != look { track.looks.push((hour, look)) }
+    let .Some(own) = moving else { return }
+    let moves = track.moves.len()
+    if moves == 0 || track.moves[moves - 1].1 != own { track.moves.push((hour, own)) }
+}
+
+/// What is known of the hour, or none when nobody has worked it out yet. A look for each run.
+fn RaidMemory.run_at(memory: RaidMemory, at: record.file.RunHour) -> Option<view RunRaids> from { memory } {
+    let place = memory.runs.find_index({ own => own.run == at.run && own.first <= at.hour && at.hour <= own.last })
+    if place is .Some(own) { .Some(memory.runs[own]) } else { .None }
+}
+
+/// The hours around one in which nothing of the run's raids changes.
+@derive(Copy, Eq)
+struct Stretch { first: i32, last: i32 }
+fn Stretch.meet(mut around: Stretch, change: i32, hour: i32) { if change <= hour { around.first = std.num.max(around.first, change) } else { around.last = std.num.min(around.last, change - 1) } }
+
+fn RunRaids.fault_at(run: RunRaids, hour: i32, mut around: Stretch) -> RaidFault {
+    let next = run.faults.view_of().partition_point({ own => own.hour <= hour })
+    if next < run.faults.len() { around.meet(run.faults[next].hour, hour) }
+    if next == 0 { return RaidFault { hour, icons: 0, arrows: 0 } }
+    around.meet(run.faults[next - 1].hour, hour)
+    run.faults[next - 1]
+}
+/// The raid as it is at the hour, or none when it is not there. Two comparisons for one that begins later or is gone, else a search.
+fn RaidTrack.look(track: RaidTrack, hour: i32, mut around: Stretch) -> Option<RaidLook> {
+    let count = track.looks.len()
+    if count == 0 { return .None }
+    let (first, last) = (track.looks[0].0, track.looks[count - 1])
+    if hour < first {
+        around.meet(first, hour)
+        return .None
+    }
+    if hour >= last.0 {
+        around.meet(last.0, hour)
+        return if last.1.is_there { .Some(last.1) } else { .None }
+    }
+    let next = track.looks.view_of().partition_point({ own => own.0 <= hour })
+    around.meet(track.looks[next].0, hour)
+    around.meet(track.looks[next - 1].0, hour)
+    if track.looks[next - 1].1.is_there { .Some(track.looks[next - 1].1) } else { .None }
+}
+/// How its unit goes at the hour, for a raid that is under way then.
+fn RaidTrack.moving(track: RaidTrack, hour: i32, mut around: Stretch) -> Option<RaidMove> {
+    let next = track.moves.view_of().partition_point({ own => own.0 <= hour })
+    if next < track.moves.len() { around.meet(track.moves[next].0, hour) }
+    if next == 0 { return .None }
+    around.meet(track.moves[next - 1].0, hour)
+    .Some(track.moves[next - 1].1)
+}

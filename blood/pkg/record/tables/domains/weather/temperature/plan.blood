@@ -108,6 +108,9 @@ fn Plan.bounds(plan: Plan, slot: u64, date: i32) -> Option<(i64, i64)> fails { g
 
 priv fn region_periods(content: game.weather.temperature.Content, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {
     let .Some(held) = content.periods.get_view(area) else { return .Err("region $area has no recorded-content template") }
+    periods_of(held, area)
+}
+priv fn periods_of(held: Result<Vec<game.time.weather_period.Period>, str>, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {
     match held {
         .Ok(periods) => .Ok(periods.clone())
         .Err(why) => .Err("region $area: $why")

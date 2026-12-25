@@ -1,0 +1,510 @@
+/// The icon and the panel at it, on one task: it hears the desk and the recorder, and says what the desk is to do. While nothing is heard and nothing moves it sleeps.
+namespace tray.program
+
+/// The panel's window. There is only this one; it stays, hidden, for the next opening.
+const PANEL: window.Id = window.Id { number: 1 }
+/// No window: `window.Told.Redraw` of it only wakes the panel's task.
+const NOBODY: window.Id = window.Id { number: 0 }
+
+/// Work for a task of its own, and which panel wants it; 0 for the icon's menu.
+struct Order { panel: u64, work: tray.panel.Work }
+struct Answer { panel: u64, reply: tray.panel.Reply }
+/// What a turn leaves for the desk and for others.
+struct Out { asks: Vec<window.Ask> = [], orders: Vec<Order> = [], is_over: bool = false, code: u8 = 0 }
+
+/// A panel with its number.
+priv struct Owned { model: tray.panel.Model, panel: u64 }
+/// The panel is to come up once its window has the right size.
+priv struct Reveal { activates: bool, until: u64 }
+
+/// What the front needs: to draw the panel, to ask Windows, and the hub.
+bundle Fronting = { tray.panel.Painting, Hub, Native, window.win32.Win32, window.sdl.Sdl, sys.files.Native, std.sys.Stdio, std.sys.Clock }
+linear struct Front {
+    name: str
+    folders: sys.process.Folders
+    can: tray.panel.Can
+    /// One, once the desk has opened its window.
+    priv panels: Vec<tray.panel.PanelWindow>
+    priv shape: Option<window.Shape>
+    priv is_window_asked: bool
+    /// What is open, and what was closed with "keep everything as it is": one at most in each, as lists so that they are changed in place and never copied.
+    priv shown: Vec<Owned>
+    priv kept: Vec<Owned>
+    priv showing: Showing
+    priv alerts: Alerts
+    priv latest: tray.state.Snapshot
+    priv updates: Option<Result<update.State, str>>
+    priv icon: tray.icon.Shown
+    /// How often the icon was asked for, and the taskbar that it was drawn for.
+    priv icons: u64
+    priv is_light: bool
+    priv is_dark: bool
+    priv screens: Vec<window.Screen>
+    priv is_visible: bool
+    priv reveal: Option<Reveal>
+    /// It opens as soon as there is a window.
+    priv wants: Option<(bool, bool)>
+    /// When it looks different by itself, by the clock.
+    priv again_at: Option<u64>
+    priv asked_size: Option<window.Size>
+    /// Flags that came before the window.
+    priv flags: Vec<tray.state.Flag>
+    priv fonts: Option<glyph.InstalledFonts>
+    /// The folder that a dialog is open for.
+    priv picks: tray.state.ChosenFolder
+}
+/// `opens`: the panel comes up by itself at the start.
+fn Front.new(places: Places, updates: Option<Result<update.State, str>>, opens: bool, mut out: Out) -> Front needs { Hub, window.win32.Win32, sys.maths.C64 } {
+    let is_light = window.tray.light_taskbar()
+    let front = Front {
+        name: places.name.clone(), folders: places.folders.clone(), can: if places.linux.is_some() { tray.panel.Can.UNDER_PROTON } else { tray.panel.Can.AT_THE_ICON }, panels: Vec.new_linear<tray.panel.PanelWindow>(), shape: .None, is_window_asked: false
+        shown: [], kept: [], showing: Showing {}, alerts: Alerts {}, latest: Hub.snapshot(), updates: updates.clone(), icon: Hub.icon(), icons: 1, is_light, is_dark: true, screens: [], is_visible: false, reveal: .None
+        wants: if opens { .Some((false, true)) } else { .None }, again_at: .None, asked_size: .None, flags: [], fonts: .None, picks: .Recordings
+    }
+    out.asks.push(.Tray(front.icon.look(is_light)))
+    front
+}
+fn Front.close(move front: Front) needs { tray.panel.Painting } {
+    let Front { panels, .. } = move front
+    Vec.drain_with(move panels) { move panel => panel.close() }
+}
+
+priv const MILLISECOND: u64 = 1_000_000
+/// How long the panel waits for its window's new size before it is shown as it is.
+priv const LONGEST_REVEAL: u64 = 150 * MILLISECOND
+/// How often it is looked whether a game still has the screen.
+priv const SCREEN_EVERY: u64 = SECOND
+/// Until when the task may sleep. Nothing: until something is heard.
+fn Front.wait(front: Front, now: u64) -> Option<u64> {
+    let at: Option<u64> = if front.shown.is_empty() { .None } else { front.again_at }
+    if front.reveal is .Some(own) { at = .Some(std.num.min(at ?? own.until, own.until)) }
+    if front.alerts.is_waiting() { at = .Some(std.num.min(at ?? now + SCREEN_EVERY, now + SCREEN_EVERY)) }
+    if at is .Some(own) { .Some(own.saturating_sub(now)) } else { .None }
+}
+
+/// The window is asked for once the screens are known, and again after it was lost.
+priv fn Front.ask_window(mut front: Front, mut out: Out) needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } {
+    if front.is_window_asked || front.screens.is_empty() { return }
+    front.is_window_asked = true
+    let looks = tray.panel.Looks.read(front.folders, front.is_dark)
+    out.asks.push(.Open { window: PANEL, wish: tray.panel.wish(front.name, looks, front.screens[0].scale, true) })
+}
+/// What the desk says.
+fn Front.hear(mut front: Front, told: window.Told, now: u64, mut out: Out) needs { Fronting } {
+    if !front.panels.is_empty() { front.panels[0].hear(PANEL, told) }
+    match told {
+        .Screens(screens) => {
+            front.screens = screens.clone()
+            if front.is_window_asked { let _ = front.place(mut out) } else { front.ask_window(mut out) }
+        }
+        .Theme { dark } => front.is_dark = dark
+        .Opened { window: of, native, shape } => { if of == PANEL { front.take_window(native, shape, now, mut out) } }
+        .NotOpened { window: of, why } => { if of == PANEL { front.is_without_window(why) } }
+        .Shaped { window: of, shape } => { if of == PANEL { front.take_shape(shape, mut out) } }
+        .Input { window: of, event } => { if of == PANEL { front.hear_input(event, now, mut out) } }
+        .CloseAsked(of) => { if of == PANEL { front.showing.was_dismissed = true; front.dismiss(now, mut out) } }
+        .Picked { picked, .. } => front.take_folder(picked, now, mut out)
+        .Tray(said) => front.hear_icon(said, now, mut out)
+        .Refused { ask, why } => front.is_refused(ask, why, mut out)
+        _ => ()
+    }
+}
+priv fn Front.is_refused(mut front: Front, ask: str, why: str, mut out: Out) needs { window.win32.Win32, window.sdl.Sdl, std.sys.Stdio } {
+    // Without an icon nobody would find the program again. Later refusals leave the one that is there.
+    if ask == "Tray" && front.icons == 1 {
+        window.dialog.alert(front.name, "Tray Icon Unavailable\n\nDetails: $why")
+        out.is_over = true
+        out.code = 2
+        return
+    }
+    std.sys.Stdio.eprintln("BattlePlan Recorder: $ask: $why")
+}
+priv fn Front.take_window(mut front: Front, native: window.Native, shape: window.Shape, now: u64, mut out: Out) needs { Fronting } {
+    front.shape = .Some(shape)
+    let opened = try tray.panel.PanelWindow.open(native, shape, tray.panel.Looks.read(front.folders, front.is_dark))
+    match move opened {
+        .Ok(panel) => {
+            std.sys.Stdio.eprintln("The recorder panel\u{2019}s window was built in ${std.sys.Clock.now().saturating_sub(now) / MILLISECOND} ms.")
+            let flags = std.mem.replace(mut front.flags, [])
+            for flag in move flags { panel.add_flag(move flag) }
+            if front.fonts is .Some(fonts) { panel.take_fonts(fonts) }
+            front.panels.push_linear(move panel)
+        }
+        .Err(fault) => {
+            out.asks.push(.Close(PANEL))
+            front.is_without_window(fault.why)
+        }
+    }
+}
+/// The next opening tries it again.
+priv fn Front.is_without_window(mut front: Front, why: str) needs { window.win32.Win32, window.sdl.Sdl, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("The recorder panel could not open: $why")
+    front.is_window_asked = false
+    front.shape = .None
+    if front.wants.is_none() { return }
+    front.wants = .None
+    window.dialog.alert(front.name, "Panel Couldn\u{2019}t Open\n\nThe tray icon opens it again.\n\nDetails: $why")
+}
+fn Front.take_fonts(mut front: Front, move fonts: glyph.InstalledFonts) needs { tray.panel.Painting } {
+    if front.panels.is_empty() { front.fonts = .Some(fonts) } else { front.panels[0].take_fonts(fonts) }
+}
+
+priv fn Front.take_shape(mut front: Front, shape: window.Shape, mut out: Out) needs { Hub, Native } {
+    let is_other_scale = if front.shape is .Some(before) { before.scale != shape.scale } else { false }
+    front.shape = .Some(shape)
+    front.showing.is_at(shape.at)
+    if is_other_scale && !front.shown.is_empty() { let _ = front.place(mut out) }
+}
+priv fn Front.hear_input(mut front: Front, event: window.input.Event, now: u64, mut out: Out) needs { Fronting } {
+    let .Focused(has_keyboard) = event else { return }
+    if front.shown.is_empty() { return }
+    if has_keyboard {
+        front.showing.has_keyboard = true
+        front.alerts.touched()
+        return
+    }
+    // A press that opens another program comes in the same breath as the loss of the keyboard: it counts first.
+    front.turn_panel(now, mut out)
+    if front.showing.loses_keyboard() { front.dismiss(now, mut out) }
+}
+
+/// Where the panel goes now, and how large it is. Asks only for what is another.
+priv fn Front.place(mut front: Front, mut out: Out) -> Option<window.Size> needs { Native } {
+    if front.panels.is_empty() || front.shown.is_empty() { return .None }
+    let screen = screen_for(front.screens, front.showing.icon, front.showing.at())?
+    let size = front.panels[0].size(screen)
+    let place = place_on(screen, front.showing.icon, front.showing.at(), size)
+    if front.asked_size != .Some(size) { out.asks.push(.Resize { window: PANEL, size }) }
+    front.asked_size = .Some(size)
+    let is_there = if front.shape is .Some(shape) { shape.at == place } else { false }
+    if front.showing.placed != .Some(place) || !is_there { out.asks.push(.Place { window: PANEL, at: place }) }
+    front.showing.placed = .Some(place)
+    .Some(size)
+}
+
+/// Somebody clicked the icon.
+priv fn Front.toggle(mut front: Front, icon: Option<window.Area>, now: u64, mut out: Out) needs { Fronting } {
+    if !front.shown.is_empty() && front.is_visible && !front.showing.is_closing {
+        front.showing.was_dismissed = true
+        front.dismiss(now, mut out)
+    } else if !front.showing.was_just_closed(now) { front.open(icon, false, true, now, mut out) }
+}
+priv fn Front.hear_icon(mut front: Front, said: window.tray.Said, now: u64, mut out: Out) needs { Fronting } {
+    match said {
+        .Clicked { icon, .. } => front.toggle(icon, now, mut out)
+        .Keyed | .MessageClicked | .Called => front.open(.None, false, true, now, mut out)
+        .ThemeChanged => front.show_icon(mut out)
+        .Chosen { id } => match tray.icon.Item.of(id) {
+            .Some(.Show) => front.open(.None, false, true, now, mut out)
+            .Some(.OpenBattlePlan) => out.orders.push(Order { panel: 0, work: .Open(.BattlePlan) })
+            .Some(.Start) => Hub.begin()
+            .Some(.Save) => Hub.save()
+            .Some(.Discard) => Hub.ask_discard()
+            .Some(.Quit) => Hub.quit()
+            .None => ()
+        }
+    }
+}
+/// The icon as it should be, when it or the taskbar is another.
+priv fn Front.show_icon(mut front: Front, mut out: Out) needs { Hub, window.win32.Win32, sys.maths.C64 } {
+    let (icon, is_light) = (Hub.icon(), window.tray.light_taskbar())
+    if icon == front.icon && is_light == front.is_light { return }
+    front.icon = icon
+    front.is_light = is_light
+    front.icons += 1
+    out.asks.push(.Tray(front.icon.look(is_light)))
+}
+
+/// Opens the panel, or brings it to the front. `activates`: a person asked for it, so it gets the keyboard.
+fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, activates: bool, now: u64, mut out: Out) needs { Fronting } {
+    if activates { front.alerts.touched() }
+    if !front.shown.is_empty() {
+        if front.is_visible {
+            if activates { out.asks.push(.ToFront(PANEL)) }
+            return
+        }
+        // It waited for an answer, out of sight, or it comes up at this moment: whoever asked first for the keyboard still gets it.
+        front.showing.is_closing = false
+        let was_asked = if front.reveal is .Some(own) { own.activates } else { false }
+        front.reveal = .Some(Reveal { activates: activates || was_asked, until: now + LONGEST_REVEAL })
+        return
+    }
+    let at = if icon.is_some() { icon } else { window.tray.icon_area() }
+    if front.panels.is_empty() {
+        front.showing.icon = at
+        let (was_compact, was_asked) = front.wants ?? (is_compact, false)
+        front.wants = .Some((is_compact && was_compact, activates || was_asked))
+        front.ask_window(mut out)
+        return
+    }
+    let panel = front.showing.opened(at, is_compact)
+    front.shown = std.mem.replace(mut front.kept, [])
+    if front.shown.is_empty() {
+        front.shown.push(Owned { model: tray.panel.Model.new(front.latest.clone(), front.can, is_compact, if front.can.updates { front.updates.clone() } else { .None }), panel })
+        front.panels[0].gets_another()
+    } else { front.shown[0].model.status(front.latest.clone()) }
+    let first = front.shown[0].model.first()
+    front.asked_size = .None
+    front.reveal = .Some(Reveal { activates, until: now + LONGEST_REVEAL })
+    front.carry_out(move first, now, mut out)
+    Hub.panel_opened()
+    front.list(mut out)
+}
+/// It opens by itself, without taking the keyboard from the game.
+priv fn Front.open_for_alert(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
+    // It is there, or on its way: somebody may have opened it himself, and then it doesn't close by itself either.
+    if front.wants.is_some() || (!front.shown.is_empty() && (front.is_visible || front.reveal.is_some())) { return }
+    if front.latest.phase is .Saved && !front.kept.is_empty() { front.kept[0].model.view = .Main }
+    front.open(.None, false, false, now, mut out)
+    front.alerts.opened()
+}
+
+/// Shows it once the window has the size that the page wants. The first picture is there before anybody sees the window.
+priv fn Front.go_on_showing(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
+    let .Some(reveal) = front.reveal else { return }
+    if front.shown.is_empty() || front.panels.is_empty() { front.reveal = .None; return }
+    front.turn_panel(now, mut out)
+    let wanted = front.place(mut out)
+    let is_fitted = if front.shape is .Some(shape) { wanted == .Some(shape.size) } else { false }
+    if !is_fitted && now < reveal.until { return }
+    front.reveal = .None
+    if reveal.activates {
+        out.asks.push(.Show(PANEL))
+        out.asks.push(.ToFront(PANEL))
+    } else { out.asks.push(.ShowQuietly(PANEL)) }
+    front.is_visible = true
+    front.showing.is_shown = true
+    front.list(mut out)
+}
+priv fn Front.hide_window(mut front: Front, mut out: Out) {
+    if front.is_visible { out.asks.push(.Hide(PANEL)) }
+    front.is_visible = false
+    front.reveal = .None
+    // Nothing moves out of sight. A time that is over would keep this task awake for as long as it waits for an answer.
+    front.again_at = .None
+}
+
+/// Closes it, or takes it out of sight until its last change is answered.
+priv fn Front.dismiss(mut front: Front, now: u64, mut out: Out) needs { Hub } {
+    if front.showing.waits_to_close() { front.hide_window(mut out) } else { front.destroy(now, mut out) }
+}
+priv fn Front.destroy(mut front: Front, now: u64, mut out: Out) needs { Hub } { front.retire(front.showing.requests > 0, now, mut out) }
+/// `keeps`: it opens again as it is now.
+priv fn Front.retire(mut front: Front, keeps: bool, now: u64, mut out: Out) needs { Hub } {
+    if front.shown.is_empty() { return }
+    let gone = std.mem.replace(mut front.shown, [])
+    let was_dismissed = front.showing.retire(now)
+    front.hide_window(mut out)
+    if keeps { front.kept = move gone }
+    Hub.panel_closed(front.showing.panel, was_dismissed)
+}
+priv fn Front.close_itself(mut front: Front, now: u64, mut out: Out) needs { Hub } {
+    if front.shown.is_empty() { return }
+    let revision = front.shown[0].model.snapshot.revision
+    if Hub.panel_dismisses(front.showing.panel, revision) { front.destroy(now, mut out) }
+}
+priv fn Front.hide(mut front: Front, keeps: bool, now: u64, mut out: Out) needs { Hub } {
+    front.showing.was_dismissed = true
+    if keeps && front.showing.requests == 0 { front.retire(true, now, mut out) } else { front.dismiss(now, mut out) }
+}
+
+priv fn Front.order(mut front: Front, move work: tray.panel.Work, mut out: Out) {
+    let panel: u64 = if !front.shown.is_empty() { front.shown[0].panel } else if !front.kept.is_empty() { front.kept[0].panel } else { return }
+    if work is .Save(_) { front.showing.requests += 1 }
+    out.orders.push(Order { panel, work })
+}
+priv fn Front.carry_out(mut front: Front, move effects: Vec<tray.panel.Effect>, now: u64, mut out: Out) needs { Hub } {
+    for effect in move effects {
+        match move effect {
+            .Run(work) => front.order(work, mut out)
+            .Pick { which, title, start } => {
+                // The dialog counts as a change under way: the panel stays until it is answered.
+                front.showing.requests += 1
+                front.showing.has_dialog = true
+                front.picks = which
+                out.asks.push(.Pick { ticket: 1, pick: window.dialog.Pick { what: .Folder, title, start, over: .Some(PANEL) } })
+            }
+            .Close => front.close_itself(now, mut out)
+            .Hide { keep } => front.hide(keep, now, mut out)
+            .PromptSeen(prompt) => { if !front.shown.is_empty() { Hub.prompt_seen(front.showing.panel, prompt) } }
+        }
+    }
+}
+/// The list of recordings is asked for while somebody can see it, one at a time.
+priv fn Front.list(mut front: Front, mut out: Out) {
+    if !front.showing.is_shown || front.shown.is_empty() { return }
+    if front.shown[0].model.next_listing() is .Some(next) { front.order(next, mut out) }
+}
+/// Does something with the panel that is open, else with the one that was kept.
+priv fn Front.with_model(mut front: Front, change: (mut tray.panel.Model) -> Vec<tray.panel.Effect>, now: u64, mut out: Out) needs { Hub } {
+    let effects: Vec<tray.panel.Effect> = if !front.shown.is_empty() { change(mut front.shown[0].model) } else if !front.kept.is_empty() { change(mut front.kept[0].model) } else { [] }
+    front.carry_out(move effects, now, mut out)
+}
+priv fn Front.take_folder(mut front: Front, picked: window.dialog.Picked, now: u64, mut out: Out) needs { Hub } {
+    if !front.showing.has_dialog { return }
+    front.showing.has_dialog = false
+    if !front.shown.is_empty() { out.asks.push(.ToFront(PANEL)) }
+    let folder: Option<str> = if picked is .Path(path) { .Some(path.clone()) } else { .None }
+    let which = front.picks
+    front.with_model({ mut model => model.picked(which, folder) }, now, mut out)
+    // From here on the change itself counts.
+    front.showing.requests = front.showing.requests.saturating_sub(1)
+}
+fn Front.take_answer(mut front: Front, move answer: Answer, now: u64, mut out: Out) needs { Hub, std.sys.Stdio } {
+    let Answer { panel, reply } = move answer
+    if panel == 0 {
+        if reply is .Opened { result: .Err(fault), .. } { std.sys.Stdio.eprintln("BattlePlan couldn\u{2019}t open: ${fault.details ?? ""}") }
+        return
+    }
+    let is_change = reply is .Saved { .. }
+    let asker: u64 = if !front.shown.is_empty() { front.shown[0].panel } else if !front.kept.is_empty() { front.kept[0].panel } else { 0 }
+    if asker == panel {
+        let effects = if !front.shown.is_empty() { front.shown[0].model.reply(move reply) } else { front.kept[0].model.reply(move reply) }
+        front.carry_out(move effects, now, mut out)
+    }
+    if is_change {
+        if front.showing.answered() { front.destroy(now, mut out) }
+        // The first opening after it shows the settings as they are then.
+        if front.showing.requests == 0 && front.shown.is_empty() { front.kept = [] }
+    }
+    front.list(mut out)
+}
+
+/// What the recorder says.
+fn Front.take(mut front: Front, move news: News, now: u64, mut out: Out) needs { Fronting } {
+    match move news {
+        .Status(snapshot) => front.take_status(snapshot, now, mut out)
+        .Icon(_) => front.show_icon(mut out)
+        .Recordings => {
+            front.with_model({ mut model => { model.recordings_changed(); [] } }, now, mut out)
+            front.list(mut out)
+        }
+        .Settings => front.with_model({ mut model => model.settings_changed() }, now, mut out)
+        .Open { is_compact } => front.open(.None, is_compact, true, now, mut out)
+        .ShowSaved(path) => {
+            let is_open = front.is_visible && !front.shown.is_empty()
+            if !is_open && !front.showing.is_closing && front.alerts.shows_saved(front.latest, path, is_screen_taken()) { front.open_for_alert(now, mut out) }
+        }
+        .Flag(flag) => { if front.panels.is_empty() { front.flags.push(flag) } else { front.panels[0].add_flag(flag) } }
+        .Update(state) => {
+            front.updates = .Some(.Ok(state.clone()))
+            if front.can.updates { front.with_model({ mut model => { model.updated(state.clone()); [] } }, now, mut out) }
+        }
+        .Saving => ()
+        .Leave => out.is_over = true
+    }
+}
+priv fn Front.take_status(mut front: Front, snapshot: tray.state.Snapshot, now: u64, mut out: Out) needs { Fronting } {
+    let alert = front.alerts.raise(snapshot, is_screen_taken())
+    front.latest = snapshot.clone()
+    front.with_model({ mut model => { model.status(snapshot.clone()); [] } }, now, mut out)
+    match alert {
+        .Some(.Panel) => front.open_for_alert(now, mut out)
+        .Some(.Message(problem)) => out.asks.push(.Notify { title: front.name.clone(), text: if problem.reason is .Some(reason) { "${problem.title}. $reason" } else { problem.title.clone() } })
+        .None => { if front.alerts.is_resolved(front.latest) && front.is_visible { front.destroy(now, mut out) } }
+    }
+    front.list(mut out)
+}
+
+/// The panel does what was heard and shows it.
+priv fn Front.turn_panel(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
+    if front.panels.is_empty() || front.shown.is_empty() { return }
+    // Taken out for the moment, because the window is part of the same thing.
+    let own = std.mem.replace(mut front.shown, [])
+    let clock = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+    let done = try front.panels[0].turn(mut own[0].model, tray.panel.Now { seconds: now.to_f64() / 1e9, clock })
+    let is_over = own[0].model.is_over()
+    front.shown = move own
+    match move done {
+        .Ok(turned) => {
+            let tray.panel.Turned { effects, asks, height, was_used, again_in } = move turned
+            if was_used { front.alerts.touched() }
+            for ask in move asks {
+                if ask is .Drag(_) { front.showing.was_dragged = true }
+                out.asks.push(move ask)
+            }
+            front.again_at = if again_in is .Some(wait) { .Some(now + (wait * 1e9).to_u64()) } else { .None }
+            if height.is_some() && front.reveal.is_none() { let _ = front.place(mut out) }
+            front.carry_out(move effects, now, mut out)
+            if is_over { front.close_itself(now, mut out) }
+        }
+        .Err(fault) => front.loses_window(fault.why, now, mut out)
+    }
+}
+/// No card can draw it. The window goes, and the next opening asks for another.
+priv fn Front.loses_window(mut front: Front, why: str, now: u64, mut out: Out) needs { Fronting } {
+    std.sys.Stdio.eprintln("The recorder panel can\u{2019}t be drawn: $why")
+    front.retire(true, now, mut out)
+    let gone = std.mem.replace(mut front.panels, Vec.new_linear<tray.panel.PanelWindow>())
+    Vec.drain_with(move gone) { move panel => panel.close() }
+    out.asks.push(.Close(PANEL))
+    front.is_window_asked = false
+    front.shape = .None
+}
+/// After everything that was heard: what waited for a window, what waited for the screen, and a turn of the panel.
+fn Front.go_on(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
+    if front.wants is .Some((is_compact, activates)) && !front.panels.is_empty() {
+        front.wants = .None
+        let icon = front.showing.icon
+        front.open(icon, is_compact, activates, now, mut out)
+    }
+    if front.alerts.is_waiting() && front.alerts.is_released(is_screen_taken()) { front.open_for_alert(now, mut out) }
+    if front.reveal.is_some() { front.go_on_showing(now, mut out) } else if front.is_visible { front.turn_panel(now, mut out) }
+    front.list(mut out)
+}
+
+/// The whole task. Answers the program's exit code, 0 but for a computer that gives no icon.
+fn show_front(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let out = Out {}
+    let front = Front.new(places, updates, opens, mut out)
+    let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Answer> = std.sync.Channel.unbounded()
+    let code = scope {
+        let works = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // As many answers are still to come.
+        let open: u64 = 0
+        loop {
+            let (own_asks, own_orders) = (std.mem.replace(mut out.asks, []), std.mem.replace(mut out.orders, []))
+            for ask in move own_asks { bell.ask(asks, move ask) }
+            for order in move own_orders {
+                let _ = orders.send(move order)
+                open += 1
+                works.push_linear(fork { work(orders, answers, told) })
+            }
+            if out.is_over { break }
+            let limit = front.wait(std.sys.Clock.now())
+            let first: Option<window.Told> = if limit is .Some(wait) { (told.recv_timeout(wait)).ok() } else { (try told.recv()).ok() }
+            // Until here nothing was heard; from here on it is one moment.
+            let now = std.sys.Clock.now()
+            if first is .Some(own) { front.hear(own, now, mut out) }
+            while (told.try_recv()).ok() is .Some(own) { front.hear(own, now, mut out) }
+            while (fonts.try_recv()).ok() is .Some(own) { front.take_fonts(move own) }
+            while (answers.try_recv()).ok() is .Some(own) {
+                open -= 1
+                front.take_answer(move own, now, mut out)
+            }
+            let came = Hub.take_news()
+            for news in move came { front.take(move news, now, mut out) }
+            front.go_on(now, mut out)
+            // They have all given their answer, so nobody is waited for here.
+            if open == 0 && !works.is_empty() { works = all_joined(move works) }
+        }
+        join_all(move works)
+        out.code
+    }
+    front.close()
+    orders.release()
+    answers.release()
+    code
+}
+fn join_all(move works: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } { for own in move works { std.tasks.Task.join_ok(move own) } }
+priv fn all_joined(move works: Vec<std.tasks.Task<(), std.tasks.NoError>>) -> Vec<std.tasks.Task<(), std.tasks.NoError>> needs { std.tasks.Tasks } {
+    join_all(move works)
+    Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+}
+/// Does one piece of work and wakes the panel's task with the answer.
+priv fn work(orders: std.sync.Channel<Order>, answers: std.sync.Channel<Answer>, told: std.sync.Channel<window.Told>) needs { tray.state.Recorder } {
+    let .Some(order) = (try orders.recv()).ok() else { return }
+    let _ = answers.send(Answer { panel: order.panel, reply: tray.panel.run(order.work) })
+    let _ = told.send(.Redraw(NOBODY))
+}

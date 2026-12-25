@@ -1,0 +1,337 @@
+/// The modes that colour states: kinds of states, manpower, resistance and compliance, intelligence networks, and infrastructure
+/// (crates/viewer-map-modes/src/map_mode/style_fold.rs, state_fold.rs and infrastructure.rs).
+namespace map.modes
+
+priv const STATE_KIND: map.hour.NumberColumn = map.hour.number(.States, "category")
+priv const STATE_PEOPLE: map.hour.NumberColumn = map.hour.number(.States, "population")
+priv const STATE_HOLDER: map.hour.NumberColumn = map.hour.number(.States, "controller")
+const STATE_BUILT: map.hour.ByteColumn = map.hour.bytes(.States, "infrastructure")
+const OCCUPIED_COUNTRY: map.hour.NumberColumn = map.hour.number(.StateResistance, "country")
+priv const RESISTANCE_LEVEL: map.hour.NumberColumn = map.hour.number(.StateResistance, "level")
+priv const COMPLIANCE_LEVEL: map.hour.NumberColumn = map.hour.number(.StateResistance, "compliance")
+priv const NETWORK_STRENGTH: map.hour.NumberColumn = map.hour.number(.IntelNetworks, "local_strength_raw")
+priv const NETWORK_QUIET: map.hour.NumberColumn = map.hour.number(.IntelNetworks, "local_quiet")
+
+/// Adds the columns that a mode of this file reads.
+fn state_columns(stock: Stock, mut wanted: map.hour.Wanted) {
+    match stock {
+        .States => {
+            wanted.number(STATE_KIND)
+            wanted.bytes(WORD)
+        }
+        .Manpower => wanted.number(STATE_PEOPLE)
+        .Resistance | .Compliance => for column in [STATE_HOLDER, OCCUPIED_COUNTRY, if stock == .Compliance { COMPLIANCE_LEVEL } else { RESISTANCE_LEVEL }] { wanted.number(column) }
+        .Operatives => for column in [STATE_HOLDER, NETWORK_STRENGTH, NETWORK_QUIET] { wanted.number(column) }
+        .Infrastructure => for column in [STATE_BUILT, WORD] { wanted.bytes(column) }
+        _ => {}
+    }
+}
+
+/// The strength of the band where a colour tells how much of something a state has.
+priv const LEVEL_GRADIENT: u8 = 241
+priv const NO_MAXIMUM: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+
+/// States have small numbers. One behind these is looked up.
+priv const SMALL_STATES: u64 = 65_536
+
+/// Paints a mode that colours states into `mode`. The answer has its constants, or is none when it cannot be drawn.
+fn Painting.paint_states(mut painting: Painting, stock: Stock, given: PaintGiven) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+    let looks: view ModeLooks = given.modes.looks
+    let is_level = stock != .States
+    painting.mode.begin(given.territory.holders.len(), .Some(if stock == .Resistance || stock == .Compliance { looks.resistance_thickness } else { looks.state_thickness }))
+    let laid = match stock {
+        .States => painting.lay_kinds(given)?
+        .Manpower => painting.lay_people(given)?
+        .Resistance | .Compliance => painting.lay_occupation(given, stock == .Compliance)?
+        .Operatives => painting.lay_networks(given)?
+        _ => painting.lay_infrastructure(given)?
+    }
+    if !laid { return .None }
+    painting.join_states(given.territory.all_states)
+    if !is_level { return .Some(looks.state_channel) }
+    .Some([0.0f32, if stock == .Resistance || stock == .Compliance { looks.resistance_cutoff } else { looks.state_channel[1] }])
+}
+
+/// Gives every province the area of its state. The areas rise by their key.
+fn Painting.join_states(mut painting: Painting, states: [u32]) {
+    let areas: view Vec<Area> = painting.mode.areas
+    let highest = areas[areas.len() - 1].key.to_u64()
+    map.reads.fill(mut painting.room.places, std.num.min(highest + 1, SMALL_STATES), 0u32)
+    for at in 1..painting.mode.areas.len() {
+        let key = painting.mode.areas[at].key.to_u64()
+        if key < painting.room.places.len() { painting.room.places[key] = at.to_u32() }
+    }
+    for province in 0..std.num.min(states.len(), painting.mode.area_of.len()) {
+        let state = states[province]
+        if state == 0 { continue }
+        let key = state.to_u64() + 1
+        if key < painting.room.places.len() {
+            painting.mode.area_of[province] = painting.room.places[key]
+        } else if key <= highest && highest >= SMALL_STATES {
+            let at = painting.mode.areas.view_of().partition_point { area => area.key.to_u64() < key }
+            if at < painting.mode.areas.len() && painting.mode.areas[at].key.to_u64() == key { painting.mode.area_of[province] = at.to_u32() }
+        }
+    }
+}
+
+/// Puts the areas in the order of their keys. The rows of a table nearly always stand so already.
+priv fn Plane.settle(mut plane: Plane) {
+    for at in 2..std.num.max(plane.areas.len(), 2) {
+        if plane.areas[at - 1].key < plane.areas[at].key { continue }
+        plane.areas.sort_by { a, b => a.key.cmp(b.key) }
+        return
+    }
+}
+
+/// Part of the way from one colour to another, as the app reckons it.
+fn between(ends: [[f32; 4]; 2], part: f32) -> [f32; 4] {
+    let color: [f32; 4] = [0.0f32; 4]
+    for at in 0..4 { color[at] = (ends[1][at] - ends[0][at]) * part + ends[0][at] }
+    color
+}
+
+/// Between 0 and 1. A number that is none stays none.
+@inline
+fn clamped(value: f32) -> f32 { if value < 0.0f32 { 0.0f32 } else if value > 1.0f32 { 1.0f32 } else { value } }
+
+/// By kind of state.
+priv fn Painting.lay_kinds(mut painting: Painting, given: PaintGiven) -> bool fails { map.hour.Withheld } {
+    if !painting.has_whole(given, .States, "states")? { return false }
+    let states = given.hour.whole(.States)?
+    let kinds = states.numbers(STATE_KIND)?
+    // By token the colour of its kind, looked up once for each.
+    let (known, words): (Vec<(i64, KindColor)>, Option<map.hour.TableAt>) = ([], if has_rows(given.hour, .LexicalTokens)? { .Some(given.hour.known(.LexicalTokens)?) } else { .None })
+    let counts: [u64; 4] = [0; 4]
+    let rows = states.there(mut painting.room.rows)
+    for row in rows {
+        let at = row.to_u64()
+        let state = kinds.state(at)
+        if state == .Unrecorded {
+            counts[0] += 1
+            continue
+        }
+        let .Some(token) = kinds.value(at) else {
+            counts[1] += 1
+            continue
+        }
+        let place = known.find_index({ one => one.0 == token }) ?? known.len()
+        if place == known.len() {
+            let found: KindColor = if words is .Some(table) { kind_of(table, given.modes, token.to_u32(), mut painting.room.text)? } else { .Unnamed }
+            known.push((token, found))
+        }
+        match known[place].1 {
+            .Known(color) => { let _ = painting.mode.add(Area.plain(states.key(at).low.to_u32().wrapping_add(1), color, .None)) }
+            .Unnamed => { counts[2] += 1 }
+            .Undeclared => { counts[3] += 1 }
+        }
+    }
+    if counts[0] != 0 {
+        painting.warnings.push("The states map mode needs each state's live category, which this recording does not hold")
+        return false
+    }
+    let reasons = ["whose category read was refused", "whose category token the recorded dictionary does not name", "whose category the content does not declare or colour"]
+    for at in 0..3 { if counts[at + 1] != 0 { painting.warnings.push("The states map mode leaves ${counts[at + 1]} states unfilled ${reasons[at]}") } }
+    painting.mode.settle()
+    true
+}
+
+@derive(Copy)
+priv enum KindColor {
+    Known([f32; 4])
+    /// The recording does not say what the token stands for.
+    Unnamed
+    /// The files do not have such a kind, or no colour for it that can be read.
+    Undeclared
+}
+
+priv fn kind_of(words: map.hour.TableAt, modes: Modes, token: u32, mut text: Vec<u8>) -> KindColor fails { map.hour.Withheld } {
+    if token == 0 { return .Unnamed }
+    let .Some(row) = words.find(record.file.Key { high: 0, low: token.to_u64() }) else { return .Unnamed }
+    let cells = words.bytes(WORD)?
+    let written = word_in(cells.value(row, mut text) ?? [])
+    let .Some(name) = written else { return .Unnamed }
+    for at in 0..modes.categories.len() {
+        if !content.parser.same_word(modes.categories[at].0, name) { continue }
+        return if modes.categories[at].1 is .Some(color) { .Known(color) } else { .Undeclared }
+    }
+    .Undeclared
+}
+
+/// By how many people live there.
+priv fn Painting.lay_people(mut painting: Painting, given: PaintGiven) -> bool fails { map.hour.Withheld } {
+    if !painting.has_whole(given, .States, "manpower")? { return false }
+    let states = given.hour.whole(.States)?
+    let people = states.numbers(STATE_PEOPLE)?
+    let looks: view ModeLooks = given.modes.looks
+    let missing = false
+    for row in states.there(mut painting.room.rows) {
+        let .Some(count) = people.value(row.to_u64()) else {
+            missing = true
+            continue
+        }
+        let part = clamped(count.to_i32().to_f32() / looks.manpower_max)
+        let _ = painting.mode.add(Area.plain(states.key(row.to_u64()).low.to_u32().wrapping_add(1), between(looks.manpower_colors, part), .Some(LEVEL_GRADIENT)))
+    }
+    if missing {
+        painting.warnings.push("The manpower map mode needs each state's population, which this recording does not hold")
+        return false
+    }
+    painting.mode.settle()
+    true
+}
+
+/// By resistance or compliance, the states that the viewer controls.
+priv fn Painting.lay_occupation(mut painting: Painting, given: PaintGiven, compliance: bool) -> bool fails { map.hour.Withheld } {
+    let mode = if compliance { "compliance" } else { "resistance" }
+    if !painting.has_whole(given, .StateResistance, mode)? { return false }
+    let states = core_table(given.hour, .States)?
+    let held = given.hour.whole(.StateResistance)?
+    let (countries, levels) = (held.numbers(OCCUPIED_COUNTRY)?, held.numbers(if compliance { COMPLIANCE_LEVEL } else { RESISTANCE_LEVEL })?)
+    let looks: view ModeLooks = given.modes.looks
+    let list: [f32] = if compliance { looks.compliance_colors } else { looks.resistance_colors }
+    let rows = states.there(mut painting.room.rows)
+    let holders = states.numbers(STATE_HOLDER)?.of_rows(rows, 0, mut painting.room.one)
+    let (missing, occupies): (u64, bool) = (0, false)
+    for at in 0..rows.len() {
+        if given.viewer.slot_or_none(holders[at].to_u32()) != given.viewer.ours { continue }
+        let key = states.key(rows[at].to_u64())
+        let .Some(row) = held.find(key) else {
+            missing += 1
+            continue
+        }
+        let color = looks.resistance_uninitialised
+        if (countries.value(row) ?? 0).to_i32() > 0 {
+            occupies = true
+            color = record.derive.listed_colour(list, (levels.value(row) ?? 0).to_f32() / 100_000.0f32)
+        }
+        let _ = painting.mode.add(Area.plain(key.low.to_u32().wrapping_add(1), color, .Some(LEVEL_GRADIENT)))
+    }
+    if missing != 0 { painting.warnings.push("The $mode map mode leaves $missing controlled states unfilled without a StateResistance row") }
+    painting.warnings.push("The $mode map mode shows the recording's sampled StateResistance values")
+    if !occupies { painting.quiet = .Some(Quiet.Occupies(given.viewer.ours)) }
+    painting.mode.settle()
+    true
+}
+
+/// The colour of a network by its strength.
+fn network_color(looks: ModeLooks, strength_raw: i64, quiet: bool) -> [f32; 4] {
+    let share = clamped(strength_raw.to_f32() / 100_000.0f32 / 100.0f32)
+    let part = clamped(share * (if share > 0.5f32 { share } else { 0.5f32 }))
+    between(if quiet { looks.quiet_network_colors } else { looks.network_colors }, part)
+}
+
+/// By the viewer's intelligence networks, where a state is still held by the country that the network is in.
+priv fn Painting.lay_networks(mut painting: Painting, given: PaintGiven) -> bool fails { map.hour.Withheld } {
+    if !painting.has_whole(given, .IntelNetworks, "operatives")? { return false }
+    let networks = given.hour.whole(.IntelNetworks)?
+    let .Some(rows) = networks.rows() else { return false }
+    let states = core_table(given.hour, .States)?
+    let holders = states.numbers(STATE_HOLDER)?
+    let (strengths, quiets) = (networks.numbers(NETWORK_STRENGTH)?, networks.numbers(NETWORK_QUIET)?)
+    let viewer = given.viewer
+    let (unknown, any): (u64, bool) = (0, false)
+    // The key is the owner, the country that the network is in, and the state. Only the viewer's own rows are looked at.
+    for number in viewer.numbers_of(viewer.ours) {
+        let place = map.reads.first_place(rows, record.file.Key { high: number.to_u64(), low: 0 })
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != number.to_u64() { break }
+            place += 1
+            if !networks.holds(row) { continue }
+            let power = strengths.value(row) ?? 0
+            if power <= 0 { continue }
+            any = true
+            let state = key.low.to_u32()
+            let found: Option<u64> = if state.to_i32() < 0 { .None } else { states.find(record.file.Key { high: 0, low: state.to_u64() }) }
+            let .Some(at) = found else {
+                unknown += 1
+                continue
+            }
+            let holder = (holders.value(at) ?? 0).to_u32()
+            if holder == 0 { continue }
+            let slot = viewer.slot_or_none(holder)
+            if slot == map.reads.NO_SLOT || slot != viewer.slot_or_none((key.low >> 32).to_u32()) { continue }
+            let area = Area.plain(state.wrapping_add(1), network_color(given.modes.looks, power, (quiets.value(row) ?? 0) != 0), .Some(LEVEL_GRADIENT))
+            // Of several networks in one state the last one counts. The viewer has them in some hundred states at most.
+            if painting.mode.areas.find_index({ own => own.key == area.key }) is .Some(before) && before != 0 { painting.mode.areas[before] = area } else { let _ = painting.mode.add(area) }
+        }
+    }
+    if unknown != 0 { painting.warnings.push("The operatives map mode leaves $unknown network states unfilled that are not recorded states") }
+    if !any { painting.quiet = .Some(Quiet.Networks(viewer.ours)) }
+    painting.mode.settle()
+    true
+}
+
+/// By how much of the infrastructure that it can have a state has.
+priv fn Painting.lay_infrastructure(mut painting: Painting, given: PaintGiven) -> bool fails { map.hour.Withheld } {
+    let kind = match given.modes.infrastructure {
+        .Ok(own) => own
+        .Err(why) => {
+            painting.warnings.push("The infrastructure map mode is not drawn: $why")
+            return false
+        }
+    }
+    if !painting.has_whole(given, .States, "infrastructure")? { return false }
+    let states = given.hour.whole(.States)?
+    let cells = states.bytes(STATE_BUILT)?
+    let looks: view ModeLooks = given.modes.looks
+    painting.room.reasons.clear()
+    // All states nearly always name the same building.
+    let checked: Option<(u32, Result<(), map.hour.Withheld>)> = .None
+    for row in states.there(mut painting.room.rows) {
+        let color = NO_MAXIMUM
+        if kind.in_states {
+            let read = try built_in(cells, row.to_u64(), mut painting.room.text)
+            let refused: Option<str> = match read {
+                .Err(map.hour.Withheld { why }) => .Some(why.clone())
+                .Ok(built) => {
+                    if !(checked is .Some(before) && before.0 == built.building_type) { checked = .Some((built.building_type, try check_building(given.hour, built.building_type, kind.name, mut painting.room.text))) }
+                    if checked is .Some((_, .Err(map.hour.Withheld { why }))) { .Some(why.clone()) } else {
+                        if built.maximum > 0 { color = between(looks.infrastructure_colors, clamped(built.level.to_f32() / built.maximum.to_f32())) }
+                        .None
+                    }
+                }
+            }
+            if refused is .Some(why) {
+                count_reason(mut painting.room.reasons, why)
+                continue
+            }
+        }
+        let _ = painting.mode.add(Area.plain(states.key(row.to_u64()).low.to_u32().wrapping_add(1), color, .Some(LEVEL_GRADIENT)))
+    }
+    painting.room.reasons.sort()
+    for at in 0..painting.room.reasons.len() { painting.warnings.push("The infrastructure map mode leaves ${painting.room.reasons[at].1} states unfilled: ${painting.room.reasons[at].0}") }
+    painting.mode.settle()
+    true
+}
+
+/// How much infrastructure the state of a row has, and what the recording calls it.
+fn built_in(cells: map.hour.Bytes, row: u64, mut text: Vec<u8>) -> record.tables.domains.world.StateInfrastructure fails { map.hour.Withheld } {
+    if cells.state(row) == .Unrecorded { fail map.hour.withheld("States.infrastructure not recorded") }
+    let at: u64 = 0
+    let read: Result<Option<record.tables.domains.world.StateInfrastructure>, record.Invalid> = if cells.value(row, mut text) is .Some(bytes) { try record.rows.Value.take(bytes, mut at) } else { .Ok(.None) }
+    let .Some(built) = said_once(move read)? else { fail map.hour.withheld("the infrastructure limit snapshot was not captured") }
+    built
+}
+
+/// Refuses a word that is not the building of this name, or that nobody can read.
+fn check_building(hour: map.hour.Hour, token: u32, name: str, mut text: Vec<u8>) fails { map.hour.Withheld } {
+    if token == 0 { fail map.hour.withheld("token 0 stands for every key the lexer rejects") }
+    if !has_rows(hour, .LexicalTokens)? { fail map.hour.Withheld { why: "token $token is among lexical tokens' missing rows" } }
+    let words = hour.known(.LexicalTokens)?
+    let .Some(row) = words.find(record.file.Key { high: 0, low: token.to_u64() }) else {
+        fail map.hour.Withheld { why: if words.missing == 0 { "token $token is not in lexical tokens" } else { "token $token is among lexical tokens' missing rows" } }
+    }
+    let cells = words.bytes(WORD)?
+    let written = word_in(cells.value(row, mut text) ?? [])
+    let .Some(word) = written else { fail map.hour.Withheld { why: "token $token is not spelled as text" } }
+    if !content.parser.same_word(word, name) { fail map.hour.Withheld { why: "infrastructure snapshot names $word, expected $name" } }
+}
+
+/// A word of the game's list, or none when its bytes are no text.
+priv fn word_in(bytes: [u8]) -> Option<str> {
+    if std.slice.any(bytes, { byte => byte == 0 }) { return .None }
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(word) { .Some(word.clone()) } else { .None }
+}

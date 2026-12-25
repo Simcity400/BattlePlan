@@ -1,0 +1,109 @@
+/// The rules of missions at sea: which entries a region lists, how far ships get, and what makes a force count in a region.
+namespace map.counters.naval
+
+priv fn made_force(id: u64, fleet: u64, mission: u32, current: u32) -> MissionForce {
+    MissionForce { row: 0, id, fleet, mission, province: 0, roster: 1, expeditionary: 0, inputs: .Some((1u8, 1i32)), current, orders: .None, ships: map.gui.files.Span { from: 0, to: 0 } }
+}
+priv fn listed(forces: Vec<MissionForce>, prides: Vec<Result<bool, str>>, refusals: Vec<Result<bool, str>>) -> Vec<MissionEntry> {
+    let (entries, engagements): (Vec<MissionEntry>, Vec<Result<bool, str>>) = ([], [])
+    let members = Vec.from_fn(forces.len()) { at => at.to_u32() }
+    list_missions(7, members, forces, prides, refusals, mut entries, mut engagements)
+    entries
+}
+
+test "the missions of a region without anybody" {
+    // Raiders and escorts have their buttons also where nobody has the mission.
+    let entries = listed([], [], [])
+    assert entries.len() == 2 && entries[0].kind == 3 && entries[1].kind == 4 && entries[0].total == 0
+    assert entries[0].active == .Ok(.None) && entries[0].pride == .Ok(false) && entries[0].efficiency == .Some(.Err("P3 raiding efficiency needs complete native operands"))
+}
+
+test "patrols count where they are" {
+    let entries = listed([made_force(1, 5, 1, 7), made_force(2, 5, 1, 8), made_force(3, 5, 8, 7)], [.Ok(false), .Ok(true), .Ok(false)], [.Ok(false), .Ok(false), .Ok(true)])
+    assert entries.len() == 3 && entries[0].kind == 1 && entries[0].total == 2 && entries[0].active == .Ok(.Some(1u32)) && entries[0].alert == .Ok(false) && entries[0].pride == .Ok(true)
+    // The reserve is not counted, and its refusal alarms nobody.
+    assert entries[1].alert == .Err("P3 raiding efficiency needs complete native operands")
+    let elsewhere = listed([made_force(1, 5, 1, 8)], [.Err("unknown")], [.Ok(false)])
+    assert elsewhere[0].alert == .Ok(true) && elsewhere[0].pride == .Err("unknown")
+}
+
+test "a strike force that refuses every enemy alarms" {
+    let forces: Vec<MissionForce> = [made_force(1, 5, 2, 0), made_force(2, 5, 2, 0)]
+    let prides: Vec<Result<bool, str>> = [.Ok(false), .Ok(false)]
+    assert listed(forces, prides, [.Err("unknown"), .Ok(true)])[0].alert == .Ok(true)
+    assert listed(forces, prides, [.Err("unknown"), .Ok(false)])[0].alert == .Err("unknown")
+    assert listed(forces, prides, [.Ok(false), .Ok(false)])[0].alert == .Err("P2 active registrations need complete native range operands")
+}
+
+test "how far ships get over the sea" {
+    let edges: std.BTreeMap<u32, Vec<content.units.naval_path.RegionEdge>> = std.BTreeMap.new()
+    edges.insert(1u32, [content.units.naval_path.RegionEdge { to: 2, unrestricted: true, rules: [] }, content.units.naval_path.RegionEdge { to: 3, unrestricted: false, rules: [.Some("closed")] }])
+    edges.insert(2u32, [content.units.naval_path.RegionEdge { to: 4, unrestricted: false, rules: [.Some("closed"), .Some("open")] }, content.units.naval_path.RegionEdge { to: 9, unrestricted: true, rules: [] }])
+    edges.insert(4u32, [content.units.naval_path.RegionEdge { to: 5, unrestricted: false, rules: [.Some("unknown")] }])
+    let sea: std.BTreeSet<u32> = std.BTreeSet.new()
+    for area in [1u32, 2, 3, 4, 5] { let _ = sea.insert(area) }
+    let reached: std.BTreeSet<u32> = std.BTreeSet.new()
+    let told = try spread(edges, sea, 1, { rule => if rule == "unknown" { .Err("nobody knows") } else { .Ok(rule == "open") } }, mut reached)
+    // What was found before the unknown strait stays found. 9 is no sea.
+    assert told is .Err(refused) && refused.why == "nobody knows"
+    assert reached.contains(2u32) && reached.contains(4u32) && !reached.contains(3u32) && !reached.contains(5u32) && !reached.contains(9u32)
+}
+
+priv fn made_orders(begin: i32, end: i32) -> MissionOrders {
+    MissionOrders {
+        raiding_factor: 0, leader: 0, headquarters: map.gui.files.Span { from: 0, to: 0 }, range_fleet: 5, range_begin: begin, range_end: end, convoys: 0, range_base: 0, fuel: 0, fuel_requested: 0, is_underway: false, replenishment: 0
+        replenishment_limit: 0, owner: 1, local: [.None; 9], weather: [.None; 9]
+    }
+}
+
+test "who shares the range of a task force" {
+    let facts = MissionFacts.nothing()
+    facts.forces = [made_force(1, 5, 3, 0), made_force(2, 5, 3, 0), made_force(3, 5, 4, 0), made_force(4, 5, 3, 0), made_force(9, 6, 3, 0)]
+    facts.fleets = [(5u64, 0u32), (5u64, 1u32), (5u64, 2u32), (5u64, 3u32), (6u64, 4u32)]
+    facts.orders = [made_orders(0, 3), made_orders(0, 4)]
+    for at in 0..3u64 { facts.forces[at].orders = .Some(0) }
+    facts.forces[3].orders = .Some(1)
+    let same = try facts.siblings(0, 3)
+    assert same is .Ok(own) && own == [0u32, 1u32]
+    // One that is not in its regions does not count, and one of which nobody knows leaves the question open.
+    facts.forces[1].inputs = .Some((0u8, 1i32))
+    let fewer = try facts.siblings(0, 3)
+    assert fewer is .Ok(own) && own == [0u32]
+    facts.forces[1].inputs = .None
+    let unknown = try facts.siblings(0, 3)
+    assert unknown is .Err(refused) && refused.why == "task force 0x2 has no TaskForceCounterInputs is_in_regions"
+    let without = try facts.orders_of(4)
+    assert without is .Err(refused) && refused.why == "task force 0x9 has no naval dominance range operands"
+}
+
+test "commanders of an hour that does not say which countries were read" {
+    let facts = MissionFacts.nothing()
+    facts.lacks.slices = .Some("SliceReads is cut")
+    let told = try facts.commander_value(1, 5, 0, COORDINATION)
+    assert told is .Err(refused) && refused.why == "SliceReads is cut"
+    // A force without a commander asks nobody.
+    assert (facts.commander_value(1, 0, 0, COORDINATION) ?? 1) == 0
+    facts.clear()
+    let unread = try facts.commander_value(1, 5, 0, COORDINATION)
+    assert unread is .Err(refused) && refused.why == "country 1 has no NavalMissionCommanders slice witness"
+}
+
+test "which registered forces count in a region" {
+    assert (is_assigned(1, 7, 7, .None, .None, []) ?? false) && !(is_assigned(1, 7, 8, .None, .None, [7u32]) ?? true) && !(is_assigned(2, 7, 7, .None, .None, [7u32]) ?? true)
+    assert (is_assigned(4, 7, 0, .None, .None, [6u32, 7]) ?? false) && (is_assigned(7, 7, 0, .Some(7), .None, []) ?? false) && !(is_assigned(9, 7, 0, .None, .Some(6), []) ?? true)
+    let unknown = try is_assigned(9, 7, 0, .None, .None, [])
+    assert unknown is .Err(refused) && refused.why == "invasion support bombardment region is unavailable"
+}
+
+test "which raiders have found convoys" {
+    assert (is_raiding(true, .Some(7), .Some([.None, .Some(true)]), 7) ?? false) && !(is_raiding(false, .None, .None, 7) ?? true) && !(is_raiding(true, .Some(8), .None, 7) ?? true)
+    assert !(is_raiding(true, .Some(7), .Some([.Some(false), .Some(false)]), 7) ?? true)
+    let unknown = try is_raiding(true, .Some(7), .Some([.None, .Some(false)]), 7)
+    assert unknown is .Err(refused) && refused.why == "a regional raider target's native liveness is unavailable"
+}
+
+test "the shares of mines" {
+    assert mine_share(50_000, 100_000) == 0.5 && mine_share(0, 100_000) == 0.0
+    // What the game cannot divide counts as very much.
+    assert mine_share(1, 0) > 40_000.0 && mine_share(std.i64.MAX, 100_000) > 40_000.0
+}

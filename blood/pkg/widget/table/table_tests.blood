@@ -700,3 +700,136 @@ test "a row that is gone is not pointed at while it fades" {
         assert own.row_pointed() == "none" && own.table.widget.list.hover is .None
     }
 }
+priv fn barred_countries(losses: [i64], hour: i32) -> Model {
+    let model = countries(losses, hour)
+    model.columns[1].has_bars = true
+    model
+}
+test "a bar scale kept across hours matches one laid out from nothing when signs stay the same" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let kept = Shown.of(barred_countries([200, 100], HOUR), 600.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(before) = kept.table.laid else { assert false; return }
+        let before_scales = before.scales.clone()
+        let next = barred_countries([800, 100], HOUR + 1)
+        kept.show(Source { model: next.clone() })
+        let _ = kept.draw(kit)
+        let fresh = Shown.of(next, 600.0, 300.0)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.scales == fl.scales && kl.scales != before_scales
+    }
+}
+priv fn flagged_countries(names: [str], hour: i32) -> Model {
+    let table = Builder.new(hour)
+    let name = table.names("name", "Country")
+    let lost = table.figures("losses", "Losses", .Integer)
+    for i in 0..names.len() {
+        let line = Line.new("c$i")
+        line.put(name, Who { art: .Some(value.Art.of("flag-chain/1/c$i", "C$i")), ..Who.named(names[i]) })
+        line.amount(lost, whole((i + 1).to_i64() * 10))
+        table.push(line)
+    }
+    built(table)
+}
+test "renaming a row beside flags updates the unique prefixes like a fresh layout" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let kept = Shown.of(flagged_countries(["French Commune", "Germany", "Italy"], HOUR), 240.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(before) = kept.table.laid else { assert false; return }
+        let before_end = before.measures.end_of(0, 0)
+        let next = flagged_countries(["French Commune", "Germany", "French Republic"], HOUR + 1)
+        kept.show(Source { model: next.clone() })
+        let _ = kept.draw(kit)
+        let fresh = Shown.of(next, 240.0, 300.0)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.measures.end_of(0, 0) == fl.measures.end_of(0, 0) && kl.measures.end_of(0, 2) == fl.measures.end_of(0, 2) && kl.measures.end_of(0, 0) != before_end
+    }
+}
+priv fn folded_log(hour: i32) -> Model {
+    let table = Builder.log(hour, .None)
+    let name = table.names("name", "Event")
+    let amount = table.figures("amount", "Amount", .Integer)
+    let parent = Line.new("p0")
+    parent.info.is_branch = true
+    parent.info.is_open = false
+    parent.info.hour = .Some(hour)
+    parent.put(name, Who.named("Short"))
+    parent.amount(amount, whole(5))
+    table.push(parent)
+    let child = Line.new("c0")
+    child.info.parent = .Some("p0")
+    child.info.hour = .Some(hour)
+    child.put(name, Who.named("A Much Wider Child Event Name"))
+    child.amount(amount, whole(9_000_000))
+    table.push(child)
+    built(table)
+}
+priv fn Shown.fit_copy(own: Shown) -> Option<Fit> { if own.table.laid is .Some(laid) { .Some(laid.fit().to_owned()) } else { .None } }
+test "opening a folded log row with wider children fits columns like a fresh layout" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let model = folded_log(HOUR)
+        let kept = Shown.of(model.clone(), 400.0, 300.0)
+        let _ = kept.draw(kit)
+        let .Some(closed_fit) = kept.fit_copy() else { assert false; return }
+        let _ = kept.click(.Toggle("p0"), kit)
+        let fresh = Shown.of(model, 400.0, 300.0)
+        let _ = fresh.table.state.open.insert("p0", true)
+        let _ = fresh.draw(kit)
+        let .Some(kl) = kept.table.laid else { assert false; return }
+        let .Some(fl) = fresh.table.laid else { assert false; return }
+        assert kl.fit() == fl.fit() && kl.fit() != closed_fit
+    }
+}
+test "a hover card line with the table's own hour follows Table.keep without rebuilding" {
+    provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let model = countries([50, 40], HOUR)
+        model.rows[0].info.hour = .Some(HOUR - 24)
+        model.rows[0].info.tips.push(TipLine { divider: true, tone: .Muted, ..TipLine.table_hour("Totals At") })
+        let own = Shown.of(model, 600.0, 300.0)
+        assert own.draw(kit)
+        let at = own.at(.Row("c0"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        let .Some(first) = own.table.card(own.given, .None) else { assert false; return }
+        assert first.hour == .Some(HOUR - 24)
+        assert first.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR)) && row.divider && row.tone is .Muted && !row.seen })
+        own.hour = HOUR + 48
+        assert !own.draw(kit)
+        let .Some(later) = own.table.card(own.given, .None) else { assert false; return }
+        assert later.hour == .Some(HOUR - 24)
+        assert later.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR + 48)) && row.divider && row.tone is .Muted && !row.seen })
+    }
+}
+/// Events on cards; `hour`: when the second one was.
+priv fn cards(hour: Option<i32>) -> Model {
+    let table = Builder.log(HOUR, .None)
+    table.spec.log = .Some(LogLook { by_date: false, feed: .Some(.Cards) })
+    let title = table.names(FEED_TITLE, "Event")
+    for i in 0..2u64 {
+        let line = Line.new("e$i")
+        line.put(title, Who.named("Event $i"))
+        line.info.hour = if i == 0 { .Some(HOUR - 100) } else { hour }
+        table.push(line)
+    }
+    built(table)
+}
+test "a card of an event without an hour of its own is built again with every hour" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        for (hour, is_built) in [(Option<i32>.Some(HOUR - 50), false), (.None, true)] {
+            let own = Shown.of(cards(hour), 700.0, 300.0)
+            assert own.draw(kit)
+            for later in [HOUR + 24, HOUR + 25, HOUR] {
+                own.hour = later
+                assert own.draw(kit) == is_built
+            }
+        }
+    }
+}

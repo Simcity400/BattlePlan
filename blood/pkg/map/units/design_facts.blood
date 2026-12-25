@@ -1,0 +1,277 @@
+/// What an hour says of designs of equipment, and which of them a country has (Rust: `equipment_graphics::bridge`, which goes through all
+/// designs and all lists of the hour for it). Here a list is read when somebody asks for its country.
+namespace map.units
+
+const ARM_TOKEN: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "equipment_token")
+const CREATOR: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "creator_link")
+priv const ORIGIN: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "origin_link")
+priv const APPENDS: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "append_variant_name")
+priv const DESIGN_FLAGS: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "classifier_flags")
+priv const DISPLAY_NAME: map.hour.ByteColumn = map.hour.bytes(.VariantDefinitions, "display_name")
+priv const DESIGN_NAME: map.hour.ByteColumn = map.hour.bytes(.VariantDefinitions, "variant_name")
+priv const SAVED_MODEL: map.hour.ByteColumn = map.hour.bytes(.VariantDefinitions, "explicit_entity")
+priv const HAS_DESIGN: map.hour.NumberColumn = map.hour.number(.AvailableEquipmentVariants, "variant")
+priv const UPGRADE_LEVEL: map.hour.NumberColumn = map.hour.number(.VariantUpgrades, "level")
+priv const DLC_MASK: map.hour.NumberColumn = map.hour.number(.SimulationFeatures, "dlc_mask")
+
+/// What the words of the recording mean in the files. The game numbers its words anew when it starts, so this holds as long as the words do.
+struct WordMemory { priv since: Since, priv arms: Map<u32, u32>, priv units: Map<u32, u32> }
+fn WordMemory.new() -> WordMemory { WordMemory { since: Since.never(), arms: Map.new(), units: Map.new() } }
+fn WordMemory.begin(mut words: WordMemory, hour: map.hour.Hour) {
+    let since = since_of(hour, [(.LexicalTokens, [LITERAL.column])])
+    if since.is_known && since == words.since { return }
+    words.since = since
+    words.arms.clear()
+    words.units.clear()
+}
+
+/// How a word of the recording is written, or why nobody knows.
+fn word_of(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> Result<str, str> {
+    if token == 0 { return .Err(content.tables.table_access.TokenError.Rejected.text()) }
+    let read = try hour.known(.LexicalTokens)
+    if read is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(words) = move read else { return .Err("") }
+    let cells = try words.bytes(LITERAL)
+    if cells is .Ok(own) && words.find(number_key(token.to_u64())) is .Some(row) && own.value(row, mut room) is .Some(literal) {
+        if utf8_or_none(literal) is .Some(word) && !word.contains("\0") { return .Ok(word) }
+        return .Err(content.tables.table_access.TokenError.NotText(token).text())
+    }
+    .Err(if words.missing == 0 { content.tables.table_access.TokenError.Absent(token).text() } else { content.tables.table_access.TokenError.Missing(token).text() })
+}
+
+/// The equipment that a word means, or `NOBODY`.
+fn WordMemory.arm(mut words: WordMemory, hour: map.hour.Hour, rules: ModelRules, token: u32, mut room: Vec<u8>) -> u32 {
+    if words.arms.get_cloned(token) is .Some(known) { return known }
+    let arm = NOBODY
+    if word_of(hour, token, mut room) is .Ok(word) && rules.units.equipment.get(word) is .Some(at) { arm = at.to_u32() }
+    words.arms.insert(token, arm)
+    arm
+}
+/// The kind of unit that a word means, or `NOBODY`.
+fn WordMemory.unit(mut words: WordMemory, hour: map.hour.Hour, rules: ModelRules, token: u32, mut room: Vec<u8>) -> u32 {
+    if words.units.get_cloned(token) is .Some(known) { return known }
+    let unit = NOBODY
+    if word_of(hour, token, mut room) is .Ok(word) { if rules.units.units().find_index({ own => content.parser.same_word(own.key, word) }) is .Some(at) { unit = at.to_u32() } }
+    words.units.insert(token, unit)
+    unit
+}
+/// Why a word is no equipment.
+priv fn arm_fault(hour: map.hour.Hour, design: u64, token: u32, mut room: Vec<u8>) -> str {
+    match word_of(hour, token, mut room) { .Ok(word) => "variant $design equipment type $word is not authored equipment", .Err(why) => "variant $design equipment type: $why" }
+}
+/// Why a word is no kind of unit.
+fn unit_fault(hour: map.hour.Hour, token: u32, mut room: Vec<u8>) -> str { match word_of(hour, token, mut room) { .Ok(word) => "missing authored sub-unit $word", .Err(why) => "sub-unit: $why" } }
+
+/// A design as the choice of a model sees it.
+@derive(Eq)
+struct Design {
+    id: u64
+    arm: u32
+    creator: u32
+    origin: u32
+    flags: u64
+    /// Whether its own name stands behind that of its type.
+    appends: bool
+    display_name: Vec<u8>
+    name: Vec<u8>
+    /// The model that it was saved with, or nothing.
+    saved: Vec<u8>
+    /// Why nobody knows what equipment it is, or nothing. Then `arm` is `NOBODY`.
+    fault: str
+}
+fn unknown_design(id: u64, why: str) -> Design { Design { id, arm: NOBODY, creator: 0, origin: 0, flags: 0, appends: false, display_name: [], name: [], saved: [], fault: why.clone() } }
+
+fn designs_since(hour: map.hour.Hour) -> Since {
+    since_of(hour, [(.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column, ORIGIN.column, APPENDS.column, DESIGN_FLAGS.column, DISPLAY_NAME.column, DESIGN_NAME.column, SAVED_MODEL.column]), (.LexicalTokens, [LITERAL.column])])
+}
+
+/// None for a design that is not there.
+fn read_design(hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, id: u64, mut room: Vec<u8>) -> Option<Design> fails { map.hour.Withheld } {
+    let definitions = hour.known(.VariantDefinitions)?
+    let .Some(row) = definitions.find(number_key(id)) else { return .None }
+    let token = (definitions.numbers(ARM_TOKEN)?.value(row) ?? 0).to_u32()
+    let arm = words.arm(hour, rules, token, mut room)
+    let fault = if arm == NOBODY { arm_fault(hour, id, token, mut room) } else { "" }
+    .Some(Design {
+        id, arm, fault, creator: (definitions.numbers(CREATOR)?.value(row) ?? 0).to_u32(), origin: (definitions.numbers(ORIGIN)?.value(row) ?? 0).to_u32()
+        flags: (definitions.numbers(DESIGN_FLAGS)?.value(row) ?? 0).to_u64(), appends: (definitions.numbers(APPENDS)?.value(row) ?? 0) != 0
+        display_name: (definitions.bytes(DISPLAY_NAME)?.value(row, mut room) ?? []).to_vec(), name: (definitions.bytes(DESIGN_NAME)?.value(row, mut room) ?? []).to_vec()
+        saved: (definitions.bytes(SAVED_MODEL)?.value(row, mut room) ?? []).to_vec()
+    })
+}
+
+/// The DLC of the campaign as bits, and the categories of equipment that are built from modules with them.
+fn read_features(hour: map.hour.Hour, words: content.script.Vocabulary, mut rows: Vec<u32>) -> Result<(u32, u64), str> {
+    let read = try hour.whole(.SimulationFeatures)
+    if read is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(features) = move read else { return .Err("") }
+    let there = features.there(mut rows)
+    if there.len() != 1 { return .Err("SimulationFeatures must have one complete row") }
+    let cells = try features.numbers(DLC_MASK)
+    if cells is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(masks) = cells else { return .Err("") }
+    let mask = (masks.value(there[0].to_u64()) ?? 0).to_u32()
+    match (try content.names.equipment.families.modular_categories(words, mask)) { .Ok(modular) => .Ok((mask, modular)), .Err(refused) => .Err(refused.why.clone()) }
+}
+
+/// A design in the list of a country, with what decides about its place in it.
+@derive(Copy, Eq)
+struct Listed { design: u64, arm: u32, creator: i32, creator_slot: i32, upgrades: i32 }
+priv fn Listed.order(own: Listed, rules: ModelRules) -> script.texts.variants.Order {
+    script.texts.variants.Order { archetype: rules.arms[own.arm.to_u64()].archetype.to_u64(), depth: rules.arms[own.arm.to_u64()].depth, upgrades: own.upgrades, creator: own.creator, creator_slot: own.creator_slot, id: (own.design >> 32).to_u32() }
+}
+/// A country's number that no creator of a design has. Only its slot decides then.
+priv const ANY_NUMBER: i32 = std.i32.MAX
+fn Listed.compare(left: Listed, right: Listed, rules: ModelRules, slot: u32) -> std.Ordering { left.order(rules).compare(right.order(rules), ANY_NUMBER, slot.to_i32()) }
+
+/// The designs of a country at this hour: those that it has, those that it may have too, and the best ones. In the order of the recording.
+struct Roster {
+    slot: u32
+    lists: [Vec<Listed>; 3]
+    /// By list why one of its designs has no model. Empty where all have.
+    faults: [str; 3]
+    /// Why nobody knows the lists.
+    why: str
+}
+priv const BEST: u64 = 2
+
+fn rosters_since(hour: map.hour.Hour) -> Since {
+    since_of(hour, [(.AvailableEquipmentVariants, [HAS_DESIGN.column]), (.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column]), (.VariantUpgrades, [UPGRADE_LEVEL.column]), (.LexicalTokens, [LITERAL.column]), (.CountryLinks, [LINK_SLOT.column]), (.SimulationFeatures, [DLC_MASK.column])])
+}
+
+/// 60 us for 200 designs.
+fn read_roster(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: ModelRules, modular: u64, mut words: WordMemory, slot: u32, mut room: Vec<u8>) -> Roster fails { map.hour.Withheld } {
+    let out = Roster { slot, lists: [[], [], []], faults: ["", "", ""], why: "" }
+    let (available, definitions, upgrades) = (hour.whole(.AvailableEquipmentVariants)?, hour.whole(.VariantDefinitions)?, hour.whole(.VariantUpgrades)?)
+    let (.Some(rows), .Some(steps)) = (available.rows(), upgrades.rows()) else { return out }
+    let (has, tokens, creators, levels) = (available.numbers(HAS_DESIGN)?, definitions.numbers(ARM_TOKEN)?, definitions.numbers(CREATOR)?, upgrades.numbers(UPGRADE_LEVEL)?)
+    let numbers = viewer.numbers_of(slot)
+    // Several numbers may stand for the country. Their lists are one, by the places that they name.
+    let ordinals: [Vec<u32>; 3] = [[], [], []]
+    let contributors: u64 = 0
+    for number in numbers {
+        let before = out.lists[0].len() + out.lists[1].len() + out.lists[2].len()
+        let place = map.reads.first_place(rows, record.file.Key { high: (number >> 30).to_u64(), low: number.to_u64() << 34 })
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != (number >> 30).to_u64() || key.low >> 34 != number.to_u64() & 0x3fff_ffff { break }
+            place += 1
+            if !available.holds(row) { continue }
+            let kind = key.low >> 32 & 3
+            if kind > BEST {
+                out.why = "country $number has invalid equipment roster kind $kind"
+                return out
+            }
+            let design = (has.value(row) ?? 0).to_u64()
+            let .Some(definition) = definitions.find(number_key(design)) else {
+                out.why = "country $number availability references missing variant $design"
+                return out
+            }
+            let creator = (creators.value(definition) ?? 0).to_i32()
+            let own = Listed { design, arm: NOBODY, creator, creator_slot: creator, upgrades: 0 }
+            if creator > 0 {
+                let .Some(maker) = viewer.slot(creator.to_u32()) else {
+                    out.why = "variant $design creator $creator has no CountryLinks row"
+                    return out
+                }
+                own.creator_slot = maker.to_i32()
+            }
+            let token = (tokens.value(definition) ?? 0).to_u32()
+            own.arm = words.arm(hour, rules, token, mut room)
+            let fault = if own.arm == NOBODY { arm_fault(hour, design, token, mut room) } else if !rules.arms[own.arm.to_u64()].fault.is_empty() { "variant $design: ${rules.arms[own.arm.to_u64()].fault}" } else { "" }
+            if !fault.is_empty() {
+                if out.faults[kind].is_empty() { out.faults[kind] = fault }
+                continue
+            }
+            // Of equipment that is built from modules nobody counts the upgrades.
+            if !rules.arms[own.arm.to_u64()].is_modular(modular) { own.upgrades = upgraded(steps, upgrades, levels, design) }
+            out.lists[kind].push(own)
+            ordinals[kind].push(key.low.to_u32())
+        }
+        if out.lists[0].len() + out.lists[1].len() + out.lists[2].len() > before { contributors += 1 }
+    }
+    if contributors > 1 { for kind in 0u64..3 { if !join_lists(mut out.lists[kind], mut ordinals[kind]) { out.why = "country slot $slot roster $kind has repeated availability ordinals" } } }
+    out
+}
+/// Puts the lists of several numbers into one order. False when two designs have one place.
+priv fn join_lists(mut list: Vec<Listed>, mut ordinals: Vec<u32>) -> bool {
+    let sorted: Vec<(u32, u64)> = []
+    for at in 0..ordinals.len() { sorted.push((ordinals[at], at)) }
+    sorted.sort()
+    let old = list.clone()
+    for at in 0..sorted.len() {
+        if at > 0 && sorted[at].0 == sorted[at - 1].0 { return false }
+        list[at] = old[sorted[at].1]
+    }
+    true
+}
+/// How often a design was upgraded.
+priv fn upgraded(steps: map.hour.RunRows, table: map.hour.TableAt, levels: map.hour.Numbers, design: u64) -> i32 {
+    let first = record.file.Key { high: design >> 32, low: design << 32 }
+    let sum: i32 = 0
+    let place = map.reads.first_place(steps, first)
+    while place < steps.len() {
+        let row = steps.by_key(place)
+        if map.reads.upper_unit(steps.key(row)) != design { break }
+        place += 1
+        if table.holds(row) { sum = sum.wrapping_add((levels.value(row) ?? 0).to_i32()) }
+    }
+    sum
+}
+
+/// The designs of one archetype in a country's list, the first in the game's order first.
+@derive(Eq)
+struct Lineup { listed: Vec<Listed>, best: Option<Listed>, fault: str, why: str }
+/// Out of a roster. `viewing` takes what the country may have too and no best one, as the search without equipment does.
+fn Roster.lineup(roster: Roster, rules: ModelRules, archetype: u32, viewing: bool) -> Lineup {
+    let out = Lineup { listed: [], best: .None, fault: "", why: roster.why.clone() }
+    let second = if viewing { 1u64 } else { BEST }
+    out.fault = if roster.faults[0].is_empty() { roster.faults[second].clone() } else { roster.faults[0].clone() }
+    for own in roster.lists[0] { if rules.arms[own.arm.to_u64()].archetype == archetype { out.listed.push(own) } }
+    for own in roster.lists[second] {
+        if rules.arms[own.arm.to_u64()].archetype != archetype { continue }
+        if viewing { out.listed.push(own) } else if out.best is .Some(first) { if own.compare(first, rules, roster.slot) == .Less { out.best = .Some(own) } } else { out.best = .Some(own) }
+    }
+    let slot = roster.slot
+    out.listed.sort_by { a, b => a.compare(b, rules, slot) }
+    out
+}
+
+/// Why models of an archetype cannot be chosen at all: some design of the hour has equipment that the files do not have, or that has no
+/// model. With the files that the campaign was recorded with there is none.
+struct CensusFaults { why: str, unknown: str, by_archetype: Vec<(u32, str)> }
+fn CensusFaults.of(faults: CensusFaults, archetype: u32) -> str {
+    for own in faults.by_archetype { if own.0 == archetype { return own.1.clone() } }
+    faults.unknown.clone()
+}
+/// A few microseconds, as long as nothing is wrong: thousands of designs share a few hundred types.
+fn read_faults(hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, mut room: Vec<u8>) -> CensusFaults {
+    let out = CensusFaults { why: "", unknown: "", by_archetype: [] }
+    let read = try find_faults(hour, rules, mut words, mut room, mut out)
+    if read is .Err(refused) { out.why = refused.why.clone() }
+    out
+}
+priv fn find_faults(hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, mut room: Vec<u8>, mut out: CensusFaults) fails { map.hour.Withheld } {
+    let definitions = hour.whole(.VariantDefinitions)?
+    for table in [record.tables.Table.VariantUpgrades, .AvailableEquipmentVariants, .CountryLinks] { let _ = hour.whole(table)? }
+    let .Some(rows) = definitions.rows() else { return }
+    let tokens = definitions.numbers(ARM_TOKEN)?
+    if tokens.coded() is .Some(coded) {
+        let is_sound = true
+        for code in 0..coded.book.len() { if coded.book.state(code) == .Value && !is_sound_arm(rules, words.arm(hour, rules, coded.book.number(code).to_u32(), mut room)) { is_sound = false } }
+        if is_sound { return }
+    }
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
+        if !definitions.holds(row) { continue }
+        let token = (tokens.value(row) ?? 0).to_u32()
+        let arm = words.arm(hour, rules, token, mut room)
+        if is_sound_arm(rules, arm) { continue }
+        let design = rows.key(row).low
+        let archetype = if arm == NOBODY { NOBODY } else { rules.arms[arm.to_u64()].archetype }
+        let why = if arm == NOBODY { arm_fault(hour, design, token, mut room) } else { "variant $design: ${rules.arms[arm.to_u64()].fault}" }
+        if archetype == NOBODY { if out.unknown.is_empty() { out.unknown = why } } else if !out.by_archetype.any({ own => own.0 == archetype }) { out.by_archetype.push((archetype, why)) }
+    }
+}
+priv fn is_sound_arm(rules: ModelRules, arm: u32) -> bool { arm != NOBODY && rules.arms[arm.to_u64()].fault.is_empty() }

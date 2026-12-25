@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:12:55 +1100
+Subject: [PATCH 14/33] fix(std): `ReadMap.read_le` stops past the end of the
+ map
+
+It answered 0, so a file that was cut short read as zeros.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ std/mem/mmap_table.blood       | 11 ++++-------
+ std/mem/mmap_table_tests.blood | 19 +++++++++++++++++++
+ 2 files changed, 23 insertions(+), 7 deletions(-)
+
+diff --git a/std/mem/mmap_table.blood b/std/mem/mmap_table.blood
+index f9f86ce7..a02b0858 100644
+--- a/std/mem/mmap_table.blood
++++ b/std/mem/mmap_table.blood
+@@ -107,18 +107,15 @@ pub fn std.ReadMap.read_into(m: std.ReadMap, off: u64, mut buf: [u8]) -> bool {
+     }
+ }
+ 
++/// The `width` (`1..=8`) little-endian bytes at `off`. A width or range the map does not hold traps:
++/// a cut-off file must not read as zeros. Check `len()` first where the offset comes from the file.
+ @inline
+ @overflow(trap)
+-pub fn std.ReadMap.read_le(m: std.ReadMap, off: u64, width: u64) -> u64 {
++pub fn std.ReadMap.read_le(m: std.ReadMap, off: u64, width: u64) -> u64 requires width != 0u64 && width <= 8u64 && off <= m.len() && width <= m.len() - off {
+     if m.is_mapped {
+         std.rt.read_map_le_raw(m.addr, m.bytes, off, width)
+     } else {
+-        let s: [u8] = m.mem.view_of()
+-        if width == 0u64 || width > 8u64 || off > s.len || width > s.len - off {
+-            0u64
+-        } else {
+-            mmtbl_slice_le(s, off, width)
+-        }
++        mmtbl_slice_le(m.mem.view_of(), off, width)
+     }
+ }
+ 
+diff --git a/std/mem/mmap_table_tests.blood b/std/mem/mmap_table_tests.blood
+index 083642a0..b928fb6b 100644
+--- a/std/mem/mmap_table_tests.blood
++++ b/std/mem/mmap_table_tests.blood
+@@ -609,3 +609,22 @@ test "read_map_into_view traps requires_violation on in-memory ReadMap instead o
+         })
+     }
+ }
++
++test "ReadMap.read_le reads inside the mapping and traps past its end instead of reading other memory" {
++    let m: std.ReadMap = std.ReadMap.from_vec([1u8, 2u8, 3u8, 4u8])
++    assert m.read_le(0u64, 4u64) == 0x04030201u64
++    assert m.read_le(3u64, 1u64) == 4u64
++    let _ = try m.close()
++    provide { std.os.Libc, std.test.TrapChild } {
++        std.test.expect_trap_msg("requires_violation", || {
++            let past: std.ReadMap = std.ReadMap.from_vec([1u8, 2u8, 3u8, 4u8])
++            let _ = past.read_le(1u64, 4u64)
++            let _ = try past.close()
++        })
++        std.test.expect_trap_msg("requires_violation", || {
++            let wrapped: std.ReadMap = std.ReadMap.from_vec([1u8, 2u8, 3u8, 4u8])
++            let _ = wrapped.read_le(std.u64.MAX, 8u64)
++            let _ = try wrapped.close()
++        })
++    }
++}
+-- 
+2.52.0.windows.1
+

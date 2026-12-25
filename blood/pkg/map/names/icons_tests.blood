@@ -1,0 +1,136 @@
+namespace map.names
+
+test "the mark of a town has a shape by its points and a colour by its holder" {
+    let rules = LabelRules {
+        after: [0.0f32, 5.0f32, 10.0f32], dot_cutoff: [100.0f32, 300.0f32], text_cutoff: [50.0f32, 200.0f32], max_points_for_percent: 50.0f32, capital_cutoff: [900.0f32, 700.0f32]
+        anchors: [.None, .Some([1.0f32, 2.0f32, 3.0f32]), .Some([4.0f32, 5.0f32, 6.0f32])], lands: [false, true, false]
+    }
+    assert rules.frame(true, 50, .Ours) == 3 && rules.frame(false, 1, .Enemy) == 16 && rules.frame(false, 5, .Ours) == 13 && rules.frame(false, 40, .Other) == 10
+    assert rules.cutoffs(true, 3) == [900.0f32, 700.0f32]
+    let own = rules.cutoffs(false, 25)
+    assert (own[0] - 200.0f32).abs() < 0.001f32 && (own[1] - 125.0f32).abs() < 0.001f32
+    // More points than count keep the mark from being seen further away, but not the name.
+    assert (rules.cutoffs(false, 100)[0] - 300.0f32).abs() < 0.001f32 && (rules.cutoffs(false, 100)[1] - 350.0f32).abs() < 0.001f32
+    assert rules.on_land(1) == .Some([1.0f32, 2.0f32, 3.0f32]) && rules.on_land(2) is .None && rules.anchor(2) is .Some(_) && rules.on_land(0) is .None && rules.anchor(3) is .None
+}
+
+test "a name takes the room of its letters" {
+    let font = even_font()
+    assert name_box(font, "Ab c", [10.0f32, 20.0f32], 100.0f32) == .Some([10.0f32, 21.0f32, 30.0f32, 29.0f32])
+    assert name_box(font, "Ab c", [10.0f32, 20.0f32], 7.0f32) == .Some([10.0f32, 21.0f32, 17.0f32, 29.0f32])
+    // What the font lacks takes none.
+    assert name_box(font, " ", [0.0f32, 0.0f32], 100.0f32) is .None && name_box(font, "\u{e9}", [0.0f32, 0.0f32], 100.0f32) is .None
+}
+
+priv fn crowding(name: Option<[f32; 4]>, dot: Option<[f32; 4]>, priority: i8, province: u32) -> Crowding { Crowding { name, dot, before: false, is_pointed: false, priority, shape: 0, province } }
+priv fn rooms_of(mut crowd: Crowd, all: [Crowding]) -> Vec<bool> {
+    crowd.begin([640, 480])
+    for own in all { crowd.add(own) }
+    crowd.settle()
+    [crowd.has_room(at) for at in 0..all.len()]
+}
+
+test "of names that are in each other's way the more important one is shown" {
+    let crowd = Crowd.new()
+    let (left, right): (Option<[f32; 4]>, Option<[f32; 4]>) = (.Some([0.0f32, 0.0f32, 50.0f32, 10.0f32]), .Some([51.0f32, 0.0f32, 300.0f32, 10.0f32]))
+    let (one, other) = (crowding(left, .None, 1, 7), crowding(right, .None, 1, 3))
+    // Alike in everything else, the lower province comes first.
+    assert rooms_of(mut crowd, [one, other]) == [false, true]
+    assert rooms_of(mut crowd, [Crowding { priority: 2, ..one }, other]) == [true, false]
+    assert rooms_of(mut crowd, [Crowding { is_pointed: true, ..one }, Crowding { priority: 9, ..other }]) == [true, false]
+    assert rooms_of(mut crowd, [Crowding { shape: -1, ..one }, other]) == [true, false]
+    // One that was shown before may come closer.
+    assert rooms_of(mut crowd, [Crowding { before: true, ..one }, other]) == [true, true]
+    // The mark of another is in the way, the own one is not.
+    let dot: Option<[f32; 4]> = .Some([20.0f32, 2.0f32, 24.0f32, 6.0f32])
+    assert rooms_of(mut crowd, [Crowding { dot, ..one }]) == [true] && rooms_of(mut crowd, [one, crowding(.None, dot, 5, 9)]) == [false, true]
+    // Far outside of the picture it is the same.
+    let (up, under): (Option<[f32; 4]>, Option<[f32; 4]>) = (.Some([-5000.0f32, -5000.0f32, -4900.0f32, -4990.0f32]), .Some([-4950.0f32, -4995.0f32, -4800.0f32, -4985.0f32]))
+    assert rooms_of(mut crowd, [crowding(up, .None, 1, 1), crowding(under, .None, 1, 2)]) == [true, false]
+}
+
+priv fn strait_rule(provinces: [u32], move icon: Result<Option<content.map.adjacency_rules.IconPlacement>, str>) -> content.map.adjacency_rules.AdjacencyRule {
+    content.map.adjacency_rules.AdjacencyRule { name: "made", identity: b"made", permissions: [0u8, 0u8, 0u8, 0u8], required_provinces: provinces.to_vec(), is_disabled: [], disabled_reason: .Ok([]), is_enemy: [], is_friend: [], is_neutral: [], unsupported: .None, icon }
+}
+
+test "a province of a strait belongs to the first rule that names it, its icon to the last" {
+    let first = content.map.adjacency_rules.IconPlacement { province: 5, offset: [1.0f32, 0.0f32, 2.0f32] }
+    let last = content.map.adjacency_rules.IconPlacement { province: 5, offset: [3.0f32, 0.0f32, 4.0f32] }
+    let own = Straits.of([strait_rule([1, 0, 2], .Ok(.Some(first))), strait_rule([2, 3], .Ok(.None)), strait_rule([3, 4], .Ok(.Some(last))), strait_rule([6], .Err("odd"))], .Ok(500.0f32), "1.17")
+    assert own.icons.len() == 1 && own.icons[0].offset == last.offset && own.provinces_of(own.icons[0]) == [4u32] && own.provinces == [1u32, 2u32, 3u32, 4u32, 6u32]
+    assert own.refused == [("an adjacency rule's icon: odd", 1u64)]
+}
+
+test "icons of states stand in the province that is nearest to the middle" {
+    assert middle_point([[10.0f32, 10.0f32], [20.0f32, 10.0f32], [32.0f32, 10.0f32]], 100.0f32) == 1
+    // Over the seam: the copies beside the first one count.
+    assert nearer_copy(2, 98, 100) == 102 && nearer_copy(98, 2, 100) == -2 && nearer_copy(50, 40, 100) == 50
+    assert middle_point([[98.0f32, 10.0f32], [102.0f32, 10.0f32], [101.0f32, 10.0f32]], 100.0f32) == 2
+}
+
+test "icons farther away are painted first" {
+    let all: Vec<RankedIcon> = [RankedIcon { id: id, at: id, world: [0.0f32, 0.0f32, 0.0f32], screen: [0.0f32, 0.0f32], depth, is_near: true } for (id, depth) in [(1u32, 0.5f32), (2u32, 0.9f32), (3u32, 0.5f32)]]
+    rank_icons(mut all)
+    assert [own.id for own in all] == [2u32, 1u32, 3u32]
+}
+
+test "the number over an occupied state" {
+    assert occupation_percentage(4_560_000, 0, false) == "45%" && occupation_percentage(-150_000, 5, true) == "-1%" && occupation_percentage(0, 5, true) == "0%"
+    assert occupation_percentage(4_560_000, -3, false) == "45%\u{13}increase_reversed_texticon " && occupation_percentage(4_560_000, 3, false) == "45%\u{13}decrease_reversed_texticon "
+    let list = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.5f32, 1.0f32, 0.5f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32].to_vec()
+    assert listed_color(list, 0.25f32) == [0.5f32, 0.25f32, 0.0f32, 0.5f32] && listed_color(list, 0.75f32) == [1.0f32, 0.75f32, 0.5f32, 1.0f32]
+    assert listed_color(list, 7.0f32) == [1.0f32, 1.0f32, 1.0f32, 1.0f32] && listed_color(list, -1.0f32) == [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    assert listed_color([0.0f32, 0.0f32], 0.5f32) == [1.0f32, 1.0f32, 1.0f32, 1.0f32]
+}
+
+priv fn known_modifier(token: str, threshold: i64) -> content.politics.occupation_modifiers.Definition {
+    content.politics.occupation_modifiers.Definition { token: token.clone(), kind: .StateResistance, threshold, margin: 0, sprite: "GFX_$token", frame: 1, tooltip: "", state_modifier: [], on_enable: [], on_disable: [], visible: [], enabled: [] }
+}
+priv fn made_marks() -> OccupationRules {
+    let definitions = content.politics.occupation_modifiers.Definitions.default()
+    for (token, threshold) in [("high", 90i64), ("low", 10i64), ("middle", 50i64), ("same", 50i64)] { let _ = definitions.definitions.insert(token.clone(), known_modifier(token, threshold)) }
+    OccupationRules { definitions, tokens: ["high", "low", "middle", "same"], cutoff: 900.0f32, badge_cutoff: 500.0f32, reenable: 10, priority: 0, resistance_colors: [], compliance_colors: [] }
+}
+priv fn stored_value<T: record.rows.Value>(value: T) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let _ = try record.rows.Value.put(value, mut out)
+    out.view_of().to_vec()
+}
+priv fn mark_of(level: i64, country: u32, target: Option<i64>, resistance: [str], compliance: [str]) -> OccupationMark {
+    let markers: Option<game.values.occupation.Markers> = .Some(game.values.occupation.Markers { stored_target: target, core_country: .None, resistance: [std.bytes.of_str(own) for own in resistance], compliance: [std.bytes.of_str(own) for own in compliance] })
+    let mark = OccupationMark { level, ..OccupationMark.of(64) }
+    mark.take(made_marks(), country, .Some(stored_value(markers)))
+    mark
+}
+
+test "which states are occupied, and the badges that they have" {
+    assert mark_of(5, 0, .None, [], []).kind == .Free && mark_of(0, 3, .Some(9), [], []).kind == .Free && mark_of(0, 3, .Some(10), [], []).kind == .Occupied
+    let unknown = mark_of(0, 3, .None, [], [])
+    assert unknown.kind == .Refused && unknown.refused == .Some("occupation map cached target is absent")
+    // By their thresholds, and of equal ones the first.
+    let own = mark_of(5, 3, .None, ["high", "same", "low", "middle"], ["middle"])
+    assert own.kind == .Occupied && [badge.at for badge in own.badges_in(false)] == [1u32, 3u32, 2u32, 0u32] && [badge.at for badge in own.badges_in(true)] == [2u32]
+    // One that is not known takes the others of its kind along.
+    let odd = mark_of(5, 3, .None, ["low", "odd", "odd"], ["middle"])
+    assert odd.badges_in(false).is_empty() && odd.badges_in(true).len() == 1 && odd.unknown.len() == 1 && odd.unknown[0].count == 2 && !odd.unknown[0].is_compliance
+    let torn = OccupationMark { level: 5, ..OccupationMark.of(64) }
+    torn.take(made_marks(), 3, .None)
+    assert torn.kind == .Occupied && torn.badges.is_empty() && [one.is_compliance for one in torn.unknown] == [false, true]
+}
+
+test "the line of a resource, as the game writes it" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("MAP_RESOURCE_ICON_VAL", r"$VAL$/$MAX$"), ("MAP_ICON_NAME", r"$NAME$: $VAL$"), ("PRODUCTION_MATERIALS_OIL", "Oil")])?
+    let oil = map.base.sight.ResourceDefinition { index: 1, token: 9, name: "oil", icon_frame: .Some(3) }
+    assert resource_line(texts, oil, 800_000, 1_200_000)? == "\u{13}resources_strip|3 Oil: \u{11}R8/12\u{11}!\n"
+    assert resource_line(texts, oil, 1_250_000, 1_200_000)? == "\u{13}resources_strip|3 Oil: \u{11}G13/12\u{11}!\n" && resource_line(texts, oil, 1_200_000, 1_200_000)? == "\u{13}resources_strip|3 Oil: 12/12\u{11}!\n"
+    assert (try resource_line(texts, map.base.sight.ResourceDefinition { icon_frame: .None, ..oil.clone() }, 0, 0)) is .Err(refused) && refused.why.starts_with("resource oil's icon_frame")
+}
+
+test "the rows of a state in a table of all states" {
+    let rows = StateRows.new()
+    assert rows.of(4).is_empty()
+    rows.rows = [StateRow { state: 2, other: 7, row: 0 }, StateRow { state: 2, other: 9, row: 3 }, StateRow { state: 4, other: 1, row: 1 }]
+    rows.starts = [0, 0, 0, 2, 2, 3]
+    assert [own.row for own in rows.of(2)] == [0u32, 3u32] && rows.of(3).is_empty() && [own.row for own in rows.of(4)] == [1u32] && rows.of(0).is_empty() && rows.of(5).is_empty()
+    assert mixed(1, 2) != mixed(2, 1)
+}

@@ -7,10 +7,10 @@ pub bundle Files = { std.sys.SystemFs, sys.files.Native }
 pub bundle Reading = { std.sys.SystemFs, sys.files.Native, std.tasks.PoolTasks, codec.zstd.Library }
 
 /// Why something could not be read.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Failure { pub cause: Cause, pub why: str }
 
-@derive(Copy, Eq, Ord, Show)
+@derive(Copy, Eq, Ord, Show, content.kept.Keep)
 pub enum Cause {
     /// The file was read and what it says is wrong.
     Content

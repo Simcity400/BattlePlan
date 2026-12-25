@@ -60,7 +60,10 @@ The other steps:
     {"ended": NAME, "so": [...]}                      waits for its answer
     {"until": WORDS, "so": [...], "between": WORDS}   asks again until all is true, for 300 times and a minute at the most, "between" before each time but the first
     {"kept": NAME, "is": {TITLE: VALUE, ..}}          every value is what it was when the Rust program answered: asks/kept/NAME.json, which
-                                                      --freeze writes with --program rust. "digest": true keeps only a hash of each
+                                                      --freeze writes with --program rust, and with our own program once
+                                                      tools/blood/reference.py is deleted. "digest": true keeps only a hash of each, and
+                                                      "digest": "words" of every text a hash of its words and its numbers as they are: so is
+                                                      kept what the game says, because its words don't belong into the repository
     {"recorder": {COMMAND: RESULT}, "times": N}       stands in for the recorder: a pipe that answers N requests, takes one more without a
                                                       word and is gone. {"refused": ERROR} for a RESULT refuses. The pipe has the name in BATTLEPLAN_RECORDER_PIPE, which only our program
                                                       looks at: such a table says "ours": true and is left out against the Rust program
@@ -81,9 +84,10 @@ The other steps:
                                                       `exit` and `screen` of each, all without blanks, and `it.attached` whether one whose output
                                                       goes elsewhere belongs to that console all the same. Windows only
     {"sweep": [[X, Y], ...], "as": NAME, "so": [...]}
-                                                      points at each of these places of a session's window, waits, points there again, and keeps
-                                                      the card that shows: {"X,Y": TOOLTIP}. For whatever has a card and no name; its title shows
-                                                      whether it was met. $(grid(BOX, N)) are the middles of the squares of N points in a box
+                                                      points at each of these places of a session's window until two looks in a row show the same
+                                                      card, and keeps it: {"X,Y": TOOLTIP}. For whatever has a card and no name; its title shows
+                                                      whether it was met. A place without a card is not in it, so whoever asks that a card is gone
+                                                      asks for one that is still there beside it. $(grid(BOX, N)) are the middles of the squares of N points in a box
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -103,10 +107,10 @@ A step of "play" is one of the program's own (crates/app-runtime/src/script.rs),
     {"settled": NAME}  {"pictured": NAME}             the snapshot once nothing is left to do, or once the finished picture stands
     {"click" | "down" | "up" | "move": [X, Y]}        {"wheel": [X, Y, DY]}  {"fill": [FIELD, TEXT]} types a text over the field's own
 
-"recordings" names either a recording of blood/parity/inputs.toml or one of blood/e2e/made.json, which the Rust side writes with the
+"recordings" names either a recording of blood/e2e/inputs.toml or one of blood/e2e/made.json, which the Rust side writes with the
 tests' own functions. "documents" names a page document of made.json, NAME.json, and "folders" a folder of it, NAME/, such as a made-up
 game: each comes as a fresh copy too, under its name. `program` is the program that is asked. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
-"windows" or "linux" leaves the table out elsewhere. "stack" names a content stack of blood/parity/inputs.toml: its folders are `game` and
+"windows" or "linux" leaves the table out elsewhere. "stack" names a content stack of blood/e2e/inputs.toml: its folders are `game` and
 `user`, and nothing is written there. "given": {NAME: VARIABLE} takes a recording from the place an environment variable names, and leaves
 the table out when nobody has set it, as the Rust test does.
 """
@@ -131,6 +135,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 
+import inputs
 import shapes
 import shown
 import started
@@ -140,8 +145,9 @@ MADE = SCRIPTS / "made.json"
 DEFAULTS = SCRIPTS / "defaults.json"
 LIST = SCRIPTS / "tests.txt"
 ALONE = "# asked by no Rust test"
-STATES = WAITS, RUST, OURS, BOTH = ("waits for ours", "passes Rust", "passes ours", "passes both")
+STATES = WAITS_MADE, WAITS, RUST, OURS, BOTH = ("waits for made", "waits for ours", "passes Rust", "passes ours", "passes both")
 TRIES = 300
+MAX_TIMEOUT = 3600
 IDLE_THREADS = 5
 FULL = 3
 FREE_MEMORY = 6 << 30
@@ -150,8 +156,11 @@ TURN = 180
 WORK = 60
 ANSWERS_WITHIN = 60
 MINUTES = 15
+STOPS_WITHIN = 30
+LOOKS_APART = 0.5
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
+NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
 SPREAD = re.compile(r"\$\*\((.+)\)")
 GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid", "notes"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
@@ -247,6 +256,18 @@ def grid(box, every):
     return [[x, y] for y in middles(box[1], box[3]) for x in middles(box[0], box[2])]
 
 
+def without_words(value):
+    """A value whose texts are a digest of their words with the numbers beside it, for what stands in the game's own words: these
+    don't belong into the repository, and a wrong number is still seen as one."""
+    if isinstance(value, dict):
+        return {name: without_words(part) for name, part in value.items()}
+    if isinstance(value, list):
+        return [without_words(part) for part in value]
+    if not isinstance(value, str) or not any(letter.isalpha() for letter in value):
+        return value
+    return " ".join([hashlib.sha256(NUMBER.sub("#", value).encode()).hexdigest()[:12], *NUMBER.findall(value)])
+
+
 def size_of(path):
     head = Path(path).read_bytes()[:24]
     if head[:8] != b"\x89PNG\r\n\x1a\n":
@@ -254,6 +275,7 @@ def size_of(path):
     return list(struct.unpack(">II", head[16:24]))
 
 
+DIGESTS = {None: lambda value: value, True: lambda value: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest(), "words": without_words}
 FUNCTIONS = {**shown.FUNCTIONS, "one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of, "grid": grid, "committed": committed,
              "exists": lambda path: Path(path).exists(), "text": lambda path: Path(path).read_text(encoding="utf-8"),
              "raw": lambda path: Path(path).read_bytes(), "modified": lambda path: Path(path).stat().st_mtime_ns, "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
@@ -519,6 +541,8 @@ def faults(script, schema):
         kind = next((name for name in ACTIONS if name in asked), None)
         if kind is None or asked.keys() - ACTIONS[kind] - {kind}:
             return found.append(f"{at}: {sorted(asked)} is no step")
+        if kind == "kept" and asked.get("digest") not in DIGESTS:
+            found.append(f"{at}: nothing is kept as {asked['digest']!r}")
         lines = asked["check"] if kind == "check" else asked.get("so", [])
         if kind != "check" and "so" in asked:
             answers(asked, kind, asked["each"] if kind == "each" else [asked[kind]] if kind == "until" else [])
@@ -628,9 +652,7 @@ class Table:
             self.names[name] = str(folder / f"{name}.battleplan")
             shutil.copyfile(os.environ[variable], self.names[name])
         if script.get("stack"):
-            import reference
-
-            self.names.update({part: str(place) for part, place in reference.stack(script["stack"]).items()})
+            self.names.update({part: str(place) for part, place in inputs.stack(script["stack"]).items()})
         self.schema = schema or self.call(["schema"])[1]["result"]
         self.exits = {said.split(":")[0]: int(code) for code, said in self.schema["exitCodes"].items()}
 
@@ -657,8 +679,32 @@ class Table:
         session = self.script.get("session")
         for at, word in enumerate(filled[:-1]):
             if word == "--timeout" and filled[at + 1].isdigit():
-                filled[at + 1] = str(int(filled[at + 1]) * self.patience)
+                seconds = int(filled[at + 1])
+                filled[at + 1] = str(seconds if seconds > MAX_TIMEOUT else min(MAX_TIMEOUT, seconds * self.patience))
         return [*filled, "--session", session] if session and filled[0] == "app" and "--session" not in filled else filled
+
+    def stop_sessions(self):
+        """Stops the sessions that the table left behind; their folders go with them. Raises Wrong for one that stays, and for folders
+        that are not this run's own: `session stop --all` would end somebody else's sessions there."""
+        agent = Path(self.environment.get("BATTLEPLAN_AGENT_DIR", self.folder / "agent"))
+        left = lambda: sorted(path.name for path in (agent / "sessions").glob("*") if path.is_dir())
+        if not left():
+            return
+        if not agent.resolve().is_relative_to(self.folder.resolve()):
+            raise Wrong(f"the sessions in {agent} are not this run's own: {', '.join(left())}")
+        said = [self.stopped("--all"), *(self.stopped(session) for session in left())]
+        if left():
+            raise Wrong(f"the sessions {', '.join(left())} don't stop: {'; '.join(filter(None, said))}")
+
+    def stopped(self, session):
+        """Why `session stop` didn't do it, or None."""
+        words = ["session", "stop", session]
+        try:
+            done = self.programs.run(self.command(words), STOPS_WITHIN * self.patience, env=self.shim(), cwd=self.folder)
+        except (OSError, subprocess.SubprocessError) as trouble:
+            return str(trouble)
+        status, reply, said, wrong = self.answer(words, done.returncode, done.stdout, done.stderr)
+        return None if status == 0 and isinstance(reply, dict) and reply.ok is True else (said + wrong)[-500:]
 
     def command(self, words):
         return [str(self.program), *words]
@@ -865,12 +911,13 @@ class Table:
         until, tried = time.monotonic() + self.within, 0
         while True:
             if tried and "between" in step:
-                self.call(self.words(step["between"]))
+                between = self.words(step["between"])
+                self.expect([], between, self.call(between))
             words, tried = self.words(step["until"]), tried + 1
             try:
                 return self.expect(step["so"], words, self.call(words))
             except Wrong:
-                if tried >= TRIES and time.monotonic() > until:
+                if tried >= TRIES or time.monotonic() > until:
                     raise
 
     def do_crash(self, step):
@@ -893,17 +940,18 @@ class Table:
         text = json.dumps(self.filled(step["is"]), ensure_ascii=False, sort_keys=True)
         for form in {str(self.folder), self.folder.as_posix(), json.dumps(str(self.folder))[1:-1]}:
             text = text.replace(form, "<run>")
-        now = {title: hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest() if step.get("digest") else value for title, value in json.loads(text).items()}
+        said = json.loads(text)
+        now = {title: DIGESTS[step.get("digest")](value) for title, value in said.items()}
         if self.freezing:
             path.parent.mkdir(exist_ok=True)
-            path.write_text(json.dumps(now, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            path.write_text("{\n" + ",\n".join(f" {json.dumps(title, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}" for title, value in now.items()) + "\n}\n", encoding="utf-8", newline="\n")
             return
         if not path.is_file():
-            raise Wrong(f"{path} is missing: --freeze --program rust writes it")
+            raise Wrong(f"{path} is missing: --freeze --program {inputs.keeper()} writes it")
         was = json.loads(path.read_text(encoding="utf-8"))
         if other := [title for title in sorted({*was, *now}) if was.get(title) != now.get(title)]:
             title = other[0]
-            raise Wrong(f"{len(other)} of {len(now)} are not what they were, first {title}:\n    was {json.dumps(was.get(title), ensure_ascii=False)[:1500]}\n    is  {json.dumps(now.get(title), ensure_ascii=False)[:1500]}")
+            raise Wrong(f"{len(other)} of {len(now)} are not what they were, first {title}:\n    was {json.dumps(was.get(title), ensure_ascii=False)[:1500]}\n    is  {json.dumps(now.get(title), ensure_ascii=False)[:1500]}" + (f"\n    it says {json.dumps(said.get(title), ensure_ascii=False)[:1500]}" if step.get("digest") else ""))
 
     def do_recorder(self, step):
         import standin
@@ -941,6 +989,19 @@ class Table:
         commands = [[str(self.program), *map(str, self.filled(words))] for words in step["console"]]
         self.true(step["so"], "console", it=fields(standin.in_a_console(commands, self.environment, self.folder)))
 
+    def card_at(self, ask, place):
+        """The card at a place, or None, once two looks in a row with some time of the wall between them say the same: a card arrives
+        some frames after the pointer, on a full computer later than that, and until then there is none or the one of the place before."""
+        ask("app_hover", target=place)
+        until, seen = time.monotonic() + self.within, [None, None]
+        while len(seen) < 4 or seen[-1] != seen[-2]:
+            if time.monotonic() > until:
+                raise Wrong(f"sweep: the card at {place} does not come to rest: {json.dumps(seen[-2:], ensure_ascii=False)[:1000]}")
+            ask("app_wait", seconds=1)
+            time.sleep(LOOKS_APART)
+            seen.append(ask("app_hover", target=place).tooltip)
+        return seen[-1]
+
     def do_sweep(self, step):
         """The places are asked through one server that stays, because each of them takes three commands."""
         found, number = Fields(), 0
@@ -959,9 +1020,7 @@ class Table:
 
         try:
             for x, y in self.filled(step["sweep"]):
-                ask("app_hover", target=f"at:{x},{y}")
-                ask("app_wait", seconds=1)
-                if (card := ask("app_hover", target=f"at:{x},{y}").tooltip) is not None:
+                if (card := self.card_at(ask, f"at:{x},{y}")) is not None:
                     found[f"{x:g},{y:g}"] = card
             server.close()
         finally:
@@ -1083,10 +1142,16 @@ class Table:
                 watcher.join()
 
     def end(self):
-        """Ends every program that the table started, and what those started: all of them lie in one job."""
-        for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
-            release()
-        self.programs.__exit__()
+        """Releases what the table holds, stops its sessions and ends every program it started: all of them lie in one job. Each of
+        these is done whatever became of the others, and Wrong says what failed."""
+        wrong = []
+        for let_go in [*self.holds.values(), self.stop_sessions, *([self.recorder.close] if self.recorder else []), self.programs.__exit__]:
+            try:
+                let_go()
+            except Exception as trouble:
+                wrong.append(f"{type(trouble).__name__}: {trouble}")
+        if wrong:
+            raise Wrong(f"it doesn't end well: {'; '.join(wrong)}")
 
 
 def tables(names):
@@ -1099,16 +1164,20 @@ def tables(names):
 
 
 def recording(name, ending=".battleplan"):
-    import reference
-
-    if ending == ".battleplan" and name in reference.named()["recording"]:
-        return reference.recording(name)
+    if ending == ".battleplan" and name in inputs.named()["recording"]:
+        return inputs.recording(name)
     if name not in json.loads(MADE.read_text(encoding="utf-8")):
-        raise reference.Refused(f"neither blood/parity/inputs.toml nor blood/e2e/made.json names {name}")
-    path = reference.home() / "inputs" / "made" / f"{name}{ending}"
+        raise inputs.Refused(f"neither blood/e2e/inputs.toml nor blood/e2e/made.json names {name}")
+    path = inputs.home() / "inputs" / "made" / f"{name}{ending}"
     if not path.exists():
-        raise reference.Refused(f"{path} is missing: blood/e2e/made.json says which function of the Rust tests writes it")
+        raise inputs.Refused(f"{path} is missing: blood/e2e/made.json says which function of the Rust tests writes it")
     return path
+
+
+def rusts():
+    if (rust := inputs.rust()) is None:
+        raise inputs.Refused("the Rust programs are gone with tools/blood/reference.py")
+    return rust.program("battleplan", "app")
 
 
 def noted(text, name, program):
@@ -1195,9 +1264,26 @@ def write_defaults(program, environment):
     print(f"{DEFAULTS}: {len(found)} views in {len(categories)} categories")
 
 
+def private_environment(folder, program):
+    """Run-owned folders and environment so shader caches and standalone commands never touch the user's machine."""
+    base = inputs.private(folder / "private")
+    stub_game, stub_user = folder / "private" / "game", folder / "private" / "user"
+    stub_game.mkdir(parents=True, exist_ok=True)
+    stub_user.mkdir(parents=True, exist_ok=True)
+    for exe in ("hoi4.exe", "hoi4"):
+        (stub_game / exe).touch()
+    content_dir = folder / "private" / "roaming" / APP
+    content_dir.mkdir(parents=True, exist_ok=True)
+    content_file = content_dir / "content.json"
+    if not content_file.exists():
+        content_file.write_text(json.dumps({"game_dir": str(stub_game), "user_dir": str(stub_user)}), encoding="utf-8")
+    return {**base, "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
+            "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent),
+            "BATTLEPLAN_TEST_SHADER_CACHE": str(folder / "battleplan-test-shaders")}
+
+
 def main(argv):
     import blood
-    import reference
 
     parser = argparse.ArgumentParser(prog="python tools/blood.py asks", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="NAME[/CASE]")
@@ -1209,19 +1295,18 @@ def main(argv):
     parser.add_argument("--work", type=int, metavar="SECONDS", help=f"end a table when its programs have worked for so long themselves: {WORK} unless said, 0 for no limit, and none with --freeze")
     parser.add_argument("--keep", action="store_true", help="leave the folder of a table that fails, with every value it held in names.json, and say where it is")
     asked = parser.parse_args(argv)
-    if (asked.defaults or asked.freeze) and asked.program != "rust":
-        raise reference.Refused("What the tables start from and compare with comes from the Rust program: --program rust")
+    if (asked.defaults or asked.freeze) and asked.program != inputs.keeper():
+        raise inputs.Refused(f"What the tables start from and compare with comes from --program {inputs.keeper()}")
     chosen_tables = tables(asked.names)
     if asked.list:
         for name, path in chosen_tables.items():
             script = json.loads(path.read_text(encoding="utf-8"))
             print(f"{name}: {script['about']}", *(f"    {test}" for test in script["from"]), sep="\n")
         return 0
-    program = {"rust": lambda: reference.program("battleplan", "app"), "blood": lambda: blood.TREE / "build" / "release" / f"battleplan{reference.EXE}"}.get(asked.program, lambda: Path(asked.program).resolve())()
+    program = {"rust": rusts, "blood": lambda: blood.TREE / "build" / "release" / f"battleplan{inputs.EXE}"}.get(asked.program, lambda: Path(asked.program).resolve())()
     if not program.is_file():
-        raise reference.Refused(f"{program} is missing")
-    around = lambda folder: {**reference.private(folder / "private"), "BATTLEPLAN_AGENT_DIR": str(folder / "agent"),
-                             "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent), "BATTLEPLAN_TEST_SHADER_CACHE": str(Path(tempfile.gettempdir()) / "battleplan-test-shaders")}
+        raise inputs.Refused(f"{program} is missing")
+    around = lambda folder: private_environment(folder, program)
     if asked.defaults:
         write_defaults(program, around)
         return 0
@@ -1243,13 +1328,16 @@ def main(argv):
                     table.run(scripts[name]["steps"])
             except Cut as limit:
                 trouble = limit
-            except (Wrong, reference.Refused) as wrong:
+            except (Wrong, inputs.Refused) as wrong:
                 trouble = f"step {wrong}"
             except Exception as wrong:
                 trouble = f"{type(wrong).__name__}: {wrong}"
             finally:
                 if table:
-                    table.end()
+                    try:
+                        table.end()
+                    except Wrong as left:
+                        trouble = f"{trouble}\n    and {left}" if trouble else left
                     if trouble and asked.keep:
                         given = {part: held for part, held in table.names.items() if part not in FUNCTIONS and part != "__builtins__"}
                         (folder / "names.json").write_text(json.dumps(given, indent=1, ensure_ascii=False, default=str), encoding="utf-8")

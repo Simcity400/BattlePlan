@@ -38,6 +38,12 @@ pub struct LayerOut {
     pub trains: Vec<map.layers.infrastructure.Trains>
     pub names: Vec<map.names.Names>
     pub labels: Vec<map.names.Labels>
+    pub countries: Vec<map.layers.counters.Countries>
+    pub pins: Vec<map.layers.counters.Pins>
+    pub geography: Vec<map.layers.counters.Geography>
+    pub naval_forces: Vec<map.counters.naval.SeaForces>
+    pub installations: Vec<map.counters.naval.Installations>
+    pub naval_missions: Vec<map.layers.counters.NavalMissions>
 }
 
 fn LayerOut.nothing() -> LayerOut {
@@ -76,6 +82,12 @@ fn LayerOut.nothing() -> LayerOut {
         trains: []
         names: []
         labels: []
+        countries: []
+        pins: []
+        geography: []
+        naval_forces: []
+        installations: []
+        naval_missions: []
     }
 }
 
@@ -117,6 +129,12 @@ fn LayerOut.of(layer: Layer) -> LayerOut {
         .Trains => out.trains.push(map.layers.infrastructure.Trains.nothing())
         .Names => out.names.push(map.names.Names.nothing())
         .Labels => out.labels.push(map.names.Labels.nothing())
+        .Countries => out.countries.push(map.layers.counters.Countries.nothing())
+        .Pins => out.pins.push(map.layers.counters.Pins.nothing())
+        .Geography => out.geography.push(map.layers.counters.Geography.nothing())
+        .NavalForces => out.naval_forces.push(map.counters.naval.SeaForces.nothing())
+        .Installations => out.installations.push(map.counters.naval.Installations.nothing())
+        .NavalMissions => out.naval_missions.push(map.layers.counters.NavalMissions.nothing())
     }
     out
 }
@@ -159,5 +177,11 @@ fn build_layer(given: LayerGiven, layer: Layer, mut out: LayerOut) needs { Build
         .Trains => map.layers.infrastructure.Trains.build(mut out.trains[0], given)?
         .Names => map.names.Names.build(mut out.names[0], given)?
         .Labels => map.names.Labels.build(mut out.labels[0], given)?
+        .Countries => map.layers.counters.Countries.build(mut out.countries[0], given)?
+        .Pins => map.layers.counters.Pins.build(mut out.pins[0], given)?
+        .Geography => map.layers.counters.Geography.build(mut out.geography[0], given)?
+        .NavalForces => map.counters.naval.SeaForces.build(mut out.naval_forces[0], given)?
+        .Installations => map.counters.naval.Installations.build(mut out.installations[0], given)?
+        .NavalMissions => map.layers.counters.NavalMissions.build(mut out.naval_missions[0], given)?
     }
 }

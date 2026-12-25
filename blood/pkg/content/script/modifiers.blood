@@ -1,7 +1,7 @@
 /// Lists of modifiers in ideas, traits, laws and the like.
 namespace content.script.modifiers
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Modifier {
     pub key: str
     /// The key in small letters.
@@ -9,7 +9,7 @@ pub struct Modifier {
     pub text: str
     pub value: i64
 }
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Modifiers {
     pub values: Vec<Modifier>
     /// Names of the values that the player does not see.
@@ -20,7 +20,7 @@ pub struct Modifiers {
     pub children: Vec<Modifiers>
     pub unheld: content.parser.Unheld
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct EquipmentBonus { pub equipment: str, pub instant: bool, pub values: Vec<Modifier> }
 @derive(Copy, Eq, Hash)
 pub enum Node { Modifier, Hidden, Targeted, EquipmentBonuses, EquipmentBonus, ResearchBonus }
@@ -33,7 +33,7 @@ pub struct Identifiers {
 }
 @derive(Eq)
 pub struct Refusal { pub file: str, pub modifier: str, pub key: str, pub reason: str }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TargetedModifier {
     pub tag: Option<str>
     pub operand: Option<Vec<u8>>

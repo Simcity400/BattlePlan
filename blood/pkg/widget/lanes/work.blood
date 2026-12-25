@@ -70,7 +70,8 @@ priv fn lane_stamp(lane: Lane) -> draw.marks.Stamp {
 /// What a lane says at this hour. `is_dark`: the recording does not hold it.
 priv fn said_stamp(own: Lanes, lane: Lane, is_dark: bool) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    d.u8(if is_dark { 1 } else if lane.is_section { 2 } else { 3 })
+    // In the order in which `read_lane` asks.
+    d.u8(if lane.is_section { 2 } else if is_dark { 1 } else { 3 })
     if run_at(own, lane, own.hour) is .Some(i) { feed_tile(lane.runs[i].tile, mut d) }
     d.stamp()
 }

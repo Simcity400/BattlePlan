@@ -104,22 +104,27 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .Weather => if options.graphics.weather { [Step.Weather] } else { [] }
         .Strikes => [Step.Table]
         .MapText => [Step.Sprites, Step.Letters]
-        .Convoys | .Orders | .Radar => [Step.Arrows]
+        .Convoys | .Radar => [Step.Arrows]
+        .Orders => [Step.Arrows, Step.UnitRules]
         .Ships | .Units => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
         .Aircraft => [Step.Aircraft]
-        .Scripts => [Step.Raids]
+        // Without the figures an arrow has nothing flying along it. That is seen near the ground, where units ask for them; from afar they may come later.
+        .Scripts => if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules] } else { [] }
         .IntelIcons => [Step.Raids, Step.Sprites]
         .Buildings => [Step.Buildings, Step.Sprawl]
         .ResourceIcons | .OccupationMarks | .Labels => [Step.GroundIcons, Step.Sprites]
         .Counters | .GunCounters | .LandMarkers => [Step.Counters, Step.LandCounters, Step.Sprites]
-        .NavalMarkers | .BaseCounters | .AirMissionCounters => [Step.Counters, Step.NavalCounters, Step.Sprites]
+        .NavalMarkers | .BaseCounters | .AirMissionCounters | .NavalForces | .Installations => [Step.Counters, Step.NavalCounters, Step.Sprites]
+        .NavalMissions => [Step.Counters, Step.NavalCounters, Step.Sprites, Step.UnitRules]
+        .Countries => [Step.Sprites]
+        .Pins => [Step.Counters, Step.Sprites]
         .Rails => [Step.Rails]
         .Trains => [Step.Rails, Step.Trains]
-        .Names => [Step.Letters]
+        .Names => [Step.Letters, Step.Sprites]
         .Sounds => [Step.Sounds]
         .Vision => [Step.UnitRules]
         // They work for others, or lay colours over the ground.
-        .Viewer | .Political | .ModeFills | .Intel | .Snow | .Naval | .Engagements | .Relations => []
+        .Viewer | .Political | .ModeFills | .Intel | .Snow | .Naval | .Engagements | .Relations | .Geography => []
     }
 }
 

@@ -1,0 +1,1144 @@
+From e0148021aeb73fe21cf0495e71c490c161daa1b5 Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 17:29:24 -0800
+Subject: [PATCH 06/33] fix(check): bind only the named service in provide { S
+ = L }
+
+Upstream commit e0148021aeb73fe21cf0495e71c490c161daa1b5 (#460, issue #281), as is.
+
+(cherry picked from commit e0148021aeb73fe21cf0495e71c490c161daa1b5)
+---
+ compiler/check/assert_tests.blood             |  6 +-
+ compiler/check/cap_sandbox_tests.blood        |  2 +-
+ compiler/check/cfg_passes/closing.blood       |  6 +-
+ compiler/check/check.blood                    |  2 +-
+ compiler/check/dot_defer_request_tests.blood  |  2 +-
+ compiler/check/expr/aggregate.blood           | 20 ++---
+ compiler/check/list_tests.blood               |  2 +-
+ compiler/check/obligations_tests.blood        |  4 +-
+ compiler/check/prop_tests.blood               |  3 +
+ compiler/check/provide.blood                  | 28 +++---
+ compiler/check/provide/assert.blood           | 14 +--
+ compiler/check/provide/bind.blood             |  4 +-
+ compiler/check/provide/plan.blood             | 65 +++++++-------
+ compiler/check/provide/policy.blood           | 17 +++-
+ compiler/check/provide/reach.blood            | 23 ++---
+ compiler/check/provide_pin_tests.blood        | 86 +++++++++++++++++--
+ compiler/check/provide_tests.blood            |  4 +-
+ compiler/check/service.blood                  | 82 ++++++++++--------
+ compiler/check/service_tests.blood            |  4 +-
+ compiler/check/stage/prop.blood               |  2 -
+ compiler/check/types/obligations/finish.blood | 15 ++--
+ compiler/check/types/traits/evidence.blood    |  2 +-
+ compiler/ir/facts.blood                       |  9 +-
+ compiler/query/stage/body.blood               |  4 +-
+ compiler/query/stage/body/provides.blood      |  4 +-
+ compiler/query/stage/host_reach_tests.blood   | 23 +++++
+ 26 files changed, 272 insertions(+), 161 deletions(-)
+
+diff --git a/compiler/check/assert_tests.blood b/compiler/check/assert_tests.blood
+index 41b5b3be..e15b14f3 100644
+--- a/compiler/check/assert_tests.blood
++++ b/compiler/check/assert_tests.blood
+@@ -217,7 +217,7 @@ test "checker assert enforces reach_attained on innermost provider" {
+     let sentinel = blood.Diag { code: blood.Code.ServiceWiring, site: blood.Site.Whole, args: [blood.DiagArg.Word { text: "blocked_asserts_layer" }] }
+     let fn_env = assert_fx_function(assert_fx_with_layers(2), [])
+     let req = assert_fx_request()
+-    req.provided = [outer.clone(), inner.clone()]
++    req.provided = [Provided { path: outer.clone() }, Provided { path: inner.clone() }]
+ 
+     // Innermost provider blocked: refused with the ReachBlock's diagnostic.
+     let s_inner = fx_state(fn_env)
+@@ -230,7 +230,7 @@ test "checker assert enforces reach_attained on innermost provider" {
+     // Blocked provider inside a Test body does not fall back to implicit test wiring.
+     let test_env = assert_fx_with_layers(1)
+     let req_one = assert_fx_request()
+-    req_one.provided = [outer.clone()]
++    req_one.provided = [Provided { path: outer.clone() }]
+     let s_test = fx_state(test_env)
+     s_test.elab.reach_blocks.push(ReachBlock { depth: 1, index: 0, layer: outer.clone(), diags: [sentinel.clone()] })
+     s_test.elab.blocked.push(0u32)
+@@ -256,7 +256,7 @@ test "checker assert enforces service_forwardable in parallel and scoped closure
+     let needs_env = assert_fx_function(test_env, [blood.SlotPath { slots: [0] }])
+     let prov_env = assert_fx_function(assert_fx_with_layers(1), [])
+     let prov_req = assert_fx_request()
+-    prov_req.provided = [blood.SlotPath { slots: [1] }]
++    prov_req.provided = [Provided { path: blood.SlotPath { slots: [1] } }]
+ 
+     // Non-shareable Asserts in BodyAmbient.Parallel is rejected across Test, needs, and provide.
+     let s_par_test = assert_fx_state_ambient(test_env, BodyAmbient.Parallel)
+diff --git a/compiler/check/cap_sandbox_tests.blood b/compiler/check/cap_sandbox_tests.blood
+index 9ebd3dc1..3f44b68e 100644
+--- a/compiler/check/cap_sandbox_tests.blood
++++ b/compiler/check/cap_sandbox_tests.blood
+@@ -134,7 +134,7 @@ test "cap sandbox Law S1: pure needs {} fn cannot provide SystemFs, can provide
+         let env_nested = cs_layer_env(cs_fn_sig([]), sys_fs.clone(), mem_clock.clone(), Option.None, [])
+         env_nested.path = "apps/evil/src/evil.blood"
+         let s_nested = fx_state(env_nested)
+-        provide_items(env_nested, mut s_nested, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [blood.SlotPath { slots: [1] }] }, [cs_provide_wiring()], fx_e(2))?
++        provide_items(env_nested, mut s_nested, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [Provided { path: blood.SlotPath { slots: [1] } }] }, [cs_provide_wiring()], fx_e(2))?
+         false
+     } catch { blood.Rejected { diags } => diags.len() == 1 && diags[0].code is blood.Code.ServiceWiring, _ => ? }
+     assert fake_outer_refused
+diff --git a/compiler/check/cfg_passes/closing.blood b/compiler/check/cfg_passes/closing.blood
+index c1307ab2..89707aa1 100644
+--- a/compiler/check/cfg_passes/closing.blood
++++ b/compiler/check/cfg_passes/closing.blood
+@@ -210,7 +210,7 @@ priv fn collect_closing_provides(env: Env, provides: Vec<blood.ProvideCheck>, mu
+             if !pl.path.forwarded { closing_use(env, pl.path, mut used, mut used_set)? }
+         }
+         for op in pc.outer {
+-            if !op.forwarded { closing_use(env, op, mut used, mut used_set)? }
++            if !op.path.forwarded { closing_use(env, op.path, mut used, mut used_set)? }
+         }
+     }
+ }
+@@ -224,9 +224,9 @@ priv fn rewrite_closing_provides_in(base: u64, remap: Vec<u32>, mut provides: Ve
+             }
+         }
+         for j in 0..provides[i].outer.len() {
+-            let p = provides[i].outer[j]
++            let p = provides[i].outer[j].path
+             if compact_path_needs(base, p) {
+-                provides[i].outer[j] = compact_path(base, remap, p)?
++                provides[i].outer[j].path = compact_path(base, remap, p)?
+             }
+         }
+     }
+diff --git a/compiler/check/check.blood b/compiler/check/check.blood
+index 0ad0e102..ba808a0b 100644
+--- a/compiler/check/check.blood
++++ b/compiler/check/check.blood
+@@ -198,7 +198,7 @@ pub struct PlaceKey { root: PlaceRoot, field: str }
+ 
+ pub struct Narrow { key: PlaceKey, local: u32 }
+ 
+-pub struct Request { expr: std.meta.Expr, scope: Vec<Binding>, narrow: Vec<Narrow> = [], ctx: Context, provided: Vec<blood.SlotPath> = [], in_region: bool = false, in_plain_fn: bool = false, cap_clamp: Option<u32> = Option.None, lazy_unconfirmed: Vec<u32> = [] }
++pub struct Request { expr: std.meta.Expr, scope: Vec<Binding>, narrow: Vec<Narrow> = [], ctx: Context, provided: Vec<Provided> = [], in_region: bool = false, in_plain_fn: bool = false, cap_clamp: Option<u32> = Option.None, lazy_unconfirmed: Vec<u32> = [] }
+ 
+ pub struct Target {
+     callee: blood.Callee
+diff --git a/compiler/check/dot_defer_request_tests.blood b/compiler/check/dot_defer_request_tests.blood
+index 369c6b27..0480c0f1 100644
+--- a/compiler/check/dot_defer_request_tests.blood
++++ b/compiler/check/dot_defer_request_tests.blood
+@@ -9,7 +9,7 @@ test "a deferred dot keeps its caller's region grant, value use and failure mode
+         expr: fx_e(2),
+         scope: [Binding { name: "k", local: 0 }],
+         ctx: Context { mode: FailureMode.Propagate, value: ValueUse.Discard },
+-        provided: [blood.SlotPath { slots: [0] }],
++        provided: [Provided { path: blood.SlotPath { slots: [0] } }],
+         in_region: true
+     }
+     let node = elab_defer_dot(env, mut s, req, PendingDotKind.Leading, blood.Ordinal.of(0), "name", [], [])?
+diff --git a/compiler/check/expr/aggregate.blood b/compiler/check/expr/aggregate.blood
+index bd799a06..98a2f107 100644
+--- a/compiler/check/expr/aggregate.blood
++++ b/compiler/check/expr/aggregate.blood
+@@ -266,19 +266,19 @@ pub fn agg_union_access(env: Env, s: State, r: Request, slot: blood.SlotPath, si
+         union_field_exact(env.sigs, std.u32.MAX, sig.types, ty)
+     }
+     if exact { return }
+-    if agg_has_unsafe(env, s, r, r.provided, at)? { return }
+-    if !r.in_plain_fn && env.own.node is blood.SigNode.Fn { needs, .. } && agg_has_unsafe(env, s, r, needs, at)? { return }
++    for entry in r.provided {
++        if agg_has_unsafe(env, s, r, entry.path, at)? { return }
++    }
++    if !r.in_plain_fn && env.own.node is blood.SigNode.Fn { needs, .. } {
++        for q in needs { if agg_has_unsafe(env, s, r, q, at)? { return } }
++    }
+     fail agg_name_error(at, blood.Code.UnsupportedType, "`${name}` is a @repr(C, union) member whose type has bit patterns that are no value of it, and its bytes are whatever member C last wrote: declare `needs { std.Unsafe }`, or read a fixed-width number member")
+ }
+ 
+-priv fn agg_has_unsafe(env: Env, s: State, r: Request, row: Vec<blood.SlotPath>, at: blood.Site) -> bool fails { blood.Rejected, blood.Unsupported } {
+-    for q in row {
+-        if provide_is_std_unsafe(env, q, at)? {
+-            reach_require(env, s, wiring_of(r, ImplNeed.All), q, at)?
+-            return true
+-        }
+-    }
+-    false
++priv fn agg_has_unsafe(env: Env, s: State, r: Request, path: blood.SlotPath, at: blood.Site) -> bool fails { blood.Rejected, blood.Unsupported } {
++    if !provide_is_std_unsafe(env, path, at)? { return false }
++    provide_require(env, s, r, path, at)?
++    true
+ }
+ 
+ /// A `priv` field of a type bound into std or the compiler is read only from those trees
+diff --git a/compiler/check/list_tests.blood b/compiler/check/list_tests.blood
+index 34a086d7..161907c2 100644
+--- a/compiler/check/list_tests.blood
++++ b/compiler/check/list_tests.blood
+@@ -360,7 +360,7 @@ test "checker brackets empty list checks return type, wires call_needs, and reje
+         expr: fx_e(0),
+         scope: [Binding { name: layer_state_key(0, 0), local: state_local, binder: blood.Binder.View }],
+         ctx: ordinary(Option.Some(nset), blood.Site.Whole),
+-        provided: [blood.SlotPath { slots: [3] }],
++        provided: [Provided { path: blood.SlotPath { slots: [3] } }],
+     }
+     let Option.Some(made_n) = list_collection_call(env_n, mut sn, req_n, nset, 0)? else { fail emit_malformed() }
+     let temp_n = v_value(env_n, mut sn, made_n)? ?? fail emit_malformed()
+diff --git a/compiler/check/obligations_tests.blood b/compiler/check/obligations_tests.blood
+index a037d42f..36165bcc 100644
+--- a/compiler/check/obligations_tests.blood
++++ b/compiler/check/obligations_tests.blood
+@@ -936,7 +936,7 @@ test "deferred empty collection preserves scope for stateful layer constructor n
+         expr: fx_e(0),
+         scope: [Binding { name: layer_state_key(0, 0), local: state_local, binder: blood.Binder.View }],
+         ctx: ordinary(Option.None, blood.Site.Whole),
+-        provided: [blood.SlotPath { slots: [3] }],
++        provided: [Provided { path: blood.SlotPath { slots: [3] } }],
+     }
+     let (node, dst, scope_len) = ob_defer_and_bind_empty(env, mut s, req, Option.Some(set_t))?
+     elab_finalize(env, mut s)?
+@@ -963,7 +963,7 @@ test "deferred empty collection preserves scope for stateful layer constructor n
+         expr: fx_e(0),
+         scope: [Binding { name: layer_state_key(0, 0), local: 0, binder: blood.Binder.View }],
+         ctx: ordinary(Option.None, blood.Site.Whole),
+-        provided: [blood.SlotPath { slots: [0] }],
++        provided: [Provided { path: blood.SlotPath { slots: [0] } }],
+     }
+     let (_, _, cl_len) = ob_defer_and_bind_empty(env_closed, mut sc, req_closed, Option.None)?
+     assert cl_len == 0
+diff --git a/compiler/check/prop_tests.blood b/compiler/check/prop_tests.blood
+index 44e82b55..ba80744c 100644
+--- a/compiler/check/prop_tests.blood
++++ b/compiler/check/prop_tests.blood
+@@ -334,6 +334,9 @@ test "prop where: service calls and impure or non-bool guards are rejected" {
+ }
+ 
+ test "prop header provide cannot replace std.Gen but a nested provide may shadow it" {
++    let both = "${PT_FIXTURE}layer Both: MySvc, std.Gen { fn ping() -> u64 { 7 }\n fn take_tape() -> u64 { 0 } }\n"
++    assert pt_verdict("${both}prop \"hdr_pin\" provide { MySvc = Both } { let _ = MySvc.ping() }", "app.hdr_pin") == "ok"
++    assert pt_verdict("${both}prop \"hdr_pin_gen\" provide { std.Gen = Both } { () }", "app.hdr_pin_gen") == "service_wiring"
+     assert pt_verdict("${PT_FIXTURE}prop \"hdr_memory\" provide { std.Gen.Memory(mk_handle()) } { () }", "app.hdr_memory") == "service_wiring"
+     assert pt_verdict("${PT_FIXTURE}prop \"hdr_gen\" provide { OtherGen } { () }", "app.hdr_gen") == "service_wiring"
+     assert pt_verdict("${PT_FIXTURE}prop \"hdr_arena_gen\" provide { std.mem.Arena, OtherGen } { () }", "app.hdr_arena_gen") == "service_wiring"
+diff --git a/compiler/check/provide.blood b/compiler/check/provide.blood
+index 7f64cfd4..c7457d3e 100644
+--- a/compiler/check/provide.blood
++++ b/compiler/check/provide.blood
+@@ -39,10 +39,7 @@ pub fn reach_require(env: Env, s: State, w: Wiring, service: blood.SlotPath, at:
+     if w.in_region && (if service.slots.len() == 0 { provide_is_arena_sig(env.own) } else { provide_is_arena_sig(env.sigs.sig_view(row_of(env, service, at)?)) }) { return }
+     // A worker can use Tasks or a shareable extern. The latter needs no caller-frame evidence.
+     if !service_forwardable(env, s, service, at)? { fail reject(at, blood.Code.ServiceWiring, closure_service_wiring_args(env, s, service)) }
+-    let found: Option<u64> = for k in 0..w.provided.len() {
+-        let i = w.provided.len() - 1 - k
+-        if effect_contains(env, provided_services(env, w.provided[i], at)?, service, at)? { break Option.Some(i) }
+-    } else { Option.None }
++    let found = provider_index(env, w.provided, w.provided.len(), service, at)?
+     if found is Option.Some(i) {
+         reach_attained(env, s, w.provided, i, .None, at)?
+         return
+@@ -72,11 +69,11 @@ pub fn reach_require(env: Env, s: State, w: Wiring, service: blood.SlotPath, at:
+ /// held without attaining (`ReachBlock`). An eager use of one is refused where its `provide` is
+ /// checked (`provide_items`). `via` is the wired layer whose `needs` reached `provided[i]`, when
+ /// the use named another service; the refusal then names it.
+-pub fn reach_attained(env: Env, s: State, provided: Vec<blood.SlotPath>, i: u64, via: Option<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++pub fn reach_attained(env: Env, s: State, provided: Vec<Provided>, i: u64, via: Option<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     for id in s.elab.blocked {
+         let b = s.elab.reach_blocks[id.to_u64()]
+         if b.provide_check is Option.Some { continue }
+-        if b.index == i && provided.len() >= b.depth && same_path(env, provided[i], b.layer, at)? {
++        if b.index == i && provided.len() >= b.depth && same_path(env, provided[i].path, b.layer, at)? {
+             let .Some(q) = via else { fail blood.Rejected { diags: b.diags.clone() } }
+             let (via_layer, via_service) = provide_needed_by(env, b.layer, q, at)?
+             if via_layer == "" { fail blood.Rejected { diags: b.diags.clone() } }
+@@ -89,13 +86,13 @@ pub fn reach_attained(env: Env, s: State, provided: Vec<blood.SlotPath>, i: u64,
+ 
+ /// `reach_attained`, plus recording deferred lazy bundle layers watched for `Access`-time
+ /// `FactsSig.host_reach` enforcement into `s.provides`.
+-pub fn reach_attained_record(env: Env, mut s: State, provided: Vec<blood.SlotPath>, i: u64, via: Option<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++pub fn reach_attained_record(env: Env, mut s: State, provided: Vec<Provided>, i: u64, via: Option<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     reach_attained(env, s, provided, i, via, at)?
+     for id in s.elab.blocked {
+         let b = s.elab.reach_blocks[id.to_u64()]
+         let Option.Some(ci) = b.provide_check else { continue }
+         if ci.to_u64() >= s.provides.len() { continue }
+-        if b.index == i && provided.len() >= b.depth && same_path(env, provided[i], b.layer, at)? {
++        if b.index == i && provided.len() >= b.depth && same_path(env, provided[i].path, b.layer, at)? {
+             let dup = for existing in s.provides[ci.to_u64()].layers {
+                 if same_path(env, existing.path, b.layer, at)? { break true }
+             } else { false }
+@@ -180,15 +177,12 @@ priv fn provide_name_kind(env: Env, mut s: State, e: std.meta.Expr) -> (Vec<bloo
+     }
+ }
+ 
+-pub fn provide_unique(env: Env, mut services: Vec<blood.SlotPath>, ps: Vec<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+-    for p in ps {
+-        let mine = provided_services(env, p, at)?
+-        for q in services {
+-            let theirs = provided_services(env, q, at)?
+-            for m in mine {
+-                if effect_contains(env, theirs, m, at)? && !wraps_own(env, p, m, at)? && !wraps_own(env, q, m, at)? { fail reject(at, blood.Code.AmbiguousProvider, [blood.DiagArg.Def { slot: m.clone() }]) }
+-            }
++priv fn provide_unique(env: Env, services: Vec<Provided>, entry: Provided, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++    let mine = provided_entry_services(env, entry, at)?
++    for other in services {
++        let theirs = provided_entry_services(env, other, at)?
++        for m in mine {
++            if effect_contains(env, theirs, m, at)? && !wraps_own(env, entry.path, m, at)? && !wraps_own(env, other.path, m, at)? { fail reject(at, blood.Code.AmbiguousProvider, [blood.DiagArg.Def { slot: m.clone() }]) }
+         }
+-        services.push(p.clone())
+     }
+ }
+diff --git a/compiler/check/provide/assert.blood b/compiler/check/provide/assert.blood
+index d8dd3ac3..73fb8222 100644
+--- a/compiler/check/provide/assert.blood
++++ b/compiler/check/provide/assert.blood
+@@ -11,10 +11,7 @@ namespace blood.check;
+ /// when backed by an `Fn` body's own `needs` (no provider), `own_need_evidence` records the use
+ /// as `Evidence.Bound` so `unused_needs` sees the assertion reach it.
+ priv fn assert_wired(env: Env, mut s: State, r: Request, path: blood.SlotPath, at: blood.Site) -> bool fails { blood.Rejected, blood.Unsupported } {
+-    let found: Option<u64> = for k in 0..r.provided.len() {
+-        let i = r.provided.len() - 1 - k
+-        if effect_contains(env, provided_services(env, r.provided[i], at)?, path, at)? { break Option.Some(i) }
+-    } else { Option.None }
++    let found = provider_index(env, r.provided, r.provided.len(), path, at)?
+     let in_scope = (found is Option.Some) || (!r.in_plain_fn && match env.own.node {
+         blood.SigNode.Test => true
+         blood.SigNode.Fn { needs, .. } => effect_contains(env, needs, path, at)?
+@@ -37,9 +34,9 @@ priv fn assert_wired(env: Env, mut s: State, r: Request, path: blood.SlotPath, a
+ /// charging without adding unused `Evidence.Impl` entries to `Cfg.evidence`. Transitive Blood
+ /// `needs` falling through to an enclosing `Fn`'s own `needs` are recorded via
+ /// `own_need_evidence`.
+-priv fn assert_record_provider(env: Env, mut s: State, provided: Vec<blood.SlotPath>, i: u64, in_plain_fn: bool, mut memo: Vec<Option<blood.EvidenceId>>, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
++priv fn assert_record_provider(env: Env, mut s: State, provided: Vec<Provided>, i: u64, in_plain_fn: bool, mut memo: Vec<Option<blood.EvidenceId>>, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
+     if memo[i] is Option.Some(id) { return id }
+-    let layer = provided[i]
++    let layer = provided[i].path
+     let wanted = match nominal_sig_view(env, layer, at)?.node {
+         blood.SigNode.Layer { needs } => blood_needs(env, layer, needs, at)?
+         _ => []
+@@ -51,10 +48,7 @@ priv fn assert_record_provider(env: Env, mut s: State, provided: Vec<blood.SlotP
+             if !service_forwardable(env, s, q, at)? {
+                 fail reject(at, blood.Code.ServiceWiring, closure_service_wiring_args(env, s, q))
+             }
+-            let dep: Option<u64> = for k in 0..i {
+-                let j = i - 1 - k
+-                if effect_contains(env, provided_services(env, provided[j], at)?, q, at)? { break Option.Some(j) }
+-            } else { Option.None }
++            let dep = provider_index(env, provided, i, q, at)?
+             if dep is Option.Some(j) {
+                 reach_attained_record(env, mut s, provided, j, need_of, at)?
+                 inner.push(assert_record_provider(env, mut s, provided, j, in_plain_fn, mut memo, at)?)
+diff --git a/compiler/check/provide/bind.blood b/compiler/check/provide/bind.blood
+index 5acc5c5a..936a3f9f 100644
+--- a/compiler/check/provide/bind.blood
++++ b/compiler/check/provide/bind.blood
+@@ -189,9 +189,9 @@ priv fn provide_run(env: Env, mut s: State, r: Request, inner: Request, plan: Pr
+     // A layer's place among the providers in reach: its steps run before it is one of them.
+     let index = inner.provided.len()
+     match plan.steps[at] {
+-        ProvideStep.Reach { path, lazy_unconfirmed } => {
++        ProvideStep.Reach { entry, lazy_unconfirmed } => {
+             let next = inner.clone()
+-            next.provided.push(path.clone())
++            next.provided.push(entry.clone())
+             if lazy_unconfirmed { next.lazy_unconfirmed.push(index.to_u32()) }
+             provide_run(env, mut s, r, next, plan, at + 1, Option<u64>.None)?
+         }
+diff --git a/compiler/check/provide/plan.blood b/compiler/check/provide/plan.blood
+index 29ecbac2..ccc9a453 100644
+--- a/compiler/check/provide/plan.blood
++++ b/compiler/check/provide/plan.blood
+@@ -54,12 +54,13 @@ priv fn provide_check_no_foreign_layer(env: Env, p: blood.SlotPath, at: blood.Si
+ pub fn provide_items(env: Env, mut s: State, r: Request, items: Vec<std.meta.ProvideItem>, body: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let at = site(r.expr)
+     if env.subject_kind is SubjectKind.Const || env.own.node is blood.SigNode.Const { fail reject(at, blood.Code.ServiceWiring, [blood.DiagArg.Refusal { refusal: blood.ServiceRefusal.ConstProvide }]) }
+-    let services: Vec<blood.SlotPath> = []
++    let services: Vec<Provided> = []
+     let calls: Vec<Option<std.meta.Expr>> = []
+-    let eager_ps: Vec<blood.SlotPath> = []
++    let eager_ps: Vec<Provided> = []
+     let bundle_ps: Vec<blood.SlotPath> = []
+     for item in items {
+         let item_at = at
++        let only: Option<blood.SlotPath> = .None
+         let (p, is_bundle, call) = match item {
+             std.meta.ProvideItem.Wiring { item: arg } => {
+                 item_at = site(arg.value)
+@@ -78,16 +79,17 @@ pub fn provide_items(env: Env, mut s: State, r: Request, items: Vec<std.meta.Pro
+                 provide_host_seal(env, s, r, layer)?
+                 if is_bundle { fail reject(site(layer), blood.Code.LayerServiceMismatch, [blood.DiagArg.Word { text: "a `provide` entry cannot pin `${sig_name(env, expected.path)}` to a bundle: name a single layer (`provide { S = L }`), or write `provide { B }` to provide the bundle" }]) }
+                 if actual.len() != 1 || !effect_contains(env, provided_services(env, actual[0], site(layer))?, expected.path, site(layer))? { fail reject(site(layer), blood.Code.LayerServiceMismatch, [blood.DiagArg.Word { text: "this layer does not provide `${sig_name(env, expected.path)}`: declare it as `layer L: ${sig_name(env, expected.path)}` and implement every op that service declares" }]) }
++                only = .Some(expected.path)
+                 (actual, false, call)
+             }
+         }
+         for one in p {
+             provide_check_no_foreign_layer(env, one, item_at)?
+-        }
+-        provide_unique(env, mut services, p.clone(), at)?
+-        for one in p {
++            let entry = Provided { path: one.clone(), only: only.clone() }
++            provide_unique(env, services, entry, at)?
+             calls.push(call)
+-            if is_bundle && !provide_is_stateful(env, one, at)? { bundle_ps.push(one.clone()) } else { eager_ps.push(one.clone()) }
++            if is_bundle && !provide_is_stateful(env, one, at)? { bundle_ps.push(one.clone()) } else { eager_ps.push(entry.clone()) }
++            services.push(entry)
+         }
+     }
+     if !provide_opens_region(env, services, at)? { return provide_wired(env, mut s, r, services, calls, eager_ps, bundle_ps, body, at)? }
+@@ -102,9 +104,9 @@ pub fn provide_items(env: Env, mut s: State, r: Request, items: Vec<std.meta.Pro
+ 
+ /// Whether a provider in `services` answers `std.mem.Arena`, as `provide { Arena = L }` and
+ /// `provide { L }` do for a layer `L: Arena`.
+-priv fn provide_opens_region(env: Env, services: Vec<blood.SlotPath>, at: blood.Site) -> bool fails { blood.Unsupported } {
++priv fn provide_opens_region(env: Env, services: Vec<Provided>, at: blood.Site) -> bool fails { blood.Unsupported } {
+     for p in services {
+-        for svc in provided_services(env, p, at)? {
++        for svc in provided_entry_services(env, p, at)? {
+             if provide_is_arena_sig(nominal_sig_view(env, svc, at)?) { return true }
+         }
+     }
+@@ -115,7 +117,7 @@ priv fn provide_is_layer(env: Env, p: blood.SlotPath, at: blood.Site) -> bool fa
+     nominal_sig_view(env, p, at)?.node is blood.SigNode.Layer { .. }
+ }
+ 
+-priv fn provide_make_check(env: Env, s: State, r: Request, avail: u32, ceiling: u32, at: blood.Site, move layers: Vec<blood.ProvideLayer>, move outer: Vec<blood.SlotPath>) -> blood.ProvideCheck {
++priv fn provide_make_check(env: Env, s: State, r: Request, avail: u32, ceiling: u32, at: blood.Site, move layers: Vec<blood.ProvideLayer>, move outer: Vec<blood.ProvideGrant>) -> blood.ProvideCheck {
+     let is_parallel = s.cur.to_u64() < s.bodies.len() && s.bodies[s.cur.to_u64()].ambient is BodyAmbient.Parallel
+     let in_plain_fn = r.in_plain_fn || body_no_authority(s)
+     let in_nested_body = body_is_nested(s)
+@@ -130,9 +132,10 @@ priv fn provide_make_check(env: Env, s: State, r: Request, avail: u32, ceiling:
+     }
+ }
+ 
+-priv fn provide_collect_layers(env: Env, ps: Vec<blood.SlotPath>, at: blood.Site) -> Vec<blood.ProvideLayer> fails { blood.Rejected, blood.Unsupported } {
++priv fn provide_collect_layers(env: Env, ps: Vec<Provided>, at: blood.Site) -> Vec<blood.ProvideLayer> fails { blood.Rejected, blood.Unsupported } {
+     let out: Vec<blood.ProvideLayer> = []
+-    for p in ps {
++    for entry in ps {
++        let p = entry.path
+         if !provide_is_layer(env, p, at)? { continue }
+         let ffi_held = provide_layer_ffi_held(env, p, at)?
+         out.push(blood.ProvideLayer { path: p.clone(), ffi_held })
+@@ -140,14 +143,13 @@ priv fn provide_collect_layers(env: Env, ps: Vec<blood.SlotPath>, at: blood.Site
+     out
+ }
+ 
+-priv fn provide_push_check_blocks(env: Env, mut s: State, ordered: Vec<blood.SlotPath>, watched: Vec<blood.SlotPath>, base_len: u64, check_idx: u32, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++priv fn provide_push_check_blocks(env: Env, mut s: State, ordered: Vec<Provided>, watched: Vec<blood.SlotPath>, base_len: u64, check_idx: u32, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     for k in 0..ordered.len() {
+-        let is_watched = for bp in watched { if same_path(env, bp, ordered[k], at)? { break true } } else { false }
+-        if !is_watched { continue }
+-        let ffi_held = provide_layer_ffi_held(env, ordered[k], at)?
++        if !provide_bundle_contains(env, watched, ordered[k], at)? { continue }
++        let ffi_held = provide_layer_ffi_held(env, ordered[k].path, at)?
+         s.elab.reach_blocks.push(ReachBlock {
+             depth: base_len + ordered.len(), index: base_len + k,
+-            layer: ordered[k].clone(), diags: [],
++            layer: ordered[k].path.clone(), diags: [],
+             provide_check: Option.Some(check_idx), ffi_held,
+         })
+     }
+@@ -155,7 +157,7 @@ priv fn provide_push_check_blocks(env: Env, mut s: State, ordered: Vec<blood.Slo
+ 
+ /// The checked providers of a `provide`, wired around its body: eager ones run their steps first,
+ /// and bundle members a body could not attain are refused where it uses them.
+-priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<blood.SlotPath>, calls: Vec<Option<std.meta.Expr>>, eager_ps: Vec<blood.SlotPath>, bundle_ps: Vec<blood.SlotPath>, body: std.meta.Expr, at: blood.Site) -> u32 fails { blood.Rejected, blood.Unsupported } {
++priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<Provided>, calls: Vec<Option<std.meta.Expr>>, eager_ps: Vec<Provided>, bundle_ps: Vec<blood.SlotPath>, body: std.meta.Expr, at: blood.Site) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     let is_platform = provide_platform_home(env)
+     if is_platform || bundle_ps.len() == 0 {
+         provide_check_attainable(env, s, r, services, at)?
+@@ -178,8 +180,9 @@ priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<blood.Sl
+     let confirmed_inner = avail
+     let inner_avail = check_avail
+     for ep in eager_ps {
+-        confirmed_inner |= provide_caps_of(env, ep, at)?
+-        inner_avail |= provide_granted_caps_of(env, ep, at)?
++        let (caps, extra) = provide_entry_caps(env, ep, at)?
++        confirmed_inner |= caps
++        inner_avail |= caps | extra
+     }
+     confirmed_inner = blood.widen_derived_caps(confirmed_inner) & ceiling
+     inner_avail = blood.widen_derived_caps(inner_avail) & ceiling
+@@ -210,10 +213,10 @@ priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<blood.Sl
+     }
+     let eager_layers = provide_collect_layers(env, eager_ps, at)?
+     let order_ix = provide_order_indices(env, s, r, services, at)?
+-    let ordered: Vec<blood.SlotPath> = [services[i].clone() for i in order_ix]
++    let ordered: Vec<Provided> = [services[i].clone() for i in order_ix]
+     let plan = ProvidePlan {}
+     for i in order_ix {
+-        let is_lazy_unc = !provide_path_in(env, eager_ps, services[i], at)? && provide_path_in(env, lazy_unconfirmed_ps, services[i], at)?
++        let is_lazy_unc = provide_bundle_contains(env, lazy_unconfirmed_ps, services[i], at)?
+         provide_plan(env, services[i], calls[i], is_lazy_unc, mut plan, at)?
+     }
+     if lazy_blocked.len() == 0 && lazy_check.len() == 0 {
+@@ -248,7 +251,7 @@ priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<blood.Sl
+         }
+         if demanded_blocked.len() != 0 {
+             let via = if settles_later { [] } else { provide_charged_via(env, s, demanded_blocked, services, demanded, from, at)? }
+-            try { provide_check_attainable(env, s, r, demanded_blocked, at)? } catch {
++            try { provide_check_attainable(env, s, r, [Provided { path: p.clone() } for p in demanded_blocked], at)? } catch {
+                 blood.Rejected { diags } => fail blood.Rejected { diags: provide_diags_via(env, diags, via, at)? }
+                 _ => ?
+             }
+@@ -309,16 +312,15 @@ priv fn provide_wired(env: Env, mut s: State, r: Request, services: Vec<blood.Sl
+ /// The bundle members of a `provide` this body holds without attaining, each at its place among
+ /// the providers in reach inside the `provide` (`base_len` before it), with the refusal an eager
+ /// use of it gets.
+-priv fn provide_reach_blocks(env: Env, s: State, r: Request, ordered: Vec<blood.SlotPath>, lazy_blocked: Vec<blood.SlotPath>, base_len: u64, at: blood.Site) -> Vec<ReachBlock> fails { blood.Rejected, blood.Unsupported } {
++priv fn provide_reach_blocks(env: Env, s: State, r: Request, ordered: Vec<Provided>, lazy_blocked: Vec<blood.SlotPath>, base_len: u64, at: blood.Site) -> Vec<ReachBlock> fails { blood.Rejected, blood.Unsupported } {
+     let out: Vec<ReachBlock> = []
+     for k in 0..ordered.len() {
+-        let blocked = for bp in lazy_blocked { if same_path(env, bp, ordered[k], at)? { break true } } else { false }
+-        if !blocked { continue }
++        if !provide_bundle_contains(env, lazy_blocked, ordered[k], at)? { continue }
+         let diags: Vec<blood.Diag> = try { provide_check_attainable(env, s, r, [ordered[k].clone()], at)?; [] } catch {
+             blood.Rejected { diags } => diags.clone()
+             _ => ?
+         }
+-        if diags.len() != 0 { out.push(ReachBlock { depth: base_len + ordered.len(), index: base_len + k, layer: ordered[k].clone(), diags }) }
++        if diags.len() != 0 { out.push(ReachBlock { depth: base_len + ordered.len(), index: base_len + k, layer: ordered[k].path.clone(), diags }) }
+     }
+     out
+ }
+@@ -345,12 +347,13 @@ priv enum ProvideStep {
+     Let { owner: u64, field: u64, slot: u64 }
+     /// Register cleanup `call` of layer `owner`, a call over the state fields made so far.
+     Cleanup { owner: u64, kind: blood.DeferKind, call: u32 }
+-    /// `path` provides its services to what follows.
+-    Reach { path: blood.SlotPath, lazy_unconfirmed: bool }
++    /// Make the selected services visible after construction.
++    Reach { entry: Provided, lazy_unconfirmed: bool }
+ }
+ 
+-/// Provider `p`'s steps, appended in the order a `provide` runs them.
+-priv fn provide_plan(env: Env, p: blood.SlotPath, call_opt: Option<std.meta.Expr>, lazy_unconfirmed: bool, mut plan: ProvidePlan, at: blood.Site) fails { blood.Unsupported } {
++/// Provider `entry`'s steps, appended in the order a `provide` runs them.
++priv fn provide_plan(env: Env, entry: Provided, call_opt: Option<std.meta.Expr>, lazy_unconfirmed: bool, mut plan: ProvidePlan, at: blood.Site) fails { blood.Unsupported } {
++    let p = entry.path
+     let sig = nominal_sig_view(env, p, at)?
+     if sig.node is blood.SigNode.Layer { params, state, cleanups, .. } && (params.len() != 0 || state.len() != 0 || cleanups.len() != 0) {
+         let owner = plan.owners.len()
+@@ -376,5 +379,5 @@ priv fn provide_plan(env: Env, p: blood.SlotPath, call_opt: Option<std.meta.Expr
+             Option.None => ProvideOwner.Path { path: owner_path, sig: owner_sig }
+         })
+     }
+-    plan.steps.push(ProvideStep.Reach { path: p.clone(), lazy_unconfirmed })
++    plan.steps.push(ProvideStep.Reach { entry: entry.clone(), lazy_unconfirmed })
+ }
+diff --git a/compiler/check/provide/policy.blood b/compiler/check/provide/policy.blood
+index 0b0021a5..e505f225 100644
+--- a/compiler/check/provide/policy.blood
++++ b/compiler/check/provide/policy.blood
+@@ -145,14 +145,27 @@ priv fn provide_bridge_extra_caps(env: Env, path: blood.SlotPath) -> u32 {
+     provide_bridge_extra_caps_sig(env.sigs, row, env.sigs.sig_view(row.to_u64()))
+ }
+ 
++/// A pin can only narrow the layer's confirmed and provisional grants. It
++/// never grants a pure implementation the authority of its target service.
++priv fn provide_entry_caps(env: Env, entry: Provided, at: blood.Site) -> (u32, u32) fails { blood.Unsupported } {
++    let mask = match entry.only {
++        .Some(svc) => provide_caps_of(env, svc, at)?
++        .None => std.u32.MAX
++    }
++    (provide_caps_of(env, entry.path, at)? & mask, provide_bridge_extra_caps(env, entry.path) & mask)
++}
++
+ /// Confirmed plus provisional platform-bridge target capabilities carried by an outer or sibling
+ /// provider `path` (never `Ffi` or `Unsafe`).
+ priv fn provide_granted_caps_of(env: Env, path: blood.SlotPath, at: blood.Site) -> u32 fails { blood.Unsupported } {
+     provide_caps_of(env, path, at)? | provide_bridge_extra_caps(env, path)
+ }
+ 
+-priv fn provide_path_in(env: Env, list: Vec<blood.SlotPath>, target: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
+-    for item in list { if same_path(env, item, target, at)? { break true } } else { false }
++/// Bundles contain bare names. A pin is always eager, even if the same
++/// layer also appears among the bundle's lazy members.
++priv fn provide_bundle_contains(env: Env, list: Vec<blood.SlotPath>, entry: Provided, at: blood.Site) -> bool fails { blood.Unsupported } {
++    if entry.only is .Some { return false }
++    for item in list { if same_path(env, item, entry.path, at)? { break true } } else { false }
+ }
+ 
+ /// Whether `name` binds under the std or compiler namespaces: `std.`, `blood.` or `compiler.`
+diff --git a/compiler/check/provide/reach.blood b/compiler/check/provide/reach.blood
+index c3e23b57..68314975 100644
+--- a/compiler/check/provide/reach.blood
++++ b/compiler/check/provide/reach.blood
+@@ -133,7 +133,7 @@ priv struct ProvideAuth {
+     avail: u32
+     check_avail: u32
+     ceiling: u32
+-    outer: Vec<blood.SlotPath> = []
++    outer: Vec<blood.ProvideGrant> = []
+ }
+ 
+ /// Effective confirmed (`avail`), provisional (`check_avail`), and `ceiling` capability masks for
+@@ -173,15 +173,14 @@ priv fn provide_authority(env: Env, s: State, r: Request, at: blood.Site) -> Pro
+         for q in needs { avail |= provide_caps_of(env, q, at)? }
+     }
+     let extra: u32 = 0u32
+-    let outer: Vec<blood.SlotPath> = []
++    let outer: Vec<blood.ProvideGrant> = []
+     for i in 0..r.provided.len() {
+         if r.lazy_unconfirmed.contains(i.to_u32()) { continue }
+-        let p = r.provided[i]
+-        avail |= provide_caps_of(env, p, at)?
+-        let tc = provide_bridge_extra_caps(env, p)
++        let (caps, tc) = provide_entry_caps(env, r.provided[i], at)?
++        avail |= caps
+         if tc != 0u32 {
+             extra |= tc
+-            if !provide_path_in(env, outer, p, at)? { outer.push(p.clone()) }
++            outer.push(blood.ProvideGrant { path: r.provided[i].path.clone(), caps: tc })
+         }
+     }
+     let eff = blood.widen_derived_caps(avail) & ceiling
+@@ -290,20 +289,21 @@ priv fn provide_unattained_refusal(env: Env, s: State, in_plain_fn: bool, p: blo
+ /// root holds every host capability but never `Unsafe`: only std and the compiler, the trusted
+ /// homes, provide `std.Unsafe` without asking a caller for it, and a library wires a raw
+ /// `extern service` only with one its caller handed it.
+-priv fn provide_check_attainable(env: Env, s: State, r: Request, providers: Vec<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++priv fn provide_check_attainable(env: Env, s: State, r: Request, providers: Vec<Provided>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     if provide_platform_home(env) || providers.len() == 0 { return }
+     let no_authority = r.in_plain_fn || body_no_authority(s)
+     let in_nested_body = body_is_nested(s)
+     let auth = provide_authority(env, s, r, at)?
+     let ceiling = auth.ceiling
+-    for p in providers {
++    for entry in providers {
++        let p = entry.path
+         let avail = if provide_is_layer(env, p, at)? { auth.check_avail } else { auth.avail }
+         if !provide_one_allowed(env, no_authority, in_nested_body, avail, ceiling, r.cap_clamp, p, at)? {
+             let cost = provide_charge(env, no_authority, in_nested_body, p, at)?
+             if env.pkg is .Some(pkg) && (cost & ceiling) != cost {
+                 let own_missing: u32 = cost & ~ceiling
+                 let missing: u32 = own_missing
+-                for q in providers { missing |= provide_charge(env, no_authority, in_nested_body, q, at)? & ~ceiling }
++                for q in providers { missing |= provide_charge(env, no_authority, in_nested_body, q.path, at)? & ~ceiling }
+                 if provide_pkg_cap_refusal(env, pkg, p, own_missing, missing) is Option.Some(refusal) {
+                     fail reject(at, blood.Code.ServiceWiring, [blood.DiagArg.Def { slot: p.clone() }, blood.DiagArg.Refusal { refusal }])
+                 }
+@@ -347,10 +347,11 @@ fn provide_needed_by(env: Env, p: blood.SlotPath, q: blood.SlotPath, at: blood.S
+ /// Each member the body demanded only through a wired layer that needs it, paired with that layer:
+ /// the layer is demanded, and the body's demand without that layer's evidence no longer reaches
+ /// the member. A member the body also demanded itself pairs with nothing.
+-fn provide_charged_via(env: Env, s: State, members: Vec<blood.SlotPath>, peers: Vec<blood.SlotPath>, demanded: Set<u64>, from: DemandFrom, at: blood.Site) -> Vec<(blood.SlotPath, blood.SlotPath)> fails { blood.Unsupported } {
++fn provide_charged_via(env: Env, s: State, members: Vec<blood.SlotPath>, peers: Vec<Provided>, demanded: Set<u64>, from: DemandFrom, at: blood.Site) -> Vec<(blood.SlotPath, blood.SlotPath)> fails { blood.Unsupported } {
+     let out: Vec<(blood.SlotPath, blood.SlotPath)> = []
+     for p in members {
+-        for q in peers {
++        for peer in peers {
++            let q = peer.path
+             if q.slots.len() == 0 || !demanded.contains(row_of(env, q, at)?) || provide_needed_by(env, p, q, at)?.0 == "" { continue }
+             let without = provide_demanded(env, s, from, .Some(row_of(env, q, at)?), at)?
+             if !provide_bundle_member_demanded(env, p, without, at)? { out.push((p.clone(), q.clone())); break }
+diff --git a/compiler/check/provide_pin_tests.blood b/compiler/check/provide_pin_tests.blood
+index 522e7040..68c0ab78 100644
+--- a/compiler/check/provide_pin_tests.blood
++++ b/compiler/check/provide_pin_tests.blood
+@@ -1,10 +1,4 @@
+-/// The service half of `provide_items`' pin arm (provide.blood): a pin whose `service` names a
+-/// definition that is not a service is refused `layer_service_mismatch` at the layer's site,
+-/// while a pin naming the answered service still wires. The other half of the arm — a layer that
+-/// does not answer the pinned service — is pinned by provide_spec (SURVIVORS row 5), but the
+-/// non-service half had no fixture anywhere, so the sweep's disable op survived it; this spec
+-/// pins that half by hand on the same fixtures, self-contained since a test load reads one
+-/// module alone.
++/// Service pins validate the full provider, then bind only the selected service.
+ namespace blood.check;
+ 
+ /// A foreign service in slot 0, named at expression 1, with a boolean body at expression 2.
+@@ -25,8 +19,6 @@ test "a pin naming a real service still provides its layer" {
+     assert s.seen[1]
+ }
+ 
+-/// The kill: the pin's service is a plain struct — the mismatch is refused before the layer's
+-/// own name is even read.
+ test "a pin whose service is not a service is refused layer_service_mismatch" {
+     let e = pp_env()
+     e.sigs.sigs[0] = fx_sig([], blood.SigNode.Struct { origin: blood.NominalOrigin { a: 1, b: 2 }, fields: [], ownership: blood.DeclOwnership.Affine })
+@@ -56,3 +48,79 @@ test "a provide nothing places pays the platform's cost, and one homed in std do
+     let t = fx_state(e)
+     let _ = provide_items(e, mut t, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole) }, [pin], fx_e(2))?
+ }
++
++priv const PP_LAYERS: str = """
++namespace app;
++service A { fn a() -> u64 }
++service B { fn b() -> u64 }
++service C { fn c() -> u64 }
++layer Both: A, B {
++    fn a() -> u64 { 1 }
++    fn b() -> u64 { 2 }
++}
++layer OnlyA: A { fn a() -> u64 { 5 } }
++layer OnlyB: B { fn b() -> u64 { 3 } }
++layer NeedsB: C needs { B } { fn c() -> u64 { B.b() } }
++layer WrapA: A needs { A } { fn a() -> u64 { A.a() + 7 } }
++layer WrapB: B needs { B } { fn b() -> u64 { B.b() + 7 } }
++bundle Bs = { OnlyB }
++fn use_b() -> u64 needs { B } { B.b() }
++"""
++
++test "a service pin leaves siblings unbound for calls and provider dependencies" {
++    for (body, code) in [
++        ("provide { A = Both } { use_b() }", "service_wiring"),
++        ("provide { A = Both } { B.b() }", "service_wiring"),
++        ("provide { A = Both, B = WrapB } { B.b() }", "missing_provider"),
++        ("provide { A = Both, NeedsB } { C.c() }", "missing_provider"),
++        ("provide { A = Both } { provide { NeedsB } { C.c() } }", "missing_provider"),
++        ("provide { A = Both, A = OnlyA } { A.a() }", "ambiguous_provider"),
++        ("provide { A = Both, A = Both } { A.a() }", "ambiguous_provider"),
++        ("provide { A = Both, Both } { A.a() }", "ambiguous_provider"),
++        ("provide { C = Both } { C.c() }", "layer_service_mismatch"),
++        ("provide { B = Bs } { B.b() }", "layer_service_mismatch"),
++    ] {
++        let actual = sf_k2_code([], "${PP_LAYERS}fn probe() -> u64 { ${body} }", "app.probe")
++        assert actual == "rej:${code}"
++    }
++}
++
++test "a service pin selects evidence independently of bare, outer and bundled providers" {
++    for (body, want) in [
++        ("provide { A = Both } { A.a() }", 1u64),
++        ("provide { Both } { A.a() + B.b() }", 3u64),
++        ("provide { A = Both, B = OnlyB } { A.a() + B.b() }", 4u64),
++        ("provide { A = Both, B = Both } { A.a() + B.b() }", 3u64),
++        ("provide { A = WrapA, A = Both } { A.a() }", 8u64),
++        ("provide { OnlyB } { provide { A = Both } { A.a() + B.b() } }", 4u64),
++        ("provide { NeedsB, A = Both, Bs } { A.a() + C.c() }", 4u64),
++    ] {
++        assert check_k2_run([], "${PP_LAYERS}fn probe() -> u64 { ${body} }", "app.probe", 200000)? == want
++    }
++}
++
++test "each pinned constructor has its own state slot even for the same layer" {
++    let src = """
++${PP_LAYERS}
++layer StatefulBoth(n: u64): A, B {
++    fn a() -> u64 { n }
++    fn b() -> u64 { n }
++}
++layer StatefulOnlyB(n: u64): B { fn b() -> u64 { n } }
++"""
++    for layer in ["StatefulOnlyB", "StatefulBoth"] {
++        let body = "provide { A = StatefulBoth(10), B = ${layer}(20) } { A.a() * 100 + use_b() }"
++        assert check_k2_run([], "${src}fn probe() -> u64 { ${body} }", "app.probe", 200000)? == 1020u64
++    }
++    let nested = "provide { StatefulOnlyB(20) } { provide { A = StatefulBoth(10) } { A.a() * 100 + use_b() } }"
++    assert check_k2_run([], "${src}fn probe() -> u64 { ${nested} }", "app.probe", 200000)? == 1020u64
++}
++
++test "only a binding for Arena opens a region" {
++    let src = "namespace std.mem;\nservice Arena {}\nnamespace app;\nservice A { fn a() -> u64 }\nlayer Both: A, std.mem.Arena { fn a() -> u64 { 1 } }\n"
++    for (pin, opens) in [("A", false), ("std.mem.Arena", true)] {
++        let checked = ct_check_program_at("${src}fn probe() { provide { ${pin} = Both } { () } }", "app.probe", "src/app.blood")?
++        assert checked.cfg.ops.rows.any(|op| op is blood.cfg.Op.Enter) == opens
++        assert checked.cfg.ops.rows.any(|op| op is blood.cfg.Op.Leave) == opens
++    }
++}
+diff --git a/compiler/check/provide_tests.blood b/compiler/check/provide_tests.blood
+index 854097dc..8c4bf771 100644
+--- a/compiler/check/provide_tests.blood
++++ b/compiler/check/provide_tests.blood
+@@ -19,7 +19,7 @@ priv fn pv_provide_in(own: blood.Sig, svc: blood.Sig, other: blood.Sig, names: V
+     env.path = path.clone()
+     let s = fx_state(env)
+     let refused = try {
+-        let _ = provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: provided.clone() }, [cs_provide_wiring()], fx_e(2))?
++        let _ = provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [Provided { path: p.clone() } for p in provided] }, [cs_provide_wiring()], fx_e(2))?
+         Option<blood.Rejected>.None
+     } catch { blood.Rejected { diags } => Option.Some { value: blood.Rejected { diags } }, blood.Unsupported { feature, site } => fail blood.Unsupported { feature, site } }
+     match refused {
+@@ -188,7 +188,7 @@ priv fn pv_provide_pkg_rows(own: blood.Sig, svc: blood.Sig, other: blood.Sig, na
+ priv fn pv_provide_env(env: Env, provided: Vec<blood.SlotPath>) -> bool fails { blood.Rejected, blood.Unsupported } {
+     let s = fx_state(env)
+     let refused = try {
+-        let _ = provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: provided.clone() }, [cs_provide_wiring()], fx_e(2))?
++        let _ = provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [Provided { path: p.clone() } for p in provided] }, [cs_provide_wiring()], fx_e(2))?
+         Option<blood.Rejected>.None
+     } catch { blood.Rejected { diags } => Option.Some { value: blood.Rejected { diags } }, blood.Unsupported { feature, site } => fail blood.Unsupported { feature, site } }
+     match refused {
+diff --git a/compiler/check/service.blood b/compiler/check/service.blood
+index 7398b766..31022317 100644
+--- a/compiler/check/service.blood
++++ b/compiler/check/service.blood
+@@ -12,6 +12,28 @@ pub fn provided_services(env: Env, p: blood.SlotPath, at: blood.Site) -> Vec<blo
+     provided_services_sig(env, nominal_sig_view(env, p, at)?, p, at)?
+ }
+ 
++/// One slot in the provider stack. A pin narrows lookup, while construction,
++/// evidence and capability charges still belong to the entire layer.
++pub struct Provided {
++    pub path: blood.SlotPath
++    pub only: Option<blood.SlotPath> = .None
++}
++
++priv fn provided_entry_services(env: Env, entry: Provided, at: blood.Site) -> Vec<blood.SlotPath> fails { blood.Unsupported } {
++    if entry.only is .Some(svc) { return [svc.clone()] }
++    provided_services(env, entry.path, at)?
++}
++
++/// Find the innermost provider before `upto`. A layer's own needs search below its slot.
++priv fn provider_index(env: Env, provided: Vec<Provided>, upto: u64, service: blood.SlotPath, at: blood.Site) -> Option<u64> fails { blood.Unsupported } {
++    if upto > provided.len() { fail missing(at, blood.Construct.Malformed) }
++    for k in 0..upto {
++        let i = upto - 1 - k
++        if effect_contains(env, provided_entry_services(env, provided[i], at)?, service, at)? { return .Some(i) }
++    }
++    .None
++}
++
+ /// Expose `std.tasks.Tasks` as a closing candidate slot when a body uses `scope`/`fork`/`all`/`race`
+ /// under a bare layer or bundle that pulled `Tasks` into `sigs.sigs` without naming `Tasks` directly.
+ pub fn ensure_tasks_slot(d: blood.Def, mut sigs: blood.Sigs) {
+@@ -65,7 +87,7 @@ pub fn layer_state_key(provider_index: u64, field_index: u64) -> str { "@ls:$pro
+ 
+ pub fn layer_param_key(provider_index: u64, param_index: u64) -> str { "@lp:$provider_index:$param_index" }
+ 
+-priv fn collect_evidence_state_sig(env: Env, sig: blood.Sig, mut s: State, r: Request, provided: Vec<blood.SlotPath>, i: u64, layer: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
++priv fn collect_evidence_state_sig(env: Env, sig: blood.Sig, mut s: State, r: Request, provided: Vec<Provided>, i: u64, layer: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
+     let at = site(origin)
+     let blood.SigNode.Layer { needs, state, .. } = sig.node else { return }
+     for fi in 0..state.len() {
+@@ -79,15 +101,11 @@ priv fn collect_evidence_state_sig(env: Env, sig: blood.Sig, mut s: State, r: Re
+ }
+ 
+ /// Append `Binder.View` state locals along `service`'s provider chain (pre-order).
+-pub fn collect_evidence_state_args(env: Env, mut s: State, r: Request, provided: Vec<blood.SlotPath>, upto: u64, service: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
++pub fn collect_evidence_state_args(env: Env, mut s: State, r: Request, provided: Vec<Provided>, upto: u64, service: blood.SlotPath, origin: std.meta.Expr, mut args: Vec<CArg>) fails { blood.Rejected, blood.Unsupported } {
+     let at = site(origin)
+-    if upto > provided.len() { fail missing(at, blood.Construct.Malformed) }
+-    let found: Option<u64> = for k in 0..upto {
+-        let i = upto - 1 - k
+-        if effect_contains(env, provided_services(env, provided[i], at)?, service, at)? { break Option.Some(i) }
+-    } else { Option.None }
++    let found = provider_index(env, provided, upto, service, at)?
+     let Option.Some(i) = found else { return }
+-    let layer = provided[i]
++    let layer = provided[i].path
+     collect_evidence_state_sig(env, nominal_sig_view(env, layer, at)?, mut s, r, provided, i, layer, origin, mut args)?
+ }
+ 
+@@ -197,22 +215,18 @@ pub fn provider_needs(env: Env, p: blood.SlotPath, at: blood.Site) -> Vec<blood.
+ }
+ 
+ pub fn outside_meets(env: Env, r: Request, service: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
+-    for p in r.provided { if effect_contains(env, provided_services(env, p, at)?, service, at)? { break true } } else {
+-        if r.in_plain_fn { false } else {
+-            match env.own.node {
+-                blood.SigNode.Fn { needs } => for q in needs { if same_path(env, q, service, at)? { break true } } else { false }
+-                _ => false
+-            }
+-        }
+-    }
++    if provider_index(env, r.provided, r.provided.len(), service, at)? is .Some { return true }
++    if r.in_plain_fn { return false }
++    let blood.SigNode.Fn { needs } = env.own.node else { return false }
++    for q in needs { if same_path(env, q, service, at)? { break true } } else { false }
+ }
+ 
+-priv fn chain_provides(env: Env, ps: Vec<blood.SlotPath>, idx: u64, q: blood.SlotPath, at: blood.Site, mut cache: Vec<Option<Vec<blood.SlotPath>>>) -> bool fails { blood.Unsupported } {
++priv fn chain_provides(env: Env, ps: Vec<Provided>, idx: u64, q: blood.SlotPath, at: blood.Site, mut cache: Vec<Option<Vec<blood.SlotPath>>>) -> bool fails { blood.Unsupported } {
+     if cache.len() == 0 {
+         for _ in 0..ps.len() { cache.push(Option.None) }
+     }
+     if cache[idx] is Option.None {
+-        cache[idx] = Option.Some(provided_services(env, ps[idx], at)?)
++        cache[idx] = Option.Some(provided_entry_services(env, ps[idx], at)?)
+     }
+     match cache[idx] {
+         Option.Some(svcs) => effect_contains(env, svcs, q, at)?
+@@ -220,13 +234,13 @@ priv fn chain_provides(env: Env, ps: Vec<blood.SlotPath>, idx: u64, q: blood.Slo
+     }
+ }
+ 
+-priv fn chain_link_cached(env: Env, ps: Vec<blood.SlotPath>, i: u64, q: blood.SlotPath, at: blood.Site, mut cache: Vec<Option<Vec<blood.SlotPath>>>) -> Option<u64> fails { blood.Unsupported } {
++priv fn chain_link_cached(env: Env, ps: Vec<Provided>, i: u64, q: blood.SlotPath, at: blood.Site, mut cache: Vec<Option<Vec<blood.SlotPath>>>) -> Option<u64> fails { blood.Unsupported } {
+     let own = chain_provides(env, ps, i, q, at, mut cache)?
+     let peer: Option<u64> = Option.None
+     let end: Option<u64> = Option.None
+     for k in 0..ps.len() {
+         if k != i && chain_provides(env, ps, k, q, at, mut cache)? {
+-            if !wraps_own(env, ps[k], q, at)? { end = Option.Some(k) } else if !own || k < i { peer = Option.Some(k) }
++            if !wraps_own(env, ps[k].path, q, at)? { end = Option.Some(k) } else if !own || k < i { peer = Option.Some(k) }
+         }
+     }
+     if peer is Option.Some { peer } else { end }
+@@ -236,21 +250,21 @@ pub fn wraps_own(env: Env, p: blood.SlotPath, service: blood.SlotPath, at: blood
+     for q in provider_needs(env, p, at)? { if same_path(env, q, service, at)? { break true } } else { false }
+ }
+ 
+-pub fn provide_order_indices(env: Env, s: State, r: Request, ps: Vec<blood.SlotPath>, at: blood.Site) -> Vec<u64> fails { blood.Rejected, blood.Unsupported } {
++pub fn provide_order_indices(env: Env, s: State, r: Request, ps: Vec<Provided>, at: blood.Site) -> Vec<u64> fails { blood.Rejected, blood.Unsupported } {
+     let deps: Vec<Vec<u64>> = []
+     let provided: Vec<Option<Vec<blood.SlotPath>>> = []
+     for i in 0..ps.len() {
+         let row: Vec<u64> = []
+-        for q in provider_needs(env, ps[i], at)? {
++        for q in provider_needs(env, ps[i].path, at)? {
+             let sibling = chain_link_cached(env, ps, i, q, at, mut provided)?
+             match sibling {
+                 Option.Some(value) => row.push(value)
+-                Option.None => if !outside_meets(env, r, q, at)? { fail reject(at, blood.Code.MissingProvider, [blood.DiagArg.Def { slot: ps[i].clone() }, blood.DiagArg.Def { slot: q.clone() }]) }
++                Option.None => if !outside_meets(env, r, q, at)? { fail reject(at, blood.Code.MissingProvider, [blood.DiagArg.Def { slot: ps[i].path.clone() }, blood.DiagArg.Def { slot: q.clone() }]) }
+             }
+         }
+-        for q in provider_free_needs(env, ps[i], at)? {
++        for q in provider_free_needs(env, ps[i].path, at)? {
+             let held = try { reach_require(env, s, wiring_of(r, ImplNeed.All), q, at)?; true } catch { blood.Rejected { .. } => false, _ => ? }
+-            if !held { fail reject(at, blood.Code.MissingProvider, [blood.DiagArg.Def { slot: ps[i].clone() }, blood.DiagArg.Def { slot: q.clone() }]) }
++            if !held { fail reject(at, blood.Code.MissingProvider, [blood.DiagArg.Def { slot: ps[i].path.clone() }, blood.DiagArg.Def { slot: q.clone() }]) }
+         }
+         deps.push(row)
+     }
+@@ -266,13 +280,13 @@ pub fn provide_order_indices(env: Env, s: State, r: Request, ps: Vec<blood.SlotP
+ @derive(Copy)
+ pub enum ProvideMark { Fresh, Active, Done }
+ 
+-priv fn provide_visit_ix(ps: Vec<blood.SlotPath>, deps: Vec<Vec<u64>>, i: u64, mut path: Vec<u64>, mut marks: Vec<ProvideMark>, mut order: Vec<u64>, at: blood.Site) fails { blood.Rejected } {
++priv fn provide_visit_ix(ps: Vec<Provided>, deps: Vec<Vec<u64>>, i: u64, mut path: Vec<u64>, mut marks: Vec<ProvideMark>, mut order: Vec<u64>, at: blood.Site) fails { blood.Rejected } {
+     if marks[i] is ProvideMark.Done { return }
+     if marks[i] is ProvideMark.Active {
+         let chain: Vec<blood.DiagArg> = []
+         let start: u64 = path.index_of(i) ?? 0
+-        for k in start..path.len() { chain.push(blood.DiagArg.Def { slot: ps[path[k]].clone() }) }
+-        chain.push(blood.DiagArg.Def { slot: ps[i].clone() })
++        for k in start..path.len() { chain.push(blood.DiagArg.Def { slot: ps[path[k]].path.clone() }) }
++        chain.push(blood.DiagArg.Def { slot: ps[i].path.clone() })
+         fail reject(at, blood.Code.ProviderCycle, chain)
+     }
+     marks[i] = ProvideMark.Active
+@@ -283,26 +297,22 @@ priv fn provide_visit_ix(ps: Vec<blood.SlotPath>, deps: Vec<Vec<u64>>, i: u64, m
+     order.push(i)
+ }
+ 
+-pub fn service_evidence(env: Env, mut s: State, provided: Vec<blood.SlotPath>, upto: u64, service: blood.SlotPath, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
++pub fn service_evidence(env: Env, mut s: State, provided: Vec<Provided>, upto: u64, service: blood.SlotPath, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
+     service_evidence_via(env, mut s, provided, upto, service, .None, at)?
+ }
+ 
+ /// `service_evidence`, for a need of layer `via` when one asked: a member it reaches that the
+ /// `provide` could not attain is refused naming that layer (`reach_attained`).
+-priv fn service_evidence_via(env: Env, mut s: State, provided: Vec<blood.SlotPath>, upto: u64, service: blood.SlotPath, via: Option<blood.SlotPath>, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
+-    if upto > provided.len() { fail missing(at, blood.Construct.Malformed) }
++priv fn service_evidence_via(env: Env, mut s: State, provided: Vec<Provided>, upto: u64, service: blood.SlotPath, via: Option<blood.SlotPath>, at: blood.Site) -> blood.EvidenceId fails { blood.Rejected, blood.Unsupported } {
+     // A trait op's `needs` and a provider layer's own `needs` reach here without a
+     // `reach_require`, so this path must refuse an unforwardable service itself: a
+     // `par_map` / `par_for` worker may forward only a `shareable` Blood service.
+     if !service_forwardable(env, s, service, at)? { fail reject(at, blood.Code.ServiceWiring, closure_service_wiring_args(env, s, service)) }
+-    let found: Option<u64> = for k in 0..upto {
+-        let i = upto - 1 - k
+-        if effect_contains(env, provided_services(env, provided[i], at)?, service, at)? { break Option.Some(i) }
+-    } else { Option.None }
++    let found = provider_index(env, provided, upto, service, at)?
+     match found {
+         Option.Some(i) => {
+             reach_attained_record(env, mut s, provided, i, via, at)?
+-            let layer = provided[i]
++            let layer = provided[i].path
+             let wanted = match nominal_sig_view(env, layer, at)?.node { blood.SigNode.Layer { needs } => blood_needs(env, layer, needs, at)?, _ => fail missing(at, blood.Construct.Provide) }
+             let inner: Vec<blood.EvidenceId> = if wanted.len() == 0 { [] } else {
+                 let need_of: Option<blood.SlotPath> = .Some(layer.clone())
+diff --git a/compiler/check/service_tests.blood b/compiler/check/service_tests.blood
+index 6af88c03..f0607588 100644
+--- a/compiler/check/service_tests.blood
++++ b/compiler/check/service_tests.blood
+@@ -446,7 +446,7 @@ test "service a user layer providing only Arena grants no host capability" {
+     env.path = "apps/evil/src/evil.blood"
+     let s = fx_state(env)
+     let refused = try {
+-        provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [blood.SlotPath { slots: [0] }] }, [svc_fx_item(1)], fx_e(2))?
++        provide_items(env, mut s, Request { expr: fx_e(0), scope: [], ctx: ordinary(Option.None, blood.Site.Whole), provided: [Provided { path: blood.SlotPath { slots: [0] } }] }, [svc_fx_item(1)], fx_e(2))?
+         false
+     } catch {
+         blood.Rejected { diags } => diags.len() == 1 && diags[0].code is blood.Code.ServiceWiring
+@@ -970,7 +970,7 @@ test "a rest does not break a sibling dependency cycle by choosing an older prov
+     // An outer A satisfies W's own need. B still depends on the new A in this frame.
+     e.sigs.edges[5] = [.Some(0)]
+     let request = svc_fx_request()
+-    request.provided = [blood.SlotPath { slots: [5] }]
++    request.provided = [Provided { path: blood.SlotPath { slots: [5] } }]
+     let s = fx_state(e)
+     assert try { provide_items(e, mut s, request, [svc_fx_item(1), svc_fx_item(4)], fx_e(2))?; false } catch {
+         blood.Rejected { diags } => diags[0].code is .ProviderCycle
+diff --git a/compiler/check/stage/prop.blood b/compiler/check/stage/prop.blood
+index 12a717d0..f9a68ece 100644
+--- a/compiler/check/stage/prop.blood
++++ b/compiler/check/stage/prop.blood
+@@ -355,8 +355,6 @@ priv fn prop_header_check(env: Env, h: blood.PropHooks, body: std.meta.Expr) fai
+                 let layer_at = site(layer)
+                 let expected = target(env, service, layer_at)?
+                 prop_header_services(env, [expected.path], gen_path, layer_at)?
+-                let (actual, _, _) = provide_name_kind(env, mut scratch, layer)?
+-                prop_header_services(env, actual, gen_path, layer_at)?
+             }
+         }
+     }
+diff --git a/compiler/check/types/obligations/finish.blood b/compiler/check/types/obligations/finish.blood
+index 07cf8177..78b4b873 100644
+--- a/compiler/check/types/obligations/finish.blood
++++ b/compiler/check/types/obligations/finish.blood
+@@ -106,7 +106,7 @@ priv fn elab_finish_call(env: Env, mut s: State, move pc: PendingCall) fails { b
+ /// Enforces lazy-bundle `ReachBlock` attainment and `Access`-time recording for deferred calls'
+ /// direct and layer-transitive non-evidence `needs` (`extern service` and 0-op marker services),
+ /// which `call_needs` / `service_evidence_via` filter out through `blood_needs`.
+-priv fn elab_record_deferred_non_blood(env: Env, mut s: State, provided: Vec<blood.SlotPath>, owner: blood.SlotPath, needs: Vec<blood.SlotPath>, in_region: bool, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++priv fn elab_record_deferred_non_blood(env: Env, mut s: State, provided: Vec<Provided>, owner: blood.SlotPath, needs: Vec<blood.SlotPath>, in_region: bool, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     if s.elab.blocked.len() == 0 || provided.len() == 0 { return }
+     // BFS so direct `needs` (`via = None`) settle before layer-transitive `needs` (`via = Some`).
+     let work: Vec<(u64, blood.SlotPath, Option<u64>)> = Vec.with_capacity(needs.len())
+@@ -127,10 +127,7 @@ priv fn elab_record_deferred_non_blood(env: Env, mut s: State, provided: Vec<blo
+             head += 1
+             continue
+         }
+-        let found: Option<u64> = for k in 0..upto {
+-            let i = upto - 1 - k
+-            if effect_contains(env, provided_services(env, provided[i], at)?, work[head].1, at)? { break Option.Some(i) }
+-        } else { Option.None }
++        let found = provider_index(env, provided, upto, work[head].1, at)?
+         head += 1
+         let Option.Some(i) = found else { continue }
+         // Match eager `provide_mark_ev_rows` -> `provide_mark_non_blood`: stop at non-evidence
+@@ -144,17 +141,17 @@ priv fn elab_record_deferred_non_blood(env: Env, mut s: State, provided: Vec<blo
+         }
+         if seen_blood[i] { continue }
+         seen_blood[i] = true
+-        if nominal_sig_view(env, provided[i], at)?.node is blood.SigNode.Layer { needs: lneeds, .. } {
++        if nominal_sig_view(env, provided[i].path, at)?.node is blood.SigNode.Layer { needs: lneeds, .. } {
+             for lp in lneeds {
+-                work.push((i, need_path(env, provided[i], lp, at)?, Option.Some(i)))
++                work.push((i, need_path(env, provided[i].path, lp, at)?, Option.Some(i)))
+             }
+         }
+     }
+ }
+ 
+-priv fn elab_reach_attained_via(env: Env, mut s: State, provided: Vec<blood.SlotPath>, i: u64, via_idx: Option<u64>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
++priv fn elab_reach_attained_via(env: Env, mut s: State, provided: Vec<Provided>, i: u64, via_idx: Option<u64>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+     let via: Option<blood.SlotPath> = match via_idx {
+-        Option.Some(vi) => Option.Some(provided[vi].clone())
++        Option.Some(vi) => Option.Some(provided[vi].path.clone())
+         Option.None => Option.None
+     }
+     reach_attained_record(env, mut s, provided, i, via, at)?
+diff --git a/compiler/check/types/traits/evidence.blood b/compiler/check/types/traits/evidence.blood
+index 35086c32..89ccd5d2 100644
+--- a/compiler/check/types/traits/evidence.blood
++++ b/compiler/check/types/traits/evidence.blood
+@@ -58,7 +58,7 @@ pub fn structural_grants(env: Env, mut s: State) fails { blood.Unsupported } {
+ pub enum ImplNeed { All, Op { index: u32 } }
+ /// Where an impl's needs are met: the providers in reach and whether a region's arena is open or
+ /// the body is a plain fn (the `Request` fields of the same names), and which of its needs.
+-pub struct Wiring { provided: Vec<blood.SlotPath> = [], in_region: bool = false, in_plain_fn: bool = false, need: ImplNeed = ImplNeed.All }
++pub struct Wiring { provided: Vec<Provided> = [], in_region: bool = false, in_plain_fn: bool = false, need: ImplNeed = ImplNeed.All }
+ 
+ /// What request `r` holds, for the impl needs `need`.
+ pub fn wiring_of(r: Request, need: ImplNeed) -> Wiring { Wiring { provided: r.provided.clone(), in_region: r.in_region, in_plain_fn: r.in_plain_fn, need } }
+diff --git a/compiler/ir/facts.blood b/compiler/ir/facts.blood
+index 83ae09be..78353891 100644
+--- a/compiler/ir/facts.blood
++++ b/compiler/ir/facts.blood
+@@ -162,6 +162,13 @@ pub struct ProvideLayer {
+     via_service: str = ""
+ }
+ 
++/// Provisional target capabilities exposed by this particular outer binding.
++@derive(Eq, bind.Pack)
++pub struct ProvideGrant {
++    pub path: SlotPath
++    pub caps: u32
++}
++
+ /// Non-platform `provide` site recorded during `Check` whose layer providers are also verified
+ /// against their transitive `FactsSig.host_reach` during `Access`.
+ @derive(Eq, bind.Pack)
+@@ -182,7 +189,7 @@ pub struct ProvideCheck {
+     layers: Vec<ProvideLayer> = []
+     /// Outer eager or confirmed-allowed vouched platform-bridge layers whose target caps may
+     /// expand `avail` once `Access` confirms their non-zero `ambient_caps | host_reach`.
+-    outer: Vec<SlotPath> = []
++    outer: Vec<ProvideGrant> = []
+ }
+ 
+ @derive(Eq, Copy)
+diff --git a/compiler/query/stage/body.blood b/compiler/query/stage/body.blood
+index 382c5d20..fcdd0d7d 100644
+--- a/compiler/query/stage/body.blood
++++ b/compiler/query/stage/body.blood
+@@ -483,7 +483,7 @@ priv fn body_attempt_mode<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
+                 }
+             }
+             for op in pc.outer {
+-                if body_impl_path_slot(op, mut env) is .Some(fault) {
++                if body_impl_path_slot(op.path, mut env) is .Some(fault) {
+                     return body_refuse(mut ctx, id, fault)?
+                 }
+             }
+@@ -588,7 +588,7 @@ priv fn body_attempt_mode<R: blood_core.Reads + FrontReads>(mut ctx: R, product:
+                 body_demand_provide_path(mut ctx, id, env, slot_lineages, called, n_slots, pl.path, mut prov_seen, mut callees, mut waiting)?
+             }
+             for op in pc.outer {
+-                body_demand_provide_path(mut ctx, id, env, slot_lineages, called, n_slots, op, mut prov_seen, mut callees, mut waiting)?
++                body_demand_provide_path(mut ctx, id, env, slot_lineages, called, n_slots, op.path, mut prov_seen, mut callees, mut waiting)?
+             }
+         }
+     }
+diff --git a/compiler/query/stage/body/provides.blood b/compiler/query/stage/body/provides.blood
+index 26731979..55f516ec 100644
+--- a/compiler/query/stage/body/provides.blood
++++ b/compiler/query/stage/body/provides.blood
+@@ -300,12 +300,12 @@ priv fn body_provide_outer_avail<R: blood_core.Reads + FrontReads>(mut ctx: R, e
+     let mask = ~(blood.Cap.Ffi.bit() | blood.Cap.Unsafe.bit())
+     let extra: u32 = 0u32
+     for op in pc.outer {
+-        let .Some((row, cost)) = body_provide_layer_cost(env, callees, own_row, own_ambient, own_host_reach, op) else { continue }
++        let .Some((row, cost)) = body_provide_layer_cost(env, callees, own_row, own_ambient, own_host_reach, op.path) else { continue }
+         if cost == 0u32 || row >= env.lineages.len() { continue }
+         let .Some(lin) = qt_lineage(env.lineages[row]) else { continue }
+         if !body_is_trusted_bridge(mut ctx, as_id(lin))? { continue }
+         let target = body_layer_target_caps(env.sig_view(row).to_owned(), env, row.to_u32()) & mask
+-        extra = extra | (cost & target)
++        extra = extra | (cost & target & op.caps)
+     }
+     let eff = blood.widen_derived_caps(pc.avail | extra) & pc.ceiling
+     if pc.cap_clamp is .Some(clamp) { eff = eff & clamp }
+diff --git a/compiler/query/stage/host_reach_tests.blood b/compiler/query/stage/host_reach_tests.blood
+index 50767393..005a03da 100644
+--- a/compiler/query/stage/host_reach_tests.blood
++++ b/compiler/query/stage/host_reach_tests.blood
+@@ -370,6 +370,10 @@ pub layer NeedFs: Dummy needs { Fs } { fn get() -> u64 { Fs.read() } }
+ pub shareable service Net { fn open() -> u64; }
+ pub shareable service NetBox { fn get() -> u64; }
+ pub layer std.sys.Net.Live: Net { fn open() -> u64 { provide { std.os.NetSys } { std.os.NetSys.open_raw(15u64) } } }
++pub layer NetAndFs: Net, Fs {
++    fn open() -> u64 { provide { std.os.NetSys } { std.os.NetSys.open_raw(15u64) } }
++    fn read() -> u64 { 0u64 }
++}
+ pub layer PureNet: Net { fn open() -> u64 { 0u64 } }
+ pub layer NeedNet: NetBox needs { Net } { fn get() -> u64 { Net.open() } }
+ pub struct std.sys.NativeSocketFd { priv inner: u64 }
+@@ -1341,6 +1345,25 @@ pub fn wrap_proc() -> u64 needs { std.sys.Process } { provide { AppLeakSpawnUnma
+     }
+ }
+ 
++test "host_reach: a pin pays for the whole bridge but grants only the selected service" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            let net = blood.Cap.Net.bit()
++            let both = net | blood.Cap.Fs.bit()
++            let outer = "namespace app; pub fn main() { let _ = provide { std.sys.Net = std.sys.NetAndFs }"
++            let (cost, _) = hr_check("pin-cost", .Std, net, "${outer} { 1u64 } }", ["app.main"])?
++            defer cost.close()
++            assert hr_rejected_wiring_access(cost, "app.main")?
++            for (layer, allowed) in [("Net.Live", true), ("SystemFs", false)] {
++                let src = "${outer} { std.sys.run_scoped(|| -> u64 { provide { std.sys.${layer} } { 1u64 } }) } }"
++                let (cs, _) = hr_check("pin-${layer}", .Std, both, src, ["app.main"])?
++                defer cs.close()
++                if allowed { assert cs.is_clean() } else { assert hr_rejected_wiring_access(cs, "app.main")? }
++            }
++        }
++    }
++}
++
+ test "host_reach: scoped and parallel closures inherit outer System* bridge caps without escalating pure or untrusted layers" {
+     provide { std.sim.SimDisk } {
+         provide { std.sys.SimFs, std.sys.Process.Test } {
+-- 
+2.52.0.windows.1
+

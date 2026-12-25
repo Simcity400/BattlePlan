@@ -1,13 +1,237 @@
 /// The strips of all borders and straits. Unit M7 writes it.
+///
+/// `Borders` lies still: every strip along every border of the map, whoever holds what. An hour only says how each strip is drawn
+/// (`BorderClasses`), and a view puts the strips into lists for the card (`BordersView`).
 namespace map.lines
 
-/// What it holds of the game's files, and on the card.
-pub struct Borders {}
+/// How a border is drawn, in the order in which the game lays them over one another.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum BorderClass { Province, State, Country, Impassable, Sea, SeaRegion }
+pub const BORDER_CLASSES: [BorderClass; 6] = [.Province, .State, .Country, .Impassable, .Sea, .SeaRegion]
 
-pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Borders needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// As the pictures of the game call it.
+fn BorderClass.name(class: BorderClass) -> str { match class { .Province => "province", .State => "state", .Country => "country", .Impassable => "impassable", .Sea => "sea", .SeaRegion => "sea_region" } }
+
+/// The colours of borders that stand out. One that the game's rules do not have says why, and its outline is not drawn.
+pub struct BorderColors {
+    /// Around demilitarised states.
+    pub zone: [f32; 4]
+    /// Around the regions of a faction's theatre under the pointer.
+    pub theatre: Result<[f32; 4], str>
+    /// Around the area of a strait or canal under the pointer.
+    pub adjacency: Result<[f32; 4], str>
+    /// Around the picked province, and around the picked state.
+    pub picked: Result<[[f32; 4]; 2], str>
+}
+
+/// What it holds of the game's files, and on the card.
+pub struct Borders {
+    pub colors: BorderColors
+    /// Provinces of a single pixel. No border is traced through them.
+    pub one_pixel_provinces: Vec<u32>
+    effect: shade.Effect
+    strait_effect: shade.Effect
+    /// By class the picture along the strip, and behind them the one of the straits.
+    pictures: Vec<map.base.CardPicture>
+    /// The strips on land by their two provinces, and whether both of them are declared land, so that a zone can end between them.
+    on_land: Vec<BorderStrip>
+    are_dry: Vec<bool>
+    /// Where the strips lie. Their vertices are on the card alone.
+    laid: BorderStrips
+    /// One province more than the largest that a strip names.
+    provinces: u64
+    /// The vertices of all strips, then corners and triangles of the straits. Empty where there are none.
+    vertices: Vec<wgpu.Buffer>
+    straits: Vec<wgpu.Buffer>
+    strait_corners: u32
+}
+
+const BORDER_FILE: str = "gfx/FX/border.shader"
+const STRAIT_FILE: str = "gfx/FX/strait.shader"
+
+/// What the files give for the borders before anything is on the card.
+priv struct BorderFiles {
+    colors: BorderColors
+    pictures: Vec<content.image.Texture>
+}
+
+pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Borders needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let effect = given.effect(map.world.ProgramAsk { file: BORDER_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader borders: 1 refused pass: $why" } }
+    let strait_effect = given.effect(map.world.ProgramAsk { file: STRAIT_FILE, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader straits: 1 refused pass: $why" } }
+    let read = basis.layers().artwork("borders") { stack => try read_border_files(basis, stack) }
+    let files: BorderFiles = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    if files.colors.theatre is .Err(why) { notes.push("Faction-theatre hover outline is unavailable: $why") }
+    let rules = BorderRules.of(basis.provinces, basis.states.definitions(), basis.regions, basis.adjacencies)
+    let corners = strait_bands(basis.adjacencies, basis.provinces, rules)?
+    let land = map.base.ProvinceMap.of(basis.provinces)
+    land.validate()?
+    let found = ProvincePieces.of(land)
+    let one_pixel_provinces = found.one_pixel_provinces()
+    if !one_pixel_provinces.is_empty() { notes.push("${one_pixel_provinces.len()} provinces cover a single pixel of map/provinces.bmp; the game reports these too and no border is traced through them.") }
+    let laid = BorderStrips.of(land, found, rules, basis.heights(), basis.camera.border_width)?
+    let on_land = Vec.from_fn(laid.on_land) { at => BorderStrip { provinces: laid.provinces[at], is_impassable: at >= laid.open } }
+    let are_dry = [is_marked(rules.dry, strip.provinces[0]) && is_marked(rules.dry, strip.provinces[1]) for strip in on_land]
+    let largest: u32 = 0
+    for pair in laid.provinces { largest = std.num.max(largest, pair[1]) }
+    let borders = Borders {
+        colors: files.colors.clone(), one_pixel_provinces, effect, strait_effect, pictures: [], on_land, are_dry, laid, provinces: largest.to_u64() + 1, vertices: [], straits: [], strait_corners: 0
+    }
+    errdefer borders.release()
+    for at in 0..files.pictures.len() {
+        let is_strait = at == BORDER_CLASSES.len()
+        let label = if is_strait { "strait" } else { "border_${BORDER_CLASSES[at].name()}" }
+        borders.pictures.push(uploads.picture(given.card, label, files.pictures[at], if is_strait { .Linear } else { .Srgb })?)
+    }
+    if !borders.laid.vertices.is_empty() { borders.vertices.push(uploads.buffer(given.card, "border strips", borders.laid.vertices, wgpu.BufferUsage.VERTEX)?) }
+    // The card has them now, and nobody reads them again.
+    borders.laid.vertices = []
+    if !corners.is_empty() {
+        let (vertices, indices) = strait_bytes(corners)
+        borders.straits.push(uploads.buffer(given.card, "native strait vertices", vertices, wgpu.BufferUsage.VERTEX)?)
+        borders.straits.push(uploads.buffer(given.card, "native strait indices", indices, wgpu.BufferUsage.INDEX)?)
+        borders.strait_corners = (indices.len() / 2).to_u32()
+    }
+    borders
+}
+
+priv fn read_border_files(basis: map.world.Basis, stack: content.layers.Layers) -> BorderFiles needs { map.world.Loading } fails { content.Failure } {
+    let rules = basis.rules_for(stack)
+    let paths = ["map/terrain/border_${class.name()}_${basis.texture_quality}.dds" for class in BORDER_CLASSES]
+    paths.push("map/terrain/strait.dds")
+    let read = std.tasks.par_map(paths) { path => stack.artwork(path) { layers => try map.base.read_picture(layers, path, basis.decode, if path == "map/terrain/strait.dds" { .Linear } else { .Srgb }) } }
+    let pictures: Vec<content.image.Texture> = []
+    for own in move read {
+        match move own {
+            .Ok(picture) => pictures.push(picture)
+            .Err(failure) => fail failure
+        }
+    }
+    BorderFiles { colors: BorderColors.read(rules)?, pictures }
+}
+
+priv fn BorderColors.read(rules: content.defines_values.Defines) -> BorderColors fails { content.Failure } {
+    BorderColors { zone: color_of(rules, "BORDER_COLOR_DEMILITARIZED")?, theatre: told_color(try theatre_color(rules)), adjacency: told_color(try color_of(rules, "BORDER_COLOR_SELECTION_ADJACENCY_RULE_AREA")), picked: told_color(try picked_colors(rules)) }
+}
+
+priv fn told_color<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(color) => .Ok(color), .Err(failure) => .Err(failure.why.clone()) } }
+
+/// Four numbers of the rules whose names end in the letter of a channel.
+priv fn color_of(rules: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {
+    [rules.number("NGraphics", "${name}_R")?.to_f32(), rules.number("NGraphics", "${name}_G")?.to_f32(), rules.number("NGraphics", "${name}_B")?.to_f32(), rules.number("NGraphics", "${name}_A")?.to_f32()]
+}
+
+priv fn picked_colors(rules: content.defines_values.Defines) -> [[f32; 4]; 2] fails { content.Failure } { [color_of(rules, "BORDER_COLOR_SELECTION_PROVINCE")?, color_of(rules, "BORDER_COLOR_SELECTION_STATE")?] }
+
+/// The game draws it with one of its palette for outlines, whose number has to fit a byte behind ten others.
+priv fn theatre_color(rules: content.defines_values.Defines) -> [f32; 4] fails { content.Failure } {
+    let index = rules.int32("NMapMode", "FACTION_THEATER_HIGHLIGHT_COLOR_INDEX")?
+    if index < 0 || index > 245 { fail content.Failure.invalid("FACTION_THEATER_HIGHLIGHT_COLOR_INDEX exceeds the native reason byte") }
+    let palette = rules.numbers("NGraphics", "BORDER_COLOR_CUSTOM_HIGHLIGHTS")?
+    let start = index.to_u64() * 4
+    if start + 4 > palette.len() { fail content.Failure.invalid("FACTION_THEATER_HIGHLIGHT_COLOR_INDEX names no complete custom RGBA quad") }
+    [palette[start].to_f32(), palette[start + 1].to_f32(), palette[start + 2].to_f32(), palette[start + 3].to_f32()]
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Borders.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn Borders.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    [map.world.ProgramAsk { file: BORDER_FILE, techniques: ["border"] }, map.world.ProgramAsk { file: STRAIT_FILE, techniques: ["strait"] }]
+}
 
 /// Gives back what it holds on the card.
-pub fn Borders.release(part: Borders) needs { wgpu.Gpu } { sys.missing() }
+pub fn Borders.release(part: Borders) needs { wgpu.Gpu } {
+    for picture in part.pictures { picture.release() }
+    for buffer in part.vertices { buffer.release() }
+    for buffer in part.straits { buffer.release() }
+}
+
+/// A strip whose class an hour can change: the two provinces that it parts, the smaller number first, and whether the land there is
+/// impassable.
+@derive(Copy, Eq)
+pub struct BorderStrip {
+    pub provinces: [u32; 2]
+    pub is_impassable: bool
+}
+
+/// The strips on land, in the order of `BorderClasses`. Those at sea never change their class.
+pub fn Borders.strips(borders: Borders) -> [BorderStrip] from { borders } { borders.on_land }
+
+/// Who holds what, for the borders of an hour. A province beyond the end of a list counts as 0 there.
+@derive(Copy)
+pub struct BorderAreas {
+    /// By province the owner, or in another map mode the area that the mode takes for one (`owner_of` in the Rust app, not the fill).
+    pub owners: [u32]
+    /// By province its state, 0 where it has none.
+    pub states: [u32]
+    /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
+    pub zoned: [u32]
+}
+
+/// How each strip on land is drawn at an hour: part of the result of the layers Political and ModeFills.
+pub struct BorderClasses {
+    /// By strip its class, with a mark where the edge of a demilitarised zone runs.
+    of_strip: Vec<u8> = []
+    /// Room for `Borders.classify`: by province whether it lies in a zone.
+    is_zoned: Vec<bool> = []
+}
+
+/// The mark at the edge of a zone, beside the number of the class.
+const ZONE_EDGE: u8 = 8
+
+pub fn BorderClasses.nothing() -> BorderClasses { BorderClasses {} }
+
+@inline
+priv fn entry(list: [u32], province: u32) -> u32 { if province.to_u64() < list.len() { list[province.to_u64()] } else { 0 } }
+
+/// Works out the classes of an hour from the start. `out` keeps its room, nothing else.
+///
+/// A frame: one look at each of the some 27,000 land strips, on one thread. It takes no memory after the first hour.
+pub fn Borders.classify(borders: Borders, areas: BorderAreas, mut out: BorderClasses) { classify_strips(borders.on_land, borders.are_dry, areas, mut out) }
+
+fn classify_strips(strips: [BorderStrip], are_dry: [bool], areas: BorderAreas, mut out: BorderClasses) {
+    if out.of_strip.len() != strips.len() { out.of_strip = Vec.filled(strips.len(), 0u8) }
+    let has_zones = !areas.zoned.is_empty()
+    if has_zones {
+        if out.is_zoned.len() != areas.states.len() { out.is_zoned = Vec.filled(areas.states.len(), false) }
+        for province in 0..areas.states.len() { out.is_zoned[province] = holds(areas.zoned, areas.states[province]) }
+    }
+    for at in 0..strips.len() {
+        let strip = strips[at]
+        let (a, b) = (strip.provinces[0], strip.provinces[1])
+        let class: u8 = if strip.is_impassable { 3 } else if entry(areas.owners, a) != entry(areas.owners, b) { 2 } else if entry(areas.states, a) != entry(areas.states, b) { 1 } else { 0 }
+        // The larger number comes second, so when it has a state the smaller one has a place in the list too.
+        let is_edge = has_zones && are_dry[at] && b.to_u64() < out.is_zoned.len() && out.is_zoned[a.to_u64()] != out.is_zoned[b.to_u64()]
+        out.of_strip[at] = if is_edge { class | ZONE_EDGE } else { class }
+    }
+}
+
+/// Whether a rising list has a number.
+priv fn holds(rising: [u32], number: u32) -> bool {
+    let (low, high): (u64, u64) = (0, rising.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rising[middle] < number { low = middle + 1 } else { high = middle }
+    }
+    low < rising.len() && rising[low] == number
+}
+
+/// The class of a strip, and whether the edge of a demilitarised zone runs along it.
+pub fn BorderClasses.at(classes: BorderClasses, strip: u64) -> (BorderClass, bool) { (BORDER_CLASSES[(classes.of_strip[strip] & ~ZONE_EDGE).to_u64()], classes.of_strip[strip] & ZONE_EDGE != 0) }
+
+/// Provinces with a line around all of them together.
+@derive(Eq)
+pub struct Outline {
+    pub provinces: Vec<u32>
+    pub color: [f32; 4]
+}
+
+/// What is outlined besides the hour's borders. Where both run along the same strip, the pointer's wins.
+@derive(Eq)
+pub struct Outlines {
+    pub pointed: Option<Outline> = .None
+    pub picked: Option<Outline> = .None
+}
+pub const NO_OUTLINES: Outlines = Outlines {}

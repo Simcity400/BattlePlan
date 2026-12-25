@@ -169,4 +169,4 @@ priv fn deal_parts(flow: Flow, tokens: draw.style.Tokens) -> widget.core.Dealt<s
     book.deal(wanted, tokens)
 }
 
-priv fn others_label(spec: Spec, n: u64) -> str { "$n ${if n == 1 { spec.other } else { spec.others }}" }
+priv fn others_label(spec: Spec, n: u64) -> str { if n == 1 { "$n ${spec.other}" } else { "$n ${spec.others}" } }

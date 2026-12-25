@@ -50,7 +50,7 @@ pub fn NotText.why(refused: NotText) -> str {
 }
 
 /// The first text of a definition that could not be kept.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Unheld { priv cause: Option<str> }
 
 /// The text, or nothing and the reason kept.

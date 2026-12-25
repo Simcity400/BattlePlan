@@ -1,0 +1,246 @@
+/// What all windows of this folder share: a number for what a window shows, the parts of it that nobody knows, and where an icon stands in a picture.
+namespace map.counters.naval
+
+/// The number of a window before anything was mixed in.
+const FRESH: u64 = 0x1f83_d9ab_fb41_bd6b
+/// Mixes one more number into that of a window. A window with the same one is neither written nor painted again, so whatever it shows has to go in:
+/// what is forgotten stays on the screen from another hour.
+fn stamped(stamp: u64, more: u64) -> u64 {
+    let mixed = (stamp ^ more).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    (mixed ^ mixed >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93)
+}
+fn stamped_text(stamp: u64, text: str) -> u64 { stamped(stamp, std.hash.xxh64(std.bytes.of_str(text), 0)) }
+fn stamped_colour(stamp: u64, colour: [f32; 4]) -> u64 {
+    let out = stamp
+    for at in 0u64..4 { out = stamped(out, colour[at].to_bits().to_u64()) }
+    out
+}
+fn told_bits(value: Option<bool>) -> u64 { if value is .Some(yes) { if yes { 2 } else { 1 } } else { 0 } }
+fn slot_bits(slot: Option<u32>) -> u64 { if slot is .Some(own) { own.to_u64() + 1 } else { 0 } }
+
+/// A text in one of the colours that the interface knows by a letter.
+fn coloured(text: str, letter: str) -> str {
+    let out = ""
+    out.push_char(std.text.Char(map.gui.files.COLOR_MARK))
+    out.push(letter)
+    out.push(text)
+    out.push_char(std.text.Char(map.gui.files.COLOR_MARK))
+    out.push("!")
+    out
+}
+
+/// Parts of windows that the recording may leave open. While one is, the window is not drawn: it would show something from another hour.
+@derive(Copy, Eq)
+enum Part { Plate, PlateFrame, Bars, Supply, Carrier, CarrierSprite, Capitals, Count, Orders, Pride, Marker, Flag, Ideology, TypeSprite, Frame, Progress, Ships, HeadquartersFrame, Sprite, Whole }
+
+/// What is not known of a window. Nearly always nothing, and then it takes no memory.
+struct Gaps {
+    parts: Vec<Part>
+    why: str
+    /// What was refused and not written since, with its reason. A part of these may be hidden, and so not keep the window from being drawn.
+    open: Vec<(Part, str)>
+}
+fn Gaps.none() -> Gaps { Gaps { parts: [], why: "", open: [] } }
+/// The last reason is the one that is told.
+fn Gaps.refuse(mut gaps: Gaps, part: Part, why: str) {
+    gaps.why = why.clone()
+    if !gaps.parts.contains(part) { gaps.parts.push(part) }
+    gaps.forget(part)
+    gaps.open.push((part, why.clone()))
+}
+/// A part was written.
+fn Gaps.settle(mut gaps: Gaps, part: Part) {
+    gaps.hide(part)
+    gaps.forget(part)
+}
+priv fn Gaps.forget(mut gaps: Gaps, part: Part) { if !gaps.open.is_empty() { gaps.open.retain({ own => own.0 != part }) } }
+/// A part is hidden: nobody sees an old value, as long as it is.
+fn Gaps.hide(mut gaps: Gaps, part: Part) { if !gaps.parts.is_empty() { gaps.parts.retain({ own => own != part }) } }
+/// The game leaves a part as it was. What nobody knew then nobody knows now.
+fn Gaps.keep(mut gaps: Gaps, part: Part) {
+    let found = gaps.open.find_index({ own => own.0 == part })
+    let .Some(at) = found else { return }
+    let why = gaps.open[at].1.clone()
+    gaps.refuse(part, why)
+}
+
+/// Why an icon that got its window only now may have another one than in the game, in the app's words. From then on what a window shows of the icon
+/// before it is not known.
+const SLOT_DOUBT: str = "its pool slot may not be the game's: "
+const GROWTH_FRAME: str = "the frame the pool's growth completes is not recorded"
+/// Notes after a picture whose windows the slots of a pool are.
+fn note_seats<K: std.Copy + std.Storable + Eq + Hash>(windows: map.gui.sprites.PoolView<K>, mut seats: Vec<Option<K>>) {
+    for at in 0..seats.len() { seats[at] = .None }
+    if windows.pools.is_empty() { return }
+    for (slot, owner) in windows.pools[0].live {
+        while seats.len() <= slot.at.to_u64() { seats.push(.None) }
+        seats[slot.at.to_u64()] = .Some(owner.clone())
+    }
+}
+/// Whether an icon had this window in the last picture already.
+fn has_seat<K: std.Copy + std.Storable + Eq + Hash>(seats: [Option<K>], slot: map.gui.files.SlotId, owner: K) -> bool {
+    let at = slot.at.to_u64()
+    if at < seats.len() && seats[at] is .Some(held) { held == owner } else { false }
+}
+
+/// The size of the interface that lies over the picture.
+fn Picture.extent(now: Picture) -> [i32; 2] { map.gui.files.gui_viewport(now.viewport, now.ui_scale) }
+fn Picture.given(now: Picture) -> map.gui.files.Given<map.gui.sprites.WindowArt> from { now } { map.gui.files.Given.of(now.world.basis().interface, now.world.basis().texts, now.art) }
+fn Picture.table(now: Picture) -> map.modes.PriorityTable { now.options.mode.shows().priorities }
+
+/// Where an icon over a place stands. None behind the camera.
+fn Picture.project(now: Picture, at: [f32; 3]) -> Option<map.base.MapIconProjection> { now.camera.project_map_icon_with(now.matrix, at, now.extent()) }
+/// Whether the camera sees some of a province. The windows of those that it does not see are given back, those of all others stay.
+fn Picture.admits(now: Picture, province: u32) -> bool { if now.world.basis().box_of(province) is .Some(sides) { now.admission.admits(sides) } else { false } }
+
+/// The pictures that windows are written with: another number when a sprite or a flag has arrived, or a country has another flag.
+fn Picture.art_stamp(now: Picture) -> u64 { now.art.art.version }
+fn Picture.flag_stamp(now: Picture, made: map.layers.counters.Made) -> Option<u64> {
+    let .Some(countries) = made.countries else { return .None }
+    let .Some(flags) = now.art.flags else { return .Some(countries.flag_stamp) }
+    .Some(stamped(stamped(stamped(FRESH, countries.flag_stamp), flags.small.version), flags.large.version))
+}
+/// The same with the flags of middle size, which only counters of whole countries show.
+fn Picture.all_flags_stamp(now: Picture, made: map.layers.counters.Made) -> u64 {
+    let out = now.flag_stamp(made) ?? 0
+    let read = try now.world.sprites()
+    if read is .Ok(sprites) { stamped(out, sprites.medium_flags.version) } else { out }
+}
+fn Picture.presenting(now: Picture, made: map.layers.counters.Made) -> map.gui.sprites.Presenting<map.gui.sprites.WindowArt> from { now } {
+    map.gui.sprites.Presenting { given: now.given(), viewport: now.extent(), time: .Some(now.time), stamp: now.art_stamp(), flag_stamp: now.flag_stamp(made) }
+}
+
+/// Asks for a window at a whole pixel, given the size that M12's `window_point` takes the half of. It comes out as the very same pixel.
+fn screen_of(point: [i32; 2], size: [i32; 2]) -> [f32; 2] { [point[0].to_f32() + size[0].to_f32() * 0.5f32, point[1].to_f32() + size[1].to_f32() * 0.5f32] }
+/// Where the window over a place begins that is the `ordinal`-th in a stack of its kind (Rust: `icon_point`).
+@overflow(wrap)
+fn Picture.icon_point(now: Picture, at: [f32; 3], ordinal: u32, size: [i32; 2]) -> [i32; 2] {
+    let projected = now.project(at) ?? map.base.MapIconProjection.BEHIND
+    let point = map.gui.sprites.window_point(projected.position, size, CENTRED)
+    [point[0], point[1] + ordinal.to_i32() * size[1]]
+}
+/// The middle of the window stands at the icon's place.
+const CENTRED: u8 = 0x12
+
+/// The seconds of the picture's clock and since the last picture. A clock that jumps lets no window run on for longer than the game would.
+fn tick_of(mut last: Option<f32>, time: f32) -> map.gui.files.Tick {
+    let dt = if last is .Some(before) { (time - before).clamp(0.0f32, 0.1f32) } else { 0.0f32 }
+    last = .Some(time)
+    map.gui.files.Tick { time, dt }
+}
+
+/// The flag of a country in one of the three sizes. None for one that has none, or whose picture is still being read.
+fn flag_of(flags: map.gui.sprites.Flags, countries: map.layers.counters.Countries, slot: u32) -> Option<map.gui.files.Texture> {
+    if slot.to_u64() >= countries.flags.slots.len() { return .None }
+    // Through a view: a copy of it would copy its texts.
+    match countries.flags.slots[slot.to_u64()] { .Some(own) => flags.texture(own.keys), .None => .None }
+}
+
+const NO_COUNTRIES: str = "the countries of the hour are not recorded"
+/// The colour that a country's counters wear where plates have the colours of countries.
+fn country_colour(made: map.layers.counters.Made, country: Option<u32>) -> Result<[f32; 4], str> {
+    let .Some(slot) = country else { return .Err("a counter's logical owner is not a linked country, so its plate colour in country-colour mode is unknown") }
+    let .Some(countries) = made.countries else { return .Err(NO_COUNTRIES) }
+    match (try countries.ui_colour(slot)) {
+        .Ok(colour) => .Ok(colour)
+        .Err(unknown) => .Err(unknown.words(countries))
+    }
+}
+
+/// Why a window cannot be laid out, all reasons in one line.
+fn refusals_text(window: str, refusals: [map.gui.files.Refusal]) -> str {
+    let texts: Vec<str> = []
+    for own in refusals { texts.push("$window is not drawn: ${own.text()}") }
+    std.text.join(texts, "; ")
+}
+/// How tall the sprite of an element is that no code has touched; 0 for one that draws nothing or is not there.
+fn height_of(given: map.gui.files.Given<map.gui.sprites.WindowArt>, window: map.gui.files.Window, name: str, spot: Option<map.gui.files.Spot>, mut walk: map.gui.files.Walk) -> Result<i32, str> {
+    let .Some(own) = spot else { return .Ok(0) }
+    match (try map.gui.files.drawable_extent(given, window, own, mut walk)) {
+        .Ok(extent) => .Ok(if extent is .Some(size) { size[1] } else { 0 })
+        .Err(refused) => .Err(refusals_text(name, refused.all))
+    }
+}
+
+/// Writes to elements that a mod may have left out.
+fn put_shown(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool) {
+    let .Some(own) = spot else { return }
+    if shown { instance.show(window, own) } else { instance.hide(window, own) }
+}
+/// The same for an element that stays hidden, or shown, whatever happens to the window around it.
+fn put_flagged(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool) {
+    let .Some(own) = spot else { return }
+    if shown {
+        instance.set_hide_flag(window, own, false)
+        instance.show(window, own)
+    } else {
+        instance.hide(window, own)
+        instance.set_hide_flag(window, own, true)
+    }
+}
+/// The same with all that lies in the element.
+fn put_whole(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool) {
+    let .Some(own) = spot else { return }
+    if shown {
+        instance.set_hide_flag(window, own, false)
+        instance.gui_show(window, own)
+    } else {
+        instance.hide(window, own)
+        instance.set_hide_flag(window, own, true)
+    }
+}
+fn put_frame(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, frame: i32) { if spot is .Some(own) { instance.set_frame(window, own, frame) } }
+fn put_colour(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, colour: [f32; 4]) { if spot is .Some(own) { instance.control(window, own, { mut control => control.color = .Some(colour) }) } }
+fn put_texture(mut instance: map.gui.files.Instance, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, texture: map.gui.files.Texture) { if spot is .Some(own) { instance.control(window, own, { mut control => control.texture = .Some(texture) }) } }
+
+/// Lays another window's parts out as they lie in a holder, all by themselves. The result is painted and hit like a window of its own whose origin
+/// is that of the window around the holder. `around` is the layout that the holder comes from: where the pointer hits something rests on the windows
+/// around it. Without it, for a holder that another unit hands over, it is taken to lie in no other window.
+fn lay_held(mut out: map.gui.files.Layout, around: Option<view map.gui.files.Layout>, holder: map.gui.files.Holder, place: [i32; 2], item: map.gui.files.Layout) {
+    out.clear()
+    let own_holder = map.gui.files.Holder { before: 0, within: map.gui.files.NOTHING, ..holder }
+    if around is .Some(outer) {
+        for frame in outer.frames { out.frames.push(frame) }
+        own_holder.within = holder.within
+    }
+    out.holders.push(own_holder)
+    out.place_by(0, own_holder, place, item, true)
+    for own in item.regions {
+        let placed = out.place_region(own_holder, place, item, own)
+        out.regions.push(placed)
+    }
+    // The holder is gone, so what lay in it counts as the window's own.
+    out.holders.clear()
+    out.read_flags = item.read_flags
+    out.close(item.size)
+}
+/// A number for where a holder puts what lies in it.
+fn holder_stamp(holder: map.gui.files.Holder, place: [i32; 2]) -> u64 {
+    let out = stamped(stamped(FRESH, holder.origin[0].to_bits().to_u64()), holder.origin[1].to_bits().to_u64())
+    out = stamped(stamped(out, holder.scale.to_bits().to_u64()), holder.opacity.to_bits().to_u64())
+    out = stamped(stamped(out, holder.logical[0].to_u32().to_u64()), holder.logical[1].to_u32().to_u64())
+    if holder.clip is .Some(clip) { for at in 0u64..4 { out = stamped(out, clip[at].to_u32().to_u64()) } } else { out = stamped(out, 1u64 << 40) }
+    stamped(stamped(out, place[0].to_u32().to_u64()), place[1].to_u32().to_u64())
+}
+/// The holder of an element in a layout.
+fn holder_of(layout: map.gui.files.Layout, spot: map.gui.files.Spot) -> Option<u64> {
+    for at in 0..layout.holders.len() { if layout.holders[at].path == spot { return .Some(at) } }
+    .None
+}
+
+/// The rectangle of a window that lies in a holder, cut by the holder's clip, on the screen.
+@overflow(wrap)
+fn held_bounds(holder: map.gui.files.Holder, place: [i32; 2], size: [i32; 2], origin: [i32; 2]) -> [f32; 4] {
+    let (x, y) = (origin[0].to_f32() + holder.origin[0] + holder.scale * place[0].to_f32(), origin[1].to_f32() + holder.origin[1] + holder.scale * place[1].to_f32())
+    let sides: [f32; 4] = [x, y, x + size[0].to_f32() * holder.scale, y + size[1].to_f32() * holder.scale]
+    if holder.clip is .Some(clip) {
+        sides[0] = sides[0].max((origin[0] + clip[0]).to_f32())
+        sides[1] = sides[1].max((origin[1] + clip[1]).to_f32())
+        sides[2] = sides[2].min((origin[0] + clip[2]).to_f32())
+        sides[3] = sides[3].min((origin[1] + clip[3]).to_f32())
+    }
+    [sides[0], sides[1], (sides[2] - sides[0]).max(0.0f32), (sides[3] - sides[1]).max(0.0f32)]
+}
+
+/// The place of notes of a kind, for M12's functions that count by themselves.
+fn tally_at(tally: Tally) -> u64 { std.arena.Ordinal.index(tally) }

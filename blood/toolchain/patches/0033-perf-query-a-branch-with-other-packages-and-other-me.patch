@@ -1,0 +1,727 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Fri, 25 Dec 2026 21:01:03 +1100
+Subject: [PATCH 33/33] perf(query): a branch with other packages and other
+ methods keeps the answers it shares
+
+Each unit of our work has a package of its own, and so none of them got anything from the store of the joined
+branch: a check of one folder took 35 to 40 processor seconds instead of 0.2 as soon as an empty package was
+added, the whole tree 245, and neither kept anything while something in the tree was refused. Three causes:
+
+- The digest of a question holds the manifest of every package. A manifest already is a sealed input of each answer
+  that reads it. `packages`, a file beside the seal, now says what its question pinned for each of the workspace's
+  own packages, and the digest of all the rest. A question that differs in nothing but those attaches the seal; the
+  manifests that differ (added, gone, changed) join the wave's changed inputs, so their readers are woken or
+  retired and no proof that rests on them holds. Only for a whole check that publishes and for selected roots that
+  don't; std and mounted libraries stay exact.
+- A task of the library that looked up a method or an implementation recorded only "the library", and any change of
+  such a name, in any package, voided the whole store. What a workspace works out about the library now names each
+  bucket it looked into. Only the library's bundled proofs still name none, and they keep the old rule. The guards
+  that the choice of tests asks (`reach_check_guard`) stay, under a name of their own.
+- A wave started over at 2,048 changed inputs, however large the store. It does so now only when that is also one
+  for every 16 recorded observations, and never for a read-only wave, which wakes nobody.
+
+`BLOOD_QUERY_PROFILE=1` says why a kept store did not serve.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/qv2/capture.blood          |   6 +-
+ compiler/query/cache/packages_tests.blood | 195 ++++++++++++++++++++++
+ compiler/query/cache/pages.blood          |   4 +
+ compiler/query/cache/verdict.blood        |  55 ++++++
+ compiler/query/frontier_tests.blood       |   9 +-
+ compiler/query/graph.blood                |  23 ++-
+ compiler/query/reach.blood                |   3 +-
+ compiler/query/reach/dirty.blood          |   2 +-
+ compiler/query/reach/walk.blood           |   2 +-
+ compiler/query/schema.blood               |   3 +
+ compiler/query/wave.blood                 |  29 +++-
+ compiler/query/wave/engine.blood          |  96 ++++++++++-
+ 12 files changed, 401 insertions(+), 26 deletions(-)
+ create mode 100644 compiler/query/cache/packages_tests.blood
+
+diff --git a/compiler/drive/qv2/capture.blood b/compiler/drive/qv2/capture.blood
+index 161d5200..d6f0f480 100644
+--- a/compiler/drive/qv2/capture.blood
++++ b/compiler/drive/qv2/capture.blood
+@@ -798,7 +798,11 @@ priv fn qv2_pkg_parameters(names: Map<blood.PackageId, str>, pkgs: Vec<blood.Pkg
+         match names.get_view(meta.id) {
+             Option.Some(pkg_name) => {
+                 if meta.trust is .Std && request.upstream is .Some && mounted.contains(meta) && !request.durable.contains(pkg_name) { request.durable.push(pkg_name.to_owned()) }
+-                request.parameters.insert(blood.query.pkg_meta_key(pkg_name), blood_core.packed(meta))
++                let key = blood.query.pkg_meta_key(pkg_name)
++                // What a mounted library was sealed with stays as it is (`upstream`); the workspace's own
++                // manifests may change from one check to the next.
++                if !(meta.trust is .Std) && !mounted.contains(meta) { request.packages.push(key) }
++                request.parameters.insert(key, blood_core.packed(meta))
+             }
+             Option.None => ()
+         }
+diff --git a/compiler/query/cache/packages_tests.blood b/compiler/query/cache/packages_tests.blood
+new file mode 100644
+index 00000000..14613680
+--- /dev/null
++++ b/compiler/query/cache/packages_tests.blood
+@@ -0,0 +1,195 @@
++namespace blood.query;
++
++/// `CutoffStage`, whose checks also read their package's manifest: its bytes become part of the answer, and the
++/// manifest `no` refuses every check of its package.
++@derive(Copy)
++priv struct ManifestStage {}
++
++impl blood_core.Stage<WaveRecorder> for ManifestStage {
++    fn produce(_stage: Self, mut ctx: WaveRecorder, product: blood_core.Product) -> Vec<blood_core.Output> fails { blood_core.ReadFault } {
++        let out = blood_core.Stage.produce(CutoffStage<WaveRecorder> {}, mut ctx, product)?
++        if !(product.phase is .Check) { return out }
++        let .Member(id) = product.subject else { fail blood_core.ReadFault.Inconsistent }
++        let name = decode_answer<blood_core.DefName>(required(mut ctx, .Input(blood.store_v2.member(id, .Binding)))?)?
++        let seen: Vec<u8> = match blood_core.Reads.observe(mut ctx, .Input(pkg_meta_key(name.pkg)))? {
++            .Some(answer) => { let .Ready(bytes) = answer else { fail blood_core.ReadFault.Inconsistent }; bytes }
++            .None => []
++        }
++        if std.bytes.eq(seen.view_of(), b"no") { return [blood_core.Output { facet: .Diagnostics, answer: .Rejected(std.bytes.of_str("no")) }] }
++        [blood_core.Output { facet: .TypedCore, answer: .Ready(move seen) }]
++    }
++}
++
++/// What a wave over these manifests says: whether it began from nothing, how many answers it worked out, its
++/// refusals, and what the check of definition `k` read.
++priv struct Said { rebuilds: u64, producers: u64, issues: u64 }
++
++priv fn manifests(pins: [(str, str)]) -> QueryRequest {
++    let request = cutoff_request()
++    for (pkg, bytes) in pins {
++        request.packages.push(pkg_meta_key(pkg))
++        request.parameters.insert(pkg_meta_key(pkg), std.bytes.of_str(bytes))
++    }
++    request
++}
++
++priv fn asked(request: QueryRequest, publication: Publication) -> Said needs { std.sys.Fs, std.sys.Process } fails { QueryFault, blood.store_v2.DiskFault, std.sys.IoError } {
++    let done = run_query(blood.store_v2.recover_tip("/store")?, ManifestStage {}, request, publication)?
++    let said = Said { rebuilds: done.result.stats.rebuilds, producers: done.result.stats.producers, issues: done.result.issues.len() }
++    done.reader.close()
++    said
++}
++
++priv fn three_packages() needs { std.sys.Fs, std.sys.Process } fails { QueryFault, blood.store_v2.DiskFault, std.sys.IoError } {
++    std.sys.Fs.make_dir_all("/cache/sel")?
++    let cuts = blood.store_v2.Cuts {}
++    blood.store_v2.initialize("/store", 7, "packages", mut cuts)?
++    let owner = blood.store_v2.recover_tip("/store")?
++    let edits: Vec<blood_core.EditOp> = []
++    for (k, pkg) in [(1u32, "aa"), (2u32, "bb"), (3u32, "cc")] {
++        let body = draft_definition(cutoff_member("", "x", "u64", "body of $pkg", []))?
++        edits.push(.CreateDef { birth: .Fresh(blood_core.DraftId { index: k }), name: blood.store_v2.named(pkg, "sample", "one"), body })
++    }
++    let prepared = owner.prepare(owner.current(), move edits)?
++    if prepared is .Err(fault) { fail QueryFault.Conflict(fault.clone()) }
++    let first = run_query(move owner, ManifestStage {}, manifests([("aa", "1"), ("bb", "1"), ("cc", "1")]), .WhenClean)?
++    assert first.result.issues.len() == 0 && first.result.stats.rebuilds == 1
++    first.reader.close()
++}
++
++test "a changed list of packages asks again only what read the manifests that differ" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            three_packages()?
++            // One package more: nobody read its manifest, and the seal answers the new question from now on.
++            let four = manifests([("aa", "1"), ("bb", "1"), ("cc", "1"), ("dd", "1")])
++            let more = asked(four, .WhenClean)?
++            assert more.rebuilds == 0 && more.producers == 0 && more.issues == 0
++            assert read_seal("/cache")?.coverage == seal_coverage(four)
++            // A changed one is read by one check.
++            let two = asked(manifests([("aa", "1"), ("bb", "2"), ("cc", "1"), ("dd", "1")]), .WhenClean)?
++            assert two.rebuilds == 0 && two.producers == 1 && two.issues == 0
++            // A manifest that refuses its package does so each time, and the seal stays with the last clean question.
++            let held = read_seal("/cache")?
++            for _ in 0..2u64 {
++                let no = asked(manifests([("aa", "1"), ("bb", "2"), ("cc", "no"), ("dd", "1")]), .WhenClean)?
++                assert no.rebuilds == 0 && no.issues == 1
++            }
++            assert read_seal("/cache")? == held
++            // Gone is changed too.
++            let gone = asked(manifests([("aa", "1"), ("bb", "2")]), .WhenClean)?
++            assert gone.rebuilds == 0 && gone.producers == 1 && gone.issues == 0
++            assert asked(manifests([("aa", "1"), ("bb", "2")]), .WhenClean)?.producers == 0
++            // Back again: what the wave before left must not stand in for it.
++            assert asked(manifests([("aa", "1"), ("bb", "2"), ("cc", "no")]), .WhenClean)?.issues == 1
++        }
++    }
++}
++
++test "selected roots borrow the workspace's seal under other manifests, and see the ones that refuse them" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            three_packages()?
++            let held = read_seal("/cache")?
++            for _ in 0..2u64 {
++                for (k, issues) in [(1u64, 0u64), (3u64, 1u64), (2u64, 0u64)] {
++                    let q = manifests([("aa", "1"), ("bb", "1"), ("cc", "no"), ("dd", "1")])
++                    q.cache_dir = "/cache/sel"
++                    q.borrow_dir = .Some("/cache")
++                    q.scope = .Roots([member_product(blood_core.DefId { hi: 7, lo: k }, .Check)])
++                    let said = asked(q, .ReadOnly)?
++                    assert said.issues == issues && said.rebuilds == 0
++                    assert issues == 1 || said.producers == 0
++                }
++            }
++            assert read_seal("/cache")? == held
++        }
++    }
++}
++
++test "a seal serves no question that differs in more than its own packages" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            three_packages()?
++            // A manifest that is not the workspace's own.
++            let other = manifests([("aa", "1"), ("bb", "1"), ("cc", "1")])
++            other.parameters.insert(pkg_meta_key("std"), std.bytes.of_str("1"))
++            assert asked(other, .WhenClean)?.rebuilds == 1
++            let same = manifests([("aa", "1"), ("bb", "1"), ("cc", "1")])
++            assert asked(same, .WhenClean)?.rebuilds == 1
++            // A damaged list, or one of another seal, only costs the reuse.
++            let raw = std.sys.Fs.read("/cache/packages")?
++            raw[0] = raw[0] ^ 1u8
++            std.sys.Fs.write_atomic("/cache/packages", raw.view_of())?
++            assert asked(manifests([("aa", "1"), ("bb", "2"), ("cc", "1")]), .WhenClean)?.rebuilds == 1
++            write_packages(same)
++            assert asked(manifests([("aa", "1"), ("bb", "3"), ("cc", "1")]), .WhenClean)?.rebuilds == 1
++        }
++    }
++}
++
++/// A task of the library that looks into the bucket of `main.sample.extra`, and one of the workspace that reads its answer.
++@derive(Copy)
++priv struct LookupStage {}
++
++impl blood_core.Stage<WaveRecorder> for LookupStage {
++    fn produce(_stage: Self, mut ctx: WaveRecorder, product: blood_core.Product) -> Vec<blood_core.Output> fails { blood_core.ReadFault } {
++        if product.phase is .Members && product.subject is .Bucket(_) {
++            // The last of its candidates may have gone.
++            let held = blood_core.Reads.observe(mut ctx, .Input(blood_core.InputKey { subject: product.subject, kind: .Candidates }))?
++            return [blood_core.Output { facet: .Members, answer: .Ready([if held is .Some(_) { 1u8 } else { 0u8 }]) }]
++        }
++        let out = blood_core.Stage.produce(CutoffStage<WaveRecorder> {}, mut ctx, product)?
++        if !(product.phase is .Check) { return out }
++        let .Member(id) = product.subject else { fail blood_core.ReadFault.Inconsistent }
++        let name = decode_answer<blood_core.DefName>(required(mut ctx, .Input(blood.store_v2.member(id, .Binding)))?)?
++        if name.pkg == "lib" {
++            let found = blood_core.Reads.observe(mut ctx, .Input(blood.store_v2.candidate(blood.store_v2.named("main", "sample", "extra"))))?
++            return [blood_core.Output { facet: .TypedCore, answer: .Ready([if found is .Some(_) { 1u8 } else { 0u8 }]) }]
++        }
++        if name.label == "user" {
++            let below = required(mut ctx, .Output(output_key(member_product(blood_core.DefId { hi: 7, lo: 1 }, .Check), .TypedCore)))?
++            return [blood_core.Output { facet: .TypedCore, answer: .Ready(below) }]
++        }
++        out
++    }
++}
++
++priv fn looked(move edits: Vec<blood_core.EditOp>, request: QueryRequest) -> (u64, Vec<u8>) needs { std.sys.Fs, std.sys.Process } fails { QueryFault, blood.store_v2.DiskFault, std.sys.IoError } {
++    let owner = blood.store_v2.recover_tip("/store")?
++    let prepared = owner.prepare(owner.current(), move edits)?
++    if prepared is .Err(fault) { fail QueryFault.Conflict(fault.clone()) }
++    let done = run_query(move owner, LookupStage {}, request, .WhenClean)?
++    assert done.result.issues.len() == 0
++    let said: Vec<u8> = []
++    for one in done.result.answers {
++        if one.product == member_product(blood_core.DefId { hi: 7, lo: 2 }, .Check) && one.outputs[0].answer is .Ready(bytes) { said = bytes.clone() }
++    }
++    done.reader.close()
++    (done.result.stats.rebuilds, move said)
++}
++
++test "a name that a task of the library looked up asks that task again when it appears and when it goes" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "lookups", mut cuts)?
++            let request = cutoff_request()
++            request.durable = ["lib"]
++            let edits: Vec<blood_core.EditOp> = []
++            for (k, pkg, label) in [(1u32, "lib", "one"), (2u32, "main", "user"), (3u32, "main", "other")] {
++                let body = draft_definition(cutoff_member("", "x", "u64", "body of $label", []))?
++                edits.push(.CreateDef { birth: .Fresh(blood_core.DraftId { index: k }), name: blood.store_v2.named(pkg, "sample", label), body })
++            }
++            let (first, none) = looked(move edits, request)?
++            assert first == 1 && none == [0u8]
++            assert read_seal("/cache")?.library != 0
++            let body = draft_definition(cutoff_member("", "x", "u64", "body of extra", []))?
++            let (kept, there) = looked([.CreateDef { birth: .Fresh(blood_core.DraftId { index: 1 }), name: blood.store_v2.named("main", "sample", "extra"), body }], request)?
++            assert kept == 0 && there == [1u8]
++            let (again, gone) = looked([.DeleteDef(blood_core.DefId { hi: 7, lo: 4 })], request)?
++            assert again == 0 && gone == [0u8]
++        }
++    }
++}
+diff --git a/compiler/query/cache/pages.blood b/compiler/query/cache/pages.blood
+index 08eb87f4..20ec81d8 100644
+--- a/compiler/query/cache/pages.blood
++++ b/compiler/query/cache/pages.blood
+@@ -39,6 +39,10 @@ pub struct Cache {
+     mode: CacheMode
+     options_changed: bool = false
+     instance_changed: bool = false
++    /// The package manifests that differ from those the parent seal was minted under (`attach_repinned`).
++    repinned: Vec<blood_core.InputKey> = []
++    /// The manifests of the workspace's own packages (`QueryRequest.packages`).
++    manifests: Set<blood_core.InputKey> = Set.new()
+     read_only: bool = false
+     foreign: bool = false
+     ancestor: bool = false
+diff --git a/compiler/query/cache/verdict.blood b/compiler/query/cache/verdict.blood
+index fc2d7290..04f20451 100644
+--- a/compiler/query/cache/verdict.blood
++++ b/compiler/query/cache/verdict.blood
+@@ -10,6 +10,7 @@ const SEAL_DOMAIN: str = "b2.query.seal.v31"
+ /// semantics change so `selection.index` (`IndexKind.Selection`) never trails `HEAD`.
+ priv const SELECTION_SEAL_DOMAIN: str = "b2.query.selection.v25"
+ priv const SEAL_COVERAGE_DOMAIN: str = "b2.query.coverage.v3"
++priv const PACKAGES_DOMAIN: str = "b2.query.packages.v1"
+ priv const SEAL_TRAILER: u64 = 32
+ priv const SEAL_LIMIT: u64 = 4096
+ 
+@@ -189,6 +190,7 @@ priv fn publish_seal(cache: Cache, image: Image, request: QueryRequest, current:
+     }
+     if !seal_shape_ok(seal) { fail CacheFault.Invariant }
+     let shared = if request.index is .Selection { Option.Some(shared_question(request)) } else { Option<blood_core.ContentDigest>.None }
++    if request.index is .BranchGreen && request.packages.len() != 0 { write_packages(request) }
+     let bytes = seal_bytes(seal, request.index, shared)
+     std.sys.Fs.write_atomic(seal_path(request.cache_dir, request.index), bytes.view_of()) ?? fail CacheFault.Storage
+     seal
+@@ -288,6 +290,59 @@ priv fn shared_question(request: QueryRequest) -> blood_core.ContentDigest {
+     question_coverage(request, params)
+ }
+ 
++/// What one question pinned for each package of its workspace, and the digest of all the rest of it. A
++/// manifest is a sealed input of each answer that reads it, like a definition's form, so a question that
++/// differs in nothing but some manifests keeps every answer that read none of those. This lies beside the
++/// seal and names it by `coverage`, the digest of the whole question: it can't belong to another one.
++@derive(bind.Pack)
++priv struct PinnedPackages {
++    priv coverage: blood_core.ContentDigest
++    priv rest: blood_core.ContentDigest
++    priv manifests: Vec<(blood_core.InputKey, blood_core.ContentDigest)>
++}
++
++priv fn pinned_packages(request: QueryRequest) -> PinnedPackages {
++    let rest = request.parameters.clone()
++    let manifests: Vec<(blood_core.InputKey, blood_core.ContentDigest)> = []
++    for key in request.packages {
++        if rest.remove(key) is .Some(raw) { manifests.push((key, blood_core.input_digest(raw.view_of()))) }
++    }
++    PinnedPackages { coverage: seal_coverage(request), rest: question_coverage(request, rest), manifests }
++}
++
++/// Without this file a seal serves its own question alone, so a failed write only costs time.
++priv fn write_packages(request: QueryRequest) needs { std.sys.Fs } {
++    let raw = blood_core.packed(pinned_packages(request))
++    let out = std.bytes.Bytes.with_capacity(raw.len() + SEAL_TRAILER)
++    out.push_bytes(raw.view_of())
++    blood_core.digest(PACKAGES_DOMAIN, raw.view_of()).append_le(mut out)
++    let _ = try std.sys.Fs.write_atomic("${request.cache_dir}/packages", out.view_of())
++}
++
++priv fn read_packages(dir: str) -> Option<PinnedPackages> needs { std.sys.Fs } {
++    let bytes = (try std.sys.Fs.read("$dir/packages")).ok() ?? return .None
++    if bytes.len() <= SEAL_TRAILER { return .None }
++    let end = bytes.len() - SEAL_TRAILER
++    let raw = bytes.view_of()
++    if blood_core.ContentDigest.load_le(raw, end) != .Some(blood_core.digest(PACKAGES_DOMAIN, raw[..end])) { return .None }
++    .Some(blood_core.unpacked<PinnedPackages>(raw[..end]) ?? return .None)
++}
++
++/// The manifests that differ between the question `seal` in `dir` answered and `request`: added, gone or
++/// changed. None when anything else differs too, the roots included, or when nobody recorded them.
++priv fn changed_packages(dir: str, seal: QueryIndex, request: QueryRequest) -> Option<Vec<blood_core.InputKey>> needs { std.sys.Fs } {
++    if !(request.index is .BranchGreen) || request.packages.len() == 0 { return .None }
++    let held = read_packages(dir) ?? return .None
++    let asked = pinned_packages(request)
++    if held.coverage != seal.coverage || held.rest != asked.rest { return .None }
++    let before = Map.with_capacity<blood_core.InputKey, blood_core.ContentDigest>(held.manifests.len())
++    for (key, digest) in held.manifests { before.insert(key, digest) }
++    let changed: Vec<blood_core.InputKey> = []
++    for (key, digest) in asked.manifests { if before.remove(key) != .Some(digest) { changed.push(key) } }
++    for key in before.keys_view() { changed.push(key) }
++    .Some(move changed)
++}
++
+ /// The question a seal answers: the requested roots and every pinned parameter value, never a
+ /// caller-supplied delta or a list of dirty rows.
+ pub fn seal_coverage(request: QueryRequest) -> blood_core.ContentDigest {
+diff --git a/compiler/query/frontier_tests.blood b/compiler/query/frontier_tests.blood
+index 498270f7..d64530d5 100644
+--- a/compiler/query/frontier_tests.blood
++++ b/compiler/query/frontier_tests.blood
+@@ -1153,8 +1153,9 @@ impl blood_core.Stage<WaveRecorder> for BailoutStubStage {
+ }
+ 
+ /// A warm delta touching fewer than 2048 keys replays incrementally (`rebuilds == 0`), while
+-/// `>= 2048` touched keys bail out to a fresh reconcile wave (`rebuilds == 1`), swapping the
+-/// seal atomically on `.WhenClean` and leaving it untouched on `.ReadOnly`.
++/// `>= 2048` touched keys, and one for every 16 observations of the parent, bail out to a fresh
++/// reconcile wave (`rebuilds == 1`) on `.WhenClean`, swapping the seal atomically. A `.ReadOnly`
++/// wave wakes no reader, so it stays incremental and leaves the seal untouched.
+ test "engine cold bailout triggers at 2048 touched inputs and swaps seal cleanly" {
+     provide { std.sim.SimDisk } {
+         provide { std.sys.SimFs, std.sys.Process.Test } {
+@@ -1203,7 +1204,7 @@ test "engine cold bailout triggers at 2048 touched inputs and swaps seal cleanly
+             assert held_pin == big.result.evaluated
+             big.reader.close()
+ 
+-            // Read-only at threshold: still bails out cleanly without mutating the seal.
++            // Read-only at threshold: proves only what it is asked for, without mutating the seal.
+             let ro_edits: Vec<blood_core.EditOp> = []
+             for i in 1..2049u64 {
+                 let body = draft_definition(cutoff_member("", "x", "u64", "3", []))?
+@@ -1213,7 +1214,7 @@ test "engine cold bailout triggers at 2048 touched inputs and swaps seal cleanly
+             let p_ro = o_ro.prepare(o_ro.current(), move ro_edits)?
+             if p_ro is .Err(fault) { fail QueryFault.Conflict(fault.clone()) }
+             let ro = run_query(move o_ro, BailoutStubStage {}, req, .ReadOnly)?
+-            assert ro.result.issues.len() == 0 && ro.result.stats.rebuilds == 1 && ro.reader.wave.reconcile
++            assert ro.result.issues.len() == 0 && ro.result.stats.rebuilds == 0 && !ro.reader.wave.reconcile
+             assert ro.reader.cache.read_only && ro.reader.cache.dirty.len() == 0
+             assert ro.result.stats.work.staged_segment_bytes == 0
+             assert read_index("/cache", .Selection)?.pin == held_pin
+diff --git a/compiler/query/graph.blood b/compiler/query/graph.blood
+index 477cbda6..30850f6c 100644
+--- a/compiler/query/graph.blood
++++ b/compiler/query/graph.blood
+@@ -1124,18 +1124,33 @@ priv fn high_read(mut cache: Cache, library_task: bool, selector: blood_core.Sel
+             if key.kind is .Form | .Binding && key.subject is .Member(id) { return is_library(mut cache, id)? }
+             if !library_task { return false }
+             if key.kind is .Candidates {
+-                // Include *misses*. A newly visible extension changes the whole tier.
+-                if cache.ordinals.intern(.Guard(key))? == 0 { fail CacheFault.Exhausted }
+-                return true
++                // Include *misses*. The library's bundled proofs name no bucket they looked into, so a
++                // newly visible extension changes their whole tier. A workspace adds and removes
++                // candidates all day: what it works out about the library names each, and a change asks
++                // again who looked. Its guard has a name of its own (`workspace_guard`).
++                let guard = if cache.certifying { key } else { workspace_guard(key) }
++                if cache.ordinals.intern(.Guard(guard))? == 0 { fail CacheFault.Exhausted }
++                return cache.certifying
+             }
+             // A target, option or comptime-mode change re-lowers target-sensitive stages, so those
+             // roots remain exact reads even inside a standard-library task.
+-            key.kind is .Environment && key != close_target_key() && key != host_triple_key() && key != runtime_target_key() && key != comptime_mode_key()
++            // So does a manifest of the workspace: it may change under the same library.
++            key.kind is .Environment && !cache.manifests.contains(key) && key != close_target_key() && key != host_triple_key() && key != runtime_target_key() && key != comptime_mode_key()
+         }
+         .Output(key) => cache.certified.contains(key.provider)
+     }
+ }
+ 
++/// The guard of a bucket that a task of the library looked into here, not in its bundled proofs.
++priv fn workspace_guard(key: blood_core.InputKey) -> blood_core.InputKey {
++    blood_core.InputKey { argument: .Some(blood_core.digest("b2.query.workspace-guard.v1", blood_core.packed(key))), ..key }
++}
++
++/// Whether any task of the library, bundled or worked out here, looked into bucket `key`.
++priv fn library_looked(mut cache: Cache, key: blood_core.InputKey) -> bool needs { std.sys.Fs } fails { CacheFault } {
++    cache.ordinals.find(.Guard(key))? != 0 || cache.ordinals.find(.Guard(workspace_guard(key)))? != 0
++}
++
+ priv fn certify(mut cache: Cache, mut obs: ObsTables, memo: Memo, facets: [blood_core.Facet]) {
+     if cache.library != 0 && memo.reads.len() == 1 && memo.reads[0] == cache.library && memo.peers.len() == 0 {
+         cache.stats.work.high_tasks += 1
+diff --git a/compiler/query/reach.blood b/compiler/query/reach.blood
+index fb390042..fd3fbaa6 100644
+--- a/compiler/query/reach.blood
++++ b/compiler/query/reach.blood
+@@ -210,8 +210,7 @@ priv fn reach_local_method(
+ }
+ 
+ priv fn reach_check_guard(mut cache: Cache, key: blood_core.InputKey) needs { std.sys.Fs } fails { ReachMiss } {
+-    let ord = cache.ordinals.find(.Guard(key)) ?? fail .Miss
+-    if ord != 0 { fail .Miss }
++    if library_looked(mut cache, key) ?? true { fail .Miss }
+ }
+ 
+ priv fn reach_const_is_exported(m: MemberInput) -> bool fails { ReachMiss } {
+diff --git a/compiler/query/reach/dirty.blood b/compiler/query/reach/dirty.blood
+index d68aff94..60ea0010 100644
+--- a/compiler/query/reach/dirty.blood
++++ b/compiler/query/reach/dirty.blood
+@@ -524,7 +524,7 @@ priv fn reach_dirty(
+     members.check_local(seal, seeds)?
+     now.check_local(seal, seeds)?
+     let snap = reach_snapshot(mut owner, seal, pin)?
+-    if seal.lifted && (library_changed(mut cache, mut owner, rq, snap) ?? true) { fail .Miss }
++    if seal.lifted && (library_changed(mut cache, mut owner, rq, snap, true) ?? true) { fail .Miss }
+ 
+     let (changes, touched) = reach_changes(seal, members, now, snap.delta)?
+     let (slots, saved_slots) = reach_base_slots(mut base, members, input)?
+diff --git a/compiler/query/reach/walk.blood b/compiler/query/reach/walk.blood
+index d63f3ac5..8b8e9ef6 100644
+--- a/compiler/query/reach/walk.blood
++++ b/compiler/query/reach/walk.blood
+@@ -806,7 +806,7 @@ priv fn reach_project_delta(
+     if !seal.certifies(base_entries) || !seal.certifies(now_entries) { fail .Miss }
+     let pin = CacheStamp.of(owner)
+     let snapshot = reach_snapshot(mut owner, seal, pin)?
+-    if (library_changed(mut cache, mut owner, rq, snapshot) ?? true) { fail .Miss }
++    if (library_changed(mut cache, mut owner, rq, snapshot, true) ?? true) { fail .Miss }
+     let before = reach_project_before(mut cache, mut base, seal, base_entries)?
+     let roots = [member_product(e.id, .Check) for e in now_entries if e.id.hi != LIBRARY_WRITER]
+     cache.pin = pin
+diff --git a/compiler/query/schema.blood b/compiler/query/schema.blood
+index 670075a1..29045a9b 100644
+--- a/compiler/query/schema.blood
++++ b/compiler/query/schema.blood
+@@ -185,6 +185,9 @@ pub struct QueryRequest {
+     ban: BanFence
+     scope: QueryScope
+     parameters: Map<blood_core.InputKey, Vec<u8>> = Map.new()
++    /// Which of `parameters` are manifests of the workspace's own packages (`pkg_meta_key`), so that a seal minted
++    /// under other ones can still serve (`changed_packages`). Never part of seal coverage: their values are.
++    packages: Vec<blood_core.InputKey> = []
+ }
+ 
+ /// Domain tag for `DevInput` unit-stamp digests shared by `stage_unit` and `session/select`.
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index 2cbbcf38..75667ede 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -2215,20 +2215,36 @@ priv fn prepare_library(mut cache: Cache, mut owner: blood.store_v2.Session, req
+     } catch { fault => fail QueryFault.Cache(fault) }
+ }
+ 
+-priv fn library_changed(mut cache: Cache, mut owner: blood.store_v2.Session, request: QueryRequest, view: blood_core.SnapshotView) -> bool needs { std.sys.Fs } fails { QueryFault } {
++/// Whether answers that name only the library may be old. The library's bundled proofs name no bucket they
++/// looked into, so a change in one of those counts; what this workspace worked out about the library names
++/// each (`high_read`). `guarded` asks about any bucket the library ever looked into.
++priv fn library_changed(mut cache: Cache, mut owner: blood.store_v2.Session, request: QueryRequest, view: blood_core.SnapshotView, guarded: bool) -> bool needs { std.sys.Fs } fails { QueryFault } {
+     let .Changes { touched, .. } = view.delta else { return true }
+     for key in touched {
+         if key.subject is .Member(id) {
+-            if is_library(mut cache, id) ?? true { return true }
++            if is_library(mut cache, id) ?? true { parent_dropped("a definition of the library"); return true }
+             if key.kind is .Binding {
+                 let value = fetch_input(mut owner, view.fence, key)?
+                 if value.bytes is .Some(bytes) {
+                     let name = decode_answer<blood_core.DefName>(bytes) ?? fail QueryFault.Invalid
+-                    if request.durable.contains(name.pkg) { return true }
++                    if request.durable.contains(name.pkg) { parent_dropped("new in the library: ${display_name(name)}"); return true }
+                 }
+             }
+         }
+-        if key.kind is .Candidates && (cache.ordinals.find(.Guard(key)) ?? 1) != 0 { return true }
++        if key.kind is .Candidates {
++            let looked = if guarded { library_looked(mut cache, key) ?? true } else { (cache.ordinals.find(.Guard(key)) ?? 1) != 0 }
++            if !looked { continue }
++            let names: Vec<str> = []
++            let value = fetch_input(mut owner, view.fence, key)?
++            if value.bytes is .Some(bytes) {
++                for id in decode_answer<Vec<blood_core.DefId>>(bytes) ?? fail QueryFault.Invalid {
++                    let binding = fetch_input(mut owner, view.fence, blood.store_v2.member(id, .Binding))?
++                    if binding.bytes is .Some(raw) { names.push(display_name(decode_answer<blood_core.DefName>(raw) ?? fail QueryFault.Invalid)) }
++                }
++            }
++            parent_dropped("the library looked up what these answer now: ${std.text.join(names, ", ")}")
++            return true
++        }
+     }
+     false
+ }
+@@ -2325,7 +2341,8 @@ priv fn wave_roots(mut cache: Cache, mut owner: blood.store_v2.Session, request:
+                 } else if mark_ro {
+                     record_readonly_readers(mut cache, mut wave, key, ro_subjects)?
+                 }
+-                if workspace_roots(request.scope) { seed_verdicts(mut out, mut seen, key) }
++                // A parameter is no definition: only what read it is asked again.
++                if workspace_roots(request.scope) && !(key.kind is .Parameter | .Environment) { seed_verdicts(mut out, mut seen, key) }
+             }
+         }
+     }
+@@ -2679,6 +2696,8 @@ priv fn reserve_cold(mut cache: Cache, mut wave: Wave, roots: u64) {
+ pub fn run_wave<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cache, mut owner: blood.store_v2.Session, stage: S, request: QueryRequest, publication: Publication, move pin: blood_core.SnapshotView) -> Wave needs { std.sys.Fs } fails { QueryFault } {
+     if pin.fence != cache.pin.fence || cache.pin != CacheStamp.of(owner) { fail QueryFault.Source(.Superseded) }
+     cache.read_only = publication is .ReadOnly
++    cache.manifests.clear()
++    for key in request.packages { let _ = cache.manifests.insert(key) }
+     cache.stats.prof.on = (provide { std.sys.SystemEnv } { std.sys.env_knob("QUERY_PROFILE") } ?? "") == "1"
+     let start_wave = std.rt.monotonic_ns()
+     let wave = Wave { selection: request.index is .Selection, domains: request.domains, parameters: copy_parameters(request)?, publication, admitted_fence: .Some(cache.pin.fence) }
+diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+index 521de86d..d0e8288b 100644
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
+@@ -337,7 +337,10 @@ priv fn release_bulk_par(mut r: PinnedQuery, domains: StageDomains) needs { std.
+     }
+ }
+ 
++/// A `.WhenClean` wave starts over when its delta touches at least this many inputs, and one for every
++/// `COLD_BAILOUT_SHARE` observations the parent recorded.
+ priv const COLD_BAILOUT_TOUCHED: u64 = 2048u64
++priv const COLD_BAILOUT_SHARE: u64 = 16u64
+ 
+ pub struct Evaluation { result: QueryResult, reader: PinnedQuery }
+ /// The K1b driver over a pinned K2 owner.
+@@ -396,6 +399,17 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+                 fresh.opened = opened
+                 fresh
+             } else { own }
++            let own = if own.parent is .None && own.opened is .Some(seal) && workspace_roots(request.scope) &&
++                publication is .WhenClean && own.mode is .Incremental && !seal.mixed {
++                match attach_repinned(parent, attach_req, request.cache_dir, seal) {
++                    .Some(attached) => {
++                        attached.opened = own.opened
++                        own.close()
++                        attached
++                    }
++                    .None => own
++                }
++            } else { own }
+             if own.parent is .None && request.scope is .Roots && request.index is .BranchGreen &&
+                 !request.collect_dependencies && own.mode is .Incremental {
+                 match attach_selected_parent(mut owner, before, parent, request, attach_req, at_owner, publication, own.opened, mut borrowed) {
+@@ -419,6 +433,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+         let base: Option<blood_core.SnapshotId> = if cache.parent is .Some(seal) { .Some(seal.pin.fence.head) } else { .None }
+         let view = try { pin_delta(mut owner, base)? } catch {
+             QueryFault.Unavailable => {
++                parent_dropped("the store has no delta from its pin")
+                 cache.close()
+                 cache = engine_fresh(pin, request)
+                 borrowed = false
+@@ -429,7 +444,8 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+         }
+         // A high-tier change invalidates the entire proof, including its transitive consumers.
+         // Start a new incremental base; never try to splice different library snapshots.
+-        if cache.library != 0 && library_changed(mut cache, mut owner, request, view)? {
++        if cache.library != 0 && library_changed(mut cache, mut owner, request, view, false)? {
++            parent_dropped("the library changed")
+             cache.close()
+             cache = engine_fresh(pin, request)
+             cache.stats.library_changed = true
+@@ -437,10 +453,13 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             reused_cache = false
+             view = pin_delta(mut owner, .None)?
+         }
+-        // Bail out to a fresh reconcile wave when a delta touches thousands of inputs,
+-        // avoiding parent-seal reverse-closure overhead while keeping `request.mode`
+-        // and `cache.opened` intact for atomic seal swap (or read-only cold fallback).
+-        if cache.parent is .Some(_) && view.delta is .Changes { touched, .. } && touched.len() >= COLD_BAILOUT_TOUCHED {
++        // Bail out to a fresh reconcile wave when a delta touches so much of the parent that
++        // waking the readers costs more than starting over, while keeping `request.mode`
++        // and `cache.opened` intact for atomic seal swap. A read-only wave wakes nobody: it
++        // proves the answers it is asked for, however far the rest has moved.
++        if publication is .WhenClean && cache.parent is .Some(seal) && view.delta is .Changes { touched, .. } &&
++            touched.len() >= COLD_BAILOUT_TOUCHED && touched.len() * COLD_BAILOUT_SHARE >= seal.intern_len.to_u64() {
++            parent_dropped("${touched.len()} changed inputs against ${seal.intern_len} observations")
+             cache.close()
+             cache = engine_fresh(pin, request)
+             borrowed = false
+@@ -448,10 +467,25 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             view = pin_delta(mut owner, .None)?
+         }
+         cache.opened = opened
++        // From here on a manifest that differs is one more changed input: its readers are woken or
++        // retired, and no proof that rests on it holds.
++        if cache.repinned.len() != 0 {
++            view.delta = match move view.delta {
++                .Changes { base: at, touched, events } => {
++                    let all = move touched
++                    for key in cache.repinned { all.push(key) }
++                    blood_core.Delta.Changes { base: at, touched: move all, events: move events }
++                }
++                .Reconcile => .Reconcile
++            }
++        }
+         let reduced = seed_std(mut cache, mut owner, request)
+         let seed_parent = allow_seed_parent && borrowed && cache.foreign && publication is .ReadOnly &&
+             cache.mode is .Incremental && cache.parent is .Some(_) && parent_stamp is .Some(_) &&
+             view.delta is .Changes { events, .. } && events.len() == 0 &&
++            // Its seal would name the parent's pin under these manifests, and nothing there would tell
++            // the readers of the changed ones that this wave didn't ask for.
++            cache.repinned.len() == 0 &&
+             !ranked_workspace_borrow(cache, request, publication)
+         cache.seed_parent = seed_parent
+         // With no seal to replay, a read-only wave has nothing to read and nothing it may record.
+@@ -461,7 +495,8 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             if reduced is .Some(q) { run_wave(mut cache, mut owner, stage, q, publication, move view)? }
+             else { run_wave(mut cache, mut owner, stage, request, publication, move view)? }
+         } catch {
+-            QueryFault.Cache(_) => {
++            QueryFault.Cache(fault) => {
++                parent_dropped(match fault { .Missing => "missing", .Damaged => "damaged", .Stale => "stale", .Exhausted => "exhausted", .Storage => "storage", .Invariant => "invariant" })
+                 let _ = owner.swap_table([])
+                 // Nothing is published yet. Retry independently without any K1 data.
+                 let repair = (cache.parent is .Some(_) || cache.seed is .Some(_)) && publication is .WhenClean
+@@ -499,7 +534,7 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+             .None => (false, false)
+         }
+         let replayed_from: Option<CacheStamp> = match cache.parent {
+-            .Some(seal) => if !cache.options_changed && !cache.instance_changed { .Some(seal.pin) } else { .None }
++            .Some(seal) => if !cache.options_changed && !cache.instance_changed && cache.repinned.len() == 0 { .Some(seal.pin) } else { .None }
+             .None => .None
+         }
+         cache.stats.seal_hit = !borrowed && at_pin && cache.stats.producers == 0
+@@ -647,7 +682,10 @@ priv fn ranked_workspace_borrow(cache: Cache, request: QueryRequest, publication
+ 
+ priv fn borrow_workspace(parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, publication: Publication, opened: Option<QueryIndex>, allow_cross_root: bool) -> Option<Cache> needs { std.sys.Fs } {
+     let .Some((ws_dir, seal, foreign)) = borrow_candidate(request, publication, opened) else { return .None }
+-    let attached = borrow_workspace_seal_at(parent, attach_req, ws_dir, seal, allow_cross_root) ?? return .None
++    let attached = match borrow_workspace_seal_at(parent, attach_req, ws_dir, seal, allow_cross_root) {
++        .Some(found) => found
++        .None => borrow_repinned(parent, attach_req, publication, ws_dir, seal) ?? return .None
++    }
+     attached.opened = opened
+     attached.foreign = foreign
+     .Some(move attached)
+@@ -840,6 +878,48 @@ priv fn borrow_workspace_seal_at(parent: CacheStamp, request: QueryRequest, ws_d
+     .Some(move attached)
+ }
+ 
++/// `BLOOD_QUERY_PROFILE=1` says why a kept seal did not serve.
++priv fn parent_dropped(why: str) {
++    if (provide { std.sys.SystemEnv } { std.sys.env_knob("QUERY_PROFILE") } ?? "") == "1" {
++        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("kept answers dropped: $why") }
++    }
++}
++
++/// Attach a seal whose question differs from `request` in nothing but the manifests of some packages,
++/// and name those in `Cache.repinned`. Every answer in it that read none of them holds as before.
++priv fn attach_repinned(parent: CacheStamp, request: QueryRequest, dir: str, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
++    if !std_proof_parent_ok(request, seal) || !admits_parent(seal, parent, request) {
++        parent_dropped("its seal is of another pin, or lacks the library's proofs")
++        return .None
++    }
++    let .Some(changed) = changed_packages(dir, seal, request) else {
++        parent_dropped("its question differs in more than the packages")
++        return .None
++    }
++    if changed.len() == 0 { return .None }
++    let (pack_dir, ordinals) = (try seal.open_packs(dir)).ok() ?? return .None
++    .Some(Cache {
++        pack_dir, ordinals, library: seal.library, pin: parent, mode: request.mode,
++        parent: .Some(seal), image: .Some(seal.image), repinned: move changed,
++        cache_cap_bytes: query_cache_cap_from_env()
++    })
++}
++
++/// `attach_repinned` of the workspace's seal for selected roots. Only for a wave that publishes nothing:
++/// one that does would wake readers of the changed manifests that these roots never ask for.
++priv fn borrow_repinned(parent: CacheStamp, request: QueryRequest, publication: Publication, ws_dir: str, seal: QueryIndex) -> Option<Cache> needs { std.sys.Fs } {
++    if !(publication is .ReadOnly) || seal.mixed || !group_roots_pinned(request) { return .None }
++    let q = QueryRequest {
++        cache_dir: ws_dir.clone(), scope: .Default(request.durable.clone()), parameters: strip_group_parameters(request.parameters), ..request.clone()
++    }
++    match attach_repinned(parent, q, ws_dir, seal) {
++        .Some(found) => return .Some(move found)
++        .None => ()
++    }
++    q.scope = .Workspace([])
++    attach_repinned(parent, q, ws_dir, seal)
++}
++
+ priv fn engine_attach(pin: CacheStamp, request: QueryRequest, envelope: Option<(QueryIndex, Option<blood_core.ContentDigest>)>) -> Cache needs { std.sys.Fs } fails { CacheFault } {
+     let (seal, shared) = envelope ?? fail CacheFault.Missing
+     let exact = reusable(seal, pin, request)
+-- 
+2.52.0.windows.1
+

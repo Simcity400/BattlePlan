@@ -14,7 +14,7 @@ priv const SIDE_GROUP: u64 = 0x4e8
 /// Pushes the row of a province with a conflict, and its groups in the order in which they are met.
 priv fn push_conflicts(province: engine.memory.Object<Province>, number: u32, mut rows: Vec<ConflictRow>, mut groups: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let count = province.expect(Province.BORDER_CONFLICT_COUNT, "border conflict size unreadable")?
-    let head = province.expect(Province.BORDER_CONFLICT_TREE, "border conflict pointer unreadable")?
+    let head = some(engine.memory.Tree.head_at(province.address_of(Province.BORDER_CONFLICT_TREE)), "border conflict pointer unreadable")?
     let combats = [site(engine.army.LandCombat.VTABLE_RVA, NO_TABLE)?, site(engine.parts.LandBorderWarCombat.VTABLE_RVA, NO_TABLE)?]
     let sides = [site(engine.army.LandCombatant.VTABLE_RVA, NO_TABLE)?, site(engine.parts.LandBorderWarCombatant.VTABLE_RVA, NO_TABLE)?]
     let kinds = [site(engine.army.OrdersGroup.VTABLE_RVA, NO_TABLE)?, site(engine.parts.ArmyGroup.VTABLE_RVA, NO_TABLE)?]

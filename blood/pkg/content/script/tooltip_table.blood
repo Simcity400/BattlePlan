@@ -1,14 +1,14 @@
 /// The game's own table of the tooltips of a modifier list. It shows them in the order in which they lie in it.
 namespace content.script.modifiers
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 priv struct Slot { hash: u32, distance: u8, key: str }
 
 /// The share of the slots that may be taken.
 priv const LOAD: f32 = 0.9f32
 priv const LAST: u8 = 0xff
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TooltipTable {
     priv slots: Vec<Slot>
     priv count: i32

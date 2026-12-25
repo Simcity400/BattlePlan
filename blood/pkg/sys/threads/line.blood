@@ -43,6 +43,7 @@ pub fn Teller.close<T: std.Portable>(move teller: Teller<T>) {
 pub fn Heard.next<T: std.Portable>(heard: Heard<T>, stop: Option<view Mutex<Stop>>) -> Option<T> {
     match move heard.next_within(stop, .None) { .Said(word) => Option<T>.Some(word), .Quiet | .Over => Option<T>.None }
 }
+@derive(Copy)
 pub enum Word<T> {
     Said(T)
     /// Nothing was said for so long.
@@ -52,17 +53,17 @@ pub enum Word<T> {
 }
 /// The same for whoever has something else to do when nothing is said for so many nanoseconds.
 pub fn Heard.next_within<T: std.Portable>(heard: Heard<T>, stop: Option<view Mutex<Stop>>, within: Option<u64>) -> Word<T> {
-    let watched: u64 = if stop is .Some(stop) { watch(stop, heard.bell) } else { 0 }
+    let watched: u64 = if stop is .Some(stop_lock) { watch(stop_lock, heard.bell) } else { 0 }
     let word = loop {
-        if stop is .Some(stop) && is_said(stop) { break Word<T>.Over }
+        if stop is .Some(stop_lock) && is_said(stop_lock) { break Word<T>.Over }
         let got = heard.news.try_recv()
         if got is .Err(.Closed) { break Word<T>.Over }
         if move got is .Ok(word) { break Word<T>.Said(move word) }
-        if within is .Some(within) {
-            if heard.bell.recv_timeout(within) is .Err(.Timeout) { break Word<T>.Quiet }
+        if within is .Some(timeout) {
+            if heard.bell.recv_timeout(timeout) is .Err(.Timeout) { break Word<T>.Quiet }
         } else { let _ = (try heard.bell.recv()).ok() }
     }
-    if stop is .Some(stop) { forget(stop, watched) }
+    if stop is .Some(stop_lock) { forget(stop_lock, watched) }
     word
 }
 /// Listens no more. The thread hears of it when it tells something.
@@ -106,6 +107,6 @@ priv fn forget(stop: Mutex<Stop>, bell: u64) {
 pub fn alone<T: std.Portable + std.Storable + ?Discard>(entry: std.ffi.CFn<fn(u64) -> u32>, move job: T) -> Option<T> needs { Native } {
     match move std.hot.try_box_new_shared<T>(move job) {
         .Ok(held) => if Native.alone(entry, held) != 0 { Option<T>.None } else { Option<T>.Some(std.hot.box_into_inner<T>(held)) }
-        .Err(job) => Option<T>.Some(job)
+        .Err(returned) => Option<T>.Some(returned)
     }
 }

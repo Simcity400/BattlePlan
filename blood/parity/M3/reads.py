@@ -1,8 +1,7 @@
-"""What each layer of the map reads, taken from the layers of the Rust app: python reads.py [--check]
+"""Whether the layers of the map that have no reads of their own read what the layers of the Rust app declare: python reads.py --check
 
-Writes blood/pkg/map/layers/run/reads.blood from the `inputs` functions and the table lists of crates/viewer-layers-* and
-viewer-layer-core, or says whether that file still is what they declare. The unit that ports a layer changes its list by hand
-once it knows better, takes the layer out of LAYERS below and says why in its notes."""
+Compares the lists in blood/pkg/map/layers/run/reads.blood with the `inputs` functions and the table lists of crates/viewer-layers-*
+and viewer-layer-core. A layer that is not in LAYERS reads less, or otherwise, than the app's."""
 import pathlib
 import re
 import sys
@@ -13,43 +12,26 @@ OUT = ROOT / "blood/pkg/map/layers/run/reads.blood"
 POLITICAL, FORCES, INFRA, COUNTERS = (f"viewer-layers-{name}/src/" for name in ("political", "forces", "infrastructure", "counters"))
 CORE = "viewer-layer-core/src/"
 
+# For each layer the functions that declare its columns, and the lists of tables whose rows it reads with every column.
 LAYERS = {
-    "Viewer": ([(CORE + "vision.rs", "declare")], []),
-    "Political": ([(POLITICAL + "political.rs", "inputs")], []),
-    "ModeFills": ([], [(POLITICAL + "mode_fills.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES"), "Campaign", "NavalSupremacy", "RelationTuples"]),
+    "Viewer": ([(CORE + "vision.rs", "declare")], []),  # and TIES, which many layers of the app read each for itself
     "Vision": ([(CORE + "vision.rs", "inputs")], []),
-    "Scripts": ([(POLITICAL + "scripts.rs", "new"), (POLITICAL + "scripts.rs", "with")], []),
     "Intel": ([], []),
     "Radar": ([(INFRA + "radar.rs", "inputs")], []),
     "Weather": ([(INFRA + "weather.rs", "inputs")], []),
     "Snow": ([(INFRA + "snow.rs", "inputs")], []),
     "Sounds": ([(INFRA + "sounds.rs", "inputs")], []),
     "Strikes": ([(INFRA + "strikes.rs", "inputs")], []),
-    "MapText": ([], [(POLITICAL + "map_text.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES")]),
     "Convoys": ([(FORCES + "convoys.rs", "inputs")], []),
-    "Ships": ([(FORCES + "ships.rs", "inputs")], [(FORCES + "ships.rs", "ROSTER_TABLES")]),
-    "Aircraft": ([], [(FORCES + "aircraft.rs", "TABLES")]),
-    "Units": ([(FORCES + "units.rs", "inputs")], [(FORCES + "units/meshes.rs", "TABLES"), (FORCES + "units/meshes.rs", "KEYED")]),
-    "Orders": ([], [("viewer-counter-products/src/map/orders.rs", "TABLES")]),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
-    "Naval": ([(POLITICAL + "naval/reads.rs", "declare")], []),
-    "Engagements": ([], []),
-    "IntelIcons": ([], [(FORCES + "intel_icons.rs", "CORE")]),
+    "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
     "OccupationMarks": ([(POLITICAL + "occupation_marks.rs", "inputs")], []),
-    "Relations": ([(COUNTERS + "relations.rs", "inputs"), (CORE + "vision.rs", "declare")], []),
-    "Counters": ([(COUNTERS + "counters.rs", "inputs"), (COUNTERS + "counters/action.rs", "declare")], []),
-    "LandMarkers": ([(COUNTERS + "land_markers.rs", "inputs")], []),
-    "NavalMarkers": ([(COUNTERS + "naval_markers.rs", "inputs")], []),
-    "BaseCounters": ([(COUNTERS + "base_counters.rs", "inputs")], []),
-    "GunCounters": ([(COUNTERS + "gun_counters.rs", "inputs")], []),
-    "AirMissionCounters": ([(COUNTERS + "air_mission_counters.rs", "inputs")], []),
     "Rails": ([(INFRA + "rails.rs", "inputs")], []),
     "Trains": ([(INFRA + "trains.rs", "inputs")], []),
     "Names": ([(POLITICAL + "names.rs", "inputs")], []),
     "Labels": ([(POLITICAL + "labels.rs", "inputs"), (CORE + "vision.rs", "declare")], []),
 }
-EXTRA = {"ALLIED_PLANS": ("viewer-counter-products/src/map/orders/allied.rs", "TABLES"), "COUNTRY_NAMES": ("replay-country-names/src/operands.rs", "TABLES")}
 
 
 def text(path):
@@ -86,6 +68,7 @@ def add(columns, table, field):
 def declared(path, name, columns):
     source = body(path, name)
     names = dict(re.findall(r"let (\w+) = (?:TableId|T)::(\w+);", source))
+    # `for table in [..]` and `for table in A.into_iter().chain(B)`
     for listed in re.findall(r"for table in (.*?) \{\n", source, re.S):
         for table in tables_in(listed):
             add(columns, table, None)
@@ -101,6 +84,7 @@ def declared(path, name, columns):
             add(columns, table, field)
         elif name_of != "table":
             raise SystemExit(f"{path}: what table is {name_of}?")
+    # The rows of state and province buildings are declared by a closure, the ones of a ship's model by a list of names.
     if "let rows = |inputs" in source:
         inner = re.findall(r"inputs\.number\(table, \"(\w+)\"\)", source)
         for table in re.findall(r"rows\(inputs, TableId::(\w+)\)", source):
@@ -113,6 +97,7 @@ def declared(path, name, columns):
     if "for at in PANEL" in source:
         for at in re.search(r"const PANEL: [^=]*= \[(.*?)\];", text(path))[1].split(","):
             add(columns, "DivisionPanelStats", f"panel_stats[{int(at)}]")
+    # The script layer names its needs with a mask each.
     for table, mask in re.findall(r"\(TableId::(\w+), ([^\n]*)\)[,\]]", source):
         fields = re.findall(r"\"(\w+)\"", mask)
         if "u64::MAX" in mask:
@@ -127,6 +112,7 @@ def declared(path, name, columns):
 
 
 TIES = {"FactionMembers": ["faction"], "WarRelations": [], "Subjects": []}
+# What unit M4's layer reads: map/reads/engagements.blood, `HOUR_READS`.
 ENGAGEMENTS = {
     "LandCombats": ["attackers", "defenders"], "LandCombatSides": "*", "NavalCombats": [], "NavalCombatDetails": ["sides"], "CountryLinks": ["canonical_slot"], "LocalPlayer": "*", **TIES,
     "CountryCounterInputs": ["zero_war", "zero_subject", "forward_visibility"], "ReservedCountryNaming": ["faction", "reverse_visibility"],
@@ -152,49 +138,25 @@ def constant_name(layer):
     return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", layer).upper()
 
 
-def written():
-    out = [
-        "/// What each layer reads of an hour, column by column. Written by parity/M3/reads.py from what the layers of the Rust app declare.",
-        "namespace map.layers.run",
-        "",
-        "/// The column `field` of `table`; without a name only which rows are there.",
-        "priv fn c(table: record.tables.Table, field: str) -> record.file.Column {",
-        "    if field.is_empty() { return record.file.Column { table: .Recorded(table.id()), field: .Alive } }",
-        "    map.hour.column(table, field)",
-        "}",
-    ]
-    arms, whole_arms = [], []
+def blocks():
+    """The lists of every layer as reads.blood holds them, each under its layer's name."""
     for layer, columns in layers():
         name = constant_name(layer)
         named = [(table, field) for table, fields in columns.items() if fields != "*" for field in fields or [""]]
         whole = [table for table, fields in columns.items() if fields == "*"]
         if named:
-            out += ["", f"priv const {name}: [record.file.Column; {len(named)}] = ["]
-            out += [f'    c(.{table}, "{field}")' for table, field in named] + ["]"]
-            arms.append(f"        .{layer} => {name}.to_vec()")
+            yield layer, "\n".join([f"priv const {name}: [record.file.Column; {len(named)}] = [", *(f'    c(.{table}, "{field}")' for table, field in named), "]", ""])
+            yield layer, f"        .{layer} => {name}.to_vec()\n"
         if whole:
-            out += ["", f"priv const {name}_ROWS: [record.tables.Table; {len(whole)}] = [{', '.join('.' + table for table in whole)}]"]
-            whole_arms.append(f"        .{layer} => {name}_ROWS.to_vec()")
-    for name, listed in EXTRA.items():
-        tables = constant(*listed)
-        out += ["", f"const {name}: [record.tables.Table; {len(tables)}] = [{', '.join('.' + table for table in tables)}]"]
-    out += ["", "/// The columns that a layer names.", "fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {", "    match layer {", *arms, "        _ => []", "    }", "}"]
-    out += ["", "/// The tables of which a layer reads whole rows.", "fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {", "    match layer {", *whole_arms, "        _ => []", "    }", "}", ""]
-    return "\n".join(out)
+            yield layer, f"priv const {name}_ROWS: [record.tables.Table; {len(whole)}] = [{', '.join('.' + table for table in whole)}]\n"
+            yield layer, f"        .{layer} => {name}_ROWS.to_vec()\n"
 
 
 def main():
-    text_now = written()
-    count = sum(len(fields) if fields != "*" else 0 for _, columns in layers() for fields in columns.values())
-    whole = sum(fields == "*" for _, columns in layers() for fields in columns.values())
-    if "--check" in sys.argv:
-        same = OUT.read_text(encoding="utf-8") == text_now
-        print(f"{len(LAYERS)} layers, {count} columns and {whole} tables with whole rows: {'as the Rust app declares them' if same else 'the file differs'}")
-        return 0 if same else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text_now, encoding="utf-8", newline="\n")
-    print(f"{OUT.name}: {len(LAYERS)} layers, {count} columns and {whole} tables with whole rows")
-    return 0
+    held = OUT.read_text(encoding="utf-8")
+    other = sorted({layer for layer, block in blocks() if block not in held})
+    print(f"{len(LAYERS)} layers of {OUT.name}: {'not as the Rust app declares them: ' + ', '.join(other) if other else 'as the Rust app declares them'}")
+    return 1 if other else 0
 
 
 sys.exit(main())

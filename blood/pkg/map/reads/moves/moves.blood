@@ -12,11 +12,11 @@ pub struct MoveContent {
     pub areas: view std.BTreeMap<u32, u32>
     pub state_provinces: view std.BTreeMap<u32, Vec<u32>>
     pub impassable: view std.BTreeSet<u32>
-    /// From which duration of a battle on land its divisions may leave it, and of one at sea.
-    pub combat_minimum_time: i32
+    /// From which duration of a battle on land its divisions may leave it, and of one at sea. A setting that cannot be read refuses who asks for it.
+    pub combat_minimum_time: Result<i32, str>
     pub naval_combat_minimum: Result<i32, str>
     /// Whether an army avoids provinces that an enemy holds.
-    pub avoid_enemy: bool
+    pub avoid_enemy: Result<bool, str>
 }
 
 /// What `Moves` looks at, besides `NATIVE_READS`, `record.derive.wars.READS` and the lists of `record.derive.visibility`.
@@ -103,6 +103,8 @@ const OWNER_AREA: u64 = record.derive.column_at(.Provinces, "owner_area")
 const AREA_NODE: u64 = record.derive.column_at(.Provinces, "area_node")
 priv const LINKS: u64 = record.derive.column_at(.RelationLinks, "links")
 
+/// A setting of the game's files.
+fn setting<T: std.Copy>(read: Result<T, str>) -> T fails { content.Refused } { match read { .Ok(own) => own, .Err(why) => refused(why)? } }
 fn refused<T>(why: str) -> T fails { content.Refused } { fail content.Refused { why: why.clone() } }
 fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
     match move answer {
@@ -376,7 +378,7 @@ pub fn Moves.army(moves: Moves, division: u64) -> content.units.unit_path.Army f
         at += 1
         let places: Vec<u32> = []
         if !attacks { for place in moves.attacker_places(battles[battle])? { match place { .Ok(own) => places.push(own), .Err(why) => fail content.Refused { why: why.clone() } } } }
-        combats.push(content.units.unit_path.ArmyCombat { province: battles[battle].province, land: true, attacking: attacks, defending: !attacks, attacker_locations: places, minimum_duration: moves.content.combat_minimum_time <= battles[battle].duration })
+        combats.push(content.units.unit_path.ArmyCombat { province: battles[battle].province, land: true, attacking: attacks, defending: !attacks, attacker_locations: places, minimum_duration: setting(moves.content.combat_minimum_time)? <= battles[battle].duration })
     }
     if combats.len() != movement.combat_count.to_u64() { return refused("division ${record.derive.hex(division)} records ${movement.combat_count} combats but ${combats.len()} land combats name it")? }
     let bans = if combats.is_empty() { 0u8 } else { moves.retreat_bans(division)? }
@@ -401,9 +403,10 @@ pub fn Moves.reaches(moves: Moves, division: u64, target: u32, mut searches: Sea
     let key = army.reach_key()
     let at = searches.open.find_index({ own => own.0 == key }) ?? searches.open.len()
     if at == searches.open.len() { searches.open.push((key, moves.content.graph.search(army))) }
+    let avoid_enemy = setting(moves.content.avoid_enemy)?
     let side: u64 = if army.exfiltrates { 1 } else { 0 }
     let apart = std.mem.replace(mut searches.apart[side], .None)
-    let answer = try moves.content.graph.army_reaches_resumed(moves, army, target, moves.content.avoid_enemy, mut searches.open[at].1, mut apart)
+    let answer = try moves.content.graph.army_reaches_resumed(moves, army, target, avoid_enemy, mut searches.open[at].1, mut apart)
     searches.apart[side] = move apart
     match move answer {
         .Ok(yes) => {

@@ -1,0 +1,231 @@
+From 57338f070f98a7ca649e8bf32701bf3003887d5e Mon Sep 17 00:00:00 2001
+From: Adam Hearn <22334119+hearnadam@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:12:15 -0800
+Subject: [PATCH 32/33] perf(check): reuse workspace proofs after a single-file
+ edit (#1448)
+
+Keep verified workspace borrows read-only for Access roots so the
+rank frontier can cut off unchanged dependencies. Decode only candidate
+catalog rows for an edited path, including matching test names.
+
+(cherry picked from commit 57338f070f98a7ca649e8bf32701bf3003887d5e)
+---
+ compiler/drive/qv2/scoped_borrow_tests.blood | 15 ++++++++
+ compiler/drive/session/edit.blood            | 38 +++++++++++++++++---
+ compiler/query/session/borrowed_tests.blood  | 38 ++++++++++++++++++++
+ compiler/query/wave.blood                    |  3 +-
+ compiler/query/wave/engine.blood             | 14 +++++++-
+ 5 files changed, 101 insertions(+), 7 deletions(-)
+
+diff --git a/compiler/drive/qv2/scoped_borrow_tests.blood b/compiler/drive/qv2/scoped_borrow_tests.blood
+index 8bf64759..bc1b7ae8 100644
+--- a/compiler/drive/qv2/scoped_borrow_tests.blood
++++ b/compiler/drive/qv2/scoped_borrow_tests.blood
+@@ -356,6 +356,8 @@ test "checkout_edit_with_disk: re-reads only omitted changed file and fails clos
+         let ok_patch = checkout_edit_with_disk(mut disk, root.clone(), mut owner, cmd.clone(), req.clone(), ix.clone(), omit.clone(), delta.clone(), .WhenClean, .Traps, lib, .None, .Check, files.clone(), mut ch1, mut pf1, mut fb1, mut d1, mut s1)
+         assert ok_patch is .Some(edits) && edits.len() == 1u64
+         assert pf1.stats[read_ord].calls == 1u64
++        // The file check keeps just the matching catalog rows, even on its first edit.
++        assert d1.len() == 1 && d1[0].path == "src/a.blood" && d1[0].name.label == "fa"
+         assert s1.held_checkout is .Some(hc) && hc == (blood.query.read_seal(req.cache_dir)?.checkout ?? blood_core.ContentDigest.zero())
+         if s1.reuse is .Some((cat_key, _)) {
+             assert !qv2_scoped_repeat_hit(mut owner, req.clone(), cat_key, blood_core.ContentDigest.zero(), d1, root.clone(), ["src/a.blood"])
+@@ -381,3 +383,16 @@ test "checkout_edit_with_disk: re-reads only omitted changed file and fails clos
+         assert checkout_edit_with_disk(mut disk, root, mut owner, cmd, req, ix, omit, delta, .WhenClean, .Traps, lib, .None, .Check, files, mut ch3, mut pf3, mut fb3, mut d3, mut s3) is .None
+     }
+ }
++
++test "file check candidates preserve catalog order and same-named tests in other files" {
++    let (_, frame, offsets) = pack_local_catalog(CheckoutCatalog { runtime: [], declarations: [
++        qv2_lazy_decl("first", "src/a.blood", 1),
++        qv2_lazy_decl("unrelated", "src/b.blood", 2),
++        qv2_lazy_decl("src/a.blood", "src/c.blood", 3),
++        qv2_lazy_decl("last", "src/a.blood", 4),
++    ] })
++    let .Some(rows) = offsets else { assert false; return }
++    let .Some(found) = checkout_file_candidates(catalog_frame_body(frame.view_of()), rows.view_of(), "src/a.blood") else { assert false; return }
++    assert found.len() == 3
++    assert found[0].name.label == "first" && found[1].name.label == "src/a.blood" && found[2].name.label == "last"
++}
+diff --git a/compiler/drive/session/edit.blood b/compiler/drive/session/edit.blood
+index 399404e3..b62acad3 100644
+--- a/compiler/drive/session/edit.blood
++++ b/compiler/drive/session/edit.blood
+@@ -323,7 +323,7 @@ priv fn checkout_edit(mut owner: blood.store_v2.Session, cmd: Command, request:
+         }
+         delta_files.ops.push(op)
+     }
+-    checkout_edit_finish(mut owner, cmd, request, move base, delta_files, added, move touched, rule, lib, std_cache, demand, files, mut changed, mut prof, mut fallback, mut registry, mut sites)
++    checkout_edit_finish(mut owner, cmd, .None, request, move base, delta_files, added, move touched, rule, lib, std_cache, demand, files, mut changed, mut prof, mut fallback, mut registry, mut sites)
+ }
+ 
+ priv fn checkout_edit_with_disk(mut disk: blood.drive_core.Disk, root: str, mut owner: blood.store_v2.Session, cmd: Command, request: blood.query.QueryRequest, now: CheckoutIndex, omitted: Set<u64>, delta: blood.ingest.IngestDelta, rule: blood.ingest.CommitRule, source_request: blood.emit.SourceRequest, lib: QueryStd, std_cache: Option<str>, demand: CheckoutTextUse, files: Map<str, blood_core.ContentDigest>, mut changed: Set<str>, mut prof: blood.drive_core.RunProfile, mut fallback: blood.drive_core.QueryFallback, mut registry: Vec<V2Decl>, mut sites: ImportSites) -> Option<Vec<blood_core.EditOp>> needs { std.os.Libc, std.sys.Fs } {
+@@ -348,7 +348,11 @@ priv fn checkout_edit_with_disk(mut disk: blood.drive_core.Disk, root: str, mut
+         }
+         delta_files.ops.push(op)
+     }
+-    checkout_edit_finish(mut owner, cmd, request, move base, delta_files, added, move touched, rule, lib, std_cache, demand, files, mut changed, mut prof, mut fallback, mut registry, mut sites)
++    let file: Option<str> = if cmd is .Check { names } && names.len() == 1 && names[0].ends_with(".blood") {
++        let target = qv2_target_for_disk(disk, root, names[0])
++        if target.contains("/") && changed.contains(target) { .Some(move target) } else { .None }
++    } else { .None }
++    checkout_edit_finish(mut owner, cmd, file, request, move base, delta_files, added, move touched, rule, lib, std_cache, demand, files, mut changed, mut prof, mut fallback, mut registry, mut sites)
+ }
+ 
+ priv fn qv2_decl_of(
+@@ -628,7 +632,28 @@ priv fn checkout_edit_try_bind(
+     .Some(CheckoutEditDraft { edited: move edited, edits: move edits, born_decls: move born_decls })
+ }
+ 
+-priv fn checkout_edit_finish(mut owner: blood.store_v2.Session, cmd: Command, request: blood.query.QueryRequest, move base: CheckoutEditBase, delta_files: blood.ingest.IngestDelta, added: Set<str>, move touched: Vec<str>, rule: blood.ingest.CommitRule, lib: QueryStd, std_cache: Option<str>, demand: CheckoutTextUse, files: Map<str, blood_core.ContentDigest>, mut changed: Set<str>, mut prof: blood.drive_core.RunProfile, mut fallback: blood.drive_core.QueryFallback, mut registry: Vec<V2Decl>, mut sites: ImportSites) -> Option<Vec<blood_core.EditOp>> needs { std.sys.Fs } {
++/// A path operand may also be a test title or a qualified name. Search the
++/// authenticated packed rows for a necessary substring, then let qv2_host_roots
++/// apply the ordinary exact matcher. A namespace cannot contain '/', so even
++/// a qualified match must carry the entire suffix from the slash in its label.
++priv fn checkout_file_candidates(body: [u8], offsets: [u32], path: str) -> Option<Vec<V2Decl>> {
++    let slash = std.text.find_byte_from(path, 0, |c| c == '/') ?? return .None
++    let needle = path[slash..path.len()]
++    let decls: Vec<V2Decl> = []
++    let row = 0u64
++    let at = offsets[0].to_u64()
++    while at < body.len() {
++        let hit = std.bytes.find(body, at, body.len(), needle)
++        if hit == body.len() { break }
++        while row + 1 < offsets.len() && offsets[row + 1].to_u64() <= hit { row += 1 }
++        let d = checkout_decl_unpack_at(body, offsets, row) ?? return .None
++        decls.push(move d)
++        at = offsets[row + 1].to_u64()
++    }
++    .Some(move decls)
++}
++
++priv fn checkout_edit_finish(mut owner: blood.store_v2.Session, cmd: Command, file: Option<str>, request: blood.query.QueryRequest, move base: CheckoutEditBase, delta_files: blood.ingest.IngestDelta, added: Set<str>, move touched: Vec<str>, rule: blood.ingest.CommitRule, lib: QueryStd, std_cache: Option<str>, demand: CheckoutTextUse, files: Map<str, blood_core.ContentDigest>, mut changed: Set<str>, mut prof: blood.drive_core.RunProfile, mut fallback: blood.drive_core.QueryFallback, mut registry: Vec<V2Decl>, mut sites: ImportSites) -> Option<Vec<blood_core.EditOp>> needs { std.sys.Fs } {
+     let cur_pin = base.cur_pin
+     let matched_seal = base.matched_seal
+     let held_checkout = base.held_checkout
+@@ -654,7 +679,7 @@ priv fn checkout_edit_finish(mut owner: blood.store_v2.Session, cmd: Command, re
+         sites.held_checkout = held_checkout
+         return .Some([])
+     }
+-    let lazy_ok = delta_files.ops.len() != 0 && added.len() == 0 && kept is .None && qv2_bare_accept(cmd) && demand is .Check
++    let lazy_ok = delta_files.ops.len() != 0 && added.len() == 0 && kept is .None && (qv2_bare_accept(cmd) || file is .Some(_)) && demand is .Check
+     let catalog_t0 = qv2_sub_begin(prof)
+     let raw: Vec<u8> = []
+     let has_raw = false
+@@ -664,7 +689,7 @@ priv fn checkout_edit_finish(mut owner: blood.store_v2.Session, cmd: Command, re
+     let lazy_cat = CatalogLazy {}
+     defer { if has_lazy_cat { catalog_lazy_close(lazy_cat) } }
+     let try_eager = true
+-    if lazy_ok && !keep_bytes {
++    if lazy_ok && !keep_bytes && file is .None {
+         try_eager = false
+         let lazy_opt = catalog_open_lazy(request.cache_dir, slot, digest, mut try_eager)
+         if move lazy_opt is .Some(opened) {
+@@ -705,6 +730,9 @@ priv fn checkout_edit_finish(mut owner: blood.store_v2.Session, cmd: Command, re
+                 runtime = move hdr.runtime
+                 frozen_idx = move frozen
+                 has_frozen = true
++                if file is .Some(path) {
++                    decls = checkout_file_candidates(catalog_frame_body(raw.view_of()), row_offsets.view_of(), path) ?? return .None
++                }
+                 lazy_offsets = .Some(move row_offsets)
+             }
+             .None => {
+diff --git a/compiler/query/session/borrowed_tests.blood b/compiler/query/session/borrowed_tests.blood
+index b924816a..e203074f 100644
+--- a/compiler/query/session/borrowed_tests.blood
++++ b/compiler/query/session/borrowed_tests.blood
+@@ -992,6 +992,44 @@ test "unchanged-image reseal fails closed on foreign cache and preserves owned l
+     }
+ }
+ 
++test "dirty Access roots borrow the workspace rank frontier without seeding a selection" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            ro_init_ws()?
++            let ws_q = cutoff_request()
++            ws_q.copy_answers = false
++            let ws = real_check("fn leaf() -> u64 { 1 }\nfn caller() -> u64 { leaf() }", ws_q)?
++            assert ws.is_clean()
++            let leaf = member_product(find_def_id(mut ws, "leaf", 16)?, .Access)
++            let caller = member_product(find_def_id(mut ws, "caller", 16)?, .Access)
++            let accepted = ws.result.owner
++            ws.close()
++            let held = read_seal("/cache")?
++            let before = ro_dir_digest("/cache")?
++            let q = QueryRequest {
++                cache_dir: "/cache/selected", borrow_dir: .Some("/cache"),
++                scope: .Roots([leaf, caller]), ..ws_q
++            }
++            let edited = "fn leaf() -> u64 { 2 }\nfn caller() -> u64 { leaf() }"
++            let warm = QuerySession.check(real_owner(edited)?, q)?
++            assert warm.is_clean() && warm.reader.cache.foreign && warm.reader.wave.ranked
++            assert !warm.reader.cache.seed_parent && warm.result.stats.checks == 1
++            ro_assert_untouched(warm.reader.cache, warm.result.stats, before, held, accepted)?
++            warm.close()
++
++            // A changed projection must still wake the untouched caller.
++            let broken = "fn leaf() -> bool { true }\nfn caller() -> u64 { leaf() }"
++            let bad = QuerySession.check(real_owner(broken)?, q)?
++            let cold = QuerySession.check(real_owner(broken)?, QueryRequest { mode: .Cold, ..q })?
++            assert bad.reader.wave.ranked && !bad.is_clean()
++            assert ro_issues_match(bad.result.issues.view_of(), cold.result.issues.view_of())
++            ro_assert_untouched(bad.reader.cache, bad.result.stats, before, held, accepted)?
++            bad.close()
++            cold.close()
++        }
++    }
++}
++
+ test "ranked selected-build Roots ranks bare-target waves and cuts proof reads on leaf edits" {
+     provide { std.sim.SimDisk } {
+         provide { std.sys.SimFs, std.sys.Process.Test } {
+diff --git a/compiler/query/wave.blood b/compiler/query/wave.blood
+index fa1ade9e..2cbbcf38 100644
+--- a/compiler/query/wave.blood
++++ b/compiler/query/wave.blood
+@@ -2742,7 +2742,8 @@ pub fn run_wave<S: blood_core.Stage<WaveRecorder> + std.Copy>(mut cache: Cache,
+     }
+     wave.unverified_ranks = !(cache.mode is .Cold) && parent_unverified_ranks
+     let roots_ranked = request.index is .BranchGreen && request.scope is .Roots &&
+-        !cache.foreign && !cache.seed_parent && cache.mode is .Incremental &&
++        (!cache.foreign || ranked_workspace_borrow(cache, request, publication)) &&
++        !cache.seed_parent && cache.mode is .Incremental &&
+         cache.seed is .None && parent_verified && roots_target_clean
+     wave.ranked = cache.parent is .Some(_) && !parent_unverified_ranks && !cache.options_changed && !cache.instance_changed &&
+         !wave.reconcile && wave.removed.len() == 0 &&
+diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+index e49225eb..521de86d 100644
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
+@@ -451,7 +451,8 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+         let reduced = seed_std(mut cache, mut owner, request)
+         let seed_parent = allow_seed_parent && borrowed && cache.foreign && publication is .ReadOnly &&
+             cache.mode is .Incremental && cache.parent is .Some(_) && parent_stamp is .Some(_) &&
+-            view.delta is .Changes { events, .. } && events.len() == 0
++            view.delta is .Changes { events, .. } && events.len() == 0 &&
++            !ranked_workspace_borrow(cache, request, publication)
+         cache.seed_parent = seed_parent
+         // With no seal to replay, a read-only wave has nothing to read and nothing it may record.
+         if publication is .ReadOnly && cache.parent is .None && cache.seed is .None { cache.mode = .Cold }
+@@ -633,6 +634,17 @@ priv fn access_only_roots(scope: QueryScope) -> bool {
+     true
+ }
+ 
++/// A full workspace already holds the Access proofs a scoped check could seed. Keep
++/// that borrow read-only so the wave can use the workspace's verified rank frontier.
++/// A selection or a default scope skipping library roots may still benefit from seeding.
++priv fn ranked_workspace_borrow(cache: Cache, request: QueryRequest, publication: Publication) -> bool {
++    let .Some(seal) = cache.parent else { return false }
++    publication is .ReadOnly && cache.foreign && !request.copy_answers && !request.collect_dependencies &&
++        !cache.options_changed && !cache.instance_changed && !seal.mixed &&
++        !seal.unverified_roots && !seal.unverified_ranks &&
++        seal.coverage == seal.facts && access_only_roots(request.scope)
++}
++
+ priv fn borrow_workspace(parent: CacheStamp, request: QueryRequest, attach_req: QueryRequest, publication: Publication, opened: Option<QueryIndex>, allow_cross_root: bool) -> Option<Cache> needs { std.sys.Fs } {
+     let .Some((ws_dir, seal, foreign)) = borrow_candidate(request, publication, opened) else { return .None }
+     let attached = borrow_workspace_seal_at(parent, attach_req, ws_dir, seal, allow_cross_root) ?? return .None
+-- 
+2.52.0.windows.1
+

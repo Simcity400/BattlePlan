@@ -151,7 +151,8 @@ test "records that nobody can read are taken out with a warning, and others refu
     assert refuses(unknown)
     let begun_twice = some_records()
     begun_twice.branches[1].reason = .SessionStart
-    assert refuses(begun_twice)
+    let told = check_records(mut begun_twice, an_identity("1.20.2"), [])?
+    assert told.damaged_parts == 1 && told.warnings == ["Session 1 of the game names 2 branches as its beginning. All of them are shown."] && begun_twice.branches.len() == 3
 }
 
 test "game facts belong to the content they were packed for" {
@@ -309,16 +310,20 @@ priv fn told_ours(path: str) -> (bool, bool) needs { record.file.Reading, sys.op
     (is_ours(container, mut unpacker), is_still_recorded(path, container, mut unpacker)?)
 }
 
-test "a recording is ours as long as our recorder began its last run" {
+test "a recording is ours as long as our recorder wrote its last run to the end" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library, sys.opened.Native } {
         record.write.write_first("a", 1_100, true)?
         assert told_ours("a")?.0 == false
-        go_on("a", .None, .Some((OURS_NAME, ours_section(0))))?
+        go_on("a", .None, .Some((OURS_NAME, ours_section(0, 1_099))))?
         assert told_ours("a")?.0
-        // Somebody else's recorder begins the next one.
+        // Somebody else's recorder went on in the run that ours began.
+        go_on("a", .None, .Some((OURS_NAME, ours_section(0, 1_098))))?
+        assert !told_ours("a")?.0
+        go_on("a", .None, .Some((OURS_NAME, ours_section(0, 1_099))))?
+        // It begins the next one.
         go_on("a", .Some(1), .None)?
         assert told_ours("a")? == (false, true)
-        go_on("a", .None, .Some((OURS_NAME, ours_section(1))))?
+        go_on("a", .None, .Some((OURS_NAME, ours_section(1, 999))))?
         assert told_ours("a")? == (true, true)
     }
 }

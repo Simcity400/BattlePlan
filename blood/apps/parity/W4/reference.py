@@ -14,7 +14,8 @@ after it had got another; the way back out of a year stayed for one build on a c
 what had been read of another hour, although the one under the pointer is known; the words of an empty body kept their size when the widget was
 zoomed; the stripes of a bar kept the gap for its name that an earlier zoom of the hours had left; while a pointer rests on a chart it was
 built after every step, and after inputs that left all that is drawn as it was, which shows all that moves at the beginning of its hour for one
-frame; a reading alone in the last step of a stretch of a line was missing until the stretch was drawn anew; and the end of a line that stays
+frame; a reading alone in the last step of a stretch of a line was missing until the stretch was drawn anew; the names below bars of months and years
+stayed at the height they had when only the room below the plot changed; and the end of a line that stays
 level went on through hours that hold no reading and are not drawn as a gap, until the line had another figure. One more is no fault: a stretch
 that the edge of the plot cuts was drawn with other heights, by less than half the width of the line, than the same stretch farther in, so that
 it had to be drawn anew in every frame of a drag. In Blood a stretch is the same wherever it lies. With --as-it-is all of it stays, to see what
@@ -42,6 +43,7 @@ REPAIRED = [
 """),
     ("widget-time-chart/src/family.rs", "match hover.and_then(|x| x.held.as_ref()).filter(|_| Exactly::at(hover.and_then(|x| x.exact.as_ref()), *h).is_none()) {",
      "match hover.and_then(|x| x.held.as_ref().or(x.exact.as_ref())).filter(|e| e.hour != *h && e.read.is_ok() && model.summarised(*h)) {"),
+    ("widget-time-chart/src/layout.rs", "Vec::new() }, labels: m.labels, stamps, totals: m.totals });", "Vec::new() }, labels: Stamp::fresh(), stamps, totals: m.totals });"),
     ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);", "[body.x0, body.y0, body.x1, body.y1, cx.ty(STAMP_ROLE).size].map(f32::to_bits)).hash(&mut content);"),
     ("widget-timeline/src/layout.rs", "pub struct Basis {\n", "pub struct Basis {\n    pub zoom: u64,\n"),
     ("widget-timeline/src/layout.rs", "runs_basis: Basis { bucket: 0,", "runs_basis: Basis { zoom: 0, bucket: 0,"),

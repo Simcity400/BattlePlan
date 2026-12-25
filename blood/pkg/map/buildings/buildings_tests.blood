@@ -1,0 +1,234 @@
+/// Buildings and houses on a small land made up here: state 7 with the provinces 1 and 2, and the sea 3.
+namespace map.buildings
+
+priv fn plain(name: str) -> content.names.buildings.BuildingType { content.names.buildings.BuildingType { name: name.clone(), show_on_map: .Some(1), show_on_map_meshes: 1, ..content.names.buildings.BuildingType.default() } }
+
+/// Infrastructure, factories, an air base with three sizes and a ruin, a hidden bunker and a supply hub.
+priv fn made_kinds() -> Vec<content.names.buildings.BuildingType> {
+    [
+        content.names.buildings.BuildingType { show_on_map: .None, ..plain("infrastructure") }
+        content.names.buildings.BuildingType { show_on_map: .Some(3), ..plain("arms_factory") }
+        content.names.buildings.BuildingType { show_on_map_meshes: 3, has_destroyed_mesh: true, air_base: true, drawn_at_distance: true, ..plain("air_base") }
+        content.names.buildings.BuildingType { province_max: .Some(10), need_detection: true, ..plain("bunker") }
+        content.names.buildings.BuildingType { province_max: .Some(1), supply_node: true, always_shown: true, ..plain("supply_node") }
+    ]
+}
+
+priv fn taken(line: u32, location: u32, bucket: u32, province: u32) -> TakenPlace { TakenPlace { line, location, bucket, province, state: 7, position: [province.to_f32() * 100.0f32, 10.0f32, 50.0f32], rotation: 0.5f32 } }
+
+priv const RULES: BuildingRules = BuildingRules { shrink_distance: 500.0f32, popup_speed: 2.0f32, destroyed: 3000000, recovered: 6000000, damaged: 90000, max_levels: 10 }
+
+/// The places are 0 the bunker and 1 the hub in province 1, 2 the air base in 2, 3 to 5 the factories, and 6 the floating harbour.
+priv fn made_buildings() -> Buildings {
+    let (kinds, types) = (made_kinds(), content.names.buildings.Buildings.default())
+    for own in kinds {
+        types.declaration_order.push(own.name.clone())
+        types.types.insert(own.name.clone(), own.clone())
+    }
+    let found = PlacesRead {
+        buckets: ["air_base", "arms_factory", "bunker", "supply_node"]
+        taken: [taken(5, 1, 2, 1), taken(6, 1, 3, 1), taken(1, 7, 0, 2), taken(2, 7, 1, 1), taken(3, 7, 1, 2), taken(4, 7, 1, 1)]
+        harbours: [taken(7, 3, 0, 2)]
+    }
+    let box: Option<[f32; 4]> = .Some([0.0f32, 0.0f32, 200.0f32, 100.0f32])
+    let out = Buildings.put_together(kinds, types, RULES, found, [7], [.None, box, box, box], { _, _ => false })
+    out.looks = [
+        KindLooks {}, KindLooks { whole: [.Some(10)] }, KindLooks { whole: [.Some(20), .Some(21), .Some(22)], ruin: .Some(23) }, KindLooks { whole: [.Some(30)] }
+        KindLooks { whole: [.Some(40)] }
+    ]
+    out.harbour_model = .Some(50)
+    out
+}
+
+priv fn row(token: u32, level: i16, healthy_level: i16, partial_health: i64) -> BuildingRow { BuildingRow { token, level, healthy_level, partial_health, is_known: .None } }
+
+/// An hour at which everything is seen, with half of the factories and an air base with this much of its last level.
+priv fn made_hour(buildings: Buildings, partial: i64) -> BuildingsHour {
+    let hour = BuildingsHour.nothing()
+    hour.begin(buildings)
+    for at in 0u64..3 { hour.see(at, .Some(255)) }
+    hour.build(buildings.lot(1, 7) ?? NO_ROW, row(4, 5, 5, 0))
+    hour.build(buildings.lot(2, 7) ?? NO_ROW, row(5, 10, 0, partial))
+    hour
+}
+
+test "how whole a building is, and which places it fills" {
+    assert average_health(0, 0, 0) == 0 && average_health(5, 5, 0) == 100000 && average_health(10, 5, 0) == 50000 && average_health(2, 1, 5000000) == 75000
+    let kinds = made_kinds()
+    let filled = [is_filled(kinds[1], at, 5, 10) for at in 0u32..4]
+    assert filled == [true, true, false, false]
+    assert is_filled(kinds[1], 2, 10, 10) && !is_filled(kinds[1], 0, 0, 10) && !is_filled(kinds[0], 0, 5, 10)
+    assert RULES.health_state(row(1, 10, 0, 3000000)) == (true, true, false) && RULES.health_state(row(1, 10, 0, 3000001)) == (false, true, true) && RULES.health_state(row(1, 10, 10, 0)) == (false, false, false)
+}
+
+test "a word stands for one kind or for none" {
+    let buildings = made_buildings()
+    assert buildings.kind_of(9, true, .Some(b"Arms_Factory"), true) == TokenKind.Kind(1)
+    assert buildings.kind_of(0, true, .Some(b"bunker"), true) == TokenKind.Refused { why: "token 0 stands for every key the lexer rejects", is_unnamed: true }
+    assert buildings.kind_of(9, false, .None, true) == TokenKind.Refused { why: "token 9 is not in lexical tokens", is_unnamed: true }
+    assert buildings.kind_of(9, false, .None, false) == TokenKind.Refused { why: "token 9 is among lexical tokens' missing rows", is_unnamed: true }
+    assert buildings.kind_of(9, true, .Some(b"mill"), true) == TokenKind.Refused { why: "token 9 (mill) names no authored building type", is_unnamed: false }
+}
+
+test "places, lots and what is asked of an hour" {
+    let buildings = made_buildings()
+    assert buildings.places() == 7 && buildings.provinces() == [1u32, 2u32, 3u32] && buildings.harbour_seas() == [3u32]
+    assert buildings.sites(7, 2) == [true, false, false] && buildings.sites(7, 1) == [false, false, false] && buildings.sites(8, 1) == [false, false, false]
+    assert buildings.lot(1, 7) is .Some(_) && buildings.lot(1, 8) is .None && buildings.lot(3, 1) is .Some(_) && buildings.lot(3, 2) is .None
+    // Nothing of infrastructure stands on the map, but the towns ask for it.
+    assert buildings.lot(0, 7) is .Some(_) && buildings.is_hidden_kind(3) && !buildings.is_hidden_kind(4) && !buildings.is_facility(1)
+    assert buildings.groups.len() == 2 && buildings.grouped == [3u32, 5u32, 0u32, 1u32, 2u32, 4u32, 6u32]
+}
+
+test "what a place shows" {
+    let buildings = made_buildings()
+    let hour = made_hour(buildings, 5000000)
+    let factory = buildings.at(hour, 3)
+    assert factory.kind == .Some(1) && factory.drawn_at_distance == .Some(false) && buildings.at(hour, 5).figure is .None
+    assert factory.figure is .Some(own) && own.whole == BuildingLook { is_admitted: true, model: 10, definition: 10, variant: 0 } && !own.is_damaged && own.instance.seed == 3 && own.instance.position[0] == 100.0f32
+    // The base has its largest model, or the only ruin; between the two amounts the view decides.
+    assert buildings.at(hour, 2).figure is .Some(base) && base.whole.model == 22 && base.whole.variant == 2 && base.ruined.model == 23 && base.ruined.variant == 0 && base.is_uncertain && base.is_damaged && !base.is_destroyed
+    // A bunker is hidden from those who do not know of it, and drawn when nobody can tell.
+    let lot = buildings.lot(3, 1) ?? NO_ROW
+    hour.build(lot, BuildingRow { is_known: .Some(false), ..row(6, 1, 1, 0) })
+    assert buildings.at(hour, 0).kind == .Some(3) && buildings.at(hour, 0).figure is .None
+    hour.build(lot, row(7, 1, 1, 0))
+    assert buildings.at(hour, 0).figure is .Some(_)
+    hour.see(0, .Some(49))
+    assert buildings.at(hour, 0).figure is .None
+    hour.see(0, .None)
+    assert buildings.at(hour, 0).figure is .Some(_)
+    // The higher token counts, also when nothing stands there.
+    hour.build(lot, row(8, 0, 0, 0))
+    hour.build(lot, row(7, 1, 1, 0))
+    assert buildings.at(hour, 0).kind is .None
+    // A hub at a port is a part of the port.
+    hour.build(buildings.lot(4, 1) ?? NO_ROW, row(9, 1, 1, 0))
+    assert buildings.at(hour, 1).figure is .Some(_)
+    hour.port(1)
+    assert buildings.at(hour, 1).figure is .None
+    assert buildings.at(hour, 6) == PlaceShown { kind: .None, drawn_at_distance: .Some(false), figure: .None }
+    hour.harbour(0, .Some(true))
+    assert buildings.at(hour, 6).figure is .Some(harbour) && harbour.whole.model == 50 && harbour.instance.seed == 6
+    hour.see(2, .Some(149))
+    assert buildings.at(hour, 6).figure is .None
+    // Another hour begins with nothing.
+    hour.begin(buildings)
+    assert buildings.at(hour, 3).kind is .None && !hour.has_port(1)
+}
+
+test "how towns stand, and what is told of an hour" {
+    let buildings = made_buildings()
+    let hour = made_hour(buildings, 0)
+    hour.build(buildings.lot(0, 7) ?? NO_ROW, row(2, 10, 5, 0))
+    hour.finish(buildings, [NO_ROW, 7, 0, NO_ROW], .None)
+    assert hour.town(1) == TownHealth.At(50000) && hour.town(2) == TownHealth.Stateless && hour.town(3) == TownHealth.Unknown && hour.town(9) == TownHealth.Unknown && hour.told(buildings) == ["Map buildings: 1 floating harbours not drawn: the controller's floating-harbour deployment is unknown."]
+    hour.begin(buildings)
+    hour.refuse("b", 2)
+    hour.refuse("a", 1)
+    hour.refuse("b", 3)
+    hour.finish(buildings, [NO_ROW, 7, 0], .Some("why"))
+    assert hour.town(1) == TownHealth.Unknown
+    assert hour.told(buildings) == [
+        "Map buildings: 1 rows not drawn, refused type token: a.", "Map buildings: 5 rows not drawn, refused type token: b.", "City sprawl: particle states refused (2 recorded provinces): why."
+        "Map buildings: 1 floating harbours not drawn: the fog byte of the harbour's sea province is unknown."
+    ]
+}
+
+test "new buildings grow, a few in each picture, and a ruin stays one between two amounts" {
+    let buildings = made_buildings()
+    let hour = made_hour(buildings, 5000000)
+    let shown = BuildingsShown {}
+    shown.take(buildings, hour, false)
+    shown.delta = 0.25f32
+    let allowed: u32 = 1
+    shown.go_through(buildings, hour, 0, true, mut allowed)
+    shown.go_through(buildings, hour, 1, true, mut allowed)
+    // The first one took all that was allowed.
+    assert allowed == 0 && shown.memories[3].model == 10 && shown.memories[3].scale == 0.5f32 && shown.memories[2].model == NO_ROW && shown.is_growing() && shown.is_dirty
+    allowed = 10
+    shown.go_through(buildings, hour, 0, true, mut allowed)
+    shown.go_through(buildings, hour, 1, true, mut allowed)
+    assert allowed == 8 && shown.memories[3].scale == 1.0f32 && shown.is_settled[0] && !shown.is_settled[1] && shown.memories[2].model == 22 && shown.memories[2].stays_from_afar && shown.memories[2].generation == 1
+    // Destroyed, and then between the two amounts: it stays a ruin, which a view that comes later does not know.
+    shown.is_still = true
+    let after = made_hour(buildings, 0)
+    shown.take(buildings, after, true)
+    shown.go_through(buildings, after, 1, true, mut allowed)
+    assert shown.memories[2].model == 23 && shown.memories[2].generation == 2
+    shown.take(buildings, hour, true)
+    shown.go_through(buildings, hour, 1, true, mut allowed)
+    assert shown.memories[2].model == 23 && shown.memories[2].generation == 2 && allowed == 8
+    let fresh = BuildingsShown {}
+    fresh.take(buildings, hour, false)
+    fresh.is_still = true
+    fresh.go_through(buildings, hour, 1, true, mut allowed)
+    assert fresh.memories[2].model == 22 && fresh.memories[2].scale == 1.0f32
+    // From high above only what is drawn from afar keeps its size.
+    fresh.delta = 0.25f32
+    fresh.go_through(buildings, hour, 1, false, mut allowed)
+    fresh.go_through(buildings, hour, 1, false, mut allowed)
+    assert fresh.memories[2].scale == 1.0f32 && fresh.memories[4].scale == 0.5f32 && fresh.near == 0
+    fresh.clear(buildings)
+    assert fresh.memories[2].model == NO_ROW && fresh.touched.is_empty() && fresh.stands_there == [0u64]
+}
+
+/// Five by five pixels with a town of three by three in the middle.
+priv fn made_cities(density: f64) -> content.map.cities.Cities {
+    let near = content.map.cities.CityBuilding { distance: 0, meshes: ["hut"] }
+    let far = content.map.cities.CityBuilding { distance: 2, meshes: ["tower"] }
+    content.map.cities.Cities { types_source: "", pixel_step_x: 1, pixel_step_y: 1, groups: [content.map.cities.CityGroup { color_index: 5, density, buildings: [near, far] }] }
+}
+priv fn made_town() -> map.base.BitMask {
+    let urban = map.base.BitMask.of(25)
+    for y in 1u64..4 { for x in 1u64..4 { urban.set(y * 5 + x, true) } }
+    urban
+}
+
+test "houses stand in towns, away from their edge and from rivers" {
+    let (urban, styles, heights, provinces, rivers): (map.base.BitMask, Vec<u8>, Vec<u8>, Vec<u32>, Vec<u8>) = (made_town(), Vec.filled(25, 5u8), Vec.filled(25, 100u8), Vec.filled(25, 1u32), Vec.filled(25, 255u8))
+    let ground = TownGround { width: 5, height: 5, styles, urban, heights: map.base.HeightField { width: 5, height: 5, values: heights }, provinces, rivers }
+    let distances = distances_to_edge(ground)
+    assert distances[12] == 2 && distances[6] == 1 && distances[0] == 0
+    let plan = HousePlan.make(made_cities(0.0), ground)
+    assert plan.houses.len() == 9 && plan.entities == ["hut", "tower"]
+    // From the west to the east, and in each column from the south to the north.
+    assert plan.houses[0].position == [1.0f32, 10.0f32, 1.0f32] && plan.houses[1].position == [1.0f32, 10.0f32, 2.0f32] && plan.houses[4].position == [2.0f32, 10.0f32, 2.0f32] && plan.houses[4].entity == 1
+    let pushed = HousePlan.make(made_cities(0.5), ground)
+    assert (pushed.houses[0].position[0] - 1.35355f32).abs() < 0.0001f32 && (pushed.houses[0].position[2] - 1.35355f32).abs() < 0.0001f32
+    // A river to the south-west of the middle.
+    let wet = rivers.clone()
+    wet[3 * 5 + 1] = 3
+    let dry = HousePlan.make(made_cities(0.0), TownGround { rivers: wet, ..ground })
+    assert dry.houses.len() == 8 && dry.entities == ["hut"]
+}
+
+test "houses smoke and burn as their town stands" {
+    let (urban, styles, heights, provinces, rivers): (map.base.BitMask, Vec<u8>, Vec<u8>, Vec<u32>, Vec<u8>) = (made_town(), Vec.filled(25, 5u8), Vec.filled(25, 100u8), Vec.filled(25, 1u32), Vec.filled(25, 255u8))
+    let ground = TownGround { width: 5, height: 5, styles, urban, heights: map.base.HeightField { width: 5, height: 5, values: heights }, provinces, rivers }
+    let library = map.models.Library.new()
+    let sprawl = Sprawl { library: map.models.Library.new(), art: map.models.Art {}, damaged: 90000, destroyed: 40000, states: [library.state("idle"), library.state("damaged"), library.state("burning")] }
+    // Only the huts have a model.
+    sprawl.settle_in(HousePlan.make(made_cities(0.0), ground), [.Some(0), .None], [true, true], [.None, .Some([0.0f32, 0.0f32, 6.0f32, 6.0f32])])
+    assert sprawl.houses.len() == 8 && sprawl.towns == [1u32] && sprawl.groups.len() == 1 && sprawl.groups[0].count == 8 && sprawl.houses[4].number == 5
+    let buildings = made_buildings()
+    let hour = made_hour(buildings, 0)
+    hour.build(buildings.lot(0, 7) ?? NO_ROW, row(2, 10, 5, 0))
+    hour.finish(buildings, [NO_ROW, 7, 0], .None)
+    let shown = SprawlShown {}
+    shown.take(sprawl, .Some(hour), false)
+    shown.is_admitted[0] = true
+    shown.list_active(sprawl)
+    shown.ask(sprawl, 10.0f32)
+    assert shown.clocks.rows.len() == 8 && shown.clocks.requests.len() == 8 && shown.clocks.requests[0] == map.models.Request { time: 0.0f32, state: sprawl.states[1] }
+    // All is whole again two seconds later.
+    hour.begin(buildings)
+    hour.finish(buildings, [NO_ROW, 7, 0], .None)
+    shown.take(sprawl, .Some(hour), true)
+    shown.ask(sprawl, 12.0f32)
+    assert shown.clocks.requests.len() == 16 && shown.clocks.requests[1] == map.models.Request { time: 2.0f32, state: sprawl.states[0] } && shown.clocks.rows[1].first == 2 && shown.clocks.rows[1].count == 2
+    // Where the layer is refused no house has a clock.
+    shown.take(sprawl, .None, true)
+    shown.ask(sprawl, 13.0f32)
+    assert shown.clocks.rows.is_empty()
+}

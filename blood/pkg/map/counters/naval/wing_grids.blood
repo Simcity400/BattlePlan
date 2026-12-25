@@ -1,0 +1,391 @@
+/// The wings of the country that looks on its bases and carriers, for the mode of strategic air alone (air_grid.rs, air_grid/prepared.rs without its
+/// cards). In every other mode it is empty.
+///
+/// What a wing is and does is worked out once an hour. Which wings share a counter depends on what somebody picked, so that is left to the
+/// picture.
+namespace map.counters.naval
+
+/// What the hour tells of a wing. `None` where the recording does not.
+@derive(Copy, Eq)
+pub struct WingLook {
+    pub planes: i32
+    /// The picture of its kind, as the equipment's file numbers it.
+    pub picture: i32
+    /// The kind of plane by which wings share a counter: its archetype's place in the list of equipment.
+    pub archetype: Option<u32>
+    /// The army group that it flies for, 0 for none, and the colour of that.
+    pub group: u64
+    pub group_colour: FleetColour
+    /// The slot of the country that flies it.
+    pub country: Option<u32>
+    /// How many planes it has room for. `WingGrids.capacity_gaps` says why nobody knows.
+    pub capacity: Option<i32>
+    /// The sign of what it does: 2 idle, 3 not ready, 4 flying.
+    pub action: Option<i32>
+    pub lacks_mission: Option<bool>
+    pub lacks_area: Option<bool>
+    pub is_training: bool
+    /// Whether it stops its training at the highest level.
+    pub stops_training: Option<bool>
+    /// Whether the group that it flies for is within its reach.
+    pub is_covered: Option<bool>
+}
+
+pub struct WingGrids {
+    /// By number of the base. Of a carrier it is the air base on board.
+    bases: Vec<(u64, map.gui.files.Span)>
+    /// The numbers of the wings, base by base, in the order of the base's list.
+    pub wings: Vec<u64>
+    /// What each of them is, side by side with `wings`.
+    pub looks: Vec<WingLook>
+    /// The bases whose wings are not drawn, and why.
+    pub refused: Vec<(u64, str)>
+    /// The wings of which nobody knows how many planes they have room for, and why.
+    pub capacity_gaps: Vec<(u64, str)>
+    /// Why nobody can say of any base who is there. Then no base is in a list.
+    pub withheld: Option<str>
+    priv rows: Vec<u32>
+    priv bytes: Vec<u8>
+    priv links: Bonds
+    /// What was looked up in the files already, and for which recording, run and version of the world: a country has few kinds of planes.
+    priv kinds: Vec<WingKind>
+    priv units: Vec<PoolUnit>
+    priv read_for: Option<(u64, u32, u64)>
+}
+pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], looks: [], refused: [], capacity_gaps: [], withheld: .None, rows: [], bytes: [], links: Bonds.nothing(), kinds: [], units: [], read_for: .None } }
+
+/// What the files say of an equipment, by the token of its name: its archetype and its picture.
+priv struct WingKind { token: u32, told: Result<(Option<u32>, i32), str> }
+/// What they say of a kind of sub-unit, by its number: whether it is launched and does not fly back, and how large its wings are on land, on
+/// a carrier, on another ship and on one of modules.
+priv struct PoolUnit { index: u32, name: Result<str, str>, is_launched: Result<bool, str>, sizes: Result<[i32; 4], str> }
+
+priv const PART_VARIANT: map.hour.NumberColumn = map.hour.number(.WingEquipment, "variant")
+priv const PART_AMOUNT: map.hour.NumberColumn = map.hour.number(.WingEquipment, "amount_raw")
+priv const VARIANT_TOKEN: map.hour.NumberColumn = map.hour.number(.VariantDefinitions, "equipment_token")
+priv const WING_GROUP: map.hour.NumberColumn = map.hour.number(.AirWings, "attached_orders_group")
+priv const WING_VETO: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_veto")
+priv const WING_COUNTER: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_counter")
+priv const WING_LIMIT: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_limit")
+priv const WING_ACTIVE: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_active")
+priv const WING_POOL: map.hour.NumberColumn = map.hour.number(.AirWings, "pool_subunit")
+priv const WING_MARKS: map.hour.NumberColumn = map.hour.number(.AirWings, "map_flags")
+priv const WING_RAID: map.hour.ByteColumn = map.hour.bytes(.AirWings, "raid_reference")
+priv const SITE_HOST: map.hour.NumberColumn = map.hour.number(.AirBases, "host")
+priv const WITNESS_KIND: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "base_kind")
+priv const MODEL_CLASS: map.hour.NumberColumn = map.hour.number(.ShipModels, "air_capacity_kind")
+priv const GROUP_RED: map.hour.NumberColumn = map.hour.number(.OrdersGroupPlans, "red")
+priv const GROUP_GREEN: map.hour.NumberColumn = map.hour.number(.OrdersGroupPlans, "green")
+priv const GROUP_BLUE: map.hour.NumberColumn = map.hour.number(.OrdersGroupPlans, "blue")
+priv const GROUP_ALPHA: map.hour.NumberColumn = map.hour.number(.OrdersGroupPlans, "alpha")
+
+pub fn WingGrids.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [LISTED_WINGS.column, WING_RAID.column, WORDS.column]
+    for own in [
+        PART_VARIANT, PART_AMOUNT, VARIANT_TOKEN, WING_OWNER, WING_COUNTRY, WING_BASE, WING_MOVED, WING_PLANES, FLYING_MISSIONS, FLYING_AREA, WING_GROUP, WING_VETO, WING_COUNTER, WING_LIMIT, WING_ACTIVE, WING_POOL
+        WING_MARKS, SITE_HOST, SITE_STATE, SITE_CAPACITY, WITNESS_KIND, MODEL_CLASS, MODEL_FLAGS, GROUP_RED, GROUP_GREEN, GROUP_BLUE, GROUP_ALPHA, LINK_SLOT
+    ] { columns.push(own.column) }
+    columns
+}
+
+/// Needs the layer `Vision`. It asks for the mode, and takes all bases: a moved camera changes nothing.
+pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.bases.clear()
+    out.wings.clear()
+    out.looks.clear()
+    out.refused.clear()
+    out.capacity_gaps.clear()
+    out.withheld = .None
+    if !given.mode().is(.StrategicAir) { return }
+    let (hour, ours) = (given.hour, given.vision()?.seen.ours)
+    // The numbers of words belong to one run of the campaign. `last_change` names the run without making this a result of one hour alone, as
+    // `Hour.moment` would.
+    let read_for: Option<(u64, u32, u64)> = .None
+    if recorded(hour, .LexicalTokens)? is .Some(words) && words.last_change([])? is .Some(change) { read_for = .Some((hour.recording(), change.run, given.world.version())) }
+    if read_for is .None || read_for != out.read_for {
+        out.read_for = read_for
+        out.kinds.clear()
+        out.units.clear()
+    }
+    // Without these two nobody can say of any base who is there.
+    let (parts, lists) = (try hour.whole(.WingEquipment), try hour.whole(.AirBaseRegistrations))
+    if parts is .Err(refused) {
+        out.withheld = .Some(refused.why.clone())
+        return
+    }
+    let .Ok(registrations) = lists else {
+        if lists is .Err(refused) { out.withheld = .Some(refused.why.clone()) }
+        return
+    }
+    let rosters = registrations.bytes(LISTED_WINGS)?
+    let stations: Vec<(u64, u32)> = []
+    for row in registrations.there(mut out.rows) {
+        let key = registrations.key(row.to_u64())
+        if key.low.to_u32() != ours { continue }
+        if rosters.value(row.to_u64(), mut out.bytes) is .Some(list) && list.len() >= 8 { stations.push((key.high << 32 | key.low >> 32, row)) }
+    }
+    if stations.is_empty() { return }
+    stations.sort_by { a, b => a.0.cmp(b.0) }
+    let read = try out.read_wings(hour, given.world.counters()?, given.world.basis().names.equipment, stations, rosters)
+    if read is .Err(refused) {
+        out.bases.clear()
+        out.wings.clear()
+        out.looks.clear()
+        out.capacity_gaps.clear()
+        for own in stations { out.refused.push((own.0, refused.why.clone())) }
+        return
+    }
+    out.read_colours(hour)?
+}
+
+/// Works out all wings. A fault in one of them refuses its base; it fails for what no base can do without.
+priv fn WingGrids.read_wings(mut out: WingGrids, hour: map.hour.Hour, still: map.counters.base.Counters, equipment: content.names.equipment.Database, stations: [(u64, u32)], rosters: map.hour.Bytes) fails { map.hour.Withheld } {
+    let (wings, variants) = (hour.whole(.AirWings)?, hour.whole(.VariantDefinitions)?)
+    out.links.read_links(hour)?
+    let (parts, words) = (hour.whole(.WingEquipment)?, recorded(hour, .LexicalTokens)?)
+    let columns = WingColumns {
+        owner: wings.numbers(WING_OWNER)?, lent: wings.numbers(WING_COUNTRY)?, base: wings.numbers(WING_BASE)?, moved: wings.numbers(WING_MOVED)?, planes: wings.numbers(WING_PLANES)?, missions: wings.numbers(FLYING_MISSIONS)?
+        area: wings.numbers(FLYING_AREA)?, group: wings.numbers(WING_GROUP)?, veto: wings.numbers(WING_VETO)?, counter: wings.numbers(WING_COUNTER)?, limit: wings.numbers(WING_LIMIT)?, active: wings.numbers(WING_ACTIVE)?
+        pool: wings.numbers(WING_POOL)?, marks: wings.numbers(WING_MARKS)?, raid: wings.bytes(WING_RAID)?
+    }
+    let (variant_of, amounts, tokens) = (parts.numbers(PART_VARIANT)?, parts.numbers(PART_AMOUNT)?, variants.numbers(VARIANT_TOKEN)?)
+    let list: Vec<u64> = []
+    for own in stations {
+        let (from_, gaps) = (out.wings.len(), out.capacity_gaps.len())
+        list.clear()
+        if rosters.value(own.1.to_u64(), mut out.bytes) is .Some(bytes) { for at in 0..bytes.len() / 8 { list.push(std.bytes.load_u64_le(bytes, 8 * at)) } }
+        let fault: Option<str> = .None
+        for wing in list {
+            // One that the recorder does not know is left out, as in the app.
+            let .Some(row) = wings.find(key_of(wing)) else { continue }
+            let .Some(part) = largest_part(parts, amounts, wing) else {
+                fault = .Some("wing $wing has no primary equipment entry")
+                break
+            }
+            let .Some(variant) = variants.find(key_of(cell(variant_of, part).to_u64())) else {
+                fault = .Some("wing $wing primary variant is unavailable")
+                break
+            }
+            let kind = out.kind_of(cell(tokens, variant).to_u32(), words, is_whole(hour, .LexicalTokens)?, equipment)?
+            if out.kinds[kind].told is .Err(why) {
+                fault = .Some(why.clone())
+                break
+            }
+            let .Some(group) = columns.group.value(row) else {
+                fault = .Some("air grid attachment identity is unavailable")
+                break
+            }
+            let transfer = try transfer_of(hour, cell(columns.moved, row).to_u64())
+            let capacity = try out.capacity_of(hour, still, equipment, columns, row, transfer)
+            let look = columns.look(row, group.to_u64(), if transfer is .Ok(moving) { .Some(moving) } else { .None }, out.links, mut out.bytes)
+            if out.kinds[kind].told is .Ok(told) {
+                look.archetype = told.0
+                look.picture = told.1
+            }
+            match move capacity {
+                .Ok(size) => { look.capacity = .Some(size) }
+                .Err(refused) => out.capacity_gaps.push((wing, refused.why))
+            }
+            out.wings.push(wing)
+            out.looks.push(look)
+        }
+        if fault is .Some(why) {
+            out.wings.truncate(from_)
+            out.looks.truncate(from_)
+            out.capacity_gaps.truncate(gaps)
+            out.refused.push((own.0, why.clone()))
+        } else { out.bases.push((own.0, map.gui.files.Span { from: from_.to_u32(), to: out.wings.len().to_u32() })) }
+    }
+}
+
+/// The row of the equipment that a wing has most of. Of several with as much the first counts.
+priv fn largest_part(parts: map.hour.TableAt, amounts: map.hour.Numbers, wing: u64) -> Option<u64> {
+    let .Some(rows) = parts.rows() else { return .None }
+    let best: Option<(u64, i64)> = .None
+    let place = map.reads.first_place(rows, pair_key(wing, 0))
+    while place < rows.len() {
+        let row = rows.by_key(place)
+        if map.reads.upper_unit(rows.key(row)) != wing { break }
+        place += 1
+        if !parts.holds(row) { continue }
+        let amount = cell(amounts, row)
+        if best is .Some(before) && before.1 >= amount { continue }
+        best = .Some((row, amount))
+    }
+    if best is .Some(own) { .Some(own.0) } else { .None }
+}
+
+/// The place among `kinds` of the equipment with this token.
+priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour.TableAt>, is_told: bool, equipment: content.names.equipment.Database) -> u64 fails { map.hour.Withheld } {
+    // The same token stands for the same word in all of a run. One that could not be read is looked up again and keeps its place.
+    let known = out.kinds.find_index({ own => own.token == token })
+    if known is .Some(at) && out.kinds[at].told is .Ok(_) { return at }
+    let told: Result<(Option<u32>, i32), str> = .Err("")
+    match token_word(token, words, is_told, mut out.bytes)? {
+        .Err(refused) => { told = .Err(refused.text()) }
+        .Ok(name) => {
+            told = if equipment.named(name) is .Some(own) { .Ok((if own.archetype is .Some(place) { .Some(place.to_u32()) } else { .None }, own.air_map_icon_frame)) } else { .Err("wing equipment $name is not in the recorded content") }
+        }
+    }
+    let place = known ?? out.kinds.len()
+    if place == out.kinds.len() { out.kinds.push(WingKind { token, told }) } else { out.kinds[place] = WingKind { token, told } }
+    place
+}
+
+/// The word of a token, or why nobody can read it.
+priv fn token_word(token: u32, words: Option<map.hour.TableAt>, is_told: bool, mut room: Vec<u8>) -> Result<str, content.tables.table_access.TokenError> fails { map.hour.Withheld } {
+    if token == 0 { return .Err(.Rejected) }
+    if words is .Some(table) && table.find(key_of(token.to_u64())) is .Some(row) {
+        if table.bytes(WORDS)?.value(row, mut room) is .Some(bytes) && spelling_in(bytes) is .Some(text) { return .Ok(text) }
+        return .Err(.NotText(token))
+    }
+    .Err(if is_told { .Absent(token) } else { .Missing(token) })
+}
+
+/// Whether a wing is on its way to another base. `moved` is the number of that base, 0 for none.
+priv fn transfer_of(hour: map.hour.Hour, moved: u64) -> bool fails { map.hour.Withheld } {
+    if moved == 0 { return false }
+    let witnesses = hour.whole(.AirReferenceWitnesses)?
+    let .Some(row) = witnesses.find(key_of(moved)) else { fail map.hour.Withheld { why: "transfer reference has no current witness" } }
+    witnesses.numbers(WITNESS_KIND)?.value(row) is .Some(_)
+}
+
+/// The columns of the wings that are looked at for each.
+priv struct WingColumns {
+    owner: map.hour.Numbers
+    lent: map.hour.Numbers
+    base: map.hour.Numbers
+    moved: map.hour.Numbers
+    planes: map.hour.Numbers
+    missions: map.hour.Numbers
+    area: map.hour.Numbers
+    group: map.hour.Numbers
+    veto: map.hour.Numbers
+    counter: map.hour.Numbers
+    limit: map.hour.Numbers
+    active: map.hour.Numbers
+    pool: map.hour.Numbers
+    marks: map.hour.Numbers
+    raid: map.hour.Bytes
+}
+
+/// A pair of bits of a wing: the lower one says that the upper one was read.
+priv fn told_bit(marks: Option<i64>, at: i64) -> Option<bool> {
+    let .Some(own) = marks else { return .None }
+    if own >> at & 1 == 0 { .None } else { .Some(own >> at & 2 != 0) }
+}
+
+/// Without its kind, its room and the colour of its group. `transfer` says whether it is moving to another base, nothing when nobody can tell.
+priv fn WingColumns.look(own: WingColumns, row: u64, group: u64, transfer: Option<bool>, bonds: Bonds, mut room: Vec<u8>) -> WingLook {
+    let marks = own.marks.value(row)
+    let raid = told_bit(marks, 4)
+    if raid is .None && own.raid.value(row, mut room) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<record.tables.domains.air.AirWingRaidReference>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(.Some(reference)) { raid = .Some(reference.resolves) }
+    }
+    let lent = cell(own.lent, row)
+    let has_area = own.area.value(row) is .Some(_)
+    let ready = is_ready(cell(own.veto, row), cell(own.counter, row), cell(own.limit, row))
+    let state = wing_state(cell(own.missions, row).to_u32(), has_area, cell(own.active, row) != 0, ready, transfer, raid)
+    WingLook {
+        planes: cell(own.planes, row).to_i32(), picture: 0, archetype: .None, group, group_colour: .NotRecorded, country: bonds.links.slot((if lent > 0 { lent } else { cell(own.owner, row) }).to_u32()), capacity: .None
+        action: state.action, lacks_mission: state.no_mission, lacks_area: state.no_area, is_training: state.is_training, stops_training: told_bit(marks, 0), is_covered: told_bit(marks, 2)
+    }
+}
+fn is_ready(veto: i64, counter: i64, limit: i64) -> bool { veto == 0 && counter <= limit }
+
+@derive(Copy, Eq)
+struct WingState { action: Option<i32>, no_mission: Option<bool>, no_area: Option<bool>, is_training: bool }
+/// The mission of wings that train.
+priv const TRAINING: u32 = 0x800
+
+/// What a wing does, and what it lacks. `raid` says whether it is kept for a raid.
+fn wing_state(missions: u32, has_area: bool, is_active: bool, ready: bool, transfer: Option<bool>, raid: Option<bool>) -> WingState {
+    let is_training = missions & TRAINING != 0
+    let available: Option<bool> = if !ready { .Some(false) } else { negated(transfer) }
+    let is_free = both(available, negated(raid))
+    let action: Option<i32> = .Some(2)
+    if !ready || transfer == .Some(true) { action = .Some(3) } else if transfer is .None { action = .None } else if missions != 0 && (has_area && is_active || is_training) { action = .Some(4) }
+    WingState {
+        action, no_mission: if missions != 0 || available == .Some(false) { .Some(false) } else { is_free }
+        no_area: if missions == 0 || is_training || has_area || available == .Some(false) { .Some(false) } else { is_free }, is_training
+    }
+}
+
+fn negated(value: Option<bool>) -> Option<bool> { if value is .Some(yes) { .Some(!yes) } else { .None } }
+/// Whether two things hold. What is unknown leaves only a no certain.
+fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(false) || b == .Some(false) { .Some(false) } else if a is .Some(_) && b is .Some(_) { .Some(true) } else { .None } }
+
+/// How many planes a wing may have where it is based.
+priv fn WingGrids.capacity_of(mut out: WingGrids, hour: map.hour.Hour, still: map.counters.base.Counters, equipment: content.names.equipment.Database, columns: WingColumns, row: u64, transfer: Result<bool, map.hour.Withheld>) -> i32 fails { map.hour.Withheld } {
+    let .Some(index) = columns.pool.value(row) else { fail map.hour.Withheld { why: "pool sub-unit definition is unavailable" } }
+    if still.wing_types is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let unit = out.unit_of(index.to_u32(), still, equipment)
+    let own: view PoolUnit = out.units[unit]
+    if own.name is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let bases = hour.whole(.AirBases)?
+    if own.is_launched is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let sizes = bases.numbers(SITE_CAPACITY)?
+    let home = bases.find(key_of(cell(columns.base, row).to_u64()))
+    if own.is_launched == .Ok(true) {
+        let .Some(base) = home else { fail map.hour.Withheld { why: "capacity's pool base is unavailable" } }
+        return cell(sizes, base).to_i32()
+    }
+    let current = home
+    let moved = cell(columns.moved, row).to_u64()
+    if moved != 0 {
+        if transfer is .Err(refused) { fail map.hour.Withheld { why: refused.why.clone() } }
+        if transfer is .Ok(moving) && moving { current = bases.find(key_of(moved)) }
+    }
+    let .Some(base) = current else { fail map.hour.Withheld { why: "current air base is unavailable" } }
+    let class: u64 = 0
+    if bases.numbers(SITE_STATE)?.value(base) is .None {
+        let ships = hour.whole(.ShipModels)?
+        let .Some(host) = ships.find(key_of(cell(bases.numbers(SITE_HOST)?, base).to_u64())) else { fail map.hour.Withheld { why: "carrier host model is unavailable" } }
+        let .Some(own_class) = deck_class(cell(ships.numbers(MODEL_FLAGS)?, host).to_u64(), ships.numbers(MODEL_CLASS)?.value(host)) else { fail map.hour.Withheld { why: "carrier module-capacity subtype is unavailable or unsupported" } }
+        class = own_class
+    }
+    match own.sizes {
+        .Ok(told) => told[class]
+        .Err(why) => fail map.hour.Withheld { why: why.clone() }
+    }
+}
+
+/// Which of the four sizes of its wings counts on a ship. Nothing for a ship of which nobody can tell.
+fn deck_class(formation: u64, kind: Option<i64>) -> Option<u64> {
+    if formation & 0x80 != 0 { return .Some(3) }
+    if kind == .Some(1) || kind == .Some(2) { .Some((kind ?? 0).to_u64()) } else { .None }
+}
+
+/// The category of what is launched and lost.
+priv const LAUNCHED: u64 = 0x2_0000_0000
+
+/// The place among `units` of a kind of sub-unit.
+priv fn WingGrids.unit_of(mut out: WingGrids, index: u32, still: map.counters.base.Counters, equipment: content.names.equipment.Database) -> u64 {
+    for at in 0..out.units.len() { if out.units[at].index == index { return at } }
+    let made = PoolUnit { index, name: .Err("pool sub-unit index is absent from content"), is_launched: .Ok(false), sizes: .Err("") }
+    if still.wing_types is .Ok(units) && units.name(index) is .Some(named) {
+        made.name = named.clone()
+        if named is .Ok(name) {
+            let categories = try units.category(name)
+            made.is_launched = if categories is .Ok(mask) { .Ok(mask & LAUNCHED != 0) } else if categories is .Err(refused) { .Err(refused.why.clone()) } else { .Ok(false) }
+            let sizes = try content.names.unit_leader.sub_units.air_wing_sizes(units, name, equipment)
+            made.sizes = if sizes is .Ok(own) { .Ok(own) } else if sizes is .Err(refused) { .Err(refused.why.clone()) } else { .Err("") }
+        }
+    }
+    out.units.push(made)
+    out.units.len() - 1
+}
+
+/// The colours of the groups that wings fly for.
+priv fn WingGrids.read_colours(mut out: WingGrids, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    if !out.looks.any({ own => own.group != 0 }) { return }
+    let .Some(plans) = recorded(hour, .OrdersGroupPlans)? else { return }
+    let (red, green, blue, alpha) = (plans.numbers(GROUP_RED)?, plans.numbers(GROUP_GREEN)?, plans.numbers(GROUP_BLUE)?, plans.numbers(GROUP_ALPHA)?)
+    for own in mut out.looks {
+        if own.group == 0 { continue }
+        let .Some(row) = plans.find(key_of(own.group)) else { continue }
+        own.group_colour = colour_of([cell(red, row).to_u32(), cell(green, row).to_u32(), cell(blue, row).to_u32(), cell(alpha, row).to_u32()])
+    }
+}

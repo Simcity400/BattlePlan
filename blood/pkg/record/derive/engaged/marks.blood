@@ -1,0 +1,175 @@
+/// The marks of a run's battles over many hours: who was told of a battle, and which picture it kept. They follow from what came before, so
+/// they are worked out once (`following.blood`) or read from the recording (`stored.blood`), and looked up here.
+namespace record.derive.engaged
+
+/// The marks of some hours of a run that follow each other.
+pub struct RunMarks {
+    pub run: u32
+    pub first: i32
+    pub last: i32
+    /// Sides 0 and 1 of land battles, then of battles at sea, then the pictures of both.
+    tracks: Vec<MarkTrack>
+    /// The slot of the country that the person who recorded played, or `NOBODY`, from each hour on.
+    players: Vec<(i32, u32)>
+    /// Hours from which on what is told rests, or no longer rests, on something from before the run.
+    borrowed: Vec<(i32, bool)>
+}
+
+/// What a number of each battle was from hour to hour.
+priv struct MarkTrack {
+    /// The battles, rising, and where the changes of each begin. One more place than there are battles.
+    battles: Vec<u64>
+    first: Vec<u32>
+    /// From which hour on the number holds, rising for each battle.
+    hours: Vec<i32>
+    numbers: Vec<i32>
+}
+
+/// The battle is not there, or has no picture.
+priv const GONE: i32 = std.i32.MIN
+priv const TRACKS: u64 = 6
+
+/// Who played when nobody can say it.
+pub const NOBODY: u32 = std.u32.MAX
+
+/// Whether an hour is among them, and the person who recorded played `slot` then, and nothing rests on what came before the run.
+pub fn RunMarks.tell(marks: RunMarks, hour: i32, slot: u32) -> bool {
+    hour >= marks.first && hour <= marks.last && last_before(marks.borrowed, hour) == .Some(false) && last_before(marks.players, hour) == .Some(slot)
+}
+
+/// The value that holds at an hour.
+priv fn last_before<T: std.Copy>(changes: [(i32, T)], hour: i32) -> Option<T> {
+    let at = std.slice.partition_point(changes, { change => change.0 <= hour })
+    if at == 0 { .None } else { .Some(changes[at - 1].1) }
+}
+
+/// The next hour at which another country was played, or what is told rests on something else.
+pub fn RunMarks.track_ends(marks: RunMarks, hour: i32) -> (i32, i32) {
+    let (from_, until) = span_of(marks.players, hour)
+    let (other_from, other_until) = span_of(marks.borrowed, hour)
+    (std.num.max(marks.first, std.num.max(from_, other_from)), std.num.min(marks.last, std.num.min(until, other_until)))
+}
+
+/// The hours around `hour` in which no change lies.
+priv fn span_of<T: std.Copy>(changes: [(i32, T)], hour: i32) -> (i32, i32) {
+    let at = std.slice.partition_point(changes, { change => change.0 <= hour })
+    (if at == 0 { std.i32.MIN } else { changes[at - 1].0 }, if at == changes.len() { std.i32.MAX } else { changes[at].0 - 1 })
+}
+
+/// The number of a battle at an hour, and the hours for which it holds.
+priv fn MarkTrack.at(track: MarkTrack, battle: u64, hour: i32) -> (i32, i32, i32) {
+    let place = track.battles.view_of().partition_point({ held => held < battle })
+    if place == track.battles.len() || track.battles[place] != battle { return (GONE, std.i32.MIN, std.i32.MAX) }
+    let (low, high) = (track.first[place].to_u64(), track.first[place + 1].to_u64())
+    let end = high
+    while low < high {
+        let middle = (low + high) / 2
+        if track.hours[middle] <= hour { low = middle + 1 } else { high = middle }
+    }
+    let until = if low == end { std.i32.MAX } else { track.hours[low] - 1 }
+    if low == track.first[place].to_u64() { (GONE, std.i32.MIN, until) } else { (track.numbers[low - 1], track.hours[low - 1], until) }
+}
+
+/// Both sides of a battle together, and the hours for which that holds. A side that was never told of is not known.
+pub fn RunMarks.engaged(marks: RunMarks, kind: CombatKind, battle: u64, hour: i32) -> (Engaged, i32, i32) {
+    let base: u64 = if kind == .Land { 0 } else { 2 }
+    let (one, other) = (marks.tracks[base].at(battle, hour), marks.tracks[base + 1].at(battle, hour))
+    (engaged_of(one.0).either(engaged_of(other.0)), std.num.max(one.1, other.1), std.num.min(one.2, other.2))
+}
+
+priv fn engaged_of(number: i32) -> Engaged { if number < 0 { .Unknown } else { Engaged.of_code(number.to_u8()) ?? .Unknown } }
+
+/// The picture that a battle kept, or none.
+pub fn RunMarks.icon(marks: RunMarks, kind: CombatKind, battle: u64, hour: i32) -> (Option<KeptIcon>, i32, i32) {
+    let held = marks.tracks[if kind == .Land { 4u64 } else { 5 }].at(battle, hour)
+    (if held.0 == GONE { .None } else { KeptIcon.of_number(held.0.to_i64()) }, held.1, held.2)
+}
+
+/// Writes the marks of a run down, hour by hour.
+pub struct MarksWriter {
+    run: u32
+    first: i32
+    last: Option<i32>
+    /// What is noted, and for each track what every battle had last.
+    changes: Vec<Vec<(u64, i32, i32)>>
+    shown: Vec<Vec<(u64, i32)>>
+    players: Vec<(i32, u32)>
+    borrowed: Vec<(i32, bool)>
+}
+
+pub fn MarksWriter.new(run: u32, first: i32) -> MarksWriter { MarksWriter { run, first, last: .None, changes: [[] for _ in 0..TRACKS], shown: [[] for _ in 0..TRACKS], players: [], borrowed: [] } }
+
+/// Takes the marks of the next hour.
+pub fn MarksWriter.note(mut writer: MarksWriter, hour: i32, marks: MarksAtHour) {
+    let now: Vec<Vec<(u64, i32)>> = [[] for _ in 0..TRACKS]
+    for side in marks.land { now[side.key.side.to_u64()].push((side.key.combat, side.engaged.code().to_i32())) }
+    for side in marks.naval { now[2 + side.key.side.to_u64()].push((side.key.combat, side.engaged.code().to_i32())) }
+    for icon in marks.land_icons { if icon.kept is .Some(kept) { now[4].push((icon.combat, kept.number().to_i32())) } }
+    for icon in marks.naval_icons { if icon.kept is .Some(kept) { now[5].push((icon.combat, kept.number().to_i32())) } }
+    for track in 0..TRACKS {
+        now[track].sort()
+        note_track(mut writer.changes[track], writer.shown[track], now[track], hour)
+    }
+    writer.shown = move now
+    let player = marks.player ?? NOBODY
+    if writer.players.is_empty() || writer.players[writer.players.len() - 1].1 != player { writer.players.push((hour, player)) }
+    if writer.borrowed.is_empty() || writer.borrowed[writer.borrowed.len() - 1].1 != marks.borrowed { writer.borrowed.push((hour, marks.borrowed)) }
+    writer.last = .Some(hour)
+}
+
+/// Nothing of the hour is another than of the one before.
+pub fn MarksWriter.note_steady(mut writer: MarksWriter, hour: i32) { writer.last = .Some(hour) }
+
+/// Both lists rise by battle.
+priv fn note_track(mut changes: Vec<(u64, i32, i32)>, before: [(u64, i32)], now: [(u64, i32)], hour: i32) {
+    let (old, next): (u64, u64) = (0, 0)
+    while old < before.len() || next < now.len() {
+        if next == now.len() || (old < before.len() && before[old].0 < now[next].0) {
+            changes.push((before[old].0, hour, GONE))
+            old += 1
+            continue
+        }
+        let same = old < before.len() && before[old].0 == now[next].0
+        if !same || before[old].1 != now[next].1 { changes.push((now[next].0, hour, now[next].1)) }
+        if same { old += 1 }
+        next += 1
+    }
+}
+
+pub fn MarksWriter.done(move writer: MarksWriter) -> RunMarks {
+    let MarksWriter { run, first, last, changes, players, borrowed, .. } = move writer
+    let marks = RunMarks { run, first, last: last ?? first - 1, tracks: [], players, borrowed }
+    for noted in move changes {
+        noted.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+        let track = MarkTrack { battles: [], first: [], hours: Vec.with_capacity(noted.len()), numbers: Vec.with_capacity(noted.len()) }
+        for one in noted {
+            if track.battles.is_empty() || track.battles[track.battles.len() - 1] != one.0 {
+                track.first.push(track.hours.len().to_u32())
+                track.battles.push(one.0)
+            }
+            track.hours.push(one.1)
+            track.numbers.push(one.2)
+        }
+        track.first.push(track.hours.len().to_u32())
+        marks.tracks.push(track)
+    }
+    marks
+}
+
+/// Every change of the marks as rows of the app's table (`MarkRow`), by hour and key: from this hour on a row has the number, or is not there.
+/// What holds at the first hour stands there too.
+pub fn RunMarks.changes(marks: RunMarks) -> Vec<(i32, record.file.Key, Option<i64>)> {
+    let out: Vec<(i32, record.file.Key, Option<i64>)> = []
+    for number in 0..marks.tracks.len() {
+        let track: view MarkTrack = marks.tracks[number]
+        let kind: CombatKind = if number == 2 || number == 3 || number == 5 { .Naval } else { .Land }
+        for at in 0..track.battles.len() {
+            let key = if number < 4 { side_key(kind, track.battles[at], (number & 1).to_u8()) } else { icon_key(kind, track.battles[at]) }
+            for change in track.first[at].to_u64()..track.first[at + 1].to_u64() { out.push((track.hours[change], key, if track.numbers[change] == GONE { .None } else { .Some(track.numbers[change].to_i64()) })) }
+        }
+    }
+    for player in marks.players { out.push((player.0, PLAYER_KEY, if player.1 == NOBODY { .None } else { .Some(player.1.to_i64()) })) }
+    for one in marks.borrowed { out.push((one.0, BORROWED_KEY, if one.1 { .Some(1) } else { .None })) }
+    out.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    out
+}

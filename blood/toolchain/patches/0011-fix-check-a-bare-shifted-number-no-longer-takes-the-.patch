@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:11:15 +1100
+Subject: [PATCH 11/33] fix(check): a bare shifted number no longer takes the
+ type of the shift's amount
+
+`(200 << p) > x` with `p: u8` was computed in eight bits. With a slot the number takes the slot's
+type; without one, a left shift by an amount narrower than 64 bits is refused and asks for a suffix
+(upstream issue #1672).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/expr/scalar.blood           | 16 +++++++++++-
+ compiler/check/untyped_lit_use_tests.blood | 29 ++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/check/expr/scalar.blood b/compiler/check/expr/scalar.blood
+index 21205936..aab8fc89 100644
+--- a/compiler/check/expr/scalar.blood
++++ b/compiler/check/expr/scalar.blood
+@@ -332,6 +332,14 @@ priv fn val_is_const_int_zero(env: Env, s: State, node: u32) -> bool {
+     expr_is_const_int_zero(env.d, v_origin(s, node))
+ }
+ 
++priv const UNTYPED_SHIFT_MSG: str = "this bare number is shifted, and only the shift's amount has a type here: it would take that type and lose every bit past its width. Write the number's own type (`1u64 << p`), or annotate what the shift fills (`let m: u64 = 1 << p`)"
++
++/// The bits an integer type holds, for a closed one.
++priv fn scalar_int_bits(types: blood.Types, t: blood.TyId) -> Option<u8> {
++    let i = blood.Ordinal.index(t)
++    if i < types.nodes.len() && types.nodes[i] is blood.TyNode.Int { bits, .. } { Option.Some(bits) } else { Option.None }
++}
++
+ pub fn scalar_binary(env: Env, mut s: State, r: Request, op: std.meta.BinOp, lhs: std.meta.Expr, rhs: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+     if op is std.meta.BinOp.And || op is std.meta.BinOp.Or { fail missing(site(r.expr), blood.Construct.Malformed) }
+     if (op is std.meta.BinOp.Div || op is std.meta.BinOp.Rem) && expr_is_const_int_zero(env.d, rhs) && expr_const_int(env.d, lhs, 0u32) is Option.Some {
+@@ -343,7 +351,10 @@ pub fn scalar_binary(env: Env, mut s: State, r: Request, op: std.meta.BinOp, lhs
+         let expected = Mode.closed(mut s, r.ctx.elab)?
+         refine_hint(env, mut s, expected, site(r.expr))?
+     }
+-    let flip = scalar_untyped(env, lhs) && !scalar_untyped(env, rhs)
++    // A shift's amount has a type of its own (`x_u64 << k_u8`), so it types a bare shifted number
++    // only when nothing else does, and never a narrower one than any slot could want.
++    let shifts: bool = op is std.meta.BinOp.Shl || op is std.meta.BinOp.Shr
++    let flip = scalar_untyped(env, lhs) && !scalar_untyped(env, rhs) && !(shifts && hint is Option.Some)
+     // Reserve an emission slot ahead of `rhs` when checking a compound untyped `lhs` second
+     // for sibling-driven type inference, so trapping `lhs` arithmetic runs before `rhs`.
+     let lhs_gap: Option<(blood.cfg.BlockId, blood.cfg.BlockId)> = if flip && !scalar_bare(env, lhs) && !s.b.is_dead() {
+@@ -363,6 +374,9 @@ pub fn scalar_binary(env: Env, mut s: State, r: Request, op: std.meta.BinOp, lhs
+     let first_ty = node_ty(mut s, first)?
+     let first_open = ty_open(mut s, first_ty)
+     if !first_open { first = refine_operand(env, mut s, first, one)?; first_ty = node_ty(mut s, first)? }
++    if flip && op is std.meta.BinOp.Shl && scalar_int_bits(s.b.g.types, first_ty) is Option.Some(bits) && bits < 64u8 {
++        fail reject(site(lhs), blood.Code.InvalidOperator, [blood.DiagArg.Word { text: UNTYPED_SHIFT_MSG }])
++    }
+     let lane_a: Option<blood.TyId> = if !first_open && !(f is OpFamily.Logical) { scalar_lane(s.b.g.types, first_ty, site(r.expr))? } else { Option.None }
+     let bytes_list: bool = !first_open && f is OpFamily.Equality && two.id < env.d.exprs.len()
+         && env.d.exprs[two.id] is std.meta.ExprNode.List
+diff --git a/compiler/check/untyped_lit_use_tests.blood b/compiler/check/untyped_lit_use_tests.blood
+index 423acd9b..7acb2000 100644
+--- a/compiler/check/untyped_lit_use_tests.blood
++++ b/compiler/check/untyped_lit_use_tests.blood
+@@ -323,3 +323,32 @@ test "stage_diags suppresses rewritten open-Self literals sharing a hole root an
+         _ => ?
+     }
+ }
++
++test "a bare shifted number takes its slot's type, never a narrower one from the shift's amount" {
++    let ok = """
++fn slot(p: u8) -> u64 { let m: u64 = 200 << p; m }
++fn ret(p: u8) -> u64 { 200 << p }
++fn cmp(p: u8, x: u64) -> bool { x == (200 << p) }
++fn mask(p: u32, x: u64) -> u64 { x & ~(1 << p) }
++fn right(p: u8) -> u64 { 4096 >> p }
++fn wide(p: u64) -> u64 { let m = 1 << p; m }
++fn same(p: u8) -> u8 { 1 << p }
++fn typed(p: u8) -> u64 { let m = 200u64 << p; m }
++fn beside(p: u8, x: u64) -> u64 { (1 << p) | x }
++fn entry() -> u64 {
++    if slot(1u8) != 400u64 || ret(1u8) != 400u64 || !cmp(1u8, 400u64) { return 1u64 }
++    if mask(33u32, 0x3_0000_0001u64) != 0x1_0000_0001u64 || right(4u8) != 256u64 { return 2u64 }
++    if wide(40u64) != 0x100_0000_0000u64 || same(3u8) != 8u8 || typed(1u8) != 400u64 || beside(40u8, 1u64) != 0x100_0000_0001u64 { return 3u64 }
++    1672u64
++}
++"""
++    assert r7_status("", ok) == "ok 1672"
++    for body in [
++        "fn probe(p: u8, _x: u64) -> u64 { let m = 200 << p; m.to_u64() }",
++        "fn probe(p: u8, x: u64) -> u64 { if (200 << p) > x { 1u64 } else { 0u64 } }",
++        "fn probe(p: u8, _x: u64) -> u64 { let t: u64 = 0u64; for _ in 0..(200 << p) { t = t + 1u64 }; t }",
++    ] {
++        let got = r7_status("", "$body\nfn entry() -> u64 { probe(1u8, 2u64) }")
++        std.r#test.assert_msg(got == "rejected invalid_operator in r7.probe", "$body: $got")
++    }
++}
+-- 
+2.52.0.windows.1
+

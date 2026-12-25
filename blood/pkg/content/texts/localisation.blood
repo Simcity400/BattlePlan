@@ -506,7 +506,7 @@ priv fn scaled(value: i32, largest: str, precision: u8) -> str {
         quotient = quotient / 1000
         if quotient < 1000 { break }
     }
-    let suffix = if power == 1 { "K" } else if power == 2 { "M" } else { largest }
+    let suffix: view str = if power == 1 { "K" } else if power == 2 { "M" } else { largest }
     let whole = magnitude / scale
     if precision < 1 { return "$sign$whole$suffix" }
     let rest = "${magnitude % scale}"

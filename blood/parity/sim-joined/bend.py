@@ -11,9 +11,9 @@ MAIN = "apps/parity/sim-joined/main.blood"
 SLIPS = {
     1: ("a rivalry does not count in the hunt", BATTLE + "spotting.blood", "rivalries.of(own, rival).spotting + SCALE", "(if rules.slip == 1 { 0 } else { rivalries.of(own, rival).spotting }) + SCALE"),
     2: ("`<=` for `<` where a force is whole enough to be sent", BATTLE + "spotting.blood", "repaired: least < whole,", "repaired: least < whole || (rules.slip == 2 && least == whole),"),
-    3: ("faster fighters have no upper end", BATTLE + "air.blood", "ratio(target, rules.top_speed)), rules.most_speed_gap)", "ratio(target, rules.top_speed)), if rules.slip == 3 { std.i64.MAX } else { rules.most_speed_gap })"),
+    3: ("of equal favourites of two lanes the first lane wins, not the first ship", BATTLE + "targets.blood", "(heaviest == best && marks.favourites[cell] < favourite)", "(heaviest == best && marks.favourites[cell] < favourite && marks.slip != 3)"),
     4: ("of two equal carriers the last guards the convoys", BATTLE + "air.blood", "(planes == most && trial.first[foe] + host < guarded)", "(planes == most && (trial.first[foe] + host < guarded) != (rules.slip == 4))"),
-    5: ("a wing whose ace fell can get another", BATTLE + "air.blood", "if battle.sides[side].pilots[wing] is .Unproven && kind is .Some(at)", "if (battle.sides[side].pilots[wing] is .Unproven || rules.slip == 5) && kind is .Some(at)"),
+    5: ("sixteen ships keep the weight of their heaviest after she has gone", BATTLE + "targets.blood", "if marks.tops[block + cell] == before {", "if marks.tops[block + cell] == before && marks.slip != 5 {"),
     6: ("the sums of an admiral's ships do not hear that he has learned", BATTLE + "learning.blood", "        officer.improved = true\n", "        officer.improved = rules.slip != 6\n"),
     7: ("the sums of a ship do not hear that her crew has risen a level", BATTLE + "learning.blood", "                battle.members[who].stale = true\n", "                if trial.rules.slip != 7 { battle.members[who].stale = true }\n"),
     8: ("a ship that is hit keeps her weight as a target", BATTLE + "guns.blood", "else { weighs(trial, mut battle, who) }\n}", "else if trial.rules.slip != 8 { weighs(trial, mut battle, who) }\n}"),
@@ -23,6 +23,8 @@ SLIPS = {
 }
 CARRIED = [
     (BATTLE + "rules.blood", "pub struct Rules {\n", "pub struct Rules {\n    pub slip: u64 = 0\n"),
+    (BATTLE + "targets.blood", "struct Marks {\n", "struct Marks {\n    slip: u64 = 0\n"),
+    (BATTLE + "muster.blood", "    own.marks.clear(", "    own.marks.slip = trial.rules.slip\n    own.marks.clear("),
     (LOADOUT + "drafts.blood", "pub struct Drafts {\n", "pub struct Drafts {\n    pub slip: u64\n"),
     (LOADOUT + "drafts.blood", "Drafts { digest: [0; 32], round: 1,", "Drafts { slip: 0, digest: [0; 32], round: 1,"),
     (LOADOUT + "drafts.blood", "    drafts = Drafts.new()\n", "    let slip = drafts.slip\n    drafts = Drafts.new()\n    drafts.slip = slip\n"),

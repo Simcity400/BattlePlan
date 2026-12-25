@@ -146,6 +146,66 @@ priv layer Stopping(way: Way, whole: Vec<u8>): std.sim.CutSweepTarget needs { st
     fn verify() -> bool fails { std.sys.IoError } { ends_the_same(way, whole) catch { why => fail io_error(why) } }
 }
 
+/// Notes in a file of its own what is written where, and when it is synced.
+priv layer Noting: std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        note("$at ${at + bytes.len()}")?
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        note("sync")?
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+priv fn note(line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = std.sys.Fs.read_text("notes") ?? ""
+    std.sys.Fs.write("notes", std.bytes.of_str("$before$line\n"))?
+}
+/// The pieces that were written between two syncs, as places in the file.
+priv fn pieces_noted() -> Vec<(u64, u64)> needs { std.sys.Fs } {
+    let pieces: Vec<(u64, u64)> = [(std.u64.MAX, 0)]
+    for line in game.text.lines(std.sys.Fs.read_text("notes") ?? "") {
+        let words = std.text.split("$line", " ")
+        if words.len() < 2 {
+            pieces.push((std.u64.MAX, 0))
+            continue
+        }
+        let last = pieces.len() - 1
+        pieces[last] = (std.num.min(pieces[last].0, std.num.parse_u64(words[0]) ?? 0), std.num.max(pieces[last].1, std.num.parse_u64(words[1]) ?? 0))
+    }
+    pieces
+}
+
+test "a power cut that keeps the later sectors and loses the earlier ones leaves a file to go on with" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for seed in 0..3u64 {
+            let way = Way { seed, hours: 40, commits: 2, compacts: 0, budget: 0 }
+            provide { Noting } { write_whole("whole", way)? }
+            let whole = std.sys.Fs.read("whole")?
+            let cuts: u64 = 0
+            for (first, end) in pieces_noted() {
+                if first >= end { continue }
+                // Up to `lost` nothing of this piece is on the disk, and behind that all of it.
+                let lost = first / 512 * 512 + 512
+                loop {
+                    let bytes = whole.view_of()[..end].to_vec()
+                    for i in first..std.num.min(lost, end) { bytes[i] = 0 }
+                    std.sys.Fs.write("cut", bytes)?
+                    let ended = try ends_the_same(way, whole)
+                    assert (match ended { .Ok(same) => "$same", .Err(why) => "seed $seed, $first to $end without $lost: ${why.text()}" }) == "true"
+                    cuts += 1
+                    if lost >= end { break }
+                    lost += 512
+                }
+            }
+            assert cuts > 40
+            std.sys.Fs.remove("whole")?
+            std.sys.Fs.remove("notes")?
+        }
+    }
+}
+
 priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
@@ -157,6 +217,72 @@ test "a recorder that stops at any write, or whose computer does, goes on as the
             let swept = std.sim.sim_fs_cut_sweep()?
             assert swept.baseline() && swept.edges() > 20
             assert swept.passed()
+        }
+    }
+}
+
+/// The last hour of which a commit said that it is there, and how many compactions were moved into their place.
+priv struct Noted { committed: i32, moved: u64 }
+
+/// Writes a recording whose computer may stop at any write.
+priv layer Losing(way: Way, noted: Shared<Mutex<Noted>>): std.sim.CutSweepTarget needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } {
+    fn setup() fails { std.sys.IoError } { Shared.with_mutex(noted) { mut noted => noted.committed = FIRST - 1 } }
+    fn run() fails { std.sys.IoError } { write_noted(way, noted) catch { why => fail io_error(why) } }
+    fn verify() -> bool fails { std.sys.IoError } { holds_to(way, Shared.with_mutex(noted) { noted => noted.committed }) }
+}
+
+priv fn write_noted(way: Way, noted: Shared<Mutex<Noted>>) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open("cut", .ReadWriteCreate) catch { error => fail .File(error) }
+    // Whoever makes a recording brings its name to the disk (`sys.places.sync_name`).
+    let is_named = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("."))
+    if is_named is .Err(error) {
+        std.sys.Fs.close_quiet(move fd)
+        fail .File(error)
+    }
+    let writer = HourWriter.create(move fd, SOON, RECORDING, made_recorded())?
+    defer writer.close()
+    writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+    let (store, beside) = (made_store(FIRST), way.beside("cut"))
+    for hour in FIRST..FIRST + way.hours {
+        made_hour(mut store, way.seed, FIRST, hour) catch { why => fail wrong(why) }
+        writer.hour(mut store, hour)?
+        writer.commit(store, CALLER)?
+        Shared.with_mutex(noted) { mut noted => noted.committed = hour }
+        let _ = beside.after_commit(mut writer, .None)?
+    }
+    writer.finish_run(CALLER)?
+    beside.end(mut writer)?
+    let count: u64 = 0
+    for ended in beside.ended { if ended is .Installed { is_settled: true, .. } { count += 1 } }
+    Shared.with_mutex(noted) { mut noted => noted.moved = count }
+}
+
+/// Whether the file opens and holds every hour up to `committed` at least, each as the store held it.
+priv fn holds_to(way: Way, committed: i32) -> bool needs { record.write.Writing } {
+    let opened = try record.file.Container.open("cut", .Today)
+    match move opened {
+        .Ok(container) => {
+            let through = if container.runs.is_empty() { FIRST - 1 } else { container.runs[0].through }
+            container.close()
+            if through < committed { return false }
+            through < FIRST || ((try holds_every_hour("cut", Way { hours: through - FIRST + 1, ..way })).ok() ?? false)
+        }
+        .Err(_) => committed < FIRST
+    }
+}
+
+test "a power cut at any write of a compaction leaves every hour that was committed" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let noted: Shared<Mutex<Noted>> = Shared.new_mutex<Noted>(Noted { committed: 0, moved: 0 })
+        defer Shared.release_mutex(move noted)
+        let way = Way { seed: 3, hours: 7, commits: 1, compacts: 2, budget: 0 }
+        write_noted(way, noted)?
+        // Two while hours come, and the one at the end.
+        assert Shared.with_mutex(noted) { noted => noted.moved } >= 3 && holds_to(way, FIRST + 6)
+        provide { Losing(way, noted) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 60
+            assert swept.first_bad() == (0u64, false) && swept.passed()
         }
     }
 }

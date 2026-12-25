@@ -1,0 +1,15 @@
+# The row of the whole world loses a cell in an hour in which the table is not whole. The next hour changes only the row of a country.
+writers Production
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+RocketProductionOutput 0@64+0 since_hour=100 exact=1 ticks=0 units_exact=1 deliveries=0 units=0 spent_raw=0
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=3 units_exact=1 deliveries=1 units=2 spent_raw=30
+hour
+RocketProductionOutput is missing 1
+RocketProductionOutput 0@64+0 units=?
+hour
+RocketProductionOutput is complete
+RocketProductionOutput 9@64+71 since_hour=100 exact=1 ticks=4 units_exact=1 deliveries=1 units=2 spent_raw=40
+hour

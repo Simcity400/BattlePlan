@@ -161,14 +161,18 @@ priv fn LiveWriter.take_hour(mut writer: LiveWriter, mut journal: record.journal
     let goes_on = writer.continuing.is_some()
     writer.apply(mut journal, manifest, run, hour, is_first && !goes_on)?
     let began = std.perf.now_ns()
-    if is_first { writer.begin_file_run(run)? }
+    // The first hour holds whole tables, and no later one needs so much room. What only the taking needs goes before they are written: that is
+    // when the writer takes the most memory.
+    if is_first {
+        writer.intake.shed()
+        writer.begin_file_run(run)?
+    }
     let file = writer.take_file()?
     let written = try file.hour(mut writer.store, hour)
     let is_due = file.is_due()
     writer.put_back(move file)
     if written is .Err(why) { fail .Recording(why) }
-    // The first hour holds whole tables, and no later one needs so much room.
-    if is_first && !goes_on { writer.intake.shed(mut writer.store) }
+    if is_first && !goes_on { writer.store.shed() }
     writer.spent.recording += std.perf.now_ns() - began
     if witness is .Some(seen) {
         let session = writer.session_id()?
@@ -210,6 +214,7 @@ priv fn LiveWriter.apply(mut writer: LiveWriter, mut journal: record.journal.Jou
         writer.intake.take(mut writer.store, section, bytes) catch { record.Invalid { why } => fail .Wrong { why } }
     }
     if journal.sections_left() != 0 { fail wrong("An hour holds bytes past its manifest's sections") }
+    journal.shed()
     writer.intake.finish_sections(mut writer.store) catch { record.Invalid { why } => fail .Wrong { why } }
     let taken = std.perf.now_ns()
     writer.spent.store += taken - began
@@ -250,9 +255,10 @@ priv fn LiveWriter.begin_file_run(mut writer: LiveWriter, run: RunNow) needs { p
     let joined = writer.found_join(run, start)?
     joined.reason = reason
     let file = writer.take_file()?
-    let begun = try begin_run(mut file, own, joined)
+    let begun = try file.begin_run(own.run, own.branch, joined)
     writer.put_back(move file)
     if begun is .Err(why) { fail .Recording(why) }
+    writer.is_own_run = true
     writer.pending_runs.push(own)
     writer.runs.push(own)
 }
@@ -262,9 +268,3 @@ priv const START: u8 = 0
 priv const LOAD: u8 = 1
 priv const BRANCH: u8 = 2
 priv const CONTINUATION: u8 = 5
-
-/// Begins the run, and says that our recorder writes it.
-priv fn begin_run(mut file: record.write.hours.HourWriter, own: record.session.RunStarted, move start: record.file.RunStart) needs { publish.Outside } fails { record.write.NotWritten } {
-    file.begin_run(own.run, own.branch, move start)?
-    file.file.put_named(record.session.OURS_NAME, record.session.ours_section(own.run))?
-}

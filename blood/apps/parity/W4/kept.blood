@@ -19,7 +19,7 @@ priv fn Dice.below(mut d: Dice, n: u64) -> u64 { d.next() % n }
 priv fn Dice.one_in(mut d: Dice, n: u64) -> bool { d.next() % n == 0 }
 
 /// What a chart is made of; it goes on by hours that are added behind. A reading below nothing stands for one that is lost.
-priv struct Tale { form: widget.chart.Form, steps: bool, log: bool, area: bool, labels: bool, legend: bool, ruled: bool, months: Option<widget.chart.Months>, hour: i32, lines: Vec<Vec<(i32, i64)>>, gaps: Vec<(i32, Option<i32>, u64)>, window: Option<(u32, Vec<value.series.Summary>)>, hidden: Vec<str>, markers: Vec<i32>, every: u64, most: u64 }
+priv struct Tale { form: widget.chart.Form, steps: bool, log: bool, area: bool, labels: bool, legend: bool, ruled: bool, months: Option<widget.chart.Months>, hour: i32, lines: Vec<Vec<(i32, i64)>>, gaps: Vec<(i32, Option<i32>, u64)>, window: Option<(u32, Vec<value.series.Summary>)>, hidden: Vec<str>, markers: Vec<i32>, every: u64, most: u64, order: Vec<u64> }
 priv fn dark_kind(n: u64) -> widget.chart.Darkness { match n { 0 => .Gap, 1 => .Varies, 2 => .Blind, _ => .Load } }
 priv fn dark_spans(gaps: [(i32, Option<i32>, u64)]) -> Vec<widget.chart.DarkSpan> { [widget.chart.DarkSpan { first: BEGIN + gap.0, last: if gap.1 is .Some(last) { .Some(BEGIN + last) } else { .None }, kind: dark_kind(gap.2), reason: value.Reason.of("off") } for gap in gaps] }
 priv fn is_in_gap(t: Tale, hour: i32) -> bool { for gap in t.gaps { if gap.0 <= hour && hour <= (gap.1 ?? std.i32.MAX) { return true } }; false }
@@ -32,7 +32,7 @@ priv fn a_tale(mut d: Dice) -> Tale {
     let form: widget.chart.Form = match d.below(5) { 0 | 1 | 2 => .Lines, 3 => .Stacked, _ => .Share }
     let hours = [60i32, 700i32, 3000i32, 9000i32][d.below(4)] + d.below(500).to_i32()
     let is_lines = form is .Lines
-    let t = Tale { form, steps: d.one_in(3), log: is_lines && d.one_in(4), area: is_lines && d.one_in(4), labels: !d.one_in(4), legend: d.one_in(3), ruled: d.one_in(3), months: .None, hour: hours, lines: [], gaps: [], window: .None, hidden: [], markers: [], every: [1u64, 3u64, 24u64, 200u64][d.below(4)], most: [6u64, 900u64, 60_000u64][d.below(3)] }
+    let t = Tale { form, steps: d.one_in(3), log: is_lines && d.one_in(4), area: is_lines && d.one_in(4), labels: !d.one_in(4), legend: d.one_in(3), ruled: d.one_in(3), months: .None, hour: hours, lines: [], gaps: [], window: .None, hidden: [], markers: [], every: [1u64, 3u64, 24u64, 200u64][d.below(4)], most: [6u64, 900u64, 60_000u64][d.below(3)], order: [] }
     if form is .Stacked && d.one_in(3) { t.months = .Some(widget.chart.Months { folds: d.one_in(2), yearly: d.one_in(2) }) }
     let from: i32 = 0
     if t.months is .None && d.one_in(5) && hours > 400 {
@@ -56,6 +56,7 @@ priv fn a_tale(mut d: Dice) -> Tale {
         if !d.one_in(5) && !is_in_gap(t, from) { own.push((from, d.below(t.most).to_i64())) }
         t.lines.push(own)
     }
+    t.order = [i for i in 0..t.lines.len()]
     for hour in from + 1..hours + 1 { add_readings(mut t, mut d, hour) }
     if t.months is .None { for _ in 0..d.below(4) { t.markers.push(d.below(hours.to_u64()).to_i32()) } }
     t
@@ -90,22 +91,34 @@ priv fn go_on(mut t: Tale, mut d: Dice) {
         if t.gaps[n].1 is .None { if d.one_in(3) { t.gaps[n].1 = .Some(t.hour - 1) } else { return } }
     }
     if d.one_in(25) { t.gaps.push((t.hour, .None, d.below(4))); return }
+    // Lines change places as in a ranking, and now and then one comes.
+    if d.one_in(12) {
+        let (a, b) = (d.below(t.order.len()), d.below(t.order.len()))
+        let own = t.order[a]
+        t.order[a] = t.order[b]
+        t.order[b] = own
+    }
+    if t.lines.len() < 8 && t.window is .None && d.one_in(60) {
+        t.order.push(t.lines.len())
+        t.order.swap(d.below(t.order.len()), t.order.len() - 1)
+        t.lines.push([(t.hour, d.below(t.most).to_i64())])
+        return
+    }
     let hour = t.hour
     add_readings(mut t, mut d, hour)
 }
-priv fn told(t: Tale) -> widget.chart.TimeChart {
+priv fn told(t: Tale) -> widget.chart.ChartDraft {
     let is_monthly = t.months is .Some(_)
     let spec = widget.chart.ChartSpec { form: t.form, measure: "Losses", format: .Integer, steps: t.steps || is_monthly, log: t.log, area: t.area, end_labels: t.labels && !is_monthly, legend: t.legend, ruled: t.ruled, months: t.months, hidden: t.hidden.clone() }
     let lines: Vec<widget.chart.DraftLine> = []
-    for i in 0..t.lines.len() {
+    for i in t.order {
         let readings: Vec<(i32, value.Value<value.number.Fixed>)> = [(BEGIN + own.0, if own.1 < 0 { value.not_recorded(value.Reason.of("lost")) } else { whole_figure(own.1) }) for own in t.lines[i]]
         let line = widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of("L$i"), name: plain_words("Country $i"), paint: .Series(i.to_u8()) }, readings }
         if t.window is .Some(own) { line.window = .Some(widget.chart.DraftWindow { shift: own.0, first: BEGIN, sums: own.1.clone(), exact: .None, enter: .None }) }
         lines.push(line)
     }
     let markers: Vec<widget.chart.ChartMarker> = [widget.chart.ChartMarker { key: value.RowKey.of("m$i"), hour: BEGIN + t.markers[i], title: plain_words("Marker $i") } for i in 0..t.markers.len()]
-    // All of it goes on with later hours only, so its history keeps its name.
-    match (try widget.chart.TimeChart.of(widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + t.hour, spec, lines, gaps: dark_spans(t.gaps), markers }, draw.marks.Stamp { bits: 1 })) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; told(t) } }
+    widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + t.hour, spec, lines, gaps: dark_spans(t.gaps), markers }
 }
 
 /// What is seen after everything has come to rest. An upright axis shrinks only once there is much room above, and which of two labels of
@@ -125,18 +138,22 @@ priv fn at_rest(mut s: Shown, family: Family, cx: widget.core.Cx, design: draw.s
     for own in facts_of(s, family) { lines.push("d ${own.subject} ${own.fact}") }
     lines
 }
-/// Compares both, and says where they first differ.
-priv fn is_as_new(mut kept: Shown, family: Family, turn: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// Compares both, and says where they first differ. `fresh`: the same chart made from nothing, where the kept one has gone on by hours.
+priv fn is_as_new(mut kept: Shown, move fresh: Option<widget.chart.TimeChart>, family: Family, turn: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let old = at_rest(mut kept, family, cx, design)
     let new = empty_shown(kept.given.width, kept.given.height, family)
     new.hour = kept.hour
     new.chart.state = kept.chart.state.clone()
     new.timeline.state = kept.timeline.state.clone()
     new.w.list = kept.w.list.clone()
-    new.chart.given = std.mem.replace(mut kept.chart.given, .None)
+    let given = std.mem.replace(mut kept.chart.given, .None)
+    let own: Option<widget.chart.ChartGiven> = .None
+    if fresh is .Some(chart) { if given is .Some(held) { own = .Some(widget.chart.ChartGiven { now: chart, stamp: held.stamp }) } }
+    let is_other = own is .Some(_)
+    new.chart.given = if is_other { std.mem.replace(mut own, .None) } else { std.mem.replace(mut given, .None) }
     new.timeline.given = std.mem.replace(mut kept.timeline.given, .None)
     let fresh = at_rest(mut new, family, cx, design)
-    kept.chart.given = std.mem.replace(mut new.chart.given, .None)
+    kept.chart.given = if is_other { given } else { std.mem.replace(mut new.chart.given, .None) }
     kept.timeline.given = std.mem.replace(mut new.timeline.given, .None)
     if old == fresh { return true }
     // What both have at the beginning and at the end is left out.
@@ -151,10 +168,10 @@ priv fn is_as_new(mut kept: Shown, family: Family, turn: str, mut out: str, cx: 
 /// How much of what differs is written out.
 priv const SAID: u64 = 60_000
 priv struct Tally { widgets: u64 = 0, turns: u64 = 0, wrong: u64 = 0 }
-priv fn check_turn(mut s: Shown, family: Family, turn: str, mut tally: Tally, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn check_turn(mut s: Shown, move fresh: Option<widget.chart.TimeChart>, family: Family, turn: str, mut tally: Tally, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let said: str = ""
     tally.turns += 1
-    if is_as_new(mut s, family, turn, mut said, cx, design) { return }
+    if is_as_new(mut s, move fresh, family, turn, mut said, cx, design) { return }
     tally.wrong += 1
     if out.len() < SAID { out.push(said) }
 }
@@ -213,12 +230,16 @@ priv fn keep_charts(first: u64, count: u64, mut out: str, looks: [LookOf], desig
                 s.chart.state.over = if is_there { .Some(.Plot) } else { .None }
             }
             if turn == 0 || what <= 3 || what == 7 || what >= 10 {
-                s.chart.given = .Some(widget.chart.ChartGiven { now: told(t), stamp: draw.marks.Stamp { bits: turn + 1 } })
+                // All of it goes on with later hours only, so its history keeps its name.
+                let draft = told(t)
+                let was: Option<widget.chart.TimeChart> = if std.mem.replace(mut s.chart.given, .None) is .Some(own) { .Some(own.now) } else { .None }
+                s.chart.given = .Some(widget.chart.ChartGiven { now: chart_after(move was, s.chart.draft, draft, 1), stamp: draw.marks.Stamp { bits: turn + 1 } })
+                s.chart.draft = .Some((draft, 1))
                 s.hour = BEGIN + t.hour
             }
             let said: str = ""
             for gap in t.gaps { said.push(" [${gap.0} ${gap.1 ?? -1} ${gap.2}]") }
-            check_turn(mut s, .Charts, "chart $seed (${form_words(t)}), hour ${t.hour}$said, turn $turn, $word", mut tally, mut out, cx, design)
+            check_turn(mut s, if turn == 0 || what <= 3 { .Some(made_chart(told(t), 1)) } else { .None }, .Charts, "chart $seed (${form_words(t)}), hour ${t.hour}$said, turn $turn, $word", mut tally, mut out, cx, design)
         }
     }
     out.push("charts: ${tally.widgets} widgets, ${tally.turns} turns, ${tally.wrong} differ\n")
@@ -293,7 +314,7 @@ priv fn keep_timelines(first: u64, count: u64, mut out: str, looks: [LookOf], de
                 // The list is the widget's own, which marks itself when an input changes it.
                 if hover != s.w.list.hover { s.w.list.hover = hover; s.w.kept.is_due = true }
             }
-            check_turn(mut s, .Timelines, "timeline $seed, turn $turn, $word", mut tally, mut out, cx, design)
+            check_turn(mut s, .None, .Timelines, "timeline $seed, turn $turn, $word", mut tally, mut out, cx, design)
         }
     }
     out.push("timelines: ${tally.widgets} widgets, ${tally.turns} turns, ${tally.wrong} differ\n")

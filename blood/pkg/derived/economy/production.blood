@@ -392,7 +392,9 @@ priv fn cover_rockets(hour: derived.kit.Hour, countries: derived.kit.Countries, 
     let rows = hour.table(table)
     let world = rows.find(uint.U128.from_u64(0))
     if !hour.is_complete(table) || world == derived.kit.NONE { return }
-    let .Some(since) = derived.kit.number(rows, world, 2) else { fail record.Invalid { why: "A ${table.name()} row's cells are not recorded" } }
+    // The world's row counts for everybody, so one cell that is not recorded refuses it in every hour, not only when it changes.
+    for column in 0..table.columns().len() { if ROCKET_COLUMNS >> column & 1 == 1 && derived.kit.number(rows, world, column).is_none() { fail record.Invalid { why: "A ${table.name()} row's cells are not recorded" } } }
+    let since = derived.kit.number(rows, world, 2) ?? 0
     let at = hour.hour
     let run_key = coverage_key(run_owner, source)
     let held_run = SourceCover.read(out.table(.ProductionCoverage), run_key)

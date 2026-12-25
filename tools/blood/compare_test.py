@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import compare
+import inputs
 import reference
 from tickets import Refused
 
@@ -22,7 +23,7 @@ class Compare(unittest.TestCase):
         self.addCleanup(held.cleanup)
         self.home = Path(held.name)
         self.named = {"reference": {"app": "a" * 10, "exporter": "e" * 10, "unchanged": {"answers": {"since": "b" * 10, "with": ["--only"]}}}, "recording": {}, "stack": {}}
-        for patch in (mock.patch.object(reference, "PARITY", self.home), mock.patch.object(reference, "home", lambda: self.home), mock.patch.object(reference, "named", lambda: self.named)):
+        for patch in (mock.patch.object(reference, "PARITY", self.home), mock.patch.object(inputs, "home", lambda: self.home), mock.patch.object(reference, "named", lambda: self.named)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -175,12 +176,12 @@ class Compare(unittest.TestCase):
         """What compare keeps of a reply by a program that was built at that second and works in the folder `run`."""
         folder = self.home / run
         folder.mkdir()
-        app = folder / f"battleplan{reference.EXE}"
+        app = folder / f"battleplan{inputs.EXE}"
         app.write_bytes(b"")
         os.utime(app, (built, built))
         text, beside = (one.replace("FOLDER", json.dumps(str(folder))[1:-1]).replace("BUILT", str(built)) for one in (text, beside))
         with mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=text.encode(), stderr=beside.encode())):
-            compare.reply(folder / f"battleplan-cli{reference.EXE}", [], folder, "ours", {"kind": "replies"})
+            compare.reply(folder / f"battleplan-cli{inputs.EXE}", [], folder, "ours", {"kind": "replies"})
         return {path.name: path.read_bytes() for path in (folder / "answer").iterdir()}
 
     def test_a_reply_differs_only_in_its_folders_and_in_when_it_was_built(self):
@@ -210,9 +211,9 @@ class Compare(unittest.TestCase):
             self.unit(stack="one")
         folder = self.home / "run"
         folder.mkdir()
-        with mock.patch.object(reference, "stack", lambda name: {"game": Path("/games") / name, "user": Path("/users") / name}), mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=b"{}", stderr=b"")):
+        with mock.patch.object(inputs, "stack", lambda name: {"game": Path("/games") / name, "user": Path("/users") / name}), mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=b"{}", stderr=b"")):
             compare.reply(folder / "battleplan-cli", words, folder, "ours", {"kind": "replies", "stack": "two"})
-        held = [json.loads((folder / "data" / compare.APP_FOLDER / name).read_text(encoding="utf-8")) for name in ("settings.json", "folders.json")]
+        held = [json.loads((folder / "data" / inputs.APP_FOLDER / name).read_text(encoding="utf-8")) for name in ("settings.json", "folders.json")]
         self.assertEqual((held[0]["document"]["folders"]["game"], held[1]["user"]), (str(Path("/games/two")), str(Path("/users/two"))))
 
     def test_silence_is_no_reply(self):

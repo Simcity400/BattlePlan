@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "SDL_*", "accesskit_*", "window_*", "@indirect",
-            "GetLastError", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
+            "GetLastError", "GetCurrentProcessId", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
             "MessageBoxW", "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
             "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
             "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "GetKeyState", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "ScreenToClient", "GetWindowPlacement",

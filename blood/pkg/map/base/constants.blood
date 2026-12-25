@@ -83,15 +83,32 @@ pub fn Constants.settle(mut constants: Constants, card: wgpu.Card, mut writes: W
     if size == 0 { return }
     if constants.buffer.fit(card, size * 4 + constants.behind, 16384)? { constants.held.clear() }
     let to = constants.buffer.buffer()
+    constants.tell_changes({ at, step => writes.put(to, at, step) })
+}
+
+/// Hands on each step that differs from what stands on the card, with the byte at which it stands. Then all of it stands there.
+fn Constants.tell_changes(mut constants: Constants, put: |u64, [u32]|) {
+    let size = constants.words.len()
     let same = std.num.min(constants.held.len(), size)
     let (now, before): ([u32], [u32]) = (constants.words.view_of(), constants.held.view_of())
     let at: u64 = 0
     while at < size {
-        if at + STEP_WORDS > same || !same_step(now, before, at) { writes.put(to, at * 4, now[at..at + STEP_WORDS]) }
+        if at + STEP_WORDS > same || !same_step(now, before, at) { put(at * 4, now[at..at + STEP_WORDS]) }
         at += STEP_WORDS
     }
     std.mem.swap(mut constants.held, mut constants.words)
     constants.is_settled = true
+}
+
+/// Goes on with a picture whose first half was settled and sent already: more is added behind it, and `settle` is called once more.
+pub fn Constants.go_on(mut constants: Constants) {
+    if !constants.is_settled { return }
+    // `held` is this picture's first half, `words` all of the picture before, whose rest still stands on the card.
+    let size = constants.held.len()
+    if constants.words.len() > size { constants.held.add(constants.words.view_of()[size..]) }
+    constants.words.clear()
+    constants.words.add(constants.held.view_of()[0..size])
+    constants.is_settled = false
 }
 
 /// The next `settle` writes everything: what was added before never reached the card.

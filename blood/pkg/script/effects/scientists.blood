@@ -1,0 +1,139 @@
+/// Effects on scientists, and on how fast a country breaks through in a field of research.
+namespace script.effects
+
+/// The character of the scope if he is a scientist. Somebody whom no list holds may be one without that the recording says so.
+fn Telling.scientist(telling: Telling, mut w: Work, scope: script.triggers.Scope) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+    let .Some(character) = telling.character(mut w, scope)? else { return .None }
+    telling.whole(mut w, .Scientists)?
+    if script.triggers.at_number(telling.texts.rows().scientists, character.id) is .Some(_) { return .Some(character) }
+    telling.whole(mut w, .CountryCharacters)?
+    for row in telling.texts.rows().country_characters { if row.character == .Some(character.id) { return .None } }
+    fail refused("unrostered character ${character.id} scientist holder is unrecorded")
+}
+
+/// What a country calls a field of research; 0: no country's word counts. Nothing: the game has no such field.
+fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32, scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let .Some(found) = telling.project_catalog()?.specialization(content.parser.Token.c_str(operand))? else { return .None }
+    let name = found.to_owned()
+    let key = name.clone()
+    if country.to_i32() > 0 {
+        let slot = telling.linked_slot(mut w, country, "scientist country")?
+        key = telling.tagged_key(mut w, slot, name)?
+    }
+    .Some(telling.localised(mut w, key, [], scopes, false)?)
+}
+
+/// Who learns, in which field, and how much.
+struct Lesson { who: view record.tables.domains.intelligence.CharacterRow, field: str, value: i64 }
+fn Telling.lesson(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, levels: bool) -> Option<Lesson> from { telling } fails { content.Refused } {
+    let .Some(who) = telling.scientist(mut w, scopes.this)? else { return .None }
+    let fields = children(item) ?? []
+    let .Some(name) = telling.field_name(mut w, scalar_field(fields, "specialization") ?? b"", who.country, scopes)? else { return .None }
+    let value: i64 = if scalar_field(fields, if levels { "level" } else { "experience" }) is .Some(operand) { telling.scoped_value(mut w, operand, scopes)? } else { 0 }
+    .Some(Lesson { who, field: name, value })
+}
+fn Telling.teach_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, levels: bool) -> str fails { content.Refused } {
+    let .Some(own) = telling.lesson(mut w, item, scopes, levels)? else { return "" }
+    let key = if levels { "SCIENTIST_ADD_LEVEL_SPECIALIZATION_EFFECT" } else { "SCIENTIST_ADD_XP_SPECIALIZATION_EFFECT" }
+    let text = telling.native(mut w, key, [(if levels { "LEVELS" } else { "XP" }, .Fixed5(own.value)), ("SPECIALIZATION", .Text(own.field))], scopes, false)?
+    if levels { text } else { "${telling.character_name(own.who)?} $text" }
+}
+fn Telling.injure_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.scientist(mut w, scopes.this)? else { return "" }
+    let days = content.parser.decimal_i32(item.value.scalar() ?? b"")
+    let at = w.push_scope(script.triggers.EventScope.of(.Character(who.id)))
+    let selected = telling.scopes_at(mut w, at)?
+    telling.native_line(mut w, "SPECIAL_PROJECT_INJURE_SCIENTIST_FOR_DAYS", [("DAYS", .Int32(days))], selected, true)?
+}
+fn Telling.scientist_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if item.kind != .Bare || item.number() { return "" }
+    let token = item.value.c_str() catch { why => fail not_text(why) }
+    let .Some(own) = w.need_bare(.ScientistTraits, telling.lent.content.scientist_traits)?.get(token)? else { return "" }
+    if telling.scientist(mut w, scopes.this)? is .None { return "" }
+    if own.refusal is .Some(why) { fail refused(why.clone()) }
+    let name = telling.localised(mut w, own.display_key()?, [], scopes, false)?
+    let text = telling.native_line(mut w, "SCIENTIST_ADD_TRAIT_EFFECT", [("TRAIT_NAME", .Text(name))], scopes, false)?
+    text.push(indented(telling.expanded_lines(mut w, own.modifiers, "", scopes, Listing.every())?, 2))
+    text
+}
+fn Telling.generate_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let names: Vec<str> = []
+    if field_in(item, "traits") is .Some(list) {
+        for entry in (children(list) ?? []) {
+            let token = entry.value.c_str() catch { why => fail not_text(why) }
+            let found = w.need_bare(.ScientistTraits, telling.lent.content.scientist_traits)?.get(token)?
+            let name = if found is .Some(own) { telling.localised(mut w, own.display_key()?, [], scopes, false)? } else { "" }
+            names.push(telling.native(mut w, "EFFECT_GENERATE_SCIENTIST_CHARACTER_TRAIT", [("TRAIT_NAME", .Text(name))], scopes, false)?)
+        }
+    }
+    let joined = std.text.join(names, ", ")
+    telling.native(mut w, "EFFECT_GENERATE_SCIENTIST_CHARACTER", [("TRAITS", .Text(if joined.is_empty() { "" } else { "($joined)" }))], scopes, true)?
+}
+fn Telling.add_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.character_target(mut w, copied_field(children(item) ?? [], "character"), scopes)? else { return "" }
+    telling.native(mut w, "EFFECT_ADD_SCIENTIST_ROLE", [("CHARACTER", .Text(telling.character_name(who)?))], scopes, true)?
+}
+fn Telling.remove_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(who) = telling.character_target(mut w, copied(scalar_or(item, "character")), scopes)? else { return "" }
+    telling.native(mut w, "EFFECT_REMOVE_SCIENTIST_ROLE", [("NAME", .Text(telling.character_name(who)?))], scopes, true)?
+}
+
+/// Points or progress of a breakthrough, a line for each field of research.
+fn Telling.breakthrough(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> str fails { content.Refused } {
+    let .Some((names, amount)) = telling.breakthrough_facts(mut w, item, scopes, progress)? else { return "" }
+    let rows = ""
+    for name in names {
+        rows.push(telling.native(mut w, if progress { "ADD_BREAKTHROUGH_PROGRESS_EFFECT_SPECIALIZATION" } else { "ADD_BREAKTHROUGH_POINTS_EFFECT_SPECIALIZATION" }, [("SPECIALIZATION", .Text(name.clone())), ("AMOUNT", amount.clone())], scopes, false)?)
+        end_line(mut rows)
+    }
+    let text = telling.native(mut w, if progress { "ADD_BREAKTHROUGH_PROGRESS_EFFECT_DESC" } else { "ADD_BREAKTHROUGH_POINTS_EFFECT_DESC" }, [], scopes, false)?
+    end_line(mut text)
+    text.push(indented(rows, 2))
+    end_line(mut text)
+    text
+}
+/// Ends the line, also one that has nothing in it.
+fn end_line(mut text: str) { if !text.ends_with("\n") { text.push("\n") } }
+/// The fields of research and what each gets. Nothing: the effect names none.
+fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> Option<(Vec<str>, content.texts.localisation.Argument)> fails { content.Refused } {
+    let fields = children(item) ?? []
+    let catalog = telling.project_catalog()?
+    let tokens: Vec<u32> = []
+    for entry in fields {
+        if !entry.keyword_is("specialization") { continue }
+        if entry.value_keyword() == .Some("all") {
+            for name in catalog.specializations_in_order()? { tokens.push(telling.field_token(mut w, name)?) }
+            continue
+        }
+        let operand = entry.value.scalar() ?? b""
+        if catalog.specialization(content.parser.Token.c_str(operand))? is .Some(_) { tokens.push(telling.field_token(mut w, operand)?) }
+    }
+    if tokens.is_empty() { return .None }
+    let country: u32 = 0
+    if country_in(scopes.this) is .Some(slot) { country = telling.texts.given.world.raw_country(mut w.e.notes, slot) ?? 0 }
+    let amount: content.texts.localisation.Argument = .Int32(0)
+    if progress { amount = .Fixed5(telling.breakthrough_amount(field(fields, "value"))?) } else if scalar_field(fields, "value") is .Some(value) { amount = .Int32(integer(value)) }
+    let names: Vec<str> = []
+    for token in content.military.special_projects.specialization_order(tokens) {
+        let .Some(operand) = copied(telling.token(mut w, token)?) else { fail refused("lexical tokens lacks specialization text") }
+        if telling.field_name(mut w, operand, country, scopes)? is .Some(name) { names.push(name) }
+    }
+    .Some((names, amount))
+}
+priv fn Telling.field_token(telling: Telling, mut w: Work, name: [u8]) -> u32 fails { content.Refused } {
+    if telling.token_of(mut w, name)? is .Some(token) { token } else { fail refused("lexical tokens lacks breakthrough specialization") }
+}
+/// A number, or a constant of the scripts.
+priv fn Telling.breakthrough_amount(telling: Telling, given: Option<view content.parser.Item>) -> i64 fails { content.Refused } {
+    let .Some(own) = given else { return 0 }
+    if content.script.modifiers.read_fixed5(own) is .Some(value) { return value }
+    let name = utf8(content.parser.c_string(own.value.scalar() ?? b""), "breakthrough progress constant is not UTF-8")?
+    let parts = name.split(".")
+    let constants = telling.texts.given.facts.constants
+    let .Some(all) = lent(constants.value) else { fail unread(constants.why) }
+    if all.fixed(parts)? is .Some(value) { return value }
+    match all.value(parts) {
+        .Unset(why) => fail refused("breakthrough progress $name is not a number and its constant is unread: $why")
+        .Value(_) => fail refused("breakthrough progress $name is not a fixed-point script constant")
+    }
+}

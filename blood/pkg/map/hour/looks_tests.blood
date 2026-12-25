@@ -84,9 +84,15 @@ test "looks are held like columns, out of the file or worked out, and a layer as
             assert history.unheld.is_empty()
             let shown = HourColumns.of(history, wanted)
             let chosen = shown.choose(wanted)
-            for hour in BEGAN..BEGAN + 90 {
+            // The first picture has a history that holds none of them yet.
+            let (first, _) = History.at_first(on, wanted, moment(0, BEGAN))
+            let direct = HourColumns.of(first, wanted)
+            let chosen_there = direct.choose(wanted)
+            for turn in 0..180i32 {
+                let hour = BEGAN + turn / 2
                 show(on, history, Near.nothing(), moment(0, hour), chosen, mut shown)
-                let table = shown.look(history).whole(.DivisionStatus)?
+                show(on, first, Near.nothing(), moment(0, hour), chosen_there, mut direct)
+                let table = if turn % 2 == 0 { shown.look(history).whole(.DivisionStatus)? } else { direct.look(first).whole(.DivisionStatus)? }
                 for id in 1..7u64 {
                     let there = table.find(record.file.Key { high: 0, low: id })
                     if id == 6 && hour % 10 > 6 {

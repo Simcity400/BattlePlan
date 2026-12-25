@@ -113,6 +113,6 @@ pub fn is_at(file: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
 
 /// Whether both are the same file.
 pub fn are_same(a: std.os.Fd, b: std.os.Fd) -> bool needs { std.sys.Fs } {
-    let (a, b) = (try std.sys.Fs.stat_fd(a), try std.sys.Fs.stat_fd(b))
-    if a is .Ok(a) && b is .Ok(b) { a.file_id().is_some() && a.file_id() == b.file_id() } else { false }
+    let (first, second) = (try std.sys.Fs.stat_fd(a), try std.sys.Fs.stat_fd(b))
+    if first is .Ok(first_stat) && second is .Ok(second_stat) { first_stat.file_id().is_some() && first_stat.file_id() == second_stat.file_id() } else { false }
 }

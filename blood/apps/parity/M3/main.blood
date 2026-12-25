@@ -8,6 +8,7 @@ columns FILE HOURS [PART OF]\n    the same straight from the file
 standings FILE HOURS\n    how every state table stands then, and when it was last read
 walk FILE SEED STEPS\n    goes from hour to hour along every history of the recording, near and far, and compares every cell and difference with the file
 looks FILE SEED COUNT\n    the looks of the map in the history against those that are worked out over whole runs
+gaps FILE 0\n    what the colour of every battle lacks in every hour, as the looks say it, against the rows of the hour
 layers FILE SEED STEPS [OTHER]\n    shows layers of our own in every way a map does, and holds what they kept to what they would be if they were built from nothing. OTHER is a second recording that comes into the same view, or `COMMITS.commits`: then the first one grows meanwhile
 weigh FILE COLUMNS SHARE\n    what the history of the columns `TABLE FIELD` of the file COLUMNS takes in memory, and what filling and reading it takes. SHARE is 1 for far columns, 4 for near ones
 loops FILE COLUMNS ROUNDS\n    what the ways to a number cost beside each other, in the last hour
@@ -52,6 +53,7 @@ priv fn run(args: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.
             if args.len() < 4 { fail Failed { message: USAGE.clone() } }
             check_looks(args[1], number(args[2])?, number(args[3])?)?
         }
+        "gaps" => check_gaps(args[1])?
         "layers" => {
             if args.len() < 4 { fail Failed { message: USAGE.clone() } }
             let last = if args.len() > 4 { args[4].clone() } else { "" }

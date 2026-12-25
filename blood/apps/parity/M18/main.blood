@@ -1,0 +1,8 @@
+/// `parity_m18 cards GAME USER CACHE OUT DXC RECORDING HOUR [HOW MANY | ASKS]`: cards of every family for what the hour has, with their lines and what they refuse.
+namespace parity_m18
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        parity_m2.cards()
+    } } }
+}

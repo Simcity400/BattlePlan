@@ -45,6 +45,10 @@
           "not any('not read by the map\\'s layers here' in warning for warning in it.report.warnings) and not any(layer.refused for layer in it.report.layers)",
           "now = it.report",
           "sections = {**sections, f'{hour} {mode} {province}': told_map(now, False)}"]}]}]}]},
-  {"kept": "made-up-world", "is": "$(sections)"}
+  {"check": [
+    "views = [view for view in sections if view not in ('modes', 'layers')]",
+    "where = lambda warning: [view for view in views if warning in sections[view]['warnings']]",
+    "warnings = {f'warning: {warning}': 'everywhere' if where(warning) == views else where(warning) for warning in sorted({each for view in views for each in sections[view]['warnings']})}"]},
+  {"kept": "made-up-world", "is": "$({**bare(sections, 'warnings'), **warnings})"}
  ]
 }

@@ -1,9 +1,760 @@
-/// The counters layer. Unit M15 writes it.
+/// The counters layer: every division that is seen, by the stack it stands in, with all that its counter shows.
 namespace map.layers.counters
 
-/// What it makes of an hour.
-pub struct Counters {}
+/// Divisions of one province that stand alike: `kind` is the place for stacks that they take, as `map.reads.routes` gives it.
+@derive(Copy, Eq)
+pub struct LandStack {
+    pub province: u32
+    pub kind: u32
+    /// Where its divisions begin among all, and how many they are.
+    first: u32
+    count: u32
+}
 
-pub fn Counters.nothing() -> Counters { Counters {} }
+/// A division as its counter shows it.
+@derive(Copy)
+pub struct Member {
+    pub id: u64
+    /// Its place in the list of the province's units.
+    pub ordinal: u32
+    /// The slot of the country that leads it, of the one it belongs to, and of the one whose flag it shows.
+    pub owner: u32
+    pub logical: Option<u32>
+    pub flag_owner: u32
+    pub template: u64
+    /// The template whose picture it shows, which is another one for some headquarters.
+    pub alternate_template: u64
+    pub orders_group: u64
+    pub sight: map.base.sight.Sight
+    /// Whether its country sees what we see. None when nobody can tell: `map.base.sight.Vision.shares_vision_proven` has the reason.
+    pub shares: Option<bool>
+    pub side: Option<Side>
+    /// Whether it has a counter of its own, and whether that is a headquarters'.
+    pub separate: bool
+    pub hq: bool
+    /// Strength and organisation, in hundred thousandths of the most it can have.
+    pub hp: i64
+    pub org: i64
+    /// Whether both bars are known, and whether DivisionStatus has the division.
+    pub bars: bool
+    pub status_recorded: bool
+    /// The group above its own, 0 for none.
+    pub group_parent: Option<u64>
+    pub parent_branch: Option<bool>
+    pub withdrawing: Option<bool>
+    pub defending_area: Option<bool>
+    /// The leader of its group. The outer none is when nobody can tell.
+    pub commander: Option<Option<u64>>
+    sign: u8
+    sign_gap: Option<map.reads.counters.ActionGap>
+    /// Its place in `Counters.routes`, if DivisionMovement has it.
+    route: Option<u32>
+}
 
-pub fn Counters.build(mut out: Counters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// The way of a division: where its two ways begin among the provinces of all ways, how long they are, and how long they were before the recorder
+/// cut them.
+@derive(Copy)
+struct MemberRoute {
+    combat_role: u8
+    combat_count: u32
+    combat_province: u32
+    target: u32
+    naval_transfer: bool
+    ordinary: u32
+    ordinary_length: u32
+    ordinary_total: u32
+    alternate: u32
+    alternate_length: u32
+    alternate_total: u32
+}
+
+fn MemberRoute.over(route: MemberRoute, ways: [u32]) -> map.reads.routes.UnitRoute from { ways } {
+    map.reads.routes.UnitRoute {
+        class: .Division, combat_role: route.combat_role, combat_count: route.combat_count, combat_province: route.combat_province, target: route.target, naval_transfer: route.naval_transfer
+        path_total: route.ordinary_total, path: ways[route.ordinary.to_u64()..route.ordinary.to_u64() + route.ordinary_length.to_u64()]
+        alternate_total: route.alternate_total, alternate_path: ways[route.alternate.to_u64()..route.alternate.to_u64() + route.alternate_length.to_u64()]
+    }
+}
+
+/// What the division does, for `StackAction`. Only our own have a sign; others fail with `.NoDivision` or `.NoMovement`, as in the app.
+pub fn Member.action(member: Member) -> u8 fails { map.reads.counters.ActionGap } {
+    if member.sign_gap is .Some(gap) { fail gap }
+    member.sign
+}
+
+/// A division that is seen and stands in a province in view.
+@derive(Copy)
+struct SeenDivision {
+    id: u64
+    /// Its place in the lists of what Divisions holds.
+    at: u32
+    province: u32
+    owner: u32
+    ordinal: u32
+    sight: map.base.sight.Sight
+    /// The place for stacks that it takes, and its place in `routes`, `NO_ROW` without one.
+    kind: u32
+    route: u32
+}
+
+/// What the tables of groups say of a group that some division in view is in.
+@derive(Copy)
+struct GroupFacts { group: u64, leader: Option<u64>, withdrawing: Option<bool> }
+
+/// What it makes of an hour: the stacks in view, by province and then by kind.
+///
+/// Example, for the sign, the bars and the glyphs of each stack:
+///     for stack in counters.stacks {
+///         let (members, signs) = (counters.members_of(stack), counters.signs_of(stack))
+///         let glyphs = map.reads.counters.glyphs(signs, .Some(limits))
+///         let action = map.reads.counters.StackAction.of(try members[0].action())
+///         for member in members[1..] { if member.sight == .Full { action.add(try member.action()) } }
+///     }
+pub struct Counters {
+    /// The ground in view is wider than what the camera admits: before grouping, whoever lays counters out leaves out the stacks whose province
+    /// his `Picture.admission` does not admit.
+    pub stacks: Vec<LandStack>
+    /// What counters show of templates, leaders and groups. `build` fills it as well.
+    pub looks: map.counters.land.StackLooks
+    /// All divisions, stack behind stack, each stack in the order of the province's list.
+    members: Vec<Member>
+    signs: Vec<map.reads.counters.Member>
+    routes: Vec<MemberRoute>
+    ways: Vec<u32>
+    /// The headquarters that groups with a leader name, rising, and what they were read from: they stay as long as that does.
+    providers: Vec<u64>
+    providers_of: Option<(u64, map.hour.LastChange)>
+    /// The groups of the divisions in view, by number.
+    groups: Vec<GroupFacts>
+    /// Rooms that stay from hour to hour. `places` has the divisions in view, each as its province and its row; `looked` and `units` are the rows
+    /// in that order, and the rows with the numbers of those that are seen.
+    rows: Vec<u32>
+    provinces: Vec<i64>
+    shown: Vec<u8>
+    places: Vec<u64>
+    looked: Vec<u32>
+    units: Vec<(u32, u64)>
+    seen: Vec<SeenDivision>
+    standing: Vec<(u32, u32, u64, u32)>
+    named: Vec<u64>
+    divisions: Lanes
+    movement: Partner
+    status: Partner
+    panels: Partner
+    icons: Partner
+    list: Vec<u8>
+    /// The units of a province, eight bytes each.
+    listed: Vec<u8>
+    countries: Vec<u32>
+    orders: map.reads.counters.OrderRoom
+    /// What only some signs ask for, made when the first one does. None while nobody has asked.
+    rails: Option<bool>
+    /// The units on ships that fight, rising, and whether all are known.
+    shipped: Vec<u64>
+    shipped_whole: Option<bool>
+    /// The battles that name a unit, by unit and battle, and whether all battles are known.
+    fights: Vec<(u64, u64)>
+    fights_whole: Option<bool>
+}
+
+priv const COUNTERS_NEED: str = "the counters need every country link and country"
+
+/// What Divisions holds of each. A division that lacks one of these is not shown.
+priv const DIVISION_COLUMNS: [AmountColumn; 7] = [
+    amount(.Divisions, "roster_owner"), amount(.Divisions, "logical_owner"), amount(.Divisions, "expeditionary_owner"), amount(.Divisions, "template")
+    amount(.Divisions, "hit_points"), amount(.Divisions, "organisation"), amount(.Divisions, "orders_group")
+]
+priv const ROSTER: u64 = 0
+priv const LOGICAL: u64 = 1
+priv const SENDER: u64 = 2
+priv const TEMPLATE: u64 = 3
+priv const HIT_POINTS: u64 = 4
+priv const ORGANISATION: u64 = 5
+priv const ORDERS_GROUP: u64 = 6
+
+priv const MOVEMENT_COLUMNS: [AmountColumn; 9] = [
+    amount(.DivisionMovement, "target"), amount(.DivisionMovement, "naval_transfer"), amount(.DivisionMovement, "combat_count"), amount(.DivisionMovement, "path_total")
+    amount(.DivisionMovement, "alternate_total"), amount(.DivisionMovement, "combat_role"), amount(.DivisionMovement, "combat_province"), amount(.DivisionMovement, "retreat")
+    amount(.DivisionMovement, "strategic_redeployment")
+]
+priv const TARGET: u64 = 0
+priv const TRANSFER: u64 = 1
+priv const COMBATS: u64 = 2
+priv const PATH_TOTAL: u64 = 3
+priv const ALTERNATE_TOTAL: u64 = 4
+priv const ROLE: u64 = 5
+priv const BATTLEGROUND: u64 = 6
+priv const RETREATS: u64 = 7
+priv const REDEPLOYS: u64 = 8
+
+priv const STATUS_COLUMNS: [AmountColumn; 8] = [
+    amount(.DivisionStatus, "entrenchment"), amount(.DivisionStatus, "entrenchment_cap"), looked(.Crate), looked(.Attrition)
+    amount(.DivisionStatus, "exercising"), amount(.DivisionStatus, "has_order")
+    amount(.DivisionStatus, "invalid_orders"), amount(.DivisionStatus, "strength_factor")
+]
+priv const DUG_IN: u64 = 0
+priv const DUG_IN_MOST: u64 = 1
+priv const SUPPLY: u64 = 2
+priv const LOSSES: u64 = 3
+priv const EXERCISING: u64 = 4
+priv const HAS_ORDER: u64 = 5
+priv const INVALID_ORDERS: u64 = 6
+priv const STRENGTH_FACTOR: u64 = 7
+
+priv const PANEL_COLUMNS: [AmountColumn; 4] = [
+    amount(.DivisionPanelStats, "status_maxima[0]"), amount(.DivisionPanelStats, "status_maxima[1]"), amount(.DivisionPanelStats, "panel_stats[0]"), amount(.DivisionPanelStats, "panel_stats[1]")
+]
+priv const MOST_HIT_POINTS: u64 = 0
+priv const MOST_ORGANISATION: u64 = 1
+priv const PANEL_HIT_POINTS: u64 = 2
+priv const PANEL_ORGANISATION: u64 = 3
+
+priv const ICON_COLUMNS: [AmountColumn; 2] = [amount(.ArmyIconInputs, "separate_counter"), amount(.ArmyIconInputs, "alternate_template")]
+priv const SEPARATE: u64 = 0
+priv const ALTERNATE_TEMPLATE: u64 = 1
+
+priv const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const LISTED_UNITS: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "mixed")
+priv const ORDINARY_WAY: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "path")
+priv const ALTERNATE_WAY: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "alternate_path")
+priv const STRATEGIC_ACTION: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "strategic_action")
+priv const COMBAT_REFERENCES: map.hour.ByteColumn = map.hour.bytes(.DivisionMovement, "combat_references")
+priv const WITNESSED_EXERCISE: map.hour.ByteColumn = map.hour.bytes(.DivisionModelInputs, "exercising")
+priv const GROUP_LEADER: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "leader")
+priv const HQ_PROVIDER: map.hour.NumberColumn = map.hour.number(.OrdersGroups, "hq_provider")
+priv const WITHDRAWING: map.hour.NumberColumn = map.hour.number(.OrdersGroupCounterInputs, "withdrawing")
+priv const DEFINITION_TOKEN: map.hour.NumberColumn = map.hour.number(.ModifierDefinitions, "token")
+priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+priv const HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const SHIPPED_BY: map.hour.ByteColumn = map.hour.bytes(.NavalCombatTransfers, "transfers")
+priv const ON_SHIPS: map.hour.ByteColumn = map.hour.bytes(.NavalTransferUnits, "units")
+priv const BATTLE_ATTACKERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "attackers")
+priv const BATTLE_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "defenders")
+priv const FIRST_ATTACKERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "attacker_primary")
+priv const SEA_SIDES: map.hour.ByteColumn = map.hour.bytes(.NavalCombatDetails, "sides")
+/// The first number of a modifier that the game's program does not use itself (`record.derive.modifiers.GAP`).
+priv const FREE_MODIFIER: u64 = 0x29a
+
+pub fn Counters.nothing() -> Counters {
+    Counters {
+        stacks: [], looks: map.counters.land.StackLooks.nothing(), members: [], signs: [], routes: [], ways: [], providers: [], providers_of: .None, groups: []
+        rows: [], provinces: [], shown: [], places: [], looked: [], units: [], seen: [], standing: [], named: []
+        divisions: Lanes.nothing(), movement: Partner.nothing(), status: Partner.nothing(), panels: Partner.nothing(), icons: Partner.nothing()
+        list: [], listed: [], countries: [], orders: map.reads.counters.OrderRoom.new(), rails: .None, shipped: [], shipped_whole: .None, fights: [], fights_whole: .None
+    }
+}
+
+/// Built at every hour in which a division in view changes, which is nearly each one in a war, and when the camera moves. Only rows whose
+/// province is in view are gone into. Aim: 0.5 ms of one thread for 1,600 divisions in view.
+pub fn Counters.build(mut out: Counters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let relations = given.relations()?
+    let vision = given.vision()?
+    let basis = given.world.basis()
+    let ground = given.ground()
+    out.read(given.hour, relations, vision, ways_of(basis), fixed_modifiers(basis), { province => basis.stacks.at(province, map.base.STANDSTILL).is_some() }, { province => ground.shows(basis, province) })?
+    out.looks.build(given)?
+}
+
+/// How units find their way, if the files say it.
+fn ways_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
+    if movement_of(basis) is .Some(own) { .Some(own.map) } else { .None }
+}
+
+/// The names of the modifiers that the game's program numbers itself. Empty when it is not known what they are.
+fn fixed_modifiers(basis: map.world.Basis) -> Option<[str]> from { basis } {
+    if tables_in(basis.mount.words.keywords) is .Some(tables) {
+        let names = tables.fixed_modifiers() catch { _ => return .None }
+        .Some(names)
+    } else { .None }
+}
+priv fn tables_in(keywords: Result<exe.keywords.KeywordTables, exe.Withheld>) -> Option<view exe.keywords.KeywordTables> from { keywords } { match keywords { .Ok(own) => .Some(own), .Err(_) => .None } }
+
+/// Its own columns and those of `looks`, for `Layer.columns`.
+pub fn Counters.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [
+        COUNTRY_SLOT.column, map.hour.column(.CountryLinks, "canonical_slot"), DIVISION_PROVINCE.column, LISTED_UNITS.column, ORDINARY_WAY.column, ALTERNATE_WAY.column, STRATEGIC_ACTION.column
+        COMBAT_REFERENCES.column, WITNESSED_EXERCISE.column, GROUP_LEADER.column, HQ_PROVIDER.column, WITHDRAWING.column, DEFINITION_TOKEN.column, LITERAL.column, HOLDER.column, SHIPPED_BY.column
+        ON_SHIPS.column, BATTLE_ATTACKERS.column, BATTLE_DEFENDERS.column, FIRST_ATTACKERS.column, SEA_SIDES.column
+        map.hour.column(.OrdersGroups, "parent"), map.hour.column(.OrdersGroups, "is_army_group"), map.hour.column(.OrdersGroupPlans, "primary_orders"), map.hour.column(.OrdersGroupPlans, "fallback_orders")
+        map.hour.column(.OrdersGroupPlans, "red"), map.hour.column(.OrdersGroupPlans, "green"), map.hour.column(.OrdersGroupPlans, "blue"), map.hour.column(.OrdersGroupPlans, "alpha")
+        map.hour.column(.ArmyOrderPlans, "has_child"), map.hour.column(.ArmyOrderPlans, "assigned_divisions"), map.hour.column(.ArmyOrders, "order_type"), map.hour.column(.ArmyOrders, "target_states")
+    ]
+    add_columns(mut columns, DIVISION_COLUMNS)
+    add_columns(mut columns, MOVEMENT_COLUMNS)
+    add_columns(mut columns, STATUS_COLUMNS)
+    add_columns(mut columns, PANEL_COLUMNS)
+    add_columns(mut columns, ICON_COLUMNS)
+    let others = map.counters.land.StackLooks.reads()
+    for column in others { columns.push(column) }
+    columns
+}
+
+/// `ways` is how units find their way, `modifiers` the names of the fixed modifiers, `has_place` tells whether stacks have a place in a province
+/// and `shows` whether it is in view.
+fn Counters.read(mut out: Counters, hour: map.hour.Hour, relations: Relations, vision: map.reads.Vision, ways: Option<view content.map.movement.MovementMap>, modifiers: Option<[str]>, has_place: u32 -> bool, shows: u32 -> bool) fails { map.hour.Withheld } {
+    out.forget()
+    need_whole(hour, .CountryLinks, COUNTERS_NEED)?
+    need_whole(hour, .Countries, COUNTERS_NEED)?
+    let divisions = rows_there(hour, .Divisions)?
+    let .Some(table) = lent(divisions) else { return }
+    out.look_around(table, shows)?
+    if out.places.is_empty() { return }
+    out.divisions.read(.Some(table), DIVISION_COLUMNS, out.looked)?
+    out.list_seen(hour, table, relations, vision)?
+    if out.seen.is_empty() { return }
+
+    let movement = rows_there(hour, .DivisionMovement)?
+    let status = rows_there(hour, .DivisionStatus)?
+    let panels = rows_there(hour, .DivisionPanelStats)?
+    let icons = rows_there(hour, .ArmyIconInputs)?
+    out.movement.follow(lent(movement), MOVEMENT_COLUMNS, out.units)?
+    out.status.follow(lent(status), STATUS_COLUMNS, out.units)?
+    out.panels.follow(lent(panels), PANEL_COLUMNS, out.units)?
+    out.icons.follow(lent(icons), ICON_COLUMNS, out.units)?
+    if lent(movement) is .Some(own) { out.list_routes(own)? }
+    for i in 0..out.seen.len() {
+        let unit = out.seen[i]
+        let kind = map.base.STANDSTILL
+        if unit.route != NO_ROW { kind = out.routes[unit.route.to_u64()].over(out.ways).place(unit.province, ways, has_place).kind }
+        out.seen[i].kind = kind
+    }
+    out.list_groups(hour)?
+
+    // Before the recorder read how divisions stand, only the models knew who exercised.
+    let is_unrecorded = hour.seen(.DivisionStatus)? is .NotRecorded { .. }
+    let models: Option<map.hour.TableAt> = if is_unrecorded { rows_there(hour, .DivisionModelInputs)? } else { .None }
+    let tables = map.reads.counters.OrderTables.of(hour)?
+    let orders = map.reads.counters.Orders.of(tables)?
+    let not_ours: map.reads.counters.ActionGap = if hour.seen(.DivisionMovement)? == .Complete { .NoDivision } else { .NoMovement }
+    let first: u64 = 0
+    while first < out.seen.len() {
+        let province = out.seen[first].province
+        out.standing.clear()
+        while first < out.seen.len() && out.seen[first].province == province {
+            let unit = out.seen[first]
+            if unit.kind != map.base.SHIP_IN_PORT { out.standing.push((unit.kind, unit.ordinal, unit.id, first.to_u32())) }
+            first += 1
+        }
+        out.standing.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+        for place in 0..out.standing.len() {
+            let (kind, _, _, at) = out.standing[place]
+            let (member, sign) = out.member_of(at.to_u64(), relations, vision)
+            if member.orders_group != 0 {
+                member.parent_branch = orders.is_parent_branch(member.id, member.orders_group, mut out.orders)
+                member.defending_area = orders.is_defending_area(member.id, member.orders_group, mut out.orders)
+                member.group_parent = orders.parent(member.orders_group)
+            }
+            if lent(models) is .Some(own) { sign.exercising = witnessed_exercise(own, member.id, mut out.list) }
+            let told: Result<u8, map.reads.counters.ActionGap> = if sign.own && member.route is .Some(_) && lent(movement) is .Some(own) { try out.sign_of(at.to_u64(), hour, own, relations, modifiers) } else { .Err(not_ours) }
+            match told {
+                .Ok(action) => member.sign = action
+                .Err(gap) => member.sign_gap = .Some(gap)
+            }
+            let is_first = out.stacks.is_empty() || out.stacks[out.stacks.len() - 1].province != province || out.stacks[out.stacks.len() - 1].kind != kind
+            if is_first { out.stacks.push(LandStack { province, kind, first: out.members.len().to_u32(), count: 0 }) }
+            let last = out.stacks.len() - 1
+            out.stacks[last].count += 1
+            out.members.push(member)
+            out.signs.push(sign)
+        }
+    }
+}
+
+priv fn Counters.forget(mut out: Counters) {
+    out.stacks.clear()
+    out.members.clear()
+    out.signs.clear()
+    out.routes.clear()
+    out.ways.clear()
+    out.groups.clear()
+    out.places.clear()
+    out.looked.clear()
+    out.units.clear()
+    out.seen.clear()
+    let known = out.shown.len()
+    map.reads.fill(mut out.shown, known, 0u8)
+    out.rails = .None
+    out.shipped_whole = .None
+    out.fights_whole = .None
+}
+
+/// The divisions whose province is in view, province by province.
+priv fn Counters.look_around(mut out: Counters, divisions: map.hour.TableAt, shows: u32 -> bool) fails { map.hour.Withheld } {
+    let rows = divisions.there(mut out.rows)
+    let provinces = divisions.numbers(DIVISION_PROVINCE)?.of_rows(rows, map.reads.NOTHING, mut out.provinces)
+    for at in 0..rows.len() {
+        if provinces[at] == map.reads.NOTHING { continue }
+        let province = provinces[at].to_u32()
+        if is_shown(mut out.shown, province, shows) { out.places.push(province.to_u64() << 32 | rows[at].to_u64()) }
+    }
+    out.places.sort()
+    for place in out.places { out.looked.push(place.to_u32()) }
+}
+
+/// Those of them that are seen, with their places in the lists of their provinces (Rust: `division_member`, up to the sight).
+priv fn Counters.list_seen(mut out: Counters, hour: map.hour.Hour, divisions: map.hour.TableAt, relations: Relations, vision: map.reads.Vision) fails { map.hour.Withheld } {
+    let is_ordered = hour.seen(.ProvinceUnitOrder)? == .Complete
+    let lists: Option<map.hour.TableAt> = if is_ordered { .Some(hour.known(.ProvinceUnitOrder)?) } else { .None }
+    let first: u64 = 0
+    while first < out.places.len() {
+        let province = (out.places[first] >> 32).to_u32()
+        let end = first + 1
+        while end < out.places.len() && (out.places[end] >> 32).to_u32() == province { end += 1 }
+        if lent(lists) is .Some(own) { list_units(own, province, mut out.list, mut out.listed)? }
+        for at in first..end {
+            if out.divisions.lacks(DIVISION_COLUMNS.len(), at) { continue }
+            let row = out.looked[at]
+            let id = divisions.key(row.to_u64()).low
+            let owner = relations.slot(out.divisions.raw(ROSTER, at).to_u32())
+            if owner == map.reads.NO_SLOT { continue }
+            let ordinal: u32 = 0
+            if is_ordered {
+                let .Some(place) = place_in(out.listed, id) else { continue }
+                ordinal = place
+            }
+            let sight = vision.land_sight(row.to_u64(), id, owner, province)
+            if sight == map.base.sight.Sight.None { continue }
+            out.seen.push(SeenDivision { id, at: at.to_u32(), province, owner, ordinal, sight, kind: map.base.STANDSTILL, route: NO_ROW })
+            out.units.push((row, id))
+        }
+        first = end
+    }
+}
+
+/// The list of a province's units, eight bytes each. Empty for a province without one.
+fn list_units(lists: map.hour.TableAt, province: u32, mut room: Vec<u8>, mut out: Vec<u8>) fails { map.hour.Withheld } {
+    out.clear()
+    let .Some(row) = row_with(lists, province.to_u64()) else { return }
+    let cells = lists.bytes(LISTED_UNITS)?
+    if cells.value(row, mut room) is .Some(bytes) { out.push_bytes(bytes) }
+}
+
+/// The ways of all that are seen and that DivisionMovement has.
+priv fn Counters.list_routes(mut out: Counters, movement: map.hour.TableAt) fails { map.hour.Withheld } {
+    let (ordinary, alternate) = (movement.bytes(ORDINARY_WAY)?, movement.bytes(ALTERNATE_WAY)?)
+    for i in 0..out.seen.len() {
+        let row = out.movement.rows[i]
+        if row == NO_ROW { continue }
+        let route = MemberRoute {
+            combat_role: out.movement.lanes.number(ROLE, i).to_u8(), combat_count: out.movement.lanes.number(COMBATS, i).to_u32(), combat_province: out.movement.lanes.number(BATTLEGROUND, i).to_u32()
+            target: out.movement.lanes.number(TARGET, i).to_u32(), naval_transfer: out.movement.lanes.number(TRANSFER, i) != 0
+            ordinary: out.ways.len().to_u32(), ordinary_length: 0, ordinary_total: out.movement.lanes.number(PATH_TOTAL, i).to_u32()
+            alternate: 0, alternate_length: 0, alternate_total: out.movement.lanes.number(ALTERNATE_TOTAL, i).to_u32()
+        }
+        if ordinary.value(row.to_u64(), mut out.list) is .Some(bytes) { route.ordinary_length = push_numbers(bytes, mut out.ways) }
+        route.alternate = out.ways.len().to_u32()
+        if alternate.value(row.to_u64(), mut out.list) is .Some(bytes) { route.alternate_length = push_numbers(bytes, mut out.ways) }
+        out.seen[i].route = out.routes.len().to_u32()
+        out.routes.push(route)
+    }
+}
+
+/// The groups that the divisions are in, and the headquarters of all groups.
+priv fn Counters.list_groups(mut out: Counters, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let groups = rows_there(hour, .OrdersGroups)?
+    let inputs = rows_there(hour, .OrdersGroupCounterInputs)?
+    if lent(groups) is .Some(own) { out.list_providers(own, hour.recording())? } else {
+        out.providers.clear()
+        out.providers_of = .None
+    }
+    out.named.clear()
+    for unit in out.seen {
+        let group = out.divisions.raw(ORDERS_GROUP, unit.at.to_u64()).to_u64()
+        if group != 0 { out.named.push(group) }
+    }
+    out.named.sort()
+    for at in 0..out.named.len() {
+        let group = out.named[at]
+        if at > 0 && out.named[at - 1] == group { continue }
+        let facts = GroupFacts { group, leader: .None, withdrawing: .None }
+        if lent(groups) is .Some(own) && row_with(own, group) is .Some(row) && own.numbers(GROUP_LEADER)?.value(row) is .Some(leader) { facts.leader = .Some(leader.to_u64()) }
+        if lent(inputs) is .Some(own) && row_with(own, group) is .Some(row) && own.numbers(WITHDRAWING)?.value(row) is .Some(flag) { facts.withdrawing = .Some(flag != 0) }
+        out.groups.push(facts)
+    }
+}
+
+/// The headquarters that groups with a leader name. They change with a leader or a group, which is rare.
+priv fn Counters.list_providers(mut out: Counters, groups: map.hour.TableAt, recording: u64) fails { map.hour.Withheld } {
+    let made: Option<(u64, map.hour.LastChange)> = .None
+    if groups.last_change([GROUP_LEADER.column, HQ_PROVIDER.column])? is .Some(change) { made = .Some((recording, change)) }
+    if made is .Some(_) && made == out.providers_of { return }
+    out.providers_of = made
+    out.providers.clear()
+    let (leaders, providers) = (groups.numbers(GROUP_LEADER)?, groups.numbers(HQ_PROVIDER)?)
+    for row in groups.there(mut out.rows) {
+        let at = row.to_u64()
+        let provider = providers.value(at) ?? 0
+        if provider != 0 && (leaders.value(at) ?? 0) != 0 && groups.key(at).low != 0 { out.providers.push(provider.to_u64()) }
+    }
+    out.providers.sort()
+}
+
+priv fn Counters.is_provider(out: Counters, division: u64) -> bool {
+    let at = out.providers.view_of().partition_point({ held => held < division })
+    at < out.providers.len() && out.providers[at] == division
+}
+
+/// A division as its counter shows it, and what the signs of the counter ask of it (Rust: `division_member`, `member_strength`, `member_orders`).
+/// What its orders are and what it does come later.
+priv fn Counters.member_of(out: Counters, i: u64, relations: Relations, vision: map.reads.Vision) -> (Member, map.reads.counters.Member) {
+    let unit = out.seen[i]
+    let at = unit.at.to_u64()
+    let (roster, logical, template) = (out.divisions.raw(ROSTER, at).to_u32(), out.divisions.raw(LOGICAL, at).to_u32(), out.divisions.raw(TEMPLATE, at).to_u64())
+    let group = out.divisions.raw(ORDERS_GROUP, at).to_u64()
+    let provider = out.is_provider(unit.id)
+    let (separate, alternate) = (provider, template)
+    if out.icons.lanes.known(SEPARATE, i) is .Some(own) && out.icons.lanes.known(ALTERNATE_TEMPLATE, i) is .Some(other) {
+        separate = own != 0
+        if other != 0 { alternate = other.to_u64() }
+    }
+    let belongs = relations.slot(logical)
+    let own = unit.owner == vision.seen.ours
+    let shares: Option<bool> = if own || vision.shares(unit.owner) { .Some(true) } else if vision.seen.relations_gap is .Some(_) { .None } else { .Some(false) }
+
+    let sign = map.reads.counters.Member {
+        supply: .None, naval_transfer: .None, entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: group != 0, own, has_order: .None, invalid_orders: 0
+    }
+    if out.movement.lanes.known(TRANSFER, i) is .Some(flag) { sign.naval_transfer = .Some(flag != 0) }
+    let is_recorded = out.status.rows[i] != NO_ROW
+    let (hp, org, bars) = (0i64, 0i64, false)
+    if is_recorded {
+        let lanes: view Lanes = out.status.lanes
+        sign.supply = map.reads.counters.supply_frame_of(lanes.known(SUPPLY, i))
+        sign.entrenchment = lanes.number(DUG_IN, i)
+        sign.entrenchment_cap = lanes.number(DUG_IN_MOST, i)
+        sign.attrition = lanes.number(LOSSES, i) != 0
+        sign.exercising = .Some(lanes.number(EXERCISING, i) != 0)
+        sign.has_order = .Some(lanes.number(HAS_ORDER, i) != 0)
+        sign.invalid_orders = lanes.number(INVALID_ORDERS, i).to_u8()
+        let most: view Lanes = out.panels.lanes
+        let strongest = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(most.known(MOST_HIT_POINTS, i), most.known(PANEL_HIT_POINTS, i))
+        let steadiest = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(most.known(MOST_ORGANISATION, i), most.known(PANEL_ORGANISATION, i))
+        if strongest is .Some(points) && steadiest is .Some(organisation) {
+            hp = map.reads.counters.modified_strength(out.divisions.raw(HIT_POINTS, at), points, lanes.number(STRENGTH_FACTOR, i))
+            org = map.reads.counters.share_left(out.divisions.raw(ORGANISATION, at), organisation)
+            bars = true
+        }
+    }
+
+    let (leader, withdrawing): (Option<Option<u64>>, Option<bool>) = (if group == 0 { .Some(.None) } else { .None }, .None)
+    let place = out.groups.view_of().partition_point({ held => held.group < group })
+    if place < out.groups.len() && out.groups[place].group == group {
+        let facts = out.groups[place]
+        if facts.leader is .Some(own_) { leader = .Some(if own_ == 0 { .None } else { .Some(own_) }) }
+        withdrawing = facts.withdrawing
+    }
+    let member = Member {
+        id: unit.id, ordinal: unit.ordinal, owner: unit.owner, logical: if belongs == map.reads.NO_SLOT { .None } else { .Some(belongs) }
+        flag_owner: flag_owner(unit.owner, out.divisions.raw(SENDER, at).to_u32(), false, { number => relations.slot(number) })
+        template, alternate_template: alternate, orders_group: group, sight: unit.sight, shares, side: relations.side(roster, logical), separate, hq: separate && provider, hp, org, bars
+        status_recorded: is_recorded, group_parent: .None, parent_branch: .Some(false), withdrawing, defending_area: .Some(false), commander: leader
+        sign: 0, sign_gap: .None, route: if unit.route == NO_ROW { .None } else { .Some(unit.route) }
+    }
+    (member, sign)
+}
+
+/// Whether a division exercises, by the older table that models read.
+priv fn witnessed_exercise(models: map.hour.TableAt, division: u64, mut room: Vec<u8>) -> Option<bool> {
+    let .Some(row) = row_with(models, division) else { return .None }
+    let cells = models.bytes(WITNESSED_EXERCISE) catch { _ => return .None }
+    let told: Option<u8> = nested<Option<u8>>(cells, row, mut room) catch { _ => return .None }
+    if told is .Some(flag) { .Some(flag != 0) } else { .None }
+}
+
+/// What a division of ours does (Rust: `Facts::action`). `movement` is the table that has its way.
+priv fn Counters.sign_of(mut out: Counters, i: u64, hour: map.hour.Hour, movement: map.hour.TableAt, relations: Relations, modifiers: Option<[str]>) -> u8 fails { map.reads.counters.ActionGap } {
+    let unit = out.seen[i]
+    let row = out.movement.rows[i].to_u64()
+    let owner = out.divisions.raw(LOGICAL, unit.at.to_u64()).to_u32()
+    let route = out.routes[unit.route.to_u64()]
+    let moving = map.reads.counters.Moving {
+        path_total: route.ordinary_total, combat_count: route.combat_count, target: route.target, retreat: out.movement.lanes.number(RETREATS, i) != 0
+        strategic_redeployment: out.movement.lanes.number(REDEPLOYS, i) != 0, naval_transfer: route.naval_transfer, strategic_action: .None
+    }
+    let is_on_way = moving.path_total.to_i32() > 0
+    let attacks: Option<bool> = .None
+    if !is_on_way && moving.combat_count.to_i32() > 0 { attacks = out.attacks(unit.id, row, moving.combat_count, owner, hour, movement, relations) }
+    if is_on_way && moving.strategic_redeployment {
+        moving.strategic_action = strategic_action(movement, row, mut out.list)
+        if out.rails is .None { out.rails = .Some(are_rails_known(hour, modifiers, mut out.list)) }
+    }
+    let in_battle: Option<bool> = .None
+    if is_on_way && moving.naval_transfer {
+        if out.shipped_whole is .None { out.list_shipped(hour) }
+        let at = out.shipped.view_of().partition_point({ held => held < unit.id })
+        in_battle = if at < out.shipped.len() && out.shipped[at] == unit.id { .Some(true) } else if out.shipped_whole == .Some(true) { .Some(false) } else { .None }
+    }
+    let path = out.ways.view_of()[route.ordinary.to_u64()..route.ordinary.to_u64() + route.ordinary_length.to_u64()]
+    map.reads.counters.division_action(moving, attacks, in_battle, out.rails ?? false, { =>
+        try map.reads.counters.is_destination_enemy(path, route.ordinary_total, .Some(owner), { province => controller_of(hour, province) }, { controller, its => try relations.at_war(controller, its) })
+    })?
+}
+
+/// Who holds a province, by the country's number.
+fn controller_of(hour: map.hour.Hour, province: u32) -> Option<u32> {
+    let table = rows_there(hour, .Provinces) catch { _ => return .None }
+    let .Some(provinces) = lent(table) else { return .None }
+    let .Some(row) = row_with(provinces, province.to_u64()) else { return .None }
+    let holders = provinces.numbers(HOLDER) catch { _ => return .None }
+    if holders.value(row) is .Some(number) { .Some(number.to_u32()) } else { .None }
+}
+
+/// What the recorder read of a move by rail, or nothing where it did not know it yet.
+priv fn strategic_action(movement: map.hour.TableAt, row: u64, mut room: Vec<u8>) -> Option<game.values.strategic_action.StrategicAction> {
+    let cells = movement.bytes(STRATEGIC_ACTION) catch { _ => return .None }
+    let told: record.rows.Recorded<game.values.strategic_action.StrategicAction> = nested<record.rows.Recorded<game.values.strategic_action.StrategicAction>>(cells, row, mut room) catch { _ => return .None }
+    if told is .Value(action) { .Some(action) } else { .None }
+}
+
+/// Whether the recording means by the modifiers of rails what this program means (`map.reads.counters.is_rail_layout_known`, by the columns).
+priv fn are_rails_known(hour: map.hour.Hour, modifiers: Option<[str]>, mut room: Vec<u8>) -> bool {
+    let .Some(names) = modifiers else { return false }
+    let definitions = hour.whole(.ModifierDefinitions) catch { _ => return false }
+    let tokens = hour.whole(.LexicalTokens) catch { _ => return false }
+    if row_with(definitions, FREE_MODIFIER) is .Some(_) { return false }
+    let numbers = definitions.numbers(DEFINITION_TOKEN) catch { _ => return false }
+    let words = tokens.bytes(LITERAL) catch { _ => return false }
+    for modifier in record.derive.modifiers.STRATEGIC_ACTION.keys {
+        if modifier.to_u64() >= names.len() { return false }
+        let .Some(definition) = row_with(definitions, modifier.to_u64()) else { return false }
+        let .Some(token) = numbers.value(definition) else { return false }
+        let .Some(row) = row_with(tokens, token.to_u64()) else { return false }
+        let .Some(word) = words.value(row, mut room) else { return false }
+        if word != std.bytes.of_str(names[modifier.to_u64()]).view_of() { return false }
+    }
+    true
+}
+
+/// The units on ships that fight (Rust: `Facts::transfer`).
+priv fn Counters.list_shipped(mut out: Counters, hour: map.hour.Hour) {
+    out.shipped.clear()
+    let read = try out.read_shipped(hour)
+    out.shipped_whole = .Some(if read is .Ok(whole) { whole } else { false })
+}
+
+priv fn Counters.read_shipped(mut out: Counters, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    let battles = rows_there(hour, .NavalCombatTransfers)?
+    let ships = rows_there(hour, .NavalTransferUnits)?
+    let is_whole = hour.seen(.NavalCombatTransfers)? == .Complete && hour.seen(.NavalTransferUnits)? == .Complete
+    out.named.clear()
+    if lent(battles) is .Some(own) {
+        let transfers = own.bytes(SHIPPED_BY)?
+        for row in 0..own.count { if own.holds(row) && transfers.value(row, mut out.list) is .Some(bytes) { push_units(bytes, mut out.named) } }
+    }
+    out.named.sort()
+    if lent(ships) is .Some(own) {
+        let units = own.bytes(ON_SHIPS)?
+        for row in 0..own.count {
+            if !own.holds(row) { continue }
+            let transfer = own.key(row).low
+            let at = out.named.view_of().partition_point({ held => held < transfer })
+            if transfer == 0 || at == out.named.len() || out.named[at] != transfer { continue }
+            if units.value(row, mut out.list) is .Some(bytes) { push_units(bytes, mut out.shipped) }
+        }
+    }
+    out.shipped.sort()
+    is_whole
+}
+
+/// Whether a division that stands and fights attacks in one of its battles. None when nobody can tell.
+priv fn Counters.attacks(mut out: Counters, division: u64, row: u64, count: u32, owner: u32, hour: map.hour.Hour, movement: map.hour.TableAt, relations: Relations) -> Option<bool> {
+    let told: record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>> = recorded_in(movement, COMBAT_REFERENCES, row, mut out.list)
+    if told is .NotRecorded {
+        if out.fights_whole is .None { out.list_fights(hour) }
+        let first = out.fights.view_of().partition_point({ held => held.0 < division })
+        let battles: Vec<u64> = []
+        while first < out.fights.len() && out.fights[first].0 == division {
+            battles.push(out.fights[first].1)
+            first += 1
+        }
+        if battles.is_empty() { return .None }
+        return map.reads.counters.attacks_in_battles(battles, out.fights_whole ?? false, count, { battle => attacks_in(hour, relations, battle, false, owner, false, mut out.list, mut out.countries) })
+    }
+    let .Value(.Some(packet)) = told else { return .None }
+    // What a file holds of a battle is of the hour of its row, so any hour will do.
+    if !packet.valid_at(0, count) { return .None }
+    map.reads.counters.attacks_in_references(packet.entries, { kind, battle => attacks_in(hour, relations, battle, kind == 2, owner, true, mut out.list, mut out.countries) })
+}
+
+/// Whether the owner is among the first attackers of a battle on land, or on the first side of one at sea.
+priv fn attacks_in(hour: map.hour.Hour, relations: Relations, battle: u64, at_sea: bool, owner: u32, stops: bool, mut room: Vec<u8>, mut countries: Vec<u32>) -> Option<bool> {
+    countries.clear()
+    let which: record.tables.Table = if at_sea { .NavalCombatDetails } else { .LandCombatSides }
+    let table = rows_there(hour, which) catch { _ => return .None }
+    let .Some(battles) = lent(table) else { return .None }
+    let .Some(row) = row_with(battles, battle) else { return .None }
+    let column = if at_sea { SEA_SIDES } else { FIRST_ATTACKERS }
+    let cells = battles.bytes(column) catch { _ => return .None }
+    if at_sea {
+        let sides: [record.tables.domains.land.NavalCombatSideDetails; 2] = nested<[record.tables.domains.land.NavalCombatSideDetails; 2]>(cells, row, mut room) catch { _ => return .None }
+        for number in sides[0].summary.countries { countries.push(number) }
+    } else if cells.value(row, mut room) is .Some(bytes) { let _ = push_numbers(bytes, mut countries) }
+    map.reads.counters.is_among(countries, owner, stops, { number => slot_known(relations, number) })
+}
+
+priv fn slot_known(relations: Relations, number: u32) -> Option<u32> {
+    let slot = relations.slot(number)
+    if slot == map.reads.NO_SLOT { .None } else { .Some(slot) }
+}
+
+/// The battles on land by the units that their lists name, each battle once for a unit. Only older recordings need it.
+priv fn Counters.list_fights(mut out: Counters, hour: map.hour.Hour) {
+    out.fights.clear()
+    let read = try out.read_fights(hour)
+    out.fights_whole = .Some(if read is .Ok(whole) { whole } else { false })
+}
+
+priv fn Counters.read_fights(mut out: Counters, hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    let table = rows_there(hour, .LandCombats)?
+    let .Some(battles) = lent(table) else { return false }
+    for column in [BATTLE_ATTACKERS, BATTLE_DEFENDERS] {
+        let units = battles.bytes(column)?
+        for row in 0..battles.count {
+            if !battles.holds(row) { continue }
+            out.named.clear()
+            if units.value(row, mut out.list) is .Some(bytes) { push_units(bytes, mut out.named) }
+            for unit in out.named { out.fights.push((unit, battles.key(row).low)) }
+        }
+    }
+    out.fights.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let kept: u64 = 0
+    for at in 0..out.fights.len() {
+        let own = out.fights[at]
+        if kept > 0 && out.fights[kept - 1] == own { continue }
+        out.fights[kept] = own
+        kept += 1
+    }
+    out.fights.truncate(kept)
+    hour.seen(.LandCombats)? == .Complete
+}
+
+/// The divisions of a stack.
+pub fn Counters.members_of(counters: Counters, stack: LandStack) -> [Member] from { counters } { counters.members.view_of()[stack.first.to_u64()..stack.first.to_u64() + stack.count.to_u64()] }
+/// What the signs of its counter ask of each of them, in the same order: `map.reads.counters.glyphs` takes the list as it is.
+pub fn Counters.signs_of(counters: Counters, stack: LandStack) -> [map.reads.counters.Member] from { counters } { counters.signs.view_of()[stack.first.to_u64()..stack.first.to_u64() + stack.count.to_u64()] }
+
+/// The way of a division, for `map.reads.routes`: where its counter stands (Rust: `stack_position`), and what `Glides.offer` is given while the
+/// time runs. None where the recording has none: then it stands at the place for standing stacks. Nothing is copied.
+pub fn Counters.route_of(counters: Counters, member: Member) -> Option<map.reads.routes.UnitRoute> from { counters } {
+    let .Some(route) = member.route else { return .None }
+    .Some(counters.routes[route.to_u64()].over(counters.ways))
+}
+
+/// The stack of a province and a kind, if it is in view. A search in a sorted list.
+pub fn Counters.stack_at(counters: Counters, province: u32, kind: u32) -> Option<LandStack> {
+    for stack in counters.stacks_in(province) { if stack.kind == kind { return .Some(stack) } }
+    .None
+}
+/// All stacks of a province.
+pub fn Counters.stacks_in(counters: Counters, province: u32) -> [LandStack] from { counters } {
+    let first = counters.stacks.view_of().partition_point({ stack => stack.province < province })
+    let end = first
+    while end < counters.stacks.len() && counters.stacks[end].province == province { end += 1 }
+    counters.stacks.view_of()[first..end]
+}
+/// The stack in which a division stands. It goes through all of them: for a click or a hover.
+pub fn Counters.stack_of(counters: Counters, division: u64) -> Option<LandStack> {
+    let .Some(at) = counters.members.find_index({ member => member.id == division }) else { return .None }
+    let behind = counters.stacks.view_of().partition_point({ stack => stack.first.to_u64() <= at })
+    .Some(counters.stacks[behind - 1])
+}

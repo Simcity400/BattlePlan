@@ -106,6 +106,7 @@ pub fn vocabulary(path: str) -> content.script.Vocabulary needs { std.sys.Fs } f
         order_types: .Ok(orders)
         selectors: .Ok(selectors)
         category_families: .Ok(families)
+        air_detection_override_prefix: .Err(exe.Withheld { part: "air detection override prefix", reason: "this comparison does not hand it over" })
     }
     content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.recorded(words, modifiers, .None)), .Ok(registries), .Ok(auxiliary), .Ok(variables))
 }

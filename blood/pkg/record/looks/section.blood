@@ -3,7 +3,7 @@
 namespace record.looks
 
 /// Goes up with every change of a rule or of the bytes. Looks of another version are worked out again.
-priv const VERSION: u64 = 1
+priv const VERSION: u64 = 3
 
 /// The name of a run's section.
 pub fn section_of(run: u32) -> str { "map-looks.$run" }
@@ -79,7 +79,7 @@ priv fn decode(raw: [u8], directory: record.file.RunDirectory, rules: Rules) -> 
     if c.varint()? != VERSION { return .None }
     for number in rules.numbers() { if c.zigzag()? != number { return .None } }
     if c.zigzag()? != directory.first.to_i64() || c.zigzag()? != directory.through.to_i64() { return .None }
-    let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [[], [], [], []] }
+    let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [[], [], [], [], []] }
     for look in LOOKS {
         let rows = if directory.table(.Recorded(look.table().id())) is .Some(table) { table.rows() } else { 0 }
         let own = c.blob()?

@@ -1,15 +1,16 @@
 /// The looks that a history holds, against those that are worked out over the whole run, which `parity_p2 looks` compares with the Rust app.
 namespace parity_m3
 
-priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
 
-priv struct LooksMet { cells: u64, wrong: u64, refused: u64 }
+/// `raw` counts the railways that were held against their recorded column as well.
+priv struct LooksMet { cells: u64, wrong: u64, refused: u64, raw: u64, railways: u64 }
 
 /// The rows of a look at one hour after another.
-priv struct Unrolled { cells: Vec<u32>, changes: Vec<(u64, u32, u32)>, next: u64 }
+struct Unrolled { cells: Vec<u32>, changes: Vec<(u64, u32, u32)>, next: u64 }
 
-/// `looks FILE SEED COUNT`: COUNT random hours of every run and the ends of all chapters, of a history that has the looks from the start, and of one that got
-/// them beside and was brought up to date before it took them.
+/// `looks FILE SEED COUNT`: COUNT random hours of every run and the ends of all chapters, of a history that has the looks from the start, of one that got
+/// them beside and was brought up to date before it took them, and of one that has none and works eight hours of each run out one by one.
 fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -27,7 +28,7 @@ fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { reco
     if !late.join(beside) { fail Failed { message: "the looks did not join" } }
     let out = std.bytes.Bytes.new()
     let random = Random { state: seed }
-    let met = LooksMet { cells: 0, wrong: 0, refused: 0 }
+    let met = LooksMet { cells: 0, wrong: 0, refused: 0, raw: 0, railways: 0 }
     for run in 0..on.runs.len() {
         let looks = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
         let hours: Vec<i32> = [looks.first, looks.through]
@@ -36,9 +37,16 @@ fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { reco
         hours.sort()
         check_run(on, run, whole, wanted, looks, hours, mut met, mut out)?
         check_run(on, run, late, wanted, looks, hours, mut met, mut out)?
+        // Before the history has any of them, as in the first picture: each hour is worked out for itself.
+        let some: Vec<i32> = [hours[at * (hours.len() - 1) / 7] for at in 0..8u64]
+        let (direct, _) = map.hour.History.at_first(on, wanted, map.hour.Moment { at: record.file.RunHour { run: looks.run, hour: looks.first }, read_from: looks.first })
+        let began = std.perf.now_ns()
+        for hour in some { let _ = record.looks.at_hour(on, run, hour, record.looks.LOOKS, RULES) }
+        out.push_str("run ${looks.run}: the looks of one hour straight from the file in ${(std.perf.now_ns() - began) / 8_000} us\n")
+        check_run(on, run, direct, wanted, looks, some, mut met, mut out)?
     }
-    out.push_str("${on.runs.len()} runs, ${whole.chapter_starts().len()} chapters, ${met.cells} cells of looks, ${met.wrong} wrong, ${met.refused} refused, ${whole.unheld.len() + late.unheld.len()} unheld\n")
-    if met.wrong + met.refused + whole.unheld.len() + late.unheld.len() > 0 || met.cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    out.push_str("${on.runs.len()} runs, ${whole.chapter_starts().len()} chapters, ${met.cells} cells of looks, ${met.raw} of ${met.railways} railways against the recorded column, ${met.wrong} wrong, ${met.refused} refused, ${whole.unheld.len() + late.unheld.len()} unheld\n")
+    if met.wrong + met.refused + whole.unheld.len() + late.unheld.len() > 0 || met.cells == 0 || (met.railways > 0 && met.raw == 0) { fail Failed { message: out.to_str() ?? "wrong" } }
     out
 }
 
@@ -76,6 +84,7 @@ priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History
                 met.refused += 1
                 continue
             }
+            let raw_hours = if look == .RailRead { raw_at(on, looks.run, hour) } else { RawHours { plane: .None } }
             let held = try rows.cells(look.column())
             let .Ok(cells) = held else {
                 met.refused += 1
@@ -85,6 +94,11 @@ priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History
                 if !rows.holds(row) { continue }
                 met.cells += 1
                 let own = row_of.get_cloned(rows.key(row)) ?? 0
+                if look == .RailRead { met.railways += 1 }
+                if look == .RailRead && raw_hours.value(own) is .Some(read_at) {
+                    met.raw += 1
+                    if cells.value(row) != .Some(if read_at == hour.to_i64() { 1 } else { 0 }) { met.wrong += 1 }
+                }
                 if is_cell(cells, row, trace, now.cells[own].to_u64()) { continue }
                 if met.wrong < 6 { out.push_str("run ${looks.run} hour $hour: ${look.name()} of row $row is another\n") }
                 met.wrong += 1
@@ -93,8 +107,20 @@ priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History
     }
 }
 
+/// The hours in which railways were read, by row of the run, straight from the file.
+priv struct RawHours { plane: Option<record.file.Plane> }
+priv fn RawHours.value(raw: RawHours, row: u64) -> Option<i64> {
+    let .Some(plane) = raw.plane else { return .None }
+    if plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
+}
+priv fn raw_at(on: record.file.Recording, run: u32, hour: i32) -> RawHours needs { record.file.Reading, std.tasks.Tasks } {
+    let column = map.hour.column(.RailCooldowns, "selection_hour")
+    let read = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: column.table, fields: [column.field], rows: .All }], [record.file.RunHour { run, hour }])
+    if read.len() == 1 && read[0].columns.len() == 1 { RawHours { plane: .Some(read[0].columns[0].clone()) } } else { RawHours { plane: .None } }
+}
+
 /// `count` rows in the first hour of the trace.
-priv fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
+fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
     let made = Unrolled { cells: trace.start.clone(), changes: [], next: 0 }
     while made.cells.len() < count { made.cells.push(0) }
     let at: u64 = 0
@@ -106,7 +132,7 @@ priv fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
     made
 }
 
-priv fn Unrolled.go_to(mut now: Unrolled, hour: u64) {
+fn Unrolled.go_to(mut now: Unrolled, hour: u64) {
     while now.next < now.changes.len() && now.changes[now.next].0 <= hour {
         let (_, row, cell) = now.changes[now.next]
         now.cells[row.to_u64()] = cell

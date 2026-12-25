@@ -38,12 +38,3 @@ fn Readable.lose_from(mut readable: Readable, hour: i32) {
     readable.has_lost = true
 }
 fn Readable.holds(readable: Readable, hour: i32) -> bool { readable.stretches.any({ stretch => stretch.0 <= hour && hour <= stretch.1 }) }
-
-/// Whether it is what was written that is wrong, so that it is the same whenever somebody looks. Everything else ends a sweep:
-/// a recording that was written anew, or a drive that is gone and may come back.
-fn is_damage(why: record.file.Refused) -> bool {
-    match why {
-        .Superseded { .. } | .Unreadable { .. } | .CutShort => false
-        _ => true
-    }
-}

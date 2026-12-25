@@ -1,0 +1,118 @@
+/// The windows of raids and of intelligence on made-up files of the interface.
+namespace map.raids
+
+priv const MADE: str = "
+	containerWindowType = { name = intel_map_mode_map_icon size = { width = 200 height = 30 }
+		overlappingElementsBoxType = { name = entries size = { width = 200 height = 30 } spacing = 2 }
+	}
+	containerWindowType = { name = counterintelligence_map_icon_entry size = { width = 20 height = 20 }
+		iconType = { name = shield_icn spriteType = GFX_plain }
+		instantTextBoxType = { name = rating_txt font = made text = OTHER maxWidth = 20 maxHeight = 12 }
+	}
+	containerWindowType = { name = operative_map_icon_entry size = { width = 20 height = 20 }
+		containerWindowType = { name = inner size = { width = 20 height = 20 } iconType = { name = Leader_Enroute spriteType = GFX_plain } }
+		buttonType = { name = portrait_icn quadTextureSprite = GFX_button }
+		instantTextBoxType = { name = mission_progress_text font = made text = OTHER maxWidth = 20 maxHeight = 12 }
+	}"
+
+priv struct Bench { interface: map.gui.files.Interface, texts: content.texts.localisation.Localisation, art: map.gui.files.Sample, walk: map.gui.files.Walk, made: IntelIcons, notes: std.BTreeMap<str, u64>, version: u64 }
+priv fn Bench.new() -> Bench fails { content.Failure } {
+    Bench { interface: map.gui.files.sample_interface(MADE), texts: map.gui.files.sample_texts()?, art: map.gui.files.Sample.new(), walk: map.gui.files.Walk.new(), made: IntelIcons.nothing(), notes: std.BTreeMap.new(), version: 0 }
+}
+priv fn Bench.ask(bench: Bench, time: f32) -> IntelAsk<map.gui.files.Sample> from { bench } {
+    IntelAsk { given: map.gui.files.Given.of(bench.interface, bench.texts, bench.art), viewport: [800, 600], tick: map.gui.files.Tick { time, dt: 0.0f32 }, stamp: 1, regions: true, made: bench.made, land: .None, faces: 0 }
+}
+priv fn shield(country: u32, rating: IntelText) -> IntelEntry { IntelEntry { subject: .Shield(country), look: .Shield { tint: [1.0f32, 0.0f32, 0.0f32, 1.0f32], tint_why: 0, rating } } }
+/// Brings a state's window up to date, and answers its version.
+priv fn updated(mut held: IntelHeld, mut bench: Bench, kit: IntelKit, time: f32, entries: [IntelEntry]) -> u64 needs { sys.maths.C, sys.maths.C64 } fails { content.Refused } {
+    let (walk, notes, version) = (std.mem.replace(mut bench.walk, map.gui.files.Walk.new()), std.mem.replace(mut bench.notes, std.BTreeMap.new()), bench.version)
+    let is_drawn = held.update(bench.ask(time), kit, [100, 50], entries, mut version, mut walk, mut notes)?
+    assert is_drawn
+    bench.walk = move walk
+    bench.notes = move notes
+    bench.version = version
+    held.version
+}
+
+test "a kind of entry that no file declares is left out, the others are drawn" {
+    let bench = Bench.new()?
+    let kit = IntelKit.of(bench.ask(0.0f32).given, [800, 600])?
+    assert kit.size == [200, 30] && kit.entries.len() == 4
+    assert kit.entries[0] is .Ok(own) && own.size == [20, 20] && own.parts[0] is .Some(_) && own.parts[1] is .Some(_)
+    // An element is found however deep it lies, in any case.
+    assert kit.entries[1] is .Ok(operative) && operative.parts[5] is .Some(_) && operative.parts[0] is .None
+    assert kit.entries[2] is .Err(why) && why == "no .gui file declares the containerWindowType operation_map_icon_entry"
+}
+
+test "a state is laid out anew only when an entry shows something else" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let kit = IntelKit.of(bench.ask(0.0f32).given, [800, 600])?
+        let walk = map.gui.files.Walk.new()
+        let held = IntelHeld.new(bench.ask(0.0f32), kit, 5, mut walk)?
+        let entries = [shield(1, .Whole(300_000)), shield(2, .Whole(400_000))]
+        let _ = updated(mut held, mut bench, kit, 0.0f32, entries)?
+        let first = updated(mut held, mut bench, kit, 0.1f32, entries)?
+        assert held.places.len() == 2 && held.items.len() == 2 && held.items[0].placed != held.items[1].placed && held.around.position() == [100, 50]
+        assert updated(mut held, mut bench, kit, 0.2f32, entries)? == first && !held.is_running
+        entries[1] = shield(2, .Whole(500_000))
+        let second = updated(mut held, mut bench, kit, 0.3f32, entries)?
+        assert second != first && bench.notes.len() == 0
+        // An entry that comes before another one takes its place, and the other keeps its window.
+        let number = held.items[1].instance.revision()
+        let _ = updated(mut held, mut bench, kit, 0.4f32, [entries[1]])?
+        assert held.items.len() == 1 && held.items[0].subject == .Shield(2) && held.items[0].instance.revision() == number && held.items[0].shown is .Some(_)
+    }
+}
+
+test "what nobody can tell is hidden with its reason, and shows again once it is told" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let why = bench.made.why("no row")
+        let kit = IntelKit.of(bench.ask(0.0f32).given, [800, 600])?
+        let walk = map.gui.files.Walk.new()
+        let held = IntelHeld.new(bench.ask(0.0f32), kit, 5, mut walk)?
+        let _ = updated(mut held, mut bench, kit, 0.0f32, [shield(1, .Withheld(why))])?
+        assert held.items[0].withheld == 2 && held.items[0].lacking.len() == 1 && held.items[0].lacking[0].ends_with("rating_txt is hidden: no row") && bench.notes.len() == 1
+        // It is told in every picture, also when nothing is written.
+        bench.notes = std.BTreeMap.new()
+        let _ = updated(mut held, mut bench, kit, 0.1f32, [shield(1, .Withheld(why))])?
+        assert bench.notes.len() == 1
+        bench.notes = std.BTreeMap.new()
+        let _ = updated(mut held, mut bench, kit, 0.2f32, [shield(1, .Whole(100_000))])?
+        assert held.items[0].withheld == 0 && held.items[0].lacking.is_empty() && bench.notes.len() == 0
+    }
+}
+
+test "an entry is hit where its own elements lie" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let kit = IntelKit.of(bench.ask(0.0f32).given, [800, 600])?
+        let walk = map.gui.files.Walk.new()
+        let held = IntelHeld.new(bench.ask(0.0f32), kit, 5, mut walk)?
+        let entries = [shield(1, .Whole(300_000)), shield(2, .Whole(400_000))]
+        let _ = updated(mut held, mut bench, kit, 0.0f32, entries)?
+        let canvas = RaidCanvas.new()
+        held.note_hits([100, 50], 7, mut canvas)
+        assert canvas.intel.len() == 2 && canvas.intel[0].layer == 7 && canvas.intel[0].shapes.to == canvas.intel[1].shapes.from
+        for hit in canvas.intel {
+            let rect = canvas.bounds_of(hit)
+            assert rect[0] >= 98.0f32 && rect[1] >= 48.0f32 && rect[2] > 0.0f32
+            assert canvas.is_in_shapes(hit, bench.art, [rect[0] + 4.0f32, rect[1] + 4.0f32]) && !canvas.is_in_shapes(hit, bench.art, [10.0f32, 10.0f32])
+        }
+    }
+}
+
+test "of two hits the nearer icon counts, then the higher layer, then the later" {
+    let own = Topmost { at: 0, rank: 1, layer: 5 }
+    assert above(.None, own) == .Some(own)
+    assert above(.Some(own), Topmost { at: 1, rank: 1, layer: 5 }) is .Some(later) && later.at == 1
+    assert above(.Some(own), Topmost { at: 1, rank: 1, layer: 4 }) == .Some(own) && above(.Some(own), Topmost { at: 1, rank: 0, layer: 9 }) == .Some(own)
+    assert above(.Some(own), Topmost { at: 1, rank: 2, layer: 0 }) is .Some(nearer) && nearer.at == 1
+}
+
+test "a rectangle is cut by its clip" {
+    assert clipped([0.0f32, 0.0f32, 10.0f32, 10.0f32], .None) == [0.0f32, 0.0f32, 10.0f32, 10.0f32]
+    assert clipped([0.0f32, 0.0f32, 10.0f32, 10.0f32], .Some([2, 3, 8, 20])) == [2.0f32, 3.0f32, 6.0f32, 7.0f32]
+    assert clipped([0.0f32, 0.0f32, 1.0f32, 1.0f32], .Some([5, 5, 8, 8]))[2] < 0.0f32
+}

@@ -121,17 +121,17 @@ priv fn template_token(template: engine.memory.Object<engine.parts.FactionTempla
     if std.bytes.load_u64_le(head, 0) != table { return refused("faction template vtable mismatch")? }
     .Some(std.bytes.load_u32_le(head, engine.parts.FactionTemplate.IDENTIFIER_TOKEN.offset))
 }
+priv const FACTION_NAME: engine.memory.TextFaults = engine.memory.TextFaults {
+    length: "faction name length unreadable"
+    capacity: "faction name capacity unreadable"
+    layout: "faction name header invalid"
+    pointer: "faction name pointer unreadable or null"
+}
 /// Where the bytes of a faction's name lie, and how many.
 priv fn faction_name(address: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let text = object<engine.memory.Text>(address)
-    let length = text.expect(engine.memory.Text.LENGTH, "faction name length unreadable")?
-    let capacity = text.expect(engine.memory.Text.CAPACITY, "faction name capacity unreadable")?
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("faction name header invalid")? }
-    let source = address
-    if capacity != engine.memory.Text.INLINE_CAPACITY {
-        source = text.expect(engine.memory.Text.DATA, "faction name pointer unreadable or null")?
-        if source == 0 { return refused("faction name pointer unreadable or null")? }
-    }
+    let place = engine.memory.TextPlace.read(address, FACTION_NAME)?
+    let (source, length) = (place.source, place.length)
+    if !place.is_inline && source == 0 { return refused("faction name pointer unreadable or null")? }
     if length > std.u64.MAX - source { return refused("faction name address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("faction name terminator unreadable or invalid")? }
     (source, length)

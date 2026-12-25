@@ -1,70 +1,10 @@
 {
- "1035.8,566.4": {
-  "lines": [
-   "Defender: 2 divisions (Spain)",
-   "The outcome is currently undecided",
-   "We estimate that the battle will last for another 4395 days."
-  ],
-  "rows": [],
-  "title": "Attacker: 6 divisions (Nationalist Spain)"
- },
- "1080.8,476.4": {
-  "lines": [
-   "Owner:  Nationalist Spain",
-   "Weather:  Very hot (20°C)",
-   "Local time: 24:00",
-   "Victory Point(s): 3",
-   "3",
-   "Click to view State"
-  ],
-  "rows": [],
-  "title": "A Hills province in Burgos"
- },
- "1080.8,611.4": {
-  "lines": [
-   "Capacity: 0/1200 airplanes"
-  ],
-  "rows": [],
-  "title": "Air Base in Madrid, Level 6"
- },
- "1125.8,476.4": {
-  "lines": [
-   "Defender: 1 divisions (Nationalist Spain)",
-   "We are currently winning!",
-   "We estimate that the battle will last for another 417 days."
-  ],
-  "rows": [],
-  "title": "Attacker: 2 divisions (Spain)"
- },
- "1238.3,611.4": {
-  "lines": [
-   "- Mohamed Meziane is deployed here, 1 provinces away from the front line."
-  ],
-  "rows": [],
-  "title": "17 Divisions."
- },
- "1260.8,656.4": {
-  "lines": [
-   "Naval base: 3"
-  ],
-  "rows": [],
-  "title": "Valencia"
- },
- "1260.8,701.4": {
-  "lines": [
-   "Current dominance: 0",
-   "- Base value from ships on Patrol Missions:  0",
-   "Minimum  for zone control: 375",
-   "Countries with dominance",
-   "France has 513.50 dominance",
-   "Italy has 4080.18 dominance"
-  ],
-  "rows": [],
-  "title": "Control ratio: 0.00%"
- },
- "968.3,566.4": {
-  "lines": [],
-  "rows": [],
-  "title": "12 Divisions."
- }
+ "1035.8,566.4": {"lines": ["fe78c8a52567 2", "f34ad1e5010c", "1c1e93520149 4395"], "rows": [], "title": "f6d801187bfe 6"},
+ "1080.8,476.4": {"lines": ["22095ed6c93b", "bed6182b83fc 20", "74fc2ca76c8d 24 00", "4873184b2a66 3", "3", "469c19099ba2"], "rows": [], "title": "27e3b479f4e3"},
+ "1080.8,611.4": {"lines": ["63ad6f860a25 0 1200"], "rows": [], "title": "b44d76e1373a 6"},
+ "1125.8,476.4": {"lines": ["ecd46e3efde6 1", "2e64154cb6ce", "1c1e93520149 417"], "rows": [], "title": "3f02581654db 2"},
+ "1238.3,611.4": {"lines": ["49ff5fb75835 1"], "rows": [], "title": "d2f752b31e0e 17"},
+ "1260.8,656.4": {"lines": ["4bfd4510072d 3"], "rows": [], "title": "a66b6c078db2"},
+ "1260.8,701.4": {"lines": ["a7397f1523bd 0", "974dc809f25d 0", "d3a0d867fe5b 375", "b4d63de7a6ef", "8d1a5c2249e5 513.50", "158860705a78 4080.18"], "rows": [], "title": "e2ed4e5bf0b8 0.00%"},
+ "968.3,566.4": {"lines": [], "rows": [], "title": "d2f752b31e0e 12"}
 }

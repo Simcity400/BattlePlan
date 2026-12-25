@@ -1,0 +1,252 @@
+namespace tray.state
+
+priv const GERMANY: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+priv const FRANCE: str = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+priv const START: i32 = 60_759_371
+
+priv fn loaded(campaign: str, hour: i32) -> recorder.session.LoadedCampaign { recorder.session.LoadedCampaign { at: recorder.session.CampaignLoad { campaign: campaign.clone(), load: 1 }, hour } }
+priv fn progress(status: str, move now: Option<recorder.session.LoadedCampaign>) -> recorder.session.Progress {
+    let value: Option<std.json.Value> = if status.is_empty() { .None } else { (try game.json.read(status)).ok() }
+    let names = std.BTreeMap.new<str, str>()
+    names.insert(GERMANY.clone(), "Germany 1936 (Recording)")
+    recorder.session.Progress { places: publish.session.Places { session: "/r/sessions/1", recordings: "/r" }, status: value, loaded: now, names, recordings: std.BTreeMap.new() }
+}
+priv fn failed(trouble: recorder.session.Trouble, why: str, started: bool) -> recorder.session.Ended {
+    recorder.session.Ended { result: .Err(recorder.session.Failed { trouble, why: why.clone() }), leaving: .None, started, last_load: .None }
+}
+priv fn captured(move waiting: Vec<str>, discarded: bool) -> recorder.session.Captured {
+    recorder.session.Captured { detach_requested: true, process_exited: true, recordings: [], discarded, undiscarded: .None, rerouted: false, not_continued: .None, omitted: [], waiting, unrenamed: [], failure_report: .None }
+}
+priv fn ended(move result: recorder.session.Captured) -> recorder.session.Ended { recorder.session.Ended { result: .Ok(result), leaving: .None, started: true, last_load: .None } }
+/// A course in which Germany is being recorded.
+priv fn recording() -> Course {
+    let course = Course.new()
+    assert course.may_begin()
+    let own = loaded(GERMANY, START)
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.connecting()
+    course.recording(progress("", .None), .None, 1000)
+    assert course.snapshot().phase is .Connecting
+    course.recording(progress(r#"{"hours":3,"spool_bytes":2048}"#, .Some(loaded(GERMANY, START + 2))), .None, 2000)
+    course
+}
+
+test "sizes are written like the Rust app's" {
+    assert size_text(0) == "0 MB" && size_text(1) == "1 MB" && size_text(1 << 20) == "1 MB" && size_text((1 << 20) + 1) == "2 MB"
+    assert size_text(1 << 30) == "1.00 GB" && size_text(1_342_177_280) == "1.25 GB"
+    // Just below ten it stays below ten.
+    assert size_text(10_737_418_239) == "9.99 GB" && size_text(10 << 30) == "10.0 GB" && size_text(200 << 30) == "200 GB"
+}
+test "the hours of a campaign are told by month" {
+    assert span_text(.Some(START), .Some(START + 24)) == .Some("Jan 1936")
+    assert span_text(.Some(START), .Some(START + 24 * 365)) == .Some("Jan 1936 \u{2013} Jan 1937")
+    assert span_text(.None, .Some(START)) == date_text(.Some(START)) && span_text(.None, .None).is_none()
+    assert clock_text(.Some(1)).is_none()
+}
+test "a refusal becomes a reason when it reads as one" {
+    assert Fault.said("Another program is saving it.") == Fault { cause: .Said("Another program is saving it.") }
+    let long = Fault.said("Nothing was saved: C:\\r\\a (os error 5)")
+    assert long.reason() == .Some("Nothing was saved") && long.details.is_some()
+    assert Fault.said("os error 5").reason().is_none()
+}
+test "the number of the system tells why settings weren't saved" {
+    if std.os.target() is .Windows {
+        let of = Fault.of_settings(record.settings.Failed { kind: .System(0), why: "The file is in use. (os error 32)" }, "C:\\s.json")
+        assert of.cause == .InUse && of.details == .Some("C:\\s.json: The file is in use. (os error 32)")
+    }
+    assert Fault.of_settings(record.settings.Failed { kind: .Closed, why: record.settings.CLOSED }, "s").reason() == .Some(record.settings.CLOSED)
+}
+priv fn told(trouble: recorder.session.Trouble, why: str) -> Notice { Notice.of_recording(recorder.session.Failed { trouble, why: why.clone() }) }
+test "the words of a failure choose its notice" {
+    assert told(.Stopped, "spool: There is not enough space on the disk. (os error 112)").title == DISK_FULL
+    assert told(.NotStarted, "Recordings folder D:\\r: gone").fix == .Some(.ChooseFolder)
+    let trying = told(.NotStarted, "collector readiness timed out")
+    assert trying.problem == .Some(.NotConnected) && trying.tone is .Warning && trying.details.is_some()
+}
+
+test "a snapshot survives its way through JSON" {
+    let course = recording()
+    let shown = Snapshot { problem: .Some(dropped_hours(3, 1, "too slow")), flag: .Some(FlagId { number: 18_446_744_073_709_551_615 }), prompt: .Some(Prompt { id: 0, is_quitting: true, is_discarding: false, session_key: 1 }), ..course.snapshot().to_owned() }
+    let back = Snapshot.of_json(shown.to_json())?
+    assert back == shown
+    assert Snapshot.of_json(game.json.object([]))? == Snapshot {}
+}
+test "a flag has the number of its pixels" {
+    let one = Flag.of(2, 1, [1, 2, 3, 4, 5, 6, 7, 8])
+    let other = Flag.of(1, 2, [1, 2, 3, 4, 5, 6, 7, 8])
+    if one is .Some(a) && other is .Some(b) { assert a.id != b.id } else { assert false }
+    assert Flag.of(2, 2, [1, 2, 3, 4]).is_none() && Flag.of(0, 0, []).is_none()
+}
+test "what matters most lights the icon" {
+    let live = Snapshot { phase: .Recording, ..Snapshot {} }
+    assert live.light() == .Recording
+    assert (Snapshot { behind: .Some(4), ..live.clone() }).light() == .RecordingAttention
+    assert (Snapshot { build_warning: .Some("new"), phase: .NoGame, ..live.clone() }).light() == .Attention
+    assert (Snapshot { waiting: 1, problem: .Some(stopped_early("")), ..live.clone() }).light() == .Error
+    // Nobody who has asked for the end is told that it falls behind.
+    assert (Snapshot { behind: .Some(4), is_stopping: true, ..live.clone() }).light() == .Recording
+}
+test "the sign is drawn on whole pixels" {
+    provide { sys.maths.C64 } {
+        let pixels = Light.Recording.pixels(32, false)
+        assert pixels.len() == 32 * 32 * 4
+        // The corner is empty, the middle is red.
+        assert pixels[3] == 0
+        let middle = (16 * 32 + 16) * 4
+        assert pixels[middle] == 0xe5 && pixels[middle + 1] == 0x48 && pixels[middle + 3] == 0xff
+        // A dark dot for a light taskbar, and the amber badge below it.
+        let asked = Light.Attention.pixels(16, true)
+        assert asked[(8 * 16 + 8) * 4] == 0x1b && asked[(12 * 16 + 9) * 4] == 0xf2
+    }
+}
+
+test "a recording that begins gets a key, and another campaign another one" {
+    let course = recording()
+    let now = course.snapshot().to_owned()
+    assert now.is_live() && now.session_key == .Some(1) && now.started_at == .Some(2000) && now.name == .Some("Germany 1936 (Recording)") && now.size_bytes == .Some(2048)
+    course.recording(progress("", .Some(loaded(FRANCE, START))), .Some(FileNow { path: "/r/France.battleplan", bytes: .Some(10), was_there: true }), 3000)
+    let next = course.snapshot().to_owned()
+    assert next.session_key == .Some(2) && next.is_continued && next.revision > now.revision && next.started_at == .Some(2000)
+}
+test "nothing new is no new revision" {
+    let course = Course.new()
+    let idle = Idle { is_game_running: false, is_automatic: true, folders_unread: .Some("why") }
+    course.idle(idle)
+    let revision = course.snapshot().revision
+    course.idle(idle)
+    assert course.snapshot().revision == revision && course.snapshot().folders_unread == .Some("why")
+}
+test "a failed connection is told until the game ends, and then as something that is over" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    assert course.may_begin()
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.ended(failed(.NotStarted, "no answer", false), .None)
+    assert course.snapshot().is_trying && course.snapshot().phase is .NotRecording
+    course.idle(Idle { is_game_running: true, loaded: .Some(own.clone()), is_automatic: true })
+    assert course.snapshot().is_trying && problem_of(course.snapshot().problem) == .Some(.NotConnected)
+    course.game_left()
+    course.idle(Idle { is_game_running: false, is_automatic: true })
+    let shown = course.snapshot().to_owned()
+    assert !shown.is_trying && shown.light() == .Error && problem_of(shown.problem).is_none()
+}
+test "a failure from before is no answer to a new wish" {
+    let course = Course.new()
+    let own = loaded(GERMANY, START)
+    assert course.may_begin()
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.ended(failed(.NotStarted, "no answer", false), .None)
+    assert course.has_begun() == .Some(false) && course.request() && course.has_begun().is_none()
+    // It was heard; the game is looked at, and nothing has come of it yet.
+    assert course.take_request() && course.has_begun().is_none()
+    assert course.may_begin() && course.has_begun().is_none()
+    course.begins(.Some(own.at.clone()), .Some(own.clone()), .None, true)
+    course.recording(progress(r#"{"hours":1}"#, .Some(own.clone())), .None, 1000)
+    assert course.has_begun() == .Some(true)
+}
+test "whoever quits the game in its menu is told nothing" {
+    let course = Course.new()
+    assert course.may_begin()
+    course.begins(.None, .None, .None, true)
+    course.ended(failed(.NotStarted, "game exited before a campaign was loaded", false), .None)
+    assert course.snapshot().problem.is_none() && !course.snapshot().is_trying
+}
+test "a saved recording stays until somebody has seen it" {
+    let course = recording()
+    course.saving()
+    course.ended(ended(captured([], false)), .Some((Saved { path: "/r/Germany 1936.battleplan", first_hour: .Some(START), last_hour: .Some(START + 9), bytes: 77 }, .Some(GERMANY.clone()))))
+    assert course.shown_result() == .Some(("/r", GERMANY.clone()))
+    course.idle(Idle { is_game_running: false, is_automatic: true, result: .Some(FileNow { path: "/r/Reich.battleplan", bytes: .Some(70), was_there: true }) })
+    let shown = course.snapshot().to_owned()
+    assert shown.phase is .Saved && shown.name == .Some("Reich") && shown.saved_bytes == .Some(70) && shown.hour == .Some(START + 9)
+    let control = recorder.session.Control.new()
+    course.panel_opened()
+    assert !course.panel_closed(1, true, control)
+    course.idle(Idle { is_game_running: false, is_automatic: true })
+    assert course.snapshot().phase is .NoGame && course.shown_result().is_none()
+    provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } { control.close() } }
+}
+test "hours that wait are not told as saved" {
+    let course = recording()
+    course.ended(ended(captured([GERMANY.clone()], false)), .Some((Saved { path: "/r/Old.battleplan", bytes: 1 }, .Some(FRANCE.clone()))))
+    assert course.snapshot().phase is .Unsaved && course.snapshot().campaign == .Some(GERMANY.clone())
+}
+test "a question is answered by its yes, its no or its session" {
+    provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = recorder.session.Control.new()
+        let course = recording()
+        assert course.quit() && course.snapshot().light() == .Attention
+        // Another campaign is loaded: whoever wanted to quit is asked about that one.
+        course.recording(progress("", .Some(loaded(FRANCE, START))), .None, 3000)
+        let asked = course.snapshot().prompt
+        assert asked == .Some(Prompt { id: 1, is_quitting: true, is_discarding: false, session_key: 2 })
+        assert (try course.stop(control, false, 1)) is .Err(_)
+        course.cancel(1, control)
+        assert course.snapshot().prompt.is_none() && !course.settle(control)
+        assert course.ask_discard() && (try course.stop(control, true, 2)) is .Ok(true) && (try course.stop(control, true, 2)) is .Ok(false)
+        assert course.snapshot().is_stopping && course.snapshot().phase is .Recording
+        course.ended(ended(captured([], true)), .None)
+        assert course.snapshot().phase is .Discarded && !course.settle(control)
+        control.close()
+    } }
+}
+test "quitting waits for the recording and then leaves" {
+    provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = recorder.session.Control.new()
+        let course = recording()
+        assert course.quit() && !course.settle(control)
+        assert (try course.stop(control, false, 1)) is .Ok(true) && course.settle(control)
+        assert course.snapshot().phase is .Saving && !course.request()
+        control.close()
+    } }
+}
+test "a panel that closes by itself doesn't answer a question it never showed" {
+    provide { std.sys.Host } { provide { publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = recorder.session.Control.new()
+        let course = recording()
+        course.panel_opened()
+        let known = course.snapshot().revision
+        assert course.quit() && !course.panel_dismisses(1, known)
+        assert course.panel_dismisses(1, course.snapshot().revision)
+        assert course.panel_closed(1, false, control) && course.snapshot().prompt.is_some()
+        // Seen and closed by a person: a no.
+        course.panel_opened()
+        course.prompt_seen(2, 0)
+        assert !course.panel_closed(2, true, control) && course.snapshot().prompt.is_none()
+        control.close()
+    } }
+}
+test "a change of settings leaves the rest alone" {
+    let settings = record.settings.RecorderSettings.new()
+    let patch = SettingsPatch { auto_save: .Some(false), campaigns: [CampaignPatch { campaign: GERMANY.clone(), next: .Some(.NewFile) }] }
+    patch.check()?
+    patch.apply(mut settings)
+    patch.apply(mut settings)
+    assert !settings.auto_save && settings.record_every_campaign && settings.records_campaign(GERMANY)
+    assert (try (SettingsPatch { campaigns: [CampaignPatch { campaign: "x" }] }).check()) is .Err(_)
+}
+
+test "a launch that failed stands until one goes well, and covers nothing else" {
+    let course = Course.new()
+    course.launched(.Some(Fault.said("The game runs already.")))
+    course.idle(Idle { is_game_running: false, is_automatic: false })
+    assert course.snapshot().problem is .Some(notice) && notice.title == NOT_LAUNCHED && notice.is_failure() && course.has_begun() == .Some(false)
+    let revision = course.snapshot().revision
+    course.launched(.None)
+    assert course.snapshot().problem.is_none() && course.snapshot().revision > revision
+    course.fails(recorder.session.Failed { trouble: .UserFolder, why: "none" }, false)
+    course.launched(.None)
+    assert course.snapshot().problem is .Some(notice) && notice.title != NOT_LAUNCHED
+}
+test "how much is recorded goes with the recording" {
+    let course = recording()
+    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 })
+    let revision = course.snapshot().revision
+    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 })
+    assert course.snapshot().coverage == .Some("All.") && course.snapshot().missed_hours == .Some(2) && course.snapshot().revision == revision
+    course.ended(ended(captured([], true)), .None)
+    assert course.snapshot().missed_hours == .Some(2)
+    course.seen()
+    course.idle(Idle { is_game_running: false, is_automatic: true })
+    assert course.snapshot().coverage.is_none() && course.snapshot().missed_hours.is_none()
+}

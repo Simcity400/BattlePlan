@@ -251,6 +251,18 @@ impl<T: Keep> Keep for [T; 4] {
     fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
     fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 4]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
 }
+impl<T: Keep> Keep for [T; 6] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [T; 6] fails { std.Malformed } { [Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 6]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for [T; 9] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [T; 9] fails { std.Malformed } { [Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 9]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
 impl Keep for [u32; 8] {
     fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
     fn take(bytes: [u8], mut at: u64) -> [u32; 8] fails { std.Malformed } {

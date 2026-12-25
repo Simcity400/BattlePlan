@@ -47,7 +47,7 @@ test "tries come later each time, up to a longest" {
 
 test "what went wrong is told by its words, and only a try that never began is made again" {
     assert trouble("x withheld: the game build is unrecognised", false) == .UnknownBuild
-    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder
+    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder && trouble(LIBRARY_BUSY, false) == .AnotherRecorder
     assert trouble("recording completion is partial: a", false) == .Unfinished
     assert trouble("timed out; spool retained", true) == .Unfinished && trouble("timed out; spool retained", false) == .NotStarted
     assert trouble("Paradox user folder C:/u: gone", true) == .UserFolder && trouble("gone", true) == .Stopped
@@ -279,6 +279,29 @@ test "orders and news go over a line each, and lines of the log lie between them
     for own in [Order.Rest, .Promote, .Stop, .Decided, .Undecidable("x"), .GameSaved(GameSaved { campaign: "a", hour: 3 })] { assert order_in(order_line(own)) == .Some(own.clone()) }
 }
 
+test "a flag's name leads into the folder of flags and nowhere else" {
+    assert is_plain_key("GER") && is_plain_key("cosmetic/GER_fascism") && is_plain_key("Ö X")
+    for key in ["", "/GER", "GER/", "a//b", "../GER", "a/./b", "a/..", ".", "a\\b", "C:", "C:GER", "a\0"] { assert !is_plain_key(key) }
+}
+
+test "a flag is at most 128 pixels long" {
+    provide { sys.maths.C } {
+        let red: Vec<u8> = []
+        for _ in 0u64..300 * 200 { for own in [255u8, 0, 0, 255] { red.push(own) } }
+        let small = bounded(content.image.Rgba { width: 300, height: 200, pixels: red.clone() })
+        let pixels = std.enc.base64_decode_vec(small.pixels, .Standard)?
+        assert small.width == 128 && small.height == 85 && pixels.len() == 128 * 85 * 4 && pixels[0..4] == [255u8, 0, 0, 255]
+        for (width, height, wide, high) in [(82u32, 52u32, 82u32, 52u32), (256, 3, 128, 2), (5120, 1, 128, 1)] {
+            let own = bounded(content.image.Rgba { width, height, pixels: red[0..(width * height * 4).to_u64()].to_vec() })
+            assert own.width == wide && own.height == high
+        }
+        let whole = bounded(content.image.Rgba { width: 100, height: 1, pixels: red[0..400].to_vec() })
+        assert whole.width == 100 && whole.height == 1
+        let news = News.Flag(.Some(whole.clone()))
+        assert news_in("${news_line(news)[..news_line(news).len() - 1]}") == .Some(news.clone())
+    }
+}
+
 test "the names of map events are split and trimmed" {
     assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
 }
@@ -295,10 +318,36 @@ test "decisions that were lost are told" {
     assert with_lost_decisions("late", [choice("b", false), choice("a", true)]) == "late; not carried out, so choose again once the session is taken up: Discard of campaign a, Save of campaign b"
 }
 
-test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }
-
-test "a flag's name leads to no other folder" {
-    assert is_safe("GER") && is_safe("cosmetic/GER_fascism")
-    for key in ["", "/GER", "GER/", "../GER", "a/./b", "C:GER", "a\\b"] { assert !is_safe(key) }
-    assert shortened(82, 1.0) == 82 && shortened(256, 2.0) == 128 && shortened(1, 40.0) == 1 && shortened(3, 2.0) == 2
+/// What the collector must read for the map modes of the installation at `root`, and whether that had to be found out.
+priv fn demand_of(root: str, version: str) -> (std.json.Value, bool) needs { Helping } fails { publish.Failed } {
+    let game = "$root/game"
+    let order = GatherOrder { program: "$game/hoi4.exe", running: "$game/hoi4.exe", installation: Installation { game_dir: game, user_dir: "$root/player", cache_dir: "$root/cache", why: .None }, recorder_version: version.clone() }
+    let (taken, news) = take_content(order, content.layers.Stop.new())?
+    let is_new = taken.mount.made().len() > 0
+    taken.keep()
+    taken.close()
+    if news.refusal is .Some(why) { fail failed(why) }
+    (news.scripted_maps, is_new)
 }
+test "what map modes ask of the collector is found out once, and anew when a file of theirs comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-demand")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for (path, text) in [("game/hoi4.exe", "no program"), ("game/dlc/none.txt", ""), ("player/settings.txt", "language=\"l_english\"\n"), ("player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")] {
+            std.sys.Fs.make_dir_all("$root/${game.text.parent_path(path) ?? ""}")?
+            std.sys.Fs.write("$root/$path", std.bytes.of_str(text))?
+        }
+        let (first, was_new) = demand_of(root, "1")?
+        let (second, is_new) = demand_of(root, "1")?
+        assert was_new && !is_new && first == second && !is_true(first, "all_controllers")
+        assert demand_of(root, "2")?.1
+        // A map mode whose conditions nobody can read without the tables of the game's program: refused, and not answered from what was kept.
+        std.sys.Fs.make_dir_all("$root/game/common/map_modes")?
+        std.sys.Fs.write("$root/game/common/map_modes/own.txt", std.bytes.of_str("scripted_map_modes = { own = { top = { type = state_controller color = { is_in_tech_sharing_group = yes } } } }"))?
+        let changed = try demand_of(root, "2")
+        assert if changed is .Ok(own) { own.1 && own.0 != first } else { true }
+    }
+}
+
+test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }

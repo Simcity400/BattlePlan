@@ -51,7 +51,8 @@ priv fn feed_world() -> engine.country.Made {
     made.put_32(NEW_WAR + engine.country.Relation.TYPE_ID.offset, game.values.fixed_tokens.FixedToken.WarRelation.id())
     made.put_32(NEW_WAR + engine.country.Relation.FIRST_COUNTRY.offset, 1)
     made.put_32(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset, 2)
-    for (at, value) in [(0x1d8u64, 0xd8_1bffu64), (0x448, 0xd8_167d), (0x438, CHOSEN), (0x4a8, 0xd9_8a1e)] { made.put_64(STACK + at, value) }
+    // In the native Linux game both returns lie at one place, where the first one is looked for: it is written last.
+    for (at, value) in [(WAR_FRAME_RETURNS_AT[1], 0xd8_167du64), (WAR_FRAME_RETURNS_AT[0], 0xd8_1bff), (WAR_FRAME_STATUS_AT, CHOSEN), (WAR_FRAME_CALLER_AT, 0xd9_8a1e)] { made.put_64(STACK + at, value) }
     made.put_table(EVENT_SCOPE, EventScope.VTABLE_RVA)
     made.put_table(EVENT_FROM, EventScope.VTABLE_RVA)
     made.put_64(EVENT_SCOPE + EventScope.FROM.offset, EVENT_FROM)
@@ -71,7 +72,7 @@ priv fn after_war(made: engine.country.Made, pending: WarPending) -> Result<Even
 
 test "a war is told with who began it, how it came and the hour in which it was declared" {
     for (caller, source) in [(0xd9_8a1eu64, EventFeedSitesSource.Declaration), (0xd9_ed0a, .Join), (0x116_8728, .CivilWarWarTransfer)] {
-        let made = feed_world().with_64(STACK + 0x4a8, caller)
+        let made = feed_world().with_64(STACK + WAR_FRAME_CALLER_AT, caller)
         let .Ok(pending) = before_war(made, CALL) else { assert false; return }
         tie(mut made)
         made.put_32(FEED_GAME + engine.world.GameState.CURRENT_HOUR.offset, 60_828_520)
@@ -85,8 +86,8 @@ test "a war is told with who began it, how it came and the hour in which it was 
 
 test "a call that doesn't look like the game's own is no war" {
     let made = feed_world()
-    for at in [0x1d8u64, 0x448, 0x438] { assert no_war(made.with_64(STACK + at, 0)) == "event feed war creator frame mismatch" }
-    assert no_war(made.with_64(STACK + 0x4a8, 0x1234)) == "event feed war producer is unclassified"
+    for at in [WAR_FRAME_RETURNS_AT[0], WAR_FRAME_RETURNS_AT[1], WAR_FRAME_STATUS_AT] { assert no_war(made.with_64(STACK + at, 0)) == "event feed war creator frame mismatch" }
+    assert no_war(made.with_64(STACK + WAR_FRAME_CALLER_AT, 0x1234)) == "event feed war producer is unclassified"
     assert before_war(made, WarFrame { rsp_before_call: STACK - 8, ..CALL }).is_err()
 }
 
@@ -158,7 +159,7 @@ test "a war that is called off, not tied on both sides or half unreadable is not
     assert engine.country.why(after_war(tied.without(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset + 3, 1), pending)) == "event feed operand unreadable"
 }
 
-priv const ANNEX_CALL: AnnexFrame = AnnexFrame { rbp: EVENT_SCOPE - 0xa0, r8: EVENT_SCOPE, r9: 0 }
+priv const ANNEX_CALL: AnnexFrame = AnnexFrame { rbp: EVENT_SCOPE + ANNEX_SCOPE_BELOW - ANNEX_SCOPE_ABOVE, r8: EVENT_SCOPE, r9: 0 }
 priv fn annexed(made: engine.country.Made, frame: AnnexFrame) -> Result<EventFeedSitesOperands, engine.memory.Refused> {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } { return try EventFeedSites.annex_before(frame) }
 }

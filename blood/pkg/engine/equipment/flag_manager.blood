@@ -25,9 +25,10 @@ const ScriptFlag.DATE_SECONDARY: engine.memory.Field<ScriptFlag, u64> = engine.m
 const ScriptFlag.VALUE: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x28 }
 const ScriptFlag.REMAINING_DAYS: engine.memory.Field<ScriptFlag, i16> = engine.memory.Field { offset: 0x2a }
 const ScriptFlag.FIELDS: engine.memory.Shape<ScriptFlag> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 12 }
-    engine.memory.Part { from: 0x10, length: 12 }
-    engine.memory.Part { from: 0x20, length: 12 }
+    engine.memory.Part { from: 0, length: 8 }
+    ScriptFlag.TOKEN_ID.part()
+    ScriptFlag.DATE.through(ScriptFlag.SET_HOUR.part())
+    ScriptFlag.DATE_SECONDARY.through(ScriptFlag.REMAINING_DAYS.part())
 ])
 /// So many rows are copied at once. The count comes from the game: nothing is kept ready for more than there is.
 priv const FLAG_PAGE: u64 = 64

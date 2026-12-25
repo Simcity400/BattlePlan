@@ -1,7 +1,41 @@
 upstream = "v0.0.19"
 commit = "2d107f137191b2c89b36998034017627a48fbf34"
-patches = []
+patches = [
+    "0001-fix-own-refuse-a-call-whose-later-argument-edits-wha.patch",
+    "0002-feat-pkg-allow-fexceptions-and-fasync-exceptions-in-.patch",
+    "0003-feat-std.ffi-atomics-with-a-chosen-ordering-on-a-raw.patch",
+    "0004-feat-llvm-a-library-may-keep-a-trap-from-ending-its-.patch",
+    "0005-fix-check-raise-non-Cancelled-failures-before-Cancel.patch",
+    "0006-fix-check-bind-only-the-named-service-in-provide-S-L.patch",
+    "0007-fix-own-refuse-linear-operands-abandoned-by-an-early.patch",
+    "0008-fix-check-reject-in-place-mutation-of-detached-copy-.patch",
+    "0009-fix-own-refuse-a-write-to-a-let-that-holds-a-hidden-.patch",
+    "0010-fix-syntax-x-op-e-reads-x-after-e-when-e-may-change-.patch",
+    "0011-fix-check-a-bare-shifted-number-no-longer-takes-the-.patch",
+    "0012-fix-syntax-refuse-a-line-leading-tight-b-after-a-bar.patch",
+    "0013-fix-check-refuse-a-statement-that-drops-a-Result.patch",
+    "0014-fix-std-ReadMap.read_le-stops-past-the-end-of-the-ma.patch",
+    "0015-fix-check-refuse-a-bare-f32-literal-that-would-be-ro.patch",
+    "0016-fix-bench-name-the-benchmarks-that-blood-bench-leave.patch",
+    "0017-fix-own-a-call-reads-its-arguments-through-the-view-.patch",
+    "0018-fix-own-refuse-a-change-after-a-block-literal-of-wha.patch",
+    "0019-fix-own-follow-a-hidden-copy-through-names-arms-and-.patch",
+    "0020-fix-own-refuse-a-part-of-a-hidden-copy-that-goes-int.patch",
+    "0021-fix-emit-hash-shard-ref-slots-in-order-to-prevent-st.patch",
+    "0022-fix-check-reject-non-place-control-flow-and-str-slic.patch",
+    "0023-fix-syntax-keep-newline-blocks-separate-after-is-and.patch",
+    "0024-fix-resolve-codec-eval-preserve-written-provide-orde.patch",
+    "0025-fix-own-follow-a-hidden-copy-into-a-parameter-a-valu.patch",
+    "0026-perf-query-reuse-verified-facts-across-root-selectio.patch",
+    "0027-fix-drive-query-preserve-std-proofs-after-staged-onl.patch",
+    "0028-perf-drive-reuse-mounted-std-proofs-for-directory-ch.patch",
+    "0029-fix-query-re-seed-std-proofs-across-scoped-selection.patch",
+    "0030-fix-drive-seed-staged-head-and-catalog-on-cold-scope.patch",
+    "0031-fix-query-preserve-StdPrefix-across-prefixed-fact-re.patch",
+    "0032-perf-check-reuse-workspace-proofs-after-a-single-fil.patch",
+    "0033-perf-query-a-branch-with-other-packages-and-other-me.patch",
+]
 
 [win32]
-toolchain = "f523a025b98652f7ae9daffee133a5fa811527dffa5b93769aacb76c3daa4924"
-compiler = "bf4e553cf9e8b4a84e1b8069803d96d5db1f37bbb1cdd64c908d8863cc5bb55b"
+toolchain = "8974670259ea95cb6551929bbb0e9956a15244a476e6648837f60f5c53cca5ef"
+compiler = "fe78bf579207b92e5af3b96fdd7e3ca3fbb17df2b1e48206943069237449c564"

@@ -138,6 +138,25 @@ test "nothing is read ahead when the index can't be used or the reading is to st
     }
 }
 
+test "an event that was not read because the reading was to stop is read when it is asked for again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.path(), [("events/a.txt", MADE)])?
+        defer content.script.close_sample(move mount)
+        let names = content.script.sample_names()
+        let events = LazyEvents.new()
+        defer events_closed(move events)
+        // The index is there, and the stop comes before the event is read.
+        assert !events.is_hidden(mount.layers(), names, std.bytes.of_str("made.1"))?
+        let stop = content.layers.Stop.new()
+        stop.request()
+        assert read_text(try events.get(mount.layers().stopped_by(stop), names, std.bytes.of_str("made.1"))) == "!event read cancelled"
+        assert events.kept.with({ mut kept => kept.events.len() }) == 0
+        assert read_text(try events.get(mount.layers(), names, std.bytes.of_str("made.1"))).starts_with("events/a.txt:1 made.1 ")
+    }
+}
+
 test "aces are met by the events that their hooks fire" {
     let aces = content.events.on_actions.AceEvents.default()
     aces.read(content.script.sample_words(), "made.txt", "on_actions = { on_ace_killed = { random_events = { 10 = Made.01 5 = 0 } effect = { GER = { give_points = 1 } } } on_startup = { random_events = { 1 = made.2 } } }", content.script.sample_names())

@@ -9,6 +9,16 @@ fn Taken.close(move taken: Taken) {
     let _ = mount.close()
 }
 
+/// The installation that was asked for and is not there, and why.
+struct Missing { order: Option<GatherOrder>, why: str }
+/// Says how the facts of a session stand that is written without the installation. The helper before may have packed them.
+fn Missing.facts(missing: Missing, session: str, identity: record.identity.Identity) -> Result<str, str> needs { std.sys.Fs } {
+    if is_packed(path_in(session, record.session.FACTS_FILE), identity) { .Ok(KEPT) } else { .Err(missing.why.clone()) }
+}
+
+/// Writes what had to be found out in the installation, for the next recording. It looks at the files once more, so only after the recorder has its answer.
+fn Taken.keep(taken: Taken) needs { Helping } { for fault in taken.mount.keep_made() { std.sys.Stdio.eprintln("Content cache was not saved: $fault") } }
+
 /// `english` for `l_english`.
 fn plain_language(language: str) -> str { if language.starts_with("l_") { "${language[2..]}" } else { language.clone() } }
 
@@ -16,6 +26,8 @@ fn plain_language(language: str) -> str { if language.starts_with("l_") { "${lan
 fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, GatheredNews) needs { Helping } fails { publish.Failed } {
     let began = std.sys.Clock.now()
     let installed = exe.tables.Tables.from_executable(order.program) catch { refused => fail failed("Cannot prepare game tables: ${words_for(order.program, refused)}") }
+    // Steam can replace the native game's files while it runs. Then neither the program nor the content there is what the game has read.
+    if order.running != order.program && !are_same_file(order.program, order.running) { fail failed("the game was updated while it runs; quit it and launch it again") }
     let lines: Vec<str> = []
     for warning in installed.tables.warnings() { lines.push("Warning: $warning") }
     let build = installed.tables.identity
@@ -29,6 +41,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
         .Ok(made) => {
             let (mount, found) = move made
             mount.words = content.script.Vocabulary.of(installed.tables)
+            if order.installation.cache_dir != "" { mount.keep_in(path_in(order.installation.cache_dir, "recorder"), order.recorder_version) }
             let taken = Taken { mount: move mount, found: move found, program: installed.tables.encode() }
             let news = try taken.news(version, build, order.recorder_version, move lines, std.sys.Clock.now().saturating_sub(began))
             match move news {
@@ -56,7 +69,7 @@ priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, record
     }
     let demand = Demand.everything()
     let refusal: Option<str> = .None
-    match (try read_demand(taken.mount.layers(), plain_language(taken.found.language))) {
+    match (try read_demand(taken.mount.layers().for_load(), plain_language(taken.found.language))) {
         .Ok(read) => demand = move read
         .Err(failure) => {
             if taken.found.withheld.is_empty() {
@@ -113,6 +126,7 @@ priv fn Taken.mount_layers(taken: Taken) -> std.json.Value {
 // The game facts of the session.
 
 /// Why the sub-unit needs aren't in the pack.
+priv const KEPT: str = "kept as the session packed them"
 priv const AWAITING_VERDICT: str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived"
 
 /// Packs the facts for the session's recordings, unless an earlier helper or recorder has done it. Says how, for the log.
@@ -121,7 +135,7 @@ priv const AWAITING_VERDICT: str = "the sub-unit needs are read when the recordi
 /// the verdict changes none of its bytes, so ours is there before the first hour, and no hour waits for it.
 fn Taken.pack_facts(taken: Taken, session: str, identity: record.identity.Identity) -> str needs { Helping } fails { publish.Failed } {
     let path = path_in(session, record.session.FACTS_FILE)
-    if is_packed(path, identity) { return "kept as the session packed them" }
+    if is_packed(path, identity) { return KEPT }
     let withheld = taken.changed_layers(identity)?
     let pack = content.layers.write_pack(taken.mount, derived.kit.identity_for_layers(identity), identity.language, withheld, .Ok(taken.program.clone()), AWAITING_VERDICT) catch { failure => fail failed_at(path, failure.why) }
     let whole = record.session.encode_facts(identity, pack) catch { invalid => fail failed(invalid.why) }

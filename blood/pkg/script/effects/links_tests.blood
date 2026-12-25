@@ -1,0 +1,132 @@
+/// Marks around names, and the small rules by which descriptions are put together.
+namespace script.effects
+
+test "a marked name is found again, with its kind and the number of its template" {
+    let text = "${mark(.Equipment, "infantry_equipment", "Infantry Equipment")}: +5%${mark_at(.SubUnit, "infantry", .Some(3), "Infantry")}"
+    let found = spans(text)?
+    assert found.len() == 7
+    assert found[0] == Span.Open(Link { kind: .Equipment, token: "infantry_equipment", index: .None })
+    assert found[1] == Span.Piece(.Text("Infantry Equipment")) && found[2] == Span.Close && found[3] == Span.Piece(.Text(": +5%"))
+    assert found[4] == Span.Open(Link { kind: .SubUnit, token: "infantry", index: .Some(3) }) && found[6] == Span.Close
+    assert unmark(text) == "Infantry Equipment: +5%Infantry" && unmark("plain") == "plain" && unmark("cut \u{1}ename") == "cut "
+    assert spans("")?.is_empty()
+}
+test "broken marks are refused, each in its own words" {
+    for (text, why) in [
+        ("a\u{3}", "an entity link closes without opening"), ("\u{1}ea\u{2}x", "an entity link is not closed"), ("\u{1}ea", "an entity link names no token")
+        ("\u{1}ea\u{2}x\u{1}eb\u{2}y\u{3}\u{3}", "an entity link opens inside another"), ("\u{1}\u{2}x\u{3}", "an entity link names no kind")
+        ("\u{1}za\u{2}x\u{3}", "an entity link names the unknown kind 'z'"), ("\u{1}ea\u{4}0\u{2}x\u{3}", "an entity link names the template \"0\""), ("\u{1}ea\u{4}x\u{2}x\u{3}", "an entity link names the template \"x\"")
+    ] {
+        let read = try spans(text)
+        assert read is .Err(refusal) && refusal.why == why
+    }
+}
+test "lines: blanks before each that says something, none behind the last" {
+    assert indented("a\n\nb", 2) == "  a\n\n  b" && indented("a\n", 1) == " a\n" && indented("a", 0) == "a" && indented("", 3) == ""
+    assert trim_description(" \n\ta b\r\n") == "a b" && trim_description("\n") == "" && trim_description("\u{a0}a") == "\u{a0}a"
+    let text = "a"
+    append_description(mut text, "b\n")
+    append_description(mut text, "\n")
+    append_description(mut text, "")
+    // A single byte says nothing, as in the app.
+    append_description(mut text, "x")
+    append_description(mut text, "cd")
+    assert text == "a\nb\ncd"
+    newline(mut text)
+    newline(mut text)
+    assert text == "a\nb\ncd\n"
+    let nothing = ""
+    newline(mut nothing)
+    end_with(mut nothing, 2)
+    assert nothing == ""
+    let ended = "a"
+    end_with(mut ended, 2)
+    assert ended == "a\n\n"
+    end_with(mut ended, 1)
+    assert ended == "a\n\n"
+}
+test "refusals are counted, and a section without words is none" {
+    let counts = counted(["b", "a", "b"])
+    assert counts.entries_cloned() == [("a", 1u64), ("b", 2)]
+    let sections: Vec<OutputSection> = []
+    push_section(mut sections, .None, "\n\n")
+    push_section(mut sections, .Some("Head"), "one\ntwo\n\n")
+    assert sections == [OutputSection { heading: .Some("Head"), text: "one\ntwo" }]
+}
+
+test "numbers and days as the game writes them" {
+    assert production_percent(10_000, false) == "\u{11}G+10.00%\u{11}!" && production_percent(10_000, true) == "\u{11}R+10.00%\u{11}!"
+    assert production_percent(-10_000, false) == "\u{11}R-10.00%\u{11}!" && production_percent(-10_000, true) == "\u{11}G-10.00%\u{11}!"
+    assert production_percent(0, false) == "\u{11}G+0.00%\u{11}!" && production_percent(0, true) == "\u{11}G-0.00%\u{11}!"
+    assert signed_percent(0, true) == "\u{11}Y+0.0%\u{11}!" && signed_percent(5_000, true).starts_with("\u{11}G") && signed_percent(5_000, false).starts_with("\u{11}R")
+    for (hours, year, month, day) in [(0i32, 1936i32, "January", 1i32), (31 * 24, 1936, "February", 1), (58 * 24 + 23, 1936, "February", 28), (59 * 24, 1936, "March", 1), (364 * 24, 1936, "December", 31), (365 * 24, 1937, "January", 1)] {
+        let date = date_parts(script.triggers.NOW + hours)
+        assert date.year == year && date.month == month && date.day == day
+    }
+    // Whole numbers go down, never towards zero.
+    assert whole_time(250_000) == 2 && whole_time(300_000) == 3 && whole_time(-50_000) == -1 && whole_time(-200_000) == -2
+    assert is_whole_number("12") && is_whole_number("-3") && is_whole_number("+3") && is_whole_number("") && !is_whole_number("1.5") && !is_whole_number("3-")
+}
+
+test "the last field of a name counts, and one that can't be read not at all" {
+    let items = script.triggers.sample_items("a = 1 A = 3.5 a = word b = 4 c = { d = yes } e = no")
+    assert fixed_field(items, "a", 7) == 350_000 && fixed_field(items, "z", 7) == 7 && whole_field(items, "b", 1) == 4 && whole_field(items, "z", 1) == 1
+    assert scalar_field(items, "a") == .Some(b"word") && scalar_field(items, "c") is .None && text_field(items, "b") == .Some(std.bytes.of_str("4"))
+    assert says_yes(children(items[4]) ?? [], "d") && !says_yes(items, "e") && !says_yes(items, "z")
+    let kept = without(items, ["a", "c"])
+    assert kept.len() == 2 && key_of(kept[0]) == "b" && key_of(kept[1]) == "e"
+    assert scalar_or(items[4], "d") == .Some(b"yes") && scalar_or(items[3], "d") == .Some(b"4")
+    assert (try scalar_operand(items[4])) is .Err(refusal) && refusal.why == "c requires a scalar operand"
+}
+
+test "countries by their score: each once with its last score, the highest first, however large the table grows" {
+    let scores = ScoreMap.new()
+    assert scores.sorted().is_empty()
+    for country in 1u32..301 { scores.insert(country, (country % 7).to_i64()) }
+    for country in 1u32..11 { scores.insert(country, 100 + country.to_i64()) }
+    let sorted = scores.sorted()
+    assert sorted.len() == 300 && sorted[0] == (10, 110i64) && sorted[9] == (1, 101i64)
+    let seen: Set<u32> = Set.new()
+    for at in 0..sorted.len() {
+        assert seen.insert(sorted[at].0)
+        assert at == 0 || sorted[at - 1].1 >= sorted[at].1
+        assert sorted[at].0 <= 10 || sorted[at].1 == (sorted[at].0 % 7).to_i64()
+    }
+}
+
+test "an option of a prototype's reward that only shows a text changes nothing" {
+    let output = content.military.special_projects.output.Output.default()
+    assert changes_nothing(output)
+    output.country_effects = script.triggers.sample_items("custom_effect_tooltip = a if = { limit = { always = yes } effect_tooltip = { add_stability = 1 } } else = { custom_effect_tooltip = b }")
+    assert changes_nothing(output)
+    output.scientist_effects = script.triggers.sample_items("limit = { always = yes }")
+    assert !changes_nothing(output)
+    output.scientist_effects = script.triggers.sample_items("if = { limit = { always = yes } add_stability = 1 }")
+    assert !changes_nothing(output)
+    output.scientist_effects = []
+    output.enable_subunits = script.triggers.sample_items("infantry = yes")
+    assert !changes_nothing(output)
+}
+
+test "classes of effects: amounts, and whom a block goes through" {
+    assert amount_text(exe.effects.INDUSTRIAL_GAIN) == .Some(("EFFECT_ADD_CIC", Amount.Truncated)) && amount_text(exe.effects.ARMY_EXPERIENCE) == .Some(("EFFECT_ADD_ARMY_EXPERIENCE", Amount.Fixed)) && amount_text(CONTEXT) is .None
+    assert Going.of(exe.effects.LIST_OWNED_STATE) == .Some(Going { roster: .CountryStates { owned: true, controlled: false }, random: false })
+    assert Going.of(exe.effects.PICK_STATE) == .Some(Going { roster: .States, random: true }) && Going.of(SCRIPTED) is .None
+}
+
+test "every source has words of its own, and what nobody read is not there" {
+    let own = Content.nothing()
+    let seen: Set<str> = Set.new()
+    for source in ALL_SOURCES {
+        assert seen.insert(source.words())
+        assert own.has(source) == (source == .Characters)
+    }
+    assert (try own.technologies()) is .Err(refusal) && refusal.why == "doctrines content unavailable: it was not read yet"
+    assert (try own.dynamic_modifiers()) is .Err(other) && other.why == "dynamic modifiers content unavailable: it was not read yet"
+}
+test "rows of an hour hold only for tables that were read" {
+    let own = Operands.made_up(script.triggers.NOW, [.Decisions])
+    assert own.hour() == .Some(script.triggers.NOW) && own.has(.Decisions) && !own.has(.AirWings)
+    // Tables of the triggers' world are never here.
+    assert !own.has(.States) && own.state(.States) is .None && Operands.nothing().hour() is .None
+}

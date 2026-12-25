@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 17:10:19 +1100
+Subject: [PATCH 18/33] fix(own): refuse a change after a block literal of what
+ the literal reads
+
+`run2({ => n }, raise(mut n))` with an `@inline` `run2` ran the literal after `raise`, so it saw the
+change; the same call to a function that is not inlined is `live_view`. Expansion takes the literal
+apart, so no loan was left to say so. It now records, for each literal of a spliced call, the first
+later argument's change of a local the literal names (`SplicedCallSite.edited`), and the ownership
+check refuses it with the same `live_view`.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/cfg/cfg.blood               |  9 +++
+ compiler/cfg/expand_cfg.blood        |  8 +++
+ compiler/cfg/expand_cfg/copy.blood   |  2 +
+ compiler/cfg/expand_cfg/gate.blood   | 88 ++++++++++++++++++++++++++++
+ compiler/cfg/expand_cfg/splice.blood | 25 ++++++++
+ compiler/drive/guide_data.blood      |  2 +-
+ compiler/own/check.blood             |  3 +
+ compiler/own/check/calls.blood       |  5 ++
+ compiler/own/check/closures.blood    |  1 +
+ compiler/own/diag.blood              |  8 ++-
+ compiler/own/live_tests.blood        | 53 +++++++++++++++++
+ docs/features/ownership-spec.md      |  3 +-
+ docs/guide/ownership.md              |  2 +-
+ 13 files changed, 203 insertions(+), 6 deletions(-)
+
+diff --git a/compiler/cfg/cfg.blood b/compiler/cfg/cfg.blood
+index 636b8324..1d14d486 100644
+--- a/compiler/cfg/cfg.blood
++++ b/compiler/cfg/cfg.blood
+@@ -210,6 +210,13 @@ pub struct SplicedCapture {
+     row: u32
+ }
+ 
++/// A later argument's own code changing what a block literal of the same call captured, as in
++/// `run2({ => n }, raise(mut n))`: the literal runs with the call, so it would see the change.
++/// `capture` is its row in `SplicedCallSite.captures` (none for a `fn` value the literal only
++/// calls), `made` and `at` the expressions of the literal and of the change.
++@derive(Eq, Copy)
++pub struct SplicedEdit { capture: Option<u32>, made: Option<u32>, at: Option<u32> }
++
+ /// A call whose callee was `@inline`-spliced into this graph, recorded at expansion: the call frame
+ /// that would have held its arguments apart is gone, so `blood.own` judges their exclusivity at it
+ /// (`AliasedCallArguments`), and a block literal's captures beside them (`CallAliases`), as it does
+@@ -227,6 +234,7 @@ pub struct SplicedCallSite {
+     /// The evidence the removed call passed, its receiver's impl row first: the row stays in the
+     /// table, and the caller still demands the summary the worker check reads through it.
+     evidence: Vec<blood.EvidenceId> = []
++    edited: Option<SplicedEdit> = Option.None
+ }
+ 
+ /// A value a block receives on entry: `temp`, defined there by the matching arg of every edge
+@@ -534,6 +542,7 @@ impl bind.Pack for blood.intrinsics.IntrinsicId {
+ @derive impl bind.Pack for BlockCall;
+ @derive impl bind.Pack for SplicedArg;
+ @derive impl bind.Pack for SplicedCapture;
++@derive impl bind.Pack for SplicedEdit;
+ @derive impl bind.Pack for SplicedCallSite;
+ @derive impl bind.Pack for BlockParam;
+ @derive impl bind.Pack for EdgeArgs;
+diff --git a/compiler/cfg/expand_cfg.blood b/compiler/cfg/expand_cfg.blood
+index 68482713..f83260d9 100644
+--- a/compiler/cfg/expand_cfg.blood
++++ b/compiler/cfg/expand_cfg.blood
+@@ -58,8 +58,15 @@ pub struct XG {
+     dead: Set<OpId> = Set.new<OpId>()
+     stubs: Map<BlockId, PlaceId> = Map.new<BlockId, PlaceId>()
+     closure_of: Map<TempId, (OpId, blood.ClosureId)> = Map.new<TempId, (OpId, blood.ClosureId)>()
++    literals: Vec<XLiteral> = []
+ }
+ 
++/// A block literal a splice took, whose arguments after it are judged once the graph is whole
++/// (`x_judge_literals`): the op that made it, row `call` of `spliced_calls`, the block and the
++/// number of its ops that ran before the call, and each local its body names, with its row in
++/// `SplicedCallSite.captures`.
++priv struct XLiteral { priv made: OpId, priv call: u64, priv block: u64, priv ops: u64, priv named: Vec<(blood.LocalId, Option<u32>)> }
++
+ /// How a copy renames a source graph into the shared tables: identity for a block literal's
+ /// body, which already uses them; a callee's locals, types, slots (None: a row its body never
+ /// resolved), evidence and closure table otherwise. A callee's origins become its call site's.
+@@ -435,6 +442,7 @@ priv fn x_expand_graph(mut x: XOut, mut d: XG, own_def: blood.Hash) fails { Expa
+         }
+         bi += 1
+     }
++    x_judge_literals(x, mut d)
+ }
+ 
+ /// A block literal's body as a spliced call's capture rows read it: an exit out of the block
+diff --git a/compiler/cfg/expand_cfg/copy.blood b/compiler/cfg/expand_cfg/copy.blood
+index 7ce4171c..5d62108f 100644
+--- a/compiler/cfg/expand_cfg/copy.blood
++++ b/compiler/cfg/expand_cfg/copy.blood
+@@ -410,6 +410,8 @@ priv fn x_copy(mut x: XOut, mut d: XG, src: Cfg, m: XMap, keep: Vec<bool>, outer
+                 entry: x_obl(c, sc.entry), span: m.span ?? sc.span,
+                 callee: x_callee(m, sc.callee, blood.Site.Whole)?, args, captures,
+                 forwarded_caps: sc.forwarded_caps, evidence,
++                // A callee was judged where it was written.
++                edited: if m.origin is XMapOrigin.BlockLiteral { sc.edited } else { Option.None },
+             })
+         }
+         // Only a callee crosses table boundaries. A copied block already
+diff --git a/compiler/cfg/expand_cfg/gate.blood b/compiler/cfg/expand_cfg/gate.blood
+index 64eea913..3d4f996c 100644
+--- a/compiler/cfg/expand_cfg/gate.blood
++++ b/compiler/cfg/expand_cfg/gate.blood
+@@ -327,6 +327,94 @@ priv fn x_inline_changes_outer(x: XOut, cl: CfgClosure) -> bool {
+     false
+ }
+ 
++/// Whether op `id` changes outer local `target`: a fill under it, a `mut` use of it, an intrinsic
++/// writing its elements, or a call that can run a closure changing it.
++priv fn x_op_edits(x: XOut, d: XG, id: OpId, target: blood.LocalId) -> bool {
++    let root = Root.Local { local: target }
++    match d.g.ops.rows[blood.Ordinal.index(id)] {
++        Op.Fill { dst } => d.g.places.rows[blood.Ordinal.index(dst)].root == root
++        Op.Read { site } | Op.Bind { site } | Op.SpliceMut { site } => x_lends_mut(d, site, root)
++        Op.Intrinsic { row, args } => {
++            let spec = blood.intrinsics.row_at(row)
++            for i in 0..args.len() {
++                if args[i] is Arg.Site { site } && x_lends_mut(d, site, root) { break true }
++                if !blood.intrinsics.writes_elements_at(spec, i) { continue }
++                let site: Option<UseId> = match args[i] { Arg.Site { site } => Option.Some { value: site }, Arg.Temp { temp } => x_open_read(d, temp) }
++                if site is Option.Some { value } && x_open_place(d, value).root == root { break true }
++            } else { false }
++        }
++        Op.Call { callee, args } => {
++            for arg in args { if arg is Arg.Site { site } && x_lends_mut(d, site, root) { return true } }
++            let runs = callee is blood.Callee.Local || args.any(|a| {
++                let ty = match a { Arg.Temp { temp } => d.g.temp_ty(temp), Arg.Site { site } => x_open_place(d, site).ty }
++                x.types.nodes[blood.Ordinal.index(ty)] is blood.TyNode.Closure
++            })
++            runs && x_closure_edits(x, d, target)
++        }
++        Op.Make | Op.Pure | Op.Closure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd => false
++    }
++}
++
++/// The place an open graph's `site` names.
++priv fn x_open_place(d: XG, site: UseId) -> view Place { d.g.places.rows[blood.Ordinal.index(d.uses[blood.Ordinal.index(site)].place)] }
++
++priv fn x_lends_mut(d: XG, site: UseId, root: Root) -> bool { d.uses[blood.Ordinal.index(site)].how is Use.Mut && x_open_place(d, site).root == root }
++
++/// The site `temp` was read from in the open graph.
++priv fn x_open_read(d: XG, temp: TempId) -> Option<UseId> {
++    for op in d.g.ops.rows { if op is Op.Read { dst, site } && dst == temp { return Option.Some { value: site } } }
++    Option.None
++}
++
++/// Whether a closure value some live op of `d` makes changes outer local `target`.
++priv fn x_closure_edits(x: XOut, d: XG, target: blood.LocalId) -> bool {
++    for oi: u64 in 0..d.g.ops.rows.len() {
++        let Op.Closure { closure } = d.g.ops.rows[oi] else { continue }
++        let ci = blood.Ordinal.index(closure)
++        if d.dead.contains(blood.Ordinal.of(oi)) || ci >= x.closures.rows.len() || !x.closures.rows[ci].captures.contains(target) { continue }
++        if x_closure_captures_mut(x.closures.rows[ci], target) || x_body_mutates(x, x.closures.rows[ci].body, target, XMutQuery.CaptureNeedsMut, 0) { return true }
++    }
++    false
++}
++
++/// Judges each block literal a splice of `d` took: an argument after it may not change what it
++/// captured, since its body reads that when the call runs it (`run2({ => n }, raise(mut n))`). A
++/// call that keeps the literal as a closure value meets the same change as a write under a live
++/// view. The change is recorded on the call (`SplicedCallSite.edited`) for `blood.own` to refuse.
++priv fn x_judge_literals(x: XOut, mut d: XG) {
++    let preds: Vec<Vec<u64>> = []
++    for li in 0..d.literals.len() {
++        let call = d.literals[li].call
++        if d.g.spliced_calls[call].edited is Option.Some { continue }
++        d.g.spliced_calls[call].edited = x_later_edit(x, d, d.literals[li], mut preds)
++    }
++}
++
++/// The first change found of a local `lit` names, walking back from its call to where it was made.
++priv fn x_later_edit(x: XOut, d: XG, lit: XLiteral, mut preds: Vec<Vec<u64>>) -> Option<SplicedEdit> {
++    let seen = Vec.filled(d.blocks.len(), false)
++    let work: Vec<(u64, u64)> = [(lit.block, lit.ops)]
++    while work.len() != 0 {
++        let (bi, end) = work.pop() ?? break
++        let made = false
++        for back in 0..end {
++            let id = d.blocks[bi].ops[end - 1 - back]
++            if id == lit.made { made = true; break }
++            if d.dead.contains(id) { continue }
++            for (local, capture) in lit.named {
++                if x_op_edits(x, d, id, local) { return Option.Some { value: SplicedEdit { capture, made: d.g.op_span(lit.made), at: d.g.op_span(id) } } }
++            }
++        }
++        if made { continue }
++        if preds.len() == 0 {
++            preds = Vec.filled(d.blocks.len(), Vec.new<u64>())
++            for from: u64 in 0..d.blocks.len() { for to in term_targets(d.blocks[from].term) { preds[blood.Ordinal.index(to)].push(from) } }
++        }
++        for from in preds[bi] { if !seen[from] { seen[from] = true; work.push((from, d.blocks[from].ops.len())) } }
++    }
++    Option.None
++}
++
+ /// Whether `op` in `body` mints from or calls into `std.mem.Arena` without naming an open block.
+ priv fn x_op_needs_arena_in(x: XOut, body: Cfg, op: Op) -> bool {
+     if blood.cfg.op_mints_arena_in(body, x.types, op) { return true }
+diff --git a/compiler/cfg/expand_cfg/splice.blood b/compiler/cfg/expand_cfg/splice.blood
+index bcefd680..0cb1015e 100644
+--- a/compiler/cfg/expand_cfg/splice.blood
++++ b/compiler/cfg/expand_cfg/splice.blood
+@@ -573,6 +573,30 @@ priv fn x_splice_capture_facts(mut x: XOut, d: XG, args: Vec<Arg>) -> Vec<blood.
+     scaps
+ }
+ 
++/// Notes each block literal among the call's `args` for `x_judge_literals`: `call` is the call's row
++/// in `spliced_calls`, and `ops` ops of block `bi` ran before it.
++priv fn x_note_literals(x: XOut, mut d: XG, args: Vec<Arg>, call: u64, bi: u64, ops: u64) fails { ExpandCfgStop } {
++    let row: u32 = 0
++    for arg in args {
++        let Option.Some { value: lit } = x_closure_arg(d, arg) else { continue }
++        let Op.Closure { captures } = d.g.ops.rows[blood.Ordinal.index(lit.0)] else { continue }
++        let named: Vec<(blood.LocalId, Option<u32>)> = []
++        for site in captures {
++            if x_open_place(d, site).root is Root.Local { local } { named.push((local, Option.Some { value: row })) }
++            row += 1
++        }
++        let ci = blood.Ordinal.index(lit.1)
++        if ci >= x.closures.rows.len() { fail x_bad() }
++        // An outer callable the literal only calls is no capture of it.
++        for op in x.closures.rows[ci].body.ops.rows {
++            let Op.Call { callee: blood.Callee.Local { local } } = op else { continue }
++            let id: blood.LocalId = blood.Ordinal.of(local.to_u64())
++            if !named.any(|n| n.0 == id) { named.push((id, Option.None)) }
++        }
++        if named.len() != 0 { d.literals.push(XLiteral { made: lit.0, call, block: bi, ops, named }) }
++    }
++}
++
+ /// Maps each callee local into `m.locals` as `XLocal.Block`, `XLocal.Alias`, or a fresh caller
+ /// `XLocal.Local`, returning the parameter bindings and bound block literals.
+ priv fn x_splice_map_locals(mut x: XOut, mut d: XG, mut m: XMap, bi: u64, src: Cfg, name: str, args: Vec<Arg>, conventions: Vec<blood.Binder>, span: Option<u32>) -> (Vec<XBind>, Vec<(u64, blood.ClosureId)>) fails { ExpandCfgStop } {
+@@ -700,6 +724,7 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body:
+     let c = x_copy(mut x, mut d, src, m, Vec.filled(src.blocks.rows.len(), true), Option<XCopied>.None, suppress_all)?
+     let entry = x_bl(c, src.entry)
+     d.g.spliced_calls.push(blood.cfg.SplicedCallSite { entry: .Some(entry), span, callee, args: sargs, captures: scaps, forwarded_caps, evidence: site_evidence })
++    x_note_literals(x, mut d, args, d.g.spliced_calls.len() - 1, bi, k)?
+     d.blocks[bi].term = Term.Goto { to: entry }
+     d.blocks[bi].term_span = span
+     let w = XWire { slot, cont, catches, blocks, m, c: c.clone(), span, suppressed: suppress_all }
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index ed37ed3c..2e95c2af 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -153,7 +153,7 @@ One writer or many readers, with **no lifetime syntax**: a place is a local or a
+ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`. `for x in move xs` items pass with or without `move`; sinks (`Vec.push`, `Map.insert`) store by `move`.
+ 
+ ## Rules (refusal)
+-1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` is refused; `let n = g(mut p)` first.
++1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` and `f({ => p.x }, g(mut p))` are refused; `let n = g(mut p)` first.
+ 2. `move s` is gone until reassigned (`use_after_move`). A field can move out alone; refill it before using the whole struct.
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+diff --git a/compiler/own/check.blood b/compiler/own/check.blood
+index 209411ce..7db2656b 100644
+--- a/compiler/own/check.blood
++++ b/compiler/own/check.blood
+@@ -29,6 +29,9 @@ pub enum Why {
+     /// A later argument's own code changing what argument `first` already read (`f(p, g(mut p))`):
+     /// who lent it, and the op that read it.
+     LaterEdit { first: u32, lender: Option<u32>, borrow_op: blood.cfg.OpId }
++    /// A later argument changing what a block literal of the same call captured (`SplicedEdit`):
++    /// the captured local and the literal's expression.
++    LiteralEdit { local: Option<u32>, made: Option<u32> }
+     /// A `view` param moved out, through `local` when that is not the param itself.
+     ReadParam { param: u32, local: Option<u32> }
+     Worker { violation: blood.WorkerViolation }
+diff --git a/compiler/own/check/calls.blood b/compiler/own/check/calls.blood
+index feaaa1fd..3da27cda 100644
+--- a/compiler/own/check/calls.blood
++++ b/compiler/own/check/calls.blood
+@@ -318,6 +318,11 @@ priv fn check_spliced_capture_rows(owner: blood.cfg.Cfg, self_row: Option<u32>,
+ /// alone for the whole body, so a disagreement is the same one a kept call refuses.
+ priv fn check_spliced_call(owner: blood.cfg.Cfg, self_row: Option<u32>, g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, oracle: CalleeOracle, flow: FlowResult, cur: StateCursor, sc: blood.cfg.SplicedCallSite, mut out: CheckResult) {
+     let cc = sc.captures.len()
++    if sc.edited is .Some(edit) {
++        let local: Option<u32> = if edit.capture is .Some(row) && row.to_u64() < cc { check_path_local(d, flow_path(g, d, sc.captures[row.to_u64()].place)) } else { .None }
++        out.diags.push(CheckDiag { code: blood.Code.LiveView, site: match edit.at { .Some(id) => blood.Site.Expr { id }, .None => blood.Site.Whole }, why: Why.LiteralEdit { local, made: edit.made } })
++        return
++    }
+     let n = cc + sc.args.len()
+     if n < 2 { return }
+     let track_opaque = flow.has_opaque || flow.has_split_half
+diff --git a/compiler/own/check/closures.blood b/compiler/own/check/closures.blood
+index a2e4eccf..d91ddf4f 100644
+--- a/compiler/own/check/closures.blood
++++ b/compiler/own/check/closures.blood
+@@ -567,6 +567,7 @@ priv fn check_unmap_diag(d: CheckDiag, ci: u32, order: Vec<blood.LocalId>) -> Ch
+             arg_op,
+             other_op,
+         }
++        Why.LiteralEdit { local, made } => Why.LiteralEdit { local: check_unmap_local_opt(local, order), made }
+         Why.LaterEdit { first, lender, borrow_op } => Why.LaterEdit { first, lender: check_unmap_local_opt(lender, order), borrow_op }
+         Why.Escape { local, lender, borrow_op, binder } => Why.Escape {
+             local: check_unmap_local_opt(local, order),
+diff --git a/compiler/own/diag.blood b/compiler/own/diag.blood
+index d5b5e8ae..6e8c14d8 100644
+--- a/compiler/own/diag.blood
++++ b/compiler/own/diag.blood
+@@ -88,7 +88,7 @@ priv fn own_ownership_gap(site: blood.Site, reason: blood.PartialGap, local: Opt
+ priv fn diag_why_local(w: Why) -> Option<u32> {
+     match w {
+         Why.Local { local } => Option.Some(local)
+-        Why.Moved { local } | Why.Loan { local } | Why.Escape { local, .. } => local
++        Why.Moved { local } | Why.Loan { local } | Why.Escape { local, .. } | Why.LiteralEdit { local, .. } => local
+         _ => Option<u32>.None
+     }
+ }
+@@ -175,8 +175,10 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
+                 else { Option.None }
+             diag_local(mut args, "param", diag_pres_local(g, param))
+             diag_local(mut args, "view", pres_view)
+-            let holder = match view_holder { .Some(value) => Option.Some(value), .None => local }
+-            diag_borrow_expr(g, op_g, from_closure, mut args, diag_borrow(op_g, d.why, holder), holder)
++            if d.why is Why.LiteralEdit { made, .. } { diag_local(mut args, "borrow_expr", made) } else {
++                let holder = match view_holder { .Some(value) => Option.Some(value), .None => local }
++                diag_borrow_expr(g, op_g, from_closure, mut args, diag_borrow(op_g, d.why, holder), holder)
++            }
+         }
+         blood.Code.CallAliases => if d.why is Why.CallLoan { arg_op, other_op } {
+             diag_local(mut args, "lender", pres_lender)
+diff --git a/compiler/own/live_tests.blood b/compiler/own/live_tests.blood
+index 97ec8e7e..bb64ec1e 100644
+--- a/compiler/own/live_tests.blood
++++ b/compiler/own/live_tests.blood
+@@ -1930,3 +1930,56 @@ fn poke(mut p: Pt, n: u64) -> u64 { p.x = p.x + n; p.x }
+         std.r#test.assert_msg(got == "accepted", "$name: $got")
+     }
+ }
++
++test "own live: an argument after a block literal may not change what the literal reads" {
++    let hdr = """
++namespace p;
++struct Bag { items: std.Vec<u64>, n: u64 }
++@inline
++fn run2(f: () -> u64, n: u64) -> u64 { f() * 1000u64 + n }
++@inline
++fn run3(a: u64, f: () -> u64, n: u64) -> u64 { a + f() * 1000u64 + n }
++@inline
++fn run1(f: () -> u64) -> u64 { f() }
++@inline
++fn Bag.run(b: Bag, f: () -> u64, n: u64) -> u64 { b.n + f() + n }
++fn kept(f: () -> u64) -> u64 { f() }
++fn kept2(f: () -> u64, n: u64) -> u64 { f() * 1000u64 + n }
++fn raise(mut n: u64) -> u64 { n = n + 100u64; n }
++fn add(mut b: Bag) -> u64 { b.n = b.n + 1u64; std.Vec.push<u64>(mut b.items, 1u64); b.n }
++fn count(b: Bag) -> u64 { std.Vec.len<u64>(b.items) }
++"""
++    let wrong: Vec<str> = []
++    for body in [
++        "let n = 1u64; run2({ => n }, raise(mut n))",
++        "let n = 1u64; run2({ => n }, { n = 9u64; 5u64 })",
++        "let n = 1u64; run2({ => n = n + 1u64; n }, raise(mut n))",
++        "let n = 1u64; run3(0u64, { => n }, raise(mut n))",
++        "let n = 1u64; run2({ => n }, if n == 1u64 { n = 9u64; 5u64 } else { 6u64 })",
++        "let n = 1u64; run2({ => n }, run1({ => n = 9u64; 5u64 }))",
++        "let n = 1u64; run2({ => n }, run1({ => let t = run1({ => 2u64 }); n = t; 5u64 }))",
++        "let n = 1u64; run1({ => run2({ => n }, raise(mut n)) })",
++        "let b = Bag { items: std.Vec.new<u64>(), n: 1u64 }; run2({ => count(b) }, add(mut b))",
++        "let b = Bag { items: std.Vec.new<u64>(), n: 1u64 }; let c = Bag { items: std.Vec.new<u64>(), n: 1u64 }; b.run({ => c.n }, add(mut c))",
++        "let a = [1u64, 2u64]; run2({ => a[0u64] }, { a[0u64] = 9u64; 5u64 })",
++        // A call that keeps the literal as a closure value says the same.
++        "let n = 1u64; kept2({ => n }, raise(mut n))",
++    ] {
++        let got = compile_probe_expanded("${hdr}fn f() -> u64 { ${body} }", ".f")?.verdict
++        if got != "live_view" { wrong.push("$body: $got") }
++    }
++    for body in [
++        "let n = 1u64; run2({ => n }, n + 1u64)",
++        "let n = 1u64; let m = 1u64; run2({ => n }, raise(mut m))",
++        "let n = 1u64; run2({ => 7u64 }, raise(mut n))",
++        "let n = 1u64; run3(raise(mut n), { => n }, 5u64)",
++        "let n = 1u64; let m = raise(mut n); run2({ => n }, m)",
++        "let n = 1u64; run2({ => n = n + 1u64; n }, 5u64) + n",
++        "let n = 1u64; let t = 0u64; for i in 0u64..3u64 { t = t + run2({ => n }, i); n = i }; t",
++        "let n = 1u64; run2({ => n }, run1({ => let k = 3u64; k = k + 1u64; k }))",
++    ] {
++        let got = compile_probe_expanded("${hdr}fn f() -> u64 { ${body} }", ".f")?.verdict
++        if got != "accepted" { wrong.push("$body: $got") }
++    }
++    std.r#test.assert_msg(wrong.len() == 0, std.text.join(wrong, "\n"))
++}
+diff --git a/docs/features/ownership-spec.md b/docs/features/ownership-spec.md
+index 8188e0eb..c7005254 100644
+--- a/docs/features/ownership-spec.md
++++ b/docs/features/ownership-spec.md
+@@ -75,7 +75,8 @@ or a `mut` argument in a later position, is locked from the start, so later argu
+ 
+ Passing the same place twice, once as `mut`, is `call_aliases` or `aliased_call_arguments`. So is changing
+ a place an earlier argument already reads: in `f(p, g(mut p))`, `f` would see what `g` did. Run `g` first:
+-`let n = g(mut p)`. A plain number is copied when it's read, so `f(p.n, g(mut p))` is fine.
++`let n = g(mut p)`. A plain number is copied when it's read, so `f(p.n, g(mut p))` is fine. A closure reads
++what it names when the call runs it, so `f({ => p.x }, g(mut p))` is `live_view`.
+ ([`r7`](examples/ownership-spec/r7.blood), [`r7_no`](examples/ownership-spec/r7_no.blood))
+ 
+ ### 8. A `mut` place can be empty for a while
+diff --git a/docs/guide/ownership.md b/docs/guide/ownership.md
+index 6e7d1f70..93ca1f83 100644
+--- a/docs/guide/ownership.md
++++ b/docs/guide/ownership.md
+@@ -17,7 +17,7 @@ One writer or many readers, with **no lifetime syntax**: a place is a local or a
+ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`. `for x in move xs` items pass with or without `move`; sinks (`Vec.push`, `Map.insert`) store by `move`.
+ 
+ ## Rules (refusal)
+-1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` is refused; `let n = g(mut p)` first.
++1. Call states access; direct arg-0 `mut` args evaluate first (`v.push(v.len())`), rest reserve (`call_aliases`, `aliased_call_arguments`). A read argument stays read until the call: `f(p, g(mut p))` and `f({ => p.x }, g(mut p))` are refused; `let n = g(mut p)` first.
+ 2. `move s` is gone until reassigned (`use_after_move`). A field can move out alone; refill it before using the whole struct.
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+-- 
+2.52.0.windows.1
+

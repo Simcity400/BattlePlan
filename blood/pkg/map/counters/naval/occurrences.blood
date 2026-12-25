@@ -1,0 +1,137 @@
+/// In which provinces a battle at sea has an icon, and which place it takes in the stack of icons there (naval_combat_occurrences.rs).
+///
+/// The game goes through the lists of its provinces first, and then through all battles for units on transports: a battle that such a unit is in
+/// shows at the unit's own place at sea as well. Each call takes the next place of its province.
+namespace map.counters.naval
+
+/// A battle of the hour: where it is, and its place in the game's register.
+@derive(Copy, Eq)
+struct Battle { id: u64, home: u32, ordinal: u32 }
+
+/// Everything the stacks rest on. `direct` has the provinces with the battles that each names, province by province.
+struct BattleCensus {
+    battles: Vec<Battle>
+    are_whole: bool
+    direct: Vec<(u32, u64)>
+    /// The units that each battle carries over the sea, in the game's order.
+    carried: Vec<(u64, u64)>
+    /// The first of the tables behind the second pass that is not whole.
+    lack: Option<str>
+}
+
+@derive(Copy, Eq)
+struct Occurrence {
+    province: u32
+    /// The province at whose place it stands: that of the battle, or that of the transported unit.
+    anchor: u32
+    battle: u64
+    ordinal: Option<u32>
+}
+
+@derive(Copy)
+priv struct IconStack { province: u32, next: u32, is_uncertain: bool }
+
+struct Occurrences {
+    /// By province, in each as the game came to them.
+    rows: Vec<Occurrence>
+    priv stacks: Vec<IconStack>
+    /// Why the second pass is left out.
+    spill_gap: Option<str>
+    /// Province and battle: battles that nobody recorded, and those of which nobody knows who takes part.
+    direct_gaps: Vec<(u32, u64)>
+    admission_gaps: Vec<(u32, u64)>
+}
+priv fn Occurrences.nothing() -> Occurrences { Occurrences { rows: [], stacks: [], spill_gap: .None, direct_gaps: [], admission_gaps: [] } }
+
+/// `admitted` tells whether both sides of a battle have a country, `engaged` whether the one that looks takes part, `locate` where a unit is.
+fn Occurrences.of(given: BattleCensus, kind_of: u32 -> Option<content.map.ProvinceKind>, locate: u64 -> Option<u32>, admitted: u64 -> Option<bool>, engaged: u64 -> Option<bool>) -> Occurrences {
+    let out = Occurrences.nothing()
+    for entry in given.direct {
+        let (province, battle) = entry
+        let is_admitted = admitted(battle)
+        if is_admitted == .Some(false) { continue }
+        if is_admitted is .None {
+            out.admission_gaps.push((province, battle))
+            out.lose(province, battle)
+            continue
+        }
+        if given.battles.find_index({ one => one.id == battle }) is .Some(at) { out.apply(province, given.battles[at].home, battle) } else {
+            out.direct_gaps.push((province, battle))
+            // The game gave it a place all the same.
+            let stack = out.stack_of(province)
+            out.stacks[stack].step()
+        }
+    }
+    if !(given.are_whole && given.battles.is_empty()) {
+        let spills: Vec<(u32, u64)> = []
+        out.spill_gap = if given.lack is .Some(why) { .Some(why.clone()) } else { find_spills(given, { province => kind_of(province) }, { unit => locate(unit) }, { battle => admitted(battle) }, { battle => engaged(battle) }, mut spills) }
+        if out.spill_gap is .Some(_) {
+            // Nobody knows how many more there are at sea.
+            for own in mut out.rows {
+                let kind = kind_of(own.province)
+                if kind is .None || kind == .Some(.Sea) { own.ordinal = .None }
+            }
+        } else { for one in spills { out.apply(one.0, one.0, one.1) } }
+    }
+    out.rows.sort_by { a, b => a.province.cmp(b.province) }
+    out
+}
+
+/// Lists the provinces at sea in which battles show besides their own, in the game's order. Answers why nobody can tell.
+priv fn find_spills(given: BattleCensus, kind_of: u32 -> Option<content.map.ProvinceKind>, locate: u64 -> Option<u32>, admitted: u64 -> Option<bool>, engaged: u64 -> Option<bool>, mut out: Vec<(u32, u64)>) -> Option<str> {
+    let ordered = given.battles.clone()
+    ordered.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+    for at in 1..std.num.max(ordered.len(), 1) { if ordered[at].ordinal == ordered[at - 1].ordinal { return .Some("active naval-combat registry order is ambiguous") } }
+    let provinces: Vec<u32> = []
+    for own in ordered {
+        let (is_admitted, is_seen) = (admitted(own.id), engaged(own.id))
+        if is_admitted == .Some(false) || is_seen == .Some(false) { continue }
+        provinces.clear()
+        for one in given.carried {
+            if one.0 != own.id || one.1 == 0 { continue }
+            let .Some(province) = locate(one.1) else { return .Some("a naval-transfer unit location is unresolved") }
+            if province == 0 || province == own.home { continue }
+            let .Some(kind) = kind_of(province) else { return .Some("a naval-transfer province is absent from matching map content") }
+            if kind == .Sea && !provinces.contains(province) { provinces.push(province) }
+        }
+        if provinces.is_empty() { continue }
+        if is_seen is .None { return .Some("naval-combat country engagement is unknown") }
+        if is_admitted is .None { return .Some("naval-combat primary-side admission is unknown") }
+        provinces.sort()
+        for province in provinces { out.push((province, own.id)) }
+    }
+    .None
+}
+
+priv fn IconStack.step(mut stack: IconStack) { if stack.next == std.u32.MAX { stack.is_uncertain = true } else { stack.next += 1 } }
+
+priv fn Occurrences.stack_of(mut out: Occurrences, province: u32) -> u64 {
+    if out.stacks.find_index({ own => own.province == province }) is .Some(at) { return at }
+    out.stacks.push(IconStack { province, next: 0, is_uncertain: false })
+    out.stacks.len() - 1
+}
+
+/// Gives a battle the next place of a province. One that has an icon there already moves to it.
+priv fn Occurrences.apply(mut out: Occurrences, province: u32, anchor: u32, battle: u64) {
+    let stack = out.stack_of(province)
+    let ordinal: Option<u32> = .None
+    if !out.stacks[stack].is_uncertain {
+        ordinal = .Some(out.stacks[stack].next)
+        out.stacks[stack].step()
+    }
+    if out.rows.find_index({ own => own.province == province && own.battle == battle }) is .Some(at) { out.rows[at].ordinal = ordinal } else { out.rows.push(Occurrence { province, anchor, battle, ordinal }) }
+}
+
+/// Behind a battle of which nobody can tell whether it takes a place no place of the province is known.
+priv fn Occurrences.lose(mut out: Occurrences, province: u32, battle: u64) {
+    let stack = out.stack_of(province)
+    out.stacks[stack].is_uncertain = true
+    if out.rows.find_index({ own => own.province == province && own.battle == battle }) is .Some(at) { out.rows[at].ordinal = .None }
+}
+
+/// How far down in the stack an icon stands, in pixels. Nothing for a window whose height is no whole number of them.
+fn stack_offset(ordinal: u32, height: f32) -> Option<f32> {
+    if !height.is_finite() || height < 0.0 || height.trunc() != height || height >= 2147483648.0 || ordinal > 0x7fff_ffff { return .None }
+    let offset = ordinal.to_i64() * height.to_i64()
+    if offset > std.i32.MAX.to_i64() { .None } else { .Some(offset.to_i32().to_f32()) }
+}
