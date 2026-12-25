@@ -88,11 +88,18 @@ priv fn why_not(histories: Histories, branch: u64) -> str {
     if line is .Err(refused) { refused.text() } else { "" }
 }
 
+/// Counters of which only the first ones are known.
+fn first_counters(known: [Option<u32>]) -> Counters {
+    let counters = Counters.unknown()
+    for i in 0..known.len() { counters.held[i] = known[i] }
+    counters
+}
+
 test "counters that go back show another game" {
-    let one: Vec<Option<u32>> = [.Some(5), .None, .Some(std.u32.MAX)]
+    let one = first_counters([.Some(5), .None, .Some(std.u32.MAX)])
     // The last of them went past the end of its 32 bits.
-    assert follows(one, [.Some(5), .Some(1), .Some(3)])
-    assert !follows(one, [.Some(4), .Some(1), .Some(std.u32.MAX)])
-    assert !follows(one, [.None, .Some(9), .None])
-    assert !follows(one, [])
+    assert follows(one, first_counters([.Some(5), .Some(1), .Some(3)]))
+    assert !follows(one, first_counters([.Some(4), .Some(1), .Some(std.u32.MAX)])) && verdict(one, first_counters([.Some(6), .None, .Some(5_000)])) == .Allows
+    assert !follows(one, first_counters([.None, .Some(9), .None])) && verdict(one, first_counters([.None, .Some(9), .None])) == .Unknown
+    assert !follows(one, first_counters([]))
 }

@@ -1,0 +1,16 @@
+namespace record.journal
+
+/// What the recorder's store has to know of every table, by its number. The cells of those in `unpacked` always lie there unpacked,
+/// because the recorder reads them while it writes; the others may be packed when they rest.
+pub fn store_shapes(unpacked: [record.tables.Table]) -> Vec<record.columnar.store.TableShape> {
+    let shapes: Vec<record.columnar.store.TableShape> = Vec.with_capacity(record.tables.TABLE_COUNT)
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        let columns = table.columns()
+        shapes.push(record.columnar.store.TableShape {
+            name: table.name(), columns: [column.name.clone() for column in columns], kinds: [column.kind for column in columns], is_log: table.is_log()
+            keeps_last: table is .Divisions | .DivisionEquipmentDeletions | .SunkShips, freezes: !unpacked.any({ held => held == table })
+        })
+    }
+    shapes
+}

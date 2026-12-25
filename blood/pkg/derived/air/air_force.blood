@@ -1,0 +1,140 @@
+/// How many air wings and planes every country has: once for who they belong to and once for who flies them.
+namespace derived.air
+
+/// The two ways to count a wing: for its owner, and for the country that flies it.
+const SIDE_COUNT: u64 = 2
+
+const WING: u64 = derived.kit.columns(.AirWings, "owner country_override planes")
+priv const OWNER: u64 = derived.kit.column(.AirWings, "owner")
+priv const FLYER: u64 = derived.kit.column(.AirWings, "country_override")
+priv const PLANES: u64 = derived.kit.column(.AirWings, "planes")
+
+/// A wing as it is counted. Nothing stands for planes below zero, which no sum can take.
+@derive(Copy, Eq)
+struct CountedWing { raw: [u32; 2], planes: Option<i64> }
+
+fn read_wing(wings: record.columnar.table.Table, slot: u64) -> CountedWing fails { record.Invalid } {
+    let owner = derived.kit.needed(wings, .AirWings, slot, OWNER)?.to_u32()
+    let flyer = derived.kit.needed(wings, .AirWings, slot, FLYER)?.to_i32()
+    let planes = derived.kit.needed(wings, .AirWings, slot, PLANES)?
+    CountedWing { raw: [owner, if flyer > 0 { flyer.to_u32() } else { owner }], planes: if planes >= 0 { .Some(planes) } else { .None } }
+}
+
+fn signed(sum: game.number.Wide, amount: i64, sign: i64) -> game.number.Wide {
+    let own = game.number.Wide.from_i64(amount)
+    if sign > 0 { sum.wrapping_add(own) } else { sum.wrapping_sub(own) }
+}
+
+/// A slot and a way to count as one number.
+fn side_of(slot: u32, side: u64) -> u64 { slot.to_u64() << 1 | side }
+
+/// Whether both ways to count know a country for the same wings as before: only then sums can be told.
+fn is_known(unresolved: [i64; 2], side: u64) -> bool { unresolved[side] == 0 }
+fn is_known_alike(before: [i64; 2], after: [i64; 2]) -> bool { is_known(before, 0) == is_known(after, 0) && is_known(before, 1) == is_known(after, 1) }
+
+@derive(Copy)
+priv struct WingTotal { wings: i64, planes: game.number.Wide, bad_planes: i64 }
+
+priv const NO_WINGS: WingTotal = WingTotal { wings: 0, planes: game.number.Wide.from_i64(0), bad_planes: 0 }
+
+pub struct AirForce {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// The slots of the countries that there are.
+    countries: Set<u32>
+    wings: Map<u64, CountedWing>
+    /// By `side_of`.
+    totals: Map<u64, WingTotal>
+    /// Wings whose country isn't known, for each way to count.
+    unresolved: [i64; 2]
+}
+
+pub fn AirForce.new() -> AirForce { AirForce { rebuild: false, links: Map.new(), countries: Set.new(), wings: Map.new(), totals: Map.new(), unresolved: [0; 2] } }
+
+/// Counts a wing for both its countries, or with -1 takes it away.
+priv fn AirForce.count(mut writer: AirForce, wing: CountedWing, sign: i64, mut dirty: Vec<uint.U128>) {
+    for side in 0u64..SIDE_COUNT {
+        let .Some(slot) = derived.kit.slot_in(writer.links, wing.raw[side]) else {
+            writer.unresolved[side] += sign
+            continue
+        }
+        dirty.push(uint.U128.from_u64(slot.to_u64()))
+        let key = side_of(slot, side)
+        let total = writer.totals.lookup(key) ?? NO_WINGS
+        total.wings += sign
+        if wing.planes is .Some(planes) { total.planes = signed(total.planes, planes, sign) } else { total.bad_planes += sign }
+        if total.wings == 0 { let _ = writer.totals.remove(key) } else { let _ = writer.totals.put(key, total) }
+    }
+}
+
+priv fn AirForce.read_all(mut writer: AirForce, hour: derived.kit.Hour, mut dirty: Vec<uint.U128>) fails { record.Invalid } {
+    writer = AirForce { links: derived.kit.country_links(hour), countries: derived.kit.country_slots(hour), ..AirForce.new() }
+    let wings = hour.table(.AirWings)
+    for slot in derived.kit.slots_of(wings) {
+        let wing = read_wing(wings, slot)?
+        writer.count(wing, 1, mut dirty)
+        let _ = writer.wings.put(wings.key(slot).low_u64(), wing)
+    }
+    for slot in writer.countries.items_view() { dirty.push(uint.U128.from_u64(slot.to_u64())) }
+}
+
+priv fn AirForce.apply(mut writer: AirForce, hour: derived.kit.Hour, mut dirty: Vec<uint.U128>) fails { record.Invalid } {
+    for gone in hour.changes(.AirWings).deleted { if writer.wings.remove(gone.key.low_u64()) is .Some(old) { writer.count(old, -1, mut dirty) } }
+    let wings = hour.table(.AirWings)
+    for slot in hour.written_once(.AirWings, WING) {
+        let new = read_wing(wings, slot.to_u64())?
+        let old = writer.wings.replace(wings.key(slot.to_u64()).low_u64(), new)
+        if old is .Some(before) {
+            if before == new { continue }
+            writer.count(before, -1, mut dirty)
+        }
+        writer.count(new, 1, mut dirty)
+    }
+}
+
+/// The row of a country: planes and wings for each way to count.
+priv fn AirForce.totals_row(writer: AirForce, slot: u32) -> Option<Vec<record.columnar.table.Value>> from {} {
+    let cells: Vec<record.columnar.table.Value> = []
+    let has_wings = false
+    for side in 0u64..SIDE_COUNT {
+        let total = writer.totals.lookup(side_of(slot, side)) ?? NO_WINGS
+        if total.wings != 0 { has_wings = true }
+        let knows = is_known(writer.unresolved, side)
+        cells.push(if knows && total.bad_planes == 0 { derived.kit.exact(total.planes) } else { .Unrecorded })
+        cells.push(if knows { .Number(total.wings) } else { .Unrecorded })
+    }
+    if has_wings || writer.countries.contains(slot) { .Some(cells) } else { .None }
+}
+
+impl derived.kit.Writer for AirForce {
+    fn plan(_writer: AirForce) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirForce"
+            tables: [.State(.AirForceTotals)]
+            reads: [
+                derived.kit.Read { table: .AirWings, columns: WING, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: AirForce) { writer = AirForce.new() }
+    fn hour(mut writer: AirForce, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let before = writer.unresolved
+        let is_whole = hour.fresh || writer.rebuild || derived.kit.countries_moved(hour)
+        let dirty: Vec<uint.U128> = []
+        if is_whole { writer.read_all(hour, mut dirty)? } else { writer.apply(hour, mut dirty)? }
+        let all = is_whole || !is_known_alike(before, writer.unresolved)
+        if all && !is_whole {
+            for slot in writer.countries.items_view() { dirty.push(uint.U128.from_u64(slot.to_u64())) }
+            for key in writer.totals.keys_view() { dirty.push(uint.U128.from_u64(key >> 1)) }
+        }
+        for key in out.asked(.AirForceTotals, move dirty, all) { out.tell(.AirForceTotals, key, writer.totals_row(key.low_u64().to_u32())) }
+    }
+    fn save(_writer: AirForce, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirForce, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirForce's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirForce, _hour: derived.kit.Hour) {}
+}

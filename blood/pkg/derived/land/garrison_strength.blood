@@ -1,0 +1,207 @@
+/// How strong the garrison of every occupied state is, as the game shows it: by its men or by its equipment, whichever is
+/// less.
+namespace derived.land
+
+pub struct GarrisonStrength {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// How fast missing men and missing equipment weaken a garrison.
+    powers: Option<(i32, i32)>
+    has_assigned: bool
+    /// The keys of the garrisons of each state, and those of the men assigned to it.
+    garrisons: Map<u32, Vec<u64>>
+    assigned: Map<u32, Vec<uint.U128>>
+}
+
+pub fn GarrisonStrength.new() -> GarrisonStrength { GarrisonStrength { rebuild: false, links: Map.new(), powers: .None, has_assigned: false, garrisons: Map.new(), assigned: Map.new() } }
+
+priv const HELD_COUNTRY: u64 = derived.kit.column(.StateGarrisons, "occupied")
+priv const NEEDED_MEN: u64 = derived.kit.column(.StateGarrisons, "required_manpower")
+priv const IS_SERIALIZED: u64 = derived.kit.column(.StateGarrisons, "serialized_flag")
+priv const GARRISON_EQUIPMENT: u64 = derived.kit.column(.StateGarrisons, "equipment")
+priv const GARRISON: u64 = 1u64 << HELD_COUNTRY | 1u64 << NEEDED_MEN | 1u64 << IS_SERIALIZED | 1u64 << GARRISON_EQUIPMENT
+priv const ASSIGNED_COUNTRY: u64 = derived.kit.column(.StateAssignedManpower, "occupied")
+priv const ASSIGNED_MEN: u64 = derived.kit.column(.StateAssignedManpower, "amount")
+priv const ASSIGNED: u64 = 1u64 << ASSIGNED_COUNTRY | 1u64 << ASSIGNED_MEN
+
+priv const MEN_POWER: derived.kit.Define = derived.kit.Define { section: "NResistance", name: "GARRISON_STR_POW_MANPOWER", form: .Int32 }
+priv const EQUIPMENT_POWER: derived.kit.Define = derived.kit.Define { section: "NResistance", name: "GARRISON_STR_POW_EQUIPMENT", form: .Int32 }
+
+/// A whole, in steps of the game's numbers.
+priv const ONE: i64 = 100_000
+
+priv fn read_power(hour: derived.kit.Hour, define: derived.kit.Define) -> i32 fails { record.Invalid } {
+    match hour.definitions.define(define.section, define.name) {
+        .Ok(value) => value.to_i32()
+        .Err(why) => fail record.Invalid { why: "GarrisonStrength holds no ${define.section}.${define.name}: $why" }
+    }
+}
+
+priv fn GarrisonStrength.slot(writer: GarrisonStrength, raw: u32) -> Option<u32> { if raw == 0 { .None } else { writer.links.lookup(raw) } }
+
+priv fn assigned_state(key: uint.U128) -> u32 { (key.low_u64() >> 32).to_u32() }
+
+/// Notes a key under its state, once.
+priv fn add_key<T: std.Clone + std.Eq>(mut keys: Map<u32, Vec<T>>, state: u32, key: T) {
+    let has_it = keys.get_view(state) is .Some(held) && held.view_of().any({ own => own == key })
+    if !has_it { keys.push_entry(state, key.clone()) }
+}
+
+priv fn drop_key<T: std.Eq>(mut keys: Map<u32, Vec<T>>, state: u32, key: T) {
+    let held = keys.take_or(state, [])
+    held.retain { own => own != key }
+    if !held.is_empty() { keys.insert(state, move held) }
+}
+
+/// Reads all garrisons anew and gives their keys.
+priv fn GarrisonStrength.read_all(mut writer: GarrisonStrength, hour: derived.kit.Hour) -> Vec<uint.U128> {
+    writer.links = derived.kit.country_links(hour)
+    writer.garrisons.clear()
+    writer.assigned.clear()
+    let keys = derived.kit.keys_of(hour.table(.StateGarrisons))
+    for key in keys { add_key(mut writer.garrisons, key.low_u64().to_u32(), key.low_u64()) }
+    if writer.has_assigned { for key in derived.kit.keys_of(hour.table(.StateAssignedManpower)) { add_key(mut writer.assigned, assigned_state(key), key) } }
+    keys
+}
+
+/// The keys of the garrisons whose strength the hour may have changed.
+priv fn GarrisonStrength.apply(mut writer: GarrisonStrength, hour: derived.kit.Hour) -> Vec<uint.U128> {
+    let keys = hour.edited_keys(.StateGarrisons, GARRISON)
+    for gone in hour.changes(.StateGarrisons).deleted { drop_key(mut writer.garrisons, gone.key.low_u64().to_u32(), gone.key.low_u64()) }
+    let garrisons = hour.table(.StateGarrisons)
+    for slot in hour.written_once(.StateGarrisons, GARRISON) { add_key(mut writer.garrisons, garrisons.key(slot.to_u64()).low_u64().to_u32(), garrisons.key(slot.to_u64()).low_u64()) }
+    if !writer.has_assigned { return keys }
+    let states: Set<u32> = Set.new()
+    for gone in hour.changes(.StateAssignedManpower).deleted {
+        drop_key(mut writer.assigned, assigned_state(gone.key), gone.key)
+        let _ = states.insert(assigned_state(gone.key))
+    }
+    let assigned = hour.table(.StateAssignedManpower)
+    for slot in hour.written_once(.StateAssignedManpower, ASSIGNED) {
+        let key = assigned.key(slot.to_u64())
+        add_key(mut writer.assigned, assigned_state(key), key)
+        let _ = states.insert(assigned_state(key))
+    }
+    for state in states.items_view() { if writer.garrisons.get_view(state) is .Some(held) { for key in held.view_of() { keys.push(uint.U128.from_u64(key)) } } }
+    keys
+}
+
+/// The men assigned to a state by the country that controls it. Nothing when they aren't known.
+priv fn GarrisonStrength.men_in(writer: GarrisonStrength, hour: derived.kit.Hour, state: u32, controller: u32, occupied: u32) -> Option<i32> fails { record.Invalid } {
+    if !writer.has_assigned { return .None }
+    let rows = hour.table(.StateAssignedManpower)
+    let total: i32 = 0
+    let .Some(keys) = writer.assigned.get_view(state) else { return .Some(0) }
+    for key in keys.view_of() {
+        let slot = rows.find(key)
+        if slot == derived.kit.NONE { fail record.Invalid { why: "StateAssignedManpower holds no row $key" } }
+        let raw = derived.kit.needed(rows, .StateAssignedManpower, slot, ASSIGNED_COUNTRY)?.to_u32()
+        let .Some(own_controller) = writer.slot(key.high_u64().to_u32()) else { return .None }
+        let .Some(own_occupied) = writer.slot(raw) else { return .None }
+        if own_controller == controller && own_occupied == occupied { total = total.wrapping_add(derived.kit.needed(rows, .StateAssignedManpower, slot, ASSIGNED_MEN)?.to_i32()) }
+    }
+    .Some(total)
+}
+
+/// How much of the equipment that a garrison needs it has.
+@overflow(wrap)
+priv fn equipment_share(entries: [record.tables.domains.politics.GarrisonEquipment]) -> i64 {
+    let (allocated, required) = (0i64, 0i64)
+    for entry in entries {
+        let effective = if entry.allocated_raw < 0 { 0 } else { std.num.min(entry.allocated_raw, entry.required_lookup_raw) }
+        allocated += entry.weight_raw * effective / ONE
+        required += entry.weight_raw * entry.required_lookup_raw / ONE
+    }
+    if required <= 0 { return ONE }
+    if allocated.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { return std.u32.MAX.to_i64() }
+    allocated * ONE / required
+}
+
+/// A shortage to a power, in steps.
+@overflow(wrap)
+priv fn shortage_power(shortage: i64, power: i32) -> i64 {
+    let result = shortage
+    for _ in 1..power {
+        let next = shortage * result / ONE
+        if next == result { break }
+        result = next
+    }
+    result
+}
+
+/// What the game shows for a garrison.
+@overflow(wrap)
+priv fn displayed(needed: i32, men: i32, equipment: [record.tables.domains.politics.GarrisonEquipment], powers: (i32, i32)) -> i64 {
+    let share = ONE
+    if needed > 0 {
+        let numerator = men.to_i64() * ONE
+        let fraction = if numerator <= -0x7fff_ffff_ffff_ffff { std.u32.MAX.to_i64() } else { numerator * ONE / (needed.to_i64() * ONE) }
+        share = std.num.min(fraction, ONE)
+    }
+    std.num.min(ONE - shortage_power(ONE - equipment_share(equipment), powers.1), ONE - shortage_power(ONE - share, powers.0))
+}
+
+priv fn GarrisonStrength.row(writer: GarrisonStrength, hour: derived.kit.Hour, key: uint.U128, powers: (i32, i32)) -> Option<record.tables.derived.GarrisonStrengthRow> fails { record.Invalid } {
+    let rows = hour.table(.StateGarrisons)
+    let slot = rows.find(key)
+    if slot == derived.kit.NONE { return .None }
+    let (controller, state) = derived.kit.identity_of(key)
+    let row = record.tables.derived.GarrisonStrengthRow { controller, state, strength: .NotRecorded, reason: record.tables.derived.GarrisonStrengthRow.UNRESOLVED }
+    let occupied = derived.kit.needed(rows, .StateGarrisons, slot, HELD_COUNTRY)?.to_u32()
+    let .Some(own) = writer.slot(controller) else { return .Some(row) }
+    let .Some(held) = writer.slot(occupied) else { return .Some(row) }
+    row.reason = record.tables.derived.GarrisonStrengthRow.ASSIGNED
+    let men: Option<i32> = if derived.kit.needed(rows, .StateGarrisons, slot, IS_SERIALIZED)? != 0 { .Some(0) } else { writer.men_in(hour, state, own, held)? }
+    let .Some(assigned) = men else { return .Some(row) }
+    if assigned == 0 {
+        row.reason = record.tables.derived.GarrisonStrengthRow.KNOWN
+        row.strength = .Value(0)
+        return .Some(row)
+    }
+    row.reason = record.tables.derived.GarrisonStrengthRow.OPERANDS
+    let .Some(bytes) = derived.kit.list_in(rows, slot, GARRISON_EQUIPMENT) else { return .Some(row) }
+    let at: u64 = 0
+    let equipment: record.tables.domains.politics.GarrisonEquipmentInputs = record.rows.Value.take(bytes, mut at)?
+    record.codec.finish(bytes, at)?
+    row.reason = record.tables.derived.GarrisonStrengthRow.FAILED
+    if equipment.failure.is_some() { return .Some(row) }
+    row.reason = record.tables.derived.GarrisonStrengthRow.KNOWN
+    row.strength = .Value(displayed(derived.kit.needed(rows, .StateGarrisons, slot, NEEDED_MEN)?.to_i32(), assigned, equipment.rows, powers))
+    .Some(row)
+}
+
+impl derived.kit.Writer for GarrisonStrength {
+    fn plan(_writer: GarrisonStrength) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "GarrisonStrength"
+            tables: [.State(.GarrisonStrengths)]
+            reads: [
+                derived.kit.Read { table: .StateGarrisons, columns: GARRISON, watch: .Changed, required: true }
+                derived.kit.Read { table: .StateAssignedManpower, columns: ASSIGNED, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+            ]
+            definitions: [derived.kit.Uses { definition: .Define(define.clone()), required: true } for define in [MEN_POWER, EQUIPMENT_POWER]]
+        }
+    }
+    fn start(mut writer: GarrisonStrength) { writer = GarrisonStrength.new() }
+    fn hour(mut writer: GarrisonStrength, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let powers = (read_power(hour, MEN_POWER)?, read_power(hour, EQUIPMENT_POWER)?)
+        let has_assigned = hour.is_complete(.StateAssignedManpower)
+        let whole = hour.fresh || writer.rebuild || hour.wrote(.CountryLinks, 1) || writer.powers != .Some(powers) || writer.has_assigned != has_assigned
+        writer.powers = .Some(powers)
+        writer.has_assigned = has_assigned
+        writer.rebuild = false
+        let keys = if whole { writer.read_all(hour) } else { writer.apply(hour) }
+        keys.sort_unstable()
+        keys.dedup()
+        let rows: Map<uint.U128, record.tables.derived.GarrisonStrengthRow> = Map.new()
+        for key in keys { if writer.row(hour, key, powers)? is .Some(row) { let _ = rows.put(key, row) } }
+        out.write(.GarrisonStrengths, keys, whole, { key => rows.lookup(key) })
+    }
+    fn save(_writer: GarrisonStrength, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: GarrisonStrength, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "GarrisonStrength's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: GarrisonStrength, _hour: derived.kit.Hour) {}
+}

@@ -64,7 +64,7 @@ pub fn LazyEvents.options(events: LazyEvents, layers: content.layers.Layers, nam
     let places: Vec<(EventRef, u32)> = events.kept.with({ mut kept => kept.index.options.get_cloned(name.to_vec()) ?? [] })
     let wanted: Vec<EventRef> = []
     for place in places { wanted.push(place.0) }
-    events.read_at(layers, names, wanted)
+    events.read_at(layers, names, wanted, false)
     let found: Vec<(Event, u64)> = []
     for place in places {
         let event = events.event(layers, names, place.0)?
@@ -74,6 +74,24 @@ pub fn LazyEvents.options(events: LazyEvents, layers: content.layers.Layers, nam
     }
     found
 }
+
+/// Reads those of the events that are not kept yet, each file once and the files side by side. A name that can't be found is
+/// passed over: `get` says why.
+pub fn LazyEvents.prefetch(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, ids: [Vec<u8>]) needs { content.Reading } {
+    let keys: Vec<Vec<u8>> = []
+    for id in ids { if (try identifier_key(id)) is .Ok(key) { keys.push(key.clone()) } }
+    if keys.is_empty() || is_stopped(layers) || (try events.need_index(layers, names)) is .Err(_) { return }
+    let places: Vec<EventRef> = events.kept.with({ mut kept =>
+        let places: Vec<EventRef> = []
+        for key in keys {
+            let found = kept.index.events.get_cloned(key) ?? []
+            if found.len() > 0 && kept.index.namespaces.contains(key.view_of()[..last_dot(key) ?? 0].to_vec()) { places.push(found[found.len() - 1].place) }
+        }
+        places
+    })
+    events.read_at(layers, names, places, true)
+}
+priv fn is_stopped(layers: content.layers.Layers) -> bool { if layers.stop is .Some(stop) { stop.requested() } else { false } }
 
 /// The definitions of an event, which are never none.
 priv fn LazyEvents.find(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, id: [u8], key: Vec<u8>) -> Vec<Indexed> needs { content.Reading } fails { content.Refused } {
@@ -86,49 +104,68 @@ priv fn LazyEvents.find(events: LazyEvents, layers: content.layers.Layers, names
 }
 
 priv fn LazyEvents.event(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, place: EventRef) -> Event needs { content.Reading } fails { content.Refused } {
-    events.read_at(layers, names, [place])
+    events.read_at(layers, names, [place], false)
     let .Some(noted) = events.kept.with({ mut kept => kept.events.get_cloned(place) }) else { fail content.Refused { why: "event ordinal ${place.ordinal} was not read" } }
     tell(noted.notes, layers)
     match noted.value { .Ok(event) => event.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
 }
 
-/// Reads those of the events that are not kept yet, each file once.
-priv fn LazyEvents.read_at(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, places: [EventRef]) needs { content.Reading } {
-    let missing: Vec<EventRef> = events.kept.with({ mut kept =>
-        let missing: Vec<EventRef> = []
-        for place in places { if !kept.events.contains(place) { missing.push(place) } }
-        missing
+/// The events of one file that somebody wants, by their place in it.
+priv struct Asked { file: u32, path: Vec<u8>, dynamic: bool, ordinals: std.BTreeSet<u32> }
+
+/// Reads those of the events that are not kept yet, each file once. With `apart` it does so ahead of the questions: each event is
+/// then kept as it would be if it was asked for alone, and no further file is begun once the layers are to stop.
+priv fn LazyEvents.read_at(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, places: [EventRef], apart: bool) needs { content.Reading } {
+    let files: Vec<Asked> = events.kept.with({ mut kept =>
+        let wanted: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
+        for place in places {
+            if kept.events.contains(place) { continue }
+            let ordinals = wanted.remove(place.file) ?? std.BTreeSet.new()
+            let _ = ordinals.insert(place.ordinal)
+            wanted.insert(place.file, ordinals)
+        }
+        let files: Vec<Asked> = []
+        while wanted.pop_first() is .Some(asked) {
+            let (file, ordinals) = move asked
+            files.push(Asked { file, path: kept.index.paths[file.to_u64()].clone(), dynamic: kept.index.dynamic.contains(file), ordinals })
+        }
+        files
     })
-    let wanted: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
-    for place in missing {
-        let ordinals = wanted.remove(place.file) ?? std.BTreeSet.new()
-        let _ = ordinals.insert(place.ordinal)
-        wanted.insert(place.file, ordinals)
-    }
-    while wanted.pop_first() is .Some(asked) {
-        let (file, ordinals) = move asked
-        let (path, dynamic) = events.kept.with({ mut kept => (kept.index.paths[file.to_u64()].clone(), kept.index.dynamic.contains(file)) })
-        let found = read_file_events(layers, names, path, ordinals, dynamic)
-        events.kept.with({ mut kept => for one in found { if !kept.events.contains(EventRef { file, ordinal: one.0 }) { kept.events.insert(EventRef { file, ordinal: one.0 }, one.1.clone()) } } })
-    }
+    if files.is_empty() { return }
+    let read = std.tasks.par_map_dynamic(files, 1) { asked => if apart && is_stopped(layers) { [] } else { read_file_events(layers, names, asked, apart) } }
+    events.kept.with({ mut kept =>
+        for at in 0..files.len() {
+            let file = files[at].file
+            for one in read[at] { if !kept.events.contains(EventRef { file, ordinal: one.0 }) { kept.events.insert(EventRef { file, ordinal: one.0 }, one.1.clone()) } }
+        }
+    })
 }
-priv fn read_file_events(layers: content.layers.Layers, names: content.script.key_names.KeyNames, path: Vec<u8>, ordinals: std.BTreeSet<u32>, dynamic: bool) -> Vec<(u32, Noted<Result<Event, str>>)> needs { content.Reading } {
-    let shown = std.text.from_utf8_lossy(path)
+priv fn read_file_events(layers: content.layers.Layers, names: content.script.key_names.KeyNames, asked: Asked, apart: bool) -> Vec<(u32, Noted<Result<Event, str>>)> needs { content.Reading } {
+    let shown = std.text.from_utf8_lossy(asked.path)
     let book = content.layers.Notebook.new()
-    let bytes = try layers.noting(book).read(path)
+    let bytes = try layers.noting(book).read(asked.path)
     let notes = book.close()
     let found: Vec<(u32, Noted<Result<Event, str>>)> = []
     match bytes {
         .Ok(bytes) => {
-            let read = if dynamic { read_events(layers.words(), bytes, names, .None) } else { read_events(layers.words(), bytes, names, .Some(ordinals)) }
-            for ordinal in ordinals.to_vec_cloned() {
-                let value: Result<Event, str> = match (try read.event(shown, ordinal.to_u64())) { .Ok(event) => .Ok(event.clone()), .Err(refused) => .Err(refused.why.clone()) }
-                found.push((ordinal, Noted { value, notes: notes.clone() }))
+            // How a file reads depends on which of its events are skipped, unless it is read whole.
+            let walks: Vec<std.BTreeSet<u32>> = if apart && !asked.dynamic { [only(ordinal) for ordinal in asked.ordinals.to_vec_cloned()] } else { [asked.ordinals.clone()] }
+            for wanted in walks {
+                let read = if asked.dynamic { read_events(layers.words(), bytes, names, .None) } else { read_events(layers.words(), bytes, names, .Some(wanted)) }
+                for ordinal in wanted.to_vec_cloned() {
+                    let value: Result<Event, str> = match (try read.event(shown, ordinal.to_u64())) { .Ok(event) => .Ok(event.clone()), .Err(refused) => .Err(refused.why.clone()) }
+                    found.push((ordinal, Noted { value, notes: notes.clone() }))
+                }
             }
         }
-        .Err(failure) => { for ordinal in ordinals.to_vec_cloned() { found.push((ordinal, Noted { value: .Err("$shown: ${failure.why}"), notes: notes.clone() })) } }
+        .Err(failure) => { for ordinal in asked.ordinals.to_vec_cloned() { found.push((ordinal, Noted { value: .Err("$shown: ${failure.why}"), notes: notes.clone() })) } }
     }
     found
+}
+priv fn only(ordinal: u32) -> std.BTreeSet<u32> {
+    let one: std.BTreeSet<u32> = std.BTreeSet.new()
+    let _ = one.insert(ordinal)
+    one
 }
 
 /// Makes the index if there is none, and fails if it is incomplete.
@@ -137,7 +174,7 @@ priv fn LazyEvents.need_index(events: LazyEvents, layers: content.layers.Layers,
         let book = content.layers.Notebook.new()
         let made = try read_index(layers.noting(book), names)
         let notes = book.close()
-        if layers.stop is .Some(stop) && stop.requested() { fail content.Refused { why: "event index read cancelled" } }
+        if is_stopped(layers) { fail content.Refused { why: "event index read cancelled" } }
         events.kept.with({ mut kept =>
             if !kept.has_index {
                 match made { .Ok(index) => { kept.index = index.clone() }, .Err(refused) => { kept.index_failure = .Some(refused.why.clone()) } }

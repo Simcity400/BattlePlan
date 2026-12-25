@@ -1,0 +1,136 @@
+/// Reading and writing files that the user chose: themes and pictures, one at a time.
+namespace settings.app
+
+@derive(Eq, game.json.Serde)
+pub struct ImportTheme { pub from: settings.paths.Path }
+@derive(Eq, game.json.Serde)
+pub struct ExportTheme { pub theme: settings.look.Theme, pub to: settings.paths.Path }
+@derive(Eq, game.json.Serde)
+pub struct StoreImage { pub from: settings.paths.Path, pub use_for: settings.choices.ImageUse }
+@derive(Eq, game.json.Serde)
+pub enum Job { @game.json.Serde(fields: true) ImportTheme(ImportTheme), @game.json.Serde(fields: true) ExportTheme(ExportTheme), @game.json.Serde(fields: true) StoreImage(StoreImage) }
+@derive(Eq)
+pub enum Files { Idle, Busy { token: settings.machine.Token }, Failed { why: str } }
+@derive(Eq)
+pub struct FileJobs {
+    priv state: Files
+    /// What is done or has failed.
+    priv job: Option<Box<Job>>
+    /// What stood where the picture is to go when it was asked for.
+    priv under: Option<settings.choices.Before>
+    priv mint: settings.machine.Mint
+}
+@derive(Eq, game.json.Serde)
+pub struct ImportedTheme { pub token: settings.machine.Token, pub theme: settings.look.Theme }
+@derive(Eq, game.json.Serde)
+pub struct StoredPicture { pub token: settings.machine.Token, pub image: str }
+@derive(Eq, game.json.Serde)
+pub enum FilesEvent {
+    Start(Job)
+    Cancel
+    Retry
+    Dismiss
+    @game.json.Serde(fields: true) Imported(ImportedTheme)
+    @game.json.Serde(fields: true) Exported(settings.map.Answer)
+    @game.json.Serde(fields: true) Stored(StoredPicture)
+    @game.json.Serde(fields: true) NotDone(settings.campaigns.Failed)
+}
+pub fn FilesEvent.reply(event: FilesEvent) -> Option<settings.machine.Token> {
+    match event {
+        .Imported(e) => .Some(e.token)
+        .Exported(e) => .Some(e.token)
+        .Stored(e) => .Some(e.token)
+        .NotDone(e) => .Some(e.token)
+        _ => .None
+    }
+}
+@derive(Eq)
+pub enum FilesEffect {
+    Import { token: settings.machine.Token, from: settings.paths.Path }
+    Export { token: settings.machine.Token, theme: settings.look.Theme, to: settings.paths.Path }
+    Store { token: settings.machine.Token, from: settings.paths.Path }
+}
+
+/// What a picture is called that is kept: the file's name without its ending.
+pub fn picture_label(from: settings.paths.Path) -> str {
+    let stem = if from.stem() is .Some(name) { game.text.trim(name).to_owned() } else { "" }
+    if stem.is_empty() { "Image" } else { stem }
+}
+const WAIT_FOR_FILE: str = "Another file is still being read or written. Wait for it, or cancel it."
+fn Job.name(job: Job) -> str {
+    match job {
+        .ImportTheme(_) => "theme import"
+        .ExportTheme(_) => "theme export"
+        .StoreImage(_) => "image copy"
+    }
+}
+pub fn Job.failure(job: Job) -> str {
+    match job {
+        .ImportTheme(_) => "Couldn\u{2019}t import the theme."
+        .ExportTheme(_) => "Couldn\u{2019}t save the theme as a file."
+        .StoreImage(_) => "Couldn\u{2019}t keep that image."
+    }
+}
+fn picture_not_used(label: str, backdrop: bool) -> str {
+    if backdrop { return "“$label” was added to your backdrop images but not used, because the backdrop changed or the theme closed while it was copied. Choose it under Backdrop to use it." }
+    "“$label” wasn\u{2019}t used, because the icon changed while it was copied. Choose it again to use it."
+}
+fn theme_not_opened(theme: str) -> str { "The theme “$theme” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “$theme” again." }
+
+pub fn FileJobs.new() -> FileJobs { FileJobs { state: .Idle, job: .None, under: .None, mint: settings.machine.Mint.new() } }
+pub fn FileJobs.state(files: FileJobs) -> view Files from { files } { files.state }
+/// Whether something would be lost if the app closed.
+pub fn FileJobs.is_saving(files: FileJobs) -> bool { files.state is .Busy { .. } && !files.is_importing() }
+priv fn FileJobs.is_importing(files: FileJobs) -> bool { files.job() is .Some(job) && job is .ImportTheme(_) }
+priv fn FileJobs.held(files: FileJobs) -> Option<view Box<Job>> from { files } { if files.job is .Some(held) { .Some(held) } else { .None } }
+pub fn FileJobs.job(files: FileJobs) -> Option<view Job> from { files } { if files.held() is .Some(held) { .Some(held.view()) } else { .None } }
+/// The picture that is being kept.
+fn FileJobs.storing(files: FileJobs) -> Option<StoreImage> { if files.state is .Busy { .. } && files.job() is .Some(job) && job is .StoreImage(own) { .Some(own.clone()) } else { .None } }
+pub fn FileJobs.under(files: FileJobs) -> Option<view settings.choices.Before> from { files } { if files.under is .Some(under) { .Some(under) } else { .None } }
+pub fn FileJobs.kind(files: FileJobs) -> str {
+    match files.state {
+        .Idle => "idle"
+        .Busy { .. } => "busy"
+        .Failed { .. } => "failed"
+    }
+}
+pub fn FileJobs.awaited(files: FileJobs) -> Option<settings.machine.Token> { if files.state is .Busy { token, .. } { .Some(token) } else { .None } }
+pub fn FileJobs.start(mut files: FileJobs, job: Job, under: Option<settings.choices.Before>) -> FilesEffect fails { settings.machine.Undone } {
+    if files.awaited().is_some() { fail settings.machine.refused(WAIT_FOR_FILE) }
+    let token = files.mint.next()
+    files.state = .Busy { token }
+    files.job = .Some(Box.new(job.clone()))
+    files.under = under.clone()
+    match job {
+        .ImportTheme(own) => .Import { token, from: own.from.clone() }
+        .ExportTheme(own) => .Export { token, theme: own.theme.clone(), to: own.to.clone() }
+        .StoreImage(own) => .Store { token, from: own.from.clone() }
+    }
+}
+pub fn FileJobs.step(mut files: FileJobs, event: FilesEvent) -> Option<FilesEffect> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, files.awaited())? }
+    let is_busy = files.state is .Busy { .. }
+    match event {
+        .Start(job) => return .Some(files.start(job, .None)?)
+        .Retry => {
+            if !(files.state is .Failed { .. }) { fail .NotNow }
+            let job: Option<Job> = if files.job() is .Some(held) { .Some(held.to_owned()) } else { .None }
+            return .Some(files.start(job ?? fail settings.machine.Undone.NotNow, .None)?)
+        }
+        .Cancel => if !is_busy { fail .NotNow }
+        .Dismiss => if !(files.state is .Failed { .. }) { fail .NotNow }
+        .Imported(_) => if !(is_busy && files.is_importing()) { fail .NotNow }
+        .Exported(_) => if !(is_busy && files.job() is .Some(job) && job is .ExportTheme(_)) { fail .NotNow }
+        .Stored(_) => if files.storing().is_none() { fail .NotNow }
+        .NotDone(e) => {
+            if !is_busy { fail .NotNow }
+            files.state = .Failed { why: e.why.clone() }
+            files.under = .None
+            return .None
+        }
+    }
+    files.job = .None
+    files.under = .None
+    files.state = .Idle
+    .None
+}

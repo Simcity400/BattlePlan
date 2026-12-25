@@ -269,12 +269,12 @@ def wide_instructions(program):
 
 def build(arguments):
     name = arguments[0] if arguments else ""
+    if "--final" in arguments and "--dev" in arguments:
+        raise Refused("a build is --dev or --final, not both")
     final = "--final" in arguments or name in PROGRAMS and "--dev" not in arguments
     arguments = [word for word in arguments if word != "--final"]
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     if name not in PROGRAMS:
-        if final and "--dev" in arguments:
-            raise Refused("a build is --dev or --final, not both")
         return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
     if arguments[1:] not in ([], ["--dev"]):
         raise Refused(f"build {name} takes only --dev")

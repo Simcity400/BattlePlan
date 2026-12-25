@@ -428,7 +428,8 @@ class Tool(Shared):
         self.assertEqual(compiler.call_args_list, [mock.call("build", ["collector_app", "--emit", "cdylib", "--lto", "thin", "-o", out], BLOOD_CPU="generic", FRESH="1"),
                                                    mock.call("build", ["k7.main", "-o", "k7", "--lto", "thin"], BLOOD_CPU="generic", FRESH="1"),
                                                    mock.call("build", ["k7.main", "-o", "k7"], BLOOD_CPU="generic")])
-        self.assertIn("--dev or --final", self.refusal("build", "k7.main", "--dev", "--final"))
+        for name in ("k7.main", "cli"):
+            self.assertIn("--dev or --final", self.refusal("build", name, "--dev", "--final"))
         wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",
                                   b"b:      \taddps\t%xmm1, %xmm2", b"e:      \tverr\t%ax") if blood.WIDE.search(line)]
         self.assertEqual(len(wide), 3)

@@ -1,0 +1,94 @@
+/// What every country has in stock of each kind of equipment, over all designs of the kind.
+namespace derived.equipment
+
+const DESIGN_KIND: u64 = derived.kit.columns(.VariantDefinitions, "archetype_token")
+priv const KIND: u64 = derived.kit.column(.VariantDefinitions, "archetype_token")
+const STOCK_AMOUNT: u64 = derived.kit.columns(.StockByVariant, "amount")
+priv const IN_STOCK: u64 = derived.kit.column(.StockByVariant, "amount")
+
+/// The kind of equipment that a design is of, 0 when it isn't known.
+fn kind_of_design(designs: record.columnar.table.Table, handle: u64) -> u64 {
+    let slot = designs.find(uint.U128.from_u64(handle))
+    if slot == derived.kit.NONE { return 0 }
+    let token = (derived.kit.number(designs, slot, KIND) ?? 0).to_u32()
+    if token == 0 { 0 } else { known_code(token) }
+}
+
+struct KindStock {
+    /// By slot and kind. What sums up to nothing isn't here.
+    sums: Map<(u32, u64), game.number.Wide>
+    /// How many designs in a country's stock have no known kind or amount.
+    unknown: Map<u32, i64>
+}
+
+fn KindStock.new() -> KindStock { KindStock { sums: Map.new(), unknown: Map.new() } }
+
+/// Adds the stock of a design, or with -1 takes it away.
+fn KindStock.count(mut stock: KindStock, slot: u32, kind: u64, amount: Option<i64>, sign: i64) {
+    if kind != 0 && amount is .Some(held) {
+        let sum = signed(stock.sums.lookup((slot, kind)) ?? game.number.Wide.ZERO, game.number.Wide.from_i64(held), sign)
+        if sum == game.number.Wide.ZERO { let _ = stock.sums.remove((slot, kind)) } else { let _ = stock.sums.put((slot, kind), sum) }
+        return
+    }
+    let count = (stock.unknown.lookup(slot) ?? 0) + sign
+    if count == 0 { let _ = stock.unknown.remove(slot) } else { let _ = stock.unknown.put(slot, count) }
+}
+
+/// What a country has of a kind, unless something in its stock can't be told.
+fn KindStock.cell(stock: KindStock, slot: u32, kind: u64) -> record.columnar.table.Value from {} {
+    if stock.unknown.contains(slot) { .Unrecorded } else { derived.kit.exact(stock.sums.lookup((slot, kind)) ?? game.number.Wide.ZERO) }
+}
+
+/// The stock of the hour, added up anew.
+fn KindStock.read(hour: derived.kit.Hour) -> KindStock {
+    let stock = KindStock.new()
+    let rows = hour.table(.StockByVariant)
+    let designs = hour.table(.VariantDefinitions)
+    for at in derived.kit.slots_of(rows) {
+        let key = rows.key(at)
+        stock.count(key.high_u64().to_u32(), kind_of_design(designs, key.low_u64()), derived.kit.number(rows, at, IN_STOCK), 1)
+    }
+    stock
+}
+
+/// The countries whose stock is another one than `before`.
+fn KindStock.moved_since(stock: KindStock, before: KindStock) -> Set<u32> {
+    let moved: Set<u32> = Set.new()
+    stock.sums.for_each { key, sum => if before.sums.lookup(key) != .Some(sum) { let _ = moved.insert(key.0) } }
+    before.sums.for_each { key, _ => if !stock.sums.contains(key) { let _ = moved.insert(key.0) } }
+    stock.unknown.for_each { slot, count => if before.unknown.lookup(slot) != .Some(count) { let _ = moved.insert(slot) } }
+    before.unknown.for_each { slot, _ => if !stock.unknown.contains(slot) { let _ = moved.insert(slot) } }
+    moved
+}
+
+/// A change of one design's stock: what goes and what comes. The outer nothing stands for no row, the inner for an amount
+/// that isn't known.
+struct StockEdit { slot: u32, design: u64, gone: Option<Option<i64>>, come: Option<Option<i64>> }
+
+/// What the hour changed in the stock.
+fn stock_edits(hour: derived.kit.Hour) -> Vec<StockEdit> {
+    let edits: Vec<StockEdit> = []
+    let rows = hour.table(.StockByVariant)
+    let changes = hour.changes(.StockByVariant)
+    let earlier: Map<u32, Option<i64>> = Map.new()
+    for at in 0..changes.previous.len() {
+        let cell = changes.previous[at]
+        if cell.column.to_u64() == IN_STOCK && !earlier.contains(cell.slot) { let _ = earlier.put(cell.slot, derived.kit.number_of(changes.previous_value(at))) }
+    }
+    for at in 0..changes.dropped.len() {
+        let key = changes.dropped[at]
+        edits.push(StockEdit { slot: key.high_u64().to_u32(), design: key.low_u64(), gone: .Some(derived.kit.number_of(changes.dropped_value(at, IN_STOCK, rows.columns.len()))), come: .None })
+    }
+    for slot in hour.written_once(.StockByVariant, STOCK_AMOUNT) {
+        let key = rows.key(slot.to_u64())
+        let amount = derived.kit.number(rows, slot.to_u64(), IN_STOCK)
+        let gone: Option<Option<i64>> = .None
+        if (try changes.inserted.binary_search(slot)).is_err() {
+            let before = if earlier.lookup(slot) is .Some(was) { was } else { amount }
+            if before == amount { continue }
+            gone = .Some(before)
+        }
+        edits.push(StockEdit { slot: key.high_u64().to_u32(), design: key.low_u64(), gone, come: .Some(amount) })
+    }
+    edits
+}

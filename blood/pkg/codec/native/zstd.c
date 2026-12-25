@@ -5,6 +5,10 @@
 #define XXH_INLINE_ALL
 #define ZSTD_TRACE 0
 
+#include "common/compiler.h"
+#undef TARGET_ATTRIBUTE
+#define TARGET_ATTRIBUTE(target) __attribute__((__target__(target)))
+
 #include "common/debug.c"
 #include "common/entropy_common.c"
 #include "common/error_private.c"
