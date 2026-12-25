@@ -10,7 +10,8 @@
 ///
 /// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
 ///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
-/// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse. In a program of its own, apps/parity/M18
+/// `cards`    RECORDING HOUR [HOW MANY | ASKS]: cards of every family for what the hour has, or those of the file ASKS (asks.blood), with what they refuse. In a program of its own,
+///            apps/parity/M18
 ///
 /// The Rust side of the steps of a drag is the app's own still picture: `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720
 /// --layers counters,labels --presentation-time T --map-time T --out FILE`, with T the clock of the picture. It draws the buttons of the map modes over it, which
