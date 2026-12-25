@@ -1,0 +1,36 @@
+Unit frame: what a frame of the dashboard costs below the families (pkg/draw/marks, pkg/widget/core, pkg/value/format, pkg/value/series)
+commit       the compared and timed programs were built at 1091b42e6a. After that came compare.py of W3, the texts in parity/ and the merge of the joined
+             branch 5b27bc13ea (tables W2, toolkit X2, speed gate Z8) as 32715fe723, which changes nothing that these programs use but seven lines of
+             widget/family; checks, tests and a sample of every comparison ran again on the merged state
+reference    the Rust programs of D1, W1, W2 and W4 as those units built them; w3-reference and w3-models built anew, because both sides of W3's
+             comparison pose after every build now (blood/apps/parity/W3/drive.rs, drive.blood)
+compiler     as in blood/toolchain/pin.toml. The judged programs are release builds from an empty store with ThinLTO
+machines     all programs are Windows programs and ran on Boat (Wine 9), D1 on Windows, where its Rust answers were made
+
+COMPARED
+D1: 1286960 lines, 0 differ, 1 left out as allowed (D1.toml)
+W1: 33 of 33 parts, 0 lines differ
+W3, made up: 11 of 11 parts, 9399356 lines, 0 pictures differ, 1 by rolling digits alone (allowed); 3 frames of flows show the same and were built by our side
+    alone (W3.toml, not agreed yet)
+W3, views of the recording uk8 (United Kingdom, with mods): 60 of 60, 0 pictures differ
+W4: four draws of 260 charts and 260 timelines, 15073110 lines, 0 differ; kept against new 300 charts and 300 timelines, 18000 turns, 0 differ
+W2, a sample after the merge: 480 tables, 4275949 lines, 0 differ; 320 kept tables, 9123 changes, 0 differ
+Again on the merged state: W1 moves, widgets, lists, choices; W3 bars-calm, flows-calm, meters-calm, cards-calm, upgrades: the same answers. W4's Rust program was
+no longer there: 100 kept charts and 100 kept timelines, 6000 turns, 0 differ
+
+EVERY WAY OF RUNNING (W1 six parts, W3 all made-up parts, W4 draw 0 and 100 kept, D1)
+patched compiler: 0 lines differ
+BLOOD_RT_SCRUB=1: 0 lines differ
+BLOOD_RT_GUARD=1: W1 and W3 0 lines differ; W4's draw did not end in 15 minutes, 4 kept charts and 4 kept timelines were run instead (240 turns, 0 differ);
+    D1's program runs out of memory while it splits its largest input into lines, the marks of 40 of its sheets were run instead (116237 lines, 0 differ)
+D1's live.txt and style.txt differ under Wine in the last digits of roots (1868 lines, the same in every way of running, and before this unit); on Windows in none
+
+WRONG VALUES: 12 of 12 found (frame.toml)
+
+TESTS (pkg/draw/marks, pkg/value/format, pkg/value/series, pkg/widget)
+as it is, with pkg/ui: 266 passed; BLOOD_RT_SCRUB=1 with BLOOD_CPU=generic: 227 passed; --guard: 227 passed; PATCHED=1: 227 passed. check: ok
+
+THE COST: the table in frame.toml
+
+NOT DONE
+The families' own ways around eased slots still stand. Upgrades, charts, timelines and tables do not say that they are the same picture. notes/later/frame.md
