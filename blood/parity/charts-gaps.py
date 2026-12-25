@@ -38,7 +38,7 @@ def rows(ours, replies):
     lines = ours.read_text(encoding="utf-8").split("\n")
     ends = [line for line in lines if line.startswith("= ")]
     bad_ends = [line for line in ends if not line.endswith(" 0 do not") or line.split()[2] != line.split()[4]]
-    for block in "\n".join(line for line in lines if not line.startswith("= ")).removeprefix("@ ").split("\n@ "):
+    for block in "\n".join(line for line in lines if not line.startswith(("= ", "~ "))).removeprefix("@ ").split("\n@ "):
         head, *body = block.rstrip("\n").split("\n")
         title, hour = head.replace("&", ",").rsplit(" ", 1)
         title = title.replace("[]", "")
@@ -57,7 +57,9 @@ def rows(ours, replies):
             wrong.append(f"{title} {hour}: ours has {len(body)} rows, the app {json.dumps(reading, default=str)[:200]}")
             continue
         places = {"name": 1} | {column["key"]: at + 2 for at, column in enumerate(reply["columns"])}
-        theirs = {row[0]: row for row in reading.get("rows", [])}
+        # A dataset of players calls its rows by the slot alone, and the command line puts the tag before it (`world.countries`).
+        is_named = name in ("players.apm", "players.player-apm")
+        theirs = {(row[0][row[0].index("#"):] if is_named else row[0]): row for row in reading.get("rows", [])}
         mine = {}
         for line in body:
             key, *cells = line.split("\t")
@@ -79,6 +81,7 @@ def rows(ours, replies):
                     wrong.append(f"{title} {hour} {key} column {number}: ours {value!r}, the app {other!r}")
     print(f"{hours} answers, {held} cells, {names} names of countries and regions not compared, {len(wrong)} differ; " + ", ".join(f"{name}: {a} answers with {b} rows" for name, (a, b) in seen.items()))
     print(f"lines of temperatures: {len(ends)} hours, {len(bad_ends)} do not end at the rows", *bad_ends[:5])
+    print(*[line for line in lines if line.startswith("~ ")], sep="\n")
     print("\n".join(wrong[:40]))
     return bool(wrong or bad_ends) or not hours
 

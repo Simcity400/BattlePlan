@@ -96,6 +96,13 @@ priv fn rows(args: [str]) needs { All } fails { Failed } {
     }
     let own = campaign.open.Campaign.start(campaign.open.Opening { path: args[1].clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
     defer own.close()
+    for run in own.recording.runs {
+        let told: str = "~ run ${run.directory.run}: TemperatureContent"
+        if run.directory.table(.Recorded(facts.kit.TEMPERATURE_CONTENT.id)) is .Some(table) {
+            for standing in table.standings { told.push(match standing.standing { .Complete => " complete", .Truncated { .. } => " in part", .NotRecorded { .. } => " not recorded", .Withheld { reason } | .Unavailable { reason } => " unavailable (${run.word(reason)})" }) }
+        } else { told.push(" is not in it") }
+        say(told)?
+    }
     let places = places_of(own, args)?
     let datasets: Vec<facts.all.Dataset> = [.CampaignClock, .ClockChanges, .WeatherTemperature]
     for paused in [facts.players.Paused.Counted, .LeftOut] {
@@ -128,7 +135,7 @@ priv fn told(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.a
         let (figures, texts): (u64, u64) = (0, 0)
         for column in descriptor.columns {
             if column.kind is .Figure {
-                out.push("\t${column.key}:${column.decimals}=${figure_text(answer, figures, row)}")
+                out.push("\t${column.key}:${column.figure_decimals ?? column.decimals}=${figure_text(answer, figures, row)}")
                 figures += 1
             } else if column.kind is .Text {
                 if texts < names.texts.len() && names.texts[texts][row] is .Some(own_text) { out.push("\t${column.key}:-=${words_of(own_text)}") }

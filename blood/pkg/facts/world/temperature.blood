@@ -36,10 +36,12 @@ pub fn temperature_content(tables: facts.kit.Tables) -> Result<game.weather.temp
         return match read { .Ok(held) => .Ok(record.tables.domains.weather.temperature.content_of(held)), .Err(broken) => .Err(broken.why) }
     }
     let why = table.refusal().why
-    // Recordings made before the table was: their game's files say it.
-    if table.stand == .InPart { return .Err(why) }
+    if !is_for_files(table) { return .Err(why) }
     if facts.kit.Content.temperature_content() is .Ok(content) { .Ok(content) } else { .Err(why) }
 }
+
+/// Whether the game's files say it: for recordings made before the table was. Where the recorder tried and could not read them, its word counts.
+fn is_for_files(table: facts.kit.TableAt) -> bool { !table.in_run() || table.stand == .NotRecorded }
 
 /// The game's content laid out for the walk, and which region each province lies in.
 struct AreaPlan {

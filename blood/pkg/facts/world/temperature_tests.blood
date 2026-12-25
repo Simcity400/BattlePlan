@@ -64,3 +64,10 @@ test "hours before the content was there say why, and the others are told" {
     assert found.place_of(11) is .Err(why) && why.why == "not read yet"
     assert degrees_at(found, 12) == .Some([3, -100]) && degrees_at(found, 13) == .Some([3, -100]) && degrees_at(found, 14) is .None
 }
+test "the game's files say the weather where the recorder did not know the table, and not where it could not read them" {
+    let told: Vec<bool> = []
+    for (stand, in_run) in [(facts.kit.Stand.Unavailable, false), (.Unavailable, true), (.InPart, true), (.NotRecorded, true)] {
+        told.push(is_for_files(facts.kit.TableAt { is_in_run: in_run, ..facts.kit.TableAt.nothing(facts.kit.TEMPERATURE_CONTENT.id, stand) }))
+    }
+    assert told == [true, false, false, true]
+}
