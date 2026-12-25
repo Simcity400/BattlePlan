@@ -11,8 +11,7 @@ priv fn event_name() -> str needs { sys.places.Native } { "Local\\BattlePlan.Int
 /// hears it again. On Linux the program hears the wish for good, for it has nothing better to do with it.
 fn Interrupts.listen() -> Option<Interrupts> needs { System } fails { publish.Failed } {
     if std.os.target() is .Linux {
-        let code = Native.listen()
-        if code != 0 { fail failed("Could not enable Ctrl+C to stop recording: ${sys.files.system_words(code)}") }
+        note_wishes_to_end()?
         return .Some(Interrupts { pressed: .None })
     }
     if !(std.os.target() is .Windows) { return .None }
@@ -37,6 +36,16 @@ fn heard_within(handle: u64, milliseconds: u32) -> bool needs { Native, sys.thre
     }
     sys.threads.wait_for([handle], .Some(milliseconds)) is .Some(_)
 }
+
+/// From now on Ctrl+C, and what a closed console or a sign-out sends, no longer end this program on Linux, and `is_end_wished` tells of them: for one that
+/// has something to save first. Elsewhere nothing changes.
+pub fn note_wishes_to_end() needs { Native, sys.files.Native } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { return }
+    let code = Native.listen()
+    if code != 0 { fail failed("Could not enable Ctrl+C to stop recording: ${sys.files.system_words(code)}") }
+}
+/// Whether somebody has wished for the end since `note_wishes_to_end`. A look at memory; it stays so for good.
+pub fn is_end_wished() -> bool needs { Native } { if std.os.target() is .Linux { Native.heard() != 0 } else { false } }
 
 /// What Windows calls. 1 says that it was heard, so nobody ends the program.
 @c_fn("recorder_interrupted")

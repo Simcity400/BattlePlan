@@ -97,7 +97,7 @@ test "a recording is made by the recorder in the cache, with the folders of the 
     provide { std.sys.Host, recorder.proton.Callbacks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native } {
         let home = std.r#test.TempDir.with_prefix("tool")?.keep()
         lay("$home/game/hoi4", "native")?
-        lay("$home/files/${publish.games.LIBRARY}", "library")?
+        for name in FILES { if name != PROGRAM { lay("$home/files/$name", "library")? } }
         let program = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$home/files/$PROGRAM"), .CreateNew, 0o755)?
         let written = try std.sys.Fs.write_all(program, std.bytes.of_str(PLAYED))
         std.sys.Fs.close_quiet(move program)

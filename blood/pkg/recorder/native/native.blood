@@ -10,8 +10,9 @@ namespace recorder.native
 
 /// The recorder's program. It lies beside BattlePlan's, or in the folder that `BATTLEPLAN_RECORDER_DIR` names.
 pub const PROGRAM: str = "battleplan-linux-recorder"
-/// What the packages lay beside BattlePlan's program for the native game: the recorder and the library that it starts the game with.
-pub const FILES: [str; 2] = [PROGRAM, publish.games.LIBRARY]
+/// What the packages lay beside BattlePlan's program for the native game: the recorder, the library that it starts the game with, and the graphics library.
+/// The recorder draws nothing, but it is linked against that one through `tray` and doesn't start without it.
+pub const FILES: [str; 3] = [PROGRAM, publish.games.LIBRARY, "libwgpu_native.so"]
 
 /// Beside `recorder.session.GAME_VARIABLE`: the player's folder of the native game that the user chose in BattlePlan.
 pub const USER_VARIABLE: str = "BATTLEPLAN_USER_DIR"

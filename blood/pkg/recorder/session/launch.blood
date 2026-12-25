@@ -116,6 +116,16 @@ fn Control.is_over(control: Control, game_: ProcessOf) -> bool needs { publish.g
     control.launching().with { mut held => held.has(game_) && held.session.is_none() }
 }
 
+/// Whether the game that was launched here still runs: while it does, nobody else can record it, so the program that holds this has to stay. Waits
+/// while a game is being launched, and costs a look at one open file otherwise.
+pub fn Control.has_game(control: Control) -> bool needs { publish.games.Native, std.sys.Clock } {
+    if !(std.os.target() is .Linux) { return false }
+    control.launching().with { mut held =>
+        while held.hear(0) {}
+        !held.games.is_empty()
+    }
+}
+
 /// The names of a session's events on Linux begin so: files beside its configuration.
 fn event_files(session: str) -> str { path_in(path_in(session, "bin"), "collector") }
 /// Whether the collector of a session in the native game has let it go.

@@ -105,6 +105,7 @@ test "the collector of a launched game takes one session after the other" {
         let control = Control.new()
         let foreign = try control.library_in(ProcessOf { pid: 1, start_time: 1 })
         let kept = control.launching().with { mut held => try held.keep(move started) }
+        let plays = control.has_game()
         let steps: Vec<bool> = []
         if kept is .Ok(own) {
             let done: Option<Vec<bool>> = try two_sessions(control, own, folder)
@@ -112,7 +113,7 @@ test "the collector of a launched game takes one session after the other" {
         }
         control.close()
         std.sys.Fs.remove_tree(folder)?
-        assert foreign is .Err(refused) && refused.why == NOT_LAUNCHED && kept.is_ok()
+        assert foreign is .Err(refused) && refused.why == NOT_LAUNCHED && kept.is_ok() && plays
         assert steps.len() == 16
         for at in 0..steps.len() { assert steps[at] }
     }
@@ -127,9 +128,9 @@ test "another task asks for the end by the same control" {
             let asks = fork { asks_for_the_end(control) }
             asks.join_ok()
         }
-        let is_stopping = control.is_stopping()
+        let (is_stopping, has_game) = (control.is_stopping(), control.has_game())
         control.close()
-        assert is_heard && is_stopping
+        assert is_heard && is_stopping && !has_game
     }
 }
 
