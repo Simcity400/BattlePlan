@@ -72,7 +72,7 @@ priv fn compare_infrastructure(captured: oracle.Captured, save: content.save.Sav
         let expected: i64 = 0
         if save.construction.state_buildings.get_view((row.id, infrastructure.name.clone())) is .Some(saved) {
             let .Some(at) = infrastructure.token else { fail oracle.invalid("saved infrastructure has no selected content template") }
-            let template = oracle.told_by_content(try types.by_token(at))?
+            let template = types.by_token(at) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
             let .Some(kind) = template else { fail oracle.invalid("saved infrastructure has no selected content template") }
             let maximum = oracle.told_by_content(try kind.base_maximum(known))?
             expected = if maximum == 0 { std.u32.MAX.to_i64() } else { saved.healthy_level.to_i64() * 100_000 / maximum.to_i64() }
@@ -90,7 +90,7 @@ priv fn infrastructure_of(tokens: oracle.Tokens, types: content.names.buildings.
     let own = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
     let .Some(name) = tokens.fixed(own) else { fail oracle.invalid(own.mismatch()) }
     let token = std.text.from_utf8_slice(name.view_of()) catch { std.Malformed { .. } => fail oracle.invalid("infrastructure token is not UTF-8") }
-    let template = oracle.told_by_content(try types.by_token(token))?
+    let template = types.by_token(token) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
     Infrastructure { name: name.to_owned(), token: if template.is_some() { .Some(token) } else { .None } }
 }
 
