@@ -1,0 +1,57 @@
+/// What a recording holds beside its runs.
+namespace parity_t1_made
+
+const RECORDS: str = "recorder.records"
+priv const RESUME: str = "recorder.resume"
+
+/// What a writer notes for itself of a file that it has laid out. It means nothing in another file.
+priv const LAID_OUT: [str; 4] = ["format.tight", "format.settled", "format.pending", "format.layout"]
+
+/// The body of a section that the root names, without the byte that says what it is.
+priv fn body_of(raw: [u8]) -> [u8] { raw[1..] }
+
+fn tell_beside(container: record.file.Container, mut writer: record.write.Writer, mut unpacker: record.file.Unpacker) needs { record.write.Writing } fails { Failed } {
+    for form in container.root.forms { let _ = writer.form(form) }
+    for fact in container.root.facts {
+        let held = container.fact(fact.name, mut unpacker) catch { why => fail unread(why) }
+        if held is .Some(pack) { writer.put_facts(fact.name, pack.format, pack.bytes) catch { why => fail refused(why) } }
+    }
+    for link in container.record_links(mut unpacker) catch { why => fail unread(why) } {
+        let own = own_bytes(link) catch { why => fail unread(why) }
+        writer.chain(RECORDS, own) catch { why => fail refused(why) }
+    }
+    for held in container.root.named {
+        if held.name == RECORDS || LAID_OUT.any({ name => held.name == name }) { continue }
+        let raw = container.section(held.extent, mut unpacker) catch { why => fail unread(why) }
+        let body = if held.name == RESUME { closed(body_of(raw)) catch { why => fail unread(why) } } else { body_of(raw).to_vec() }
+        writer.put_named(held.name, body) catch { why => fail refused(why) }
+    }
+}
+
+/// The bytes of a link behind the place of the one before it.
+priv fn own_bytes(link: [u8]) -> Vec<u8> fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, link)?
+    if c.flag()? { let _before = record.file.Extent.read_link(mut c)? }
+    c.ahead(c.remaining())?.to_vec()
+}
+
+/// The recorder's entry for going on, without the run it would go on with: every run here has ended. Its three parts are its
+/// tables, tables that were worked out, and its own state, which alone is kept.
+priv fn closed(body: [u8]) -> Vec<u8> fails { record.file.Refused } {
+    let c = record.file.Cursor.over(body)
+    let format = c.u32()?
+    if c.u8()? != 0 { c.skip(12)? }
+    for _ in 0..2 {
+        let length = c.u64()?
+        c.skip(length)?
+    }
+    let length = c.u64()?
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(format)
+    out.push_byte(0)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    out.push_u64_le(length)
+    out.push_bytes(c.ahead(length)?)
+    out.into_vec()
+}
