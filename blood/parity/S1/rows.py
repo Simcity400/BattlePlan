@@ -112,9 +112,9 @@ def written():
         *[f"    pub {snake(name)}: {kind[name]}" for name in TABLES], "}",
         PLACE, *[f"        .{name} => {at}" for at, name in enumerate(TABLES)], "        _ => {\n            assert false\n            0\n        }", end,
         PARTS, *parts, "        _ => record.hour.Part.whole(table)", end,
-        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => ()", end,
-        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], "        _ => ()", end,
-        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => ()", end, "",
+        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => {\n            // A table without a line here would count as whole and empty.\n            assert false\n        }", end,
+        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], "        _ => {\n            // A table without a line here would count as whole and empty.\n            assert false\n        }", end,
+        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => {\n            // A table without a line here would count as whole and empty.\n            assert false\n        }", end, "",
     ])
 
 

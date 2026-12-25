@@ -602,7 +602,7 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
             | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
-            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, key)
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_country_of(dataset, answer, row)
         .Naval(own) => naval_country_of(own, answer, row)
         .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_country_of(dataset, key)
         .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
@@ -638,7 +638,6 @@ pub fn every_dataset() -> Vec<Dataset> {
     all.append_copy(every_players())
     all.append_copy(every_diplomacy())
     all.append_copy(every_land())
-    all.append_copy(every_production())
     all.append_copy(every_politics())
     all.append_copy(every_production())
     all.append_copy(every_shared())
@@ -1348,7 +1347,7 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
             | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
             | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
-            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset)
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset, lists)
         .Naval(own) => naval_over_time(own)
         .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
         .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))

@@ -12,10 +12,10 @@ pub enum View {
     Naval(views.naval.NavalView)
     Players(views.players.PlayersView)
     Politics(views.politics.PoliticsView)
+    Production(views.production.ProductionView)
     Research(views.research.ResearchView)
     Wars(views.wars.WarsView)
     World(views.world.WorldView)
-    Production(views.production.ProductionView)
     Shared(views.shared.SharedView)
 }
 
@@ -30,10 +30,10 @@ pub fn every_view() -> Vec<View> {
     for view in views.naval.NAVAL_VIEWS { all.push(.Naval(view)) }
     for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
     for view in views.politics.POLITICS_VIEWS { all.push(.Politics(view)) }
+    for view in views.production.PRODUCTION_VIEWS { all.push(.Production(view)) }
     for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
     for view in views.wars.WARS_VIEWS { all.push(.Wars(view)) }
     for view in views.world.WORLD_VIEWS { all.push(.World(view)) }
-    for view in views.production.PRODUCTION_VIEWS { all.push(.Production(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
@@ -48,10 +48,10 @@ pub fn View.sheet(view: View) -> views.shared.Sheet {
         .Naval(own) => own.sheet()
         .Players(own) => own.sheet()
         .Politics(own) => own.sheet()
+        .Production(own) => own.sheet()
         .Research(own) => own.sheet()
         .Wars(own) => own.sheet()
         .World(own) => own.sheet()
-        .Production(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
@@ -66,10 +66,10 @@ pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Know
         .Naval(own) => own.ask(options, on, mut asks)
         .Players(own) => own.ask(options, on, mut asks)
         .Politics(own) => own.ask(options, on, mut asks)
+        .Production(own) => own.ask(options, on, mut asks)
         .Research(own) => own.ask(options, on, mut asks)
         .Wars(own) => own.ask(options, on, mut asks)
         .World(own) => own.ask(options, on, mut asks)
-        .Production(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
@@ -84,16 +84,17 @@ pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Gro
         .Naval(own) => own.make(options, on, mut work)?
         .Players(own) => own.make(options, on, mut work)?
         .Politics(own) => own.make(options, on, mut work)?
+        .Production(own) => own.make(options, on, mut work)?
         .Research(own) => own.make(options, on, mut work)?
         .Wars(own) => own.make(options, on, mut work)?
         .World(own) => own.make(options, on, mut work)?
-        .Production(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }
 /// Why an option, or one choice of it, does nothing with what else is chosen, in the words of the menu. `value_of`: what another option
 /// holds, a switch as `on` or `off`. A family that greys something out adds a line for it.
 pub fn greyed(kind: str, option: str, choice: Option<str>, value_of: str -> Option<str>) -> Option<str> {
+    if views.production.greyed(kind, option, choice, value_of) is .Some(why) { return .Some(why) }
     if views.wars.greyed(kind, option, choice, value_of) is .Some(why) { return .Some(why) }
     .None
 }

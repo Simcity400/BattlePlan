@@ -80,7 +80,7 @@ fn threat_table(options: views.shared.Options, on: views.shared.Ground, mut work
     table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Threat Event" } else { "Threat Events" }}")
     let newer: u64 = if page.rows.is_empty() { 0 } else { page.rows[0].position }
     let older = page.total.saturating_sub(newer + page.rows.len())
-    table.spec.paged = if newer > 0 || older > 0 { .Some(widget.table.Paged { newer, older }) } else { .None }
+    table.spec.paged = widget.table.Paged.of(newer, older)
     if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Matching Threat Events", unfiltered: .Some("No Threat Events") }) }
     .Table(Box.new(views.shared.built(table)?))
 }

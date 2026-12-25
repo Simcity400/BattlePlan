@@ -107,7 +107,7 @@ pub fn log_counted(page: facts.kit.Page, one: str, many: str, mut table: widget.
     // Rows are counted from the oldest, and the newest stands first.
     let newer: u64 = if page.rows.is_empty() { page.total } else { page.total.saturating_sub(page.rows[0].position + 1) }
     let older = page.total.saturating_sub(newer + page.rows.len())
-    table.spec.paged = if newer > 0 || older > 0 { .Some(widget.table.Paged { newer, older }) } else { .None }
+    table.spec.paged = widget.table.Paged.of(newer, older)
 }
 /// The words on those controls.
 pub const CLEAR_FILTER: str = "Clear Filter"

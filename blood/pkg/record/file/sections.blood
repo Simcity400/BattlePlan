@@ -181,6 +181,7 @@ priv fn Shelf.find(shelf: Shelf, extent: Extent) -> Option<u64> {
     .None
 }
 
+priv fn Shelf.has_raw(shelf: Shelf, extent: Extent) -> bool { shelf.find(extent) is .Some(at) && shelf.held[at] is .Raw(_) }
 priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
     match shelf.held[at] {
         .Raw(raw) => raw

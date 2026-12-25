@@ -56,7 +56,7 @@ test "a conversion says what became what, below its type" {
     let moves = Moves.not_split()
     moves.add("GER#1/t5/v7/l12/v6", words("Panzer I"), words("Panzer II"), amount(3), .Some(amount(2)))
     moves.add("GER#1/t5", words("Panzer I"), words("Panzer II"), amount(3), .None)
-    let .Some(found) = moves.by_type.get_view("t5") else { panic "no move below its type" }
+    let .Some(found) = moves.by_type.get_view("t5") else { assert false; return }
     assert found.len() == 1 && found[0].part.key.text == "v7/l12/v6" && text_of_name(found[0].part.name) == .Some("Panzer I \u{2192} Panzer II") && found[0].part.count == .Some(amount(2))
     assert arrow(missing_words("Not read"), words("Panzer II")) == words("Panzer II") && arrow(words("Panzer I"), missing_words("Not read")) == words("Panzer I")
 }

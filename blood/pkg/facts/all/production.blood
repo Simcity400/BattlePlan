@@ -303,16 +303,3 @@ fn type_names_of(found: [Found], run: u32) -> Option<view facts.production.TypeN
     let .Some(at) = place_of_run(found, run) else { return .None }
     lent(found[at].type_names)
 }
-
-/// All of the family but `.ProductionLines`, with every combination of their choices.
-fn every_production() -> Vec<Dataset> {
-    let all: Vec<Dataset> = [.ConstructionSpending, .DockyardRepairs, .CivilianUse, .EquipmentConversions, .EquipmentDesigns, .DesignStats, .IndustrialOrganisations, .ProducedModels, .EquipmentStockpile, .ConstructionLog, .BuildingTypes, .EquipmentTypeNames]
-    for refits in [false, true] {
-        for scope in [facts.production.SpendingScope.Military, .Dockyards, .Air, .Land, .DockyardPurposes] { all.push(.ProductionSpending { scope, refits }) }
-        for count in [game.model.production_detail.ProducedCount.Units, .Ic] { for measure in [facts.production.Measure.Day, .Week, .Month, .Total] { all.push(.EquipmentProduced { count, refits, measure }) } }
-        all.push(.ProducedTypes { refits })
-    }
-    for source in [facts.production.LossSource.Destruction, .CombatLog] { all.push(.EquipmentLost { source }) }
-    for scope in [facts.production.MonthScope.Dockyards, .Air, .Land] { all.push(.SpendingMonths { scope }); all.push(.SpendingMonthTotals { scope }) }
-    all
-}
