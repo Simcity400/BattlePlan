@@ -244,6 +244,7 @@ equipment.Character	0xb8	0xf0	recorder-linux/src/native/game/ordered.rs:7
 equipment.Conjunction	0x8	0x8	recorder-linux/src/native/game/politics/visibility.rs:6
 equipment.Conjunction	0x2c	0x28	recorder-linux/src/native/game/politics/visibility.rs:7
 equipment.Conjunction	0x34	0x30	recorder-linux/src/native/game/politics/visibility.rs:9
+equipment.DESIGNER_PLANE_MASK	0x1d0026fc00	0x1d0026fc00	engine-native/src/cequipment_variant.rs:662
 equipment.EquipmentEntry	0x8	0x8	recorder-linux/src/native/game/equipment.rs:188
 equipment.EquipmentEntry.STRIDE	0x10	0x10	recorder-linux/src/native/game/equipment.rs:183
 equipment.EquipmentType	0x8	0x8	recorder-linux/src/native/game/equipment.rs:222
@@ -269,6 +270,11 @@ equipment.EquipmentType	0x5b8	0x5b0	recorder-linux/src/native/game/equipment/des
 equipment.EquipmentType	0x5bc	0x5b4	recorder-linux/src/native/game/equipment/designs/modifiers.rs:22
 equipment.EquipmentType	0x600	0x5f8	recorder-linux/src/native/game/production.rs:42
 equipment.EquipmentType	0x608	0x600	recorder-linux/src/native/game/production.rs:43
+equipment.EquipmentType.NORMALIZE_FIRST_CLEAR	0x181	0x181	engine-native/src/cequipment_type.rs:38
+equipment.EquipmentType.NORMALIZE_FIRST_SELECTOR	0x40	0x40	engine-land-inputs/src/clogistics_status/availability.rs:62
+equipment.EquipmentType.NORMALIZE_SECOND_CLEAR	0x101	0x101	engine-native/src/cequipment_type.rs:40
+equipment.EquipmentType.NORMALIZE_SECOND_SELECTOR	0x80	0x80	engine-land-inputs/src/clogistics_status/availability.rs:64
+equipment.EquipmentType.NORMALIZE_THIRD_SELECTOR	0x100	0x100	engine-land-inputs/src/clogistics_status/availability.rs:66
 equipment.EquipmentVariant	0x8	0x8	recorder-linux/src/native/game/equipment.rs:119
 equipment.EquipmentVariant	0x18	0x14	recorder-linux/src/native/game/equipment/designs.rs:31
 equipment.EquipmentVariant	0x1c	0x18	recorder-linux/src/native/game/equipment/designs.rs:32
@@ -321,6 +327,8 @@ equipment.EquipmentVariant	0x480	0x488	recorder-linux/src/native/game/equipment/
 equipment.EquipmentVariant	0x488	0x490	recorder-linux/src/native/game/equipment/designs.rs:317
 equipment.EquipmentVariant	0x498	0x4a0	recorder-linux/src/native/game/equipment/designs.rs:319
 equipment.EquipmentVariant	0x4b0	0x4b8	recorder-linux/src/native/game/equipment/designs.rs:318
+equipment.EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK	0x40	0x40	engine-native/src/cequipment_variant.rs:140
+equipment.EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK	0x200	0x200	engine-native/src/cequipment_variant.rs:141
 equipment.EquipmentVariantPool	0x8	0x8	recorder-linux/src/native/game/equipment.rs:234
 equipment.EquipmentVariantPool	0x20	0x20	recorder-linux/src/native/game/air/raids/instances/tooltip/names.rs:198
 equipment.EquipmentVariantPool	0x38	0x38	recorder-linux/src/native/game/production/upgrades.rs:120
@@ -405,12 +413,26 @@ events.Event	0x118	0x118	engine-decisions/src/border_effect_demand.rs:439
 events.Event	0x368	0x360	engine-decisions/src/border_effect_demand/linux.rs:43
 events.Event	0x41d	0x40d	engine-decisions/src/border_effect_demand/linux.rs:42
 events.EventOption	0x120	0x118	engine-decisions/src/border_effect_demand/linux.rs:45
+events.FACTION_SHARING_BASE_AT	0x10	0x10	recorder-linux/src/native/game/diplomacy/factions.rs:191
+events.FACTION_SHARING_FACTION_AT	0x48	0x48	recorder-linux/src/native/game/diplomacy/factions.rs:186
+events.GARRISON_POOL_AT	0x90	0x90	recorder-linux/src/native/game/destruction/garrison.rs:38
+events.GROUP_ARMY	0x20	0x20	engine-events/src/equipment_destruction.rs:352
 events.Nuke	0x8	0x8	engine-events/src/cnuke.rs:33
 events.Nuke	0x10	0x10	recorder-linux/src/native/game/strikes/observe.rs:112
 events.Nuke	0x18	0x18	engine-events/src/cnuke.rs:30
 events.Nuke	0x38	0x38	recorder-linux/src/native/game/strikes/observe.rs:115
 events.Nuke	0x3c	0x3c	engine-events/src/cnuke.rs:32
 events.Nuke.STRIDE	0x48	0x48	recorder-linux/src/native/game/strikes/observe.rs:114
+events.REINFORCEMENTS_AT	0x10	0x10	engine-events/src/equipment_destruction.rs:336
+events.REINFORCEMENT_DELIVERIES	0x28	0x28	engine-events/src/equipment_destruction.rs:336
+events.REINFORCEMENT_POOL	0x38	0x38	engine-events/src/equipment_destruction.rs:336
+events.RESETTING_AT	0xa3a	0xa5a	recorder-linux/src/native/game/destruction/observe.rs:15
+events.RESISTANCE_STATE_AT	0x50	0x50	recorder-linux/src/native/game/destruction/garrison.rs:28
+events.SCIENTIST_CHARACTER_AT	0x8	0x8	recorder-linux/src/native/game/projects/scientists.rs:72
+events.SHARING_ROSTER_AT	0x118	0x118	recorder-linux/src/native/game/research/sharing.rs:19
+events.SOURCE_WING_AT	0x8	0x8	recorder-linux/src/native/game/air/bombing.rs:159
+events.TECHNOLOGY_DEPENDENTS_AT	0xb0	0xb0	recorder-linux/src/native/game/research/sharing.rs:23
+events.TECHNOLOGY_PREDECESSORS_AT	0xc8	0xc8	recorder-linux/src/native/game/research/sharing.rs:23
 intel.NetworkGraph	0x10	0x18	engine-intelligence/src/network_auxiliary.rs:150
 intel.NetworkGraph	0x18	0x20	engine-intelligence/src/network_auxiliary.rs:151
 land.ROUTE_MAP	0xf0	0xe8	engine-native-land/src/supply_route.rs:89
@@ -882,12 +904,16 @@ production.BorderCountry	0x20	0x20	engine-resources/src/trade_opinion.rs:21
 production.BorderCountry.STRIDE	0x40	0x40	engine-resources/src/trade_opinion.rs:19
 production.BorderHolder	0x48	0x48	engine-resources/src/trade_opinion.rs:18
 production.ForceSeen	0x10	0x10	engine-resources/src/trade_opinion.rs:28
+production.GROUP_ADD	0x8	0x8	recorder-linux/src/native/game/equipment/designs/speed.rs:137
+production.GROUP_AVERAGE	0x28	0x28	recorder-linux/src/native/game/equipment/designs/speed.rs:138
+production.GROUP_MULTIPLY	0x48	0x48	recorder-linux/src/native/game/equipment/designs/speed.rs:139
 production.HISTORY_DISTANCE	0x4	0x4	recorder-linux/src/native/game/equipment/organisations.rs:221
 production.HISTORY_HAS_HOUR	0x30	0x30	recorder-linux/src/native/game/equipment/organisations.rs:235
 production.HISTORY_HOUR	0x20	0x20	recorder-linux/src/native/game/equipment/organisations.rs:236
 production.HISTORY_ITEM	0x8	0x8	recorder-linux/src/native/game/equipment/organisations.rs:226
 production.HISTORY_STRIDE	0x40	0x40	recorder-linux/src/native/game/equipment/organisations.rs:217
 production.HISTORY_UNITS	0x38	0x38	recorder-linux/src/native/game/equipment/organisations.rs:233
+production.IS_REFIT_METHOD	0xd8	0xf0	hoi4:0x43b07e8
 production.IndustrialOrganisation	0x8	0x8	recorder-linux/src/native/game/equipment/organisations.rs:74
 production.IndustrialOrganisation	0x38	0x38	recorder-linux/src/native/game/equipment/organisations.rs:141
 production.IndustrialOrganisation	0x60	0x60	recorder-linux/src/native/game/equipment/organisations.rs:142
@@ -920,6 +946,9 @@ production.IndustrialOrganisation	0x1b0	0x1c8	recorder-linux/src/native/game/equ
 production.IndustrialOrganisation	0x1b8	0x1d0	recorder-linux/src/native/game/equipment/organisations.rs:59
 production.IndustrialOrganisation	0x1c0	0x1d8	recorder-linux/src/native/game/equipment/organisations.rs:60
 production.IndustrialOrganisation	0x1f8	0x208	recorder-linux/src/native/game/equipment/organisations.rs:61
+production.MODULES_BY_BLOOD_ALONE	0x1d0026fc00	0x1d0026fc00	engine-production/src/production_modifiers.rs:75
+production.MODULES_MAN_THE_GUNS	0x80004001c0	0x80004001c0	engine-production/src/production_modifiers.rs:73
+production.MODULE_GROUP	0x128	0x120	recorder-linux/src/native/game/equipment/designs/speed.rs:15
 production.OpinionDatabase	0x28	0x28	engine-resources/src/trade_opinion.rs:40
 production.OpinionDatabase	0x40	0x40	engine-resources/src/trade_opinion.rs:41
 production.OpinionDefinition	0x8	0x8	engine-resources/src/trade_opinion.rs:42
@@ -940,9 +969,11 @@ production.ResourceExchange	0xe0	0xd8	recorder-linux/src/native/game/supply/logi
 production.RocketLine	0x38	0x38	hoi4:0x2742db3
 production.RocketLine	0x40	0x40	hoi4:0x2742c6a
 production.RocketLine	0x60	0x60	recorder-linux/src/native/game/production/deliveries.rs:333
+production.SPEED_STAT	0x3e	0x3e	recorder-linux/src/native/game/air/raids/instances/speed.rs:19
 production.SpeedBonus.DIRECT_STATS	0x38	0x38	recorder-linux/src/native/game/equipment/designs/bonuses.rs:123
 production.SpeedBonus.NAMED_STATS	0x40	0x40	recorder-linux/src/native/game/equipment/designs/bonuses.rs:88
 production.SpeedBonus.NAMED_STRIDE	0xc8	0xc8	recorder-linux/src/native/game/equipment/designs/bonuses.rs:74
+production.StateResourceEntry.STRIDE	0x10	0x10	recorder-linux/src/native/game/resources.rs:166
 production.TradeFleet	0xb8	0xb0	recorder-linux/src/native/game/naval.rs:40
 production.TradeForce	0x1d8	0x1d8	engine-resources/src/trade_opinion.rs:23
 production.TradeForce	0x1f0	0x1f0	engine-resources/src/trade_opinion.rs:24
@@ -952,6 +983,7 @@ production.TradeMap	0x40	0x40	engine-resources/src/trade_opinion.rs:36
 production.TradeMap	0x268	0x268	engine-resources/src/trade_opinion.rs:35
 production.TraitNode	0x20	0x20	recorder-linux/src/native/game/equipment/organisations.rs:255
 production.TraitNode	0x28	0x28	recorder-linux/src/native/game/equipment/organisations.rs:256
+production.UPGRADE_GROUP	0x40	0x38	recorder-linux/src/native/game/equipment/designs/speed.rs:14
 projects.BUILDING_SPECIALIZATIONS_AT	0x298	0x270	recorder-linux/src/native/game/projects/facility.rs:27
 projects.BreakthroughProgress	0x8	0x10	recorder-linux/src/native/game/projects.rs:226
 projects.Context	0x8	0x8	recorder-linux/src/native/game/projects/pool.rs:408
@@ -977,6 +1009,9 @@ projects.History	0x48	0x48	recorder-linux/src/native/game/projects/pool.rs:387
 projects.NODE_ENTRY_AT	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
 projects.PHASE_PROGRESS	0x48	0x28	recorder-linux/src/native/game/projects/pool.rs:45
 projects.PHASE_TARGET	0x50	0x30	recorder-linux/src/native/game/projects/pool.rs:46
+projects.PLAYER_ALLOWED_AT	0x10	0x10	recorder-linux/src/native/game/air/raids/database.rs:11
+projects.PLAYER_CACHE_AT	0xf0	0xd8	recorder-linux/src/native/game/air/raids/database.rs:8
+projects.PLAYER_COUNTRY_AT	0x8	0x8	recorder-linux/src/native/game/air/raids/database.rs:10
 projects.PROJECT_RESOURCES_AT	0x130	0x130	recorder-linux/src/native/game/projects/pool.rs:294
 projects.PROVINCE_GRAPHICS_AT	0x68	0x68	recorder-linux/src/native/game/projects.rs:193
 projects.Project	0x8	0x8	recorder-linux/src/native/game/projects/pool.rs:169
@@ -1379,6 +1414,7 @@ ship.StrategicNavy	0xb0	0xb0	recorder-linux/src/native/game/naval/management.rs:
 ship.StrategicNavy	0xc8	0xc8	recorder-linux/src/native/game/naval/management.rs:161
 ship.StrategicNavy	0xe0	0xe0	recorder-linux/src/native/game/naval/management.rs:197
 ship.StrategicNavy	0xf8	0xf8	recorder-linux/src/native/game/naval/management.rs:198
+ship.StrategicNavy	0x148	0x148	recorder-linux/src/native/game/naval/management.rs:27
 ship.StrategicNavy	0x150	0x148	recorder-linux/src/native/game/naval/management.rs:27
 ship.StrategicNavy	0x170	0x168	recorder-linux/src/native/game/naval/missions.rs:36
 ship.StrategicNavy	0x1a0	0x198	recorder-linux/src/native/game/naval/management.rs:28
@@ -1440,6 +1476,7 @@ ship.WEATHER_AREA_MODIFIER	0x48	0x48	recorder-linux/src/native/game/weather.rs:4
 ship.WEATHER_AREA_STRIDE	0x160	0x150	recorder-linux/src/native/game/weather.rs:31
 ship.WEATHER_PROVINCE_MODIFIER	0x270	0x270	recorder-linux/src/native/game/weather.rs:29
 ship.WEATHER_PROVINCE_STRIDE	0x330	0x320	recorder-linux/src/native/game/weather.rs:28
+world.AMOUNT_TOKEN	0x8	0x8	engine-native/src/cstrategic_resource_pool.rs:10
 world.Building	0x8	0x8	recorder-linux/src/native/game/buildings.rs:78
 world.Building	0x10	0x10	recorder-linux/src/native/game/buildings/infrastructure.rs:24
 world.Building	0x28	0x28	recorder-linux/src/native/game/buildings/infrastructure.rs:25
@@ -1589,6 +1626,8 @@ world.StrategicAir	0x170	0x170	recorder-linux/src/native/game/air/history.rs:207
 world.StrategicAir.FIRST_AIR_SITES	0x10	0x10	recorder-linux/src/native/game/air/raids.rs:232
 world.StrategicAir.SECOND_AIR_SITES	0x28	0x28	recorder-linux/src/native/game/air/raids.rs:233
 world.StrategicRegion	0x58	0x48	recorder-linux/src/native/game/feed.rs:39
+world.StrategicResourcePool.VALUES	0x8	0x8	recorder-linux/src/native/game/resources.rs:103
+world.StrategicResourcePool.VALUE_STRIDE	0x10	0x10	recorder-linux/src/native/game/resources.rs:103
 world.Theatre	0x48	0x48	engine-native-air/src/command_inputs/owners.rs:308
 object	parts.Country	country.Country
 object	ship.ConvoyVariant	equipment.EquipmentVariant
@@ -1692,6 +1731,7 @@ ordered	parts.Program
 ordered	parts.RadarsPool
 ordered	parts.StrategicAirManager
 ordered	parts.StrategicResource
+ordered	parts.StrategicResourceDatabase
 ordered	parts.UpgradeDelivery
 ordered	production.IndustrialOrganisation
 ordered	production.OrganisationPolicy
