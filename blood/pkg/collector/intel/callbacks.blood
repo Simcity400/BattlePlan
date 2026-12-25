@@ -1,0 +1,341 @@
+/// What the hooks of this folder tell, on the game's threads: which operation ended, whose propaganda went on by a day, how the sources of a country's knowledge changed, and which network
+/// of spies was built anew. The flags and the variables of the scripts have hooks of their own.
+///
+/// A hook copies what is there at that moment and nothing else. What an event means is worked out by the reader.
+namespace collector.intel
+
+/// These ask a reader of `pkg/engine` at a hook. `.None` while the executable hasn't been looked at.
+priv fn completion_at(instance: u64) -> Option<Result<[u64; 6], engine.memory.Refused>> needs { collector.core.Hooked } {
+    collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { try copy_completion(instance) } }
+}
+priv fn reference_at(address: u64) -> Option<Result<engine.intel.SourceReference, engine.memory.Refused>> needs { collector.core.Hooked } {
+    collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { try engine.intel.IntelSources.reference(address) } }
+}
+priv fn lanes_at(address: u64) -> Option<Result<[i64; 4], engine.memory.Refused>> needs { collector.core.Hooked } {
+    collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { try engine.intel.IntelSources.lane_values(address) } }
+}
+priv const NOT_LOCATED: str = "the executable has not been located yet"
+
+/// Words of ours for an event, as the number of a note. 0 when there is no memory for them.
+priv fn words(why: str) -> u64 needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Note.new()
+    note.words(why)
+    note.close() ?? 0
+}
+
+// ---- operations ----
+
+/// What stands in the first field of the event.
+const COMPLETED: u64 = 1
+const COMPLETION_LOST: u64 = 2
+
+/// The game has ended an operation if its function says yes. The operation may be gone within the same hour, so all of it is copied here.
+pub fn operation_completed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.result & 0xff == 0 { return true }
+    let instance = call.arguments[0]
+    let seen = completion_at(instance)
+    call.report(match seen {
+        .Some(.Ok(fields)) => fields
+        .Some(.Err(refused)) => [COMPLETION_LOST, words(refused.why), 0, 0, 0, 0]
+        .None => [COMPLETION_LOST, words(NOT_LOCATED), 0, 0, 0, 0]
+    })
+    true
+}
+priv fn copy_completion(instance: u64) -> [u64; 6] needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let seen = engine.events.OperationOutcomeSites.observe(instance)?
+    let row = seen.row
+    let note = collector.observe.events.notes.Note.new()
+    note.game_text(engine.memory.TextAt.read(instance.wrapping_add(engine.equipment.OperationInstance.EFFECT_DESCRIPTION.offset))?)
+    let .Some(text) = note.close() else { fail engine.memory.Refused { why: "operation completion spill allocation failed" } }
+    [
+        COMPLETED | row.terminal.to_u64() << 8 | row.bonus.to_u64() << 16 | row.detected.to_u64() << 24
+        row.id, row.owner.to_u64() | row.target.to_u64() << 32, row.definition_token.to_u64() | row.completion_hour.to_u32().to_u64() << 32, text, seen.description_len()
+    ]
+}
+
+// ---- propaganda ----
+
+/// The history of an operative grows by a day, or is emptied.
+pub fn propaganda_appended_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    call.report([call.arguments[0], 0, 0, 0, 0, 0])
+    true
+}
+pub fn propaganda_reset_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    call.report([call.arguments[0], 1, 0, 0, 0, 0])
+    true
+}
+
+// ---- where knowledge comes from ----
+
+/// What the fields of an event hold: the root and, above its 48 bits, what happened and in which pool; the source and the country it is about; and up to four values.
+struct SourceEvent { object: u64, kind: SourceChange, pool: u32, source: i32, target: i32, values: [i64; 4] }
+
+/// `Refused` has the number of the hook and that of a note with the reason.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum SourceChange {
+    Reset, StaticSet, StaticRemove, StaticCreate, StaticPrune, StaticClear, DynamicAdd, DynamicClear, DynamicAggregate, DynamicDecay, AlliedReplace, CryptologyReplace, ContributionsReplace
+    PriorRotate, AlliedClear, Refused
+}
+priv const ADDRESS: u64 = 0xffff_ffff_ffff
+/// A pool above this has no room in an event. The game has some ten.
+priv const HIGHEST_POOL: u32 = 0x7ff
+
+fn SourceEvent.fields(event: SourceEvent) -> [u64; 6] {
+    [
+        event.object & ADDRESS | std.arena.Ordinal.index(event.kind) << 48 | event.pool.to_u64() << 53, event.source.to_u32().to_u64() | event.target.to_u32().to_u64() << 32
+        event.values[0].to_u64(), event.values[1].to_u64(), event.values[2].to_u64(), event.values[3].to_u64()
+    ]
+}
+fn SourceEvent.of(fields: [u64; 6]) -> SourceEvent {
+    SourceEvent {
+        object: fields[0] & ADDRESS, kind: std.arena.Ordinal.of((fields[0] >> 48) & 31), pool: (fields[0] >> 53).to_u32(), source: fields[1].to_u32().to_i32(), target: (fields[1] >> 32).to_u32().to_i32()
+        values: [fields[2].to_i64(), fields[3].to_i64(), fields[4].to_i64(), fields[5].to_i64()]
+    }
+}
+priv fn blank(object: u64, kind: SourceChange) -> SourceEvent { SourceEvent { object, kind, pool: 0, source: 0, target: 0, values: [0; 4] } }
+
+/// Tells what happened, or why it can't be told: then the reader reads all of it anew.
+priv fn tell_source(mut call: collector.core.Call, event: Result<SourceEvent, engine.memory.Refused>) needs { collector.memory.Keeping } {
+    let hook = call.hook
+    let fields: [u64; 6] = match event {
+        .Ok(seen) => if seen.pool > HIGHEST_POOL || seen.object > ADDRESS { refusal_of(hook, "intel source writer names no pool of the game") } else { seen.fields() }
+        .Err(refused) => refusal_of(hook, refused.why)
+    }
+    call.report(fields)
+}
+priv fn refusal_of(hook: u32, why: str) -> [u64; 6] needs { collector.memory.Keeping } {
+    let event = blank(0, .Refused)
+    event.values[0] = hook.to_i64()
+    event.values[1] = words(why).to_i64()
+    event.fields()
+}
+
+/// On whose behalf the functions deep inside the game work, for they are given a pool or a source alone. It holds until the function that is told of the country is over; the one
+/// before it is kept with the call.
+priv const ALL_POOLS: u64 = 1u64 << 63
+priv fn enter(mut call: collector.core.Call, context: Result<(u64, u64), engine.memory.Refused>) needs { collector.core.Hooked } {
+    call.kept = [collector.slots.Local.IntelRoot.load(), collector.slots.Local.IntelPart.load()]
+    match context {
+        .Ok((root, part)) => {
+            collector.slots.Local.IntelRoot.store(root)
+            collector.slots.Local.IntelPart.store(part)
+        }
+        .Err(refused) => tell_source(mut call, .Err(engine.memory.Refused { why: refused.why.clone() }))
+    }
+}
+priv fn leave(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.slots.Local.IntelRoot.store(call.kept[0])
+    collector.slots.Local.IntelPart.store(call.kept[1])
+    true
+}
+priv fn part_of(pool: u32, source: i32) -> u64 { pool.to_u64() | source.to_u32().to_u64() << 32 }
+
+pub fn sources_create_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let (root, pool) = (call.arguments[0], call.arguments[2].to_u32())
+    enter(mut call, .Ok((root, part_of(pool, 0))))
+    true
+}
+pub fn sources_create_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+pub fn sources_cheat_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let root = call.arguments[0]
+    enter(mut call, .Ok((root, part_of(engine.intel.IntelSourceSites.CHEAT_POOL, 0))))
+    true
+}
+pub fn sources_cheat_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+/// These two are given a reference to a source.
+priv fn enter_reference(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let (root, at) = (call.arguments[0], call.arguments[1])
+    let found = reference_at(at)
+    enter(mut call, match found {
+        .Some(.Ok(reference)) => .Ok((root, part_of(reference.pool.to_u32(), reference.id)))
+        .Some(.Err(refused)) => .Err(engine.memory.Refused { why: refused.why.clone() })
+        .None => .Err(engine.memory.Refused { why: NOT_LOCATED })
+    })
+    true
+}
+pub fn sources_set_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { enter_reference(mut call) }
+pub fn sources_set_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+pub fn sources_retire_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { enter_reference(mut call) }
+pub fn sources_retire_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+pub fn sources_pending_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let (root, pool) = (call.arguments[0], call.arguments[1].to_u32())
+    enter(mut call, .Ok((root, part_of(pool, 0))))
+    true
+}
+pub fn sources_pending_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+/// These two go over all pools of a country that add up.
+priv fn enter_pools(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let root = call.arguments[0]
+    let pools = engine.memory.List.read(root.wrapping_add(engine.intel.IntelSources.DYNAMIC_POOLS.offset), engine.intel.IntelSources.DYNAMIC_POOL_STRIDE)
+    enter(mut call, if pools is .Some(list) && list.count <= 0xffff && list.data <= ADDRESS { .Ok((root | ALL_POOLS, list.data | list.count.to_u64() << 48)) } else { .Err(engine.memory.Refused { why: "intel source array header invalid" }) })
+    true
+}
+pub fn sources_aggregate_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { enter_pools(mut call) }
+pub fn sources_aggregate_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+pub fn sources_decay_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { enter_pools(mut call) }
+pub fn sources_decay_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { leave(call) }
+
+/// The country is made anew: how many pools of each kind it has from now on.
+pub fn sources_reset_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let root = call.arguments[0]
+    let statics = engine.memory.List.read(root.wrapping_add(engine.intel.IntelSources.STATIC_POOLS.offset), engine.intel.IntelSources.STATIC_POOL_STRIDE)
+    let dynamics = engine.memory.List.read(root.wrapping_add(engine.intel.IntelSources.DYNAMIC_POOLS.offset), engine.intel.IntelSources.DYNAMIC_POOL_STRIDE)
+    let seen: Result<SourceEvent, engine.memory.Refused> = .Err(engine.memory.Refused { why: "intel source array header invalid" })
+    if statics is .Some(own) && dynamics is .Some(sums) {
+        let event = blank(root, .Reset)
+        event.values[0] = own.count.to_i64()
+        event.values[1] = sums.count.to_i64()
+        seen = .Ok(event)
+    }
+    tell_source(mut call, seen)
+    true
+}
+/// Something about the whole country: the object is its root, and the pool is given or doesn't matter.
+priv fn tell_root(mut call: collector.core.Call, kind: SourceChange, has_pool: bool) -> bool needs { collector.core.Hooked } {
+    let event = blank(call.arguments[0], kind)
+    if has_pool { event.pool = call.arguments[1].to_u32() }
+    tell_source(mut call, .Ok(event))
+    true
+}
+pub fn sources_allied_replaced_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .AlliedReplace, false) }
+pub fn sources_allied_cleared_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .AlliedClear, false) }
+pub fn sources_cryptology_replaced_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .CryptologyReplace, false) }
+pub fn sources_contributions_replaced_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .ContributionsReplace, false) }
+pub fn sources_prior_rotated_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .PriorRotate, false) }
+pub fn sources_pruned_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_root(mut call, .StaticPrune, false) }
+pub fn sources_static_cleared_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_clear(mut call, .StaticClear) }
+pub fn sources_dynamic_cleared_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { tell_clear(mut call, .DynamicClear) }
+/// A pool that isn't there has nothing to clear, so one that has no room in an event needs none.
+priv fn tell_clear(mut call: collector.core.Call, kind: SourceChange) -> bool needs { collector.core.Hooked } {
+    if call.arguments[1].to_u32() > HIGHEST_POOL { return true }
+    tell_root(mut call, kind, true)
+}
+
+/// Something deep inside, for the country that the thread works on.
+priv fn tell_inner(mut call: collector.core.Call, kind: SourceChange, target: i32, source: Option<i32>, values: [i64; 4]) needs { collector.core.Hooked } {
+    let root = collector.slots.Local.IntelRoot.load()
+    let part = collector.slots.Local.IntelPart.load()
+    if root == 0 {
+        tell_source(mut call, .Err(engine.memory.Refused { why: "intel source low-level writer lacks owner context" }))
+        return
+    }
+    let event = blank(root & ADDRESS, kind)
+    // Whoever goes over all pools names none, and works on the first as far as this can tell, as in Rust.
+    if root & ALL_POOLS == 0 {
+        event.pool = part.to_u32()
+        event.source = (part >> 32).to_u32().to_i32()
+    }
+    if source is .Some(own) { event.source = own }
+    event.target = target
+    event.values = values
+    tell_source(mut call, .Ok(event))
+}
+/// Four values for a source or a pool, as they are before the game's function works on them.
+priv fn tell_lanes(mut call: collector.core.Call, kind: SourceChange) needs { collector.core.Hooked } {
+    let (target, at) = (call.arguments[1].to_u32().to_i32(), call.arguments[2])
+    let found = lanes_at(at)
+    match found {
+        .Some(.Ok(values)) => if !(kind == .DynamicAdd && values[0] <= 0 && values[1] <= 0 && values[2] <= 0 && values[3] <= 0) || collector.slots.Local.IntelRoot.load() == 0 { tell_inner(mut call, kind, target, .None, values) }
+        .Some(.Err(refused)) => tell_source(mut call, .Err(engine.memory.Refused { why: refused.why.clone() }))
+        .None => tell_source(mut call, .Err(engine.memory.Refused { why: NOT_LOCATED }))
+    }
+}
+pub fn source_lanes_set_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    tell_lanes(mut call, .StaticSet)
+    true
+}
+pub fn pool_added_to_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    tell_lanes(mut call, .DynamicAdd)
+    true
+}
+pub fn source_removed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    tell_inner(mut call, .StaticRemove, 0, .None, [0; 4])
+    true
+}
+pub fn source_created_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let made = call.result.to_u32().to_i32()
+    tell_inner(mut call, .StaticCreate, 0, .Some(made), [0; 4])
+    true
+}
+/// These two are given a pool by its address.
+priv fn tell_pool(mut call: collector.core.Call, kind: SourceChange, values: [i64; 4]) needs { collector.core.Hooked } {
+    let root = collector.slots.Local.IntelRoot.load()
+    let part = collector.slots.Local.IntelPart.load()
+    let at = call.arguments[0]
+    let (first, count): (u64, u64) = if root & ALL_POOLS != 0 { (part & ADDRESS, part >> 48) } else { (0, 0) }
+    let why: Option<str> = if root == 0 { .Some("intel source low-level writer lacks owner context") }
+        else if at < first { .Some("intel dynamic writer precedes pool span") }
+        else if (at - first) % engine.intel.IntelSources.DYNAMIC_POOL_STRIDE != 0 || (at - first) / engine.intel.IntelSources.DYNAMIC_POOL_STRIDE >= count { .Some("intel dynamic writer outside actual pool span") }
+        else { .None }
+    if why is .Some(reason) {
+        tell_source(mut call, .Err(engine.memory.Refused { why: reason.clone() }))
+        return
+    }
+    let event = blank(root & ADDRESS, kind)
+    event.pool = ((at - first) / engine.intel.IntelSources.DYNAMIC_POOL_STRIDE).to_u32()
+    event.values = values
+    tell_source(mut call, .Ok(event))
+}
+pub fn pool_aggregated_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    tell_pool(mut call, .DynamicAggregate, [0; 4])
+    true
+}
+pub fn pool_decayed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let values: [i64; 4] = [call.arguments[1].to_i64(), call.arguments[2].to_i64(), 0, 0]
+    tell_pool(mut call, .DynamicDecay, values)
+    true
+}
+
+/// The references to sources, by their addresses: of a radar, of the tokens, of a network of spies. What one says now is read by the reader, for those that it holds.
+const REFERENCES: collector.timing.Watch = collector.timing.Watch.of(.IntelReferences)
+pub fn source_reference_moved_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let (to, from) = (call.arguments[0], call.arguments[1])
+    REFERENCES.touch(mut call, to)
+    REFERENCES.touch_also(from)
+    true
+}
+pub fn source_reference_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let reference = call.arguments[0]
+    REFERENCES.touch(mut call, reference)
+    true
+}
+
+// ---- networks of spies ----
+
+/// What happened to a network: its inside is another one, it is a new one, or it is gone.
+const REBUILT: u64 = 0
+const RENEWED: u64 = 1
+const DESTROYED: u64 = 2
+priv fn tell_network(mut call: collector.core.Call, network: u64, what: u64) -> bool {
+    call.report([network, what, 0, 0, 0, 0])
+    true
+}
+pub fn network_rebuilt_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, REBUILT)
+}
+pub fn network_prepared_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, REBUILT)
+}
+pub fn network_loaded_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, RENEWED)
+}
+pub fn network_constructed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, RENEWED)
+}
+pub fn network_constructed_empty_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, RENEWED)
+}
+/// It is given the part of the network that has its graph.
+pub fn network_local_loaded_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0].saturating_sub(engine.intel.CountryIntelNetwork.LOCAL_NETWORK.offset)
+    tell_network(mut call, network, RENEWED)
+}
+pub fn network_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let network = call.arguments[0]
+    tell_network(mut call, network, DESTROYED)
+}

@@ -1,0 +1,67 @@
+/// Wars that are tied and countries that are annexed, at the two calls in the game where that becomes true.
+namespace collector.observe.events.feed
+
+/// A war between the two halves of its call: looked at before the game ties it, and proved afterwards.
+@derive(Copy)
+struct Tie { number: u64, war: engine.events.WarPending }
+
+/// `kept` holds the number of the war or annexation, 0 when there was nothing to tell.
+fn war_begins(mut aids: Aids, frame: engine.events.WarFrame, mut kept: [u64; 2]) needs { Seeing } {
+    match (try engine.events.EventFeedSites.war_before(frame)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok(war) => {
+            kept[0] = collector.slots.Slot.EventFeedNumbers.add(1) + 1
+            aids.ties.push(Tie { number: kept[0], war })
+            tell_operands(.WarBegun, kept[0], war.operands())
+        }
+    }
+}
+fn war_ends(mut aids: Aids, kept: [u64; 2]) needs { Seeing } {
+    if kept[0] == 0 { return }
+    for i in 0..aids.ties.len() {
+        if aids.ties[i].number != kept[0] { continue }
+        let tie = aids.ties[i]
+        let _ = try aids.ties.remove(i)
+        let proved = try engine.events.EventFeedSites.war_returned(tie.war)
+        let note = collector.observe.events.notes.Note.new()
+        match proved {
+            .Ok(_) => note.byte(1)
+            .Err(refusal) => note.refusal(refusal.why)
+        }
+        return tell(Head { what: .WarOver, object: kept[0] }, mut note)
+    }
+}
+fn annex_begins(frame: engine.events.AnnexFrame, mut kept: [u64; 2]) needs { Seeing } {
+    match (try engine.events.EventFeedSites.annex_before(frame)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok(operands) => {
+            kept[0] = collector.slots.Slot.EventFeedNumbers.add(1) + 1
+            tell_operands(.AnnexBegun, kept[0], operands)
+        }
+    }
+}
+fn annex_ends(kept: [u64; 2]) needs { Seeing } { if kept[0] != 0 { tell_short(Head { what: .AnnexOver, object: kept[0] }) } }
+
+priv fn tell_operands(what: What, number: u64, operands: engine.events.EventFeedSitesOperands) needs { Seeing } {
+    let source: record.tables.domains.events.EventFeedSource = match operands.source {
+        .Declaration => .Declaration
+        .Join => .Join
+        .CivilWarWarTransfer => .CivilWarWarTransfer
+        .Annex => .Annex
+    }
+    tell_fact(what, number, operands.hour, source, operands.actor, operands.target, Inside.now().cause())
+}
+priv fn tell_fact(what: What, number: u64, hour: i32, source: record.tables.domains.events.EventFeedSource, actor: engine.events.CountryIdentity, target: engine.events.CountryIdentity, cause: record.tables.domains.events.EventFeedCause) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    note.int(hour)
+    note.byte(std.arena.Ordinal.index(source).to_u8())
+    put_country(mut note, actor)
+    put_country(mut note, target)
+    put_cause(mut note, cause)
+    tell(Head { what, object: number }, mut note)
+}
+/// Something that has happened between two countries, for the hooks around wars and conferences (K4).
+pub fn fact(hour: i32, source: record.tables.domains.events.EventFeedSource, actor: engine.events.CountryIdentity, target: engine.events.CountryIdentity, cause: record.tables.domains.events.EventFeedCause) needs { Seeing } {
+    if !is_heard() { return }
+    tell_fact(.Fact, 0, hour, source, actor, target, cause)
+}

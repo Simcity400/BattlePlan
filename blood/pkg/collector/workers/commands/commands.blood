@@ -1,0 +1,419 @@
+/// What the players do: every command that the game accepts, who gave it and for which country, who is in the session, and how
+/// the clock runs meanwhile.
+///
+/// Ten places of the game are watched (hooks.def). At three of them there is a command or a session at hand; the others are where the game pauses,
+/// goes on or changes its speed, and there only the clock is looked at. `Commands.observe` runs in the hook: it notes what happened in a list
+/// with room made beforehand. `take` and `end` (places.blood) hand that list to a thread of ours, and `Drain.add` makes batches of it, one for each
+/// world.
+///
+/// **Losses.** An observation that fails is counted, and the stretch around it is told as incomplete. What it had noted by then is true and stays;
+/// only a list of the people is noted whole or not at all.
+///
+/// **Who changed the clock.** The game changes it either before or after it accepts the command for it. So a command waits for the
+/// change of the very next observation, and a change that no command fits stays without anybody.
+namespace collector.workers.commands
+
+/// One kind of command of this build.
+priv struct Kind { vtable: u64, id: u32, category: record.records.Category, target: exe.commands.Target, changes_roster: bool, removes_player: bool, is_hotjoin: bool, clock: Option<Clock> }
+/// Whether we want to know who gave it, and for whom.
+priv fn Kind.is_somebodys(kind: Kind) -> bool { !(kind.category is .System | .Session | .Automatic) }
+
+/// A command for the clock that nobody has seen the effect of.
+@derive(Copy)
+priv struct Claim { order: u64, actor: u64, player: i32, kind: u32, clock: Clock }
+
+@derive(Copy)
+priv struct Player { key: i32, actor: u64, country: u32, since: u64 }
+priv const NOBODY: Player = Player { key: -1, actor: 0, country: 0, since: 0 }
+
+/// The game at the moment when it came into play, or a save was loaded.
+@derive(Copy, Eq)
+pub struct WorldContext { pub campaign: [u8; 36], pub hour: i32, pub load_signal: i64, pub qpc: u64 }
+
+/// The name of a player and the tag of his country lie in the list of names from `name` on.
+@derive(Copy)
+priv enum What {
+    Began { context: WorldContext, paused: bool, speed: i32 }
+    Ended
+    Clock { hour: i32, paused: bool, speed: i32 }
+    Claimed(record.records.ClockAction)
+    Seen { player: Player, name: u64, name_length: u64, tag_length: u64 }
+    Left(u64)
+    Given(record.records.Command)
+}
+priv struct Noted { order: u64, world: u64, qpc: u64, what: What }
+
+/// What was noted, and how far. Whoever takes keeps one and lends it to `take` again and again.
+pub struct Taken { priv notes: Vec<Noted>, priv names: Vec<u8>, priv until: Until, priv capture: u64, priv first_loss: Option<str>, priv room: Room }
+/// The last observation, and the losses up to then.
+@derive(Copy, Eq)
+priv struct Until { qpc: u64, world: u64, lost: u64, lost_at: u64 }
+priv const NEVER: Until = Until { qpc: 0, world: 0, lost: 0, lost_at: 0 }
+/// How many notes, letters of names and players have room. The hook makes none: when it runs out, that observation and all that need more of it are lost until the next `take`, which
+/// brings twice as much. The fullest hour of the recordings we have holds 1,746 notes.
+@derive(Copy)
+priv struct Room { notes: u64, names: u64, players: u64 }
+priv const ROOM: Room = Room { notes: 16_384, names: 65_536, players: 256 }
+pub fn Taken.new() -> Taken { Taken { notes: Vec.with_capacity(ROOM.notes), names: Vec.with_capacity(ROOM.names), until: NEVER, capture: 0, first_loss: .None, room: ROOM } }
+/// Empties it, and makes the room that the observer asks for.
+fn Taken.prepare(mut taken: Taken, room: Room) {
+    taken.notes.clear()
+    taken.names.clear()
+    // The losses stay for the status, also when nobody observes any more.
+    taken.until = Until { lost: taken.until.lost, ..NEVER }
+    make_room(mut taken.notes, room.notes)
+    make_room(mut taken.names, room.names)
+    taken.room = room
+}
+/// For `status.json`: the losses up to the last `take`.
+@derive(Eq, std.Json)
+pub struct CommandStatus { lost: u64, first_loss: Option<str> }
+pub fn Taken.status(taken: Taken) -> CommandStatus { CommandStatus { lost: taken.until.lost, first_loss: taken.first_loss.clone() } }
+
+pub struct Commands {
+    module: u64
+    tables: exe.commands.CommandTables
+    buildings: engine.air.CommandBuildings
+    kinds: Vec<Kind>
+    /// The first is for a command that isn't known.
+    catalog: Vec<record.records.CommandKind>
+    capture: u64
+
+    world: u64 = 0
+    session: u64 = 0
+    state: u64 = 0
+    is_active: bool = false
+    hour: i32 = 0
+    is_paused: bool = false
+    speed: i32 = 0
+    pending: Option<Claim> = .None
+    /// The people in the session, and where the game's list of them lay then.
+    players: Vec<Player>
+    next_players: Vec<Player>
+    roster: engine.memory.List = engine.memory.List {}
+    is_stale: bool = true
+    next_actor: u64 = 1
+    order: u64 = 0
+
+    notes: Vec<Noted>
+    names: Vec<u8>
+    room: Room = ROOM
+    /// What the next `take` is to bring: `room`, or twice as much of what ran out.
+    wish: Room = ROOM
+    until: Until = NEVER
+    first_loss: Option<str> = .None
+}
+
+priv fn lost(why: str) -> engine.memory.Refused { engine.memory.Refused { why: why.clone() } }
+
+/// Before the hooks are placed. A refusal means that this build's commands aren't the ones we know. `module` is where the game's program lies and `now` a tick of the computer's clock.
+pub fn Commands.new(tables: exe.commands.CommandTables, module: u64, now: u64) -> Commands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = known_classes()
+    let is_used: Vec<bool> = Vec.filled(known.len(), false)
+    let kinds: Vec<Kind> = []
+    let catalog: Vec<record.records.CommandKind> = [record.records.CommandKind { id: 0, token: 0, name: "Unclassified command", category: .Other }]
+    for native in tables.kinds {
+        let class = exe.commands.class_hash(native.name)
+        let .Some(at) = (try std.slice.binary_search_by(known, { one => one.0.cmp(class) })).ok() else { fail lost("player command kind unsupported: ${native.name}") }
+        is_used[at] = true
+        let category = known[at].1
+        if category.is_counted() && native.target is .Unknown { fail lost("player command ownership unsupported: ${native.name}") }
+        let token = match native.token {
+            .Constant(value) => value
+            .Word(offset) => if engine.memory.read<u32>(module.wrapping_add(offset.to_u64())) is .Some(value) { value } else { fail lost("player command type unreadable: ${native.name}") }
+        }
+        let shown = record.records.CommandKind { id: catalog.len().to_u32(), token, name: native.name.clone(), category }
+        kinds.push(Kind { vtable: module.wrapping_add(native.vtable.to_u64()), id: shown.id, category, target: native.target.clone(), changes_roster: changes_roster(class), removes_player: class == REMOVE_PLAYER, is_hotjoin: shown.is_hotjoin(), clock: clock_of(class) })
+        catalog.push(move shown)
+    }
+    if !is_used.all({ used => used }) { fail lost("player command classes name kinds this executable lacks") }
+    if now == 0 { fail lost("command clock negative") }
+    let buildings = engine.air.CommandBuildings.read()?
+    Commands { module, tables: tables.clone(), buildings: move buildings, kinds, catalog, capture: now, players: Vec.with_capacity(ROOM.players), next_players: Vec.with_capacity(ROOM.players), notes: Vec.with_capacity(ROOM.notes), names: Vec.with_capacity(ROOM.names) }
+}
+/// The kinds, for the first packet of the recording.
+pub fn Commands.catalog(commands: Commands) -> Vec<record.records.CommandKind> { commands.catalog.clone() }
+
+priv fn Commands.note(mut commands: Commands, time: u64, move what: What) fails { engine.memory.Refused } {
+    if commands.notes.len() == commands.room.notes {
+        commands.wish.notes = commands.room.notes * 2
+        fail lost("command event allocation failed")
+    }
+    commands.notes.push(Noted { order: commands.order, world: commands.world, qpc: time, what: move what })
+}
+
+/// What one of the ten places has at hand.
+@derive(Copy, Eq)
+pub enum Seen {
+    /// The session, when it is worked on.
+    Session(u64)
+    /// The session, and a command that it accepted.
+    Command { session: u64, command: u64 }
+    /// Only the game's clock, which may have changed.
+    Clock
+}
+
+/// In the hook, on the game's thread. `world` is `Words.world()` and `time` is `Observing.ticks()`. Answers the state of the game when it is in play, for whoever wants to look
+/// at the same moment (Rust's `sample_roster`).
+pub fn Commands.observe(mut commands: Commands, seen: Seen, world: u64, time: u64) -> Option<u64> needs { engine.memory.Game } {
+    commands.order += 1
+    // Nothing is known of a clock that belongs to no game in play, so this isn't a moment up to which anything is known either.
+    if seen is .Clock && !commands.is_active { return .None }
+    if (try commands.follow(seen, world, time)) is .Err(refused) { commands.lose(refused.why, time) }
+    commands.until.qpc = time
+    commands.until.world = if commands.is_active { commands.world } else { 0 }
+    if commands.is_active { .Some(commands.state) } else { .None }
+}
+priv fn Commands.lose(mut commands: Commands, why: str, time: u64) {
+    if commands.first_loss is .None { commands.first_loss = .Some(why.clone()) }
+    commands.until.lost += 1
+    commands.until.lost_at = std.num.max(commands.until.lost_at, time)
+}
+
+/// How the clock changed since the observation before.
+@derive(Copy)
+priv struct Shift { is_paused: bool, speed: Option<Step> }
+priv const NO_SHIFT: Shift = Shift { is_paused: false, speed: .None }
+
+/// Which of `kinds`. Not the kind itself: its target may hold a list, and nothing is copied in a hook that takes memory.
+priv fn Commands.kind(commands: Commands, vtable: u64) -> Option<u64> {
+    if (try std.slice.binary_search_by(commands.kinds, { kind => kind.vtable.cmp(vtable) })) is .Ok(at) { .Some(at) } else { .None }
+}
+
+priv fn Commands.follow(mut commands: Commands, seen: Seen, world: u64, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let session = match seen {
+        .Session(session) => session
+        .Command { session, .. } => session
+        .Clock => commands.session
+    }
+    let shift = commands.follow_clock(world, session, time)?
+    if !commands.is_active {
+        commands.pending = .None
+        if seen is .Command { command, .. } {
+            let .Some(vtable) = engine.memory.read<u64>(command) else { fail lost("command envelope unreadable") }
+            let is_somebodys = if commands.kind(vtable) is .Some(at) { commands.kinds[at].is_somebodys() } else { true }
+            if is_somebodys { fail lost("command accepted before the game is in play") }
+        }
+        return
+    }
+    let claim: Option<Claim> = .None
+    match seen {
+        .Session(_) => commands.follow_players(time)?
+        .Command { command, .. } => { claim = commands.follow_command(command, time)? }
+        .Clock => {}
+    }
+    commands.match_clock(shift, claim, time)?
+}
+
+/// Whether the game is in play, and what its clock did.
+priv fn Commands.follow_clock(mut commands: Commands, world: u64, session: u64, time: u64) -> Shift needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let paused: Option<bool> = .None
+    if world != 0 {
+        if engine.air.CommandInputs.paused()? is .Some(is_paused) {
+            let .Some(state) = engine.memory.read<i32>(session.wrapping_add(engine.air.CommandInputs.SESSION_STATE.offset)) else { fail lost("command session state unreadable") }
+            if state is 2 | 11 | 12 { paused = .Some(is_paused) }
+        }
+    }
+    if commands.is_active && (paused is .None || commands.world != world || commands.session != session) {
+        for i in 0..commands.players.len() { commands.note(time, .Left(commands.players[i].actor))? }
+        commands.note(time, .Ended)?
+        commands.is_active = false
+        commands.players.clear()
+    }
+    let .Some(is_paused) = paused else { return NO_SHIFT }
+    if !commands.is_active { return commands.begin(world, session, is_paused, time)? }
+    let .Some(hour) = engine.memory.read<i32>(commands.state.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset)) else { fail lost("command hour unreadable") }
+    let speed = speed_of(commands.state)?
+    let change: Option<Step> = if speed == commands.speed { .None } else if speed > commands.speed { .Some(.Up) } else { .Some(.Down) }
+    let shift = Shift { is_paused: is_paused != commands.is_paused, speed: change }
+    if hour != commands.hour || shift.is_paused || shift.speed.is_some() {
+        commands.note(time, .Clock { hour, paused: is_paused, speed })?
+        commands.hour = hour
+        commands.is_paused = is_paused
+        commands.speed = speed
+    }
+    shift
+}
+priv fn speed_of(state: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(speed) = engine.memory.read<i32>(state.wrapping_add(engine.world.GameState.SPEED.offset)) else { fail lost("command game speed unreadable") }
+    if speed < 0 || speed > 4 { fail lost("command game speed out of range") }
+    speed
+}
+priv fn Commands.begin(mut commands: Commands, world: u64, session: u64, is_paused: bool, time: u64) -> Shift needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: u64 = if exe.sites.at(engine.world.GameState.SINGLETON_RVA) is .Some(at) { engine.memory.read<u64>(at) ?? 0 } else { 0 }
+    if state == 0 { fail lost("command world unreadable") }
+    let text = (try engine.memory.TextAt.read(state.wrapping_add(engine.world.GameState.CAMPAIGN_ID.offset))).ok()
+    let campaign: [u8; 36] = [0; 36]
+    let is_named = if text is .Some(name) { name.length == 36 && (try name.read_chunk(0, mut campaign)).is_ok() } else { false }
+    if !is_named { fail lost("command campaign identity unreadable") }
+    let .Some(hour) = engine.memory.read<i32>(state.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset)) else { fail lost("command phase hour unreadable") }
+    let signal: Option<i64> = if exe.sites.at(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA) is .Some(at) { engine.memory.read(at) } else { .None }
+    let .Some(load_signal) = signal else { fail lost("command phase load signal unreadable") }
+    let speed = speed_of(state)?
+    commands.world = world
+    commands.note(time, .Began { context: WorldContext { campaign, hour, load_signal, qpc: time }, paused: is_paused, speed })?
+    commands.session = session
+    commands.state = state
+    commands.hour = hour
+    commands.is_paused = is_paused
+    commands.speed = speed
+    commands.players.clear()
+    commands.is_stale = true
+    commands.pending = .None
+    commands.is_active = true
+    NO_SHIFT
+}
+
+/// Reads who is in the session, when that may have changed.
+priv fn Commands.follow_players(mut commands: Commands, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let noted = commands.notes.len()
+    let named = commands.names.len()
+    if (try commands.read_players(time)) is .Err(refused) {
+        commands.notes.truncate(noted)
+        commands.names.truncate(named)
+        fail lost(refused.why)
+    }
+}
+priv fn Commands.read_players(mut commands: Commands, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: commands.state }
+    let .Some(rows) = state.list(engine.world.GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE) else { fail lost("command roster invalid") }
+    if !commands.is_stale && commands.roster == rows { return }
+    commands.next_players.clear()
+    for index in 0..rows.count {
+        let .Some(at) = rows.element(index, engine.equipment.Human.STRIDE) else { fail lost("command player offset overflow") }
+        let found = engine.air.CommandInputs.player_at(at)?
+        if found.key < 0 { continue }
+        if commands.next_players.any({ one => one.key == found.key }) { fail lost("duplicate command player key") }
+        if commands.next_players.len() == commands.room.players {
+            commands.wish.players = commands.room.players * 2
+            fail lost("command player storage allocation failed")
+        }
+        let known = commands.players.find({ one => one.key == found.key })
+        let player = Player { key: found.key, actor: commands.next_actor, country: found.country, since: time }
+        if known is .Some(before) {
+            player.actor = before.actor
+            player.since = before.since
+        } else { commands.next_actor += 1 }
+        commands.name(player, found.name, time)?
+        commands.next_players.push(player)
+    }
+    for i in 0..commands.players.len() {
+        let actor = commands.players[i].actor
+        if !commands.next_players.any({ one => one.actor == actor }) { commands.note(time, .Left(actor))? }
+    }
+    std.mem.swap(mut commands.players, mut commands.next_players)
+    commands.roster = rows
+    commands.is_stale = false
+}
+priv fn Commands.name(mut commands: Commands, player: Player, text: Option<engine.memory.TextAt>, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tag = engine.air.CommandInputs.country_tag(commands.state, player.country)?
+    let name_length = if text is .Some(name) { name.length } else { 0 }
+    let tag_length = if tag is .Some(country) { country.length } else { 0 }
+    let start = commands.names.len()
+    // Twice as much as there was and no more, for a length may be torn.
+    if name_length > commands.room.names - start || tag_length > commands.room.names - start - name_length {
+        commands.wish.names = commands.room.names * 2
+        fail lost("command player allocation failed")
+    }
+    if text is .Some(name) { name.push_onto(mut commands.names)? }
+    if tag is .Some(country) { country.push_onto(mut commands.names)? }
+    commands.note(time, .Seen { player, name: start, name_length, tag_length })?
+}
+
+/// The one who gave a command, or nobody when the session doesn't know him.
+priv fn Commands.giver(mut commands: Commands, key: i32, time: u64) -> Player needs { engine.memory.Game } {
+    if (try commands.follow_players(time)) is .Err(refused) {
+        // The command itself still counts.
+        commands.lose(refused.why, time)
+        return NOBODY
+    }
+    commands.players.find({ one => one.key == key }) ?? NOBODY
+}
+
+/// Answers a command for the clock, which waits for its change.
+priv fn Commands.follow_command(mut commands: Commands, command: u64, time: u64) -> Option<Claim> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = engine.air.CommandInputs.header(command)?
+    let found = commands.kind(header.vtable)
+    let claim: Option<Claim> = .None
+    let id: u32 = 0
+    if found is .Some(place) {
+        id = commands.kinds[place].id
+        if commands.kinds[place].changes_roster { commands.is_stale = true }
+        if commands.kinds[place].removes_player {
+            let .Some(removed) = engine.memory.read<i32>(command.wrapping_add(engine.air.CommandInputs.REMOVED_PLAYER_KEY.offset)) else { fail lost("removed player key unreadable") }
+            if std.slice.find_index(commands.players, { one => one.key == removed }) is .Some(at) {
+                commands.note(time, .Left(commands.players[at].actor))?
+                let _ = try commands.players.remove(at)
+            }
+        }
+        let effect = commands.kinds[place].clock
+        if effect is .Some(clock) {
+            let actor = commands.giver(header.player, time).actor
+            claim = .Some(Claim { order: commands.order, actor, player: header.player, kind: id, clock })
+        }
+        if commands.kinds[place].is_hotjoin {
+            commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: 0, player: header.player, kind: id, country: .None, origin: .Unresolved, sequence: header.sequence, paused: commands.is_paused }))?
+            return claim
+        }
+        if !commands.kinds[place].is_somebodys() { return claim }
+    }
+    let giver = commands.giver(header.player, time)
+    let owner: engine.air.CommandOwner = .Unknown
+    if found is .Some(place) {
+        let owners = engine.air.CommandOwners.new(commands.state, commands.module, commands.tables, commands.buildings)
+        owner = (try owners.target(command, commands.kinds[place].target, header.player, giver.country)).ok() ?? .Unknown
+    }
+    if owner == .Automatic { return claim }
+    let country: Option<u32> = .None
+    let origin: record.records.Origin = .Unresolved
+    if owner is .Country(number) {
+        country = .Some(number)
+        let is_autonomous = (try engine.air.CommandInputs.autonomous(commands.state, number)).ok()
+        if is_autonomous == .Some(true) { return claim }
+        let is_his = giver.actor != 0 && is_autonomous == .Some(false) && ((try engine.air.CommandInputs.manual_country(commands.state, number, giver.country)).ok() ?? false)
+        if is_his { origin = .PlayerOrder }
+    }
+    commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: giver.actor, player: header.player, kind: id, country, origin, sequence: header.sequence, paused: commands.is_paused }))?
+    claim
+}
+
+/// Says who changed the clock, if one command and only one can have done it.
+priv fn Commands.match_clock(mut commands: Commands, shift: Shift, claim: Option<Claim>, time: u64) fails { engine.memory.Refused } {
+    let waiting = commands.pending
+    commands.pending = .None
+    if waiting is .Some(before) { if before.order + 1 != commands.order { waiting = .None } }
+    let is_spent = false
+    let pause: Option<Step> = if shift.is_paused { .Some(.Any) } else { .None }
+    for (control, change) in [(record.records.ClockControl.Pause, pause), (record.records.ClockControl.Speed, shift.speed)] {
+        let .Some(change) = change else { continue }
+        let earlier = fitting(waiting, control, change)
+        let now = fitting(claim, control, change)
+        is_spent = is_spent || now.is_some()
+        if earlier.is_some() && now.is_some() { continue }
+        let one = if earlier.is_some() { earlier } else { now }
+        if one is .Some(by) { commands.note(time, .Claimed(record.records.ClockAction { qpc: time, control, actor: by.actor, player: by.player, kind: by.kind }))? }
+    }
+    commands.pending = if is_spent { .None } else { claim }
+}
+priv fn fitting(claim: Option<Claim>, control: record.records.ClockControl, change: Step) -> Option<Claim> {
+    if claim is .Some(one) { if one.clock.control == control && one.clock.step.fits(change) { return .Some(one) } }
+    .None
+}
+
+/// What was noted since the last time, for whoever has the observer to himself. `take` in places.blood is the same for one that hooks use.
+pub fn Commands.take(mut commands: Commands, mut into: Taken) {
+    into.prepare(commands.wish)
+    commands.give(mut into)
+}
+/// Exchanges the lists for those of `into`, which are prepared. A hook may wait for this, so no memory is asked for, but once when more than 256 people play.
+fn Commands.give(mut commands: Commands, mut into: Taken) {
+    std.mem.swap(mut commands.notes, mut into.notes)
+    std.mem.swap(mut commands.names, mut into.names)
+    make_room(mut commands.players, into.room.players)
+    make_room(mut commands.next_players, into.room.players)
+    commands.room = into.room
+    into.until = commands.until
+    into.capture = commands.capture
+    into.first_loss = commands.first_loss.clone()
+}
+priv fn make_room<T>(mut list: Vec<T>, room: u64) { if list.cap() < room { list.reserve(room - list.len()) } }

@@ -1,0 +1,331 @@
+/// Nuclear strikes and all that they do (Rust: `nuclear_strikes.rs`): whom they hit, what the units had before and after, and what the hooks of three other families see meanwhile: support for the war
+/// (`countries`), buildings (construction, K16) and equipment (K10). They ask on the same thread, which remembers that a bomb is falling.
+namespace collector.observe.changes.strikes
+
+/// What becomes known of a strike, in the order in which it happens. All that follows a `Strike` belongs to it.
+@derive(Eq)
+pub enum Item {
+    Strike(StrikeAt)
+    WarSupport(WarSupportChange)
+    Building(BuildingHit)
+    Unit(UnitSeen)
+    Equipment(EquipmentLost)
+    Crew(CrewLost)
+    Refused(PartRefused)
+}
+@derive(Copy, Eq)
+pub struct StrikeAt { pub hour: i32, pub strike: engine.events.NuclearStrikeSitesStrike }
+@derive(Copy, Eq)
+pub struct WarSupportChange { pub country: u32, pub before: i64, pub after: i64 }
+@derive(Copy, Eq)
+pub struct BuildingHit { pub state: u32, pub province: Option<u32>, pub controller: u32, pub building_type: u32, pub amount_raw: i64 }
+/// `call`: the game damages the units of a province in one or more calls, and in each they are looked at before and after.
+@derive(Copy, Eq)
+pub struct UnitSeen { pub is_after: bool, pub call: u32, pub unit: engine.events.NuclearStrikeSitesUnit }
+@derive(Copy, Eq)
+pub struct EquipmentLost { pub is_wing: bool, pub country: u32, pub variant: u64, pub amount_raw: i64 }
+@derive(Copy, Eq)
+pub struct CrewLost { pub country: u32, pub before: i32, pub after: i32 }
+/// In this part something couldn't be read. The other parts of the strike are told all the same.
+@derive(Eq)
+pub struct PartRefused { pub part: record.tables.domains.events.NuclearStrikePart, pub reason: str }
+
+/// The kinds of events.
+priv const STRIKE: u64 = 1
+priv const WAR_SUPPORT: u64 = 2
+priv const BUILDING: u64 = 3
+priv const UNIT: u64 = 4
+priv const EQUIPMENT: u64 = 5
+priv const CREW: u64 = 6
+const PART_REFUSED: u64 = 7
+
+priv const IDLE: u64 = 0
+priv const RUNNING: u64 = 1
+priv const OBSERVED: u64 = 2
+
+priv const BUILDING_HIT: collector.slots.Root<Option<engine.events.BuildingDamageSitesSnapshot>> = collector.slots.Root.at(.StrikeBuilding)
+/// Before the hooks are placed. False: no memory.
+pub fn open() -> bool needs { collector.slots.Native } { BUILDING_HIT.open(Option<engine.events.BuildingDamageSitesSnapshot>.None) }
+pub fn close() needs { collector.slots.Native } { BUILDING_HIT.close() }
+
+/// Whether a bomb is falling on this thread.
+@inline
+pub fn is_falling() -> bool needs { collector.slots.Native } { collector.slots.Local.StrikeGame.load() != 0 }
+
+priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.tell(fields) }
+priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
+/// False when there is no memory for the reason.
+priv fn refuse(part: record.tables.domains.events.NuclearStrikePart, why: str) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } {
+    let .Some(text) = collector.memory.keep(std.bytes.of_str(why)) else { return false }
+    tell([PART_REFUSED | std.arena.Ordinal.index(part) << 8, text, 0, 0, 0, 0])
+    true
+}
+
+/// The bomb at `nuke` falls on the province at `province`.
+fn falls(nuke: u64, province: u64) -> bool needs { collector.observe.changes.Seeing } {
+    match (try begin(nuke, province)) {
+        .Ok(_) => true
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn begin(nuke: u64, province: u64) needs { collector.observe.changes.Seeing } fails { engine.memory.Refused } {
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? 0
+    let game = if singleton == 0 { 0 } else { engine.memory.read<u64>(singleton) ?? 0 }
+    if game == 0 { fail engine.memory.Refused { why: "nuclear strike game state unreadable" } }
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let hour = world.expect(engine.world.GameState.CURRENT_HOUR, "nuclear strike clock unreadable")?
+    let strike = engine.events.NuclearStrikeSites.strike(game, nuke, province)?
+    tell([STRIKE | hour.to_u32().to_u64() << 32, pair(strike.launcher.reference, strike.launcher.id), pair(strike.launcher.instance, strike.nuke_type), pair(strike.province, strike.state), pair(strike.owner.reference, strike.owner.id), pair(strike.owner.instance, strike.controller)])
+    collector.slots.Local.StrikeGame.store(game)
+    collector.slots.Local.StrikeHour.store(hour.to_u32().to_u64())
+    collector.slots.Local.StrikeCalls.store(0)
+}
+/// It is over when the game tells the players, or leaves the function.
+fn is_over() needs { collector.slots.Native } { collector.slots.Local.StrikeGame.store(0) }
+
+/// Every unit in the province. What can't be read before the damage can't be read after it either, and is said once.
+fn look_at_units(province: u64, is_after: bool, call: u32) -> bool needs { collector.observe.changes.Seeing } {
+    let has_room = true
+    let walked = try engine.events.NuclearStrikeSites.units(province, { found =>
+        match found {
+            .Ok(unit) => tell([UNIT | (if is_after { 1u64 } else { 0 }) << 8 | (if unit.organisation.is_some() { 1u64 } else { 0 }) << 9 | call.to_u64() << 32, unit.handle, pair(unit.class, unit.owner), unit.strength.to_u64(), (unit.organisation ?? 0).to_u64(), unit.manpower.to_u64()])
+            .Err(refused) => { if !is_after && !refuse(.Units, refused.why) { has_room = false } }
+        }
+    })
+    if walked is .Err(refused) { if !refuse(.Units, refused.why) { has_room = false } }
+    has_room
+}
+
+fn support_before(country: u64, mut kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    match (try support_of(country)) {
+        .Ok((tag, support)) => {
+            kept = [tag.to_u64() | 1 << 32, support.to_u64()]
+            true
+        }
+        .Err(refused) => refuse(.WarSupport, refused.why)
+    }
+}
+fn support_after(country: u64, kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    let .Some(support) = support_in(country) else { return refuse(.WarSupport, NO_SUPPORT) }
+    tell([WAR_SUPPORT | kept[0] << 32, kept[1], support.to_u64(), 0, 0, 0])
+    true
+}
+priv const NO_SUPPORT: str = "nuclear strike war support unreadable"
+priv fn support_in(country: u64) -> Option<i64> needs { engine.memory.Memory } { engine.memory.read<i64>(country.wrapping_add(engine.country.Country.WAR_SUPPORT.offset)) }
+priv fn support_of(country: u64) -> (u32, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country }
+    let table = exe.sites.at(engine.country.Country.VTABLE_RVA) ?? { fail engine.memory.Refused { why: "nuclear strike war support country unauthenticated" } }
+    if engine.memory.read<u64>(country) != .Some(table) { fail engine.memory.Refused { why: "nuclear strike war support country unauthenticated" } }
+    let tag = object.expect(engine.country.Country.ID, "nuclear strike war support country unreadable")?
+    (tag, support_in(country) ?? { fail engine.memory.Refused { why: NO_SUPPORT } })
+}
+
+fn building_before(building: u64, source: u64, mut is_seen: bool) -> bool needs { collector.observe.changes.Seeing } {
+    match (try engine.events.BuildingDamageSites.snapshot(collector.slots.Local.StrikeGame.load(), building, source, 0, collector.slots.Local.StrikeHour.load().to_u32().to_i32())) {
+        .Ok(before) => {
+            is_seen = BUILDING_HIT.with { mut held => held = .Some(before) }.is_some()
+            is_seen
+        }
+        .Err(refused) => refuse(.Buildings, refused.why)
+    }
+}
+fn building_after() -> bool needs { collector.observe.changes.Seeing } {
+    let .Some(.Some(before)) = BUILDING_HIT.with { mut held => std.mem.replace(mut held, .None) } else { return true }
+    match (try hit(before)) {
+        .Ok(.Some(fields)) => {
+            tell(fields)
+            true
+        }
+        .Ok(.None) => true
+        .Err(refused) => refuse(.Buildings, refused.why)
+    }
+}
+priv fn hit(before: engine.events.BuildingDamageSitesSnapshot) -> Option<[u64; 6]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let amount = engine.events.BuildingDamageSites.applied_damage(before)?
+    if amount == 0 { return .None }
+    let at = engine.events.BuildingDamageSites.attribution(before)?
+    .Some([BUILDING | (if at.province.is_some() { 1u64 } else { 0 }) << 8 | at.building_type.to_u64() << 32, pair(at.state, at.province ?? 0), at.victim.to_u64(), amount.to_u64(), 0, 0])
+}
+
+fn equipment_before(wing: Option<u64>, mut kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    collector.slots.Local.StrikeEquipment.store(RUNNING)
+    kept[0] = NO_CREW
+    let .Some(plane) = wing else { return true }
+    match (try crew_of(plane)) {
+        .Ok((country, crew)) => {
+            kept = [plane, pair(country, crew.to_u32())]
+            true
+        }
+        .Err(refused) => refuse(.Equipment, refused.why)
+    }
+}
+/// In place of a wing's address.
+priv const NO_CREW: u64 = 1
+priv const NO_MANPOWER: str = "nuclear strike wing manpower unreadable"
+priv fn crew_in(wing: u64) -> Option<i32> needs { engine.memory.Memory } { engine.memory.read<i32>(wing.wrapping_add(engine.parts.AirWing.ACQUIRED_MANPOWER.offset)) }
+priv fn crew_of(wing: u64) -> (u32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = exe.sites.at(engine.parts.AirWing.VTABLE_RVA) ?? { fail engine.memory.Refused { why: "nuclear strike wing unauthenticated" } }
+    if engine.memory.read<u64>(wing) != .Some(table) { fail engine.memory.Refused { why: "nuclear strike wing unauthenticated" } }
+    let country = engine.events.EquipmentDestruction.air_owner(wing)?
+    (country, crew_in(wing) ?? { fail engine.memory.Refused { why: NO_MANPOWER } })
+}
+fn variant_lost(is_wing: bool, country: u32, variant: u64, amount_raw: i64) needs { collector.slots.Native, collector.observe.events.notes.Telling } {
+    if !is_falling() || collector.slots.Local.StrikeEquipment.load() != RUNNING { return }
+    tell([EQUIPMENT | (if is_wing { 1u64 } else { 0 }) << 8 | country.to_u64() << 32, variant, amount_raw.to_u64(), 0, 0, 0])
+}
+/// Those were all variants.
+pub fn equipment_seen() needs { collector.slots.Native } { if is_falling() && collector.slots.Local.StrikeEquipment.load() == RUNNING { collector.slots.Local.StrikeEquipment.store(OBSERVED) } }
+fn equipment_after(kept: [u64; 2]) -> bool needs { collector.observe.changes.Seeing } {
+    let state = collector.slots.Local.StrikeEquipment.load()
+    collector.slots.Local.StrikeEquipment.store(IDLE)
+    if state != OBSERVED && !refuse(.Equipment, "equipment destruction did not observe a strike's pool writer") { return false }
+    if kept[0] == NO_CREW { return true }
+    let .Some(crew) = crew_in(kept[0]) else { return refuse(.Equipment, NO_MANPOWER) }
+    tell([CREW | kept[1] << 32, kept[1] >> 32 | crew.to_u32().to_u64() << 32, 0, 0, 0, 0])
+    true
+}
+
+/// What the hooks of the three other families call, before and after the game's function. Each is given a `kept` of its own, which goes from the first call to the last, and answers false when the recording can't
+/// go on. Their events count as those of the falling bomb, whoever's hook it is.
+priv const TELLER: collector.timing.Hook = .NuclearImpact
+priv fn teller() -> u32 { std.arena.Ordinal.index(TELLER).to_u32() }
+
+/// Around the function that adds to a country's support for the war.
+pub fn war_support_begins(country: u64, mut kept: [u64; 2]) -> bool needs { collector.core.Hooked } {
+    kept = [0, 0]
+    if !is_falling() { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { support_before(country, mut kept) } }
+    })
+}
+pub fn war_support_ends(country: u64, kept: [u64; 2]) -> bool needs { collector.core.Hooked } {
+    if kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { support_after(country, kept) } }
+    })
+}
+/// Around the function that takes whole levels from a building (construction, K16: `destroy_healthy_levels`).
+pub fn building_begins(building: u64, source: u64, mut kept: u64) -> bool needs { collector.core.Hooked } {
+    kept = 0
+    if !is_falling() { return true }
+    let is_seen = false
+    let is_told = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { building_before(building, source, mut is_seen) } }
+    }
+    kept = if is_seen { 1 } else { 0 }
+    collector.observe.changes.went_on(is_told)
+}
+pub fn building_ends(kept: u64) -> bool needs { collector.core.Hooked } {
+    if kept == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { building_after() } }
+    })
+}
+/// Around the functions that destroy equipment (K10). `wing` is the wing whose aircraft go. In between `equipment_lost` tells each variant, and `equipment_seen` that those were all.
+pub fn equipment_begins(wing: Option<u64>, mut kept: [u64; 2]) -> bool needs { collector.core.Hooked } {
+    kept = [0, 0]
+    if !is_falling() { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { equipment_before(wing, mut kept) } }
+    })
+}
+pub fn equipment_lost(is_wing: bool, country: u32, variant: u64, amount_raw: i64) needs { collector.core.Hooked } {
+    provide { collector.observe.events.notes.Telling.Game(teller()) } { variant_lost(is_wing, country, variant, amount_raw) }
+}
+pub fn equipment_ends(kept: [u64; 2]) -> bool needs { collector.core.Hooked } {
+    if kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(teller()) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { equipment_after(kept) } }
+    })
+}
+
+/// Which of the three other families stand.
+@derive(Copy)
+pub struct OtherFamilies { pub war_support: bool, pub buildings: bool, pub equipment: bool }
+
+/// One thing, and its number.
+@derive(Eq)
+pub struct Told { pub id: u64, pub item: Item }
+
+/// All that is known of the strikes of an hour, numbered from `first`. A part whose family isn't there is refused in every strike.
+pub fn read(events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, others: OtherFamilies, first: u64) -> collector.observe.changes.Heard<Told> needs { collector.memory.Keeping } {
+    collector.observe.changes.hear(events, .NuclearStrikes, hour, "nuclear strike hooks unavailable (see status unhooked)", first, { move event, id, mut told =>
+        let item = item_of(event)
+        let is_strike = item is .Strike(_)
+        told.push(Told { id, item: move item })
+        if is_strike {
+            let missing: [(bool, record.tables.domains.events.NuclearStrikePart, str); 3] = [
+                (others.war_support, .WarSupport, "war support writer not forwarded")
+                (others.buildings, .Buildings, "building damage writer not forwarded")
+                (others.equipment, .Equipment, "equipment destruction writers not forwarded")
+            ]
+            let next = id + 1
+            for (is_there, part, reason) in missing {
+                if is_there { continue }
+                told.push(Told { id: next, item: .Refused(PartRefused { part, reason: reason.clone() }) })
+                next += 1
+            }
+        }
+    })
+}
+priv fn low(word: u64) -> u32 { word.to_u32() }
+priv fn high(word: u64) -> u32 { (word >> 32).to_u32() }
+priv fn item_of(event: collector.core.Event) -> Item needs { collector.memory.Keeping } {
+    let words = event.fields
+    let flag = words[0] >> 8 & 1 != 0
+    match words[0] & 0xff {
+        1 => .Strike(StrikeAt {
+            hour: high(words[0]).to_i32()
+            strike: engine.events.NuclearStrikeSitesStrike {
+                launcher: engine.events.CountryIdentity { reference: low(words[1]), id: high(words[1]), instance: low(words[2]) }
+                nuke_type: high(words[2]), province: low(words[3]), state: high(words[3])
+                owner: engine.events.CountryIdentity { reference: low(words[4]), id: high(words[4]), instance: low(words[5]) }
+                controller: high(words[5])
+            }
+        })
+        2 => .WarSupport(WarSupportChange { country: high(words[0]), before: words[1].to_i64(), after: words[2].to_i64() })
+        3 => .Building(BuildingHit { state: low(words[1]), province: if flag { .Some(high(words[1])) } else { .None }, controller: low(words[2]), building_type: high(words[0]), amount_raw: words[3].to_i64() })
+        4 => .Unit(UnitSeen {
+            is_after: flag, call: high(words[0])
+            unit: engine.events.NuclearStrikeSitesUnit { handle: words[1], class: low(words[2]), owner: high(words[2]), strength: words[3].to_i64(), organisation: if words[0] >> 9 & 1 != 0 { .Some(words[4].to_i64()) } else { .None }, manpower: words[5].to_i64() }
+        })
+        5 => .Equipment(EquipmentLost { is_wing: flag, country: high(words[0]), variant: words[1], amount_raw: words[2].to_i64() })
+        6 => .Crew(CrewLost { country: high(words[0]), before: low(words[1]).to_i32(), after: high(words[1]).to_i32() })
+        _ => {
+            let bytes: Vec<u8> = []
+            collector.memory.push_kept(words[1], mut bytes)
+            .Refused(PartRefused { part: std.arena.Ordinal.of(words[0] >> 8 & 0xff), reason: std.text.from_utf8_lossy(bytes) })
+        }
+    }
+}
+
+pub fn nuclear_impact_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { falls(call.arguments[0], call.arguments[1]) } }
+    })
+}
+pub fn nuclear_impact_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let _ = call
+    is_over()
+    true
+}
+pub fn nuclear_notify_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let _ = call
+    is_over()
+    true
+}
+pub fn nuclear_unit_damage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if !is_falling() { return true }
+    let number = collector.slots.Local.StrikeCalls.load()
+    collector.slots.Local.StrikeCalls.store(number + 1)
+    call.kept[0] = number + 1
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { look_at_units(call.arguments[1], false, number.to_u32()) } }
+    })
+}
+pub fn nuclear_unit_damage_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { look_at_units(call.arguments[1], true, (call.kept[0] - 1).to_u32()) } }
+    })
+}

@@ -34,35 +34,8 @@ test "a row that is not whole is read field by field" {
         assert rows.get(1, Army.OWNER).is_none()
         assert rows.read(1, Army.OWNER) == .Some(0x4342_4140)
         assert rows.read(1, at<u64>(0x20)).is_none()
-        provide { Memory.Counted } {
-            assert rows.read(0, Army.OWNER) == .Some(0x1312_1110)
-            assert Counts.take() == ReadCounts {}
-        }
-    }
-}
-
-test "rows read ahead answer once for all, and the rest goes to the game" {
-    let words: Vec<u8> = []
-    for word in [0x1200u64, 0x1300, 0x1400, 0x1500] { words.push_u64_le(word) }
-    let pointer: Shape<Army> = Shape.new([Part { from: 0, length: 8 }])
-    provide { Memory.Recorded(Image.at(0x1000, words.clone())) } {
-        // The second is missing from the copy and is read from the game each time.
-        let held = gather([0x1010, 0x1000, 0, 0x5000], pointer).into_held()
-        provide { Memory.Counted } {
-            let _ = Counts.take()
-            provide { Memory.Ahead(held) } {
-                assert read<u64>(0x1000) == .Some(0x1200) && read<u64>(0x1010) == .Some(0x1400) && read<u8>(0x1011) == .Some(0x14)
-                assert Counts.take() == ReadCounts {}
-                assert read<u64>(0x1008) == .Some(0x1300) && read<u64>(0x1018) == .Some(0x1500)
-                assert Counts.take().words == 2
-                let page: [u8; 24] = [0; 24]
-                assert Memory.copy(0x1000, mut page) && page == words[..24]
-                assert Counts.take().copies == 1
-                assert Memory.copy(0x1010, mut page[..8]) && page[..8] == words[16..24]
-                assert Counts.take().copies == 0
-                assert read<u64>(0x5000).is_none() && read<u64>(8).is_none()
-            }
-        }
+        // A whole row answers from the copy: here the game is gone.
+        provide { Memory.Recorded(Image.new([])) } { assert rows.read(0, Army.OWNER) == .Some(0x1312_1110) && rows.read(1, Army.OWNER).is_none() }
     }
 }
 

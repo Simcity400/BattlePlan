@@ -1,0 +1,70 @@
+namespace parity_k2
+
+priv const FAMILIES: [str; 62] = ["hourly", "equipment_destruction", "land_events", "portrait_changes", "opinion_changes", "construction_ic", "line_output", "combat_log_prune", "advisor_changes", "relation_changes", "history_changes", "flag_changes", "building_changes", "advisor_pool_changes", "party_leader_changes", "variable_changes", "party_changes", "wing_changes", "roster_changes", "political_status_changes", "mission_changes", "rail_changes", "territory_changes", "army_stat_changes", "country_input_changes", "raid_changes", "naval_tree_changes", "unit_leader_changes", "census_changes", "orders_group_changes", "order_membership_changes", "world_input_changes", "air_record_changes", "local_subunit_changes", "template_changes", "ship_model_changes", "province_unit_changes", "province_combat_changes", "combat_engagement_refreshes", "air_base_carry_changes", "experience_gains", "player_commands", "fuel_awards", "operation_outcomes", "politics_changes", "logistics_balance", "peace_settlements", "naval_result_sources", "air_losses", "building_bombing", "nuclear_strikes", "map_events", "event_feed_observer", "propaganda_changes", "intel_sources", "network_auxiliary", "naval_management_changes", "war_participation", "design_changes", "faction_goals", "faction_companions", "market_changes"]
+
+/// Tables of the collector, and small sums over made-up numbers. `facts.rs` makes them.
+fn facts(case: [u8]) -> str {
+    let text = ""
+    for family in FAMILIES { push_family(family, mut text) }
+    push_family("command_batch", mut text)
+    push_family("world_lifetime", mut text)
+    for one in collector.workers.owners.sliced() {
+        let kind = match one.owner { .Country => "Country", .CanonicalSlot => "CanonicalSlot", .State => "State" }
+        let tables: Vec<str> = [table.name() for table in one.tables]
+        text.push("sliced ${one.name} $kind ${std.text.join(tables, " ")}\n")
+    }
+    let cursor = Cursor { at: 0 }
+    let seeds = cursor.word(case)
+    for _ in 0..seeds { push_facts(case, mut cursor, mut text) }
+    text
+}
+priv fn push_family(family: str, mut text: str) {
+    let lost = collector.workers.content.lost_tables(family)
+    let sorted: Vec<str> = []
+    for i in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(i.to_u16()) is .Some(table) && lost.contains(table) { sorted.push(table.name()) } }
+    text.push("family $family ${std.text.join(sorted, " ")}\n")
+}
+priv fn demand_text(one: record.tables.base.UnitSupplyDemand) -> str { " ${one.count}x${one.value}" }
+
+priv fn push_facts(case: [u8], mut cursor: Cursor, mut text: str) {
+    let numbers: [i64; 8] = [0; 8]
+    for i in 0u64..8 { numbers[i] = cursor.signed(case) }
+    let counts: [i32; 3] = [0; 3]
+    for i in 0u64..3 { counts[i] = cursor.word(case).to_i32() }
+    let ways = cursor.word(case)
+    let origins: Vec<engine.army.UnitSupplyInputsOrigin> = []
+    for _ in 0..if ways == 99 { 0 } else { ways } {
+        let province = cursor.word(case).to_i32()
+        let requested = cursor.signed(case)
+        origins.push(engine.army.UnitSupplyInputsOrigin { province, requested, received: cursor.signed(case) })
+    }
+    let inputs = engine.army.UnitSupplyInputs { asked: numbers[0], received: numbers[1], from_state: numbers[2], air_drops: numbers[3], disruption: numbers[4], division_demand: engine.army.UnitSupplyInputsDemand { count: counts[0], value: numbers[5] }, airplane_demand: engine.army.UnitSupplyInputsDemand { count: counts[1], value: numbers[6] }, ship_demand: engine.army.UnitSupplyInputsDemand { count: counts[2], value: numbers[7] }, origins_len: .Ok(0) }
+    let told = collector.workers.divisions.supply(inputs, if ways == 99 { .None } else { .Some(origins) })
+    text.push("supply ${told.asked} ${told.received} ${told.from_state} ${told.air_drops} ${told.disruption}${demand_text(told.division_demand)}${demand_text(told.airplane_demand)}${demand_text(told.ship_demand)} ")
+    if told.origins is .Some(all) {
+        let shown: Vec<str> = ["${one.province}:${one.requested}:${one.received}" for one in all]
+        text.push("${std.text.join(shown, ",")}\n")
+    } else { text.push("-\n") }
+
+    let many = cursor.word(case)
+    let battles: Vec<engine.army.MapCombatReference> = []
+    for _ in 0..if many == 99 { 0 } else { many } {
+        let combat = cursor.long(case)
+        battles.push(engine.army.MapCombatReference { combat, kind: cursor.word(case).to_u8() })
+    }
+    if collector.workers.divisions.combat_references(if many == 99 { .None } else { .Some(battles) }, cursor.word(case)) is .Some(found) {
+        let shown: Vec<str> = ["${one.combat}:${one.kind}" for one in found.entries]
+        text.push("battles ${std.text.join(shown, ",")}\n")
+    } else { text.push("battles -\n") }
+
+    let unit = cursor.long(case).to_u32()
+    let registry = cursor.long(case).to_u32()
+    let handle = cursor.long(case)
+    let experience = cursor.signed(case)
+    let required = cursor.word(case).to_i32()
+    let kind = cursor.word(case)
+    let is_refused = cursor.word(case) != 0
+    let skill: Option<engine.ship.SkillDefinition> = if kind == 0 { .None } else { .Some(engine.ship.SkillDefinition { present: 1, valid: if kind == 2 { 1 } else { 0 }, level: 0, required_experience: required, category: 0 }) }
+    let numbers_now = collector.workers.divisions.NextNumbers { unit, registry }
+    text.push("new ${numbers_now.is_newer(handle)} ratio ${collector.workers.battles.experience_ratio(experience, required)} skill ${collector.workers.battles.skill_progress(experience, skill, is_refused)}\n")
+}

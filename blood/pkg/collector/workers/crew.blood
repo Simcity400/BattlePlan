@@ -1,0 +1,160 @@
+/// The threads that help a capture, and those that help the writer.
+///
+/// A capture has much to read, and the game waits meanwhile. So whoever reads lays the work out as jobs, and a crew of threads does them
+/// together with the thread that asks:
+///
+///     @c_fn("collector_wings_part")                                     // the door: one job, by its number
+///     fn read_part(job: u64) -> u32 {
+///         provide { engine.memory.Native, engine.memory.Memory.Live, .. } { collector.workers.work<Input, Output>(job, { move input => .. }) }
+///     }
+///     let parts = collector.workers.Crew.Readers.map<Input, Output>(collector.workers.Crews.wings_part(), move inputs)    // in the order of the inputs
+///
+/// C calls the door, so it needs its address, and only a service has one: each unit adds its doors to `Crews` below, a line for each. Whoever
+/// may use the crew has them all, and nobody else is told of them.
+///
+/// `run` is the same with plain numbers, for jobs whose data lies in a `Root`. A list is worked off from its front, so the longest job
+/// goes first. A job may ask for a round of its own: the crew helps the newest round, and whoever asks does its jobs himself until
+/// none is left, so nobody waits for work that nobody does.
+///
+/// **What it rests on** (`native/crew.c`, and `apps/collector/native/crews.c` for the DLL):
+/// - They are our own threads (`sys.threads`), never `std.tasks`, whose pool can't be shut down. They sleep in the system while there is no
+///   round, and end when the collector goes: the readers once no capture runs any more, the writers once the recording is finished.
+/// - A job that traps answers 0. The rest of its round is left, the asker hears `false` or `.None`, and the core has ended the recording by
+///   then, with the words of the trap. The gate opens as after any other capture that failed.
+/// - The readers have the priority of whoever asks. While somebody waits at the gate, or the game is held, they run above normal, and never
+///   below it: what they do the game waits for. Windows' answer decides whether there are any (`can_be_raised` in gate.c): where a thread can't be
+///   raised, the thread that reads does all of it alone, and waits for nobody's turn.
+/// - Beside the game the crew leaves a core free, the one that the game's thread runs on, and once somebody waits it takes all of them.
+///
+/// Rust's `acquisition.rs` has for this a queue with eight priorities, tickets, parked jobs, budgets for helping and places for 15 threads
+/// and 331 jobs. The order here is the list's, and there is no highest number of either.
+namespace collector.workers
+
+/// The C behind it, and the doors of the units: `@c_symbol("collector_wings_part") fn wings_part() -> std.ffi.CFn<fn(u64) -> u32>`.
+pub shareable extern service Crews {
+    @c_symbol("collector_air_histories_part") fn air_histories_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_projects_part") fn projects_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_supply_part") fn supply_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_trade_ways_part") fn trade_ways_part() -> std.ffi.CFn<fn(u64) -> u32>
+    priv fn start(crew: u32, threads: u32) -> u32 = "crew_start"
+    priv fn run(crew: u32, door: std.ffi.CFn<fn(u64) -> u32>, jobs: [u64]) -> u32 = "crew_run"
+    priv fn width(crew: u32, threads: u32) = "crew_width"
+    priv fn stop(crew: u32, patience: u32) -> u32 = "crew_stop"
+    priv fn report(crew: u32, mut out: CrewReport) = "crew_report"
+    @c_symbol("collector_census_part") fn census_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_panels_part") fn panels_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_people_part") fn people_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_part") fn intel_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_relations") fn intel_relations() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_slots") fn intel_slots() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_intel_stores") fn intel_stores() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_design_countries") fn production_design_countries() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_designs") fn production_designs() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_equipment") fn production_equipment() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_industry") fn production_industry() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_modifiers") fn production_modifiers() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_orders") fn production_orders() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_production_organisations") fn production_organisations() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_air_aircraft") fn air_aircraft() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_air_bases") fn air_bases() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_air_errand") fn air_errand() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_air_wings") fn air_wings() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_occupation_inputs") fn occupation_inputs() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_occupation_trees") fn occupation_trees() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_buildings_part") fn buildings_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_construction_part") fn construction_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_fuel_part") fn fuel_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_plans_part") fn plans_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_stability_part") fn stability_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_focus_part") fn focus_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_research_part") fn research_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_technology_part") fn technology_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_ships_part") fn ships_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_subunits_part") fn subunits_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_templates_part") fn templates_part() -> std.ffi.CFn<fn(u64) -> u32>
+}
+
+/// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux.
+pub shareable extern service Observing {
+    fn ticks() -> i64 = "crew_ticks"
+}
+
+/// The numbers are those of `native/crew.h`.
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Crew {
+    /// Behind the closed gate.
+    Readers
+    /// On the way into the file.
+    Writers
+}
+priv fn Crew.number(crew: Crew) -> u32 { if crew is .Readers { 0 } else { 1 } }
+
+/// `helped` of the `jobs` were done by the crew, the others by those who asked.
+@repr(C)
+@derive(Copy, Eq, std.Json)
+pub struct CrewReport { pub threads: u64 = 0, pub width: u64 = 0, pub rounds: u64 = 0, pub jobs: u64 = 0, pub helped: u64 = 0 }
+
+/// How many threads the readers' crew has, from the processors that this process may use and from the cores, if Windows tells them. With
+/// the thread that asks there is one for each core, and two processors stay free. The numbers are Rust's (`worker_count_for_topology`), without its
+/// 15 as the highest.
+pub fn reader_threads(processors: u32, cores: Option<u32>) -> u32 {
+    let allowed = std.num.max(processors.saturating_sub(2), 1)
+    if cores is .Some(known) { std.num.min(allowed, std.num.max(known.saturating_sub(1), 4)) } else { allowed }
+}
+/// How many of them work beside the game, which keeps a core for itself.
+pub fn beside_threads(processors: u32, cores: Option<u32>) -> u32 {
+    std.num.min(reader_threads(processors, cores), std.num.max((cores ?? processors / 2).saturating_sub(2), 1))
+}
+/// A quarter of the processors helps to write.
+pub fn writer_threads(processors: u32) -> u32 { std.num.min(std.num.max(processors / 4, 1), processors.saturating_sub(1)) }
+
+/// Starts the threads, and answers how many there are. Fewer than asked for, or none, is no failure: then the asker does more himself.
+pub fn Crew.start(crew: Crew, threads: u32) -> u32 needs { Crews } { Crews.start(crew.number(), threads) }
+/// Ends them. False when one didn't end within so many milliseconds: then the DLL has to stay.
+pub fn Crew.stop(crew: Crew, patience: u32) -> bool needs { Crews } { Crews.stop(crew.number(), patience) != 0 }
+/// How many of them take part from now on.
+pub fn Crew.widen(crew: Crew, threads: u32) needs { Crews } { Crews.width(crew.number(), threads) }
+pub fn Crew.report(crew: Crew) -> CrewReport needs { Crews } {
+    let report = CrewReport {}
+    Crews.report(crew.number(), mut report)
+    report
+}
+
+/// Does every job once, and comes back when all are done. False when one of them trapped or answered 0.
+pub fn Crew.run(crew: Crew, door: std.ffi.CFn<fn(u64) -> u32>, jobs: [u64]) -> bool needs { Crews } { Crews.run(crew.number(), door, jobs) != 0 }
+
+/// What a job is given, and what came of it.
+priv struct Errand<I, O> { input: Option<I>, output: Option<O> }
+
+/// Does one job for each input, and answers what came of them in the same order. `.None` when one of them trapped, or when there is no memory:
+/// then the recording is over, and what the jobs held is lost with it. The door behind it calls `work` with the same two types.
+pub fn Crew.map<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(crew: Crew, door: std.ffi.CFn<fn(u64) -> u32>, move inputs: Vec<I>) -> Option<Vec<O>> needs { Crews } {
+    let jobs: Vec<u64> = Vec.with_capacity(inputs.len())
+    let is_whole = true
+    for input in move inputs {
+        match move std.hot.try_box_new_shared<Errand<I, O>>(Errand { input: .Some(move input), output: .None }) {
+            .Ok(job) => jobs.push(job)
+            .Err(_) => is_whole = false
+        }
+    }
+    is_whole = is_whole && crew.run(door, jobs)
+    let outputs: Vec<O> = Vec.with_capacity(jobs.len())
+    for job in jobs {
+        let done = std.hot.try_box_into_inner<Errand<I, O>>(job)
+        if move done is .Some(errand) {
+            let Errand { output, .. } = move errand
+            if move output is .Some(output) { outputs.push(move output) }
+        }
+    }
+    if is_whole && outputs.len() == jobs.len() { .Some(move outputs) } else { .None }
+}
+
+/// The body of a door of `map`.
+pub fn work<I: std.Portable + std.Storable, O: std.Portable + std.Storable>(job: u64, each: (move I) -> O from {}) -> u32 {
+    let errand = std.hot.box_take<Errand<I, O>>(job)
+    let .Some(input) = std.mem.replace(mut errand.input, .None) else { return 0 }
+    errand.output = .Some(each(move input))
+    std.hot.box_put<Errand<I, O>>(job, move errand)
+    1
+}

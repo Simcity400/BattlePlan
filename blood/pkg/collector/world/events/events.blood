@@ -1,0 +1,162 @@
+/// `MapEvents`: what the map shows for a moment and nobody can read afterwards. A false division is found out, a railway gun is overrun, a general is captured, paratroopers land, the resistance strikes, a building is hit, a coast is
+/// bombarded, a mod's map mode is drawn anew (Rust: `collector-map-events`).
+///
+///     let map_events = MapEvents.new(epoch, last_sequence)?                                // when the recording is opened
+///     let told = map_events.tell(stretch, at, events, stands, mut times)                   // once the gate is open. There is no `read`: the hooks have copied everything
+///     ..                                                                                   // the frame with the table is staged
+///     map_events.settled()                                                                 // and only then
+///
+/// One row an hour. It says from when to when it was watched, what happened, and for each of the eight kinds whether it was watched the whole time or why not. **A kind that can't be watched takes no other with it:** each is a family of
+/// hooks of its own, and an event that couldn't be read counts as missed for its kind alone.
+///
+/// Rust's lanes, spills, seals and admissions (`lanes.rs`, 865 lines) are the core's events and `collector.memory.keep`. The faults `Capacity`, `Unwind` and `InFlight` can't come up any more: without memory or after an escaped exception the
+/// recording ends, and behind the gate no hook is under way. The recording keeps their bits.
+namespace collector.world.events
+
+priv const TABLE: record.tables.Table = .MapEvents
+
+/// The families whose events the table is made of, in the order of `MapEventFamily`. Nobody else plays them.
+pub const HEARS: [collector.timing.Family; 8] = [.MapFakeDivisions, .MapRailwayGuns, .MapBombardments, .MapGenerals, .MapParadrops, .MapResistance, .MapBuildings, .MapRefreshes]
+/// The families of hooks.def in the order of `MapEventFamily`.
+///
+///     let stands: [bool; 8] = [false; 8]
+///     for i in 0u64..8 { stands[i] = collector.core.why_missing(families()[i]).is_none() }
+pub fn families() -> [collector.timing.Family; 8] { HEARS }
+priv fn kind_of(family: collector.timing.Family) -> Option<record.tables.domains.events.MapEventFamily> {
+    match family {
+        .MapFakeDivisions => .Some(.FakeDivisionRevealed)
+        .MapRailwayGuns => .Some(.RailwayGunOverrun)
+        .MapBombardments => .Some(.CriticalShoreBombardment)
+        .MapGenerals => .Some(.GeneralCaptured)
+        .MapParadrops => .Some(.ParadropLanding)
+        .MapResistance => .Some(.ResistanceActivity)
+        .MapBuildings => .Some(.BuildingDamage)
+        .MapRefreshes => .Some(.ScriptedMapRefresh)
+        _ => .None
+    }
+}
+
+/// For `status.json`: what one kind has told since the attach.
+@derive(Eq, std.Json)
+pub struct Count { pub family: str, pub told: u64, pub missed: u64, pub last_refusal: Option<str> }
+
+/// What goes on from row to row, and counts once the frame of a row is staged.
+@derive(Copy)
+priv struct Sums {
+    /// The number of the next event.
+    next: u64
+    /// How many events of each kind couldn't be read since the watch began.
+    missed: [u64; 8]
+    /// The same since the attach, and those that were told.
+    refused: [u64; 8]
+    told: [u64; 8]
+}
+
+pub struct MapEvents {
+    priv epoch: u64
+    /// The watch begins anew with the next row.
+    priv begins: bool
+    /// The world and the hour of the last row, staged or not.
+    priv last: Option<(u64, i32)>
+    priv sums: Sums
+    priv after: Sums
+    /// A row was told and nobody has said yet that its frame is staged.
+    priv is_open: bool
+    /// The kept texts and pages that the events of that row name.
+    priv pages: Vec<u64>
+    priv last_refusals: Vec<Option<str>>
+}
+/// `epoch` and `last_sequence` are the highest that the recording has (`MapEventsRow.epoch`, and `next_sequence` less one), 0 for none. Refuses when the numbers have run out.
+pub fn MapEvents.new(epoch: u64, last_sequence: u64) -> MapEvents fails { engine.memory.Refused } {
+    if last_sequence == std.u64.MAX { fail engine.memory.Refused { why: "map event sequence exhausted" } }
+    let sums = Sums { next: last_sequence + 1, missed: [0; 8], refused: [0; 8], told: [0; 8] }
+    MapEvents { epoch, begins: true, last: .None, sums, after: sums, is_open: false, pages: [], last_refusals: Vec.filled(8, Option<str>.None) }
+}
+
+/// The row of the hour. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again, and those of a world that is gone are passed over. `stands` says for each of `families` whether its hooks do.
+///
+/// It costs a look at the family of each event, and for each of ours its note. The row is told at every hour, for it says that nothing happened.
+pub fn MapEvents.tell(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.projection.At, events: [collector.core.Event], stands: [bool; 8], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> needs { collector.memory.Keeping, std.sys.Clock } {
+    times.timed(TABLE) { mut _inner => collector.projection.whole(.Rows(1), [held.row_of(stretch.at(TABLE, at.hour).unbroken_since < at.hour, at, events, stands)]) }
+}
+priv fn MapEvents.row_of(mut held: MapEvents, is_unbroken: bool, at: collector.projection.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping } {
+    held.pages.clear()
+    let begins = held.begins || !is_unbroken || held.is_first_of(at.world)
+    let from_hour = at.hour.saturating_sub(1)
+    if !begins && held.last is .Some((_, hour)) { from_hour = std.num.min(hour, at.hour) }
+    if begins { held.epoch = held.epoch.wrapping_add(1) }
+    let sums = held.sums
+    let was_read: [bool; 8] = [true; 8]
+    let happened: Vec<record.tables.domains.events.MapEvent> = []
+    for event in events {
+        let .Some(kind) = kind_of(collector.timing.Hook.of(event.hook).family()) else { continue }
+        let of = kind.index()
+        match move heard(kind, event.fields, mut held.pages) {
+            .Refused(why) => {
+                was_read[of] = false
+                sums.missed[of] += 1
+                sums.refused[of] += 1
+                held.last_refusals[of] = .Some(why)
+            }
+            .Told { hour, payload } => {
+                // One of a world that is gone takes its number with it.
+                if event.world == at.world { happened.push(record.tables.domains.events.MapEvent { sequence: sums.next, hour, payload }) }
+                sums.next += 1
+                sums.told[of] += 1
+            }
+        }
+    }
+    // What was missed before a watch isn't missed in it.
+    if begins { sums.missed = [0; 8] }
+    let health: [record.tables.domains.events.MapEventFamilyHealth; 8] = [NOT_THERE; 8]
+    for i in 0u64..8 { health[i] = health_of(stands[i], was_read[i], begins, held.is_open, sums.missed[i]) }
+    let first = held.sums.next
+    held.begins = false
+    held.last = .Some((at.world, at.hour))
+    held.after = sums
+    held.is_open = true
+    record.tables.domains.events.MapEventsRow { epoch: held.epoch, from_hour, to_hour: at.hour, first_sequence: first, next_sequence: sums.next, health, events: happened }
+}
+priv fn MapEvents.is_first_of(held: MapEvents, world: u64) -> bool { if held.last is .Some((of, _)) { of != world } else { true } }
+
+priv const NOT_THERE: record.tables.domains.events.MapEventFamilyHealth = record.tables.domains.events.MapEventFamilyHealth { installed: false, enabled: false, complete: false, faults: record.tables.domains.events.MapEventFaults { bits: 0 }, missed: 0 }
+priv fn health_of(stands: bool, was_read: bool, begins: bool, was_lost: bool, missed: u64) -> record.tables.domains.events.MapEventFamilyHealth {
+    let faults = record.tables.domains.events.MapEventFaults { bits: 0 }
+    if !was_read { faults.insert(.Read) }
+    if !stands {
+        faults.insert(.Unavailable)
+        faults.insert(.Disabled)
+    }
+    if begins { faults.insert(.ObservationStart) }
+    if was_lost { faults.insert(.OutputLost) }
+    record.tables.domains.events.MapEventFamilyHealth { installed: stands, enabled: stands, complete: stands && faults.is_empty(), faults, missed }
+}
+
+/// The capture couldn't begin. The events stay with the core, and the next row says that the watch began anew.
+pub fn MapEvents.missed(mut held: MapEvents, stretch: collector.projection.Stretch, at: collector.projection.At, why: str) -> collector.projection.Told<record.tables.domains.events.MapEventsRow> {
+    let _ = stretch
+    held.begins = true
+    collector.projection.whole_missed(TABLE, at.hour, at.is_forced, why)
+}
+/// The frame with the last row is staged: its numbers are given, and the notes of its events are let go of. Without it the next row says that some was lost.
+pub fn MapEvents.settled(mut held: MapEvents) needs { collector.memory.Keeping } {
+    held.sums = held.after
+    held.is_open = false
+    for page in held.pages { collector.memory.let_go(page) }
+    held.pages.clear()
+}
+/// Another world, or a lost frame: a new epoch begins, and the next row says that the watch began anew.
+pub fn MapEvents.forget(mut held: MapEvents) {
+    held.begins = true
+    held.after = held.sums
+    held.pages.clear()
+}
+
+pub fn MapEvents.counts(held: MapEvents) -> Vec<Count> {
+    let counts: Vec<Count> = []
+    for i in 0u64..8 {
+        let kind: record.tables.domains.events.MapEventFamily = std.arena.Ordinal.of(i)
+        counts.push(Count { family: kind.name(), told: held.sums.told[i], missed: held.sums.refused[i], last_refusal: held.last_refusals[i].clone() })
+    }
+    counts
+}

@@ -1,0 +1,14 @@
+/// How durations are spread, beside Rust's `Distribution`.
+namespace parity_k1
+
+fn spread(case: Vec<u8>) -> str {
+    let cursor = Cursor { at: 0 }
+    let text = ""
+    for _ in 0..cursor.word(case) {
+        let spread = collector.timing.Spread.new()
+        for _ in 0..cursor.word(case) { spread.add(cursor.long(case)) }
+        let told = spread.status()
+        text.push("${told.calls} ${told.total_ns} ${told.p50_ns} ${told.p95_ns} ${told.p99_ns} ${told.max_ns}\n")
+    }
+    text
+}

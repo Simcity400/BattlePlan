@@ -1,0 +1,72 @@
+namespace collector.divisions
+
+priv fn refused(why: str) -> engine.memory.Outcome { .Unavailable(why.clone()) }
+
+test "the census has every division, country after country, and every place of the lists" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        // The second one moves: its way begins in province 1.
+        world.list(A2 + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, FREE, 1)
+        world.u32(FREE, 1)
+        let census = census_of(world.image())
+        assert census.outcome == .Rows(3) && census.viewers_outcome == .Rows(5) && census.countries.len() == 2
+        let places: Vec<(u64, u32)> = [(one.pointer, one.canonical) for one in census.viewers]
+        assert places == [(A1, 1), (0, 1), (A2, 1), (0, 2), (A3, 2)]
+        let found: Vec<(u64, u64, Option<u32>)> = [(seed.pointer, seed.division, seed.country_ordinal) for seed in census.seeds]
+        assert found == [(A1, reference(9, 51), .Some(0)), (A2, reference(8, 51), .Some(2)), (A3, reference(1, 51), .Some(1))]
+        assert census.seeds[0].route_head == .None && census.seeds[1].route_head == .Some(.Some(1)) && census.seeds[1].location_id == .Some(.Some(2))
+        for seed in census.seeds { assert seed.selected.is_some() }
+        // A division whose handle can't be read has none, and stays in the list.
+        let torn = census_of(world.torn([A2 + engine.army.Unit.HANDLE.offset]))
+        assert torn.outcome == .Rows(3) && torn.seeds[1].handle == .None && torn.seeds[1].division == 0
+    }
+}
+
+test "a list that can't be read costs the census of all" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let world = small_world()
+        for (hole, why) in [(SECOND_ROSTER, "division roster pointer unreadable"), (SECOND_LAND + engine.country.Country.DIVISIONS.offset, "division roster unreadable or invalid"), (0x3010, "country pointer unreadable"), (GAME + engine.world.GameState.COUNTRIES.offset, "country array unreadable or invalid")] {
+            let census = census_of(world.torn([hole]))
+            assert census.outcome == refused(why) && census.viewers_outcome == refused(why)
+            assert census.seeds.is_empty() && census.viewers.is_empty()
+        }
+    }
+}
+
+/// What a job found: one country with so many divisions, and a leader that it keeps.
+priv fn part_of(slot: u32, count: u64) -> Part {
+    let kept = Commands.nothing()
+    kept.leaders.insert(7, 8)
+    let seeds: Vec<engine.army.DivisionSeed> = [engine.army.DivisionSeed.of(i + 1, i + 1) for i in 0..count]
+    Part { seeds: move seeds, viewers: [], countries: [engine.memory.Country { pointer: 1, canonical_slot: slot, id: slot }], ends: [count], refusal: .None, kept: move kept, withheld: collector.memory.Withheld.nothing() }
+}
+test "what a job keeps outlasts a country that is too large for it" {
+    let reader = CensusReader.new()
+    let one: Vec<Part> = [part_of(5, 900)]
+    let _ = reader.join(at_hour(10), move one)
+    let firsts: Vec<u32> = [stretch.first for stretch in reader.stretches]
+    assert firsts == [1, 5]
+    // The second job has all 901, more than twice its share, and no other cut would help.
+    let nobody = Part { seeds: [], viewers: [], countries: [], ends: [], refusal: .None, kept: Commands.nothing(), withheld: collector.memory.Withheld.nothing() }
+    let both: Vec<Part> = [nobody, part_of(5, 901)]
+    let _ = reader.join(at_hour(11), move both)
+    let again: Vec<u32> = [stretch.first for stretch in reader.stretches]
+    assert again == [1, 5] && reader.stretches[1].kept.leaders.lookup(7) == .Some(8)
+}
+
+test "the jobs are cut at countries and by the number of divisions" {
+    let countries: Vec<engine.memory.Country> = [engine.memory.Country { pointer: 1, canonical_slot: slot, id: slot } for slot in [2u32, 5, 6, 9]]
+    let firsts: Vec<u32> = [stretch.first for stretch in stretches_of(countries, [100, 1000, 1100, 1300])]
+    // 1300 divisions are three jobs, but two of the three cuts would fall into the country at place 5.
+    assert firsts == [1, 5]
+    assert stretches_of(countries, [1, 2, 3, 4]).len() == 1 && stretches_of([], []).len() == 1
+    let reader = CensusReader.new()
+    let world = small_world()
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        // Two jobs come to the same as one.
+        let whole = reader.read_alone(at_hour(10))
+        reader.stretches = [Stretch { first: 1, found: 0, kept: Commands.nothing() }, Stretch { first: 2, found: 0, kept: Commands.nothing() }]
+        let both = reader.read_alone(at_hour(11))
+        assert both.seeds == whole.seeds && both.viewers == whole.viewers && both.outcome == whole.outcome
+    }
+}

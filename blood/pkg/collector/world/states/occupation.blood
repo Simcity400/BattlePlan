@@ -1,0 +1,398 @@
+/// `StateResistance`: resistance and compliance of each state, with what the game's hover text and the map show of them (Rust: `acquisition_states/occupation.rs`).
+///
+/// **What vouches.** A row hangs on up to nine objects: the state, its modifiers, both countries, diplomacy, the relation, the host of an exile government, the occupation. `OCCUPATION` tells of each by its address, so only the rows with
+/// one that was touched are read. And the countries that the rows were made for must still lie where they lay.
+///
+/// **The trees of modifiers** are what costs. All states that a country holds share those of the country, and most hours change none of them, so each is kept until the object it belongs to is touched. The readers' crew reads the inputs of
+/// many states at once, and then the trees that nobody has yet; the rows are put together once the gate is open.
+namespace collector.world.states
+
+/// So many states, or trees, are one job for the crew. Fewer than two jobs aren't worth waking it.
+priv const STATES_AT_ONCE: u64 = 16
+priv const TREES_AT_ONCE: u64 = 4
+
+struct Asked { game: u64, sources: Vec<engine.world.StateSource> }
+struct Inputs { source: engine.world.StateSource, hover: engine.projects.ResistanceHoverInputs, map: engine.projects.ResistanceMapIconsInputs }
+/// `why`: one couldn't be read, and what stands behind it wasn't tried.
+struct Answered { all: Vec<Inputs>, why: Option<str> }
+
+@c_fn("collector_occupation_inputs")
+fn read_inputs_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Asked, Answered>(job, { move asked => read_inputs(asked) }) } } ?? 0
+    }
+}
+priv fn read_inputs(asked: Asked) -> Answered needs { engine.memory.Game } {
+    let answered = Answered { all: [], why: .None }
+    for source in asked.sources {
+        let read = try inputs_of(asked.game, source)
+        match move read {
+            .Ok(inputs) => answered.all.push(inputs)
+            .Err(refused) => {
+                answered.why = .Some(refused.why.clone())
+                break
+            }
+        }
+    }
+    answered
+}
+priv fn inputs_of(game: u64, source: engine.world.StateSource) -> Inputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let hover = engine.projects.ResistanceHover.read_inputs(game, source)?
+    let map = engine.projects.ResistanceMapIcons.read_inputs(game, source, hover.resistance)?
+    Inputs { source, hover, map }
+}
+/// `.None` when a thread that helped has trapped.
+priv fn read_all_inputs(game: u64, sources: [engine.world.StateSource]) -> Option<Answered> needs { engine.memory.Game, collector.workers.Crews } {
+    if sources.len() < 2 * STATES_AT_ONCE { return .Some(read_inputs(Asked { game, sources: sources.to_vec() })) }
+    let jobs: Vec<Asked> = []
+    let first: u64 = 0
+    while first < sources.len() {
+        let end = std.num.min(first + STATES_AT_ONCE, sources.len())
+        jobs.push(Asked { game, sources: sources[first..end].to_vec() })
+        first = end
+    }
+    let parts = collector.workers.Crew.Readers.map<Asked, Answered>(collector.workers.Crews.occupation_inputs(), move jobs)?
+    let all: Vec<Inputs> = []
+    let first_why: Option<str> = .None
+    for part in move parts {
+        let Answered { all: more, why } = move part
+        all.append_move(move more)
+        if first_why.is_none() { first_why = why }
+    }
+    .Some(Answered { all: move all, why: first_why })
+}
+
+/// A list of modifiers in the game. For the occupied country itself the game asks for other keys.
+@derive(Copy)
+struct Root { address: u64, is_occupied: bool }
+struct KeyTree { key: u32, total: Option<i64>, nodes: Vec<game.values.modifier_breakdown.Node>, failure: Vec<u8> }
+struct Trees { keys: Vec<KeyTree> }
+
+@c_fn("collector_occupation_trees")
+fn read_trees_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Vec<Root>, Vec<Trees>>(job, { move roots => read_trees(roots) }) } } ?? 0
+    }
+}
+priv fn read_trees(roots: [Root]) -> Vec<Trees> needs { engine.memory.Game } {
+    let all: Vec<Trees> = []
+    for root in roots { all.push(trees_of(root)) }
+    all
+}
+priv fn key_for(pair: (u32, u32), is_occupied: bool) -> u32 { if is_occupied { pair.1 } else { pair.0 } }
+/// The hover text prints no tree for this one.
+priv fn has_tree(key: u32, total: i64) -> bool { total != 0 && key != game.values.native.resistance.NO_COMPLIANCE_GAIN }
+fn trees_of(root: Root) -> Trees needs { engine.memory.Game } {
+    let keys: Vec<u32> = []
+    for pair in game.values.native.resistance.HOVER_KEYS {
+        let key = key_for(pair, root.is_occupied)
+        if key != 0 { keys.push(key) }
+    }
+    let totals: Vec<Result<i64, engine.memory.Refused>> = []
+    let printed: Vec<u32> = []
+    for key in keys {
+        let total: Result<i64, engine.memory.Refused> = if root.address == 0 { .Ok(0) } else { try engine.world.ModifierAccumulator.requested_effective_at(root.address, key) }
+        if total is .Ok(value) && has_tree(key, value) { printed.push(key) }
+        totals.push(move total)
+    }
+    let printed_trees = try engine.politics.ModifierBreakdown.printed_keys(root.address, printed)
+    let trees = Trees { keys: [] }
+    let next: u64 = 0
+    for i in 0..keys.len() {
+        match totals[i] {
+            .Err(refused) => trees.keys.push(KeyTree { key: keys[i], total: .None, nodes: [], failure: std.bytes.of_str(refused.why).clone() })
+            .Ok(total) => {
+                if !has_tree(keys[i], total) {
+                    trees.keys.push(KeyTree { key: keys[i], total: .Some(total), nodes: [], failure: [] })
+                    continue
+                }
+                let printed_tree = try printed_at(printed_trees, next)
+                match move printed_tree {
+                    .Ok(nodes) => trees.keys.push(KeyTree { key: keys[i], total: .Some(total), nodes, failure: [] })
+                    .Err(refused) => trees.keys.push(KeyTree { key: keys[i], total: .Some(total), nodes: [], failure: std.bytes.of_str(refused.why).clone() })
+                }
+                next += 1
+            }
+        }
+    }
+    trees
+}
+priv fn printed_at(printed: Result<Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>>, engine.memory.Refused>, at: u64) -> Vec<game.values.modifier_breakdown.Node> fails { engine.memory.Refused } {
+    match printed {
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+        .Ok(trees) => {
+            if at >= trees.len() { fail engine.memory.Refused { why: "occupation modifier tree result missing" } }
+            match trees[at] {
+                .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+                .Ok(nodes) => record.tables.base.printed_tree(nodes) catch { record.Invalid { .. } => fail engine.memory.Refused { why: "occupation modifier tree framing invalid" } }
+            }
+        }
+    }
+}
+/// `.None` when a thread that helped has trapped.
+priv fn read_all_trees(roots: [Root]) -> Option<Vec<Trees>> needs { engine.memory.Game, collector.workers.Crews } {
+    if roots.len() < 2 * TREES_AT_ONCE { return .Some(read_trees(roots)) }
+    let jobs: Vec<Vec<Root>> = []
+    let first: u64 = 0
+    while first < roots.len() {
+        let end = std.num.min(first + TREES_AT_ONCE, roots.len())
+        jobs.push(roots[first..end].to_vec())
+        first = end
+    }
+    let parts = collector.workers.Crew.Readers.map<Vec<Root>, Vec<Trees>>(collector.workers.Crews.occupation_trees(), move jobs)?
+    let all: Vec<Trees> = []
+    for part in move parts { all.append_move(move part) }
+    .Some(move all)
+}
+
+/// Whose changes a row hangs on: the seven of the hover text and, where the map marks the state, both countries again, the occupation and the country that this is about. 0 is nobody.
+priv fn receivers_of(one: Inputs) -> [u64; 9] {
+    let all: [u64; 9] = [0; 9]
+    for i in 0u64..7 { all[i] = one.hover.receivers[i] }
+    if one.map.markers.is_some() {
+        all[1] = one.map.receivers[0]
+        all[2] = one.map.receivers[1]
+        all[7] = one.map.receivers[2]
+        all[8] = one.map.receivers[3]
+    }
+    all
+}
+/// The object that vouches for each of `ResistanceHoverInputs.sources`: the controlling country, the state's modifiers, the relation, the occupied country.
+priv fn holders_of(receivers: [u64; 9]) -> [u64; 4] { [receivers[1], receivers[5], receivers[4], receivers[2]] }
+priv fn has_sources(one: Inputs) -> bool { one.hover.resistance.active != 0 || one.hover.resistance.country.to_i32() > 0 }
+
+/// What a row was made from. `countries` are the numbers of the controlling and the occupied country, whose objects are the second and the third receiver.
+@derive(Copy)
+priv struct Entry { source: engine.world.StateSource, receivers: [u64; 9], countries: [u32; 2] }
+/// Trees as of look `look`, and the object that vouches for them.
+priv struct KeptTrees { holder: u64, look: u32, keys: Vec<KeyTree> }
+
+struct Occupations {
+    /// By the places of the states in the game's order.
+    priv entries: Vec<Entry>
+    priv game: u64
+    priv look: u32
+    /// Where the countries of all entries lie, by number.
+    priv countries: Map<u32, u64>
+    priv trees: Vec<KeptTrees>
+    /// Where the trees of a root stand, by `key_of`.
+    priv places: Map<u64, u64>
+    /// What the last hour has read.
+    priv found: Vec<Inputs>
+    priv is_whole: bool
+    priv why: Option<str>
+    /// The next hour reads every state: the first one, and one after a table that couldn't be had.
+    priv is_lost: bool
+    /// An hour was read and nobody has said yet that its frame is staged.
+    priv is_open: bool
+    priv keys: collector.projection.Keys
+}
+fn Occupations.new() -> Occupations { Occupations { entries: [], game: 0, look: 0, countries: Map.new(), trees: [], places: Map.new(), found: [], is_whole: false, why: .Some(NOT_READ), is_lost: true, is_open: false, keys: collector.projection.Keys.new() } }
+priv const NOT_READ: str = "occupation store unavailable"
+/// Every accumulator lies at an even address.
+priv fn key_of(root: Root) -> u64 { root.address | (if root.is_occupied { 1u64 } else { 0 }) }
+
+priv fn Occupations.refuse(mut held: Occupations, why: str) {
+    held.found = []
+    held.why = .Some(why.clone())
+    held.is_lost = true
+}
+/// Behind the closed gate. `outcome` is that of the walk over the states, which `sources` come from. False when a thread that helped has trapped.
+fn Occupations.read(mut held: Occupations, at: collector.projection.At, sources: [engine.world.StateSource], outcome: engine.memory.Outcome) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    held.found = []
+    if outcome is .Unavailable(why) {
+        held.refuse(why)
+        return true
+    }
+    held.is_whole = at.is_forced || held.is_lost || held.is_open || at.game != held.game || !held.are_same(sources)
+    let due: Vec<u64> = []
+    if held.is_whole {
+        for i in 0..sources.len() { due.push(i) }
+    } else {
+        match (try held.touched(at.game)) {
+            .Ok(places) => due = places.clone()
+            .Err(refused) => {
+                held.refuse(refused.why)
+                return true
+            }
+        }
+    }
+    let asked: Vec<engine.world.StateSource> = [sources[place] for place in due]
+    let answered = read_all_inputs(at.game, asked) ?? { return false }
+    if answered.why is .Some(why) {
+        held.refuse(why)
+        return true
+    }
+    if !held.read_missing_trees(answered.all, at.look) { return false }
+    if held.is_whole { held.entries = [] }
+    for i in 0..due.len() {
+        let one = Entry { source: answered.all[i].source, receivers: receivers_of(answered.all[i]), countries: countries_of(answered.all[i]) }
+        if held.is_whole { held.entries.push(one) } else { held.entries[due[i]] = one }
+    }
+    if !due.is_empty() { held.name_countries() }
+    held.game = at.game
+    held.look = at.look
+    held.why = .None
+    held.is_lost = false
+    held.is_open = true
+    let Answered { all, .. } = move answered
+    held.found = move all
+    true
+}
+priv fn countries_of(one: Inputs) -> [u32; 2] { [if one.map.markers.is_some() { one.map.controller } else { one.hover.controller }, one.hover.resistance.country] }
+priv fn Occupations.are_same(held: Occupations, sources: [engine.world.StateSource]) -> bool {
+    if held.entries.len() != sources.len() { return false }
+    for i in 0..sources.len() { if held.entries[i].source != sources[i] { return false } }
+    true
+}
+priv fn Occupations.name_countries(mut held: Occupations) {
+    held.countries.clear()
+    for entry in held.entries {
+        if entry.receivers[1] == 0 && entry.receivers[2] == 0 { continue }
+        for i in 0u64..2 { held.countries.insert(entry.countries[i], entry.receivers[i + 1]) }
+    }
+}
+/// The entries whose row may differ. While nobody at all was touched and every country lies where it lay, no entry is looked at.
+priv fn Occupations.touched(held: Occupations, game: u64) -> Vec<u64> needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let moved = moved_countries(game, held.countries)?
+    let is_quiet = collector.observe.changes.occupation.OCCUPATION.is_quiet(held.look)
+    let due: Vec<u64> = []
+    if is_quiet && moved.is_empty() { return due }
+    for i in 0..held.entries.len() {
+        let entry = held.entries[i]
+        let is_due = !is_quiet && is_touched(entry.receivers, held.look)
+        if !is_due && !moved.is_empty() && (entry.receivers[1] != 0 || entry.receivers[2] != 0) { is_due = holds(moved, entry.countries[0]) || holds(moved, entry.countries[1]) }
+        if is_due { due.push(i) }
+    }
+    due
+}
+priv fn is_touched(receivers: [u64; 9], since: u32) -> bool needs { collector.timing.Marking } {
+    for receiver in receivers { if receiver != 0 && !collector.observe.changes.occupation.OCCUPATION.is_same(receiver, since) { return true } }
+    false
+}
+priv fn holds(numbers: [u32], number: u32) -> bool {
+    for one in numbers { if one == number { return true } }
+    false
+}
+/// The numbers of countries whose object isn't the one it was. A number that means nobody stands for the reserved country.
+priv fn moved_countries(game: u64, known: Map<u32, u64>) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let moved: Vec<u32> = []
+    if known.is_empty() { return moved }
+    let countries = engine.country.CountryReader.new(game)?
+    let (numbers, places) = (known.keys_view(), known.values_view())
+    for i in 0..numbers.len() {
+        let country = if numbers[i] == 0 || countries.link(numbers[i])?.is_none() { countries.reserved()? } else { countries.resolve(numbers[i])? }
+        if country.pointer != places[i] { moved.push(numbers[i]) }
+    }
+    moved
+}
+
+/// Reads the trees that these states need and that nobody has as of now. False when a thread that helped has trapped.
+priv fn Occupations.read_missing_trees(mut held: Occupations, all: [Inputs], look: u32) -> bool needs { engine.memory.Game, collector.timing.Marking, collector.workers.Crews } {
+    let missing: Vec<Root> = []
+    let holders: Vec<u64> = []
+    let asked: Map<u64, bool> = Map.new()
+    for one in all {
+        if !has_sources(one) { continue }
+        let who = holders_of(receivers_of(one))
+        for i in 0u64..4 {
+            let root = Root { address: one.hover.sources[i], is_occupied: i == 3 }
+            let key = key_of(root)
+            if root.address == 0 || asked.contains(key) { continue }
+            asked.insert(key, true)
+            if held.places.lookup(key) is .Some(place) && held.trees[place].stands(who[i]) {
+                held.trees[place].look = look
+                continue
+            }
+            missing.push(root)
+            holders.push(who[i])
+        }
+    }
+    let read = read_all_trees(missing) ?? { return false }
+    let next: u64 = 0
+    for trees in move read {
+        let Trees { keys } = move trees
+        let kept = KeptTrees { holder: holders[next], look, keys: move keys }
+        let key = key_of(missing[next])
+        if held.places.lookup(key) is .Some(place) { held.trees[place] = move kept } else {
+            held.places.insert(key, held.trees.len())
+            held.trees.push(move kept)
+        }
+        next += 1
+    }
+    true
+}
+priv fn KeptTrees.stands(kept: KeptTrees, holder: u64) -> bool needs { collector.timing.Marking } { kept.holder == holder && (holder == 0 || collector.observe.changes.occupation.OCCUPATION.is_same(holder, kept.look)) }
+
+priv fn Occupations.row_of(held: Occupations, one: Inputs) -> record.tables.domains.politics.StateResistanceRow {
+    let resistance = one.hover.resistance
+    record.tables.domains.politics.StateResistanceRow {
+        state: one.source.id
+        country: resistance.country
+        level: resistance.level
+        speed: resistance.speed
+        compliance: resistance.compliance
+        compliance_speed: resistance.compliance_speed
+        active: resistance.active
+        hover: .Value(.Some(record.tables.base.OccupationHover {
+            exile_host: one.hover.exile_host
+            legitimacy: one.hover.legitimacy
+            flow_from: one.hover.flow_from
+            flow: one.hover.flow
+            gain_ratio: one.hover.gain_ratio
+            added: [record.tables.base.OccupationAddedTarget { value: target.value, controller: target.controller, occupied: target.occupied, localisation: target.localisation.clone() } for target in one.hover.added]
+            resistance_effects: effects_of(one.hover.effects[0])
+            compliance_effects: effects_of(one.hover.effects[1])
+            resistance_extra: one.hover.effect_extras[0]
+            compliance_extra: one.hover.effect_extras[1]
+        }))
+        modifier_sources: .Value(held.sources_of(one))
+        map: .Value(one.map.markers.clone())
+    }
+}
+priv fn effects_of(entries: [(u32, i64)]) -> Vec<record.tables.base.OccupationEffect> { [record.tables.base.OccupationEffect { key: entry.0, value: entry.1 } for entry in entries] }
+/// One for each line of the hover text and each of the four places that a modifier may come from.
+priv fn Occupations.sources_of(held: Occupations, one: Inputs) -> Vec<record.tables.base.OccupationModifierSource> {
+    let sources: Vec<record.tables.base.OccupationModifierSource> = []
+    if !has_sources(one) { return sources }
+    let keys = game.values.native.resistance.HOVER_KEYS
+    for section in 0..keys.len() {
+        for source in 0u64..4 {
+            let key = key_for(keys[section], source == 3)
+            if key == 0 { continue }
+            sources.push(held.source_of(section.to_u8(), source.to_u8(), key, Root { address: one.hover.sources[source], is_occupied: source == 3 }))
+        }
+    }
+    sources
+}
+priv fn Occupations.source_of(held: Occupations, section: u8, source: u8, key: u32, root: Root) -> record.tables.base.OccupationModifierSource {
+    if held.places.lookup(key_of(root)) is .Some(place) {
+        for tree in held.trees[place].keys {
+            if tree.key == key { return record.tables.base.OccupationModifierSource { section, source, key, total: tree.total, nodes: tree.nodes.clone(), failure: tree.failure.clone() } }
+        }
+    }
+    // Both countries have no relation, so nothing comes from it.
+    record.tables.base.OccupationModifierSource { section, source, key, total: .Some(0), nodes: [], failure: [] }
+}
+
+/// The gate is open again. Once for each `read`.
+fn Occupations.tell(mut held: Occupations, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.StateResistanceRow> {
+    if held.why is .Some(why) {
+        held.keys.forget()
+        return .Unavailable(why.clone())
+    }
+    let found = std.mem.replace(mut held.found, [])
+    let rows: Vec<record.tables.domains.politics.StateResistanceRow> = [held.row_of(one) for one in found]
+    let count = rows.len()
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(uint.U128.from_u64(one.source.id.to_u64())) for one in found]
+    let told = if held.is_whole { held.keys.tell_whole(moment, .Rows(count), move rows) } else { held.keys.tell(moment, covers, move rows) }
+    if told is .Unavailable(_) { held.is_lost = true }
+    told
+}
+fn Occupations.missed(mut held: Occupations, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.politics.StateResistanceRow> {
+    held.is_lost = true
+    held.keys.missed(.StateResistance, moment, is_forced, why)
+}
+fn Occupations.settled(mut held: Occupations) { held.is_open = false }
+/// Another world, or a lost frame. In another world the same address may be anything, so nothing is kept.
+fn Occupations.forget(mut held: Occupations) { held = Occupations.new() }

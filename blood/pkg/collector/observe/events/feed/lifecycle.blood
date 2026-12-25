@@ -1,0 +1,382 @@
+/// What becomes of decisions and missions: taken, run out, cancelled, taken again, and the effects that run then.
+///
+/// Some of the game's functions change a decision at one place and are done with it only at their end. The tap at that place notes which one
+/// it is (`find`), and what stands in it is read when the function is over (`Detour`).
+namespace collector.observe.events.feed
+
+/// The functions that a tap inside belongs to.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Detour { AutoActivation, ScriptedActivation, TimedSelection, TargetedSelection, TargetedIgnore, IgnoreAll, RemovalRequest, FiredRetirement }
+
+/// What a tap has found. `other` and `third` are what else the end of the function has to know.
+@derive(Copy)
+struct Found { detour: u64, what: FoundWhat, object: u64, other: u64, third: u64 }
+@derive(Copy, Eq)
+enum FoundWhat { Reactivated, Selected, Ignored, RemovalRequested, Fired }
+
+/// Goes into such a function. `kept` holds the one around it.
+fn go_in(kind: Detour, mut kept: [u64; 2]) needs { Seeing } {
+    kept[0] = collector.slots.Local.EventFeedDetour.load()
+    kept[1] = collector.slots.Local.EventFeedDetourKind.load()
+    collector.slots.Local.EventFeedDetour.store(collector.slots.Slot.EventFeedNumbers.add(1) + 1)
+    collector.slots.Local.EventFeedDetourKind.store(std.arena.Ordinal.index(kind))
+}
+fn find(mut aids: Aids, kind: Detour, what: FoundWhat, object: u64, other: u64, third: u64) needs { Seeing } {
+    let detour = collector.slots.Local.EventFeedDetour.load()
+    if detour == 0 { return refuse("event feed witness has no open detour frame") }
+    if collector.slots.Local.EventFeedDetourKind.load() != std.arena.Ordinal.index(kind) { return refuse(OTHER_DETOUR) }
+    aids.found.push(Found { detour, what, object, other, third })
+}
+priv const OTHER_DETOUR: str = "event feed witness reached another detour's frame"
+/// The function is over: tells what was found in it, in order.
+fn go_out(mut aids: Aids, kept: [u64; 2]) needs { Seeing } {
+    let detour = collector.slots.Local.EventFeedDetour.load()
+    let is_selection = collector.slots.Local.EventFeedDetourKind.load() == std.arena.Ordinal.index(Detour.TargetedSelection)
+    let is_retirement = collector.slots.Local.EventFeedDetourKind.load() == std.arena.Ordinal.index(Detour.FiredRetirement)
+    collector.slots.Local.EventFeedDetour.store(kept[0])
+    collector.slots.Local.EventFeedDetourKind.store(kept[1])
+    let next: u64 = 0
+    while next < aids.found.len() {
+        let found = aids.found[next]
+        if found.detour != detour {
+            next += 1
+            continue
+        }
+        let _ = try aids.found.remove(next)
+        match found.what {
+            .Fired => if is_retirement { fired_erased(found.object, found.other) } else { refuse(OTHER_DETOUR) }
+            .Selected => selected(aids, found.object, is_selection)
+            .Reactivated => mission_reactivated(mut aids, found.object, found.other, found.third)
+            .Ignored => ignore_committed(aids, found.object, found.other != 0)
+            .RemovalRequested => removal_committed(aids, found.object, found.other != 0)
+        }
+    }
+}
+
+/// An effect of a decision runs. `selector` says whom one against somebody is aimed at.
+pub fn decision_runs(source: record.tables.domains.events.EventFeedSource, definition: u64, country: u64, selector: Option<u64>) needs { Seeing } {
+    if !is_heard() { return }
+    let seen = try read_decision(source, definition, country, selector, .None, .None)
+    tell_one(seen)
+}
+fn read_decision(source: record.tables.domains.events.EventFeedSource, definition: u64, country: u64, selector: Option<u64>, state: Option<i32>, days: Option<i32>) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    if definition == 0 || !is_of(definition, engine.events.Decision.VTABLE_RVA) { return refused("decision occurrence definition vtable unreadable or differs")? }
+    let told = Scripted { hour, source, cause: Inside.now().cause() }
+    told.actor = world.country_object(country)?
+    told.token = .Some(engine.memory.TextAt.read(beside(definition, engine.events.Decision.TOKEN.offset, "decision occurrence token address overflow")?)?)
+    told.script.lifecycle = state
+    told.script.days = days
+    if selector is .Some(chosen) {
+        let _ = instance_of(chosen, definition)?
+        let target = field(chosen, engine.events.TargetedDecision.SELECTOR_COUNTRY)?
+        told.script.country_target = .Some(target.to_u32())
+        if target > 0 {
+            told.target = world.country(target.to_u32())?
+            return told
+        }
+        told.script.numeric_target = .Some(field(chosen, engine.events.TargetedDecision.SELECTOR_NUMERIC)?)
+    }
+    told.target = world.country(0)?
+    told
+}
+/// The decision that a selector is the view of. `.None` when it is a target by itself.
+priv fn instance_of(selector: u64, definition: u64) -> Option<u64> needs { Seeing } fails { engine.memory.Refused } {
+    let view = engine.events.TargetedDecision.SELECTOR_VIEW.offset
+    if exe.sites.at(engine.events.TargetedDecision.VTABLE_RVA).is_none() { return refused("targeted decision vtable withheld")? }
+    if selector >= view && is_of(selector - view, engine.events.TargetedDecision.VTABLE_RVA) {
+        if field(selector - view, engine.events.TargetedDecision.DEFINITION)? != definition { return refused("targeted decision selector instance definition differs")? }
+        return .Some(selector - view)
+    }
+    if exe.sites.at(engine.events.TargetedDecision.TARGET_VTABLE_RVA).is_none() { return refused("targeted decision vtable withheld")? }
+    if !is_of(selector, engine.events.TargetedDecision.TARGET_VTABLE_RVA) { return refused("targeted decision selector is neither an instance view nor a target")? }
+    .None
+}
+/// One against somebody is carried out: just taken, or at its end.
+fn targeted_executed(definition: u64, country: u64, selector: u64) needs { Seeing } {
+    match (try execution_source(definition, selector)) {
+        .Ok(source) => decision_runs(source, definition, country, .Some(selector))
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn execution_source(definition: u64, selector: u64) -> record.tables.domains.events.EventFeedSource needs { Seeing } fails { engine.memory.Refused } {
+    let .Some(decision) = instance_of(selector, definition)? else { return .DecisionSelected }
+    match field(decision, engine.events.TargetedDecision.STATE)? {
+        0 => .DecisionSelected
+        1 | 3 => .DecisionCompletionEffect
+        _ => refused("targeted execution lifecycle result is unsupported")?
+    }
+}
+
+/// The last of a list of a status, which the game has just put there.
+priv fn last_of(status: u64, list: engine.memory.Field<engine.events.DecisionStatus, engine.memory.List>) -> u64 needs { Seeing } fails { engine.memory.Refused } {
+    let array = list_of(beside(status, list.offset, "mission container address overflow")?, 8, "mission append header unreadable")?
+    if array.count == 0 { return refused("mission append has no selected entry")? }
+    let .Some(at) = array.element(array.count - 1, 8) else { return refused("mission append has no selected entry")? }
+    value<u64>(at, 0)?
+}
+fn mission_appended(mut aids: Aids, status: u64, definition: u64, days: i32) needs { Seeing } {
+    match (try last_of(status, engine.events.DecisionStatus.ACTIVE_TIMED)) {
+        .Ok(mission) => mission_activated(mut aids, status, definition, mission, 0, days)
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn mission_reactivated(mut aids: Aids, status: u64, definition: u64, mission: u64) needs { Seeing } {
+    match (try read_state(mission)) {
+        .Ok((state, days)) => mission_activated(mut aids, status, definition, mission, state, days)
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn read_state(mission: u64) -> (i32, i32) needs { Seeing } fails { engine.memory.Refused } {
+    let days = field(mission, engine.events.TimedDecision.DAYS)?
+    (field(mission, engine.events.TimedDecision.STATE)?, days)
+}
+priv fn mission_activated(mut aids: Aids, status: u64, definition: u64, mission: u64, state: i32, days: i32) needs { Seeing } {
+    match (try is_mission_of(mission, definition)) {
+        .Ok(true) => {}
+        .Ok(false) => return refuse("mission activation selected instance identity differs")
+        .Err(refusal) => return refuse(refusal.why)
+    }
+    activated(mut aids, status, definition, mission, record.tables.domains.events.DecisionChange.TIMED, .None, state, days)
+}
+priv fn is_mission_of(mission: u64, definition: u64) -> bool needs { Seeing } fails { engine.memory.Refused } {
+    mission != 0 && is_of(mission, engine.events.TimedDecision.VTABLE_RVA) && field(mission, engine.events.TimedDecision.DEFINITION)? == definition
+}
+/// A decision was taken. If the store can't tell it as one of the country's, the note says what happened without it.
+priv fn activated(mut aids: Aids, status: u64, definition: u64, decision: u64, list: u8, selector: Option<u64>, state: i32, days: i32) needs { Seeing } {
+    let otherwise = try read_by_status(.DecisionActivated, definition, status, selector, .Some(state), .Some(days))
+    tell_placed(mut aids, status, decision, list, 0, .Some((state, days)), otherwise)
+}
+/// The same as `read_decision` for a country that is known by its status.
+fn read_by_status(source: record.tables.domains.events.EventFeedSource, definition: u64, status: u64, selector: Option<u64>, state: Option<i32>, days: Option<i32>) -> Option<Scripted> needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(status, engine.events.DecisionStatus.VTABLE_RVA) { return refused("decision lifecycle status identity differs")? }
+    let country = field(status, engine.events.DecisionStatus.COUNTRY)?
+    .Some(read_decision(source, definition, country, selector, state, days)?)
+}
+fn targeted_activated(mut aids: Aids, status: u64, definition: u64) needs { Seeing } {
+    match (try read_targeted(status, definition)) {
+        .Ok((decision, list, view, state, days)) => activated(mut aids, status, definition, decision, list, .Some(view), state, days)
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn read_targeted(status: u64, definition: u64) -> (u64, u8, u64, i32, i32) needs { Seeing } fails { engine.memory.Refused } {
+    let is_timed = field(definition, engine.events.Decision.TARGETED_TIMED)? != 0
+    let decision = last_of(status, if is_timed { engine.events.DecisionStatus.TARGETED_TIMED } else { engine.events.DecisionStatus.TARGETED })?
+    let view = beside(decision, engine.events.TargetedDecision.SELECTOR_VIEW.offset, "targeted activation selector overflow")?
+    let state = field(decision, engine.events.TargetedDecision.STATE)?
+    let days = field(decision, engine.events.TargetedDecision.DAYS)?
+    (decision, if is_timed { record.tables.domains.events.DecisionChange.TARGETED_TIMED } else { record.tables.domains.events.DecisionChange.TARGETED }, view, state, days)
+}
+
+/// The player has chosen a running decision: its days are set anew.
+priv fn selected(aids: Aids, decision: u64, is_targeted: bool) needs { Seeing } {
+    match (try field(decision, if is_targeted { DAYS_OF_TARGETED } else { DAYS_OF_TIMED })) {
+        .Ok(days) => tell_result(aids, decision, .Some(1), .Some(days), .DecisionDurationChanged, .Err(engine.memory.Refused { why: "decision result has no owner baseline/pointer certificate" }))
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+/// The same field of both classes, for a place that has either.
+priv const DAYS_OF_TIMED: engine.memory.Field<engine.events.DecisionStatus, i32> = engine.memory.Field { offset: 0x18 }
+priv const DAYS_OF_TARGETED: engine.memory.Field<engine.events.DecisionStatus, i32> = engine.memory.Field { offset: 0x30 }
+
+priv fn ignore_committed(aids: Aids, decision: u64, was: bool) needs { Seeing } {
+    match (try field(decision, engine.events.TargetedDecision.IGNORE)) {
+        .Ok(now) => if was != (now != 0) { altered(aids, decision, .Ignore, if now != 0 { record.tables.domains.events.DecisionChange.IGNORED } else { 0 }, .None, .None) }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn removal_committed(aids: Aids, decision: u64, was: bool) needs { Seeing } {
+    match (try field(decision, engine.events.DecisionRuntime.REMOVE_REQUESTED)) {
+        .Ok(now) => if now == 1 && !was { altered(aids, decision, .Update, record.tables.domains.events.DecisionChange.REMOVE_REQUESTED, .None, .None) }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+
+/// A decision against somebody may be taken again.
+fn targeted_reenabled(aids: Aids, decision: u64, status: u64) needs { Seeing } {
+    match (try field(decision, engine.events.TargetedDecision.DEFINITION)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok(definition) => {
+            cut(aids, decision)
+            match (try field(decision, engine.events.TargetedDecision.DAYS)) {
+                .Err(refusal) => refuse(refusal.why)
+                .Ok(days) => {
+                    let view = decision.wrapping_add(engine.events.TargetedDecision.SELECTOR_VIEW.offset)
+                    let otherwise = try read_by_status(.DecisionReenabled, definition, status, .Some(view), .Some(0), .Some(days))
+                    tell_result(aids, decision, .Some(0), .Some(days), .DecisionReenabled, otherwise)
+                }
+            }
+        }
+    }
+}
+/// The time is over after which a decision may be taken again.
+fn cooldown_over(mut aids: Aids, cooldown: u64, status: u64) needs { Seeing } {
+    match (try read_cooldown(cooldown)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok((definition, days)) => {
+            retired(mut aids, cooldown, true, true)
+            tell_scripted(try read_by_status(.DecisionReenabled, definition, status, .None, .None, .Some(days)))
+        }
+    }
+}
+priv fn read_cooldown(cooldown: u64) -> (u64, i32) needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(cooldown, engine.events.DecisionCooldown.VTABLE_RVA) { return refused("decision cooldown instance identity differs")? }
+    let definition = field(cooldown, engine.events.DecisionCooldown.DEFINITION)?
+    (definition, field(cooldown, engine.events.DecisionCooldown.DAYS)?)
+}
+/// A decision without a time ends.
+fn decision_removed(definition: u64, status: u64) needs { Seeing } { tell_scripted(try read_by_status(.DecisionRemoved, definition, status, .None, .None, .None)) }
+
+/// A mission is done, or its time has run out.
+fn mission_over(aids: Aids, mission: u64, status: u64, is_done: bool) needs { Seeing } {
+    cut(aids, mission)
+    match (try read_mission(mission)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok((definition, state)) => {
+            let source: record.tables.domains.events.EventFeedSource = if is_done { .DecisionCompleted } else { .DecisionTimedOut }
+            tell_result(aids, mission, .Some(state), .None, source, try read_by_status(source, definition, status, .None, .Some(state), .None))
+        }
+    }
+}
+priv fn read_mission(mission: u64) -> (u64, i32) needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(mission, engine.events.TimedDecision.VTABLE_RVA) { return refused("mission terminal instance identity differs")? }
+    let definition = field(mission, engine.events.TimedDecision.DEFINITION)?
+    // Days and state are read in one go, as in Rust: days that can't be read refuse the state as well.
+    let _ = field(mission, engine.events.TimedDecision.DAYS)?
+    (definition, field(mission, engine.events.TimedDecision.STATE)?)
+}
+
+/// The places where a decision ends, by their number among the taps (`ScriptEventSites.lifecycle_taps`).
+fn ended(aids: Aids, place: u32, decision: u64, status: u64, state: i32, days: i32) needs { Seeing } {
+    cut(aids, decision)
+    let is_targeted = place >= 10
+    match (try read_ending(place, decision, is_targeted, state, days)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok(ending) => {
+            let selector: Option<u64> = if is_targeted { .Some(decision.wrapping_add(engine.events.TargetedDecision.SELECTOR_VIEW.offset)) } else { .None }
+            tell_result(aids, decision, ending.state, ending.days, ending.source, try read_by_status(ending.source, ending.definition, status, selector, ending.state, ending.days))
+        }
+    }
+}
+@derive(Copy)
+priv struct Ending { source: record.tables.domains.events.EventFeedSource, definition: u64, state: Option<i32>, days: Option<i32> }
+priv fn definition_of(decision: u64, is_targeted: bool) -> u64 needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(decision, if is_targeted { engine.events.TargetedDecision.VTABLE_RVA } else { engine.events.TimedDecision.VTABLE_RVA }) { return refused("decision terminal writer instance identity differs")? }
+    if is_targeted { field(decision, engine.events.TargetedDecision.DEFINITION)? } else { field(decision, engine.events.TimedDecision.DEFINITION)? }
+}
+priv fn read_ending(place: u32, decision: u64, is_targeted: bool, state: i32, days: i32) -> Ending needs { Seeing } fails { engine.memory.Refused } {
+    let definition = definition_of(decision, is_targeted)?
+    let source: record.tables.domains.events.EventFeedSource = match place {
+        8 | 10 | 11 => .DecisionRemoved
+        9 | 12 => .DecisionCancelled
+        13 => .DecisionCompleted
+        _ => .DecisionTimedOut
+    }
+    match place {
+        8 | 9 => Ending { source, definition, state: .Some(4), days: .Some(field(decision, engine.events.TimedDecision.DAYS)?) }
+        10 | 11 => {
+            let stands = field(decision, engine.events.TargetedDecision.STATE)?
+            Ending { source, definition, state: .Some(stands), days: .Some(field(decision, engine.events.TargetedDecision.DAYS)?) }
+        }
+        12 => Ending { source, definition, state: .Some(2), days: .Some(days) }
+        _ => Ending { source, definition, state: .Some(state), days: .None }
+    }
+}
+/// The days of one against somebody were set, unless it hasn't begun.
+fn targeted_days_set(aids: Aids, decision: u64, status: u64) needs { Seeing } {
+    match (try read_days_set(decision)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok((_, 0, _)) => {}
+        .Ok((definition, state, days)) => {
+            let view = decision.wrapping_add(engine.events.TargetedDecision.SELECTOR_VIEW.offset)
+            tell_result(aids, decision, .Some(state), .Some(days), .DecisionDurationChanged, try read_by_status(.DecisionDurationChanged, definition, status, .Some(view), .Some(state), .Some(days)))
+        }
+    }
+}
+priv fn read_days_set(decision: u64) -> (u64, i32, i32) needs { Seeing } fails { engine.memory.Refused } {
+    let definition = definition_of(decision, true)?
+    let state = field(decision, engine.events.TargetedDecision.STATE)?
+    if state == 0 { return (definition, 0, 0) }
+    (definition, state, field(decision, engine.events.TargetedDecision.DAYS)?)
+}
+
+/// The game takes a decision out of its lists by its definition. How many went is seen by how long the lists were before.
+@derive(Copy, Eq)
+enum Removal { Decision, Mission, Cooldown }
+priv fn lengths(status: u64, kind: Removal) -> [u32; 3] needs { Seeing } fails { engine.memory.Refused } {
+    match kind {
+        .Decision => [length(status, engine.events.DecisionStatus.DECISIONS_TAKEN)?, 0, 0]
+        .Mission => [length(status, engine.events.DecisionStatus.ACTIVE_TIMED)?, 0, 0]
+        .Cooldown => {
+            let taken = length(status, engine.events.DecisionStatus.DECISIONS_TAKEN)?
+            let removing = length(status, engine.events.DecisionStatus.REMOVE)?
+            [taken, removing, length(status, engine.events.DecisionStatus.RE_ENABLE)?]
+        }
+    }
+}
+priv fn length(status: u64, list: engine.memory.Field<engine.events.DecisionStatus, engine.memory.List>) -> u32 needs { Seeing } fails { engine.memory.Refused } { value<u32>(status, list.offset + 12)? }
+/// The three lengths, and above the third 1 when they could be had, or 2 and 3 for the two reasons why not.
+fn removal_begins(status: u64, kind: Removal, mut kept: [u64; 2]) needs { Seeing } {
+    match (try read_before(status, kind)) {
+        .Ok(before) => {
+            kept[0] = before[0].to_u64() | before[1].to_u64() << 32
+            kept[1] = before[2].to_u64() | 1 << 32
+        }
+        .Err(refusal) => kept[1] = if refusal.why == OTHER_STATUS { 2 << 32 } else { 3 << 32 }
+    }
+}
+priv const OTHER_STATUS: str = "decision lifecycle status identity differs"
+priv fn read_before(status: u64, kind: Removal) -> [u32; 3] needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(status, engine.events.DecisionStatus.VTABLE_RVA) { return refused(OTHER_STATUS)? }
+    let _ = field(status, engine.events.DecisionStatus.COUNTRY)?
+    lengths(status, kind)?
+}
+fn removal_ends(status: u64, definition: u64, kind: Removal, kept: [u64; 2]) needs { Seeing } {
+    match (try read_removal(status, kind, kept)) {
+        .Err(refusal) => refuse(refusal.why)
+        .Ok((country, gone)) => {
+            if kind != .Mission && gone[0] > 0 { taken_erased(status, definition, .None, false) }
+            for _ in 0..std.num.max(gone[0], gone[1]) { decision_runs(.DecisionRemoved, definition, country, .None) }
+            for _ in 0..gone[2] { decision_runs(.DecisionReenabled, definition, country, .None) }
+        }
+    }
+}
+priv fn read_removal(status: u64, kind: Removal, kept: [u64; 2]) -> (u64, [u32; 3]) needs { Seeing } fails { engine.memory.Refused } {
+    if kept[1] >> 32 != 1 { return refused(if kept[1] >> 32 == 2 { OTHER_STATUS } else { NO_FIELD })? }
+    let before = [kept[0].to_u32(), (kept[0] >> 32).to_u32(), kept[1].to_u32()]
+    let after = lengths(status, kind)?
+    let gone: [u32; 3] = [0; 3]
+    for i in 0..gone.len() {
+        if after[i] > before[i] { return refused("decision removal container grew during its writer")? }
+        gone[i] = before[i] - after[i]
+    }
+    (field(status, engine.events.DecisionStatus.COUNTRY)?, gone)
+}
+
+/// Days are added to a mission or to a cooldown, by an effect that runs in `scope`, or shown to a player. `tag` is where the country's number stands.
+fn days_added(aids: Aids, decision: u64, tag: u64, is_cooldown: bool) needs { Seeing } {
+    let stored = try read_days(decision, is_cooldown)
+    if stored is .Ok((_, days)) {
+        tell_result(aids, decision, .None, .Some(days), .DecisionDurationChanged, try read_days_added(decision, tag, is_cooldown))
+    } else { tell_scripted(try read_days_added(decision, tag, is_cooldown)) }
+}
+priv fn read_days(decision: u64, is_cooldown: bool) -> (u64, i32) needs { Seeing } fails { engine.memory.Refused } {
+    if is_cooldown { return read_cooldown(decision)? }
+    let definition = definition_of(decision, false)?
+    (definition, field(decision, engine.events.TimedDecision.DAYS)?)
+}
+priv fn read_days_added(decision: u64, tag: u64, is_cooldown: bool) -> Option<Scripted> needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    let (definition, days) = read_days(decision, is_cooldown)?
+    if !is_of(definition, engine.events.Decision.VTABLE_RVA) { return refused("decision duration definition identity differs")? }
+    let token = engine.memory.TextAt.read(beside(definition, engine.events.Decision.TOKEN.offset, "decision duration token overflow")?)?
+    let told = Scripted { hour, source: .DecisionDurationChanged, cause: Inside.now().cause(), token: .Some(token) }
+    told.actor = world.country_at(tag)?
+    told.target = world.country(0)?
+    told.script.days = .Some(days)
+    .Some(told)
+}
+fn days_extended(aids: Aids, decision: u64, scope: u64, is_cooldown: bool) needs { Seeing } {
+    if scope > std.u64.MAX - engine.events.EventScope.COUNTRY_TAG.offset { return refuse("decision duration scope overflow") }
+    days_added(aids, decision, scope + engine.events.EventScope.COUNTRY_TAG.offset, is_cooldown)
+}

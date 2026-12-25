@@ -1,0 +1,135 @@
+/// The market over the recorded day: our hooks and reader beside the rows that today's collector wrote. Of every table only what is new, other or gone since the hour
+/// before is written down, so both sides say the same however they tell a table.
+namespace parity_k3
+
+/// What of a table was written down last, by the keys of its rows.
+struct Shown { rows: Map<uint.U128, str> }
+fn Shown.new() -> Shown { Shown { rows: Map.new() } }
+priv fn name_of(key: uint.U128) -> str { "${std.text.fmt_hex_u64(key.high_u64(), 0)}:${std.text.fmt_hex_u64(key.low_u64(), 16)}" }
+priv fn Shown.put(mut shown: Shown, mut text: str, table: str, key: uint.U128, row: str) {
+    if shown.rows.get_view(key) is .Some(before) { if before == row { return } }
+    text.push("$table $row\n")
+    let _ = shown.rows.insert(key, row.clone())
+}
+priv fn Shown.drop(mut shown: Shown, mut text: str, table: str, key: uint.U128) { if shown.rows.contains(key) {
+    text.push("$table gone ${name_of(key)}\n")
+    let _ = shown.rows.remove(key)
+} }
+/// The whole table: what isn't in it is gone.
+fn Shown.whole(mut shown: Shown, mut text: str, table: str, rows: [(uint.U128, str)]) {
+    let now: Set<uint.U128> = Set.new()
+    for (key, _) in rows { let _ = now.insert(key) }
+    let gone: Vec<uint.U128> = [key for key in shown.rows.keys_view() if !now.contains(key)]
+    gone.sort_by { a, b => a.cmp(b) }
+    for key in gone { shown.drop(mut text, table, key) }
+    for (key, row) in rows { shown.put(mut text, table, key, row) }
+}
+fn Shown.told<R: record.rows.Row>(mut shown: Shown, mut text: str, table: str, told: collector.projection.Told<R>, line: (R) -> str) {
+    match told {
+        .Same { .. } | .NotRead => {}
+        .Whole(rows) => {
+            let lines: Vec<(uint.U128, str)> = []
+            for row in rows { lines.push((record.rows.Row.key(row), line(row))) }
+            shown.whole(mut text, table, lines)
+        }
+        .Partial { rows, missing } => {
+            text.push("$table without $missing\n")
+            let lines: Vec<(uint.U128, str)> = []
+            for row in rows { lines.push((record.rows.Row.key(row), line(row))) }
+            shown.whole(mut text, table, lines)
+        }
+        .Changed { rows, gone, .. } => {
+            for key in gone { shown.drop(mut text, table, key) }
+            for row in rows { shown.put(mut text, table, record.rows.Row.key(row), line(row)) }
+        }
+        .Unavailable(why) => text.push("$table unavailable: $why\n")
+    }
+}
+
+priv fn pool(of: record.tables.domains.economy.MarketPool) -> str {
+    let text: str = if of.allow_zero { "0(" } else { "(" }
+    for item in of.items { text.push(" ${std.text.fmt_hex_u64(item.variant, 0)}=${item.amount_raw}") }
+    text.push(")")
+    text
+}
+priv fn levels(of: [record.tables.domains.economy.MarketPriceLevel]) -> str {
+    let text: str = "("
+    for one in of { text.push(" ${std.text.fmt_hex_u64(one.variant, 0)}=${one.level}") }
+    text.push(")")
+    text
+}
+priv fn subsidies(of: [record.tables.domains.economy.MarketSubsidy]) -> str {
+    let text: str = "("
+    for one in of {
+        text.push(" ${one.cic_raw}/${one.archetype}/${one.kind}/${plain(one.trigger)}")
+        for target in one.targets { text.push(",$target") }
+    }
+    text.push(")")
+    text
+}
+fn country_line(row: record.tables.domains.economy.CountryMarketRow) -> str {
+    "${row.country} stock ${pool(row.inventory)} prices ${levels(row.prices)} subsidies ${subsidies(row.subsidies)} ${row.subsidy_total_raw} options ${row.auto_send_market_access} ${row.auto_accept_market_access.value} ${row.auto_accept_purchase.value}"
+}
+fn contract_line(row: record.tables.domains.economy.MarketContractTermsRow) -> str {
+    let text: str = "${row.country}/${std.text.fmt_hex_u64(row.id, 0)}/${row.kind} to ${row.buyer} speed ${row.speed} equipment ${pool(row.equipment)} prices ${pool(row.prices)} levels ${levels(row.price_levels)} subsidies ${subsidies(row.subsidies)}"
+    text.push(" route ${pool(row.runtime_route_equipment)} ${row.runtime_route_length} ${row.runtime_route_type} ${row.runtime_route_request} ${row.runtime_route_sunk_convoys_raw} days ${row.runtime_period_days}")
+    text.push(" meta ${row.runtime_meta_cic_raw} ${row.runtime_meta_convoys_raw} ${row.runtime_meta_efficiency_raw} history ${row.runtime_history_factory_raw} ${row.runtime_history_equipment_raw} ${row.runtime_history_collected_raw} state ${row.variable_state}")
+    for one in row.variables { text.push(" ${plain(one.name)}=${one.amount_raw}") }
+    text
+}
+fn agreement_line(row: record.tables.domains.economy.LendLeaseAgreementRow) -> str {
+    let text: str = "${row.country}/${std.text.fmt_hex_u64(row.id, 0)} to ${row.receiver} revision ${row.revision} since ${row.active_since} last ${row.last_delivery} monthly ${pool(row.monthly)} share ${pool(row.percentage)} once ${pool(row.once)}"
+    text.push(" delivered ${pool(row.delivered)} sunk ${pool(row.sunk)} fuel ${row.fuel_daily_raw} ${row.fuel_percentage_raw} ${row.fuel_sent_raw} ${row.fuel_sunk_raw} ${row.last_fuel_delivered_raw}")
+    text
+}
+fn trade_line(row: record.tables.domains.economy.MarketEventRow) -> str {
+    "${row.id} number ${row.occurrence} hour ${row.hour} of ${std.text.fmt_hex_u64(row.agreement, 0)} ${row.country} to ${row.receiver} kind ${row.kind} mode ${row.mode} ordinal ${row.ordinal} variant ${std.text.fmt_hex_u64(row.variant, 0)} amount ${row.amount_raw} ${row.auxiliary_raw} date ${row.date} flags ${row.flags} total ${row.total_raw} ${row.lost_total_raw}"
+}
+
+/// The four tables as text, hour by hour.
+struct Trade { countries: Shown, contracts: Shown, agreements: Shown }
+fn Trade.new() -> Trade { Trade { countries: Shown.new(), contracts: Shown.new(), agreements: Shown.new() } }
+fn Trade.push(mut trade: Trade, mut text: str, hour: i32, tables: collector.observe.events.market.Tables) {
+    text.push("hour $hour\n")
+    trade.countries.told(mut text, "country", tables.countries) { row => country_line(row) }
+    trade.contracts.told(mut text, "contract", tables.contracts) { row => contract_line(row) }
+    trade.agreements.told(mut text, "agreement", tables.agreements) { row => agreement_line(row) }
+    match tables.events {
+        .Whole(rows) => for row in rows { text.push("event ${trade_line(row)}\n") }
+        .Unavailable(why) => text.push("event unavailable: $why\n")
+        _ => text.push("event ?\n")
+    }
+}
+
+/// The rows of a recording, for the hours that a trace has.
+fn recorded_trade(path: str, first: i32, last: i32, out: str) needs { record.file.Reading, std.tasks.Tasks, std.sys.Fs } fails { Failure } {
+    let text: str = ""
+    let trade = Trade.new()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failure { text: refused.text() } }
+    defer recording.close()
+    for hour in first..=last {
+        let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { continue }
+        let .Some(run) = recording.runs.get_view(at) else { continue }
+        let tables = collector.observe.events.market.Tables {
+            countries: rows_of(recording, run, .CountryMarket, hour)?
+            contracts: rows_of(recording, run, .MarketContractTerms, hour)?
+            agreements: rows_of(recording, run, .LendLeaseAgreements, hour)?
+            events: rows_of(recording, run, .MarketEvents, hour)?
+        }
+        trade.push(mut text, hour, tables)
+    }
+    write_file(out, text)?
+}
+priv fn rows_of<R: record.rows.Row>(recording: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32) -> collector.projection.Told<R> needs { record.file.Reading, std.tasks.Tasks } fails { Failure } {
+    let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [table], hour)
+    match read[0] {
+        .Ok(found) => {
+            let rows: Vec<R> = []
+            for place in found.rows { rows.push(found.typed(place.to_u64()) catch { record.Invalid { why } => fail Failure { text: why } }) }
+            .Whole(rows)
+        }
+        .Err(refused) => .Unavailable(refused.told_at(hour))
+    }
+}
