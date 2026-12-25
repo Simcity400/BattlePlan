@@ -242,6 +242,9 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     let batch = library.read(shelf.layers, shelf.models, shelf.decode, wanted, shelf.is_recorded, mut missing)?
     for own in missing { library.failed.insert(own.0.clone(), own.1.clone()) }
     if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing, mut batch)? } }
+    // Everything is measured. What was read for that alone goes here, on the task, and not when the shard is merged between two pictures.
+    library.loan.numbers.clear()
+    library.loan.movements.clear()
     tell(batch.movement_refusals, MOVEMENTS_REFUSED, mut notes)
     if !batch.attachment_refusals.is_empty() {
         let parts: Vec<str> = []

@@ -45,7 +45,7 @@ pub fn Library.shard(library: Library) -> Library {
 /// Takes a shard in that was cut from this library. Models, movements and vertices are moved.
 pub fn Library.merge(mut library: Library, move other: Library) {
     assert other.first == library.counts()
-    let shard = other
+    let shard = move other
     move_behind(mut library.models, mut shard.models)
     move_behind(mut library.movements, mut shard.movements)
     move_behind(mut library.shapes, mut shard.shapes)
@@ -128,7 +128,7 @@ pub fn Art.shard(art: Art) -> Art { Art { first_buffer: art.first_buffer + art.b
 /// Takes in what a shard's art has brought. Its library is merged before or behind it, between the same two pictures.
 pub fn Art.merge(mut art: Art, move other: Art) {
     assert other.first_buffer == art.first_buffer + art.buffers.len().to_u32()
-    let shard = other
+    let shard = move other
     shard.whole.clear()
     while art.pictures.len() < shard.pictures.len() { art.pictures.push(.None) }
     while art.shapes.len() < shard.shapes.len() { art.shapes.push(.None) }
