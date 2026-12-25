@@ -202,7 +202,7 @@ test "a lane is put down where it is shown among headings that are scrolled" {
             page.show(kit)
             let _ = page.w.list.scroll.follow(10_000.0, 10_000.0)
             page.w.kept.is_due = true
-            page.show(kit)
+            page.rest(kit)
             let at = page.grab(18)
             let to = draw.marks.Point { x: at.x, y: at.y - 150.0 - step.to_f32() * 13.0 }
             page.tell(.Move { at: to, over: .None })
