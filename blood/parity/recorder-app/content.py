@@ -17,11 +17,16 @@ def place(name):
     return "Z:" + str(folder) if before else str(folder)
 
 
+def long(path):
+    """In the form that the recorder gives its folders."""
+    return "\\\\?\\" + path.replace("/", "\\")
+
+
 env = {**os.environ, "LOCALAPPDATA": place("local"), "APPDATA": place("roaming")}
 
 
 def ask_ours(number):
-    order = {"gather": {"program": game + "/hoi4.exe", "running": game + "/hoi4.exe", "recorder_version": "1", "installation": {"game_dir": game, "user_dir": user, "cache_dir": place("ours"), "why": None}}}
+    order = {"gather": {"program": game + "/hoi4.exe", "running": game + "/hoi4.exe", "recorder_version": "1", "installation": {"game_dir": game, "user_dir": user, "cache_dir": long(place("ours")), "why": None}}}
     began = time.perf_counter()
     helper = subprocess.Popen([*before, ours, "--recorder-helper"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
     helper.stdin.write(json.dumps(order).encode() + b"\n")

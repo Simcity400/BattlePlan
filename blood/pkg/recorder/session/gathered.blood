@@ -34,7 +34,7 @@ fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, Gather
         .Ok(made) => {
             let (mount, found) = move made
             mount.words = content.script.Vocabulary.of(installed.tables)
-            if order.installation.cache_dir != "" { mount.keep_in(std.path.join(order.installation.cache_dir, "recorder"), order.recorder_version) }
+            if order.installation.cache_dir != "" { mount.keep_in(path_in(order.installation.cache_dir, "recorder"), order.recorder_version) }
             let taken = Taken { mount: move mount, found: move found, program: installed.tables.encode() }
             let news = try taken.news(version, build, order.recorder_version, move lines, std.sys.Clock.now().saturating_sub(began))
             match move news {
