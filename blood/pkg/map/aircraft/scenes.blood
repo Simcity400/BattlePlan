@@ -68,8 +68,6 @@ struct SceneTrack {
     is_rocket: bool
     /// Its speed where the scene lacks its joint: it rides in the middle then.
     unbound: Option<f32>
-    /// How far over the ground it comes from the middle.
-    reach: f32
 }
 struct Scene {
     key: str
@@ -79,6 +77,9 @@ struct Scene {
     duration: f32
     speed: f32
     events: Vec<content.map.mesh.descriptors.EntityEvent>
+    /// How far any of its planes comes from the middle, and how high above it.
+    reach: f32
+    top: f32
 }
 
 /// What the settings give a scene that lacks a joint, and planes near the ground.
@@ -144,7 +145,7 @@ priv fn read_scene(layers: content.layers.Layers, models: map.world.Models, enti
     let node = match move read { .Ok(own) => own, .Err(failure) => fail refused("its mesh file ${definition.file} does not read: ${failure.why}") }
     let played = try movement_of(layers, animation.file)
     let own = match move played { .Ok(own) => own, .Err(failure) => fail refused("its animation file ${animation.file} does not read: ${failure.why}") }
-    let scene = Scene { key: scene_key(kind, outcome), tracks: [], fps: own.fps * state.speed, duration: 0.0f32, speed: state.speed, events: [event.clone() for event in state.events] }
+    let scene = Scene { key: scene_key(kind, outcome), tracks: [], fps: own.fps * state.speed, duration: 0.0f32, speed: state.speed, events: [event.clone() for event in state.events], reach: 0.0f32, top: 0.0f32 }
     scene.put_tracks(node, own, entity, kind, outcome, rules, mut logged)?
     scene
 }
@@ -204,9 +205,11 @@ priv fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: cont
             among += 1
             if other < at { own += 1 }
         } }
-        let reach: f32 = 0.0f32
-        for pose in tracks[at] { reach = reach.max((pose.translation[0] * pose.translation[0] + pose.translation[2] * pose.translation[2]).sqrt()) }
-        scene.tracks.push(SceneTrack { side, poses: tracks[at].clone(), own, among, lands: lands(kind, outcome, side), is_rocket, unbound: if bindings[at] is .None { .Some(alone) } else { .None }, reach })
+        for pose in tracks[at] {
+            scene.reach = scene.reach.max((pose.translation[0] * pose.translation[0] + pose.translation[2] * pose.translation[2]).sqrt())
+            scene.top = scene.top.max(pose.translation[1])
+        }
+        scene.tracks.push(SceneTrack { side, poses: tracks[at].clone(), own, among, lands: lands(kind, outcome, side), is_rocket, unbound: if bindings[at] is .None { .Some(alone) } else { .None } })
     }
     scene.duration = (movement.samples - 1).to_f32() / scene.fps
 }

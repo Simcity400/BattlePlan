@@ -1,4 +1,4 @@
-/// Which planes fly at an hour (Rust: `AircraftPlan::make` up to where it lays out ways).
+/// Which planes fly at an hour (Rust: `AircraftPlan::make` up to where it lays out ways). How a view shows them stands in flights_shown.blood.
 namespace map.aircraft
 
 /// A plane or three of a wing in a scene, and where they start.
@@ -18,10 +18,11 @@ pub struct Sortie {
     /// The strategic region.
     pub area: u32
     pub province: u32
+    /// The middle of the scene, on the ground.
+    pub origin: [f32; 3]
     pub yaw: f32
     /// How far into its round it is at the beginning.
     pub phase: f32
-    pub start: [f32; 3]
     /// Who attacks and who defends.
     pub actors: [Option<Actor>; 2]
     /// Where a missile comes down.
@@ -47,8 +48,201 @@ pub struct Flights {
     pub launches: Vec<Launch> = []
     /// None for a province in which nothing can be placed: it takes its turn and nothing is seen.
     pub targets: Vec<Option<map.models.Impact>> = []
-    /// What the app says of wings that do not fly, in its order.
+    /// What the app says of wings that do not fly, in its order. Models whose files do not read are told by `Aircraft.refusals`.
     pub told: Vec<str> = []
+}
+fn Flights.clear(mut flights: Flights) {
+    flights.sorties.clear()
+    flights.launches.clear()
+    flights.targets.clear()
+    flights.told.clear()
+}
+
+/// What chance begins with. The numbers are the Rust app's own.
+const FLIGHT_SEED: u32 = 0x4149_5250
+priv const LAUNCH_SEED: u32 = 0x4c41_554e
+priv fn halves_swapped(x: u32) -> u32 { x << 16 | x >> 16 }
+priv fn seeded(seed: u32) -> map.models.Random { map.models.Random { seed, index: 1 } }
+/// A wing's number folded into half its length.
+priv fn folded(wing: u64) -> u32 { wing.to_u32() ^ (wing >> 32).to_u32() }
+priv fn training_chance(wing: u64, area: u32, more: u32) -> map.models.Random { seeded(FLIGHT_SEED ^ folded(wing) ^ halves_swapped(area) ^ more) }
+/// Chance for a missile: which round, and what is asked (0: the way it turns, 1: where it comes down, 2: when it leaves).
+fn launch_chance(seed: u32, round: u32, stream: u32) -> map.models.Random { seeded(LAUNCH_SEED ^ seed ^ round.wrapping_mul(0x9e37_79b9) ^ stream.wrapping_mul(0x85eb_ca6b)) }
+
+/// A wing has some hundred planes. One with more than this stands in a damaged recording, and would ask for as many scenes.
+priv const MOST_PLANES: i32 = 100_000
+priv const TRAINS: u32 = record.tables.domains.air.AIR_MISSION_TRAINING
+
+priv const WING_COUNTRY: map.hour.NumberColumn = map.hour.number(.AirWings, "country_override")
+priv const WING_PLANES: map.hour.NumberColumn = map.hour.number(.AirWings, "planes")
+priv const WING_MASK: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_mask")
+priv const WING_GROUP: map.hour.NumberColumn = map.hour.number(.AirWings, "attached_orders_group")
+priv const WING_POOL: map.hour.NumberColumn = map.hour.number(.AirWings, "pool_ordinal")
+priv const WING_BOMBING: map.hour.NumberColumn = map.hour.number(.AirWings, "strategic_bombing_raw")
+priv const COVERAGE: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "coverage_raw")
+priv const PENALTY: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "reassignment_penalty_raw")
+priv const LAST_TARGET: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "last_target_province")
+priv const REACHED_COUNT: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "reached_count")
+priv const REACHED: map.hour.ByteColumn = map.hour.bytes(.AirMissionInputs, "reached_provinces")
+priv const DEFINITION: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "definition_map_flags")
+priv const SUPPORT: map.hour.NumberColumn = map.hour.number(.AirMissionInputs, "cas_ratio_raw")
+priv const REGISTERED: map.hour.NumberColumn = map.hour.number(.AirRegionalMissions, "ordinal")
+priv const PART_VARIANT: map.hour.NumberColumn = map.hour.number(.WingEquipment, "variant")
+priv const PART_AMOUNT: map.hour.NumberColumn = map.hour.number(.WingEquipment, "amount_raw")
+priv const DLC: map.hour.NumberColumn = map.hour.number(.SimulationFeatures, "dlc_mask")
+
+priv fn number_of(cells: map.hour.Numbers, row: u64) -> i64 { cells.value(row) ?? 0 }
+
+/// The columns of the wings side by side.
+@derive(Copy)
+priv struct WingCells {
+    table: view map.hour.TableAt
+    owner: map.hour.Numbers
+    base: map.hour.Numbers
+    target: map.hour.Numbers
+    country: map.hour.Numbers
+    planes: map.hour.Numbers
+    mask: map.hour.Numbers
+    area: map.hour.Numbers
+    active: map.hour.Numbers
+    veto: map.hour.Numbers
+    counter: map.hour.Numbers
+    limit: map.hour.Numbers
+    group: map.hour.Numbers
+    pool: map.hour.Numbers
+    bombing: map.hour.Numbers
+}
+priv fn WingCells.of(table: map.hour.TableAt) -> WingCells from { table } fails { map.hour.Withheld } {
+    WingCells {
+        table, owner: table.numbers(WING_OWNER)?, base: table.numbers(WING_BASE)?, target: table.numbers(WING_TARGET)?, country: table.numbers(WING_COUNTRY)?, planes: table.numbers(WING_PLANES)?, mask: table.numbers(WING_MASK)?, area: table.numbers(WING_REGION)?
+        active: table.numbers(WING_ACTIVE)?, veto: table.numbers(WING_VETO)?, counter: table.numbers(WING_COUNTER)?, limit: table.numbers(WING_LIMIT)?, group: table.numbers(WING_GROUP)?, pool: table.numbers(WING_POOL)?, bombing: table.numbers(WING_BOMBING)?
+    }
+}
+/// The number of the country that a wing obeys.
+priv fn WingCells.obeys(wings: WingCells, row: u64) -> u32 {
+    let own = number_of(wings.country, row)
+    if own > 0 { own.to_u32() } else { number_of(wings.owner, row).to_u32() }
+}
+/// Whether a wing may be seen at all.
+priv fn WingCells.may_fly(wings: WingCells, row: u64) -> bool {
+    let mask = number_of(wings.mask, row).to_u32()
+    if mask == 0 || number_of(wings.veto, row) != 0 || number_of(wings.counter, row) > number_of(wings.limit, row) { return false }
+    mask & TRAINS != 0 || (wings.area.value(row).is_some() && number_of(wings.active, row) != 0)
+}
+/// As the rules of sorties want it. What they do not ask counts as not recorded.
+priv fn WingCells.row(wings: WingCells, row: u64) -> record.tables.domains.air.AirWingRow {
+    record.tables.domains.air.AirWingRow {
+        id: wings.table.key(row).low, owner: number_of(wings.owner, row).to_u32(), air_base: number_of(wings.base, row).to_u64(), base_override: number_of(wings.target, row).to_u64(), country_override: number_of(wings.country, row).to_i32()
+        planes: number_of(wings.planes, row).to_i32(), mission_mask: number_of(wings.mask, row).to_u32(), mission_region: small(wings.area.value(row)), base_range_raw: 0, ace: 0, mission_active: number_of(wings.active, row).to_u8()
+        eligibility_veto: number_of(wings.veto, row).to_u8(), eligibility_counter: number_of(wings.counter, row).to_i32(), eligibility_limit: number_of(wings.limit, row).to_i32(), attached_orders_group: .None, pool_ordinal: number_of(wings.pool, row).to_u32()
+        name: .NotRecorded, pool_subunit: .NotRecorded, raid_reference: .NotRecorded, strategic_bombing_raw: .NotRecorded, acquired_manpower: .NotRecorded, exile_country: .NotRecorded, replacement_setting: .NotRecorded, map_flags: .NotRecorded
+        fuel_base_raw: .NotRecorded, fuel_current_type: .NotRecorded, fuel_effective_aircraft: .NotRecorded, fuel_context_mode: .NotRecorded, fuel_capacity_class: .NotRecorded, fuel_override_resolved: .NotRecorded
+    }
+}
+
+/// The same for their missions.
+@derive(Copy)
+priv struct InputCells {
+    table: view map.hour.TableAt
+    coverage: map.hour.Numbers
+    penalty: map.hour.Numbers
+    target: map.hour.Numbers
+    reached_count: map.hour.Numbers
+    reached: map.hour.Bytes
+    flags: map.hour.Numbers
+    support: map.hour.Numbers
+}
+priv fn InputCells.of(table: map.hour.TableAt) -> InputCells from { table } fails { map.hour.Withheld } {
+    InputCells { table, coverage: table.numbers(COVERAGE)?, penalty: table.numbers(PENALTY)?, target: table.numbers(LAST_TARGET)?, reached_count: table.numbers(REACHED_COUNT)?, reached: table.bytes(REACHED)?, flags: table.numbers(DEFINITION)?, support: table.numbers(SUPPORT)? }
+}
+priv fn InputCells.row(inputs: InputCells, row: u64) -> record.tables.domains.air.AirMissionInputRow {
+    record.tables.domains.air.AirMissionInputRow {
+        wing: inputs.table.key(row).low, coverage_raw: number_of(inputs.coverage, row), reassignment_penalty_raw: number_of(inputs.penalty, row), last_target_province: number_of(inputs.target, row).to_i32(), reached_count: number_of(inputs.reached_count, row).to_i32(), reached_provinces: []
+        definition_map_flags: number_of(inputs.flags, row).to_u64(), cas_ratio_raw: .NotRecorded, interception_alert_gate: .NotRecorded, current_type: .NotRecorded, effective_aircraft: .NotRecorded, normalization: .NotRecorded, detection_stat_13: .NotRecorded, detection_stat_14: .NotRecorded
+        patrol_disruption_raw: .NotRecorded, patrol_attack_raw: .NotRecorded, patrol_defence_raw: .NotRecorded, patrol_speed_raw: .NotRecorded, patrol_wing_attack_raw: .NotRecorded, patrol_wing_defence_raw: .NotRecorded, patrol_night_applied_raw: .NotRecorded
+    }
+}
+
+/// Which model a wing shows.
+@derive(Copy, Eq)
+priv enum PlaneModel {
+    Unasked
+    Shown(map.units.EntityId)
+    /// Nobody knows its equipment.
+    Identity
+    /// The game has no model for this design.
+    Missing(u64)
+    /// Why nobody can tell: a place among `FlightRooms.whys`.
+    Withheld(u32)
+    /// Its entity cannot be drawn, and why: the same.
+    Refused(map.units.EntityId, u32)
+}
+
+/// A wing that is registered for a region.
+@derive(Copy, Eq, Ord)
+priv struct Registered { area: u32, country: u32, ordinal: u32, row: u32 }
+
+/// Where wings that train are not seen: over regions with bombers or fighters, and where nobody can tell whether some are there.
+priv struct TrainingGate { is_known: bool, grouped: Set<u32>, undecided: Set<u32> }
+/// Notes a wing that nobody can decide on. `group` is none when even its kind is unknown.
+priv fn TrainingGate.doubt(mut gate: TrainingGate, area: u32, group: Option<u64>) { if (group ?? 0) < 2 { let _ = gate.undecided.insert(area) } }
+
+/// The memory in which an hour of flights is worked out. It lies in the layer's result.
+pub struct FlightRooms {
+    /// The small tables that say how many planes take off, kept while their cells are the same.
+    sorties: record.derive.Frame
+    sorties_since: map.units.Since
+    targets: map.reads.air.Targets
+    participants: Participants
+    past: AirPast
+    hosts: Vec<(u32, u32)>
+    /// The bases that somebody asked for, where planes start from each, and by number their places. None for one that is not there.
+    bases: Vec<FlightBase>
+    starts: Vec<Option<Result<[f32; 3], str>>>
+    base_places: Map<u64, Option<u32>>
+    registered: Vec<Registered>
+    wings: Vec<FlyingWing>
+    /// By wing its model.
+    models: Vec<PlaneModel>
+    reached: Vec<u32>
+    whys: Vec<str>
+    /// The planes left out for their entities: the entity and why.
+    refusals: std.BTreeMap<(str, str), u64>
+    rows: Vec<u32>
+    bytes: Vec<u8>
+    carrier: CarrierRoom
+}
+pub fn FlightRooms.new() -> FlightRooms {
+    FlightRooms {
+        sorties: record.derive.Frame.empty(0), sorties_since: map.units.Since.never(), targets: map.reads.air.Targets.new(), participants: Participants.new(), past: AirPast.new(), hosts: [], bases: [], starts: [], base_places: Map.new()
+        registered: [], wings: [], models: [], reached: [], whys: [], refusals: std.BTreeMap.new(), rows: [], bytes: [], carrier: CarrierRoom { way: map.reads.routes.WayRoom.new() }
+    }
+}
+/// Forgets the hour before, but not what holds longer than an hour.
+priv fn FlightRooms.clear(mut rooms: FlightRooms) {
+    rooms.bases.clear()
+    rooms.starts.clear()
+    rooms.base_places.clear()
+    rooms.registered.clear()
+    rooms.wings.clear()
+    rooms.models.clear()
+    rooms.reached.clear()
+    rooms.whys.clear()
+    rooms.refusals = std.BTreeMap.new()
+}
+priv fn FlightRooms.why(mut rooms: FlightRooms, why: str) -> u32 {
+    rooms.whys.push(why.clone())
+    (rooms.whys.len() - 1).to_u32()
+}
+
+/// What the whole hour is worked out with.
+@derive(Copy)
+priv struct FlightGiven {
+    hour: map.hour.Hour
+    viewer: view map.reads.Viewer
+    aircraft: view Aircraft
+    figures: Option<view map.units.Figures>
+    world: map.world.World
 }
 
 /// Works out an hour from the start. Which wings fly, against whom and over which region is asked with `routes`, `air.Targets` and
@@ -56,45 +250,627 @@ pub struct Flights {
 /// `impact_place` is where impacts stand in a province with the ground around it. Limit: 1 ms for 3,000 wings. Rust keeps ways, regions and
 /// models from hour to hour; here the ways are kept by the views and the models by `choices`, and the regions stand in `rooms`.
 ///
-/// Columns: those of the aircraft layer and `map.units.PLANE_CHOICE_READS`.
-pub fn Flights.read(mut flights: Flights, hour: map.hour.Hour, viewer: map.reads.Viewer, aircraft: Aircraft, figures: Option<view map.units.Figures>, basis: map.world.Basis, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Columns: `FLIGHT_READS` and `map.units.PLANE_CHOICE_READS`.
+pub fn Flights.read(mut flights: Flights, hour: map.hour.Hour, viewer: map.reads.Viewer, aircraft: Aircraft, figures: Option<view map.units.Figures>, world: map.world.World, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    flights.clear()
+    rooms.clear()
+    // Taken out for the hour, so that the rest of the rooms can be written meanwhile.
+    let sorties = std.mem.replace(mut rooms.sorties, record.derive.Frame.empty(0))
+    let targets = std.mem.replace(mut rooms.targets, map.reads.air.Targets.new())
+    let past = std.mem.replace(mut rooms.past, AirPast.new())
+    let given = FlightGiven { hour, viewer, aircraft, figures, world }
+    let done = try flights.read_all(given, place, impact_place, mut choices, holds, mut rooms, mut sorties, mut targets, mut past)
+    rooms.sorties = move sorties
+    rooms.targets = move targets
+    rooms.past = move past
+    if done is .Err(refused) {
+        flights.clear()
+        fail map.hour.Withheld { why: refused.why.clone() }
+    }
+}
 
-/// The memory in which an hour of flights is worked out. It lies in the layer's result.
-pub struct FlightRooms {}
-pub fn FlightRooms.new() -> FlightRooms { sys.missing() }
+priv const SORTIE_TABLES: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .AirSortieBaseCountries, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
+    record.derive.Reads { table: .AirSortieSpecialBases, columns: "*" }
+    record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+priv const HOLD_CAPACITY: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "capacity_raw")
+priv const HOLD_SUPPLY: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "supply_raw")
+priv const HOLD_DEMAND: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "fuel_demand_raw")
+priv const HOLD_FUEL: map.hour.NumberColumn = map.hour.number(.AirSortieBaseCountries, "fuel_allocated_raw")
+priv const MODIFIER: map.hour.NumberColumn = map.hour.number(.AirSortieModifiers, "raw")
+priv const SPECIAL_SLOTS: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "rocket_slots")
+priv const SPECIAL_STANCE: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "carrier_stance")
+priv const SPECIAL_LEADER: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "leader_modifier_raw")
+priv const SPECIAL_COMBATS: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "task_force_combats")
+priv const SPECIAL_AREA: map.hour.NumberColumn = map.hour.number(.AirSortieSpecialBases, "task_force_region")
+priv const GATE_FLAGS: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "flags")
+priv const GATE_FEATURE: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "feature_selector")
+priv const GATE_KIND: map.hour.NumberColumn = map.hour.number(.AirSortieModifierMetadata, "callback_kind")
+/// Puts the tables together that the rules of sorties read, unless they are the same as before. Wings and their missions are not among them:
+/// those come row by row, for a table of 3,000 wings would cost more than all the rest of the hour.
+priv fn FlightRooms.read_sorties(mut rooms: FlightRooms, hour: map.hour.Hour, mut frame: record.derive.Frame) fails { map.hour.Withheld } {
+    let since = map.units.since_of(hour, [
+        (.AirSortieBaseCountries, [HOLD_CAPACITY.column, HOLD_SUPPLY.column, HOLD_DEMAND.column, HOLD_FUEL.column]), (.AirSortieModifiers, [MODIFIER.column])
+        (.AirSortieSpecialBases, [SPECIAL_SLOTS.column, SPECIAL_STANCE.column, SPECIAL_LEADER.column, SPECIAL_COMBATS.column, SPECIAL_AREA.column]), (.AirSortieModifierMetadata, [GATE_FLAGS.column, GATE_FEATURE.column, GATE_KIND.column]), (.SimulationFeatures, [DLC.column])
+    ])
+    if !since.is_known || rooms.sorties_since != since {
+        rooms.sorties_since = map.units.Since.never()
+        frame = map.reads.frame_of(hour, SORTIE_TABLES)?
+        frame.put(record.derive.Held.without(.AirWings, .Complete))
+        frame.put(record.derive.Held.without(.AirMissionInputs, .Complete))
+        rooms.sorties_since = since
+    }
+    frame.hour = hour.hour() ?? 0
+}
+
+/// The place of a base among those of the hour. None for one that nothing points at.
+priv fn FlightRooms.base(mut rooms: FlightRooms, book: BaseBook, base: u64) -> Option<u32> fails { map.hour.Withheld } {
+    if rooms.base_places.lookup(base) is .Some(known) { return known }
+    let place: Option<u32> = .None
+    if book.flight_base(base)? is .Some(own) {
+        place = .Some(rooms.bases.len().to_u32())
+        rooms.bases.push(own)
+        rooms.starts.push(.None)
+    }
+    let _ = rooms.base_places.insert(base, place)
+    place
+}
+/// Where planes start from a base (Rust: `take_off`).
+priv fn FlightRooms.start(mut rooms: FlightRooms, given: FlightGiven, fleet: FleetTables, base: u32, place: (u32, u32) -> Option<[f32; 3]>) -> Result<[f32; 3], str> needs { sys.maths.C } fails { map.hour.Withheld } {
+    let at = base.to_u64()
+    if rooms.starts[at] is .Some(known) { return known.clone() }
+    let own = rooms.bases[at]
+    let made: Result<[f32; 3], str> = if own.state is .Some(state) {
+        match move (try given.aircraft.site(state, own.kind)) { .Ok(site) => .Ok(site), .Err(refused) => .Err(refused.why.clone()) }
+    } else { fleet.start_of(own, given.world.basis(), place, mut rooms.carrier)? }
+    rooms.starts[at] = .Some(made.clone())
+    made
+}
+/// The province in which a base lies. `lacking` is said of a base on land whose province nobody recorded.
+priv fn FlightRooms.province_of(rooms: FlightRooms, fleet: FleetTables, base: u32, lacking: str) -> Result<u32, str> fails { map.hour.Withheld } {
+    let own = rooms.bases[base.to_u64()]
+    if own.state is .None { return fleet.province_of(own)? }
+    if own.province is .Some(province) { .Ok(province) } else { .Err(lacking.clone()) }
+}
+
+/// The number of the building that a railway is, where the recording spells it as this program does.
+priv fn railway_in(hour: map.hour.Hour, mut room: Vec<u8>) -> Option<u32> fails { map.hour.Withheld } {
+    let token = game.values.fixed_tokens.FixedToken.RailwayBuildingTemplate
+    let .Some(words) = whole_or_none(hour, .LexicalTokens)? else { return .None }
+    let .Some(row) = words.find(by_id(token.id().to_u64())) else { return .None }
+    if token.spells(words.bytes(map.units.LITERAL)?.value(row, mut room) ?? []) { .Some(token.id()) } else { .None }
+}
+/// Which DLC the campaign has, where the hour says it once.
+priv fn dlc_in(hour: map.hour.Hour) -> Option<u32> fails { map.hour.Withheld } {
+    let .Some(table) = whole_or_none(hour, .SimulationFeatures)? else { return .None }
+    let cells = table.numbers(DLC)?
+    let found: Option<u32> = .None
+    for row in 0..table.count { if table.holds(row) {
+        if found.is_some() { return .None }
+        found = .Some(number_of(cells, row).to_u32())
+    } }
+    found
+}
+
+/// `Flights.read` with what was taken out of the rooms.
+priv fn Flights.read_all(mut flights: Flights, given: FlightGiven, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, mut frame: record.derive.Frame, mut targets: map.reads.air.Targets, mut past: AirPast) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (hour, viewer, aircraft) = (given.hour, given.viewer, given.aircraft)
+    let _ = hour.whole(.CountryLinks)?
+    rooms.participants.follow(hour, viewer)?
+    if !rooms.participants.is_known { flights.told.push("foreign aircraft omitted: complete country air relations and volunteer hosts are required") }
+    let (flying, registry, witnessed) = (whole_or_none(hour, .AirWings)?, whole_or_none(hour, .AirRegionalMissions)?, whole_or_none(hour, .AirReferenceWitnesses)?)
+    let (.Some(wing_table), .Some(registrations), .Some(witnesses)) = (flying, registry, witnessed) else {
+        flights.told.push("flying aircraft omitted: complete wings, mission registrations and base registry witnesses are required")
+        return
+    }
+    let book = BaseBook { witnesses, hour }
+    book.check()?
+    let missions = whole_or_none(hour, .AirMissionInputs)?
+    let .Some(input_table) = missions else {
+        flights.told.push("flying aircraft omitted: complete same-hour sortie operands are required")
+        return
+    }
+    rooms.read_sorties(hour, mut frame)?
+    let read = try record.derive.air.Sorties.read(frame)
+    if read is .Err(refused) { flights.told.push("flying aircraft omitted: ${refused.why}") }
+    let .Ok(sorties) = read else { return }
+    if aircraft.sorties is .Err(why) {
+        flights.told.push("flying aircraft omitted: content sortie defines unavailable: $why")
+        return
+    }
+    if aircraft.rules is .Err(why) {
+        flights.told.push("flying aircraft omitted: content NAirGfx defines unavailable: $why")
+        return
+    }
+    let (wings, inputs) = (WingCells.of(wing_table)?, InputCells.of(input_table)?)
+    let fleet = FleetTables.of(hour)?
+    past.begin(hour, viewer.ours)
+    rooms.register(wings, registrations, viewer)?
+    let gate = TrainingGate { is_known: rooms.participants.is_known, grouped: Set.new(), undecided: Set.new() }
+    let doubts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let guns = flights.admit(given, book, fleet, wings, inputs, sorties, mut rooms, mut targets, mut gate, mut doubts)?
+    let models = Modelling { given, tables: [], lacking: "the rules for the models of units are not loaded" }
+    if given.figures is .Some(figures) {
+        let looked = try map.units.ChoiceTables.of(hour, viewer, given.world)
+        match move looked {
+            .Ok(tables) => {
+                choices.begin(tables, figures)?
+                models.tables.push(tables)
+            }
+            .Err(refused) => { models.lacking = refused.why.clone() }
+        }
+    }
+    let trained: std.BTreeMap<u32, [u64; 2]> = std.BTreeMap.new()
+    flights.draw_areas(given, models, fleet, wings, inputs, sorties, place, impact_place, mut choices, holds, mut rooms, mut past, mut trained)?
+    flights.draw_training(given, models, book, fleet, wings, place, mut choices, holds, mut rooms, gate, mut trained)?
+    doubts.for_each { why, count => flights.told.push("$count wings omitted: mission target admission unknown: $why") }
+    if guns > 0 { flights.told.push("$guns wings omitted only for the unrecorded railway-gun target arms") }
+    rooms.refusals.for_each { own, count => flights.told.push("$count wings omitted: their aircraft entity ${own.0} is refused: ${own.1}") }
+}
+
+/// Lists the wings that are registered for regions, by region, country and the game's order.
+priv fn FlightRooms.register(mut rooms: FlightRooms, wings: WingCells, registrations: map.hour.TableAt, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    let ordinals = registrations.numbers(REGISTERED)?
+    for row in registrations.there(mut rooms.rows) {
+        let .Some(wing) = wings.table.find(registrations.key(row.to_u64())) else { fail withheld("registered air mission lacks its wing") }
+        let .Some(country) = viewer.slot(number_of(wings.owner, wing).to_u32()) else { fail withheld("registered air mission owner is not linked") }
+        let .Some(area) = wings.area.value(wing) else { fail withheld("registered air mission has no region") }
+        rooms.registered.push(Registered { area: area.to_u32(), country, ordinal: number_of(ordinals, row.to_u64()).to_u32(), row: wing.to_u32() })
+    }
+    rooms.registered.sort()
+    let expected: u32 = 0
+    for at in 0..rooms.registered.len() {
+        let own = rooms.registered[at]
+        if at > 0 && (rooms.registered[at - 1].area != own.area || rooms.registered[at - 1].country != own.country) { expected = 0 }
+        if own.ordinal != expected { fail withheld("regional air mission ordinals are not contiguous") }
+        expected += 1
+    }
+}
+
+/// Finds out which wings are seen where, region by region and country by country in the game's order. Answers how many are left out only for
+/// what railway guns do.
+priv fn Flights.admit(mut flights: Flights, given: FlightGiven, book: BaseBook, fleet: FleetTables, wings: WingCells, inputs: InputCells, sorties: record.derive.air.Sorties, mut rooms: FlightRooms, mut targets: map.reads.air.Targets, mut gate: TrainingGate, mut doubts: std.BTreeMap<str, u64>) -> u64 fails { map.hour.Withheld } {
+    let (hour, viewer) = (given.hour, given.viewer)
+    let looked = map.reads.air.TargetTables.of(hour)?
+    let railway = railway_in(hour, mut rooms.bytes)?
+    targets.begin(looked, railway, dlc_in(hour)?)?
+    let knows_hosts = read_hosts(hour, viewer, mut rooms.hosts)?
+    let crowding = Crowding {}
+    let (call, guns, first): (u64, u64, u64) = (0, 0, 0)
+    while first < rooms.registered.len() {
+        let area = rooms.registered[first].area
+        let end = first
+        while end < rooms.registered.len() && rooms.registered[end].area == area { end += 1 }
+        for turn in 0..rooms.participants.list.len() {
+            call += 1
+            let (country, side) = rooms.participants.list[turn]
+            let .Some(slot) = country else { continue }
+            let at = first + rooms.registered.view_of()[first..end].partition_point({ own => own.country < slot })
+            while at < end && rooms.registered[at].country == slot {
+                let row = rooms.registered[at].row.to_u64()
+                at += 1
+                if !wings.may_fly(row) { continue }
+                let id = wings.table.key(row).low
+                let .Some(input) = inputs.table.find(by_id(id)) else {
+                    flights.told.push("wing $id lacks its mission operands")
+                    gate.doubt(area, .None)
+                    continue
+                }
+                let (mask, flags, planes) = (number_of(wings.mask, row).to_u32(), number_of(inputs.flags, input).to_u64(), number_of(wings.planes, row).to_i32())
+                if planes == 0 && flags & record.tables.domains.air.AIR_MISSION_ZERO_PLANE_FLAGS == 0 { continue }
+                let last_target = number_of(inputs.target, input).to_i32()
+                let .Some(kind) = map.reads.air.category(mask, last_target, flags) else { continue }
+                let group = match kind { .BomberFlight => BOMBERS, .Fighter => FIGHTERS, .BaseEquipment => MISSILES, .Transport => TRANSPORTS, .Scout => SCOUTS }
+                let owner = wings.obeys(row)
+                let .Some(obeyed) = viewer.slot(owner) else {
+                    gate.doubt(area, .Some(group))
+                    continue
+                }
+                let goes_to = number_of(wings.target, row).to_u64()
+                if (kind == .Scout && turn != 0) || (goes_to != 0 && book.has(goes_to)) { continue }
+                if planes > MOST_PLANES {
+                    flights.told.push("wing $id omitted: $planes planes are more than a wing can have")
+                    gate.doubt(area, .Some(group))
+                    continue
+                }
+                let .Some(base) = rooms.base(book, number_of(wings.base, row).to_u64())? else {
+                    flights.told.push("wing $id pool base does not resolve")
+                    gate.doubt(area, .Some(group))
+                    continue
+                }
+                let supplied: Option<u32> = if knows_hosts { mission_slot(viewer, fleet, rooms.hosts, owner, [.Some(rooms.bases[base.to_u64()]), .None])? } else { .None }
+                let .Some(mission) = supplied else {
+                    flights.told.push("wing $id mission country cannot be derived from this hour's sources")
+                    gate.doubt(area, .Some(group))
+                    continue
+                }
+                let let_go = try sorties.host_admits(wings.row(row), rooms.bases[base.to_u64()].row())
+                if let_go is .Err(refused) {
+                    flights.told.push("wing $id omitted: ${refused.why}")
+                    gate.doubt(area, .Some(group))
+                }
+                let .Ok(is_let) = let_go else { continue }
+                if !is_let { continue }
+                let start = rooms.reached.len()
+                read_reached(inputs.reached, input, mut rooms.bytes, mut rooms.reached)
+                let reached = map.units.Span { first: start.to_u32(), count: (rooms.reached.len() - start).to_u32() }
+                let asking = map.reads.air.Asking {
+                    tables: looked, viewer, content: given.aircraft.areas, country: mission, owner, group: if wings.group.value(row) is .Some(own) { .Some(own.to_u64()) } else { .None }, area, mask
+                    reached_count: number_of(inputs.reached_count, input).to_i32(), reached: rooms.reached.view_of()[start..rooms.reached.len()], definition_flags: flags
+                }
+                let answer = targets.admission(asking)?
+                if answer != .Allowed { rooms.reached.truncate(start) }
+                if answer is .Unknown(causes) {
+                    if causes.railway_gun_only() { guns += 1 }
+                    for cause in causes.list() { map.units.tally(mut doubts, cause.reason(), 1) }
+                    gate.doubt(area, .Some(group))
+                }
+                if answer != .Allowed { continue }
+                if group < 2 { let _ = gate.grouped.insert(area) }
+                if !crowding.admit(area, call, side, group, mask, last_target) { continue }
+                rooms.wings.push(FlyingWing { row, input, id, owner, country: obeyed, mission_slot: mission, area, side, group: group.to_u8(), base, planes, mask, flags, last_target, reached })
+                rooms.models.push(.Unasked)
+            }
+        }
+        first = end
+    }
+    guns
+}
+priv fn read_reached(cells: map.hour.Bytes, row: u64, mut bytes: Vec<u8>, mut out: Vec<u32>) { if cells.value(row, mut bytes) is .Some(own) { for at in 0..own.len() / 4 { out.push(std.bytes.load_u32_le(own, 4 * at)) } } }
+
+/// What the models of planes are asked with. No table while the part with their rules is missing, and why.
+priv struct Modelling { given: FlightGiven, tables: Vec<map.units.ChoiceTables>, lacking: str }
+
+/// The design that most planes of a wing have (Rust: `Primary`), or why nobody can tell.
+priv fn primary_of(hour: map.hour.Hour, wing: u64) -> Result<Option<u64>, str> fails { map.hour.Withheld } {
+    let read = try hour.whole(.WingEquipment)
+    if read is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(table) = read else { return .Err("") }
+    let .Some(rows) = table.rows() else { return .Ok(.None) }
+    let (variants, amounts) = (table.numbers(PART_VARIANT)?, table.numbers(PART_AMOUNT)?)
+    let best: Option<(i64, u64)> = .None
+    let at = map.reads.first_place(rows, record.file.Key { high: wing >> 32, low: wing << 32 })
+    while at < rows.len() {
+        let row = rows.by_key(at)
+        if map.reads.upper_unit(rows.key(row)) != wing { break }
+        at += 1
+        if !table.holds(row) { continue }
+        // The rows rise by their ordinal, so of two with as many the first stays.
+        let amount = number_of(amounts, row)
+        if best is .Some(held) && held.0 >= amount { continue }
+        best = .Some((amount, number_of(variants, row).to_u64()))
+    }
+    .Ok(if best is .Some(held) { .Some(held.1) } else { .None })
+}
+
+/// The model of a wing. `owner` is the number of the country that it obeys.
+priv fn FlightRooms.find_model(mut rooms: FlightRooms, models: Modelling, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, wing: u64, owner: u32) -> PlaneModel fails { map.hour.Withheld } {
+    let told = primary_of(models.given.hour, wing)?
+    if told is .Err(why) { return .Withheld(rooms.why(why)) }
+    let .Ok(.Some(variant)) = told else { return .Identity }
+    let .Some(figures) = models.given.figures else { return .Withheld(rooms.why(models.lacking)) }
+    if models.tables.is_empty() { return .Withheld(rooms.why(models.lacking)) }
+    match choices.plane(models.tables[0], figures, variant, owner, holds) {
+        .Err(reason) => .Withheld(rooms.why(choices.reason(reason)))
+        .Ok(.None) => .Missing(variant)
+        .Ok(.Some(entity)) => if figures.source(entity) is .Unreadable(why) { .Refused(entity, rooms.why(why)) } else { .Shown(entity) }
+    }
+}
+/// The plane that a wing sends, or none, and then it is told why: once for every scene that lacks it, as the app does.
+priv fn Flights.actor(mut flights: Flights, models: Modelling, mut rooms: FlightRooms, model: PlaneModel, wing: u64, start: [f32; 3]) -> Option<Actor> {
+    match model {
+        .Shown(entity) => return .Some(Actor { entity, wing, start })
+        .Unasked => ()
+        .Identity => flights.told.push("wing $wing missing equipment identity")
+        .Missing(variant) => flights.told.push("wing $wing unresolved aircraft equipment variant $variant")
+        .Withheld(why) => flights.told.push("wing $wing equipment type: ${rooms.whys[why.to_u64()]}")
+        .Refused(entity, why) => if models.given.figures is .Some(figures) {
+            let own = (figures.name(entity).clone(), rooms.whys[why.to_u64()].clone())
+            let before = rooms.refusals.get_cloned(own) ?? 0
+            rooms.refusals.insert(own, before + 1)
+        }
+    }
+    .None
+}
+/// The plane of a wing of `FlightRooms.wings`. Its model is found once an hour.
+priv fn Flights.flying(mut flights: Flights, models: Modelling, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, wing: u32, start: [f32; 3]) -> Option<Actor> fails { map.hour.Withheld } {
+    let own = rooms.wings[wing.to_u64()]
+    if rooms.models[wing.to_u64()] == .Unasked {
+        let found = rooms.find_model(models, mut choices, holds, own.id, own.owner)?
+        rooms.models[wing.to_u64()] = found
+    }
+    let model = rooms.models[wing.to_u64()]
+    flights.actor(models, mut rooms, model, own.id, start)
+}
+
+/// Draws the scenes of all regions and places them.
+priv fn Flights.draw_areas(mut flights: Flights, given: FlightGiven, models: Modelling, fleet: FleetTables, wings: WingCells, inputs: InputCells, sorties: record.derive.air.Sorties, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, mut past: AirPast, mut trained: std.BTreeMap<u32, [u64; 2]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let .Ok(rules) = given.aircraft.rules else { return }
+    let .Ok(defines) = given.aircraft.sorties else { return }
+    let combats = whole_or_none(given.hour, .AirNavalPatrolCombats)?
+    let missiles = MissileTally { bases: Set.new(), unstarted: std.BTreeMap.new(), undrawn: std.BTreeMap.new(), areas: std.BTreeMap.new() }
+    let (unflown, unplaced, first): (u64, u64, u64) = (0, 0, 0)
+    while first < rooms.wings.len() {
+        let area = rooms.wings[first].area
+        let end = first
+        let groups: [[Vec<u32>; 5]; 2] = [[[], [], [], [], []], [[], [], [], [], []]]
+        let asks_past = false
+        while end < rooms.wings.len() && rooms.wings[end].area == area {
+            let own = rooms.wings[end]
+            groups[own.side.to_u64()][own.group.to_u64()].push(end.to_u32())
+            if own.side == 1 || own.mask & 0x80 != 0 { asks_past = true }
+            end += 1
+        }
+        first = end
+        // The sums of the last days cost more than the scenes, and only wings that may meet somebody ask for them.
+        if asks_past { past.read(given.hour, mut rooms.bytes)? }
+        let random = seeded(FLIGHT_SEED ^ halves_swapped(area))
+        let plan = Scheduler.new(area)
+        let asked = SceneGiven { wings: rooms.wings, rules, has_patrols: combats.is_some() && past.missing.is_empty() }
+        plan.generate(asked, mut groups, if asks_past { past.losses(area) } else { .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }, mut random, mut flights.told, { at =>
+            let own = rooms.wings[at.to_u64()]
+            match move (try sorties.count(wings.row(own.row), inputs.row(own.input), rooms.bases[own.base.to_u64()].row(), own.mission_slot, own.owner, own.country, defines)) { .Ok(planes) => .Ok(planes), .Err(refused) => .Err(refused.why.clone()) }
+        }, { at, word =>
+            let own = rooms.wings[at.to_u64()]
+            let (from_, to) = own.reached.range()
+            let answer: Result<(u32, u8), str> = .Err("complete naval task-force combats and histories are required")
+            if combats is .Some(table) {
+                answer = match move (try past.patrol(table, given.aircraft.seas, own.country, area, word, rooms.reached.view_of()[from_..to])) { .Ok(chosen) => chosen, .Err(refused) => .Err(refused.why.clone()) }
+            }
+            answer
+        }, { at => wings.bombing.value(rooms.wings[at.to_u64()].row) }, { at => inputs.support.value(rooms.wings[at.to_u64()].input) })
+        trained.insert(area, [plan.counts[scene_place(0, PLAIN)], plan.counts[scene_place(1, PLAIN)]])
+        for launch in plan.launches { flights.start_launch(given, fleet, wings, launch, place, impact_place, mut rooms, mut missiles)? }
+        // All of a batch fly over one province. Those of a batch come one behind the other.
+        let held: Option<(u32, u32)> = .None
+        for draw in plan.draws {
+            let own = rooms.wings[draw.attacker.to_u64()]
+            let is_apart = own.side == 1 && draw.kind < 2
+            for _ in 0..draw.count {
+                let chosen = draw.province
+                if held is .Some(before) && before.0 == draw.batch && !is_apart { chosen = .Some(before.1) }
+                if chosen is .None && (is_apart || draw.kind == MISSILE_KIND) {
+                    chosen = given.aircraft.any_province(area, mut random)
+                    if chosen is .None { flights.told.push("wing ${own.id} has no region province to anchor its scenario") }
+                } else if chosen is .None {
+                    if own.reached.count > 0 { chosen = .Some(rooms.reached[own.reached.first.to_u64() + random.next_word().to_u64() % own.reached.count.to_u64()]) } else { flights.told.push("wing ${own.id} has no reached province to anchor its scenario") }
+                }
+                let .Some(province) = chosen else { continue }
+                if !is_apart { held = .Some((draw.batch, province)) }
+                let from_ = rooms.start(given, fleet, own.base, place)?
+                if from_ is .Err(why) { flights.told.push("wing ${own.id} has no take-off point: $why") }
+                let .Ok(start) = from_ else { continue }
+                let actors: [Option<Actor>; 2] = [.None, .None]
+                actors[0] = flights.flying(models, mut choices, holds, mut rooms, draw.attacker, start)?
+                if draw.defender is .Some(other) {
+                    let against = rooms.wings[other.to_u64()]
+                    match move rooms.start(given, fleet, against.base, place)? {
+                        .Ok(at) => { actors[1] = flights.flying(models, mut choices, holds, mut rooms, other, at)? }
+                        .Err(why) => flights.told.push("wing ${against.id} has no take-off point: $why")
+                    }
+                }
+                let .Some(scene) = given.aircraft.scene(draw.kind, draw.outcome) else {
+                    if draw.kind == MISSILE_KIND { unflown += 1 } else { flights.told.push("missing scenario ${scene_key(draw.kind, draw.outcome)}") }
+                    continue
+                }
+                let impact: Option<map.models.Impact> = .None
+                if draw.kind == MISSILE_KIND {
+                    if impact_place(province) is .Some((position, bounds)) { impact = .Some(map.models.Impact { id: 0, province, effect: .MissileExplosion, position, bounds }) } else { unplaced += 1 }
+                }
+                flights.put_scene(given.world.basis(), scene, scene_mission(draw.kind), area, province, start, actors, impact, mut random)
+            }
+        }
+    }
+    missiles.tell(mut flights.told)
+    if unflown > 0 { flights.told.push("$unflown missile bombing scenarios are not flown and their explosions not drawn: the content's missile_1_bombing rig is refused (its content warning names why)") }
+    if unplaced > 0 { flights.told.push("$unplaced missile scenarios have no explosion: their province has no standstill anchor or painted box") }
+}
+/// One of the provinces of a region by chance, which is asked only where there are some.
+priv fn Aircraft.any_province(aircraft: Aircraft, area: u32, mut random: map.models.Random) -> Option<u32> {
+    let .Some(list) = aircraft.listed.get_view(area) else { return .None }
+    if list.is_empty() { .None } else { .Some(list[random.next_word().to_u64() % list.len()]) }
+}
+
+/// Places a scene over a province: chance says how it is turned and how far it has come. `start` is where the attacker comes from.
+priv fn Flights.put_scene(mut flights: Flights, basis: map.world.Basis, scene: u32, mission: content.settings.map_display.AirMission, area: u32, province: u32, start: [f32; 3], actors: [Option<Actor>; 2], impact: Option<map.models.Impact>, mut random: map.models.Random) needs { sys.maths.C } {
+    let .Some(middle) = basis.geometry.centroid(province) else {
+        flights.told.push("region $area province $province has no centroid")
+        return
+    }
+    let origin: [f32; 3] = [middle[0], basis.heights().native_height(middle[0], middle[1]), middle[1]]
+    let way = minus(origin, start)
+    let share = random.fraction()
+    let sign: f32 = if random.next_word() & 1 == 0 { -1.0 } else { 1.0 }
+    let yaw = -sys.maths.C.atan2(way[0], way[2]) + sys.maths.to_radians(10.0f32 + 30.0f32 * share.sqrt()) * sign
+    let phase = random.fraction()
+    if actors[0].is_none() && actors[1].is_none() { return }
+    flights.sorties.push(Sortie { scene, mission, area, province, origin, yaw, phase, actors, impact })
+}
+
+/// A wing that trains, its base, and in which scenes it is seen.
+@derive(Copy)
+priv struct TrainingDraw { area: u32, row: u64, base: u32, formation: u8, count: u64 }
+
+/// Wings that train over their own bases, in regions where nobody else is seen (Rust: `training_draws`).
+priv fn Flights.draw_training(mut flights: Flights, given: FlightGiven, models: Modelling, book: BaseBook, fleet: FleetTables, wings: WingCells, place: (u32, u32) -> Option<[f32; 3]>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, gate: TrainingGate, mut trained: std.BTreeMap<u32, [u64; 2]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let .Ok(rules) = given.aircraft.rules else { return }
+    // By region and the wing's place in its country's pool: the wing's number and row, and its base.
+    let there: Vec<(u32, u32, u64, u64, u32)> = []
+    let unresolved: u64 = 0
+    let training: Vec<(u64, u64)> = []
+    for at in wings.table.there(mut rooms.rows) {
+        let row = at.to_u64()
+        if number_of(wings.mask, row).to_u32() & TRAINS != 0 && viewer_owns(given.viewer, number_of(wings.owner, row).to_u32()) { training.push((wings.table.key(row).low, row)) }
+    }
+    training.sort()
+    for (id, row) in training {
+        let answer: Result<u32, str> = .Err("its pool base does not resolve")
+        let base = rooms.base(book, number_of(wings.base, row).to_u64())?
+        if base is .Some(own) { answer = rooms.province_of(fleet, own, "its state base has no province")? }
+        if answer is .Err(why) {
+            unresolved += 1
+            flights.told.push("training wing $id omitted: $why")
+        }
+        let .Ok(province) = answer else { continue }
+        let area = if province.to_u64() < given.aircraft.area_of.len() { given.aircraft.area_of[province.to_u64()] } else { 0u32 }
+        if area != 0 { there.push((area, number_of(wings.pool, row).to_u32(), id, row, base ?? 0)) }
+    }
+    there.sort()
+    let (unknown, undecided, uncertain, first): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let drawn: Vec<TrainingDraw> = []
+    while first < there.len() {
+        let area = there[first].0
+        let begin = first
+        while first < there.len() && there[first].0 == area { first += 1 }
+        let count = first - begin
+        if gate.grouped.contains(area) { continue }
+        if !gate.is_known {
+            unknown += count
+            continue
+        }
+        if gate.undecided.contains(area) {
+            undecided += 1
+            continue
+        }
+        if count >= GROUP_ROOM && unresolved != 0 { uncertain += 1 }
+        let left: Vec<u32> = [(begin + at).to_u32() for at in 0..std.num.min(count, GROUP_ROOM)]
+        let random = seeded(FLIGHT_SEED ^ halves_swapped(area))
+        let counts = trained.get_cloned(area) ?? [0, 0]
+        while !left.is_empty() {
+            let own = there[draw_out(mut left, mut random).to_u64()]
+            let planes = number_of(wings.planes, own.3).to_i32()
+            if planes > MOST_PLANES {
+                flights.told.push("training wing ${own.2} omitted: $planes planes are more than a wing can have")
+                continue
+            }
+            let .Some((formation, batches)) = rules.training.batches(rules.training.sizing.units(planes)) else { break }
+            let kind: u64 = if formation == 3 { 1 } else { 0 }
+            if counts[kind] >= rules.training.sizing.limit { break }
+            counts[kind] = counts[kind] + batches
+            drawn.push(TrainingDraw { area, row: own.3, base: own.4, formation, count: batches })
+        }
+    }
+    if unknown != 0 { flights.told.push("$unknown training wings omitted: the participant arrays that decide their regions' training gate are unknown") }
+    if undecided != 0 { flights.told.push("training omitted in $undecided regions: a wing that may fill their bomber or fighter arrays is undecided") }
+    if uncertain != 0 { flights.told.push("$uncertain regions list at least $GROUP_ROOM training wings beside $unresolved whose pool base does not resolve; one of those may take a place among the $GROUP_ROOM that fly") }
+    for draw in drawn { flights.put_training(given, models, fleet, wings, draw, place, mut choices, holds, mut rooms)? }
+}
+priv fn viewer_owns(viewer: map.reads.Viewer, number: u32) -> bool { viewer.slot(number) == .Some(viewer.ours) }
+/// Places the scenes of a wing that trains.
+priv fn Flights.put_training(mut flights: Flights, given: FlightGiven, models: Modelling, fleet: FleetTables, wings: WingCells, draw: TrainingDraw, place: (u32, u32) -> Option<[f32; 3]>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (id, owner, area) = (wings.table.key(draw.row).low, wings.obeys(draw.row), draw.area)
+    if given.viewer.slot(owner) is .None {
+        flights.told.push("training wing $id omitted: its effective country is not linked")
+        return
+    }
+    let from_ = rooms.start(given, fleet, draw.base, place)?
+    if from_ is .Err(why) { flights.told.push("wing $id has no take-off point: $why") }
+    let .Ok(start) = from_ else { return }
+    let model = rooms.find_model(models, mut choices, holds, id, owner)?
+    let plane = flights.actor(models, mut rooms, model, id, start)
+    if plane is .None { return }
+    let kind: u8 = if draw.formation == 3 { 1 } else { 0 }
+    let .Some(scene) = given.aircraft.scene(kind, PLAIN) else {
+        flights.told.push("missing scenario ${scene_key(kind, PLAIN)}")
+        return
+    }
+    let where_ = training_chance(id, area, 0xffff)
+    let .Some(province) = given.aircraft.any_province(area, mut where_) else {
+        flights.told.push("training wing $id omitted: region $area has no province")
+        return
+    }
+    for ordinal in 0..draw.count {
+        let chance = training_chance(id, area, ordinal.to_u32())
+        flights.put_scene(given.world.basis(), scene, .Patrol, area, province, start, [plane, .None], .None, mut chance)
+    }
+}
+
+/// What is told of missiles, and where those of a region come down (Rust: `LaunchRecords`).
+priv struct MissileTally {
+    /// The provinces with a base that sends one off already.
+    bases: Set<u32>
+    unstarted: std.BTreeMap<str, u64>
+    undrawn: std.BTreeMap<str, u64>
+    /// By region its stretch of `Flights.targets`, and how many of them have no place.
+    areas: std.BTreeMap<u32, (map.units.Span, u64)>
+}
+priv fn MissileTally.tell(missiles: MissileTally, mut told: Vec<str>) {
+    missiles.unstarted.for_each { why, count => told.push("$count base-equipment launch effects start no record: $why") }
+    missiles.undrawn.for_each { why, count => told.push("$count base-equipment launch effects are not drawn: $why") }
+    missiles.areas.for_each { area, own =>
+        if own.0.count == 0 { told.push("region $area lists no province, so its launch effects' explosions have nowhere to play") } else if own.1 > 0 { told.push("region $area lists ${own.1} provinces with no standstill anchor or painted box; a launch effect's explosion drawn there does not play") }
+    }
+}
+
+/// The entity of what a base sends off, by the name of its equipment, or why there is none.
+priv fn launch_entity(given: FlightGiven, wing: u64, mut room: Vec<u8>) -> Result<map.units.EntityId, str> fails { map.hour.Withheld } {
+    let told = primary_of(given.hour, wing)?
+    if told is .Err(why) { return .Err(why.clone()) }
+    let .Ok(.Some(variant)) = told else { return .Err("its equipment identity is not recorded") }
+    let read = try given.hour.whole(.VariantDefinitions)
+    if read is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(designs) = read else { return .Err("") }
+    let .Some(row) = designs.find(by_id(variant)) else { return .Err("its equipment variant $variant has no definition") }
+    let word = map.units.word_of(given.hour, number_of(designs.numbers(map.units.ARM_TOKEN)?, row).to_u32(), mut room)
+    if word is .Err(why) { return .Err("its equipment type: $why") }
+    let .Ok(name) = word else { return .Err("") }
+    let .Some(figures) = given.figures else { return .Err("the rules for the models of units are not loaded") }
+    if figures.entity("${name}_entity") is .Some(entity) { .Ok(entity) } else { .Err("the content declares no ${name}_entity, so the game spawns nothing") }
+}
+
+/// Lets a base send off its missile. Of several bases in one province only the first does.
+priv fn Flights.start_launch(mut flights: Flights, given: FlightGiven, fleet: FleetTables, wings: WingCells, launch: LaunchAsk, place: (u32, u32) -> Option<[f32; 3]>, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut rooms: FlightRooms, mut missiles: MissileTally) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let own = rooms.wings[launch.wing.to_u64()]
+    let found = rooms.province_of(fleet, own.base, "its base's province is not recorded")?
+    if found is .Err(why) { map.units.tally(mut missiles.unstarted, why, 1) }
+    let .Ok(province) = found else { return }
+    if missiles.bases.contains(province) { return }
+    let named = launch_entity(given, own.id, mut rooms.bytes)?
+    if named is .Err(why) { map.units.tally(mut missiles.unstarted, why, 1) }
+    let .Ok(entity) = named else { return }
+    let _ = missiles.bases.insert(province)
+    if given.figures is .Some(figures) && figures.source(entity) is .Unreadable(why) {
+        map.units.tally(mut missiles.undrawn, "their entity ${figures.name(entity)} is refused: $why", 1)
+        return
+    }
+    let from_ = rooms.start(given, fleet, own.base, place)?
+    if from_ is .Err(why) { map.units.tally(mut missiles.undrawn, "their base has no position: $why", 1) }
+    let .Ok(position) = from_ else { return }
+    if given.aircraft.most_delay is .Err(why) { map.units.tally(mut missiles.undrawn, why, 1) }
+    let .Ok(most_delay) = given.aircraft.most_delay else { return }
+    let .Ok(rules) = given.aircraft.rules else { return }
+    let targets: Option<map.units.Span> = .None
+    if launch.is_aimed {
+        let .Some(area) = small(wings.area.value(own.row)) else {
+            map.units.tally(mut missiles.undrawn, "their mission has no strategic region", 1)
+            return
+        }
+        targets = .Some(flights.targets_in(given.aircraft, area, impact_place, mut missiles))
+    }
+    let seed = folded(own.id) ^ halves_swapped(province)
+    let chance = launch_chance(seed, 0, 2)
+    flights.launches.push(Launch { entity, wing: own.id, position, leaves_after: chance.fraction() * most_delay / rules.clock_speed, seed, targets })
+}
+/// Where missiles come down in a region. A province that the region lists twice has two chances.
+priv fn Flights.targets_in(mut flights: Flights, aircraft: Aircraft, area: u32, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut missiles: MissileTally) -> map.units.Span {
+    if missiles.areas.get_cloned(area) is .Some(known) { return known.0 }
+    let (first, lacking): (u64, u64) = (flights.targets.len(), 0)
+    if aircraft.areas.provinces.get_view(area) is .Some(list) { for province in list {
+        if impact_place(province) is .Some((position, bounds)) { flights.targets.push(.Some(map.models.Impact { id: 0, province, effect: .MissileExplosion, position, bounds })) } else {
+            flights.targets.push(.None)
+            lacking += 1
+        }
+    } }
+    let span = map.units.Span { first: first.to_u32(), count: (flights.targets.len() - first).to_u32() }
+    missiles.areas.insert(area, (span, lacking))
+    span
+}
 
 /// The entities of all planes, for `Stock.missing`. `out` is added to.
-pub fn Flights.entities(flights: Flights, mut out: Vec<map.units.EntityId>) { sys.missing() }
-
-/// The app's report of an hour (`AircraftPlan::report`), for the comparison and the list of limitations. It lays out every way: 10 ms.
-pub fn Flights.report(flights: Flights, aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, heights: map.base.HeightField) -> Vec<str> needs { sys.maths.C } { sys.missing() }
-
-/// The planes as one view shows them.
-pub struct FlightsShown {
-    /// For `ModelsView.add`, with the library and the art of the planes' stock.
-    pub crowd: map.models.Crowd = map.models.Crowd {}
-    pub clocks: map.models.Clocks = map.models.Clocks {}
+pub fn Flights.entities(flights: Flights, mut out: Vec<map.units.EntityId>) {
+    for sortie in flights.sorties { for actor in sortie.actors { if actor is .Some(own) { out.push(own.entity) } } }
+    for launch in flights.launches { out.push(launch.entity) }
 }
-pub fn FlightsShown.new() -> FlightsShown { sys.missing() }
-
-/// Takes another hour. A scene that is the same as before flies on where it is (Rust: `carry_presentation`). `jumps` = true for every step of
-/// a drag, seek and single picture: then all begin at the moment that `advance` names. No way is laid out here: under 50 us.
-pub fn FlightsShown.take(mut shown: FlightsShown, flights: Flights, stock: map.units.Stock, jumps: bool) { sys.missing() }
-
-/// Moves the planes on to `time`, the clock of the pictures, and places those in view in `crowd`; it calls `Crowd.animate` itself. The way of a
-/// scene is laid out when the camera first sees its ground, 15 us for each plane, and stays as long as the scene. `graphics` says which
-/// missions a person wants to see. Limit: 0.2 ms for 100 planes in view.
-pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft: Aircraft, stock: map.units.Stock, camera: map.base.Camera, size: [u32; 2], copies: [f32], time: f32, graphics: content.settings.map_display.MapGraphics, heights: map.base.HeightField) needs { sys.maths.C } { sys.missing() }
-
-/// Missiles that came down since the last call, for `StrikesShown.explode`. Called once a picture behind `advance`, also when nobody sees them:
-/// each comes down once.
-pub fn FlightsShown.explosions(mut shown: FlightsShown, flights: Flights, time: f32, mut out: Vec<map.models.Impact>) { sys.missing() }
-
-/// In how many seconds a plane first comes into a picture that shows none now, or infinity.
-pub fn FlightsShown.next_arrival(shown: FlightsShown, flights: Flights, aircraft: Aircraft, stock: map.units.Stock, passing: map.models.Passing, time: f32, graphics: content.settings.map_display.MapGraphics) -> f32 { sys.missing() }
-
-/// In how many seconds the next missile comes down on ground that `is_seen`, or infinity.
-pub fn FlightsShown.next_impact(shown: FlightsShown, flights: Flights, time: f32, is_seen: [f32; 4] -> bool) -> f32 { sys.missing() }
-
-/// Everything begins anew: another recording, or a jump back.
-pub fn FlightsShown.restart(mut shown: FlightsShown) { sys.missing() }
