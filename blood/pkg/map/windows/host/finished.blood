@@ -47,6 +47,7 @@ pub struct Said { pub path: str, pub label: str, pub value: Result<str, str> }
 pub struct Placeholder { pub path: str, pub rect: [f32; 4], pub label: str }
 
 /// A place that the pointer or the keyboard can reach.
+@derive(Eq)
 pub struct Region {
     /// The element's, behind the name of its row: `option:0/event_option_entry.Name`.
     pub path: str
@@ -76,9 +77,25 @@ pub enum Act {
     OpenTemplate(u64)
     OpenOrganisation(u64)
 }
+priv const PLAIN_ACTS: [(str, Act); 5] = [("close", .Close), ("designer:duplicate", .Duplicate), ("designer:rename", .Rename), ("designer:save", .Save), ("designer:reset", .Reset)]
+priv const TEMPLATE: str = "designer:template:"
+priv const ORGANISATION: str = "designer:organisation:"
 /// As the Rust app writes it, for names and scripts: `designer:save`, `designer:template:7`, or the text of `Show`.
-pub fn Act.text(act: Act) -> str { sys.missing() }
-pub fn Act.of(text: str) -> Act { sys.missing() }
+pub fn Act.text(act: Act) -> str {
+    match act {
+        .Show(text) => text.clone()
+        .OpenTemplate(id) => "$TEMPLATE$id"
+        .OpenOrganisation(id) => "$ORGANISATION$id"
+        .Close => "close", .Duplicate => "designer:duplicate", .Rename => "designer:rename", .Save => "designer:save", .Reset => "designer:reset"
+    }
+}
+pub fn Act.of(text: str) -> Act {
+    for (name, act) in PLAIN_ACTS { if text == name { return act.clone() } }
+    if number_behind(text, TEMPLATE) is .Some(id) { return .OpenTemplate(id) }
+    if number_behind(text, ORGANISATION) is .Some(id) { return .OpenOrganisation(id) }
+    .Show(text.clone())
+}
+priv fn number_behind(text: str, prefix: str) -> Option<u64> { if std.text.starts_with(text, prefix) { (try std.num.parse_u64(text[prefix.len()..])).ok() } else { .None } }
 
 @derive(Copy, Eq, Hash)
 pub struct Modifiers { pub shift: bool = false, pub ctrl: bool = false }
@@ -91,7 +108,10 @@ pub struct Press {
     /// What it does instead with keys held down.
     pub modified: Vec<(Modifiers, Act)> = []
 }
-pub fn Press.with(press: Press, modifiers: Modifiers) -> Act { sys.missing() }
+pub fn Press.with(press: Press, modifiers: Modifiers) -> Act {
+    if modifiers != (Modifiers {}) { for (held, act) in press.modified { if held == modifiers { return act.clone() } } }
+    press.act.clone()
+}
 
 /// A tooltip. All texts may hold the game's colours, icons and flags.
 ///
@@ -107,11 +127,22 @@ pub struct Hover {
     pub shortcut: Option<str> = .None
     /// Why something of it is not known. It is not shown, it goes into `Composition.withheld`.
     pub missing: Vec<str> = []
-    /// Beside the window and not at the pointer. Where the file names a place of its own for an element's tooltip, that one counts.
+    /// Beside the window and not at the pointer.
     pub is_beside: bool = false
 }
 /// Without the delayed text, a line for each part. None if it says nothing.
-pub fn Hover.line(hover: Hover) -> Option<str> { sys.missing() }
+pub fn Hover.line(hover: Hover) -> Option<str> {
+    let out = ""
+    add_line(mut out, hover.title)
+    if hover.body is .Some(body) { add_line(mut out, body) }
+    if hover.detail is .Some(detail) { add_line(mut out, detail) }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+priv fn add_line(mut out: str, words: str) {
+    if game.text.trim(words).is_empty() { return }
+    if !out.is_empty() { out.push("\n") }
+    out.push(words)
+}
 
 @derive(Copy, Eq)
 pub enum ScrollPart {
@@ -127,6 +158,25 @@ pub struct Scroll { pub list: str, pub is_vertical: bool, pub at: f32, pub range
 
 /// The region under a point, by its place in `regions`. `for_wheel` prefers the list that lies there. A few comparisons a region, no memory: in
 /// every frame.
-pub fn Composition.region_at(own: Composition, art: map.gui.sprites.Art, at: [f32; 2], for_wheel: bool) -> Option<u64> { sys.missing() }
+pub fn Composition.region_at(own: Composition, art: map.gui.sprites.Art, at: [f32; 2], for_wheel: bool) -> Option<u64> {
+    if for_wheel { for back in 0..own.regions.len() {
+        let which = own.regions.len() - 1 - back
+        if own.regions[which].is_list() && own.regions[which].covers(art, at) { return .Some(which) }
+    } }
+    for back in 0..own.regions.len() {
+        let which = own.regions.len() - 1 - back
+        if !own.regions[which].lets_through && own.regions[which].covers(art, at) { return .Some(which) }
+    }
+    .None
+}
+priv fn Region.is_list(own: Region) -> bool { match own.scroll { .Some(scroll) => scroll.part == .List, .None => false } }
+priv fn holds(rect: [f32; 4], at: [f32; 2]) -> bool { at[0] >= rect[0] && at[1] >= rect[1] && at[0] < rect[0] + rect[2] && at[1] < rect[1] + rect[3] }
+/// Whether a point hits it. A picture decides by the middle of the pixel in which the point lies, counted from the rectangle's corner.
+priv fn Region.covers(own: Region, art: map.gui.sprites.Art, at: [f32; 2]) -> bool {
+    if !holds(own.rect, at) || own.clip is .Some(clip) && !holds(clip, at) { return false }
+    let .Some(area) = own.area else { return true }
+    let middle = [own.rect[0] + (at[0] - own.rect[0]).floor() + 0.5f32, own.rect[1] + (at[1] - own.rect[1]).floor() + 0.5f32]
+    area.contains(map.gui.sprites.WindowArt { art }, middle)
+}
 /// A region by its path, for the keyboard and for scripts.
-pub fn Composition.region_of(own: Composition, path: str) -> Option<u64> { sys.missing() }
+pub fn Composition.region_of(own: Composition, path: str) -> Option<u64> { std.slice.find_index(own.regions, { one => one.path == path }) }
