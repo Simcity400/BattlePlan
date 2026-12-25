@@ -68,7 +68,7 @@ priv fn asks_scripts(view_: map.windows.host.WindowView) -> bool { if (try Edit.
 ///
 /// Fails when the recording was written anew since it was opened. Never in a frame: the first time some thirty tables, milliseconds (my guess); a click
 /// costs a look at which columns are there.
-pub fn DivisionHour.bring(mut own: DivisionHour, on: record.file.Recording, kept: record.hour.Kept, view_: map.windows.host.WindowView, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+pub fn DivisionHour.bring(mut own: DivisionHour, on: record.file.Recording, kept: record.hour.Kept, layers: content.layers.Layers, view_: map.windows.host.WindowView, at: record.file.RunHour) needs { content.Reading, record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if own.run != .Some(at.run) || !own.same_frame.holds(at.hour) {
         let (frame, held) = record.derive.read_frame(on, kept, all_reads(), at)
         own.frame = move frame
@@ -96,7 +96,10 @@ pub fn DivisionHour.bring(mut own: DivisionHour, on: record.file.Recording, kept
     own.held = own.held.and(record.hour.Held.at(at.hour))
     let before: Option<script.triggers.World> = (try own.world.pop()).ok()
     let earlier: script.triggers.World = match move before { .Some(own) => own, .None => script.triggers.World.of(script.triggers.Rows.empty(at.hour)) }
-    own.world.push(script.triggers.World.after(move earlier, on, kept, at, std.i32.MIN))
+    let world = script.triggers.World.after(move earlier, on, kept, at, std.i32.MIN)
+    // Names whose condition asks for a role.
+    world.learn_roles(layers)
+    own.world.push(move world)
 }
 
 priv const INCOMPLETE: str = "Designer stats need every sub-unit and equipment design table in full at this hour"

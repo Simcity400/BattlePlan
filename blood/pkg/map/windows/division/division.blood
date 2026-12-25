@@ -4,7 +4,7 @@
 /// A5 shows one like this. A designer keeps the hour at which it was opened, so nothing of it runs in a frame:
 ///
 ///     let shown = shown_of(subject)?
-///     hour.bring(on, kept, view_, at)?                                     // beside the pictures
+///     hour.bring(on, kept, layers, view_, at)?                                     // beside the pictures
 ///     let given = DivisionGiven { given: host.given(texts, art), files, designs, content, hour, facts }
 ///     match window.show(given, mut source, mut portraits, shown, view_) { country, modifier => raised_by(country, modifier) }? {
 ///         .Same => ()

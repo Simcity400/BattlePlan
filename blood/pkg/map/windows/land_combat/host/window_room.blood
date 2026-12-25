@@ -390,8 +390,7 @@ priv fn ScriptRoom.tune(mut own: ScriptRoom, given: WindowGiven) needs { content
     let basis = given.world.basis()
     let before = std.mem.replace(mut own.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
     own.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
-    let missing = own.world.learn(script.triggers.RoleFiles.read(basis.layers(), []))
-    if !missing.is_empty() { let _ = own.world.learn(script.triggers.RoleFiles.read(basis.layers(), missing)) }
+    own.world.learn_roles(basis.layers())
     let before_names = std.mem.replace(mut own.names, [])
     let last = (try before_names.pop()).ok()
     own.names.push(match move last {

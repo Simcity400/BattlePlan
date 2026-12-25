@@ -25,9 +25,9 @@ test "the division designer can be read, shown and kept as its examples say" {
 }
 
 /// The worker's part, beside the pictures.
-priv fn is_brought(mut hour: DivisionHour, view_: map.windows.host.WindowView) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+priv fn is_brought(mut hour: DivisionHour, layers: content.layers.Layers, view_: map.windows.host.WindowView) -> bool needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
     let on: record.file.Recording = sys.missing()
-    let brought = try hour.bring(on, sys.missing(), view_, sys.missing())
+    let brought = try hour.bring(on, sys.missing(), layers, view_, sys.missing())
     on.close()
     brought is .Ok(_) && hour.held.holds(48) && hour.frame.hour == 48
 }
@@ -37,7 +37,7 @@ priv fn one_window(other: map.windows.equipment.EquipmentGiven, layers: content.
     let shown = shown_of("template:7") catch { _ => return 0 }
     let view_ = map.windows.host.WindowView { unlocked_only: true, is_draft: true, sub_view: .Some("{\"menu\":\"Names\"}") }
     let hour = DivisionHour.nothing()
-    if !is_brought(mut hour, view_) { return 1 }
+    if !is_brought(mut hour, layers, view_) { return 1 }
     let files = DivisionFiles.read(layers)
     let given = DivisionGiven { given: other.given, files, designs: other.files, content: other.content, hour, facts: other.scripts.given.facts }
     let source = NoPictures { asked: 0 }
