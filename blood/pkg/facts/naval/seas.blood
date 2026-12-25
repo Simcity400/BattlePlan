@@ -65,7 +65,7 @@ priv fn refusal_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -
     let bytes = table.bytes(field, row)?
     if bytes.is_empty() { return .None }
     let read = try std.text.from_utf8_slice(bytes)
-    .Some(if read is .Ok(text) { text.to_owned() } else { REFUSAL_NOT_TEXT })
+    .Some(if read is .Ok(text) { text.clone() } else { REFUSAL_NOT_TEXT })
 }
 /// Who controls the region, or nothing where nobody is there. `minimum`: the score that its kind of sea asks for; it and `ratio` are looked
 /// at only when they count.
@@ -73,8 +73,14 @@ priv fn Control.state(control: Control, minimum: Result<i64, str>, ratio: Result
     if control.refused is .Some(why) { return .Err(why.clone()) }
     let (.Some(friendly), .Some(enemy)) = (control.friendly, control.enemy) else { return .Err(CONTROL_OPERANDS_MISSING) }
     if game.values.naval_supremacy.is_idle(friendly, enemy) { return .Ok(.None) }
-    let least = minimum?
-    let share = ratio?
+    let least = match minimum {
+        .Ok(score) => score
+        .Err(why) => return .Err(why.clone())
+    }
+    let share = match ratio {
+        .Ok(part) => part
+        .Err(why) => return .Err(why.clone())
+    }
     let told = try game.values.naval_supremacy.control(friendly, enemy, least, share)
     match told {
         .Ok(state) => .Ok(.Some(state))
@@ -276,7 +282,7 @@ pub fn SeaRules.read() -> SeaRules needs { facts.kit.Content } {
     let area: u32 = 1
     loop {
         let told = facts.kit.Content.strategic_area(area)
-        if told is .Err(why) { return SeaRules { minima: .Err(why), ratio: threshold_ratio() } }
+        if told is .Err(why) { return SeaRules { minima: .Err(why.clone()), ratio: threshold_ratio() } }
         let .Ok(.Some(own)) = told else { break }
         held.insert(area, facts.shared.naval_minimum(own.naval_terrain))
         area += 1
@@ -748,11 +754,12 @@ pub fn region_name(area: u32, unlisted: str) -> value.Value<value.Text> needs { 
         .Ok(.None) => unnamed_region(area, unlisted)
         .Ok(.Some(held)) => {
             let name = facts.kit.text_of(held.name_key)
-            match name {
-                .Known(_) => name.clone()
-                .Part { reason, .. } => unnamed_region(area, reason.text())
-                .Absent { reason, .. } => unnamed_region(area, reason.text())
+            let unread: Option<str> = match name {
+                .Known(_) => .None
+                .Part { reason, .. } => .Some(reason.text().to_owned())
+                .Absent { reason, .. } => .Some(reason.text().to_owned())
             }
+            if unread is .Some(why) { unnamed_region(area, why) } else { name }
         }
     }
 }

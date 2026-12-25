@@ -18,7 +18,7 @@ fn found_counts(from: i32, hours: [(i32, i64, i64)], through: i32) -> NavalCount
     go_through(mut sweep, led, through)
     sweep.found()
 }
-priv fn losses_at(hour: i32, table: facts.kit.TableAt, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
+priv fn losses_at(hour: i32, move table: facts.kit.TableAt, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer {
     let tables = made_world(hour, losses_reads(), [table])
     losses(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], made_at(hour)), made_at(hour), found, entry, period)
 }
@@ -28,8 +28,8 @@ test "a month counts from its first hour, and one whose beginning nobody read sa
     let found = found_counts(JANUARY + 9, WAR, FEBRUARY + 9)
     assert NavalCounts.is_sound(found, FEBRUARY - 5, FEBRUARY + 9) && [(opening.at, opening.base) for opening in found.openings] == [(FEBRUARY, FEBRUARY - 1), (FEBRUARY, FEBRUARY - 1)]
     let now = loss_totals(losses_reads(), JANUARY + 9, 5, 4, .None)
-    let month = losses_at(FEBRUARY + 4, now, found, LossesEntry.first(), .Month)
-    let all = losses_at(FEBRUARY + 4, now, found, LossesEntry.first(), .Running)
+    let month = losses_at(FEBRUARY + 4, now.clone(), found, LossesEntry.first(), .Month)
+    let all = losses_at(FEBRUARY + 4, now.clone(), found, LossesEntry.first(), .Running)
     assert month.keys == [facts.kit.RowKey { high: 1, low: 0 }, facts.kit.RowKey { high: 2, low: 0 }]
     assert month.figures[losses_part(.Lost, .Ships)].units == [2, 0] && month.figures[losses_part(.Lost, .Both)].units == [2, 0] && month.sayings.is_empty()
     assert all.figures[losses_part(.Lost, .Ships)].units == [5, 0] && all.figures[losses_part(.Lost, .Convoys)].units == [0, 4] && all.figures[losses_part(.SunkBy, .Both)].units == [0, 0]
@@ -49,21 +49,21 @@ test "a month goes on over a load, and what may be missing makes it a lower boun
     // The next run counts from nothing.
     let second = found_counts(FEBRUARY + 5, [(FEBRUARY + 5, 0, 0), (FEBRUARY + 7, 1, 0)], FEBRUARY + 9)
     let now = loss_totals(reads, FEBRUARY + 5, 1, 0, .None)
-    let (all, month) = (losses_at(FEBRUARY + 7, now, second, entry, .Running), losses_at(FEBRUARY + 7, now, second, entry, .Month))
+    let (all, month) = (losses_at(FEBRUARY + 7, now.clone(), second, entry, .Running), losses_at(FEBRUARY + 7, now.clone(), second, entry, .Month))
     assert all.figure(losses_part(.Lost, .Ships), 0) is .Known(_) && all.figures[losses_part(.Lost, .Ships)].units == [6, 0] && all.figures[losses_part(.Lost, .Convoys)].units == [0, 4]
     assert month.figure(losses_part(.Lost, .Ships), 0) is .Known(_) && month.figures[losses_part(.Lost, .Ships)].units == [3, 0]
     // The recorder says that ships may be missing since an hour of this month.
     let doubted = loss_totals(reads, FEBRUARY + 5, 1, 0, .Some(FEBRUARY + 6))
-    let lower = losses_at(FEBRUARY + 7, doubted, second, entry, .Month)
+    let lower = losses_at(FEBRUARY + 7, doubted.clone(), second, entry, .Month)
     assert lower.figure(losses_part(.Lost, .Ships), 0) is .Part { bound, .. } && bound == .AtLeast && lower.figure(losses_part(.Lost, .Convoys), 0) is .Known(_)
     // A line that says nothing of how it joins has a month of its own.
     let cut = LossesEntry.first().handed_on(left, facts.kit.Handover { seam: .None, ..read_again(FEBRUARY + 4) }, first)
-    assert losses_at(FEBRUARY + 7, now, second, cut, .Month).figure(losses_part(.Lost, .Ships), 0) is .Part { reason, .. } && reason.text().contains(MONTH_BEFORE_LOAD)
+    assert losses_at(FEBRUARY + 7, now.clone(), second, cut, .Month).figure(losses_part(.Lost, .Ships), 0) is .Part { reason, .. } && reason.text().contains(MONTH_BEFORE_LOAD)
 }
 
 test "nothing is told before the counting begins" {
     let table = loss_totals(losses_reads(), FEBRUARY + 5, 0, 0, .None)
-    let none = losses_at(FEBRUARY + 4, table, found_counts(FEBRUARY + 5, [(FEBRUARY + 4, 0, 0)], FEBRUARY + 4), LossesEntry.first(), .Running)
+    let none = losses_at(FEBRUARY + 4, table.clone(), found_counts(FEBRUARY + 5, [(FEBRUARY + 4, 0, 0)], FEBRUARY + 4), LossesEntry.first(), .Running)
     assert none.missing is .Some(why) && why.why == NOT_COUNTING && none.keys.is_empty() && none.held.until == FEBRUARY + 5
 }
 

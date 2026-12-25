@@ -13,7 +13,9 @@ priv fn page_with(answer: facts.kit.Answer, counts: [u32], gaps: [(i32, i32)]) -
 /// The link of the battle of `battles_tests` as a page shows it after so many of its changes.
 priv fn links_page(changes: u32) -> facts.kit.Page {
     let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
-    let _ = whole_battle().links.put(0, 0, [at for at in 0..changes], mut answer)
+    let found = whole_battle()
+    let places: Vec<u32> = [at for at in 0..changes]
+    let _ = found.links.put(0, 0, places, mut answer)
     page_with(answer, [1], [])
 }
 priv fn here() -> game.model.battle_link.Scope { game.model.battle_link.Scope { revision: "", branch: 0 } }
@@ -46,11 +48,14 @@ test "a sinking leads to the battle in which it happened" {
 }
 
 test "the window of a battle has its course, countries and named ships" {
-    let details = whole_battle().details
+    let found = whole_battle()
+    let details: view BattleDetails = found.details
     let answer = facts.kit.Answer.new(made_at(20), DETAILS_DECIMALS)
-    let count = details.put(0, 0, [at.to_u32() for at in 0..details.changes.len()], mut answer)
+    let changes: Vec<u32> = [at.to_u32() for at in 0..details.changes.len()]
+    let count = details.put(0, 0, changes, mut answer)
+    let every: Vec<u32> = [at.to_u32() for at in 0..answer.keys.len()]
     provide { facts.kit.Plain(.Ok(12)) } {
-        let names = battle_details_names(answer, [at.to_u32() for at in 0..answer.keys.len()])
+        let names = battle_details_names(answer, every)
         let key: game.model.battle_link.NavalBattleKey = .Live { combat: 88, first_hour: 10 }
         let told = battle_detail(page_with(answer, [count], [(11, 11)]), names, key, 20)
         let .Some(own) = told else { assert false; return }

@@ -180,7 +180,10 @@ fn NavalSinkings.dark_at(found: NavalSinkings, hour: i32) -> Option<str> {
 
 /// The hours around an hour in which the list neither grew nor went dark or light.
 fn NavalSinkings.held(found: NavalSinkings, hour: i32) -> record.hour.Held {
-    hours_between([reading.hour for reading in found.readings], hour).and(hours_between([hours.first for hours in found.dark], hour)).and(hours_between([hours.last.saturating_add(1) for hours in found.dark], hour))
+    let grew: Vec<i32> = [reading.hour for reading in found.readings]
+    let darkened: Vec<i32> = [hours.first for hours in found.dark]
+    let lit: Vec<i32> = [hours.last.saturating_add(1) for hours in found.dark]
+    hours_between(grew, hour).and(hours_between(darkened, hour)).and(hours_between(lit, hour))
 }
 
 /// Goes through a run for `NavalSinkings`.
@@ -214,7 +217,7 @@ impl facts.sweep.Sweep for SinkingSweep {
         let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_SHIPS)
         let dark: Option<str> = .None
         if !table.complete() { dark = .Some(table.stand.refused("Ships sunk are").why) } else if !sweep.is_lit || stirred(past, facts.kit.SUNK_SHIPS) {
-            let more = sweep.list.take(sunk_cell(table))
+            let more = sweep.list.take(sunk_cell(table) ?? NOTHING_SUNK)
             if more is .Some(copies) { sweep.note(past, copies) } else { dark = .Some(SUNK_UNREADABLE) }
         }
         sweep.is_lit = dark is .None
@@ -225,13 +228,13 @@ impl facts.sweep.Sweep for SinkingSweep {
     fn remembers(_sweep: SinkingSweep) -> i32 { std.i32.MAX }
     fn end(mut sweep: SinkingSweep, through: i32) { facts.sweep.close(mut sweep.found.dark, through.saturating_add(1)) }
 }
-/// The list's cell, or one that holds none.
-fn sunk_cell(table: facts.kit.TableAt) -> [u8] from { table } {
+/// The list's cell. Where there is none, `NOTHING_SUNK` stands for it.
+fn sunk_cell(table: facts.kit.TableAt) -> Option<[u8]> from { table } {
     let rows = table.rows()
-    if rows.is_empty() { return NOTHING_SUNK }
-    table.bytes(SUNK_ENTRIES, rows[0]) ?? NOTHING_SUNK
+    if rows.is_empty() { .None } else { table.bytes(SUNK_ENTRIES, rows[0]) }
 }
-priv const NOTHING_SUNK: [u8; 1] = [0]
+/// A cell with a list of no ships.
+const NOTHING_SUNK: [u8; 1] = [0]
 priv fn SinkingSweep.note(mut sweep: SinkingSweep, past: facts.sweep.Past, more: [MoreSunk]) {
     if more.is_empty() && !sweep.found.readings.is_empty() { return }
     let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)

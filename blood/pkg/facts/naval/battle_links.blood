@@ -55,8 +55,8 @@ priv fn shown_bytes(rows: Vec<LinkShown>) -> u64 {
 priv fn LinkShown.is_sound(shown: LinkShown, texts: u64) -> bool { is_place(shown.lead_tag, texts) && is_place(shown.lead_why, texts) }
 
 /// A battle that something may still happen to. `tag`, `why`: the tag of the country that led, or why nobody knows it. `combats`, `results`: what the row is found under. `shown`: what
-/// was told last, and nothing before the row is born.
-priv struct Link { now: LinkShown, tag: Option<str>, why: Option<str>, combats: Vec<u64>, results: Vec<u64>, shown: Option<LinkShown>, told_combats: u64, told_results: u64, row: u32 }
+/// was told last, in a list of its own, which is empty before the row is born.
+priv struct Link { now: LinkShown, tag: Option<str>, why: Option<str>, combats: Vec<u64>, results: Vec<u64>, shown: Vec<LinkShown>, told_combats: u64, told_results: u64, row: u32 }
 /// Follows battles through a run for `naval.battle-links`. `battles`: in the order in which they came.
 struct LinkWatch {
     run: u32
@@ -146,7 +146,7 @@ priv fn LinkWatch.take_sources(mut watch: LinkWatch, past: facts.sweep.Past, at:
 /// Numbers are only ever added at the end.
 fn add_number(mut numbers: Vec<u64>, number: u64) { if !numbers.contains(number) { numbers.push(number) } }
 priv fn LinkWatch.add(mut watch: LinkWatch, now: LinkShown, combats: Vec<u64>) -> u32 {
-    watch.battles.push(Link { now: now.clone(), tag: .None, why: .None, combats: combats.clone(), results: [], shown: .None, told_combats: 0, told_results: 0, row: 0 })
+    watch.battles.push(Link { now: now.clone(), tag: .None, why: .None, combats: combats.clone(), results: [], shown: [], told_combats: 0, told_results: 0, row: 0 })
     watch.battles.len().to_u32() - 1
 }
 priv fn blank_link(is_result: bool, combat: u64, start: i32) -> LinkShown {
@@ -197,16 +197,18 @@ priv fn leading_slot(tables: facts.kit.Tables, owner: u32) -> Result<u32, str> {
 /// Looks up the tag of the country that led, as it is held at the hour.
 priv fn LinkWatch.name_lead(mut watch: LinkWatch, own: u64) {
     let .Some(slot) = watch.battles[own].now.lead_slot else { return }
-    let holding: view facts.kit.Holding = watch.holding[0]
-    if holding.refused is .Some(refused) { watch.battles[own].why = .Some(refused.why); return }
-    let told: Result<str, str> = match holding.holder(slot) {
-        .One { tag, .. } => if tag.is_empty() { .Err(TAG_UNKNOWN) } else { .Ok(tag) }
+    let told = tag_held(watch.holding[0], slot)
+    match move told {
+        .Ok(tag) => { watch.battles[own].tag = .Some(move tag); watch.battles[own].why = .None }
+        .Err(why) => { watch.battles[own].why = .Some(move why) }
+    }
+}
+priv fn tag_held(holding: facts.kit.Holding, slot: u32) -> Result<str, str> {
+    if holding.refused is .Some(refused) { return .Err(refused.why.clone()) }
+    match holding.holder(slot) {
+        .One { tag, .. } => if tag.is_empty() { .Err(TAG_UNKNOWN) } else { .Ok(tag.clone()) }
         .Many(_) => .Err(SEVERAL_TAGS)
         .Nobody => .Err(TAG_UNKNOWN)
-    }
-    match told {
-        .Ok(tag) => { watch.battles[own].tag = .Some(tag); watch.battles[own].why = .None }
-        .Err(why) => watch.battles[own].why = .Some(why)
     }
 }
 /// Battles that were there in the hour before and are not now.
@@ -301,7 +303,7 @@ priv fn LinkWatch.publish(mut watch: LinkWatch, place: u32, hour: i32, mut links
         let why = watch.battles[own].why.clone() ?? (if now.lead_slot is .Some(_) { TAG_UNKNOWN } else { NOBODY_LED })
         now.lead_why = .Some(facts.sweep.place_of(mut links.texts, why))
     }
-    let is_new = watch.battles[own].shown is .None
+    let is_new = watch.battles[own].shown.is_empty()
     if is_new {
         watch.battles[own].row = watch.book.born(hour, place.to_u64())
         links.rows.push(now.clone())
@@ -309,7 +311,7 @@ priv fn LinkWatch.publish(mut watch: LinkWatch, place: u32, hour: i32, mut links
     let row = watch.battles[own].row
     let (combats, results) = (new_numbers(watch.battles[own].combats, watch.battles[own].told_combats), new_numbers(watch.battles[own].results, watch.battles[own].told_results))
     if !is_new {
-        if combats.is_empty() && results.is_empty() && watch.battles[own].shown == .Some(now) { return }
+        if combats.is_empty() && results.is_empty() && watch.battles[own].shown[0] == now { return }
         links.changes.push(now.clone())
         watch.book.amend(watch.run, row, hour)
     }
@@ -317,7 +319,8 @@ priv fn LinkWatch.publish(mut watch: LinkWatch, place: u32, hour: i32, mut links
     for result in results { watch.book.choose(row, LINKS_RESULT, result, hour) }
     watch.battles[own].told_combats = watch.battles[own].combats.len()
     watch.battles[own].told_results = watch.battles[own].results.len()
-    watch.battles[own].shown = .Some(now)
+    watch.battles[own].shown.clear()
+    watch.battles[own].shown.push(now)
 }
 /// Those that were added after the first `told`.
 fn new_numbers(numbers: [u64], told: u64) -> Vec<u64> { numbers[told..].to_vec() }
@@ -363,9 +366,11 @@ priv fn LinkShown.put(own: LinkShown, texts: [Vec<u8>], run: u32, row: u32, mut 
         let said = answer.say(.NotRecorded, value.Reason.of(why))
         answer.ids.push(.Said(said))
     }
-    push_word(game.model.battle_link.encode_spans([game.model.battle_link.HourSpan { first: held.first, last: held.last } for held in own.spans]), mut answer)
+    let spans: Vec<game.model.battle_link.HourSpan> = [game.model.battle_link.HourSpan { first: held.first, last: held.last } for held in own.spans]
+    push_word(game.model.battle_link.encode_spans(spans), mut answer)
     push_word(if own.result is .Some(id) { (game.model.battle_link.ResultRef { id, from_hour: own.result_from, result_hour: own.result_hour }).encode() } else { "" }, mut answer)
-    push_word(game.model.battle_link.encode_source_spans([game.model.battle_link.SourceSpan { combat: held.combat, start_hour: held.first, end_hour: held.last } for held in own.sources]), mut answer)
+    let sources: Vec<game.model.battle_link.SourceSpan> = [game.model.battle_link.SourceSpan { combat: held.combat, start_hour: held.first, end_hour: held.last } for held in own.sources]
+    push_word(game.model.battle_link.encode_source_spans(sources), mut answer)
 }
 fn hour_or_nothing(hour: Option<i32>) -> facts.kit.Figure { if hour is .Some(own) { .Known(own.to_i64()) } else { .Nothing } }
 /// A text as an id, or nothing for an empty one.

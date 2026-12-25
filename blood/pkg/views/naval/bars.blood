@@ -39,11 +39,16 @@ fn losses_mix(options: views.shared.Options, on: views.shared.Ground, mut work: 
 /// `top` stay.
 fn picked_first<T: Clone>(bars: [T], picked: [u32], top: Option<u32>, area_of: T -> u32, quiet: u32 -> T) -> Vec<T> {
     let out: Vec<T> = []
-    for area in picked { out.push(if bars.find_index({ bar => area_of(bar) == area }) is .Some(at) { bars[at].clone() } else { quiet(area) }) }
+    for area in picked {
+        let place: Option<u64> = .None
+        for at in 0..bars.len() { if area_of(bars[at]) == area { place = .Some(at); break } }
+        out.push(if place is .Some(at) { bars[at].clone() } else { quiet(area) })
+    }
     let left: u64 = if top is .Some(count) { count.to_u64() } else { std.u64.MAX }
     for bar in bars {
         if left == 0 { break }
-        if picked.contains(area_of(bar)) { continue }
+        let own = area_of(bar)
+        if picked.find_index({ area => area == own }) is .Some(_) { continue }
         out.push(bar.clone())
         left -= 1
     }
@@ -71,7 +76,7 @@ fn share_sides(share: value.Value<value.number.Fixed>, otherwise: str) -> [value
     if share.figure() is .Some(own) && !own.is_negative() && own <= hundred {
         if (try hundred.checked_sub(own)) is .Ok(rest) { return [.Known(hundred), .Known(own), .Known(rest)] }
     }
-    let why = value.not_recorded(if share.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(otherwise) })
+    let why: value.Value<value.number.Fixed> = value.not_recorded(if share.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(otherwise) })
     [why.clone(), why.clone(), why]
 }
 /// `12 / 4`, or one side's ships with the reason why the other's are not known.
@@ -201,7 +206,8 @@ fn minefields(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let count = work.answer(0)?.keys.len()
     if on.world.refused() is .Some(why) { fail views.shared.refused_for(why) }
     work.has_countries(on)
-    let names = views.shared.Work.names(on, mut work, 0, [row.to_u32() for row in 0..count])?
+    let wanted: Vec<u32> = [row.to_u32() for row in 0..count]
+    let names = views.shared.Work.names(on, mut work, 0, wanted)?
     let answer = work.answer(0)?
     let chosen = options.countries(views.shared.COUNTRIES)
     let slots: Vec<u32> = []
@@ -223,7 +229,7 @@ fn minefields(options: views.shared.Options, on: views.shared.Ground, mut work: 
         let whole = views.shared.figure_at(answer, facts.naval.MINES_TOTAL, row, MINES_UNREAD)
         if !chosen.is_empty() { if chosen_mines(own) is .Some(sum) { whole = sum } else { continue } }
         let area = answer.keys[row].low.to_u32()
-        bars.push(MineBar { area, name: if names.texts[0][row] is .Some(name) { name.clone() } else { facts.naval.unnamed_region(area, "This recording does not hold this region's name") }, whole, parts: [.Some(figure) for figure in own] })
+        bars.push(MineBar { area, name: if names.texts[0][row] is .Some(name) { name.clone() } else { facts.naval.unnamed_region(area, "This recording does not hold this region's name") }, whole, parts: [.Some(figure.clone()) for figure in own] })
     }
     let is_by_name = options.choice(views.shared.ORDER) == BY_NAME
     if is_by_name { bars.sort_by_key { bar => sort_name(bar) } }
@@ -238,16 +244,18 @@ fn minefields(options: views.shared.Options, on: views.shared.Ground, mut work: 
     // The words and the order follow from what is left without the hidden countries.
     let is_unread = false
     for row in mut made.rows {
-        let whole = row.figure ?? value.not_recorded(value.Reason.of(MINES_UNREAD))
+        let whole = row.figure.clone() ?? value.not_recorded(value.Reason.of(MINES_UNREAD))
         if whole.figure() is .None { is_unread = true }
         row.readout = .Some(mines_words(whole))
     }
     if is_by_name { return made }
     if is_unread { made.spec.unranked = .Some(SOME_UNREAD) }
     let pins: Vec<str> = ["$area" for area in picked]
-    made.rows.sort_by { a, b => std.Ord.cmp(pins.find_index({ pin => pin == a.key.text }) ?? pins.len(), pins.find_index({ pin => pin == b.key.text }) ?? pins.len()).then(most_first(a, b)) }
+    made.rows.sort_by { a, b => std.Ord.cmp(pin_place(pins, a.key.text), pin_place(pins, b.key.text)).then(most_first(a, b)) }
     made
 }
+/// The place of a region among those that somebody picked; the others stand behind them.
+priv fn pin_place(pins: [str], key: str) -> u64 { pins.find_index({ pin => pin == key }) ?? pins.len() }
 priv fn sort_name(bar: MineBar) -> (str, str, u32) {
     let name: str = if bar.name.measured() is .Some(text) { text.text().to_owned() } else { "Region ${bar.area}" }
     (game.text.lower(name), name, bar.area)

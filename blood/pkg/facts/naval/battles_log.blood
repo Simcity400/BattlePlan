@@ -116,18 +116,18 @@ pub fn battles_open(found: NavalBattles, log: BattlesLog, span: BattleSpan) -> O
 
 /// The log of a run on its way. `places`: by the place in `NavalBattles.lives`, that of the open battle. `next`: how much of each list is done:
 /// live, fallen, rosters, gone, results and results that are gone. `touched`: the open battles that this hour may have changed.
-priv struct BattleReplay { run: u32, found: view NavalBattles, book: facts.sweep.LogBook, rows: Vec<BattleShown>, changes: Vec<BattleShown>, places: Vec<Option<u32>>, next: [u64; 6], touched: Vec<u32> }
+priv struct BattleReplay { run: u32, book: facts.sweep.LogBook, rows: Vec<BattleShown>, changes: Vec<BattleShown>, places: Vec<Option<u32>>, next: [u64; 6], touched: Vec<u32> }
 priv fn replay_battles(found: NavalBattles, span: BattleSpan, move start: OpenBattles) -> (BattlesLog, OpenBattles) {
     let open = move start
-    let replay = BattleReplay { run: span.run, found, book: facts.sweep.LogBook.new(), rows: [], changes: [], places: [.None for _ in found.lives], next: [0, 0, 0, 0, 0, 0], touched: [] }
+    let replay = BattleReplay { run: span.run, book: facts.sweep.LogBook.new(), rows: [], changes: [], places: [.None for _ in found.lives], next: [0, 0, 0, 0, 0, 0], touched: [] }
     tell_dark(found.dark, found.reasons, span.first, span.last, mut replay.book)
     // In the first hour that can be told every battle of the hour is met, so what the runs before left open goes on now or never.
     let meets = first_lit(found.dark, span.first)
-    if meets <= span.last { replay.meet(mut open, meets) }
+    if meets <= span.last { replay.meet(found, mut open, meets) }
     loop {
-        let hour = replay.next_hour()
+        let hour = replay.next_hour(found)
         if hour > span.last { break }
-        replay.go_through(mut open, hour)
+        replay.go_through(found, mut open, hour)
         replay.publish(mut open, hour)
     }
     if last_lit(found.dark, span) is .Some(hour) { open.lit = .Some(hour) }
@@ -147,8 +147,7 @@ priv fn last_lit(dark: [facts.kit.DarkHours], span: BattleSpan) -> Option<i32> {
     for at in 0..dark.len() { let hours = dark[dark.len() - 1 - at]; if hours.first <= hour && hour <= hours.last { hour = hours.first.saturating_sub(1) } }
     if hour >= span.first { .Some(hour) } else { .None }
 }
-priv fn BattleReplay.next_hour(replay: BattleReplay) -> i32 {
-    let found: view NavalBattles = replay.found
+priv fn BattleReplay.next_hour(replay: BattleReplay, found: NavalBattles) -> i32 {
     let next = std.i32.MAX
     if replay.next[0] < found.live.len() { next = std.num.min(next, found.live[replay.next[0]].hour) }
     if replay.next[1] < found.fallen.len() { next = std.num.min(next, found.fallen[replay.next[1]].hour) }
@@ -159,23 +158,23 @@ priv fn BattleReplay.next_hour(replay: BattleReplay) -> i32 {
     next
 }
 /// The run's first hour that can be told, and whatever lies before it.
-priv fn BattleReplay.meet(mut replay: BattleReplay, mut open: OpenBattles, hour: i32) {
+priv fn BattleReplay.meet(mut replay: BattleReplay, found: NavalBattles, mut open: OpenBattles, hour: i32) {
     let before = std.mem.replace(mut open.active, [])
     let results: Set<u64> = Set.new()
-    for own in replay.found.results { if own.hour <= hour { let _ = results.insert(own.result) } }
+    for own in found.results { if own.hour <= hour { let _ = results.insert(own.result) } }
     // Those that go on under another first hour are found among `before` by their ships.
-    let is_first = !replay.found.first.is_empty() && replay.found.first[0].hour == hour && open.lit == .Some(hour - 1)
-    let resumed: Vec<u32> = if is_first { replay.resume(mut open, before, hour) } else { [] }
+    let is_first = !found.first.is_empty() && found.first[0].hour == hour && open.lit == .Some(hour - 1)
+    let resumed: Vec<u32> = if is_first { resumed_battles(found, mut open, before, hour) } else { [] }
     let left: Vec<u32> = []
     for at in 0..before.len() {
         let place = before[at].place
-        if resumed.contains(place) || replay.found.live.any({ own => own.hour <= hour && replay.found.lives[own.battle.to_u64()].combat == before[at].combat && replay.found.lives[own.battle.to_u64()].first_hour == before[at].first_hour }) { continue }
+        if resumed.contains(place) || found.live.any({ own => own.hour <= hour && found.lives[own.battle.to_u64()].combat == before[at].combat && found.lives[own.battle.to_u64()].first_hour == before[at].first_hour }) { continue }
         left.push(at.to_u32())
     }
-    replay.go_through(mut open, hour)
+    replay.go_through(found, mut open, hour)
     for at in left {
         let own: view ActiveBattle = before[at.to_u64()]
-        open.end(own.place, is_first && replay.is_unharmed_over_load(own))
+        open.end(own.place, is_first && is_unharmed_over_load(found.first[0], own))
         replay.touch(own.place)
     }
     let gone: Vec<u64> = []
@@ -185,8 +184,7 @@ priv fn BattleReplay.meet(mut replay: BattleReplay, mut open: OpenBattles, hour:
 }
 /// After a load the recorder meets every battle anew, in the run's first hour. It is the one of the hour before when its combat has the same
 /// number, lies in the same province and has the same ships, none of which sank a convoy since. Returns the open battles that go on so.
-priv fn BattleReplay.resume(replay: BattleReplay, mut open: OpenBattles, before: [ActiveBattle], hour: i32) -> Vec<u32> {
-    let found: view NavalBattles = replay.found
+priv fn resumed_battles(found: NavalBattles, mut open: OpenBattles, before: [ActiveBattle], hour: i32) -> Vec<u32> {
     let resumed: Vec<u32> = []
     for sight in found.live {
         if sight.hour > hour { break }
@@ -206,21 +204,26 @@ priv fn BattleReplay.resume(replay: BattleReplay, mut open: OpenBattles, before:
     resumed
 }
 /// Whether a battle of the run before is gone in this run's first hour without a result, and every ship is afloat that sank nothing since.
-priv fn BattleReplay.is_unharmed_over_load(replay: BattleReplay, own: ActiveBattle) -> bool {
-    let first: view FirstHour = replay.found.first[0]
+priv fn is_unharmed_over_load(first: FirstHour, own: ActiveBattle) -> bool {
     if !own.convoy_only || own.ships.is_empty() { return false }
-    let (.Some(combats), .Some(sources)) = (first.combats, first.sources) else { return false }
-    !combats.contains(own.combat) && !sources.contains(own.combat) && own.ships.all({ ship => first.ships.contains(ship) })
+    if !is_without(first.combats, own.combat) || !is_without(first.sources, own.combat) { return false }
+    own.ships.all({ ship => first.ships.contains(ship) })
+}
+/// Whether it is known that a combat is not among these.
+priv fn is_without(combats: Option<Vec<u64>>, combat: u64) -> bool {
+    match combats {
+        .Some(all) => !all.contains(combat)
+        .None => false
+    }
 }
 priv fn BattleReplay.touch(mut replay: BattleReplay, place: u32) { if !replay.touched.contains(place) { replay.touched.push(place) } }
 
 /// Takes in everything up to an hour.
-priv fn BattleReplay.go_through(mut replay: BattleReplay, mut open: OpenBattles, through: i32) {
-    let found: view NavalBattles = replay.found
+priv fn BattleReplay.go_through(mut replay: BattleReplay, found: NavalBattles, mut open: OpenBattles, through: i32) {
     while replay.next[0] < found.live.len() && found.live[replay.next[0]].hour <= through {
         let sight = found.live[replay.next[0]]
         replay.next[0] += 1
-        replay.see(mut open, sight)
+        replay.see(found, mut open, sight)
     }
     while replay.next[1] < found.fallen.len() && found.fallen[replay.next[1]].hour <= through {
         let own = found.fallen[replay.next[1]]
@@ -249,7 +252,7 @@ priv fn BattleReplay.go_through(mut replay: BattleReplay, mut open: OpenBattles,
     while replay.next[4] < found.results.len() && found.results[replay.next[4]].hour <= through {
         let sight = found.results[replay.next[4]]
         replay.next[4] += 1
-        replay.take_result(mut open, sight)
+        replay.take_result(found, mut open, sight)
     }
 }
 priv fn blank_battle(date: i32) -> BattleShown {
@@ -263,8 +266,8 @@ priv fn OpenBattles.add(mut open: OpenBattles, now: BattleShown, result: Option<
     open.battles.len().to_u32() - 1
 }
 /// A battle that goes on, as an hour shows it.
-priv fn BattleReplay.see(mut replay: BattleReplay, mut open: OpenBattles, sight: LiveSight) {
-    let live = replay.found.lives[sight.battle.to_u64()]
+priv fn BattleReplay.see(mut replay: BattleReplay, found: NavalBattles, mut open: OpenBattles, sight: LiveSight) {
+    let live = found.lives[sight.battle.to_u64()]
     let known = open.lives.get_cloned((live.combat, live.first_hour))
     let place: u32 = if known is .Some(own) { own } else { open.add(BattleShown { combat: live.combat, first_hour: live.first_hour, ..blank_battle(live.first_hour) }, .None) }
     if known is .None { open.lives.insert((live.combat, live.first_hour), place) }
@@ -279,16 +282,16 @@ priv fn BattleReplay.see(mut replay: BattleReplay, mut open: OpenBattles, sight:
     open.battles[at].now.sunk = sight.sunk
     open.battles[at].now.convoys_sunk = sight.convoys_sunk
     open.battles[at].now.status = GOES_ON
-    for side in 0..2u64 { replay.place_side(mut open, at, side, sight.sides[side]) }
+    for side in 0..2u64 { open.place_side(found, at, side, sight.sides[side]) }
     open.count_ic(at)
 }
 /// Takes the countries of a side. One that names none leaves those that were known.
-priv fn BattleReplay.place_side(replay: BattleReplay, mut open: OpenBattles, at: u64, side: u64, place: u32) {
-    let own: view FoundCountries = replay.found.sides[place.to_u64()]
+priv fn OpenBattles.place_side(mut open: OpenBattles, found: NavalBattles, at: u64, side: u64, place: u32) {
+    let own: view FoundCountries = found.sides[place.to_u64()]
     if own.slots.is_empty() && !open.battles[at].slots[side].is_empty() { return }
     let why: Option<u32> = .None
     if own.why is .Some(reason) {
-        let text = std.text.from_utf8_lossy(replay.found.reasons[reason.to_u64()])
+        let text = std.text.from_utf8_lossy(found.reasons[reason.to_u64()])
         let held = open.reasons.find_index({ known => known == text }) ?? open.reasons.len()
         if held == open.reasons.len() { open.reasons.push(text) }
         why = .Some(held.to_u32())
@@ -317,7 +320,7 @@ priv fn OpenBattles.end(mut open: OpenBattles, place: u32, unharmed: bool) {
     let is_sure = unharmed && open.battles[at].now.sunk == nothing && open.battles[at].now.convoys_sunk == nothing && open.battles[at].lost.is_empty()
     open.battles[at].now.status = if is_sure { NO_LOSS } else { ENDED }
 }
-priv fn BattleReplay.take_result(mut replay: BattleReplay, mut open: OpenBattles, sight: ResultSight) {
+priv fn BattleReplay.take_result(mut replay: BattleReplay, found: NavalBattles, mut open: OpenBattles, sight: ResultSight) {
     let known = open.results.get_cloned(sight.result)
     let linked: Option<u32> = if known is .None && sight.combat != 0 { open.lives.get_cloned((sight.combat, sight.first_hour)) } else { known }
     let place: u32 = if linked is .Some(own) { own } else {
@@ -338,7 +341,7 @@ priv fn BattleReplay.take_result(mut replay: BattleReplay, mut open: OpenBattles
         open.battles[at].now.convoys_sunk = sight.convoys_sunk
         open.count_ic(at)
     }
-    for side in 0..2u64 { replay.place_side(mut open, at, side, sight.sides[side]) }
+    for side in 0..2u64 { open.place_side(found, at, side, sight.sides[side]) }
 }
 /// Writes down everything that the hour changed.
 priv fn BattleReplay.publish(mut replay: BattleReplay, mut open: OpenBattles, hour: i32) {

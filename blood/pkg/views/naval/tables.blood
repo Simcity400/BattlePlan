@@ -52,7 +52,8 @@ fn refits_table(options: views.shared.Options, on: views.shared.Ground, mut work
     let rows: Vec<(u32, Option<u32>)> = {
         let answer = work.answer(0)?
         let _ = docked_slot(options, answer)?
-        docked_tree([row.to_u32() for row in 0..answer.keys.len()], { row => facts.naval.yard_parent(answer, row.to_u64()) })
+        let listed: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len()]
+        docked_tree(listed, { row => facts.naval.yard_parent(answer, row.to_u64()) })
     }
     let wanted: Vec<u32> = [own.0 for own in rows]
     let names = views.shared.Work.names(on, mut work, 0, wanted)?
@@ -115,7 +116,8 @@ fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         let _ = docked_slot(options, answer)?
         // The country's own row comes first and is not a port.
         let own: Option<u64> = answer.keys.find_index({ key => key.high >> 32 == 0 })
-        let all = docked_tree([row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].high >> 32 != 0], { row => facts.naval.repairs_parent(answer, row.to_u64()) })
+        let listed: Vec<u32> = [row.to_u32() for row in 0..answer.keys.len() if answer.keys[row].high >> 32 != 0]
+        let all = docked_tree(listed, { row => facts.naval.repairs_parent(answer, row.to_u64()) })
         ([held for held in all if held.1 is .Some(_) || all.any({ other => other.1 == .Some(held.0) }) || !is_idle_port(answer, held.0.to_u64())], own)
     }
     let wanted: Vec<u32> = [own.0 for own in rows]
@@ -154,9 +156,9 @@ fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut wor
         let policy = views.shared.text_at(names, 7, place, NOT_AT_THE_HOUR)
         let line = widget.table.Line.new(keys[place])
         line.put(name, views.shared.who_cell(names, place, 2, .None, .Some(0)))
-        line.amount(waiting, if is_ship { on_port } else { views.shared.figure_at(answer, facts.naval.REPAIRS_WAITING, row, NOT_AT_THE_HOUR) })
+        line.amount(waiting, if is_ship { on_port.clone() } else { views.shared.figure_at(answer, facts.naval.REPAIRS_WAITING, row, NOT_AT_THE_HOUR) })
         line.amount(order, views.shared.figure_at(answer, facts.naval.REPAIRS_PRIORITY, row, NOT_AT_THE_HOUR))
-        line.put(priority, widget.table.Words { text: if is_ship { value.not_applicable(value.Reason.of(ON_PORT)) } else { policy } })
+        line.put(priority, widget.table.Words { text: if is_ship { value.not_applicable(value.Reason.of(ON_PORT)) } else { policy.clone() } })
         line.amount(dockyards, views.shared.figure_at(answer, facts.naval.REPAIRS_DOCKYARDS, row, NOT_AT_THE_HOUR))
         line.put(strength, views.shared.track_cell(views.shared.figure_at(answer, facts.naval.REPAIRS_STRENGTH, row, NOT_AT_THE_HOUR)))
         if rows[place].1 is .Some(top) {
@@ -231,16 +233,10 @@ fn sinkings_table(options: views.shared.Options, on: views.shared.Ground, mut wo
 /// The same words with a large first letter.
 fn capitalised(text: value.Value<value.Text>) -> value.Value<value.Text> {
     match text {
-        .Known(own) => known_words(with_capital(own.text()))
-        .Part { value: own, reason, bound } => if (try value.Text.of(with_capital(own.text()))) is .Ok(held) { .Part { value: held, reason: reason.clone(), bound } } else { text.clone() }
+        .Known(own) => known_words(facts.naval.capitalised(own.text()))
+        .Part { value: own, reason, bound } => if (try value.Text.of(facts.naval.capitalised(own.text()))) is .Ok(held) { .Part { value: held, reason: reason.clone(), bound } } else { text.clone() }
         _ => text.clone()
     }
-}
-priv fn with_capital(text: str) -> str {
-    if text.is_empty() { return "" }
-    let first = std.text.decode_char(text, 0)
-    let head: view str = text[..first.len]
-    "${game.text.upper(head)}${text[first.len..]}"
 }
 
 const BY_IC: str = "total_ic"
@@ -251,7 +247,15 @@ priv const BATTLE_SORTS: [views.shared.LogSort; 2] = [
 /// The battles that the search finds, those of the chosen country if one is chosen, by what both sides lost together or by date.
 fn battles_ask(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
     let ask = views.shared.log_ask(options, on, BATTLE_SORTS, .Some(views.shared.LogCountries { column: facts.naval.BATTLES_COUNTRY, option: views.shared.COUNTRY.clone() }))
-    if ask.sift.order is .Some(order) { if order.column == facts.naval.BATTLES_ATTACKER_IC_COLUMN { ask.sift.order = .Some(facts.kit.LogOrder { plus: .Some(facts.naval.BATTLES_DEFENDER_IC_COLUMN), ..order }) } }
+    let chosen = std.mem.replace(mut ask.sift.order, .None)
+    match move chosen {
+        .Some(order) => {
+            let by = move order
+            if by.column == facts.naval.BATTLES_ATTACKER_IC_COLUMN { by.plus = .Some(facts.naval.BATTLES_DEFENDER_IC_COLUMN) }
+            ask.sift.order = .Some(by)
+        }
+        .None => {}
+    }
     ask
 }
 priv const ATTACKER: str = "Atk"

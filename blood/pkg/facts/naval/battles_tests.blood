@@ -96,27 +96,32 @@ test "hours in which the battles were not whole are dark, and a battle is still 
     assert log.rows.len() == 1 && log.log.dark.len() == 1
     // What could be watched has the hole in it.
     let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
-    let _ = found.links.put(0, 0, [at.to_u32() for at in 0..found.links.changes.len()], mut answer)
+    let changes: Vec<u32> = [at.to_u32() for at in 0..found.links.changes.len()]
+    let _ = found.links.put(0, 0, changes, mut answer)
     assert word_at(answer, 2) == "10:10" && answer.figures[LINKS_OPEN_LIVE].units == [13]
 }
 const LINKS_DECIMALS: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 
 test "the row of a link has the hours, the leader, the result and where it came from" {
-    let links = whole_battle().links
+    let found = whole_battle()
+    let links: view BattleLinks = found.links
     assert links.rows.len() == 1 && BattleLinks.is_sound(links, 9, 20) && links.log.chosen.any({ chosen => chosen.column == LINKS_RESULT.to_u32() && chosen.value == 300 && chosen.since == 14 })
     let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
     let _ = links.put(0, 0, [], mut answer)
-    let _ = links.put(0, 0, [at.to_u32() for at in 0..links.changes.len()], mut answer)
+    let changes: Vec<u32> = [at.to_u32() for at in 0..links.changes.len()]
+    let _ = links.put(0, 0, changes, mut answer)
     assert [word_at(answer, at) for at in 0..5u64] == ["combat:88:10", "GER", "", "", ""] && answer.figures[LINKS_OPEN_LIVE].units[0] == 10 && answer.figures[LINKS_LEAD_SLOT].units == [1, 1]
     assert [word_at(answer, at) for at in 5..10u64] == ["combat:88:10", "GER", "10:13", "300:14:14", "88:10:14"]
     assert answer.figures[LINKS_END].units[1] == 14 && answer.figures[LINKS_DELETION].units[1] == 14 && answer.is_nothing(LINKS_OPEN_LIVE, 1) && answer.is_nothing(LINKS_END, 0)
 }
 
 test "the details tell the course, the countries and the ship that was named" {
-    let details = whole_battle().details
+    let found = whole_battle()
+    let details: view BattleDetails = found.details
     assert details.rows.len() == 1 && BattleDetails.is_sound(details, 9, 20)
     let answer = facts.kit.Answer.new(made_at(20), DETAILS_DECIMALS)
-    let count = details.put(0, 0, [at.to_u32() for at in 0..details.changes.len()], mut answer)
+    let changes: Vec<u32> = [at.to_u32() for at in 0..details.changes.len()]
+    let count = details.put(0, 0, changes, mut answer)
     assert count.to_u64() == answer.keys.len() && answer.ids.len() == answer.keys.len() * DETAIL_IDS
     let kinds: Vec<DetailRow> = [detail_row(answer, at) for at in 0..answer.keys.len()]
     assert kinds[0] == .Battle && kinds[1] == .Course && kinds[2] == .Countries && kinds[3] == .Fleets && kinds[4] == .Course && kinds[5] == .Ship && kinds[kinds.len() - 1] == .Course

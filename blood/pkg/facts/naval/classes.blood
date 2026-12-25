@@ -60,13 +60,11 @@ priv fn ClassesEntry.classes_of(entry: ClassesEntry, book: LossBook, sinkings: N
 @derive(Eq)
 priv struct SunkClass { key: str, order: Option<u32>, spelling: Option<str> }
 priv fn SunkClass.of(tokens: facts.kit.TableAt, token: u32) -> SunkClass needs { facts.kit.Content } {
-    let spelling: Option<str> = .None
     if token != 0 && tokens.find(0, token.to_u64()) is .Some(row) {
         let read = try std.text.from_utf8_slice(tokens.bytes(facts.shared.LITERAL, row) ?? [])
-        if read is .Ok(text) && !text.is_empty() && !text.starts_with(":") { spelling = .Some(text.to_owned()) }
+        if read is .Ok(word) && !word.is_empty() && !word.starts_with(":") { return SunkClass { key: "ship:${std.text.ascii_lower_str(word)}", order: naval_order(word), spelling: .Some(word.clone()) } }
     }
-    let .Some(word) = spelling else { return SunkClass { key: "ship::token/$token", order: .None, spelling } }
-    SunkClass { key: "ship:${std.text.ascii_lower_str(word)}", order: naval_order(word), spelling }
+    SunkClass { key: "ship::token/$token", order: .None, spelling: .None }
 }
 /// The place of a class among those of ships in the game's files.
 priv fn naval_order(spelling: str) -> Option<u32> needs { facts.kit.Content } {
@@ -98,7 +96,8 @@ pub fn classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     let slots = standing(desk)
     let mix = Mix { counts: [], places: Map.new(), classes: [], refused: refused.clone() }
     if refused is .None {
-        match move entry.classes_of(book, sinkings, side) {
+        let told = entry.classes_of(book, sinkings, side)
+        match move told {
             .Ok(held) => mix.counts = move held
             .Err(why) => mix.refused = .Some(move why)
         }
@@ -182,7 +181,7 @@ priv fn Mix.put(mut mix: Mix, holder: u64, ships: Count, tokens: facts.kit.Table
         .Missing(reason) => { mix.put_missing(reason, mut answer); return .None }
         .Known { units, why } => (units, why.clone())
     }
-    if mix.refused is .Some(reason) { mix.put_missing(reason, mut answer); return .Some(reason) }
+    if mix.refused is .Some(reason) { mix.put_missing(reason, mut answer); return .Some(reason.clone()) }
     let by_class: Vec<i64> = [0 for _ in mix.classes]
     let (sum, is_whole): (i64, bool) = (0, true)
     for at in mix.first_of(holder)..mix.counts.len() {

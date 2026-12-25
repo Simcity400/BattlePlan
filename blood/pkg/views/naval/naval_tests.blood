@@ -29,11 +29,11 @@ test "the ships of both sides, or of one with the reason for the other" {
     assert words_in(ships_words(unread_figure("gone"), known_figure(4, 0))) == "4 Enemy|gone" && words_in(ships_words(unread_figure("first"), unread_figure("second"))) == "|first"
 }
 test "regions that were picked stand first, in the order of the choice, and the others up to a number" {
-    let sea: u32 -> SeaBar = { area => quiet_sea(area, known_words("Region $area"), known_words("-")) }
-    let bars: Vec<SeaBar> = [sea(4), sea(7), sea(9), sea(2)]
-    assert [bar.area for bar in picked_first(bars, [9, 30], .Some(2), { bar => bar.area }, sea)] == [9u32, 30, 4, 7]
-    assert [bar.area for bar in picked_first(bars, [], .None, { bar => bar.area }, sea)] == [4u32, 7, 9, 2]
+    let bars: Vec<SeaBar> = [plain_sea(4), plain_sea(7), plain_sea(9), plain_sea(2)]
+    assert [bar.area for bar in picked_first(bars, [9, 30], .Some(2), { bar => bar.area }, { area => plain_sea(area) })] == [9u32, 30, 4, 7]
+    assert [bar.area for bar in picked_first(bars, [], .None, { bar => bar.area }, { area => plain_sea(area) })] == [4u32, 7, 9, 2]
 }
+priv fn plain_sea(area: u32) -> SeaBar { quiet_sea(area, known_words("Region $area"), known_words("-")) }
 test "chosen countries' mines are added up, unless one of them is not known" {
     assert chosen_mines([known_figure(5, 1), known_figure(0, 0)]) is .Some(sum) && sum == known_figure(5, 1) && chosen_mines([known_figure(0, 0)]) is .None
     assert chosen_mines([known_figure(5, 1), unread_figure("gone")]) is .Some(lack) && lack.reason() is .Some(why) && why.text() == "gone"

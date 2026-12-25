@@ -218,7 +218,10 @@ priv fn Known.deliver(mut known: Known, output: RefitOutput) {
 }
 /// The hours around an hour in which nothing new was found.
 priv fn RefitLines.held(found: RefitLines, hour: i32) -> record.hour.Held {
-    let held = hours_between([own.hour for own in found.states], hour).and(hours_between([own.hour for own in found.outputs], hour)).and(hours_between([own.hour for own in found.sources], hour))
+    let ended: Vec<i32> = [own.hour for own in found.states]
+    let delivered: Vec<i32> = [own.hour for own in found.outputs]
+    let came: Vec<i32> = [own.hour for own in found.sources]
+    let held = hours_between(ended, hour).and(hours_between(delivered, hour)).and(hours_between(came, hour))
     if found.first_read is .Some(first) { held.and(hours_between([first], hour)) } else { held }
 }
 
@@ -259,7 +262,7 @@ pub fn refit_history(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
         if desk.standing_slot(tables, line.country) is .Some(slot) { line.put(tables, slot, start, entry.uncounted, mut answer) } else { answer.population.unplaced += 1 }
     }
     let why: Vec<str> = []
-    if answer.population.unplaced > 0 { why.push(HISTORY_UNPLACED) }
+    if answer.population.unplaced > 0 { why.push(HISTORY_UNPLACED.clone()) }
     if !lines_are_whole(tables) { why.push("Which refit lines run is shown as last read") }
     if !tables.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete() { why.push("Refit IC is shown as last read") }
     if !tables.at(facts.kit.NAVAL_REFIT_SHIPS).complete() || !tables.at(facts.kit.SHIP_MODELS).complete() { why.push("The designs refitted from are shown as last read") }
@@ -317,10 +320,10 @@ priv fn type_of(tables: facts.kit.Tables, design: u64) -> RefitType {
     let (definitions, words): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.VARIANT_DEFINITIONS), tables.at(facts.kit.LEXICAL_TOKENS))
     let word = if definitions.find(0, design) is .Some(row) { number_u32(definitions, ARCHETYPE, row) ?? 0 } else { 0 }
     if word == 0 { return RefitType { word, spelled: .Err(TYPE_MISSING) } }
-    let bytes = if words.find(0, word.to_u64()) is .Some(row) { words.bytes(facts.shared.LITERAL, row) ?? [] } else { [] }
+    let bytes: [u8] = if words.find(0, word.to_u64()) is .Some(row) { words.bytes(facts.shared.LITERAL, row) ?? [] } else { [] }
     if bytes.is_empty() { return RefitType { word, spelled: .Err(if words.complete() { TYPE_UNNAMED } else { words.refusal().why }) } }
     let read = try std.text.from_utf8_slice(bytes)
-    RefitType { word, spelled: if read is .Ok(text) { .Ok(text.to_owned()) } else { .Err(TYPE_UNREAD) } }
+    RefitType { word, spelled: if read is .Ok(text) { .Ok(text.clone()) } else { .Err(TYPE_UNREAD) } }
 }
 priv fn RefitLine.push_ids(line: RefitLine, slot: u32, from: facts.kit.NameId, kind: RefitType, is_source: bool, mut answer: facts.kit.Answer) {
     for id in [slot.to_u64(), line.line, line.target] { answer.ids.push(.Number(id)) }

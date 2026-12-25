@@ -78,7 +78,7 @@ fn SideNow.nothing() -> SideNow { SideNow { slots: [], why: .None } }
 fn SideNow.take(mut side: SideNow, told: Result<u32, str>) {
     match told {
         .Ok(slot) => if !side.slots.contains(slot) { side.slots.push(slot) }
-        .Err(why) => if side.why is .None { side.why = .Some(why) }
+        .Err(why) => if side.why is .None { side.why = .Some(why.clone()) }
     }
 }
 fn SideNow.found(side: SideNow, mut texts: Vec<Vec<u8>>) -> FoundCountries {

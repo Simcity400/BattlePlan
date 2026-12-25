@@ -428,6 +428,7 @@ fn naval_log_rows(dataset: facts.naval.NavalDataset, found: Found) -> Option<vie
 /// As `Dataset.put_log_row`.
 fn put_naval_row(dataset: facts.naval.NavalDataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     let own: view Found = found[places[row.run]]
+    let changes: Vec<u32> = [change.at for change in row.changes]
     match dataset {
         .BattlesLog => {
             let .Some(log) = lent(own.battles_log) else { return 0 }
@@ -436,12 +437,13 @@ fn put_naval_row(dataset: facts.naval.NavalDataset, found: [Found], places: [u64
             now.put(own.run, mut answer)
         }
         .SinkingsLog => {
-            let (.Some(log), .Some(sinkings)) = (lent(own.sinkings_log), naval_sinkings_in(own)) else { return 0 }
+            let .Some(log) = lent(own.sinkings_log) else { return 0 }
+            let .Some(sinkings) = naval_sinkings_in(own) else { return 0 }
             log.put(sinkings, own.run, row.row, mut answer)
         }
         // The other two tell each run alone, so all of a row's changes are its own run's.
-        .BattleDetails => if naval_battles_in(own) is .Some(battles) { battles.details.put(own.run, row.row, [change.at for change in row.changes], mut answer) } else { 0 }
-        .BattleLinks => if naval_battles_in(own) is .Some(battles) { battles.links.put(own.run, row.row, [change.at for change in row.changes], mut answer) } else { 0 }
+        .BattleDetails => if naval_battles_in(own) is .Some(battles) { battles.details.put(own.run, row.row, changes, mut answer) } else { 0 }
+        .BattleLinks => if naval_battles_in(own) is .Some(battles) { battles.links.put(own.run, row.row, changes, mut answer) } else { 0 }
         _ => 0
     }
 }

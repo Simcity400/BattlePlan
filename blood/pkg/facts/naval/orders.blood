@@ -108,7 +108,7 @@ priv fn graded(key: str, grade: i64) -> value.Value<value.Text> needs { facts.ki
     let from = shared_words(lines)
     let end = line.len()
     while end > from && line.byte(end - 1) == 0x2e { end -= 1 }
-    known_or(line[from..end].to_owned(), NAME_IS_NO_TEXT)
+    known_or(line[from..end], NAME_IS_NO_TEXT)
 }
 priv fn first_line(told: value.Value<value.Text>) -> Option<str> {
     let .Some(text) = text_in(told) else { return .None }
@@ -142,7 +142,7 @@ pub fn navy_orders(tables: facts.kit.Tables, desk: facts.shared.Desk, slot: u32)
     if !links.complete() { fail links.refusal() }
     let (budgets, fleets, forces): (view facts.kit.TableAt, view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REPAIR_COUNTRIES), tables.at(facts.kit.FLEETS), tables.at(facts.kit.TASK_FORCES))
     let (bases, repairs): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_BASES), tables.at(facts.kit.NAVAL_REPAIR_BASES))
-    let owner = OwnerOf { tables, desk, slot, known: Map.new() }
+    let owner = OwnerOf { slot, known: Map.new() }
     let budget = repair_budgets(tables, desk).get_cloned(slot)
     let no_budget = absent_from(budgets, NO_BUDGET)
     let orders = NavyOrders {
@@ -151,7 +151,7 @@ pub fn navy_orders(tables: facts.kit.Tables, desk: facts.shared.Desk, slot: u32)
     }
     if fleets.complete() {
         for row in fleets.rows() {
-            if !owner.is_own(fleets.number(FLEET_OWNER, row)) { continue }
+            if !owner.is_own(tables, desk, fleets.number(FLEET_OWNER, row)) { continue }
             let home: value.Value<value.Text> = if number_u32(fleets, FLEET_HOME, row) is .Some(province) { port_name(tables, desk, province) } else { not_known(NO_NAME) }
             orders.fleets.push(NavyFleet { id: fleets.key(row).low, name: stored_as_is(fleets, FLEET_NAME, row), home })
         }
@@ -159,25 +159,25 @@ pub fn navy_orders(tables: facts.kit.Tables, desk: facts.shared.Desk, slot: u32)
     if forces.complete() {
         let ships = ships_of_forces(tables.at(facts.kit.SHIPS))
         let parts = parts_of_forces(tables.at(facts.kit.NAVAL_TASK_FORCE_COMPOSITION))
-        for row in forces.rows() { if owner.is_own(forces.number(FORCE_OWNER, row)) { orders.forces.push(navy_force(tables, desk, row, ships, parts)) } }
+        for row in forces.rows() { if owner.is_own(tables, desk, forces.number(FORCE_OWNER, row)) { orders.forces.push(navy_force(tables, desk, row, ships, parts)) } }
     }
     if bases.complete() && repairs.complete() {
         for row in bases.rows() {
             let province = bases.key(row).low.to_u32()
             let .Some(repair) = read_row(repairs, province.to_u64()) else { continue }
-            if owner.is_own(bases.number(BASE_OWNER, row)) { orders.ports.push(NavyPort { name: port_name(tables, desk, province), dockyards: whole_or(repairs.number(BASE_DOCKYARDS, repair), NO_NAME), queue: queue_at(tables, desk, province) }) }
+            if owner.is_own(tables, desk, bases.number(BASE_OWNER, row)) { orders.ports.push(NavyPort { name: port_name(tables, desk, province), dockyards: whole_or(repairs.number(BASE_DOCKYARDS, repair), NO_NAME), queue: queue_at(tables, desk, province) }) }
         }
     }
     if budget is .None && orders.fleets.is_empty() && orders.forces.is_empty() && orders.ports.is_empty() { .None } else { .Some(orders) }
 }
 /// Whether a country's number stands for the asked slot. Many rows name the same few countries.
-priv struct OwnerOf { tables: view facts.kit.Tables, desk: view facts.shared.Desk, slot: u32, known: Map<u32, bool> }
-priv fn OwnerOf.is_own(mut owner: OwnerOf, country: Option<i64>) -> bool {
+priv struct OwnerOf { slot: u32, known: Map<u32, bool> }
+priv fn OwnerOf.is_own(mut owner: OwnerOf, tables: facts.kit.Tables, desk: facts.shared.Desk, country: Option<i64>) -> bool {
     let .Some(raw) = country else { return false }
     if raw <= 0 || raw > std.u32.MAX.to_i64() { return false }
     let number = raw.to_u32()
     if owner.known.get_cloned(number) is .Some(told) { return told }
-    let is_own = owner.desk.standing_slot(owner.tables, number) == .Some(owner.slot)
+    let is_own = desk.standing_slot(tables, number) == .Some(owner.slot)
     owner.known.insert(number, is_own)
     is_own
 }

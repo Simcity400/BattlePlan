@@ -58,11 +58,15 @@ fn DockedNames.at(tables: facts.kit.Tables, desk: facts.shared.Desk, ship: u64) 
     let variant: Option<u64> = if read_row(models, ship) is .Some(model) { handle_in(models, SHIP_VARIANT, model) } else { .None }
     let own = own_name(ships, row)
     let force = handle_in(ships, SHIP_FORCE, row)
-    let (name, design, art): (value.Value<value.Text>, value.Value<value.Text>, Option<value.Art>) = if variant is .Some(number) {
-        let made = desk.designs().design(tables, desk.holding(), number)
-        (own ?? design_as_name(made.name), made.name.clone(), .Some(made.art.clone()))
-    } else { (own ?? not_known(NAME_NOT_RECORDED), not_known(NO_SHIP_DESIGN), .None) }
     let source = known_or(if own is .Some(_) { "As the game held it" } else { "Its design's name" }, "")
+    let (stands_in, design, art): (value.Value<value.Text>, value.Value<value.Text>, Option<value.Art>) = if variant is .Some(number) {
+        let made = desk.designs().design(tables, desk.holding(), number)
+        (design_as_name(made.name), made.name.clone(), .Some(made.art.clone()))
+    } else { (not_known(NAME_NOT_RECORDED), not_known(NO_SHIP_DESIGN), .None) }
+    let name: value.Value<value.Text> = match move own {
+        .Some(held) => move held
+        .None => stands_in
+    }
     DockedNames { name, source, design, class: class_of_ship(tables, ships.number(SHIP_CLASS, row)), force: force_name(tables, force), policy: force_policy(tables, force), art }
 }
 /// The name that the recording has for a ship.
@@ -191,13 +195,13 @@ pub fn refits(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file
         answer.push(REFITS_MAXIMUM, own.maximum)
     }
     let why: Vec<str> = []
-    if answer.population.unplaced > 0 { why.push(REFITS_UNPLACED) }
+    if answer.population.unplaced > 0 { why.push(REFITS_UNPLACED.clone()) }
     if on_line.refused is .Some(_) { why.push("The ships on each refit line are not listed") }
     answer.population.refused = joined_reason(why)
     answer
 }
 /// Several things that a table does not list, as one reason.
-fn joined_reason(why: [str]) -> Option<value.Reason> { if why.is_empty() { .None } else { .Some(value.Reason.of(std.text.join(why, "; "))) } }
+fn joined_reason(why: Vec<str>) -> Option<value.Reason> { if why.is_empty() { .None } else { .Some(value.Reason.of(std.text.join(why, "; "))) } }
 /// The ships that are refitted, by line and ship, or why nobody knows them.
 priv struct OnLines { lines: Vec<(u64, u64)>, refused: Option<str> }
 priv fn ships_on_lines(table: facts.kit.TableAt) -> OnLines {
@@ -328,7 +332,8 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
         answer.keys.push(facts.kit.RowKey { high: (REPAIR_PORT << 32) | port.slot.to_u64(), low: port.province.to_u64() << 32 })
         let why = if orders.complete() { NO_ORDER } else { orders.refusal().why }
         let (priority, dockyards): (Option<i64>, Option<i64>) = if port.order is .Some(row) { (orders.number(BASE_PRIORITY, row), orders.number(BASE_DOCKYARDS, row)) } else { (.None, .None) }
-        let (no_priority, no_dockyards) = if port.order is .Some(_) { (NO_PRIORITY, "Dockyards repairing not recorded") } else { (why, why) }
+        let no_priority: str = if port.order is .Some(_) { NO_PRIORITY.clone() } else { why.clone() }
+        let no_dockyards: str = if port.order is .Some(_) { "Dockyards repairing not recorded" } else { why.clone() }
         for id in [port.slot.to_u64(), REPAIR_PORT, port.province.to_u64(), 0] { answer.ids.push(.Number(id)) }
         let policy: facts.kit.NameId = if priority is .Some(number) { .Number(number.to_u64()) } else { .Said(answer.say(.NotRecorded, value.Reason.of(no_priority))) }
         answer.ids.push(policy)
@@ -342,7 +347,7 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     }
     for port in ports { for (place, ship) in port.ships { put_waiting(tables, port, place, ship, mut answer) } }
     let why: Vec<str> = []
-    if answer.population.unplaced > 0 { why.push(REPAIRS_UNPLACED) }
+    if answer.population.unplaced > 0 { why.push(REPAIRS_UNPLACED.clone()) }
     if !orders.complete() { why.push("Only ports with ships waiting are listed") }
     if !queue.complete() { why.push("The ships waiting are not listed") }
     answer.population.refused = joined_reason(why)

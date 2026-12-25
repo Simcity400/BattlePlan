@@ -376,7 +376,7 @@ priv fn Detail.holds(own: Detail, combat: u64, hour: i32) -> bool {
 priv fn DetailWatch.name_ships(mut watch: DetailWatch, past: facts.sweep.Past, hour: i32, is_all: bool, mut details: BattleDetails, mut touched: Vec<u32>) {
     let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_SHIPS)
     if !table.complete() { return }
-    if is_all || stirred(past, facts.kit.SUNK_SHIPS) { let _ = watch.list.take(sunk_cell(table)) }
+    if is_all || stirred(past, facts.kit.SUNK_SHIPS) { let _ = watch.list.take(sunk_cell(table) ?? NOTHING_SUNK) }
     let later: Vec<u32> = []
     for place in watch.unread {
         if watch.battles[place.to_u64()].now.start > hour { later.push(place); continue }
@@ -628,9 +628,12 @@ priv fn listed_cause(answer: facts.kit.Answer, at: u64) -> value.Value<value.Tex
     let class: Option<str> = if number_at(answer, at + 6) != 0 { listed_class(word_at(answer, at + 7), word_at(answer, at + 8)) } else { .None }
     if sunk_by(by, class, number_at(answer, at + 9) != 0) is .Some(told) { known_or(told, CAUSE_MISSING) } else { not_known(CAUSE_MISSING) }
 }
-priv fn capitalised(text: str) -> str {
-    if text.is_empty() { return "" }
+/// A text with a large first letter.
+pub fn capitalised(text: str) -> str {
+    let out: str = ""
+    if text.is_empty() { return out }
     let first = std.text.decode_char(text, 0)
-    let head: view str = text[..first.len]
-    "${game.text.upper(head)}${text[first.len..]}"
+    out.push(game.text.upper(text[..first.len]))
+    out.push(text[first.len..])
+    out
 }

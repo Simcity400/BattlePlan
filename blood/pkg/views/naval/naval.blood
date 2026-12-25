@@ -65,7 +65,8 @@ pub fn NavalView.sheet(view: NavalView) -> views.shared.Sheet {
             let offers = loss_options()
             offers.push(views.shared.window_option(views.shared.WHOLE_TIME))
             offers.push(views.shared.end_labels_option())
-            for own in views.shared.plain_axis_options() { offers.push(own.clone()) }
+            let ends = views.shared.plain_axis_options()
+            for own in move ends { offers.push(own) }
             offers.push(views.shared.log_scale_option())
             sheet_of("naval-losses", "lines", "Naval Losses", "Lines", .Chart, with_legend(offers, views.shared.legend_option()), "")
         }
@@ -76,7 +77,8 @@ pub fn NavalView.sheet(view: NavalView) -> views.shared.Sheet {
         }
         .LossesMix => {
             let offers = loss_options()
-            for own in views.shared.mix_options() { offers.push(own.clone()) }
+            let more = views.shared.mix_options()
+            for own in move more { offers.push(own) }
             sheet_of("naval-losses", "mix", "Naval Losses", "Mix", .Bars, with_legend(offers, views.shared.legend_option()), "")
         }
         .Refits => sheet_of("refits", "default", "Refits", "Table", .Table, [views.shared.country_option()], "Choose a country to see its refits.")

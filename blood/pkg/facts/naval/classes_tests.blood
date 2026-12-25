@@ -3,7 +3,7 @@ namespace facts.naval
 /// Italy lost two destroyers to Germany after the run began.
 priv fn two_destroyers() -> NavalSinkings {
     let (hood, barham) = (sunk_ship("Hood", 12, 11, FEBRUARY + 1, 0), sunk_ship("Barham", 12, 11, FEBRUARY + 2, 0))
-    found_sinkings([(FEBRUARY, .Complete, []), (FEBRUARY + 1, .Complete, [hood]), (FEBRUARY + 2, .Complete, [hood, barham])], FEBRUARY + 9)
+    found_sinkings([(FEBRUARY, .Complete, []), (FEBRUARY + 1, .Complete, [hood.clone()]), (FEBRUARY + 2, .Complete, [hood.clone(), barham.clone()])], FEBRUARY + 9)
 }
 priv fn totals_of_italy(reads: [facts.kit.Field], from: i32, ships: i64) -> facts.kit.TableAt {
     let key = facts.kit.key(0, (2u64 << 48) | (12u64 << 16) | SHIPS.to_u64())
@@ -37,7 +37,7 @@ test "classes count on over a load, though the game still lists the ships" {
     let none = NavalCounts { openings: [], tallies: [], missing: [] }
     let entry = ClassesEntry.first().handed_on(left, read_again(FEBRUARY + 4), none, two_destroyers(), .Lost)
     let (hood, barham, nelson) = (sunk_ship("Hood", 12, 11, FEBRUARY + 1, 0), sunk_ship("Barham", 12, 11, FEBRUARY + 2, 0), sunk_ship("Nelson", 12, 11, FEBRUARY + 6, 0))
-    let later = found_sinkings([(FEBRUARY + 5, .Complete, [hood, barham]), (FEBRUARY + 6, .Complete, [hood, barham, nelson])], FEBRUARY + 9)
+    let later = found_sinkings([(FEBRUARY + 5, .Complete, [hood.clone(), barham.clone()]), (FEBRUARY + 6, .Complete, [hood.clone(), barham.clone(), nelson.clone()])], FEBRUARY + 9)
     let answer = classes_in(FEBRUARY + 7, FEBRUARY + 5, 1, later, entry, .Lost)
     assert answer.figures[CLASSES_SHIPS].units == [0, 3] && answer.figures[CLASSES_PARTS].units == [0, 3]
     provide { facts.kit.Plain(.Ok(12)) } {
