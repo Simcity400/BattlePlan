@@ -79,5 +79,101 @@
  },
  "twin-other": {
   "by": "common::cached_fixture_recording(path, .., 48), the second of that pair"
+ },
+ "projects": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with_files(..), with the frames of acceptance.rs construction_log_gaps_are_only_in_shown_and_copied_diagnostics"
+ },
+ "forked": {
+  "by": "dashboard_base::test_fixtures::fixture_forked_recording(path, b\"campaign-forked\", 48, 24, 10)"
+ },
+ "regions": {
+  "by": "dashboard_base::test_fixtures::fixture_loads_with(..), with the frames of acceptance.rs adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus"
+ },
+ "twenty-armies": {
+  "by": "acceptance.rs twenty_armies"
+ },
+ "player-alpha": {
+  "by": "common::player_campaign(path, dashboard_base::test_fixtures::CAMPAIGN, \"1936.1.1\", 801)"
+ },
+ "one-hour-owner": {
+  "by": "common::one_hour_owner_campaign(path, b\"compared-campaign\")"
+ },
+ "event-feed": {
+  "by": "acceptance.rs fed_recording"
+ },
+ "campaign-north": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-north\", 48)"
+ },
+ "campaign-older": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-older\", 48)"
+ },
+ "politics": {
+  "by": "common::rich::recording(path, b\"politics-layout\")"
+ },
+ "pages-10": {
+  "by": "a document: `previous` of acceptance.rs politics_upgrades_only_the_original_layout_and_tracks_the_selected_country, the first"
+ },
+ "pages-12": {
+  "by": "a document: the second `previous` of the same test"
+ },
+ "pages-13": {
+  "by": "a document: `previous` of acceptance.rs diplomacy_moves_trade_flows_for_both_original_event_feed_layouts"
+ },
+ "pages-13-plain": {
+  "by": "a document: the same without the filter"
+ },
+ "pages-19": {
+  "by": "a document: acceptance.rs restore_air_order(.., 19)"
+ },
+ "pages-20": {
+  "by": "a document: acceptance.rs restore_air_order(.., 20)"
+ },
+ "pages-21": {
+  "by": "a document: `previous` of acceptance.rs navy_reorders_only_the_original_layout"
+ },
+ "pages-22": {
+  "by": "a document: `previous` of acceptance.rs occupation_upgrades_untouched_layouts_and_follows_the_selected_country"
+ },
+ "pages-23": {
+  "by": "a document: `previous` of acceptance.rs intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter"
+ },
+ "pages-23-plain": {
+  "by": "a document: the same without the filter"
+ },
+ "pages-15": {
+  "by": "a document: the first `previous` of acceptance.rs research_moves_only_on_untouched_pages"
+ },
+ "pages-16": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 16)"
+ },
+ "pages-17": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 17)"
+ },
+ "pages-18": {
+  "by": "a document: acceptance.rs previous_army_defaults(&defaults, 18)"
+ },
+ "pages-6": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 6)"
+ },
+ "pages-7": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 7)"
+ },
+ "pages-8": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 8)"
+ },
+ "pages-9": {
+  "by": "a document: acceptance.rs previous_loss_defaults(&defaults, 9)"
+ },
+ "pages-5": {
+  "by": "a document: `previous` of acceptance.rs rings_default_to_direct_labels_and_keep_custom_legends"
+ },
+ "pages-4": {
+  "by": "a document: `previous` of acceptance.rs only_an_untouched_country_overview_adopts_the_new_production_rows"
+ },
+ "pages-3": {
+  "by": "a document: `profile` of acceptance.rs upgrading_the_three_column_layout_replaces_only_unedited_defaults at version 3"
+ },
+ "pages-2": {
+  "by": "a document: the same at version 2"
  }
 }

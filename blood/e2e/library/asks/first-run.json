@@ -1,0 +1,30 @@
+{
+ "about": "The first start greets with a list of folders, keeps its sidebar closed until it is opened, and an opened recording ends it for good",
+ "from": ["acceptance.rs first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders", "acceptance.rs first_run_opening_a_replay_directly_dismisses_the_checklist"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"settings": "$({**defaults.settings, 'review_folders': True})"},
+  {"play": [3, "settle", 3, {"snapshot": "welcome"}, {"press": "Open Sidebar"}, 30, {"snapshot": "sidebar"}, {"key": "Escape"}, 30, {"key": "ctrl+B"}, 30, {"snapshot": "shortcut"}, {"key": "Escape"}, 30, {"resize": [500, 620]}, 4, {"press": "Get Started"}, "settle", 40, {"snapshot": "narrow"}, {"resize": [1280, 800]}, 40, {"snapshot": "started"}, {"app": {"Open": "$(campaign)"}}, "settle", 2, {"snapshot": "sheet"}, {"press": "Notices"}, 3, {"snapshot": "told_so"}, {"press": "Open Folder Settings"}, 2],
+   "so": [
+    "all(on(welcome, name) for name in ('Welcome To BattlePlan', *('Find Game', 'Browse', 'Change', 'Get Started'), 'Open Sidebar', 'Minimise', 'Maximise'))",
+    "on(welcome, 'Record your campaigns and replay every hour of the war.' if windows else 'Replay your campaigns and follow the war hour by hour.')",
+    "widths = [size(box(welcome, name))[0] for name in ('Find Game', 'Browse', 'Change')]",
+    "all(abs(width - widths[0]) < 0.6 for width in widths)",
+    "all(not on(welcome, name) and on(sidebar, name) and on(shortcut, name) and on(started, name) for name in ('Campaign Map', 'Analytics', 'Archive'))",
+    "on(narrow, 'Open Sidebar')",
+    "not on(started, 'Find Game') and not on(started, 'Get Started') and started.app.location == 'Map' and on(started, 'Open A Replay') and on(started, 'Record Campaign') is windows",
+    "not any(on(started, name) for name in ('Campaign Timeline', 'Play', 'Detect Folders')) and on(it, 'Detect Folders')",
+    "sheet.app.location == 'Analytics' and not on(sheet, 'Find Game') and all(on(sheet, name) for name in ('Campaign Timeline', 'Play From Start', 'Notices'))",
+    "words(told_so).count('Game Folder Not Set') == 1 and on(told_so, 'Open Folder Settings') and it.app.location == {'Settings': 'Folders'}"]},
+  {"folder": "$(run)/game"},
+  {"folder": "$(run)/user"},
+  {"play": [2], "with": ["--game", "$(run)/game", "--user", "$(run)/user"],
+   "so": [
+    "it.app.location == 'Map' and not on(it, 'Change') and not on(it, 'Find Game') and on(it, 'Welcome To BattlePlan')"]},
+  {"fresh": "direct"},
+  {"settings": "$({**defaults.settings, 'review_folders': True})"},
+  {"play": [3, {"app": {"Open": "$(campaign)"}}, "settle", 3, "settle"],
+   "so": [
+    "on(it, 'Campaign Timeline') and not read_json(config + '/settings.json').document.review_folders"]}
+ ]
+}

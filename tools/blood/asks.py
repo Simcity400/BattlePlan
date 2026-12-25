@@ -62,6 +62,9 @@ The other steps:
                                                       "bare": true; "answered": false says that no answer is due
     {"answer": NAME, "so": [...]}                     the next message: `it` is the whole message, `told` the envelope of a tool's answer
     {"close": NAME}                                   ends its input; the program has to end well
+    {"run": [WORDS], "so": [...]}                     the program itself, as a link or a shell starts it and not as battleplan-cli: `out`,
+                                                      `err`, `exit` and its number `pid`. "in": FOLDER is where it is started, "env" what it
+                                                      finds in its environment, "unread": true a pipe for its output that nobody reads
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -69,8 +72,8 @@ The other steps:
                                                       "points": true has a point for a pixel; "window": true opens a real window;
                                                       "profile": [CONFIG, LOCAL] stands for a data folder; "env": {NAME: VALUE} for what
                                                       the program finds in its environment, "end": PATH for the last snapshot
-    {"play": [...], "beside": NAME}                   goes on beside the next steps: {"hears": NAME, "line": TEXT} waits for what it says,
-                                                      {"nudge": NAME} answers its "wait-input", {"played": NAME, "so": [...]} waits for its end
+    {"play": [...], "beside": NAME}                   goes on beside the next steps: {"hears": NAME, "line": TEXT} waits for what it says
+                                                      and "error": TEXT for the end of a line beside it, {"nudge": NAME} answers its "wait-input", {"played": NAME, "so": [...]} waits for its end
 
 A step of "play" is one of the program's own (crates/app-runtime/src/script.rs), or shorter:
 
@@ -81,7 +84,8 @@ A step of "play" is one of the program's own (crates/app-runtime/src/script.rs),
     {"click" | "down" | "up" | "move": [X, Y]}        {"wheel": [X, Y, DY]}  {"fill": [FIELD, TEXT]} types a text over the field's own
 
 "recordings" names either a recording of blood/parity/inputs.toml or one of blood/e2e/made.json, which the Rust side writes with the
-tests' own functions. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
+tests' own functions. "documents" names a page document of made.json, NAME.json, and "folders" a folder of it, NAME/, such as a made-up
+game: each comes as a fresh copy too, under its name. `program` is the program that is asked. "drawn": true draws; without it a session keeps its state and draws nothing, as in the Rust tests. "only":
 "windows" or "linux" leaves the table out elsewhere.
 """
 import argparse
@@ -98,6 +102,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
@@ -114,13 +119,13 @@ CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcon
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
 SPREAD = re.compile(r"\$\*\((.+)\)")
 PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
-GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report"}
+GIVEN = {"run", "repository", "windows", "config", "defaults", "it", "error", "reply", "exit", "out", "err", "told", "said", "report", "program", "pid"}
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
            "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so"},
            "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
            "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so"}, "close": set(),
-           "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
-           "hears": {"line"}, "nudge": set(), "played": {"so"}}
+           "run": {"so", "in", "env", "unread"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
+           "hears": {"line", "error"}, "nudge": set(), "played": {"so"}}
 PLAYED = {"app", "frames", "wait", "settle", "release-caches", "shot", "popout-shot", "snapshot", "hide", "unhide", "device-lost", "popout-lost", "click", "key", "text",
           "press", "a11y-click", "focus", "scheme", "retry-widget", "hold-files", "hold-pool", "hold-saves", "hold-previews", "hold-map", "release-map", "until-map",
           "slow-map-reads", "scratch", "os-click", "rename", "replace-on-open", "finish-budget", "answer-wait", "say", "wait-input", "release-pool", "release-saves",
@@ -134,7 +139,8 @@ STAGES = ("battleplan: headless run started", "battleplan: device ready", "battl
 APP = "BattlePlan" if os.name == "nt" else "battleplan"
 POINTS = str(round(1 / shown.INTERFACE, 7))
 FRAME = 1 / 60
-HEAD = {"about", "from", "recordings", "session", "drawn", "only", "steps"}
+KINDS = {"recordings": ".battleplan", "documents": ".json", "folders": ""}
+HEAD = {"about", "from", "recordings", "documents", "folders", "session", "drawn", "only", "steps"}
 
 
 class Wrong(Exception):
@@ -352,7 +358,7 @@ def snapshots_in(steps):
 def faults(script, schema):
     """What is wrong with a table that can be told without running it: a step nobody knows, an expression that can't be read or that
     reads a name nobody gave, a command, an argument or a refusal that the schema doesn't have."""
-    names = GIVEN | FUNCTIONS.keys() | set(script.get("recordings") or ())
+    names = GIVEN | FUNCTIONS.keys() | {name for kind in KINDS for name in script.get(kind) or ()}
     found = [f"it has {name}, which means nothing" for name in script.keys() - HEAD]
     found += [f"it lacks {name}" for name in ("about", "from", "steps") if name not in script]
 
@@ -469,14 +475,18 @@ class Table:
     def __init__(self, script, program, folder, environment, recording, schema=None):
         self.script, self.program, self.folder = script, program, folder
         self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
-        self.names = {"run": str(folder), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
+        self.names = {"run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
         self.servers, self.begun, self.holds, self.beside = {}, {}, {}, {}
-        for name, made in (script.get("recordings") or {}).items():
-            self.names[name] = str(folder / f"{name}.battleplan")
-            shutil.copyfile(recording(made), self.names[name])
-            os.chmod(self.names[name], 0o666)
+        for kind, ending in KINDS.items():
+            for name, made in (script.get(kind) or {}).items():
+                self.names[name] = str(folder / f"{name}{ending}")
+                if kind == "folders":
+                    shutil.copytree(recording(made, ending), self.names[name], copy_function=shutil.copyfile)
+                    continue
+                shutil.copyfile(recording(made, ending), self.names[name])
+                os.chmod(self.names[name], 0o666)
         self.schema = schema or self.call(["schema"])[1]["result"]
         self.exits = {said.split(":")[0]: int(code) for code, said in self.schema["exitCodes"].items()}
 
@@ -707,6 +717,17 @@ class Table:
     def do_close(self, step):
         self.servers.pop(step["close"]).close()
 
+    def do_run(self, step):
+        words = [str(word) for word in self.filled(step["run"])]
+        reader, writer = os.pipe() if step.get("unread") else (None, subprocess.PIPE)
+        if reader is not None:
+            os.close(reader)
+        child = subprocess.Popen(self.command(words), env={**self.environment, **self.filled(step.get("env", {}))}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        if reader is not None:
+            os.close(writer)
+        stdout, stderr = child.communicate(timeout=MINUTES * 60)
+        self.true(step.get("so", []), f"`{' '.join(words)}`", out=(stdout or b"").decode("utf-8", "replace"), err=stderr.decode("utf-8", "replace"), exit=child.returncode, pid=child.pid)
+
     def do_play(self, step):
         name, taken = step.get("as", "end"), []
         asked = {part: self.filled(step[part]) for part in ("profile", "with", "env", "end") if part in step}
@@ -718,14 +739,14 @@ class Table:
         config, local = asked.get("profile", [str(elsewhere)] * 2)
         apart = {"APPDATA": config, "XDG_CONFIG_HOME": config, "LOCALAPPDATA": local, "XDG_DATA_HOME": local, "XDG_CACHE_HOME": local}
         window = step.get("window", False)
-        environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if part != "BATTLEPLAN_FORM_CACHE" and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
-        words = [str(self.program), *([] if window else ["--headless", "--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
+        environment = {part: value for part, value in {**self.environment, **apart, **asked.get("env", {})}.items() if value is not None and part != "BATTLEPLAN_FORM_CACHE" and not (window and part == "BATTLEPLAN_HEADLESS_NO_DRAW")}
+        words = [str(self.program), *([] if window else ["--headless"]), *([] if window or "profile" in step and "end" not in step else ["--snapshot", str(last)]), *([] if "profile" in step else ["--data", str(Path(self.names["config"]).parent)]),
                  "--script", str(script), "--size", step.get("size", "1280x800"), *(["--scale", POINTS] if step.get("points") else []), *map(str, asked.get("with", []))]
         child = subprocess.Popen(words, env=environment, cwd=self.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if "beside" not in step:
             return self.ended_run(child, step, name, taken, last, *child.communicate(timeout=MINUTES * 60))
         lines, wrong = queue.Queue(), []
-        readers = [threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)], daemon=True), threading.Thread(target=lambda: wrong.append(child.stderr.read()), daemon=True)]
+        readers = [threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)], daemon=True), threading.Thread(target=lambda: [wrong.append(line) for line in child.stderr], daemon=True)]
         for reader in readers:
             reader.start()
         self.beside[step["beside"]] = child, lines, [], (step, name, taken, last), wrong, readers
@@ -742,27 +763,37 @@ class Table:
         return line
 
     def do_hears(self, step):
-        name, wanted = step["hears"], self.filled(step["line"])
+        name = step["hears"]
+        if "error" in step:
+            wrong, until = self.beside[name][4], time.monotonic() + ANSWERS_WITHIN
+            while not any(line.decode("utf-8", "replace").rstrip().endswith(step["error"]) for line in list(wrong)):
+                if time.monotonic() > until:
+                    raise Wrong(f"{name} does not say {step['error']}: {b''.join(wrong)[-1000:]}")
+                time.sleep(0.05)
+            return
+        wanted = self.filled(step["line"])
         while (line := self.heard(name)) is not None:
             if line.decode("utf-8", "replace").strip() == wanted:
                 return
         raise Wrong(f"{name} ended before it said {wanted}")
 
     def do_nudge(self, step):
-        child = self.beside[step["nudge"]][0]
-        child.stdin.write(b"go\n")
-        child.stdin.flush()
+        with contextlib.suppress(OSError):
+            child = self.beside[step["nudge"]][0]
+            child.stdin.write(b"go\n")
+            child.stdin.flush()
 
     def do_played(self, step):
         child, _, heard, (begun, name, taken, last), wrong, readers = self.beside[step["played"]]
-        child.stdin.close()
+        with contextlib.suppress(OSError):
+            child.stdin.close()
         while self.heard(step["played"]) is not None:
             pass
         child.wait(timeout=MINUTES * 60)
         for reader in readers:
             reader.join()
         del self.beside[step["played"]]
-        self.ended_run(child, {**begun, "so": step.get("so", [])}, name, taken, last, b"".join(heard), wrong[0])
+        self.ended_run(child, {**begun, "so": step.get("so", [])}, name, taken, last, b"".join(heard), b"".join(wrong))
 
     def ended_run(self, child, step, name, taken, last, stdout, stderr):
         """Looks at a run that has ended: its exit, what it wrote and what has to be true of it."""
@@ -797,15 +828,15 @@ def tables(names):
     return {key: path for key, path in found.items() if not names or key in names or key.split("/")[0] in names}
 
 
-def recording(name):
+def recording(name, ending=".battleplan"):
     import reference
 
-    if name in reference.named()["recording"]:
+    if ending == ".battleplan" and name in reference.named()["recording"]:
         return reference.recording(name)
     if name not in json.loads(MADE.read_text(encoding="utf-8")):
-        raise reference.Refused(f"neither blood/parity/inputs.toml nor blood/e2e/made.json names a recording {name}")
-    path = reference.home() / "inputs" / "made" / f"{name}.battleplan"
-    if not path.is_file():
+        raise reference.Refused(f"neither blood/parity/inputs.toml nor blood/e2e/made.json names {name}")
+    path = reference.home() / "inputs" / "made" / f"{name}{ending}"
+    if not path.exists():
         raise reference.Refused(f"{path} is missing: blood/e2e/made.json says which function of the Rust tests writes it")
     return path
 

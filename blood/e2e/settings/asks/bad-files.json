@@ -1,0 +1,19 @@
+{
+ "about": "A theme of megabytes, a picture larger than a graphics card draws and one with damaged pixels are refused by name",
+ "from": ["acceptance.rs oversized_imports_fail_without_buffering_the_whole_file", "acceptance.rs damaged_image_data_and_missing_restored_backdrops_are_reported"],
+ "steps": [
+  {"write": "$(run)/big.json", "text": "$(' ' * 8388608 + '{\"themeInputs\":{}}')"},
+  {"write": "$(run)/huge.png", "hex": "89504e470d0a1a0a0000000d49484452001000000010000008060000004b28a0c5"},
+  {"write": "$(run)/damaged.png", "hex": "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c9cf8cfc0f01f00050001ff89993d1d0000000049454e44ae426082"},
+  {"play": [[1, {"app": {"Files": {"Start": {"ImportTheme": {"from": "$(run)/big.json"}}}}}, 1, "settle", 2, {"snapshot": "big"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/huge.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "huge"}, {"app": {"Files": "Dismiss"}}, 1], [1, {"app": {"Files": {"Start": {"StoreImage": {"from": "$(run)/damaged.png", "use_for": "Backdrop"}}}}}, 1, "settle", 2, {"snapshot": "damaged"}, {"app": {"Files": "Dismiss"}}, 1]],
+   "so": [
+    "'This theme is larger than 512 KiB' in big.fileFailure",
+    "'This image is larger than this computer’s graphics can draw' in huge.fileFailure",
+    "'This file isn’t a PNG image BattlePlan can read' in damaged.fileFailure"]},
+  {"fresh": "restored"},
+  {"check": [
+    "pictured = {'id': 'theme-pictured', 'name': 'theme-pictured', 'dark': {'canvas': '#0f1114', 'accent': '#9aaef0', 'glow': '#9aaef0'}, 'light': {'canvas': '#fcfcfc', 'accent': '#3a55b8', 'glow': '#3a55b8'}, 'style': {'backdrop': {'Image': 'gone.png'}}}"]},
+  {"play": [1, {"app": {"Settings": "$(changed(changed(defaults.settings, 'themes', [pictured]), 'appearance.theme', 'theme-pictured'))"}}, 1, "settle", 1], "so": []},
+  {"play": [2, "settle", 2], "so": ["any('gone.png' in text for text in notices(it))"]}
+ ]
+}

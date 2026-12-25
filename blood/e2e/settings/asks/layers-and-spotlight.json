@@ -1,0 +1,19 @@
+{
+ "about": "The parts of a layer of the map open under it and are held while it is off; the editor lights up where a colour is used until Escape",
+ "from": ["acceptance.rs settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, [{"press": "Settings"}, 2, {"app": {"Go": {"Settings": {"Map": "Graphics"}}}}, 2, "settle", 2, {"press": "Layers"}, 2, "settle", 2]],
+   "so": [
+    "it.app.location == {'Settings': {'Map': 'Layers'}}",
+    "borders = [text for text in words(it) if text.startswith('Borders · ')][0]"]},
+  {"play": [{"opened": "$(campaign)"}, [{"press": "Settings"}, 2, {"app": {"Go": {"Settings": {"Map": "Graphics"}}}}, 2, "settle", 2, {"press": "Layers"}, 2, "settle", 2], {"press": "$(borders)"}, 2, "settle", 2, {"snapshot": "opened"}, {"press": "Borders"}, 2, "settle", 2, {"snapshot": "off"}, {"app": {"Theme": {"Begin": {"base": null, "draft": {"id": "theme-9", "name": "Nine", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "half": "Dark"}}}}, {"app": {"Go": "Analytics"}}, {"until": {"label": "Inspect", "frames": 120}}, 2, "settle", 2, {"press": "Accent"}, 30, "settle", 30, {"snapshot": "spotlit"}, {"press": "Inspect"}, 20, "settle", 4, {"snapshot": "inspecting"}, {"key": "Escape"}, 20, "settle", 4],
+   "so": [
+    "all(on(opened, part) for part in ('Land Borders', 'Sea Borders', 'Demilitarised Zones', 'Strait Crossings'))",
+    "'Click' not in node(off, 'Land Borders').actions",
+    "uses = spotlit.colourUsage.uses",
+    "uses > 0 and spotlit.colourUsage.spotlight is True and inspecting.colourUsage.spotlight is False",
+    "any(text.endswith('Accent · ' + ('1 Use' if uses == 1 else f'{uses} Uses')) for text in words(spotlit))",
+    "it.colourUsage.asked is None and not any('Accent · ' in text for text in words(it))"]}
+ ]
+}

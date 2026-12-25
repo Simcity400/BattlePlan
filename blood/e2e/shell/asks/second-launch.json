@@ -1,0 +1,14 @@
+{
+ "about": "A second start hands its recording to the program that runs and ends, whatever the path is called and wherever it was started; without a recording it only calls the first",
+ "from": ["acceptance.rs a_second_battleplan_hands_its_recording_to_the_running_one_and_exits"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"copy": ["$(campaign)", "$(run)/戦役 Ünïcødé with spaces/the campaign ü.battleplan"]},
+  {"play": [2, {"say": "ready"}, {"until": {"label": "Play From Start", "frames": 6000}}, {"snapshot": "handed"}, {"app": {"Leave": "Close"}}, 2], "beside": "first", "window": true, "size": "640x400", "so": []},
+  {"hears": "first", "line": "ready"},
+  {"run": ["--data", "$(run)/data"], "so": ["exit == 0"]},
+  {"run": ["--data", "$(run)/data", "--recording", "the campaign ü.battleplan"], "in": "$(run)/戦役 Ünïcødé with spaces", "so": ["exit == 0"]},
+  {"played": "first", "so": ["same_path(handed.app.campaigns[0].path, run + '/戦役 Ünïcødé with spaces/the campaign ü.battleplan')"]}
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "about": "An export that fails, or is stopped before it ran, leaves the file that was there",
+ "from": ["acceptance.rs a_failed_theme_export_preserves_the_previous_file", "acceptance.rs stopping_a_dispatched_export_before_it_runs_preserves_the_destination"],
+ "steps": [
+  {"write": "$(run)/theme.json", "text": "previous"},
+  {"check": ["there = set(listing(run)) | {'data', 'elsewhere', 'end.json', 'script.json', 'dispatched.json'}"]},
+  {"play": [1, {"fail-writes": 1}, {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/theme.json"}}}}}, 1, "settle", 2],
+   "so": [
+    "len(it.fileFailure) > 0 and text(run + '/theme.json') == 'previous' and set(listing(run)) <= there"]},
+  {"play": [1, "hold-saves", {"app": {"Files": {"Start": {"ExportTheme": {"theme": {"id": "theme-x", "name": "X", "dark": {"canvas": "#0f1114", "accent": "#9aaef0", "glow": "#9aaef0"}, "light": {"canvas": "#fcfcfc", "accent": "#3a55b8", "glow": "#3a55b8"}}, "to": "$(run)/theme.json"}}}}}, 2, {"snapshot": "dispatched"}, {"app": {"Files": "Cancel"}}, 1, "release-saves", 1, "settle", 2],
+   "so": [
+    "dispatched.files.queued == 0 and it.app.files == 'idle' and text(run + '/theme.json') == 'previous'"]}
+ ]
+}

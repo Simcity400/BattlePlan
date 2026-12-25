@@ -147,142 +147,142 @@ themes_import_export_and_images_store_with_every_failure_named | settings | path
 an_unreadable_theme_imports_previews_and_saves_as_it_was_set | settings | path | settings/unreadable-theme | written, not yet run against Rust
 every_theme_a_user_can_set_is_drawn_in_its_own_colours_glass_and_opacity | settings | script | settings/every-theme | written, not yet run against Rust
 the_header_country_is_picked_from_the_recordings_countries_with_its_name | shell | path | shell/header-country | written, not yet run against Rust
-diagnostics_shows_what_the_app_knows_and_copies_the_snapshot | shell | path | shell | not written
-construction_log_gaps_are_only_in_shown_and_copied_diagnostics | shell | path | shell | not written
-a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there | shell | path | shell | not written
-a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else | settings | path | settings | not written
-a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why | settings | path | settings | not written
-a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name | shell | path | shell | not written
-every_widget_on_overview | pages | path | pages | not written
-every_widget_on_politics | pages | path | pages | not written
-every_widget_on_diplomacy | pages | path | pages | not written
-every_widget_on_economy | pages | path | pages | not written
-every_widget_on_research | pages | path | pages | not written
-every_widget_on_army | pages | path | pages | not written
-every_widget_on_air | pages | path | pages | not written
-every_widget_on_navy | pages | path | pages | not written
-every_widget_on_occupation | pages | path | pages | not written
-every_widget_on_intelligence | pages | path | pages | not written
+diagnostics_shows_what_the_app_knows_and_copies_the_snapshot | shell | path | shell/diagnostics | written, not yet run against Rust
+construction_log_gaps_are_only_in_shown_and_copied_diagnostics | shell | path | shell/diagnostics-gaps | written, not yet run against Rust
+a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there | shell | path | shell/keys-follow-clicks | written, not yet run against Rust
+a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else | settings | path | settings/restyled | written, not yet run against Rust
+a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why | settings | path | settings/damaged-theme | written, not yet run against Rust
+a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name | shell | path | shell/press-refused | written, not yet run against Rust
+every_widget_on_overview | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_politics | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_diplomacy | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_economy | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_research | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_army | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_air | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_navy | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_occupation | pages | path | pages/every-widget | written, not yet run against Rust
+every_widget_on_intelligence | pages | path | pages/every-widget | written, not yet run against Rust
 every_category_has_a_widget_test_and_the_saved_layout_exercises_all_views | pages | unit | tools/check-e2e-list.py: a script shows every view | -
-a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next | pages | path | pages | not written
-country_overview_follows_the_header_and_compares_equipment_losses_in_ic | pages | path | pages | not written
-politics_upgrades_only_the_original_layout_and_tracks_the_selected_country | pages | path | pages | not written
-diplomacy_moves_trade_flows_for_both_original_event_feed_layouts | pages | path | pages | not written
-air_reorders_only_the_original_layout_and_keeps_air_filters | pages | path | pages | not written
-navy_reorders_only_the_original_layout | pages | path | pages | not written
-occupation_upgrades_untouched_layouts_and_follows_the_selected_country | pages | path | pages | not written
-intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter | pages | path | pages | not written
-research_moves_only_on_untouched_pages | pages | path | pages | not written
-country_event_cards_and_loss_measures_upgrade_only_untouched_pages | pages | path | pages | not written
-rings_default_to_direct_labels_and_keep_custom_legends | widgets-shares | path | widgets-shares | not written
-only_an_untouched_country_overview_adopts_the_new_production_rows | pages | path | pages | not written
-an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview | pages | path | pages | not written
-upgrading_the_three_column_layout_replaces_only_unedited_defaults | pages | path | pages | not written
-a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left | shell | path | shell | not written
-play_at_the_end_of_a_campaign_starts_it_over | shell | path | shell | not written
-the_page_shortcuts_walk_the_map_and_every_page_and_wrap | shell | path | shell | not written
-opening_a_recording_leaves_a_protected_cache_tree_untouched | shell | path | shell | not written
-a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable | shell | path | shell | not written
-a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so | shell | path | shell | not written
-a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes | shell | path | shell | not written
-a_blocked_folder_identity_check_does_not_stop_the_next_input_turn | shell | path | shell | not written
-a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames | shell | path | shell | not written
-the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read | settings | path | settings | not written
-output_aliases_preserve_the_open_recording_and_protected_folders | export | path | export | not written
-pending_exports_respect_saved_and_newly_selected_protected_folders | export | path | export | not written
-a_failed_theme_export_preserves_the_previous_file | export | path | export | not written
-stopping_a_dispatched_export_before_it_runs_preserves_the_destination | export | path | export | not written
-a_second_instance_on_a_data_folder_in_use_is_refused_by_name | shell | path | shell | not written
-the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar | shell | path | shell | not written
+a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next | pages | path | pages/first-profile | written, not yet run against Rust
+country_overview_follows_the_header_and_compares_equipment_losses_in_ic | pages | path | pages/country-overview | written, not yet run against Rust
+politics_upgrades_only_the_original_layout_and_tracks_the_selected_country | pages | path | pages/upgraded | written, not yet run against Rust
+diplomacy_moves_trade_flows_for_both_original_event_feed_layouts | pages | path | pages/upgraded | written, not yet run against Rust
+air_reorders_only_the_original_layout_and_keeps_air_filters | pages | path | pages/upgraded | written, not yet run against Rust
+navy_reorders_only_the_original_layout | pages | path | pages/upgraded | written, not yet run against Rust
+occupation_upgrades_untouched_layouts_and_follows_the_selected_country | pages | path | pages/upgraded | written, not yet run against Rust
+intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter | pages | path | pages/upgraded | written, not yet run against Rust
+research_moves_only_on_untouched_pages | pages | path | pages/upgraded | written, not yet run against Rust
+country_event_cards_and_loss_measures_upgrade_only_untouched_pages | pages | path | pages/upgraded | written, not yet run against Rust
+rings_default_to_direct_labels_and_keep_custom_legends | widgets-shares | path | pages/upgraded | written, not yet run against Rust
+only_an_untouched_country_overview_adopts_the_new_production_rows | pages | path | pages/upgraded | written, not yet run against Rust
+an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview | pages | path | pages/older-profile | written, not yet run against Rust
+upgrading_the_three_column_layout_replaces_only_unedited_defaults | pages | path | pages/upgraded | written, not yet run against Rust
+a_campaign_first_opens_at_its_end_and_reopens_where_it_was_left | shell | path | shell/reopened | written, not yet run against Rust
+play_at_the_end_of_a_campaign_starts_it_over | shell | path | shell/reopened | written, not yet run against Rust
+the_page_shortcuts_walk_the_map_and_every_page_and_wrap | shell | path | shell/page-shortcuts | written, not yet run against Rust
+opening_a_recording_leaves_a_protected_cache_tree_untouched | shell | path | shell/data-inside | written, not yet run against Rust
+a_folder_committed_in_the_text_field_cannot_make_its_profile_unopenable | shell | path | shell/data-inside | written, not yet run against Rust
+a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so | shell | path | shell/data-inside | written, not yet run against Rust
+a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes | shell | path | shell/chosen-folder | written, not yet run against Rust
+a_blocked_folder_identity_check_does_not_stop_the_next_input_turn | shell | path | shell/chosen-folder | written, not yet run against Rust
+a_change_to_the_shared_folders_is_noticed_while_idle_and_a_stuck_check_does_not_stop_the_frames | shell | path | shell/chosen-folder | written, not yet run against Rust
+the_key_bindings_page_shows_another_folder_s_keys_as_soon_as_they_are_read | settings | path | settings/another-folder-keys | written, not yet run against Rust
+output_aliases_preserve_the_open_recording_and_protected_folders | export | path | export/protected | written, not yet run against Rust
+pending_exports_respect_saved_and_newly_selected_protected_folders | export | path | export/protected | written, not yet run against Rust
+a_failed_theme_export_preserves_the_previous_file | export | path | export/previous-kept | written, not yet run against Rust
+stopping_a_dispatched_export_before_it_runs_preserves_the_destination | export | path | export/previous-kept | written, not yet run against Rust
+a_second_instance_on_a_data_folder_in_use_is_refused_by_name | shell | path | shell/second-instance | written, not yet run against Rust
+the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar | shell | path | shell/centred | written, not yet run against Rust
 the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable | shell | script | shell | not written
-a_narrow_window_draws_the_transport_without_a_panic | shell | path | shell | not written
-close_finishes_with_a_named_error_when_a_save_never_replies | shell | path | shell | not written
-a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends | shell | path | shell | not written
-a_read_that_never_replies_neither_holds_up_closing_nor_makes_it_a_failure | shell | path | shell | not written
-native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn | shell | path | shell | not written
-driver_failure_preserves_the_latest_edit_in_both_modes | shell | path | shell | not written
-an_unconfirmed_document_save_is_reported | shell | path | shell | not written
-script_exit_reports_the_final_save_failure_and_drains_after_output_errors | shell | path | shell | not written
-windowed_until_reports_a_missing_label_at_its_frame_limit | shell | path | shell | not written
-windowed_until_does_not_spend_its_frame_budget_on_idle_iterations | shell | path | shell | not written
-a_hidden_expired_deadline_returns_to_idle | shell | path | shell | not written
-copying_diagnostics_twice_does_not_embed_the_first_copy | shell | path | shell | not written
-diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it | shell | path | shell | not written
-the_appearance_page_offers_no_control_whose_value_nothing_reads | settings | path | settings | not written
+a_narrow_window_draws_the_transport_without_a_panic | shell | path | shell/tiny | written, not yet run against Rust
+close_finishes_with_a_named_error_when_a_save_never_replies | shell | path | shell/closing-saves | written, not yet run against Rust
+a_folder_chosen_right_before_closing_is_checked_and_saved_before_the_app_ends | shell | path | shell/closing-saves | written, not yet run against Rust
+a_read_that_never_replies_neither_holds_up_closing_nor_makes_it_a_failure | shell | path | shell/closing-saves | written, not yet run against Rust
+native_close_reaches_its_deadline_for_a_locked_save_or_unanswered_spawn | shell | path | shell/closing-saves | written, not yet run against Rust
+driver_failure_preserves_the_latest_edit_in_both_modes | shell | path | shell/failed-step | written, not yet run against Rust
+an_unconfirmed_document_save_is_reported | shell | path | shell/failed-step | written, not yet run against Rust
+script_exit_reports_the_final_save_failure_and_drains_after_output_errors | shell | path | shell/failed-step | written, not yet run against Rust
+windowed_until_reports_a_missing_label_at_its_frame_limit | shell | path | shell/window-until | written, not yet run against Rust
+windowed_until_does_not_spend_its_frame_budget_on_idle_iterations | shell | path | shell/window-until | written, not yet run against Rust
+a_hidden_expired_deadline_returns_to_idle | shell | path | shell/hidden-rests | written, not yet run against Rust
+copying_diagnostics_twice_does_not_embed_the_first_copy | shell | path | shell/diagnostics-copied-twice | written, not yet run against Rust
+diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it | shell | path | shell/diagnostics-cache | written, not yet run against Rust
+the_appearance_page_offers_no_control_whose_value_nothing_reads | settings | path | settings/appearance | written, not yet run against Rust
 appearance_control_coverage_detects_an_unread_checkbox_and_inert_chart_motion | settings | unit | A3: every control of the page is read by something | -
 default_surfaces_rise_from_the_page_and_choice_labels_read_on_every_preset | settings | unit | D1: contrast of the built-in looks | -
 light_analytics_selected_tab_clears_the_floor_over_the_ambient_backdrop | settings | unit | D1: contrast of the built-in looks | -
 chrome_ink_reports_include_the_theme_editor_plate_and_notice_ground | settings | unit | D1: contrast of the built-in looks | -
 sidebar_fill_follows_the_configured_chrome_material | settings | unit | D1: contrast of the built-in looks | -
-oversized_imports_fail_without_buffering_the_whole_file | settings | path | settings | not written
-damaged_image_data_and_missing_restored_backdrops_are_reported | settings | path | settings | not written
-reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome | settings | path | settings | not written
-a_widget_with_selected_country_tags_excludes_other_countries | widgets-menus | path | widgets-menus | not written
-the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped | settings | path | settings | not written
-reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag | shell | path | shell | not written
-renaming_an_open_recording_repoints_subsequent_disk_reads | library | path | library | not written
-replacing_a_recording_during_open_cannot_mix_two_campaigns | library | path | library | not written
-losing_the_surface_or_leaving_the_window_finishes_pointer_capture | shell | path | shell | not written
-all_buttons_in_a_captured_widget_gesture_keep_the_same_owner | shell | path | shell | not written
-typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus | shell | path | shell | not written
-shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus | shell | path | shell | not written
-motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget | pages | path | pages | not written
-a_widget_drop_uses_the_position_of_the_release_event | pages | path | pages | not written
-a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch | shell | path | shell | not written
-a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither | shell | path | shell | not written
-native_clicks_hit_the_drawn_control_at_a_larger_interface_scale | shell | path | shell | not written
-appearance_controls_include_a_checkbox_before_the_themes_heading | settings | script | settings | not written
-a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement | shell | path | shell | not written
-shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations | shell | path | shell | not written
-shared_config_with_separate_caches_excludes_a_second_document_writer | shell | path | shell | not written
-publishing_output_cannot_replace_the_active_instance_lock | shell | path | shell | not written
-retrying_the_recreated_library_root_restores_recursive_notifications | shell | path | shell | not written
-replace_on_open_preserves_an_unopened_capture_in_the_default_profile | library | path | library | not written
-idle_time_before_close_does_not_expire_a_new_save_deadline | shell | path | shell | not written
-choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name | widgets-menus | path | widgets-menus | not written
-the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column | widgets-tables | path | widgets-tables | not written
-the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put | widgets-menus | path | widgets-menus | not written
-a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale | widgets-menus | path | widgets-menus | not written
-a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent | settings | path | settings | not written
-ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both | widgets-menus | path | widgets-menus | not written
-tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c | widgets-tables | path | widgets-tables | not written
-copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples | shell | path | shell | not written
-a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it | shell | path | shell | not written
-one_click_in_the_library_shows_the_campaign_clicked | library | path | library | not written
-a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own | library | path | library | not written
-closing_settings_returns_to_the_page_it_was_opened_over | shell | path | shell | not written
-a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart | widgets-menus | path | widgets-menus | not written
-the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country | shell | path | shell | not written
-adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus | widgets-menus | path | widgets-menus | not written
-a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open | widgets-menus | path | widgets-menus | not written
-the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates | widgets-menus | path | widgets-menus | not written
-first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders | library | path | library | not written
-first_run_opening_a_replay_directly_dismisses_the_checklist | library | path | library | not written
-the_shared_update_channel_wins_over_local_settings_and_changes_only_when_chosen | settings | path | settings | not written
-settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section | settings | path | settings | not written
-settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part | settings | path | settings | not written
-the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up | settings | path | settings | not written
-settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses | settings | path | settings | not written
-empty_analytics_page_shows_empty_state_and_opens_widget_picker | pages | path | pages | not written
-the_program_is_a_gui_subsystem_binary | shell | path | shell | not written
-help_and_a_bad_argument_reach_a_pipe_with_their_exit_status | commands | path | commands | not written
+oversized_imports_fail_without_buffering_the_whole_file | settings | path | settings/bad-files | written, not yet run against Rust
+damaged_image_data_and_missing_restored_backdrops_are_reported | settings | path | settings/bad-files | written, not yet run against Rust
+reimporting_a_saved_theme_has_a_resolvable_duplicate_outcome | settings | path | settings/imported-twice | written, not yet run against Rust
+a_widget_with_selected_country_tags_excludes_other_countries | widgets-menus | path | widgets-menus/excluded-choices | written, not yet run against Rust
+the_playback_frame_rate_offers_every_rate_the_app_applies_including_uncapped | settings | path | settings/appearance | written, not yet run against Rust
+reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag | shell | path | shell/own-countries | written, not yet run against Rust
+renaming_an_open_recording_repoints_subsequent_disk_reads | library | path | library/moved-open | written, not yet run against Rust
+replacing_a_recording_during_open_cannot_mix_two_campaigns | library | path | library/replaced-while-opening | written, not yet run against Rust
+losing_the_surface_or_leaving_the_window_finishes_pointer_capture | shell | path | shell/captured | written, not yet run against Rust
+all_buttons_in_a_captured_widget_gesture_keep_the_same_owner | shell | path | shell/captured | written, not yet run against Rust
+typing_a_slash_in_a_folder_or_popover_field_keeps_keyboard_focus | shell | path | shell/slash | written, not yet run against Rust
+shortcuts_follow_the_actual_text_field_after_a_caret_click_or_button_focus | shell | path | shell/slash | written, not yet run against Rust
+motion_after_button_up_in_one_batch_cannot_move_the_dropped_widget | pages | path | pages/drop | written, not yet run against Rust
+a_widget_drop_uses_the_position_of_the_release_event | pages | path | pages/drop | written, not yet run against Rust
+a_click_counts_where_it_happened_when_the_pointer_moves_on_in_the_same_batch | shell | path | shell/same-batch | written, not yet run against Rust
+a_press_dragged_off_a_control_and_released_on_another_in_one_batch_clicks_neither | shell | path | shell/same-batch | written, not yet run against Rust
+native_clicks_hit_the_drawn_control_at_a_larger_interface_scale | shell | path | shell/native-click | written, not yet run against Rust
+appearance_controls_include_a_checkbox_before_the_themes_heading | settings | dropped | no test of the app: it tests a helper of the Rust test itself, which settings/appearance does without | -
+a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement | shell | path | shell/diagnostics-cache | written, not yet run against Rust
+shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations | shell | path | library/replaced-while-opening | written, not yet run against Rust
+shared_config_with_separate_caches_excludes_a_second_document_writer | shell | path | shell/second-instance | written, not yet run against Rust
+publishing_output_cannot_replace_the_active_instance_lock | shell | path | shell/lock-kept | written, not yet run against Rust
+retrying_the_recreated_library_root_restores_recursive_notifications | shell | path | library/watched-again | written, not yet run against Rust
+replace_on_open_preserves_an_unopened_capture_in_the_default_profile | library | path | library/replaced-while-opening | written, not yet run against Rust
+idle_time_before_close_does_not_expire_a_new_save_deadline | shell | path | shell/closing-saves | written, not yet run against Rust
+choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_so_by_name | widgets-menus | path | widgets-menus/choose-country | written, not yet run against Rust
+the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column | widgets-tables | path | widgets-tables/scoreboard | written, not yet run against Rust
+the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put | widgets-menus | path | widgets-menus/header-country | written, not yet run against Rust
+a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale | widgets-menus | path | widgets-menus/title-and-zoom | written, not yet run against Rust
+a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent | settings | path | settings/interface-baseline | written, not yet run against Rust
+ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both | widgets-menus | path | widgets-menus/ctrl-wheel | written, not yet run against Rust
+tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c | widgets-tables | path | widgets-tables/wheel-and-letters | written, not yet run against Rust
+copy_diagnostics_copies_the_shown_report_without_typed_keys_or_frame_samples | shell | path | shell/diagnostics | written, not yet run against Rust
+a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopening_restores_it | shell | path | shell/history | written, not yet run against Rust
+one_click_in_the_library_shows_the_campaign_clicked | library | path | library/one-click | written, not yet run against Rust
+a_bad_file_cannot_hide_good_ones_and_every_listing_state_is_its_own | library | path | library/states | written, not yet run against Rust
+closing_settings_returns_to_the_page_it_was_opened_over | shell | path | shell/settings-over | written, not yet run against Rust
+a_faction_chosen_from_the_recording_draws_its_goals_is_named_when_gone_by_the_hour_and_is_kept_across_a_restart | widgets-menus | path | widgets-menus/faction | written, not yet run against Rust
+the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_country | shell | path | shell/header-picker | written, not yet run against Rust
+adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus | widgets-menus | path | widgets-menus/regions | written, not yet run against Rust
+a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open | widgets-menus | path | widgets-menus/several-countries | written, not yet run against Rust
+the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates | widgets-menus | path | widgets-menus/time | written, not yet run against Rust
+first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders | library | path | library/first-run | written, not yet run against Rust
+first_run_opening_a_replay_directly_dismisses_the_checklist | library | path | library/first-run | written, not yet run against Rust
+the_shared_update_channel_wins_over_local_settings_and_changes_only_when_chosen | settings | path | settings/update-channel | written, not yet run against Rust
+settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section | settings | path | settings/search | written, not yet run against Rust
+settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part | settings | path | settings/search | written, not yet run against Rust
+the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up | settings | path | settings/theme-editor | written, not yet run against Rust
+settings_map_layers_open_parts_in_place_and_the_editor_spotlights_a_colours_probed_uses | settings | path | settings/layers-and-spotlight | written, not yet run against Rust
+empty_analytics_page_shows_empty_state_and_opens_widget_picker | pages | path | pages/empty | written, not yet run against Rust
+the_program_is_a_gui_subsystem_binary | shell | path | shell/no-console | written, not yet run against Rust
+help_and_a_bad_argument_reach_a_pipe_with_their_exit_status | commands | path | commands/as-a-program | written, not yet run against Rust
 console_parent_stand_in | commands | dropped | no test: the console program that help_a_bad_argument_and_data_reach_the_console starts | -
 help_a_bad_argument_and_data_reach_the_console_they_were_started_from | commands | path | commands | not written
-a_data_argument_that_is_not_unicode_is_refused_by_name | commands | path | commands | not written
-data_output_into_a_closed_pipe_ends_without_a_panic | commands | path | commands | not written
-a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | path | shell | not written
-a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell | not written
-a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell | not written
+a_data_argument_that_is_not_unicode_is_refused_by_name | commands | path | commands/as-a-program | written, not yet run against Rust
+data_output_into_a_closed_pipe_ends_without_a_panic | commands | path | commands/as-a-program | written, not yet run against Rust
+a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | path | shell/second-launch | written, not yet run against Rust
+a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell/asked-while-closing | written, not yet run against Rust
+a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell/asked-while-closing | written, not yet run against Rust
 the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed | spoken | unit | X2: the tree a screen reader is told | -
 a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan | spoken | path | spoken | not written
-a_profile_held_without_an_endpoint_refuses_by_name | shell | path | shell | not written
-highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset | settings | path | settings | not written
-countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept | settings | path | settings | not written
-a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header | widgets-menus | path | widgets-menus | not written
-a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes | widgets-menus | path | widgets-menus | not written
-the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads_it_first | widgets-tables | path | widgets-tables | not written
-what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start | shell | path | shell | not written
-the_graphics_driver_is_given_a_shader_folder_that_exists | shell | path | shell | not written
+a_profile_held_without_an_endpoint_refuses_by_name | shell | path | shell/second-instance | written, not yet run against Rust
+highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset | settings | path | settings/widget-highlight | written, not yet run against Rust
+countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept | settings | path | settings/countries-shown | written, not yet run against Rust
+a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header | widgets-menus | path | widgets-menus/two-views | written, not yet run against Rust
+a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes | widgets-menus | path | widgets-menus/own-rows | written, not yet run against Rust
+the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads_it_first | widgets-tables | path | widgets-tables/event-feed | written, not yet run against Rust
+what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start | shell | path | shell/left-behind | written, not yet run against Rust
+the_graphics_driver_is_given_a_shader_folder_that_exists | shell | path | shell/driver-shaders | written, not yet run against Rust
 a_frame_thread_that_panics_ends_with_its_reason | shell | unit | A7: how the program ends | -
 focus_is_never_told_to_a_screen_reader_for_an_element_it_was_not_told_about | spoken | unit | X2: the tree a screen reader is told | -
 

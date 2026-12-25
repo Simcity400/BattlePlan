@@ -1,0 +1,15 @@
+{
+ "about": "A key goes to what was clicked last, and Escape in a menu goes no further than the menu",
+ "from": ["acceptance.rs a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "points": true,
+   "so": [
+    "spot = middle([drawn.shown for drawn in it.dashboard.widgets if drawn.hidden is False][0])"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"click": "$(spot)"}, 1, {"key": "ArrowDown"}, 1, {"click": [640, 2]}, 1, {"key": "ArrowDown"}, 1, {"click": "$(spot)"}, 1, {"key": "shift+F10"}, 2, {"snapshot": "menu"}, {"key": "Escape"}, 2, {"key": "ArrowDown"}, 1], "points": true,
+   "so": [
+    "menu.popover is not None and it.popover is None",
+    "it.keysGiven == ['widget Down', 'chrome Down', 'widget F10', 'chrome Escape', 'widget Down']"]}
+ ]
+}

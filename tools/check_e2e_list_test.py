@@ -120,9 +120,12 @@ class Written(unittest.TestCase):
         import tomllib
 
         folder = Path(ROOT) / "blood"
-        named = set(tomllib.loads((folder / "parity" / "inputs.toml").read_text(encoding="utf-8"))["recording"]) | set(json.loads(asks.MADE.read_text(encoding="utf-8")))
+        made = set(json.loads(asks.MADE.read_text(encoding="utf-8")))
+        inputs = set(tomllib.loads((folder / "parity" / "inputs.toml").read_text(encoding="utf-8"))["recording"])
         for name, path in asks.tables([]).items():
-            self.assertLessEqual(set((json.loads(path.read_text(encoding="utf-8")).get("recordings") or {}).values()), named, name)
+            table = json.loads(path.read_text(encoding="utf-8"))
+            for kind in asks.KINDS:
+                self.assertLessEqual(set((table.get(kind) or {}).values()), made | inputs if kind == "recordings" else made, name)
 
 
 if __name__ == "__main__":

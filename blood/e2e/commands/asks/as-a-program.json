@@ -1,0 +1,13 @@
+{
+ "about": "The program tells its use and a wrong argument through a pipe, ends well when nobody reads, and refuses a path that is no text",
+ "from": ["acceptance.rs help_and_a_bad_argument_reach_a_pipe_with_their_exit_status", "acceptance.rs a_data_argument_that_is_not_unicode_is_refused_by_name", "acceptance.rs data_output_into_a_closed_pipe_ends_without_a_panic"],
+ "steps": [
+  {"run": ["--help"],
+   "so": [
+    "exit == 0 and err == '' and out.startswith('battleplan [RECORDING] [--data DIR] [--recording FILE]')",
+    "all(part in out for part in ('--headless --script FILE [--shot PNG] [--snapshot JSON]', 'battleplan data ...', 'battleplan render ...'))"]},
+  {"run": ["--no-such-flag"], "so": ["exit == 2 and out == '' and err.startswith('battleplan: unknown argument --no-such-flag')"]},
+  {"run": ["data", "datasets", "--json"], "unread": true, "so": ["exit in (0, 1) and 'panicked' not in err"]},
+  {"run": ["data", "read", "$(run + '/campaign ' + ('\\ud800' if windows else '\\udcff'))", "world.factories"], "so": ["exit == 2 and 'must be Unicode text' in out"]}
+ ]
+}
