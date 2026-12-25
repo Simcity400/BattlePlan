@@ -29,6 +29,9 @@ priv fn trait_kinds(layers: content.layers.Layers) -> TraitKinds needs { content
     TraitKinds.of(files)
 }
 
+/// Takes out the upgrades that are none of the navy's.
+priv fn keep_upgrades(mut hull: naval.setup.Hull, upgrades: std.BTreeMap<str, naval.setup.Upgrade>) { hull.upgrades.retain { upgrade => upgrades.contains(upgrade) } }
+
 /// Everything but the enemies. Its countries are sorted by their tags.
 fn Shelves.catalogue(shelves: Shelves, beginnings: Beginnings, ready: Ready, makers: [Vec<content.parser.Item>], ideas: Map<str, Vec<content.parser.Item>>, leaders: TraitKinds) -> naval.setup.Catalogue fails { content.Failure } {
     let notes = ready.notes.clone()
@@ -39,7 +42,7 @@ fn Shelves.catalogue(shelves: Shelves, beginnings: Beginnings, ready: Ready, mak
     let hulls = shelves.hulls(held, mut notes) catch { content.Refused { why } => fail content.Failure.content(why) }
     catalogue.modules = shelves.fittings(hulls, mut notes)
     let upgrades = shelves.upgrades(hulls, mut notes)
-    for hull in mut hulls { hull.upgrades.retain { upgrade => upgrades.contains(upgrade) } }
+    for hull in mut hulls { keep_upgrades(mut hull, upgrades) }
     catalogue.designers = shelves.designers(makers, hulls, mut notes)
     catalogue.planes = [one.plane.clone() for one in ready.planes]
     let gear: Map<str, str> = Map.new()

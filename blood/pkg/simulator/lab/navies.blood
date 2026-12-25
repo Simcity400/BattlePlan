@@ -90,7 +90,7 @@ priv fn Quarters.doctrine(quarters: Quarters, school: simulator.loadout.history.
         let mastery = school.mastery.get_cloned(name) ?? 0
         let (needed, rewards) = (0i64, 0u8)
         for reward in held.rewards {
-            let step = if reward.mastery == 0 { standard } else { .Some(reward.mastery) }
+            let step: Option<i64> = if reward.mastery == 0 { standard } else { .Some(reward.mastery) }
             let .Some(more) = step else {
                 let _ = notes.insert("The game's standard mastery for a doctrine reward could not be read")
                 break
@@ -309,7 +309,7 @@ fn Muster.side(muster: Muster, chosen: [u64]) -> naval.setup.Side {
         let decks: u32 = 0
         for group in held.forces[at].ships { if muster.role(group) == .Some(.Carrier) { decks += group.count } }
         all += decks.to_i64()
-        if !std.slice.any(chosen, { one => one == at }) { continue }
+        if !is_among(chosen, at) { continue }
         carriers += decks.to_i64()
         let force = held.forces[at].clone()
         for group in mut force.ships {
@@ -335,6 +335,10 @@ fn Muster.side(muster: Muster, chosen: [u64]) -> naval.setup.Side {
     }
     let commander = if muster.admirals.is_empty() { naval.setup.Commander.usual() } else { muster.admirals[0].clone() }
     naval.setup.Side { nations: [nation], commander, admirals: muster.admirals.clone(), ..naval.setup.Side.usual() }
+}
+priv fn is_among(chosen: [u64], at: u64) -> bool {
+    for one in chosen { if one == at { return true } }
+    false
 }
 /// Puts so many planes of a kind to those of the same kind.
 @overflow(wrap)

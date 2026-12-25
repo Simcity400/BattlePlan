@@ -73,9 +73,8 @@ fn found_in(powers: [Power], is_wanted: (u8, u32) -> bool) -> Vec<Found> {
     found
 }
 /// One of the usual size: of all with as many ships as the middle one the cheapest, or the most expensive. Of equals the first.
-@overflow(wrap)
 fn typical(move found: Vec<Found>, cheap: bool) -> Option<Found> {
-    found.sort_by_key { one => (one.ships, if cheap { one.cost } else { 0 - one.cost }) }
+    found.sort_by_key { one => (one.ships, if cheap { one.cost } else { downward(one.cost) }) }
     if found.is_empty() { return .None }
     let middle = found[found.len() / 2].ships
     if found.find_index({ one => one.ships == middle }) is .Some(at) { .Some(found[at]) } else { .None }
@@ -110,5 +109,6 @@ priv fn offered(powers: [Power], found: Found, year: i32, what: str, mission: na
     ("${powers[found.power].name} $year: $what", powers[found.power].side([found.at], mission))
 }
 /// The most expensive first, those that cost the same by their names.
-@overflow(wrap)
-fn sort_powers(mut powers: Vec<Power>) { powers.sort_by_key { power => (0 - power.cost(), power.name.clone()) } }
+fn sort_powers(mut powers: Vec<Power>) { powers.sort_by_key { power => (downward(power.cost()), power.name.clone()) } }
+/// Sorts the greatest first.
+fn downward(value: i64) -> i64 { 0i64.wrapping_sub(value) }

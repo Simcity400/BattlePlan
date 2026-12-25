@@ -19,7 +19,8 @@ pub struct Lab {
     priv starts: Vec<Beginning>
 }
 /// Every country with a history, by its tag in capitals: its navy, or why that can't be told.
-priv struct Beginning { year: i32, navies: std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>> }
+priv struct Beginning { year: i32, navies: std.BTreeMap<str, Kept> }
+priv struct Kept { navy: Result<naval.setup.Navy, content.Failure> }
 
 /// Reads everything that the page offers. `starts` are the files that starting navies come from: `layers` once more without a recording,
 /// and with one those of the installed game with the same mods. Without them the catalogue has no years and no ready-made enemies.
@@ -101,8 +102,7 @@ priv fn category_of_ships(own: simulator.loadout.Content) -> u64 fails { content
     families.naval
 }
 /// The most expensive navies first, then by their names.
-@overflow(wrap)
-fn sort_countries(mut countries: Vec<naval.setup.Country>, costs: Map<str, i64>) { countries.sort_by_key { held => (0 - (costs.get_cloned(held.tag) ?? 0), held.name.clone()) } }
+fn sort_countries(mut countries: Vec<naval.setup.Country>, costs: Map<str, i64>) { countries.sort_by_key { held => (downward(costs.get_cloned(held.tag) ?? 0), held.name.clone()) } }
 
 /// A country on the day of a start.
 priv struct Raised {
@@ -115,9 +115,9 @@ priv struct Raised {
 }
 /// Makes the navies of all countries on a day. Returns them by their tags, and what enemies are made of: those with ships that the files
 /// list, the most expensive first. Fails when one of these can't be made; any other failure is for whoever asks for that navy.
-priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>>, Vec<Power>) needs { content.Reading } fails { content.Failure } {
+priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap<str, Kept>, Vec<Power>) needs { content.Reading } fails { content.Failure } {
     let raised = std.tasks.par_map(quarters.beginnings.tags) { tag => quarters.raise_one(tag, day, year) }
-    let navies: std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>> = std.BTreeMap.new()
+    let navies: std.BTreeMap<str, Kept> = std.BTreeMap.new()
     let powers: Vec<Power> = []
     let at: u64 = 0
     for one in move raised {
@@ -128,7 +128,7 @@ priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap
             if broken is .Some(failure) { fail failure.clone() }
             powers.append_move(power)
         }
-        if move navy is .Some(own) { navies.insert(tag, own) }
+        if move navy is .Some(own) { navies.insert(tag, Kept { navy: own }) }
     }
     sort_powers(mut powers)
     (navies, powers)
@@ -161,7 +161,7 @@ pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> view naval.setup.Navy from { l
     if !lab.installed { fail content.Failure.not_found("The mods of this recording are not installed, so its starting navies cannot be read") }
     let at = lab.starts.find_index({ start => start.year == year }) ?? fail content.Failure.not_found("The game has no start in $year")
     let .Some(held) = lab.starts[at].navies.get_view(tag) else { fail content.Failure.not_found("$tag has no starting history") }
-    navy_in(held)?
+    held.lent()?
 }
-/// Lent, for a `match` in place copies the navy.
-priv fn navy_in(held: Result<naval.setup.Navy, content.Failure>) -> view naval.setup.Navy from { held } fails { content.Failure } { match held { .Ok(navy) => navy, .Err(failure) => fail failure.clone() } }
+/// Lent out of a field, for a `match` on the whole value copies the navy.
+priv fn Kept.lent(kept: Kept) -> view naval.setup.Navy from { kept } fails { content.Failure } { match kept.navy { .Ok(navy) => navy, .Err(failure) => fail failure.clone() } }

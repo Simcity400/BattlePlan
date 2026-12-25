@@ -22,7 +22,7 @@ struct Shelves {
 fn ship_words(own: simulator.loadout.Content) -> std.BTreeSet<str> {
     let words: std.BTreeSet<str> = std.BTreeSet.new()
     own.units.types.for_each { _, unit =>
-        for name in unit.categories.to_vec_cloned() { let _ = words.insert(name) }
+        for name in move unit.categories.to_vec_cloned() { let _ = words.insert(name) }
         let _ = words.insert(unit.kind.key.clone())
     }
     words
@@ -187,7 +187,7 @@ fn Shelves.upgrades(shelves: Shelves, hulls: [naval.setup.Hull], mut notes: Vec<
             if design.currency != .Naval { continue }
             let icon = facts.shared.sprite("GFX_$name", "").handle
             let item = shelves.wording.named(name, .None, shelves.wording.stats(stats), .Some(icon))
-            upgrades.insert(name, naval.setup.Upgrade { item, most: design.max_level ?? 0 })
+            upgrades.insert(name.clone(), naval.setup.Upgrade { item, most: design.max_level ?? 0 })
         } else {
             notes.push("The upgrade $name is not in these files")
         }
@@ -282,7 +282,7 @@ fn Shelves.known(shelves: Shelves) -> std.BTreeSet<str> {
     for token in own.doctrines.tactic_sources.grand_order { if !token.is_rejected() { let _ = known.insert(token.key()) } }
     for token in own.doctrines.tactic_sources.sub_order { if !token.is_rejected() { let _ = known.insert(token.key()) } }
     let (tokens, _) = own.library.ideas.tokens()
-    for token in tokens { let _ = known.insert(std.text.ascii_lower_str(token)) }
+    for token in tokens { let _ = known.insert(lower(token)) }
     own.library.dynamics.definitions.for_each { name, _ => let _ = known.insert(std.text.ascii_lower_str(name)) }
     for official in own.library.officials { let _ = known.insert(official.token.clone()) }
     for held in own.leaders.traits.iter() { let _ = known.insert(std.text.ascii_lower_str(held.name)) }

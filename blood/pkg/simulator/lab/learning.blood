@@ -23,10 +23,11 @@ fn Shelves.technologies(shelves: Shelves, gear: Map<str, str>, mut notes: Vec<st
             technologies.push(technology)
         }
     }
-    for technology in mut technologies { technology.after.retain { key => listed.contains(key) } }
+    for technology in mut technologies { keep_listed(mut technology, listed) }
     technologies.sort_by_key { one => (one.folder.clone(), year_order(one.year), one.item.key.clone()) }
     technologies
 }
+priv fn keep_listed(mut technology: naval.setup.Technology, listed: Set<str>) { technology.after.retain { key => listed.contains(key) } }
 /// None for one that does nothing here.
 priv fn Shelves.technology(shelves: Shelves, catalog: content.military.technology.descriptions.Catalog, research: Research, projects: str, gear: Map<str, str>) -> Option<naval.setup.Technology> {
     let detail: Vec<naval.setup.Line> = []

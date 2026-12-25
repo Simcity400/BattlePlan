@@ -1,0 +1,133 @@
+/// Navies, ready-made enemies and settled battles out of made-up countries. Expected answers are worked out by hand from the Rust app's
+/// source.
+namespace simulator.lab
+
+priv fn sample_group(design: u64, count: u32, name: str) -> naval.setup.Group { naval.setup.Group { names: [name.clone()], ..naval.setup.Group.fresh(design, count, 20_000) } }
+priv fn sample_force(move ships: Vec<naval.setup.Group>) -> naval.setup.TaskForce { naval.setup.TaskForce { name: "Force", ships, ..naval.setup.TaskForce.usual() } }
+priv fn sample_wing(name: str, planes: i32) -> naval.setup.AirGroup { naval.setup.AirGroup { name: name.clone(), planes, carrier: true, ..naval.setup.AirGroup.usual() } }
+priv fn judged(role: naval.setup.Role, price: i64) -> Judged { Judged { role: .Some(role), price: .Some(price), room: .Some(0) } }
+/// Designs: 0 a carrier for 1,000, 1 a battleship for 800, 2 a destroyer, 3 a submarine and 4 a supply ship for 100 each. `fleets` holds
+/// for each force the fleet it is in.
+priv fn sample_muster(tag: str, move forces: Vec<naval.setup.TaskForce>, move fleets: Vec<u64>) -> Muster {
+    let nation = game.json.Serde.blank<naval.setup.Nation>()
+    nation.tag = tag.clone()
+    for name in ["Carrier", "Battleship", "Destroyer", "Submarine", "Supply"] {
+        let design = game.json.Serde.blank<naval.setup.Design>()
+        design.name = name.clone()
+        nation.designs.push(design)
+    }
+    nation.forces = forces
+    let admirals: Vec<naval.setup.Commander> = [naval.setup.Commander { name: "Raeder", ..naval.setup.Commander.usual() }]
+    Muster { nation, admirals, wings: [], fleets, notes: [], drawn: [judged(.Carrier, 1_000_000), judged(.Capital, 800_000), judged(.Screen, 100_000), judged(.Submarine, 100_000), judged(.Support, 100_000)] }
+}
+
+test "a side takes the designs of its own forces along, and planes by its decks" {
+    let muster = sample_muster("GER", [sample_force([sample_group(1, 2, "Bismarck")]), sample_force([sample_group(2, 4, "Z1"), sample_group(0, 1, "Graf")]), sample_force([sample_group(0, 3, "Peter"), sample_group(2, 1, "Z9")])], [0, 1, 1])
+    muster.wings = [(.Some("Graf"), sample_wing("Bf 109", 12)), (.Some("Peter"), sample_wing("Bf 109", 30)), (.None, sample_wing("Ju 87", 40)), (.Some("Graf"), sample_wing("Bf 109", 8))]
+    let side = muster.side([1])
+    let nation = side.nations[0].clone()
+    assert side.nations.len() == 1 && nation.tag == "GER" && side.commander.name == "Raeder" && side.admirals.len() == 1
+    assert [design.name.clone() for design in nation.designs] == ["Destroyer", "Carrier"] && [group.design for group in nation.forces[0].ships] == [0, 1]
+    // Those of the ship herself, both wings together, and a quarter of what is for all four carriers.
+    assert ["${wing.name} ${wing.planes}" for wing in nation.planes] == ["Bf 109 20", "Ju 87 10"]
+    let navy = muster.navy(1936)
+    assert navy.side.nations[0].forces.len() == 3 && [design.name.clone() for design in navy.side.nations[0].designs] == ["Battleship", "Destroyer", "Carrier"] && navy.year == 1936 && navy.tag == "GER"
+    assert ["${wing.name} ${wing.planes}" for wing in navy.side.nations[0].planes] == ["Bf 109 50", "Ju 87 40"]
+    assert muster.side([0]).nations[0].planes.is_empty()
+}
+test "planes join only a wing that is equal in all else" {
+    let groups: Vec<naval.setup.AirGroup> = [sample_wing("A", 3)]
+    add_planes(mut groups, sample_wing("A", 99), 4)
+    add_planes(mut groups, naval.setup.AirGroup { speed: 5, ..sample_wing("A", 1) }, 6)
+    assert [group.planes for group in groups] == [7, 6]
+}
+
+priv fn sample_power(name: str, move forces: Vec<naval.setup.TaskForce>, move fleets: Vec<u64>) -> Power { Power.of(name.clone(), sample_muster(name, forces, fleets)) }
+test "the main fleet is the most expensive with a heavy ship, without submarines and support ships alone" {
+    // Fleet 0: a battleship, and submarines by themselves. Fleet 1: many destroyers, no heavy ship. Fleet 2: a carrier and a supply ship.
+    let forces: Vec<naval.setup.TaskForce> = [sample_force([sample_group(1, 1, "a")]), sample_force([sample_group(3, 3, "b")]), sample_force([sample_group(2, 50, "c")]), sample_force([sample_group(0, 1, "d")]), sample_force([sample_group(4, 1, "e")])]
+    let power = sample_power("GER", forces, [0, 0, 1, 2, 2])
+    assert power.costs == [800, 300, 5000, 1000, 100] && power.cost() == 7200 && power.roles == [2, 8, 4, 1, 16]
+    // Both cost 1,100, so the last counts.
+    assert power.main_fleet() == [3]
+    assert sample_power("SWI", [sample_force([sample_group(2, 5, "a")])], [0]).main_fleet().is_empty()
+}
+/// The place of its country, or 99 for none.
+priv fn country_of(found: Option<Found>) -> u64 { if found is .Some(one) { one.power } else { 99 } }
+test "the usual pack has as many ships as the middle one" {
+    let found: Vec<Found> = [Found { ships: 5, cost: 1, power: 0, at: 0 }, Found { ships: 2, cost: 9, power: 1, at: 0 }, Found { ships: 5, cost: 7, power: 2, at: 0 }, Found { ships: 5, cost: 7, power: 3, at: 0 }]
+    // The most expensive of them, and of equals the first; or the cheapest.
+    assert country_of(typical(found.clone(), false)) == 2 && country_of(typical(found, true)) == 0 && country_of(typical([], true)) == 99
+}
+test "enemies are main fleets, raiders, submarines and a convoy with its escort" {
+    let strong = sample_power("ENG", [sample_force([sample_group(1, 5, "a"), sample_group(2, 9, "b")]), sample_force([sample_group(2, 4, "c")])], [0, 1])
+    let weak = sample_power("GER", [sample_force([sample_group(1, 1, "d"), sample_group(2, 2, "e")]), sample_force([sample_group(3, 6, "f")]), sample_force([])], [0, 1, 2])
+    let powers: Vec<Power> = [weak, strong]
+    sort_powers(mut powers)
+    let enemies = enemies_of(powers, 1939)
+    assert [one.0.clone() for one in enemies] == ["ENG 1939: main fleet", "GER 1939: main fleet", "GER 1939: raiders", "GER 1939: submarine pack", "ENG 1939: convoy"]
+    let missions = [one.1.nations[0].forces[0].mission for one in enemies]
+    assert missions == [naval.setup.Mission.StrikeForce, .StrikeForce, .ConvoyRaiding, .ConvoyRaiding, .ConvoyEscort]
+    assert enemies[4].1.convoys() == 30 && enemies[3].1.convoys() == 0 && enemies_of([], 1936).is_empty()
+}
+test "countries are listed by what their navies cost, then by their names" {
+    let countries: Vec<naval.setup.Country> = []
+    for (tag, name) in [("AAA", "Zed"), ("BBB", "Bee"), ("CCC", "Cee"), ("DDD", "Dee")] { countries.push(naval.setup.Country { tag: tag.clone(), name: name.clone(), flag: .None }) }
+    let costs: Map<str, i64> = Map.new()
+    costs.insert("CCC", 5)
+    costs.insert("AAA", 7)
+    sort_countries(mut countries, costs)
+    assert [one.tag.clone() for one in countries] == ["AAA", "CCC", "BBB", "DDD"]
+}
+
+test "what nobody explains of a recorded battle becomes the country's own" {
+    let nation = game.json.Serde.blank<naval.setup.Nation>()
+    let known = simulator.battle.Factors.default()
+    known.set(.HitChance, 5000)
+    known.set(.Damage, 1000)
+    let told: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    told.insert("naval_hit_chance", 15000)
+    told.insert("naval_damage_factor", 1000)
+    told.insert("no_such_bonus", 9)
+    let own: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    own.insert("naval_detection", 3)
+    nation.bonuses.insert(naval.setup.OWN_BONUSES.clone(), own)
+    add_unexplained(mut nation, told, known)
+    let settled = nation.bonuses.get_cloned(naval.setup.OWN_BONUSES) ?? std.BTreeMap.new()
+    assert settled.entries_cloned() == [("naval_detection", 3), ("naval_hit_chance", 10000)]
+    // Everything explained leaves nothing behind.
+    let other = game.json.Serde.blank<naval.setup.Nation>()
+    add_unexplained(mut other, std.BTreeMap.new(), simulator.battle.Factors.default())
+    assert other.bonuses.is_empty()
+}
+
+/// Uses all that the lab gives. It is only here so that the compiler looks into all of it.
+priv fn uses_everything(opened: (Lab, naval.setup.Catalogue)) -> bool {
+    let setup = naval.setup.Setup.usual()
+    if (try opened.0.navy("GER", 1936)) is .Ok(navy) { setup.sides[0] = navy.side.clone() }
+    let nobody: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
+    settle(opened.0.own, mut setup, [nobody.clone(), nobody])
+    (try limits(opened.0.own, setup, 0)).is_ok() && opened.1.hulls.is_empty()
+}
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+test "a game without its files is refused with a sentence, not halfway" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        write_file("$root/game/dlc/readme.txt", "")?
+        write_file("$root/game/common/bookmarks/one.txt", "bookmarks = { bookmark = { date = 1936.1.1.12 } }")?
+        write_file("$root/user/settings.txt", "language=\"l_english\"\n")?
+        write_file("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+        defer { let _ = mount.close() }
+        let opened = try Lab.open(mount.layers(), .Some(mount.layers()), .Err(content.Refused { why: "no program" }))
+        match opened {
+            .Ok(all) => { assert !uses_everything(all) }
+            .Err(failure) => { assert !failure.why.is_empty() }
+        }
+    }
+}

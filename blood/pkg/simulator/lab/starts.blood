@@ -49,26 +49,33 @@ struct Beginnings {
     /// Every country that has a history or that the files list. Sorted.
     tags: Vec<str>
     places: Map<str, u64>
-    /// For each country one for each day; the cause `.NotFound` where it has none.
-    starts: Vec<Vec<Result<simulator.loadout.history.Start, content.Failure>>>
+    /// For each country one for each day.
+    starts: Vec<Vec<Begun>>
 }
+/// The cause is `.NotFound` where a country has no history on that day.
+struct Begun { start: Result<simulator.loadout.history.Start, content.Failure> }
 /// `library` belongs to the files in `layers`; `named` are the countries that the files list.
 fn Beginnings.read(layers: content.layers.Layers, library: simulator.loadout.history.Library, move days: Vec<simulator.loadout.history.Date>, named: [str]) -> Beginnings needs { content.Reading } {
     let known: std.BTreeSet<str> = std.BTreeSet.new()
     for tag in named { let _ = known.insert(tag.clone()) }
     for file in library.files { let _ = known.insert(file.0.clone()) }
     let tags = known.to_vec_cloned()
-    let starts = std.tasks.par_map(tags) { tag => library.starts(layers, tag, days) }
+    let starts = std.tasks.par_map(tags) { tag => begun(library.starts(layers, tag, days)) }
     let places: Map<str, u64> = Map.new()
     for at in 0..tags.len() { places.insert(tags[at].clone(), at) }
     Beginnings { days, tags, places, starts }
+}
+priv fn begun(move starts: Vec<Result<simulator.loadout.history.Start, content.Failure>>) -> Vec<Begun> {
+    let out: Vec<Begun> = []
+    for start in move starts { out.push(Begun { start }) }
+    out
 }
 /// Without any day.
 fn Beginnings.nowhere() -> Beginnings { Beginnings { days: [], tags: [], places: Map.new(), starts: [] } }
 /// None for a country without a history on that day. `tag` counts letter by letter.
 fn Beginnings.at(beginnings: Beginnings, tag: str, day: u64) -> Option<view simulator.loadout.history.Start> from { beginnings } fails { content.Failure } {
     let .Some(place) = beginnings.places.get_cloned(tag) else { return .None }
-    start_in(beginnings.starts[place][day])?
+    beginnings.starts[place][day].lent()?
 }
 /// Fails if one of these countries has a history that can't be read, of several the first on the earliest day.
 fn Beginnings.check(beginnings: Beginnings, tags: [str]) fails { content.Failure } { for day in 0..beginnings.days.len() { for tag in tags { let _ = beginnings.at(tag, day)? } } }
@@ -83,8 +90,8 @@ fn Beginnings.technologies(beginnings: Beginnings, tags: [str]) -> std.BTreeSet<
     }
     held
 }
-/// Lent, for a `match` in place copies the start.
-priv fn start_in(held: Result<simulator.loadout.history.Start, content.Failure>) -> Option<view simulator.loadout.history.Start> from { held } fails { content.Failure } {
-    match held { .Ok(start) => .Some(start), .Err(failure) => if failure.cause == .NotFound { .None } else { fail failure.clone() } }
+/// Lent out of a field, for a `match` on the whole value copies the start.
+priv fn Begun.lent(begun: Begun) -> Option<view simulator.loadout.history.Start> from { begun } fails { content.Failure } {
+    match begun.start { .Ok(start) => .Some(start), .Err(failure) => if failure.cause == .NotFound { .None } else { fail failure.clone() } }
 }
 fn has_ships(start: simulator.loadout.history.Start) -> bool { start.fleets.any({ fleet => fleet.forces.any({ force => !force.ships.is_empty() }) }) }
