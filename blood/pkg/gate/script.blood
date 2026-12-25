@@ -277,7 +277,8 @@ priv fn Gate.play(mut gate: Gate, stage: u32, stands: Stands) -> bool needs { Ti
     let frames = picked(gate.script.readings, .Frame, .None).len()
     if frames == 0 { gate.script.run_mark = Mark.now() }
     let passed = std.sys.Clock.now().saturating_sub(gate.script.run_mark.at).to_f64() / 1e9
-    let is_over = frames > 0 && !(stands.sample is .Some(sample) && sample.playing)
+    // A picture that shows nothing of the campaign for a moment doesn't end it.
+    let is_over = frames > 0 && stands.sample is .Some(sample) && !sample.playing
     if passed < gate.script.step.seconds && !is_over {
         gate.script.stage = 2
         let take = Take { seconds: A_FRAME }
