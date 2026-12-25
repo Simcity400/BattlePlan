@@ -115,7 +115,7 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .NavalMarkers | .BaseCounters | .AirMissionCounters => [Step.Counters, Step.NavalCounters, Step.Sprites]
         .Rails => [Step.Rails]
         .Trains => [Step.Rails, Step.Trains]
-        .Names => [Step.Letters]
+        .Names => [Step.Letters, Step.Sprites]
         .Sounds => [Step.Sounds]
         .Vision => [Step.UnitRules]
         // They work for others, or lay colours over the ground.
