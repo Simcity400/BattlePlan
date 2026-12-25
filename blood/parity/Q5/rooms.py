@@ -1,5 +1,6 @@
 """Leads sessions through the Rust app's recorder and through ours, step by step the same, and compares what they said and left.
 
+    SECTIONS=1 before it compares every section of what only ours wrote; that needs a build that groups columns as Rust does (Q5.toml)
     python rooms.py SCENARIO[:PATTERN[,PATTERN ..]] ..       beside q5_session.exe and q5.exe; `python rooms.py list` names the scenarios
 
 A scenario is a room (journals made of a recording) and programs that come one after the other, each of which does some steps and is
@@ -30,6 +31,7 @@ ROOMS = {
     "main7": ("main7", UUID), "joined7": ("joined7", UUID), "lowest6": ("lowest6", UUID), "fixture6": ("fixture6",), "fixture8": ("fixture8",),
     "loads": ("fixture8", "hours=420", "loads=120,40"), "captures": ("fixture8", "hours=400", "capture=130"), "stopped": ("fixture8", "hours=400", "open"),
     "open8": ("open8", "hours=300"), "uk": ("uk8", "hours=200"), "long": ("long8", "hours=240", "each=80"),
+    "border": ("long8", "hours=1500"),
 }
 SCENARIOS = {
     # What the recorder does with a campaign that saves by itself.
@@ -41,6 +43,8 @@ SCENARIOS = {
     "atonce": ("fixture8", [("1", END)]),
     # Programs that are killed, in the middle of anything.
     "killed": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (3, 40, 30, 25, 1)] + [("1", END)]),
+    # The same around the ends of the journal's segments, which come behind hours 720 and 1,440 of a run.
+    "border": ("border", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (700, 15, 10, 690, 20, 10)] + [("1", END)]),
     "daily": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (30, 200, 60, 61, 62)] + [("1", END)]),
     # Hours that wait to be saved.
     "waits": ("fixture8", [("1", [DAILY, "advance:60:save", "told"]), ("1", [DAILY, "advance:40", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
@@ -144,15 +148,20 @@ def compare(name, pattern, theirs, room, measure):
     wrong += differing(run(OURS, "room", room), ours_left)
     compared = []
     for one, two in zip(recordings(room), recordings(measure)):
-        if set(pattern) == {"o"}:
+        if set(pattern) == {"o"} and os.environ.get("SECTIONS"):
             done = run(OURS, "same", one.as_posix(), two.as_posix())
             compared += done
             if not done or not done[-1].startswith("the same"):
                 wrong += done or ["      `same` said nothing"]
         else:
-            first, second = digests(one), digests(two)
+            # Table 532 says which file of the game is missing in other words, when no game folder is known (Q5.toml).
+            first, second = tables(digests(one)), tables(digests(two))
             compared.append(f"{len(first)} digests")
             wrong += differing(first, second) if first else ["      no digests"]
+    if name == "killed":
+        # They all write one run. It is ours only when our recorder wrote every hour of it, whoever began and whoever ended it.
+        whose = [run(OURS, "ours", path.as_posix()) for path in (*recordings(room), *recordings(measure))]
+        wrong += differing([str(told) for told in whose], [str([f"ours: {'true' if set(pattern) == {'o'} else 'false'}"]), str(["ours: false"])])
     print(f"{name}:{pattern}: {'DIFFERS' if wrong else '0 differ'}; {len(plain(said))} answers, {len(ours_left)} lines about the room; {'; '.join(compared)}")
     print("\n".join(wrong), end="\n" if wrong else "", flush=True)
     return not wrong
@@ -179,7 +188,12 @@ def cuts(name, count, seed):
     make(name, whole)
     play(whole, [("1", END)], "r")
     measure = digests(recordings(whole)[0])
-    for case in range(count):
+    case, tries = 0, 0
+    while case < count:
+        tries += 1
+        if tries > 6 * count:
+            print(f"only {case} of {count} cuts lay behind a commit")
+            return False
         first, more, whose = draw.choice([26, 40, 60, 75]), draw.choice([24, 30, 45]), draw.choice("ro")
         before, after = f"{base}-before", f"{base}-after"
         for room in (before, after):
@@ -189,12 +203,13 @@ def cuts(name, count, seed):
         moved(before, after)
         play(after, [("1", [DAILY, f"advance:{more}:save"])], whose)
         old, new = recordings(before)[0].read_bytes(), recordings(after)[0].read_bytes()
-        # A compaction that is installed writes over the end. Then the program is killed before that, and nothing of it is there.
+        # A compaction that is installed writes over the end, so what two programs leave says nothing of the writes between. A cut there
+        # is the test "a power cut at any write of a compaction leaves every hour that was committed" (record/write/hours).
         if new[: len(old)] != old or len(new) <= len(old):
-            kind, cut = "nothing more written", old
-        else:
-            at = draw.randrange(len(old), len(new))
-            kind, cut = f"cut at {at - len(old)} of {len(new) - len(old)}", new[:at]
+            continue
+        case += 1
+        at = draw.randrange(len(old), len(new))
+        kind, cut = f"cut at {at - len(old)} of {len(new) - len(old)}", new[:at]
         told = {}
         for who in "ro":
             room = f"{base}-{who}"
