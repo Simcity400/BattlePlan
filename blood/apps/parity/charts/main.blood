@@ -4,13 +4,16 @@ namespace parity_charts
 
 struct Failed { message: str }
 priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-const USAGE: str = "every RECORDING [TAG]\n    asks every dataset and draws every view once"
+const USAGE: str = "every RECORDING [TAG]\n    asks every dataset and draws every view once
+findings RECORDING PART PARTS\n    makes ready each dataset of one part alone and says its name first, so that a program that stops says where"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        if args.len() < 2 || args[0] != "every" { fail failed(USAGE) }
-        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } { every(args[1], if args.len() > 2 { args[2].clone() } else { "" })? }
+        if args.len() < 2 { fail failed(USAGE) }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+            if args[0] == "every" { every(args[1], if args.len() > 2 { args[2].clone() } else { "" })? } else if args[0] == "findings" && args.len() == 4 { findings(args[1], number_of(args[2])?, number_of(args[3])?)? } else { fail failed(USAGE) }
+        }
     }
     if done is .Err(Failed { message }) {
         std.sys.Stdio.eprintln(message)
@@ -23,6 +26,21 @@ priv fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.
 priv fn opened(path: str) -> campaign.open.Campaign needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let stop = record.write.Stop.new()
     campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, stop) catch { why => fail failed(why.text()) }
+}
+priv fn number_of(text: str) -> u64 fails { Failed } { std.num.parse_u64(text) catch { _ => fail failed("$text is no number") } }
+priv fn findings(path: str, part: u64, parts: u64) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
+    if parts == 0 { fail failed(USAGE) }
+    let own = opened(path)?
+    defer own.close()
+    let datasets = facts.all.every_dataset()
+    provide { NoGame } {
+        for at in 0..datasets.len() {
+            if at % parts != part { continue }
+            say("${datasets[at].descriptor().name} ${datasets[at].descriptor().choices}")?
+            own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
+        }
+    }
+    say("part $part of $parts: all made ready")?
 }
 /// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
 priv fn every(path: str, tag: str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
