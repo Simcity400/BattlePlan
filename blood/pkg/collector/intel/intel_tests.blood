@@ -1,0 +1,242 @@
+namespace collector.intel
+
+test "an event about sources says all of it in six numbers" {
+    for (kind, pool, source, target) in [(SourceChange.Reset, 0u32, 0i32, 0i32), (SourceChange.StaticSet, 5, -5, std.i32.MIN), (SourceChange.Refused, 0x7ff, std.i32.MAX, -1)] {
+        let event = SourceEvent { object: 0x7fff_ffff_fff0, kind, pool, source, target, values: [1, -1, std.i64.MIN, std.i64.MAX] }
+        let back = SourceEvent.of(event.fields())
+        assert back.object == event.object && back.kind == kind && back.pool == pool && back.source == source && back.target == target && back.values == event.values
+    }
+}
+
+priv fn nobody() -> Root { Root { owner: 17, root: 0x20000, country: 0x10000 } }
+priv fn change(kind: SourceChange, source: i32, target: i32, values: [i64; 4]) -> SourceEvent { SourceEvent { object: 0x20000, kind, pool: 0, source, target, values } }
+/// Makes the change, and says in which of the two tables it shows.
+priv fn shows(mut owner: SourceOwner, event: SourceEvent) -> (bool, bool) fails { engine.memory.Refused } {
+    owner.shown = Shown { contributions: false, sources: false }
+    owner.apply(event)?
+    (owner.shown.contributions, owner.shown.sources)
+}
+/// Whether there is nothing to read again. The memory it is given holds nothing.
+priv fn is_caught_up(mut owner: SourceOwner) -> bool {
+    owner.shown = Shown { contributions: false, sources: false }
+    let result = provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try owner.catch_up() }
+    result.is_ok() && !owner.shown.contributions && !owner.shown.sources
+}
+
+test "the changes of a country's sources are made in their order" {
+    let owner = SourceOwner.of(nobody())
+    owner.statics.push(engine.intel.StaticPool { next_id: 0, sources: [] })
+    owner.dynamics.push(engine.intel.DynamicPool { values: [], accumulators: [] })
+    owner.stale_sums.push(false)
+    let none: [i64; 4] = [0; 4]
+    assert shows(mut owner, change(.StaticCreate, 7, 0, none))? == (false, true)
+    assert shows(mut owner, change(.StaticSet, 7, -9, [1, 2, 3, 4]))? == (false, true)
+    assert shows(mut owner, change(.StaticSet, 7, -9, [1, 2, 3, 4]))? == (false, false)
+    owner.apply(change(.StaticCreate, 8, 0, none))?
+    owner.apply(change(.StaticRemove, 7, 0, none))?
+    owner.apply(change(.StaticPrune, 0, 0, none))?
+    assert owner.statics[0].sources.len() == 1 && owner.statics[0].sources[0].id == 8
+    assert shows(mut owner, change(.DynamicAdd, 0, -3, [4, -9, 0, 1]))? == (true, false)
+    assert owner.dynamics[0].values[0].values == [4i64, 0, 0, 1]
+    owner.apply(change(.DynamicAggregate, 0, 0, none))?
+    assert owner.stale_sums[0]
+    owner.apply(change(.DynamicDecay, 0, 0, [1, 50_000, 0, 0]))?
+    owner.apply(change(.DynamicClear, 0, 0, none))?
+    assert is_caught_up(mut owner) && owner.dynamics[0].accumulators.is_empty()
+    assert shows(mut owner, change(.DynamicAggregate, 0, 0, none))? == (false, false) && is_caught_up(mut owner)
+    owner.contributions[1] = [[engine.intel.IntelSourcesLanes { target: -1, values: none }]]
+    assert shows(mut owner, change(.PriorRotate, 0, 0, none))? == (true, false)
+    assert owner.contributions[2] == owner.contributions[1] && is_caught_up(mut owner)
+    // What nobody has is a loss, and so is a number of pools that the game never has.
+    assert (try owner.apply(change(.StaticSet, 99, 0, none))).is_err()
+    assert (try owner.apply(change(.Reset, 0, 0, [-1, 0, 0, 0]))).is_err()
+}
+
+test "a country that was made anew has its references looked for again" {
+    let made = MadeGame.new()
+    let (root, token) = (MADE_FREE, MADE_FREE + 0x1000)
+    let radar = MADE_COUNTRY + engine.country.Country.RADARS_POOL.offset
+    made.put_64(MADE_COUNTRY + engine.country.Country.INTEL_TABLE.offset, root)
+    made.put_64(radar, engine.parts.RadarsPool.VTABLE_RVA.at)
+    made.put_64(MADE_COUNTRY + engine.country.Country.OPERATION_TOKEN_MANAGER.offset, token)
+    made.put_64(token, engine.intel.CountryOperationTokenManager.VTABLE_RVA.at)
+    made.put_64(token + engine.intel.CountryOperationTokenManager.COUNTRY.offset, MADE_COUNTRY)
+    let places: [u64; 3] = [root + engine.intel.IntelSources.CHEAT_REFERENCE.offset, radar + engine.intel.IntelSources.RADAR_REFERENCE.offset, token + engine.intel.IntelSources.TOKEN_REFERENCE.offset]
+    for i in 0u64..3 {
+        // The table of a reference, which only pkg/engine knows.
+        made.put_64(places[i], 0x29dbad8)
+        made.put_32(places[i] + 8, 17)
+        made.put_32(places[i] + 16, 19 + i.to_u32())
+    }
+    let owner = SourceOwner.of(Root { owner: 17, root, country: MADE_COUNTRY })
+    owner.links[2].address = 1
+    owner.apply(SourceEvent { object: root, kind: .Reset, pool: 0, source: 0, target: 0, values: [2, 1, 0, 0] })?
+    owner.shown = Shown { contributions: false, sources: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { owner.catch_up()? }
+    assert owner.shown.sources && !owner.shown.contributions && owner.links[2].address == places[2]
+    assert [owner.links[0].value.id, owner.links[1].value.id, owner.links[2].value.id] == [19i32, 20, 21]
+    assert is_caught_up(mut owner)
+    // A row that ends each of the seven lists and pools, and one for each reference, each pool and the country.
+    assert owner.contribution_rows().len() == 7 && owner.source_rows().len() == 6
+}
+
+priv fn cover(ordinal: u32) -> collector.projection.Range { collector.projection.Range.one(record.rows.Row.key(counted(ordinal, 0))) }
+priv fn counted(ordinal: u32, count: u32) -> record.tables.domains.intelligence.IntelNetworkAuxiliaryRow {
+    record.tables.domains.intelligence.IntelNetworkAuxiliaryRow { owner: 1, target: 2, id: ordinal.to_u64(), kind: 0, subnetwork: 0, ordinal: 0, country: count, count_a: 0, count_b: 0, count_c: 0, first: 0, second: 0, third: 0 }
+}
+test "only what differs is told, and what is gone is covered" {
+    let rows: Vec<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    push_changes([counted(1, 5), counted(2, 5), counted(4, 5)], [counted(0, 5), counted(1, 5), counted(2, 6), counted(5, 5)], mut rows, mut covers)
+    assert rows == [counted(0, 5), counted(2, 6), counted(5, 5)] && covers == [cover(0), cover(2), cover(4), cover(5)]
+}
+
+test "a day of propaganda keeps the numbers of the days before" {
+    let history = History { seat: Seat { object: 1, country: 7, slot: 3 }, capacity: 3, next: 2, days: [Day { sequence: 0, effort: spent(11, -13) }, Day { sequence: 1, effort: spent(17, 19) }], drift: spent(999, -999), is_derived: false, appends: 0 }
+    assert history.take_day(3, 2, spent(23, 29))?
+    assert history.is_derived && history.drift == spent(0, 0) && history.next == 3
+    assert history.days.len() == 2 && history.days[0].sequence == 1 && history.days[1].sequence == 2 && history.days[1].effort == spent(23, 29)
+    // A full ring of equal days looks the same after one more, and keeps its numbers.
+    history.days[0].effort = spent(23, 29)
+    assert !history.take_day(3, 2, spent(23, 29))? && history.next == 3
+    assert (try history.take_day(4, 2, spent(1, 1))).is_err() && (try history.take_day(3, 1, spent(1, 1))).is_err()
+}
+priv fn spent(stability: i64, war_support: i64) -> engine.intel.PropagandaHistoryEffort { engine.intel.PropagandaHistoryEffort { stability, war_support } }
+
+test "a place in the game's list may get another operative while the list stays" {
+    let seats: Vec<Seat> = [made_seat(10, 1), made_seat(20, 2), made_seat(40, 4)]
+    take_seats(mut seats, [made_seat(10, 1), made_seat(21, 2), made_seat(30, 3), made_seat(50, 5)])?
+    // Slot 4 has no country in this hour, and keeps the one it had.
+    assert seats == [made_seat(10, 1), made_seat(21, 2), made_seat(30, 3), made_seat(40, 4), made_seat(50, 5)]
+}
+priv fn made_seat(object: u64, slot: u32) -> Seat { Seat { object, country: slot, slot } }
+
+priv fn network_at(address: u64, target: u32) -> engine.intel.CountryIntelNetworkSummary {
+    engine.intel.CountryIntelNetworkSummary { native_pointer: address, owner_country: 1, target_country: target, ordinal: 0, covered_core_states: 0, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0 }
+}
+priv fn entry(kind: u8, ordinal: u64) -> engine.intel.NetworkAuxiliaryEntry { engine.intel.NetworkAuxiliaryEntry { kind, subnetwork: 0, ordinal } }
+priv fn ids(network: Spied) -> Vec<u64> { [one.1 for one in network.entries] }
+
+test "an entry of a network keeps its number for as long as the network lives" {
+    let next: u64 = 1
+    let network = new_network(network_at(0x100, 2))
+    network.take_entries([entry(0, 0), entry(1, 0), entry(1, 1)], mut next)?
+    assert ids(network) == [1, 2, 3] && next == 4 && network.is_changed && !network.is_dirty
+    network.is_changed = false
+    network.take_entries([entry(0, 0), entry(1, 0), entry(1, 1)], mut next)?
+    assert !network.is_changed && next == 4
+    network.take_entries([entry(0, 0), entry(0, 1), entry(1, 1)], mut next)?
+    assert ids(network) == [1, 4, 3] && network.is_changed
+    // Another network at the same place.
+    network.is_fresh = true
+    network.take_entries([entry(0, 0), entry(1, 1)], mut next)?
+    assert ids(network) == [5, 6] && next == 7
+}
+
+test "a network that a hook named is asked for, and one that is gone leaves nothing" {
+    let given = Given { at: made_at(5, 1), hooks: all_hooks(), mode: .Full }
+    let insides = Auxiliaries.new()
+    // The first hour reads them in any case.
+    assert insides.hear(given, [])
+    let network = new_network(network_at(0x100, 2))
+    let next: u64 = 1
+    network.take_entries([entry(0, 0)], mut next)?
+    insides.networks.push(move network)
+    let stretch = collector.projection.Stretch.from_hour(1, 5)
+    let first = insides.tell(stretch.at(.IntelNetworkAuxiliaries, 5), false)
+    assert first is .Whole(rows) && rows.len() == 1 && rows[0].id == 1
+    assert insides.hear(given, [event_of(1, .NetworkDestroyed, [0x100, DESTROYED, 0, 0, 0, 0])])
+    assert insides.networks[0].is_dirty && insides.networks[0].is_fresh
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        // Nothing is read of a network that isn't there.
+        insides.walk(given, .Read, [], [], false)
+        assert insides.failure.is_none() && insides.networks.is_empty()
+        let told = insides.tell(stretch.at(.IntelNetworkAuxiliaries, 6), false)
+        assert told is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        // An event that comes again isn't heard twice, and one about a network that nobody knows asks for all.
+        assert !insides.hear(given, [event_of(1, .NetworkDestroyed, [0x100, DESTROYED, 0, 0, 0, 0]), event_of(2, .NetworkDestroyed, [0x900, DESTROYED, 0, 0, 0, 0])])
+        assert insides.hear(given, [event_of(3, .NetworkConstructed, [0x900, RENEWED, 0, 0, 0, 0])])
+        // It can't be read. That is tried once more in the next hour, and then not before the next day.
+        insides.walk(given, .Read, [network_at(0x900, 3)], [], false)
+        assert insides.failure.is_some() && insides.is_asking(given, 6)
+        insides.walk(given, .Read, [network_at(0x900, 3)], [], false)
+        assert !insides.is_asking(given, 7) && insides.is_asking(given, 24)
+    }
+}
+/// Whether it asks for all networks in this hour, in which nobody told it anything.
+priv fn Auxiliaries.is_asking(mut insides: Auxiliaries, given: Given, hour: i32) -> bool { insides.hear(Given { at: made_at(hour, 1), ..given }, []) }
+
+test "an operation that ended is told once, with its text" {
+    provide { collector.memory.Keeping } {
+        let note = collector.observe.events.notes.Note.new()
+        note.words("a bridge is gone")
+        let text = note.close() ?? 0
+        let ended = event_of(9, .OperationCompleted, [COMPLETED | 3 << 8 | 1 << 16, 77, 5u64 | 6 << 32, 8u64 | 40 << 32, text, 16])
+        let completions = Completions.new(.Some(4))?
+        let given = Given { at: made_at(40, 1), hooks: all_hooks(), mode: .Full }
+        // The hours before the first one were not followed.
+        completions.walk(given, [])
+        assert completions.tell(given, 1) is .Unavailable(_)
+        completions.settle()
+        let next = Given { at: made_at(41, 2), ..given }
+        completions.walk(next, [ended])
+        assert completions.pages.len() == 1
+        let told = completions.tell(next, 1)
+        assert told is .Whole(rows) && rows.len() == 1 && rows[0].sequence == 5 && rows[0].id == 77 && rows[0].owner == 5 && rows[0].target == 6 && rows[0].definition_token == 8
+        assert told is .Whole(rows) && rows[0].completion_hour == 40 && rows[0].terminal == 3 && rows[0].bonus == 1 && rows[0].detected == 0 && rows[0].effect_description == b"a bridge is gone"
+        completions.settle()
+        // The same event once more, and one that was lost.
+        let third = Given { at: made_at(42, 3), ..given }
+        completions.walk(third, [ended])
+        assert completions.tell(third, 1) == .Whole([])
+        completions.settle()
+        let last = Given { at: made_at(43, 4), ..given }
+        completions.walk(last, [event_of(10, .OperationCompleted, [COMPLETION_LOST, 0, 0, 0, 0, 0])])
+        assert completions.tell(last, 1) is .Unavailable(_)
+        for page in completions.pages { collector.memory.let_go(page) }
+        assert (try Completions.new(.Some(std.u64.MAX))).is_err()
+    }
+}
+
+/// An hour of the whole unit, as K17 will play it.
+priv fn play(mut intel: Intel, hour: i32, made: MadeGame) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, collector.workers.Crews } {
+    let at = made_at(hour, collector.timing.Marking.look())
+    let times = collector.timing.TableTimes.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert intel.walk(at, [], all_hooks(), mut times) }
+    let told = intel.tell(at, collector.projection.Stretch.from_hour(1, 10), mut times)
+    intel.settled()
+    told
+}
+
+/// All tests share the watches, so only this one opens those that the unit asks.
+test "the hours of flags, of variables and of the whole unit" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        let all = [collector.intel.flags.MANAGERS, collector.intel.flags.OWNERS, collector.intel.variables.STORES, collector.intel.variables.WRITES, collector.intel.variables.NAMES, collector.intel.variables.ENDS, collector.observe.changes.rosters.CHARACTER_ROSTER]
+        let _ = collector.observe.changes.begin(all)
+        collector.intel.flags.scenario()
+        collector.intel.variables.scenario()
+
+        let made = MadeGame.new()
+        made.put_flags(made_flags(0), [(7, 1)])
+        made.put_variables(made_store(0), [("b", 1)])
+        let intel = Intel.new(.None, .Full)?
+        let told = play(mut intel, 10, made)
+        assert told.script_flags is .Whole(rows) && rows.len() == 1
+        assert told.script_variable_values is .Whole(values) && values.len() == 1
+        // The game has nothing else, and says so table by table.
+        assert told.operation_completions is .Unavailable(_) && told.intel_sources is .Unavailable(_) && told.intel_contributions is .Unavailable(_)
+        assert told.country_intel is .NotRead && told.country_intel_sample.is_none()
+        told = play(mut intel, 11, made)
+        assert told.script_flags == .Same { on: 10 } && told.script_variable_values == .Same { on: 10 } && told.script_variables == .Same { on: 10 }
+        assert told.operation_completions == .Whole([])
+        assert intel.relations_report().is_some() && intel.status().intel_sources.lost == 1
+        intel.forget()
+        told = play(mut intel, 12, made)
+        assert told.script_flags is .Whole(_) && told.script_variable_names is .Whole(_)
+        // A map recording has the subjects, and neither flags nor variables.
+        let small = Intel.new(.None, .Map)?
+        told = play(mut small, 10, made)
+        assert told.script_flags is .NotRead && told.script_variable_values is .NotRead && told.intel_sources is .NotRead && told.operation_completions is .NotRead && !(told.subjects is .NotRead)
+        collector.observe.changes.end(all)
+    }
+}

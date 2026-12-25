@@ -1,0 +1,14 @@
+namespace collector.observe.changes.doctrines
+
+test "a day that goes by makes the grants of a status older and what its tracks gain new" {
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+        let look = collector.observe.changes.begin([DOCTRINES])
+        let call = collector.observe.changes.call_of(.DoctrineDailyGrants, [0x5000])
+        assert doctrine_daily_grants_before(mut call) && call.reported() == .Some([0x5000, 0, 0, 0, 0, 0])
+        let both: Vec<u64> = [part(.GrantExpiry, 0x5000), part(.StatusFolders, 0x5000)]
+        both.sort()
+        assert collector.observe.changes.taken(DOCTRINES, mut look) == both
+        assert part_of(both[1]) == (.StatusFolders, 0x5000)
+        collector.observe.changes.end([DOCTRINES])
+    }
+}

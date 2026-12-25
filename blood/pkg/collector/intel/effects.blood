@@ -1,0 +1,154 @@
+/// What makes an operative good at his mission, taken apart as the tooltips do: a part of the table `OperativeMissions`.
+///
+/// The trees of modifiers cost most of it, so each is kept with the look at which it was read. It stands while `leaders.MODIFIER_TREES` and `leaders.LEADERS` vouch for the country and the
+/// operative it belongs to, and while its value and its head are the same (Rust: `operative_effects.rs`). An effect is known by a stamp, which is another one as soon as anything
+/// in it is, so nobody compares or copies a tree that didn't change.
+namespace collector.intel
+
+priv struct Tree {
+    round: u64
+    since: u32
+    header: [u8; 16]
+    value: i64
+    /// `.None` when it couldn't be taken apart.
+    nodes: Option<Vec<game.values.modifier_breakdown.Node>>
+    stamp: u64
+}
+/// One modifier of an effect: its sum, and the trees of the owner, the operative and his nationality by their places and stamps. `.None` when one couldn't be read.
+@derive(Copy, Eq)
+priv struct Modifier { key: u32, value: i64, trees: Option<[(u64, u64); 3]> }
+@derive(Copy, Eq)
+priv struct Effect { owned_states: i32, network_gain_scale: i32, trade_opinion: Option<i64>, count: u64, modifiers: [Modifier; 2] }
+priv struct HeldEffect { round: u64, effect: Effect, stamp: u64 }
+
+struct Effects {
+    priv trees: Map<(u64, u32), Tree>
+    priv effects: Map<(u64, bool), HeldEffect>
+    /// What countries think of each other's trade, for this hour alone.
+    priv trade: Map<(u32, u32), Option<i64>>
+    priv root_out: engine.world.NamedKey
+    priv round: u64
+    priv stamp: u64
+}
+fn Effects.new() -> Effects { Effects { trees: Map.new(), effects: Map.new(), trade: Map.new(), root_out: engine.intel.OperativeMissions.root_out_key(), round: 0, stamp: 0 } }
+/// The stamps go on, so that none is ever used for two things.
+fn Effects.forget(mut effects: Effects) {
+    effects.trees.clear()
+    effects.effects.clear()
+}
+priv fn Effects.new_stamp(mut effects: Effects) -> u64 {
+    effects.stamp += 1
+    effects.stamp
+}
+
+/// For each operative the stamps of what his mission and the next one do, 0 for nothing. Behind the closed gate.
+fn Effects.walk(mut effects: Effects, game: u64, look: u32, rows: [engine.intel.OperativeMissionsRow]) -> Vec<[u64; 2]> needs { collector.core.Reading } {
+    let stamps: Vec<[u64; 2]> = Vec.filled(rows.len(), [0u64, 0])
+    let countries = engine.country.CountryReader.new(game) catch { engine.memory.Refused { .. } => return stamps }
+    effects.round += 1
+    effects.trade.clear()
+    for i in 0..rows.len() {
+        for next in 0u64..2 {
+            let found = effects.read_effect(game, look, countries, rows[i], next == 1)
+            if found is .Some(effect) { stamps[i][next] = effects.hold((rows[i].id, next == 1), effect) }
+        }
+    }
+    let round = effects.round
+    effects.trees.retain { _place, tree => tree.round == round }
+    effects.effects.retain { _operative, held => held.round == round }
+    stamps
+}
+priv fn Effects.hold(mut effects: Effects, operative: (u64, bool), effect: Effect) -> u64 {
+    let known: Option<u64> = .None
+    if effects.effects.get_view(operative) is .Some(held) { if held.effect == effect { known = .Some(held.stamp) } }
+    let stamp = known ?? effects.new_stamp()
+    let round = effects.round
+    effects.effects.insert(operative, HeldEffect { round, effect, stamp })
+    stamp
+}
+
+priv fn Effects.read_effect(mut effects: Effects, game: u64, look: u32, countries: engine.country.CountryReader, row: engine.intel.OperativeMissionsRow, is_next: bool) -> Option<Effect> needs { collector.core.Reading } {
+    let found = (try engine.intel.OperativeMissions.effect_roots(game, countries, row, is_next, mut effects.root_out)).ok()?
+    let roots = found?
+    let owner = (try countries.resolve(row.owner_country)).ok()?
+    // Whose hooks tell of each of the three. The nationality comes from the game's files, and stands until everything counts as touched.
+    let named: [(u64, u64); 3] = [(owner.pointer, owner.pointer), (row.native_pointer, row.native_pointer), (roots.roots[2], roots.roots[2])]
+    let effect = Effect { owned_states: roots.owned_states, network_gain_scale: roots.network_gain_scale, trade_opinion: .None, count: roots.key_count, modifiers: [Modifier { key: 0, value: 0, trees: .None }; 2] }
+    for k in 0..roots.key_count {
+        let key = roots.keys[k]
+        let value: i64 = 0
+        let trees: [(u64, u64); 3] = [(0u64, 0u64); 3]
+        let is_whole = true
+        for part in 0u64..3 {
+            let root = roots.roots[part]
+            if root == 0 { continue }
+            let term = (try engine.world.ModifierAccumulator.lookup_effective_at(root, key)).ok()?.effective
+            value = value.wrapping_add(term)
+            let stamp = effects.tree(look, root, key, term, named[part], part == 0)
+            if stamp is .Some(known) { trees[part] = (root, known) } else { is_whole = false }
+        }
+        effect.modifiers[k] = Modifier { key, value, trees: if is_whole { .Some(trees) } else { .None } }
+    }
+    let (variant, target) = if is_next { (row.pending_variant, row.pending_country) } else { (row.variant, row.target_country) }
+    if variant == .Some(engine.equipment.OperativeAction.CONTROL_TRADE) { effect.trade_opinion = effects.trade_opinion(game, countries, target?, row.owner_country) }
+    .Some(effect)
+}
+
+/// The stamp of a tree, read again unless it stands. `.None` when it can't be taken apart.
+priv fn Effects.tree(mut effects: Effects, look: u32, root: u64, key: u32, value: i64, named: (u64, u64), is_country: bool) -> Option<u64> needs { collector.core.Reading } {
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(root, mut header) { return .None }
+    let round = effects.round
+    let before = effects.trees.remove((root, key))
+    let .Some(old) = move before else {
+        let nodes = printed(root, key, value)
+        let made = effects.new_stamp()
+        let stamp: Option<u64> = if nodes.is_some() { .Some(made) } else { .None }
+        effects.trees.insert((root, key), Tree { round, since: look, header, value, nodes: move nodes, stamp: made })
+        return stamp
+    }
+    let Tree { since, header: old_header, value: old_value, nodes: old_nodes, stamp: old_stamp, .. } = move old
+    let is_vouched = collector.observe.changes.leaders.MODIFIER_TREES.is_same(named.0, since) && (is_country || collector.observe.changes.leaders.LEADERS.is_same(named.1, since))
+    if is_vouched && old_nodes.is_some() && old_header == header && old_value == value {
+        effects.trees.insert((root, key), Tree { round, since: look, header, value, nodes: move old_nodes, stamp: old_stamp })
+        return .Some(old_stamp)
+    }
+    let nodes = printed(root, key, value)
+    let made = if nodes == old_nodes { old_stamp } else { effects.new_stamp() }
+    let stamp: Option<u64> = if nodes.is_some() { .Some(made) } else { .None }
+    effects.trees.insert((root, key), Tree { round, since: look, header, value, nodes: move nodes, stamp: made })
+    stamp
+}
+priv fn printed(root: u64, key: u32, value: i64) -> Option<Vec<game.values.modifier_breakdown.Node>> needs { collector.core.Reading } {
+    let nodes = (try engine.politics.ModifierBreakdown.printed_nodes(root, key)).ok()?
+    if nodes.is_empty() || nodes[0].value != value { return .None }
+    (try record.tables.base.printed_tree(nodes)).ok()
+}
+
+priv fn Effects.trade_opinion(mut effects: Effects, game: u64, countries: engine.country.CountryReader, target: u32, owner: u32) -> Option<i64> needs { collector.core.Reading } {
+    if (try effects.trade.get((target, owner))) is .Ok(known) { return known }
+    let influence = try engine.intel.StrategicOperatives.trade_influence(game, countries, target, owner)
+    let opinion: Option<i64> = if influence is .Ok(turned) { (try engine.production.TradeOpinion.read_current(game, countries, target, owner, turned)).ok() } else { .None }
+    effects.trade.insert((target, owner), opinion)
+    opinion
+}
+
+/// The effect for the recording, from the trees that are held. The gate is open again.
+fn Effects.value(effects: Effects, operative: u64, is_next: bool, stamp: u64) -> Option<record.tables.domains.intelligence.OperativeEffect> {
+    if stamp == 0 { return .None }
+    let .Some(held) = effects.effects.get_view((operative, is_next)) else { return .None }
+    let modifiers: Vec<record.tables.domains.intelligence.OperativeEffectModifier> = []
+    for i in 0..held.effect.count {
+        let modifier = held.effect.modifiers[i]
+        let sources: Option<[Vec<game.values.modifier_breakdown.Node>; 3]> = .None
+        if modifier.trees is .Some(trees) { sources = .Some([effects.nodes(trees[0].0, modifier.key), effects.nodes(trees[1].0, modifier.key), effects.nodes(trees[2].0, modifier.key)]) }
+        modifiers.push(record.tables.domains.intelligence.OperativeEffectModifier { key: modifier.key, value: modifier.value, sources: move sources })
+    }
+    .Some(record.tables.domains.intelligence.OperativeEffect { owned_states: held.effect.owned_states, network_gain_scale: held.effect.network_gain_scale, trade_opinion: held.effect.trade_opinion, modifiers: move modifiers })
+}
+/// Nothing for a source that doesn't count.
+priv fn Effects.nodes(effects: Effects, root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> {
+    if root == 0 { return [] }
+    if effects.trees.get_view((root, key)) is .Some(tree) { if tree.nodes is .Some(nodes) { return nodes.clone() } }
+    []
+}

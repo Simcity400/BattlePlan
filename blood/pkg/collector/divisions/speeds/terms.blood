@@ -1,0 +1,442 @@
+/// What each of the five tables says of the divisions on their ways, and how battles slow them.
+///
+/// A value that can't be read is missing alone: its row stands without it, and where not even the row's key is known there is no row.
+namespace collector.divisions.speeds
+
+/// A battle that some moving division is in, with its attackers in the list of all.
+@derive(Copy)
+priv struct Battle { is_there: bool, is_land: bool, is_whole: bool, first: u64, count: u64, word: Option<Option<Option<i64>>> }
+priv struct Battles { places: Map<u64, u64>, all: Vec<Battle>, attackers: Vec<u64> }
+
+/// For each division how the first battle that it attacks in slows it.
+fn slowed_by(seeds: [engine.army.DivisionSeed], ways: Ways, mut slowed: Vec<(u64, Option<Option<i64>>)>) needs { engine.memory.Game } {
+    slowed.reserve(seeds.len())
+    let battles = Battles { places: Map.new(), all: [], attackers: [] }
+    let next: u64 = 0
+    for seed in seeds {
+        if way_of(seed) is .Some(way) && way.count == 0 {
+            slowed.push((seed.division, .Some(.None)))
+            continue
+        }
+        let marches = ways.movers[next].marches
+        next += 1
+        slowed.push((seed.division, slowed_in(seed, marches, mut battles)))
+    }
+}
+priv fn slowed_in(seed: engine.army.DivisionSeed, marches: Option<bool>, mut battles: Battles) -> Option<Option<i64>> needs { engine.memory.Game } {
+    if marches == .Some(false) || (seed.withdrawal ?? 0) != 0 { return .Some(.None) }
+    let list = engine.memory.List.from_header(seed.combat?, 8)?
+    if list.count == 0 { return .Some(.None) }
+    if seed.withdrawal.is_none() || marches.is_none() { return .None }
+    for index in 0..list.count {
+        let address = engine.memory.read<u64>(list.element(index, 8)?)?
+        let at = battles.place(address)
+        let battle = battles.all[at].clone()
+        if !battle.is_there { return .None }
+        if battles.attackers.view_of()[battle.first..battle.first + battle.count].any({ one => one == seed.pointer }) {
+            if battle.word is .Some(word) { return word }
+            let word = (try engine.army.LandCombat.movement_combat_word(address, battle.is_land)).ok()
+            battles.all[at].word = .Some(word)
+            return word
+        }
+        if !battle.is_whole { return .None }
+    }
+    .Some(.None)
+}
+priv fn Battles.place(mut battles: Battles, address: u64) -> u64 needs { engine.memory.Game } {
+    if battles.places.lookup(address) is .Some(known) { return known }
+    let first = battles.attackers.len()
+    let side = try engine.army.LandCombat.movement_combat_side(address, mut battles.attackers)
+    let battle = Battle { is_there: false, is_land: false, is_whole: false, first, count: battles.attackers.len() - first, word: .None }
+    if side is .Ok(found) { battle = Battle { is_there: true, is_land: found.land, is_whole: found.complete.is_ok(), ..battle } }
+    let at = battles.all.len()
+    battles.all.push(battle)
+    battles.places.insert(address, at)
+    at
+}
+
+/// A state in which a division marches, with the country whose list it stands in and the one that it fights for.
+@derive(Copy)
+priv struct Crossed { id: u32, roster: u32, owner: u32, state: u64, controller: u32, may_attack: bool }
+priv fn Crossed.order(a: Crossed, b: Crossed) -> std.Ordering { if a.id != b.id { a.id.cmp(b.id) } else { both(a.roster, a.owner).cmp(both(b.roster, b.owner)) } }
+
+fn state_terms(ground: Ground, ways: Ways, countries: Option<engine.country.CountryReader>) -> Vec<record.tables.domains.world.MovementStateTermRow> needs { engine.memory.Game } {
+    let states = facts_of_states(ground, ways)
+    let met: Vec<Crossed> = []
+    for mover in ways.movers {
+        if mover.marches != .Some(true) { continue }
+        let .Some(state) = state_of(ground, mover) else { continue }
+        let .Some((id, controller)) = states.lookup(state) else { continue }
+        let .Some(roster) = mover.roster else { continue }
+        let .Some(owner) = mover.owner else { continue }
+        met.push(Crossed { id, roster, owner, state, controller, may_attack: mover.may_attack })
+    }
+    met.sort_unstable_by { a, b => a.order(b) }
+    let crossed: Vec<Crossed> = []
+    for one in met {
+        let last = crossed.len()
+        if last > 0 && crossed[last - 1].order(one) == .Equal {
+            if one.may_attack { crossed[last - 1].may_attack = true }
+        } else { crossed.push(one) }
+    }
+
+    let rows: Vec<record.tables.domains.world.MovementStateTermRow> = Vec.with_capacity(crossed.len())
+    let links: Option<engine.memory.List> = if countries is .Some(reader) { .Some(reader.arrays()[1]) } else { .None }
+    let relations: Map<u64, Option<u8>> = Map.new()
+    // Neighbours are mostly of one state, and often of one country in it.
+    let block: Option<(u64, u32)> = .None
+    let modifiers: Option<u64> = .None
+    let said: Option<(u64, u32, u8, bool)> = .None
+    let last_terms: Option<record.tables.domains.world.StateMovementTerms> = .None
+    for one in crossed {
+        let pair = both(one.owner, one.controller)
+        let relation: Option<u8> = .None
+        if relations.lookup(pair) is .Some(known) { relation = known } else {
+            relation = relation_of(countries, one.owner, one.controller)
+            relations.insert(pair, relation)
+        }
+        let terms: Option<record.tables.domains.world.StateMovementTerms> = .None
+        if relation is .Some(branch) {
+            if said != .Some((one.state, one.roster, branch, one.may_attack)) {
+                if block != .Some((one.state, one.roster)) {
+                    block = .Some((one.state, one.roster))
+                    modifiers = (try engine.world.State.country_modifier_accumulator_with_links(links, one.state, one.roster)).ok()
+                }
+                said = .Some((one.state, one.roster, branch, one.may_attack))
+                last_terms = if modifiers is .Some(address) { terms_at(address, branch, one.may_attack) } else { .None }
+            }
+            terms = last_terms
+        }
+        rows.push(record.tables.domains.world.MovementStateTermRow { state: one.id, roster: one.roster, owner: one.owner, terms })
+    }
+    rows
+}
+/// The state that a division marches in. 0 is a province without one.
+priv fn state_of(ground: Ground, mover: Mover) -> Option<u64> {
+    let state = ground.there(mover.stands)?.state?
+    if state == 0 { .None } else { .Some(state) }
+}
+/// The number and the controller of each state that a division marches in.
+priv fn facts_of_states(ground: Ground, ways: Ways) -> Map<u64, (u32, u32)> needs { engine.memory.Game } {
+    let addresses: Vec<u64> = []
+    for mover in ways.movers {
+        if mover.marches != .Some(true) || mover.roster.is_none() || mover.owner.is_none() { continue }
+        if state_of(ground, mover) is .Some(state) { addresses.push(state) }
+    }
+    addresses.sort()
+    addresses.dedup()
+    let read: Vec<(u64, Result<(u32, u32), engine.memory.Refused>)> = []
+    engine.world.State.ids_and_controllers(addresses, mut read)
+    let facts: Map<u64, (u32, u32)> = Map.with_capacity(read.len())
+    for one in read { if one.1 is .Ok(found) { facts.insert(one.0, (found.0, found.1)) } }
+    facts
+}
+priv fn relation_of(countries: Option<engine.country.CountryReader>, owner: u32, controller: u32) -> Option<u8> needs { engine.memory.Game } {
+    let .Some(reader) = countries else { return .None }
+    let relation = (try engine.country.Country.movement_relation_with(reader, owner, controller)).ok()?
+    .Some(match relation {
+        .Friendly => record.tables.domains.world.StateMovementTerms.FRIENDLY
+        .Enemy => record.tables.domains.world.StateMovementTerms.ENEMY
+        .Neither => record.tables.domains.world.StateMovementTerms.NEITHER
+    })
+}
+/// The modifiers of a state for a country. That of attacks may be refused alone.
+priv fn terms_at(address: u64, branch: u8, may_attack: bool) -> Option<record.tables.domains.world.StateMovementTerms> needs { engine.memory.Game } {
+    let keys: Vec<u32> = [game.values.modifier_keys.ARMY_SPEED_FACTOR]
+    let has_relation = branch != record.tables.domains.world.StateMovementTerms.NEITHER
+    if has_relation { keys.push(if branch == record.tables.domains.world.StateMovementTerms.FRIENDLY { game.values.modifier_keys.ARMY_SPEED_FACTOR_FOR_CONTROLLER } else { game.values.modifier_keys.ENEMY_ARMY_SPEED_FACTOR }) }
+    if may_attack { keys.push(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR) }
+    let found: Vec<engine.memory.ModifierValue> = Vec.filled(keys.len(), engine.memory.ModifierValue { raw: 0, present: false })
+    let is_refused = false
+    if (try engine.world.ModifierAccumulator.lookup_requested_many_at(address, keys, mut found)).is_err() {
+        found[0] = (try engine.world.ModifierAccumulator.lookup_requested_at(address, keys[0])).ok()?
+        if has_relation { found[1] = (try engine.world.ModifierAccumulator.lookup_requested_at(address, keys[1])).ok()? }
+        if may_attack {
+            let attack = (try engine.world.ModifierAccumulator.lookup_requested_at(address, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR)).ok()
+            is_refused = attack.is_none()
+            found[keys.len() - 1] = attack ?? engine.memory.ModifierValue { raw: 0, present: false }
+        }
+    }
+    .Some(record.tables.domains.world.StateMovementTerms {
+        army_speed: raw_of(found[0])
+        attack_speed: if may_attack { raw_of(found[keys.len() - 1]) } else { .None }
+        relation_speed: if has_relation { raw_of(found[1]) } else { .None }
+        branch: if is_refused { branch | record.tables.domains.world.StateMovementTerms.ATTACK_REFUSED } else { branch }
+    })
+}
+priv fn raw_of(value: engine.memory.ModifierValue) -> Option<i64> { if value.present { .Some(value.raw) } else { .None } }
+
+/// Whether the provinces in which divisions march abroad are supplied from their capitals.
+fn supply_access(ground: Ground, ways: Ways, countries: Option<engine.country.CountryReader>, state: u64) -> Vec<record.tables.domains.world.CoreSupplyAccessRow> needs { engine.memory.Game } {
+    let wanted: Vec<(u64, u32)> = []
+    for mover in ways.movers {
+        if mover.marches != .Some(true) || mover.noncore != .Some(true) || mover.stands == UNREAD { continue }
+        if mover.owner is .Some(owner) { wanted.push((both(owner, ground.places[mover.stands.to_u64()].id), mover.stands)) }
+    }
+    wanted.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    wanted.dedup_by { a, b => a.0 == b.0 }
+    let rows: Vec<record.tables.domains.world.CoreSupplyAccessRow> = Vec.with_capacity(wanted.len())
+    if wanted.is_empty() { return rows }
+    let .Some(reader) = countries else {
+        for (key, _) in wanted { rows.push(record.tables.domains.world.CoreSupplyAccessRow { owner: (key >> 32).to_u32(), province: key.to_u32(), access: .None }) }
+        return rows
+    }
+    // The areas of one country at a time, for that is how the reader keeps what the answers share.
+    let last: Option<u32> = .None
+    let areas: Map<u64, Option<bool>> = Map.new()
+    let cache = engine.country.CoreSupplyAccessCache.new(state, reader)
+    for (key, at) in wanted {
+        let (owner, province) = ((key >> 32).to_u32(), key.to_u32())
+        if last != .Some(owner) {
+            last = .Some(owner)
+            areas.clear()
+        }
+        let access: Option<bool> = .None
+        if ground.there(at) is .Some(place) && place.area is .Some(area) {
+            if areas.lookup(area) is .Some(known) { access = known } else {
+                access = (try cache.has_access(owner, area)).ok()
+                areas.insert(area, access)
+            }
+        }
+        rows.push(record.tables.domains.world.CoreSupplyAccessRow { owner, province, access })
+    }
+    rows
+}
+
+/// How a country's troops cross rivers into the provinces of another, for each pair of them that a way asks for.
+fn river_relations(mut ground: Ground, ways: Ways, countries: Option<engine.country.CountryReader>, state: u64, look: u32) -> Vec<record.tables.domains.world.RiverRelationRow> needs { engine.memory.Game } {
+    let rows: Vec<record.tables.domains.world.RiverRelationRow> = []
+    // The neighbours of provinces are looked at only when a pair is new.
+    let geometry: Option<engine.world.GeometryPacket> = .None
+    let targets: Vec<(u32, u32)> = []
+    for mover in ways.movers {
+        if mover.marches != .Some(true) { continue }
+        let before = mover.stands
+        let steps = ways.steps_of(mover)
+        for i in 0..steps.len() {
+            let (left, right) = (before, steps[i])
+            before = steps[i]
+            if left == UNREAD || right == UNREAD || i != 0 && left == right { continue }
+            let .Some(here) = ground.there(left) else { continue }
+            let .Some(there) = ground.there(right) else { continue }
+            if here.is_land() != .Some(true) || there.is_land() != .Some(true) { continue }
+            let .Some(.Some(kind)) = ground.crossing(here.id, there.id, state, mut geometry) else { continue }
+            if kind < 1 || kind > 3 { continue }
+            if mover.owner is .Some(owner) { targets.push((owner, right)) }
+        }
+    }
+    let ends: Vec<u32> = [one.1 for one in targets]
+    ground.refresh(ends, look)
+    let wanted: Vec<u64> = []
+    for (owner, at) in targets { if ground.places[at.to_u64()].controller is .Some(controller) { wanted.push(both(owner, controller)) } }
+    wanted.sort()
+    wanted.dedup()
+    let last: Option<u32> = .None
+    let country: Option<engine.memory.Country> = .None
+    for pair in wanted {
+        let (owner, controller) = ((pair >> 32).to_u32(), pair.to_u32())
+        let entry: Option<Option<i64>> = .None
+        if countries is .Some(reader) {
+            if last != .Some(owner) {
+                last = .Some(owner)
+                country = (try reader.resolve(owner)).ok()
+            }
+            if country is .Some(own) { entry = (try engine.country.Country.river_crossing_against_with(reader, own, controller)).ok() }
+        }
+        rows.push(record.tables.domains.world.RiverRelationRow { owner, controller, entry })
+    }
+    rows
+}
+/// How one crosses from a province to the next. `.None`: that couldn't be read, and isn't kept.
+priv fn Ground.crossing(mut ground: Ground, left: u32, right: u32, state: u64, mut geometry: Option<engine.world.GeometryPacket>) -> Option<Option<u8>> needs { engine.memory.Game } {
+    if ground.crossings.lookup(both(left, right)) is .Some(known) { return .Some(known) }
+    let packet = std.mem.replace(mut geometry, .None) ?? begun(state)
+    let answer = try packet.acquire_crossing(left, right)
+    geometry = .Some(move packet)
+    let kind = answer.ok()?
+    ground.crossings.insert(both(left, right), kind)
+    .Some(kind)
+}
+/// One that couldn't begin answers every question with the reason.
+priv fn begun(state: u64) -> engine.world.GeometryPacket needs { engine.memory.Game } {
+    let packet = engine.world.GeometryPacket.vacant()
+    let _ = try packet.begin(state)
+    packet
+}
+
+/// How fast ships would carry a country's divisions through each region that some of them have to sail.
+fn transport_speeds(mut ground: Ground, ways: Ways, state: u64, mut cache: engine.ship.SpeedCache) -> Vec<record.tables.domains.world.OwnerTransportSpeedRow> needs { engine.memory.Game } {
+    let legs: Vec<(u32, u64)> = []
+    for mover in ways.movers {
+        if !mover.has_way { continue }
+        let before = mover.stands
+        let steps = ways.steps_of(mover)
+        for i in 0..steps.len() {
+            let (left, right) = (before, steps[i])
+            before = steps[i]
+            if i != 0 && left != UNREAD && left == right { continue }
+            let .Some(here) = ground.there(left) else { continue }
+            if mover.transfer != .Some(true) {
+                let .Some(is_land) = here.is_land() else { continue }
+                if is_land {
+                    let .Some(there) = ground.there(right) else { continue }
+                    // From land to land nobody sails.
+                    if there.is_land() != .Some(false) { continue }
+                }
+            }
+            let .Some(owner) = mover.logical else { continue }
+            if here.sea is .Some(sea) { legs.push((owner, sea)) }
+        }
+    }
+    legs.sort_unstable_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    legs.dedup()
+
+    // The regions by their numbers, and for each country which of them.
+    let regions: Vec<engine.ship.TransportRegion> = []
+    let asked: Vec<(u32, u32)> = []
+    for (owner, sea) in legs {
+        let number = ground.regions.lookup(sea)
+        if number.is_none() {
+            let read = try engine.world.StrategicRegion.id(sea)
+            let .Ok(.Some(id)) = read else { continue }
+            ground.regions.insert(sea, id)
+            number = .Some(id)
+        }
+        let .Some(id) = number else { continue }
+        regions.push(engine.ship.TransportRegion { id, pointer: sea })
+        asked.push((owner, id))
+    }
+    regions.sort_by { a, b => a.id.cmp(b.id) }
+    regions.dedup_by { a, b => a.id == b.id }
+    let wanted: Vec<u64> = [both(one.0, one.1) for one in asked]
+    wanted.sort()
+    wanted.dedup()
+    let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = Vec.with_capacity(wanted.len())
+    if wanted.is_empty() { return rows }
+    cache.begin(regions.len())
+    let first: u64 = 0
+    while first < wanted.len() {
+        let owner = (wanted[first] >> 32).to_u32()
+        let picked: Vec<u64> = []
+        while first < wanted.len() && (wanted[first] >> 32).to_u32() == owner {
+            let id = wanted[first].to_u32()
+            picked.push(regions.view_of().partition_point({ one => one.id < id }))
+            first += 1
+        }
+        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(state, owner, regions, picked, mut cache) { sailed, speed =>
+            rows.push(record.tables.domains.world.OwnerTransportSpeedRow { owner, area: sailed.id, speed: if speed is .Ok(inputs) { .Some(inputs.evaluate()) } else { .None } })
+        }
+    }
+    cache.finish()
+    rows
+}
+
+/// What a template's battalions ask of a country, and what the countries answered. It stands as of the look before, for as much of it as the watches vouch for.
+struct Demands {
+    /// What a template's speed asks for, by the template's address. It stays while none of its divisions moves, for they soon do again.
+    designs: Map<u64, Asks>
+    /// The two lists that the countries were found by.
+    lists: Option<[engine.memory.List; 2]>
+    countries: Map<u32, Answers>
+}
+/// The modifiers that a template's speed asks for, as of the look `looked`.
+struct Asks { keys: Vec<u32>, looked: u32 }
+/// The keys rise. A key without a value isn't among the country's modifiers.
+struct Answers { country: engine.memory.Country, keys: Vec<u32>, values: Vec<Option<i64>> }
+fn Demands.new() -> Demands { Demands { designs: Map.new(), lists: .None, countries: Map.new() } }
+
+fn Demands.entries(mut demands: Demands, ways: Ways, countries: Option<engine.country.CountryReader>, templates: Templates, since: u32, look: u32) -> Vec<record.tables.domains.world.CountryUnitSpeedEntryRow> needs { collector.core.Reading } {
+    let asked: Vec<(u32, u64)> = []
+    for mover in ways.movers { if mover.marches == .Some(true) && mover.owner is .Some(owner) && mover.template is .Some(template) { asked.push((owner, template)) } }
+    asked.sort_unstable_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    asked.dedup()
+    let torn = demands.read_designs([one.1 for one in asked], templates, since, look)
+
+    let lists: Option<[engine.memory.List; 2]> = if countries is .Some(reader) { .Some(reader.arrays()) } else { .None }
+    let stands = since != 0 && lists.is_some() && lists == demands.lists
+    let old = std.mem.replace(mut demands.countries, Map.new())
+    demands.lists = lists
+    let rows: Vec<record.tables.domains.world.CountryUnitSpeedEntryRow> = []
+    let first: u64 = 0
+    while first < asked.len() {
+        let owner = asked[first].0
+        let keys: Vec<u32> = []
+        while first < asked.len() && asked[first].0 == owner {
+            if demands.designs.get_view(asked[first].1) is .Some(some) { for key in some.keys.view_of() { keys.push(key) } }
+            first += 1
+        }
+        keys.sort()
+        keys.dedup()
+        if keys.is_empty() { continue }
+        let country: Option<engine.memory.Country> = if countries is .Some(reader) { (try reader.resolve(owner)).ok() } else { .None }
+        let .Some(now) = country else {
+            for key in keys { rows.push(record.tables.domains.world.CountryUnitSpeedEntryRow { country: owner, key, entry: .None }) }
+            continue
+        }
+        let values: Option<Vec<Option<i64>>> = .None
+        if stands && old.get_view(owner) is .Some(known) && known.country == now && collector.observe.changes.countries.COUNTERS.is_same(now.id.to_u64(), since) { values = known.values_of(keys) }
+        if values is .None {
+            let read = read_entries(now.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), keys)
+            for i in 0..keys.len() { rows.push(record.tables.domains.world.CountryUnitSpeedEntryRow { country: owner, key: keys[i], entry: read[i] }) }
+            // One that couldn't be read is asked again in the next hour, and with it the whole country.
+            if read.any({ one => one.is_none() }) { continue }
+            demands.countries.insert(owner, Answers { country: now, keys: move keys, values: [one ?? Option<i64>.None for one in read] })
+        } else if move values is .Some(all) {
+            for i in 0..keys.len() { rows.push(record.tables.domains.world.CountryUnitSpeedEntryRow { country: owner, key: keys[i], entry: .Some(all[i]) }) }
+            demands.countries.insert(owner, Answers { country: now, keys: move keys, values: move all })
+        }
+    }
+    for template in torn { let _ = demands.designs.remove(template) }
+    rows
+}
+/// The values of these keys, when all of them are there.
+fn Answers.values_of(answers: Answers, keys: [u32]) -> Option<Vec<Option<i64>>> {
+    let values: Vec<Option<i64>> = Vec.with_capacity(keys.len())
+    let at: u64 = 0
+    for key in keys {
+        while at < answers.keys.len() && answers.keys[at] < key { at += 1 }
+        if at == answers.keys.len() || answers.keys[at] != key { return .None }
+        values.push(answers.values[at])
+    }
+    .Some(move values)
+}
+priv const TOGETHER: u64 = 64
+priv fn read_entries(address: u64, keys: [u32]) -> Vec<Option<Option<i64>>> needs { engine.memory.Game } {
+    let entries: Vec<Option<Option<i64>>> = Vec.with_capacity(keys.len())
+    let found: Vec<engine.memory.ModifierValue> = Vec.filled(TOGETHER, engine.memory.ModifierValue { raw: 0, present: false })
+    let first: u64 = 0
+    while first < keys.len() {
+        let some = keys[first..std.num.min(first + TOGETHER, keys.len())]
+        if (try engine.world.ModifierAccumulator.lookup_requested_many_at(address, some, mut found[..some.len()])).is_ok() {
+            for i in 0..some.len() { entries.push(.Some(raw_of(found[i]))) }
+        } else {
+            for key in some {
+                let one = (try engine.world.ModifierAccumulator.lookup_requested_at(address, key)).ok()
+                entries.push(if one is .Some(value) { .Some(raw_of(value)) } else { .None })
+            }
+        }
+        first += some.len()
+    }
+    entries
+}
+/// Finds out what these templates ask for. Answers those that couldn't be read: they ask for nothing in this hour and don't stand for the next one.
+priv fn Demands.read_designs(mut demands: Demands, move wanted: Vec<u64>, templates: Templates, since: u32, look: u32) -> Vec<u64> needs { collector.core.Reading } {
+    let torn: Vec<u64> = []
+    wanted.sort()
+    wanted.dedup()
+    // This is asked in every hour, so whatever is left has the battalions of now.
+    if since == 0 || !templates.subunits.is_quiet(since) { demands.designs = Map.new() }
+    for template in wanted {
+        let stands = if demands.designs.get_view(template) is .Some(known) { templates.templates.is_same(template, known.looked) } else { false }
+        let kept: Option<Asks> = if stands { demands.designs.remove(template) } else { .None }
+        if move kept is .Some(known) {
+            let Asks { keys, .. } = move known
+            demands.designs.insert(template, Asks { keys: move keys, looked: look })
+            continue
+        }
+        let keys: Vec<u32> = []
+        if (try engine.army.Army.movement_speed_keys(template, mut keys)).is_err() { torn.push(template) }
+        demands.designs.insert(template, Asks { keys: move keys, looked: look })
+    }
+    torn
+}

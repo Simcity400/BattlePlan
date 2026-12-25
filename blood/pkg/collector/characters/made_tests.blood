@@ -1,0 +1,56 @@
+/// What the tests of this package share: a game that a test makes up. An address is a place in its bytes, and what nobody has put there is zero.
+namespace collector.characters
+
+struct Made { bytes: Vec<u8>, far: Vec<(u64, u64)> }
+fn Made.new(size: u64) -> Made { Made { bytes: Vec.zeroed_u8(size), far: [] } }
+/// A word far away, where the game's program lies.
+fn Made.put_far(mut made: Made, at: u64, value: u64) { made.far.push((at, value)) }
+fn Made.put_8(mut made: Made, at: u64, value: u8) { made.bytes[at] = value }
+fn Made.put_32(mut made: Made, at: u64, value: u32) { made.bytes.put_u32_le(at, value) }
+fn Made.put_64(mut made: Made, at: u64, value: u64) { made.bytes.put_u64_le(at, value) }
+/// The head of a list with `count` elements.
+fn Made.put_head(mut made: Made, at: u64, data: u64, count: u32) {
+    made.put_64(at, data)
+    made.put_32(at + engine.memory.List.CAPACITY.offset, count)
+    made.put_32(at + engine.memory.List.COUNT.offset, count)
+}
+/// A list of pointers.
+fn Made.put_list(mut made: Made, at: u64, data: u64, elements: [u64]) {
+    made.put_head(at, data, elements.len().to_u32())
+    for i in 0..elements.len() { made.put_64(data + i * 8, elements[i]) }
+}
+/// A text of up to 15 bytes, in its object.
+fn Made.put_text(mut made: Made, at: u64, text: str) {
+    assert text.len() <= 15
+    for i in 0u64..16 { made.bytes[at + i] = 0 }
+    made.bytes.copy_from_str(at, text, 0, text.len())
+    made.put_64(at + engine.memory.Text.LENGTH.offset, text.len())
+    made.put_64(at + engine.memory.Text.CAPACITY.offset, engine.memory.Text.INLINE_CAPACITY)
+}
+/// The game's countries, with their lists at `lists`. The first has slot 1 and number 1, and so on.
+fn Made.put_countries(mut made: Made, game: u64, lists: u64, countries: [u64]) {
+    let count = countries.len() + 1
+    made.put_head(game + engine.world.GameState.COUNTRIES.offset, lists, count.to_u32())
+    made.put_head(game + engine.world.GameState.COUNTRY_LINKS.offset, lists + count * 8, count.to_u32())
+    for i in 0..countries.len() {
+        made.put_64(lists + (i + 1) * 8, countries[i])
+        made.put_32(lists + count * 8 + (i + 1) * 4, i.to_u32() + 1)
+        made.put_64(countries[i], engine.country.Country.VTABLE_RVA.at)
+        made.put_32(countries[i] + engine.country.Country.ID.offset, i.to_u32() + 1)
+    }
+}
+/// Address 0 can't be read, as in the game.
+fn Made.image(made: Made) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: 1, bytes: made.bytes[1..].to_vec() }]
+    for (at, value) in made.far {
+        let word: Vec<u8> = []
+        word.push_u64_le(value)
+        stretches.push(engine.memory.Stretch { address: at, bytes: move word })
+    }
+    engine.memory.Image.new(move stretches)
+}
+
+/// The hour of a test. `look` is the number of this capture.
+fn at_hour(game: u64, hour: i32, look: u32, is_forced: bool) -> collector.projection.At { collector.projection.At { game, world: 1, hour, look, is_forced } }
+/// What everything that reads has at hand in a test, but for the memory and the sites.
+bundle Outfit = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }

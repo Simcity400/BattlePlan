@@ -1,0 +1,289 @@
+/// Everything in the air: the wings with their aircraft, missions and scores, the air bases and who may use them, the aces, and the statistics of a year. With them come
+/// radar, who sees which unit, volunteers and the units of a theatre, which today's collector reads in the same place.
+///
+///     let air = Air.new(mode, is_scored)                                    // when the recording is opened
+///     if !air.read(at, hooks, mut times) { .. the capture is given up .. }  // behind the closed gate
+///     air.read_viewers(at, divisions, census, mut times)                    // behind it too, once the divisions are known
+///     let tables = air.tell(at, stretch, groups, mut times)                 // the game may go on by then
+///     .. K12 tells AirTheatreMembers from `air.memberships()` ..
+///     .. the frame with the tables is staged ..
+///     air.settled()                                                         // and only then
+///
+/// **Who does what.** `read` lays its work out for the crew itself: the wings in parts, then the missions, which need all wings, and beside them the bases in parts and
+/// everything else. So whoever plans the hour calls it once, early, because it is among the longest readings, and doesn't have to know what waits for what.
+///
+/// **What is read again.** Fields that no hook watches are read of every wing in every hour: aircraft, mission, range, name. What hooks vouch for is read only when it
+/// was touched: the equipment of a wing, an air base with its registrations, the missions of a country, the wings on their way to a base, ground crews, the air sites of a
+/// country. The tables say so too: an hour in which no equipment changed makes no row of `WingEquipment`.
+///
+/// **What can go wrong costs one table one hour.** Each reader's refusal takes away its own tables, with Rust's words, and those that are made from them: without all wings
+/// there are no missions, no sorties, no ground crews and no transfers.
+///
+/// **Cost.** Nothing here is asked in a frame of the app. `read` and `read_viewers` run once an hour of the game while it waits, `tell` once an hour while it goes on.
+namespace collector.air
+
+/// All tables that `Air.tell` answers. Most are read every hour, `WingCumulative`, `AirStatistics` and `AirAces` once a day, and
+/// `AirSortieModifierMetadata` once a session (`Table.cadence`).
+pub const TABLES: [record.tables.Table; 27] = [
+    .AirWings, .WingEquipment, .WingCumulative, .AirBases, .AirBaseRegistrations, .AirAces, .AirStatistics
+    .AirRegionalMissions, .AirMissionInputs, .AirReferenceWitnesses, .AirSortieBaseCountries, .AirSortieModifiers, .AirSortieSpecialBases, .AirSortieModifierMetadata
+    .AirNavalPatrolCombats, .AirGroundCrews, .AirTransferInputs, .RaidAirScores
+    .RadarCoverage, .VolunteerHosts, .SentVolunteers, .TheatreAreas, .StationedUnits, .UnitIntel
+    .CountryGameScoreInputs, .AirWingGameScoreStats, .GameScoreMultipliers
+]
+
+/// What an hour tells of them, in the same order. The held rows stand in `Air`: a table that is as it was costs no row here.
+pub struct AirTables {
+    pub wings: collector.projection.Told<record.tables.domains.air.AirWingRow>
+    pub wing_equipment: collector.projection.Told<record.tables.domains.air.WingEquipmentRow>
+    pub wing_cumulative: collector.projection.Told<record.tables.domains.air.WingCumulativeRow>
+    pub bases: collector.projection.Told<record.tables.domains.air.AirBaseRow>
+    pub base_registrations: collector.projection.Told<record.tables.domains.air.AirBaseRegistrationRow>
+    pub aces: collector.projection.Told<record.tables.domains.air.AirAceRow>
+    pub statistics: collector.projection.Told<record.tables.domains.air.AirStatisticsRow>
+    pub regional_missions: collector.projection.Told<record.tables.domains.air.AirRegionalMissionRow>
+    pub mission_inputs: collector.projection.Told<record.tables.domains.air.AirMissionInputRow>
+    pub reference_witnesses: collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow>
+    pub sortie_base_countries: collector.projection.Told<record.tables.domains.air.AirSortieBaseCountryRow>
+    pub sortie_modifiers: collector.projection.Told<record.tables.domains.air.AirSortieModifierRow>
+    pub sortie_special_bases: collector.projection.Told<record.tables.domains.air.AirSortieSpecialBaseRow>
+    pub sortie_modifier_metadata: collector.projection.Told<record.tables.domains.air.AirSortieModifierMetadataRow>
+    pub naval_patrol_combats: collector.projection.Told<record.tables.domains.air.AirNavalPatrolCombatRow>
+    pub ground_crews: collector.projection.Told<record.tables.domains.air.AirGroundCrewRow>
+    pub transfers: collector.projection.Told<record.tables.domains.air.AirTransferInputRow>
+    pub raid_scores: collector.projection.Told<record.tables.domains.projects.RaidAirScoreRow>
+    pub radar: collector.projection.Told<record.tables.domains.presentation.RadarCoverageRow>
+    pub volunteer_hosts: collector.projection.Told<record.tables.domains.land.VolunteerHostRow>
+    pub sent_volunteers: collector.projection.Told<record.tables.domains.land.SentVolunteerRow>
+    pub theatre_areas: collector.projection.Told<record.tables.domains.land.TheatreAreaRow>
+    pub stationed_units: collector.projection.Told<record.tables.domains.land.StationedUnitRow>
+    pub unit_intel: collector.projection.Told<record.tables.domains.intelligence.UnitIntelRow>
+    pub country_scores: collector.projection.Told<record.tables.domains.wars.CountryGameScoreInputRow>
+    pub wing_scores: collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow>
+    pub score_multipliers: collector.projection.Told<record.tables.domains.wars.GameScoreMultiplierRow>
+}
+
+/// The capture keeps it from hour to hour. It has no globals, so it may move to another thread between two calls.
+pub struct Air {
+    priv mode: record.file.CaptureMode
+    priv is_scored: bool
+    priv flights: Flights
+    priv bases: collector.air.bases.Bases
+    priv aces: collector.air.bases.Aces
+    priv raids: collector.air.scores.Raids
+    priv countries: collector.air.scores.Countries
+    priv radars: collector.air.sightings.Radars
+    priv volunteers: collector.air.sightings.Volunteers
+    priv theatres: collector.air.sightings.Theatres
+    priv statistics: collector.air.sightings.Statistics
+    priv viewers: collector.air.sightings.Viewers
+    /// For the air theatres, or why there is none.
+    priv members: Result<Vec<engine.air.WingMembership>, engine.memory.Refused>
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+/// `mode`: what a map recording leaves out isn't read and stays `.NotRead`, so theatres, statistics and aces cost nothing there. `is_scored`: whether the recorder wants the game's score;
+/// without it the three tables of the score say `GAME_SCORE_DISABLED_REASON`, and no wing is asked for its figures.
+pub fn Air.new(mode: record.file.CaptureMode, is_scored: bool) -> Air {
+    Air {
+        mode, is_scored, flights: Flights.new(), bases: collector.air.bases.Bases.new(), aces: collector.air.bases.Aces.new(), raids: collector.air.scores.Raids.new(), countries: collector.air.scores.Countries.new()
+        radars: collector.air.sightings.Radars.new(), volunteers: collector.air.sightings.Volunteers.new(), theatres: collector.air.sightings.Theatres.new(), statistics: collector.air.sightings.Statistics.new()
+        viewers: collector.air.sightings.Viewers.new(), members: .Err(engine.memory.Refused { why: NOT_READ }), withheld: collector.memory.Withheld.nothing()
+    }
+}
+priv const NOT_READ: str = "air wing census not read"
+
+/// Another world, or a frame that was lost: nothing that was kept may stand. The next hour reads everything and tells all tables whole.
+pub fn Air.forget(mut air: Air) {
+    let withheld = std.mem.replace(mut air.withheld, collector.memory.Withheld.nothing())
+    air = Air.new(air.mode, air.is_scored)
+    air.withheld = move withheld
+}
+
+/// Whether the hooks stand that tell of a wing's training, cover and raid, of which aircraft it asks for, and of its crew: `collector.core.is_watched` of `.WingPlaces`, `.WingPreferences` and `.Crews`. Where they don't, the recording says that these
+/// numbers aren't known, as Rust does.
+@derive(Copy, Eq)
+pub struct Hooks { pub places: bool, pub preferences: bool, pub crews: bool }
+
+/// Reads the hour, all but `UnitIntel`. False when a part of it trapped: then the core has ended the recording, and the capture is given up.
+///
+///     let hooks = Hooks { places: is_watched(.WingPlaces), preferences: is_watched(.WingPreferences), crews: is_watched(.Crews) }
+///     if !air.read(at, hooks, mut times) { .. }
+///
+/// **Cost,** while the game waits; by reading, nobody has timed it. Of each wing: one copy of its fields in a batch of 64, its name, the raid of an idle transport, its figures for the score. Its
+/// equipment only when it was touched. Of each base on land: the fuel of every country there, 16 bytes each, and the rest only when it was touched; bases on ships are read whole. Of each country: the
+/// heads of its three lists of missions, and the lists only when they were touched. Raid scores only of the regions that the game works out in this hour. Theatres, volunteers and the groups of
+/// radars are read whole.
+pub fn Air.read(mut air: Air, at: collector.projection.At, hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let errands = air.errands(at, hooks)
+    let done = collector.workers.Crew.Readers.map<Errand, Errand>(collector.workers.Crews.air_errand(), move errands)
+    let .Some(all) = move done else { return false }
+    let is_whole = true
+    let supply = Supply { rows: [], is_read: false }
+    for one in move all {
+        is_whole = is_whole && one.is_whole
+        if air.take(move one, mut times) is .Some(found) { supply = move found }
+    }
+    if !is_whole { return false }
+    air.finish(at, supply, mut times)
+    true
+}
+
+/// The jobs of the hour, the longest first. What each keeps goes along with it.
+fn Air.errands(mut air: Air, at: collector.projection.At, hooks: Hooks) -> Vec<Errand> {
+    let asked = Asked { at, hooks, mode: air.mode, is_scored: air.is_scored }
+    let errands: Vec<Errand> = []
+    errands.push(Errand { flights: .Some(std.mem.replace(mut air.flights, Flights.new())), ..Errand.of(asked) })
+    errands.push(Errand { bases: .Some(std.mem.replace(mut air.bases, collector.air.bases.Bases.new())), ..Errand.of(asked) })
+    errands.push(Errand { supply: .Some(Supply { rows: [], is_read: false }), ..Errand.of(asked) })
+    errands.push(Errand { raids: .Some(std.mem.replace(mut air.raids, collector.air.scores.Raids.new())), ..Errand.of(asked) })
+    errands.push(Errand { theatres: .Some(std.mem.replace(mut air.theatres, collector.air.sightings.Theatres.new())), ..Errand.of(asked) })
+    errands.push(Errand { radars: .Some(std.mem.replace(mut air.radars, collector.air.sightings.Radars.new())), ..Errand.of(asked) })
+    errands.push(Errand { countries: .Some(std.mem.replace(mut air.countries, collector.air.scores.Countries.new())), ..Errand.of(asked) })
+    errands.push(Errand { volunteers: .Some(std.mem.replace(mut air.volunteers, collector.air.sightings.Volunteers.new())), ..Errand.of(asked) })
+    errands.push(Errand { statistics: .Some(std.mem.replace(mut air.statistics, collector.air.sightings.Statistics.new())), ..Errand.of(asked) })
+    errands.push(Errand { aces: .Some(std.mem.replace(mut air.aces, collector.air.bases.Aces.new())), ..Errand.of(asked) })
+    errands
+}
+/// Takes back what went along with a job. The supply isn't kept, and comes out.
+fn Air.take(mut air: Air, move errand: Errand, mut times: collector.timing.TableTimes) -> Option<Supply> {
+    let Errand { flights, bases, aces, raids, countries, supply, radars, volunteers, theatres, statistics, withheld, times: spent, .. } = move errand
+    if move flights is .Some(own) { air.flights = move own }
+    if move bases is .Some(own) { air.bases = move own }
+    if move aces is .Some(own) { air.aces = move own }
+    if move raids is .Some(own) { air.raids = move own }
+    if move countries is .Some(own) { air.countries = move own }
+    if move radars is .Some(own) { air.radars = move own }
+    if move volunteers is .Some(own) { air.volunteers = move own }
+    if move theatres is .Some(own) { air.theatres = move own }
+    if move statistics is .Some(own) { air.statistics = move own }
+    air.withheld.add(withheld)
+    times.add(spent)
+    supply
+}
+/// What needs two of the jobs: the ground crews and the supply, and the list for the air theatres.
+fn Air.finish(mut air: Air, at: collector.projection.At, supply: Supply, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if supply.is_read { air.flights.missions.add_supply(supply.rows, mut air.withheld, mut times) }
+    air.withheld.add(air.flights.missions.withheld())
+    air.members = try air.flights.wings.memberships(is_due(.AirTheatreMembers, at, air.mode))
+}
+
+/// Reads `UnitIntel`: which countries see a unit, and how well. `divisions` are all divisions in the order of their countries, as K5 has found them in this very hour, and `census` says how that
+/// went; `.Unavailable(why)` when there are none to be had, and the table then says the same.
+///
+///     air.read_viewers(at, census.viewers, census.viewers_outcome, mut times)
+///
+/// **Cost,** while the game waits: a copy of three fields and the list of viewers of every division, task force and railway gun. No hook watches those lists, so nothing is kept.
+pub fn Air.read_viewers(mut air: Air, at: collector.projection.At, divisions: [engine.projects.DivisionSource], census: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !is_due(.UnitIntel, at, air.mode) { return }
+    let withheld = collector.memory.Withheld.nothing()
+    times.timed(.UnitIntel, { mut _times => withheld.reading(.UnitIntel, { => air.viewers.read(at.game, divisions, census) }) })
+    air.withheld.add(withheld)
+}
+
+/// The wings and the groups of the air theatres that they are in, in the order of the wings, for `AirTheatreMembers` (K12). From `read` on until the next one. Refused with the words for that table:
+/// `SKIPPED_REASON` in an hour in which it isn't due, or why there is no whole list.
+///
+///     let members = try air.memberships()
+///     naval.tell(.., members)
+///
+/// It costs nothing: the list lies there.
+pub fn Air.memberships(air: Air) -> [engine.air.WingMembership] from { air } fails { engine.memory.Refused } {
+    match air.members {
+        .Ok(all) => all.view_of()
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+
+/// Tells all tables of the hour, once the gate is open; it reads out of copies and never the game. `groups` are the army groups that K8 has found in this hour, in any order: a wing that supports one
+/// names it by its address, and where `read` couldn't tell the group's reference from that, it is looked up here. Without them (`[]`) such a wing says that its group isn't known.
+///
+///     let tables = air.tell(at, stretch, orders.groups(), mut times)
+///
+/// **Cost,** while the game goes on. The rows of wings, missions, crews and scores are compared with those of the hour before, field by field, and a row is made only where something differs. Of
+/// equipment and bases only those that were read again are looked at.
+pub fn Air.tell(mut air: Air, at: collector.projection.At, stretch: collector.projection.Stretch, groups: [engine.army.OrdersGroupRoot], mut times: collector.timing.TableTimes) -> AirTables needs { std.sys.Clock } {
+    let (mode, is_scored) = (air.mode, air.is_scored)
+    let wings = times.timed(.AirWings, { mut _times => air.flights.wings.tell(at, stretch, mode, is_scored, groups) })
+    let equipment = times.timed(.WingEquipment, { mut _times => air.flights.equipment.tell(stretch.at(.WingEquipment, at.hour), at.is_forced) })
+    let bases = times.timed(.AirBaseRegistrations, { mut _times => air.bases.tell(at, stretch) })
+    let sources: Vec<engine.air.AirBaseRow> = []
+    let are_known = air.bases.push_sources(mut sources)
+    let standing: Option<[engine.air.AirBaseRow]> = if are_known { .Some(sources.view_of()) } else { .None }
+    let missions = times.timed(.AirRegionalMissions, { mut _times => air.flights.missions.tell(at, stretch, standing) })
+    let scores = times.timed(.CountryGameScoreInputs, { mut _times => air.countries.tell(at, stretch, mode, is_scored) })
+    air.withheld.add(air.flights.missions.withheld())
+    let collector.air.wings.Told { wings: wing_rows, cumulative, scores: wing_scores } = move wings
+    let collector.air.bases.Told { bases: base_rows, registrations } = move bases
+    let collector.air.missions.Told { missions: regional, patrols, witnesses, sorties, crews, transfers } = move missions
+    let collector.sorties.SortieTables { missions: inputs, base_countries, modifiers, special_bases, metadata } = move sorties
+    let collector.air.scores.Told { countries, multipliers } = move scores
+    AirTables {
+        wings: move wing_rows
+        wing_equipment: move equipment
+        wing_cumulative: move cumulative
+        bases: move base_rows
+        base_registrations: move registrations
+        aces: air.aces.tell(stretch.at(.AirAces, at.hour))
+        statistics: air.statistics.tell(stretch.at(.AirStatistics, at.hour))
+        regional_missions: move regional
+        mission_inputs: move inputs
+        reference_witnesses: move witnesses
+        sortie_base_countries: move base_countries
+        sortie_modifiers: move modifiers
+        sortie_special_bases: move special_bases
+        sortie_modifier_metadata: move metadata
+        naval_patrol_combats: move patrols
+        ground_crews: move crews
+        transfers: move transfers
+        raid_scores: times.timed(.RaidAirScores, { mut _times => air.raids.tell(stretch.at(.RaidAirScores, at.hour)) })
+        radar: air.radars.tell(stretch.at(.RadarCoverage, at.hour))
+        volunteer_hosts: air.volunteers.tell_hosts(stretch.at(.VolunteerHosts, at.hour))
+        sent_volunteers: air.volunteers.tell_sent(stretch.at(.SentVolunteers, at.hour))
+        theatre_areas: air.theatres.tell_areas(stretch.at(.TheatreAreas, at.hour))
+        stationed_units: air.theatres.tell_units(stretch.at(.StationedUnits, at.hour))
+        unit_intel: air.viewers.tell(stretch.at(.UnitIntel, at.hour))
+        country_scores: move countries
+        wing_scores: move wing_scores
+        score_multipliers: move multipliers
+    }
+}
+
+/// The frame with the last tables is staged. Without it the next hour takes them for lost, and tells `WingEquipment`, `AirBases` and `AirBaseRegistrations` whole; what was read of the game stands all the same.
+pub fn Air.settled(mut air: Air) {
+    air.flights.equipment.settled()
+    air.flights.missions.settled()
+    air.bases.settled()
+}
+
+/// How many of the objects that hooks vouch for were taken over in the last hour, and how many were read.
+@derive(Copy, Eq, std.Json)
+pub struct Reuse { pub kept: u64, pub read: u64 }
+
+/// The last hour, for `status.json`.
+@derive(Copy, Eq, std.Json)
+pub struct AirCounts {
+    pub wings: u64
+    /// Wings whose name couldn't be read.
+    pub unnamed: u64
+    pub equipment: Reuse
+    pub bases: Reuse
+    pub registrations: Reuse
+    /// Countries, by their missions.
+    pub missions: Reuse
+    /// Air bases with wings on their way to them.
+    pub transfers: Reuse
+    pub ground_crews: Reuse
+    pub radars: Reuse
+    /// Countries, by their air sites for the score.
+    pub air_sites: Reuse
+}
+pub fn Air.counts(air: Air) -> AirCounts {
+    let flown = air.flights.missions.reuse()
+    AirCounts {
+        wings: air.flights.wings.end.count(), unnamed: air.flights.wings.unnamed, equipment: air.flights.equipment.reuse
+        bases: air.bases.reuse, registrations: air.bases.reuse, missions: flown[0], transfers: flown[1], ground_crews: flown[2]
+        radars: Reuse { kept: 0, read: air.radars.groups }, air_sites: air.countries.reuse
+    }
+}

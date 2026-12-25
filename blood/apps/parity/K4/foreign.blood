@@ -1,0 +1,120 @@
+/// What the hooks of other units will say to these watches (`awaited/hooks.def`). As long as they aren't there, the comparison says it for them, beside today's own callbacks:
+/// relations between countries, a party's leaders, the buildings of a province or a state, and the parts that a character plays.
+namespace parity_k4
+
+/// False when the site belongs to nobody. The numbers from 1 to 17 are what hooks say whose files don't lie beside today's callbacks (`OTHERS` in changes.rs).
+fn foreign_before(site: u64, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let first = call.arguments[0]
+    match site {
+        1 => collector.observe.changes.countries.country_reset(first)
+        2 => collector.observe.changes.countries.focus_changed(first)
+        3 => call.kept[0] = collector.observe.changes.political_status.daily_begins(first)
+        4 | 5 | 6 | 7 | 8 | 9 | 10 => collector.observe.changes.causes.scope_begins(std.arena.Ordinal.of(site - 4), mut call)
+        11 => collector.observe.changes.occupation.holder_changed(if first == 0 { .None } else { .Some(first) })
+        12 => collector.observe.changes.orders.group_destroyed(first)
+        13 => collector.observe.changes.divisions.UNIT_HISTORIES.touch_also(first)
+        14 => collector.observe.changes.air_bases.base_destroyed(first)
+        15 => {
+            collector.observe.changes.divisions.experience_lost(first)
+            let kept: [u64; 2] = [0, 0]
+            assert collector.observe.changes.strikes.equipment_begins(.None, mut kept)
+            call.kept = kept
+        }
+        16 => {
+            collector.observe.changes.wings.wing_changed(first)
+            collector.observe.changes.countries.CREWS.touch_also(first)
+            let kept: [u64; 2] = [0, 0]
+            assert collector.observe.changes.strikes.equipment_begins(.Some(first), mut kept)
+            call.kept = kept
+        }
+        17 => collector.observe.changes.divisions.experience_lost(first)
+        0xdac3f0 => collector.observe.changes.countries.wartime_allies_changed(first)
+        0xd9dbf0 => collector.observe.changes.countries.diplomacy_reset(first)
+        0x718f60 | 0x756a70 => {}
+        0x1230590 | 0x1230620 | 0x1232b80 | 0x12324a0 | 0x1232c40 | 0x1232410 | 0x1232230 | 0x1232140 | 0x1230450 => collector.observe.changes.countries.party_leaders_changed(first)
+        0x1233620 => {
+            collector.observe.changes.countries.party_leaders_changed(first)
+            collector.observe.changes.countries.party_leaders_changed(call.arguments[1])
+        }
+        0x1232590 => collector.observe.changes.countries.party_leaders_changed(call.arguments[2].wrapping_sub(engine.events.PartyLeaderMutations.VECTOR.offset))
+        0x1163f20 | 0x1163d70 | 0x1162a00 => building_changed(first)
+        0x1163a90 => {
+            building_changed(first)
+            let kept: u64 = 0
+            assert collector.observe.changes.strikes.building_begins(first, call.arguments[4], mut kept)
+            call.kept[0] = kept
+        }
+        0x11ffa90 | 0x1205680 | 0x12016b0 => status_changed(.Some(first))
+        0x1363f00 => {
+            collector.observe.changes.territory.map_is_edited()
+            collector.observe.changes.world_inputs.map_is_edited()
+            collector.observe.changes.railways.any_building_changed()
+            collector.observe.changes.raids.any_building_changed()
+            collector.observe.changes.air_bases.any_base_changed()
+        }
+        _ => return role_changed(site, call)
+    }
+    true
+}
+fn foreign_after(site: u64, call: collector.core.Call) needs { collector.core.Hooked } {
+    match site {
+        1 => collector.observe.changes.countries.country_was_reset()
+        3 => collector.observe.changes.political_status.daily_ends(call.arguments[0], call.kept[0])
+        4 | 5 | 6 | 7 | 8 | 9 | 10 => collector.observe.changes.causes.scope_ends(call)
+        15 | 16 => {
+            let told = call.arguments[2]
+            if told & 1 != 0 { collector.observe.changes.strikes.equipment_lost(site == 16, call.arguments[3].to_u32(), call.arguments[4], call.arguments[5].to_i64()) }
+            if told & 2 != 0 { collector.observe.changes.strikes.equipment_seen() }
+            assert collector.observe.changes.strikes.equipment_ends(call.kept)
+        }
+        0x1163a90 => { assert collector.observe.changes.strikes.building_ends(call.kept[0]) }
+        _ => {}
+    }
+}
+
+priv fn building_changed(building: u64) needs { collector.core.Hooked } {
+    let object: engine.memory.Object<engine.world.Building> = engine.memory.Object { address: building }
+    let status = object.read(engine.world.Building.BUILDING_STATUS) ?? 0
+    status_changed(if status == 0 { .None } else { .Some(status) })
+}
+/// Behind the status of buildings: whether it is a state's or a province's, and which.
+priv const FLAGS: u64 = 0x68
+priv fn status_changed(status: Option<u64>) needs { collector.core.Hooked } {
+    if status is .Some(address) {
+        if engine.memory.read<u64>(address.wrapping_add(FLAGS)) is .Some(both) {
+            let (flags, location) = (both.to_u32(), (both >> 32).to_u32())
+            collector.observe.changes.territory.building_changed(flags, location)
+            collector.observe.changes.railways.building_changed(flags, location)
+            collector.observe.changes.raids.building_changed(flags, location)
+            return
+        }
+    }
+    collector.observe.changes.territory.any_building_changed()
+    collector.observe.changes.railways.any_building_changed()
+    collector.observe.changes.raids.any_building_changed()
+}
+
+priv fn role_changed(site: u64, call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let first = call.arguments[0]
+    match site {
+        0x1050ba0 | 0x104e6e0 => collector.observe.changes.characters.leader_role_changed(first)
+        0x343ef0 => collector.observe.changes.characters.leader_role_inserted(first)
+        0x104f8d0 => collector.observe.changes.characters.leader_role_created(call.arguments[1])
+        0x1334c90 => collector.observe.changes.characters.advisor_role_changed(first)
+        0x379e30 => collector.observe.changes.characters.leader_ideology_changed()
+        0x102a770 => collector.observe.changes.characters.renamed(first)
+        0x1028950 => collector.observe.changes.characters.repaired(first)
+        0x132da90 => collector.observe.changes.characters.advisor_map_changed(map_of(call.arguments[1]), .Part)
+        0x132dd10 | 0x1334a80 | 0x13338f0 => collector.observe.changes.characters.advisor_map_changed(map_of_role(first), .Part)
+        0x342750 | 0x1022db0 | 0x3d2a00 => collector.observe.changes.characters.advisor_map_changed(first, .Members)
+        0x342af0 => collector.observe.changes.characters.advisor_map_changed(first, .Part)
+        0x1025580 | 0x1029640 | 0x1023710 => collector.observe.changes.characters.advisor_map_changed(map_of(first), .Character)
+        _ => return false
+    }
+    true
+}
+priv fn map_of(character: u64) -> u64 { character.checked_add(engine.equipment.Character.ADVISOR_MAP_HEAD.offset) ?? 0 }
+priv fn map_of_role(role: u64) -> u64 needs { engine.memory.Memory } {
+    let owner = engine.memory.read<u64>(role.wrapping_add(engine.equipment.Advisor.CHARACTER.offset)) ?? 0
+    if owner == 0 { 0 } else { map_of(owner) }
+}

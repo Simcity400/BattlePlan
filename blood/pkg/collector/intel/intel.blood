@@ -1,0 +1,280 @@
+/// What countries know of each other and how they stand to each other, and what the scripts remember: 29 tables, told hour by hour.
+///
+/// This is all that `collector.capture` calls. The two watches that other units ask are `collector.intel.variables.STORES` and `collector.intel.flags.MANAGERS`.
+///
+///     collector.intel.open()?                                     // in `collector.capture.open`
+///     let intel = Intel.new(last, mode)?
+///     ..
+///     collector.intel.before_look()                               // behind the closed gate, in every capture, before the look begins
+///     let look = collector.timing.begin_look()
+///     if !intel.walk(at, events, hooks, mut times) { .. }         // a helper trapped: give up the capture
+///     ..                                                          // the gate is open again
+///     let tables = intel.tell(at, stretch, mut times)
+///     ..                                                          // the frame with the tables is staged
+///     intel.settled()                                             // and only then
+///
+/// **What goes wrong costs its own table one hour.** A table that couldn't be read is `.Unavailable` with the reason, and is told whole as soon as it can be read again.
+namespace collector.intel
+
+/// Whether the hooks stand whose events this unit plays, by the names of their families: `collector.core.why_missing(..).is_none()`. Without them "nothing was told"
+/// doesn't mean that nothing happened. The families that only touch (`variable_changes`, `flag_changes`) aren't here: their watches go blind by themselves.
+@derive(Copy)
+pub struct Hooks { pub operation_outcomes: bool, pub propaganda_changes: bool, pub intel_sources: bool, pub network_auxiliary: bool }
+
+/// The tables of one hour. In brackets: when a table is read, and what vouches for what is not read again.
+pub struct Tables {
+    /// (every hour, whole; no hook tells of it)
+    pub capitulation: collector.projection.Told<record.tables.domains.politics.CapitulationRow>
+    /// (every hour, whole; no hook)
+    pub subjects: collector.projection.Told<record.tables.domains.politics.SubjectRow>
+    /// (every hour, whole; no hook)
+    pub autonomy: collector.projection.Told<record.tables.domains.politics.AutonomyRow>
+    /// (every hour, whole; no hook)
+    pub agencies: collector.projection.Told<record.tables.domains.intelligence.IntelligenceAgencyRow>
+    /// (every hour, whole, with the agencies; no hook)
+    pub agency_upgrades: collector.projection.Told<record.tables.domains.intelligence.AgencyUpgradeLevelRow>
+    /// (every hour, whole; no hook)
+    pub agency_buffers: collector.projection.Told<record.tables.domains.intelligence.AgencyOperationBuffersRow>
+    /// (once a day, whole; no hook)
+    pub operatives: collector.projection.Told<record.tables.domains.intelligence.OperativeMembershipRow>
+    /// (once a day, whole; no hook)
+    pub captured_operatives: collector.projection.Told<record.tables.domains.intelligence.CapturedOperativeReferenceRow>
+    /// (every hour, whole; the trees of modifiers in it stand by `leaders.MODIFIER_TREES` and `leaders.LEADERS` of `collector.observe.changes`)
+    pub operative_missions: collector.projection.Told<record.tables.domains.intelligence.OperativeMissionRow>
+    /// (every hour, whole; no hook)
+    pub strategic_operatives: collector.projection.Told<record.tables.domains.intelligence.StrategicOperativeRow>
+    /// (when its hooks told of an operative or the list of them moved; hooks: `propaganda_changes`)
+    pub propaganda: collector.projection.Told<record.tables.domains.intelligence.PropagandaEffortRow>
+    /// (every hour, whole; no hook)
+    pub cryptology: collector.projection.Told<record.tables.domains.intelligence.CryptologyRow>
+    /// (once a day, and when `countries.INTEL_NETWORKS` was touched)
+    pub networks: collector.projection.Told<record.tables.domains.intelligence.IntelNetworkRow>
+    /// (with the networks; the sums stand by `countries.INTEL_NETWORKS` and `countries.COUNTRY_RESETS`)
+    pub network_summaries: collector.projection.Told<record.tables.domains.intelligence.IntelNetworkSummaryRow>
+    /// (the networks that its hooks told of, and those that are new, by a walk over all networks in that hour; hooks: `network_auxiliary`)
+    pub network_auxiliaries: collector.projection.Told<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow>
+    /// (every hour, whole; no hook)
+    pub operations: collector.projection.Told<record.tables.domains.intelligence.OperationRow>
+    /// (every hour, whole, with the operations; no hook)
+    pub operation_assignments: collector.projection.Told<record.tables.domains.intelligence.OperationAssignmentRow>
+    /// (once a day, whole; no hook)
+    pub operation_tokens: collector.projection.Told<record.tables.domains.intelligence.OperationTokensRow>
+    /// What ended since the hour before. (never read; hooks: `operation_outcomes`)
+    pub operation_completions: collector.projection.Told<record.tables.domains.intelligence.OperationCompletionRow>
+    /// (once a day, whole; no hook)
+    pub country_intel: collector.projection.Told<record.tables.domains.intelligence.CountryIntelRow>
+    /// (the countries that its hooks told of, and the references that `REFERENCES` did; hooks: `intel_sources`)
+    pub intel_contributions: collector.projection.Told<record.tables.domains.intelligence.IntelContributionRow>
+    /// (the same)
+    pub intel_sources: collector.projection.Told<record.tables.domains.intelligence.IntelSourceRow>
+    /// (once a day, whole; no hook)
+    pub incoming_actions: collector.projection.Told<record.tables.domains.politics.IncomingDiplomaticActionRow>
+    /// (country by country, each once in 24 hours; between its turns by `relations.OPINIONS`)
+    pub relation_opinions: collector.projection.Told<record.tables.domains.politics.RelationOpinionRow>
+    /// (the same countries as the opinions)
+    pub relation_tuples: collector.projection.Told<record.tables.domains.politics.RelationTupleRow>
+    /// (the flags that `flags.MANAGERS` told of; who has any by `flags.OWNERS`, `rosters.CHARACTER_ROSTER` and the list of countries)
+    pub script_flags: collector.projection.Told<record.tables.domains.politics.ScriptFlagRow>
+    /// Who has variables, and the seed of each for chance. (a seed with its store, as the values; all of them when a store came or went)
+    pub script_variables: collector.projection.Told<record.tables.domains.politics.ScriptVariablesRow>
+    /// The names of variables by the numbers that the values have. A number keeps its name until the table is told whole again.
+    pub script_variable_names: collector.projection.Told<record.tables.domains.politics.ScriptVariableNameRow>
+    /// (the stores that `variables.WRITES` and `variables.NAMES` told of; who has any by `variables.ENDS`, `rosters.CHARACTER_ROSTER` and the lists of countries and states)
+    pub script_variable_values: collector.projection.Told<record.tables.domains.politics.ScriptVariableValueRow>
+    /// What `ReservedCountryNaming.country_intel_sample` says in this hour: when `country_intel` was read last in this branch and how many lists it had, also in the
+    /// hours in between. `.None` until it was read whole, and after a day on which it couldn't be.
+    pub country_intel_sample: Option<record.tables.domains.presentation.ReservedCountryIntelSample>
+}
+
+priv fn Tables.not_read() -> Tables {
+    Tables {
+        capitulation: .NotRead, subjects: .NotRead, autonomy: .NotRead, agencies: .NotRead, agency_upgrades: .NotRead, agency_buffers: .NotRead, operatives: .NotRead, captured_operatives: .NotRead
+        operative_missions: .NotRead, strategic_operatives: .NotRead, propaganda: .NotRead, cryptology: .NotRead, networks: .NotRead, network_summaries: .NotRead, network_auxiliaries: .NotRead
+        operations: .NotRead, operation_assignments: .NotRead, operation_tokens: .NotRead, operation_completions: .NotRead, country_intel: .NotRead, intel_contributions: .NotRead, intel_sources: .NotRead
+        incoming_actions: .NotRead, relation_opinions: .NotRead, relation_tuples: .NotRead, script_flags: .NotRead, script_variables: .NotRead, script_variable_names: .NotRead
+        script_variable_values: .NotRead, country_intel_sample: .None
+    }
+}
+
+/// The families whose events this unit plays.
+pub const HEARS: [collector.timing.Family; 4] = [.OperationOutcomes, .PropagandaChanges, .IntelSources, .NetworkAuxiliary]
+
+/// What the unit keeps from hour to hour. One for the whole recording.
+pub struct Intel {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv mode: record.file.CaptureMode
+    /// Those of the last walk.
+    priv hooks: Hooks
+    priv completions: Completions
+    priv plain: PlainTables
+    priv flags: collector.intel.flags.Flags
+    priv variables: collector.intel.variables.Variables
+    priv relations: Relations
+    priv knowledge: Knowledge
+}
+
+/// Its watches, with what a long campaign touches of each in an hour. They grow by themselves.
+priv fn watches() -> [(collector.timing.Watch, u64); 7] { [
+    (collector.intel.flags.MANAGERS, 8192)
+    (collector.intel.flags.OWNERS, 1024)
+    (collector.intel.variables.STORES, 8192)
+    (collector.intel.variables.WRITES, 8192)
+    (collector.intel.variables.NAMES, 8192)
+    (collector.intel.variables.ENDS, 8192)
+    (REFERENCES, 1024)
+] }
+/// Makes room for the touches of its watches. Once, from `collector.capture.open`.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { for (watch, room) in watches() { watch.open(room)? } }
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking } { for (watch, _) in watches() { watch.close() } }
+
+/// Behind the closed gate, in every capture, BEFORE `collector.timing.begin_look`: when the game has thrown a C++ exception since the last capture, every store
+/// of variables counts as touched. An exception clears the variables of a script on its way out, and passes none of our hooks there. Every unit that asks
+/// `STORES` rests on this. One comparison of a counter; it reads nothing of the game. While nobody counts the exceptions, every capture counts as one with an exception.
+pub fn before_look() needs { collector.core.Core, collector.timing.Marking, collector.slots.Native } {
+    let thrown = collector.core.cpp_exceptions()
+    let seen: u64 = if thrown is .Some(count) { count.wrapping_add(1) } else { 0 }
+    if seen == 0 || seen != collector.slots.Slot.IntelExceptions.load() { collector.intel.variables.exception_passed() }
+    collector.slots.Slot.IntelExceptions.store(seen)
+}
+
+/// `last` is the highest `sequence` of a row of `OperationCompletions` in the recordings, over all campaigns that this session may go on with; numbers go on behind it. `mode`: a
+/// table that such a recording doesn't hold is never read, and is `.NotRead`. Refused when there is no number left.
+pub fn Intel.new(last: Option<u64>, mode: record.file.CaptureMode) -> Intel fails { engine.memory.Refused } {
+    let completions = Completions.new(last)?
+    Intel {
+        withheld: collector.memory.Withheld.nothing(), mode, hooks: Hooks { operation_outcomes: false, propaganda_changes: false, intel_sources: false, network_auxiliary: false }, completions: move completions
+        plain: PlainTables.new(), flags: collector.intel.flags.Flags.new(), variables: collector.intel.variables.Variables.new(), relations: Relations.new(), knowledge: Knowledge.new()
+    }
+}
+
+/// Behind the closed gate: copies or reads what this hour needs. `events` are all that the core hands out, of any unit. False when a thread that helped has
+/// trapped: the recording is over then, and the capture is given up. It asks the readers' crew for rounds of its own, so it may itself be a job of a round.
+///
+/// It is the only part that the game waits for. Every hour it reads the 11 tables that no hook tells of whole, a 24th of the relations, and
+/// of the others only the objects that a hook told of. At hour 0 of a day the networks and `CountryIntel` come on top: every country's knowledge of every other. The first
+/// hour, and one with `at.is_forced`, read everything.
+pub fn Intel.walk(mut intel: Intel, at: collector.projection.At, events: [collector.core.Event], hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let given = Given { at, hooks, mode: intel.mode }
+    intel.hooks = hooks
+    intel.completions.walk(given, events)
+    let done = work_off(intel.hand_out(given, events))
+    let .Some(parts) = move done else { return false }
+    let is_whole = true
+    for part in move parts { if !intel.take_back(move part, mut times) { is_whole = false } }
+    is_whole
+}
+/// The parts, the longest first: whoever has nothing to do takes the next one.
+priv fn Intel.hand_out(mut intel: Intel, given: Given, events: [collector.core.Event]) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let abroad = Part.of(given)
+    for event in events { if collector.timing.Hook.of(event.hook).family() is .PropagandaChanges | .IntelSources | .NetworkAuxiliary { abroad.events.push(event) } }
+    abroad.knowledge = .Some(std.mem.replace(mut intel.knowledge, Knowledge.new()))
+    parts.push(move abroad)
+    if given.keeps_variables() {
+        let stores = Part.of(given)
+        stores.variables = .Some(std.mem.replace(mut intel.variables, collector.intel.variables.Variables.new()))
+        parts.push(move stores)
+    }
+    let thoughts = Part.of(given)
+    thoughts.relations = .Some(std.mem.replace(mut intel.relations, Relations.new()))
+    parts.push(move thoughts)
+    let others = Part.of(given)
+    others.plain = .Some(std.mem.replace(mut intel.plain, PlainTables.new()))
+    if given.keeps(.ScriptFlags) { others.flags = .Some(std.mem.replace(mut intel.flags, collector.intel.flags.Flags.new())) }
+    parts.push(move others)
+    parts
+}
+/// The three tables stand by one reading.
+priv fn Given.keeps_variables(given: Given) -> bool { given.keeps(.ScriptVariables) || given.keeps(.ScriptVariableNames) || given.keeps(.ScriptVariableValues) }
+priv fn Intel.take_back(mut intel: Intel, move part: Part, mut times: collector.timing.TableTimes) -> bool {
+    let Part { plain, flags, variables, relations, knowledge, withheld, times: took, is_whole, .. } = move part
+    intel.withheld.add(withheld)
+    times.add(took)
+    if move knowledge is .Some(own) {
+        intel.withheld.add(own.withheld)
+        times.add(own.times)
+        intel.knowledge = move own
+        intel.knowledge.times = collector.timing.TableTimes.new()
+    }
+    if move variables is .Some(own) { intel.variables = move own }
+    if move relations is .Some(own) {
+        intel.withheld.add(own.withheld)
+        times.add(own.times)
+        intel.relations = move own
+        intel.relations.times = collector.timing.TableTimes.new()
+    }
+    if move plain is .Some(own) {
+        intel.withheld.add(own.withheld)
+        times.add(own.times)
+        intel.plain = move own
+        intel.plain.times = collector.timing.TableTimes.new()
+    }
+    if move flags is .Some(own) { intel.flags = move own }
+    is_whole
+}
+
+/// Once the game goes on, after each `walk` that answered true, and before the next: what the hour changed. It doesn't look at the game any more. `at` is the one that `walk` was given.
+/// It costs a comparison for each row that was read; a table that was not read and that its watch vouches for costs nothing.
+pub fn Intel.tell(mut intel: Intel, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
+    let given = Given { at, hooks: intel.hooks, mode: intel.mode }
+    let hour = at.hour
+    let told = Tables.not_read()
+    intel.plain.tell(at, stretch, mut told)
+    intel.relations.tell(at, stretch, mut told)
+    intel.knowledge.tell(given, stretch, mut told)
+    told.operation_completions = intel.completions.tell(given, stretch.at(.OperationCompletions, hour).branch)
+    if given.keeps(.ScriptFlags) { told.script_flags = times.timed(.ScriptFlags) { mut _within => intel.flags.tell(stretch.at(.ScriptFlags, hour), at.is_forced) } }
+    if given.keeps_variables() {
+        let moments: [collector.projection.Moment; 3] = [stretch.at(.ScriptVariables, hour), stretch.at(.ScriptVariableNames, hour), stretch.at(.ScriptVariableValues, hour)]
+        let own = times.timed(.ScriptVariables) { mut _within => intel.variables.tell(moments, at.is_forced) }
+        told.script_variables = std.mem.replace(mut own.scopes, .NotRead)
+        told.script_variable_names = std.mem.replace(mut own.names, .NotRead)
+        told.script_variable_values = std.mem.replace(mut own.values, .NotRead)
+    }
+    told
+}
+
+/// The frame with the last tables is staged. Without it the next `walk` plays the events again and reads anew what this one had read.
+pub fn Intel.settled(mut intel: Intel) needs { collector.memory.Keeping } {
+    intel.completions.settle()
+    intel.flags.sight.settle()
+    intel.variables.settle()
+    intel.relations.settle()
+    intel.knowledge.settle()
+    for page in intel.completions.pages { collector.memory.let_go(page) }
+    for page in intel.knowledge.sources.pages { collector.memory.let_go(page) }
+    intel.completions.pages.clear()
+    intel.knowledge.sources.pages.clear()
+}
+
+/// Another world, or a frame that was lost (`collector.capture.forget`): nothing that is held stands, and all is read and told whole. The numbers of the completions go on.
+pub fn Intel.forget(mut intel: Intel) {
+    intel.completions.forget()
+    intel.plain.forget()
+    intel.flags.forget()
+    intel.variables.forget()
+    intel.relations.forget()
+    intel.knowledge.forget()
+}
+
+/// For the status of the tables that are read country by country (`relations` in `collector.workers.owners.sliced`): how the last hour's choice went. `.None` before the first.
+pub fn Intel.relations_report(intel: Intel) -> Option<collector.workers.owners.SelectionReport> { intel.relations.report() }
+
+/// The two objects of `status.json` that tell what the hooks of this unit have lost, under Rust's names. Not in every hour: it builds its texts anew.
+pub fn Intel.status(intel: Intel) -> Status {
+    Status {
+        propaganda_changes: PropagandaStatus { lost: intel.knowledge.propaganda.lost, reasons: sys.json.Sorted { map: intel.knowledge.propaganda.reasons.clone() } }
+        intel_sources: SourceStatus { lost: intel.knowledge.sources.lost, first_loss: intel.knowledge.sources.first_loss.clone(), failed_sites: sys.json.Sorted { map: intel.knowledge.sources.failed_sites.clone() } }
+    }
+}
+
+@derive(std.Json)
+pub struct Status { pub propaganda_changes: PropagandaStatus, pub intel_sources: SourceStatus }
+/// How often an operative's history couldn't be followed, and how often for each reason that has occurred.
+@derive(std.Json)
+pub struct PropagandaStatus { pub lost: u64, pub reasons: sys.json.Sorted<str, u64> }
+/// The same for where a country's knowledge comes from. `failed_sites`: by the name of the hook that couldn't read something.
+@derive(std.Json)
+pub struct SourceStatus { pub lost: u64, pub first_loss: Option<str>, pub failed_sites: sys.json.Sorted<str, u64> }
