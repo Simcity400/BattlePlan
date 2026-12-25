@@ -73,6 +73,7 @@ army.CombatTactic	0x90	0x90	recorder-linux/src/native/game/land/combat/details.r
 army.CombatTactic	0x98	0x98	recorder-linux/src/native/game/land/combat/details.rs:156
 army.CombatTactic	0x174	0x16c	recorder-linux/src/native/game/land/combat/details.rs:28
 army.CombatTactic.DATABASE_ENTRIES	0x10	0x10	hoi4:0x1c20e9d
+army.CountryNode	0x10	0x10	recorder-linux/src/native/game/land/combat/progress.rs:158
 army.GROUP_HASH_AT	0x28	0x28	recorder-linux/src/native/game/politics/leaders/operatives.rs:18
 army.LandCombat	0x10	0x10	recorder-linux/src/native/game/land/combat.rs:177
 army.LandCombat	0x18	0x18	recorder-linux/src/native/game/land/combat.rs:181
@@ -507,9 +508,11 @@ events.Event	0x368	0x360	engine-decisions/src/border_effect_demand/linux.rs:43
 events.Event	0x41d	0x40d	engine-decisions/src/border_effect_demand/linux.rs:42
 events.EventOption	0x120	0x118	engine-decisions/src/border_effect_demand/linux.rs:45
 events.GENERAL_COUNTRY_AT	0x120	0x120	recorder-linux/src/native/game/land/combat/details.rs:120
+events.INTEL_LEVEL_AT	0x10	0x10	engine-visibility/src/unit_viewer_entry.rs:19
 events.INTEL_STRIDE	0x18	0x18	recorder-linux/src/native/game/intel/visibility.rs:121
 events.IN_GAME_AT	0xa39	0xa59	recorder-linux/src/native/game.rs:86
 events.MAP_RESISTANCE_STATE_AT	0x8	0x8	recorder-linux/src/native/game/supply/occupation/resistance.rs:357
+events.NO_OBJECT	0x10	0x10	recorder-linux/src/native/game/scripts/targets.rs:88
 events.SAVED_TARGETS_AT	0x6c0	0x6b0	recorder-linux/src/native/game/scripts/targets.rs:9
 events.SavedTarget	0x8	0x8	recorder-linux/src/native/game/scripts/targets.rs:13
 events.SavedTarget	0xc	0xc	recorder-linux/src/native/game/scripts/targets.rs:14
@@ -570,6 +573,7 @@ land.EquipmentLoss	0x8	0x8	recorder-linux/src/native/game/combat_log.rs:264
 land.EquipmentLoss	0x18	0x18	recorder-linux/src/native/game/combat_log.rs:270
 land.EquipmentLoss	0x28	0x28	recorder-linux/src/native/game/combat_log.rs:279
 land.EquipmentLoss.SIZE	0x68	0x68	recorder-linux/src/native/game/combat_log.rs:263
+land.FLEET_MODIFIER	0xf8	0xf8	recorder-linux/src/native/game/land/speed/transport.rs:22
 land.Front	0x8	0x8	recorder-linux/src/native/game/land/orders/plans.rs:352
 land.Front	0x58	0x58	recorder-linux/src/native/game/land/orders/plans.rs:360
 land.FrontSection	0x8	0x8	recorder-linux/src/native/game/land/orders/plans.rs:362
@@ -606,15 +610,22 @@ land.OBSERVER_PROGRESS	0x268	0x268	engine-land-inputs/src/combat_log_events.rs:4
 land.OBSERVER_SIDE	0x58	0x58	engine-land-inputs/src/combat_log_events.rs:41
 land.OBSERVER_TOTAL_DAMAGE	0x50	0x50	engine-land-inputs/src/combat_log_events.rs:42
 land.OFFICER_EXPERIENCE	0x88	0x88	recorder-linux/src/native/game/land/status.rs:340
+land.OWN_ACCUMULATOR	0x10	0x10	engine-native/src/carmy_leader.rs:20
 land.PARENT_MAP	0x28	0x18	recorder-linux/src/native/game/supply/network.rs:20
 land.PERSISTENT	0x18	0x18	recorder-linux/src/native/game/land/orders/counters.rs:237
 land.PRIORITY	0x8	0x8	recorder-linux/src/native/game/land/orders/counters.rs:245
 land.REASONS	0x38	0x38	engine-land-inputs/src/ncombat_log_corders_group_logs.rs:6
+land.REGION_PLANES_HARM	0x18	0x18	recorder-linux/src/native/game/air/power.rs:12
+land.REGION_PLANES_STRIDE	0xa0	0xe0	recorder-linux/src/native/game/air/power.rs:8
 land.REQUESTED_MANPOWER	0x8c	0x8c	recorder-linux/src/native/game/land/orders/counters.rs:248
 land.REQUIRED_ENTRIES	0x8	0x8	recorder-linux/src/native/game/land/orders/counters.rs:255
 land.REQUIRED_POOL	0x68	0x68	recorder-linux/src/native/game/land/orders/counters.rs:239
+land.ROUTE_BREAK	0x87	0x87	engine-native-land/src/supply_route.rs:13
+land.ROUTE_FROM	0x80	0x80	engine-native-land/src/supply_route.rs:11
 land.ROUTE_MAP	0xf0	0xe8	engine-native-land/src/supply_route.rs:89
 land.ROUTE_STRIDE	0x30	0x28	engine-native-land/src/supply_route.rs:90
+land.ROUTE_TO	0x82	0x82	engine-native-land/src/supply_route.rs:12
+land.ROUTE_VALUE	0x10	0x10	engine-native-land/src/supply_route.rs:9
 land.SOUND_NODES	0x18	0x18	engine-native-land/src/battle_sounds.rs:12
 land.SOUND_NODE_STRIDE	0x30	0x30	engine-native-land/src/battle_sounds.rs:13
 land.SOUND_PLAYED	0x28	0x28	engine-native-land/src/battle_sounds.rs:19
@@ -626,6 +637,7 @@ land.StatsObserver	0x38	0x38	engine-land-inputs/src/cstats_observer.rs:6
 land.StatsObserver	0x60	0x60	recorder-linux/src/native/game/land/combat/progress.rs:80
 land.StatsObserver	0x70	0x70	recorder-linux/src/native/game/land/combat/progress.rs:83
 land.TARGET_MAP	0x18	0x10	engine-native-land/src/supply_route.rs:106
+land.TARGET_STRIDE	0xa0	0xa0	engine-native-land/src/supply_route.rs:8
 land.TEMPLATE_DATE	0x28	0x28	recorder-linux/src/native/game/combat_log.rs:366
 land.TEMPLATE_REFERENCE	0x8	0x8	recorder-linux/src/native/game/combat_log.rs:365
 land.TEMPLATE_TOTAL	0x1c	0x1c	recorder-linux/src/native/game/combat_log.rs:368
@@ -936,6 +948,7 @@ projects.CountryOccupationStatus	0x90	0x88	recorder-linux/src/native/game/supply
 projects.CountryOccupationStatus	0x118	0x108	recorder-linux/src/native/game/supply/occupation.rs:37
 projects.EFFECT_SOURCES_AT	0x24	0x24	recorder-linux/src/native/game/supply/occupation/resistance.rs:30
 projects.EFFECT_TOOLTIPS_AT	0x78	0x70	recorder-linux/src/native/game/supply/occupation/resistance.rs:31
+projects.Effect	0x10	0x10	recorder-linux/src/native/game/supply/occupation/resistance.rs:114
 projects.FALLBACK_LAW_AT	0x48	0x40	recorder-linux/src/native/game/supply/occupation.rs:36
 projects.GarrisonEquipmentPool	0x8	0x8	recorder-linux/src/native/game/supply/occupation/garrisons.rs:72
 projects.NODE_ENTRY_AT	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
