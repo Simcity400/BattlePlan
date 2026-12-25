@@ -1,4 +1,16 @@
-/// The mode picker, the small map and the search. Unit M21 writes it.
+/// The map's own controls: the bar of map modes with its lists and switches, the small map, the search, and the question before an order to attached wings. Unit M21 writes it.
+///
+/// `Controls` is the still part: what the game's files say of them. Each view of the map has a `ControlsView`, which keeps the windows, what is open in them and what the player has typed. The map mode, the
+/// modes on the bar and the switches belong to whoever runs the map (M23): the view is told of them and answers with what a click asks for.
+///
+/// ```blood
+/// let answer = own.pointer(given, pointer)                                        // before the camera moves: the small map drags it
+/// let fresh = own.present(given, now, mut walk)                                   // lays out what differs
+/// let below = own.paint(.BelowWindow, view_, 0, stack, art, mut batch)            // the bar and the small map, and the panes under the open window
+/// window.paint(view_, below, art, mut batch)                                      // M19's
+/// let all = own.paint(.AboveWindow, view_, below + window_sprites, stack, art, mut batch)
+/// for click in own.clicks().to_vec() { match own.press(given, click.control, click.is_secondary) { .Mode(mode) => .., .. } }     // among all clicks of the picture, by `order`
+/// ```
 namespace map.windows.controls
 
 /// What it holds of the game's files, and on the card.
@@ -11,3 +23,48 @@ pub fn Controls.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk
 
 /// Gives back what it holds on the card.
 pub fn Controls.release(part: Controls) needs { wgpu.Gpu } { sys.missing() }
+
+/// What the bar and the small map show of the interface: one line of M12's `wanted_at_first`, because both stand in the first picture. Once a load, never in a frame.
+pub fn want_sprites(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys.missing() }
+/// The rest, for `Sprites.read_asked` after the first picture: the lists of modes, the search, the question.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys.missing() }
+
+// Map modes on the bar.
+
+/// The modes that the bar has while the player has chosen none, by slot.
+pub const DEFAULT_SLOTS: [map.modes.Stock; 11] = [.Default, .StrategicNavy, .StrategicAir, .Operatives, .Supply, .Terrain, .Resistance, .Compliance, .Resources, .Raids, .Factions]
+
+/// The first slot that the player may give another mode, and the one behind the last. The numbers of the game's file are brought into the bar here: a mod may write any.
+pub fn configurable_slots(modes: map.modes.Modes) -> [u64; 2] { sys.missing() }
+
+/// The mode of each slot. `configured` are the player's own by their tokens, beginning with the first slot that he may change; one that the campaign does not know leaves the game's.
+///
+/// ```blood
+/// slot_modes(modes, ["supply", "raids"])       // 11 modes: DEFAULT_SLOTS with two others in the slots that can be changed
+/// ```
+pub fn slot_modes(modes: map.modes.Modes, configured: [str]) -> Vec<map.modes.MapMode> { sys.missing() }
+
+/// Every mode that can be chosen in a campaign, with its name and why it cannot be chosen there, for the app's own menus (Rust: `ViewEvent::Modes`). `features` as in `ControlsGiven`.
+/// It makes a text for each mode: ask when the campaign or its `features` are others, never in a frame.
+pub fn mode_choices(world: map.world.World, modes: map.modes.Modes, capture: record.file.CaptureMode, features: Option<u32>) -> Vec<content.settings.protocol.MapModeChoice> { sys.missing() }
+
+/// A control with the keys that the game's file gives it, as the file writes them.
+@derive(Eq)
+pub struct Shortcut { pub control: Control, pub keys: str }
+/// Those of the bar, the switches, the button of the search and the tab of the small map. With three large buttons the slots have other keys than with four. The keys inside of the search and of the question
+/// are answered by `ControlsView.key` and `Confirmation.key`.
+///
+/// It makes lists and texts: ask when the interface or `features` are others, never in a frame.
+///
+/// ```blood
+/// for own in shortcuts(basis.interface, features) { if KeyChord.parse(own.keys) is .Some(chord) { .. } }
+/// ```
+pub fn shortcuts(interface: map.gui.files.Interface, features: Option<u32>) -> Vec<Shortcut> { sys.missing() }
+
+/// The capital of a country at an hour, as the number of its state, for the opening camera and the search. None: the hour does not know the country, or it has none.
+/// Two searches in whole tables: for a thread that has the rows, not for the loop of a frame.
+pub fn viewing_capital(frame: record.derive.Frame, viewer: u32) -> Option<u32> fails { content.Refused } { sys.missing() }
+pub const CAPITAL_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .Politics, columns: "capital" }
+]

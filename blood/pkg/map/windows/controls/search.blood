@@ -1,0 +1,42 @@
+/// The names that the search looks through, read beside the pictures.
+namespace map.windows.controls
+
+/// What they are read from. It holds only views: copy it freely.
+@derive(Copy)
+pub struct SearchGiven {
+    pub on: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub moment: map.hour.Moment
+    pub world: map.world.World
+    /// Who looks at that hour, from the layers.
+    pub viewer: view map.reads.Viewer
+    /// The small flags, which stand before the names of countries.
+    pub flags: view map.gui.sprites.Flags
+    /// Which letters the game takes for the same (`exe.Tables.folding`), or why nobody knows. Without them names with letters outside ASCII are not found, and the report says so.
+    pub folding: Result<view exe.folding.Table, view str>
+}
+
+/// The columns that `SearchIndex.read` reads besides those of `record.derive.names.READS`, which the names and flags of countries need, for whoever wants them ready before the search opens.
+pub const SEARCH_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .States, columns: "owner custom_name owner_name" }
+    record.derive.Reads { table: .Politics, columns: "capital" }
+]
+
+/// Countries with land and states at an hour, by the names that the game shows, and where each lies. The towns come with each picture from `ControlsGiven.towns`: they are put to these when the labels are
+/// others and the search is open.
+pub struct SearchIndex {
+    pub at: record.file.RunHour
+    /// The country that it was read for, by its slot.
+    pub viewer: u32
+    /// The hours in which none of these names changes: one index serves them all.
+    pub held: record.hour.Held
+}
+
+/// Reads them. It never fails: a country or a state that has no name is left out, and the report says why.
+///
+/// It reads the file and makes a text for every country and state, some milliseconds with memory: for a thread beside the pictures, 0 in a frame.
+///
+/// ```blood
+/// if own.wants_names(at, viewer.ours) { own.offer_names(SearchIndex.read(given)) }      // the read on the thread, the offer between two pictures
+/// ```
+pub fn SearchIndex.read(given: SearchGiven) -> SearchIndex needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

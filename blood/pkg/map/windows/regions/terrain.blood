@@ -1,0 +1,21 @@
+/// What the terrain of a province does, and what the weather adds there: the card of the terrain mode, and the hover over the picture in the window of a state (Rust: `terrain_mode.rs`).
+namespace map.windows.regions
+
+/// The columns that `terrain_card` asks of the rows it is given.
+pub const TERRAIN_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .ModifierDefinitions, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "modifiers" }
+]
+
+/// The card of a province in the terrain mode. On land and lakes: the terrain, what it does to units, and what the weather of the hour does there. At sea: the kind of sea, who may rule it, and what it
+/// does to ships. It never fails: what cannot be told stands in `refused`, under `terrain`, `terrain modifier` or `local province effects`.
+///
+/// It goes through whole tables and makes texts, so it takes a millisecond or so: for the thread of M18's `CardRoom`, 0 in a frame.
+///
+/// ```blood
+/// room.terrain(given, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, given.vision, province) })
+/// ```
+pub fn terrain_card(rows: map.cards.RowsGiven, vision: map.reads.Vision, province: u32) -> map.base.Tooltip { sys.missing() }

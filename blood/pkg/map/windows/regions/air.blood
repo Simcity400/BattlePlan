@@ -1,0 +1,33 @@
+/// The buttons and the chart of the window of an air region (Rust: `air_menu.rs`, `air_menu/history.rs`). What the player has chosen lies in M19's `AirMenu`; the rules of the buttons stand here.
+namespace map.windows.regions
+
+/// Which button of the window an element is, by its path. None: it is none of them. A few comparisons, no memory; ask when the window was laid anew.
+///
+/// ```blood
+/// air_action("details_wnd/channel_3/btn_channel_3") == .Some(.Channel(2))
+/// air_action("air_combat_wnd/enemy_missions") == .Some(.Enemy(true))
+/// ```
+pub fn air_action(path: str) -> Option<map.windows.land_combat.host.AirAction> { sys.missing() }
+
+/// What a click on a button changes. A mission button with Control held switches all three groups on or off, with Shift it leaves only its own; both keys stand in the menu. Without `mission_groups` those
+/// buttons do nothing. A few comparisons, no memory.
+///
+/// ```blood
+/// menu.shift = true
+/// click_air(mut menu, .Mission(1))        // menu.missions is the second of menu.mission_groups now
+/// ```
+pub fn click_air(mut menu: map.windows.land_combat.host.AirMenu, action: map.windows.land_combat.host.AirAction) { sys.missing() }
+
+/// Paints the lines of the chart over its element `details_wnd/linechart`, as a section of the batch of its own. `bind_air` has filled the chart: one graph for each chosen channel, and each point of it is
+/// the colour of the channel (red, green, blue) and then the height of its value, as M12's `line_chart` takes them. No point has an x: they stand in the order of time.
+///
+/// Call it after `BoundWindow.paint`, with a key of its own, the next free layer and the same `zoom`. `version` is that of the values: with the same one the lines of the last picture are taken over, and
+/// it costs what `Batch.keep` costs, under a microsecond. Otherwise one line for each chosen channel is laid, at most 24, without memory of its own.
+///
+/// ```blood
+/// for chart in bindings.air_chart { draw_chart(chart, root, WindowKey { view_, id: CHART }, version, layer, zoom, art, mut batch)? }
+/// ```
+pub fn draw_chart(
+    chart: map.windows.land_combat.host.Chart, own: map.windows.land_combat.host.BoundWindow, key: map.gui.sprites.WindowKey, version: u64, layer: u64, zoom: Option<map.gui.sprites.Zoom>
+    art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch
+) needs { sys.maths.C } fails { content.Refused } { sys.missing() }

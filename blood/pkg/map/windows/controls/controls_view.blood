@@ -1,0 +1,250 @@
+/// The controls of one view of the map, from picture to picture. It never reads a file or a row: the names that the search looks through were read beside the pictures.
+namespace map.windows.controls
+
+/// The towns of the hour on the screen, for the search.
+@derive(Copy)
+pub enum SearchTowns {
+    /// M8's result of that hour, for the country that looks. It is lent for the picture only.
+    Laid(view map.names.Labels)
+    /// The layer has not come to that hour yet.
+    Loading
+    /// It is not drawn for this country.
+    NotDrawn
+}
+
+/// How raids stand on the screen, for the hint in the picker.
+@derive(Copy, Eq)
+pub struct RaidsShown {
+    /// Whether none is under way, and whether there is any icon at all.
+    pub is_none_under_way: bool
+    pub has_icons: bool
+    /// The heights of the camera between which the mode of raids shows them. None: the files do not say.
+    pub heights: Option<[f32; 2]>
+}
+
+/// Another key for a slot of the bar than that of the game's file, or none at all.
+@derive(Eq)
+pub struct SlotKeys { pub slot: u64, pub keys: Option<str> }
+
+/// What the controls are to show in a picture. It holds only views: make it anew for each.
+@derive(Copy)
+pub struct ControlsGiven {
+    pub world: map.world.World
+    pub modes: view map.modes.Modes
+    pub capture: record.file.CaptureMode
+    /// Which additions to the game the campaign has (`SimulationFeatures.dlc_mask`). None: nobody knows yet; then the bar has its fourth large button and there are no pings.
+    pub features: Option<u32>
+    /// Whether the player has hidden the bar. Then nothing is shown and the search closes.
+    pub is_hidden: bool
+    pub mode: view map.modes.MapMode
+    /// The player's own modes on the bar, as `slot_modes` takes them.
+    pub slots: [str]
+    pub toggles: Toggles
+    /// The slots to which the player has given keys.
+    pub slot_keys: [SlotKeys]
+    /// Where the camera looks, and the size of its picture in pixels, for the frame in the small map. None: there is no map yet.
+    pub camera: Option<map.base.Camera>
+    pub size: [u32; 2]
+    /// Why the chosen mode has nothing to show at this hour: M13's `ModeFills.quiet`, the name of the country beside it.
+    pub quiet: Option<(map.modes.Quiet, view str)>
+    /// None: the raids of the hour are not there, or another mode is shown.
+    pub raids: Option<RaidsShown>
+    pub towns: SearchTowns
+    /// The open panes, and the ground that the open window of M19 covers, or none. While the player has not touched it, the small map slides away from under that window.
+    pub stack: view map.windows.land_combat.host.Stack
+    pub window: Option<view map.windows.land_combat.host.Footprint>
+    /// How large the player wants the texts: the bar grows from its corner by that much.
+    pub text: map.windows.land_combat.host.TextScale
+}
+
+/// The keys that are held beside a press.
+@derive(Copy, Eq)
+pub struct HeldKeys { pub ctrl: bool, pub alt: bool, pub shift: bool }
+
+/// The button went down or up.
+@derive(Copy, Eq)
+pub struct MapPress {
+    pub at: [f32; 2]
+    pub is_down: bool
+    pub keys: HeldKeys
+    /// Whether nothing else lies there, no window of the map and none of the app: only then a ping can be put on the map.
+    pub is_free: bool
+}
+/// What the pointer does over the map since the last picture, on the screen of the interface.
+@derive(Copy)
+pub struct MapPointer {
+    /// None: it is not over the map.
+    pub at: Option<[f32; 2]>
+    pub presses: [MapPress]
+    /// Whether the button is down now, and the keys beside it.
+    pub is_held: bool
+    pub keys: HeldKeys
+    /// Steps of the wheel, above 0 towards the ground. Only when `takes_wheel` said yes: otherwise they belong to the camera.
+    pub notches: i32
+}
+
+/// Where the controls send the camera.
+@derive(Copy, Eq)
+pub struct CameraWish {
+    /// Steps of the wheel over the small map. They come first: `CameraMotion.zoom_step` for each.
+    pub notches: i32
+    /// Then `CameraMotion.place`: a point of the map, on the turn of the world that is nearest to the camera, and a height, or none for the one it has.
+    pub center: [f32; 2]
+    pub height: Option<f32>
+}
+/// What `pointer` has found out.
+@derive(Copy, Eq)
+pub struct PointerAnswer {
+    pub wish: Option<CameraWish>
+    /// Whether a ping was put on the map: then the press is no click on it.
+    pub is_ping: bool
+}
+
+/// The two kinds of pings. A recording has none, so nothing appears where one is put; the pointer still shows which kind is chosen.
+@derive(Copy, Eq)
+pub enum Ping { Offensive, Defensive }
+
+/// What a click asks of whoever runs the map. Everything else a click does inside of the view.
+@derive(Eq)
+pub enum ControlAct {
+    Nothing
+    /// Show the map in this mode. It may be one that cannot be chosen in this recording: `MapMode.unavailable_in`.
+    Mode(map.modes.MapMode)
+    /// Put these modes on the bar, as `slot_modes` takes them. An empty list: those of the game.
+    Slots(Vec<str>)
+    Toggle(Toggle)
+}
+
+/// Keys that edit the field of the search.
+@derive(Copy, Eq)
+pub enum EditKey { Backspace, Delete, Left, Right, Home, End }
+
+/// The two halves of what is painted: the open window of M19 lies between them.
+@derive(Copy, Eq)
+pub enum PaintHalf { BelowWindow, AboveWindow }
+
+/// A battle that somebody wants to see.
+@derive(Copy, Eq)
+pub struct SoughtBattle { pub province: u32, pub battle: u64, pub is_naval: bool }
+
+/// The bar, the small map and the search. One for each view of the map; `new` again when another campaign is opened.
+pub struct ControlsView {}
+pub fn ControlsView.new() -> ControlsView { sys.missing() }
+
+// A picture, in this order.
+
+/// Whether the wheel at a point turns something of the controls: it zooms over the small map and scrolls the results of the search. As the last picture had them. A few comparisons.
+pub fn ControlsView.takes_wheel(own: ControlsView, at: [f32; 2]) -> bool { sys.missing() }
+
+/// Drags the small map, puts pings, scrolls the results. Before the camera moves, by the places of the last picture. Without a press or a drag a few comparisons.
+///
+/// ```blood
+/// let answer = own.pointer(given, pointer)
+/// if answer.wish is .Some(wish) {
+///     for _ in 0..wish.notches.unsigned_abs() { motion.zoom_step(mut camera, wish.notches > 0, land) }
+///     motion.place(mut camera, wish.center, wish.height, land)
+/// }
+/// ```
+pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, pointer: MapPointer) -> PointerAnswer { sys.missing() }
+
+/// Where the search, `show_province` or `show_battle` want the camera, once: the next call has none. `camera_x` is where the camera stands now. `attacker_of` tells from which province a battle on land is
+/// attacked, out of M15's markers: the outer none means that the markers of the hour are not there yet, and then the wish waits. Nothing to do: one look.
+///
+/// ```blood
+/// let wish = own.take_wish(world, camera.map.x(), { battle => if made.land_markers is .Some(markers) { .Some(attacker_in(markers, battle)) } else { .None } })
+/// ```
+pub fn ControlsView.take_wish(mut own: ControlsView, world: map.world.World, camera_x: f32, attacker_of: (u64) -> Option<Option<u32>>) -> Option<CameraWish> { sys.missing() }
+
+/// Brings everything to what `given` says, lays out what differs and answers the pointer in `now.input`. True when something has to be painted anew. `now.extent` is the screen of the interface, `now.time`
+/// the clock of everything that slides or blinks.
+///
+/// With the same values as in the last picture and no pointer over it: comparisons, 2 us and no memory. While the camera moves: the frame in the small map, 5 us. A list that opens, another mode or a letter in
+/// the search: that window is written and laid out, up to 1 ms with 30 modes. What a text says is made when the campaign, the language or the interface are others.
+pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// Paints one half into the batch of the picture, and answers how many sprites lie there now: `first` is that number before. `view_` is the number of this view among those of the batch. `stack` says which
+/// panes lie under the open window; without a window everything belongs to the first half. What stands as in the last picture is taken over: under 1 us for each of its up to five windows.
+///
+/// ```blood
+/// let below = own.paint(.BelowWindow, view_, 0, stack, art, mut batch)
+/// ```
+pub fn ControlsView.paint(own: ControlsView, half: PaintHalf, view_: u32, first: u64, stack: map.windows.land_combat.host.Stack, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> u64 needs { sys.maths.C } { sys.missing() }
+
+// What lies under the pointer, and what it did. All of the last `present`; the lists are lent.
+
+/// All controls in the order in which they are drawn, those of closed lists left out.
+pub fn ControlsView.placed(own: ControlsView) -> [Placed] from { own } { sys.missing() }
+/// The topmost control at a point, by its place in `placed`. An open window of M19 may lie above it: `stack.above(.Window, control.pane())`. Some 100 comparisons.
+pub fn ControlsView.at(own: ControlsView, point: [f32; 2]) -> Option<u64> { sys.missing() }
+/// The second button went down or up. `at` is none where something else lies above the controls. Down and up on the same slot of the bar make a click, which stands in `clicks` with its sound in `sounds` until the
+/// next `present`.
+pub fn ControlsView.second_button(mut own: ControlsView, at: Option<[f32; 2]>, is_down: bool, order: u64) { sys.missing() }
+
+pub fn ControlsView.clicks(own: ControlsView) -> [ControlClick] from { own } { sys.missing() }
+pub fn ControlsView.sounds(own: ControlsView) -> [map.windows.land_combat.host.Played] from { own } { sys.missing() }
+/// For `Drawn.add_hovers`.
+pub fn ControlsView.hovers(own: ControlsView) -> [map.windows.land_combat.host.HoverArea] from { own } { sys.missing() }
+
+/// Whether the pointer holds one of them: then it belongs to the controls until the button goes up.
+pub fn ControlsView.is_holding(own: ControlsView) -> bool { sys.missing() }
+/// Whether another picture is needed although nobody does anything: something slides, fades or blinks.
+pub fn ControlsView.is_active(own: ControlsView) -> bool { sys.missing() }
+/// The element of the bar that lights up under the pointer.
+pub fn ControlsView.highlighted(own: ControlsView) -> Option<str> { sys.missing() }
+/// Which ping is chosen, for the pointer's picture. None: none is, or the campaign has none.
+pub fn ControlsView.ping(own: ControlsView) -> Option<Ping> { sys.missing() }
+
+// What the player asks for. Clicks take memory where something opens or is typed: once for each of them, not in the loop of a frame.
+
+/// Does what a click on a control does, whether it came from the pointer or from the keyboard.
+///
+/// ```blood
+/// match own.press(given, .Slot(2), false) { .Mode(mode) => choose(mode), .Slots(slots) => configure(slots), .Toggle(toggle) => switch(toggle), .Nothing => () }
+/// own.press(given, .Slot(9), true)               // .Nothing: it has opened the list of modes for that slot
+/// ```
+pub fn ControlsView.press(mut own: ControlsView, given: ControlsGiven, control: Control, is_secondary: bool) -> ControlAct { sys.missing() }
+/// A click beside the controls: it closes the list of modes. Clicks on that list which come later in the same picture do nothing any more.
+pub fn ControlsView.dismiss(mut own: ControlsView) { sys.missing() }
+
+/// Whether a pane is open, for `Stack.settle`. `.Window` is not one of ours: false.
+pub fn ControlsView.is_open(own: ControlsView, pane: map.windows.land_combat.host.Pane) -> bool { sys.missing() }
+/// Closes the lists of modes or the search.
+pub fn ControlsView.close(mut own: ControlsView, pane: map.windows.land_combat.host.Pane) { sys.missing() }
+
+// The keyboard. `now` is the clock of `WindowPicture.time`.
+
+/// Whether letters go into the field of the search.
+pub fn ControlsView.is_typing(own: ControlsView) -> bool { sys.missing() }
+/// Takes the keyboard away from the field, or gives it back.
+pub fn ControlsView.focus_field(mut own: ControlsView, is_focused: bool, now: f32) { sys.missing() }
+/// Puts text where the caret stands, without control characters.
+pub fn ControlsView.type_text(mut own: ControlsView, text: str, now: f32) { sys.missing() }
+pub fn ControlsView.edit(mut own: ControlsView, key: EditKey, now: f32) { sys.missing() }
+/// A key that the open search has a use for by the game's file. True: it was one, and is done.
+pub fn ControlsView.key(mut own: ControlsView, chord: KeyChord) -> bool { sys.missing() }
+
+/// Every control that the keyboard reaches, for `focus_order`, each with its name, its group and what it opens. It makes texts: ask when `present` answered true or the stack is another one, not in each picture.
+pub fn ControlsView.stops(own: ControlsView, mut out: Vec<map.windows.land_combat.host.PlacedStop>) { sys.missing() }
+/// How a control stands, for `Stop.held`: chosen, switched on, or why it cannot be used.
+pub fn ControlsView.held(own: ControlsView, control: Control) -> Option<map.windows.land_combat.host.HeldState> { sys.missing() }
+
+// The search.
+
+/// Whether the search is open and needs the names of an hour: those that it has are of another hour or for another country. Then `SearchIndex.read` on a thread, and `offer_names`. A few comparisons.
+pub fn ControlsView.wants_names(own: ControlsView, at: record.file.RunHour, viewer: u32) -> bool { sys.missing() }
+/// Takes them. The next `present` searches in them.
+pub fn ControlsView.offer_names(mut own: ControlsView, move index: SearchIndex) { sys.missing() }
+/// Has the camera go to a province, or to a battle, with the next `take_wish`. The same one again does nothing; none forgets it.
+pub fn ControlsView.show_province(mut own: ControlsView, province: Option<u32>) { sys.missing() }
+pub fn ControlsView.show_battle(mut own: ControlsView, battle: Option<SoughtBattle>) { sys.missing() }
+
+/// Whether a wish waits to be taken, and whether the open search still reads or opens: single pictures wait for both.
+pub fn ControlsView.is_going(own: ControlsView) -> bool { sys.missing() }
+pub fn ControlsView.is_reading(own: ControlsView) -> bool { sys.missing() }
+
+// The report. Both make texts: never in a frame.
+
+/// `Map mode: Supply. ..`, with why the mode cannot be chosen or has nothing to show.
+pub fn ControlsView.mode_line(own: ControlsView, given: ControlsGiven) -> str { sys.missing() }
+/// What the bar, the small map and the search could not show, a sentence each, in the words of the app.
+pub fn ControlsView.warnings(own: ControlsView) -> Vec<str> { sys.missing() }

@@ -1,0 +1,113 @@
+/// What can be pressed among the map's own controls, and how each is called.
+namespace map.windows.controls
+
+/// The switches beside the map modes, in the order of the bar.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Toggle { DayNight, PlayerCounters, CounterColors, AlliedPlans, Fog, Radar }
+/// Its name in the game's file, by which keys and reports know it: `day_night_toggle`, `player_counters_toggle`, `button_counters_color_mode`, `button_allied_plans`, `button_fog`, `button_radar`.
+pub fn Toggle.name(toggle: Toggle) -> str { sys.missing() }
+pub fn Toggle.named(name: str) -> Option<Toggle> { sys.missing() }
+
+/// How the switches stand. None: here is nothing to switch, and the button is grey.
+@derive(Copy, Eq, Default)
+pub struct Toggles {
+    pub day_night: Option<bool>
+    pub player_counters: Option<bool>
+    /// Whether counters have the colours of their countries.
+    pub counter_colors: Option<bool>
+    pub allied_plans: Option<bool>
+    pub fog: Option<bool>
+    pub radar: Option<bool>
+}
+pub fn Toggles.get(toggles: Toggles, toggle: Toggle) -> Option<bool> { sys.missing() }
+
+/// Parts of the small map.
+@derive(Copy, Eq)
+pub enum MinimapControl {
+    /// The picture of the world.
+    World
+    /// The tab that slides it in and out.
+    Handle
+    OffensivePing
+    DefensivePing
+}
+
+/// Parts of the search.
+@derive(Copy, Eq)
+pub enum FindControl {
+    Field
+    /// A line of the results, from 0.
+    Result(u64)
+    Find
+    Home
+    Back
+    /// The window itself, where it has nothing to press.
+    Window
+}
+
+/// A control over the map. The names are those of the Rust app, because the list of what an agent can reach (A6) goes by them.
+@derive(Eq)
+pub enum Control {
+    /// A button of the bar with a map mode, by its slot from 0.
+    Slot(u64)
+    /// The button that opens the list of all modes.
+    All
+    Toggle(Toggle)
+    /// A mode in the open list, by its token.
+    Entry(str)
+    /// A slot in the list of those that can get another mode.
+    SlotEntry(u64)
+    /// Puts the bar back as the game has it.
+    Default
+    /// The button that opens the search.
+    FindView
+    Minimap(MinimapControl)
+    Find(FindControl)
+    /// An open list of modes, where it has nothing to press.
+    Window
+}
+
+/// A name that stays the same from picture to picture, for `FocusTarget.Control` and for reports, which put `button:` before it (Rust: `hover_report::describe`).
+///
+/// ```blood
+/// Control.Slot(3).key() == "slot:3"
+/// Control.Entry("scripted:coal").key() == "entry:scripted:coal"
+/// Control.Find(.Result(4)).key() == "find:result:4"        // also "toggle:button_fog", "slot-entry:5", "find-view", "minimap:handle", "all", "default", "window"
+/// ```
+pub fn Control.key(control: Control) -> str { sys.missing() }
+/// The control with a key, for `FocusAct.Press`. None: no control is called so.
+pub fn Control.of_key(key: str) -> Option<Control> { sys.missing() }
+
+/// The pane that it lies in (Rust: `pane_of`): the lists of modes or the search. None: it stands on the map itself, as the bar and the small map do.
+pub fn Control.pane(control: Control) -> Option<map.windows.land_combat.host.Pane> { sys.missing() }
+
+/// A control where the last picture has it.
+pub struct Placed {
+    pub control: Control
+    /// Corner and size on the screen.
+    pub rect: [f32; 4]
+    pub is_disabled: bool
+    /// Its form where it is not a rectangle, and by how much the bar was drawn larger.
+    area: Option<map.gui.files.HitArea>
+    zoom: Option<map.gui.sprites.Zoom>
+}
+
+/// A click of a picture on a control. `order` is its place among the clicks of the picture.
+@derive(Eq)
+pub struct ControlClick { pub control: Control, pub is_secondary: bool, pub order: u64 }
+
+/// A key with what is held beside it, as the game's files write shortcuts. Whoever runs the window knows which key has that name.
+@derive(Eq)
+pub struct KeyChord {
+    pub ctrl: bool
+    pub shift: bool
+    pub alt: bool
+    /// In small letters: `f`, `f1`, `,`, `space`.
+    pub key: str
+}
+/// None: it names no key (Rust: `parse_shortcut`).
+///
+/// ```blood
+/// KeyChord.parse("Ctrl+F") == .Some(KeyChord { ctrl: true, shift: false, alt: false, key: "f" })
+/// ```
+pub fn KeyChord.parse(text: str) -> Option<KeyChord> { sys.missing() }

@@ -1,0 +1,49 @@
+/// The game's own question before something is done: `default_confirmation_popup`. The map asks it before an order to wings that belong to an army.
+namespace map.windows.controls
+
+/// Parts of the question. The names are those of the Rust app, as with `Control`.
+@derive(Copy, Eq)
+pub enum ConfirmationControl {
+    Accept
+    Decline
+    /// The window itself, where it has nothing to press.
+    Window
+}
+
+/// A click of a picture on the question. `order` is its place among the clicks of the picture.
+@derive(Copy, Eq)
+pub struct ConfirmationClick { pub control: ConfirmationControl, pub order: u64 }
+
+/// One for each view of the map. It lies above everything else that belongs to the map.
+pub struct Confirmation {}
+pub fn Confirmation.new() -> Confirmation { sys.missing() }
+
+/// Opens it with these texts, or puts them into the open one. The caller has them from the game's files.
+///
+/// ```blood
+/// question.ask(map.base.localised(texts, TITLE_KEY, [])?, map.base.localised(texts, TEXT_KEY, [])?)
+/// ```
+pub fn Confirmation.ask(mut own: Confirmation, title: str, text: str) { sys.missing() }
+pub fn Confirmation.is_open(own: Confirmation) -> bool { sys.missing() }
+pub fn Confirmation.close(mut own: Confirmation) { sys.missing() }
+/// A key that the open question has a use for by the game's file. True: it was one, and the question is closed, as the app does with any of them.
+pub fn Confirmation.key(mut own: Confirmation, chord: KeyChord) -> bool { sys.missing() }
+
+/// Lays it out and answers the pointer in `now.input`. True when it has to be painted anew. Closed: one look. Open and as in the last picture: comparisons, under 1 us, no memory.
+pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Paints it above all other windows of the batch.
+pub fn Confirmation.paint(own: Confirmation, view_: u32, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } { sys.missing() }
+
+// All of the last `present`; the lists are lent.
+
+/// Whether a point lies on it.
+pub fn Confirmation.contains(own: Confirmation, point: [f32; 2]) -> bool { sys.missing() }
+/// A click on Accept or Decline does not close it: `close` does.
+pub fn Confirmation.clicks(own: Confirmation) -> [ConfirmationClick] from { own } { sys.missing() }
+pub fn Confirmation.sounds(own: Confirmation) -> [map.windows.land_combat.host.Played] from { own } { sys.missing() }
+pub fn Confirmation.hovers(own: Confirmation) -> [map.windows.land_combat.host.HoverArea] from { own } { sys.missing() }
+/// Whether the pointer holds one of its buttons, and whether another picture is needed although nobody does anything.
+pub fn Confirmation.is_holding(own: Confirmation) -> bool { sys.missing() }
+pub fn Confirmation.is_active(own: Confirmation) -> bool { sys.missing() }
+/// What it could not show, for the report.
+pub fn Confirmation.warnings(own: Confirmation) -> Vec<str> { sys.missing() }

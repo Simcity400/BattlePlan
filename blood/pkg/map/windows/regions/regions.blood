@@ -1,4 +1,20 @@
-/// The windows of states and regions. Unit M21 writes it.
+/// The windows of a state, an air region and a sea region, and the card of the terrain. Unit M21 writes it.
+///
+/// The windows stand in the window of `map.windows.land_combat.host` (M19), which reads the rows, keeps them from hour to hour, lays out, paints and answers the pointer. This folder has what they show:
+/// the columns they are read from, and for each of the three a function that fills M19's `Bindings`. All of it runs on the thread of the `WindowRoom` beside the pictures; in a picture only `air_action`,
+/// `click_air` and `draw_chart` are called.
+///
+/// ```blood
+/// match ask.selection {
+///     .State(province) => bind_state(mut out, desk, mut speech, province)
+///     .NavalRegion(area) => bind_naval(mut out, desk, mut speech, area)
+///     .AirRegion(area) => {
+///         let read = air_read(desk, area)                                  // goes back to the menu with the hour
+///         bind_air(mut out, desk_with(read), mut speech, area)             // a desk whose `asked.air` has the answer in it already
+///     }
+///     ..
+/// }
+/// ```
 namespace map.windows.regions
 
 /// What it holds of the game's files, and on the card.
@@ -11,3 +27,51 @@ pub fn Regions.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk>
 
 /// Gives back what it holds on the card.
 pub fn Regions.release(part: Regions) needs { wgpu.Gpu } { sys.missing() }
+
+/// Everything that the three windows and their rows show of the interface, for `Sprites.read_asked` after the first picture: then a window appears whole when it is opened. Once a load, never in a frame.
+pub fn want_later(basis: map.world.Basis, mut out: map.gui.sprites.Wanted) { sys.missing() }
+
+/// What these windows work out once and go on from: temperatures from the hour before, distances over the sea. One for each `WindowRoom`, in its `Speech`, as long as its recording is open.
+pub struct RegionRoom {
+    temperatures: map.cards.Temperatures
+    ways: map.counters.naval.SeaWays
+}
+pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
+
+/// The columns that the window of a selection is read from, besides `map.windows.land_combat.host.DESK_READS`. Nothing for a selection that is none of the three. A list made anew with each call: for the
+/// thread that reads, never for the loop of a frame.
+///
+/// ```blood
+/// let asked = reads(.State(province))          // provinces, states, buildings, resistance, weather and so on
+/// ```
+pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> { sys.missing() }
+
+/// Whether the window tells something out of scripts, so that the room has to read their world of eighty tables. Ask when the rows of the hour are there, and before the `Desk` is made:
+/// - a sea region always: `dominance_of` asks for the ways through straits;
+/// - a state when the clicked province belongs to a rule of `map/adjacency_rules.txt`, when `viewer` holds the state against resistance (the conditions of its occupation law), or when the files show a kind
+///   of building only under a condition that the facts of the campaign do not settle;
+/// - an air region, and a selection that is none of the three, never.
+///
+/// When in doubt it says yes. A few searches in the rows, no memory.
+///
+/// ```blood
+/// if wants_scripts(RowsGiven { world, frame: room.frame, links: room.links }, viewer.ours, ask.selection) { .. }
+/// ```
+pub fn wants_scripts(rows: map.cards.RowsGiven, viewer: u32, selection: map.reads.combat.Selection) -> bool { sys.missing() }
+
+// Each of the three fills an empty `Bindings`; `bind_authored` comes after it and is the room's. None fails: what cannot be shown is hidden, and its reason counted in `out`. From one to several milliseconds,
+// with memory: for the thread of the room, 0 in a frame.
+
+/// The window of a state, opened by a click on one of its provinces (Rust: `state_view::bind`).
+pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, province: u32) { sys.missing() }
+
+/// The window of a sea region, by the number of the strategic region (Rust: `naval_region_view::bind`). Its picture and its badges are M20's `picture_names` and `weather_entries`; whether a battle is
+/// fought there comes from `desk.engagements`.
+pub fn bind_naval(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, area: u32) { sys.missing() }
+
+/// The window of an air region with the choices of `desk.asked.air` (Rust: `air_menu::bind`). It fills `out.air_chart` while the details are open.
+pub fn bind_air(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, area: u32) { sys.missing() }
+
+/// What the hour says to the menu of an air region (Rust: `mission_groups`, `initial_side`): the missions behind the three buttons, and, as long as `desk.asked.air.initial_side` holds, the side that the
+/// window opens with. That side counts in this very hour, so put it into the menu before `bind_air`. None of it: the menu keeps its side.
+pub fn air_read(desk: map.windows.land_combat.host.Desk, area: u32) -> map.windows.land_combat.host.AirRead { sys.missing() }

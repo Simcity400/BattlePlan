@@ -1,0 +1,56 @@
+/// How others call this folder. The compiler looks into a body only when something reaches it, so each example is reached from a test.
+namespace map.windows.regions
+
+/// Whether the bodies are written. Until then the examples are compiled and not run.
+priv fn are_written() -> bool { false }
+
+/// The room of M19, when it writes a window of this folder.
+priv fn write_example(rows: map.cards.RowsGiven, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) -> (map.windows.land_combat.host.Bindings, u64) {
+    let out = map.windows.land_combat.host.Bindings.new()
+    let count = reads(selection).len()
+    if wants_scripts(rows, desk.viewer.ours, selection) { count += 1 }
+    match selection {
+        .State(province) => bind_state(mut out, desk, mut speech, province)
+        .NavalRegion(area) => bind_naval(mut out, desk, mut speech, area)
+        .AirRegion(area) => {
+            let read = air_read(desk, area)
+            if read.enemy is .Some(_) { count += 1 }
+            bind_air(mut out, desk, mut speech, area)
+        }
+        .Land(_) | .Naval(_) | .NavalResult(_) => ()
+    }
+    (out, count)
+}
+
+/// A click in the open window, and its picture.
+priv fn click_example(mut menu: map.windows.land_combat.host.AirMenu, path: str) { if air_action(path) is .Some(action) { click_air(mut menu, action) } }
+priv fn chart_example(out: map.windows.land_combat.host.Bindings, own: map.windows.land_combat.host.BoundWindow, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } fails { content.Refused } {
+    for chart in out.air_chart { draw_chart(chart, own, map.gui.sprites.WindowKey { view_: 3, id: 2 }, 1, map.windows.land_combat.host.window_layer(40), .None, art, mut batch)? }
+}
+
+/// The card of the terrain mode, as M23 asks M18's `CardRoom.terrain` for it.
+priv fn terrain_example(rows: map.cards.RowsGiven, vision: map.reads.Vision) -> map.base.Tooltip { terrain_card(rows, vision, 11) }
+
+/// The pictures of the interface, as M23 has them read after the first picture.
+priv fn pictures_example(world: map.world.World, mut wanted: map.gui.sprites.Wanted) { want_later(world.basis(), mut wanted) }
+
+test "the columns of the terrain are named once each" {
+    assert record.derive.gathered(TERRAIN_READS).len() == TERRAIN_READS.len()
+}
+
+test "windows of regions and the terrain are asked for like this" {
+    provide { sys.maths.C } {
+        if are_written() {
+            let (speech, batch, wanted) = (map.windows.land_combat.host.Speech.new(), map.gui.sprites.Batch.new(), map.gui.sprites.Wanted.nothing())
+            let (out, count) = write_example(sys.missing(), sys.missing(), mut speech, .State(11))
+            assert count > 0 && out.refused().is_empty()
+            let menu = map.windows.land_combat.host.AirMenu.new()
+            click_example(mut menu, "details_wnd/channel_3/btn_channel_3")
+            assert menu.channels == 4
+            chart_example(out, sys.missing(), sys.missing(), mut batch)?
+            assert terrain_example(sys.missing(), map.reads.Vision.nothing()).refused.is_empty()
+            pictures_example(sys.missing(), mut wanted)
+            let _ = RegionRoom.new()
+        }
+    }
+}
