@@ -66,7 +66,7 @@ priv fn project_tables(history: i64) -> facts.kit.Tables {
     let made: Vec<facts.kit.TableAt> = [
         facts.intelligence.two_countries(), facts.intelligence.links([(7, 1), (9, 3)]), facts.intelligence.readings([(facts.kit.PROJECTS, 7, 290), (facts.kit.PROJECT_HISTORY, 7, history)])
         projects_table(.Complete, [project(4, 31, PROGRAMME, OFFSET_ACTIVE, 1, 10), project(5, 32, PROGRAMME, OFFSET_COMPLETED, 0, 100), project(6, 98, 1, OFFSET_COMPLETED, 0, 100), project(7, 31, 0, OFFSET_ACTIVE, 1, 0)])
-        ends, facts.intelligence.made_words([(31, "sp_bomb"), (32, "no_such"), (marker.id(), marker.label())])
+        ends, facts.intelligence.made_words([(31, "sp_bomb"), (32, "no_such"), (marker.id(), "undefined")])
         facts.kit.made_table([PROGRAM_SCIENTIST], .Complete, [(facts.kit.key(0, 5), [.Number((44 << 32) | 73)])])
         facts.kit.made_table([CHARACTER_NAME, CHARACTER_SCRIPT], .Complete, [(facts.kit.key(0, 44), [facts.kit.text("Heisenberg"), .Number(0)])])
     ]
