@@ -1,0 +1,21 @@
+# Stability, war support and command power, and what is not known of them.
+writers Stability
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryStabilityInputs 9 keys=(11 12 13 14 15 16 17 18 19 20) max_stability=100000 max_war_support=100000 stability_factor=0 party_popularity_stability_factor=0 war_stability_factor=0 offensive_war_stability_factor=0 defensive_war_stability_factor=0 war_support_factor=0 stability_weekly=0 war_support_weekly=0 stability_raw=50000 war_support_raw=30000 base_max_command_power=8000000
+CountryStabilityInputs 8 keys=(11 12 13 14 15 16 17 18 19 20) max_stability=100000 max_war_support=100000 stability_factor=0 party_popularity_stability_factor=0 war_stability_factor=0 offensive_war_stability_factor=0 defensive_war_stability_factor=0 war_support_factor=0 stability_weekly=0 war_support_weekly=0 stability_raw=10
+CountryCommandPower 3 max_command_power=2000000 max_command_power_factor=10000 allocated_command_power_raw=500000
+hour
+CountryCommandPower 3 allocated_command_power_raw=600000
+CountryStabilityInputs 9 stability_factor=-
+hour
+Countries 8 canonical_slot=5 tag="FRA"
+hour
+CountryCommandPower is unavailable "a test"
+hour
+CountryCommandPower is complete
+CountryStabilityInputs 8 gone
+resume
+hour
+CountryStabilityInputs 9 stability_factor=200000
