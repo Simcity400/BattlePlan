@@ -307,7 +307,7 @@ struct PaceBefore { country: u32, focus: Vec<u8>, progress: i64, gain: Option<i6
 @derive(Copy, Eq)
 struct PaceStart { country: u32, gain: Option<i64>, since: i32, steady: bool }
 /// The hours in which the focuses of the runs before were completed, and the pace of those in progress. `dates`: for each of `FocusFound.first`
-/// of its run. `lists`: those that the run found no other for.
+/// of its run. `lists`: those that the first readable hour of the run found no other for. They count until it does.
 pub struct FocusEntry { dates: Vec<Option<i32>>, starts: Vec<PaceStart>, lists: Vec<ListBefore> }
 /// A line that begins with a run: what is completed in the first list is dated by it. `next`: what was found in that run.
 pub fn FocusEntry.first(from: i32, next: Option<view FocusFound>) -> FocusEntry { if next is .Some(found) { focus_entry_of(from, true, [], [], found) } else { FocusEntry { dates: [], starts: [], lists: [] } } }
@@ -365,7 +365,7 @@ priv fn focus_entry_of(from: i32, opening: bool, lists: [ListBefore], paces: [Pa
         }
     }
     let starts: Vec<PaceStart> = [start_of(found, own, paces, lit <= from, lit) for own in found.starts]
-    FocusEntry { dates, starts, lists: [own.clone() for own in lists if !found.has_list(own.country)] }
+    FocusEntry { dates, starts, lists: [own.clone() for own in lists if !found.has_list(own.country, lit)] }
 }
 /// `follows`: the first hour of the run could be told, so a step since the hour that was handed over is one.
 priv fn start_of(found: FocusFound, own: FocusStart, paces: [PaceBefore], follows: bool, lit: i32) -> PaceStart {
@@ -376,11 +376,11 @@ priv fn start_of(found: FocusFound, own: FocusStart, paces: [PaceBefore], follow
     if now == paces[at].progress { return PaceStart { gain: paces[at].gain, since: paces[at].since, ..start } }
     if now > paces[at].progress { PaceStart { gain: .Some(now - paces[at].progress), ..start } } else { start }
 }
-/// Whether the run itself tells of a country's list, if only that it was not there.
-priv fn FocusFound.has_list(found: FocusFound, country: u32) -> bool {
+/// Whether the run itself has told of a country's list by an hour, if only that it was not there.
+priv fn FocusFound.has_list(found: FocusFound, country: u32, hour: i32) -> bool {
     let first = found.first.view_of().partition_point({ own => own.country < country })
     let done = found.done.view_of().partition_point({ own => own.country < country })
-    (first < found.first.len() && found.first[first].country == country) || (done < found.done.len() && found.done[done].country == country)
+    (first < found.first.len() && found.first[first].country == country && found.first[first].at <= hour) || (done < found.done.len() && found.done[done].country == country && found.done[done].at <= hour)
 }
 /// Every country whose list is known of. One that the first readable hour of the run did not have any more is forgotten.
 priv fn FocusEntry.countries_with_lists(entry: FocusEntry, found: FocusFound) -> Vec<u32> {
@@ -394,7 +394,7 @@ priv fn FocusEntry.countries_with_lists(entry: FocusEntry, found: FocusFound) ->
 
 /// The list of a country as it was last whole at an hour: words, and the hours of completion.
 priv fn FocusEntry.list_at(entry: FocusEntry, found: FocusFound, country: u32, hour: i32) -> Vec<(Vec<u8>, Option<i32>)> {
-    if !found.has_list(country) {
+    if !found.has_list(country, hour) {
         let at = entry.lists.view_of().partition_point({ own => own.country < country })
         return if at < entry.lists.len() && entry.lists[at].country == country { entry.lists[at].done.clone() } else { [] }
     }

@@ -18,8 +18,8 @@ struct NameStep { hour: i32, row: u32, says: NamedAs }
 pub struct IdeaNamesEntry { rows: Vec<NamedIdea>, start: Vec<Option<NamedAs>>, steps: Vec<NameStep> }
 
 fn namings_of(found: [facts.all.Found], run: u32) -> Option<view IdeaNamings> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].idea_names is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = facts.all.place_of_run(found, run) else { return .None }
+    facts.all.lent(found[at].idea_names)
 }
 /// A line that begins with a run, told from hour `from` on.
 pub fn IdeaNamesEntry.first(run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } { entry_of_names([], [], run, from, found) }
@@ -67,7 +67,18 @@ priv fn entry_of_names(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, fr
         if rows[at].tag.is_empty() && namings_of(found, says.run) is .Some(own) { naming.words.insert(rows[at].idea, own.text(own.looks[says.look.to_u64()].token)) }
         if says.is_shared && !naming.shared.contains(rows[at].idea) { naming.shared.push(rows[at].idea) }
     }
-    if namings_of(found, run) is .Some(own) { for event in own.events { naming.take(own, event, run, std.num.max(event.hour, from), found) } }
+    let .Some(own) = namings_of(found, run) else { return naming.finish() }
+    // Whoever holds an idea is compared with the row that stands for all when that has changed, and when all of the hour is known.
+    let changed: Vec<u32> = []
+    for at in 0..own.events.len() {
+        let event = own.events[at]
+        let hour = std.num.max(event.hour, from)
+        naming.take(own, event, run, hour, found)
+        if event.tag is .None { changed.push(event.idea) }
+        if at + 1 < own.events.len() && own.events[at + 1].hour == event.hour { continue }
+        for idea in changed { naming.compare_holders(idea, run, hour, found) }
+        changed.clear()
+    }
     naming.finish()
 }
 priv fn Naming.place_of(mut naming: Naming, row: NamedIdea) -> u64 {
@@ -94,11 +105,11 @@ priv fn Naming.take(mut naming: Naming, own: IdeaNamings, event: NameEvent, run:
         naming.now[place] = .Some(event.look)
         if !holding.contains(place) { holding.push(place) }
         naming.compare(place, event.look, run, hour, found)
-    } else {
-        naming.say(place, event.look, run, hour, found)
-        if event.to_all { for held in holding { if naming.now[held] is .Some(look) { naming.compare(held, look, run, hour, found) } } }
-    }
+    } else { naming.say(place, event.look, run, hour, found) }
     naming.by_idea.insert(event.idea, holding)
+}
+priv fn Naming.compare_holders(mut naming: Naming, idea: u32, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    for held in naming.by_idea.get_cloned(idea) ?? [] { if naming.now[held] is .Some(look) { naming.compare(held, look, run, hour, found) } }
 }
 priv fn Naming.meet_word(mut naming: Naming, idea: u32, word: str) {
     let held = naming.words.get_cloned(idea) ?? ""

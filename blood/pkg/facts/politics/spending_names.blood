@@ -179,7 +179,7 @@ pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row
     names.texts[SPENDING_COMPOSITION].push(if said_beside(answer, row) is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
     let .Some(word) = part else {
         let who = facts.kit.Names.with(2, 1, 1, 0)
-        facts.shared.name_country(desk, .Some(slot), answer.at.hour, .FIRST, mut who)
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots.FIRST, mut who)
         names.texts[SPENDING_NAME].push(who.texts[0][0].clone())
         names.arts[0].push(who.arts[0][0].clone())
         names.paints[0].push(who.paints[0][0].clone())

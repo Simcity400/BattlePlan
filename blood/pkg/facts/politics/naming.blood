@@ -276,6 +276,7 @@ pub fn put_decision_names(answer: facts.kit.Answer, row: u64, found: Option<view
 pub const FEED_KIND: u64 = 0
 pub const FEED_CATEGORY: u64 = 1
 pub const FEED_EVENT: u64 = 2
+priv const ACE_UNTOLD: str = "Whether this country event is an air ace event is not known"
 /// Names an event or one of its details. `found`: of the run that `feed_word` gives. `words`: those of the game, for the names of factions.
 pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view FoundFeed>, words: facts.shared.Words, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let (kind, category) = feed_kind(answer, row)
@@ -286,7 +287,7 @@ pub fn put_feed_names(answer: facts.kit.Answer, row: u64, found: Option<view Fou
     if kind == FEED_SWITCHES[0].word && word.code == EVENT_TITLE && found is .Some(own) && word.a != NOT_THERE {
         match facts.kit.Content.ace_event(own.text(word.a)) {
             .Ok(tells_of_ace) => if tells_of_ace { kind_text = text_said(FEED_SWITCHES[2].word, NO_TOKEN) }
-            .Err(why) => kind_text = text_in_part(kind, why)
+            .Err(why) => kind_text = text_in_part(kind, "$ACE_UNTOLD: $why")
         }
     }
     names.texts[FEED_KIND].push(.Some(kind_text))

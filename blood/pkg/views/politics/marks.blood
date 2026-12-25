@@ -142,7 +142,7 @@ fn government_marks(country: MarkedCountry, ruling: Option<u64>, on: views.share
         let ideology = text_or(names, 0, place, UNREASONED)
         let (title, paint): (value.Value<value.Text>, Option<widget.core.Paint>) = (ideology.clone(), .None)
         if ideology is .Known(token) {
-            if parties.find_index({ party => party.token == token.text() }) is .Some(at) { title = parties[at].name.clone(); paint = parties[at].paint } else { title = value.part(token, value.Reason.of(NOT_LISTED), .Partial) }
+            if parties.find_index({ party => party.token == token.text() }) is .Some(at) { title = parties[at].name.clone(); paint = parties[at].paint } else { title = .Part { value: token.clone(), reason: value.Reason.of(NOT_LISTED), bound: .Partial } }
         }
         marks.markers.push(widget.chart.ChartMarker { key: value.RowKey.of("government:${changes[place].2}"), hour: changes[place].0, title, paint })
     }

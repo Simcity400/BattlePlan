@@ -58,10 +58,10 @@ priv fn shown_figure(own: value.Value<value.number.Fixed>, format: value.format.
 priv const NO_SCHEDULE: str = "The recording holds no election schedule for this country at this hour."
 priv const VOTED_BACKWARDS: str = "The next election is not after the last election."
 fn next_elections_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "next-elections", view: "default", title: "Next Elections", label: "Table", family: .Table, offers: [views.shared.countries_option()] } }
-/// The soonest first. It counts the days from the hour, so it is made for each hour; it has as many rows as countries vote.
+/// The soonest first. It counts the days from the hour, so it is made once a day; it has as many rows as countries vote.
 fn next_elections(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model fails { views.shared.Fault } {
     work.has_countries(on)
-    work.at_this_hour()
+    counts_days(mut work, 0)
     let answer = work.answer(0)?
     let table = widget.table.Builder.new(on.hour())
     let country = table.names("country", "Country")
@@ -126,8 +126,8 @@ fn governments_in_exile_sheet() -> views.shared.Sheet { views.shared.Sheet { kin
 /// Chosen countries are shown as guests and as hosts. The hover card says when the figures were read, if that was before this hour.
 fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
-    work.at_this_hour()
-    let names = views.shared.Work.names(on, mut work, 0, every_row(work.answer(0)?))?
+    let rows = every_row(work.answer(0)?)
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
     let answer = work.answer(0)?
     let table = widget.table.Builder.new(on.hour())
     let country = table.names("country", "Country")
@@ -145,7 +145,8 @@ fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, 
     table.sort(manpower, .Descending)
     if views.shared.withheld(answer.population) is .Some(why) { table.warn(why) }
     let chosen = options.countries(views.shared.COUNTRIES)
-    let count: u64 = 0
+    // How many are shown, and the last hour in which figures of theirs were read.
+    let (count, latest): (u64, i32) = (0, std.i32.MIN)
     for row in 0..answer.keys.len() {
         // The country's own tag and its host's, as people read them.
         let tags = [text_or(names, 1, row, NO_EXILE_READING), text_or(names, facts.politics.EXILE_HOST_TAG_TEXT, row, NO_EXILE_READING)]
@@ -163,11 +164,16 @@ fn governments_in_exile(options: views.shared.Options, on: views.shared.Ground, 
         line.amount(air, views.shared.figure_at(answer, facts.politics.EXILE_AIR_CREWS, row, NO_EXILE_READING))
         line.amount(leaders, views.shared.figure_at(answer, facts.politics.EXILE_LEADERS, row, NO_EXILE_READING))
         line.info.country = .Some(views.shared.tag_part(key).to_owned())
-        if hour_at(answer, facts.politics.EXILE_READ_HOUR, row) is .Some(read) && read < on.hour() { line.info.tips = [widget.table.TipLine.words("Resources last read", own_words(value.date.format_day(read)))] }
+        if hour_at(answer, facts.politics.EXILE_READ_HOUR, row) is .Some(read) {
+            latest = std.num.max(latest, read)
+            if read < on.hour() { line.info.tips = [widget.table.TipLine.words("Resources last read", own_words(value.date.format_day(read)))] }
+        }
         table.push(move line)
         count += 1
     }
     if count == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Governments In Exile" }) }
+    // What was read in this hour is news no more in the next.
+    if latest >= on.hour() { work.at_this_hour() } else if latest > std.i32.MIN { work.held = work.held.and(record.hour.Held { from: latest + 1, until: std.i32.MAX }) }
     views.shared.built(move table)?
 }
 /// 55.5 percent as 0.555 of its track.

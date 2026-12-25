@@ -51,7 +51,8 @@ fn put_faction_marks(country: MarkedCountry, on: views.shared.Ground, mut work: 
         .Err(why) => { marks.gaps.push(blind_from(country.first, why)); return }
         .Ok(told) => {
             for gap in views.shared.history_gaps(told) { marks.gaps.push(gap) }
-            spans = told.spans.clone()
+            // What was over before the chart begins tells nothing of what goes on in it.
+            spans = [span for span in told.spans if (span.end ?? std.i32.MAX) >= country.first]
         }
     }
     if work.answer_or_why(3) is .Err(why) { marks.gaps.push(blind_from(country.first, why.why)) }

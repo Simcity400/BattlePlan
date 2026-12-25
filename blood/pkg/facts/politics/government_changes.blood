@@ -66,14 +66,11 @@ priv fn GovernmentSweep.take(mut sweep: GovernmentSweep, tables: facts.kit.Table
 }
 priv fn ideology_word(tables: facts.kit.Tables, token: Option<u32>) -> Result<str, str> {
     let .Some(number) = token else { return .Err(NO_IDEOLOGY) }
-    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
-    if !words.complete() { return .Err(words.stand.refused("Names are").why) }
-    let .Some(row) = words.find(0, number.to_u64()) else { return .Err("This ideology's name was not recorded") }
-    let bytes = words.bytes(LITERAL_WORD, row) ?? []
-    if bytes.is_empty() { return .Err("This ideology's name was not recorded") }
-    let read = try std.text.from_utf8_slice(bytes)
-    let .Ok(text) = read else { return .Err("This name could not be read from the recording") }
-    if game.text.trim(text).is_empty() { .Err(NO_IDEOLOGY) } else { .Ok(text.clone()) }
+    match facts.shared.spelling(tables, number) {
+        .Ok(.Some(word)) => if game.text.trim(word).is_empty() { .Err(NO_IDEOLOGY) } else { .Ok(word) }
+        .Ok(.None) => .Err("This ideology's name was not recorded")
+        .Err(why) => .Err(why)
+    }
 }
 
 /// The figures: the hour, and the country's slot.

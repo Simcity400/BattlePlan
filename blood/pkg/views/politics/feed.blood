@@ -157,7 +157,7 @@ priv fn moment_title(moment: Moment, told: MomentTold, on: views.shared.Ground) 
     }
     let read = try value.Text.of(words)
     let .Ok(text) = read else { return value.not_recorded(value.Reason.of(NOT_A_READING)) }
-    if lack is .Some(why) { value.part(text, why, .Partial) } else { .Known(text) }
+    if lack is .Some(why) { .Part { value: text, reason: why, bound: .Partial } } else { .Known(text) }
 }
 priv fn names_all(kind: facts.politics.FeedKind, told: MomentTold) -> bool { !(kind is .WarDeclared | .WarStarted | .JoinedWar | .Peace) && told.item.is_absent() }
 /// The options as the event's window shows them, and which was chosen.
@@ -200,7 +200,8 @@ priv fn FeedColumns.of(mut table: widget.table.Builder) -> FeedColumns {
     FeedColumns { date, title, actor, chosen, targets, seen, kind }
 }
 fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let names = views.shared.Work.page_names(on, mut work, 0, every_row(work.page(0)?.answer))?
+    let rows = every_row(work.page(0)?.answer)
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     let read = FeedPage.of(work.page(0)?, move names)
     let tag: Option<str> = options.single_country()
     if tag is .None && options.country(views.shared.FOLLOW) is .Some(own) { tag = .Some(own.to_owned()) }
@@ -231,7 +232,7 @@ fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.
 }
 /// How many moments are newer than those of the page, and how many older. A moment has several rows, so its place counts and not theirs.
 priv fn around_page(page: facts.kit.Page) -> (u64, u64) {
-    if page.rows.is_empty() { return (0, 0) }
+    if page.rows.is_empty() { return (page.total, 0) }
     let (least, most) = (page.rows[0].position, page.rows[0].position)
     for row in page.rows {
         least = std.num.min(least, row.position)

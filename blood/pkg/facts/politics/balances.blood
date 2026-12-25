@@ -34,8 +34,10 @@ impl facts.sweep.Drawing for CommandPowerDrawing {
             let ids = drawing.placing.ids_of(slot)
             let power = first_reading(past.at(facts.kit.COUNTRIES), COMMAND_POINTS, ids, POWER_UNRECORDED, mut out)
             let ceiling = first_reading(past.at(facts.kit.COUNTRY_STABILITY), COMMAND_CEILING, ids, CEILING_UNRECORDED, mut out)
-            out.put(part_key(slot, 0), beside(power, no_power, ceiling, mut out))
-            out.put(part_key(slot, 1), beside(ceiling, no_ceiling, power, mut out))
+            let shown_power = beside(power, no_power, ceiling, mut out)
+            let shown_ceiling = beside(ceiling, no_ceiling, power, mut out)
+            out.put(part_key(slot, 0), shown_power)
+            out.put(part_key(slot, 1), shown_ceiling)
         }
     }
 }

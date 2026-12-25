@@ -74,14 +74,14 @@ priv fn leader_of_slot(tables: facts.kit.Tables, desk: facts.shared.Desk, ids: [
         let leaders: view facts.kit.TableAt = tables.at(facts.kit.PARTY_LEADERS)
         if !leaders.complete() {
             let why = text_missing(leaders.stand.refused("The country leader is").why)
-            return [why, why.clone(), party]
+            return [why.clone(), why, party]
         }
         let .Some(first) = leaders.find(id.to_u64(), parties.key(ruling[0]).low << 32) else { return [text_missing(NO_LEADER), text_missing(NO_LEADER), party] }
         let .Some(character) = id_at(leaders, LEADER_CHARACTER_OF, first) else { return [text_missing(NO_CHARACTER), text_missing(NO_CHARACTER), party] }
         let ideology = if leaders.small_number(LEADER_ROLE, first) is .Some(role) { leader_ideology(tables, character, role) } else { text_missing(NO_LEADER_IDEOLOGY) }
         return [leader_name(tables, character), ideology, party]
     }
-    [nobody, nobody.clone(), nobody.clone()]
+    [nobody.clone(), nobody.clone(), nobody]
 }
 /// The ruling party's name as the game makes it: its own, `TAG_ideology_party`, the same with the original tag, or the ideology's.
 priv fn party_name(tables: facts.kit.Tables, row: u32, token: str, tag: str, id: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
@@ -218,7 +218,7 @@ pub fn elections(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
 /// The country's own four: name, colour, flag and tag.
 pub fn elections_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(2, 1, 1, 0)
-    for row in rows { facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, .FIRST, mut names) }
+    for row in rows { facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
     names
 }
 
@@ -319,7 +319,7 @@ pub fn exiles_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u3
     let names = facts.kit.Names.with(4, 2, 1, 0)
     for row in rows {
         let at = row.to_u64() * EXILE_IDS
-        facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, .FIRST, mut names)
+        facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
         if number_id(answer, at + 1) is .Some(slot) {
             facts.shared.name_country(desk, .Some(slot.to_u32()), answer.at.hour, facts.shared.CountrySpots { name: .Some(EXILE_HOST_TEXT), tag: .Some(EXILE_HOST_TAG_TEXT), paint: .None, art: .Some(EXILE_HOST_ART) }, mut names)
             continue

@@ -62,7 +62,8 @@ fn stability(options: views.shared.Options, on: views.shared.Ground, mut work: v
     if has_stability { drawn.push((0, .Primary)) }
     if has_support { drawn.push((1, .Comparison)) }
     if drawn.is_empty() { drawn.push((NO_PART, .Primary)) }
-    let marks = stability_marks(options, on, work.lines(0)?.frame.first, mut work)?
+    let first = work.lines(0)?.frame.first
+    let marks = stability_marks(options, on, first, mut work)?
     let look = views.shared.ChartLook {
         measure: STABILITY_TITLE, format: .RecordedPercent(0), scale: .Decimal(3), absent: "Stability was not recorded for this country at this hour", steps: true
         axis: if options.choice(SCALE_OPTION) == ZOOMED { .Fitted } else { .Fixed { min: 0, max: 100_000 } }
@@ -146,7 +147,10 @@ priv fn balance_lines() -> views.shared.LinesLook { views.shared.LinesLook { of:
 fn balance_of_power(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let chart = views.shared.chart_of(on, options, balance_look(), balance_lines(), 0, [], mut work)?
     let told = balance_told(chart, on, mut work)?
-    if told.lack is .Some(why) { chart = views.shared.chart_of(on, options, balance_look(), balance_lines(), 0, [views.shared.no_markers(work.lines(0)?.frame.first, why)], mut work)? }
+    if told.lack is .Some(why) {
+        let marks = views.shared.no_markers(work.lines(0)?.frame.first, why)
+        chart = views.shared.chart_of(on, options, balance_look(), balance_lines(), 0, [marks], mut work)?
+    }
     if told.line is .Some(line) { dress_balance(mut chart, line, told, on.hour()) }
     chart
 }

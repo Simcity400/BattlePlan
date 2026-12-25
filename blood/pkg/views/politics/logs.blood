@@ -1,6 +1,6 @@
 /// Two logs as tables: the decisions that countries took, and the events that waited for their choice.
 ///
-/// In a frame: nothing while the page stands, unless a row counts days from the hour: a decision with a timer, an event that still waits.
+/// In a frame: nothing while the page stands, unless a decision's timer runs. An event that still waits counts days, once a day.
 namespace views.politics
 
 const ARTWORK_OPTION: str = "art"
@@ -148,8 +148,10 @@ priv fn DecisionColumns.of(mut table: widget.table.Builder) -> DecisionColumns {
 }
 /// A decision is a row that opens into what happened to it, one below the other.
 fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let names = views.shared.Work.page_names(on, mut work, 0, every_row(work.page(0)?.answer))?
-    if work.page(0)?.rows.any({ row => runs_out(work, names, row.first.to_u64()) }) { work.at_this_hour() }
+    let rows = every_row(work.page(0)?.answer)
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let has_timer = has_running_timer(work.page(0)?, names, on.hour())
+    if has_timer { work.at_this_hour() }
     let page = work.page(0)?
     let answer: view facts.kit.Answer = page.answer
     let table = views.shared.log_table(on, options, DECISION_SORTS, page)
@@ -185,8 +187,8 @@ fn decisions_table(options: views.shared.Options, on: views.shared.Ground, mut w
     views.shared.log_counted(page, "Decision", "Decisions", mut table)
     views.shared.log_built(on, options, move table, page, "No Matching Decisions", "No Decisions", kept_words(options, DECISION_STATUS_COLUMN, STATUS_SWITCHES, "active") is .Some(_))?
 }
-/// Whether what a row says changes with the hour: an active decision with a timer.
-priv fn runs_out(work: views.shared.Work, names: facts.kit.Names, row: u64) -> bool { if status_word(names, row) != "Active" { false } else if (try work.page(0)) is .Ok(page) { exact_at(page.answer, DECISION_TIMER, row) is .Some(_) } else { false } }
+/// Whether what the page says changes with the hour: a decision whose timer has not run out.
+priv fn has_running_timer(page: facts.kit.Page, names: facts.kit.Names, hour: i32) -> bool { page.rows.any({ row => days_left(page.answer, names, row.first.to_u64(), hour).figure() is .Some(_) }) }
 priv fn put_decision_words(names: facts.kit.Names, row: u64, columns: DecisionColumns, mut line: widget.table.Line) {
     line.put(columns.category, widget.table.Words { text: text_or(names, facts.politics.DECISION_CATEGORY, row, NOT_A_READING) })
     line.put(columns.place, widget.table.Words { text: text_or(names, facts.politics.DECISION_PLACE, row, NOT_A_READING) })
@@ -242,7 +244,7 @@ priv fn spent_words(answer: facts.kit.Answer, row: u64) -> value.Value<value.Tex
     if shown.is_empty() { return if lacks.is_empty() { value.not_applicable(none ?? value.Reason.of(facts.politics.NOT_AN_OCCURRENCE)) } else { value.not_recorded(value.Reason.of(std.text.join(lacks, "; "))) } }
     let text = own_words(std.text.join(shown, ", "))
     if lacks.is_empty() { return text }
-    if text is .Known(own) { value.part(own, value.Reason.of(std.text.join(lacks, "; ")), .Partial) } else { text }
+    if text is .Known(own) { .Part { value: own.clone(), reason: value.Reason.of(std.text.join(lacks, "; ")), bound: .Partial } } else { text }
 }
 priv fn amount_words(amount: value.number.Fixed) -> Option<str> {
     let shown: Option<str> = try value.format.format_shown(amount, .Amount)
@@ -333,7 +335,7 @@ fn stand_words(stand: ChoiceStand, option: value.Value<value.Text>) -> value.Val
 /// "B · We shall see", and the letter alone where the words of the option are not known.
 fn lettered(letter: value.Value<value.Text>, option: value.Value<value.Text>) -> value.Value<value.Text> {
     let .Known(own) = letter else { return option.clone() }
-    if option is .Absent { gap: .NotRecorded, reason } { return value.part(own, reason, .Partial) }
+    if option is .Absent { gap: .NotRecorded, reason } { return .Part { value: own.clone(), reason: reason.clone(), bound: .Partial } }
     if option.measured() is .Some(words) { value.relabelled(option, "${own.text()} · ${words.text()}") } else { option.clone() }
 }
 /// "12 Mar 1938 · in 4 days"
@@ -347,10 +349,10 @@ priv fn since_fired(from: i32, hour: i32) -> str {
 }
 /// An event is a row that opens into its choice, or into what became of it, and its button opens the event's own window.
 fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let names = views.shared.Work.page_names(on, mut work, 0, every_row(work.page(0)?.answer))?
-    let is_counted = work.page(0)?.rows.any({ row => is_waiting(text_or(names, facts.politics.CHOICE_OPTION, row.first.to_u64(), NOT_A_READING)) })
-    // How long an event has waited is counted from the hour.
-    if is_counted { work.at_this_hour() }
+    let rows = every_row(work.page(0)?.answer)
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    // How long an event has waited is counted from its hour on, and until it is decided by the calendar.
+    for fired in waiting_since(work.page(0)?, names) { counts_days(mut work, fired) }
     let page = work.page(0)?
     let answer: view facts.kit.Answer = page.answer
     let has_art = options.toggle(ARTWORK_OPTION)
@@ -410,9 +412,23 @@ fn choices_table(options: views.shared.Options, on: views.shared.Ground, mut wor
     let is_sifted = options.toggle(AWAITING_OPTION) || kept_words(options, CHOICE_KIND_COLUMN, EVENT_SWITCHES, "") is .Some(_)
     views.shared.log_built(on, options, move table, page, "No Matching Events", "No Events", is_sifted)?
 }
-/// Whether the row counts time: it waits, or nobody knows what became of it.
-priv fn is_waiting(option: value.Value<value.Text>) -> bool {
-    if option is .Absent { gap: .NotApplicable, reason } { reason.text() == facts.politics.AWAITING } else { option is .Absent { .. } }
+/// The hours from which rows count time, as `choice_tips` tells it: those of events that wait, or of which nobody knows what became. With one
+/// that waits comes hour 0, because the day on which it is decided is one of the calendar.
+priv fn waiting_since(page: facts.kit.Page, names: facts.kit.Names) -> Vec<i32> {
+    let hours: Vec<i32> = []
+    for own in page.rows {
+        let row = own.first.to_u64()
+        let counts = match choice_stand(page.answer, row, text_or(names, facts.politics.CHOICE_OPTION, row, NOT_A_READING)) {
+            .Awaiting(due) => {
+                if due is .Some(_) && !hours.contains(0) { hours.push(0) }
+                true
+            }
+            .Offers(told) => !(told is .Absent { gap: .NotApplicable, .. })
+            _ => false
+        }
+        if counts { hours.push(dated(page.answer, own)) }
+    }
+    hours
 }
 priv fn choice_tips(stand: ChoiceStand, fired: i32, hour: i32) -> Vec<widget.table.TipLine> {
     match stand {

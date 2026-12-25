@@ -191,7 +191,8 @@ priv struct SeatCategory { key: str, name: value.Value<value.Text>, slots: Vec<C
 /// The chosen categories in the game's order, each with its slots. Two slots with one word are one with the seats of both. Rows 1 have them.
 priv fn seat_categories(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Vec<SeatCategory> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let picks = views.shared.picked_rows(on, options, categories_offer(), 1, mut work)?
-    let names = views.shared.Work.names(on, mut work, 1, every_row(work.answer(1)?))?
+    let rows = every_row(work.answer(1)?)
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
     let answer = work.answer(1)?
     let chosen: Vec<(i64, u32)> = [(whole_at(answer, facts.politics.CATEGORY_ORDER, row.to_u64()) ?? std.i64.MAX, row) for row in picks.rows if names.texts[facts.politics.CATEGORY_TITLE][row.to_u64()] is .Some(_)]
     chosen.sort()
@@ -200,10 +201,10 @@ priv fn seat_categories(options: views.shared.Options, on: views.shared.Ground, 
         let key = facts.politics.idea_categories_key(answer, own.to_u64())
         let slots: Vec<CategorySlot> = []
         for row in 0..answer.keys.len() {
-            let (.Some(.Known(parent)), .Some(.Known(word))) = (names.texts[facts.politics.CATEGORY_PARENT][row], names.texts[facts.politics.CATEGORY_SLOT_WORD][row]) else { continue }
-            if parent.text() != key { continue }
+            if known_word(names, facts.politics.CATEGORY_PARENT, row) != .Some(key) { continue }
+            let .Some(word) = known_word(names, facts.politics.CATEGORY_SLOT_WORD, row) else { continue }
             let seats = std.num.max(whole_at(answer, facts.politics.CATEGORY_SEATS, row) ?? 1, 1).to_u64()
-            slots.push(CategorySlot { word: word.text().to_owned(), name: text_or(names, facts.politics.CATEGORY_SLOT_NAME, row, UNNAMED_IDEA), seats, order: whole_at(answer, facts.politics.CATEGORY_ORDER, row) ?? std.i64.MAX })
+            slots.push(CategorySlot { word, name: text_or(names, facts.politics.CATEGORY_SLOT_NAME, row, UNNAMED_IDEA), seats, order: whole_at(answer, facts.politics.CATEGORY_ORDER, row) ?? std.i64.MAX })
         }
         slots.sort_by_key { slot => slot.order }
         let once: Vec<CategorySlot> = []

@@ -48,8 +48,8 @@ fn national_focus(options: views.shared.Options, on: views.shared.Ground, mut wo
         list.push(widget.card.Row { key: value.RowKey.of(keys[place]), of: .Item(item) })
         put_completed(answer, rows, keys, names, rows[place].to_u64(), mut list)
     }
-    // The day on which it is due is counted from the hour.
-    if left is .Some(_) { work.at_this_hour() }
+    // The day on which it is due is so many days from this one.
+    if left is .Some(_) { counts_days(mut work, 0) }
     card_of(on, spec, list)?
 }
 /// The lead of the card, and the days that are left where it tells on which day the focus is due.

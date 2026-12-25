@@ -111,14 +111,19 @@ pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
 /// Who stands where, for sweeps that ask whether a country is one that the app shows.
 struct Standing { placing: Placing, holding: facts.kit.Holding, vacant: Vec<u32> }
 fn Standing.nobody() -> Standing { Standing { placing: Placing.nobody(), holding: facts.kit.Holding.nobody(), vacant: [] } }
-/// True when it was looked up anew, because something moved that it rests on.
+/// True when somebody stands elsewhere, goes by another tag or is shown from now on. How a country looks says only whether a slot is vacant,
+/// so a new flag or name alone changes nothing here.
 fn Standing.follow(mut standing: Standing, past: facts.sweep.Past) -> bool {
-    let tables = [facts.kit.TAG_HOLDERS, facts.kit.TAG_NAMES, facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_APPEARANCE, facts.kit.RESERVED_COUNTRY_NAMING]
-    if !past.whole && !tables.any({ table => has_moved(past, table) }) { return false }
-    standing.placing = Placing.at(past.tables)
-    standing.holding = facts.kit.Holding.at(past.tables)
-    standing.vacant = facts.kit.vacant_slots(past.tables)
-    true
+    let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS) || has_moved(past, facts.kit.TAG_NAMES)
+    if are_others {
+        standing.placing = Placing.at(past.tables)
+        standing.holding = facts.kit.Holding.at(past.tables)
+    }
+    if !are_others && !has_moved(past, facts.kit.COUNTRY_LINKS) && !has_moved(past, facts.kit.COUNTRY_APPEARANCE) && !has_moved(past, facts.kit.RESERVED_COUNTRY_NAMING) { return false }
+    let vacant = facts.kit.vacant_slots(past.tables)
+    let is_same = vacant == standing.vacant
+    standing.vacant = vacant
+    are_others || !is_same
 }
 fn Standing.stands(standing: Standing, slot: u32) -> bool { stands_in(standing.holding, standing.vacant, slot) }
 /// Whether a country is shown in one of its slots.
@@ -229,15 +234,13 @@ priv fn IdeaEntry.since_of(entry: IdeaEntry, found: IdeaFound, own: IdeaHolding)
     if at < entry.held.len() && (entry.held[at].country, entry.held[at].idea) == key { return (entry.held[at].since, entry.held[at].before) }
     (begins, entry.opening || begins > entry.from)
 }
-/// The holding of an idea at an hour. A search by halves for the country, then its holdings.
-priv fn IdeaFound.holding_at(found: IdeaFound, country: u32, idea: u32, hour: i32) -> Option<IdeaHolding> {
+/// What a country holds at an hour. A search by halves for the country, then its holdings, once for all of its ideas.
+priv fn IdeaFound.held_by(found: IdeaFound, country: u32, hour: i32, mut out: Vec<IdeaHolding>) {
     let at = found.holdings.view_of().partition_point({ own => own.country < country })
     while at < found.holdings.len() && found.holdings[at].country == country && found.holdings[at].first <= hour {
-        let own = found.holdings[at]
-        if own.idea == idea && hour <= own.last { return .Some(own) }
+        if hour <= found.holdings[at].last { out.push(found.holdings[at]) }
         at += 1
     }
-    .None
 }
 
 pub fn active_ideas_reads() -> Vec<facts.kit.Field> { with_countries(HELD_IDEAS) }
@@ -267,7 +270,11 @@ pub fn active_ideas(tables: facts.kit.Tables, desk: facts.shared.Desk, at: recor
         let tag = tag_of(desk.holding(), slot)
         // By idea: whose it is, and the idea. Of two countries in one slot the last counts.
         let own: std.BTreeMap<u32, (u32, HeldIdea)> = std.BTreeMap.new()
-        for country in placing.ids_of(slot) { for held in ideas_of_country(tables, country) { own.insert(word_number(held.token), (country, held)) } }
+        let holdings: Vec<IdeaHolding> = []
+        for country in placing.ids_of(slot) {
+            for held in ideas_of_country(tables, country) { own.insert(word_number(held.token), (country, held)) }
+            found.held_by(country, at.hour, mut holdings)
+        }
         own.for_each { idea, whose =>
             let (country, held) = whose
             if shows_hidden || !is_hidden_idea(held.token, held.seat) {
@@ -277,8 +284,8 @@ pub fn active_ideas(tables: facts.kit.Tables, desk: facts.shared.Desk, at: recor
                 answer.ids.push(if held.character is .Some(id) { .Number(id.to_u64()) } else { .Nothing })
                 answer.ids.push(.Number(country.to_u64()))
                 push_word(mut answer, tag)
-                if found.holding_at(country, idea, at.hour) is .Some(holding) {
-                    let (since, before) = entry.since_of(found, holding)
+                if holdings.find_index({ one => one.country == country && one.idea == idea }) is .Some(place) {
+                    let (since, before) = entry.since_of(found, holdings[place])
                     answer.push(IDEA_SINCE, .Known(since.to_i64()))
                     answer.push(IDEA_HELD_BEFORE, .Known(if before { 1 } else { 0 }))
                 } else {

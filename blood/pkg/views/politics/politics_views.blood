@@ -1,7 +1,7 @@
 /// The widgets about politics: twenty views of sixteen kinds.
 ///
-/// In a frame: nothing while the answers stand, but for charts, which go on with the hour, and for what is counted from the hour itself: the
-/// days that are left of a focus or a decision, until an election, and since an event fired.
+/// In a frame: nothing while the answers stand, but for charts, which go on with the hour, and once a day what counts days from the hour: until
+/// a focus is due or a country votes, and since an event fired. Only the timer of a decision moves with every hour.
 namespace views.politics
 
 @derive(Copy, Eq)
@@ -113,6 +113,8 @@ fn reason_of(why: str) -> value.Reason { value.Reason.of(if game.text.trim(why).
 fn titled(prefix: str, name: value.Value<value.Text>) -> value.Value<value.Text> { if name.measured() is .Some(own) { value.relabelled(name, "$prefix${own.text()}") } else { name.clone() } }
 /// Every row of an answer.
 fn every_row(answer: facts.kit.Answer) -> Vec<u32> { [row.to_u32() for row in 0..answer.keys.len()] }
+/// A word of the names, or nothing where it is not known for certain.
+fn known_word(names: facts.kit.Names, column: u64, place: u64) -> Option<str> { if names.texts[column][place] is .Some(.Known(own)) { .Some(own.text().to_owned()) } else { .None } }
 /// A text of names where a log or a card has one, or `why`.
 fn text_or(names: facts.kit.Names, column: u64, place: u64, why: str) -> value.Value<value.Text> { views.shared.text_at(names, column, place, why) }
 
@@ -144,4 +146,10 @@ fn raw_of(amount: value.number.Fixed) -> Option<i64> {
 /// The day of an hour, counted like the game's; also for hours before the first.
 fn day_of(hour: i64) -> i64 { if hour >= 0 { hour / HOURS_A_DAY } else { 0 - (HOURS_A_DAY - 1 - hour) / HOURS_A_DAY } }
 const HOURS_A_DAY: i64 = 24
+/// The picture counts whole days from an hour on: it is right until the next of them begins. From hour 0 on they are those of the calendar.
+fn counts_days(mut work: views.shared.Work, start: i32) {
+    let since = work.hour.to_i64() - start.to_i64()
+    let passed = (since - day_of(since) * HOURS_A_DAY).to_i32()
+    work.held = work.held.and(record.hour.Held { from: work.hour.saturating_sub(passed), until: work.hour.saturating_add(HOURS_A_DAY.to_i32() - passed) })
+}
 fn days_text(days: i64) -> str { value.format.counted(days, "day", "days") }

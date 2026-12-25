@@ -77,6 +77,15 @@ test "a term is told by whole days, and never as more than all of it" {
     assert raw_words(missing) == "unset" && raw_words(days) == "10000000"
     assert raw_words(term_and_days(last, value.not_applicable(value.Reason.of("no cache")), BEGIN).1) == "no cache"
 }
+test "a picture that counts days stands until the next one begins" {
+    let work = views.shared.Work.nothing()
+    work.hour = BEGIN + 29
+    counts_days(mut work, 0)
+    assert work.held == (record.hour.Held { from: BEGIN + 24, until: BEGIN + 48 })
+    // Days since an event begin at its own hour, and the shorter time counts.
+    counts_days(mut work, BEGIN + 3)
+    assert work.held == (record.hour.Held { from: BEGIN + 27, until: BEGIN + 48 })
+}
 /// A figure as it is, or why there is none.
 priv fn plain_words(own: value.Value<value.number.Fixed>) -> str { if own.figure() is .Some(known) { "$known" } else if own.reason() is .Some(why) { why.text().to_owned() } else { "" } }
 test "a share of the spending is rounded and says when the whole is known in part" {
