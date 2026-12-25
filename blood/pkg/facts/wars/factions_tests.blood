@@ -26,7 +26,7 @@ priv fn go_through<S: facts.sweep.Sweep>(mut sweep: S, scenes: [Club], through: 
     let past = facts.sweep.Past.starting(club_tables(scenes[0], fields))
     for scene in scenes {
         past.becomes(scene.hour, scenes[0].hour, club_tables(scene, fields))
-        sweep.hour(mut past)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
         past.forget(scene.hour)
     }
     sweep.end(through)

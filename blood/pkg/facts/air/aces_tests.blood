@@ -11,7 +11,7 @@ priv fn aces_through(hours: [(i32, facts.kit.TableAt)]) -> Aces {
     for (hour, table) in hours {
         let tables: Vec<facts.kit.TableAt> = [if own.table == table.table { table.clone() } else { own.clone() } for own in countries]
         past.becomes(hour, hours[0].0, tables)
-        sweep.hour(mut past)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
     }
     sweep.end(100)
     sweep.found()

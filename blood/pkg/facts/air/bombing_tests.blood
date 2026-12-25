@@ -14,7 +14,7 @@ priv fn bombing_through(hours: [(i32, facts.kit.TableAt, facts.kit.TableAt)]) ->
     let past = facts.sweep.Past.starting([hours[0].1.clone(), hours[0].2.clone(), countries[0].clone(), countries[1].clone()])
     for (hour, log, spelled) in hours {
         past.becomes(hour, hours[0].0, [log.clone(), spelled.clone(), countries[0].clone(), countries[1].clone()])
-        sweep.hour(mut past)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
     }
     sweep.end(100)
     sweep.found()

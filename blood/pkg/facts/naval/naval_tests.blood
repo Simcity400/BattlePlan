@@ -50,7 +50,7 @@ fn go_through<S: facts.sweep.Sweep>(mut sweep: S, hours: [(i32, Vec<facts.kit.Ta
     let past = facts.sweep.Past.starting(made_world(first, reads, hours[0].1).held_copy())
     for own in hours {
         past.becomes(own.0, first, made_world(own.0, reads, own.1).held_copy())
-        sweep.hour(mut past)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
     }
     sweep.end(through)
 }

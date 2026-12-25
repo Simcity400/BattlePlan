@@ -55,7 +55,7 @@ fn told(name: Option<value.Value<value.Text>>) -> str {
 /// Leads a sweep to an hour in which the tables stand as given.
 fn step<S: facts.sweep.Sweep>(mut sweep: S, mut past: facts.sweep.Past, hour: i32, first: i32, tables: [facts.kit.TableAt]) {
     past.becomes(hour, first, tables)
-    sweep.hour(mut past)
+    facts.sweep.Sweep.hour(mut sweep, mut past)
 }
 /// From hour `hour` of a run into the next, which begins an hour later.
 fn over(hour: i32, joined: bool) -> facts.kit.Handover { facts.kit.Handover { at: at(hour), from: hour + 1, whole: true, joined, seam: if joined { .Some(facts.kit.Seam { last: hour, first: hour + 1, handed: hour }) } else { .None } } }

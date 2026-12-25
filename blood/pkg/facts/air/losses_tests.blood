@@ -99,7 +99,7 @@ test "the sweep notes hours without the log and losses without countries" {
         // The loss comes in hour 11 and stands in the table from then on.
         let own = if hour == 10 { facts.kit.without(events(log), 0) } else { events(log) }
         past.becomes(hour, 10, [own, linked(links)])
-        sweep.hour(mut past)
+        facts.sweep.Sweep.hour(mut sweep, mut past)
     }
     sweep.end(20)
     let found = sweep.found()
