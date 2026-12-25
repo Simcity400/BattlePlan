@@ -36,12 +36,12 @@ what = "the same files with a visual mod over them that spoils five and changes 
 [[case]]
 name = "order"
 kind = "files"
-what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing, a damaged answer in the cache file and one that was cut off are made again"
+what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing and writes nothing, a damaged answer in the cache file and one that was cut off are made again"
 
 [[case]]
 name = "made"
 kind = "made"
-what = "facts, words and rules of 82 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 24 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
+what = "facts, words and rules of 91 techniques that made.py writes: arithmetic on zeros that nobody wrote down, remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 24 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
 
 [[case]]
 name = "vertices"
@@ -70,31 +70,36 @@ what = "`parity_x4 cost` and `x4 cost` (examples/x4/cost.rs), in turn on one mac
 
 [cost]
 how = """
-25 December 2026, one Boat machine (Wine 9) with other work on it, both programs in turn, six runs of seven rounds each. The input is made.py's
-techniques, no text of the game. Wine counts no cycles of a thread, so these are the cycles that went by, of the best round of each run:
-the middle of the six runs, and Rust's divided by ours with the smallest and the largest run. Thousands of cycles, ours and Rust's."""
+25 December 2026, on the 250 techniques of the plain game that DXC takes, both programs in turn on one computer with other work on it, four
+runs of seven rounds each, in cycles of the thread that works. The game's texts go to no other machine, so this isn't on Boat. Thousands of
+cycles, ours and Rust's: the middle of the runs' middle rounds, and Rust's divided by ours with the smallest and the largest run."""
 table = [
-    "a technique at a start with a filled cache file: 450, 1001, 2.3 times as fast (2.1 to 3.1)",
-    "the same technique asked again of its effect (Store.compiled): 32, 43 for a hit in Rust's Cache.get, 1.4 times (1.2 to 1.5)",
-    "slower than Rust, and part of the first row: the texts of both stages with their key alone: 116, 41, 0.35 times (0.31 to 0.38), as ours leaves out what main can't reach first",
-    "slower than Rust: Store.technique asked again without an effect, which works everything out anew: 284, 43, 0.15 times (0.14 to 0.17). No unit asks so; they ask Store.compiled",
-    "words for a plain pass: 115, 1095, 9.5 times (6.3 to 10.9); by rows: 185, 5139, 28 times (20 to 31); many sprites: 271, 6097, 23 times (20 to 25)",
-    "Compiled.settles, which a frame asks for each sprite: about 0.05 each, alike",
-    "streams of 6 vertices: 0.2, 0.7, 3.0 times; 600: 3.6, 13.9, 3.9 times; 60000: 1222, 2122, 1.7 times; without gaps: 865, 2105, 2.4 times; written in 60000 pieces: 2462, 5921, 2.4 times",
-    "vertices of a line of text, 6: 0.3, 0.5, 1.8 times; 600: 21.5, 42.4, 1.9 times; 60000: 2412, 4281, 1.8 times",
+    "a technique at a start with a filled cache file, its text put together and hashed: 457, 864, 1.9 times as fast (1.8 to 2.0)",
+    "the same as a map's load asks for it (Store.missing for a file, then Store.compiled): 435, 864, 2.0 times (1.9 to 2.1)",
+    "from there to the words for a plain pass, which is what a load waits for: 1272, 7371, 6.0 times (5.5 to 6.2)",
+    "a technique asked again of its effect (Store.compiled): 13, 212 for a hit in Rust's Cache.get, 17 times (13 to 18)",
+    "Store.technique asked again without an effect, which puts the text together anew: 209, 212, alike (0.96 to 1.09)",
+    "the texts of both stages with their key alone: 165, 214, 1.3 times (1.3 to 1.3)",
+    "words for a plain pass: 783, 6498, 8.6 times (7.3 to 8.8); by rows: 1324, 28400, 22 times; many sprites: 1254, 24288, 19 times (18 to 21)",
+    "slower than Rust by about 15 cycles a sprite: Compiled.settles, which a frame asks for each sprite: 0.09, 0.08",
+    "streams of 6 vertices: 0.5, 1.1, 2.2 times; 600: 7.5, 19.5, 2.6 times; 60000: 2015, 2942, 1.5 times (1.1 to 1.9); without gaps: 1588, 2795, 1.7 times; written in 60000 pieces: 4734, 11176, 2.3 times",
+    "vertices of a line of text, 6: 0.5, 0.7, 1.5 times; 600: 36, 66, 1.9 times; 60000: 4006, 6587, 1.6 times",
 ]
+memory = "`parity_x4 grow`: one store holds 93 MB after the second and after the tenth load of the game's 46 files (500 techniques each) whose effects are released"
 under_ten = """
-A start: of 450 about 115 are the stage's texts and their key, 130 reading and checking the answer, and the rest what is known of a stage,
-of which the clock's analysis is the largest part. The Rust app keeps all that in its file; ours keeps only what DXC wrote, as decided, so
-that a new version of the app compiles nothing. Opening the many small files was the largest part and is gone. Large meshes: most of it is
-memory that is touched for the first time. A frame asks nothing of this package but `joins`, `settles` and `Passes.ready`; 600 vertices of
-text cost about 6 microseconds."""
+A start is not a tenth of Rust's. Of 435 about 65 put the texts together (C3's Program.hlsl) and 108 hash them, 49 thousand letters a
+technique. The rest is reading, checking and understanding the 185 different stages, more than half of it the clock's walk. The Rust app keeps
+what it understood in its file. Ours keeps only what DXC wrote, as decided, so that a new version of the app compiles nothing. The file could
+also say which text belongs to a file's identity, technique and defines. That would save the first two, and a later change of the code that
+puts texts together could then hand out an old shader without a word, so it is not done. Words for a plain pass read the module five times.
+Large meshes: most of it is memory that is touched for the first time. A frame asks nothing of this package but `joins`, `settles` and `Passes.ready`."""
 reuse = """
-Rust's Cache.entries and Effect.compiled: Store.answers and Store.kept. Effect.variants: Store.variants. Effect.written: the same effect
-without edits, kept beside it. The shared pipelines of a card and the empty cube: Passes. Library.sources and Library.effects: Store.effect reads
-a file anew at each call; the map's basis (M1) keeps the effects it loaded. Not here: gpu.rs keeps the shader modules of a technique for passes that differ only in
-blending, depth or targets (`prepared`). Ours writes the words anew for each such pass, about 115 thousand cycles while a map loads, where
-Rust's second pass costs none and its first one 1095."""
+Rust's Cache.entries and Effect.compiled: the store's answers, Store.halves (each different stage understood once, which Rust does for each
+technique) and Store.kept. Effect.variants: Store.variants. Effect.written: the same effect without edits, kept beside it. The shared pipelines
+of a card and the empty cube: Passes. Library.sources and Library.effects: Store.effect reads a file anew at each call; the map's basis (M1) keeps
+the effects it loaded, and tells Store.release when they go. Not here: gpu.rs keeps the shader modules of a technique for passes that differ
+only in blending, depth or targets (`prepared`). Ours writes the words anew for each such pass, about 783 thousand cycles while a map loads,
+where Rust's second pass costs none and its first one 6498."""
 
 [[allowed]]
 part = "clock"
@@ -139,13 +144,22 @@ A pixel stage that says for itself how a value goes from corner to corner (Persp
 centroid) is drawn by ours and refused by wgpu, which wants both stages to say the same. Direct3D and Vulkan ask only the pixel stage."""
 
 [[allowed]]
+part = "load-offset"
+approved = false
+reason = """
+`Load( place, offset )` reads the texel beside the place, as Direct3D does. In the Rust app the graphics library drops the offset without a
+word when it reads the shader, so a mod's shader with one reads the wrong texel there (seen on both cards, notes/bugs-found.md). No shader of
+the game or of the three mods has one. walk.py sees the offset; made.py has no such shader until this entry is agreed."""
+
+[[allowed]]
 part = "unsteady"
 approved = true
-agreed = "the lead, 2026-12-25, 01:49: the radar shaders by name, and only at pixels in which the Rust app's own runs differ"
+agreed = "the lead, 2026-12-25, 01:49 and 08:01"
 reason = """
-Pictures of four radar shaders of one mod (radar.shader, radar5/2.shader, 3.shader, 4.shader) differ on the AMD chip from one run of the Rust
-app to the next. compare.py draws them twenty times more with the Rust app and lets a pixel of ours differ only where those runs differ
-among themselves. UNSTEADY names them; every other picture has to be equal.
-The agreement speaks of four shaders; three had differed until then (radar, 3, 4), and 2 was named as the fourth when it did.
-Not in the entry and open: radar5/1.shader, which moves in the same way (18 runs of the Rust app gave 4 pictures, 16 of ours the same 4), and
-the game's own progress.shader, of which one picture differed once. compare.py says FAIL when either happens."""
+On the AMD chip the Rust app itself draws some shaders differently from run to run: the radar shaders of one mod (radar.shader, radar5/1.shader
+to 4.shader) and the game's progress.shader, which it draws by the names progress.lua too. They sample a picture inside a branch, where slopes
+are undefined. For these, and on that chip only, a picture of ours has to be one of the pictures that the Rust app makes in eight runs, or
+differ from one of them in at most as many pixels as two of its own runs do, in this or another picture of the same shader. compare.py names
+them in UNSTEADY and counts them apart; every other picture has to be equal. The agreement speaks of five shaders and names six, as all five radar shaders of the mod have moved by now.
+progress.shader moves so seldom (once in 40 runs of the Rust app) that eight runs may all be alike while ours is the odd one. compare.py then
+says FAIL and asks for one more drawing before anybody looks for a fault."""

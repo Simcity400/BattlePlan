@@ -372,9 +372,10 @@ def pixels_apart(a, b): return {i for i in range(0, len(a), 16) if a[i:i + 16] !
 
 def without_unsteady(ours, theirs, rust, places, options):
     """A copy of our answer without a word about those pictures of the shaders in UNSTEADY on the AMD chip that hold to the rule `unsteady` of
-    X4.toml: ours is one of the pictures that the Rust app makes in RUNS runs, or is no further from one of them than two of them are apart."""
-    lines = ours.read_text(encoding="utf-8").splitlines()
-    unsteady = {name for name in (line.split(" ")[1] for line in lines if " DIFFERENT " in line) if name.split("_own_")[0].rsplit("_", 1)[0] in UNSTEADY}
+    X4.toml: ours is one of the pictures that the Rust app makes in RUNS runs, or is no further from one of them than two of its runs are apart
+    in this or another picture of the shader."""
+    lines, shader = ours.read_text(encoding="utf-8").splitlines(), lambda name: name.split("_own_")[0].rsplit("_", 1)[0]
+    unsteady = {name for name in (line.split(" ")[1] for line in lines if " DIFFERENT " in line) if shader(name) in UNSTEADY}
     if not unsteady or not re.search("Radeon|AMD", os.environ.get("WGPU_ADAPTER_NAME", "")):
         return ours
     folder = ours.with_name("again")
@@ -385,14 +386,18 @@ def without_unsteady(ours, theirs, rust, places, options):
     for run in runs:
         shutil.rmtree(f"{run}.px", ignore_errors=True)
         subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
+    # How far two runs of the Rust app are apart in any picture of each shader.
+    apart = collections.Counter()
+    for path in Path(f"{runs[0]}.px").glob("*.bin"):
+        drawn = [Path(f"{side}.px", path.name).read_bytes() for side in (theirs, *runs)]
+        apart[shader(path.name)] = max(apart[shader(path.name)], *(len(pixels_apart(a, b)) for k, a in enumerate(drawn) for b in drawn[:k]))
     for at, line in enumerate(lines):
         if " DIFFERENT " not in line or line.split(" ")[1] not in unsteady: continue
         _, name, form, number, *_ = line.split(" ")
         own, *drawn = [Path(f"{side}.px", f"{name}.{form}.{number}.bin").read_bytes() for side in (ours, theirs, *runs)]
-        apart = max(len(pixels_apart(a, b)) for k, a in enumerate(drawn) for b in drawn[:k])
         nearest = min(len(pixels_apart(own, one)) for one in drawn)
-        said = f"{name} {form} {number}: {nearest} pixels from the nearest of {len(set(drawn))} pictures in {RUNS} runs of the Rust app, which are up to {apart} apart"
-        if nearest > apart:
+        said = f"{name} {form} {number}: {nearest} pixels from the nearest of {len(set(drawn))} pictures in {RUNS} runs of the Rust app, whose pictures of the shader are up to {apart[shader(name)]} apart"
+        if nearest > apart[shader(name)]:
             print(f"  NOT held to the rule for unsteady pictures, draw it once more before you look for a fault: {said}")
             continue
         print(f"  unsteady, counted apart: {said}")

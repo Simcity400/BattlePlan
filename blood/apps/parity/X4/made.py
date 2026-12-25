@@ -106,7 +106,7 @@ PIXELS = {
     "Level": "return Plain_Texture.SampleLevel( Plain_Sampler, v.uv, 2 ) + Moved_Texture.SampleLevel( Moved_Sampler, v.uv, v.col.x ) + Once_Texture.SampleLevel( Once_Sampler, v.uv, 1 );",
     "Offset": "return Plain_Texture.Sample( Plain_Sampler, v.uv, int2( 1, -1 ) ) + Moved_Texture.SampleLevel( Moved_Sampler, v.uv, 1, int2( 2, 0 ) ) + Once_Texture.Sample( Once_Sampler, v.uv, int2( 1, 1 ) );",
     "Load": "uint w, h, l; Plain_Texture.GetDimensions( 0, w, h, l ); return Plain_Texture.Load( int3( v.uv * float2( w, h ), 0 ) ) / l;",
-    "LoadAt": "return Plain_Texture[uint2( v.uv * 8 )] + Plain_Texture.mips[1][uint2( v.uv.yx * 4 )] + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ), int2( 1, 0 ) );",
+    "LoadAt": "return Plain_Texture[uint2( v.uv * 8 )] + Plain_Texture.mips[1][uint2( v.uv.yx * 4 )] + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ) );",
     "Gather": "return Plain_Texture.Gather( Plain_Sampler, v.uv ) + Moved_Texture.GatherGreen( Moved_Sampler, v.uv ) + Once_Texture.GatherBlue( Once_Sampler, v.uv );",
     "Cube": "return Sky_Texture.Sample( Sky_Sampler, v.col.xyz ) + Sky_Texture.SampleLevel( Sky_Sampler, v.more.xyz, 1 );",
     "Lod": "return Plain_Texture.CalculateLevelOfDetail( Plain_Sampler, v.uv ).xxxx;",

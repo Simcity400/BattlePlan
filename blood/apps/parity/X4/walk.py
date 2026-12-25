@@ -249,8 +249,11 @@ def run(m, rnd):
             what = node("picture", x[0][1], x[0][2], op, kinds)
             return whole("sample", [[(0, what)], x[1], *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + shift + i) if math.isfinite(seed) else 0.0 for i in range(4)])
         if op == 95:
-            seed = sum(c[0] * (1.7 + 0.31 * i) for i, c in enumerate(x[1])); level = flat(e[a[5]]) if len(a) > 4 else [const(0)]
-            return whole("texel", [[(0, node("picture", x[0][1]))], x[1], level], [0.5 + 0.49 * math.sin(seed * (i + 1) + level[0][0] + i) for i in range(4)])
+            # Of the mask the bits for a level and for what moves the place, written down or worked out; their values follow in this order.
+            how = a[4:]; kinds = (how[0] & ~24 | (8 if how[0] & 24 else 0)) if how else 2
+            more = [flat(e[i]) for i in how[1:]] if how else [[const(0)]]; level = more[0] if kinds & 2 else [const(0)]
+            seed = sum(c[0] * (1.7 + 0.31 * i) for i, c in enumerate(x[1]))
+            return whole("texel", [[(0, node("picture", x[0][1], kinds))], x[1], *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + level[0][0] + i) for i in range(4)])
         if op in (103, 104):
             n = m.types[a[0]][2] if m.types[a[0]][0] == 23 else 1; level = flat(x[1]) if op == 103 else [const(0)]
             v = [(64 >> min(max(level[0][0], 0), 6) or 1, node("size", x[0][1], level[0][1], i)) for i in range(n)]; return v if n > 1 else v[0]
