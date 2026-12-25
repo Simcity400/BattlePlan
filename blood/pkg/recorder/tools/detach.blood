@@ -79,7 +79,7 @@ fn completed_detach(completed: std.json.Value) -> bool fails { publish.Failed } 
 }
 
 /// Asks the recording in this folder to end, and waits until its recorder has saved everything.
-fn detach(output: str) needs { recorder.session.Helping } fails { publish.Failed } {
+fn detach(output: str, mut told: Vec<(str, std.json.Value)>) needs { recorder.session.Helping } fails { publish.Failed } {
     let active = active_in(output)?
     let event = text_of(active, "detach_event", "active recorder has no detach event")?
     let session = text_of(active, "session_dir", "active recorder has no session directory")?
@@ -98,7 +98,9 @@ fn detach(output: str) needs { recorder.session.Helping } fails { publish.Failed
         let .Some(settled) = recorder.session.read_status(completed_path) else { fail failed("saved session has no readable completion record") }
         completed = settled
     }
-    say(if completed_detach(completed)? { "Detached and finalized: $session" } else { "Game exited and replay finalized: $session" })
+    let has_left = completed_detach(completed)?
+    told.push(("recording", game.json.object([("recordings", game.json.of_texts(recorder.session.texts_at(completed, "replays"))), ("session", game.json.of_text(session)), ("state", game.json.of_text("saved"))])))
+    say(if has_left { "Detached and finalized: $session" } else { "Game exited and replay finalized: $session" })
 }
 priv fn detach_and_wait(session: str, event: str, recorder_process: publish.games.Process) needs { recorder.session.Helping } fails { publish.Failed } {
     // When that was, by the computer's counter, for the report on how long the end took.

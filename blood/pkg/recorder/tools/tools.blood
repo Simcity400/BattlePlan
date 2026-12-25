@@ -35,6 +35,9 @@ struct Options {
 priv const CAPTURE_MODE_REMOVED: str = "--capture-mode was removed: every recording is a full recording now."
 priv const COMPRESSION_REMOVED: str = "--compression was removed: recordings always use the recorder's one compression setting now."
 
+/// What is said of a flag that was there once. Nothing for any other word.
+pub fn removed(flag: str) -> Option<str> { match flag { "--capture-mode" => .Some(CAPTURE_MODE_REMOVED.clone()), "--compression" => .Some(COMPRESSION_REMOVED.clone()), _ => .None } }
+
 /// `usage` is what a wrong argument is answered with.
 fn Options.parse(command: str, args: [str], usage: str) -> Options fails { publish.Failed } {
     // The game that `record` starts on Linux is the only one that it can record.
@@ -132,8 +135,15 @@ fn usage(oracle_usage: str) -> str {
 /// `oracle` belongs to the package of that name, which stands above this one: whoever starts the program looks for it first and gives its
 /// lines of help here as `oracle_usage`. `version` as in `recorder.session.Recording`.
 ///
-///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..])? } else { recorder.tools.command(args, oracle.USAGE, version, folders)? }
-pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..])? } else { let told = recorder.tools.command(args, oracle.USAGE, version, folders)? }
+///
+/// Answers what stands in the reply beside the exit code, on Linux alone: the recordings that `record`, `finalize` and `detach` saved, and what of the native game was recorded.
+pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.process.Folders) -> Vec<(str, std.json.Value)> needs { recorder.session.Helping } fails { publish.Failed } {
+    let told: Vec<(str, std.json.Value)> = []
+    carry_out(args, oracle_usage, version, folders, mut told)?
+    if std.os.target() is .Linux { told } else { [] }
+}
+priv fn carry_out(args: [str], oracle_usage: str, version: str, folders: sys.process.Folders, mut told: Vec<(str, std.json.Value)>) needs { recorder.session.Helping } fails { publish.Failed } {
     // A recording alone asks for its metrics.
     if args.len() > 0 && std.text.ascii_lower_str(game.text.path_name(args[0])).ends_with(".battleplan") { return metrics(args)? }
     let (name, rest): (str, Vec<str>) = ("record", args.to_vec())
@@ -162,12 +172,13 @@ pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.proces
     }
     let options = Options.parse(name, rest, help)?
     match name {
-        "record" => record_games(options, options.folder(folders, .None)?, version, folders)?
-        "detach" => detach(options.folder(folders, .None)?)?
+        "record" => record_games(options, options.folder(folders, .None)?, version, folders, mut told)?
+        "detach" => detach(options.folder(folders, .None)?, mut told)?
         "refresh" => refresh(options.folder(folders, .None)?)?
         "finalize" => {
             let .Some(own) = session else { fail failed(help) }
-            finalize(own, options.folder(folders, .Some(own.clone()))?, folders)?
+            let saved = finalize(own, options.folder(folders, .Some(own.clone()))?, folders)?
+            told.push(("recordings", game.json.of_texts(saved)))
         }
         _ => fail failed(help)
     }

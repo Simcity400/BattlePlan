@@ -1,7 +1,8 @@
 /// `dev finalize`: brings what a session holds into recordings and saves them, whoever recorded it.
 namespace recorder.tools
 
-fn finalize(session: str, output: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+/// Answers the recordings.
+fn finalize(session: str, output: str, folders: sys.process.Folders) -> Vec<str> needs { recorder.session.Helping } fails { publish.Failed } {
     if recorder.session.is_session_discarded(session) { fail failed("$session was discarded; there is nothing to finalize") }
     let configured = recorder.session.configured(session)?
     let own = configured.recordings()?
@@ -63,7 +64,7 @@ priv fn is_event_set(name: str) -> bool needs { recorder.session.Looking } {
 }
 
 /// `process` is the game, when it still runs.
-priv fn finalize_beside(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+priv fn finalize_beside(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, folders: sys.process.Folders) -> Vec<str> needs { recorder.session.Helping } fails { publish.Failed } {
     let library = recorder.session.collector_path(session)
     let has_exited = if process is .Some(open) { recorder.session.CollectorPresence.observe(open, library).process_exited } else { true }
     let lock = recorder.session.finalization_lock(output)?
@@ -71,7 +72,7 @@ priv fn finalize_beside(session: str, output: str, configured: recorder.session.
     lock.release()
     done?
 }
-priv fn finalize_locked(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, has_exited: bool, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+priv fn finalize_locked(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, has_exited: bool, folders: sys.process.Folders) -> Vec<str> needs { recorder.session.Helping } fails { publish.Failed } {
     let terminal = recorder.session.terminal_outcome(session, configured.start.id, configured.start.process_start_time, false, has_exited, true)
     let settings = recorder.session.settings_path(folders)?
     if terminal.recovery_allowed && publish.session.session_admissions(session)?.is_some() { check_decided(session, output, recorder.session.deciding_settings(settings)?)? }
@@ -109,6 +110,7 @@ priv fn finalize_locked(session: str, output: str, configured: recorder.session.
     if has_exited { recorder.session.add_findings(finalized.recordings, record.write.Stop.new()) }
     complete(places, finalized, terminal, process)?
     if !terminal.issues.is_empty() { fail failed("recording completion is partial: ${std.text.join(terminal.issues, "; ")}; spool retained at $session") }
+    finalized.recordings.clone()
 }
 /// Refuses while nobody has decided whether some of the hours are kept, because deciding is the recorder's.
 priv fn check_decided(session: str, output: str, settings: record.settings.RecorderSettings) needs { recorder.session.Helping } fails { publish.Failed } {

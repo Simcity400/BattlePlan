@@ -9,6 +9,9 @@ test "it ends when it is not needed and nobody has asked for a minute" {
 }
 
 test "a second recorder tells the first its errand" {
-    assert sys.json.text(request_of(.Stand)) == "{\"args\":{},\"command\":\"record status\"}"
-    for resumes in [true, false] { assert sys.json.text(request_of(.Launch { resumes })) == "{\"args\":{\"resumes\":$resumes},\"command\":\"record launch\"}" }
+    assert sys.json.text(request_of(.Stand, "/p", .None)) == "{\"args\":{},\"command\":\"record status\",\"profile\":\"/p\"}"
+    for resumes in [true, false] { assert sys.json.text(request_of(.Launch { resumes }, "/p", .None)) == "{\"args\":{\"resumes\":$resumes},\"command\":\"record launch\",\"profile\":\"/p\"}" }
+    // With the game that is chosen for the second one: the first may know another.
+    let told = request_of(.Launch { resumes: false }, "/p", .Some(recorder.native.Chosen { game: "/games/b", user: "/u" }))
+    assert game.json.text_at(game.json.copy_at(told, "args"), "game") == .Some("/games/b") && game.json.text_at(game.json.copy_at(told, "args"), "user") == .Some("/u")
 }

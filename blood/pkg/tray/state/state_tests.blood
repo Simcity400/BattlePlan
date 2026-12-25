@@ -240,9 +240,10 @@ test "a launch that failed stands until one goes well, and covers nothing else" 
 }
 test "how much is recorded goes with the recording" {
     let course = recording()
-    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 })
+    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 }, .Some(24))
     let revision = course.snapshot().revision
-    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 })
+    course.covers(recorder.session.Coverage { text: "All.", missed_hours: 2 }, .None)
+    assert course.snapshot().recorded_hour == .Some(24)
     assert course.snapshot().coverage == .Some("All.") && course.snapshot().missed_hours == .Some(2) && course.snapshot().revision == revision
     course.ended(ended(captured([], true)), .None)
     assert course.snapshot().missed_hours == .Some(2)

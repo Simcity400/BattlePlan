@@ -52,8 +52,14 @@ struct Held {
     flags_wanted: std.sync.Semaphore
     treats_wanted: std.sync.Semaphore
     leaving: std.sync.Semaphore
-    /// The game is being launched, so nobody looks for games meanwhile.
+    /// The game is being launched, so nobody looks for games meanwhile. The games that are to be launched, one at most, and what wakes the task that does it.
     is_launching: std.sync.Atomic<bool>
+    launches: Mutex<Vec<tray.state.Wanted>>
+    launches_wanted: std.sync.Semaphore
+    /// For the panels in other programs: what is another, how many there are, and which run of the program this is.
+    board: Mutex<Board>
+    panels: std.sync.Atomic<u64>
+    generation: str
     /// The finished recordings were packed since the last game.
     has_packed: std.sync.Atomic<bool>
     /// Windows waits for the end.
@@ -61,20 +67,21 @@ struct Held {
     is_over: std.sync.Atomic<bool>
     has_closed: std.sync.Atomic<bool>
 }
-fn Held.new(places: Places) -> Held {
+fn Held.new(places: Places) -> Held needs { std.sys.Clock, std.sys.Process } {
     let course = tray.state.Course.new()
     let icon = tray.icon.Shown.of(course.snapshot(), places.name, false, false)
     Held {
         places: places.clone(), known: Mutex.new<Known>(Known { course, icon }), control: recorder.session.Control.new(), exit: record.settings.Exit.new(), library: Mutex.new<Library>(Library.new())
         names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Vec<str>>([]), stops_treating: std.sync.Atomic.new(false), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
-        names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), has_packed: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
+        names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), launches: Mutex.new<Vec<tray.state.Wanted>>([]), launches_wanted: std.sync.Semaphore.new(0), board: Mutex.new<Board>(Board {}), panels: std.sync.Atomic.new(0u64)
+        generation: "${std.sys.Clock.wall().ns}-${std.sys.Process.pid()}", has_packed: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
         is_over: std.sync.Atomic.new(false), has_closed: std.sync.Atomic.new(false)
     }
 }
 
 /// After the last task has ended.
 fn Held.close(move held: Held) needs { recorder.session.Looking } {
-    let Held { known, control, exit, library, names, flags, treats, .. } = move held
+    let Held { known, control, exit, library, names, flags, treats, launches, board, .. } = move held
     control.close()
     exit.close()
     let _ = Mutex.into_inner(move known)
@@ -82,6 +89,8 @@ fn Held.close(move held: Held) needs { recorder.session.Looking } {
     let _ = Mutex.into_inner(move names)
     let _ = Mutex.into_inner(move flags)
     let _ = Mutex.into_inner(move treats)
+    let _ = Mutex.into_inner(move launches)
+    let _ = Mutex.into_inner(move board)
 }
 
 priv const SAVING_FOR_UPDATE: str = "BattlePlan Recorder is saving a recording. Restart to update once it has saved."
@@ -90,6 +99,9 @@ priv const CONNECTED_FOR_UPDATE: str = "BattlePlan Recorder is connected to the 
 priv const CLOSING_FOR_UPDATE: str = "BattlePlan Recorder is closing for an update."
 priv const QUITTING: str = "BattlePlan Recorder is quitting, so it starts nothing more."
 priv const RECORDING: str = "Recording a campaign, which is saved before BattlePlan Recorder quits"
+
+/// The program ends, and another one that is started now does what was asked.
+fn quitting() -> tray.state.Fault { tray.state.Fault.said(QUITTING).with_code(tray.answers.LEAVING) }
 
 /// What people are told while the program saves before it ends.
 priv fn held_text(what: record.settings.What) -> str {
@@ -118,7 +130,7 @@ fn Held.settle(held: Held, mut known: Known) needs { std.sys.Clock } {
         known.icon = icon.clone()
         known.news.push(.Icon(icon))
     }
-    if !known.course.is_capturing {
+    if !known.course.is_active() {
         let tickets = std.mem.replace(mut known.waiting, [])
         for ticket in tickets { known.ended.push((ticket, now.clone())) }
     }
@@ -138,7 +150,7 @@ fn Held.snapshot(held: Held) -> tray.state.Snapshot { held.known.with { mut know
 
 /// Leave to change something, or why not. `Held.gives_back` ends it.
 fn Held.admit(held: Held, what: record.settings.What) -> record.settings.Receipt needs { std.sys.Clock } fails { tray.state.Fault } {
-    let receipt = held.exit.admit(what) catch { refused => fail tray.state.Fault.said(match refused.kind { .Closed => QUITTING, .Busy => CLOSING_FOR_UPDATE, _ => refused.why.clone() }) }
+    let receipt = held.exit.admit(what) catch { refused => fail if refused.kind is .Closed { quitting() } else { tray.state.Fault.said(if refused.kind is .Busy { CLOSING_FOR_UPDATE } else { refused.why }) } }
     held.known.with { mut known => held.settle(mut known) }
     receipt
 }
@@ -196,7 +208,7 @@ priv fn Held.write_preference(held: Held, path: str, bytes: [u8]) -> Option<str>
 
 /// How long somebody who waits for the recorder sleeps between two looks.
 priv const LOOK_AGAIN: i64 = 20
-priv fn Held.begin(held: Held) needs { std.sys.Clock } { if held.known.with({ mut known => let answer = known.course.request(); held.settle(mut known); answer }) { held.wake.release(1) } }
+fn Held.begin(held: Held) needs { std.sys.Clock } { if held.known.with({ mut known => let answer = known.course.request(); held.settle(mut known); answer }) { held.wake.release(1) } }
 priv fn Held.begin_within(held: Held, limit: u64) -> Option<tray.state.Snapshot> needs { std.sys.Clock, std.tasks.Tasks } {
     held.begin()
     let until = std.sys.Clock.now().saturating_add(limit)
@@ -210,15 +222,20 @@ priv fn Held.stop_within(held: Held, discard: bool, session_key: u64, limit: u64
     let ticket: u64 = 0
     let done = held.known.with { mut known =>
         let done = try known.course.stop(held.control, discard, session_key)
-        if done == .Ok(true) {
-            known.tickets += 1
-            ticket = known.tickets
-            known.waiting.push(ticket)
-        }
+        if done == .Ok(true) { ticket = known.take_ticket() }
         held.settle(mut known)
         done
     }
     if !done? { fail tray.state.Fault.said(tray.state.SESSION_STOPPING) }
+    held.wait_for_end(ticket, limit)
+}
+/// Whoever has a ticket is told how the recording ended.
+fn Known.take_ticket(mut known: Known) -> u64 {
+    known.tickets += 1
+    known.waiting.push(known.tickets)
+    known.tickets
+}
+fn Held.wait_for_end(held: Held, ticket: u64, limit: u64) -> Option<tray.state.Snapshot> needs { std.sys.Clock, std.tasks.Tasks } {
     let until = std.sys.Clock.now().saturating_add(limit)
     loop {
         let is_late = std.sys.Clock.now() >= until || held.is_over.load(.Acquire)
@@ -257,9 +274,22 @@ shareable service Hub {
     fn waiting() -> Vec<tray.state.Waited>
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault }
     fn open(what: tray.state.Opens) fails { tray.state.Fault }
-    fn launch(resumes: bool) fails { tray.state.Fault }
-    /// The game that the program was started for could not be launched: that stands until somebody has seen it.
-    fn not_launched(fault: tray.state.Fault)
+    // What only the recorder of the native Linux game does (unseen.blood).
+    fn place() -> tray.answers.Place
+    /// Launches the game and comes back when its collector stands. `launch_soon` doesn't wait: what comes of it stands in the snapshot.
+    fn launch(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    fn launch_soon(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    /// Records, and launches the game first when it doesn't run. `begun` says what came of it.
+    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault }
+    fn begun() -> tray.answers.Begun
+    fn stop_any(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault }
+    fn carry_out_launches()
+    /// Panels in other programs: the news since one looked last, and that one came or went.
+    fn post_news()
+    fn look(told: tray.answers.Seen) -> tray.answers.Look
+    fn panel_came() -> u64
+    fn panel_went(panel: u64)
+    fn is_leaving() -> bool
     /// Whether the program has to stay though nobody asks: its game plays, or something is still being saved or packed.
     fn is_needed() -> bool
 
@@ -344,8 +374,18 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.waiting() } }
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.open(what)? } }
-    fn launch(resumes: bool) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(resumes)? } }
-    fn not_launched(fault: tray.state.Fault) { held.known.with { mut known => known.course.launched(.Some(fault.clone())); held.settle(mut known) } }
+    fn place() -> tray.answers.Place { tray.answers.Place { profile: held.places.folders.config() ?? "", generation: held.generation.clone() } }
+    fn launch(wanted: tray.state.Wanted) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.launch(wanted)? } }
+    fn launch_soon(wanted: tray.state.Wanted) fails { tray.state.Fault } { held.launch_soon(wanted)? }
+    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault } { held.start(wanted)? }
+    fn begun() -> tray.answers.Begun { held.begun() }
+    fn stop_any(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { held.stop_any(discard, limit)? }
+    fn carry_out_launches() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.carry_out_launches() } }
+    fn post_news() { held.post_news() }
+    fn look(told: tray.answers.Seen) -> tray.answers.Look { held.look_for(told) }
+    fn panel_came() -> u64 { held.panel_came() }
+    fn panel_went(panel: u64) { held.panel_went(panel) }
+    fn is_leaving() -> bool { held.exit.is_sealed() }
     fn is_needed() -> bool { held.is_needed() }
 
     fn save() {
@@ -402,6 +442,7 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
         held.names_wanted.release(1)
         held.flags_wanted.release(1)
         held.treats_wanted.release(1)
+        held.launches_wanted.release(1)
     }
     fn is_over() -> bool { held.is_over.load(.Acquire) }
     fn closed() { held.has_closed.store(true, .Release) }
@@ -420,12 +461,12 @@ priv fn Held.is_done_within(held: Held, limit: u64) -> bool needs { std.sys.Cloc
 /// The recorder as panel and pipe know it.
 layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn snapshot() -> tray.state.Snapshot { Hub.snapshot() }
-    fn begin() { Hub.begin() }
+    fn begin() fails { tray.state.Fault } { Hub.begin() }
     fn begin_within(limit: u64) -> Option<tray.state.Snapshot> { Hub.begin_within(limit) }
-    fn stop_trying() { Hub.stop_trying() }
+    fn stop_trying() fails { tray.state.Fault } { Hub.stop_trying() }
     fn stop(discard: bool, session_key: u64) fails { tray.state.Fault } { Hub.stop(discard, session_key)? }
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { Hub.stop_within(discard, session_key, limit)? }
-    fn cancel(prompt: u64) { Hub.cancel(prompt) }
+    fn cancel(prompt: u64) fails { tray.state.Fault } { Hub.cancel(prompt) }
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { Hub.settings()? }
     fn remains() -> tray.state.Remains { Hub.remains() }
     fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { Hub.apply(patch)? }
@@ -434,7 +475,7 @@ layer OfProgram: tray.state.Recorder needs { Hub, update.Updates } {
     fn waiting() -> Vec<tray.state.Waited> { Hub.waiting() }
     fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { Hub.finish_waiting(session, campaign, discard)? }
     fn open(what: tray.state.Opens) fails { tray.state.Fault } { Hub.open(what)? }
-    fn launch(resumes: bool) fails { tray.state.Fault } { Hub.launch(resumes)? }
+    fn launch(resumes: bool) fails { tray.state.Fault } { Hub.launch(tray.state.Wanted { resumes })? }
     fn renew(action: update.Action) -> Option<update.State> fails { tray.state.Fault } {
         let done: Result<Option<update.State>, update.Refused> = match action {
             .Check => if (try update.Updates.check()) is .Err(refused) { .Err(refused) } else { .Ok(.Some(update.Updates.state())) }

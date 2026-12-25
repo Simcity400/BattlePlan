@@ -99,8 +99,9 @@ fn card(snapshot: tray.state.Snapshot, held: Option<u64>, answering: Option<Answ
 struct GameLine { dot: Dot, title: str, hint: Option<str> }
 fn game_line(snapshot: tray.state.Snapshot, can: Can) -> GameLine {
     let title = snapshot.phase.title()
+    if snapshot.is_launching { return GameLine { dot: .Spin, title: "Starting Hearts of Iron IV", hint: .Some("Load a campaign once it has started.") } }
     match snapshot.phase {
-        .NoGame => GameLine { dot: .Grey, title, hint: .Some(if snapshot.is_automatic { "Recording starts when a campaign loads." } else if can.launches { "Launch the game here, then press Record." } else { "Start the game, then press Record." }) }
+        .NoGame => GameLine { dot: .Grey, title, hint: .Some(if snapshot.is_automatic && can.launches { "Keep Steam open. Recording starts when a campaign loads." } else if snapshot.is_automatic { "Recording starts when a campaign loads." } else if can.launches { "Launch the game here, then press Record." } else { "Start the game, then press Record." }) }
         .NotRecording => if snapshot.is_trying { GameLine { dot: .Spin, title: tray.state.NOT_YET, hint: .None } } else { GameLine { dot: .Grey, title: "Game Running", hint: .Some("Not recording. No campaign is loaded.") } }
         .WaitingForCampaign => GameLine { dot: .Green, title, hint: .Some("Waiting for a campaign to load.") }
         .Connecting | .Saving => GameLine { dot: .Spin, title, hint: .None }
@@ -108,6 +109,16 @@ fn game_line(snapshot: tray.state.Snapshot, can: Can) -> GameLine {
         .Saved => GameLine { dot: .Green, title, hint: .None }
         .Discarded | .Unsaved => GameLine { dot: .Grey, title, hint: .None }
     }
+}
+
+/// What stands at the end of the panel in a window: that the recorder goes on without it, the hours it missed, and what of the native game it records. Nothing at the icon.
+fn window_notes(snapshot: tray.state.Snapshot, can: Can) -> Vec<str> {
+    if !can.launches { return [] }
+    let notes: Vec<str> = []
+    if snapshot.is_launching || snapshot.phase is .Connecting | .WaitingForCampaign | .Recording | .Saving { notes.push("Closing this window keeps the recorder running. Open it again to stop and save.") }
+    if snapshot.missed_hours is .Some(hours) { if hours > 0 && problem_of(snapshot) != .Some(.HoursNotRecorded) { notes.push("${tray.state.hours_text(hours)} of the game were missed.") } }
+    if snapshot.coverage is .Some(coverage) { notes.push(coverage.clone()) }
+    notes
 }
 
 /// `1 min`, `2 h`, `2 h 5 min`. Never less than a minute.

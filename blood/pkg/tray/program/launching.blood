@@ -1,0 +1,155 @@
+/// What the recorder of the native Linux game does besides: it launches the game, says what came of a wish to record, ends a recording that hasn't begun, and keeps the news for panels in other
+/// programs.
+namespace tray.program
+
+/// Takes the turn to launch the game. `launch_now` has to follow, on whichever task.
+priv fn Held.takes_launch(held: Held) needs { std.sys.Clock } fails { tray.state.Fault } {
+    if !held.places.is_unseen { fail tray.state.Fault { cause: .Unknown, details: .Some("The game isn\u{2019}t started from here.") } }
+    if held.exit.is_sealed() { fail quitting() }
+    if held.is_launching.swap(true, .AcqRel) { fail tray.state.Fault.said("Hearts of Iron IV is already starting.") }
+    held.known.with { mut known => known.course.launches(); held.settle(mut known) }
+}
+/// Launches the game that the user plays, and wakes the task that records. Tenths of a second and more: `recorder.session.Control.launch`. While it lasts nobody looks for games, or the task that
+/// records would wait at `Control`'s lock with a place of the pool.
+priv fn Held.launch_now(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
+    let done = try held.launch_chosen(wanted)
+    let fault: Option<tray.state.Fault> = if done is .Err(own) { .Some(own.clone()) } else { .None }
+    held.known.with { mut known => known.course.launched(fault); held.settle(mut known) }
+    held.is_launching.store(false, .Release)
+    held.wake.release(1)
+    done?
+}
+priv fn Held.launch_chosen(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
+    let folders = held.places.shared(held.exit).0
+    let chosen: Option<recorder.native.Chosen> = .None
+    if wanted.game is .Some(game_) && wanted.user is .Some(user) { chosen = .Some(recorder.native.Chosen { game: game_.clone(), user: user.clone() }) } else {
+        let player = if wanted.user.is_some() { wanted.user.clone() } else { folders.user.clone() }
+        chosen = recorder.native.Chosen.told(player, held.places.folders) catch { refused => fail tray.state.Fault.said(refused.why).with_code(refused.code) }
+        if wanted.game is .Some(game_) && chosen is .Some(own) { chosen = .Some(recorder.native.Chosen { game: game_.clone(), user: own.user.clone() }) }
+    }
+    let .Some(own) = chosen else { fail tray.state.Fault.said("No native Hearts of Iron IV was found.").with_code("recorder.unconfigured") }
+    let _ = held.control.launch(own.game, own.user, wanted.resumes) catch { why => fail tray.state.Fault.said(why.text()).with_code(why.code()) }
+}
+fn Held.launch(held: Held, wanted: tray.state.Wanted) needs { Outside } fails { tray.state.Fault } {
+    held.takes_launch()?
+    held.launch_now(wanted)?
+}
+fn Held.launch_soon(held: Held, wanted: tray.state.Wanted) needs { std.sys.Clock } fails { tray.state.Fault } {
+    held.takes_launch()?
+    held.launches.with { mut launches => launches.push(wanted.clone()) }
+    held.launches_wanted.release(1)
+}
+/// The task that launches for those who don't wait for it.
+fn Held.carry_out_launches(held: Held) needs { Outside } {
+    loop {
+        held.launches_wanted.acquire(1)
+        if held.is_over.load(.Acquire) { return }
+        let wanted = held.launches.with { mut launches => std.mem.replace(mut launches, []) }
+        for own in wanted { let _ = try held.launch_now(own) }
+    }
+}
+fn Held.is_needed(held: Held) -> bool needs { publish.games.Native, std.sys.Clock } {
+    if held.is_launching.load(.Acquire) || !held.has_packed.load(.Acquire) || held.exit.held().is_some() { return true }
+    held.known.with({ mut known => known.course.is_busy() }) || held.control.has_game()
+}
+
+/// Records the campaign that is loaded or the next one, in the game that runs or in one that is launched for it.
+fn Held.start(held: Held, wanted: tray.state.Wanted) needs { std.sys.Clock, publish.games.Native } fails { tray.state.Fault } {
+    if held.exit.is_sealed() { fail quitting() }
+    if !held.is_launching.load(.Acquire) && !held.control.has_game() {
+        // Somebody else may have begun to launch it in this moment: that one is waited for as well.
+        if (try held.launch_soon(wanted)) is .Err(fault) { if fault.code.is_some() { fail fault.clone() } }
+    }
+    held.begin()
+}
+/// What came of it. Only an hour that lies in the session counts as a recording: the game shows its campaign some seconds before.
+fn Held.begun(held: Held) -> tray.answers.Begun {
+    held.known.with { mut known =>
+        let shown = known.course.snapshot()
+        match known.course.has_begun() {
+            .Some(true) => if shown.recorded_hour.is_some() { tray.answers.Begun.Recording(shown.to_owned()) } else { .Not }
+            .Some(false) => if known.course.is_active() { .Not } else { .Failed(shown.to_owned()) }
+            .None => if known.course.is_waited_for() { .Not } else { .Over }
+        }
+    }
+}
+/// Ends whatever is on its way or runs, and waits for how it ended.
+fn Held.stop_any(held: Held, discard: bool, limit: u64) -> Option<tray.state.Snapshot> needs { std.sys.Clock, std.tasks.Tasks } fails { tray.state.Fault } {
+    let ticket: u64 = 0
+    let done = held.known.with { mut known =>
+        let done = try known.course.stop_any(held.control, discard)
+        if done.is_ok() { ticket = known.take_ticket() }
+        held.settle(mut known)
+        done
+    }
+    done?
+    held.wait_for_end(ticket, limit)
+}
+
+/// What panels in other programs are told, by counts: how often the settings and the list became others, and each flag once, for as long as the program runs.
+struct Board { settings: u64 = 0, recordings: u64 = 0, flags: Vec<tray.state.Flag> = [], open: u64 = 0 }
+/// The task that puts up what the panel's task hears on Windows. The snapshot isn't among it: whoever looks takes the one of that moment.
+fn Held.post_news(held: Held) {
+    loop {
+        held.rung.acquire(1)
+        while held.rung.try_acquire(1) {}
+        if held.is_over.load(.Acquire) { return }
+        let came = held.known.with { mut known => std.mem.replace(mut known.news, []) }
+        held.board.with { mut board => for news in move came { board.put(move news) } }
+    }
+}
+fn Board.put(mut board: Board, move news: News) {
+    match move news {
+        .Settings => board.settings += 1
+        .Recordings => board.recordings += 1
+        .Flag(flag) => { if !board.flags.any({ known => known.id == flag.id }) { board.flags.push(flag) } }
+        _ => ()
+    }
+}
+fn Held.look_for(held: Held, told: tray.answers.Seen) -> tray.answers.Look {
+    let look = held.board.with { mut board => board.since(told) }
+    let now = held.snapshot()
+    if told.revision != .Some(now.revision) {
+        look.told.revision = .Some(now.revision)
+        look.snapshot = .Some(now)
+    }
+    look
+}
+fn Board.since(board: Board, told: tray.answers.Seen) -> tray.answers.Look {
+    let count = board.flags.len()
+    tray.answers.Look {
+        told: tray.answers.Seen { settings: board.settings, recordings: board.recordings, flags: count, ..told }, has_settings: board.settings != told.settings, has_recordings: board.recordings != told.recordings
+        flags: [board.flags[at].copied() for at in std.num.min(told.flags, count)..count]
+    }
+}
+/// Some panels may be open at once. They share what is worked out for one: names and flags.
+fn Held.panel_came(held: Held) -> u64 needs { std.sys.Clock } {
+    let is_first = held.board.with { mut board => board.open += 1; board.open == 1 }
+    if is_first {
+        held.names.with { mut names => names.open() }
+        held.known.with { mut known => known.course.panel_opened(); held.settle(mut known) }
+    }
+    held.panels.fetch_add(1, .AcqRel) + 1
+}
+fn Held.panel_went(held: Held, panel: u64) needs { std.sys.Clock } {
+    let is_last = held.board.with { mut board => board.open -= 1; board.open == 0 }
+    if !is_last { return }
+    held.names.with { mut names => names.close() }
+    held.names_wanted.release(1)
+    let _ = held.known.with { mut known => let answer = known.course.panel_closed(panel, true, held.control); held.settle(mut known); answer }
+    held.wake.release(1)
+}
+
+/// The hub as `tray.answers` knows it.
+layer OfStanding: tray.answers.Standing needs { Hub } {
+    fn place() -> Option<tray.answers.Place> { .Some(Hub.place()) }
+    fn launch(wanted: tray.state.Wanted, waits: bool) fails { tray.state.Fault } { if waits { Hub.launch(wanted)? } else { Hub.launch_soon(wanted)? } }
+    fn start(wanted: tray.state.Wanted) fails { tray.state.Fault } { Hub.start(wanted)? }
+    fn begun() -> tray.answers.Begun { Hub.begun() }
+    fn stop(discard: bool, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { Hub.stop_any(discard, limit)? }
+    fn look(told: tray.answers.Seen) -> tray.answers.Look { Hub.look(told) }
+    fn panel_came() -> u64 { Hub.panel_came() }
+    fn panel_went(panel: u64) { Hub.panel_went(panel) }
+    fn is_leaving() -> bool { Hub.is_leaving() }
+    fn is_over() -> bool { Hub.is_over() }
+}

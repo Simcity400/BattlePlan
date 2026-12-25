@@ -121,7 +121,14 @@ pub fn endpoint(kind: str, parts: [Vec<u8>]) -> str needs { System, std.sys.Env,
 }
 
 /// Serves a name. One task accepts, as many as like talk.
-pub linear struct Listener { priv name: str, priv pipe: Option<sys.pipes.End>, priv socket: Option<std.os.Fd>, priv stopper: Stopper }
+pub linear struct Listener {
+    priv name: str
+    priv pipe: Option<sys.pipes.End>
+    priv socket: Option<std.os.Fd>
+    priv stopper: Stopper
+    /// Linux: the file that the name led to when it was bound.
+    priv made: Option<(u64, u64)>
+}
 
 /// What ends `accept` and every stream that came of it. A task for each of them can only be joined after that.
 pub fn Listener.stopper(listener: Listener) -> Stopper { listener.stopper.share() }
@@ -132,7 +139,7 @@ pub fn Listener.bind(name: str) -> Listener needs { System, std.sys.Fs } fails {
     match move served {
         .Ok(Stream { pipe, socket, stopper: own }) => {
             if move own is .Some(own) { own.close() }
-            Listener { name: name.clone(), pipe, socket, stopper }
+            Listener { made: socket_file(name), name: name.clone(), pipe, socket, stopper }
         }
         .Err(broken) => { stopper.close(); fail broken }
     }
@@ -151,7 +158,8 @@ pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System,
     }
 }
 pub fn Listener.close(move listener: Listener) needs { System } {
-    let Listener { pipe, socket, stopper, .. } = move listener
+    let Listener { name, pipe, socket, stopper, made } = move listener
+    take_name_away(name, made)
     Stream { pipe: move pipe, socket: move socket, stopper: .Some(stopper) }.close()
 }
 

@@ -31,7 +31,10 @@ layer OfRecorder(held: view Held, around: view Capturing, during: view Mutex<Dur
     fn connecting() { held.tells(.Connecting) }
     fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
     fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) { held.sets_aside(waiting, done) }
-    fn saving() { held.tells(.Saving) }
+    fn saving() {
+        held.covers_the_end(during)
+        held.tells(.Saving)
+    }
 }
 priv enum Step { Connecting, Saving }
 priv fn Held.tells(held: Held, step: Step) needs { std.sys.Clock } {
@@ -84,12 +87,19 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
     let keys = tray.state.flag_keys_of(now)
     if campaign is .Some(own) { if keys is .Some(names) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign: own.clone(), keys: names.clone() }) } }
     let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
-    let coverage: Option<recorder.session.Coverage> = if held.places.is_unseen { .Some(recorder.session.Coverage.of(now.status)) } else { .None }
+    // A status that can't be read for once takes nothing back.
+    let coverage: Option<recorder.session.Coverage> = if held.places.is_unseen && (now.status.is_some() || is_first) { .Some(recorder.session.Coverage.of(now.status)) } else { .None }
     held.known.with { mut known =>
         known.course.recording(now, file, at)
-        if coverage is .Some(own) { known.course.covers(own) }
+        if coverage is .Some(own) { known.course.covers(own, tray.state.recorded_hour_of(now)) }
         held.settle(mut known)
     }
+}
+/// The hours that were lost between the last look and the collector's end.
+priv fn Held.covers_the_end(held: Held, during: Mutex<During>) needs { std.sys.Fs, std.sys.Clock } {
+    if !held.places.is_unseen { return }
+    let .Some(session) = during.with({ mut own => own.session.clone() }) else { return }
+    if recorder.session.Coverage.at_the_end(session) is .Some(own) { held.known.with { mut known => known.course.covers(own, .None); held.settle(mut known) } }
 }
 /// A folder with a session is remembered, so that its hours are found also when recordings go elsewhere later.
 priv fn Held.keep_session_root(held: Held, root: str) needs { Outside } {
@@ -165,6 +175,7 @@ priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, s
     let made = recorder.session.Recording { root: around.root.clone(), target: around.target.clone(), user: around.user.clone(), loads: .Asked { opening: load, first_asked_for: is_wanted && loaded.is_none() }, version: held.places.version.clone() }
     let ended = provide { OfRecorder(held, around, during) } { recorder.session.record(move process, probe, made, held.places.folders, held.control) }
     let was_stopped = held.control.is_stopping()
+    held.covers_the_end(during)
     let after = held.told_end(ended, was_stopped)
     if after.is_rerouted { after.handover = during.with { mut own => own.handover.clone() } }
     if ended.result is .Ok(captured) && !was_stopped { if captured.not_continued is .Some(refused) {

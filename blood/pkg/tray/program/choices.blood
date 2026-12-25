@@ -22,7 +22,7 @@ fn Held.remains(held: Held) -> tray.state.Remains needs { Outside } {
 fn Held.apply(held: Held, patch: tray.state.SettingsPatch) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
     patch.check()?
     let has_folders = patch.recordings_folder.is_some() || patch.user_folder.is_some()
-    if held.places.linux.is_some() && (has_folders || patch.start_with_windows.is_some()) { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    if held.places.is_battleplans() && (has_folders || patch.start_with_windows.is_some()) { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
     let receipt = held.admit(.Change)?
     let before = held.places.shared(held.exit).0
     let warnings: Vec<str> = []
@@ -66,7 +66,7 @@ priv fn Held.choose_folder(held: Held, which: tray.state.ChosenFolder, folder: s
 }
 /// Somebody chose a folder in the system's dialog.
 fn Held.choose(held: Held, which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView needs { Outside } fails { tray.state.Fault } {
-    if held.places.linux.is_some() { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
+    if held.places.is_battleplans() { fail tray.state.Fault.said("BattlePlan decides this on Linux.") }
     let receipt = held.admit(.Change)?
     let done = try held.choose_folder(which, folder)
     held.gives_back(move receipt)

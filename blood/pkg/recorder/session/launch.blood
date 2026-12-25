@@ -204,6 +204,13 @@ pub struct Coverage {
     /// Hours of the game that lie between recorded ones and could not be recorded.
     pub missed_hours: u64
 }
+/// The last word of a session whose collector has let go: with the hours that it lost at the very end, of which no `Progress` tells. Nothing when the session's files are gone. One small
+/// file.
+pub fn Coverage.at_the_end(session: str) -> Option<Coverage> needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let status = read_status(path_in(session, "status.json"))
+    if status.is_none() { .None } else { .Some(Coverage.of(status)) }
+}
 /// `status` is what the collector wrote last, `Progress.status`. Before a campaign is recorded it tells what is recorded in general. Memory only,
 /// some microseconds: whoever asks in a frame keeps the answer until the status is another.
 ///

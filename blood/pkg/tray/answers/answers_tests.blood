@@ -8,15 +8,15 @@ priv layer Told(snapshot: tray.state.Snapshot, waits: u64, ends: Option<tray.sta
     let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
 
     fn snapshot() -> tray.state.Snapshot { snapshot.clone() }
-    fn begin() {}
+    fn begin() fails { tray.state.Fault } {}
     fn begin_within(limit: u64) -> Option<tray.state.Snapshot> { if limit < 2_000_000_000 { .None } else { ends.clone() } }
-    fn stop_trying() {}
+    fn stop_trying() fails { tray.state.Fault } {}
     fn stop(_discard: bool, _session_key: u64) fails { tray.state.Fault } {}
     fn stop_within(_discard: bool, session_key: u64, _limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } {
         if session_key == 9 { fail tray.state.Fault.said("The session you asked about has already ended, so nothing was changed.") }
         ends.clone()
     }
-    fn cancel(_prompt: u64) {}
+    fn cancel(_prompt: u64) fails { tray.state.Fault } {}
     fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { tray.state.SettingsView { settings: record.settings.RecorderSettings.new(), recordings_folder: "/r", folders_unread: .Some("no") } }
     fn remains() -> tray.state.Remains { tray.state.Remains { why: "broken", recordings_folder: "/r", starts_with_windows: .Some(true) } }
     fn change(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } {
@@ -98,17 +98,6 @@ test "settings are changed all at once, and a wrong word changes none" {
         assert asks("{\"command\":\"record settings\",\"args\":{\"set\":{\"saveFolder\":\"here\"}}}").contains("full folder path")
         assert asks("{\"command\":\"record settings\",\"args\":{\"campaign\":{\"x\":\"on\"}}}").contains("isn't a campaign id")
     } }
-}
-
-test "the recorder of the native game tells how much it records, and launches it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        provide { Told(tray.state.Snapshot { phase: .Recording, coverage: .Some("Most of it."), missed_hours: .Some(2) }, 0, .None) } {
-            let said = asks("{\"command\":\"record status\"}")
-            assert said.contains("\"coverage\":\"Most of it.\"") && said.contains("\"missedHours\":2")
-            assert asks("{\"command\":\"record launch\",\"args\":{\"resumes\":true}}").contains("\"ok\":true")
-        }
-        provide { Told(tray.state.Snapshot {}, 0, .None) } { let said = asks("{\"command\":\"record status\"}"); assert !said.contains("coverage") && !said.contains("missedHours") }
-    }
 }
 
 test "it is quiet since the last answer, and not while somebody waits for one" {

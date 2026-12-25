@@ -1,5 +1,5 @@
-/// What a recorder answers to `record status`, `start`, `stop`, `finish` and `settings` on its pipe, in the Rust app's words and fields. It asks `tray.state.Recorder`, so the same code answers in
-/// the Windows recorder and, if LX9 likes, in the recorder of the native game. `app.agent` is the other end of the pipe.
+/// What a recorder answers to `record status`, `start`, `stop`, `finish` and `settings` on its pipe, in the Rust app's words and fields. It asks `tray.state.Recorder`. `app.agent` is the other
+/// end of the pipe. What the recorder of the native Linux game answers otherwise, and what only that one is asked, stands in native.blood.
 ///
 /// Nothing here is asked in a frame.
 namespace tray.answers
@@ -88,13 +88,7 @@ pub fn status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value {
     ]
     if snapshot.problem is .Some(problem) { members.push(("problem", game.json.object([("details", of_text(problem.details)), ("reason", of_text(problem.reason)), ("title", game.json.of_text(problem.title))]))) }
     if snapshot.build_warning is .Some(warning) { members.push(("buildWarning", game.json.of_text(warning))) }
-    add_coverage(snapshot, mut members)
     game.json.object(move members)
-}
-/// What only the native game's recorder knows (#1949): how much of the game it records, and the hours it missed. Left out where there is none.
-priv fn add_coverage(snapshot: tray.state.Snapshot, mut members: Vec<(str, std.json.Value)>) {
-    if snapshot.coverage is .Some(coverage) { members.push(("coverage", game.json.of_text(coverage))) }
-    if snapshot.missed_hours is .Some(hours) { members.push(("missedHours", game.json.of_u64(hours))) }
 }
 
 priv const REFUSED: str = "recorder.refused"
@@ -102,11 +96,7 @@ priv const SECOND: u64 = 1_000_000_000
 priv const LOOK_AGAIN: i64 = 100
 /// Title and reason of what went wrong, as one sentence.
 priv fn sentence(problem: tray.state.Notice) -> str { if problem.reason is .Some(reason) { "${problem.title}: $reason" } else { problem.title.clone() } }
-priv fn words_of(fault: tray.state.Fault) -> str {
-    let (reason, details) = (fault.reason() ?? "", fault.details.clone() ?? "")
-    if reason.is_empty() || details.is_empty() { "$reason$details" } else { "$reason $details" }
-}
-priv fn faulted(what: str, fault: tray.state.Fault) -> agent.Failure { agent.Failure.failed(REFUSED, "BattlePlan Recorder didn't $what. ${words_of(fault)}") }
+priv fn faulted(what: str, fault: tray.state.Fault) -> agent.Failure { agent.Failure.failed(REFUSED, "BattlePlan Recorder didn't $what. ${fault.sentence()}") }
 /// It was asked for, and something else came of it.
 priv fn refused(action: str, snapshot: tray.state.Snapshot) -> agent.Reply needs { tray.state.Recorder } {
     let words = "BattlePlan Recorder didn't $action."
@@ -125,11 +115,6 @@ pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorde
         "record start" => start(args)
         "record stop" => stop(args)
         "record finish" => agent.Reply { result: try finish(args) }
-        // BattlePlan's own word to the recorder of the native Linux game, for no command line has it.
-        "record launch" => match (try tray.state.Recorder.launch(game.json.bool_at(args, "resumes") ?? false)) {
-            .Ok(_) => agent.Reply.ok(status_now())
-            .Err(fault) => agent.Reply.failed(agent.Failure.failed(REFUSED, words_of(fault)))
-        }
         "record settings" => change(args) catch { failure => agent.Reply.failed(failure.clone()) }
         _ => agent.Reply.failed(agent.Failure.usage("command.unknown", "BattlePlan Recorder answers record status, start, stop and settings, not $command."))
     }
@@ -150,18 +135,16 @@ priv fn stop(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder } 
     let .Some(session_key) = key else { return agent.Reply.failed(agent.Failure.unavailable("recorder.notRecording", "Nothing is being recorded.")) }
     let ended = try tray.state.Recorder.stop_within(discard, session_key, limit_of(args, 60.0))
     match move ended {
-        .Err(fault) => agent.Reply.failed(agent.Failure.failed(REFUSED, words_of(fault)))
+        .Err(fault) => agent.Reply.failed(agent.Failure.failed(REFUSED, fault.sentence()))
         .Ok(.None) => agent.Reply.failed(agent.Failure.timeout("The recording didn't stop in time.").with_details(status_now()))
         .Ok(.Some(now)) => {
             let is_discarded = now.phase is .Discarded
             let has_failed = if now.problem is .Some(problem) { problem.is_failure() } else { false }
             if discard != is_discarded || now.phase is .Unsaved || has_failed { return refused(if discard { "discard the recording" } else { "save the recording" }, now) }
-            let members: Vec<(str, std.json.Value)> = [
+            agent.Reply.ok(game.json.object([
                 ("recorder", game.json.of_text("running")), ("discarded", game.json.of_bool(is_discarded)), ("phase", game.json.of_text(now.phase.name())), ("recording", .Null)
                 ("waiting", waited_rows(tray.state.Recorder.waiting()))
-            ]
-            add_coverage(now, mut members)
-            agent.Reply.ok(game.json.object(move members))
+            ]))
         }
     }
 }
@@ -282,7 +265,7 @@ priv fn change(args: std.json.Value) -> agent.Reply needs { tray.state.Recorder,
 ///     let stopper = listener.stopper()
 ///     scope { let work = fork { serve(mut listener, attendance) }  ..  stopper.stop()  work.join_ok() }
 ///     listener.close()
-pub fn serve(mut listener: agent.channel.Listener, attendance: Attendance) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+pub fn serve(mut listener: agent.channel.Listener, attendance: Attendance) needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let callers = std.sync.Channel.unbounded<Caller>()
     scope {
         let talks = Vec.new_linear<Talk>()
@@ -307,7 +290,7 @@ pub fn serve(mut listener: agent.channel.Listener, attendance: Attendance) needs
 pub struct Attendance { priv asking: std.sync.Atomic<u64>, priv last: std.sync.Atomic<u64> }
 /// `now` by `std.sys.Clock.now()`, as everywhere here.
 pub fn Attendance.new(now: u64) -> Attendance { Attendance { asking: std.sync.Atomic.new(0u64), last: std.sync.Atomic.new(now) } }
-/// How many nanoseconds have gone by since the last answer; none while somebody waits for one.
+/// How many nanoseconds have gone by since the last answer went out; none while somebody waits for one, or has a panel open.
 pub fn Attendance.quiet_for(attendance: Attendance, now: u64) -> u64 { if attendance.asking.load(.Acquire) > 0 { 0 } else { now.saturating_sub(attendance.last.load(.Acquire)) } }
 fn Attendance.is_asked(attendance: Attendance) { let _ = attendance.asking.fetch_add(1, .AcqRel) }
 /// The time first, so that nobody finds neither a question nor its answer.
@@ -335,17 +318,25 @@ priv fn still_talking(move talks: Vec<Talk>) -> Vec<Talk> needs { std.tasks.Task
     for own in move talks { if agent.channel.is_set(own.ended) { own.join() } else { staying.push_linear(move own) } }
     staying
 }
+/// False: he has hung up, or there is nothing more to say.
+priv fn answer_over(stream: agent.channel.Stream, request: std.json.Value, command: str) -> bool needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+    let reply = if Standing.place() is .Some(own) {
+        let refusal = refused_at(request, own)
+        if refusal is .Some(refused) { agent.Reply.failed(refused.clone()) } else if command == FOLLOW { follow(stream, own); return false } else { answer_native(request) }
+    } else { answer(request) }
+    (try agent.channel.write_frame(stream, reply.envelope(command))).is_ok()
+}
 /// Answers one caller until he hangs up.
-priv fn talk(callers: std.sync.Channel<Caller>, attendance: Attendance) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
+priv fn talk(callers: std.sync.Channel<Caller>, attendance: Attendance) needs { tray.state.Recorder, Standing, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     let .Some(caller) = (try callers.recv()).ok() else { return }
     loop {
         let came = try agent.channel.read_frame(mut caller.stream)
         let .Ok(.Some(request)) = came else { break }
         let command = game.json.text_at(request, "command") ?? "record"
         attendance.is_asked()
-        let envelope = answer(request).envelope(command)
+        let goes_on = answer_over(caller.stream, request, command)
         attendance.is_answered(std.sys.Clock.now())
-        if (try agent.channel.write_frame(caller.stream, envelope)).is_err() { break }
+        if !goes_on { break }
     }
     caller.close()
 }

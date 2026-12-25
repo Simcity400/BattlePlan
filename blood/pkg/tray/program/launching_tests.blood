@@ -1,0 +1,103 @@
+/// What the recorder of the native Linux game does besides, held against a hub without a game.
+namespace tray.program
+
+bundle Trying = { std.sys.Host, std.tasks.PoolTasks, publish.games.Native, sys.files.Native, sys.places.Native, sys.opened.Native }
+priv fn places_in(home: str) -> Places needs { std.sys.Env } {
+    let folders = sys.process.Folders.under(home, home)
+    Places { settings: "$home/recorder.json", folders, is_unseen: true, variables: std.sys.Env.snapshot(), name: "BattlePlan Recorder", version: "0" }
+}
+priv fn a_load() -> recorder.session.LoadedCampaign { recorder.session.LoadedCampaign { at: recorder.session.CampaignLoad { campaign: "0f8fad5b-d9cb-469f-a165-70867728950e", load: 1 }, hour: 60_759_371 } }
+priv fn progress(status: str) -> recorder.session.Progress {
+    recorder.session.Progress { places: publish.session.Places { session: "/r/sessions/1", recordings: "/r" }, status: (try game.json.read(std.bytes.of_str(status))).ok(), loaded: .Some(a_load()), names: std.BTreeMap.new(), recordings: std.BTreeMap.new() }
+}
+/// Germany is being recorded, as the task that records tells it.
+priv fn Held.records(held: Held) needs { std.sys.Clock } {
+    held.known.with { mut known =>
+        assert known.course.may_begin()
+        known.course.begins(.Some(a_load().at), .Some(a_load()), .None, true)
+        known.course.recording(progress("{}"), .None, 1)
+        held.settle(mut known)
+    }
+}
+
+test "only an hour that lies in the session is the start of a recording" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        held.records()
+        let early = held.begun()
+        let now = progress(r#"{"campaign":"0f8fad5b-d9cb-469f-a165-70867728950e","hours":1,"first_hour":60759371,"last_hour":60759371}"#)
+        held.known.with { mut known => known.course.covers(recorder.session.Coverage.of(now.status), tray.state.recorded_hour_of(now)); held.settle(mut known) }
+        let later = held.begun()
+        // The hour of another campaign is none of this one's.
+        let foreign = tray.state.recorded_hour_of(progress(r#"{"campaign":"7c9e6679-7425-40de-944b-e07fc1f90ae7","hours":1,"last_hour":5}"#))
+        held.close()
+        assert early is .Not && later is .Recording(own) && own.recorded_hour == .Some(60_759_371) && foreign.is_none()
+    }
+}
+
+test "a recorder that is told to end saves first, and takes nothing new on" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        // As `capture` has it from the first hour to the last file.
+        let receipt = held.admit(.Recording) catch { _ => { held.close(); assert false; return } }
+        held.records()
+        held.known.with { mut known => known.course.leaves(); held.settle(mut known) }
+        let (stops, phase, is_done) = (held.control.is_stopping(), held.snapshot().phase, held.is_done_within(50_000_000))
+        let refused = try held.start(tray.state.Wanted {})
+        let launch = try held.launch_soon(tray.state.Wanted {})
+        held.gives_back(move receipt)
+        let is_done_then = held.is_done_within(SECOND)
+        held.close()
+        assert stops && phase is .Saving && !is_done && is_done_then
+        assert refused is .Err(first) && first.code == .Some(tray.answers.LEAVING) && launch is .Err(second) && second.code == .Some(tray.answers.LEAVING)
+    }
+}
+
+test "a stop is heard while the game starts, twice the same and never the opposite" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        let idle = try held.stop_any(false, 0)
+        let begun = try held.takes_launch()
+        let second = try held.takes_launch()
+        let early = try held.stop_any(true, 0)
+        let again = try held.stop_any(true, 0)
+        let opposite = try held.stop_any(false, 0)
+        let state = held.snapshot().is_launching
+        // The game stands now: it plays on, and nobody records it until he is asked.
+        held.known.with { mut known => known.course.launched(.None); held.settle(mut known) }
+        let given = held.known.with { mut known => known.course.take_given_up() }
+        held.close()
+        assert idle is .Err(first) && first.code == .Some(tray.answers.NOT_RUNNING)
+        assert begun.is_ok() && second is .Err(busy) && busy.sentence() == "Hearts of Iron IV is already starting."
+        assert early == .Ok(.None) && again == .Ok(.None) && state && opposite is .Err(other) && other.sentence().contains("different stop request")
+        assert given is .Some(own) && own.is_for_good
+    }
+}
+
+test "a launch that fails is the answer for whoever waits for a recording" {
+    provide { Trying } {
+        let held = Held.new(places_in("/none"))
+        let _ = try held.takes_launch()
+        held.begin()
+        let before = held.begun()
+        held.known.with { mut known => known.course.launched(.Some(tray.state.Fault.said("no ELF").with_code("recorder.nativeLayout"))); held.settle(mut known) }
+        let after = held.begun()
+        held.close()
+        assert before is .Not && after is .Failed(own) && own.problem is .Some(notice) && notice.code == .Some("recorder.nativeLayout")
+    }
+}
+
+test "a panel elsewhere hears of settings and lists, and of each flag once" {
+    let board = Board {}
+    let pixels: [u8; 4] = [1, 2, 3, 4]
+    for _ in 0..2u64 { if move tray.state.Flag.of(1, 1, pixels.to_vec()) is .Some(flag) { board.put(.Flag(flag)) } }
+    board.put(.Settings)
+    let first = board.since(tray.answers.Seen {})
+    assert first.flags.len() == 1 && first.has_settings && !first.has_recordings
+    let second = board.since(first.told)
+    assert second.flags.is_empty() && !second.has_settings && second.told == first.told
+    board.put(.Recordings)
+    if move tray.state.Flag.of(1, 1, [5, 6, 7, 8]) is .Some(flag) { board.put(.Flag(flag)) }
+    let third = board.since(second.told)
+    assert third.has_recordings && !third.has_settings && third.flags.len() == 1 && third.flags[0].pixels == [5, 6, 7, 8]
+}

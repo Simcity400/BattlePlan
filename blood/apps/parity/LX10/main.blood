@@ -1,0 +1,37 @@
+/// `parity-lx10 choose FILE GAME` writes BattlePlan's settings with this folder of the game. `parity-lx10 [--data DIR] record ..`, `parity-lx10 dev ..` and `parity-lx10 --recorder [--data DIR]`: what `app.start` does with these words, and nothing else of BattlePlan.
+namespace parity_lx10
+
+priv fn says(command: str, reply: agent.Reply) -> u8 needs { std.sys.Stdio } {
+    let code = reply.exit()
+    let _ = try std.sys.Stdio.write_out("${sys.json.text(reply.clone().envelope(command))}\n")
+    code
+}
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, std.os.Libc, std.Unsafe
+        sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, sys.pipes.Native, sys.maths.C, sys.maths.C64
+        codec.zstd.Library, lua.Native, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, wgpu.Calls, wgpu.Memory
+        window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, window.Callbacks
+        publish.games.Native, recorder.session.Native, recorder.proton.Callbacks, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks
+    } {
+        let words = std.os.args()
+        if tray.linux.recorder_window(words) is .Some(data) { return tray.linux.run(data) }
+        if words.len() > 0 && words[0] == "dev" { return tray.linux.dev(words[1..], "0.0.0") ?? 9 }
+        if words.len() == 3 && words[0] == "choose" {
+            let chosen = settings.choices.Settings.new()
+            chosen.folders.game = .Some(settings.paths.Path.of(words[2]))
+            return if (try std.sys.Fs.write(words[1], std.bytes.of_str(settings.machine.written<settings.choices.Settings>(chosen)))).is_ok() { 0 } else { 1 }
+        }
+        let data: Option<str> = .None
+        if words.len() > 1 && words[0] == "--data" {
+            data = .Some(words[1].clone())
+            words = words[2..].to_vec()
+        }
+        match move (try agent.request.parse(words, "/")) { .Ok(.Run(request)) => run(request, data), .Ok(_) => 9, .Err(refused) => says("battleplan-cli", agent.Reply.failed(refused.failure.clone())) }
+    }
+}
+priv fn run(request: agent.request.Request, data: Option<str>) -> u8 needs { tray.linux.Controlling } {
+    let setup = tray.linux.setup_of(data) catch { refused => return says(request.command.name(), agent.Reply.failed(agent.Failure.unavailable("recorder.unreachable", refused.why))) }
+    let answer = tray.linux.record(request, setup, { => false })
+    if answer is .Some(reply) { says(request.command.name(), reply) } else { says(request.command.name(), agent.Reply.ok(game.json.of_text("proton"))) }
+}

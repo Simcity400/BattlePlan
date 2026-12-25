@@ -30,6 +30,8 @@ struct Places {
     name: str
     version: str
 }
+/// On Linux BattlePlan has the folders, and starts this program when it is needed.
+fn Places.is_battleplans(places: Places) -> bool { places.linux.is_some() || places.is_unseen }
 fn Places.store(places: Places) -> record.settings.FolderStore fails { tray.state.Fault } {
     record.settings.FolderStore.of(places.folders) catch { none => fail tray.state.Fault { cause: .Unknown, details: .Some(none.why.clone()) } }
 }

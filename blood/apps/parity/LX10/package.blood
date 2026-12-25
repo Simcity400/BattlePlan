@@ -1,0 +1,21 @@
+/// BattlePlan's three ways to the recorder of the native Linux game, as `app.start` takes them, without BattlePlan around them. For the sandbox: two programs, a socket and a card.
+Package {
+    name: "parity_lx10"
+    entry: "parity_lx10.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "window", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "tray", caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,159 @@
+/// BattlePlan's side of the native game's recorder, over a real socket with somebody at its other end who does what a recorder may do.
+namespace tray.linux
+
+/// What the other end does with each caller.
+@derive(Copy, Eq)
+priv enum Way { Follows, Hangs, Leaves, Refuses }
+
+priv fn is_linux() -> bool { std.os.target() is .Linux }
+bundle Trying = { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, agent.channel.Windows, agent.channel.Linux, agent.channel.Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native }
+
+/// Answers so many callers, one after the other: `generation` names the run. Keeps what it was asked.
+priv fn plays(mut listener: agent.channel.Listener, ways: [Way], generation: str, asked: Mutex<Vec<str>>) needs { agent.channel.System, std.sys.Net, std.tasks.Tasks } {
+    for way in ways {
+        let .Ok(.Some(stream)) = move (try listener.accept()) else { return }
+        let request = (try agent.channel.read_frame(mut stream)).ok() ?? .None
+        if request is .Some(own) { asked.with { mut asked => asked.push(sys.json.text(own)) } }
+        let reply = match way {
+            .Follows => {
+                let snapshot = tray.state.Snapshot { phase: .Recording, session_key: .Some(1), revision: 3 }
+                let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("generation", game.json.of_text(generation)), ("snapshot", snapshot.to_json())]))]))
+                let _ = try agent.channel.write_frame(stream, game.json.object([("progress", game.json.object([("settings", game.json.of_bool(true))]))]))
+                Option<agent.Reply>.None
+            }
+            // Until the caller has had enough.
+            .Hangs => { let _ = try agent.channel.read_frame(mut stream); .None }
+            .Leaves => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.LEAVING, "It ends.")))
+            .Refuses => .Some(agent.Reply.failed(agent.Failure.busy(tray.answers.BUSY, "Another profile.").with_details(tray.state.Fault.said("x").to_json())))
+        }
+        if reply is .Some(own) { let _ = try agent.channel.write_frame(stream, own.clone().envelope("x")) }
+        stream.close()
+    }
+}
+priv fn socket_in(folder: str) -> str { "$folder/recorder" }
+
+test "a question ends when its time is over or its asker has gone, whatever the other end does" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let folder = std.r#test.TempDir.with_prefix("asks")?.keep()
+        let name = socket_in(folder)
+        let absent = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
+        let listener = agent.channel.Listener.bind(name)?
+        let asked = Mutex.new<Vec<str>>([])
+        let began = std.sys.Clock.now()
+        let (late, gone) = scope {
+            let other = fork { plays(mut listener, [.Hangs, .Hangs], "1", asked) }
+            let late = try ask_within(name, request("x", "/p", .None, []), 200_000_000, { => false })
+            let gone = try ask_within(name, request("x", "/p", .Some("1"), []), 60 * SECOND, { => std.sys.Clock.now() - began > 400_000_000 })
+            std.tasks.Task.join_ok(move other)
+            (late, gone)
+        }
+        let took = std.sys.Clock.now() - began
+        listener.close()
+        // The name goes with the listener.
+        let after = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
+        let is_left = std.sys.Fs.exists(name) ?? true
+        std.sys.Fs.remove_tree(folder)?
+        assert absent == .Err(.Absent) && late == .Err(.Late) && gone == .Err(.TakenBack) && after == .Err(.Absent) && !is_left
+        assert took < 3 * SECOND
+        let heard = Mutex.into_inner(move asked)
+        assert heard.len() == 2 && heard[0].contains("\"profile\":\"/p\"") && !heard[0].contains("generation") && heard[1].contains("\"generation\":\"1\"")
+    }
+}
+
+priv fn words_of(words: std.sync.Channel<Word>) -> str {
+    let said: Vec<str> = []
+    while move (words.try_recv()).ok() is .Some(word) {
+        said.push(match word { .Met(now) => "met ${now.revision}", .Another(_) => "another", .Settings => "settings", .Recordings => "recordings", .Flag(_) => "flag", .Lost(why) => "lost $why", .Answered(_) => "answered" })
+    }
+    std.text.join(said, "; ")
+}
+test "the line tells a recorder from the one before, and how it ended" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let folder = std.r#test.TempDir.with_prefix("line")?.keep()
+        let name = socket_in(folder)
+        let listener = agent.channel.Listener.bind(name)?
+        let asked = Mutex.new<Vec<str>>([])
+        let (words, desk): (std.sync.Channel<Word>, std.sync.Channel<window.Told>) = (std.sync.Channel.unbounded(), std.sync.Channel.unbounded())
+        let (ends, stopped, runs): (Vec<LineEnd>, Vec<str>, Vec<Option<str>>) = ([], [], [])
+        provide { There.Live(name, "/p") } {
+            scope {
+                let other = fork { plays(mut listener, [.Follows, .Leaves, .Refuses], "1", asked) }
+                ends.push(follow(words, desk))
+                runs.push(There.generation())
+                There.loses()
+                runs.push(There.generation())
+                // Nothing of the session that has gone can be asked of another run.
+                if (try ask_there("panel stop", [], true)) is .Err(fault) { stopped.push(fault.sentence()) }
+                ends.push(follow(words, desk))
+                ends.push(follow(words, desk))
+                std.tasks.Task.join_ok(move other)
+            }
+            listener.close()
+            ends.push(follow(words, desk))
+        }
+        let said = words_of(words)
+        words.release()
+        desk.release()
+        let _ = Mutex.into_inner(move asked)
+        std.sys.Fs.remove_tree(folder)?
+        assert ends == [LineEnd.Broken, .Leaving, .Refused("Another profile."), .Absent]
+        assert said == "met 3; settings" && stopped == [STOPPED] && runs == [.Some("1"), .None]
+    }
+}
+
+test "a window that closes ends what it still asks" {
+    if !is_linux() { return }
+    provide { Trying } {
+        let folder = std.r#test.TempDir.with_prefix("closes")?.keep()
+        let name = socket_in(folder)
+        let listener = agent.channel.Listener.bind(name)?
+        let asked = Mutex.new<Vec<str>>([])
+        let took: u64 = 0
+        provide { There.Live(name, "/p") } { scope {
+            let other = fork { plays(mut listener, [.Hangs], "1", asked) }
+            let asking = fork { (try ask_there("panel list", [], false)).is_err() }
+            let _ = try std.tasks.sleep(std.time.millis(200))
+            let began = std.sys.Clock.now()
+            There.close()
+            assert std.tasks.Task.join_ok(move asking)
+            took = std.sys.Clock.now() - began
+            std.tasks.Task.join_ok(move other)
+        } }
+        listener.close()
+        let _ = Mutex.into_inner(move asked)
+        std.sys.Fs.remove_tree(folder)?
+        assert took < SECOND
+    }
+}
+
+priv fn start_request(seconds: f64) -> agent.request.Request {
+    let .Some(command) = agent.registry.find("record start") else { assert false; return start_request(seconds) }
+    agent.request.Request.new(command, game.json.object([("timeout", game.json.of_f64(seconds))]))
+}
+test "a start carries its game, its profile and what is left of its time" {
+    let wire = wire_of(start_request(120.0), "/p", recorder.native.Chosen { game: "/games/b", user: "/u" }, 30 * SECOND)
+    let args = game.json.copy_at(wire, "args")
+    assert game.json.text_at(wire, "profile") == .Some("/p") && game.json.text_at(args, "game") == .Some("/games/b") && game.json.text_at(args, "user") == .Some("/u") && game.json.f64_at(args, "timeout") == .Some(30.0)
+}
+
+test "the window's command line is the word alone or with a profile" {
+    assert recorder_window(["--recorder"]) == .Some(.None) && recorder_window(["--recorder", "--data", "/d"]) == .Some(.Some("/d"))
+    let others: Vec<Vec<str>> = [["record", "status"], ["--recorder", "x"], ["--recorder", "--data"], ["--recorder", "--data", "d"], ["--data", "/d"], []]
+    for words in others { assert recorder_window(words).is_none() }
+}
+
+test "dev record needs a folder behind --out, and the overview names the tools" {
+    assert output_of(["--once", "--out", "/r"]) == .Some("/r")
+    let without: Vec<Vec<str>> = [["--out"], ["--out", ""], ["--out", "--once"], ["--once"]]
+    for args in without { assert output_of(args).is_none() }
+    assert overview().contains("  dev record") && overview().contains("one envelope line.")
+}
+
+test "a fault keeps its cause on the way to the panel" {
+    for own in [tray.state.Fault { cause: .Gone, details: .Some("/r/x") }, tray.state.Fault.said("Nothing.").with_code("recorder.nativeLayout"), tray.state.Fault { cause: .Denied }] {
+        assert fault_of(agent.Failure.failed("recorder.refused", "x").with_details(own.to_json())) == own
+    }
+    assert fault_of(agent.Failure.busy(tray.answers.BUSY, "Another profile.")).sentence() == "Another profile."
+}

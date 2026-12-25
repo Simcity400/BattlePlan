@@ -210,7 +210,7 @@ priv fn Held.look_at(held: Held, mut watch: Watch, own: publish.games.GameProces
     let start = own.start_time
     if watch.given_up is .Some(given) {
         watch.attach.rest()
-        watch.hold = .Some(Hold { start, stopped: .Some(given.load.clone()) })
+        watch.hold = .Some(Hold { start, stopped: if given.is_for_good { .None } else { .Some(given.load.clone()) } })
         watch.given_up = .None
     }
     let is_another = if watch.hold is .Some(hold) { hold.start != start } else { false }
