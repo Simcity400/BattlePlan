@@ -14,10 +14,19 @@ priv fn small_content(folder: str) -> Content needs { content.Reading } fails { 
     put("$root/user/settings.txt", "language=\"l_english\"\n")?
     put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
-    mount.words = script.triggers.sample_words()
+    mount.words = made_words()
     let read = try small_read(mount.layers())
     let _ = mount.close()
     read?
+}
+/// The words of the triggers' tests with the lists that equipment is read with, all but empty.
+priv fn made_words() -> content.script.Vocabulary {
+    let own = script.triggers.sample_words()
+    let auxiliary = own.auxiliary.clone()
+    auxiliary.equipment_categories = .Ok([(30, 1, "infantry")])
+    auxiliary.category_names = .Ok([("infantry", 1)])
+    auxiliary.stat_metadata = .Ok([("made_speed", "", true)])
+    content.script.Vocabulary.new(own.keywords.clone(), own.registries.clone(), .Ok(auxiliary), own.variables.clone())
 }
 priv fn small_read(layers: content.layers.Layers) -> Content needs { content.Reading } fails { content.Failure } {
     let equipment = content.names.equipment.read(layers, content.script.key_names.KeyNames.default())?
