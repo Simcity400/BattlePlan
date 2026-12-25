@@ -23,8 +23,8 @@ priv fn small_content(folder: str) -> Content needs { content.Reading } fails { 
 priv fn made_words() -> content.script.Vocabulary {
     let own = script.triggers.sample_words()
     let auxiliary = own.auxiliary.clone()
-    auxiliary.equipment_categories = .Ok([(30, 1, "infantry")])
-    auxiliary.category_names = .Ok([("infantry", 1)])
+    auxiliary.equipment_categories = .Ok([(30, 2, "support")])
+    auxiliary.category_names = .Ok([("infantry", 1), ("support", 2)])
     auxiliary.stat_metadata = .Ok([("made_speed", "", true)])
     content.script.Vocabulary.new(own.keywords.clone(), own.registries.clone(), .Ok(auxiliary), own.variables.clone())
 }
