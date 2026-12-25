@@ -190,7 +190,7 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     oracle.rest.naval_missions.bind_save_fields(captured, document, mut save, mut report)
     oracle.state.intel.compare_surrender_inputs(captured, save, recount, mut report)
     compare_extended(captured, save, files, mut report)
-    compare_behind(past, captured, save, recorded, files, installed.tables.identity.sha256 == identity.exe_hash, mut report)
+    compare_behind(past, captured, document, save, recorded, files, installed.tables.identity.sha256 == identity.exe_hash, mut report)
     report.content_warning = uncovered_warning(mount.notes.so_far())
     report
 }
@@ -245,6 +245,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     report.refuse_uncaptured_reserved_operands()
     oracle.state.relations.compare_reserved(captured, save, mut report)
     oracle.rest.plans.compare(captured, save, mut report)
+    oracle.rest.map_inputs.compare(captured, save, mut report)
     oracle.rest.counters.compare(captured, save, mut report)
     oracle.rest.railway_guns.compare(captured, save, mut report)
     oracle.rest.unit_combat_references.compare(captured, mut report)
@@ -283,18 +284,20 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.visibility.compare(captured, save, files.equipment, files.essential_caps, mut report)
 }
 /// The groups that follow a table through the hours before this one, and those of the game's program.
-priv fn compare_behind(past: Past, captured: Captured, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn compare_behind(past: Past, captured: Captured, document: content.save.countries.SaveDocument, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
     oracle.state.production.compare_line_output(past, captured, mut report)
     oracle.rest.rocket_output.compare(past, captured, mut report)
     oracle.state.peace.compare(past, captured, save, mut report)
     oracle.state.construction.compare_output(past, captured, mut report)
     oracle.rest.equipment_destruction.compare_deletions(past, captured, save, mut report)
+    oracle.rest.land.compare_units(captured, document, mut report)
     let installed: Result<content.script.CategoryFamilies, str> = if recorded is .Ok(_) && !is_same_program { .Err("the installed executable is not the recorded one") } else { files.families.clone() }
     let families: Result<content.script.CategoryFamilies, str> = match recorded {
         .Ok(words) => families_of(words)
         .Err(why) => .Err(why.clone())
     }
     oracle.state.production.compare_category_families(families, installed, mut report)
+    oracle.rest.land.compare_history(past, captured, document, save, mut report)
     oracle.rest.naval_result_sources.compare(past, captured, mut report)
     oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
 }
