@@ -54,9 +54,9 @@ KEY	KIND	NATIVE	FROM
 0x71b9a9	return	0xd4cf4e	file, the ground crew asks 0xd4c680 for command power
 0x71c8c2	return	0xd7c9f7	engine-sites/linux/territory.rs STATE_ANNEX
 0x71d06f	return	0xd7d1ec	engine-sites/linux/war.rs ANNEX_END_WAR
-0x721c8d	inside	0xd897aa	file, one byte in front of mov esi, 0x92: engine.intel reads the number two bytes behind the place
-0x721cc3	inside	0xd897c4	file, one byte in front of mov esi, 0x94, as for 0x721c8d
-0x721d68	inside	0xd89876	file, one byte in front of mov esi, 0x93, as for 0x721c8d
+0x721c8d	bytes	0xd897aa	file, one byte in front of mov esi, 0x92: engine.intel reads the number two bytes behind the place
+0x721cc3	bytes	0xd897c4	file, one byte in front of mov esi, 0x94, as for 0x721c8d
+0x721d68	bytes	0xd89876	file, one byte in front of mov esi, 0x93, as for 0x721c8d
 0x721da3	inside	0xd625d1	file, the reading of the total core weight, 0x1308 of the country
 0x729854	return	0xd608d5	engine-sites/linux/destruction.rs CAPITULATION
 0x72a90b	return	0xd616bb	engine-sites/linux/war.rs SURRENDER
@@ -273,9 +273,9 @@ KEY	KIND	NATIVE	FROM
 0x33dda48	data	0x45a1700+0x38	recorder-linux/native/game/air/missions/modifiers.rs EFFICIENCY_OVERRIDES
 0x33dda60	data	0x45a1700+0x50	recorder-linux/native/game/air/missions/modifiers.rs DETECTION_OVERRIDES
 0x33dda94	data	0x45a1784	recorder-linux/native/game/intel/operations.rs NETWORK_GAIN_CHEAT
-0x33dda98	data	0x45a1788	recorder-linux/native/game/production/deliveries.rs INSTANT_CONSTRUCTION
+0x33dda98	data	0x45a1700+0x88	recorder-linux/native/game/production/deliveries.rs INSTANT_CONSTRUCTION
 0x33dda9b	data	0x45a1700+0x8b	recorder-linux/native/game/production/deliveries.rs INSTANT_ARMY_TRAINING
-0x33dda9e	data	0x45a178e	file, 0x8e of the switches at 0x45a1700, asked at 0xe568cc before an agency takes an operative
+0x33dda9e	data	0x45a1700+0x8e	file, 0x8e of the switches at 0x45a1700, asked at 0xe568cc before an agency takes an operative
 0x33ddaa2	data	0x45a1700+0x92	engine-sites/linux/candidates.rs ADMISSION_OVERRIDE
 0x33ddaa3	data	0x45a1700+0x93	recorder-linux/native/game/features.rs DECISION_FAST_REMOVE
 0x33ddaa9	data	0x45a1700+0x99	recorder-linux/native/game/commands.rs HUMAN_AI

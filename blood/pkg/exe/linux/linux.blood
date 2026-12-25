@@ -7,6 +7,7 @@
 ///     KIND    function   the entry of a function. Several lines for a KEY are copies of it for different classes: `exe.sites.which` tells the KEY of
 ///                        each, and whoever asks for its address gets the first
 ///             inside     an instruction in a function
+///             bytes      a place in a function from which somebody counts to a number in the code, where no instruction has to begin. Never for a hook
 ///             return     the place behind a call, for `exe.sites.which`. A KEY may have several lines, because the compiler has laid
 ///                        the caller into its own callers; whoever asks for its address gets the first
 ///             merged     NATIVE is another KEY, with whose place this one has become one: `at` and `code` answer that place, and `which`
@@ -94,7 +95,7 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// What a line of sites.tsv names.
 @derive(Copy, Eq)
-priv enum Kind { Function, Inside, Return, Data, Layout }
+priv enum Kind { Function, Inside, Bytes, Return, Data, Layout }
 
 /// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
 /// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
