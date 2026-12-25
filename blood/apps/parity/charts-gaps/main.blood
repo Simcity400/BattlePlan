@@ -10,7 +10,7 @@ pub bundle All = { campaign.content.Reading, record.file.Reading, std.tasks.Task
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let done = try {
-        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.process.Native } {
             if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else { fail failed(USAGE) }
         }
     }
@@ -84,7 +84,7 @@ priv fn places_of(on: campaign.open.Campaign, args: [str]) -> Places needs { All
     places
 }
 
-priv fn rows(args: [str]) needs { All } fails { Failed } {
+priv fn rows(args: [str]) needs { All, sys.process.Native } fails { Failed } {
     let text = std.sys.Fs.read_text(args[2]) catch { _ => fail failed("${args[2]} cannot be read") }
     let wanted: Vec<(u32, i32)> = []
     for line in game.text.lines(text) {
@@ -110,6 +110,12 @@ priv fn rows(args: [str]) needs { All } fails { Failed } {
         for axis in [facts.players.Axis.Game, .Real] { datasets.push(.PlayersApm { paused, axis }) }
     }
     provide { Placed(places) } {
+        // Processor time of all threads, for the record: what everybody waits for first, then the orders and the temperatures alone.
+        for (what, only) in [("tenures and factories", facts.all.Dataset.Factories), ("orders", .CampaignClock), ("temperatures", .WeatherTemperature)] {
+            let began = sys.process.process_ns()
+            own.prepare([only]) catch { why => fail failed(why.text()) }
+            std.sys.Stdio.eprintln("cost: $what ${(sys.process.process_ns() - began) / 1_000_000} ms")
+        }
         own.prepare(datasets) catch { why => fail failed(why.text()) }
         for line in 0..own.lines.len() {
             for (run, hour) in wanted {
