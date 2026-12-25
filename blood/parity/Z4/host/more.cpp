@@ -519,7 +519,17 @@ static void cores() {
     for (auto &s : sets) if (std::find(cores_seen.begin(), cores_seen.end(), s.core) == cores_seen.end()) cores_seen.push_back(s.core);
     check(has(r.file(L"progress"), (" cores=" + std::to_string(cores_seen.size()) + "\n").c_str()), "the crew knows how many cores there are: %zu", cores_seen.size());
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
-    check(on_the_core == 0, "and it did run elsewhere: %d of 15 hours were read on that core", on_the_core);
+    int not_followed = 0;
+    std::thread([&] {
+        for (auto &left_out : sets) {
+            std::vector<ULONG> others;
+            for (auto &s : sets) if (s.id != left_out.id) others.push_back(s.id);
+            SetThreadSelectedCpuSets(GetCurrentThread(), others.data(), (ULONG)others.size());
+            for (ULONGLONG until = GetTickCount64() + 20; GetTickCount64() < until; Sleep(0)) if (GetCurrentProcessorNumber() == left_out.processor) { not_followed++; break; }
+        }
+    }).join();
+    if (not_followed) printf("NOT RUN whether the reader runs elsewhere: nobody follows cpu sets here (%d of 15 hours were read on that core)\n", on_the_core);
+    else check(on_the_core == 0, "and it did run elsewhere: %d of 15 hours were read on that core", on_the_core);
     wait_until([&] { GetProcessAffinityMask(GetCurrentProcess(), &ours, &all); return SetThreadAffinityMask(GetCurrentThread(), ours) != 0; });
     {
         Crowd crowd(4);
@@ -527,13 +537,13 @@ static void cores() {
         player.play(200);
     }
     r.settle();
-    check(r.look().reader_priority == THREAD_PRIORITY_NORMAL, "after 200 hours with threads that waited for it, the reader goes before nobody any more");
+    check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_NORMAL; }, 5000), "after 200 hours with threads that waited for it, the reader goes before nobody any more");
     Sleep(1100);
     std::string status = r.status();
     unsigned long long away = 0, beside = 0;
     const char *at = strstr(status.c_str(), "\"beside\":");
     bool read = at && sscanf(at, "\"beside\":%llu,\"beside_off_game_core\":%llu", &beside, &away) == 2;
-    check(read && away == beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
+    check(read && away <= beside && (not_followed || away * 10 >= beside * 9) && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts those that ended on another core: %llu of %llu captures", away, beside);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check_game();

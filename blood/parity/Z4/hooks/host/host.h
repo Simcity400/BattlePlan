@@ -10,7 +10,7 @@
 
 using Bytes = uint8_t *;
 enum Kind : uint32_t { Inline, CountedInline, PushFrame, Call, CountedCall, IndirectCall, Tap };
-enum Outcome : uint32_t { Busy, Done, NoRoom, ForeignBytes, Failed, RolledBack, Trapped };
+enum Outcome : uint32_t { Busy, Done, NoRoom, ForeignBytes, Failed, RolledBack, Trapped, TooLong };
 struct Placed { uint64_t callable, page, bridge; };
 
 struct Dll {
@@ -57,7 +57,11 @@ struct Family {
     std::string why;
     explicit Family(Dll &dll) : dll(dll), handle(dll.open()) {}
     bool add(const Site &site, uint64_t observer, uint64_t tag, Placed *placed = nullptr);
-    Outcome swap(bool publish, bool rehearse_trap = false) { return (Outcome)dll.swap(handle, publish + rehearse_trap, &windows_error); }
+    Outcome swap(bool publish, bool rehearse_trap = false) {
+        Outcome outcome;
+        do outcome = (Outcome)dll.swap(handle, publish + rehearse_trap, &windows_error); while (outcome == TooLong);
+        return outcome;
+    }
     Outcome settle(bool publish);
     uint64_t close() { return dll.close(handle); }
 };

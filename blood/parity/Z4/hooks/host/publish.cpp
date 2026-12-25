@@ -50,9 +50,11 @@ static BOOL WINAPI look_and_flush(HANDLE process, const void *at, SIZE_T size) {
     moving += heartbeat != before;
     return FlushInstructionCache(process, at, size);
 }
-static DWORD WINAPI timed_stop(HANDLE thread) { if (!first_stop) first_stop = now(); return SuspendThread(thread); }
+static int stopped;
+static DWORD WINAPI timed_stop(HANDLE thread) { if (!stopped++) first_stop = now(); return SuspendThread(thread); }
 static DWORD WINAPI timed_start(HANDLE thread) {
     DWORD result = ResumeThread(thread);
+    stopped--;
     longest_stop = max(longest_stop, now() - first_stop);
     return result;
 }
@@ -121,7 +123,7 @@ void publish_under_load(Dll &dll) {
         for (; swaps < cycles * 2 || swaps % 2 || (!seen_all() && milliseconds(now() - begin) < patience); swaps++) {
             bool publish = swaps % 2 == 0;
             Outcome outcome;
-            do { first_stop = 0; outcome = family.swap(publish); busy += outcome == Busy; } while (outcome == Busy);
+            do { outcome = family.swap(publish); busy += outcome == Busy; } while (outcome == Busy);
             done += outcome == Done;
             if (!publish) back &= originals.back();
         }
@@ -187,9 +189,10 @@ struct ImportLog {
     }
     std::set<std::string> while_stopped() const {
         uint64_t first = cursor, last = 0;
+        bool stands = false;
         for (uint64_t i = 0; i < cursor; i++) {
-            if (!strcmp(names[calls[i]], "SuspendThread") && first == cursor) first = i;
-            if (!strcmp(names[calls[i]], "ResumeThread")) last = i;
+            if (!strcmp(names[calls[i]], "SuspendThread")) { if (!stands) first = i; stands = true; }
+            if (!strcmp(names[calls[i]], "ResumeThread")) { last = i; stands = false; }
         }
         std::set<std::string> found;
         for (uint64_t i = first; i <= last && i < cursor; i++) found.insert(names[calls[i]]);

@@ -64,4 +64,4 @@ void core_keep_away(u32 processor) {
         confined = n != 0;
     }
 }
-void core_read_away(void) { if (confined) atomic_fetch_add(&core_away_captures, 1); }
+void core_read_away(void) { if (confined && core_of(GetCurrentProcessorNumber()) != core_of(kept_from)) atomic_fetch_add(&core_away_captures, 1); }

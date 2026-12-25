@@ -81,7 +81,8 @@
 /// word when the last such call is over. So the counter lies in two pages of its own, which stay in the game for good.
 ///
 /// **cores.c: keeps the reader off the core the game's thread runs on,** both of its halves, with Windows' CPU sets as in Rust
-/// (`collector-workers`, cpu_sets.rs): a wish that Windows follows while there is another core. One reader always finds one; a
+/// (`collector-workers`, cpu_sets.rs): a wish that Windows follows while there is another core. Wine and Proton say yes and follow it never,
+/// so a capture counts as read elsewhere only if it ended elsewhere (Rust counts the wish). One reader always finds one; a
 /// capture with more readers than free cores has to let them back (K17, `away_covers` in Rust).
 ///
 /// **lines.h** reads every line of the joined hooks.def: whoever includes it has said before what he makes of a kind of line, and

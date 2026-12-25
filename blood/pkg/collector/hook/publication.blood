@@ -390,7 +390,7 @@ pub extern service Stand {
     priv fn is_ours(thread: u32) -> u32 = "hooks_is_ours";
     /// The scheduler told of nobody whether he sleeps, so everybody has to be asked, and that takes as long as it takes.
     priv fn nobody_tells() = "hooks_nobody_tells";
-    /// How long one of them takes to say where he stands, while the others run, in units of 100 ns.
+    /// How long one of them takes to say where he stands, and to be found in the last look for new ones, while the others run, in units of 100 ns.
     priv fn time_one(thread: u64) -> u64 = "hooks_time_one";
     /// How long all of them need.
     priv fn need(units: u64) = "hooks_need";

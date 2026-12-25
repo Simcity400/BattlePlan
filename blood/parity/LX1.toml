@@ -1,0 +1,58 @@
+unit = "LX1"
+note = """Our collector for Windows inside a game that runs under Proton or Wine. Nothing in Rust answers to it: Z4's made-up game knows every value and call, and
+its scenarios are played by the same DLL and the same game on Windows, under Proton 10.0-4b and under Wine 9 (`parity/LX1/play.py`, with `proton.py` as the program
+that starts them). The unit has no folder in pkg or apps: what had to change lies in Z4's and K2's, and is chosen by what the system answers, never by its name."""
+folders = []
+
+[[case]]
+kind = "questions"
+what = "45 questions to Windows, each on one line (`probe.cpp`): processors and cpu sets, a flush of the write buffers with the gate's own order tried 400,000 times, waits by address, what the scheduler tells of a thread, cycles, priorities, stopping and asking a hundred threads, a copied stack walked to its end, the list of processes, xmm6 to xmm15 over seven system calls, files moved and locked, pages of code. The lines that differ from Windows are the table in the unit's notes"
+blood = "probe.exe"
+
+[[case]]
+kind = "scenarios"
+what = "Z4's 108 scenarios by the same DLL and the same game: injection from another process, hooks of every kind, traps, throws, loads, captures beside the game and held, families that can't be hooked, all files of the handshake, the way out, 100 comings and goings, five with a full processor. Three are new: `cold` and `cold-unfelt` (writers whose stores still wait for memory when they come to the gate, with a flush as the system has it and with one that does nothing) and `still-untold` (nobody tells who sleeps, and each thread takes two milliseconds to answer)"
+blood = "python3 play.py [--wine PROGRAM] HOST.exe DLL SCENARIO.."
+
+[[case]]
+kind = "scenarios"
+what = "the same with K2's reader, whose rows are read by a crew of threads, and the DLL as it ships, loaded into a program that isn't the game"
+blood = "python3 play.py --wine PROGRAM HOST.exe DLL SCENARIO.."
+
+[[case]]
+kind = "hooks"
+what = "every kind of hook alone (Z4's second host): 17 kinds of place called, thrown through, unwound from every step, published 500 times under load, made to fail in each step, and 170 placed in one stop beside a hundred threads, timed next to today's way"
+blood = "hooks-host.exe DLL TEST"
+
+[[case]]
+kind = "controls"
+what = "eight mechanisms of this unit, each broken in the code; a scenario named beforehand must fail for the reason named beforehand (`trusts-the-flush` to `stops-only-for-two-ticks` in parity/Z4/controls.py)"
+blood = "python blood/parity/Z4/run.py controls NAME .."
+
+[[case]]
+kind = "experiments"
+what = "LXa: a Blood library loaded into a C program before its `main` (`preload/`). LXb: a second tree whose engine has other offsets, checked, tested and built (`second.py`). LXc: plain loads with our own fault handler against process_vm_readv, and faults of the program's own meanwhile (`reads.c`)"
+blood = "LD_PRELOAD=liblx.so ./game; python second.py ask DIR; ./reads"
+
+[[allowed]]
+where = "progress and the length of a stop, where Windows' scheduler doesn't tell who sleeps"
+why = "Under Proton and Wine each question to a thread goes through another program and back, 0.1 to 1.2 ms. A hundred threads don't fit into the two ticks (31 ms) that a stop may take on Windows, so hooks could never be placed. There the stop may take twice what asking all of them takes, by the middle one of those asked one by one before; Rust waits for as long as it takes. On Windows nothing changes, for there the scheduler tells."
+approved = false
+
+[[allowed]]
+where = "status.json, `capture.writers_fence`"
+why = "A new field: whether the game's threads finish their own stores before they look at the gate, because a flush of the write buffers isn't felt (it is an empty function under Wine 9 and Proton 10). Rust rests on that function and has no word for it."
+approved = false
+
+[[allowed]]
+where = "status.json, `collector_thread_cpu.process`"
+why = "null where Windows answers yes and tells no cycles (Proton, Wine). Rust writes 0 cycles."
+approved = false
+
+# Every reuse in the Rust code that this unit touches, and where ours has it.
+[[reuse]]
+rust = "cpu_sets.rs: the topology is read once and kept"
+ours = "cores.c, core_cores_read: once, now also before the crew is started, which had counted no cores"
+[[reuse]]
+rust = "asymmetric.rs: writers pay for no barrier, whoever closes the gate flushes for all"
+ours = "gate.c and shells.c: the same where the flush is felt; elsewhere the outermost hooked writer of a thread pays for one"

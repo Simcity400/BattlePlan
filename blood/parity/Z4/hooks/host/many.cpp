@@ -19,8 +19,9 @@ static double busy_with_others() {
 }
 
 static int64_t first_stop, last_start;
-static DWORD WINAPI timed_stop(HANDLE thread) { if (!first_stop) first_stop = now(); return SuspendThread(thread); }
-static DWORD WINAPI timed_start(HANDLE thread) { DWORD before = ResumeThread(thread); last_start = now(); return before; }
+static int stopped;
+static DWORD WINAPI timed_stop(HANDLE thread) { if (!stopped++) first_stop = now(); return SuspendThread(thread); }
+static DWORD WINAPI timed_start(HANDLE thread) { DWORD before = ResumeThread(thread); if (!--stopped) last_start = now(); return before; }
 
 struct Todays {
     struct One { HANDLE thread; int own; bool raised; };
@@ -83,7 +84,6 @@ void place_many(Dll &dll) {
         Todays way(threads);
         for (int round = 0; round < 2 * ROUNDS; round++) {
             bool publish = round % 2 == 0;
-            first_stop = 0;
             ok &= family.settle(publish) == Done;
             ours.push_back(milliseconds(last_start - first_stop));
             for (size_t i = 0; i < count; i++) ok &= (code[i * PAGE] == 0xe9) == publish;

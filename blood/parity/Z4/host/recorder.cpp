@@ -135,6 +135,7 @@ int serve_injections(DWORD id) {
     DWORD length, written;
     while (ReadFile(in, path, sizeof path, &length, nullptr) && length) {
         int code = inject_from_outside(id, path);
+        if (code) code |= (int)(GetLastError() << 8);
         if (!WriteFile(out, &code, sizeof code, &written, nullptr)) break;
     }
     return 0;
@@ -165,6 +166,7 @@ bool Recorder::inject() {
     static Helper helper;
     std::wstring path = bin + L"\\collector.dll";
     int code = helper.inject(path);
+    if (code) printf("INFO loading it from another process failed in step %d, with error %d\n", code & 0xff, code >> 8);
     module = GetModuleHandleW(path.c_str());
     rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
     reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;

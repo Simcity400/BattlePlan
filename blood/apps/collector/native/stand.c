@@ -86,6 +86,7 @@ uint32_t hooks_may_change(void) {
 }
 uint32_t hooks_watcher(void) { return watcher_id; }
 
+LONG NTAPI NtGetNextThread(HANDLE process, HANDLE thread, ACCESS_MASK access, ULONG attributes, ULONG flags, HANDLE *next);
 static DWORD tick_length(void) {
     enum { USUAL_TICK = 156250 };
     DWORD adjustment, tick;
@@ -97,9 +98,11 @@ uint64_t hooks_time_one(uint64_t thread) {
     LARGE_INTEGER second;
     int64_t from = now();
     at.ContextFlags = CONTEXT_CONTROL;
+    HANDLE next = NULL;
     if (SuspendThread((HANDLE)thread) == (DWORD)-1) return 0;
     GetThreadContext((HANDLE)thread, &at);
     ResumeThread((HANDLE)thread);
+    if (NtGetNextThread(GetCurrentProcess(), (HANDLE)thread, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &next) >= 0) { GetThreadId(next); CloseHandle(next); }
     QueryPerformanceFrequency(&second);
     return (uint64_t)(now() - from) * UNITS_PER_SECOND / (uint64_t)second.QuadPart;
 }
