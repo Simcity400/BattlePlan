@@ -62,6 +62,8 @@ fn read_zoned(hour: map.hour.Hour, mut zoned: Vec<u32>) fails { map.hour.Withhel
 /// Adds the columns that `build` reads, for `Layer.reads`.
 fn Political.wants(mut wanted: map.hour.Wanted) {
     let mode: map.modes.MapMode = .Stock(.Default)
+    // Asked whether they are whole, also one of which no column is read here.
+    for table in CORE { wanted.table(table) }
     map.modes.Territory.wants(mut wanted)
     mode.wants(mut wanted)
     want_zoned(mut wanted)

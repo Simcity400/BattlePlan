@@ -94,8 +94,8 @@ def clocks(draw, out, figures, states, now):
         put_figure(out, own)
 
 
-def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False):
-    """`kinds` is a list of (kind, names)."""
+def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, still=False, stands=None, stride=40.0):
+    """`kinds` is a list of (kind, names). `stands` is what holds for every figure whatever was drawn for it."""
     out.u(quality)
     out.texts(states)
     out.u(len(kinds))
@@ -128,7 +128,7 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                 for at in moved:
                     one = held[kind][at]
                     px, py, pz = one["position"]
-                    one["position"], one["turn"] = (px + draw.uniform(-40, 40), py, pz + draw.uniform(-40, 40)), draw.uniform(-3, 3)
+                    one["position"], one["turn"] = (px + draw.uniform(-stride, stride), py, pz + draw.uniform(-stride, stride)), draw.uniform(-3, 3)
                     out.u(at)
                     put_figure(out, one)
             if changes == 1:
@@ -137,6 +137,8 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                     serial += 1
                     own.insert(draw.randrange(len(own) + 1), figure(draw, names, states, x, z + height * 0.35, spread, kind, serial))
                 for one in own:
+                    if stands and "clock" not in one:
+                        one.update(stands, position=(one["position"][0], 9.5 + serial % 5 * 0.3, one["position"][2]))
                     if "clock" not in one:
                         one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), asked=[])
                 held[kind] = own
@@ -190,6 +192,24 @@ def pictures(models, only=()):
         turned = None if turn % 4 else (draw.uniform(-3, 3), draw.uniform(-0.9, -0.2), 0.0, 0.8, 1.0, 4000.0)
         height = [26.0, 45.0, 80.0, 160.0][turn % 4]
         scene(draw, out, kinds, states, 5, turn % 2, (x, z, height, turned), height * 0.9, 14 if turn % 3 else 40, (960, 540))
+    return bytes(out.bytes)
+
+
+GLASS = ["ENG_train_locomotive_equipment_1_entity", "FRA_train_locomotive_equipment_2_entity", "GER_train_locomotive_equipment_1_entity", "SOV_train_locomotive_equipment_2_entity"]
+
+
+def glass(models, only=()):
+    """Engines of four models that stand within each other and shine through, in no order by model: each pixel shows who was drawn before whom."""
+    out = Out()
+    m5.hour_pictures(out, random.Random(5))
+    out.u(2)
+    out.u(1, 4)
+    chosen = [int(at) for at in only] or range(4)
+    out.u(len(chosen))
+    for turn in chosen:
+        draw = random.Random(9000 + turn)
+        kinds = [(kind, GLASS) for kind in ([TRAINS], [UNITS], [TRAINS, UNITS], [BUILDINGS, TRAINS])[turn]]
+        scene(draw, out, kinds, ["idle", "move"], 4, turn % 2, (3150.0, 1300.0, 45.0, None), 3.0, 18, (960, 540), stands=dict(clip=[0.0, 0.0, 1.0, 1.0], scale=1.0, pitch=0.0), stride=2.0)
     return bytes(out.bytes)
 
 

@@ -1,14 +1,28 @@
 """Visual mods over the plain game that spoil models or change them. `spoilt` breaks files, so that both sides have to fall back to the
 recording's own; `odd` is sound but unlike the game's: meshes and movements of other entities, and levels of detail, which none of the
-game's models has. `few` is a mod like any other: things around the map go after a time and only some of them are shown, which no file of
-ours asks for."""
+game's models has. `tinted` is `odd` with a shader of its own that swaps red and blue: what stands in for one of its models is drawn by the
+recording's shader and not by that. It has two entities more, one whose mesh is refused, each with a place on a joint that is not there.
+`few` is a mod like any other: things around the map go after a time and only some of them are shown, which no file of ours asks for."""
 import os
 from pathlib import Path
 import shutil
 import struct
 
-MADE = ("spoilt", "odd", "few")
-VISUAL = ("spoilt", "odd")
+MADE = ("spoilt", "odd", "few", "tinted")
+VISUAL = ("spoilt", "odd", "tinted")
+MESHES = 'objectTypes = {\n\tpdxmesh = {\n\t\tname = "zz_deep_mesh"\n\t\tfile = "gfx/models/zz_made/zz_deep.mesh"\n\t}\n}\n'
+ENTITIES = """entity = {
+	name = "zz_deep_entity"
+	pdxmesh = "zz_deep_mesh"
+	locator = { name = "lost" position = { 0 0 0 } parent_joint = "nobody" }
+}
+entity = {
+	name = "zz_holder_entity"
+	pdxmesh = "european_train_cargowaggon_01_mesh"
+	locator = { name = "loose" position = { 0 0 0 } parent_joint = "nobody" }
+	attach = { name = "held" loose = "zz_deep_entity" }
+}
+"""
 
 
 def nodes(data):
@@ -77,6 +91,13 @@ def make(work, stacks, game, name):
             put(path, levelled(read(path), serial))
         for path in moves[::9]:
             put(path, read(moves[(moves.index(path) + 5) % len(moves)]))
+        if name == "tinted":
+            shader = read("gfx/FX/pdxmesh.shader")
+            assert shader.count(b"return float4(vColor, ") == 2
+            put("gfx/FX/pdxmesh.shader", shader.replace(b"return float4(vColor, ", b"return float4(vColor.zyx, "))
+            put("gfx/models/zz_made/zz_deep.mesh", levelled(read(meshes[2]), 5))
+            put("gfx/entities/zz_made.gfx", MESHES.encode())
+            put("gfx/entities/zz_made.asset", ENTITIES.encode())
     shutil.copytree(stacks / "vanilla", user)
     (user / "mod").mkdir(exist_ok=True)
     (user / "mod/look.mod").write_text(f'name="a look"\npath="{"" if os.name == "nt" else "Z:"}{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")

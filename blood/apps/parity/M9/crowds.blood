@@ -129,7 +129,7 @@ fn copies_of(ground: Option<[f32; 4]>, width: f32) -> Vec<f32> {
 
 fn ways(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
     let input = Input.open(bench.args[5])?
-    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
     let (library, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
     library.add(shelf, ["frame_border_entity"], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
     for _ in 0..input.u() {

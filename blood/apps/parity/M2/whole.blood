@@ -146,6 +146,12 @@ priv fn shot(bench: Bench, given: map.view.MapGiven, source: map.view.Source, ho
     let count = view_.counted()
     out.lines("$place counted", ["${count.model_draws} draws of ${count.bodies} bodies, ${count.trees} trees, ${count.squares} squares"])
     out.lines("$place told", view_.told(source, given.world))
+    // What decides over the colours besides height, place and night, beside the line `Grading` of `viewer --dump`.
+    if view_.slot.layers.slot(.Snow) is .Some(own) {
+        let shares: Vec<str> = []
+        for share in own.out.snow[0].factors { shares.push(if share is .Some(known) { game.text.fixed_f32(known, 3) } else { "unknown" }) }
+        out.lines("$place winter of each box", [std.text.join(shares, " "), "lying snow is read below ${bench.basis.limits.snow_grade}"])
+    }
 }
 
 /// Writes cards of every family for what stands in the hour, each with its lines and what it refuses.

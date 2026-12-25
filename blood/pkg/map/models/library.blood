@@ -109,12 +109,15 @@ pub struct Shelf {
     pub decode: content.image.Decode
 }
 
-/// The shelf for the layers that `Layers.artwork` hands to a reader.
+/// The shelf for the layers that `Layers.artwork` hands to a reader, or for `Basis.layers`: with the visual mods. Only layers out of
+/// `Layers.without_overlays`, or those that `artwork` falls back to, give the recording's own files.
 pub fn Shelf.of(basis: map.world.Basis, stack: content.layers.Layers) -> Shelf from { basis, stack } fails { content.Failure } {
+    // `Basis.layers` by itself shows no visual mod, which would pass for the recording's own files here.
+    let layers = stack.presentation()
     let shown = basis.models()?
     let below = basis.recorded_models()
-    if below is .Some(own) && !stack.shows_visual_mods() { return Shelf { layers: stack, models: own, recorded: .None, is_recorded: true, decode: basis.decode } }
-    Shelf { layers: stack, models: shown, recorded: below, is_recorded: false, decode: basis.decode }
+    if below is .Some(own) && !layers.shows_visual_mods() { return Shelf { layers, models: own, recorded: .None, is_recorded: true, decode: basis.decode } }
+    Shelf { layers, models: shown, recorded: below, is_recorded: false, decode: basis.decode }
 }
 
 pub fn Library.new() -> Library {
@@ -224,8 +227,12 @@ priv fn read_mesh(layers: content.layers.Layers, path: str, scale: f32) -> MeshF
 }
 priv fn read_movement(layers: content.layers.Layers, path: str) -> content.map.mesh.animation.Animation needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read_uncovered(std.bytes.of_str(path))?
-    content.map.mesh.animation.read_animation(bytes)?
+    let own = content.map.mesh.animation.read_animation(bytes)?
+    runs_by_a_clock(own.fps)?
+    own
 }
+/// A movement of a frame rate below nothing, or of none that is a number, has no end that a state could stand at.
+fn runs_by_a_clock(fps: f32) fails { content.Failure } { if !(fps >= 0.0f32 && fps.is_finite()) { fail content.Failure.invalid("its frame rate is no number of frames in a second") } }
 
 /// Reads the entities that it does not hold yet and says in the Rust app's words what is wrong with them. Whatever a visual mod breaks
 /// is read from the recording's own files. A shelf with the recording's own files beside a visual mod's lets the names mean the recording's
@@ -368,7 +375,7 @@ priv fn Library.read(mut library: Library, layers: content.layers.Layers, models
     for name in names {
         let (paints, shapes) = (library.paints.len(), library.shapes.len())
         batch.is_visual = false
-        let made = Making { bodies: [], rig: Rig { nodes: [] }, reach: Reach {}, refusals: [], pick: .None }
+        let made = Making { bodies: [], rig: Rig { nodes: [] }, reach: Reach {}, refusals: [], unjointed: [], pick: .None }
         let path = try library.put_together(mut batch, from_, name, content.map.mesh.Transform.IDENTITY, 0, .None, mut made, [])
         let fault: Option<str> = .None
         if path is .Err(failure) { fault = .Some(failure.why.clone()) }
@@ -380,6 +387,7 @@ priv fn Library.read(mut library: Library, layers: content.layers.Layers, models
             continue
         }
         for reason in made.refusals { count_up(mut batch.attachment_refusals, reason, 1) }
+        for place in made.unjointed { let _ = batch.unjointed.insert(place.clone()) }
         let .Ok(own) = path else { continue }
         let distance = if descriptors.resolve_entity(name) is .Some(entity) { entity.definition.cull_distance_squared } else { content.map.mesh.descriptors.DEFAULT_CULL_DISTANCE_SQUARED }
         let Making { bodies, rig, reach, pick, .. } = move made
@@ -444,6 +452,8 @@ priv struct Making {
     rig: Rig
     reach: Reach
     refusals: Vec<str>
+    /// Places on it that name a joint which the mesh lacks.
+    unjointed: Vec<str>
     pick: Option<PickShape>
 }
 
@@ -549,7 +559,7 @@ priv fn Library.put_together(mut library: Library, mut batch: Batch, from_: From
     let number = made.rig.nodes.len()
     let node = library.node(from_, name, entity, inherited, file, move clips, frozen, held_by, made.rig, scale, mesh_scale, entity_scale)
     made.rig.nodes.push(node)
-    if inherited is .Some(places) { places.locators.for_each { key, locator => if locator.parent_joint is .Some(joint) && file.mesh.joint(joint) is .None { let _ = batch.unjointed.insert("${if above.is_empty() { name } else { above[0] }} $key ($joint)") } } }
+    if inherited is .Some(places) { places.locators.for_each { key, locator => if locator.parent_joint is .Some(joint) && file.mesh.joint(joint) is .None { made.unjointed.push("${if above.is_empty() { name } else { above[0] }} $key ($joint)") } } }
     if entity is .Some(resolved) {
         let body = library.body(mut batch, from_, name, number, file.mesh, resolved, path)?
         made.bodies.push(body)
@@ -593,13 +603,14 @@ priv fn Library.attach(mut library: Library, mut batch: Batch, from_: From, name
         }
         let .Ok(stands) = world else { continue }
         let placement = transform_of(multiply(stands, local))
-        let (paints, shapes, bodies, nodes, reach) = (library.paints.len(), library.shapes.len(), made.bodies.len(), made.rig.nodes.len(), made.reach)
+        let (paints, shapes, bodies, nodes, places, reach) = (library.paints.len(), library.shapes.len(), made.bodies.len(), made.rig.nodes.len(), made.unjointed.len(), made.reach)
         let added = try library.put_together(mut batch, from_, child, placement, depth + 1, .Some((number.to_u32(), joint.clone(), handle.clone())), mut made, line)
         if added is .Err(failure) {
             library.paints.truncate(paints)
             library.forget_shapes(shapes)
             made.bodies.truncate(bodies)
             made.rig.nodes.truncate(nodes)
+            made.unjointed.truncate(places)
             made.reach = reach
             made.refusals.push("$name -> $child: ${failure.why}")
         } else {
