@@ -142,6 +142,7 @@ LIST = SCRIPTS / "tests.txt"
 ALONE = "# asked by no Rust test"
 STATES = WAITS, RUST, OURS, BOTH = ("waits for ours", "passes Rust", "passes ours", "passes both")
 TRIES = 300
+MAX_TIMEOUT = 3600
 IDLE_THREADS = 5
 FULL = 3
 FREE_MEMORY = 6 << 30
@@ -615,7 +616,7 @@ class Table:
         self.names = {"__builtins__": {}, **FUNCTIONS, "run": str(folder), "program": str(program), "repository": str(ROOT), "windows": os.name == "nt", "config": str(folder / "data" / APP)}
         if DEFAULTS.is_file():
             self.names["defaults"] = fields(json.loads(DEFAULTS.read_text(encoding="utf-8")))
-        self.servers, self.begun, self.holds, self.beside = {}, {}, {}, {}
+        self.servers, self.begun, self.holds, self.beside, self.sessions = {}, {}, {}, {}, set()
         for kind, ending in KINDS.items():
             for name, made in (script.get(kind) or {}).items():
                 self.names[name] = str(folder / f"{name}{ending}")
@@ -657,8 +658,33 @@ class Table:
         session = self.script.get("session")
         for at, word in enumerate(filled[:-1]):
             if word == "--timeout" and filled[at + 1].isdigit():
-                filled[at + 1] = str(int(filled[at + 1]) * self.patience)
+                filled[at + 1] = str(min(MAX_TIMEOUT, int(filled[at + 1]) * self.patience))
         return [*filled, "--session", session] if session and filled[0] == "app" and "--session" not in filled else filled
+
+    def session_id(self, words):
+        return next((word for word in words[2:] if not word.startswith("-")), "default")
+
+    def note_session(self, words, status=None):
+        if len(words) < 2 or words[0] != "session":
+            return
+        if words[1] == "start" and status is None:
+            self.sessions.add(self.session_id(words))
+        elif words[1] == "stop" and status == 0:
+            if "--all" in words[2:]:
+                self.sessions.clear()
+            else:
+                self.sessions.discard(self.session_id(words))
+
+    def stop_sessions(self):
+        agent_dir = self.environment.get("BATTLEPLAN_AGENT_DIR")
+        if not agent_dir:
+            return
+        sessions_dir = Path(agent_dir) / "sessions"
+        if not self.sessions and not (sessions_dir.is_dir() and any(sessions_dir.iterdir())):
+            return
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(self.command(["session", "stop", "--all"]), env=self.shim(), cwd=self.folder if self.folder.is_dir() else None, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        self.sessions.clear()
 
     def command(self, words):
         return [str(self.program), *words]
@@ -675,7 +701,9 @@ class Table:
     def call(self, words):
         if self.over:
             raise Cut(self.over)
+        self.note_session(words)
         done = self.programs.run(self.command(words), MINUTES * 60, env=self.shim(), cwd=self.folder)
+        self.note_session(words, done.returncode)
         return self.answer(words, done.returncode, done.stdout, done.stderr)
 
     def answer(self, words, status, stdout, stderr):
@@ -854,11 +882,13 @@ class Table:
 
     def do_begin(self, step):
         words = self.words(step["begin"])
+        self.note_session(words)
         self.begun[step["as"]] = words, self.start(self.command(words), env=self.shim(), cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def do_ended(self, step):
         words, child = self.begun.pop(step["ended"])
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
+        self.note_session(words, child.returncode)
         self.expect(step.get("so", []), words, self.answer(words, child.returncode, stdout, stderr))
 
     def do_until(self, step):
@@ -870,7 +900,7 @@ class Table:
             try:
                 return self.expect(step["so"], words, self.call(words))
             except Wrong:
-                if tried >= TRIES and time.monotonic() > until:
+                if tried >= TRIES or time.monotonic() > until:
                     raise
 
     def do_crash(self, step):
@@ -1083,7 +1113,8 @@ class Table:
                 watcher.join()
 
     def end(self):
-        """Ends every program that the table started, and what those started: all of them lie in one job."""
+        """Stops the table's private sessions, releases holds, and ends every program that the table started: all of them lie in one job."""
+        self.stop_sessions()
         for release in [*self.holds.values(), *([self.recorder.close] if self.recorder else [])]:
             release()
         self.programs.__exit__()
