@@ -83,7 +83,7 @@ priv const REFUSED: collector.slots.Root<bool> = collector.slots.Root.at(.Testga
 
 /// Opens the recording behind its last whole record. Answers what nobody has used yet.
 priv fn open_recording(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, std.sys.Fs, collector.slots.Native } fails { collector.core.Failure } {
-    let path = std.path.join_in(.Windows, session.config.replay_dir, "proof.recording")
+    let path = collector.core.long_form(sys.files.join_in(.Windows, session.config.replay_dir, "proof.recording"))
     let bytes: Vec<u8> = if std.sys.Fs.exists(path) ?? false { collector.core.read_file(path, "the recording")? } else { [] }
     let at: u64 = 0
     let opened = collector.core.Opened { first_event: 0, first_world: 1 }

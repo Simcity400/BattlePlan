@@ -114,12 +114,12 @@ pub fn Encoder.render_counted(mut encoder: Encoder, label: str, colors: [ColorAt
     encoder.begin(label, colors, depth, set)
 }
 
+priv fn raw_color_attachment(color: ColorAttachment) -> CColorAttachment {
+    let resolve = if color.resolve is .Some(view) { view } else { TextureView { at: 0 } }
+    CColorAttachment { next: 0, view: color.view, depth_slice: NO_DEPTH_SLICE, resolve, load: color.load, store: color.store, clear: color.clear }
+}
+
 priv fn Encoder.begin(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, counted: QuerySet) -> RenderPass needs { Gpu } {
-    let raws: Vec<CColorAttachment> = []
-    for color in colors {
-        let resolve = if color.resolve is .Some(view) { view } else { TextureView { at: 0 } }
-        raws.push(CColorAttachment { next: 0, view: color.view, depth_slice: NO_DEPTH_SLICE, resolve, load: color.load, store: color.store, clear: color.clear })
-    }
     let raw_depth: u64 = 0
     if depth is .Some(d) {
         let raw = CDepthAttachment {
@@ -130,9 +130,19 @@ priv fn Encoder.begin(mut encoder: Encoder, label: str, colors: [ColorAttachment
         if d.stencil is .Some(ops) { raw = CDepthAttachment { stencil_load: ops.load, stencil_store: ops.store, stencil_clear: ops.clear, stencil_read_only: 0, ..raw } }
         raw_depth = encoder.room.depth_attachment([raw])
     }
-    let (name, list) = (encoder.room.text(label), encoder.room.color_attachments(raws))
+    let name = encoder.room.text(label)
+    let list: u64 = if colors.len() <= 8 {
+        let blank = CColorAttachment { next: 0, view: TextureView { at: 0 }, depth_slice: NO_DEPTH_SLICE, resolve: TextureView { at: 0 }, load: .Undefined, store: .Undefined, clear: Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } }
+        let inline: [CColorAttachment; 8] = [blank; 8]
+        for i in 0..colors.len() { inline[i] = raw_color_attachment(colors[i]) }
+        encoder.room.color_attachments(inline[..colors.len()])
+    } else {
+        let raws: Vec<CColorAttachment> = Vec.with_capacity(colors.len())
+        for color in colors { raws.push(raw_color_attachment(color)) }
+        encoder.room.color_attachments(raws)
+    }
     RenderPass { raw: Calls.begin_render(encoder.raw, CRenderPassDescriptor {
-        next: 0, label: name, color_count: raws.len(), colors: list, depth: raw_depth, occlusion: counted, timestamps: 0
+        next: 0, label: name, color_count: colors.len(), colors: list, depth: raw_depth, occlusion: counted, timestamps: 0
     }) }
 }
 

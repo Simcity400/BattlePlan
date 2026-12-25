@@ -33,7 +33,7 @@ pub fn read_game(words: exe.keywords.KeywordTables, user: str) -> Game needs { c
 pub fn read_installed(user: str, game: Option<str>) -> Game needs { content.Files, std.tasks.Tasks } fails { content.Failure } {
     let .Some(folder) = game else { fail content.Failure { cause: .System, why: NO_GAME_FOLDER } }
     let installed = exe.tables.Tables.from_game(folder) catch { std.sys.IoError { kind, .. } => {
-        let program = sys.process.joined(sys.process.Layout.current(), folder, "hoi4.exe")
+        let program = sys.files.join(folder, "hoi4.exe")
         let failure = content.settings.unreadable(program, kind)
         fail content.Failure { cause: failure.cause, why: "$program: ${failure.why}" }
     } }

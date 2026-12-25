@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 01:15:59 +1100
+Subject: [PATCH 35/45] fix(query): a refusal of the library counts only while
+ something asks for the answer
+
+A warm wave asks again every kept answer that read a changed input. Since a lookup of the library names what it looked
+into, that holds for the library's own functions too, also for one that nothing of the workspace calls any more: a new
+trait with an impl for `u64` made its dot call ambiguous, and a right tree was refused for as long as the store was kept.
+An empty store never asks for that function. When nothing but packages that `.Default` skips is refused and no root is
+blocked, the wave starts over from nothing, which also forgets the unused answers; when a root is refused by itself,
+only that is told.
+
+Two smaller things of the same reading: the question that is left after the library's bundled proofs keeps the list of
+the workspace's manifests, so that none is taken for one of the library's; and a resident cache forgets `repinned`
+between two questions.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/cache/packages_tests.blood   | 104 ++++++++++++++++++++
+ compiler/query/cache/resident.blood         |   1 +
+ compiler/query/cache/std_proofs.blood       |   2 +-
+ compiler/query/cache/std_proofs_tests.blood |   6 +-
+ compiler/query/wave/engine.blood            |  50 +++++++++-
+ 5 files changed, 160 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/query/cache/packages_tests.blood b/compiler/query/cache/packages_tests.blood
+index 14613680..e0c5a207 100644
+--- a/compiler/query/cache/packages_tests.blood
++++ b/compiler/query/cache/packages_tests.blood
+@@ -193,3 +193,107 @@ test "a name that a task of the library looked up asks that task again when it a
+         }
+     }
+ }
++
++/// `LookupStage`, where the library's `one` is refused as soon as `main.sample.extra` exists, `two` of the library and
++/// `user` read its answer, `last` reads the one of `two`, and `bad` is refused by itself.
++@derive(Copy)
++priv struct AmbiguousStage {}
++
++impl blood_core.Stage<WaveRecorder> for AmbiguousStage {
++    fn produce(_stage: Self, mut ctx: WaveRecorder, product: blood_core.Product) -> Vec<blood_core.Output> fails { blood_core.ReadFault } {
++        let out = blood_core.Stage.produce(LookupStage {}, mut ctx, product)?
++        if !(product.phase is .Check) { return out }
++        let .Member(id) = product.subject else { fail blood_core.ReadFault.Inconsistent }
++        let name = decode_answer<blood_core.DefName>(required(mut ctx, .Input(blood.store_v2.member(id, .Binding)))?)?
++        if name.label == "bad" { return [blood_core.Output { facet: .Diagnostics, answer: .Rejected(std.bytes.of_str("bad")) }] }
++        if name.label == "one" && out[0].answer is .Ready(bytes) && bytes == [1u8] {
++            return [blood_core.Output { facet: .Diagnostics, answer: .Rejected(std.bytes.of_str("ambiguous")) }]
++        }
++        let below: u64 = if name.label == "two" { 1 } else if name.label == "last" { 2 } else { return out }
++        let read = required(mut ctx, .Output(output_key(member_product(blood_core.DefId { hi: 7, lo: below }, .Check), .TypedCore)))?
++        [blood_core.Output { facet: .TypedCore, answer: .Ready(read) }]
++    }
++}
++
++/// Lays `make` and drops `drop`, asks for the workspace alone (`lib` is skipped), and says whether the wave began from
++/// nothing, what it worked out, and the names of what is refused. A refused change is not kept in the store.
++priv fn ambiguous(make: [(str, str)], drop: [u64]) -> (Said, str) needs { std.sys.Fs, std.sys.Process } fails { QueryFault, blood.store_v2.DiskFault, std.sys.IoError } {
++    let owner = blood.store_v2.recover_tip("/store")?
++    let edits: Vec<blood_core.EditOp> = []
++    for i in 0..make.len() {
++        let body = draft_definition(cutoff_member("", "x", "u64", "body of ${make[i].1}", []))?
++        edits.push(.CreateDef { birth: .Fresh(blood_core.DraftId { index: i.to_u32() + 1 }), name: blood.store_v2.named(make[i].0, "sample", make[i].1), body })
++    }
++    for lo in drop { edits.push(.DeleteDef(blood_core.DefId { hi: 7, lo })) }
++    if edits.len() != 0 {
++        let prepared = owner.prepare(owner.current(), move edits)?
++        if prepared is .Err(fault) { fail QueryFault.Conflict(fault.clone()) }
++    }
++    let request = cutoff_request()
++    request.durable = ["lib"]
++    request.scope = .Default(["lib"])
++    let done = run_query(move owner, AmbiguousStage {}, request, .WhenClean)?
++    let said = Said { rebuilds: done.result.stats.rebuilds, producers: done.result.stats.producers, issues: done.result.issues.len() }
++    let names: Vec<str> = []
++    let fence = done.reader.owner.view().fence()
++    for issue in reported_issues(done.result.issues.view_of()) {
++        let binding = fetch_input(mut done.reader.owner, fence, blood.store_v2.member(issue.member, .Binding))?
++        let name = decode_answer<blood_core.DefName>(binding.bytes ?? fail QueryFault.Invalid) ?? fail QueryFault.Invalid
++        names.push(name.label)
++    }
++    done.reader.close()
++    (said, std.text.join(names, " "))
++}
++
++test "a refusal of the library counts only while something of the workspace asks for the answer" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            std.sys.Fs.make_dir_all("/cache")?
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "ambiguous", mut cuts)?
++            let (first, none) = ambiguous([("lib", "one"), ("lib", "two"), ("main", "user"), ("main", "last"), ("main", "other")], [])?
++            assert first.rebuilds == 1 && none == ""
++            // `user` and `last` ask: the refusal stands, and the kept answers stay.
++            let (real, one) = ambiguous([("main", "extra")], [])?
++            assert real.rebuilds == 0 && one == "one"
++            // Nobody asks any more. The store still holds the answers of `one` and `two`.
++            let (dropped, clean) = ambiguous([], [3, 4])?
++            assert dropped.rebuilds == 0 && clean == ""
++            // A refusal of the workspace's own is named alone, and throws nothing away.
++            let (mixed, bad) = ambiguous([("main", "extra"), ("main", "bad")], [])?
++            assert mixed.rebuilds == 0 && bad == "bad" && mixed.issues == 1
++            // An empty store never asks for `one`, so this is a right tree, and it is kept.
++            let (right, ok) = ambiguous([("main", "extra")], [])?
++            assert right.rebuilds == 1 && ok == ""
++            assert ambiguous([], [])?.0.producers == 0
++            // Asked for again, it is refused.
++            let (last, again) = ambiguous([("main", "user")], [])?
++            assert last.issues != 0 && again == "one"
++        }
++    }
++}
++
++test "a resident cache forgets the manifests that differed at the question before" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            res_init_store("/store", "/cache", 7, "app")?
++            let state = ResidentState.new()
++            defer ResidentState.close(mut state)
++            let owner = resident_state_open_session(mut state, "/store")?
++            res_stage_files(mut owner, [("main.blood", "fn leaf(x: u64) -> u64 { x + 1 }")])?
++            let first = QuerySession.check_resident(mut state, move owner, manifests([("aa", "1")]))?
++            assert first.is_clean()
++            QuerySession.into_resident(move first, mut state)
++            // The changed manifest is one more changed input of this question, and of no later one. A
++            // definition changes with it, so that the wave has something to install and its cache is kept.
++            for (hits, replayed) in [(0u64, false), (1u64, true), (2u64, true)] {
++                let again = resident_state_open_session(mut state, "/store")?
++                if hits == 0 { res_stage_files(mut again, [("main.blood", "fn leaf(x: u64) -> u64 { x + 2 }")])? }
++                let cs = QuerySession.check_resident(mut state, move again, manifests([("aa", "2")]))?
++                assert cs.is_clean() && (cs.result.replayed_from is .Some(_)) == replayed
++                QuerySession.into_resident(move cs, mut state)
++                assert ResidentState.stats(state).cache_hits == hits
++            }
++        }
++    }
++}
+diff --git a/compiler/query/cache/resident.blood b/compiler/query/cache/resident.blood
+index ee606ef4..389ecb46 100644
+--- a/compiler/query/cache/resident.blood
++++ b/compiler/query/cache/resident.blood
+@@ -393,6 +393,7 @@ priv fn open_or_reuse_cache(pin: CacheStamp, request: QueryRequest, move residen
+                 cache.parent = .Some(seal)
+                 cache.options_changed = options_changed
+                 cache.instance_changed = false
++                cache.repinned.clear()
+                 cache.read_only = false
+                 cache.foreign = false
+                 cache.ancestor = false
+diff --git a/compiler/query/cache/std_proofs.blood b/compiler/query/cache/std_proofs.blood
+index cf0f9608..edecc58c 100644
+--- a/compiler/query/cache/std_proofs.blood
++++ b/compiler/query/cache/std_proofs.blood
+@@ -589,7 +589,7 @@ fn seed_std(mut cache: Cache, mut owner: blood.store_v2.Session, request: QueryR
+     .Some(QueryRequest {
+         scope: .Roots(move roots), cache_dir: request.cache_dir.clone(), parameters: request.parameters.clone(),
+         domains: request.domains, ban: request.ban, mode: request.mode, sync: request.sync,
+-        index: request.index, copy_answers: false, workers: request.workers
++        index: request.index, copy_answers: false, workers: request.workers, packages: request.packages.clone()
+     })
+ }
+ 
+diff --git a/compiler/query/cache/std_proofs_tests.blood b/compiler/query/cache/std_proofs_tests.blood
+index abd24608..bc05d52f 100644
+--- a/compiler/query/cache/std_proofs_tests.blood
++++ b/compiler/query/cache/std_proofs_tests.blood
+@@ -1335,7 +1335,11 @@ test "seed_std accepts matching staged_genesis after gen 0 -> 1 and rejects mism
+             std.sys.Fs.write("/std-cache/genesis.k2", saved_genesis)?
+ 
+             let c_none = engine_fresh(CacheStamp.of(owner), req)
+-            assert seed_std(mut c_none, mut owner, req) is .Some(_)
++            // The reduced question still knows the workspace's manifests: `high_read` must not take one for the library's.
++            req.packages = [pkg_meta_key("app")]
++            let .Some(reduced) = seed_std(mut c_none, mut owner, req) else { fail CacheFault.Missing }
++            assert reduced.packages == req.packages
++            req.packages = []
+             c_none.close()
+             assert owner.view().genesis_table(target).len() != 0
+             let taken_none = owner.swap_table([])
+diff --git a/compiler/query/wave/engine.blood b/compiler/query/wave/engine.blood
+index d0e8288b..0df6292f 100644
+--- a/compiler/query/wave/engine.blood
++++ b/compiler/query/wave/engine.blood
+@@ -492,8 +492,13 @@ priv fn run_query_resident<S: blood_core.Stage<WaveRecorder> + std.Copy>(move ow
+         if publication is .ReadOnly && cache.parent is .None && cache.seed is .None { cache.mode = .Cold }
+         let t_wave = std.rt.monotonic_ns()
+         let wave = try {
+-            if reduced is .Some(q) { run_wave(mut cache, mut owner, stage, q, publication, move view)? }
++            let first = if reduced is .Some(q) { run_wave(mut cache, mut owner, stage, q, publication, move view)? }
+             else { run_wave(mut cache, mut owner, stage, request, publication, move view)? }
++            if refused_unasked(cache, mut owner, mut first, request)? {
++                parent_dropped("only a skipped package is refused, in answers that no root asks for any more")
++                fail QueryFault.Cache(.Stale)
++            }
++            first
+         } catch {
+             QueryFault.Cache(fault) => {
+                 parent_dropped(match fault { .Missing => "missing", .Damaged => "damaged", .Stale => "stale", .Exhausted => "exhausted", .Storage => "storage", .Invariant => "invariant" })
+@@ -878,6 +883,49 @@ priv fn borrow_workspace_seal_at(parent: CacheStamp, request: QueryRequest, ws_d
+     .Some(move attached)
+ }
+ 
++/// A warm wave asks again every kept answer that read a changed input, also one of a package that
++/// `.Default` skips (the library) and that no root reads any more. An empty store never asks for that one,
++/// so its refusal is no refusal of this question. True when nothing but such packages is refused: a root
++/// that still needs the answer would have been blocked, so only starting over tells. When a root is
++/// refused by itself and none is blocked, their refusals are dropped from the wave.
++priv fn refused_unasked(cache: Cache, mut owner: blood.store_v2.Session, mut wave: Wave, request: QueryRequest) -> bool needs { std.sys.Fs } fails { QueryFault } {
++    if wave.issues.len() == 0 || cache.parent is .None || !(wave.publication is .WhenClean) { return false }
++    let .Default(skip) = request.scope else { return false }
++    let fence = owner.view().fence()
++    let skipped = Set.new<blood_core.DefId>()
++    let own = false
++    let blocked = false
++    for product in wave.computed.keys_view() {
++        let .Some(outputs) = wave.computed.get_view(product) else { fail QueryFault.Invalid }
++        let waits = false
++        let failed = false
++        for out in outputs.view_of() {
++            if out.answer is .Blocked(_) { waits = true }
++            if refused(out.answer) is .Some(_) { failed = true }
++        }
++        if !failed { continue }
++        if product.subject is .Member(id) {
++            if skipped.contains(id) { continue }
++            let binding = fetch_input(mut owner, fence, blood.store_v2.member(id, .Binding))?
++            if binding.bytes is .Some(bytes) {
++                let name = decode_answer<blood_core.DefName>(bytes) ?? fail QueryFault.Invalid
++                if skip.contains(name.pkg) { let _ = skipped.insert(id); continue }
++            }
++        }
++        own = true
++        if waits { blocked = true }
++    }
++    if skipped.len() == 0 || blocked { return false }
++    if !own { return true }
++    let kept: Vec<QueryIssue> = []
++    for issue in wave.issues {
++        if issue.member_id() is .Some(id) && skipped.contains(id) { continue }
++        kept.push(issue.clone())
++    }
++    wave.issues = move kept
++    false
++}
++
+ /// `BLOOD_QUERY_PROFILE=1` says why a kept seal did not serve.
+ priv fn parent_dropped(why: str) {
+     if (provide { std.sys.SystemEnv } { std.sys.env_knob("QUERY_PROFILE") } ?? "") == "1" {
+-- 
+2.52.0.windows.1
+

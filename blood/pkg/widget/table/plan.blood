@@ -140,12 +140,6 @@ priv fn with_top(model: Model, ordered: Ordered, pane: PaneGeo, top: u32, height
     if titled > 0.0 { out.lead = titled; out.stack() }
     out
 }
-/// Whether the plan still counts.
-priv fn is_plan_for(laid: Laid, given: TableGiven, room: widget.core.BodyGiven, cx: widget.core.Cx) -> bool {
-    let own = laid.made_for
-    if own.number != given.number || own.body != room.rect || own.look != cx.look || own.names != cx.names || own.measure != room.measure || !laid.due.holds(given.source.model.hour) { return false }
-    own.revision == given.state.revision || own.wish.is_of(given.state)
-}
 /// What a fit was made for, besides the choices.
 @derive(Copy, Eq)
 pub struct FittedFor { pub width: f32, pub chip: f32, pub revision: u64 }
@@ -188,10 +182,54 @@ priv fn taken(move own: Option<Laid>) -> Laid {
         .None => { assert false; taken(.None) }
     }
 }
+/// Whether a new source has identical visible content to the one on the sheet (only the hour changed).
+priv fn is_unchanged_source(was: Laid, given: TableGiven) -> bool {
+    if was.made_for.number != given.step.number || was.has_reveals || !given.source.model.spec.warnings.is_empty() { return false }
+    let .Some(changes) = given.step.changes else { return false }
+    if !changes.is_in_place || !changes.gone.is_empty() { return false }
+    for col in changes.cells { if !col.is_empty() { return false } }
+    if given.step.was.next is .Some(_) || given.source.next is .Some(_) { return false }
+    if given.step.was.model.spec != given.source.model.spec || given.step.was.around != given.source.around { return false }
+    for i in 0..given.source.model.rows.len() { if given.step.was.model.rows[i].info != given.source.model.rows[i].info { return false } }
+    true
+}
+/// Whether the plan still counts for the same source or an unchanged new-hour source.
+priv fn is_plan_unchanged(was: Laid, given: TableGiven, room: widget.core.BodyGiven, cx: widget.core.Cx) -> bool {
+    let own = was.made_for
+    if own.body != room.rect || own.look != cx.look || own.names != cx.names || own.measure != room.measure || !was.due.holds(given.source.model.hour) { return false }
+    if !(own.revision == given.state.revision || own.wish.is_of(given.state)) { return false }
+    own.number == given.number || is_unchanged_source(was, given)
+}
+/// Whether drawing this kept layout would put the exact same marks on the sheet as the previous build.
+priv fn is_view_unchanged(laid: Laid, given: TableGiven, room: widget.core.BodyGiven) -> bool {
+    if !(laid.past is .Same) || (laid.navigable.is_empty() && laid.notice is .None) { return false }
+    if laid.fresh is .Some(_) || given.source.model.is_log() { return false }
+    let scroll_x = room.across.clamp(0.0, laid.most_x)
+    if laid.scroll_x != scroll_x || laid.list != room.list || laid.cell != given.state.cell { return false }
+    let resizing: Option<str> = if given.state.resizing is .Some(own) { .Some(own.column.clone()) } else { .None }
+    laid.resizing == resizing && laid.dragging == given.state.dragging
+}
 /// Lays a table out, with as much of the last layout as still counts. The widget gives none after another zoom, theme or level.
 pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let is_kept = if before is .Some(was) { is_plan_for(was, given, room, cx) } else { false }
-    let laid = if is_kept { taken(move before) } else { lay_plan(given, room, move before, mut serial, cx) }
+    let is_kept = if before is .Some(was) { is_plan_unchanged(was, given, room, cx) } else { false }
+    if is_kept {
+        let laid = taken(move before)
+        let same_view = is_view_unchanged(laid, given, room)
+        laid.made_for.number = given.number
+        laid.made_for.hour = given.source.model.hour
+        laid.made_for.revision = given.state.revision
+        if same_view {
+            let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
+            let settled = room.list.clone().settled(TableRows { laid, model: given.source.model })
+            let said = widget.core.BodyLaid { natural: .Some(laid.natural), view: widget.core.DrawnView { shown: if laid.top != laid.chosen { laid.top } else { .None } }, foot: laid.foot.clone(), stops, is_empty: false, list: .Some(settled), across: .Some(laid.scroll_x), is_same: true, hour: .Some(given.source.model.hour) }
+            return (said, laid)
+        }
+        let list = laid.look_at(given, room, mut serial, cx)
+        let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
+        let said = widget.core.BodyLaid { natural: .Some(laid.natural), view: widget.core.DrawnView { shown: if laid.top != laid.chosen { laid.top } else { .None } }, foot: laid.foot.clone(), stops, is_empty: laid.navigable.is_empty() && laid.notice is .None, list: .Some(list.settled(TableRows { laid, model: given.source.model })), across: .Some(laid.scroll_x) }
+        return (said, laid)
+    }
+    let laid = lay_plan(given, room, move before, mut serial, cx)
     laid.made_for.revision = given.state.revision
     let list = laid.look_at(given, room, mut serial, cx)
     let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
@@ -452,7 +490,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         made_for, due: right_for(model, given.source.next), has_reveals: model.rows.any({ row => row.info.reveal is .Some(_) }), body, order: ordered, families, measures, rules, scales, next_scales, are_scales_same, series: if is_series_same { was.series } else { dealt_series(model, cx) }, foot, panes: rows.panes
         titles: was.titles, titled, has_titles: has_title, is_tree: if is_in_place { was.is_tree } else { model.rows.any({ row => row.info.is_branch }) }, head, heads: was.heads, notice, rows_top, viewport: seen_h, whole: 0.0, extent, tops, scroll: 0.0, most_x: if content_over >= 1.0 { content_over } else { 0.0 }, placed: was.placed, frame: Frame {}, navigable, fresh: .None, more: was.more, natural, top: rows.top, chosen
         defaults, newest: if is_in_place { was.newest } else if model.is_log() { newest_hour(model) } else { .None }, opened: open, next_ranks, nexts, next_shown, base, followed, chip_row, is_chip_in_heads: title_row is .None, fitted_for: .Some(fitted_for), is_beside, chrome, chrome_serial: if is_chrome_same { was.chrome_serial } else { serial }, scroll_x: was.scroll_x, past, lights: no_lights()
-        is_head_due: !is_chrome_same || was.is_head_due, known: was.known, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, resizing: .None, dragging: .None
+        is_head_due: !is_chrome_same || was.is_head_due, known: was.known, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, cell: .None, resizing: .None, dragging: .None
     }
 }
 /// The names above panes. Their flags have names beside them in all or in none.

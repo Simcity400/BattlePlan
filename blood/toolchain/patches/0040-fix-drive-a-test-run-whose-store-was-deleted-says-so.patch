@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 03:03:22 +1100
+Subject: [PATCH 40/45] fix(drive): a test run whose store was deleted says so,
+ and is not called superseded
+
+`refused selection: superseded K2 test run` came for two things: another process published a newer snapshot, or the
+store's HEAD could not be read at all, because somebody deleted the folder, sent the whole tree again or laid another
+copy of a store in its place while the tests ran. The second says nothing about the sources, and whoever does it has to
+be told: `the store changed under this test run: .b/k2/HEAD is gone, so its folder was deleted or moved meanwhile`.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/drive/test_run/exec/core.blood  | 18 +++++++++++++++-
+ compiler/drive/test_run/exec/run.blood   |  6 +++---
+ compiler/drive/test_run/plan_tests.blood | 27 ++++++++++++++++++++++++
+ compiler/drive/test_run/select.blood     |  4 +---
+ 4 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/compiler/drive/test_run/exec/core.blood b/compiler/drive/test_run/exec/core.blood
+index d162c1fb..cf1c739d 100644
+--- a/compiler/drive/test_run/exec/core.blood
++++ b/compiler/drive/test_run/exec/core.blood
+@@ -397,7 +397,23 @@ fn k2_native_inputs_cached(mut disk: blood.drive_core.Disk, mut h: K2TestHost, t
+ }
+ 
+ fn k2_live(owner: blood.store_v2.Session, pin: blood_core.PublishFence) -> bool needs { std.sys.Fs } {
+-    owner.view().fence() == pin && (owner.current_on_disk() ?? false)
++    k2_stopped(owner, pin, "run") is .None
++}
++
++/// Why this test `what` can't go on against the snapshot it chose, if it can't: another process
++/// published a newer one, or the store is no longer there to ask. The second says nothing about the
++/// sources or the tests, and whoever deletes a store under a running process has to be told so.
++fn k2_stopped(owner: blood.store_v2.Session, pin: blood_core.PublishFence, what: str) -> Option<str> needs { std.sys.Fs } {
++    if owner.view().fence() != pin { return .Some("superseded K2 test $what") }
++    try {
++        if owner.current_on_disk()? { .None } else { .Some("superseded K2 test $what") }
++    } catch {
++        std.sys.IoError { kind, .. } => {
++            let how = if kind is .NotFound { "is gone" } else { "can't be read" }
++            .Some("the store changed under this test $what: ${owner.dir()}/HEAD $how, so its folder was deleted or moved meanwhile; run it again")
++        }
++        _ => .Some("the store changed under this test $what: ${owner.dir()}/HEAD is damaged; run it again")
++    }
+ }
+ 
+ /// A direct test request may use a direct dev-image backend: never a listing, trace, guided
+diff --git a/compiler/drive/test_run/exec/run.blood b/compiler/drive/test_run/exec/run.blood
+index d052f719..20664d1c 100644
+--- a/compiler/drive/test_run/exec/run.blood
++++ b/compiler/drive/test_run/exec/run.blood
+@@ -1392,12 +1392,12 @@ fn k2_execute(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Session, se
+     if !cohort_enabled {
+         let all_picks: Vec<u64> = [i for i in 0..r.choices.len() if !r.choices[i].cached]
+         k2_execute_singleton(mut disk, owner, pin, selection, move q, borrow_ws, mut h, mut r, mut native_memo, root_info, files_len, all_picks, mut prof, mut phase)
+-        if !k2_live(owner, pin) { k2_notice(mut r, "selection", "superseded K2 test run") }
++        if k2_stopped(owner, pin, "run") is .Some(why) { k2_notice(mut r, "selection", why.clone()) }
+         return
+     }
+     let has_uncached = for i in 0..r.choices.len() { if !r.choices[i].cached { break true } } else { false }
+     if !has_uncached {
+-        if !k2_live(owner, pin) { k2_notice(mut r, "selection", "superseded K2 test run") }
++        if k2_stopped(owner, pin, "run") is .Some(why) { k2_notice(mut r, "selection", why.clone()) }
+         return
+     }
+     let cohorts = K2CohortCache {}
+@@ -1433,7 +1433,7 @@ fn k2_execute(mut disk: blood.drive_core.Disk, owner: blood.store_v2.Session, se
+         k2_execute_singleton(mut disk, owner, pin, selection, move q, borrow_ws, mut h, mut r, mut native_memo, root_info, files_len, singleton_picks, mut prof, mut phase)
+     }
+     for d in cohorts.scratch_dirs { std.os.remove_all(d) ?? () }
+-    if !k2_live(owner, pin) { k2_notice(mut r, "selection", "superseded K2 test run") }
++    if k2_stopped(owner, pin, "run") is .Some(why) { k2_notice(mut r, "selection", why.clone()) }
+ }
+ 
+ /// Collect compile-time `@timeout` budgets strictly for picked runnable tests, keyed by `DefId`.
+diff --git a/compiler/drive/test_run/plan_tests.blood b/compiler/drive/test_run/plan_tests.blood
+index c24ef76b..a9e9e693 100644
+--- a/compiler/drive/test_run/plan_tests.blood
++++ b/compiler/drive/test_run/plan_tests.blood
+@@ -6163,3 +6163,30 @@ test "K2 head staged-only predicate fails closed and prior-only accepted gapped
+         }
+     }
+ }
++
++test "a test run whose store was deleted says so, and is not called superseded" {
++    provide { std.sim.SimDisk } {
++        provide { std.sys.SimFs, std.sys.Process.Test } {
++            let cuts = blood.store_v2.Cuts {}
++            blood.store_v2.initialize("/store", 7, "gone", mut cuts)?
++            let owner = blood.store_v2.recover_tip("/store")?
++            let pin = owner.view().fence()
++            assert k2_stopped(owner, pin, "run") is .None && k2_live(owner, pin)
++            // Another process publishes: that is what the word means.
++            let head = std.sys.Fs.read("/store/HEAD")?
++            let other = blood.store_v2.recover_tip("/store")?
++            let _ = blood.query.ingest_k2(mut other, [.CreateDef {
++                birth: .Fresh(blood_core.DraftId { index: 1 }), name: blood.store_v2.named("main", "sample", "one")
++                body: blood_core.DefDraft { form: std.bytes.of_str("one"), slots: [] }
++            }])?
++            other.publish(mut cuts)?
++            assert k2_stopped(owner, pin, "run") == .Some("superseded K2 test run") && !k2_live(owner, pin)
++            std.sys.Fs.write_atomic("/store/HEAD", head.view_of())?
++            assert k2_live(owner, pin)
++            // The folder is taken away: nobody superseded anything.
++            std.sys.Fs.remove("/store/HEAD")?
++            let .Some(why) = k2_stopped(owner, pin, "run") else { fail NotFound {} }
++            assert why.contains("/store/HEAD is gone") && !why.contains("superseded") && !k2_live(owner, pin)
++        }
++    }
++}
+diff --git a/compiler/drive/test_run/select.blood b/compiler/drive/test_run/select.blood
+index 732da6e2..90fda64a 100644
+--- a/compiler/drive/test_run/select.blood
++++ b/compiler/drive/test_run/select.blood
+@@ -299,9 +299,7 @@ fn k2_graph_dirty_from_ws_cache(
+ /// Plan *after* prepare assigns ids. Bare runs, campaigns and explicit tests with no
+ /// helpers do not need the inverse graph. Uncached callers keep the pure `Fs`-only signature.
+ priv fn k2_ensure_selection_current(owner: blood.store_v2.Session, fence: blood_core.PublishFence) needs { std.sys.Fs } fails { HostRefusal } {
+-    if fence != owner.view().fence() || !(owner.current_on_disk() ?? false) {
+-        fail HostRefusal { text: "superseded K2 test selection" }
+-    }
++    if k2_stopped(owner, fence, "selection") is .Some(why) { fail HostRefusal { text: why.clone() } }
+ }
+ 
+ priv fn k2_select_retired(owner: blood.store_v2.Session, mut prior: Option<blood.store_v2.Session>, rq: blood.query.QueryRequest, roots: Vec<K2TestRoot>, req: TestRequest, args: Vec<K2TargetArg>, fence: blood_core.PublishFence, was_cold: bool) -> K2Change needs { std.sys.Fs } fails { HostRefusal } {
+-- 
+2.52.0.windows.1
+

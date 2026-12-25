@@ -132,8 +132,7 @@ fn Seen.truly(seen: Seen, path: str) -> str {
 /// The folder that holds a path, as the system opens it; nothing for the top of a drive.
 priv fn folder_above(path: str) -> str {
     if path.ends_with("\\") || path.ends_with("/") { return "" }
-    let folder = folder_of(path)
-    if std.os.target() is .Windows { if folder.ends_with(":") { "$folder\\" } else { folder } } else if folder == "" && path.starts_with("/") { "/" } else { folder }
+    folder_of(path)
 }
 
 /// The folders that somebody watches. Whoever watches a folder hears what happens in it, but not that the folder itself gets another

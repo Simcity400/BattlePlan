@@ -9,7 +9,7 @@ pub struct ContentOptions { pub options: content.layers.ResolveOptions, pub allo
 pub const MISSING_USER: str = "This Paradox user folder doesn’t exist."
 pub fn missing_game() -> str { if std.os.target() is .Windows { "Choose the game folder that contains hoi4.exe." } else { "Choose the game folder that contains hoi4.exe or hoi4." } }
 
-pub fn Config.path(folders: sys.process.Folders) -> str fails { content.Failure } { sys.process.joined(sys.process.Layout.current(), folders.config() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "content.json") }
+pub fn Config.path(folders: sys.process.Folders) -> str fails { content.Failure } { sys.files.join(folders.config() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "content.json") }
 
 /// The saved folders; empty ones if nothing was saved yet.
 pub fn Config.load(folders: sys.process.Folders) -> Config needs { content.Files } fails { content.Failure } {
@@ -41,4 +41,4 @@ pub fn Config.resolve_options(config: Config, folders: sys.process.Folders) -> c
     if !(user is .Ok(stat) && stat.kind is .Dir) { fail content.Failure.invalid(MISSING_USER.clone()) }
     content.layers.ResolveOptions { game_dir: config.game_dir.clone(), user_dir: config.user_dir.clone(), cache_dir: content_cache_dir(folders)? }
 }
-pub fn content_cache_dir(folders: sys.process.Folders) -> str fails { content.Failure } { sys.process.joined(sys.process.Layout.current(), folders.cache() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "viewer") }
+pub fn content_cache_dir(folders: sys.process.Folders) -> str fails { content.Failure } { sys.files.join(folders.cache() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "viewer") }

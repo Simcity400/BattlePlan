@@ -61,7 +61,18 @@ u32 core_is_called_off(void) { return atomic_load(&called_off); }
 static void write_beside(HMODULE module, const wchar_t *name, const char *text) {
     static wchar_t path[32768];
     DWORD written, length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    if (!length || length >= ARRAYSIZE(path)) return;
     while (length && path[length - 1] != L'\\') length--;
+    int verbatim = length >= 4 && path[0] == L'\\' && path[1] == L'\\' && (path[2] == L'?' || path[2] == L'.') && path[3] == L'\\';
+    if (!verbatim) {
+        int is_share = length >= 2 && path[0] == L'\\' && path[1] == L'\\';
+        size_t skip = is_share ? 2u : 0u, pre = is_share ? 8u : 4u;
+        const wchar_t *prefix = is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+        if (length - skip + pre + wcslen(name) >= ARRAYSIZE(path)) return;
+        memmove(path + pre, path + skip, (length - skip) * sizeof *path);
+        memcpy(path, prefix, pre * sizeof *path);
+        length = (DWORD)(length - skip + pre);
+    }
     if (length + wcslen(name) >= ARRAYSIZE(path)) return;
     wcscpy(path + length, name);
     HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

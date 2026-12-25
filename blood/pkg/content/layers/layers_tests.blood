@@ -571,3 +571,130 @@ test "which paths count, and how a request is taken" {
     assert (try normalize_path("a//b")) is .Err(_)
     assert same_mod_id("00111", "111") && !same_mod_id("a", "A")
 }
+
+test "folder_of keeps the separator on Windows drive roots, verbatim drive roots and POSIX root" {
+    assert folder_of("C:\\content-hashes-v4.bin") == "C:\\"
+    assert folder_of("C:/content-hashes-v4.bin") == "C:/"
+    assert folder_of("\\\\?\\C:\\content-hashes-v4.bin") == "\\\\?\\C:\\"
+    assert folder_of("\\\\.\\C:\\content-hashes-v4.bin") == "\\\\.\\C:\\"
+    assert folder_of("/content-hashes-v4.bin") == "/"
+    assert folder_of("C:\\cache\\content-hashes-v4.bin") == "C:\\cache"
+    assert folder_of("/cache/content-hashes-v4.bin") == "/cache"
+    assert folder_of("content-hashes-v4.bin") == ""
+    assert sys.files.join_in(.Windows, folder_of("C:\\content-hashes-v4.bin"), BOOK_LOCK) == "C:\\content-hashes.lock"
+    assert sys.files.join_in(.Windows, folder_of("C:\\content-hashes-v4.bin"), EARLIER_BOOKS[0]) == "C:\\content-hashes-v1.json"
+    assert sys.files.join_in(.Windows, folder_of("\\\\?\\C:\\content-hashes-v4.bin"), BOOK_LOCK) == "\\\\?\\C:\\content-hashes.lock"
+    assert sys.files.join_in(.Posix, folder_of("/content-hashes-v4.bin"), BOOK_LOCK) == "/content-hashes.lock"
+    assert sys.files.join_in(.Posix, folder_of("/content-hashes-v4.bin"), EARLIER_BOOKS[0]) == "/content-hashes-v1.json"
+}
+
+fn make_stored_zip(entries: [(str, str)]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let central = std.bytes.Bytes.new()
+    for (name, body) in entries {
+        let offset = out.len().to_u32()
+        let name_bytes = std.bytes.of_str(name)
+        let body_bytes = std.bytes.of_str(body)
+        let size = body_bytes.len().to_u32()
+        let name_len = name_bytes.len().to_u16()
+        out.push_u32_le(LOCAL)
+        out.push_u16_le(20)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_u32_le(size)
+        out.push_u32_le(size)
+        out.push_u16_le(name_len)
+        out.push_u16_le(0)
+        out.push_bytes(name_bytes)
+        out.push_bytes(body_bytes)
+
+        central.push_u32_le(CENTRAL)
+        central.push_u16_le(3 << 8 | 20)
+        central.push_u16_le(20)
+        central.push_u16_le(0)
+        central.push_u16_le(0)
+        central.push_u32_le(0)
+        central.push_u32_le(0)
+        central.push_u32_le(size)
+        central.push_u32_le(size)
+        central.push_u16_le(name_len)
+        central.push_u16_le(0)
+        central.push_u16_le(0)
+        central.push_u16_le(0)
+        central.push_u16_le(0)
+        central.push_u32_le(0)
+        central.push_u32_le(offset)
+        central.push_bytes(name_bytes)
+    }
+    let cd_offset = out.len().to_u32()
+    let cd_size = central.len().to_u32()
+    out.push_bytes(central)
+    out.push_u32_le(END)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u32_le(cd_size)
+    out.push_u32_le(cd_offset)
+    out.push_u16_le(0)
+    out.into_vec()
+}
+
+test "external names from a recording, mod descriptor or archive cannot leave their folder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-escape")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let game = "$root/steamapps/common/Game"
+        std.sys.Fs.make_dir_all("$game/a")?
+        put("$root/steamapps/common/secret.txt", "outside")?
+        if !(std.os.target() is .Windows) { put("$game/foo.", "dot")? } else { put("$game/foo", "dot")? }
+
+        // Mod relative paths: traversal, drive/UNC, NUL are refused by normalize_path.
+        for bad in ["../x", "C:x", "\\\\server\\x", "a/../../b", "a\0b"] {
+            assert (try normalize_path(std.bytes.of_str(bad))) is .Err(_)
+        }
+        // Recording Builtin / AboveMods layer id must never escape game_dir or accept unsafe names.
+        for bad in ["../secret.txt", "C:x", "\\\\server\\x", "a/../../secret.txt", "a\0b", "foo."] {
+            // Only Windows drops the last dot and would open another file.
+            if bad == "foo." && !(std.os.target() is .Windows) { continue }
+            for role in [LayerRole.Builtin, LayerRole.AboveMods] {
+                let wanted = Wanted { role, id: bad.clone(), replace_paths: [], dlc_name: .None, withheld: .None, at: .None, recorded: RecordedLayer { hash: [0u8; 32], archive: false, pack: [0u8; 32] } }
+                let seen = Seen.new()
+                let shelf = Shelf {}
+                assert (try installed_source(wanted, game, [], Installed { mods: [], homes: Seen.new() }, [], mut seen, mut shelf)) is .Err(_)
+            }
+        }
+
+        // Archive entries live strictly in memory and requests are sanitized before lookup.
+        let zip_path = "$game/hostile.zip"
+        let zip_bytes = make_stored_zip([
+            ("../secret.txt", "in-zip-parent"),
+            ("C:x", "in-zip-drive"),
+            ("\\\\server\\x", "in-zip-unc"),
+            ("a/../../secret.txt", "in-zip-deep"),
+            ("a\0b", "in-zip-nul"),
+            ("foo.", "in-zip-dot"),
+            ("common/ok.txt", "ok"),
+        ])
+        std.sys.Fs.write(zip_path, zip_bytes)?
+        let opened = open_archive(zip_path)?
+        let contents_res = try archive_contents(mut opened)
+        let ok_res: Result<Option<Vec<u8>>, content.Failure> = .Ok(.None)
+        let dot_res: Result<Option<Vec<u8>>, content.Failure> = .Ok(.None)
+        if contents_res is .Ok(contents) {
+            if find_record(contents, b"common/ok.txt") is .Some((ok_idx, _)) { ok_res = try archive_read(mut opened, contents.records[ok_idx], .None) }
+            if find_record(contents, b"foo.") is .Some((dot_idx, _)) { dot_res = try archive_read(mut opened, contents.records[dot_idx], .None) }
+        }
+        close_archive(move opened)
+        let _ = contents_res?
+        for bad in ["../secret.txt", "C:x", "\\\\server\\x", "a/../../secret.txt"] {
+            assert sanitize(std.bytes.of_str(bad)) is .None
+        }
+        assert sanitize(b"a\0b") == .Some(std.bytes.of_str("a"))
+        assert ok_res? == .Some(std.bytes.of_str("ok"))
+        assert dot_res? == .Some(std.bytes.of_str("in-zip-dot"))
+    }
+}

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Fri, 25 Dec 2026 21:42:23 +1100
+Subject: [PATCH 34/45] test(query): a lookup of the library that changes asks
+ one task again, not the whole tier
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/session/cutoff_tests.blood | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/query/session/cutoff_tests.blood b/compiler/query/session/cutoff_tests.blood
+index 1e474467..3a2d8d30 100644
+--- a/compiler/query/session/cutoff_tests.blood
++++ b/compiler/query/session/cutoff_tests.blood
+@@ -1668,7 +1668,7 @@ impl blood_core.Stage<WaveRecorder> for TierStage {
+     }
+ }
+ 
+-test "a low extension invalidates a high miss but an unrelated addition keeps the proof" {
++test "a low extension asks again who looked for it in the library, and an unrelated addition nobody" {
+     provide { std.sim.SimDisk } {
+         provide { std.sys.SimFs, std.sys.Process.Test } {
+             std.sys.Fs.make_dir_all("/cache")?
+@@ -1687,7 +1687,7 @@ test "a low extension invalidates a high miss but an unrelated addition keeps th
+                 let birth = blood_core.Birth.Fresh(blood_core.DraftId { index: 1 })
+                 let _ = ingest_k2(mut owner, [.CreateDef { name, birth, body: draft_definition(move item)? }])?
+                 let answer = run_query(move owner, TierStage {}, req, .WhenClean)?.result
+-                assert answer.stats.rebuilds == (if i == 1 { 0 } else { 1 })
++                assert answer.stats.rebuilds == (if i == 0 { 1 } else { 0 })
+                 let hit = for a in answer.answers {
+                     if a.product == watch { break a.outputs[0].answer == .Ready(blood_core.packed(i == 2)) }
+                 } else { false }
+-- 
+2.52.0.windows.1
+

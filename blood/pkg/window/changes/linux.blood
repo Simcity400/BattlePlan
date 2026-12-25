@@ -54,7 +54,7 @@ priv fn Watch.add_all(watch: Watch) -> Option<str> needs { Linux, std.sys.Fs } {
         if added < 0 && (next == watch.folder || (std.sys.Fs.exists(next) ?? true)) { return .Some(next) }
         if !watch.below { break }
         for entry in std.sys.Fs.list(next) ?? [] {
-            if entry.kind is .Dir { waiting.push("$next/${entry.name}") }
+            if entry.kind is .Dir { waiting.push(sys.files.join(next, entry.name)) }
         }
     }
     .None

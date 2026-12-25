@@ -34,7 +34,7 @@ priv fn bounded_read(path: str) -> Option<Vec<u8>> needs { content.Files } fails
 }
 
 /// The text of the game's settings in the player's folder; nothing for a game that never ran.
-fn saved(user: str) -> Option<Vec<u8>> needs { content.Files } fails { content.Failure } { bounded_read(std.path.join(user, "settings.txt"))? }
+fn saved(user: str) -> Option<Vec<u8>> needs { content.Files } fails { content.Failure } { bounded_read(sys.files.join(user, "settings.txt"))? }
 /// The game's settings in the player's folder; `none()` for a game that never ran.
 pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys needs { content.Files } fails { content.Failure } {
     let .Some(bytes) = saved(user)? else { return SettingsKeys.none() }
@@ -42,7 +42,7 @@ pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys n
 }
 /// The launcher's display settings.
 pub fn read_pdx(user: str) -> Option<content.parser.Document> needs { content.Files } fails { content.Failure } {
-    let .Some(bytes) = bounded_read(std.path.join(user, "pdx_settings.txt"))? else { return .None }
+    let .Some(bytes) = bounded_read(sys.files.join(user, "pdx_settings.txt"))? else { return .None }
     .Some(content.parser.parse(bytes)?)
 }
 pub fn read_display(words: exe.keywords.KeywordTables, user: str) -> Display needs { content.Files } fails { content.Failure } {

@@ -5,6 +5,13 @@ test "letters and their accents are put together" {
     assert composed("\u{1100}\u{1161}\u{11a8}") == "\u{ac01}"
     assert composed("a\u{323}\u{302}") == "\u{1ead}"
     assert composed("\u{212b}") == "\u{c5}"
+    // Fast NFC quick-check skips allocation for ASCII, dashes, quotes, ellipsis, minus, >=, and CJK.
+    for plain in ["German Reich", "German Reich — 1941.06.22", "−1,234.5%", "≥100", "Berlin… ‘test’", "東京"] {
+        assert is_composed(plain) && composed(plain) == plain
+    }
+    for needs_nfc in ["e\u{301}a", "\u{1100}\u{1161}\u{11a8}", "a\u{323}\u{302}", "\u{212b}"] {
+        assert !is_composed(needs_nfc)
+    }
 }
 
 test "numbers in Hebrew text run the other way" {

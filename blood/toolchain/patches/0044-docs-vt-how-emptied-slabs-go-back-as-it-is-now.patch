@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 02:46:37 +1100
+Subject: [PATCH 44/45] docs(vt): how emptied slabs go back, as it is now
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ pkg/vt/page/compress.blood | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/pkg/vt/page/compress.blood b/pkg/vt/page/compress.blood
+index a9004a00..6950da38 100644
+--- a/pkg/vt/page/compress.blood
++++ b/pkg/vt/page/compress.blood
+@@ -9,12 +9,12 @@
+ ///
+ /// ## Runtime page release (`std/rt/slab.blood`, `std/rt/buf.blood`, `std/rt/libc.blood`)
+ /// - `std/rt/slab.blood` only backs the 32 B and 64 B classes in 16 KiB slabs carved from
+-///   1 MiB chunks; emptied slabs above `slab_keep_limit` in `std/rt/slab.blood`
+-///   (`clamp(SLAB_OWNED_AT / 4, SLAB_KEEP, SLAB_KEEP_MAX)` = 256..=4096 slabs,
+-///   4..=64 MiB admission cap on non-worker threads; `SLAB_KEEP_WORKER = 32` on pool
+-///   workers, trimmed to `SLAB_KEEP_IDLE = 8` before parking idle) call
++///   1 MiB chunks. A thread keeps `SLAB_KEEP_WORKER = 32` emptied slabs (a pool worker
++///   goes down to `SLAB_KEEP_IDLE = 8` before it parks idle), an ordinary thread puts
++///   more of them on the process's shelf (`slab_shelf_limit`: 256..=4096 slabs,
++///   4..=64 MiB, handed back by `std.mem.trim_heap`), and the rest call
+ ///   `madvise(MADV_DONTNEED)` on Linux, `madvise(MADV_FREE_REUSABLE)` on Darwin, or
+-///   `VirtualAlloc(MEM_RESET)` on Windows
++///   `VirtualFree(MEM_DECOMMIT)` on Windows
+ ///   (when `page_size <= 16 KiB`), and `munmap` the 1 MiB chunk once all 63 slabs are
+ ///   released.
+ /// - `std/rt/buf.blood` (`BUF_CACHE_CLASS_MAX = 4104` in `std/rt/mem.blood`) treats every
+-- 
+2.52.0.windows.1
+

@@ -141,9 +141,12 @@ fn inner_at(layers: [Layer], at: draw.marks.Point, is_shut: bool) -> Option<draw
     if is_shut { return .None }
     for back in 0..layers.len() {
         let l = layers.len() - 1 - back
-        for i in 0..layers[l].places.len() {
-            let p = layers[l].places[layers[l].places.len() - 1 - i]
-            if p.sense.is_inner && p.seen().contains(at) { return .Some(p.key) }
+        let places = layers[l].places
+        let i = places.len()
+        while i > 0 {
+            i -= 1
+            let p = places[i]
+            if p.sense.is_inner && p.rect.contains(at) && p.seen().contains(at) { return .Some(p.key) }
         }
         if layers[l].cover is .Some(rect) { if holds(rect, at) { return .None } }
     }

@@ -9,7 +9,7 @@ pub struct Keybinds { pub named: std.BTreeMap<str, Keybind>, pub notices: Vec<st
 priv fn told(name: str, failure: content.Failure) -> content.Refused { content.Refused { why: "$name: ${failure.why}" } }
 priv fn parsed(name: str, bytes: [u8]) -> content.parser.Document fails { content.Refused } { content.parser.parse(bytes) catch { failure => fail told(name, failure) } }
 priv fn read_file(folder: str, name: str) -> Vec<u8> needs { content.Files } fails { content.Refused } {
-    let path = std.path.join(folder, name)
+    let path = sys.files.join(folder, name)
     std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail told(name, content.settings.unreadable(path, kind)) }
 }
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .File } else { false } }
@@ -33,7 +33,7 @@ priv fn Keybinds.take(mut binds: Keybinds, file: str, document: content.parser.D
 }
 /// Empty for a player without one.
 pub fn active_profile(user: str) -> str needs { content.Files } fails { content.Refused } {
-    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(std.path.join(user, "settings.txt")))) is .Err(_) { return "" }
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(sys.files.join(user, "settings.txt")))) is .Err(_) { return "" }
     let document = parsed("settings.txt", read_file(user, "settings.txt")?)?
     let .Some(profile) = document.get("keybind_profile") else { return "" }
     std.text.from_utf8_lossy(profile.read_string() ?? [])
@@ -43,23 +43,26 @@ pub fn active_profile(user: str) -> str needs { content.Files } fails { content.
 priv fn Keybinds.with_profile(mut binds: Keybinds, user: str, profile: (str) -> Option<Vec<u8>> fails E) needs { content.Files } fails { content.Refused, E } {
     let name = active_profile(user)?
     if name.len() == 0 { return }
+    let own = sys.files.join(user, "keybind_profiles")
     let file = "$name.txt"
-    let own = std.path.join(user, "keybind_profiles")
-    let found: Option<Vec<u8>> = if is_file(std.path.join(own, file)) { .Some(read_file(own, file)?) } else { profile(file)? }
+    let safe = !name.contains("/") && !name.contains("\\") && sys.files.join_inside(own, file).is_some()
+    let found: Option<Vec<u8>> = if safe {
+        if is_file(sys.files.join(own, file)) { .Some(read_file(own, file)?) } else { profile(file)? }
+    } else { .None }
     if found is .Some(bytes) { binds.take(file, parsed(file, bytes)?) } else { binds.notices.push("Keybind Profile “$name” Not Found") }
 }
 
 /// From the installed game's folder.
 pub fn read_keybinds(game: str, user: str) -> Keybinds needs { content.Files } fails { content.Refused } {
-    let folder = std.path.join(game, "keybinds")
+    let folder = sys.files.join(game, "keybinds")
     let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail told("keybinds", content.settings.unlisted(kind)) }
     let names: Vec<str> = []
     for entry in entries { if entry.name.len() > 4 && entry.name.ends_with(".txt") { names.push(entry.name.clone()) } }
     names.sort()
     let binds = Keybinds.default()
     for name in names { binds.take(name, parsed(name, read_file(folder, name)?)?) }
-    let profiles = std.path.join(game, "keybind_profiles")
-    binds.with_profile(user, { file => if is_file(std.path.join(profiles, file)) { Option.Some(read_file(profiles, file)?) } else { Option.None } })?
+    let profiles = sys.files.join(game, "keybind_profiles")
+    binds.with_profile(user, { file => if is_file(sys.files.join(profiles, file)) { Option.Some(read_file(profiles, file)?) } else { Option.None } })?
     binds
 }
 

@@ -40,8 +40,9 @@ pub shareable extern service Memory {
     priv fn copy_depth_attachment(to: u64, @ptr from: [CDepthAttachment], size: std.ffi.CSize) -> u64 = "memcpy";
 }
 
-/// Blocks of C memory that are filled from the front.
+/// Blocks of C memory that are filled from the front. The first block is kept inline so a single-block room takes no Blood heap list.
 pub linear struct Room {
+    priv first: u64
     priv blocks: Vec<u64>
     priv at: u64
     priv left: u64
@@ -51,10 +52,11 @@ priv const BLOCK: u64 = 4096
 /// C's own alignment.
 priv const STEP: u64 = 16
 
-pub fn Room.open() -> Room { Room { blocks: [], at: 0, left: 0 } }
+pub fn Room.open() -> Room { Room { first: 0, blocks: [], at: 0, left: 0 } }
 
 pub fn Room.close(move room: Room) needs { Memory } {
-    let Room { blocks, .. } = move room
+    let Room { first, blocks, .. } = move room
+    if first != 0 { Memory.free(first) }
     for block in blocks { Memory.free(block) }
 }
 
@@ -65,7 +67,7 @@ pub fn Room.space(mut room: Room, bytes: u64) -> u64 needs { Memory } {
         let block = std.num.max(size, BLOCK)
         let at = Memory.calloc(std.ffi.CSize.from_u64(block), std.ffi.CSize.from_u64(1))
         assert at != 0
-        room.blocks.push(at)
+        if room.first == 0 { room.first = at } else { room.blocks.push(at) }
         room.at = at
         room.left = block
     }

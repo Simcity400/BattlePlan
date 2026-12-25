@@ -53,7 +53,7 @@ pub fn facts_beside(folder: str, campaign: [u8]) -> Option<str> needs { publish.
     let own: str = if game.text.path_name(folder) == "kept-journal" { game.text.parent_path(folder) ?? "" } else { folder.clone() }
     if !std.text.eq_ignore_ascii_case(game.text.path_name(own), std.text.from_utf8_lossy(campaign)) { return .None }
     let .Some(session) = game.text.parent_path(own) else { return .None }
-    let file = game.text.join_path(session, record.session.FACTS_FILE)
+    let file = sys.files.join(session, record.session.FACTS_FILE)
     let there = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
     if there is .Ok(found) && found.kind == .File { .Some(file) } else { .None }
 }

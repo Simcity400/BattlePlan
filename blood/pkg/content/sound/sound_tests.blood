@@ -97,7 +97,7 @@ test "the player's stations: no file is no choice, an empty list is one, and a f
         asked.push(path.clone())
         .None
     })?
-    assert none is .None && asked == ["made/playlists/settings.txt"]
+    assert none is .None && asked == [sys.files.join("made", "playlists/settings.txt")]
     assert content.sound.music.enabled_stations_with("made", { _ => .Some(std.bytes.of_str("")) })? == .Some([])
     assert content.sound.music.enabled_stations_with("made", { _ => .Some(std.bytes.of_str("enabled = { a \"b c\" d = e { f } } other = { x } ENABLED = { z } enabled = 1")) })? == .Some(["a", "b c", "z"])
     let denied = try content.sound.music.enabled_stations_with("made", { _ => denial()? })

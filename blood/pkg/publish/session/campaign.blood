@@ -75,7 +75,7 @@ fn Campaign.write(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, 
         }
         let admissions = session_admissions(places.session)?
         let orders = publish.live.Orders {
-            admits: admits_of(admissions, campaign.name, way.is_over), saves: way.saves, facts: .File { path: game.text.join_path(places.session, record.session.FACTS_FILE) }
+            admits: admits_of(admissions, campaign.name, way.is_over), saves: way.saves, facts: .File { path: sys.files.join(places.session, record.session.FACTS_FILE) }
             is_packing_facts: way.is_packing_facts, is_over: way.is_over, rhythm: way.rhythm
         }
         let progress = campaign.advance(places, mut loads, orders, lent, stop)?
@@ -306,7 +306,7 @@ priv fn prepare(mut writer: publish.live.LiveWriter, places: Places, folder: str
     if reasons.is_empty() { return }
     let path = writer.wrote.path.clone()
     let held: Vec<record.records.RecoveryNote> = if writer.has_file() { records_of(path)?.notes } else { [] }
-    let config = read_json_if_whole(game.text.join_path(places.session, COLLECTOR_FILE))
+    let config = read_json_if_whole(sys.files.join(places.session, COLLECTOR_FILE))
     let session: Option<u64> = if config is .Some(value) { game.json.u64_at(value, "session_id") } else { .None }
     for reason in reasons {
         if held.any({ note => note.reason == reason }) { continue }

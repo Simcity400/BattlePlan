@@ -133,7 +133,7 @@ priv fn Store.warn(store: Store, why: str) { store.told.with { mut told => if !t
 
 fn Store.log(store: Store, line: str) { store.told.with { mut told => if !told.log.contains(line) { told.log.push(line.clone()) } } }
 
-priv fn Store.path(store: Store) -> Option<str> { if store.folder is .Some(folder) { .Some(std.path.join(folder, "stages.bin")) } else { .None } }
+priv fn Store.path(store: Store) -> Option<str> { if store.folder is .Some(folder) { .Some(sys.files.join(folder, "stages.bin")) } else { .None } }
 
 /// An entry of the file. `hash` is the content's own.
 fn entry(mark: str, key: [u8; 32], content: [u8], hash: [u8; 32]) -> Vec<u8> {

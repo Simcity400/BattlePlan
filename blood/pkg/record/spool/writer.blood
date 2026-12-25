@@ -86,7 +86,7 @@ pub fn SpoolWriter.start(mut writer: SpoolWriter, records: [Sealed], has_frame: 
     if writer.next == std.u32.MAX { fail wrong("segment index exhausted") }
     let number = writer.next
     writer.next += 1
-    let file = std.sys.Fs.open(std.path.join(writer.folder, segment_name(number)), .CreateNew) catch { error => fail .File(error) }
+    let file = std.sys.Fs.open(sys.files.join(writer.folder, segment_name(number)), .CreateNew) catch { error => fail .File(error) }
     if std.mem.replace(mut writer.file, .Some(move file)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
     writer.at = 0
     let frames: u64 = if writer.mark is .Some(mark) { mark.frames } else { 0 }
@@ -137,7 +137,7 @@ pub fn SpoolWriter.is_sync_due(mut writer: SpoolWriter, now: u64) -> bool {
 /// The open segment once more, for a thread that brings it to the disk while this one writes on.
 pub fn SpoolWriter.file_to_sync(writer: SpoolWriter) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
     if !writer.is_open() { fail wrong("no writable segment") }
-    std.sys.Fs.open(std.path.join(writer.folder, segment_name(writer.next - 1)), .WriteOnly) catch { error => fail .File(error) }
+    std.sys.Fs.open(sys.files.join(writer.folder, segment_name(writer.next - 1)), .WriteOnly) catch { error => fail .File(error) }
 }
 
 /// The disk took no more. The segment ends where it is, and the next record needs a new one.

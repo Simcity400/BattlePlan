@@ -54,7 +54,7 @@ pub fn Request.from_wire(value: std.json.Value) -> Request fails { agent.Failure
 }
 
 /// The path from the folder that the asker stands in.
-pub fn absolute(path: str, folder: str) -> str { if game.text.is_absolute_path(path) { path.clone() } else { game.text.join_path(folder, path) } }
+pub fn absolute(path: str, folder: str) -> str { if game.text.is_absolute_path(path) { path.clone() } else { sys.files.join(folder, path) } }
 
 /// Whether an argument says anything.
 priv fn given(args: std.json.Value, name: str) -> bool {

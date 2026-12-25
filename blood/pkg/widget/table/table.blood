@@ -103,7 +103,12 @@ priv fn settled_layout(source: Source, step: Step, number: u64, mut state: Table
     let at = if said.list is .Some(list) { list.scroll.at() } else { room.list.scroll.at() }
     let has_changed = state.settle(source.model, laid, at)
     if said.list != .Some(room.list.clone()) || said.across != .Some(room.across) { is_again = true; return (said, laid) }
-    if has_changed { laid_out(source, step, number, state, room, .Some(laid), mut serial, cx) } else { (said, laid) }
+    if has_changed {
+        let was_same = said.is_same
+        let (again, remade) = laid_out(source, step, number, state, room, .Some(laid), mut serial, cx)
+        again.is_same = again.is_same && was_same
+        (again, remade)
+    } else { (said, laid) }
 }
 priv fn laid_out(source: Source, step: Step, number: u64, state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { lay_table(TableGiven { source, state, number, step }, room, move before, mut serial, cx) }

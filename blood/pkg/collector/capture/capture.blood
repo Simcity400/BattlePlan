@@ -59,7 +59,7 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
         Places { world, load_signal }
     } catch { exe.Withheld { part, reason } => fail collector.core.Failure { why: "campaign clock: site withheld: $part: $reason" } }
     collector.core.open_marks(marks(), collector.politics.ROWS)?
-    let path = std.path.join_in(.Windows, session.config.output_dir, "small.records")
+    let path = sys.files.join_in(.Windows, session.config.output_dir, "small.records")
     collector.core.open_records(path, 0)?
     let head = std.bytes.Bytes.new()
     head.push_u32_le(SESSION)

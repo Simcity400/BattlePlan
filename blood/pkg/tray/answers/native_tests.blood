@@ -14,7 +14,7 @@ priv layer Stands(begins: Way, ends: Option<tray.state.Snapshot>, fault: Option<
         asked.with { mut asked => asked.push("launch ${wish.game.clone() ?? "?"} ${wish.resumes} $waits") }
         if fault is .Some(own) { fail own.clone() }
         // A launch that nobody told the game of would go unseen otherwise.
-        if wish.game != .Some("/games/b") || !wish.resumes || waits { fail tray.state.Fault.said("Another game.") }
+        if wish.game != .Some("${games()}/b") || !wish.resumes || waits { fail tray.state.Fault.said("Another game.") }
     }
     fn start(_wish: tray.state.Launch) fails { tray.state.Fault } { if fault is .Some(own) { fail own.clone() } }
     fn begun() -> Begun { match begins { .Not => .Not, .Over => .Over, .Records => .Recording(live()), .Fails => .Failed(tray.state.Snapshot { problem: .Some(tray.state.Notice.of(tray.state.NOT_LAUNCHED, tray.state.Fault.said("hoi4: this is no ELF file").with_code("recorder.nativeLayout"))) }) } }
@@ -113,10 +113,13 @@ test "a stop says how it ended, also when there was no campaign yet" {
     } }
 }
 
+/// A full path on the system that the test runs on.
+priv fn games() -> str { if std.os.target() is .Windows { "C:/games" } else { "/games" } }
+
 test "a launch names its game, and a setting without use on Linux is refused by its name" {
     provide { std.sys.Host, std.tasks.PoolTasks } { provide { Told(tray.state.Snapshot {}, 0, .None) } { provide { Stands(Way.Not, .None, .None, false) } {
-        assert told(asked("record launch", "{\"game\":\"/games/b\",\"resumes\":true,\"waits\":false}")).contains("\"ok\":true")
-        assert told(asked("record launch", "{\"game\":\"/games/a\",\"resumes\":true,\"waits\":false}")).contains("Another game.")
+        assert told(asked("record launch", "{\"game\":\"${games()}/b\",\"resumes\":true,\"waits\":false}")).contains("\"ok\":true")
+        assert told(asked("record launch", "{\"game\":\"${games()}/a\",\"resumes\":true,\"waits\":false}")).contains("Another game.")
         for word in ["record launch", "record start"] { assert told(asked(word, "{\"game\":\"games\"}")).contains("game is a full folder path") && told(asked(word, "{\"user\":\"a\"}")).contains("user is a full folder path") }
         for name in ["saveFolder", "gameUserFolder", "startWithWindows", "startWithBattlePlan", "showAfterSave"] { let said = told(asked("record settings", "{\"set\":{\"autoSave\":\"off\",\"$name\":\"on\"}}")); assert said.contains("\"code\":\"setting.value\"") && said.contains(name) }
         assert told(asked("record settings", "{\"set\":{\"autoSave\":\"off\"}}")).contains("\"autoSave\":false")

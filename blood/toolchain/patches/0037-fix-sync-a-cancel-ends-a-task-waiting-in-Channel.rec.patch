@@ -1,0 +1,1242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kit Langton <kit.langton@gmail.com>
+Date: Tue, 22 Dec 2026 19:17:25 -0800
+Subject: [PATCH 37/45] fix(sync): a cancel ends a task waiting in Channel.recv
+ or send (#217)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+**Read:** `with_timeout` around a channel read now ends on time. A task that waits in `Channel.recv` or `Channel.send` leaves as soon as its scope is cancelled. No signature changes.
+
+## Before
+
+```blood
+with_timeout(std.time.seconds(1)) { ch.recv()? }
+```
+
+never ended while nobody sent. The same happened in `race`, `all` and `scope { .. tok.cancel() }`: the cancelled task stayed parked and the scope waited for it. Three skipped tests in `std/sync/channel_tests.blood` recorded it.
+
+## After
+
+A `recv` or `send` that would have to wait in a cancelled scope answers as if the channel were closed. The channel itself stays open for everybody else.
+
+```diff
+ recv(ch):
+     look for an item, take it
+-    park until somebody sends or closes
++    scope cancelled?  ->  fail ChannelClosed
++    link this wait to the scope, park until somebody sends, closes or cancels
+     look again
+```
+
+- What is already there is still taken: `recv` takes a waiting item and `send` fills a free place, cancelled or not.
+- `send` gives the item back in `SendError.Closed`. `recv_timeout` answers `Closed`, even if its time ran out too.
+- `std.tasks.scope_token().is_cancelled()` tells whether the scope was cancelled.
+- Inside a `defer` a native wait goes on as before, so cleanup can still drain a channel. A scope opened in that `defer` starts afresh: a cancel from outside doesn't reach it, its own (a timeout around the cleanup, a failed sibling) does.
+
+**The catch:** code that reads "closed" as "I have everything" can now stop early in a cancelled task. I went through every `recv` in the repo:
+
+- `WorkerPool.run` in `pkg/http`: each worker finishes the request it has and leaves, then `run` closes the pool, so no request waits for a worker that is gone.
+- The DNS refresher in `pkg/http` gives the claims still in its queue back, so callers refresh those hosts themselves.
+- `bdu` reports an interrupted scan instead of a total that is too small.
+- The others either report an error already, or run only at the top of a command line tool.
+
+`Semaphore.acquire` and `Latch.wait` return nothing, so they have no way to say "cancelled" and stay as they are. Their skipped tests stay skipped.
+
+## Evidence
+
+| Check | Result |
+|---|---|
+| `std/sync/channel_tests.blood`, 3 repros un-skipped and 8 new tests | 68 of 68; native ones also at 2, 3 and 32 threads and with heap scrubbing |
+| Cancelled and live waiters on one channel, 300 rounds each way | no item and no wake lost |
+| `std/tasks` suites and `std/rt/interrupt_tests.blood` | green, native ones also at 2, 3 and 32 threads and with heap scrubbing |
+| `std/sync`, `std/sim`, `pkg/http` worker and host lookup tests, `apps/bdu/scan` | green |
+| Instructions on one thread, median of 6 | fork and join 436 -> 429 million (−1.6%), 100,000 uneven jobs 334 -> 326 million (−2.3%), plain parallel loops level: three small functions on the fork path are now always inlined |
+| Fork and join, uneven and mixed jobs at 8 threads, 810 runs each in rotating order | level: −0.5% to +1.4%, a second copy of `dev` moves by −2.1% to +2.0% |
+| Channel ping-pong and many-to-many | level or faster, 410 runs each |
+---
+ apps/bdu/scan/walk.blood                |   6 +-
+ compiler/drive/guide_data.blood         |   4 +-
+ docs/guide/concurrency.md               |   4 +-
+ pkg/http/host_lookup_cached.blood       |  11 +
+ pkg/http/host_lookup_cached_tests.blood |  13 ++
+ pkg/http/server/worker.blood            |  10 +-
+ pkg/http/worker_tests.blood             |  48 ++++
+ std/rt/interrupt_tests.blood            |  36 ++-
+ std/rt/mem.blood                        |  48 +++-
+ std/sync/channel.blood                  |  62 ++++--
+ std/sync/channel_tests.blood            | 283 ++++++++++++++++++++----
+ std/tasks.blood                         |  69 +++++-
+ std/tasks_nested_tests.blood            |  69 ++++++
+ std/tasks_tests.blood                   |  61 ++++-
+ 14 files changed, 638 insertions(+), 86 deletions(-)
+
+diff --git a/apps/bdu/scan/walk.blood b/apps/bdu/scan/walk.blood
+index 6c1f5676..30c946ce 100644
+--- a/apps/bdu/scan/walk.blood
++++ b/apps/bdu/scan/walk.blood
+@@ -374,7 +374,11 @@ priv fn farm_pipe_run<S: WalkSink>(
+                 .Some(d) => pending.push(move d),
+                 .None => { eof = true; permits.close() },
+             },
+-            .Err(()) => break,
++            // Nobody closes `res_ch`: the task was cancelled with segments still open.
++            .Err(()) => {
++                state.with(|mut st: FarmPullState| { if st.err_code == 0 { st.err_code = std.os.EINTR } })
++                break
++            },
+         }
+     }
+ }
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index 8e2ba172..924d6201 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -512,7 +512,7 @@ Task code `needs { std.tasks.Tasks }`; a root or test provides `std.tasks.PoolTa
+ - `fork { expr }` -> linear `Task<T,E>`; `Task.join(move t) -> Result<T,E>`, `Task.join_ok(move t) -> T` (tasks that can't fail), `Task.cancel(move t)` (scope joins).
+ - `let (a, b) = all { load(x)?, y + 3u64 }`: a failure cancels and joins the siblings, then raises in the enclosing `fails`. `race { ... }` -> first value or typed failure, cancels siblings, joins all. `race_ok { ... }` -> first success, else first error; failures don't cancel siblings.
+ - `with_timeout(std.time.seconds(1)) { ... }` cancels and joins it, then fails `std.tasks.Timeout` (`d <= 0` immediately); needs concurrent `Tasks` to cancel blocked work.
+-- `scope_token()->CancelToken` (`is_cancelled`,`cancel`); `CancelSource` (`new`,`token`,`share`,`cancel`,`close`). Cancelling wakes `sleep`, `CancelToken.wait`, `WaitFlag.wait_cancel` and, except on VM fibers, `wait_any`. It doesn't wake `Channel.recv`, `Semaphore.acquire` or `Latch.wait` (use `_timeout`), or `Channel.send` (use `try_send` or close it).
++- `scope_token()->CancelToken` (`is_cancelled`,`cancel`); `CancelSource` (`new`,`token`,`share`,`cancel`,`close`). Cancelling wakes `sleep`, `CancelToken.wait`, `WaitFlag.wait_cancel`, `Channel.recv`/`send` and, except on VM fibers, `wait_any`. It doesn't wake `Semaphore.acquire` or `Latch.wait` (use `_timeout`).
+ 
+ ## Parallel CPU work
+ `std.tasks.Tasks.width()` gives `PoolTasks` parallelism.
+@@ -528,7 +528,7 @@ Task code `needs { std.tasks.Tasks }`; a root or test provides `std.tasks.PoolTa
+ ## Channels
+ `std.sync.Channel<T>`: linear MPMC FIFO, `T: ?Discard + std.Portable`. `Channel.new(cap)` (0 = unbounded).
+ - `ch.try_send(move item)` gives `.Ok(())`, `.Err(.Full { item })` or `.Err(.Closed { item })`; `ch.try_recv()` gives `.Ok(item)`, `.Err(.Empty)` or `.Err(.Closed)`.
+-- `ch.send(move item)` blocks; `ch.recv() -> T fails { ChannelClosed }` blocks until item or closed-empty.
++- `ch.send(move item)` blocks; `ch.recv() -> T fails { ChannelClosed }` blocks until item or closed-empty. In a cancelled scope both answer closed instead of waiting.
+ - `Channel.close(ch)` wakes waiters, keeps handle; consume: `Channel.release(move ch)` (discardable `T`) or `close_drain(move ch) { move item => ... }`/`into_vec(move ch)` (linear `T`).
+ - Sinks: `ch.sink()`, `Sink.share(s)`, `s.try_send`/`s.send`, `Sink.close(s)` (all producers), `Sink.release(move s)` (last sink closes and wakes).
+ - Close inputs before joining; bounded outputs before joining blocked senders.
+diff --git a/docs/guide/concurrency.md b/docs/guide/concurrency.md
+index 7efae5fc..3ace59c1 100644
+--- a/docs/guide/concurrency.md
++++ b/docs/guide/concurrency.md
+@@ -7,7 +7,7 @@ Task code `needs { std.tasks.Tasks }`; a root or test provides `std.tasks.PoolTa
+ - `fork { expr }` -> linear `Task<T,E>`; `Task.join(move t) -> Result<T,E>`, `Task.join_ok(move t) -> T` (tasks that can't fail), `Task.cancel(move t)` (scope joins).
+ - `let (a, b) = all { load(x)?, y + 3u64 }`: a failure cancels and joins the siblings, then raises in the enclosing `fails`. `race { ... }` -> first value or typed failure, cancels siblings, joins all. `race_ok { ... }` -> first success, else first error; failures don't cancel siblings.
+ - `with_timeout(std.time.seconds(1)) { ... }` cancels and joins it, then fails `std.tasks.Timeout` (`d <= 0` immediately); needs concurrent `Tasks` to cancel blocked work.
+-- `scope_token()->CancelToken` (`is_cancelled`,`cancel`); `CancelSource` (`new`,`token`,`share`,`cancel`,`close`). Cancelling wakes `sleep`, `CancelToken.wait`, `WaitFlag.wait_cancel` and, except on VM fibers, `wait_any`. It doesn't wake `Channel.recv`, `Semaphore.acquire` or `Latch.wait` (use `_timeout`), or `Channel.send` (use `try_send` or close it).
++- `scope_token()->CancelToken` (`is_cancelled`,`cancel`); `CancelSource` (`new`,`token`,`share`,`cancel`,`close`). Cancelling wakes `sleep`, `CancelToken.wait`, `WaitFlag.wait_cancel`, `Channel.recv`/`send` and, except on VM fibers, `wait_any`. It doesn't wake `Semaphore.acquire` or `Latch.wait` (use `_timeout`).
+ 
+ ## Parallel CPU work
+ `std.tasks.Tasks.width()` gives `PoolTasks` parallelism.
+@@ -23,7 +23,7 @@ Task code `needs { std.tasks.Tasks }`; a root or test provides `std.tasks.PoolTa
+ ## Channels
+ `std.sync.Channel<T>`: linear MPMC FIFO, `T: ?Discard + std.Portable`. `Channel.new(cap)` (0 = unbounded).
+ - `ch.try_send(move item)` gives `.Ok(())`, `.Err(.Full { item })` or `.Err(.Closed { item })`; `ch.try_recv()` gives `.Ok(item)`, `.Err(.Empty)` or `.Err(.Closed)`.
+-- `ch.send(move item)` blocks; `ch.recv() -> T fails { ChannelClosed }` blocks until item or closed-empty.
++- `ch.send(move item)` blocks; `ch.recv() -> T fails { ChannelClosed }` blocks until item or closed-empty. In a cancelled scope both answer closed instead of waiting.
+ - `Channel.close(ch)` wakes waiters, keeps handle; consume: `Channel.release(move ch)` (discardable `T`) or `close_drain(move ch) { move item => ... }`/`into_vec(move ch)` (linear `T`).
+ - Sinks: `ch.sink()`, `Sink.share(s)`, `s.try_send`/`s.send`, `Sink.close(s)` (all producers), `Sink.release(move s)` (last sink closes and wakes).
+ - Close inputs before joining; bounded outputs before joining blocked senders.
+diff --git a/pkg/http/host_lookup_cached.blood b/pkg/http/host_lookup_cached.blood
+index 3bdd20f0..6bcc1f25 100644
+--- a/pkg/http/host_lookup_cached.blood
++++ b/pkg/http/host_lookup_cached.blood
+@@ -635,9 +635,15 @@ priv fn host_inner_claim_refresher(inn: HostCacheInner) -> bool {
+     })
+ }
+ 
++/// A cancelled refresher leaves an open cache behind, so what is still queued gives its claims back
++/// here. From then on callers refresh stale hosts themselves.
+ priv fn host_inner_end_refresher(inn: HostCacheInner) {
+     std.sync.Mutex.with<HostCacheState, ()>(inn.state, |mut st: HostCacheState| {
+         st.refresher_active = false
++        match inn.refresh_ch {
++            .Some(ch) => host_state_drain_queue(mut st, ch),
++            .None => (),
++        }
+     })
+ }
+ 
+@@ -655,6 +661,11 @@ priv fn host_inner_close(inn: HostCacheInner) {
+ 
+ priv fn host_state_close_queue(mut st: HostCacheState, ch: std.sync.Channel<RefreshItem>) {
+     ch.close()
++    host_state_drain_queue(mut st, ch)
++}
++
++/// Drops every queued refresh and gives its claim back.
++priv fn host_state_drain_queue(mut st: HostCacheState, ch: std.sync.Channel<RefreshItem>) {
+     loop {
+         match ch.try_recv() {
+             .Ok(item) => host_state_unclaim(mut st, item.host, item.token),
+diff --git a/pkg/http/host_lookup_cached_tests.blood b/pkg/http/host_lookup_cached_tests.blood
+index 4e73a681..4ba10f48 100644
+--- a/pkg/http/host_lookup_cached_tests.blood
++++ b/pkg/http/host_lookup_cached_tests.blood
+@@ -762,6 +762,19 @@ test "a failed or empty background refresh keeps the stale answer and gives its
+     }
+ }
+ 
++test "a refresher that ends while the cache is open gives queued claims back to later callers" {
++    let cache: HostCache = HostCache.with_key(host_cache_t_key(), HostCacheConfig { ttl_ns: 100u64, stale_ns: 1_000u64 })
++    defer cache.release()
++    assert host_cache_claim_refresher(cache)
++    host_cache_t_put(cache, "a.test", ["192.0.2.1"], 0u64)
++    assert host_cache_t_served(cache, "a.test", 150u64) == "192.0.2.1"
++    assert (host_cache_t_token(cache, "a.test") ?? 0u64) != 0u64
++
++    host_cache_end_refresher(cache)
++    assert host_cache_t_pop(cache) is .None && host_cache_t_token(cache, "a.test") == Option.Some(0u64)
++    assert host_cache_t_claim(cache, "a.test", 150u64) != 0u64
++}
++
+ test "a full refresh queue still serves the stale answer and leaves the host for a later caller" {
+     let cache: HostCache = HostCache.with_key(host_cache_t_key(), HostCacheConfig { ttl_ns: 100u64, stale_ns: 1_000u64 })
+     defer cache.release()
+diff --git a/pkg/http/server/worker.blood b/pkg/http/server/worker.blood
+index cd817f50..99cae305 100644
+--- a/pkg/http/server/worker.blood
++++ b/pkg/http/server/worker.blood
+@@ -598,7 +598,8 @@ priv fn worker_run_job(pool: WorkerPool, move work: WorkerWork) needs { WorkerHa
+ }
+ 
+ priv fn worker_task_loop(pool: WorkerPool) needs { WorkerHandler, SseHub } {
+-    loop {
++    // A cancelled worker finishes the request it has, but starts none of those still queued.
++    while !std.tasks.scope_cancelled() {
+         let next: Option<WorkerWork> = worker_recv_one(pool)
+         let .Some(work) = move next else { break }
+         worker_run_job(pool, move work)
+@@ -724,8 +725,10 @@ pub fn WorkerPool.in_flight(pool: WorkerPool) -> u64 {
+ }
+ 
+ /// Runs `pool`'s worker tasks inside a structured `scope` until [[WorkerPool.close]] is called
+-/// and joins all workers. Returns immediately if already started, already closed, or configured
+-/// with `max_in_flight == 0`.
++/// and joins all workers. If the calling task is cancelled first, each worker finishes the request it
++/// has (an idle one may still get one that arrives just then, and on VM fibers those still queued)
++/// and leaves, and `run` closes `pool` itself, so no request waits for a worker that is gone.
++/// Returns immediately if already started, already closed, or configured with `max_in_flight == 0`.
+ ///
+ /// An outcome finished after its queue closed is wiped, and its connection is removed from the
+ /// [[SseHub]] provided around `run`. Keep `run` under the same hub that [[WorkerHandler]] subscribes
+@@ -756,6 +759,7 @@ pub fn WorkerPool.run(pool: WorkerPool) needs { WorkerHandler, SseHub, std.tasks
+             std.tasks.Task.join_ok<()>(move t)
+         }
+     }
++    guard.close()
+ }
+ 
+ priv fn worker_pool_max_resp(pool: WorkerPool) -> u64 {
+diff --git a/pkg/http/worker_tests.blood b/pkg/http/worker_tests.blood
+index 63311ff4..c3a4a656 100644
+--- a/pkg/http/worker_tests.blood
++++ b/pkg/http/worker_tests.blood
+@@ -1749,6 +1749,54 @@ priv fn wt_config(max_in_flight: u64, workers: u64) -> WorkerConfig {
+     WorkerConfig { offload: OffloadOptions { max_in_flight }, workers }
+ }
+ 
++@timeout(ms: 5000)
++test "WorkerPool.run closes its pool when the calling task is cancelled, so the lane refuses later work" {
++    let conn: ConnId = ConnId { slot: 3u32, gen: 1u32 }
++    provide { std.tasks.Tasks = std.tasks.PoolTasks, SseHub.None, WTestGateMem, WTestHandler } {
++        let pool: WorkerPool = WorkerPool.new(wt_config(4u64, 1u64))?
++        defer pool.release()
++        provide { http.WorkerLane.FromPool(pool) } {
++            assert WorkerLane.claim_reactor(1u64, OffloadWake.none())
++            let timed_out: bool = try {
++                with_timeout(std.time.millis(20)) { pool.run() }
++                false
++            } catch { std.tasks.Timeout {} => true }
++            assert timed_out && WorkerLane.is_closed()
++            assert !wt_submit_pipe(1u64, conn) && WorkerLane.in_flight() == 0u64
++            WorkerLane.release_reactor(1u64)
++        }
++    }
++}
++
++/// Submits a `/slow` job for `conn` to reactor 1's lane. Its worker waits at [[WTestGate]].
++priv fn wt_submit_slow(conn: ConnId) -> bool needs { WorkerLane } {
++    let meta: RequestMeta = RequestMeta { conn_id: conn, route_id: 2u32 }
++    let req: Request = v2s_parse_req("POST /slow HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
++    WorkerLane.try_submit(1u64, conn, meta, move req, CompletedBody.Empty) is .Ok(_)
++}
++
++@timeout(ms: 5000)
++test "a cancelled WorkerPool.run finishes the request it runs and starts none of the queued ones" {
++    provide { std.tasks.Tasks = std.tasks.PoolTasks, SseHub.None, WTestGateMem, WTestHandler } {
++        let pool: WorkerPool = WorkerPool.new(wt_config(4u64, 1u64))?
++        defer pool.release()
++        provide { http.WorkerLane.FromPool(pool) } {
++            assert WorkerLane.claim_reactor(1u64, OffloadWake.none())
++            assert wt_submit_slow(ConnId { slot: 1u32, gen: 1u32 }) && wt_submit_slow(ConnId { slot: 2u32, gen: 1u32 })
++            scope {
++                let tok: std.tasks.CancelToken = std.tasks.scope_token()
++                let serving: std.tasks.Task<(), std.tasks.NoError> = fork { pool.run() }
++                while WTestGate.started() == 0u64 { wt_sleep_ms(1u64) }
++                tok.cancel()
++                WTestGate.release()
++                serving.join_ok()
++            }
++            assert WTestGate.started() == 1u64 && WorkerLane.is_closed()
++            WorkerLane.release_reactor(1u64)
++        }
++    }
++}
++
+ /// Whether `workers` fails against `limit` with a [[WorkerLimitExceeded]] naming both.
+ priv fn wt_count_refused(max_in_flight: u64, workers: u64, limit: u64) -> bool {
+     try {
+diff --git a/std/rt/interrupt_tests.blood b/std/rt/interrupt_tests.blood
+index b6945401..e77bb28a 100644
+--- a/std/rt/interrupt_tests.blood
++++ b/std/rt/interrupt_tests.blood
+@@ -50,6 +50,34 @@ test "interrupt_mask_enter/leave nest, ignore bare pending bit, and preserve pen
+     interrupt_restore(orig_mask, orig_state)
+ }
+ 
++test "interrupt_shield_enter/leave count only masks entered inside and keep depth and pending" {
++    if std.perf.steps() != 0u64 || !rt_tls_has_ext512() { return }
++    let (orig_mask, orig_state) = interrupt_save_clear()
++
++    let p0 = interrupt_mask_enter()
++    let s0 = interrupt_mask_word()
++    interrupt_shield_enter(s0)
++    assert !interrupt_masked()
++    let p1 = interrupt_mask_enter()
++    assert interrupt_masked()
++    let s1 = interrupt_mask_word()
++    interrupt_shield_enter(s1)
++    assert !interrupt_masked()
++    tls_set(TLS_MASK_DEPTH, tls_get(TLS_MASK_DEPTH) | TLS_MASK_PENDING_BIT)
++    // As a scope's exit runs it: in a `defer` of its own, whose end keeps the upper bits.
++    let p2 = interrupt_mask_enter()
++    interrupt_shield_leave(s1)
++    interrupt_mask_leave(p2)
++    assert interrupt_masked()
++    interrupt_mask_leave(p1)
++    assert !interrupt_masked()
++    interrupt_shield_leave(s0)
++    assert interrupt_masked() && tls_get(TLS_MASK_DEPTH) == (TLS_MASK_PENDING_BIT | 1u64)
++    interrupt_mask_leave(p0)
++    assert !interrupt_masked()
++    interrupt_restore(orig_mask, orig_state)
++}
++
+ test "cancel_scope_state and scope_watches return uncancelled while masked and isolate forked jobs" {
+     if std.perf.steps() != 0u64 || !rt_tls_has_ext512() { return }
+     let (orig_mask, orig_state) = interrupt_save_clear()
+@@ -438,6 +466,9 @@ test "blocking_run_node, OffPoolTasks, and blocking_worker_recover isolate inter
+     // OffPoolTasks forks (inline and heap captures) stay isolated across caller and reused workers.
+     provide { std.tasks.Tasks = std.rt.OffPoolTasks } {
+         scope {
++            // The scope's own shield is part of the word until it exits.
++            let scope_mask: u64 = tls_get(TLS_MASK_DEPTH)
++            assert !interrupt_masked() && (scope_mask & TLS_MASK_DEPTH_MASK) == want_mask
+             let c_small = fork {
+                 let r = (interrupt_masked(), interrupt_state_get())
+                 let _ = interrupt_mask_enter()
+@@ -446,7 +477,7 @@ test "blocking_run_node, OffPoolTasks, and blocking_worker_recover isolate inter
+             }
+             let (sm1, ss1) = c_small.join_ok()
+             assert !sm1 && ss1 == CONT_STATE_RUNNING
+-            assert tls_get(TLS_MASK_DEPTH) == want_mask && interrupt_state_get() == CONT_STATE_INTERRUPTED
++            assert tls_get(TLS_MASK_DEPTH) == scope_mask && interrupt_state_get() == CONT_STATE_INTERRUPTED
+ 
+             let c_big = fork {
+                 let sum = w0 + w1 + w2 + w3 + w4 + w5
+@@ -457,9 +488,10 @@ test "blocking_run_node, OffPoolTasks, and blocking_worker_recover isolate inter
+             }
+             let (sm2, ss2, sum2) = c_big.join_ok()
+             assert !sm2 && ss2 == CONT_STATE_RUNNING && sum2 == 21u64
+-            assert tls_get(TLS_MASK_DEPTH) == want_mask && interrupt_state_get() == CONT_STATE_INTERRUPTED
++            assert tls_get(TLS_MASK_DEPTH) == scope_mask && interrupt_state_get() == CONT_STATE_INTERRUPTED
+         }
+     }
++    assert tls_get(TLS_MASK_DEPTH) == want_mask
+     interrupt_mask_leave(prev)
+ 
+     // blocking_worker_recover clears both TLS_MASK_DEPTH (including pending bit) and TLS_CONT_STATE.
+diff --git a/std/rt/mem.blood b/std/rt/mem.blood
+index 6dcf6608..6ae0bbdd 100644
+--- a/std/rt/mem.blood
++++ b/std/rt/mem.blood
+@@ -368,11 +368,15 @@ pub const TLS_LOCKDEP: u64 = 240u64;
+ /// `std/rt/det/runtime.blood`), else `0`. Needs [[rt_tls_has_ext512]]; read it through
+ /// [[det_sched_slot]].
+ pub const TLS_DET_SCHED: u64 = 256u64;
+-/// Interrupt-mask nesting depth (low 32 bits, [[TLS_MASK_DEPTH_MASK]]) and pending-interrupt latch
++/// Interrupt-mask nesting depth (low 32 bits, [[TLS_MASK_DEPTH_MASK]]), the depth the innermost
++/// shield began at (bits 32..62, [[TLS_SHIELD_MASK]]) and pending-interrupt latch
+ /// (bit 63, [[TLS_MASK_PENDING_BIT]]) in the widened 512-byte [[RtTls]] block (word 35).
+ pub const TLS_MASK_DEPTH: u64 = 280u64;
+ /// Low-32-bit nesting-depth mask inside [[TLS_MASK_DEPTH]].
+ pub const TLS_MASK_DEPTH_MASK: u64 = 0xFFFF_FFFFu64;
++/// Bits 32..62 of [[TLS_MASK_DEPTH]]: only masks entered above this depth count
++/// ([[interrupt_shield_enter]]).
++pub const TLS_SHIELD_MASK: u64 = 0x7FFF_FFFF_0000_0000u64;
+ /// Pending-interrupt latch bit inside [[TLS_MASK_DEPTH]] (bit 63).
+ pub const TLS_MASK_PENDING_BIT: u64 = 0x8000_0000_0000_0000u64;
+ /// Per-task continuation and interruption exit state in the widened 512-byte [[RtTls]] block
+@@ -475,10 +479,12 @@ pub fn tls_set_buf_head_attach(k: u64, val: u64) {
+ 
+ /// VM fibers have typed TLS blocks, not native byte-addressable memory. Relaxed
+ /// atomics read and write the identical word representation on both engines.
++@inline(always)
+ pub fn task_tls_read(off: u64) -> u64 {
+     atomic_load_at<u64>(rt_tls_addr<RtTls>() + off, std.sync.Ordering.Relaxed)
+ }
+ 
++@inline(always)
+ pub fn task_tls_write(off: u64, value: u64) {
+     let base: u64 = rt_tls_addr<RtTls>();
+     let next: u64 = if off == TLS_FLAGS {
+@@ -489,15 +495,45 @@ pub fn task_tls_write(off: u64, value: u64) {
+     atomic_store_at<u64>(base + off, next, std.sync.Ordering.Relaxed)
+ }
+ 
+-/// Whether the calling native thread is inside a masked region (low 32 bits of
+-/// [[TLS_MASK_DEPTH]] non-zero). Always `false` on a pre-patch 256-byte host; [[TLS_MASK_PENDING_BIT]]
+-/// alone does not count as masked. Callers reachable from the BIR VM guard with
+-/// `std.perf.steps() == 0u64` first.
++/// Whether the calling native thread is inside a masked region entered since its innermost shield
++/// (low 32 bits of [[TLS_MASK_DEPTH]] above [[TLS_SHIELD_MASK]]'s depth). Always `false` on a pre-patch
++/// 256-byte host; [[TLS_MASK_PENDING_BIT]] alone does not count as masked. Callers reachable from the
++/// BIR VM guard with `std.perf.steps() == 0u64` first.
+ @inline(always)
+ @overflow(wrap)
+ pub fn interrupt_masked() -> bool {
+     let base: u64 = rt_tls_addr<RtTls>();
+-    rt_tls_has_ext512_at(base) && (rt_load_u64(base, TLS_MASK_DEPTH) & TLS_MASK_DEPTH_MASK) != 0u64
++    if !rt_tls_has_ext512_at(base) { return false }
++    let word: u64 = rt_load_u64(base, TLS_MASK_DEPTH);
++    (word & TLS_MASK_DEPTH_MASK) > ((word & TLS_SHIELD_MASK) >> 32u64)
++}
++
++/// The raw [[TLS_MASK_DEPTH]] word, `0` on a pre-patch 256-byte host.
++@inline(always)
++@overflow(wrap)
++pub fn interrupt_mask_word() -> u64 {
++    let base: u64 = rt_tls_addr<RtTls>();
++    if !rt_tls_has_ext512_at(base) { return 0u64 }
++    rt_load_u64(base, TLS_MASK_DEPTH)
++}
++
++/// Begins a shield at the depth of `outer`, an [[interrupt_mask_word]] read while masked: until
++/// [[interrupt_shield_leave]], only masks entered above that depth count.
++@inline
++@overflow(wrap)
++pub fn interrupt_shield_enter(outer: u64) {
++    interrupt_shield_leave(outer << 32u64)
++}
++
++/// Puts back the shield depth `outer` holds, leaving the nesting depth and
++/// [[TLS_MASK_PENDING_BIT]] as they are. No-op on a 256-byte host.
++@inline
++@overflow(wrap)
++pub fn interrupt_shield_leave(outer: u64) {
++    let base: u64 = rt_tls_addr<RtTls>();
++    if !rt_tls_has_ext512_at(base) { return () }
++    let kept: u64 = rt_load_u64(base, TLS_MASK_DEPTH) & (TLS_SHIELD_MASK ^ 0xFFFF_FFFF_FFFF_FFFFu64);
++    rt_store_u64(base, TLS_MASK_DEPTH, kept | (outer & TLS_SHIELD_MASK))
+ }
+ 
+ /// Increments the low-32-bit nesting depth in [[TLS_MASK_DEPTH]] (saturating at
+diff --git a/std/sync/channel.blood b/std/sync/channel.blood
+index 8cb6edbc..dea23127 100644
+--- a/std/sync/channel.blood
++++ b/std/sync/channel.blood
+@@ -8,6 +8,9 @@
+ /// Receive waiters (`wait_any`) register intrusive [[ChanWait]] nodes; a send or close hands off to
+ /// one under the lock (claim-before-move) and wakes it after unlocking.
+ ///
++/// Once the calling task's scope is cancelled, a `recv` or `send` that would have to wait answers as if
++/// the channel were closed; the channel itself stays open ([[std.rt.park_cancel]]).
++///
+ /// A trap inside a critical section that an `@export` boundary catches poisons the channel for good
+ /// (see [[chan_unwind_node]]): every later operation on it, and every peer parked in `send` or `recv`,
+ /// traps instead of blocking. The queue the trapped section had moved out of its slot is abandoned,
+@@ -1136,7 +1139,9 @@ priv fn chan_send_full<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64, move r
+             std.Result.Ok { .. } => break std.Result<(), SendError<T>>.Ok { value: () },
+             std.Result.Err { error } => match error {
+                 SendError.Full { item: back } => {
+-                    std.rt.park_point(a.nf, seq, .None);
++                    if !std.rt.park_cancel(a.nf, seq, .None) {
++                        break std.Result<(), SendError<T>>.Err { error: SendError<T>.Closed { item: back } }
++                    }
+                     continue(back, chan_can_spin())
+                 }
+                 SendError.Closed { item: back } => break std.Result<(), SendError<T>>.Err { error: SendError<T>.Closed { item: back } },
+@@ -1546,7 +1551,7 @@ priv fn chan_recv_empty<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64) -> T
+             std.Result.Err { error } => match error {
+                 TryRecvError.Closed => fail ChannelClosed {},
+                 TryRecvError.Empty => {
+-                    std.rt.park_point(a.ne, seq, .None);
++                    if !std.rt.park_cancel(a.ne, seq, .None) { fail ChannelClosed {} }
+                     continue(true)
+                 }
+             },
+@@ -1593,7 +1598,7 @@ priv fn chan_recv_slow<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64) -> T f
+             std.Result.Err { error } => match error {
+                 TryRecvError.Closed => fail ChannelClosed {},
+                 TryRecvError.Empty => {
+-                    std.rt.park_point(a.ne, seq, .None);
++                    if !std.rt.park_cancel(a.ne, seq, .None) { fail ChannelClosed {} }
+                     continue(chan_can_spin(), 0, false)
+                 }
+             },
+@@ -1605,6 +1610,15 @@ priv fn chan_recv_slow<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64) -> T f
+ @inline
+ priv fn chan_fibers_on() -> bool { std.rt.fibers_active() }
+ 
++/// Parks a VM fiber on `not_empty` until `timer` fires (`Timeout`) or its scope is cancelled (`Closed`).
++priv fn chan_park_fiber(a: ChanAddrs, seq: u32, timer: u64) -> std.Result<(), RecvTimeoutError> {
++    let node = std.rt.cancel_wait_futex_node(a.ne);
++    if !std.rt.cancel_poll_arm(node) { return std.Result<(), RecvTimeoutError>.Err { error: RecvTimeoutError.Closed } }
++    defer std.rt.cancel_wait_unregister(node);
++    if std.rt.vm_wait_park(timer, a.ne, seq) { return std.Result<(), RecvTimeoutError>.Ok { value: () } }
++    std.Result<(), RecvTimeoutError>.Err { error: RecvTimeoutError.Timeout }
++}
++
+ /// Like [[chan_recv_ptr]], but returns `RecvTimeoutError.Timeout` once `timeout_ns` nanoseconds pass
+ /// without an item or close. Reuses `wake_pending` / `not_empty` so sends and closes racing the
+ /// timed park cannot lose a wakeup; under VM fibers it parks on `not_empty` raced against a
+@@ -1633,6 +1647,10 @@ priv fn chan_recv_timeout<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64, tim
+                 TryRecvError.Empty => (),
+             },
+         }
++        // An already cancelled scope answers here, before a timer fiber starts.
++        let probe = std.rt.cancel_wait_futex_node(a.ne);
++        if !std.rt.cancel_poll_arm(probe) { return std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Closed } }
++        std.rt.cancel_wait_unregister(probe);
+         let timer: u64 = std.rt.vm_wait_arm(a.ne, timeout_ns);
+         defer std.rt.vm_wait_disarm(timer);
+         return loop {
+@@ -1642,19 +1660,18 @@ priv fn chan_recv_timeout<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64, tim
+                 std.Result.Ok { value } => break std.Result<T, RecvTimeoutError>.Ok { value },
+                 std.Result.Err { error } => match error {
+                     TryRecvError.Closed => break std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Closed },
+-                    TryRecvError.Empty => {
+-                        if !std.rt.vm_wait_park(timer, a.ne, seq) {
+-                            // Recheck once after timer expiry so an item sent or close published
+-                            // concurrently with `VM_TIMER_FIRING`/`VM_TIMER_FIRED` is not dropped
+-                            // (matching `WaitFlag.wait_timeout` and `Semaphore.acquire_timeout`).
+-                            break match chan_try_recv<T>(a, rp) {
+-                                std.Result.Ok { value } => std.Result<T, RecvTimeoutError>.Ok { value },
+-                                std.Result.Err { error: e2 } => match e2 {
+-                                    TryRecvError.Closed => std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Closed },
+-                                    TryRecvError.Empty => std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Timeout },
+-                                },
+-                            }
+-                        }
++                    TryRecvError.Empty => match chan_park_fiber(a, seq, timer) {
++                        std.Result.Ok { .. } => (),
++                        // Recheck once after timer expiry so an item sent or close published
++                        // concurrently with `VM_TIMER_FIRING`/`VM_TIMER_FIRED` is not dropped
++                        // (matching `WaitFlag.wait_timeout` and `Semaphore.acquire_timeout`).
++                        std.Result.Err { error: ended } => break match chan_try_recv<T>(a, rp) {
++                            std.Result.Ok { value } => std.Result<T, RecvTimeoutError>.Ok { value },
++                            std.Result.Err { error: e2 } => match e2 {
++                                TryRecvError.Closed => std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Closed },
++                                TryRecvError.Empty => std.Result<T, RecvTimeoutError>.Err { error: ended },
++                            },
++                        },
+                     }
+                 },
+             }
+@@ -1673,11 +1690,14 @@ priv fn chan_recv_timeout<T: ?Discard + std.Portable>(a: ChanAddrs, rp: u64, tim
+             std.Result.Ok { value } => match value {
+                 std.Option.Some { value: item } => break std.Result<T, RecvTimeoutError>.Ok { value: item },
+                 std.Option.None => {
++                    if std.rt.cancel_scope_state() == std.rt.CANCEL_SCOPE_CANCELLED {
++                        break std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Closed }
++                    }
+                     let now: u64 = std.rt.monotonic_ns();
+                     if now >= wait_deadline {
+                         break std.Result<T, RecvTimeoutError>.Err { error: RecvTimeoutError.Timeout }
+                     }
+-                    std.rt.park_point(a.ne, seq, .Some(wait_deadline - now));
++                    let _ = std.rt.park_cancel(a.ne, seq, .Some(wait_deadline - now));
+                     continue
+                 }
+             },
+@@ -1855,13 +1875,17 @@ priv fn chan_try_recv_at<T: ?Discard + std.Portable>(s: Sink<T>) -> std.Result<T
+ priv fn chan_drain_at<T: ?Discard + std.Portable>(s: Sink<T>, mut out: std.Vec<T>) -> u64 { chan_drain<T>(s.ptr, mut out) }
+ 
+ @inline pub fn Channel.try_send<T: ?Discard + std.Portable>(ch: Channel<T>, move item: T) -> std.Result<(), SendError<T>> { chan_try_send_ptr<T>(ch.ptr, move item) }
+-/// Waits for room, then queues `item`. If `ch` is closed, returns the item in `SendError.Closed`.
++/// Waits for room, then queues `item`. Returns the item in `SendError.Closed` if `ch` is closed, or if
++/// there is no room and the calling task's scope is or gets cancelled.
+ @inline pub fn Channel.send<T: ?Discard + std.Portable>(ch: Channel<T>, move item: T) -> std.Result<(), SendError<T>> { chan_send_ptr<T>(ch.ptr, move item) }
+ pub fn Channel.close<T: ?Discard + std.Portable>(ch: Channel<T>) { let _ = chan_close_edge<T>(ch.ptr); }
+ @inline pub fn Channel.try_recv<T: ?Discard + std.Portable>(ch: Channel<T>) -> std.Result<T, TryRecvError> { chan_try_recv_ptr<T>(ch.ptr) }
++/// Takes the next item, waiting for one. Fails `ChannelClosed` once `ch` is empty and closed, or empty
++/// while the calling task's scope is or gets cancelled ([[Channel.is_closed]] then still answers `false`).
++/// Inside a `defer` a native `recv` or `send` waits on, whatever the scope says.
+ @inline pub fn Channel.recv<T: ?Discard + std.Portable>(ch: Channel<T>) -> T fails { ChannelClosed } { chan_recv_ptr<T>(ch.ptr)? }
+ /// Waits up to `timeout_ns` nanoseconds for the next item, returning `RecvTimeoutError.Closed`
+-/// once the queue is empty and closed or `RecvTimeoutError.Timeout` when the deadline passes.
++/// where [[Channel.recv]] fails or `RecvTimeoutError.Timeout` when the deadline passes.
+ pub fn Channel.recv_timeout<T: ?Discard + std.Portable>(ch: Channel<T>, timeout_ns: u64) -> std.Result<T, RecvTimeoutError> { chan_recv_timeout<T>(chan_addrs<T>(ch.ptr), chan_ring_ptr<T>(ch.ptr), timeout_ns) }
+ /// Moves every queued item to the end of `out`, oldest first, and returns how many it moved.
+ pub fn Channel.drain<T: ?Discard + std.Portable>(ch: Channel<T>, mut out: std.Vec<T>) -> u64 { chan_drain<T>(ch.ptr, mut out) }
+diff --git a/std/sync/channel_tests.blood b/std/sync/channel_tests.blood
+index 23e0847c..dd5e3ac7 100644
+--- a/std/sync/channel_tests.blood
++++ b/std/sync/channel_tests.blood
+@@ -3502,69 +3502,270 @@ test "Channel: adaptive per-ring spin halves to floor, probes periodically, and
+     assert chan_ring_spin_budget(0xFFFFu32) == 4096u32;
+ }
+ 
+-// ---- skipped repros: a blocked `recv` or `send` ignores cancellation ----
++// ---- a cancelled scope ends a blocked `recv` or `send` ----
+ 
+-priv fn ch_repro_nap_ms(ms: u64) {
++priv struct ChStopped {}
++
++/// Naps for about `ms` milliseconds (virtual time under VM fibers).
++priv fn ch_nap_ms(ms: u64) {
+     let gate = WaitFlag.new();
+     let _ = gate.wait_timeout(ms * 1_000_000u64);
+ }
+ 
+-@skip("known concurrency gap: Channel.recv ignores with_timeout cancellation")
+-@tag("known-bug", "concurrency-repro")
+-@timeout(ms: 2000)
+-test "repro: with_timeout cancels a blocked Channel.recv without hanging" {
+-    if !std.rt.fibers_active() && std.rt.pool_width() < 2u64 { return }
++priv fn ch_stop_after(ms: u64) -> u64 fails { ChStopped } {
++    ch_nap_ms(ms);
++    fail ChStopped {}
++}
++
++/// How a `recv` under `with_timeout` ended: 1 with an item, 2 `Timeout`, 3 `ChannelClosed`.
++priv fn ch_recv_within(ch: Channel<u64>, ms: i64) -> u64 needs { std.tasks.Tasks } {
++    try {
++        let _: u64 = with_timeout(std.time.millis(ms)) { ch.recv()? };
++        1u64
++    } catch {
++        std.tasks.Timeout {} => 2u64,
++        ChannelClosed {} => 3u64,
++    }
++}
++
++@timeout(ms: 5000)
++test "Channel.recv: its own deadline reports Timeout, a cancel from outside ChannelClosed" {
++    let ch = Channel.new<u64>(1u64);
++    defer Channel.release<u64>(move ch);
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        assert ch_recv_within(ch, 20i64) == 2u64;
++        let from_outside: u64 = scope {
++            let tok = std.tasks.scope_token();
++            let t = fork { ch_recv_within(ch, 60_000i64) };
++            ch_nap_ms(20u64);
++            tok.cancel();
++            t.join_ok()
++        };
++        assert from_outside == 3u64 && !ch.is_closed();
++        assert ch.try_send(7u64).is_ok() && ch_recv_within(ch, 60_000i64) == 1u64;
++    }
++}
++
++@timeout(ms: 5000)
++test "Channel.send: with_timeout ends a wait for room and the item stays out" {
+     let ch = Channel.new<u64>(1u64);
+     defer Channel.release<u64>(move ch);
+-    let timed_out: bool = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+-        try {
+-            // Once `recv` also fails `Cancelled`, `try` observes it here too: the `Option` takes either failure.
+-            with_timeout(std.time.millis(50)) { let _: Option<u64> = try ch.recv(); }
++    assert ch.try_send(1u64).is_ok();
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        let timed_out: bool = try {
++            with_timeout(std.time.millis(20)) { let _ = ch.send(2u64); }
+             false
+-        } catch { std.tasks.Timeout {} => true }
+-    };
+-    assert timed_out;
++        } catch { std.tasks.Timeout {} => true };
++        assert timed_out && ch.len() == 1u64;
++    }
+ }
+ 
+-@skip("known concurrency gap: Channel.recv ignores scope cancellation")
+-@tag("known-bug", "concurrency-repro")
+-@timeout(ms: 2000)
+-test "repro: scope cancellation wakes a forked Channel.recv" {
+-    if !std.rt.fibers_active() && std.rt.pool_width() < 2u64 { return }
++@timeout(ms: 5000)
++test "Channel.recv: race and all end the waits that no longer matter and report the first outcome" {
+     let ch = Channel.new<u64>(1u64);
+     defer Channel.release<u64>(move ch);
+-    let ready = WaitFlag.new();
+-    defer ready.close();
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        let won: u64 = race { ch.recv() ?? 0u64, 5u64 };
++        assert won == 5u64;
++        let first: u64 = try {
++            let (a, b): (u64, u64) = all { ch_stop_after(20u64)?, ch.recv()? };
++            a + b
++        } catch { ChStopped {} => 1u64, ChannelClosed {} => 2u64 };
++        assert first == 1u64 && !ch.is_closed();
++    }
++}
++
++@timeout(ms: 5000)
++test "Channel: in a cancelled scope recv takes what is there, send fills the room, and neither waits" {
++    let ch = Channel.new<u64>(2u64);
++    defer Channel.release<u64>(move ch);
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        scope {
++            std.tasks.scope_token().cancel();
++            assert ch.send(1u64).is_ok() && ch.send(2u64).is_ok();
++            let back: u64 = match ch.send(3u64) { .Err(.Closed(item)) => item, _ => 0u64 };
++            assert back == 3u64;
++            let (a, b): (u64, u64) = (ch.recv() ?? 0u64, ch.recv() ?? 0u64);
++            assert a == 1u64 && b == 2u64;
++            assert (try ch.recv()) is .Err(_) && std.tasks.scope_cancelled();
++            assert ch.recv_timeout(60_000_000_000u64) is .Err(.Closed);
++            // Cancelled beats late.
++            assert ch.recv_timeout(1u64) is .Err(.Closed);
++        }
++        assert !ch.is_closed() && ch.send(4u64).is_ok() && (ch.recv() ?? 0u64) == 4u64;
++    }
++}
++
++@timeout(ms: 5000)
++test "Channel.send: a cancelled wait gives its linear item back exactly once" {
++    let consumed = Atomic.new<u64>(0u64);
++    let consumed_a: u64 = atomic_addr_of(consumed);
++    let ch = Channel.new<LinTicket>(1u64);
++    match ch.try_send(lin_ticket_make(1u64, consumed_a)) {
++        .Ok(_) => (),
++        .Err(error) => lin_ticket_unwrap_send_err(move error),
++    }
+     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+         scope {
+             let tok = std.tasks.scope_token();
+             let t = fork {
+-                ready.notify_all();
+-                let _: Option<u64> = try ch.recv();
++                match ch.send(lin_ticket_make(2u64, consumed_a)) {
++                    .Ok(_) => false,
++                    .Err(error) => match move error {
++                        .Closed { item } => lin_ticket_consume(move item) == 2u64,
++                        .Full { item } => { let _ = lin_ticket_consume(move item); false },
++                    },
++                }
+             };
+-            let _ = ready.wait_timeout(1_000_000_000u64);
+-            ch_repro_nap_ms(10u64);
++            ch_nap_ms(20u64);
+             tok.cancel();
+-            // Today the receiver stays parked and this join never returns.
+-            let _ = std.tasks.Task.join(move t);
++            assert t.join_ok();
+         }
+     }
+-    assert ch.len() == 0u64 && !ch.is_closed();
++    assert consumed.load(Ordering.Acquire) == 1u64 && ch.len() == 1u64;
++    ch.close_drain(|move item: LinTicket| { assert lin_ticket_consume(move item) == 1u64; });
++    assert consumed.load(Ordering.Acquire) == 2u64;
++}
++
++/// `ch.recv()` as an `@export` frame runs it: re-checking its scope in short slices.
++priv fn ch_recv_exported(ch: Channel<u64>) -> u64 {
++    let depth: u64 = std.rt.tls_get(TLS_EXPORT_DEPTH);
++    std.rt.tls_set(TLS_EXPORT_DEPTH, 1u64);
++    defer std.rt.tls_set(TLS_EXPORT_DEPTH, depth);
++    ch.recv() ?? 0u64
++}
++
++/// `ch.recv()` inside a `defer`, which masks a native scope's cancellation.
++priv fn ch_recv_in_defer(ch: Channel<u64>) -> u64 {
++    let got: u64 = 0u64;
++    {
++        defer { got = ch.recv() ?? 0u64; };
++    }
++    got
+ }
+ 
+-@skip("known concurrency gap: Channel.send ignores with_timeout cancellation")
+-@tag("known-bug", "concurrency-repro")
+-@timeout(ms: 2000)
+-test "repro: with_timeout cancels a blocked Channel.send on a full bounded channel" {
+-    if !std.rt.fibers_active() && std.rt.pool_width() < 2u64 { return }
++@timeout(ms: 5000)
++test "Channel.recv: a cancel ends the wait in an @export frame, not the one in a defer" {
++    if std.rt.fibers_active() || !std.rt.rt_tls_has_ext512() { return }
+     let ch = Channel.new<u64>(1u64);
+     defer Channel.release<u64>(move ch);
+-    assert ch.try_send(1u64).is_ok();
+-    let timed_out: bool = provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+-        try {
+-            with_timeout(std.time.millis(50)) { let _ = ch.send(2u64); }
+-            false
+-        } catch { std.tasks.Timeout {} => true }
+-    };
+-    assert timed_out && ch.len() == 1u64;
++    let started = WaitFlag.new();
++    let cleaning = WaitFlag.new();
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        scope {
++            let tok = std.tasks.scope_token();
++            let exported = fork { started.notify_all(); ch_recv_exported(ch) };
++            assert started.wait_timeout(4_000_000_000u64);
++            ch_nap_ms(20u64);
++            tok.cancel();
++            assert exported.join_ok() == 0u64;
++        }
++        let cleaned_up: u64 = scope {
++            let tok = std.tasks.scope_token();
++            let sender = fork {
++                tok.cancel();
++                let seen: bool = cleaning.wait_timeout(4_000_000_000u64);
++                ch_nap_ms(20u64);
++                ch.send(9u64).is_ok() && seen
++            };
++            while !std.tasks.scope_cancelled() { ch_nap_ms(1u64); }
++            cleaning.notify_all();
++            let got: u64 = ch_recv_in_defer(ch);
++            assert sender.join_ok();
++            got
++        };
++        assert cleaned_up == 9u64;
++    }
++}
++
++priv fn ch_busy_ns(ns: u64) {
++    let until: u64 = std.rt.monotonic_ns() + ns;
++    while std.rt.monotonic_ns() < until {}
++}
++
++/// Waits for an item in a scope of its own and cancels that scope after about `ns` nanoseconds.
++priv fn ch_recv_cancelled_after(ch: Channel<u64>, ns: u64) -> u64 needs { std.tasks.Tasks } {
++    scope {
++        let tok = std.tasks.scope_token();
++        let t = fork { ch.recv() ?? 0u64 };
++        ch_busy_ns(ns);
++        tok.cancel();
++        t.join_ok()
++    }
++}
++
++/// `ch_recv_cancelled_after` for a `send`: whether the item went in.
++priv fn ch_send_cancelled_after(ch: Channel<u64>, item: u64, ns: u64) -> bool needs { std.tasks.Tasks } {
++    scope {
++        let tok = std.tasks.scope_token();
++        let t = fork { ch.send(item).is_ok() };
++        ch_busy_ns(ns);
++        tok.cancel();
++        t.join_ok()
++    }
++}
++
++@timeout(ms: 20000)
++test "Channel: a wait that ends by a cancel takes no wake away from the ones that go on" {
++    if std.rt.fibers_active() { return }
++    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
++        for round in 1u64..=300u64 {
++            let ns: u64 = (round * 977u64) % 40_000u64;
++            // One item for two receivers, one of them cancelled. A lost wake parks the other for good.
++            let ch = Channel.new<u64>(1u64);
++            let got: u64 = scope {
++                let live = fork { ch.recv() ?? 0u64 };
++                let other = fork { ch_recv_cancelled_after(ch, ns) };
++                assert ch.send(round).is_ok();
++                let b: u64 = other.join_ok();
++                if b != 0u64 { ch.close(); }
++                live.join_ok() + b
++            };
++            assert got == round;
++            Channel.release<u64>(move ch);
++
++            // Two senders at a full channel, one of them cancelled.
++            let full = Channel.new<u64>(1u64);
++            assert full.try_send(1u64).is_ok();
++            let sum: u64 = scope {
++                let live = fork { full.send(2u64).is_ok() };
++                let other = fork { ch_send_cancelled_after(full, 4u64, ns) };
++                let a: u64 = full.recv() ?? 0u64;
++                let went_in: bool = other.join_ok();
++                let b: u64 = full.recv() ?? 0u64;
++                let c: u64 = if went_in { full.recv() ?? 0u64 } else { 4u64 };
++                assert live.join_ok();
++                a + b + c
++            };
++            assert sum == 7u64 && full.len() == 0u64;
++            Channel.release<u64>(move full);
++        }
++    }
++}
++
++test "Channel: a cancel ends recv, recv_timeout and send under VM fibers" (seed: u64) {
++    if !std.rt.fibers_active() { return }
++    std.tasks.fiber_seed(seed);
++    provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
++        let ch = Channel.new<u64>(1u64);
++        let full = Channel.new<u64>(1u64);
++        assert full.try_send(1u64).is_ok();
++        let t0: u64 = std.tasks.fiber_now();
++        scope {
++            let tok = std.tasks.scope_token();
++            let plain = fork { (try ch.recv()) is .Err(_) };
++            let timed = fork { ch.recv_timeout(2_000_000_000u64) is .Err(.Closed) };
++            let sender = fork { match full.send(2u64) { .Err(.Closed(item)) => item, _ => 0u64 } };
++            std.tasks.fiber_sleep(20_000_000u64);
++            tok.cancel();
++            let (plain_ended, timed_ended, back): (bool, bool, u64) = (plain.join_ok(), timed.join_ok(), sender.join_ok());
++            assert plain_ended && timed_ended && back == 2u64;
++        }
++        assert std.tasks.fiber_now() - t0 < 500_000_000u64;
++        assert !ch.is_closed() && full.len() == 1u64;
++        Channel.release<u64>(move ch);
++        Channel.release<u64>(move full);
++        // Run past the disarmed timer so it exits without touching the freed channel's words.
++        std.tasks.fiber_sleep(2_200_000_000u64);
++    }
+ }
+diff --git a/std/tasks.blood b/std/tasks.blood
+index bbf94010..47cd6899 100644
+--- a/std/tasks.blood
++++ b/std/tasks.blood
+@@ -126,6 +126,7 @@ priv struct CancelHub {
+     recovery: ScopeNode,
+     saved_cell: ScopeCell,
+     saved_hub: ScopeCell,
++    saved_mask: ScopeCell,
+     meta: ScopeMeta,
+     _pin: std.Pinned,
+ }
+@@ -219,6 +220,7 @@ priv fn cancel_hub_new(parent_hub_addr: u64) -> CancelHub {
+         recovery: ScopeNode { prev: ScopeCell { cell: SCOPE_UNLINKED }, cancel_at: 0, live_at: 0 },
+         saved_cell: ScopeCell { cell: 0 },
+         saved_hub: ScopeCell { cell: 0 },
++        saved_mask: ScopeCell { cell: 0 },
+         meta: ScopeMeta {
+             next: ScopeCell { cell: 0u64 },
+             live: ScopeCell { cell: 0u64 },
+@@ -244,6 +246,9 @@ enum std.rt.ScopeExit {
+ 
+ pub struct ScopeFrame {
+     priv on_exit: std.rt.ScopeExit = .Cancel
++    /// The mask word it was opened under in a native `defer`, else `0`. The shield begins once `hub` is
++    /// on the unwind list and ends before `hub` leaves it, so a trap that skips the exit still ends it.
++    priv outer_mask: u64 = 0u64
+     priv parent_cancel_addr: u64, max_concurrency: std.Option<u64>
+     /// `live` counts every child not yet reaped: at most max_concurrency of the owner's forks run at
+     /// once, an owner fork past it parks until one ends, and a scope's exit waits for them all
+@@ -481,6 +486,7 @@ pub service Tasks {
+ }
+ /// This thread's (in the VM, this fiber's) dynamic cancellation chain. Never a provider
+ /// or a frame: a helper can inherit cancellation but cannot close or fork on its caller.
++@inline
+ pub fn std.rt.exchange_scope(next: Option<CancelToken>) -> CancelToken {
+     let previous = make_cancel_token(std.rt.task_tls_read(std.rt.TLS_CANCEL_CELL), std.rt.task_tls_read(std.rt.TLS_CANCEL_HUB))
+     if next is .Some(tok) {
+@@ -507,10 +513,16 @@ priv fn det_next_rng(seed: u64) -> (u64, u64) {
+ /// lives inline in `ScopeFrame.cancel_cell` (zero heap allocation, zero leak).
+ @inline
+ priv fn det_scope_enter(parent: CancelToken, max_concurrency: std.Option<u64>, seed: u64) -> ScopeFrame {
+-    let parent_hub = cancel_token_hub(parent)
+-    let parent_cancel = cancel_token_cell(parent)
++    // A native `defer` ignores a cancel from outside, and so must a scope opened there, or its owner
++    // would wait for a task that already left. It gets no parent and starts a shield
++    // ([[scope_shield_begin]]), so a cancel from inside still reaches the owner's waits and the
++    // scopes nested in it.
++    let masked = std.perf.steps() == 0u64 && std.rt.interrupt_masked()
++    let outer_mask = if masked { std.rt.interrupt_mask_word() } else { 0u64 }
++    let parent_hub = if outer_mask != 0u64 { 0u64 } else { cancel_token_hub(parent) }
++    let parent_cancel = if outer_mask != 0u64 { 0u64 } else { cancel_token_cell(parent) }
+     ScopeFrame {
+-        parent_cancel_addr: parent_cancel, max_concurrency,
++        outer_mask, parent_cancel_addr: parent_cancel, max_concurrency,
+         cancel_cell: ScopeCell { cell: parent_cancel },
+         task_seq: ScopeCell { cell: 0u64 }, rng_cell: ScopeCell { cell: seed }, live: ScopeCell { cell: 0u64 }, owner: task_tid(),
+         node: ScopeNode { prev: ScopeCell { cell: SCOPE_UNLINKED }, cancel_at: 0u64, live_at: 0u64 },
+@@ -537,9 +549,16 @@ priv fn scope_hub_deferred(f: ScopeFrame) -> u64 {
+     if cell32_load(f.hub.inner.linked, std.sync.Ordering.Acquire) != HUB_UNINIT { return hub_a }
+     cell_store(f.hub.inner.cancel_at, cell_addr(f.cancel_cell), std.sync.Ordering.Release)
+     cell32_store(f.hub.inner.linked, HUB_DEFERRED, std.sync.Ordering.Release)
++    scope_shield_begin(f)
+     hub_a
+ }
+ 
++/// Lifts the mask `f` was opened under for its owner, until the exit.
++@inline
++priv fn scope_shield_begin(f: ScopeFrame) {
++    if f.outer_mask != 0u64 && task_tid() == f.owner { std.rt.interrupt_shield_enter(f.outer_mask) }
++}
++
+ /// Prepares `f.hub` once `f` sits at its final stack slot (`linked`: `0` uninit/retired, `1`
+ /// prepared without locking `parent_hub`, `2` linked onto `parent_hub.children` or root, `3`
+ /// deferred untracked `PoolTasks` hub). Leaf scopes that never publish a token or fork stay `0`
+@@ -556,6 +575,7 @@ priv fn scope_hub_ready(f: ScopeFrame) -> u64 {
+         let depth = std.rt.task_tls_read(std.sync.TLS_EXPORT_DEPTH)
+         cell_store(f.hub.inner.saved_cell, std.rt.task_tls_read(std.rt.TLS_CANCEL_CELL), std.sync.Ordering.Relaxed)
+         cell_store(f.hub.inner.saved_hub, std.rt.task_tls_read(std.rt.TLS_CANCEL_HUB), std.sync.Ordering.Relaxed)
++        if std.perf.steps() == 0u64 { cell_store(f.hub.inner.saved_mask, std.rt.interrupt_mask_word(), std.sync.Ordering.Relaxed) }
+         cell_store(f.hub.inner.meta.live, cell_addr(f.live), std.sync.Ordering.Relaxed)
+         cell_store(f.hub.inner.meta.depth, depth, std.sync.Ordering.Relaxed)
+         std.rt.pool_scope_link(node_addr(f.hub.inner.recovery), ca, hub_a | std.rt.SCOPE_HUB_BIT)
+@@ -563,6 +583,7 @@ priv fn scope_hub_ready(f: ScopeFrame) -> u64 {
+     cell_store(f.hub.inner.cancel_at, ca, std.sync.Ordering.Release)
+     let want = if f.hub.inner.parent_hub_addr == 0u64 { 2u32 } else { 1u32 }
+     let _ = cell32_cas(f.hub.inner.linked, 0u32, want, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
++    scope_shield_begin(f)
+     hub_a
+ }
+ 
+@@ -878,6 +899,7 @@ fn std.rt.recover_hub_slot(hs: CancelHubSlot) {
+     std.rt.fire_native_tree(self_a, tid)
+     std.rt.tls_set(std.rt.TLS_CANCEL_CELL, cell_load(hs.inner.saved_cell, std.sync.Ordering.Relaxed))
+     std.rt.tls_set(std.rt.TLS_CANCEL_HUB, cell_load(hs.inner.saved_hub, std.sync.Ordering.Relaxed))
++    if std.perf.steps() == 0u64 { std.rt.interrupt_shield_leave(cell_load(hs.inner.saved_mask, std.sync.Ordering.Relaxed)) }
+     cancel_hub_unlink_parent_with(hs, true, tid)
+     cancel_hub_unlock_ancestors(self_a, tid)
+     cancel_hub_retire_lockdep(hs)
+@@ -1303,6 +1325,33 @@ pub fn std.rt.cancel_poll_arm(node: CancelWaitNode) -> bool {
+     cancel_wait_link(std.rt.exchange_scope(.None), node) != CANCEL_LINK_CANCELLED
+ }
+ 
++/// How long [[std.rt.park_cancel]] parks at a time inside an `@export` frame (20 ms, like [[std.sys.Poll.Live]]).
++priv const PARK_CANCEL_SLICE_NS: u64 = 20_000_000u64
++
++/// [[std.rt.park_point]] for a wait that a cancel may end. Returns `false`, without parking, once the
++/// calling thread's scope (or an enclosing one) is cancelled. A cancel that comes during the park adds
++/// one to the word at `addr` and wakes everyone parked there, so callers look again after each return.
++pub fn std.rt.park_cancel(addr: u64, expect: u32, timeout_ns: std.Option<u64>) -> bool {
++    if std.perf.steps() == 0u64 {
++        let state = std.rt.cancel_scope_state()
++        if state == std.rt.CANCEL_SCOPE_CANCELLED { return false }
++        if state == std.rt.CANCEL_SCOPE_NONE {
++            std.rt.park_point(addr, expect, timeout_ns)
++            return true
++        }
++        if !std.rt.cancel_poll_trackable() {
++            let left = timeout_ns ?? PARK_CANCEL_SLICE_NS
++            std.rt.park_point(addr, expect, .Some(if left < PARK_CANCEL_SLICE_NS { left } else { PARK_CANCEL_SLICE_NS }))
++            return true
++        }
++    }
++    let node = std.rt.cancel_wait_futex_node(addr)
++    if !std.rt.cancel_poll_arm(node) { return false }
++    defer std.rt.cancel_wait_unregister(node)
++    std.rt.park_point(addr, expect, timeout_ns)
++    true
++}
++
+ /// Parks without spinning until `tok` (or an enclosing parent scope) is cancelled. Zero heap allocation.
+ pub fn CancelToken.wait(tok: CancelToken) needs { Tasks } {
+     if Tasks.is_cancelled(tok) { return }
+@@ -1488,6 +1537,7 @@ pub fn CancelSource.close(move s: CancelSource) {
+ /// from another fiber. Natively `live` is already 0.
+ priv fn det_scope_exit(frame: ScopeFrame) {
+     det_owner_check(task_tid() == frame.owner)
++    if frame.outer_mask != 0u64 { std.rt.interrupt_shield_leave(frame.outer_mask) }
+     if frame.on_exit is .Cancel {
+         cell_store(frame.cancel_cell, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
+         det_cancel_hub_fire_at(cancel_hub_slot_addr(frame.hub))
+@@ -1555,9 +1605,9 @@ priv fn det_fork_id(frame: ScopeFrame, job: || -> ()) -> u64 {
+     // blocks cleared on recycle, so keep the parent's interrupt state intact across the yielding
+     // spawn (and avoid `fibers_active()`'s probe spawn). Natively, `fiber_spawn` runs `job`
+     // inline: push a stack-pinned `ParCleanupNode` when `tracked` before clearing so recoverable
+-    // `@export` traps (`_longjmp`) restore `TLS_MASK_DEPTH`'s upper bits (including bit 63,
+-    // which export-frame unwind alone does not restore) and `TLS_CONT_STATE` while preserving the
+-    // low 32 mask bits already restored for the target export frame. Restore straight-line
++    // `@export` traps (`_longjmp`) restore bit 63 of `TLS_MASK_DEPTH` (which export-frame unwind
++    // alone does not restore) and `TLS_CONT_STATE` while preserving the depth already restored for
++    // the target export frame and the shield the unwound scopes put back. Restore straight-line
+     // (not inside `defer`, because `UnwindBegin`/`UnwindEnd` around a `defer` restores the
+     // pre-defer low 32 bits of `TLS_MASK_DEPTH` and would clobber `prev_mask`), matching
+     // `pool_run_on_exec` and `pool_run_inline`. `TLS_JOB_ID` (the caller's id and
+@@ -1572,9 +1622,8 @@ priv fn det_fork_id(frame: ScopeFrame, job: || -> ()) -> u64 {
+         let cleanup_pushed = false
+         if tracked {
+             let (ccode, cenv, cpay) = job_parts(|| -> () {
+-                let cur_lo = std.rt.tls_get(std.rt.TLS_MASK_DEPTH) & std.rt.TLS_MASK_DEPTH_MASK
+-                let want_hi = prev_mask & (std.rt.TLS_MASK_DEPTH_MASK ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+-                std.rt.interrupt_restore(want_hi | cur_lo, prev_cont)
++                let kept = std.rt.tls_get(std.rt.TLS_MASK_DEPTH) & (std.rt.TLS_MASK_PENDING_BIT ^ 0xFFFF_FFFF_FFFF_FFFFu64)
++                std.rt.interrupt_restore(kept | (prev_mask & std.rt.TLS_MASK_PENDING_BIT), prev_cont)
+                 std.rt.job_id_restore(prev_job_id)
+             })
+             if ccode != 0u64 {
+@@ -1990,6 +2039,7 @@ priv fn pool_fork_id(frame: ScopeFrame, job: || -> ()) -> u64 {
+ /// [[det_scope_exit]] for the pool: cancel, run jobs until no child is live, then unlink the node.
+ priv fn pool_scope_exit(frame: ScopeFrame) {
+     det_owner_check(task_tid() == frame.owner)
++    if frame.outer_mask != 0u64 { std.rt.interrupt_shield_leave(frame.outer_mask) }
+     let tracked = std.rt.task_tls_read(std.sync.TLS_EXPORT_DEPTH) != 0u64
+     let live_addr = cell_addr(frame.live)
+     let live_v = cell_load(frame.live, std.sync.Ordering.Acquire)
+@@ -2159,6 +2209,7 @@ priv fn blocking_fork_id(frame: ScopeFrame, job: || -> ()) -> u64 {
+ 
+ priv fn blocking_scope_exit(frame: ScopeFrame) {
+     det_owner_check(task_tid() == frame.owner)
++    if frame.outer_mask != 0u64 { std.rt.interrupt_shield_leave(frame.outer_mask) }
+     if frame.on_exit is .Cancel {
+         cell_store(frame.cancel_cell, SCOPE_CANCELLED, std.sync.Ordering.SeqCst)
+         native_cancel_hub_fire_at(cancel_hub_slot_addr(frame.hub))
+diff --git a/std/tasks_nested_tests.blood b/std/tasks_nested_tests.blood
+index d12b5415..755023aa 100644
+--- a/std/tasks_nested_tests.blood
++++ b/std/tasks_nested_tests.blood
+@@ -381,3 +381,72 @@ test "repro: scope(max_concurrency = 2) starts child 3 as soon as child 1 finish
+     }
+     assert saw_c3
+ }
++
++/// `ask` a task and answer it from here, all inside a `defer`, as parallel cleanup does.
++priv fn shield_ask_in_defer(ask: std.sync.Channel<u64>) -> u64 needs { Tasks } {
++    let got: u64 = 0
++    {
++        defer {
++            scope {
++                let asker = fork { ask.recv() ?? 0 }
++                let _ = try sleep(std.time.millis(20))
++                let _ = ask.send(7)
++                got = asker.join_ok()
++            }
++        }
++    }
++    got
++}
++
++/// Whether a cancel made inside a `defer` ends the waits below it: a task's in a nested scope and the
++/// owner's. After that scope the `defer` again hears nothing from outside.
++priv fn shield_cancel_in_defer(idle: std.sync.Channel<u64>) -> bool needs { Tasks } {
++    let ended = false
++    {
++        defer {
++            scope {
++                let outer = scope_token()
++                scope {
++                    let waiter = fork { idle.recv() ?? 7 }
++                    let _ = try sleep(std.time.millis(20))
++                    outer.cancel()
++                    ended = waiter.join_ok() == 7 && scope_cancelled() && (idle.recv() ?? 7) == 7
++                }
++            }
++            ended = ended && !scope_cancelled()
++        }
++    }
++    ended
++}
++
++/// Whether a `with_timeout` inside a `defer` ends on its own deadline.
++priv fn shield_timeout_in_defer(idle: std.sync.Channel<u64>) -> bool needs { Tasks } {
++    let timed_out = false
++    {
++        defer {
++            timed_out = try {
++                let _ = with_timeout(std.time.millis(20)) { idle.recv() ?? 0 }
++                false
++            } catch { Timeout {} => true }
++        }
++    }
++    timed_out
++}
++
++@timeout(ms: 5000)
++test "a scope opened in a defer ignores a cancel from outside and hears its own" {
++    if std.rt.fibers_active() || !std.rt.rt_tls_has_ext512() { return }
++    let ask = std.sync.Channel.new<u64>(1)
++    defer std.sync.Channel.release<u64>(move ask)
++    let idle = std.sync.Channel.new<u64>(1)
++    defer std.sync.Channel.release<u64>(move idle)
++    provide { PoolTasks } {
++        scope {
++            scope_token().cancel()
++            assert shield_ask_in_defer(ask) == 7
++            assert shield_timeout_in_defer(idle) && shield_cancel_in_defer(idle)
++            // Outside the `defer` the cancel counts as before.
++            assert scope_cancelled() && (ask.recv() ?? 0) == 0
++        }
++    }
++}
+diff --git a/std/tasks_tests.blood b/std/tasks_tests.blood
+index 97f47588..2edcef9c 100644
+--- a/std/tasks_tests.blood
++++ b/std/tasks_tests.blood
+@@ -3293,6 +3293,58 @@ test "native scope_unwind unlocks hubs across cancel_wait_link, cancel_wait_deta
+     det_scope_exit(gp)
+ }
+ 
++test "a scope opened while masked starts its own cancel tree until its exit or a trap past it" {
++    if std.perf.steps() != 0u64 || !std.rt.rt_tls_has_ext512() { return }
++    let (mask0, cont0) = std.rt.interrupt_save_clear()
++    let depth0 = std.rt.tls_get(std.sync.TLS_EXPORT_DEPTH)
++    let sc0 = std.rt.tls_get(std.rt.TLS_CANCEL_CELL)
++    let sh0 = std.rt.tls_get(std.rt.TLS_CANCEL_HUB)
++    defer {
++        std.rt.tls_set(std.sync.TLS_EXPORT_DEPTH, depth0)
++        std.rt.tls_set(std.rt.TLS_CANCEL_CELL, sc0)
++        std.rt.tls_set(std.rt.TLS_CANCEL_HUB, sh0)
++    }
++    std.rt.tls_set(std.sync.TLS_EXPORT_DEPTH, 0u64)
++    let around = det_scope_enter(make_cancel_token(0u64, 0u64), std.Option<u64>.None, 1u64)
++    let around_tok = ScopeFrame.token(around)
++    let prev = std.rt.interrupt_mask_enter()
++    let masked = std.rt.tls_get(std.rt.TLS_MASK_DEPTH)
++
++    // Nothing changes before the hub is prepared: a trap up to there finds no scope to unwind.
++    let shield = det_scope_enter(around_tok, std.Option<u64>.None, 2u64)
++    assert std.rt.tls_get(std.rt.TLS_MASK_DEPTH) == masked
++    let nested = det_scope_enter(ScopeFrame.token(shield), std.Option<u64>.None, 3u64)
++    assert !std.rt.interrupt_masked() && nested.outer_mask == 0u64
++    det_cancel(around_tok)
++    assert !det_is_cancelled(ScopeFrame.token(nested))
++    det_cancel(ScopeFrame.token(shield))
++    assert det_is_cancelled(ScopeFrame.token(nested))
++    // A `defer` in there masks again, and a scope opened in it is a shield of its own.
++    let inner_prev = std.rt.interrupt_mask_enter()
++    assert std.rt.interrupt_masked()
++    let inner = det_scope_enter(ScopeFrame.token(nested), std.Option<u64>.None, 4u64)
++    assert !det_is_cancelled(ScopeFrame.token(inner)) && !std.rt.interrupt_masked()
++    det_scope_exit(inner)
++    assert std.rt.interrupt_masked()
++    std.rt.interrupt_mask_leave(inner_prev)
++    det_scope_exit(nested)
++    assert !std.rt.interrupt_masked()
++    det_scope_exit(shield)
++    assert std.rt.tls_get(std.rt.TLS_MASK_DEPTH) == masked
++
++    // A trap skips the exit; its unwind ends the shield.
++    std.rt.tls_set(std.sync.TLS_EXPORT_DEPTH, 1u64)
++    let lost = det_scope_enter(around_tok, std.Option<u64>.None, 5u64)
++    let _ = ScopeFrame.token(lost)
++    assert !std.rt.interrupt_masked()
++    std.rt.tls_set(std.sync.TLS_EXPORT_DEPTH, 0u64)
++    std.rt.scope_unwind(0u64)
++    assert std.rt.tls_get(std.rt.TLS_MASK_DEPTH) == masked
++    std.rt.interrupt_mask_leave(prev)
++    det_scope_exit(around)
++    std.rt.interrupt_restore(mask0, cont0)
++}
++
+ test "recover_cancel_hub and scope_unwind drain locking waiter before unlocking ancestor and roll back half-linked sibling" {
+     if std.rt.fibers_active() { return }
+     let depth0 = std.rt.tls_get(std.sync.TLS_EXPORT_DEPTH)
+@@ -5369,7 +5421,7 @@ priv fn det_trap_unwind_body(want_mask: u64, want_cont: u64, dirty_mask: u64, di
+     }
+ }
+ 
+-test "Tasks.Deterministic det_fork_id restores TLS_MASK_PENDING_BIT and TLS_CONT_STATE on native export trap unwind" {
++test "Tasks.Deterministic det_fork_id restores TLS_MASK_PENDING_BIT, the shield and TLS_CONT_STATE on native export trap unwind" {
+     assert std.rt.TLS_MASK_PENDING_BIT != 0u64
+     if std.perf.steps() != 0u64 || std.os.target() is .Wasm || !std.rt.rt_tls_has_ext512() { return }
+     provide { std.os.Libc, std.test.TrapChild } {
+@@ -5379,6 +5431,13 @@ test "Tasks.Deterministic det_fork_id restores TLS_MASK_PENDING_BIT and TLS_CONT
+         std.test.expect_trap_msg("std.tasks.task_box_check", || -> () {
+             det_trap_unwind_body(0u64, std.rt.CONT_STATE_RUNNING, std.rt.TLS_MASK_PENDING_BIT | 5u64, std.rt.CONT_STATE_INTERRUPTED)
+         })
++        // Inside a shield of depth 3: a scope opened while masked, and one opened while not.
++        std.test.expect_trap_msg("std.tasks.task_box_check", || -> () {
++            det_trap_unwind_body(0x3_0000_0005u64, std.rt.CONT_STATE_RUNNING, 2u64, std.rt.CONT_STATE_RUNNING)
++        })
++        std.test.expect_trap_msg("std.tasks.task_box_check", || -> () {
++            det_trap_unwind_body(0x3_0000_0003u64, std.rt.CONT_STATE_RUNNING, 2u64, std.rt.CONT_STATE_RUNNING)
++        })
+     }
+ }
+ 
+-- 
+2.52.0.windows.1
+

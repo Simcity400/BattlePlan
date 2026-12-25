@@ -128,7 +128,7 @@ test "a file that is named like a segment and is none stops the reading" {
         std.sys.Fs.make_dir_all(std.path.join(FOLDER, "spool.7.h4s"))?
         std.sys.Fs.write(std.path.join(FOLDER, "spool.00012.h4s"), [])?
         std.sys.Fs.write(std.path.join(FOLDER, "spool.0003.h4s"), [])?
-        assert segment_files(FOLDER)? == [SegmentFile { number: 3, path: std.path.join(FOLDER, "spool.0003.h4s") }, SegmentFile { number: 12, path: std.path.join(FOLDER, "spool.00012.h4s") }]
+        assert segment_files(FOLDER)? == [SegmentFile { number: 3, path: sys.files.join(FOLDER, "spool.0003.h4s") }, SegmentFile { number: 12, path: sys.files.join(FOLDER, "spool.00012.h4s") }]
         for (name, why) in [("spool.12.h4s", "invalid spool segment name: spool.12.h4s"), ("spool.99999999999.h4s", "spool segment number exceeds u32: spool.99999999999.h4s"), ("spool.0012.h4s", "/session: duplicate spool segment number")] {
             let path = std.path.join(FOLDER, name)
             std.sys.Fs.write(path, [])?

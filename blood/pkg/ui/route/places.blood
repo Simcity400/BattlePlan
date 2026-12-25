@@ -92,6 +92,8 @@ priv fn lowest(layers: [Layer]) -> u64 {
 
 /// How far a place is still hit from, in points.
 priv const REACH: f32 = 5.0f32
+/// Wider reach for the unclipped AABB pre-check so float rounding at the exact edge never rejects a hit.
+priv const QUICK_REACH: f32 = REACH + 1.0f32
 /// How far a pointer may move and how long it may be held for a click, and how soon the second one of two follows.
 const CLICK_SLOP: f32 = 6.0f32
 const CLICK_SECONDS: f64 = 0.8
@@ -140,6 +142,8 @@ priv fn find_near(layers: [Layer], at: draw.marks.Point, mut near: Vec<Near>) {
     near.retain { own => !own.is_hidden }
 }
 priv fn consider(place: Place, layer: u64, at: draw.marks.Point, mut near: Vec<Near>) {
+    let raw = place.rect
+    if raw.x0 - at.x > QUICK_REACH || at.x - raw.x1 > QUICK_REACH || raw.y0 - at.y > QUICK_REACH || at.y - raw.y1 > QUICK_REACH { return }
     let rect = place.seen()
     if rect.x1 < rect.x0 || rect.y1 < rect.y0 { return }
     if away(rect, at) <= REACH * REACH { near.push(Near { place: Place { rect, clip: .None, ..place }, layer }) }

@@ -61,7 +61,11 @@ pub fn Text.choose(text: Text, families: Families) -> Choice {
 
 /// Places the glyphs of one line. With `max_width` a longer text loses its end and gets three dots.
 pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let words = glyph.shape.composed(words)
+    if glyph.shape.is_composed(words) { return text.shape_composed(choice, words, style, max_width) }
+    let owned = glyph.shape.composed(words)
+    text.shape_composed(choice, owned, style, max_width)
+}
+priv fn Text.shape_composed(text: Text, choice: Choice, words: str, style: TypeStyle, max_width: Option<f32>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let (first, known) = text.state.with { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
         let known: Option<ShapedText> = if first is .None { state.compose(words, style, max_width) } else { .None }
@@ -73,7 +77,11 @@ pub fn Text.shape(text: Text, choice: Choice, words: str, style: TypeStyle, max_
 priv fn nothing() -> ShapedText { ShapedText { glyphs: [], width: 0.0, ascent: 0.0, descent: 0.0, truncated: false } }
 
 pub fn Text.width(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let words = glyph.shape.composed(words)
+    if glyph.shape.is_composed(words) { return text.width_composed(choice, words, style) }
+    let owned = glyph.shape.composed(words)
+    text.width_composed(choice, owned, style)
+}
+priv fn Text.width_composed(text: Text, choice: Choice, words: str, style: TypeStyle) -> f32 needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
     let (first, known) = text.state.with { mut state => {
         let first = state.faces.first(choice.at, style.family, style.weight)
         let known: Option<f32> = if first is .None { state.numeral_width(words, style) } else { .None }
@@ -229,23 +237,32 @@ priv fn Asked.is(asked: Asked, words: str, style: TypeStyle, max_width: Option<f
     asked.size == style.size.to_bits() && asked.weight == style.weight && asked.tracking == style.tracking.to_bits() && asked.tabular == style.tabular && asked.max_width == limit_bits(max_width) && asked.first == first && asked.words == words
 }
 
-/// Finds a kept answer and marks it as used.
-priv fn State.find(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> Option<u64> {
-    let hash = hash_of(words, style, max_width, first)
-    let there = if state.shaped.get_view(hash) is .Some(kept) { kept.asked.is(words, style, max_width, first) } else { false }
-    if !there { return .None }
-    state.tick += 1
-    let tick = state.tick
-    let _ = state.shaped.modify(hash) { mut kept => kept.used = tick }
-    .Some(hash)
-}
+/// Finds a kept answer and marks it as used in a single table lookup.
 priv fn State.recall(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> Option<ShapedText> {
-    let .Some(hash) = state.find(words, style, max_width, first) else { return .None }
-    if state.shaped.get_view(hash) is .Some(kept) { Option.Some(kept.shaped.clone()) } else { .None }
+    let hash = hash_of(words, style, max_width, first)
+    let found: Option<ShapedText> = .None
+    let next_tick = state.tick + 1
+    let _ = state.shaped.modify(hash) { mut kept =>
+        if kept.asked.is(words, style, max_width, first) {
+            kept.used = next_tick
+            found = .Some(kept.shaped.clone())
+        }
+    }
+    if found is .Some(_) { state.tick = next_tick }
+    found
 }
 priv fn State.recall_width(mut state: State, words: str, style: TypeStyle, first: Option<u16>) -> Option<f32> {
-    let .Some(hash) = state.find(words, style, .None, first) else { return .None }
-    if state.shaped.get_view(hash) is .Some(kept) { Option.Some(kept.shaped.width) } else { .None }
+    let hash = hash_of(words, style, .None, first)
+    let found: Option<f32> = .None
+    let next_tick = state.tick + 1
+    let _ = state.shaped.modify(hash) { mut kept =>
+        if kept.asked.is(words, style, .None, first) {
+            kept.used = next_tick
+            found = .Some(kept.shaped.width)
+        }
+    }
+    if found is .Some(_) { state.tick = next_tick }
+    found
 }
 pub fn State.keep(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>, shaped: ShapedText) {
     if state.shaped.len() >= KEPT_TEXTS {

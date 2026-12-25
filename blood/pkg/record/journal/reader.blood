@@ -61,7 +61,7 @@ pub fn Journal.close(move journal: Journal) needs { std.sys.Fs } {
     if move file is .Some(file) { std.sys.Fs.close_quiet(move file) }
 }
 
-pub fn Journal.path(journal: Journal, segment: u32) -> str { std.path.join(journal.folder, SegmentName { capture: journal.capture, segment }.text()) }
+pub fn Journal.path(journal: Journal, segment: u32) -> str { sys.files.join(journal.folder, SegmentName { capture: journal.capture, segment }.text()) }
 
 /// The segment that stands next.
 pub fn Journal.segment(journal: Journal) -> u32 { journal.segment }

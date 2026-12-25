@@ -34,8 +34,20 @@ patches = [
     "0031-fix-query-preserve-StdPrefix-across-prefixed-fact-re.patch",
     "0032-perf-check-reuse-workspace-proofs-after-a-single-fil.patch",
     "0033-perf-query-a-branch-with-other-packages-and-other-me.patch",
+    "0034-test-query-a-lookup-of-the-library-that-changes-asks.patch",
+    "0035-fix-query-a-refusal-of-the-library-counts-only-while.patch",
+    "0036-fix-own-cfg-refuse-a-joined-part-stored-plain-bits-a.patch",
+    "0037-fix-sync-a-cancel-ends-a-task-waiting-in-Channel.rec.patch",
+    "0038-perf-rt-a-thread-commits-what-it-uses-and-what-it-fr.patch",
+    "0039-fix-regex-ratelimit-test-query-say-the-copies-the-ow.patch",
+    "0040-fix-drive-a-test-run-whose-store-was-deleted-says-so.patch",
+    "0041-perf-own-a-read-behind-a-view-that-a-call-lent-borro.patch",
+    "0042-fix-rt-a-trim-waits-for-the-thread-at-the-shelf-and-.patch",
+    "0043-test-rt-the-tests-with-many-threads-run-on-Windows.patch",
+    "0044-docs-vt-how-emptied-slabs-go-back-as-it-is-now.patch",
+    "0045-fix-own-a-walk-over-a-type-looks-at-each-type-once-h.patch",
 ]
 
 [win32]
-toolchain = "8974670259ea95cb6551929bbb0e9956a15244a476e6648837f60f5c53cca5ef"
-compiler = "fe78bf579207b92e5af3b96fdd7e3ca3fbb17df2b1e48206943069237449c564"
+toolchain = "96bee6531d10e065b188e9d2fa79e6db318875f9edba199448cc975d0ad35c52"
+compiler = "ec2cd95b1e3d82f549312507b305eb29f70d9b5bc9380229e0696c70f2faad99"

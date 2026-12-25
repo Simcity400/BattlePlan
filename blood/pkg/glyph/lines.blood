@@ -22,13 +22,14 @@ priv fn has_letters(words: str) -> bool {
 
 /// Shapes a text that nobody has asked for before, and keeps the answer.
 priv fn shape_new(text: Text, words: str, style: TypeStyle, max_width: Option<f32>, first: Option<u16>) -> ShapedText needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Fs } {
-    let levels: Vec<u8> = [one.level for one in glyph.shape.paragraphs_of(words)]
+    let levels: Vec<u8> = if is_plain(words) { [] } else { [one.level for one in glyph.shape.paragraphs_of(words)] }
     let laid = lay(text, words, style, levels, first, max_width is .Some(_))
     let truncated = false
     if max_width is .Some(most) {
         if laid.pen > most + 0.01 {
             truncated = true
             let last = laid.last_cut(most, words.len())
+            if levels.is_empty() && !words.is_empty() { levels = [0u8] }
             laid = cut(text, words, style, most, levels, first, last)
         }
     }

@@ -63,7 +63,7 @@ priv fn Image.stage(image: Image, package: sys.blocks.Blocks) -> str needs { std
     let .Some(folder) = game.text.parent_path(image.path) else { fail refuse("the AppImage ${image.path} has no folder") }
     let (name, attempt): (str, u64) = (game.text.path_name(image.path), 0)
     loop {
-        let path = game.text.join_path(folder, ".$name.update-${std.os.current_pid()}-$attempt")
+        let path = sys.files.join(folder, ".$name.update-${std.os.current_pid()}-$attempt")
         match (try std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600)) {
             .Ok(file) => {
                 let done = try image.fill(file, package)

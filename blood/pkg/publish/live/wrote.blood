@@ -30,7 +30,7 @@ fn Wrote.now(wrote: Wrote) -> Option<str> needs { publish.Outside } {
     let .Some(place) = found else { return .None }
     let (.Some(folder), .Some(other)) = (game.text.parent_path(wrote.path), game.text.parent_path(place)) else { return .Some(place) }
     let is_beside = (try sys.files.canonical(folder)) is .Ok(own) && (try sys.files.canonical(other)) is .Ok(there) && own == there
-    .Some(if is_beside { game.text.join_path(folder, game.text.path_name(place)) } else { place })
+    .Some(if is_beside { sys.files.join(folder, game.text.path_name(place)) } else { place })
 }
 
 /// Whether somebody gave it another name, by which it goes from now on.

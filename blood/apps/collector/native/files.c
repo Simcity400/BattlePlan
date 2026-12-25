@@ -2,18 +2,66 @@
 #include <stdio.h>
 #include <winioctl.h>
 
+static wchar_t *long_folder(const wchar_t *folder, size_t *out_len) {
+    size_t len = wcslen(folder);
+    int verbatim = len >= 4 && folder[0] == L'\\' && folder[1] == L'\\' && (folder[2] == L'?' || folder[2] == L'.') && folder[3] == L'\\';
+    if (verbatim) {
+        wchar_t *copy = core_zeroed((len + 1) * sizeof *copy);
+        if (!copy) return NULL;
+        memcpy(copy, folder, len * sizeof *copy);
+        *out_len = len;
+        return copy;
+    }
+    DWORD room = GetFullPathNameW(folder, 0, NULL, NULL);
+    while (room > 0) {
+        wchar_t *buf = core_zeroed(((size_t)room + 9) * sizeof *buf);
+        if (!buf) return NULL;
+        DWORD got = GetFullPathNameW(folder, room, buf + 8, NULL);
+        if (got == 0) { core_free(buf); break; }
+        if (got >= room) { core_free(buf); room = got; continue; }
+        int is_verbatim = got >= 4 && buf[8] == L'\\' && buf[9] == L'\\' && (buf[10] == L'?' || buf[10] == L'.') && buf[11] == L'\\';
+        int is_share = !is_verbatim && got >= 2 && buf[8] == L'\\' && buf[9] == L'\\';
+        const wchar_t *prefix = is_verbatim ? L"" : is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+        size_t skip = is_share ? 2u : 0u, pre = wcslen(prefix), rest = (size_t)got - skip;
+        memmove(buf + pre, buf + 8 + skip, (rest + 1) * sizeof *buf);
+        if (pre) memcpy(buf, prefix, pre * sizeof *buf);
+        *out_len = pre + rest;
+        return buf;
+    }
+    wchar_t *copy = core_zeroed((len + 1) * sizeof *copy);
+    if (!copy) return NULL;
+    memcpy(copy, folder, len * sizeof *copy);
+    *out_len = len;
+    return copy;
+}
+
 static wchar_t *paths[2], *nexts[2];
 static u64 session, process_start;
 u32 core_session_at(const wchar_t *folder, u64 units, u64 id, u64 start) {
     static const wchar_t *const names[] = {L"\\status.json", L"\\not-continued.json"};
+    (void)units;
+    size_t len = 0;
+    wchar_t *base = long_folder(folder, &len);
+    if (!base) return 0;
+    int verbatim = len >= 4 && base[0] == L'\\' && base[1] == L'\\' && (base[2] == L'?' || base[2] == L'.') && base[3] == L'\\';
     for (u32 i = 0; i < 2; i++) {
-        size_t room = (units + 32) * sizeof *folder;
+        size_t room = (len + 32) * sizeof *base;
         paths[i] = core_zeroed(room);
         nexts[i] = core_zeroed(room);
-        if (!paths[i] || !nexts[i]) return 0;
-        wcscat(wcscpy(paths[i], folder), names[i]);
+        if (!paths[i] || !nexts[i]) { core_free(base); return 0; }
+        size_t out = 0;
+        for (size_t k = 0; k < len; k++) {
+            wchar_t c = base[k];
+            if (verbatim && k >= 4 && c == L'/') c = L'\\';
+            if (verbatim && k >= 4 && c == L'\\' && out > 0 && paths[i][out - 1] == L'\\') continue;
+            paths[i][out++] = c;
+        }
+        while (out > (verbatim ? 4u : 0u) && (paths[i][out - 1] == L'\\' || paths[i][out - 1] == L'/')) out--;
+        paths[i][out] = 0;
+        wcscat(paths[i], names[i]);
         wcscat(wcscpy(nexts[i], paths[i]), L".tmp");
     }
+    core_free(base);
     session = id;
     process_start = start;
     return 1;

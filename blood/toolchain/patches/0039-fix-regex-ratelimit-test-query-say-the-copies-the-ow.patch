@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 02:04:03 +1100
+Subject: [PATCH 39/45] fix(regex,ratelimit),test(query): say the copies the
+ ownership rule asks for
+
+Two lines of packages, and the samples of three ring tests that hand on a parameter in an arm. None is part of the
+compiler or of the library's proofs: the kit of the commit before is this one's kit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/query/scc_ring_tests.blood         | 4 ++--
+ compiler/query/session/borrowed_tests.blood | 2 +-
+ pkg/ratelimit/limiter_tests.blood           | 2 +-
+ pkg/regex/parse/sets.blood                  | 2 +-
+ 4 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/query/scc_ring_tests.blood b/compiler/query/scc_ring_tests.blood
+index d399d3ed..d27bce78 100644
+--- a/compiler/query/scc_ring_tests.blood
++++ b/compiler/query/scc_ring_tests.blood
+@@ -282,7 +282,7 @@ test "group_loans materializes missing peer checks before falling back to serial
+             std.sys.Fs.make_dir_all("/cache")?
+             let cuts = blood.store_v2.Cuts {}
+             blood.store_v2.initialize("/store", 7, "app", mut cuts)?
+-            let src = "fn f(x: str, n: u64) -> str { if n == 0 { x } else { g(x, n - 1) } }\nfn g(x: str, n: u64) -> str { if n == 0 { x } else { h(x, n - 1) } }\nfn h(x: str, n: u64) -> str { if n == 0 { x } else { f(x, n - 1) } }"
++            let src = "fn f(x: str, n: u64) -> str { if n == 0 { x.clone() } else { g(x, n - 1) } }\nfn g(x: str, n: u64) -> str { if n == 0 { x.clone() } else { h(x, n - 1) } }\nfn h(x: str, n: u64) -> str { if n == 0 { x.clone() } else { f(x, n - 1) } }"
+             let owner = real_owner(src)?
+             let request = cutoff_request()
+             request.mode = .Cold
+@@ -568,7 +568,7 @@ test "a ring of five solves its loans on the pool to the same rows as one worker
+             let src = ""
+             for i in 0..n {
+                 let next = (i + 1) % n
+-                src.push("fn f$i(x: str, k: u64) -> str { if k == 0 { x } else { f$next(x, k - 1) } }\n")
++                src.push("fn f$i(x: str, k: u64) -> str { if k == 0 { x.clone() } else { f$next(x, k - 1) } }\n")
+             }
+             let one = cutoff_request()
+             one.cache_dir = "/one"
+diff --git a/compiler/query/session/borrowed_tests.blood b/compiler/query/session/borrowed_tests.blood
+index e203074f..8bc969fc 100644
+--- a/compiler/query/session/borrowed_tests.blood
++++ b/compiler/query/session/borrowed_tests.blood
+@@ -205,7 +205,7 @@ test "root-demanded 40-member recursive cycle solves via joint ring with zero se
+             let lines: Vec<str> = []
+             for i in 0..40u64 {
+                 let next = (i + 1) % 40
+-                lines.push("fn f$i(x: str, n: u64) -> str { if n == 0 { x } else { f$next(x, n - 1) } }")
++                lines.push("fn f$i(x: str, n: u64) -> str { if n == 0 { x.clone() } else { f$next(x, n - 1) } }")
+             }
+             let src = std.text.join(lines, "\n")
+             let f0 = blood_core.DefId { hi: 7, lo: 1 }
+diff --git a/pkg/ratelimit/limiter_tests.blood b/pkg/ratelimit/limiter_tests.blood
+index 3c9fb080..b3092549 100644
+--- a/pkg/ratelimit/limiter_tests.blood
++++ b/pkg/ratelimit/limiter_tests.blood
+@@ -17,7 +17,7 @@ priv fn must_rate_per_period(tokens: u64, period_ns: u64) -> Rate {
+ 
+ priv fn must_reserved(dec: ReserveDecision) -> Reservation {
+     match dec {
+-        .Reserved(r) => r,
++        .Reserved(r) => r.clone(),
+         _ => {
+             assert false
+             Reservation {
+diff --git a/pkg/regex/parse/sets.blood b/pkg/regex/parse/sets.blood
+index 3a9a7aff..ae0a3558 100644
+--- a/pkg/regex/parse/sets.blood
++++ b/pkg/regex/parse/sets.blood
+@@ -925,7 +925,7 @@ priv fn pat_fold_close(mut p: Parser, s: Set, u: Unicode) -> Set fails { Refused
+                 let cur: Set = pat_union(s, pat_normalize(first))
+                 loop {
+                     let extra: buf<Chars> = pat_fold_step(cur, folds)
+-                    if extra.len() == 0 { break cur }
++                    if extra.len() == 0 { break cur.clone() }
+                     cur = pat_union(cur, pat_normalize(extra))
+                 }
+             }
+-- 
+2.52.0.windows.1
+

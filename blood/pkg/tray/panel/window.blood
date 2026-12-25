@@ -193,6 +193,10 @@ pub fn PanelWindow.hear(mut panel: PanelWindow, id: window.Id, told: window.Told
         _ => ()
     }
 }
+/// Before the window is shown: lays the panel out, so that `size` knows how high it wants to be, and draws nothing. Then `gets_size` and one `turn`.
+pub fn PanelWindow.measure(mut panel: PanelWindow, mut model: Model, now: Now) needs { Painting } { panel.lay_out(mut model, now, false) }
+/// The window is about to have this size, because the desk was asked for it: the next turn draws for that. The desk may tell the size of a hidden window only once it is shown.
+pub fn PanelWindow.gets_size(mut panel: PanelWindow, size: window.Size) { panel.take_shape(size, panel.scale) }
 fn PanelWindow.take_shape(mut panel: PanelWindow, size: window.Size, scale: f32) {
     if size == panel.size && scale == panel.scale { return }
     panel.size = size
@@ -207,7 +211,8 @@ priv const TIP_AFTER: f64 = 0.5
 priv const NOTCH: f32 = 40.0f32
 
 /// One turn: does what was heard to the model, lays the panel out and shows it. Call it when something was heard, when the model is another, and when `again_in` is over; otherwise the
-/// panel costs nothing at all. Don't call it while its window is hidden, but for the one time before it is shown.
+/// panel costs nothing at all. Don't call it while its window is hidden, but for the one time before it is shown: Windows takes one picture of a hidden window, and the next one waits for up
+/// to a second.
 ///
 /// The model is asked as often as the panel is built, and it is built only when something in it is another: snapshot, list, settings, view, what is pointed at.
 ///

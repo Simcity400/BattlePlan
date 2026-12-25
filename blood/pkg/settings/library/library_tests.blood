@@ -78,6 +78,13 @@ test "who shares a name is called by the folder" {
     let shelf = Shelf.of(entries, path("C:/r"))
     assert names(shelf) == ["Alone", "War · New", "war · old/deep", "war · r"]
     assert shelf.place(path("C:/r//New/War.battleplan")) == .Some(1) && shelf.place(path("C:/r/new/War.battleplan")).is_none() && shelf.place(path("C:/z")).is_none() && Shelf.empty().place(path("C:/r")).is_none()
+    // Normalized parts hash matches path equality.
+    assert path("C:/r/New/War.battleplan").parts_hash() == path("C:/r//New/./War.battleplan").parts_hash()
+    let open = [OpenEntry.of(settings.campaigns.Role { number: 0 }, "War", .Some(shelf.entries()[1].path))]
+    let before = std.perf.heap_allocs()
+    let found = find("", open, shelf, .None, true)
+    let allocs = std.perf.heap_allocs() - before
+    assert found.open.len() == 1 && found.library == [0, 2, 3] && allocs <= 2
 }
 test "the places of the pinned ones" {
     let shelf = Shelf.of([entry("a", "C:/r/b"), entry("a", "C:/r/a"), entry("c", "C:/r/c")], path("C:/r"))

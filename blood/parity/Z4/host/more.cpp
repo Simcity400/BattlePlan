@@ -1235,7 +1235,47 @@ static void cold(bool is_empty) {
     check_game();
 }
 
+static std::wstring padded_folder(const std::wstring &base, size_t want_session_len) {
+    std::wstring out = base;
+    while (out.size() + 8 < want_session_len) {
+        size_t need = want_session_len - (out.size() + 8);
+        size_t seg = need > 40 ? 40 : (need > 1 ? need - 1 : 1);
+        out += L"\\" + std::wstring(seg, L'd');
+    }
+    return out;
+}
+static void long_path() {
+    for (size_t want : {240u, 248u}) {
+        std::wstring deep = padded_folder(folder + L"\\p" + std::to_wstring(want), want);
+        Recorder r(dll, deep);
+        check(r.session.size() >= want, "plain session folder is %zu characters (wanted >= %zu)", r.session.size(), want);
+        check(r.attach(), "plain %zu-char folder attaches and opens 270+ char files in long form", r.session.size());
+        for (int i = 0; i < 10; i++) { play_hour(); r.settle(); }
+        check(r.leave(), "plain %zu-char folder detaches cleanly", r.session.size());
+        check_left(r, nullptr);
+        Recording all = read_recording(r.replay);
+        check(all.whole && !all.sessions.empty(), "plain %zu-char folder wrote a valid recording", r.session.size());
+        if (!all.sessions.empty()) check_session(all.sessions.at(0), judge(all.sessions.at(0)), 0);
+        Recorder::Lies bad;
+        bad.witness = true;
+        r.prepare(bad);
+        r.inject();
+        check(!r.wait_ready(60000) && r.wait_gone() && has(r.file(L"bin\\collector.error.txt"), "witness"), "plain %zu-char folder writes collector.error.txt on refusal", r.session.size());
+    }
+    Recorder rv(dll, folder + L"\\verbatim");
+    Recorder::Lies verbatim;
+    verbatim.verbatim = true;
+    check(rv.attach(verbatim), "verbatim \\\\?\\ folder attaches");
+    for (int i = 0; i < 10; i++) { play_hour(); rv.settle(); }
+    check(rv.leave(), "verbatim \\\\?\\ folder detaches cleanly");
+    check_left(rv, nullptr);
+    Session sv = read_recording(rv.replay).sessions.at(0);
+    check_session(sv, judge(sv), 0);
+    check_game();
+}
+
 const std::vector<Scenario> more_scenarios = {
+    {L"long-path", long_path},
     {L"cold", [] { cold(false); }}, {L"cold-unfelt", [] { cold(true); }},
     {L"times", times},
     {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"still-inside", still_inside}, {L"undone", undone},

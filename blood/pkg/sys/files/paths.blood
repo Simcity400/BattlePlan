@@ -1,0 +1,152 @@
+/// Joining a folder and a name for the operating system.
+///
+/// `std.path.join` always inserts `/`, which Windows refuses with error 123 inside verbatim long-form
+/// folders (`\\?\...`, `\\?\UNC\...`). Product code uses `sys.files.join` for every path that goes
+/// to the operating system, and keeps `/` explicitly (or `std.path.join_in(.Posix, ...)`) for keys.
+namespace sys.files
+
+/// Joins `folder` and `name` using the host operating system's path rules.
+pub fn join(folder: str, name: str) -> str { join_in(std.path.host_flavor(), folder, name) }
+
+/// Joins `folder` and `relative` for the host OS, refusing any name that can leave `folder`
+/// (`..`, `.`, leading `/` or `\`, `:`, NUL or control bytes, empty segments, on Windows also a trailing `.`).
+pub fn join_inside(folder: str, relative: str) -> Option<str> { join_inside_in(std.path.host_flavor(), folder, relative) }
+
+/// Like `join_inside`, under `flavor`.
+pub fn join_inside_in(flavor: std.path.PathFlavor, folder: str, relative: str) -> Option<str> {
+    if !is_safe_relative(flavor, relative) { return .None }
+    .Some(join_in(flavor, folder, relative))
+}
+
+/// Windows drops a dot at the end of a name, so there `foo.` is another file's name; elsewhere only `.` and `..` lead away.
+priv fn is_safe_relative(flavor: std.path.PathFlavor, relative: str) -> bool {
+    let bytes: [u8] = relative
+    if bytes.is_empty() || bytes[0] == '/' || bytes[0] == '\\' { return false }
+    let from: u64 = 0
+    while from <= bytes.len() {
+        let to = from
+        while to < bytes.len() && bytes[to] != '/' && bytes[to] != '\\' {
+            let b = bytes[to]
+            if b < 32 || b == 127 || b == ':' { return false }
+            to += 1
+        }
+        if to == from { return false }
+        let is_dots = to - from <= 2 && bytes[from] == '.' && bytes[to - 1] == '.'
+        if is_dots || (flavor is .Windows && bytes[to - 1] == '.') { return false }
+        from = to + 1
+    }
+    true
+}
+
+/// Joins `folder` and `name` under `flavor`.
+///
+/// On POSIX this matches `std.path.join_in(.Posix, folder, name)`. On Windows it joins with `\`,
+/// turns `/` in `name` into `\` (collapsing repeated separators), and inside a verbatim `\\?\` or
+/// `\\.\` long form cleans `/` or repeated `\` and resolves `.` and `..` lexically without crossing
+/// the root so Win32 never rejects the result with error 123.
+pub fn join_in(flavor: std.path.PathFlavor, folder: str, name: str) -> str {
+    if flavor is .Posix { return std.path.join_in(.Posix, folder, name) }
+    let base = if is_verbatim_win(folder) { clean_verbatim_win(folder) } else { folder.clone() }
+    let child = clean_win_child(name)
+    let joined = std.path.join_in(.Windows, base, child)
+    if is_verbatim_win(joined) { resolve_verbatim_win(joined) } else { joined }
+}
+
+priv fn is_verbatim_win(path: str) -> bool { path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") }
+
+/// Replaces `/` with `\` and collapses repeated `\` inside `rest`.
+priv fn push_win_clean(mut out: str, rest: view str) {
+    let bytes: [u8] = rest
+    let i: u64 = 0
+    let prev_sep = false
+    while i < bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            if !prev_sep {
+                out.push("\\")
+                prev_sep = true
+            }
+            i += 1
+        } else {
+            let start = i
+            while i < bytes.len() && bytes[i] != '/' && bytes[i] != '\\' { i += 1 }
+            out.push(rest[start..i])
+            prev_sep = false
+        }
+    }
+}
+
+priv fn clean_verbatim_win(path: str) -> str {
+    let out = std.text.with_capacity(path.len())
+    out.push(path[..4])
+    push_win_clean(mut out, path[4..])
+    out
+}
+
+priv fn clean_win_child(name: str) -> str {
+    if name.is_empty() { return "" }
+    if is_verbatim_win(name) { return clean_verbatim_win(name) }
+    let bytes: [u8] = name
+    let needs_clean = false
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || (bytes[i] == '\\' && i > 0 && bytes[i - 1] == '\\') {
+            needs_clean = true
+            break
+        }
+    }
+    if !needs_clean { return name.clone() }
+    let out = std.text.with_capacity(name.len())
+    if bytes.len() >= 2 && (bytes[0] == '\\' || bytes[0] == '/') && (bytes[1] == '\\' || bytes[1] == '/') {
+        out.push("\\\\")
+        let at: u64 = 2
+        while at < bytes.len() && (bytes[at] == '\\' || bytes[at] == '/') { at += 1 }
+        push_win_clean(mut out, name[at..])
+    } else {
+        push_win_clean(mut out, name[..])
+    }
+    out
+}
+
+priv fn verbatim_root_end(path: str) -> u64 {
+    let bytes: [u8] = path
+    // By bytes: the fourth one behind the prefix may stand in the middle of a letter (`\\?\D:\Été`).
+    if bytes.len() >= 8 && (bytes[4] | 32) == 'u' && (bytes[5] | 32) == 'n' && (bytes[6] | 32) == 'c' && bytes[7] == '\\' {
+        let at: u64 = 8
+        while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+        if at >= bytes.len() { return bytes.len() }
+        at += 1
+        while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+        return at
+    }
+    let at: u64 = 4
+    while at < bytes.len() && bytes[at] != '\\' { at += 1 }
+    at
+}
+
+priv fn resolve_verbatim_win(path: str) -> str {
+    let root_end = verbatim_root_end(path)
+    let bytes: [u8] = path
+    let parts: Vec<str> = []
+    let i = root_end
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i] == '\\' || bytes[i] == '/') { i += 1 }
+        if i >= bytes.len() { break }
+        let start = i
+        while i < bytes.len() && bytes[i] != '\\' && bytes[i] != '/' { i += 1 }
+        let seg: view str = path[start..i]
+        if seg == "." {
+            continue
+        } else if seg == ".." {
+            if !parts.is_empty() { let _ = try parts.pop() }
+        } else {
+            parts.push(seg.to_owned())
+        }
+    }
+    let out = std.text.with_capacity(path.len() + 1)
+    out.push(path[..root_end])
+    out.push("\\")
+    for idx in 0..parts.len() {
+        if idx > 0 { out.push("\\") }
+        out.push(parts[idx])
+    }
+    out
+}

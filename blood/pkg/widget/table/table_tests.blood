@@ -833,3 +833,204 @@ test "a card of an event without an hour of its own is built again with every ho
         }
     }
 }
+
+test "a new hour with unchanged rows keeps the table sheet without redrawing" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let losses: Vec<i64> = [1000 - i for i in 0..40i64]
+        let own = Shown.of(countries(losses, HOUR), 600.0, 300.0)
+        assert own.draw(kit)
+        let first = own.serials()
+        let next_model = countries(losses, HOUR + 1)
+        let before = std.perf.heap_allocs()
+        own.show(Source { model: move next_model })
+        assert own.draw(kit)
+        let allocs = std.perf.heap_allocs() - before
+        assert own.serials() == first && allocs < 100
+    }
+}
+
+priv fn sheet_changed(mut own: Shown) -> bool {
+    let ch = draw.marks.Changes {}
+    own.table.widget.kept.sheet.take_changes(mut ch)
+    !ch.is_empty()
+}
+
+test "pressing Right twice over visible columns redraws the sheet with the new cell outline" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert own.draw(kit)
+        let _ = own.obey(own.table.widget.focus(own.given, true, kit.styles.frame), kit)
+        own.press_key(.Down, kit)
+        let _ = sheet_changed(mut own)
+        own.press_key(.Right, kit)
+        assert own.table.state.cell == .Some("name")
+        let .Some(laid1) = own.table.laid else { assert false; return }
+        assert laid1.lights.cell == .Some(0) && sheet_changed(mut own)
+        own.press_key(.Right, kit)
+        assert own.table.state.cell == .Some("losses") && own.copied(kit) == "50"
+        let .Some(laid2) = own.table.laid else { assert false; return }
+        assert laid2.lights.cell == .Some(1) && sheet_changed(mut own)
+    }
+}
+
+test "every picture-affecting field of table state and view forces a new sheet" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        // 1. TableState.sort
+        let t_sort = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_sort.draw(kit)
+        let _ = sheet_changed(mut t_sort)
+        t_sort.table.state.sort = .Some(("losses", .Ascending))
+        t_sort.table.state.revision += 1
+        assert t_sort.draw(kit) && sheet_changed(mut t_sort)
+
+        // 2. TableState.open
+        let t_open = Shown.of(built(family_table(.None, true)), 600.0, 300.0)
+        assert t_open.draw(kit)
+        let _ = sheet_changed(mut t_open)
+        let _ = t_open.table.state.open.insert("top", true)
+        t_open.table.state.revision += 1
+        assert t_open.draw(kit) && sheet_changed(mut t_open)
+
+        // 3. TableState.top
+        let t_top = Shown.of(countries([50, 40, 30, 20, 10], HOUR), 600.0, 300.0)
+        assert t_top.draw(kit)
+        let _ = sheet_changed(mut t_top)
+        t_top.table.state.top = .Some(2)
+        t_top.table.state.revision += 1
+        assert t_top.draw(kit) && sheet_changed(mut t_top)
+
+        // 4. TableState.cell (with focused row)
+        let t_cell = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_cell.draw(kit)
+        let _ = t_cell.obey(t_cell.table.widget.focus(t_cell.given, true, kit.styles.frame), kit)
+        t_cell.press_key(.Down, kit)
+        let _ = sheet_changed(mut t_cell)
+        t_cell.table.state.cell = .Some("losses")
+        t_cell.table.state.revision += 1
+        assert t_cell.draw(kit) && sheet_changed(mut t_cell)
+
+        // 5. TableState.choices
+        let t_choices = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_choices.draw(kit)
+        let _ = sheet_changed(mut t_choices)
+        t_choices.table.state.choices = t_choices.table.state.choices.with_column("losses", ColumnChoice { width: .Some(140) })
+        t_choices.table.state.revision += 1
+        assert t_choices.draw(kit) && sheet_changed(mut t_choices)
+
+        // 6. TableState.resizing
+        let t_resize = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_resize.draw(kit)
+        let _ = sheet_changed(mut t_resize)
+        t_resize.table.state.resizing = .Some(Resize { column: "losses", from: 200.0, width: 100.0, before: Choices {} })
+        t_resize.table.state.revision += 1
+        assert t_resize.draw(kit) && sheet_changed(mut t_resize)
+
+        // 7. TableState.dragging
+        let b_drag = Builder.new(HOUR)
+        let dn = b_drag.names("name", "Country")
+        b_drag.pin(dn)
+        let d1 = b_drag.figures("c1", "One", .Integer)
+        b_drag.columns[d1.at].subject = .Some(Subject {})
+        let d2 = b_drag.figures("c2", "Two", .Integer)
+        b_drag.columns[d2.at].subject = .Some(Subject {})
+        b_drag.spec.picks = .Some("subjects")
+        let dl = Line.new("r0")
+        dl.put(dn, Who.named("Stat"))
+        dl.amount(d1, whole(10))
+        dl.amount(d2, whole(20))
+        b_drag.push(dl)
+        let t_drag = Shown.of(built(b_drag), 600.0, 300.0)
+        assert t_drag.draw(kit)
+        let _ = sheet_changed(mut t_drag)
+        t_drag.table.state.dragging = .Some(SubjectDrag { column: "c1", start: draw.marks.Point { x: 200.0, y: 40.0 }, at: draw.marks.Point { x: 260.0, y: 40.0 }, has_moved: true })
+        t_drag.table.state.revision += 1
+        assert t_drag.draw(kit) && sheet_changed(mut t_drag)
+
+        // 8. TableState.anchor (log tables are never skipped by is_view_unchanged)
+        let b_log = Builder.log(HOUR, .None)
+        let ln = b_log.names("name", "Event")
+        for i in 0..30i64 {
+            let l = Line.new("e$i")
+            l.put(ln, Who.named("Event $i"))
+            l.info.hour = .Some(HOUR - 30 + i.to_i32())
+            b_log.push(l)
+        }
+        let t_log = Shown.of(built(b_log), 600.0, 200.0)
+        assert t_log.draw(kit)
+        let _ = t_log.obey(t_log.table.widget.wheel(t_log.given, draw.marks.Point { x: 100.0, y: 100.0 }, draw.marks.Point { x: 0.0, y: 120.0 }, .Free, kit.styles.frame), kit)
+        let _ = sheet_changed(mut t_log)
+        t_log.table.state.anchor = .Some(Anchor { key: "e10", top: 0.0, scroll: t_log.table.widget.list.scroll.at(), newest: .Some(HOUR - 100) })
+        t_log.table.state.revision += 1
+        assert t_log.draw(kit) && sheet_changed(mut t_log)
+
+        // 9. BodyGiven.rect (widget size)
+        let t_rect = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_rect.draw(kit)
+        let _ = sheet_changed(mut t_rect)
+        t_rect.given.width = 480.0
+        assert t_rect.draw(kit) && sheet_changed(mut t_rect)
+
+        // 10. BodyGiven.measure (suppresses matching single-pane title)
+        let b_pane = Builder.new(HOUR)
+        let pn = b_pane.names("name", "Country")
+        let pf = b_pane.figures("losses", "Losses", .Integer)
+        let pl = Line.new("c0")
+        pl.put(pn, Who.named("Country 0"))
+        pl.amount(pf, whole(50))
+        b_pane.push(pl)
+        b_pane.spec.panes = [Pane { key: "p0", title: value.text_or(.Some("Losses"), value.Reason.of("x")) }]
+        let t_meas = Shown.of(built(b_pane), 600.0, 300.0)
+        assert t_meas.draw(kit)
+        let _ = sheet_changed(mut t_meas)
+        t_meas.given.frame.measure = .Some("Losses")
+        assert t_meas.draw(kit) && sheet_changed(mut t_meas)
+
+        // 11. BodyGiven.list (hover & scroll)
+        let t_list = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        assert t_list.draw(kit)
+        let _ = sheet_changed(mut t_list)
+        let at = t_list.at(.Row("c0"), false)
+        let _ = t_list.obey(t_list.table.widget.move_to(t_list.given, at), kit)
+        assert sheet_changed(mut t_list)
+
+        // 12. BodyGiven.across (horizontal scroll)
+        let t_across = Shown.of(countries([50, 40, 30], HOUR), 240.0, 300.0)
+        t_across.table.state.choices = t_across.table.state.choices.with_column("losses", ColumnChoice { width: .Some(180) }).with_column("gains", ColumnChoice { width: .Some(180) })
+        t_across.table.state.revision += 1
+        assert t_across.draw(kit)
+        let _ = sheet_changed(mut t_across)
+        t_across.table.widget.scroll_across(40.0, 200.0)
+        assert t_across.draw(kit) && sheet_changed(mut t_across)
+    }
+}
+
+test "reordering two numeric columns redraws the sheet even when settle runs a second layout pass" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let model = countries([50, 40, 30], HOUR)
+        let own = Shown.of(model.clone(), 600.0, 300.0)
+        assert own.draw(kit)
+        let before_gains_x = own.at(.Head("gains"), false).x
+        let before_losses_x = own.at(.Head("losses"), false).x
+        assert before_losses_x < before_gains_x
+        let _ = sheet_changed(mut own)
+
+        // Reordering numeric columns makes TableState.settle reorder state.forms, triggering a second layout pass.
+        own.table.state.choices.order = ["name", "gains", "losses"]
+        own.table.state.revision += 1
+        assert own.draw(kit)
+        assert sheet_changed(mut own)
+        let after_gains_x = own.at(.Head("gains"), false).x
+        let after_losses_x = own.at(.Head("losses"), false).x
+        assert after_gains_x < after_losses_x
+
+        let fresh = Shown.of(model, 600.0, 300.0)
+        fresh.table.state.choices.order = ["name", "gains", "losses"]
+        fresh.table.state.revision += 1
+        assert fresh.draw(kit)
+        assert after_gains_x == fresh.at(.Head("gains"), false).x && after_losses_x == fresh.at(.Head("losses"), false).x
+    }
+}

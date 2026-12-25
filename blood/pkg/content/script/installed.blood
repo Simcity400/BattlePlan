@@ -6,8 +6,8 @@ priv const FORM: str = "tables of the installed program 1"
 
 /// The decoded tables of the installed game's program, kept from one start to the next.
 pub fn installed_tables(game_dir: str, cache_dir: str, program: str) -> exe.tables.Tables needs { content.Reading } fails { content.Failure } {
-    let folder = std.path.join(cache_dir, "layers")
-    let path = std.path.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let folder = sys.files.join(cache_dir, "layers")
+    let path = sys.files.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
     let key: Option<[u8; 32]> = if cache_dir == "" { .None } else { key_of(game_dir, program) }
     if key is .Some(own) && content.kept.read(path, own) is .Some(bytes) && (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])) is .Ok(tables) { return tables }
     let found = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { path, kind } => fail content.Failure { cause: if kind is .NotFound { .NotFound } else { .System }, why: "$path: ${kind.message()}" } }
@@ -23,7 +23,7 @@ pub fn installed_tables(game_dir: str, cache_dir: str, program: str) -> exe.tabl
 /// The kept tables of the installed game's program, once it has been read and while its files stay unchanged.
 pub fn kept_tables(game_dir: str, cache_dir: str, program: str) -> Option<exe.tables.Tables> needs { content.Files } {
     if game_dir == "" || cache_dir == "" { return .None }
-    let path = std.path.join(std.path.join(cache_dir, "layers"), "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let path = sys.files.join(sys.files.join(cache_dir, "layers"), "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
     let key = key_of(game_dir, program)?
     let bytes = content.kept.read(path, key)?
     (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])).ok()

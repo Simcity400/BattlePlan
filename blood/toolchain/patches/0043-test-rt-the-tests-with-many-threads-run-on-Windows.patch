@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Sat, 26 Dec 2026 02:46:18 +1100
+Subject: [PATCH 43/45] test(rt): the tests with many threads run on Windows
+
+They returned at once there, the one system where chunks are committed in steps and slabs are
+decommitted. Threads come from CreateThread, in the test's own process. New for every system: eight
+threads trade blocks while two more trim the whole time.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ std/rt/arena_tests.blood        |   3 +-
+ std/rt/slab_torture_tests.blood | 104 ++++++++++++++++++++++++++++----
+ 2 files changed, 94 insertions(+), 13 deletions(-)
+
+diff --git a/std/rt/arena_tests.blood b/std/rt/arena_tests.blood
+index 5c1782a9..e91f0ec4 100644
+--- a/std/rt/arena_tests.blood
++++ b/std/rt/arena_tests.blood
+@@ -726,7 +726,8 @@ priv fn arena_waves() -> u64 {
+ 
+ /// A block is 1 MiB, and Windows counts it whole from the moment it is asked for: sixteen idle workers cost 16 MiB.
+ test "a pool's worker has no arena block before its first region" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 || (rt_sanitize_flags() & CACHE_SAN_ACTIVE) != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 || (rt_sanitize_flags() & CACHE_SAN_ACTIVE) != 0u64 { return () }
++    if std.os.target() is .Windows { assert arena_waves() < 1_000u64; return () }
+     provide { std.os.Libc, std.r#test.TrapChild } {
+         let (status, said) = std.r#test.child_report(|| { let workers = arena_waves(); assert workers < 1_000u64 })?
+         assert status == 0i32 && said == ""
+diff --git a/std/rt/slab_torture_tests.blood b/std/rt/slab_torture_tests.blood
+index 2ba929d8..4a907a02 100644
+--- a/std/rt/slab_torture_tests.blood
++++ b/std/rt/slab_torture_tests.blood
+@@ -4,7 +4,8 @@
+ /// transitions, concurrent owner+remote frees, abandon-before/during-remote-free, and burst waves
+ /// crossing `slab_shelf_limit`'s 256-slab floor and proportional ramp (1,028 slabs -> 257 shelved).
+ /// Exact `ROOT_SLAB_LIVE` and `std.perf.rss_bytes` checks run in forked children via
+-/// `std.test.child_report` so sibling JIT test workers cannot perturb counts.
++/// `std.test.child_report` so sibling JIT test workers cannot perturb counts. Windows has no `fork`: there
++/// the threads run in the test's own process, with `CreateThread`.
+ namespace std.rt;
+ 
+ priv const ST_STACK_BYTES: u64 = 1048576u64
+@@ -28,6 +29,8 @@ priv const ST_K_RACE_PROD: u64 = 6u64
+ priv const ST_K_RACE_CONS: u64 = 7u64
+ priv const ST_K_SPIKE: u64 = 8u64
+ priv const ST_K_PROBE: u64 = 9u64
++priv const ST_K_TRADE: u64 = 10u64
++priv const ST_K_TRIM: u64 = 11u64
+ 
+ /// Per-worker host argument block (128 bytes to avoid cache-line false sharing).
+ priv const ST_A_BYTES: u64 = 128u64
+@@ -45,7 +48,6 @@ priv const ST_A_P2: u64 = 72u64
+ priv const ST_F_NOCACHE: u64 = 1u64
+ priv const ST_F_GUARD: u64 = 2u64
+ 
+-@target(os: "linux", os: "macos")
+ priv shareable extern service StSlabTortureSym {
+     @c_symbol("blood_rt_slab_torture_pthread_entry") fn entry() -> std.ffi.CFn<u64>;
+ }
+@@ -74,7 +76,7 @@ priv fn st_assert_child(label: str, status: i32, msg: str) needs { std.test.Asse
+ 
+ @overflow(trap)
+ priv fn st_child_begin(secs: u32) -> (u64, u64) {
+-    provide { std.r#test.TrapChild } { let _ = std.r#test.TrapChild.alarm(secs) }
++    if std.os.target_os() < 2u8 { provide { std.r#test.TrapChild } { let _ = std.r#test.TrapChild.alarm(secs) } }
+     let san: u64 = rt_sanitize_flags()
+     buf_flush()
+     (san, st_slab_live())
+@@ -376,6 +378,29 @@ priv fn st_worker_probe(id: u64, count: u64) {
+     }
+ }
+ 
++/// Each round a thread fills its part of `slots`, frees the first half of it itself, so that whole slabs go to the
++/// shelf and back into use on any thread, and the second half of its neighbour's.
++@overflow(trap)
++priv fn st_worker_trade(id: u64, n: u64, count: u64, rounds: u64, slots: u64, bar: u64, nocache: bool) {
++    let next: u64 = (id + 1u64) % n
++    for round: u64 in 0..rounds {
++        for i: u64 in 0..count { let (sz, al): (u64, u64) = st_spec(round % 2u64, i); st_put(slots, id * count + i, sz, al, st_seed(round + 70u64, id, i), nocache, false) }
++        st_barrier_wait(bar, n.to_u32())
++        for i: u64 in 0..count {
++            let (sz, _): (u64, u64) = st_spec(round % 2u64, i)
++            let owner: u64 = if i < count / 2u64 { id } else { next }
++            st_take_free(slots, owner * count + i, sz, st_seed(round + 70u64, owner, i))
++        }
++        st_barrier_wait(bar, n.to_u32())
++    }
++}
++
++/// Trims until the word at `stop` is set.
++@overflow(trap)
++priv fn st_worker_trim(stop: u64) {
++    while rt_atomic_load_u64(stop, 0u64) == 0u64 { let _ = std.rt.trim_heap() }
++}
++
+ @c_fn("blood_rt_slab_torture_pthread_entry")
+ @overflow(trap)
+ priv fn blood_rt_slab_torture_pthread_entry(arg: u64) -> u64 {
+@@ -401,6 +426,8 @@ priv fn blood_rt_slab_torture_pthread_entry(arg: u64) -> u64 {
+     else if kind == ST_K_RACE_CONS { st_barrier_wait(bar, n.to_u32()); st_worker_abandon_cons(id - 1u64, n - 1u64, slots, batch, p0, p1, p2, true) }
+     else if kind == ST_K_SPIKE { st_worker_spike(id, n, batch, p0, p1, bar) }
+     else if kind == ST_K_PROBE { st_worker_probe(id, batch) }
++    else if kind == ST_K_TRADE { st_worker_trade(id, n, batch, p0, slots, bar, nocache) }
++    else if kind == ST_K_TRIM { st_worker_trim(slots) }
+     // Foreign raw threads in Program mode lack a pthread_key destructor (b1432), so flush explicitly.
+     buf_flush()
+     assert tls_get(TLS_BUF_EXT) == 0u64
+@@ -411,6 +438,13 @@ priv fn blood_rt_slab_torture_pthread_entry(arg: u64) -> u64 {
+ priv fn st_spawn(arg: u64) -> u64 {
+     if false { let _ = blood_rt_slab_torture_pthread_entry(0u64) }
+     let entry: u64 = std.ffi.CFn.raw(provide { StSlabTortureSym } { StSlabTortureSym.entry() })
++    if std.os.target() is .Windows {
++        let handle: u64 = provide { std.rt.WinRtSys } {
++            std.rt.WinRtSys.create_thread(std.Option.None, ST_STACK_BYTES, win_opt_ptr(entry), win_opt_ptr(arg), WIN_STACK_SIZE_PARAM_IS_A_RESERVATION, std.Option.None)
++        }
++        assert handle != 0u64
++        return handle
++    }
+     let attr_mem: u64 = rt_alloc_host(THREAD_ATTR_BYTES)
+     assert attr_mem != 0u64
+     let tid: u64 = 0u64
+@@ -428,14 +462,24 @@ priv fn st_spawn(arg: u64) -> u64 {
+     tid
+ }
+ 
++@overflow(trap)
++priv fn st_join(thread: u64) {
++    if std.os.target() is .Windows {
++        provide { WinKernelSys } {
++            assert WinKernelSys.wait_for_single_object(thread, 0xFFFF_FFFFu32) == 0u32
++            let _ = WinKernelSys.close_handle(thread)
++        }
++    } else {
++        let rc: i32 = provide { ThreadSys } { ThreadSys.join(thread_ptr(thread), std.Option.None) }
++        assert rc == 0i32
++    }
++}
++
+ @overflow(trap)
+ priv fn st_spawn_join(args: u64, n: u64) {
+     let tids: u64 = st_host_zero(n << 3u64)
+     for i: u64 in 0..n { rt_store_u64(tids, i << 3u64, st_spawn(args + i * ST_A_BYTES)) }
+-    for i: u64 in 0..n {
+-        let rc: i32 = provide { ThreadSys } { ThreadSys.join(thread_ptr(rt_load_u64(tids, i << 3u64)), std.Option.None) }
+-        assert rc == 0i32
+-    }
++    for i: u64 in 0..n { st_join(rt_load_u64(tids, i << 3u64)) }
+     rt_free_host(tids)
+ }
+ 
+@@ -568,30 +612,66 @@ priv fn st_run_spike_waves(threads: u64, slabs: u64, want_limit: u64, waves: u64
+     }
+ }
+ 
++/// Two waves of eight threads that trade blocks while two more trim: 96 slabs a thread, three times what it keeps, so
++/// slabs are shelved, taken by others, handed back and carved anew the whole time.
++@overflow(trap)
++priv fn st_body_trade() {
++    let (san, base): (u64, u64) = st_child_begin(120u32)
++    let count: u64 = if (san & CACHE_SAN_ACTIVE) != 0u64 { 128u64 } else { 96u64 * ST_C1_PER_SLAB }
++    let mflags: u64 = st_mode_flags(san)
++    let prev: u64 = base
++    for wave: u64 in 0..2u64 {
++        let slots: u64 = st_host_zero((8u64 * count) << 3u64)
++        let bar: u64 = st_host_zero(8u64)
++        let stop: u64 = st_host_zero(8u64)
++        let args: u64 = st_host_zero(10u64 * ST_A_BYTES)
++        for i: u64 in 0..8u64 { st_set_arg(args, i, ST_K_TRADE, i, 8u64, count, 4u64, slots, bar, mflags, 0u64, 0u64) }
++        for i: u64 in 8..10u64 { st_set_arg(args, i, ST_K_TRIM, i, 10u64, 0u64, 0u64, stop, 0u64, mflags, 0u64, 0u64) }
++        let trims: [u64; 2] = [st_spawn(args + 8u64 * ST_A_BYTES), st_spawn(args + 9u64 * ST_A_BYTES)]
++        st_spawn_join(args, 8u64)
++        rt_atomic_store_u64(stop, 0u64, 1u64)
++        for t: u64 in 0..2u64 { st_join(trims[t]) }
++        rt_free_host(args); rt_free_host(stop); rt_free_host(bar); rt_free_host(slots)
++        assert st_shelved() == 0u64
++        prev = st_assert_live(san, base, prev, prev + 128u64)
++    }
++}
++
+ // Latch sanitizer flags before fork: under --tsan, a post-fork child reports host_multi_threaded()
+ // true and skips reading environ unless the parent already initialized ROOT_SAN_ONCE.
+ test "slab torture: ring cross-thread churn across 1 to 64 threads" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_body_ring(); return () }
+     let _ = rt_sanitize_flags()
+     provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_body_ring() })?; st_assert_child("ring", s, m) }
+ }
+ test "slab torture: MPSC and SPMC cross-thread churn across 8, 16, and 64 threads" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_body_mpsc_spmc(); return () }
+     let _ = rt_sanitize_flags()
+     provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_body_mpsc_spmc() })?; st_assert_child("mpsc_spmc", s, m) }
+ }
+ test "slab torture: owner abandons before and during remote frees" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_body_abandon(); return () }
+     let _ = rt_sanitize_flags()
+     provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_body_abandon() })?; st_assert_child("abandon", s, m) }
+ }
+ test "slab torture: single-thread spike waves exceed slab_shelf_limit and reclaim on flush" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_run_spike_waves(1u64, ST_SPIKE_SLABS, ST_SPIKE_LIMIT, 4u64, 17u64); return () }
+     let _ = rt_sanitize_flags()
+     provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_run_spike_waves(1u64, ST_SPIKE_SLABS, ST_SPIKE_LIMIT, 4u64, 17u64) })?; st_assert_child("spike_single", s, m) }
+ }
+ test "slab torture: concurrent 4-thread spike waves hold 256-slab floor and reclaim" {
+-    if std.os.target_os() >= 2u8 || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_run_spike_waves(4u64, ST_CONC_SLABS, SLAB_KEEP, 3u64, 20u64); return () }
+     let _ = rt_sanitize_flags()
+     provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_run_spike_waves(4u64, ST_CONC_SLABS, SLAB_KEEP, 3u64, 20u64) })?; st_assert_child("spike_concurrent", s, m) }
+ }
++test "slab torture: threads trade blocks while others trim" {
++    if std.os.target() is .Wasm || std.perf.steps() != 0u64 { return () }
++    if std.os.target() is .Windows { st_body_trade(); return () }
++    let _ = rt_sanitize_flags()
++    provide { std.os.Libc, std.r#test.TrapChild } { let (s, m) = std.r#test.child_report(|| { st_body_trade() })?; st_assert_child("trade", s, m) }
++}
+-- 
+2.52.0.windows.1
+

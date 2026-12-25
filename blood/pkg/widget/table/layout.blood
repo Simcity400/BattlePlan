@@ -143,7 +143,8 @@ pub struct Laid {
     pub known: Vec<(draw.marks.Key, Target)>
     pub list: widget.core.ListState
     pub grip: Grip
-    /// The column that is made wider, and the head that is carried.
+    /// The focused cell column, the column that is made wider, and the head that is carried.
+    pub cell: Option<str>
     pub resizing: Option<str>
     pub dragging: Option<SubjectDrag>
 }

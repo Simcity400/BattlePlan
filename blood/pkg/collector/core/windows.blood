@@ -19,6 +19,7 @@ pub shareable extern service Win {
     priv fn last_error() -> u32 = "GetLastError"
     priv fn set_last_error(code: u32) = "SetLastError"
     priv fn module_path(module: u64, @ptr mut path: [u16], room: u32) -> u32 = "GetModuleFileNameW"
+    priv fn full_path(@ptr path: [u16], room: u32, @ptr mut out: [u16], file: u64) -> u32 = "GetFullPathNameW"
     /// The game's executable, for a null name.
     priv fn module(name: u64) -> u64 = "GetModuleHandleW"
     priv fn symbol(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
@@ -53,6 +54,31 @@ priv fn wide(text: str) -> Vec<u16> {
     units.push(0)
     units
 }
+
+/// Ensures `path` is in Windows verbatim long form (`\\?\...` or `\\?\UNC\...`) so Win32 opens it past MAX_PATH.
+pub fn long_form(path: str) -> str needs { Win } {
+    if path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") { return sys.files.join_in(.Windows, path, "") }
+    let input = wide(path)
+    let empty: [u16; 1] = [0]
+    let room = Win.full_path(input, 0, mut empty, 0)
+    while room > 0 {
+        let buf: Vec<u16> = Vec.filled(room.to_u64(), 0)
+        let got = Win.full_path(input, room, mut buf, 0)
+        if got == 0 { break }
+        if got >= room {
+            room = got
+            continue
+        }
+        let full = std.utf16.utf16_to_utf8_strict(buf[..got.to_u64()]) catch { std.Malformed { .. } => return path.clone() }
+        if full.starts_with("\\\\?\\") || full.starts_with("\\\\.\\") { return full }
+        if full.starts_with("\\\\") { return "\\\\?\\UNC\\${full[2..]}" }
+        return "\\\\?\\$full"
+    }
+    path.clone()
+}
+
+/// For Windows file APIs: verbatim long form in UTF-16 with a trailing zero.
+priv fn wide_path(path: str) -> Vec<u16> needs { Win } { wide(long_form(path)) }
 
 pub fn windows_failure(what: str) -> Failure needs { Win } { Failure { why: "$what: Windows error ${Win.last_error()}" } }
 

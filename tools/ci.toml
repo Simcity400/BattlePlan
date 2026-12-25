@@ -58,6 +58,14 @@ inputs = ["**"]
 command = ["{python}", "tools/check-machine-paths.py"]
 
 [[job]]
+name = "blood-paths"
+group = "linux"
+tier = "check"
+toolchain = "python"
+inputs = ["blood/pkg/**/*.blood", "blood/apps/**/*.blood", "tools/check-blood-paths.py"]
+command = ["{python}", "tools/check-blood-paths.py"]
+
+[[job]]
 name = "game-content"
 group = "linux"
 tier = "check"

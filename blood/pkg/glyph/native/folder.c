@@ -20,10 +20,44 @@ static void add(names *n, char kind, const char *name) {
 static int list(const char *path, names *n) {
     int wide = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     if (wide <= 0) return 0;
-    WCHAR *pattern = malloc(((size_t)wide + 2) * sizeof(WCHAR));
-    if (!pattern) return 0;
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, pattern, wide);
-    memcpy(pattern + wide - 1, L"\\*", 3 * sizeof(WCHAR));
+    WCHAR *base = malloc((size_t)wide * sizeof(WCHAR));
+    if (!base) return 0;
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, base, wide);
+    size_t len = (size_t)(wide - 1);
+    int verbatim = len >= 4 && base[0] == L'\\' && base[1] == L'\\' && (base[2] == L'?' || base[2] == L'.') && base[3] == L'\\';
+    if (!verbatim && len + 2 >= 248) {
+        DWORD room = GetFullPathNameW(base, 0, NULL, NULL);
+        while (room > 0) {
+            WCHAR *whole = malloc(((size_t)room + 9) * sizeof(WCHAR));
+            if (!whole) break;
+            DWORD got = GetFullPathNameW(base, room, whole + 8, NULL);
+            if (got == 0) { free(whole); break; }
+            if (got >= room) { free(whole); room = got; continue; }
+            free(base);
+            int is_verbatim = got >= 4 && whole[8] == L'\\' && whole[9] == L'\\' && (whole[10] == L'?' || whole[10] == L'.') && whole[11] == L'\\';
+            int is_share = !is_verbatim && got >= 2 && whole[8] == L'\\' && whole[9] == L'\\';
+            const WCHAR *before = is_verbatim ? L"" : is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+            size_t skipped = is_share ? 2u : 0u, put = wcslen(before), rest = (size_t)got - skipped;
+            memmove(whole + put, whole + 8 + skipped, (rest + 1) * sizeof(WCHAR));
+            if (put) memcpy(whole, before, put * sizeof(WCHAR));
+            base = whole;
+            len = put + rest;
+            verbatim = 1;
+            break;
+        }
+    }
+    WCHAR *pattern = malloc((len + 3) * sizeof(WCHAR));
+    if (!pattern) { free(base); return 0; }
+    size_t out = 0;
+    for (size_t k = 0; k < len; k++) {
+        WCHAR c = base[k];
+        if (verbatim && k >= 4 && c == L'/') c = L'\\';
+        if (verbatim && k >= 4 && c == L'\\' && out > 0 && pattern[out - 1] == L'\\') continue;
+        pattern[out++] = c;
+    }
+    free(base);
+    while (out > (verbatim ? 4u : 0u) && (pattern[out - 1] == L'\\' || pattern[out - 1] == L'/')) out--;
+    memcpy(pattern + out, L"\\*", 3 * sizeof(WCHAR));
     WIN32_FIND_DATAW found;
     HANDLE search = FindFirstFileExW(pattern, FindExInfoBasic, &found, FindExSearchNameMatch, NULL, 0);
     free(pattern);

@@ -44,7 +44,7 @@ pub fn RecorderSettings.new() -> RecorderSettings {
     RecorderSettings { record_every_campaign: true, auto_save: true, show_after_save: false, first_save_seen: false, start_with_replay: false, campaigns: sys.json.Sorted { map: std.BTreeMap.new() }, chosen_names: [] }
 }
 
-pub fn recorder_settings_path(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { game.text.join_path(recorder_folder(folders)?, "settings.json") }
+pub fn recorder_settings_path(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { sys.files.join(recorder_folder(folders)?, "settings.json") }
 
 /// What a file holds. In a file that lacks a setting most of them are on, unlike without a file: such a file is older than the setting.
 pub fn RecorderSettings.parse(bytes: [u8]) -> RecorderSettings fails { game.json.Unread } {
