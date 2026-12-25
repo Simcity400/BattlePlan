@@ -21,14 +21,16 @@ pub fn marker_reads() -> Vec<record.derive.Reads> {
 /// ```
 pub fn marker_card(desk: map.windows.land_combat.host.Desk, battle: u64) -> map.base.Tooltip {
     let card = map.base.Tooltip.default()
-    if desk.engagements.provenance.limitation() is .Some(why) { card.refused.insert("naval marker $battle: $why", 1) }
-    match move (try card_text(desk, battle)) {
+    match move (try card_text(mut card, desk, battle)) {
         .Ok(text) => card.body = text
         .Err(refusal) => card.refused.insert("naval marker $battle: ${refusal.why}", 1)
     }
     card
 }
-priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails { content.Refused } {
+priv fn card_text(mut card: map.base.Tooltip, desk: map.windows.land_combat.host.Desk, id: u64) -> str fails { content.Refused } {
+    // Without all countries the app tells nothing at all. `desk.links` has those that are there.
+    let _ = told(try map.base.sight.core<record.tables.domains.world.CountryLinkRow>(desk.frame))?
+    if desk.engagements.provenance.limitation() is .Some(why) { card.refused.insert("naval marker $id: $why", 1) }
     let words = desk.words
     if map.windows.land_combat.texts.no_intel(words, desk.engagements.naval(id))? is .Some(text) { return text }
     let sea = Sea.of(desk)?
