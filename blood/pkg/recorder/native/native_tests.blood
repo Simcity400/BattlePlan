@@ -57,7 +57,7 @@ test "the native game is the user's when it is chosen or found, and nobody names
         }
         let given = std.sys.EnvMap.from([("HOME", home.clone()), ("STEAM_COMPAT_DATA_PATH", "$steam/compatdata/394360")])?
         provide { std.sys.Env.Fixed(given) } { lines.push(said(try Chosen.find(chosen))) }
-        let told = std.sys.EnvMap.from([("HOME", home.clone()), (recorder.session.GAME_VARIABLE.clone(), own.clone()), (USER_VARIABLE.clone(), "/player")])?
+        let told = std.sys.EnvMap.from([("HOME", home.clone()), (recorder.session.GAME_VARIABLE.clone(), own.clone()), (recorder.session.USER_VARIABLE.clone(), "/player")])?
         provide { std.sys.Env.Fixed(told) } {
             lines.push(said(try Chosen.told(.None, setup.folders)))
             lines.push(said(try Chosen.told(.Some("/shared"), setup.folders)))

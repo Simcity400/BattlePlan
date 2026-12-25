@@ -27,7 +27,7 @@ priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.sessio
 }
 
 fn record_games(options: Options, output: str, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
-    let named = if options.user is .Some(own) { own.clone() } else { publish.games.user_folder()? }
+    let named = if options.user is .Some(own) { own.clone() } else { recorder.session.usual_user()? }
     if !recorder.session.is_there(named) { fail failed("Paradox user folder $named: ${sys.files.why_unreadable(named) ?? "it is not there"}; pass --user-dir") }
     let user = recorder.session.true_path(named)
     say("Paradox user folder: $user")

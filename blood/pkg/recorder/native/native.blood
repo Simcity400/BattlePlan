@@ -14,8 +14,6 @@ pub const PROGRAM: str = "battleplan-linux-recorder"
 /// The recorder draws nothing, but it is linked against that one through `tray` and doesn't start without it.
 pub const FILES: [str; 3] = [PROGRAM, publish.games.LIBRARY, "libwgpu_native.so"]
 
-/// Beside `recorder.session.GAME_VARIABLE`: the player's folder of the native game that the user chose in BattlePlan.
-pub const USER_VARIABLE: str = "BATTLEPLAN_USER_DIR"
 /// Another folder with the two files, for tests and developers.
 priv const FILES_VARIABLE: str = "BATTLEPLAN_RECORDER_DIR"
 /// In BattlePlan's cache: a folder for each version of the two files.
@@ -42,7 +40,7 @@ pub fn Chosen.find(setup: recorder.proton.Setup) -> Option<Chosen> needs { publi
 pub fn Chosen.told(user: Option<str>, folders: sys.process.Folders) -> Option<Chosen> needs { publish.games.Searching } fails { recorder.proton.Refused } {
     let setup = recorder.proton.Setup.new(folders)
     setup.game = recorder.session.chosen_game()
-    setup.user = if user.is_some() { user.clone() } else { variable(USER_VARIABLE) }
+    setup.user = if user.is_some() { user.clone() } else { recorder.session.chosen_user() }
     chosen_by(setup, .None, .None)?
 }
 /// A variable that isn't empty.
@@ -119,7 +117,7 @@ priv fn prepared(args: [str], setup: recorder.proton.Setup) -> recorder.proton.L
 }
 /// Tells the recorder which folders the user chose. What the environment says already stays.
 priv fn hand_over(mut launch: recorder.proton.Launch, setup: recorder.proton.Setup) needs { std.sys.Env } {
-    for (name, folder) in [(recorder.session.GAME_VARIABLE, setup.game.clone()), (USER_VARIABLE, setup.user.clone())] {
+    for (name, folder) in [(recorder.session.GAME_VARIABLE, setup.game.clone()), (recorder.session.USER_VARIABLE, setup.user.clone())] {
         if variable(name).is_none() && folder is .Some(own) { launch.set.push((name.clone(), own.clone())) }
     }
 }

@@ -71,4 +71,4 @@ fn RunningGame.mounts(own: RunningGame) -> Vec<Vec<u8>> needs { recorder.session
 }
 
 /// The player's own folder, unless somebody names another.
-fn user_folder_of(given: Option<str>) -> str needs { recorder.session.Helping } fails { publish.Failed } { if given is .Some(own) { own.clone() } else { publish.games.user_folder()? } }
+fn user_folder_of(given: Option<str>) -> str needs { recorder.session.Helping } fails { publish.Failed } { if given is .Some(own) { own.clone() } else { recorder.session.usual_user()? } }

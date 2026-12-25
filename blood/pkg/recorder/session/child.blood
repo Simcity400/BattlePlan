@@ -98,15 +98,25 @@ fn ask_once(order: Order) -> News needs { System } fails { publish.Failed } {
     }
 }
 
-/// On Linux the folder of the native game that the user chose in BattlePlan. The shared folders have no place for it, so BattlePlan says it when it
-/// starts the recorder (`recorder.native.start`).
+/// On Linux the folder of the game and the player's folder of it that the user chose in BattlePlan, which says them when it starts the recorder
+/// (`recorder.native.start`): the shared folders have no place for the first, and the second goes behind theirs.
 pub const GAME_VARIABLE: str = "BATTLEPLAN_GAME_DIR"
-/// That folder, if it is one of the native game.
-fn chosen_game() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+pub const USER_VARIABLE: str = "BATTLEPLAN_USER_DIR"
+priv fn chosen(variable: str) -> Option<str> needs { std.sys.Env } {
     if !(std.os.target() is .Linux) { return .None }
-    let folder = std.sys.Env.var(GAME_VARIABLE)?
-    if game.text.is_absolute_path(folder) && publish.games.is_native_game(folder) { .Some(folder) } else { .None }
+    let folder = std.sys.Env.var(variable)?
+    if game.text.is_absolute_path(folder) { .Some(folder) } else { .None }
 }
+/// The chosen folder, if it is one of the native game.
+fn chosen_game() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let folder = chosen(GAME_VARIABLE)?
+    if publish.games.is_native_game(folder) { .Some(folder) } else { .None }
+}
+pub fn chosen_user() -> Option<str> needs { std.sys.Env } { chosen(USER_VARIABLE) }
+/// Where the game lies, and the player's folder of it, when nobody has named another: as BattlePlan said them, else as the system knows them. For a tool that
+/// reads the game's files, whichever game that is.
+pub fn usual_game() -> str needs { publish.games.Searching } fails { publish.Failed } { if chosen(GAME_VARIABLE) is .Some(folder) { folder.clone() } else { publish.games.game_folder()? } }
+pub fn usual_user() -> str needs { publish.games.Searching } fails { publish.Failed } { if chosen_user() is .Some(folder) { folder.clone() } else { publish.games.user_folder()? } }
 
 /// The installation of the game by the shared folders and by what Steam told Windows. Names are worked out
 /// with these, so another answer means that they may be other ones. Some file reads: once for a listing and not for a row.
@@ -114,7 +124,7 @@ pub fn installation(folders: sys.process.Folders) -> content.layers.ResolveOptio
     let store = record.settings.FolderStore.of(folders) catch { none => fail failed("the shared folders could not be located: ${none.why}") }
     // Looked at without the lock and without taking anything over: whoever changes the folders does that.
     let shared = store.peek() catch { refused => fail failed("the shared folders could not be read: ${refused.why}") }
-    let user_dir = if shared.user is .Some(folder) { folder.clone() } else { publish.games.user_folder()? }
+    let user_dir = if shared.user is .Some(folder) { folder.clone() } else { usual_user()? }
     let game_dir = if chosen_game() is .Some(folder) { folder.clone() } else { publish.games.game_folder() catch { _ => fail failed("Steam lists no the game installation") } }
     content.layers.ResolveOptions { game_dir, user_dir, cache_dir: cache_dir(folders)? }
 }
