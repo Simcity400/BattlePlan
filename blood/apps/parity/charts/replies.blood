@@ -24,7 +24,7 @@ fn replies(path: str, hours: str, out: str, share: Share) needs { std.sys.Fs, re
         say("@$at ${descriptor.name} ${descriptor.choices}")?
         own.prepare([datasets[at]]) catch { why => fail failed(why.text()) }
         for line in 0..own.lines.len() {
-            let folder = "$out/${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "[${descriptor.choices.replace("&", ",")}]" }}@${own.lines[line].branch.id}"
+            let folder = "$out/${folder_of(datasets[at])}@${own.lines[line].branch.id}"
             for (run, hour) in wanted {
                 if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
                 let bytes = replied(own, line, hour, datasets[at])
@@ -34,6 +34,10 @@ fn replies(path: str, hours: str, out: str, share: Share) needs { std.sys.Fs, re
         }
     }
     say("part ${share.part} of ${share.parts}: all written")?
+}
+fn folder_of(dataset: facts.all.Dataset) -> str {
+    let descriptor = dataset.descriptor()
+    "${descriptor.name}${if descriptor.choices.is_empty() { "" } else { "[${descriptor.choices.replace("&", ",")}]" }}"
 }
 priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let questions = match dataset.descriptor().shape {

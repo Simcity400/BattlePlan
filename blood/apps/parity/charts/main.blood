@@ -8,9 +8,9 @@ priv fn failed(why: str) -> Failed { Failed { message: why.clone() } }
 const USAGE: str = "every RECORDING TAG PART PARTS FROM\n    asks the datasets and draws the views of one part, from number FROM on (TAG: a country, or - for the first one)
 findings RECORDING PART PARTS FROM\n    makes ready each dataset of one part alone, from number FROM on
 replies RECORDING HOURS IMAGE OUT PART PARTS FROM\n    writes what each dataset answers at the hours of a file (replies.blood)
-content RECORDING\n    reads what names are told with, without a game"
+named RECORDING HOURS OUT GAME USER CACHE DATASET ..\n    the replies of these datasets with the names, words and pictures of the game (named.blood)"
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
         if args.len() < 2 { fail failed(USAGE) }
@@ -21,7 +21,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                     let image = parity_z10.Image.read(std.sys.Fs.read_text("${args[3]}/image.txt") catch { _ => fail failed("${args[3]} holds no image.txt") })
                     provide { parity_z10.Gathered, parity_z10.Pictured(image) } { replies(args[1], args[2], args[4], share)? }
                 }
-            } else if args[0] == "content" { read_content(args[1])? } else { fail failed(USAGE) }
+            } else if args[0] == "named" && args.len() > 7 {
+                named(args[1], args[2], args[3], content.layers.ResolveOptions { game_dir: args[4].clone(), user_dir: args[5].clone(), cache_dir: args[6].clone() }, args[7..])?
+            } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -84,30 +86,6 @@ priv fn every(path: str, tag: str, share: Share) needs { record.file.Reading, st
     }
     say("part ${share.part} of ${share.parts}: all asked and drawn")?
 }
-/// The recording is opened twice: names rest on the one that stays as it is while the other makes its findings.
-priv fn read_content(path: str) needs { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Failed } {
-    let beside = opened(path)?
-    defer beside.close()
-    let own = opened(path)?
-    defer own.close()
-    let unpacker = record.file.Unpacker.open()
-    defer unpacker.close()
-    let .Some(records) = beside.records() else { fail failed("$path does not say what it was recorded with") }
-    let .Some(line) = own.main_line() else { fail failed("$path holds no history") }
-    let stop = content.layers.Stop.new()
-    let memory = content.layers.Memory.new()
-    let files = campaign.content.Files.open(beside.recording, records, content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "" }, stop, mut memory, mut unpacker)
-    defer files.close()
-    let known = campaign.content.Content.nothing(files)
-    defer known.close()
-    known.read(files, campaign.content.parts_of(facts.all.every_dataset()), stop) catch { failure => fail failed(failure.why) }
-    let book = campaign.content.NameBook.new()
-    let countries = campaign.content.Countries.read(mut known, files, mut book, beside.recording, beside.held_columns(), beside.lines[line], stop) catch { failure => fail failed(failure.why) }
-    say("${countries.len()} tags; ${known.surprises().is_empty()}")?
-    // `campaign.content.Recorded` belongs here. No program can be built with it yet: the compiler refuses a layer that holds something lent and whose
-    // answers fork (notes/units/charts-joined.md).
-}
-
 /// A game that has no files: for what is told without names.
 layer NoGame: facts.kit.Content {
     fn text(_key: str) -> facts.kit.Looked { .Absent }
