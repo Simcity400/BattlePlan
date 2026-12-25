@@ -24,7 +24,7 @@ priv fn idea_tokens(item: content.parser.Item) -> Vec<str> fails { content.Refus
     let bad = "idea token is not UTF-8"
     if item.value.scalar() is .Some(one) { return [utf8(content.parser.c_string(one), bad)?] }
     let tokens: Vec<str> = []
-    for own in children(item) { if own.value.scalar() is .Some(token) { tokens.push(utf8(content.parser.c_string(token), bad)?) } }
+    for own in children(item, []) { if own.value.scalar() is .Some(token) { tokens.push(utf8(content.parser.c_string(token), bad)?) } }
     tokens
 }
 
@@ -149,7 +149,7 @@ priv fn Telling.duration(telling: Telling, mut w: Work, fields: [content.parser.
 }
 
 fn Telling.timed_idea(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let .Some(idea) = telling.idea_reference(mut w, word_field(fields, "idea")?, scopes)? else { return "" }
     let name = telling.idea_name(mut w, idea, scopes)?
     let description = on_one_line(telling.idea_details(mut w, idea, scopes)?, true)
@@ -219,7 +219,7 @@ priv fn Telling.days_left(telling: Telling, mut w: Work, idea: content.politics.
     if first is .Some(at) { .Some(rows[at].days) } else { .None }
 }
 fn Telling.modify_timed_idea(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let .Some(idea) = telling.idea_reference(mut w, word_field(fields, "idea")?, scopes)? else { return "" }
     let .Some(days) = telling.days_left(mut w, idea, scopes)? else { return "" }
     let added: i32 = 0
@@ -237,7 +237,7 @@ fn Telling.modify_timed_idea(telling: Telling, mut w: Work, item: content.parser
 }
 
 fn Telling.swap_ideas(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let (add_token, remove_token) = (word_field(fields, "add_idea")?, word_field(fields, "remove_idea")?)
     let added = telling.idea_reference(mut w, add_token, scopes)?
     let removed = telling.idea_reference(mut w, remove_token, scopes)?

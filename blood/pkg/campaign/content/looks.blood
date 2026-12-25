@@ -334,7 +334,8 @@ priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, o
         stop.check()?
         let walk = walks[next.2]
         let look: view Made = made[walk.shown.made.to_u64()]
-        let .Scripted { key, text } = look.naming else { continue }
+        let .Scripted { key: named_key, text: named_text } = look.naming else { continue }
+        let (key, text): (str, str) = (named_key.clone(), named_text.clone())
         let place = Place { on, kept, line }
         let stood = own.name_at(telling, mut book, place, look.slot, walk.hour, key, text)
         if !stood.held.holds(walk.hour) {
@@ -363,10 +364,10 @@ priv fn Content.walk_names(mut own: Content, files: Files, mut book: NameBook, o
 }
 /// A name at an hour, from the book where it has it.
 priv fn Content.name_at(own: Content, telling: Telling, mut book: NameBook, place: Place, slot: u32, hour: i32, key: str, text: str) -> Stood needs { record.file.Reading, std.tasks.Tasks } {
-    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: .NEVER } }
+    let (at, floor) = place.at(hour) catch { refused => return Stood { answer: .Err("localisation $key: ${refused.why}"), held: record.hour.Held.NEVER } }
     let asked: Asked = .About(.Country(slot))
     let name = asked.key(at, floor, key, text)
-    if book.told.get_view(name) is .Some(answers) { for one in answers { if one.held.holds(hour) { return one.clone() } } }
+    if book.told.get_view(name) is .Some(answers) { for one in answers.view_of() { if one.held.holds(hour) { return one.clone() } } }
     let stood = own.tell_for(telling, place, hour, asked, key, text)
     // An answer for ever is nothing that the world decided, as when content can't be had: with other content it may be another one.
     if stood.held.holds(hour) && stood.held != record.hour.Held.EVER { book.told.push_entry(name, stood.clone()) }

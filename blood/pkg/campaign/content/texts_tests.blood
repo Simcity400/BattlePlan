@@ -15,8 +15,8 @@ fn told_runs(runs: [GameRun]) -> str {
 }
 test "a text comes apart into runs of one colour" {
     let spans: Vec<script.effects.Span> = [
-        .Piece(.Text("Costs ")), .Piece(.Colour('Y'.to_u32())), .Piece(.Text("5")), .Piece(.Text("0")), .Piece(.Colour('!'.to_u32())), .Piece(.Icon("pol_power")), .Piece(.Text("")), .Piece(.Colour('R'.to_u32()))
-        .Open(script.effects.Link { kind: .Equipment, token: "gun", index: .Some(4) }), .Piece(.Text("Gu")), .Piece(.Flag("GER")), .Piece(.Colour('!'.to_u32())), .Piece(.Text("n")), .Close, .Piece(.Text(" now"))
+        .Piece(.Text("Costs ")), .Piece(.Colour('Y')), .Piece(.Text("5")), .Piece(.Text("0")), .Piece(.Colour('!')), .Piece(.Icon("pol_power")), .Piece(.Text("")), .Piece(.Colour('R'))
+        .Open(script.effects.Link { kind: .Equipment, token: "gun", index: .Some(4) }), .Piece(.Text("Gu")), .Piece(.Flag("GER")), .Piece(.Colour('!')), .Piece(.Text("n")), .Close, .Piece(.Text(" now"))
     ]
     assert told_runs(runs_of(spans)?) == "-:Costs  Y:50 <pol_power> [gun#4 R:Gu] @GER [gun#4 Y:n] Y: now"
     assert (try runs_of([.Close])) is .Err(_) && (try runs_of([.Piece(.Control14)])) is .Err(_)
@@ -63,6 +63,6 @@ fn on(continent: str) -> Branch { Branch { assigned: [.Some(continent.clone())],
 test "a picture is known where every continent leads to the same" {
     let tank: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_tank")))
     let plane: Result<Option<facts.kit.Picture>, str> = .Ok(.Some(.Sprite("GFX_plane")))
-    assert agreed([tank, tank], [on("asia"), on("europe")], ["no capital"]) == tank && agreed([tank, plane], [on("asia"), on("europe")], ["no capital"]) == .Err("no capital")
-    assert agreed([tank, .Err("withheld")], [on("asia"), on("europe")], ["no capital"]) == .Err("withheld")
+    assert agreed([tank.clone(), tank.clone()], [on("asia"), on("europe")], ["no capital"]) == tank && agreed([tank.clone(), plane], [on("asia"), on("europe")], ["no capital"]) == .Err("no capital")
+    assert agreed([tank.clone(), .Err("withheld")], [on("asia"), on("europe")], ["no capital"]) == .Err("withheld")
 }

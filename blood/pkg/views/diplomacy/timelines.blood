@@ -38,9 +38,9 @@ priv fn chosen_countries(options: views.shared.Options, on: views.shared.Ground,
     .Some(chosen)
 }
 
-/// A country as it was called then, in the colour that the user chose for it.
+/// The country that had the slot then, in the colour that the user chose for it.
 priv fn painted_then(options: views.shared.Options, on: views.shared.Ground, slot: u32, hour: i32) -> views.shared.Who needs { facts.kit.Content } {
-    let who = views.shared.who_then(on.tenures, slot, hour)
+    let who = views.shared.who_held(on, slot, hour)
     if on.tenures.only_tag(slot, hour) is .Some(tag) { who.painted(options, "$tag#$slot") } else { who }
 }
 /// The same for the page's own hour.
@@ -321,6 +321,7 @@ priv fn unseen_at(runs: [ListedRun], slot: Option<u32>, last: i32) -> bool { !ru
 
 /// Every civil war with its sides and who won it.
 fn civil_wars_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let _ = work.spans(0)?
     work.settle_tenancy(on)
     let spans = work.spans(0)?
@@ -378,7 +379,7 @@ priv const OUTCOME_UNSEEN: str = "This civil war ended in hours the recording di
 priv const OUTCOME_UNREAD: str = "This recording was prepared by an older version of the app, which did not read who won its civil wars; opening it from the library prepares it again"
 priv const NO_TAG: str = "This side's country was not known when it joined."
 /// The last side that nobody annexed has won.
-priv fn outcome_of(own: Episode, annexations: [Annexation], tenures: facts.shared.Tenures) -> value.Value<value.Text> needs { facts.kit.Content } {
+priv fn outcome_of(own: Episode, annexations: [Annexation], on: views.shared.Ground) -> value.Value<value.Text> needs { facts.kit.Content } {
     if own.unseen { return value.not_recorded(value.Reason.of(OUTCOME_UNSEEN)) }
     if !own.is_told { return value.not_recorded(value.Reason.of(OUTCOME_UNREAD)) }
     let out: Vec<u32> = []
@@ -389,7 +390,7 @@ priv fn outcome_of(own: Episode, annexations: [Annexation], tenures: facts.share
     if out.is_empty() { return words("Ended without annexation") }
     let left: Vec<u32> = [side.slot for side in own.sides if !out.contains(side.slot)]
     if left.len() != 1 { return words("Ended") }
-    let winner = views.shared.who_then(tenures, left[0], own.last).name
+    let winner = views.shared.who_held(on, left[0], own.last).name
     if winner.measured() is .Some(name) { value.relabelled(winner, "Won by ${name.text()}") } else { winner }
 }
 priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>, options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy, own: Episode, annexations: [Annexation]) needs { facts.kit.Content } {
@@ -400,11 +401,11 @@ priv fn push_episode(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.
     let began = value.date.format_day(own.first)
     let dates = "${if own.held_before { "< " } else { "" }}$began \u{2013} ${if end is .Some(last) { value.date.format_day(last) } else { "Now" }}"
     let lane = widget.timeline.Lane {
-        key: value.RowKey.of(war), name: lead.name.clone(), kind: .Group, sub: .Some(words(dates)), sub_days: .Some((own.first, end)), outcome: .Some(if own.is_ongoing { words("Ongoing") } else { outcome_of(own, annexations, on.tenures) })
+        key: value.RowKey.of(war), name: lead.name.clone(), kind: .Group, sub: .Some(words(dates)), sub_days: .Some((own.first, end)), outcome: .Some(if own.is_ongoing { words("Ongoing") } else { outcome_of(own, annexations, on) })
         opens: .Some(own.is_ongoing), swatch: paint, flag: lead.art.clone()
     }
     if own.sides.len() > 1 {
-        let second = views.shared.who_then(on.tenures, own.sides[1].slot, own.first)
+        let second = views.shared.who_held(on, own.sides[1].slot, own.first)
         lane.pair = .Some(second.name.clone())
         lane.pair_flag = second.art.clone()
     }

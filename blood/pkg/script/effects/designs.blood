@@ -197,7 +197,7 @@ fn Telling.equipment_list(telling: Telling, mut w: Work, fields: [content.parser
     let pool: Vec<Shipped> = []
     for entry in fields {
         if !entry.keyword_is("equipment") { continue }
-        let .Some(own) = telling.shipped(mut w, children(entry), seller, scopes)? else { continue }
+        let .Some(own) = telling.shipped(mut w, children(entry, []), seller, scopes)? else { continue }
         telling.add_shipped(mut w, mut pool, own)?
     }
     let lines: Vec<str> = []
@@ -322,7 +322,7 @@ fn Telling.equipment_reference(telling: Telling, mut w: Work, fields: [content.p
     let creator: Vec<u8> = std.bytes.of_str("---")
     for equipment in fields {
         if !equipment.keyword_is("equipment") { continue }
-        let own = children(equipment)
+        let own = children(equipment, [])
         if field(own, "version_name") is .Some(name) { version = content.parser.text(name.value.read_string() ?? []) catch { why => fail not_text(why) } }
         if field(own, "type") is .Some(value) { kind = value.value.read_string() ?? [] }
         if field(own, "creator") is .Some(value) { creator = value.value.read_string() ?? [] }
@@ -342,7 +342,7 @@ fn Telling.equipment_reference(telling: Telling, mut w: Work, fields: [content.p
 
 /// `create_equipment_variant`: a design, what it is a design of, and what it is for.
 fn Telling.create_design(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let .Some(index) = telling.equipment_kind(mut w, fields, ["type"], scopes)? else { return "" }
     let country = country_in(scopes.this) ?? 0
     if country.to_i32() <= 0 {
@@ -392,7 +392,7 @@ priv fn Telling.module_categories(telling: Telling, fields: [content.parser.Item
     let slots: Vec<(content.parser.Token, u64)> = []
     for body in fields {
         if !body.keyword_is("modules") { continue }
-        for module in children(body) {
+        for module in children(body, []) {
             let mask: u64 = 0
             if module.value_keyword() != .Some("empty") {
                 let .Some(name) = module.value.scalar() else { continue }
@@ -449,7 +449,7 @@ priv fn designer_role(category: u64, archetype: str) -> str {
 
 /// `add_equipment_to_stockpile`.
 fn Telling.stockpile(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let amount: i32 = if field(fields, "amount") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
     let producer: Option<u32> = if field(fields, "producer") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? } else { .None }
     let .Some(index) = telling.equipment_kind(mut w, fields, ["type"], scopes)? else { return "" }

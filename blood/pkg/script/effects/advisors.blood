@@ -136,7 +136,7 @@ priv fn Telling.advisor_without_keys(telling: Telling, mut w: Work, character: r
     if role_traits(rows, role.character, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, role.ordinal) is .Some(at) {
         for definition in rows[at].definitions {
             let .Some(own) = telling.country_traits()?.by_ordinal(definition) else { fail refused("advisor trait definition $definition is absent from content") }
-            if own.modifiers.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+            if own.modifiers.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
             for key in own.modifiers.tooltips() {
                 if tooltip is .Some(known) && known != key { fail refused("advisor cached tooltip keys/slot order not recorded") }
                 tooltip = .Some(key.clone())
@@ -154,43 +154,43 @@ priv fn Telling.advisor_without_keys(telling: Telling, mut w: Work, character: r
     text
 }
 priv fn no_tooltips(block: content.script.modifiers.Modifiers) fails { content.Refused } {
-    if block.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    if block.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
     if !block.tooltips().is_empty() { fail refused("advisor own-block custom tooltip presence depends on refresh history") }
     for child in block.children { no_tooltips(child)? }
 }
 
 fn Telling.add_advisor_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
-    let role = content.names.characters.advisor_role("", block_field(children(item), "advisor"))?
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item, []), "character"), scopes)? else { return "" }
+    let role = content.names.characters.advisor_role("", block_field(children(item, []), "advisor"))?
     let name = telling.character_name(character)?
     let slot = telling.localised(mut w, role.slot, [], scopes, true)?
     let all = content.script.modifiers.Modifiers.default()
-    let traits: Vec<view content.military.leader_traits.LeaderTrait> = []
+    // Each trait has to be known before anything is refused for what a trait holds.
     for token in role.traits {
         let known = telling.country_traits()?
         let found = known.get(token) catch { gap => fail from_gap(gap) }
-        let .Some(own) = found else { fail refused("country-leader trait $token is absent from recorded content") }
-        traits.push(own)
+        if found is .None { fail refused("country-leader trait $token is absent from recorded content") }
     }
-    for at in 0..traits.len() + 1 {
-        let source: view content.script.modifiers.Modifiers = if at < traits.len() { traits[at].modifiers } else { role.modifiers }
-        if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
-        for value in source.values { add_value(mut all.values, value, value.value) }
-    }
+    for token in role.traits { if telling.country_trait(token)? is .Some(own) { add_whole(mut all, own.modifiers)? } }
+    add_whole(mut all, role.modifiers)?
     let modifiers = telling.modifier_lines(mut w, all, "", Listing.every())?
-    telling.native(mut w, if says_yes(children(item), "activate") { "EFFECT_ADD_ADVISOR_ROLE_APPOINT" } else { "EFFECT_ADD_ADVISOR_ROLE" }, [("NAME", .Text(name)), ("SLOT", .Text(slot)), ("MODIFIER", .Text(modifiers))], scopes, true)?
+    telling.native(mut w, if says_yes(children(item, []), "activate") { "EFFECT_ADD_ADVISOR_ROLE_APPOINT" } else { "EFFECT_ADD_ADVISOR_ROLE" }, [("NAME", .Text(name)), ("SLOT", .Text(slot)), ("MODIFIER", .Text(modifiers))], scopes, true)?
+}
+priv fn add_whole(mut all: content.script.modifiers.Modifiers, source: content.script.modifiers.Modifiers) fails { content.Refused } {
+    if source.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
+    for value in source.values { add_value(mut all.values, value, value.value) }
 }
 fn Telling.remove_advisor_role(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(character) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let .Some(character) = telling.character_target(mut w, copied_field(children(item, []), "character"), scopes)? else { return "" }
     let name = telling.character_name(character)?
-    let slot = telling.localised(mut w, scalar_field(children(item), "slot") ?? b"", [], scopes, true)?
+    let slot = telling.localised(mut w, scalar_field(children(item, []), "slot") ?? b"", [], scopes, true)?
     telling.native(mut w, "EFFECT_REMOVE_ADVISOR_ROLE", [("NAME", .Text(name)), ("SLOT", .Text(slot))], scopes, true)?
 }
 /// Whether an advisor can be dismissed.
 fn Telling.advisor_dismissal(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let name = ""
-    if telling.character(mut w, scopes.this)? is .None && telling.character_target(mut w, copied_field(children(item), "character"), scopes)? is .Some(own) { name = "${telling.character_name(own)?} " }
-    let slot = scalar_field(children(item), "slot") ?? b""
+    if telling.character(mut w, scopes.this)? is .None && telling.character_target(mut w, copied_field(children(item, []), "character"), scopes)? is .Some(own) { name = "${telling.character_name(own)?} " }
+    let slot = scalar_field(children(item, []), "slot") ?? b""
     let shown = if slot.is_empty() { "" } else { "(${telling.localised(mut w, slot, [], scopes, true)?}) " }
-    telling.native(mut w, if says_yes(children(item), "value") { "EFFECT_SET_CAN_BE_FIRED" } else { "EFFECT_SET_CANNOT_BE_FIRED" }, [("CHARACTER", .Text(name)), ("SLOT", .Text(shown))], scopes, true)?
+    telling.native(mut w, if says_yes(children(item, []), "value") { "EFFECT_SET_CAN_BE_FIRED" } else { "EFFECT_SET_CANNOT_BE_FIRED" }, [("CHARACTER", .Text(name)), ("SLOT", .Text(shown))], scopes, true)?
 }

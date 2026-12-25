@@ -10,7 +10,7 @@ priv fn shows_only(items: [content.parser.Item], branch: bool) -> bool {
     for item in items {
         if item.keyword_is("custom_effect_tooltip") || item.keyword_is("effect_tooltip") || branch && item.keyword_is("limit") { continue }
         if !item.keyword_is("if") && !item.keyword_is("else_if") && !item.keyword_is("else") { return false }
-        if !shows_only(children(item), true) { return false }
+        if !shows_only(children(item, []), true) { return false }
     }
     true
 }

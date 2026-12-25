@@ -178,11 +178,11 @@ fn repairs_table(options: views.shared.Options, on: views.shared.Ground, mut wor
 /// Nobody waits at the port, and no dockyard works for it.
 priv fn is_idle_port(answer: facts.kit.Answer, row: u64) -> bool { exact_at(answer, facts.naval.REPAIRS_WAITING, row) == .Some(0) && (exact_at(answer, facts.naval.REPAIRS_DOCKYARDS, row) ?? 0) == 0 }
 
-/// The country in a column with slots, as it was called then, or the reason why nobody knows it. Nothing where the row names none.
+/// The country in a column with slots, by the name of its whole stay, or the reason why nobody knows it. Nothing where the row names none.
 priv fn who_was(on: views.shared.Ground, answer: facts.kit.Answer, figure: u64, row: u64, hour: i32) -> Option<widget.table.Who> needs { facts.kit.Content } {
     if answer.is_nothing(figure, row) { return .None }
     if exact_at(answer, figure, row) is .Some(slot) {
-        let who = views.shared.who_then(on.tenures, slot.to_u32(), hour)
+        let who = views.shared.who_held(on, slot.to_u32(), hour)
         return .Some(widget.table.Who { name: who.name.clone(), paint: views.shared.data_paint(who.paint), art: who.art.clone() })
     }
     let told = answer.figure(figure, row)
@@ -193,6 +193,7 @@ priv const NO_TEXT: str = "The sinkings log holds no text here"
 
 /// `ships-sunk/default`. In a frame: nothing until a ship is sunk or somebody turns the page; else the rows of the page.
 fn sinkings_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let wanted: Vec<u32> = [row.first for row in work.page(0)?.rows]
     let names = views.shared.Work.page_names(on, mut work, 0, wanted)?
     let page = work.page(0)?
@@ -277,6 +278,7 @@ fn convoy_tips(side: str, convoys: value.Value<value.number.Fixed>, sunk: value.
 }
 /// `naval-battles/default`. In a frame: nothing until a battle begins, changes or ends; else the rows of the page.
 fn battles_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let wanted: Vec<u32> = [row.first for row in work.page(0)?.rows]
     let names = views.shared.Work.page_names(on, mut work, 0, wanted)?
     let page = work.page(0)?

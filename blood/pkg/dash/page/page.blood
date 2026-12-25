@@ -67,7 +67,7 @@ pub struct Shown {
     pub height: f32
     pub icons: view std.BTreeMap<str, settings.look.IconStyle>
     pub around: view widget.family.Around
-    pub previews: [Preview] = []
+    pub previews: [Preview]
     pub expanded: Option<Expanded> = .None
     pub opened: Option<(settings.pages.PlacementId, widget.core.Control)> = .None
     pub is_editing: bool = false

@@ -17,7 +17,7 @@ fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32
     let key = name.to_owned()
     if country.to_i32() > 0 {
         let slot = telling.linked_slot(mut w, country, "scientist country")?
-        key = telling.tagged_key(mut w, slot, name)?
+        key = telling.tagged_key(mut w, slot, name.to_owned())?
     }
     .Some(telling.localised(mut w, key, [], scopes, false)?)
 }
@@ -26,7 +26,7 @@ fn Telling.field_name(telling: Telling, mut w: Work, operand: [u8], country: u32
 struct Lesson { who: view record.tables.domains.intelligence.CharacterRow, field: str, value: i64 }
 fn Telling.lesson(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, levels: bool) -> Option<Lesson> from { telling } fails { content.Refused } {
     let .Some(who) = telling.scientist(mut w, scopes.this)? else { return .None }
-    let fields = children(item)
+    let fields = children(item, [])
     let .Some(name) = telling.field_name(mut w, scalar_field(fields, "specialization") ?? b"", who.country, scopes)? else { return .None }
     let value: i64 = if scalar_field(fields, if levels { "level" } else { "experience" }) is .Some(operand) { telling.scoped_value(mut w, operand, scopes)? } else { 0 }
     .Some(Lesson { who, field: name, value })
@@ -57,8 +57,8 @@ fn Telling.scientist_trait(telling: Telling, mut w: Work, item: content.parser.I
 }
 fn Telling.generate_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let names: Vec<str> = []
-    if field(children(item), "traits") is .Some(list) {
-        for entry in children(list) {
+    if field(children(item, []), "traits") is .Some(list) {
+        for entry in children(list, []) {
             let token = entry.value.c_str() catch { why => fail not_text(why) }
             let found = w.need_bare(.ScientistTraits, telling.lent.content.scientist_traits)?.get(token)?
             let name = if found is .Some(own) { telling.localised(mut w, own.display_key()?, [], scopes, false)? } else { "" }
@@ -69,7 +69,7 @@ fn Telling.generate_scientist(telling: Telling, mut w: Work, item: content.parse
     telling.native(mut w, "EFFECT_GENERATE_SCIENTIST_CHARACTER", [("TRAITS", .Text(if joined.is_empty() { "" } else { "($joined)" }))], scopes, true)?
 }
 fn Telling.add_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let .Some(who) = telling.character_target(mut w, copied_field(children(item), "character"), scopes)? else { return "" }
+    let .Some(who) = telling.character_target(mut w, copied_field(children(item, []), "character"), scopes)? else { return "" }
     telling.native(mut w, "EFFECT_ADD_SCIENTIST_ROLE", [("CHARACTER", .Text(telling.character_name(who)?))], scopes, true)?
 }
 fn Telling.remove_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
@@ -95,7 +95,7 @@ fn Telling.breakthrough(telling: Telling, mut w: Work, item: content.parser.Item
 fn end_line(mut text: str) { if !text.ends_with("\n") { text.push("\n") } }
 /// The fields of research and what each gets. Nothing: the effect names none.
 fn Telling.breakthrough_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> Option<(Vec<str>, content.texts.localisation.Argument)> fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item, [])
     let catalog = telling.project_catalog()?
     let tokens: Vec<u32> = []
     for entry in fields {

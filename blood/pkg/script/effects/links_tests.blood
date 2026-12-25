@@ -70,7 +70,7 @@ test "the last field of a name counts, and one that can't be read not at all" {
     let items = script.triggers.sample_items("a = 1 A = 3.5 a = word b = 4 c = { d = yes } e = no")
     assert fixed_field(items, "a", 7) == 350_000 && fixed_field(items, "z", 7) == 7 && whole_field(items, "b", 1) == 4 && whole_field(items, "z", 1) == 1
     assert scalar_field(items, "a") == .Some(b"word") && scalar_field(items, "c") is .None && text_field(items, "b") == .Some(std.bytes.of_str("4"))
-    assert says_yes(children(items[4]), "d") && !says_yes(items, "e") && !says_yes(items, "z")
+    assert says_yes(children(items[4], []), "d") && !says_yes(items, "e") && !says_yes(items, "z")
     let kept = without(items, ["a", "c"])
     assert kept.len() == 2 && key_of(kept[0]) == "b" && key_of(kept[1]) == "e"
     assert scalar_or(items[4], "d") == .Some(b"yes") && scalar_or(items[3], "d") == .Some(b"4")

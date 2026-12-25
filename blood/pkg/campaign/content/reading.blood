@@ -26,18 +26,18 @@ priv fn first_of<A, B>(move read: Result<(A, B), content.Failure>) -> Result<A, 
 /// Scripts can't be read without the words of the game's program.
 fn Given.no_words(given: Given) -> Option<str> { if (try given.grounds.words.registry()) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
 /// Calls `read` with the names of the game's keys. `what` stands before every reason but that of missing words.
-priv fn Given.named<T>(given: Given, what: str, read: (content.names.key_name_products.KeyNameProducts) -> Result<T, content.Failure>) -> Result<T, str> {
+fn Given.named<T>(given: Given, what: str, read: (content.names.key_name_products.KeyNameProducts) -> Result<T, content.Failure>) -> Result<T, str> {
     if given.no_words() is .Some(why) { return .Err(why) }
     let found: Result<T, content.Failure> = given.own.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(products) => read(products), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     failure_told(what, move found)
 }
 fn Given.with_defines<T>(given: Given, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
     given.own.look(.Defines) { piece => match piece {
         .Defines(held) => match held.view() { .Ok(defines) => read(defines), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
 }
 
@@ -114,32 +114,27 @@ priv fn Given.political<T>(given: Given, read: (content.script.key_names.KeyName
 /// The equipment, or why it is refused.
 priv fn Given.equipped<T>(given: Given, what: str, read: (content.names.equipment.Database) -> Result<T, content.Failure>) -> Result<T, str> {
     if given.no_words() is .Some(why) { return .Err(why) }
-    let found: Result<Result<T, content.Failure>, str> = given.own.look(.Keys) { piece => match (try equipment_in(piece)) { .Ok(equipment) => .Ok(read(equipment)), .Err(refused) => .Err(refused.why.clone()) } }
+    let found: Result<Result<T, content.Failure>, str> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match (try equipment_in(held.view())) { .Ok(equipment) => .Ok(read(equipment)), .Err(refused) => .Err(refused.why.clone()) }
+        _ => .Err(piece.refusal().why.clone())
+    } }
     match move found { .Ok(read) => failure_told(what, move read), .Err(why) => .Err(why) }
 }
 /// The equipment out of the part `.Keys`.
-fn equipment_in(piece: Piece) -> view content.names.equipment.Database from { piece } fails { content.Refused } {
-    match piece {
-        .Keys(held) => match held.view().products {
-            .Ok(products) => {
-                if products.equipment.lost is .Some(why) { fail content.Refused { why: "The recording's equipment definitions are refused: $why" } }
-                products.equipment
-            }
-            .Err(why) => fail content.Refused { why: "The recording's equipment definitions are unreadable: $why" }
-        }
-        _ => fail piece.refusal()
+fn equipment_in(keys: Keys) -> view content.names.equipment.Database from { keys } fails { content.Refused } {
+    if lent_ok(keys.products) is .Some(products) {
+        if products.equipment.lost is .Some(why) { fail content.Refused { why: "The recording's equipment definitions are refused: $why" } }
+        return products.equipment
     }
+    fail content.Refused { why: "The recording's equipment definitions are unreadable: ${if keys.products is .Err(why) { why } else { "" }}" }
 }
 /// The buildings out of the part `.Keys`.
-fn buildings_in(piece: Piece) -> view content.names.buildings.Buildings from { piece } fails { content.Refused } {
-    match piece {
-        .Keys(held) => match held.view().products {
-            // By `match`, which lends: `is .Some` on a field may copy all of it.
-            .Ok(products) => match products.buildings { .Some(buildings) => buildings, .None => fail content.Refused { why: "The recording's building definitions are unreadable: no common/buildings file declares any building" } }
-            .Err(why) => fail content.Refused { why: "The recording's building definitions are unreadable: $why" }
-        }
-        _ => fail piece.refusal()
+fn buildings_in(keys: Keys) -> view content.names.buildings.Buildings from { keys } fails { content.Refused } {
+    if lent_ok(keys.products) is .Some(products) {
+        if lent_some(products.buildings) is .Some(buildings) { return buildings }
+        fail content.Refused { why: "The recording's building definitions are unreadable: no common/buildings file declares any building" }
     }
+    fail content.Refused { why: "The recording's building definitions are unreadable: ${if keys.products is .Err(why) { why } else { "" }}" }
 }
 
 // Keys, sprites, units
@@ -249,7 +244,8 @@ priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
     let all = given.before.events.clone()
     let found = given.listed("events", { names =>
         // All together, so that each file is read once.
-        given.files.events.prefetch(given.layers, names, [std.bytes.of_str(token) for token in given.before.asked.events])
+        let wanted: Vec<Vec<u8>> = [std.bytes.of_str(token) for token in given.before.asked.events]
+        given.files.events.prefetch(given.layers, names, wanted)
         let read: Vec<(str, HeldEvent)> = []
         for token in given.before.asked.events {
             let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
@@ -324,12 +320,12 @@ priv fn Given.read_war_names(given: Given) -> Piece needs { Reading } {
     // Here the Rust app gives the reader's own words alone.
     let read: Result<content.texts.wargoals.Names, content.Failure> = given.own.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(products) => try content.texts.wargoals.read_names(given.layers, products.names), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     match move read { .Ok(own) => .WarNames(Box.new(own)), .Err(failure) => .Refused(failure.why) }
 }
 priv fn Given.read_leaders(given: Given) -> Piece needs { Reading } {
-    let terrains: Option<content.script.terrain.TerrainDefinitions> = given.own.look(.Terrain) { piece => match piece { .Terrain(held) => .Some(held.view().clone()), _ => .None } }
+    let terrains: Option<content.script.terrain.TerrainDefinitions> = given.own.look(.Terrain) { piece => match piece { .Terrain(held) => .Some(held.view().to_owned()), _ => .None } }
     let read = given.listed("leader definitions", { names => match terrains {
         .Some(own) => try content.names.unit_leader.Leaders.load(given.layers, names, .Some(own), { key => content.script.modifiers.registered(given.grounds.words, key, .Some(names)) })
         .None => try content.names.unit_leader.Leaders.load(given.layers, names, .None, { key => content.script.modifiers.registered(given.grounds.words, key, .Some(names)) })

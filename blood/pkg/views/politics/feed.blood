@@ -121,9 +121,9 @@ priv fn news_side(moment: Moment, chosen: Option<[views.shared.CountryStay]>, te
     }
     .None
 }
-/// The name of a country then, and why it has none.
+/// The name of the country that had the slot then, and why it has none.
 priv fn name_then(on: views.shared.Ground, slot: u32, hour: i32) -> (str, Option<value.Reason>) needs { facts.kit.Content } {
-    let name = views.shared.who_then(on.tenures, slot, hour).name
+    let name = views.shared.who_held(on, slot, hour).name
     (words_of(name), if name.reason() is .Some(why) { .Some(why.to_owned()) } else { .None })
 }
 /// "Germany Declares War On Poland". What happened to several countries counts them.
@@ -199,6 +199,7 @@ priv fn FeedColumns.of(mut table: widget.table.Builder) -> FeedColumns {
     FeedColumns { date, title, actor, chosen, targets, seen, kind }
 }
 fn event_feed(look: widget.table.Feed, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
     let rows = every_row(work.page(0)?.answer)
     let names = views.shared.Work.page_names(on, mut work, 0, rows)?
     let read = FeedPage.of(work.page(0)?, move names)
@@ -254,16 +255,16 @@ priv fn moment_line(moment: Moment, told: MomentTold, columns: FeedColumns, on: 
     line.at_hour(columns.date, moment.hour)
     line.name(title)
     line.put(columns.title, widget.table.Who { name: title, art: told.art.clone() })
-    if told.side is .Some(slot) { line.put(columns.actor, flag_then(on, slot, moment.hour)) }
+    if told.side is .Some(slot) { line.put(columns.actor, flag_held(on, slot, moment.hour)) }
     let is_news = moment.kind.class() == .News
     let note: Option<str> = if is_news && told.side is .None && !moment.seen.is_empty() { .Some("Select a recipient to see their response") } else { .None }
     if note is .Some(why) { line.put(columns.chosen, widget.table.Words { text: value.not_applicable(value.Reason.of(why)) }) } else if told.chosen is .Some(answer) { line.put(columns.chosen, widget.table.Words { text: answer.clone() }) }
     if moment.kind.class() == .War {
-        line.put(columns.targets, widget.table.Listed { items: [flag_then(on, slot, moment.hour) for slot in moment.others] })
+        line.put(columns.targets, widget.table.Listed { items: [flag_held(on, slot, moment.hour) for slot in moment.others] })
         line.put(columns.kind, widget.table.Words { text: own_words(moment.kind.switch().label) })
         return line
     }
-    if is_news { line.put(columns.seen, widget.table.Listed { items: [flag_then(on, slot, moment.hour) for slot in moment.seen] }) }
+    if is_news { line.put(columns.seen, widget.table.Listed { items: [flag_held(on, slot, moment.hour) for slot in moment.seen] }) }
     let heard: Vec<str> = [name_then(on, slot, moment.hour).0.clone() for slot in moment.seen]
     let shown = facts.politics.EventShown {
         is_news, is_offered: !told.offered.is_empty(), title: shown_text(told.item), description: if told.description is .Some(text) { shown_text(text) } else { .Err("The recording holds no description for this event") }

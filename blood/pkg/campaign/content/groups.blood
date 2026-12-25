@@ -108,7 +108,7 @@ priv fn RawGroups.named(raw: RawGroups, own: Content) -> std.BTreeMap<u32, Optio
 priv fn Memberships.held_in(groups: Memberships, slot: u32, first: i32, last: i32) -> Vec<facts.shared.Tenure> {
     let .Some(all) = groups.holders.get_view(slot) else { return [] }
     let held: Vec<facts.shared.Tenure> = []
-    for one in all {
+    for one in all.view_of() {
         let (from_, to) = (std.num.max(first, one.first), std.num.min(last, one.last))
         if from_ <= to { held.push(facts.shared.Tenure { slot, tag: one.tag.clone(), first: from_, last: to }) }
     }
@@ -179,7 +179,7 @@ priv fn Memberships.hold(mut groups: Memberships, tenures: [facts.shared.Tenure]
     }
     for tag in groups.overlaps.keys_cloned() {
         let .Some(spans) = groups.overlaps.remove(tag) else { continue }
-        groups.overlaps.insert(tag, settled(move spans))
+        groups.overlaps.insert(tag.clone(), settled(move spans))
     }
 }
 priv fn Memberships.take(mut groups: Memberships, run: GroupRun, span: Life, mut humans: Vec<facts.shared.Tenure>) {
@@ -188,7 +188,7 @@ priv fn Memberships.take(mut groups: Memberships, run: GroupRun, span: Life, mut
     let (first, last) = (std.num.max(span.first, run.first), std.num.min(span.last, run.last))
     if first > last { return }
     if group == record.tables.derived.GroupSpanRow.HUMANS && (kind == record.tables.derived.GroupSpanRow.MEMBER || kind == record.tables.derived.GroupSpanRow.LEADER) {
-        for one in groups.held_in(number, first, last) { humans.push(one) }
+        for one in move groups.held_in(number, first, last) { humans.push(move one) }
         return
     }
     if kind == record.tables.derived.GroupSpanRow.WAR {
@@ -237,7 +237,7 @@ fn covers(spans: [(i32, i32)], hour: i32) -> bool { std.slice.any(spans, { span 
 /// Whether the tag alone says too little.
 priv fn Memberships.is_shared(groups: Memberships, tag: str, counted: Counted, hour: i32) -> bool {
     let .Some(spans) = groups.overlaps.get_view(tag) else { return false }
-    if counted == .AtHour { covers(spans, hour) } else { spans.len() > 0 && spans[0].0 <= hour }
+    if counted == .AtHour { covers(spans.view_of(), hour) } else { spans.len() > 0 && spans[0].0 <= hour }
 }
 
 /// The members' tags, `TAG#SLOT` where a tag alone says too little, or why there are none.
@@ -280,7 +280,7 @@ priv fn Memberships.tag_at(groups: Memberships, run: facts.shared.Tenure, hour: 
     let .Some(all) = groups.holders.get_view(run.slot) else { return run.tag.clone() }
     let through = run.last
     let current: Option<str> = .None
-    for held in all {
+    for held in all.view_of() {
         if held.first > hour || held.first > through.saturating_add(1) { break }
         through = std.num.max(through, held.last)
         if held.first <= hour && hour <= held.last {
@@ -326,13 +326,14 @@ pub fn Memberships.faction_name(groups: Memberships, faction: u64, hour: i32) ->
 /// Nothing when several countries led it.
 pub fn Memberships.faction_leader(groups: Memberships, faction: u64, hour: i32) -> Option<str> {
     let .Some(life) = groups.life(faction) else { return .None }
-    let leader: Option<view facts.shared.Tenure> = .None
-    for run in life.leaders {
+    let place: Option<u64> = .None
+    for at in 0..life.leaders.len() {
+        let run: view facts.shared.Tenure = life.leaders[at]
         if run.first > hour || hour > run.last { continue }
-        if leader is .Some(other) && (other.slot != run.slot || other.tag != run.tag) { return .None }
-        if leader is .None { leader = .Some(run) }
+        if place is .Some(before) && (life.leaders[before].slot != run.slot || life.leaders[before].tag != run.tag) { return .None }
+        place = .Some(place ?? at)
     }
-    let .Some(own) = leader else { return .None }
+    let own: view facts.shared.Tenure = life.leaders[place?]
     .Some(if groups.is_shared(own.tag, .AtHour, hour) { "${own.tag}#${own.slot}" } else { own.tag.clone() })
 }
 

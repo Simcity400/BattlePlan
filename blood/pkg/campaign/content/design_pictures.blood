@@ -57,7 +57,7 @@ priv fn Given.read_pools(given: Given, default_map: content.script.terrain.Defau
     let names = content.graphics.equipment_graphics.Names.read(given.layers, default_map, mut warnings)?
     let pools: Result<content.graphics.equipment_graphics.Content, content.Failure> = given.own.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(products) => try content.graphics.equipment_graphics.Content.load(given.layers, names, .Some(products.names)), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     ((move pools)?, warnings)
 }
@@ -69,16 +69,20 @@ priv fn Given.read_enablers(given: Given, dlc: std.BTreeSet<str>) -> Result<cont
             .Ok(products) => given.enablers_with(products, dlc)
             .Err(why) => .Err(content.Failure.invalid(why.clone()))
         }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     match move found { .Ok(own) => .Ok(own), .Err(failure) => .Err("technology equipment enablers are unreadable: ${failure.why}") }
+}
+priv fn decided_by_dlc(limit: [content.parser.Item], dlc: std.BTreeSet<str>) -> Option<bool> { content.script.triggers.decided_by(limit, { item => content.script.triggers.dlc(item, dlc) }) }
+/// Notes a condition that asks more than which DLC there are.
+priv fn left_open(open: std.sync.Mutex<Vec<Vec<content.parser.Item>>>, limit: [content.parser.Item]) -> Result<bool, content.Refused> {
+    open.with { mut all => all.push(limit.to_vec()) }
+    .Err(refusal(NOT_YET.clone()))
 }
 priv fn Given.enablers_with(given: Given, products: content.names.key_name_products.KeyNameProducts, dlc: std.BTreeSet<str>) -> Result<content.military.technology.Enablers, content.Failure> needs { Reading } {
     let open: std.sync.Mutex<Vec<Vec<content.parser.Item>>> = std.sync.Mutex.new([])
     let first = try content.military.technology.read_enablers(given.layers, products.names, products.equipment, { limit =>
-        let known = content.script.triggers.decided_by(limit, { item => content.script.triggers.dlc(item, dlc) })
-        if known is .None { open.with { mut all => all.push(limit.to_vec()) } }
-        match known { .Some(holds) => .Ok(holds), .None => .Err(refusal(NOT_YET.clone())) }
+        if decided_by_dlc(limit, dlc) is .Some(holds) { .Ok(holds) } else { left_open(open, limit) }
     })
     if open.into_inner().is_empty() { return first }
     let defines: Result<content.defines_values.Defines, content.Failure> = given.with_defines({ own => .Ok(own.clone()) })
@@ -86,7 +90,7 @@ priv fn Given.enablers_with(given: Given, products: content.names.key_name_produ
     let facts = match (try script.triggers.Facts.read(given.layers, script.triggers.ReadBefore { defines: .Some(rules), names: .Some(products), states: .None }, given.grounds.rules)) { .Ok(own) => own, .Err(failure) => return .Err(failure.clone()) }
     let world = nothing_known()
     try content.military.technology.read_enablers(given.layers, products.names, products.equipment, { limit =>
-        let known = content.script.triggers.decided_by(limit, { item => content.script.triggers.dlc(item, dlc) })
+        let known = decided_by_dlc(limit, dlc)
         if known is .Some(holds) { .Ok(holds) } else {
             let asked = script.triggers.Given { world, facts, words: given.grounds.words, battle: .None, code: script.triggers.Code.new(.Caller), texts: .None, no_texts: .None }
             let e = script.triggers.Evaluator.new()
@@ -137,7 +141,7 @@ priv fn Given.geography(given: Given) -> content.graphics.equipment_graphics.con
     let defines: content.defines_values.Defines = given.with_defines({ own => .Ok(own.clone()) })?
     let read: Result<content.graphics.equipment_graphics.context.Content, content.Failure> = given.own.look(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products { .Ok(products) => try content.graphics.equipment_graphics.context.Content.load(given.layers, default_map, provinces, defines, products.names), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
-        _ => .Err(content.Failure.invalid(piece.refusal().why))
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
     } }
     (move read)?
 }
@@ -163,12 +167,12 @@ priv fn Search.of(manner: Manner) -> Search { Search { manner, probes: [], unkno
 
 /// What names are looked up in.
 @derive(Copy)
-struct Sources { own: view Content, units: view content.names.equipment.Database, graphics: view Piece }
+struct Sources { own: view Content, units: view content.names.equipment.Database, graphics: Option<view DesignPictures>, lacking: view str }
 /// The pools and technologies. When they are missing, it is noted that somebody needs them.
 fn Sources.held(sources: Sources) -> view DesignPictures from { sources } fails { Halt } {
-    if sources.graphics is .Pictures(held) { return held.view() }
+    if sources.graphics is .Some(own) { return own }
     if !sources.own.parts.holds(.Pictures) { sources.own.lack(.Pictures) }
-    fail .Because(sources.graphics.refusal().why)
+    fail .Because(sources.lacking.to_owned())
 }
 priv fn Sources.sprite(sources: Sources, name: str) -> Option<facts.kit.Picture> fails { Halt } {
     let is_there = sources.own.declares_sprite(name) catch { refused => fail .Because(refused.why.clone()) }
@@ -359,7 +363,13 @@ fn Content.with_sources<R>(own: Content, f: (Sources) -> Result<R, content.Refus
     own.ask(.Keys) { piece => match piece {
         .Keys(held) => match held.view().products {
             .Ok(products) => match (try products.equipment.complete()) {
-                .Ok(_) => own.parts.look(.Pictures) { graphics => f(Sources { own, units: products.equipment, graphics }) }
+                .Ok(_) => own.parts.look(.Pictures) { drawn => match drawn {
+                    .Pictures(graphics) => f(Sources { own, units: products.equipment, graphics: .Some(graphics.view()), lacking: "" })
+                    _ => {
+                        let refused = drawn.refusal()
+                        f(Sources { own, units: products.equipment, graphics: .None, lacking: refused.why })
+                    }
+                } }
                 .Err(failure) => .Err(refusal("The recording's equipment definitions are unreadable: ${failure.why}"))
             }
             .Err(why) => .Err(refusal("The recording's equipment definitions are unreadable: $why"))
@@ -444,10 +454,12 @@ priv fn picture_on_every_continent(sources: Sources, query: facts.kit.DesignPict
         let done = ending_of(try search.rule(sources, query))
         branches.push(Branch { assigned: assigned.clone(), probes: search.probes.clone(), ending: done })
     }
-    if branches.all({ branch => branch.probes == branches[0].probes && branch.ending == branches[0].ending }) { return walked(sources, branches[0].probes, branches[0].ending) }
+    if branches.all({ branch => branch.probes == branches[0].probes && same_ending(branch.ending, branches[0].ending) }) { return walked(sources, branches[0].probes, branches[0].ending) }
     let outcomes: Vec<Result<Option<facts.kit.Picture>, str>> = [walked(sources, branch.probes, branch.ending) for branch in branches]
-    agreed(outcomes, branches, [unknown.why.clone() for unknown in first.unknowns])
+    let reasons: Vec<str> = [unknown.why.clone() for unknown in first.unknowns]
+    agreed(outcomes, branches, reasons)
 }
+priv fn same_ending(one: Result<(), str>, other: Result<(), str>) -> bool { if one is .Err(why) { other is .Err(also) && why == also } else { other is .Ok(_) } }
 priv fn walked(sources: Sources, probes: [Probe], ending: Result<(), str>) -> Result<Option<facts.kit.Picture>, str> {
     for probe in probes {
         match (try sources.answer(probe)) {
