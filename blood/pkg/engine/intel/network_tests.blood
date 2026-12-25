@@ -337,10 +337,11 @@ test "what lies inside a network must be what it says" {
 /// the game's empty tables, and the third no object.
 struct Influence { world: engine.country.World, manager: u64, list: u64, objects: Vec<u64>, trade: u64, pressure: u64 }
 priv fn put_map(mut made: engine.country.Made, map: u64, data: u64, count: u32, stride: u64) {
-    made.put_64(map + 8, data)
-    made.put_32(map + 0x10, count)
-    made.put_32(map + 0x14, 1)
-    made.put_8(map + 0x18, 3)
+    let table = map + INFLUENCE_TABLE
+    made.put_64(table + engine.memory.HashTable.DATA.offset, data)
+    made.put_32(table + engine.memory.HashTable.SIZE.offset, count)
+    made.put_32(table + engine.memory.HashTable.CAPACITY_OR_MASK.offset, 1)
+    made.put_8(table + engine.memory.HashTable.MAX_DISTANCE.offset, 3)
     made.put_8(data + 5 * stride + 4, 255)
 }
 priv fn put_entry(mut made: engine.country.Made, at: u64, hash: u32, distance: u8, country: u32, values: [i64]) {
@@ -362,7 +363,7 @@ priv fn influencing() -> Influence {
     put_entry(mut world.made, trade + 0x18, 2, 2, 3, [0])
     put_map(mut world.made, objects[0] + engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE.offset, pressure, 1, 0x28)
     put_entry(mut world.made, pressure + 0x28, 1, 1, 2, [32_768, -16_384])
-    world.made.put_64(objects[1] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset + 8, 0xdead_0000)
+    world.made.put_64(objects[1] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset + INFLUENCE_TABLE, 0xdead_0000)
     Influence { world, manager, list, objects, trade, pressure }
 }
 struct Influences { rows: Vec<StrategicOperativesRow>, entries: Vec<StrategicOperativesEntry> }
@@ -422,18 +423,18 @@ test "influence on trade counts for every number of the country that has it, but
 
 test "each fault of a table of influence has its own reason" {
     let made = influencing()
-    let trade = made.objects[0] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset
-    let empty = made.objects[1] + engine.parts.StrategicOperative.TRADE_INFLUENCE.offset
+    let size = engine.parts.StrategicOperative.TRADE_INFLUENCE.offset + INFLUENCE_TABLE + engine.memory.HashTable.SIZE.offset
+    let (trade, empty) = (made.objects[0] + size, made.objects[1] + size)
     assert engine.country.why(try influences_in(made.world.made.with_64(made.objects[0], 0))) == "strategic operative vtable mismatch"
     for (address, value, reason) in [
         (made.objects[0] + engine.parts.StrategicOperative.OWNER.offset, 2u32, "strategic operative owner does not match its country slot"),
         (made.manager + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset + 12, 2, "strategic operative slot unreadable or outside the vector"),
-        (trade + 0x10, 1, "strategic operative map census differs from count"), (empty + 0x10, 1, "strategic operative static map has live entries"),
-        (empty + 0x10, std.u32.MAX, "strategic operative map count negative")
+        (trade, 1, "strategic operative map census differs from count"), (empty, 1, "strategic operative static map has live entries"),
+        (empty, std.u32.MAX, "strategic operative map count negative")
     ] { assert engine.country.why(try influences_in(made.world.made.with_32(address, value))) == reason }
     for (address, value, reason) in [
         (made.trade + 0x18 + 4, 1u8, "strategic operative map probe distance invalid"), (made.pressure + 5 * 0x28 + 4, 0, "strategic operative map end sentinel invalid or unreadable"),
-        (made.objects[0] + engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE.offset + 0x18, 4, "strategic operative map geometry invalid"), (made.trade + 3 * 0x18 + 4, 255, "strategic operative map sentinel inside census")
+        (made.objects[0] + engine.parts.StrategicOperative.DIPLOMATIC_PRESSURE.offset + INFLUENCE_TABLE + engine.memory.HashTable.MAX_DISTANCE.offset, 4, "strategic operative map geometry invalid"), (made.trade + 3 * 0x18 + 4, 255, "strategic operative map sentinel inside census")
     ] {
         let changed = made.world.made.clone()
         changed.put_8(address, value)
@@ -462,9 +463,9 @@ priv fn collaborating() -> Collaborating {
     }
     let outgoing = world.made.alloc(16)
     let incoming = world.made.alloc(16)
-    world.made.put_list(statuses[0] + 0x28, outgoing, 2)
-    world.made.put_list(statuses[1] + 0x48, incoming, 1)
-    world.made.put_list(statuses[2] + 0x48, incoming + 8, 1)
+    world.made.put_list(statuses[0] + CountryCollaborationStatus.OUTGOING.offset, outgoing, 2)
+    world.made.put_list(statuses[1] + CountryCollaborationStatus.INCOMING.offset, incoming, 1)
+    world.made.put_list(statuses[2] + CountryCollaborationStatus.INCOMING.offset, incoming + 8, 1)
     world.made.put_32(incoming, 1)
     world.made.put_32(incoming + 8, 4)
     let pairs: Vec<u64> = []
@@ -495,7 +496,7 @@ test "collaboration that only one side knows of, or twice, is refused" {
     for (address, value, reason) in [(made.incoming + 8, 2u32, one_sided.clone()), (made.pairs[1] + 8, 2, other_sided.clone()), (made.pairs[0] + 8, 4, "collaboration relation targets its source country")] {
         assert engine.country.why(try collaborations_in(made.world.made.with_32(address, value))) == reason
     }
-    made.world.made.put_list(made.statuses[1] + 0x48, made.incoming, 2)
+    made.world.made.put_list(made.statuses[1] + CountryCollaborationStatus.INCOMING.offset, made.incoming, 2)
     assert engine.country.why(try collaborations_in(made.world.made.with_32(made.incoming + 4, 4))) == one_sided
     assert engine.country.why(try collaborations_in(made.world.made.with_32(made.incoming + 4, 3))) == other_sided
 }
@@ -520,7 +521,7 @@ test "no collaboration with the country that wins is 0, and what cannot be trust
     let buckets = world.made.alloc(2 * engine.memory.HashBucket.STRIDE)
     let pair = world.made.alloc(0x18)
     let map = status + CountryCollaborationStatus.BY_TARGET.offset
-    world.made.put_32(owner + 0x1338, 27)
+    world.made.put_32(owner + HELD_CORE.offset, 27)
     let inputs = surrender_in(world.made, true)?
     assert (inputs.held_core, inputs.collaboration) == (.Some(27), .Some(0))
     assert inputs.modifiers == [.None; 3]

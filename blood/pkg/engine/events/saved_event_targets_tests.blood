@@ -15,10 +15,9 @@ priv fn targets_world() -> engine.country.Made {
     made.put_elsewhere(TARGET_NAMES_RVA.at + 8, 3u64 << 32 | 3)
     made.put_text(TARGET_NAMES, std.bytes.of_str("first"))
     made.put_text(TARGET_NAMES + 32, std.bytes.of_str("x"))
-    made.put_64(TARGET_NAMES + 64, 0x4000)
-    made.put_64(TARGET_NAMES + 80, 23)
-    made.put_64(TARGET_NAMES + 88, 23)
-    made.put(0x4000, std.bytes.of_str("a_long_heap_target_name"))
+    let long = std.bytes.of_str("a_long_heap_target_name")
+    made.put(TARGET_NAMES + 64, engine.memory.made_text(TARGET_NAMES + 64, 0x4000, long))
+    made.put(0x4000, long)
     for i in 0u64..2 {
         made.put_table(TARGETS + i * 0x70, SAVED_TARGET_TABLE_RVA)
         made.put_8(TARGETS + i * 0x70 + 0x68, i.to_u8() + 1)

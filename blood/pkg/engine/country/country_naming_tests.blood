@@ -163,9 +163,7 @@ test "an original tag that cannot be read leaves the other names whole" {
     let tag = 0xc000 + 2 * TAG
     made.put_i32(NOBODY + Country.ORIGINAL_TAG.offset, 2)
     made.put(long, Vec.filled(2048, 0xffu8))
-    made.put_64(tag, long)
-    made.put_64(tag + 16, 2048)
-    made.put_64(tag + 24, 2048)
+    made.put(tag, engine.memory.made_text(tag, long, Vec.filled(2048, 0xffu8)))
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NAMES_HERE), engine.memory.Known.Nothing } {
         let names: Vec<u8> = []
         let walk = Country.read_reserved_naming(0x1000, mut names)

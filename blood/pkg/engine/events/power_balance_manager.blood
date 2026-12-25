@@ -58,7 +58,7 @@ priv const PowerBalanceRecord.MEMBER_COUNT: engine.memory.Field<PowerBalanceReco
 priv const PowerBalanceRecord.RANGES: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x68 }
 priv const PowerBalanceRecord.RANGE_COUNT: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x74 }
 priv const PowerBalanceRecord.ACTIVE_RANGE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0xb0 }
-priv const PowerBalanceRecord.OVERRIDES: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x178 }
+const PowerBalanceRecord.OVERRIDES: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x178 }
 priv const PowerBalanceRecord.OVERRIDE_CAPACITY: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x180 }
 priv const PowerBalanceRecord.OVERRIDE_COUNT: engine.memory.Field<PowerBalanceRecord, i32> = engine.memory.Field { offset: 0x184 }
 /// Where the definition of a balance or of a side keeps its name.

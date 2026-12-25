@@ -150,13 +150,9 @@ test "a renamed party has its new names, of any length" {
     politics.party(bytes("y"))
     let long = bytes("AAA_mod_party_long_key")
     let party = politics.parties[0]
-    let heap = politics.world.made.alloc(32)
     politics.world.made.put_8(party + engine.equipment.PoliticalParty.NAME_DEFAULT.offset, 0)
     politics.world.made.put_text(party + engine.equipment.PoliticalParty.NAME.offset, bytes("AAA_mod_party"))
-    politics.world.made.put(heap, long)
-    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset, heap)
-    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset + 16, long.len())
-    politics.world.made.put_64(party + engine.equipment.PoliticalParty.LONG_NAME.offset + 24, 31)
+    put_name(mut politics.world.made, party + engine.equipment.PoliticalParty.LONG_NAME.offset, long)
     let found = parties_in(politics.world.made, politics.country)?
     assert found.text.len() == 2 + 13 + long.len()
     let renamed = found.rows[0]
@@ -200,16 +196,12 @@ test "an idea is found through its second base, with a token of any length" {
     let token = bytes("arbitrary_mod_idea_with_no_fixed_buffer_limit")
     let first = politics.world.made.alloc(0x80)
     let second = politics.world.made.alloc(0x80)
-    let heap = politics.world.made.alloc(64)
     for idea in [first, second] {
         politics.world.made.put_table(idea, engine.parts.Idea.VTABLE_RVA)
         politics.world.made.put_table(idea + engine.parts.Idea.SECONDARY_BASE.offset, engine.parts.Idea.SECONDARY_VTABLE_RVA)
     }
     politics.world.made.put_text(first + engine.parts.Idea.TOKEN.offset, bytes("idea_one"))
-    politics.world.made.put(heap, token)
-    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset, heap)
-    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset + 16, token.len())
-    politics.world.made.put_64(second + engine.parts.Idea.TOKEN.offset + 24, 63)
+    put_name(mut politics.world.made, second + engine.parts.Idea.TOKEN.offset, token)
     politics.world.made.put_64(politics.list, first + engine.parts.Idea.SECONDARY_BASE.offset)
     politics.world.made.put_64(politics.list + 8, second)
     politics.world.made.put_list(politics.status + engine.parts.PoliticalStatus.IDEAS.offset, politics.list, 2)

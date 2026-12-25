@@ -58,14 +58,14 @@ priv const UpgradeDatabase.BRANCHES: engine.memory.Field<UpgradeDatabase, engine
 
 /// A branch and an upgrade in it begin alike.
 @derive(Copy)
-priv struct UpgradeDefinition {}
+struct UpgradeDefinition {}
 priv const UpgradeDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285cbe0 }
 priv const UpgradeDefinition.BRANCH_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285cc30 }
 priv const UpgradeDefinition.TOKEN: engine.memory.Field<UpgradeDefinition, u32> = engine.memory.Field { offset: 0x08 }
-priv const UpgradeDefinition.VALID: engine.memory.Field<UpgradeDefinition, u8> = engine.memory.Field { offset: 0x10 }
+const UpgradeDefinition.VALID: engine.memory.Field<UpgradeDefinition, u8> = engine.memory.Field { offset: 0x10 }
 /// The upgrades of a branch, and the branch of an upgrade.
-priv const UpgradeDefinition.BRANCH_UPGRADES: engine.memory.Field<UpgradeDefinition, engine.memory.List> = engine.memory.Field { offset: 0x40 }
-priv const UpgradeDefinition.BRANCH: engine.memory.Field<UpgradeDefinition, u64> = engine.memory.Field { offset: 0x260 }
+const UpgradeDefinition.BRANCH_UPGRADES: engine.memory.Field<UpgradeDefinition, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+const UpgradeDefinition.BRANCH: engine.memory.Field<UpgradeDefinition, u64> = engine.memory.Field { offset: 0x260 }
 
 /// The upgrade that an agency works on. `level` is the one it will have then.
 @derive(Copy, Eq)
