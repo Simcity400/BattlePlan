@@ -57,11 +57,15 @@ pub struct Records {
 pub fn Records.none() -> Records { Records { runs: [], sessions: [], branches: [], gaps: [], stops: [] } }
 
 /// Reads the chain of records, oldest first.
-pub fn Container.records(container: Container, mut unpacker: Unpacker) -> Records needs { Reading } fails { Refused } {
+pub fn Container.records(container: Container, mut unpacker: Unpacker) -> Records needs { Reading } fails { Refused } { container.records_and_links(mut unpacker)?.0 }
+
+/// The same with the raw sections that they were read from.
+fn Container.records_and_links(container: Container, mut unpacker: Unpacker) -> (Records, Vec<Vec<u8>>) needs { Reading } fails { Refused } {
+    let links = container.record_links(mut unpacker)?
     let records = Records.none()
-    for link in container.record_links(mut unpacker)? { records.read_link(link)? }
+    for link in links { records.read_link(link)? }
     records.check_branches()?
-    records
+    (records, links)
 }
 
 /// The raw sections of the chain of records, oldest first.

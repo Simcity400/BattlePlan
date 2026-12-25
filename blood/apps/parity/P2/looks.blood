@@ -119,7 +119,7 @@ pub fn digest_looks(path: str, way: str, only: Option<u32>, mut out: std.bytes.B
         let looks = if way == "held" {
             let .Some(own) = record.looks.held_for(on, run, RULES, mut unpacker) else { fail Failed { message: "run $number has no looks" } }
             own
-        } else { record.looks.work_out(on, run, if way == "odd" { ODD_RULES } else { RULES }) }
+        } else { record.looks.work_out(on, run, if way == "odd" { ODD_RULES } else { RULES }, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } } }
         let told: Vec<Hours> = []
         for look in record.looks.LOOKS {
             for hours in looks.unread(look) { out.push_str("run $number hours ${hours.first} to ${hours.last} refused: ${hours.why}\n") }
@@ -142,7 +142,7 @@ pub fn digest_looks(path: str, way: str, only: Option<u32>, mut out: std.bytes.B
 pub fn treat_copy(path: str, die: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
     let before = std.sys.Fs.stat(path) catch { why => fail Failed { message: "$path: ${why.kind.message()}" } }
     let begun = std.perf.now_ns()
-    let added = record.write.add_looks_to_copy(path, record.looks.Rules { organisation_die: die.to_i32(), ..RULES }) catch {
+    let added = record.write.add_looks_to_copy(path, record.looks.Rules { organisation_die: die.to_i32(), ..RULES }, record.write.Stop.new()) catch {
         record.write.NotWritten.Misused { why } => fail Failed { message: why }
         record.file.NotOpened.File(why) => fail Failed { message: why.text() }
         record.file.NotOpened.Contents(why) => fail Failed { message: why.text() }
@@ -164,7 +164,7 @@ pub fn cost_of_looks(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.f
     let before = sys.process.memory()
     let (begun, worked) = (std.perf.now_ns(), sys.process.process_ns())
     let all: Vec<record.looks.Looks> = []
-    for run in 0..on.runs.len() { all.push(record.looks.of_run(on, run, RULES, mut unpacker)) }
+    for run in 0..on.runs.len() { all.push(record.looks.of_run(on, run, RULES, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }) }
     let (ended, work) = (std.perf.now_ns(), sys.process.process_ns() - worked)
     let after = sys.process.memory()
     let (changes, bytes, held): (u64, u64, u64) = (0, 0, 0)

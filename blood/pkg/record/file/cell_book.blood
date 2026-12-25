@@ -128,9 +128,11 @@ priv fn CellBook.far(mut book: CellBook, state: State, number: i64) -> u32 {
 priv fn CellBook.widen(mut book: CellBook) {
     book.size *= 2
     if book.slots.len() < book.size { book.slots = Vec.filled(book.size, FREE) } else { for at in 0..book.size { book.slots[at] = FREE } }
+    // In a column of texts every value is one, and those have a table of their own.
+    let is_text = !book.spans.is_empty()
     for cell in 1..book.states.len() {
         let (state, number) = (book.states[cell], book.numbers[cell])
-        if state == .Value && number.to_u64() < NEAR_NUMBERS { continue }
+        if state == .Value && (is_text || number.to_u64() < NEAR_NUMBERS) { continue }
         let at = slot_of(state, number, book.size)
         while book.slots[at].cell != 0 { at = (at + 1) & (book.size - 1) }
         book.slots[at] = Slot { number, cell: cell.to_u32(), state }

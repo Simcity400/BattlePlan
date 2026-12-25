@@ -135,6 +135,29 @@ test "looks come back out of their section as they were" {
     assert decode(raw, directory, SOME_RULES)? is .None
 }
 
+test "looks whose cells are not numbered as they come are refused" {
+    let random = std.rand.seeded(9)
+    let looks = made_looks(5, mut random)?
+    let directory = directory_for(looks)
+    // Lists of two rows: one that no row names, then one that comes in the first hour behind one that comes later.
+    for way in 0..3u64 {
+        let trace = record.file.Trace.over(0, 129)
+        let start = record.file.Plane.with_capacity(.Bytes, 2)
+        start.clear(0, .Absent, 0)
+        start.clear(1, .Absent, 0)
+        if way == 0 { let _nobody = trace.cells.text(b"nobody")? }
+        if way == 1 {
+            let _later = trace.cells.text(b"cd")?
+        }
+        trace.opened(start, 0)
+        trace.bytes(1, 4, b"ab")
+        if way > 0 { trace.bytes(1, 9, b"cd") }
+        looks.traces[3] = move trace
+        let raw = body(looks, SOME_RULES)
+        assert ((try decode(raw, directory, SOME_RULES)) is .Ok(.Some(_))) == (way == 2)
+    }
+}
+
 test "damaged looks are refused or stay within their run" {
     let random = std.rand.seeded(10)
     let looks = made_looks(12, mut random)?

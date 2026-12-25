@@ -59,7 +59,7 @@ pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.
     on.hold_epochs()
     let random = std.rand.seeded(seed)
     let (nothing, kept) = (record.hour.Kept.nothing(), record.hour.Kept.nothing())
-    let (cells, tables, quiet, differ, held): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let (cells, tables, quiet, differ, held, stepped): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
     let last: Vec<record.hour.Wish> = []
     for _ in 0..rounds {
         let run: view record.file.RunDirectory = on.runs[random.below(on.runs.len())].directory
@@ -105,6 +105,21 @@ pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.
                 }
             }
         }
+        // Planes that were stepped through some hours and are then brought on from there.
+        let from = drawn_hour(run, mut random)
+        let through = std.num.min(from.saturating_add(random.below(60).to_i32()), run.through)
+        let to = from + random.below((through - from).to_u64() + 1).to_i32()
+        let further = record.file.RunHour { run: run.run, hour: std.num.min(to.saturating_add(1 + random.below(90).to_i32()), run.through) }
+        let over = record.hour.steps(on, nothing, wishes, run.run, from, through)
+        let (planes, moved) = (record.hour.read(on, nothing, wishes, [record.file.RunHour { run: run.run, hour: from }]), record.hour.Moved.nothing())
+        for i in 0..wishes.len() { if planes[i].step(over[i], to, mut moved) { stepped += 1 } }
+        if random.below(2) == 0 { record.hour.read_again(on, kept, wishes, further, mut planes) } else { record.hour.read_again(on, nothing, wishes, further, mut planes) }
+        let there = record.hour.read(on, nothing, wishes, [further])
+        for i in 0..wishes.len() {
+            if (try like(planes[i], there[i])) is .Ok(_) { continue }
+            differ += 1
+            if differ < 10 { out.push_str("run ${run.run} hour ${further.hour} ${looks_name(wishes[i].table)}: other cells behind steps from $from to $to of $through\n") }
+        }
         // Several hours in one question.
         let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: run.run, hour: drawn_hour(run, mut random) } for _ in 0..3]
         let together = record.hour.read(on, nothing, wishes, hours)
@@ -116,8 +131,67 @@ pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.
         }
         last = wishes
     }
-    out.push_str("$tables tables at an hour with $cells cells, $quiet ends of the hours that they hold for: $differ differ; at most $held bytes kept\n")
+    out.push_str("$tables tables at an hour with $cells cells, $quiet ends of the hours that they hold for, $stepped stepped: $differ differ; at most $held bytes kept\n")
     if differ > 0 || cells == 0 { 1 } else { 0 }
 }
 
 priv fn looks_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }
+
+/// `cuts FILE SEED COUNT`: columns with more different cells in an epoch than two bytes can name. Such an epoch is held in several pieces: both sides
+/// of every cut, and an hour of each piece, against a plain read.
+pub fn compare_cuts(path: str, seed: u64, count: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let found: Vec<(u32, record.file.Column, u64)> = []
+    for run in on.runs {
+        for table in run.directory.tables {
+            if table.shape == .Log { continue }
+            for column in table.columns {
+                let places = on.container.every_epoch(column, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                if places.any({ place => place.entry.changes.to_u64() + place.entry.keys.to_u64() > 65_536 }) { found.push((run.directory.run, record.file.Column { table: table.table, field: column.field }, table.rows())) }
+            }
+        }
+    }
+    let random = std.rand.seeded(seed)
+    let nothing = record.hour.Kept.nothing()
+    let (tried, cut, hours, cells, differ): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    while tried < count && !found.is_empty() {
+        tried += 1
+        let at = random.below(found.len())
+        let (number, column, rows) = found[at]
+        found[at] = found[found.len() - 1]
+        found.truncate(found.len() - 1)
+        let .Some(run) = on.run(number) else { continue }
+        let .Some(table) = run.directory.table(column.table) else { continue }
+        let .Some(recorded) = table.column(column.field) else { continue }
+        let places = on.container.every_epoch(recorded, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        let asked: Vec<i32> = []
+        for eras in move record.held.eras_of(on, [record.held.Wanted { place: place.clone(), rows, share: 4 } for place in places]) {
+            let .Ok(pieces) = move eras else { continue }
+            if pieces.len() < 2 { continue }
+            cut += 1
+            for piece in pieces { for hour in [piece.first, piece.last, piece.first + random.below((piece.last - piece.first).to_u64() + 1).to_i32()] { asked.push(hour) } }
+        }
+        if asked.is_empty() { continue }
+        let kept = record.hour.Kept.of(on, [column], [number])
+        let wish = [record.hour.Wish { table: column.table, fields: if column.field is .Value(_) { [column.field] } else { [] }, rows: .All }]
+        for hour in asked {
+            let at = [record.file.RunHour { run: number, hour }]
+            let (ours, file) = (record.hour.read(on, kept, wish, at), record.hour.read(on, nothing, wish, at))
+            hours += 1
+            let compared = try like(ours[0], file[0])
+            match compared {
+                .Ok(more) => cells += more
+                .Err(Failed { message }) => {
+                    differ += 1
+                    if differ < 10 { out.push_str("run $number hour $hour ${looks_name(column.table)}: $message\n") }
+                }
+            }
+        }
+    }
+    out.push_str("$tried columns with large epochs, $cut epochs cut in pieces, $hours hours of them with $cells cells: $differ differ\n")
+    if differ > 0 { 1 } else { 0 }
+}

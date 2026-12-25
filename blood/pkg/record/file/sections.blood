@@ -111,22 +111,39 @@ priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Se
     sections
 }
 
-/// Makes the shelf hold just the sections of `wanted`. Those it has already are not read again.
-pub fn Container.fill(container: Container, mut shelf: Shelf, move wanted: Vec<Extent>) needs { Reading, std.tasks.Tasks } {
+/// These sections, held. One that can't be read now is not among them, so that whoever needs it asks the file again.
+pub fn Container.shelf(container: Container, move wanted: Vec<Extent>) -> Shelf needs { Reading, std.tasks.Tasks } {
     let extents = distinct(move wanted)
-    let missing: Vec<Extent> = [extent for extent in extents if !shelf.has_raw(extent)]
-    let read = container.read_spread(missing)
-    let held: Vec<Section> = Vec.with_capacity(extents.len())
+    let shelf = Shelf { extents: Vec.with_capacity(extents.len()), held: Vec.with_capacity(extents.len()) }
     let next: u64 = 0
-    for extent in extents {
-        if next < missing.len() && missing[next] == extent {
-            held.push(std.mem.replace(mut read[next], .Raw([])))
-            next += 1
-        } else if shelf.find(extent) is .Some(at) {
-            held.push(std.mem.replace(mut shelf.held[at], .Raw([])))
-        }
+    for section in move container.read_spread(extents) {
+        if section is .Raw(_) { shelf.push(extents[next], move section) }
+        next += 1
     }
-    shelf = Shelf { extents, held }
+    shelf
+}
+
+priv fn Shelf.push(mut shelf: Shelf, extent: Extent, move section: Section) {
+    shelf.extents.push(extent)
+    shelf.held.push(section)
+}
+
+/// Takes in the sections of another one. Nothing is read or copied.
+pub fn Shelf.join(mut shelf: Shelf, move other: Shelf) {
+    let wanted = shelf.extents.clone()
+    wanted.append_copy(other.extents)
+    let joined = Shelf.empty()
+    for extent in distinct(move wanted) {
+        if shelf.find(extent) is .Some(at) { joined.push(extent, std.mem.replace(mut shelf.held[at], .Raw([]))) } else if other.find(extent) is .Some(at) { joined.push(extent, std.mem.replace(mut other.held[at], .Raw([]))) }
+    }
+    shelf = joined
+}
+
+/// Lets go of every section but these.
+pub fn Shelf.keep(mut shelf: Shelf, move wanted: Vec<Extent>) {
+    let kept = Shelf.empty()
+    for extent in distinct(move wanted) { if shelf.find(extent) is .Some(at) { kept.push(extent, std.mem.replace(mut shelf.held[at], .Raw([]))) } }
+    shelf = kept
 }
 
 pub fn Sections.count(sections: Sections) -> u64 { sections.read.held.len() }
@@ -163,8 +180,6 @@ priv fn Shelf.find(shelf: Shelf, extent: Extent) -> Option<u64> {
     }
     .None
 }
-
-priv fn Shelf.has_raw(shelf: Shelf, extent: Extent) -> bool { shelf.find(extent) is .Some(at) && shelf.held[at] is .Raw(_) }
 
 priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
     match shelf.held[at] {

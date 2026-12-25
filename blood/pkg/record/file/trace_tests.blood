@@ -120,3 +120,15 @@ test "numbers packed at any width come out whole" {
     let bytes: Vec<u8> = [(i * 167 + 41 & 0xff).to_u8() for i in 0u64..97]
     for width in 1u64..65 { for at in 0..97 * 8 / width { assert packed_at(bytes, width, at) == bits_at(bytes, width, at) } }
 }
+
+test "a book of many texts has room for many reasons" {
+    let book = CellBook.new()
+    for i in 0u32..20_000 {
+        let own: Vec<u8> = []
+        own.push_u32_le(i)
+        let _ = book.text(own)?
+    }
+    let first = book.empty(.Missing, 0)
+    for reason in 1i64..200 { assert book.empty(.Missing, reason) == first + reason.to_u32() }
+    assert book.len() == 20_201 && book.empty(.Missing, 77) == first + 77
+}
