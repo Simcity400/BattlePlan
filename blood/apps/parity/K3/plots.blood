@@ -77,8 +77,21 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
     }
     collector.observe.events.feed.close()
     for i in 0..scene.lines.len() { if scene.counts[i] != 0 { std.sys.Stdio.eprintln("${scene.counts[i]} ${scene.lines[i].name}") } }
+    let alone = clock_alone()
+    std.sys.Stdio.eprintln("cost clock $CLOCKED $alone 0 0")
     push_spent(scene.spent)
     write_file(out, scene.text)?
+}
+
+/// What the clock itself adds to each hook: both halves of one are timed, here around nothing.
+priv const CLOCKED: u64 = 100_000
+priv fn clock_alone() -> i64 needs { std.sys.Clock } {
+    let sum: i64 = 0
+    for _ in 0..CLOCKED * 2 {
+        let began = std.sys.Clock.now()
+        sum += std.sys.Clock.now() - began
+    }
+    sum
 }
 
 priv fn Scene.go(mut scene: Scene) -> u64 needs { Staged } {
