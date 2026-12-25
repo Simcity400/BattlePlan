@@ -37,7 +37,8 @@ long8, hour 60805091, at 2816,1400 from 1500, 600, 300 and 130, at 2745,1270,90 
 2816,1400,600, and with `night` (--day-night on) from 600 and 130; long8, hour 60792793 (battles, arrows, plans) at 2816,1400 from 500 and 180; long8, January and
 July 1941 (60803500, 60807800) at 3150,1500,300; uk8, hour 60815000, at 2900,1500,500 (raids, missions, words along plans); open8, hour 60787400, at
 3000,1250,400; fixture8, hour 60760000, at 2816,1400,600, alone and with a mod that is only looked at (M2_VISUAL). blood/apps/parity/M2/over.blood lays the icons
-in the order of the live map; it goes once map.input.Overlay is in the same tree."""
+in the order of the live map; it goes once map.input.Overlay is in the same tree. The two places near the ground read a second share of models, at which the
+program ended once: keep them in every run."""
 
 [[allowed]]
 part = "winter"

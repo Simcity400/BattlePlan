@@ -18,11 +18,12 @@ priv fn folded(list: [u8]) -> u64 {
     sum
 }
 
-/// What the Rust side writes for a cell, or nothing for a row that is not there.
+/// What the Rust side writes for a cell, or nothing for a row that is not there. It has no more than four bits of a number: what a colour lacks stands above them
+/// and is held against the rows by `parity_m3 gaps`.
 priv fn value_of(trace: record.file.Trace, cell: u64) -> Option<u64> {
     match trace.cells.states[cell] {
         .Absent => .None
-        .Value => .Some(if trace.kind == .Bytes { folded(trace.cells.bytes(cell)) } else { trace.cells.numbers[cell].to_u64() })
+        .Value => .Some(if trace.kind == .Bytes { folded(trace.cells.bytes(cell)) } else { trace.cells.numbers[cell].to_u64() & 15 })
         .Missing | .Unrecorded => .Some(5)
     }
 }

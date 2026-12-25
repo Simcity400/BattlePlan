@@ -1,13 +1,13 @@
 /// The looks that a history holds, against those that are worked out over the whole run, which `parity_p2 looks` compares with the Rust app.
 namespace parity_m3
 
-priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
 
 /// `raw` counts the railways that were held against their recorded column as well.
 priv struct LooksMet { cells: u64, wrong: u64, refused: u64, raw: u64, railways: u64 }
 
 /// The rows of a look at one hour after another.
-priv struct Unrolled { cells: Vec<u32>, changes: Vec<(u64, u32, u32)>, next: u64 }
+struct Unrolled { cells: Vec<u32>, changes: Vec<(u64, u32, u32)>, next: u64 }
 
 /// `looks FILE SEED COUNT`: COUNT random hours of every run and the ends of all chapters, of a history that has the looks from the start, of one that got
 /// them beside and was brought up to date before it took them, and of one that has none and works eight hours of each run out one by one.
@@ -120,7 +120,7 @@ priv fn raw_at(on: record.file.Recording, run: u32, hour: i32) -> RawHours needs
 }
 
 /// `count` rows in the first hour of the trace.
-priv fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
+fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
     let made = Unrolled { cells: trace.start.clone(), changes: [], next: 0 }
     while made.cells.len() < count { made.cells.push(0) }
     let at: u64 = 0
@@ -132,7 +132,7 @@ priv fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
     made
 }
 
-priv fn Unrolled.go_to(mut now: Unrolled, hour: u64) {
+fn Unrolled.go_to(mut now: Unrolled, hour: u64) {
     while now.next < now.changes.len() && now.changes[now.next].0 <= hour {
         let (_, row, cell) = now.changes[now.next]
         now.cells[row.to_u64()] = cell
