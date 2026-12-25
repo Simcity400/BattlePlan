@@ -93,6 +93,12 @@ priv fn bound_of(mut answer: facts.kit.Answer, has_gaps: bool, unclear: u64) -> 
 
 /// Why nothing can be told, if so.
 priv fn Played.apm_refusal(played: Played) -> Option<str> { if played.refused is .Some(why) { .Some(why.clone()) } else if !played.is_recorded { .Some(NOT_RECORDED) } else { .None } }
+/// The refusal of an hour that cannot be told, for that hour alone.
+fn untold(at: record.file.RunHour, decimals: [u8], why: str) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.refused(at, decimals, value.missing.Missing.whole(why))
+    answer.held = record.hour.Held.at(at.hour)
+    answer
+}
 /// Whether all hours of a stretch were seen.
 priv fn Played.saw(played: Played, first: i32, last: i32) -> bool {
     let at = played.seen.view_of().partition_point({ own => own.1 < first })
@@ -112,13 +118,13 @@ priv fn Played.population(played: Played, first: i32, last: i32) -> value.missin
 /// A row for each country with a player whose time was measured; its key is the slot. `first`: the first hour of the run. In a frame: two
 /// searches for each country that was ever played.
 pub fn apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) -> facts.kit.Answer {
+    if played.reached(at.hour) is .Some(through) { return untold(at, APM_DECIMALS, facts.shared.hours_after(through)) }
     if played.apm_refusal() is .Some(why) { return facts.kit.Answer.refused(at, APM_DECIMALS, value.missing.Missing.whole(why)) }
     let answer = facts.kit.Answer.new(at, APM_DECIMALS)
     let has_gaps = !played.saw(first, at.hour)
     for lane in played.countries {
-        let (from, to) = (lane.by(first.saturating_sub(1)), lane.by(at.hour))
-        let (before, now) = (stay_before(lane.stays, from), stay_before(lane.stays, to))
-        if to == from || now.measured == before.measured { continue }
+        let (before, now) = (played.at(lane, first.saturating_sub(1)), played.at(lane, at.hour))
+        if now.measured == before.measured { continue }
         answer.keys.push(facts.kit.RowKey { high: lane.slot.to_u64(), low: 0 })
         push_tally(mut answer, played, before, now, first, has_gaps, paused)
         answer.push(SLOT, .Known(lane.slot.to_i64()))
@@ -131,6 +137,7 @@ pub fn apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) 
 /// A row for each player and country that it played; the key is the slot and the player's number, which counts the players of the run by
 /// when they came. The id is its name, a word.
 pub fn player_apm(played: Played, at: record.file.RunHour, first: i32, paused: Paused) -> facts.kit.Answer {
+    if played.reached(at.hour) is .Some(through) { return untold(at, PLAYER_DECIMALS, facts.shared.hours_after(through)) }
     if played.apm_refusal() is .Some(why) { return facts.kit.Answer.refused(at, PLAYER_DECIMALS, value.missing.Missing.whole(why)) }
     let answer = facts.kit.Answer.new(at, PLAYER_DECIMALS)
     let has_gaps = !played.saw(first, at.hour)
@@ -139,13 +146,13 @@ pub fn player_apm(played: Played, at: record.file.RunHour, first: i32, paused: P
     let rows: Vec<(u32, u32, u64)> = []
     for place in 0..played.players.len() {
         let lane: view Lane = played.players[place]
-        if numbers.find_index({ own => own == lane.player }) is .Some(part) && lane.by(at.hour) > lane.by(first.saturating_sub(1)) { rows.push((lane.slot, part.to_u32(), place)) }
+        if numbers.find_index({ own => own == lane.player }) is .Some(part) && played.at(lane, at.hour).there > played.at(lane, first.saturating_sub(1)).there { rows.push((lane.slot, part.to_u32(), place)) }
     }
     rows.sort()
     let words: Vec<Option<facts.kit.NameId>> = [.None for _ in labels]
     for (slot, part, place) in rows {
         let lane: view Lane = played.players[place]
-        let (before, now) = (stay_before(lane.stays, lane.by(first.saturating_sub(1))), stay_before(lane.stays, lane.by(at.hour)))
+        let (before, now) = (played.at(lane, first.saturating_sub(1)), played.at(lane, at.hour))
         if now.measured == before.measured { continue }
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: part.to_u64() })
         push_tally(mut answer, played, before, now, first, has_gaps, paused)
@@ -162,8 +169,7 @@ pub fn player_apm(played: Played, at: record.file.RunHour, first: i32, paused: P
 priv fn Played.numbers(played: Played, first: i32, last: i32) -> Vec<u32> {
     let came: Vec<(i32, u32, u32)> = []
     for lane in played.players {
-        let at = lane.by(first.saturating_sub(1))
-        if at < lane.stays.len() && lane.stays[at].hour <= last { came.push((lane.stays[at].hour, lane.stays[at].order, lane.player)) }
+        if played.comes(lane, first) is .Some(own) && own.0 <= last { came.push((own.0, own.1, lane.player)) }
     }
     came.sort()
     let numbers: Vec<u32> = []
@@ -214,87 +220,121 @@ pub fn apm_names(rows: [u32]) -> facts.kit.Names {
     names
 }
 
-/// The window behind the last points of a line: from which stay on it reaches back.
-priv struct Drawn { lane: u64, next: u64, from: u64 }
+/// A line on its way through the hours. `next`: the place of the lane's first entry behind them. `before`, `now`: how it stood by the end of the
+/// hour before this one, and of this one. `was_whole`: everything is known of the hour before. `from`: the first hour of the window behind the
+/// point, `base`: how the lane stood before it, `tail`: as `next`, for the window's first hour.
+priv struct Drawn { lane: u64, next: u64, before: Stay, now: Stay, was_there: bool, was_whole: bool, from: i32, base: Stay, tail: u64 }
+/// How a lane stands by the end of an hour, for whoever goes from hour to hour. `next`: as in `Drawn`.
+priv fn Played.step(played: Played, lane: Lane, mut next: u64, hour: i32) -> Stay {
+    while next < lane.stays.len() && lane.stays[next].hour <= hour { next += 1 }
+    if next == 0 { NO_STAY } else { after(lane.stays[next - 1], hour, played.sessions) }
+}
 /// Draws the lines of `players.apm` through hours of a run that began in hour `since`: one for each country, by its slot, in thousandths of
-/// an order a minute. A look at each hour and country, however long the run is before them.
+/// an order a minute. A look at each hour and country, however long the run is before them. The lines end with the last hour that the orders
+/// have reached; nothing is said of the hours behind it, for theirs are still to come.
 pub fn put_apm_lines(played: Played, since: i32, first: i32, last: i32, paused: Paused, axis: Axis, mut out: facts.kit.Points) {
+    let until = last
+    for (from, to) in played.awaited { if from <= last && to >= first { until = std.num.min(until, from - 1) } }
+    if until >= first { played.draw_apm(since, first, until, paused, axis, mut out) }
+    if until < last {
+        out.hour = std.num.max(until + 1, first)
+        out.light(.Lit)
+        out.start_over()
+        out.end_hour()
+    }
+}
+priv fn Played.draw_apm(played: Played, since: i32, first: i32, last: i32, paused: Paused, axis: Axis, mut out: facts.kit.Points) {
     out.hour = first
     if played.apm_refusal() is .Some(why) { out.blind(why); return }
     let words = paused.wording()
-    let lanes: Vec<Drawn> = [Drawn { lane, next: played.countries[lane].by(first - 1), from: 0 } for lane in 0..played.countries.len()]
-    if axis == .Real { for at in 0..lanes.len() { lanes[at].from = played.window_before(played.countries[lanes[at].lane], lanes[at].next, since, paused) } }
-    let was_there: Vec<bool> = [false for _ in lanes]
+    let lanes: Vec<Drawn> = [played.drawn_from(lane, since, first, paused, axis) for lane in 0..played.countries.len()]
     let is_first = true
     for hour in first..=last {
         out.hour = hour
+        for drawn in mut lanes {
+            drawn.before = drawn.now
+            drawn.now = played.step(played.countries[drawn.lane], mut drawn.next, hour)
+        }
         if !played.saw(hour, hour) {
             out.blind(APM_GAP)
-            for at in 0..lanes.len() { while lanes[at].next < played.countries[lanes[at].lane].stays.len() && played.countries[lanes[at].lane].stays[lanes[at].next].hour <= hour { lanes[at].next += 1 } }
+            for drawn in mut lanes { drawn.was_whole = false }
             continue
         }
         // Everything has to be put in anew when it can be told again, or when a country is there no longer.
         let is_anew = out.lit() || is_first
         is_first = false
-        for at in 0..lanes.len() { if was_there[at] != played.is_there(lanes[at], hour) { is_anew = true } }
+        if lanes.any({ drawn => drawn.was_there != (drawn.now.hour == hour) }) { is_anew = true }
         if is_anew { out.start_over() }
-        for at in 0..lanes.len() {
-            was_there[at] = played.is_there(lanes[at], hour)
-            if !was_there[at] { continue }
-            let lane: view Lane = played.countries[lanes[at].lane]
-            let place = lanes[at].next
-            if axis == .Real { lanes[at].from = played.window_at(lane, place, lanes[at].from, since, paused) }
-            let reading = played.reading(lane, place, lanes[at].from, paused, axis, words, mut out)
-            out.put(lane.slot.to_u64(), reading)
-            lanes[at].next += 1
+        for drawn in mut lanes {
+            drawn.was_there = drawn.now.hour == hour
+            let is_whole = drawn.was_there && is_whole_between(drawn.before, drawn.now, paused)
+            if drawn.was_there {
+                if axis == .Real { played.move_window(mut drawn, hour, since, paused) }
+                let reading = played.reading(drawn, is_whole, paused, axis, words, mut out)
+                out.put(played.countries[drawn.lane].slot.to_u64(), reading)
+            }
+            drawn.was_whole = is_whole
         }
         out.end_hour()
     }
 }
-priv fn Played.is_there(played: Played, drawn: Drawn, hour: i32) -> bool {
-    let lane: view Lane = played.countries[drawn.lane]
-    drawn.next < lane.stays.len() && lane.stays[drawn.next].hour == hour
+/// A line before its first hour, with the window behind the hour before.
+priv fn Played.drawn_from(played: Played, lane: u64, since: i32, first: i32, paused: Paused, axis: Axis) -> Drawn {
+    let own: view Lane = played.countries[lane]
+    let now = played.at(own, first - 1)
+    let drawn = Drawn { lane, next: 0, before: NO_STAY, now, was_there: false, was_whole: played.saw(first - 1, first - 1) && played.is_whole_in(own, first - 1, paused), from: first, base: now, tail: 0 }
+    if axis == .Real && drawn.was_whole {
+        drawn.from = first - 1
+        drawn.base = played.at(own, first - 2)
+        while !played.covers(drawn.base, now, paused) && !played.is_cut(own, drawn.from, since, paused) {
+            drawn.from -= 1
+            drawn.base = played.at(own, drawn.from - 1)
+        }
+    }
+    drawn
 }
-/// Whether everything of a stay is known, so that it can be part of a window.
-priv fn is_whole(stays: [Stay], at: u64, paused: Paused) -> bool {
-    let (before, now) = (stay_before(stays, at), stays[at])
-    now.measured != before.measured && now.incomplete == before.incomplete && (paused == .LeftOut || now.pause_unknown == before.pause_unknown)
+/// Whether everything is known of the hour between two stands of a lane, so that it can be part of a window.
+priv fn is_whole_between(before: Stay, now: Stay, paused: Paused) -> bool { now.measured != before.measured && now.incomplete == before.incomplete && (paused == .LeftOut || now.pause_unknown == before.pause_unknown) }
+priv fn Played.is_whole_in(played: Played, lane: Lane, hour: i32, paused: Paused) -> bool {
+    let now = played.at(lane, hour)
+    now.hour == hour && is_whole_between(played.at(lane, hour - 1), now, paused)
 }
-/// Whether a window cannot reach over the beginning of a stay: the run begins with it, the country was away, or something is missing.
-priv fn Played.is_cut(played: Played, stays: [Stay], at: u64, since: i32, paused: Paused) -> bool {
-    if at == 0 { return true }
-    let (before, now) = (stays[at - 1].hour, stays[at].hour)
-    if now <= since || before.to_i64() + 1 != now.to_i64() || !is_whole(stays, at - 1, paused) || !played.saw(before, before) { return true }
+/// Whether a window cannot reach over the beginning of an hour in which a lane is there: the run begins with it, the country was away in the one
+/// before, or something is missing.
+priv fn Played.is_cut(played: Played, lane: Lane, hour: i32, since: i32, paused: Paused) -> bool { hour <= since || !played.is_whole_in(lane, hour - 1, paused) || !played.saw(hour - 1, hour - 1) || played.jumps(hour, since) }
+/// Whether the clock jumped at an hour, from one that the run has.
+priv fn Played.jumps(played: Played, hour: i32, since: i32) -> bool {
     if played.breaks.is_empty() { return false }
-    let own = played.breaks.view_of().partition_point({ jump => jump.0 < now })
-    while own < played.breaks.len() && played.breaks[own].0 == now {
+    let own = played.breaks.view_of().partition_point({ jump => jump.0 < hour })
+    while own < played.breaks.len() && played.breaks[own].0 == hour {
         if played.breaks[own].1 >= since { return true }
         own += 1
     }
     false
 }
-/// Whether the stays from one to another hold a whole minute.
-priv fn Played.covers(played: Played, stays: [Stay], from: u64, to: u64, paused: Paused) -> bool { paused.pace(stay_before(stays, from), stays[to]).ticks >= played.frequency.saturating_mul(60) }
-/// From where the window reaches that ends with the stay before `next`: as far back as a whole minute needs.
-priv fn Played.window_before(played: Played, lane: Lane, next: u64, since: i32, paused: Paused) -> u64 {
-    if next == 0 { return 0 }
-    let from = next - 1
-    while !played.covers(lane.stays, from, next - 1, paused) && !played.is_cut(lane.stays, from, since, paused) { from -= 1 }
-    from
+/// Whether a whole minute lies between two stands.
+priv fn Played.covers(played: Played, before: Stay, now: Stay, paused: Paused) -> bool { paused.pace(before, now).ticks >= played.frequency.saturating_mul(60) }
+/// Takes the window along to an hour: it begins as late as a whole minute allows.
+priv fn Played.move_window(played: Played, mut drawn: Drawn, hour: i32, since: i32, paused: Paused) {
+    // `was_whole` says no where the country was away in the hour before, or nobody saw it.
+    if hour <= since || !drawn.was_whole || played.jumps(hour, since) {
+        drawn.from = hour
+        drawn.base = drawn.before
+        return
+    }
+    while drawn.from < hour {
+        let next = played.step(played.countries[drawn.lane], mut drawn.tail, drawn.from)
+        if !played.covers(next, drawn.now, paused) { break }
+        drawn.base = next
+        drawn.from += 1
+    }
 }
-/// The same for the window that ends with a stay, from where the one before it reached to.
-priv fn Played.window_at(played: Played, lane: Lane, place: u64, before: u64, since: i32, paused: Paused) -> u64 {
-    if played.is_cut(lane.stays, place, since, paused) { return place }
-    let from = before
-    while from < place && played.covers(lane.stays, from + 1, place, paused) { from += 1 }
-    from
-}
-priv fn Played.reading(played: Played, lane: Lane, place: u64, from: u64, paused: Paused, axis: Axis, words: Wording, mut out: facts.kit.Points) -> facts.kit.Reading {
-    if !is_whole(lane.stays, place, paused) { return .Missing(out.why(HOUR_UNKNOWN)) }
-    let own = paused.pace(stay_before(lane.stays, place), lane.stays[place])
+priv fn Played.reading(played: Played, drawn: Drawn, is_whole: bool, paused: Paused, axis: Axis, words: Wording, mut out: facts.kit.Points) -> facts.kit.Reading {
+    if !is_whole { return .Missing(out.why(HOUR_UNKNOWN)) }
+    let own = paused.pace(drawn.before, drawn.now)
     if own.ticks == 0 { return .Missing(out.why(words.hour_no_time)) }
-    if axis == .Real && !played.covers(lane.stays, from, place, paused) { return .Missing(out.why(words.window_short)) }
-    let pace = if axis == .Real { paused.pace(stay_before(lane.stays, from), lane.stays[place]) } else { own }
+    if axis == .Real && !played.covers(drawn.base, drawn.now, paused) { return .Missing(out.why(words.window_short)) }
+    let pace = if axis == .Real { paused.pace(drawn.base, drawn.now) } else { own }
     let .Some(units) = pace.rate(played.frequency, 3) else { return .Missing(out.why(RATE_OVERFLOW)) }
     if pace.unclear > 0 { return .AtLeast { units, why: out.why(unattributed(pace.unclear)) } }
     if units == 0 && pace.orders > 0 { .Missing(out.why(BELOW)) } else { .Value(units) }

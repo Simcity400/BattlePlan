@@ -13,6 +13,25 @@ test "whoever opens the recording anew keeps the steps before an hour, but none 
     }
 }
 
+test "a line that has one reason throughout a block keeps it beside blocks that were drawn with other reasons" {
+    let lines = Lines.nothing(200)
+    lines.frame = Frame { first: 0, last: 191, shift: 0 }
+    lines.steps = 192
+    for (first, words) in [(0i32, ["Nobody was there", "No time"]), (128, ["No time", "Orders are unknown"])] {
+        let points = Points.new(first, first + 63, .Some(0))
+        let whys: Vec<u32> = [points.why(text) for text in words]
+        // One line holds a reason in every hour, the other has it in one.
+        points.put(7, .Missing(whys[1]))
+        points.put(8, .Missing(whys[0]))
+        points.hour = first + 5
+        points.put(8, .Value(3))
+        lines.take_blocks(move points, first.to_i64() / 64)
+    }
+    let said: Vec<(u64, str)> = []
+    for key in [7u64, 8] { lines.each_step(key, { step, _, why => if step % 64 == 1 { said.push((step, lines.reasons[why.to_u64()].clone())) } }) }
+    assert said == [(1, "No time"), (129, "Orders are unknown"), (1, "Nobody was there"), (129, "No time")]
+}
+
 priv fn grown(now: Reading, earlier: Option<Reading>) -> Reading {
     let .Some(then) = earlier else { return .Missing(1) }
     let .Value(units) = now else { return now }

@@ -80,17 +80,13 @@ pub const CLOCK_PAUSES: u64 = 3
 pub const CLOCK_SPEED_CHANGES: u64 = 4
 priv const CLOCK_DECIMALS: [u8; 5] = [6, 6, 6, 0, 0]
 priv fn Played.clock_refusal(played: Played) -> Option<str> { if played.refused is .Some(why) { .Some(why.clone()) } else if !played.is_recorded { .Some(NO_COMMANDS) } else { .None } }
-priv fn no_clock(at: record.file.RunHour, decimals: [u8], why: str) -> facts.kit.Answer {
-    let answer = facts.kit.Answer.refused(at, decimals, value.missing.Missing.whole(why))
-    answer.held = record.hour.Held.at(at.hour)
-    answer
-}
 /// One row, whose key is the first hour of the line. Its id is 1 when all of the line's time is there. In a frame: a search in each session.
 pub fn clock(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.Answer {
-    if played.clock_refusal() is .Some(why) { return no_clock(at, CLOCK_DECIMALS, why) }
+    if played.reached(at.hour) is .Some(through) { return untold(at, CLOCK_DECIMALS, facts.shared.hours_after(through)) }
+    if played.clock_refusal() is .Some(why) { return untold(at, CLOCK_DECIMALS, why) }
     let regions = played.regions(first, at.hour)
-    if regions.is_empty() { return no_clock(at, CLOCK_DECIMALS, NO_CLOCK_YET) }
-    let is_complete = match is_unbroken(regions, first, at.hour) { .Ok(own) => own, .Err(why) => return no_clock(at, CLOCK_DECIMALS, why) }
+    if regions.is_empty() { return untold(at, CLOCK_DECIMALS, NO_CLOCK_YET) }
+    let is_complete = match is_unbroken(regions, first, at.hour) { .Ok(own) => own, .Err(why) => return untold(at, CLOCK_DECIMALS, why) }
     let (playing, resting): (Vec<(u64, u64)>, Vec<(u64, u64)>) = ([], [])
     let is_known = true
     for own in regions {
@@ -105,7 +101,7 @@ pub fn clock(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.A
         if figure != CLOCK_RECORDED && !is_known { answer.push(figure, facts.kit.Figure.missing(PAUSE_UNKNOWN)); continue }
         match seconds_of(ticks) {
             .Ok(units) => answer.push_said(figure, units, said)
-            .Err(why) => return no_clock(at, CLOCK_DECIMALS, why)
+            .Err(why) => return untold(at, CLOCK_DECIMALS, why)
         }
     }
     let (from, to) = played.changes_in(first, at.hour)
@@ -157,7 +153,8 @@ priv fn Played.time_of(played: Played, change: Change, first: i32) -> (Result<i6
 /// The newest first. A row's key is the session and the clock's ticks with what was changed. It is made again only in hours in which something
 /// changed, and then with every change of the line.
 pub fn clock_changes(played: Played, at: record.file.RunHour, first: i32) -> facts.kit.Answer {
-    if played.clock_refusal() is .Some(why) { return no_clock(at, CHANGE_DECIMALS, why) }
+    if played.reached(at.hour) is .Some(through) { return untold(at, CHANGE_DECIMALS, facts.shared.hours_after(through)) }
+    if played.clock_refusal() is .Some(why) { return untold(at, CHANGE_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, CHANGE_DECIMALS)
     let words: Map<str, facts.kit.NameId> = Map.new()
     let (from, to) = played.changes_in(first, at.hour)

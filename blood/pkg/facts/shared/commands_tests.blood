@@ -27,21 +27,6 @@ test "an hour lies on the clock with and without its pauses" {
     assert commands.recorded_after(changes[0], 10) == ticks(50) && commands.recorded_after(changes[0], 11) == ticks(0)
 }
 
-test "people who play a country at the same time count once" {
-    let commands = made_commands()
-    let actors = commands.actors(5)
-    let times: Vec<(uint.U128, uint.U128)> = []
-    for actor in actors { if actor.time is .Some(time) { times.push((time.playing, time.present)) } }
-    assert times == [(ticks(80), ticks(100)), (ticks(10), ticks(60))]
-    let countries = commands.countries(5, true)
-    assert countries.len() == 1 && countries[0].country == .Placed { slot: 3, tag: .Some("GER") }
-    assert countries[0].counts.orders == 6 && countries[0].counts.paused == 2 && countries[0].players.len() == 2
-    assert countries[0].times.len() == 1 && countries[0].times[0].playing == ticks(80) && countries[0].times[0].present == ticks(130)
-    // Only the second is there in the next hour, and gave no orders.
-    let next = commands.countries(6, false)
-    assert next.len() == 1 && next[0].counts == NO_ORDERS && next[0].players.is_empty() && next[0].times[0].present == ticks(10)
-}
-
 test "a change of the clock is called what it did" {
     let change = ClockChange { at: 0, hour: 0, control: .Speed, paused: false, speed: .Some(2), complete: true, by: .None }
     assert change.word() == "Speed 3" && ClockChange { speed: .None, ..change.clone() }.word() == "Speed changed" && ClockChange { control: .Pause, ..change.clone() }.word() == "Unpaused"

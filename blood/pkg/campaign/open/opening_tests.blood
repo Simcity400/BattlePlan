@@ -207,7 +207,7 @@ test "a campaign takes over what the open one has, and only makes the rest" {
         opened.answers(0, 9_999, facts.all.Questions.of([.ProductionLines, LOSSES]), mut given)?
         assert given.of.len() == 2 && given.of[1].answer.at.hour == 9_999
         // A piece that was made for the old state is not taken in.
-        let missing = old.missing_for([[LOSSES]], [])
+        let missing = old.missing_for([[LOSSES]], [], [])
         let never = record.write.Stop.new()
         let piece = make(old.recording, mut missing, never)?
         let .Some(late) = move piece else { assert false; return }
