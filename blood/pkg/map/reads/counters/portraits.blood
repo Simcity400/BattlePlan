@@ -1,0 +1,48 @@
+/// Which picture of a leader the counter of a headquarters shows.
+namespace map.reads.counters
+
+pub const UNKNOWN_LEADER: str = "GFX_leader_unknown"
+/// The size of the pictures on counters.
+priv const ON_COUNTER: u32 = 1
+
+/// Which list of a character's portraits a leader has: of armies, of navies, or of civilians.
+pub fn leader_category(category: i32) -> u32 { if category == 2 { 2 } else if category == 3 { 4 } else { 1 } }
+
+@derive(Copy, Eq)
+pub enum PortraitGap { Character, Category, Generated, Directory }
+pub fn PortraitGap.reason(gap: PortraitGap) -> str {
+    match gap {
+        .Character => "character row"
+        .Category => "leader category"
+        .Generated => "generated culture portrait"
+        .Directory => "leader picture directory"
+    }
+}
+
+@derive(Eq)
+pub enum Portrait {
+    /// The name of a sprite. With `may_fail` the picture of an unknown leader takes its place when there is no such sprite.
+    Sprite { name: Vec<u8>, may_fail: bool }
+    /// The path of a picture.
+    File { path: Vec<u8>, may_fail: bool }
+    Unrecorded(PortraitGap)
+}
+
+/// `tag` names the folder of the leader's country.
+pub fn hq_portrait(leader: Option<view record.tables.domains.presentation.LeaderPortraitRow>, category: Option<i32>, character: Option<view record.tables.domains.presentation.CharacterPortraitRow>, tag: Option<[u8]>) -> Portrait {
+    let .Some(own) = leader else { return .Sprite { name: std.bytes.of_str(UNKNOWN_LEADER), may_fail: false } }
+    if own.character != 0 {
+        let .Some(person) = character else { return .Unrecorded(.Character) }
+        let .Some(kind) = category else { return .Unrecorded(.Category) }
+        let .Some(at) = record.tables.domains.presentation.portrait_entry(person.portraits, leader_category(kind), ON_COUNTER) else { return .Unrecorded(.Generated) }
+        let entry: view record.tables.domains.presentation.CharacterPortrait = person.portraits[at]
+        if entry.is_set == 0 || entry.kind > 1 { return .Unrecorded(.Generated) }
+        return if entry.kind == 0 { .Sprite { name: entry.identity.clone(), may_fail: false } } else { .File { path: entry.identity.clone(), may_fail: false } }
+    }
+    if !own.portrait_c0.is_empty() { return .File { path: own.portrait_c0.clone(), may_fail: true } }
+    if !own.portrait_e0.is_empty() {
+        let .Some(path) = map.base.leader_picture_path(tag ?? [], own.portrait_e0) else { return .Unrecorded(.Directory) }
+        return .File { path, may_fail: true }
+    }
+    if own.portrait_100.is_empty() { .Sprite { name: std.bytes.of_str(UNKNOWN_LEADER), may_fail: false } } else { .Sprite { name: own.portrait_100.clone(), may_fail: true } }
+}

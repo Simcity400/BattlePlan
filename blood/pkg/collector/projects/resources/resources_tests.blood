@@ -1,0 +1,71 @@
+namespace collector.projects.resources
+
+/// Countries 1 to 3, of which `gone` has no object any more.
+priv fn world(gone: Option<u32>) -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(4, 0x1500)
+    if gone is .Some(slot) { made.u64(collector.sorties.GAME + 0x8000 + slot.to_u64() * 8, 0) }
+    made
+}
+priv fn scanned(mut prints: collector.workers.owners.Prints, made: collector.sorties.Made, touched: [u64], is_vouched: bool) -> collector.workers.owners.Selection {
+    let selection = collector.workers.owners.Selection.hooked(5, false)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { scan_countries(collector.sorties.GAME, mut selection, mut prints, touched, is_vouched) }
+    selection
+}
+test "countries are read when they are new or touched, and all when somebody can't be named" {
+    let prints = collector.workers.owners.Prints.new()
+    assert scanned(mut prints, world(.Some(3)), [], true).read_owners() == [1u32, 2]
+    let next = scanned(mut prints, world(.None), [2], true)
+    assert next.read_owners() == [2u32, 3] && !next.is_whole
+    assert !scanned(mut prints, world(.None), [], true).reads_any()
+    assert scanned(mut prints, world(.None), [], false).is_whole
+    for stranger in [9u64, 1 << 40] { assert scanned(mut prints, world(.None), [stranger], true).is_whole }
+    // The list of the countries is torn.
+    assert scanned(mut prints, collector.sorties.Made.new(), [], true).is_whole
+}
+
+test "a state's recruits are missing together, and its places come as pairs" {
+    let state = engine.raids.InputRow { state: 7, gate: 1, global_factor: -5, origin: 1, infrastructure_level: .Some(3), infrastructure_modifier: 9, supply_route: 0, recruitment: .Some([1, 2, 3, 4]) }
+    let told = input_row(state)
+    assert told.local_manpower == .Value(.Some(1)) && told.local_noncore_manpower == .Value(.Some(2)) && told.recruitment_add == .Value(.Some(3)) && told.recruitment_factor == .Value(.Some(4)) && told.global_factor == -5
+    state.recruitment = .None
+    assert input_row(state).recruitment_factor == .Value(.None)
+    let row = core_row(engine.raids.CoreRow { state: 7, start: 0, len: 2, claims_start: 2, claims_len: 1, locations_start: 3, locations_len: 1, province_locations_start: 5, province_locations_len: 2 }, [10, 11, 12, 1, 2, 3, 4, 5, 6])
+    assert row.cores == [10u32, 11] && row.claims == .Value([12u32]) && row.strategic_locations == .Value([(1u64 << 32) | 2]) && row.province_strategic_locations == .Value([(3u64 << 32) | 4, (5u64 << 32) | 6])
+}
+
+priv fn origin(country: u32, state: u32, route: u64) -> engine.production.OriginRow {
+    engine.production.OriginRow { state, country, list: 0, ordinal: 0, efficiency: 0, route_factor: 0, local_resources_factor: 0, bad: false, convoys: [1, 2], convoys_base: 3, route_address: route }
+}
+priv fn client(category: u8, key: engine.production.RouteKey, route: u64) -> engine.production.ClientRow {
+    engine.production.ClientRow { owner_ordinal: .None, other_ordinal: .Some(1), address: 0, handle: 5, category, owner: 1, other: 2, route: key, bad: true, convoys: [4, 5], efficiency: [6, 7], convoys_base: 8, route_address: route }
+}
+test "a route that several name is read once, and belongs to the market when one of them says so" {
+    let map = engine.production.ResourceMapOutputs.new()
+    for (country, state, route) in [(2u32, 9u32, 0x20u64), (1, 8, 0x10)] { map.origins.push(origin(country, state, route)) }
+    let key = engine.production.RouteKey { class: engine.parts.ResourceMap.DELIVERY_ROUTE_CLASS, country: 1, other: 4 }
+    map.clients.push(client(0, key, 0x30))
+    map.clients.push(client(engine.parts.ResourceMap.MARKET, key, 0x30))
+    let ways = all_ways(map)?
+    assert [(way.key.country, way.address, way.is_market) for way in ways] == [(1u32, 0x10u64, false), (1, 0x30, true), (2, 0x20, false)]
+    map.clients.push(client(0, key, 0x40))
+    assert (try all_ways(map)) is .Err(refused) && refused.why == "one trade route key names two routes"
+}
+test "rows with the same key cost their table" {
+    let rows: Vec<engine.production.OilRow> = [engine.production.OilRow { country: 5, factor: 1 }, engine.production.OilRow { country: 2, factor: 3 }]
+    assert in_order(mut rows, .Rows(2), { row => row.country.to_u64() }) == .Rows(2) && rows[0].country == 2
+    rows.push(engine.production.OilRow { country: 5, factor: 1 })
+    assert in_order(mut rows, .Rows(3), { row => row.country.to_u64() }) == .Unavailable(TWINS)
+    let nothing: Vec<engine.production.OilRow> = []
+    assert in_order(mut nothing, .Unavailable("torn"), { row => row.country.to_u64() }) == .Unavailable("torn")
+}
+test "the rows of goods say what the game has" {
+    let told = client_row(client(3, engine.production.RouteKey { class: 1, country: 1, other: 4 }, 0))
+    assert (told.handle, told.route_class, told.route_country, told.route_other) == (5u32, 1u8, 1u32, 4u32) && told.convoys_assigned == 4 && told.convoys_required == 5 && told.efficiency_b == .Value(7) && told.convoys_base == .Value(8)
+    let source = origin_row(origin(2, 9, 0))
+    assert source.state == 9 && source.country == 2 && source.convoys_required == 2 && source.convoys_base == .Value(3)
+    let way = engine.production.RouteRow { key: engine.production.RouteKey { class: 2, country: 1, other: 7 }, kind: 2, r#from: 30, to: 31, source_state: .Some(4), destination_state: .None, path_start: 1, path_len: 2 }
+    let route = route_row(way, [5, 6, 7, 8])
+    assert route.path == [6u32, 7] && route.r#from == 30 && route.source_state == .Some(4) && route.class == 2
+}

@@ -1,0 +1,575 @@
+/// A window of the interface made ready to be laid out: its elements one behind the other with a number for each, and those of other
+/// windows that it builds its scrollbars from. All that the files alone decide is decided here, once.
+namespace map.gui.files
+
+/// What windows are made and laid out from.
+@derive(Copy)
+pub struct Given<P> {
+    pub interface: view Interface
+    pub texts: view content.texts.localisation.Localisation
+    pub pictures: view P
+}
+
+pub fn Given.of<P: Pictures>(interface: Interface, texts: content.texts.localisation.Localisation, pictures: view P) -> Given<P> from { interface, texts, pictures } { Given { interface, texts, pictures } }
+
+/// A sprite's name as a window uses it.
+@derive(Copy)
+struct Named { id: Option<SpriteId>, session: bool }
+priv const UNNAMED: Named = Named { id: .None, session: false }
+
+/// An element of the files, without those that lie in it.
+pub struct Element {
+    pub spot: Spot
+    pub kind: content.gui.native.Kind
+    pub path: str
+    pub name: Vec<u8>
+    pub hide: bool
+    pub common: content.gui.native.Common
+    fields: content.gui.native.Fields
+    /// Among elements of the same path the first, by which the pointer knows them.
+    known: Spot
+    /// What the files leave unknown in it and in all that lies in it. Only elements of other windows need it; the window's own are in `Window.refused`.
+    refused: Vec<Refusal>
+    sprite: Named
+    font: Option<FontId>
+    /// Its text in the game's language, or none if the game draws nothing of it; and why nobody knows the text.
+    text: Option<str>
+    unlocalised: Option<str>
+    children: Vec<u32>
+    /// The background of a container or a grid.
+    backgrounds: Vec<u32>
+    /// Of a new scrollbar: background, track, slider, the button that adds and the one that takes away. Of a drop-down: the button, the window that opens, and its header.
+    parts: [u32; 5]
+}
+
+/// By which part of a window an object was built from other elements.
+@derive(Copy, Eq)
+enum Role {
+    /// A part of an old scrollbar: right button, left button, track, slider, and the icons of the lowest and highest value.
+    Part(u8)
+    Scrollbar
+    /// The scrollbar of a container, up and down or not.
+    Bar(bool)
+    Background
+}
+/// An element as it stands in the window. The first `count` are the window's own elements, with the same numbers.
+@derive(Copy)
+struct Object {
+    element: u32
+    parent: u32
+    child: bool
+    part: bool
+    built: Option<(u32, Role)>
+    /// Whether the code or the pointer changes how it is shaded.
+    stateful: bool
+    /// Whether it lies in a window that scrolls, whose hidden elements count for how far.
+    scrolls: bool
+}
+
+/// The parts of an old scrollbar that an element is, or names.
+struct PlainBar {
+    /// The scrollbar's own element, and its object if it is another window's.
+    element: u32
+    object: u32
+    parts: [u32; 6]
+    objects: [u32; 6]
+    /// The game cannot build it: after how many parts, and why.
+    fault: Option<(u64, Refusal)>
+}
+/// A scrollbar that a container names.
+@derive(Copy)
+struct ContainerBar { vertical: bool, element: u32, object: u32, objects: [u32; 5] }
+/// What a container's scrollbars are.
+struct Scrolling { container: u32, bars: Vec<ContainerBar>, notes: Vec<Diagnostic> }
+/// What an old window builds: see `fixed.blood`.
+struct FixedPlan {
+    window: u32
+    background: Result<Option<u32>, Refusal>
+    background_object: u32
+    built: Vec<FixedObject>
+    refused: Vec<Refusal>
+    /// Those of `built` that are attached, in the order in which they are drawn.
+    attached: Vec<u32>
+}
+
+pub struct Window {
+    pub number: u32
+    elements: Vec<Element>
+    objects: Vec<Object>
+    count: u32
+    fallback: Named
+    fallback_name: Vec<u8>
+    caret: Named
+    unnamed: Named
+    /// Every refusal of the reader in the window.
+    refused: Vec<Refusal>
+    plains: Vec<PlainBar>
+    /// For each element of the window its place in `plains`, `scrolling` or `fixed`.
+    links: Vec<u32>
+    scrolling: Vec<Scrolling>
+    fixed: Vec<FixedPlan>
+    nothing: Nothing
+}
+/// The state of a window that has none.
+struct Nothing { nodes: Vec<Node>, windows: Vec<WindowState>, bars: Vec<TextBar>, spots: Vec<Spot>, scrollbars: Vec<ContainerBar> }
+
+fn lossy(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
+fn quoted(name: [u8]) -> str { game.text.quoted(std.text.from_utf8_lossy(name)) }
+
+pub fn Element.container(element: Element) -> Option<view content.gui.native.Container> from { element } { match container_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.icon(element: Element) -> Option<view content.gui.native.Icon> from { element } { match icon_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.button(element: Element) -> Option<view content.gui.native.Button> from { element } { match button_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.text_box(element: Element) -> Option<view content.gui.native.TextBox> from { element } { match text_box_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.grid(element: Element) -> Option<view content.gui.native.Grid> from { element } { match grid_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.list(element: Element) -> Option<view content.gui.native.List> from { element } { match list_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.position_type(element: Element) -> Option<view content.gui.native.PositionType> from { element } { match position_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.list_box(element: Element) -> Option<view content.gui.native.ListBox> from { element } { match list_box_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.edit_box(element: Element) -> Option<view content.gui.native.EditBox> from { element } { match edit_box_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.scrollbar(element: Element) -> Option<view content.gui.native.Scrollbar> from { element } { match scrollbar_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.extended_scrollbar(element: Element) -> Option<view content.gui.native.ExtendedScrollbar> from { element } { match extended_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.drop_down(element: Element) -> Option<view content.gui.native.DropDown> from { element } { match drop_down_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.browser(element: Element) -> Option<view content.gui.native.Browser> from { element } { match browser_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.old_window(element: Element) -> Option<view content.gui.native.Window> from { element } { match window_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+pub fn Element.text_sprite(element: Element) -> Option<view content.gui.native.TextSprite> from { element } { match text_sprite_of(element.fields) { .Some(own) => .Some(own.view()), .None => .None } }
+priv fn container_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Container>> from { fields } { match fields { .Container(own) => .Some(own), _ => .None } }
+priv fn icon_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Icon>> from { fields } { match fields { .Icon(own) => .Some(own), _ => .None } }
+priv fn button_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Button>> from { fields } { match fields { .Button(own) => .Some(own), _ => .None } }
+priv fn text_box_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.TextBox>> from { fields } { match fields { .TextBox(own) => .Some(own), _ => .None } }
+priv fn grid_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Grid>> from { fields } { match fields { .Grid(own) => .Some(own), _ => .None } }
+priv fn list_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.List>> from { fields } { match fields { .List(own) => .Some(own), _ => .None } }
+priv fn position_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.PositionType>> from { fields } { match fields { .PositionType(own) => .Some(own), _ => .None } }
+priv fn list_box_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.ListBox>> from { fields } { match fields { .ListBox(own) => .Some(own), _ => .None } }
+priv fn edit_box_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.EditBox>> from { fields } { match fields { .EditBox(own) => .Some(own), _ => .None } }
+priv fn scrollbar_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Scrollbar>> from { fields } { match fields { .Scrollbar(own) => .Some(own), _ => .None } }
+priv fn extended_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.ExtendedScrollbar>> from { fields } { match fields { .ExtendedScrollbar(own) => .Some(own), _ => .None } }
+priv fn drop_down_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.DropDown>> from { fields } { match fields { .DropDown(own) => .Some(own), _ => .None } }
+priv fn browser_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Browser>> from { fields } { match fields { .Browser(own) => .Some(own), _ => .None } }
+priv fn window_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.Window>> from { fields } { match fields { .Window(own) => .Some(own), _ => .None } }
+priv fn text_sprite_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.TextSprite>> from { fields } { match fields { .TextSprite(own) => .Some(own), _ => .None } }
+
+/// The whole of a window as the files nest it, one behind the other: before its children come the parts that are no children.
+@derive(Copy)
+priv struct Flat { element: view content.gui.native.Element, parent: u32, child: bool }
+priv fn flatten(root: content.gui.native.Element) -> Vec<Flat> from { root } {
+    let out: Vec<Flat> = []
+    put_flat(root, NOTHING, true, mut out)
+    out
+}
+priv fn put_flat(element: content.gui.native.Element, parent: u32, child: bool, mut out: Vec<Flat>) {
+    let at = out.len().to_u32()
+    out.push(Flat { element, parent, child })
+    let nested = element.nested()
+    let parts = nested.len() - element.children.len()
+    for index in 0..nested.len() {
+        let own: view content.gui.native.Element = nested[index]
+        put_flat(own, at, index >= parts, mut out)
+    }
+}
+
+fn reader_refusal(own: content.gui.native.Refusal) -> Refusal { Refusal { path: own.path.clone(), kind: if own.cause == .Unrecorded { .MissingInput } else { .Reader }, detail: own.text() } }
+fn reader_refusals(element: content.gui.native.Element) -> Vec<Refusal> { [reader_refusal(own) for own in element.subtree_refusals()] }
+
+fn Given.named<P: Pictures>(given: Given<P>, name: [u8]) -> Named {
+    let id = Pictures.find<P>(given.pictures, name)
+    Named { id, session: id is .None && given.interface.has_text_box(name) }
+}
+/// A text of the files in the game's language. None where the game draws nothing of it.
+fn localised(texts: content.texts.localisation.Localisation, key: [u8]) -> Option<str> fails { content.texts.localisation.Unlocalised } {
+    let bytes = texts.localise_bytes(key, [])?
+    let letters: Vec<u32> = []
+    if decode(bytes, mut letters) { .Some(text_of(letters)) } else { .None }
+}
+
+/// A text of the files as it is shown, or why nobody knows it.
+priv struct Written { shown: Option<str>, unlocalised: Option<str> }
+priv fn Given.written<P: Pictures>(given: Given<P>, key: [u8]) -> Written {
+    let found = try localised(given.texts, key)
+    match move found { .Ok(shown) => Written { shown, unlocalised: .None }, .Err(refused) => Written { shown: .None, unlocalised: .Some(refused.why()) } }
+}
+/// An element that lies in no window of ours yet.
+priv fn Given.element<P: Pictures>(given: Given<P>, own: content.gui.native.Element, spot: Spot, known: Spot) -> Element {
+    let (sprite, font): (Option<Named>, Option<Option<FontId>>) = (.None, .None)
+    let written = Written { shown: .None, unlocalised: .None }
+    if own.icon() is .Some(icon) { sprite = .Some(given.named(icon.sprite)) }
+    if own.button() is .Some(button) {
+        sprite = .Some(given.named(button.sprite))
+        font = .Some(Pictures.find_font<P>(given.pictures, button.font))
+        written = given.written(button.text)
+    }
+    if own.text_box() is .Some(text_box) {
+        font = .Some(Pictures.find_font<P>(given.pictures, text_box.font))
+        written = given.written(text_box.text)
+    }
+    if edit_box_of(own.fields) is .Some(held) {
+        font = .Some(Pictures.find_font<P>(given.pictures, held.view().font))
+        written = given.written(held.view().text)
+    }
+    if list_box_of(own.fields) is .Some(held) { sprite = .Some(given.named(content.parser.c_string(held.view().background))) }
+    if browser_of(own.fields) is .Some(held) { sprite = .Some(given.named(held.view().sprite)) }
+    if text_sprite_of(own.fields) is .Some(held) {
+        sprite = .Some(given.named(own.name_bytes()))
+        font = .Some(Pictures.find_font<P>(given.pictures, held.view().font))
+        written = given.written(held.view().text)
+    }
+    Element {
+        spot, kind: own.kind.clone(), path: own.path.clone(), name: own.name_bytes().to_vec(), hide: own.hide, common: own.common.clone(), fields: own.fields.clone(), known, refused: []
+        sprite: sprite ?? given.named([]), font: if font is .Some(found) { found } else { Pictures.find_font<P>(given.pictures, []) }, text: written.shown.clone(), unlocalised: written.unlocalised.clone()
+        children: [], backgrounds: [], parts: [NOTHING, NOTHING, NOTHING, NOTHING, NOTHING]
+    }
+}
+
+/// Makes a window of the interface files ready. `pictures` has its sprites and fonts loaded (`Assets.of` says which).
+pub fn Window.new<P: Pictures>(given: Given<P>, name: [u8]) -> Window fails { Unmade } {
+    let .Some(number) = given.interface.number(name) else { fail Unmade { why: "no .gui file declares ${lossy(name)}" } }
+    let root = given.interface.window(number)
+    if !(root.kind is .Container | .Window) { fail Unmade { why: "${root.path} is neither a containerWindowType nor a windowType" } }
+    Window.of(given, number)
+}
+pub struct Unmade { pub why: str }
+
+/// Any declaration of the files, also one that no code can show: a scrollbar's, or a text box's.
+fn Window.of<P: Pictures>(given: Given<P>, number: u32) -> Window {
+    let root = given.interface.window(number)
+    let flat = flatten(root)
+    let window = Window {
+        number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), fallback_name: std.bytes.of_str(FALLBACK_SPRITE), caret: given.named("cursor"), unnamed: given.named([])
+        refused: reader_refusals(root), plains: [], links: Vec.filled(flat.len(), NOTHING), scrolling: [], fixed: []
+        nothing: Nothing { nodes: [], windows: [], bars: [], spots: [], scrollbars: [] }
+    }
+    // By a hash of the path; two paths of one hash only lose the mark that they are the same.
+    let seen: Map<u64, u32> = Map.new()
+    for at in 0..flat.len() {
+        let own = flat[at]
+        let hashed = std.hash.xxh64(std.bytes.of_str(own.element.path), 0)
+        let first = at.to_u32()
+        if seen.get_cloned(hashed) is .Some(other) && window.elements[other.to_u64()].path == own.element.path { first = other } else { seen.insert(hashed, first) }
+        window.elements.push(given.element(own.element, Spot { window: number, at: at.to_u32() }, Spot { window: number, at: first }))
+        window.objects.push(Object { element: at.to_u32(), parent: own.parent, child: own.child, part: false, built: .None, stateful: false, scrolls: false })
+        if own.parent != NOTHING { window.adopt(own.parent, at.to_u32(), own.child) }
+    }
+    window.sort_parts(flat)
+    for at in 0..flat.len() {
+        window.objects[at].part = !flat[at].child && flat[at].parent != NOTHING && window.elements[flat[at].parent.to_u64()].kind is .ExtendedScrollbar | .DropDown
+        window.objects[at].scrolls = flat[at].parent != NOTHING && (window.objects[flat[at].parent.to_u64()].scrolls || window.elements[flat[at].parent.to_u64()].scrolls())
+    }
+    for at in 0..flat.len() { window.build(given, at.to_u32()) }
+    for at in 0..window.objects.len() { window.objects[at].stateful = window.is_stateful(window.objects[at], at.to_u32()) }
+    window
+}
+priv fn Window.adopt(mut window: Window, parent: u32, own: u32, child: bool) {
+    if child { window.elements[parent.to_u64()].children.push(own) } else { window.elements[parent.to_u64()].backgrounds.push(own) }
+}
+/// Of scrollbars and drop-downs the parts that are there stand in `backgrounds` so far, in the order in which the files' reader nests them.
+priv fn Window.sort_parts(mut window: Window, flat: Vec<Flat>) {
+    for at in 0..flat.len() {
+        let there: Vec<(u64, bool)> = []
+        if extended_of(flat[at].element.fields) is .Some(held) {
+            let bar = held.view()
+            there = [(0, bar.background is .Some(_)), (1, bar.track is .Some(_)), (2, bar.slider is .Some(_)), (3, bar.increase_button is .Some(_)), (4, bar.decrease_button is .Some(_))]
+        } else if drop_down_of(flat[at].element.fields) is .Some(held) {
+            there = [(0, held.view().expand_button is .Some(_)), (1, held.view().expanded_window is .Some(_)), (2, true)]
+        } else { continue }
+        let held = std.mem.replace(mut window.elements[at].backgrounds, [])
+        let next: u64 = 0
+        for (slot, has) in there {
+            if has {
+                window.elements[at].parts[slot] = held[next]
+                next += 1
+            }
+        }
+    }
+}
+/// Whether how far its content reaches decides whether it scrolls.
+priv fn Element.scrolls(element: Element) -> bool {
+    let .Some(container) = element.container() else { return false }
+    !element.backgrounds.is_empty() && (!content.parser.c_string(container.vertical_scrollbar).is_empty() || !content.parser.c_string(container.horizontal_scrollbar).is_empty())
+}
+
+/// An element of another window, with a number behind those of this one.
+fn Window.borrow<P: Pictures>(mut window: Window, given: Given<P>, number: u32, flat: Vec<Flat>, at: u32) -> u32 {
+    if number == window.number { return at }
+    let spot = Spot { window: number, at }
+    for held in window.count.to_u64()..window.elements.len() { if window.elements[held].spot == spot { return held.to_u32() } }
+    let own = given.element(flat[at.to_u64()].element, spot, spot)
+    own.refused = reader_refusals(flat[at.to_u64()].element)
+    window.elements.push(own)
+    (window.elements.len() - 1).to_u32()
+}
+/// The first of an element's children of a name in any case, or the last where the game looks for that one.
+priv fn child_named(flat: Vec<Flat>, parent: u32, name: [u8]) -> Option<u32> {
+    let last = flat[parent.to_u64()].element.kind is .Window | .Scrollbar
+    let found: Option<u32> = .None
+    for at in parent.to_u64() + 1..flat.len() { if flat[at].parent == parent && flat[at].child && (last || found is .None) && flat[at].element.is_named(name) { found = .Some(at.to_u32()) } }
+    found
+}
+
+/// Builds what an element of the window takes from other windows.
+priv fn Window.build<P: Pictures>(mut window: Window, given: Given<P>, at: u32) {
+    let index = at.to_u64()
+    if window.elements[index].container() is .Some(container) {
+        let names = [content.parser.c_string(container.vertical_scrollbar).to_vec(), content.parser.c_string(container.horizontal_scrollbar).to_vec()]
+        if !names[0].is_empty() || !names[1].is_empty() { window.build_scrolling(given, at, names) }
+    } else if window.elements[index].scrollbar() is .Some(_) {
+        window.build_plain(given, at, window.number, at, .None)
+    } else if window.elements[index].text_box() is .Some(text_box) {
+        let name = content.parser.c_string(text_box.scrollbar_type).to_vec()
+        if !name.is_empty() { window.build_named(given, at, name) }
+    } else if window.elements[index].list_box() is .Some(list) {
+        let name = content.parser.c_string(list.scrollbar_type).to_vec()
+        if !name.is_empty() { window.build_named(given, at, name) }
+    } else if window.elements[index].old_window() is .Some(_) { window.build_fixed(given, at) }
+}
+
+priv fn Window.build_scrolling<P: Pictures>(mut window: Window, given: Given<P>, at: u32, names: [Vec<u8>; 2]) {
+    let out = Scrolling { container: at, bars: [], notes: [] }
+    let path = window.elements[at.to_u64()].path.clone()
+    for side in 0u64..2 {
+        let name = names[side].view_of()
+        if name.is_empty() { continue }
+        let .Some(number) = given.interface.number(name) else {
+            out.notes.push(Diagnostic { path: path.clone(), kind: .MissingScrollbar, detail: "names scrollbar ${quoted(name)}, which no guiTypes template defines: the window has none" })
+            continue
+        }
+        let template = given.interface.window(number)
+        if !(template.kind is .ExtendedScrollbar) {
+            out.notes.push(Diagnostic { path: path.clone(), kind: .MissingScrollbar, detail: "names scrollbar ${quoted(name)}, a ${template.kind.keyword()}: the window takes only an extendedScrollbarType and has none" })
+            continue
+        }
+        let flat = flatten(template)
+        let element = window.borrow_bar(given, number, flat)
+        let role: Role = .Bar(side == 0)
+        let object = window.objects.len().to_u32()
+        window.objects.push(Object { element, parent: at, child: false, part: true, built: .Some((at, role)), stateful: false, scrolls: false })
+        let objects: [u32; 5] = [NOTHING, NOTHING, NOTHING, NOTHING, NOTHING]
+        for slot in 0u64..5 {
+            let part = window.elements[element.to_u64()].parts[slot]
+            if part == NOTHING { continue }
+            objects[slot] = window.objects.len().to_u32()
+            window.objects.push(Object { element: part, parent: object, child: false, part: true, built: .Some((at, role)), stateful: false, scrolls: false })
+        }
+        out.bars.push(ContainerBar { vertical: side == 0, element, object, objects })
+    }
+    window.links[at.to_u64()] = window.scrolling.len().to_u32()
+    window.scrolling.push(out)
+}
+/// A new scrollbar of another window with its parts.
+priv fn Window.borrow_bar<P: Pictures>(mut window: Window, given: Given<P>, number: u32, flat: Vec<Flat>) -> u32 {
+    let element = window.borrow(given, number, flat, 0)
+    if number == window.number { return element }
+    let .Some(held) = extended_of(flat[0].element.fields) else { return element }
+    let bar = held.view()
+    let there = [bar.background is .Some(_), bar.track is .Some(_), bar.slider is .Some(_), bar.increase_button is .Some(_), bar.decrease_button is .Some(_)]
+    let parts: [u32; 5] = [NOTHING, NOTHING, NOTHING, NOTHING, NOTHING]
+    let next: u64 = 1
+    for slot in 0u64..5 {
+        if !there[slot] { continue }
+        // Its parts come first, in this order, each with what lies in it.
+        while flat[next].parent != 0 { next += 1 }
+        parts[slot] = window.borrow(given, number, flat, next.to_u32())
+        next += 1
+    }
+    window.elements[element.to_u64()].parts = parts
+    element
+}
+
+/// The scrollbar that a text box or a list names.
+priv fn Window.build_named<P: Pictures>(mut window: Window, given: Given<P>, at: u32, name: [u8]) {
+    let path = window.elements[at.to_u64()].path.clone()
+    let fault: Option<Refusal> = .None
+    if given.interface.number(name) is .Some(number) {
+        let template = given.interface.window(number)
+        if template.kind is .Scrollbar {
+            window.build_plain(given, at, number, 0, .Some(at))
+            return
+        }
+        fault = .Some(Refusal { path, kind: .TypeConfusion, detail: "names scrollbarType ${quoted(name)}, a ${template.kind.keyword()}, which construction reads as a scrollbar template" })
+    } else { fault = .Some(Refusal { path, kind: .NullRead, detail: "names scrollbarType ${quoted(name)}, which no template defines: construction reads the null type" }) }
+    window.links[at.to_u64()] = window.plains.len().to_u32()
+    window.plains.push(PlainBar { element: NOTHING, object: NOTHING, parts: NO_PARTS, objects: NO_PARTS, fault: if fault is .Some(own) { .Some((0, own)) } else { .None } })
+}
+priv const NO_PARTS: [u32; 6] = [0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff]
+priv const PART_NAMES: [(str, str); 6] = [("rightButton", "button construction"), ("leftButton", "button construction"), ("track", "track construction"), ("slider", "slider construction"), ("rangeLimitMinIcon", "button construction"), ("rangeLimitMaxIcon", "button construction")]
+
+/// The parts of an old scrollbar: each is looked for in the scrollbar itself, then in the window that it names as its parent.
+priv fn Window.build_plain<P: Pictures>(mut window: Window, given: Given<P>, owner: u32, number: u32, from: u32, named: Option<u32>) {
+    let flat = flatten(given.interface.window(number))
+    let element = window.borrow(given, number, flat, from)
+    let .Some(held) = scrollbar_of(flat[from.to_u64()].element.fields) else { return }
+    let bar = held.view()
+    let path = flat[from.to_u64()].element.path.clone()
+    let out = PlainBar { element, object: NOTHING, parts: NO_PARTS, objects: NO_PARTS, fault: .None }
+    if bar.min_value() is .None { out.fault = .Some((0, Refusal { path: path.clone(), kind: .UndefinedRead, detail: "has no minValue, leaving the scrollbar's range uninitialised; the heap block is not zeroed, so its thumb lands where stale bytes put it" })) }
+    let names: [Vec<u8>; 6] = [content.parser.c_string(bar.right_button).to_vec(), content.parser.c_string(bar.left_button).to_vec(), content.parser.c_string(bar.track).to_vec(), content.parser.c_string(bar.slider).to_vec(), content.parser.c_string(bar.range_limit_min_icon).to_vec(), content.parser.c_string(bar.range_limit_max_icon).to_vec()]
+    let parent_name = content.parser.c_string(bar.parent).to_vec()
+    let parent: Option<u32> = if parent_name.is_empty() { .None } else { given.interface.number(parent_name) }
+    for slot in 0u64..6 {
+        if out.fault is .Some(_) { break }
+        let name = names[slot].view_of()
+        if slot >= 4 && name.is_empty() { continue }
+        let (what, site) = PART_NAMES[slot]
+        if !name.is_empty() && child_named(flat, from, name) is .Some(own) { out.parts[slot] = window.borrow(given, number, flat, own) } else {
+            let .Some(above) = parent else {
+                out.fault = .Some((slot, Refusal { path: path.clone(), kind: .NullRead, detail: "names its $what ${quoted(name)}, which it does not hold, and its parent ${quoted(parent_name)} is no template: child lookup reads the null parent" }))
+                break
+            }
+            let template = given.interface.window(above)
+            if !(template.kind is .Scrollbar | .Window) {
+                out.fault = .Some((slot, Refusal { path: path.clone(), kind: .TypeConfusion, detail: "names its $what ${quoted(name)}, which it does not hold, and its parent ${template.path} is a ${template.kind.keyword()}, whose fields are read as a children map (only scrollbarType and windowType provide one)" }))
+                break
+            }
+            let around = flatten(template)
+            let .Some(own) = child_named(around, 0, name) else {
+                out.fault = .Some((slot, Refusal { path: path.clone(), kind: .NullRead, detail: "names its $what ${quoted(name)}, which neither it nor its parent ${template.path} holds: the lookup returns null, which $site reads through" }))
+                break
+            }
+            out.parts[slot] = window.borrow(given, above, around, own)
+        }
+        let part: view Element = window.elements[out.parts[slot].to_u64()]
+        let fits = part.button() is .Some(_) || !(slot is 2 | 3) && part.icon() is .Some(_)
+        if !fits {
+            let detail = if slot is 2 | 3 { "is a scrollbar's track or slider of kind ${part.kind.keyword()}, which construction reads as a button template: a type-confused read" } else { "is a scrollbar's button or range icon of kind ${part.kind.keyword()}, whose template provides no compatible object factory" }
+            out.fault = .Some((slot + 1, Refusal { path: part.path.clone(), kind: .TypeConfusion, detail }))
+        }
+    }
+    window.links[owner.to_u64()] = window.plains.len().to_u32()
+    window.plains.push(out)
+    window.build_plain_objects(given, owner, named)
+}
+/// The parts become objects only if the game can measure them.
+priv fn Window.build_plain_objects<P: Pictures>(mut window: Window, given: Given<P>, owner: u32, named: Option<u32>) {
+    let link = window.links[owner.to_u64()].to_u64()
+    if !window.measures(given, link) { return }
+    let parent = owner
+    if named is .Some(_) {
+        parent = window.objects.len().to_u32()
+        window.plains[link].object = parent
+        window.objects.push(Object { element: window.plains[link].element, parent: owner, child: false, part: true, built: .Some((owner, .Scrollbar)), stateful: false, scrolls: false })
+    }
+    for slot in 0u64..6 {
+        let part = window.plains[link].parts[slot]
+        if part == NOTHING { continue }
+        window.plains[link].objects[slot] = window.objects.len().to_u32()
+        window.objects.push(Object { element: part, parent, child: false, part: true, built: .Some((owner, .Part(slot.to_u8()))), stateful: false, scrolls: false })
+    }
+}
+priv fn Window.measures<P: Pictures>(window: Window, given: Given<P>, link: u64) -> bool {
+    let walk = Walk.new()
+    let made = try Sight.bare(given, window, .None).plain_of(mut walk, link)
+    made is .Ok(_)
+}
+
+/// Whether the pointer or the code can press or disable it, so that its shader has more than one state.
+priv fn Window.is_stateful(window: Window, object: Object, at: u32) -> bool {
+    let element: view Element = window.elements[object.element.to_u64()]
+    if element.button() is .None { return false }
+    match object.built {
+        .Some((_, .Part(slot))) => slot is 0 | 1 | 4 | 5
+        .Some((_, .Bar(_))) => window.is_step_button(object)
+        .Some(_) => false
+        .None => {
+            if object.child { return !(element.kind is .Checkbox) }
+            if object.parent == NOTHING { return false }
+            let holder: view Element = window.elements[window.objects[object.parent.to_u64()].element.to_u64()]
+            window.is_step_button(object) || holder.kind is .DropDown && holder.parts[0] == at
+        }
+    }
+}
+priv fn Window.is_step_button(window: Window, object: Object) -> bool {
+    if object.parent == NOTHING { return false }
+    let holder: view Element = window.elements[window.objects[object.parent.to_u64()].element.to_u64()]
+    holder.kind is .ExtendedScrollbar && (holder.parts[3] == object.element || holder.parts[4] == object.element)
+}
+
+pub fn Window.len(window: Window) -> u64 { window.count.to_u64() }
+pub fn Window.root(window: Window) -> Spot { Spot { window: window.number, at: 0 } }
+/// An element of the window, or of another one that it builds a scrollbar from.
+pub fn Window.element(window: Window, spot: Spot) -> view Element from { window } { window.elements[window.place(spot)] }
+/// Where an element of the window stands. Asking about another window's is a mistake of the caller.
+fn Window.place(window: Window, spot: Spot) -> u64 {
+    if spot.window == window.number { return spot.at.to_u64() }
+    for at in window.count.to_u64()..window.elements.len() { if window.elements[at].spot == spot { return at } }
+    assert false
+    0
+}
+pub fn Window.children(window: Window, spot: Spot) -> Vec<Spot> { [window.elements[at.to_u64()].spot for at in window.element(spot).children] }
+/// All that lies in an element: its backgrounds and parts, then its children.
+pub fn Window.nested(window: Window, spot: Spot) -> Vec<Spot> {
+    let own: view Element = window.element(spot)
+    let out = [window.elements[at.to_u64()].spot for at in own.backgrounds]
+    for at in own.parts { if at != NOTHING { out.push(window.elements[at.to_u64()].spot) } }
+    for at in own.children { out.push(window.elements[at.to_u64()].spot) }
+    out
+}
+/// The numbers of all that lies in one of the window's own elements, in their order.
+fn Window.inside(window: Window, at: u32) -> Vec<u32> {
+    let own: view Element = window.elements[at.to_u64()]
+    let out = own.backgrounds.clone()
+    for part in own.parts { if part != NOTHING { out.push(part) } }
+    for child in own.children { out.push(child) }
+    out
+}
+/// Where a container lies in a room, and how large it is, as its file says.
+pub fn Window.frame(window: Window, spot: Spot, room: [i32; 2]) -> Frame fails { Refusal } {
+    let own: view Element = window.element(spot)
+    let .Some(container) = own.container() else { fail refusal(own.path, .NoParent, "${own.path} is not a containerWindowType") }
+    container_frame(container, .Some(room), own.path) catch { NoParent { why } => fail refusal(own.path, .NoParent, why) }
+}
+/// The element around another one.
+pub fn Window.parent(window: Window, spot: Spot) -> Option<Spot> {
+    let parent = window.objects[window.place(spot)].parent
+    if parent == NOTHING { .None } else { .Some(Spot { window: window.number, at: parent }) }
+}
+/// The first element with a path, for those who know elements by their paths. Ask once and keep the answer.
+pub fn Window.at_path(window: Window, path: str) -> Option<Spot> {
+    for at in 0..window.count.to_u64() { if window.elements[at].path == path { return .Some(window.elements[at].spot) } }
+    .None
+}
+
+/// A child of an element, by what it is and its name. A position is found by its exact name, everything else in any case.
+pub fn Window.find(window: Window, around: Spot, kind: content.gui.native.Kind, name: str) -> Option<Spot> {
+    let own: view Element = window.element(around)
+    let last = own.kind is .Window | .Scrollbar
+    let found: Option<Spot> = .None
+    for at in own.children {
+        let child: view Element = window.elements[at.to_u64()]
+        if child.kind != kind || !(last || found is .None) { continue }
+        if kind is .PositionType { if found is .None && child.name.view_of() == std.bytes.of_str(name) { found = .Some(child.spot) } } else if content.parser.same_word(child.name, name) { found = .Some(child.spot) }
+    }
+    found
+}
+/// In the element itself, then in the containers in it, in their order.
+pub fn Window.find_within(window: Window, around: Spot, kind: content.gui.native.Kind, name: str) -> Option<Spot> {
+    if window.find(around, kind, name) is .Some(found) { return .Some(found) }
+    for at in window.element(around).children {
+        let child: view Element = window.elements[at.to_u64()]
+        if child.kind is .Container && window.find_within(child.spot, kind, name) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+/// The element at names divided by `/`, counted from the window, which has the empty path.
+pub fn Window.named_path(window: Window, path: str) -> Option<Spot> {
+    let at = window.root()
+    if path.is_empty() { return .Some(at) }
+    for name in path.split("/") {
+        let own: view Element = window.element(at)
+        let last = own.kind is .Window | .Scrollbar
+        let inner: Vec<u32> = own.backgrounds.clone()
+        for part in own.parts { if part != NOTHING { inner.push(part) } }
+        let found = NOTHING
+        if last { found = window.child_called(own, name, true) }
+        for index in 0..inner.len() {
+            if found != NOTHING { break }
+            let part = inner[if last { inner.len() - 1 - index } else { index }]
+            if content.parser.same_word(window.elements[part.to_u64()].name, name) { found = part }
+        }
+        if found == NOTHING && !last { found = window.child_called(own, name, false) }
+        if found == NOTHING { return .None }
+        at = window.elements[found.to_u64()].spot
+    }
+    .Some(at)
+}
+priv fn Window.child_called(window: Window, around: Element, name: str, last: bool) -> u32 {
+    let found = NOTHING
+    for at in around.children { if (last || found == NOTHING) && content.parser.same_word(window.elements[at.to_u64()].name, name) { found = at } }
+    found
+}

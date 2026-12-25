@@ -1,0 +1,141 @@
+/// What happened in the battles on land since the hour before: how they ended, which divisions were destroyed, who joined and left, and what damage each division did to whom (Rust:
+/// `collector-land-events` without `combat_progress.rs`).
+///
+///     open()                                                                          // before the hooks are placed; `close()` when nobody calls us any more
+///     let land = LandEvents.new()
+///     let tables = land.tell(at, events, stretch, hooks, progress.lost_reads())       // once `collector.combat.progress` has finished
+///     ..                                                                              // the frame with the tables is staged
+///     land.settled()                                                                  // and only then
+///
+/// **It reads nothing of the game.** The hooks copy what an event needs while the game stands at them (`seeing.blood`), and here the events are played in their order (`playing.blood`). So `tell` may run on
+/// any thread once the gate is open.
+///
+/// **What vouches.** The events, and that no hour is missing. An hour is told whole or not at all; `LandEventCoverage` says which, in every hour. The damage that a division has taken is added up until it
+/// leaves its battle, over as many hours as that takes, and forgotten when an hour is missing: then nobody knows how much there was before.
+///
+/// **The numbers of the rows** are places in the log of 64-bit words that Rust writes, so every event counts here as many words as it has there, also one that makes no row.
+///
+/// **What it costs.** Nothing but `LandEventCoverage` in an hour without battles. Otherwise each event once. Not timed yet.
+namespace collector.combat.land
+
+/// The families of hooks whose events are played here.
+pub const HEARS: [collector.timing.Family; 3] = [.LandEvents, .LandCombatEdges, .DivisionDamage]
+
+/// Why hooks don't stand, if they don't. They are three families, because the recording can do without the later ones. `edges`: who joins and leaves. `damage`: who hits whom; it needs `edges`.
+pub struct Hooks { pub events: Option<str>, pub edges: Option<str>, pub damage: Option<str> }
+
+pub struct Tables {
+    pub results: collector.projection.Told<record.tables.domains.land.LandCombatResultsRow>
+    pub destroyed: collector.projection.Told<record.tables.domains.land.DestroyedDivisionsRow>
+    /// One row in every hour, also when the others are unavailable.
+    pub coverage: collector.projection.Told<record.tables.domains.land.LandEventCoverageRow>
+    pub edges: collector.projection.Told<record.tables.domains.land.LandCombatEdgesRow>
+    /// The table `LandCombatResultObservers`: what the game observed about the battles that ended.
+    pub observers: collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow>
+    pub damage: collector.projection.Told<record.tables.domains.land.LandDivisionDamageRow>
+}
+
+pub struct LandEvents {
+    /// The world and the branch of the last hour, and that hour.
+    priv last: Option<(u64, u64)>
+    priv last_hour: i32
+    /// The frame of the last hour hasn't been staged.
+    priv is_open: bool
+    /// The highest number of an event that was heard. The events of a frame that was lost come again.
+    priv heard: Option<u64>
+    /// How many words Rust's log would hold by now.
+    priv cursor: u64
+    /// Both only ever grow. `epoch` goes up with everything that was lost and with every hour that doesn't follow the last one; it begins at 3, because Rust counts the placing of its hooks twice: the family is asked once to say what it places, and once more how that went.
+    priv lost: u64
+    priv epoch: u64
+    /// Something was lost in the hour at hand.
+    priv has_lost: bool
+    /// What is under way on each thread of the game.
+    priv threads: Map<u32, u64>
+    priv under_way: Vec<UnderWay>
+    priv hours_played: u64
+    priv damage: Damage
+    /// The pages of the notes that were read since the last frame was staged.
+    priv pages: Vec<u64>
+}
+
+pub fn LandEvents.new() -> LandEvents {
+    LandEvents {
+        last: .None, last_hour: 0, is_open: false, heard: .None, cursor: 0, lost: 0, epoch: 3, has_lost: false, threads: Map.new(), under_way: [], hours_played: 0, damage: Damage.new(), pages: []
+    }
+}
+
+priv const NO_HOOKS: str = "land event hooks unavailable"
+priv const BEGINS: str = "land events before first sample/load/gap unknown"
+priv const SOME_LOST: str = "land event epoch changed after a failed read"
+priv const EDGE_ELSEWHERE: str = "land combat edge timestamp outside observed interval"
+
+/// The tables of the hour. `events` are all that the core hands out, of any unit. `lost_reads` is how many battles couldn't be read for their losses in this hour: they count in
+/// `LandEventCoverage.lost_events`, which only ever grows.
+pub fn LandEvents.tell(mut land: LandEvents, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, lost_reads: u64) -> Tables needs { collector.memory.Keeping } {
+    let own: Option<(u64, u64)> = .Some((at.world, stretch.at(.LandEventCoverage, at.hour).branch))
+    let begins = land.last != own || land.is_open
+    let from_hour = land.last_hour
+    let is_next = from_hour < std.i32.MAX && from_hour + 1 == at.hour
+    land.last = own
+    land.last_hour = at.hour
+    land.is_open = true
+    land.has_lost = false
+    land.hours_played += 1
+    land.pages.clear()
+    land.damage.begin()
+    let hours = (from_hour, at.hour)
+    let found = Found.new()
+    for event in events {
+        if !event.is_of(HEARS) { continue }
+        let is_new = if land.heard is .Some(last) { event.number > last } else { true }
+        if is_new { land.heard = .Some(event.number) }
+        land.play(event, is_new, hours, mut found)
+    }
+    land.lost += lost_reads
+    let why: Option<str> = .None
+    // To Rust's capture an hour that doesn't follow the last one is a beginning, too, whether the hooks stand or not.
+    if hooks.events.is_some() { why = .Some(NO_HOOKS) }
+    else if begins || !is_next { why = .Some(BEGINS) }
+    else if land.has_lost { why = .Some(SOME_LOST) }
+    if begins || !is_next { land.epoch += 1 }
+    if why.is_some() { land.damage.forget() }
+    let observers: Vec<record.tables.domains.economy.CombatLogObserverRow> = []
+    let is_complete = why.is_none()
+    if is_complete {
+        match (try found.join(hours)) {
+            .Ok(rows) => observers = rows
+            .Err(refused) => why = .Some(refused.why.clone())
+        }
+    }
+    let coverage = record.tables.domains.land.LandEventCoverageRow { id: 0, epoch: land.epoch, from_hour, to_hour: at.hour, complete: why.is_none(), lost_events: land.lost }
+    let one: Vec<record.tables.domains.land.LandEventCoverageRow> = [coverage]
+    let covered = all_of(move one)
+    if why is .Some(reason) {
+        return Tables {
+            results: missed(.LandCombatResults, at.hour, reason), destroyed: missed(.DestroyedDivisions, at.hour, reason), coverage: move covered, edges: missed(.LandCombatEdges, at.hour, reason)
+            observers: missed(.LandCombatResultObservers, at.hour, reason), damage: missed(.LandDivisionDamage, at.hour, reason)
+        }
+    }
+    let edges_missing = hooks.edges.clone()
+    if edges_missing.is_none() && found.edges.any({ row => row.hour < from_hour || row.hour > at.hour }) { edges_missing = .Some(EDGE_ELSEWHERE) }
+    let damage_missing = if edges_missing.is_some() { edges_missing.clone() } else if hooks.damage.is_some() { hooks.damage.clone() } else { land.damage.fault.clone() }
+    Tables {
+        results: all_of(std.mem.take(mut found.results))
+        destroyed: all_of(std.mem.take(mut found.destroyed))
+        coverage: move covered
+        edges: if edges_missing is .Some(reason) { missed(.LandCombatEdges, at.hour, reason) } else { all_of(std.mem.take(mut found.edges)) }
+        observers: all_of(move observers)
+        damage: if damage_missing is .Some(reason) { missed(.LandDivisionDamage, at.hour, reason) } else { all_of(std.mem.take(mut land.damage.rows)) }
+    }
+}
+/// Every hour has its own rows here, so nothing is held that could go stale.
+priv fn all_of<R: record.rows.Row>(move rows: Vec<R>) -> collector.projection.Told<R> { collector.projection.whole(.Rows(rows.len()), move rows) }
+priv fn missed<R>(table: record.tables.Table, hour: i32, why: str) -> collector.projection.Told<R> { collector.projection.whole_missed(table, hour, true, why) }
+
+/// The frame with the last tables is staged. Lets go of what the events kept.
+pub fn LandEvents.settled(mut land: LandEvents) needs { collector.memory.Keeping } {
+    land.is_open = false
+    for page in land.pages { collector.memory.let_go(page) }
+    land.pages.clear()
+}

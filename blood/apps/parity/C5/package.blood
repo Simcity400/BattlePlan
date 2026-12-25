@@ -4,7 +4,7 @@ Package {
     entry: "parity_c5.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
     deps: [
-        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "exe", caps: [.Fs, .Scheduler] }
         Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }

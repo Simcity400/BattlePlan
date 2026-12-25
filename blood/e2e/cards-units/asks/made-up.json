@@ -19,7 +19,7 @@
     [["app", "map", "--move", "32,32,120", "--timeout", "120"]],
     {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
      "so": [
-      "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour and it.report.counters.hour == hour"]},
+      "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour and it.report.counters.hour == hour and it.report.counters.land + it.report.counters.naval > 0"]},
     {"sweep": "$(grid(surface, 110))", "as": "cards",
      "so": [
       "len({card.title for card in it.values()}) >= 3",

@@ -103,6 +103,12 @@ pub fn CampaignNotes.name_of(notes: CampaignNotes, recording: Recording) -> view
 }
 pub fn CampaignNotes.of(notes: CampaignNotes, recording: RecordingId) -> Option<view Notes> from { notes } { notes.campaigns.get_view(recording) }
 pub fn CampaignNotes.is_pinned(notes: CampaignNotes, recording: RecordingId, path: settings.paths.Path) -> bool { notes.of(recording) is .Some(own) && own.pins.contains(path) }
+/// Whether it is written down already that the user stopped there.
+pub fn CampaignNotes.has_place(notes: CampaignNotes, recording: RecordingId, place: Option<Place>) -> bool {
+    let .Some(own) = notes.of(recording) else { return place.is_none() }
+    own.place == place && own != Notes.new()
+}
+pub fn CampaignNotes.is_last(notes: CampaignNotes, now: Last) -> bool { notes.last is .Some(own) && own == now }
 /// The colour of a faction: the campaign's own, or the one for all campaigns.
 pub fn CampaignNotes.colour(notes: CampaignNotes, recording: RecordingId, identity: str) -> Option<Rgb> {
     if notes.of(recording) is .Some(own) && own.factions.get_view(identity) is .Some(faction) && faction.colour is .Some(colour) { return .Some(colour) }
@@ -120,23 +126,31 @@ priv fn said(text: Option<str>, trims: bool) -> Option<str> {
     let bare = game.text.trim(own)
     if bare.is_empty() { .None } else if trims { .Some(bare.to_owned()) } else { .Some(own.clone()) }
 }
-priv fn put_or_remove<V>(mut map: std.BTreeMap<str, V>, key: str, move value: Option<V>) { if move value is .Some(own) { map.insert(key.clone(), move own) } else { let _ = map.remove(key) } }
-/// The notes on one campaign after a change of them.
-priv fn Notes.edited(notes: Notes, edit: NoteEdit) -> Notes {
-    let next = notes.clone()
+/// These four say whether anything is other than before.
+priv fn set<T: std.Eq>(mut held: Option<T>, move next: Option<T>) -> bool {
+    if held == next { return false }
+    held = move next
+    true
+}
+priv fn put<V: std.Eq>(mut map: std.BTreeMap<str, V>, key: str, move value: Option<V>) -> bool {
+    let .Some(own) = move value else { return map.remove(key).is_some() }
+    if map.get_view(key) is .Some(held) && held == own { return false }
+    map.insert(key.clone(), move own)
+    true
+}
+priv fn Notes.edit(mut notes: Notes, edit: NoteEdit) -> bool {
     match edit {
-        .Rename(_, name) => next.name = said(.Some(name.clone()), true)
-        .Flag(_, flag) => next.flag = said(flag, false)
-        .Pin(_, path, is_pinned) => { let _ = if is_pinned { next.pins.insert(path.clone()) } else { next.pins.remove(path) } }
-        .CountryColour(_, holder, colour) => put_or_remove(mut next.country_colours, holder, colour)
-        .Faction(_, identity, faction) => put_or_remove(mut next.factions, identity, if faction.colour.is_none() && faction.name.is_none() { .None } else { .Some(faction.clone()) })
-        .Join(_, segment, parent) => put_or_remove(mut next.joins, segment, parent.clone())
-        .Aircraft(_, aircraft) => next.aircraft = aircraft.clone()
-        .Branch(_, branch) => next.branch = branch
-        .Place(_, place) => next.place = place.clone()
-        _ => {}
+        .Rename(_, name) => set(mut notes.name, said(.Some(name.clone()), true))
+        .Flag(_, flag) => set(mut notes.flag, said(flag, false))
+        .Pin(_, path, is_pinned) => if is_pinned { notes.pins.insert(path.clone()) } else { notes.pins.remove(path) }
+        .CountryColour(_, holder, colour) => put(mut notes.country_colours, holder, colour)
+        .Faction(_, identity, faction) => put(mut notes.factions, identity, if faction.colour.is_none() && faction.name.is_none() { .None } else { .Some(faction.clone()) })
+        .Join(_, segment, parent) => put(mut notes.joins, segment, parent.clone())
+        .Aircraft(_, aircraft) => set(mut notes.aircraft, aircraft.clone())
+        .Branch(_, branch) => set(mut notes.branch, branch)
+        .Place(_, place) => set(mut notes.place, place.clone())
+        _ => false
     }
-    next
 }
 priv fn NoteEdit.campaign(edit: NoteEdit) -> Option<RecordingId> {
     match edit {
@@ -152,23 +166,35 @@ priv fn NoteEdit.campaign(edit: NoteEdit) -> Option<RecordingId> {
         _ => .None
     }
 }
-/// The notes after a change. A campaign about which nothing is written any more is forgotten.
-pub fn CampaignNotes.edited(notes: CampaignNotes, edit: NoteEdit) -> CampaignNotes {
-    let next = notes.clone()
+/// What the user has to put right first. Every other change keeps the rules of `Document.check`.
+pub fn NoteEdit.check(edit: NoteEdit) fails { settings.machine.Undone } { if edit is .ColourSet(set) && game.text.trim(set.name).is_empty() { fail settings.machine.refused(NAME_A_SET) } }
+/// Changes the notes where they lie, and nothing is copied. A campaign about which nothing is written any more is forgotten.
+pub fn CampaignNotes.edit(mut notes: CampaignNotes, edit: NoteEdit) -> bool {
     if edit.campaign() is .Some(id) {
-        let own = (next.campaigns.remove(id) ?? Notes.new()).edited(edit)
-        if own != Notes.new() { next.campaigns.insert(id.clone(), own) }
-        return next
+        let held = notes.campaigns.remove(id)
+        let was_there = held.is_some()
+        let own = move held ?? Notes.new()
+        let is_other = own.edit(edit)
+        if own == Notes.new() { return was_there }
+        notes.campaigns.insert(id, move own)
+        return is_other
     }
     match edit {
-        .Last(last) => next.last = last.clone()
-        .Shared(identity, colour) => put_or_remove(mut next.shared, identity, colour)
+        .Last(last) => set(mut notes.last, last.clone())
+        .Shared(identity, colour) => put(mut notes.shared, identity, colour)
         .ColourSet(set) => {
-            let known = next.sets.find_index({ held => held.id == set.id })
-            if known is .Some(at) { next.sets[at] = set.clone() } else { next.sets.push(set.clone()) }
+            let known = notes.sets.find_index({ held => held.id == set.id })
+            if known is .Some(at) {
+                if notes.sets[at] == set { return false }
+                notes.sets[at] = set.clone()
+            } else { notes.sets.push(set.clone()) }
+            true
         }
-        .DropColourSet(id) => next.sets.retain({ set => set.id != id })
-        _ => {}
+        .DropColourSet(id) => {
+            let before = notes.sets.len()
+            notes.sets.retain({ set => set.id != id })
+            notes.sets.len() != before
+        }
+        _ => false
     }
-    next
 }

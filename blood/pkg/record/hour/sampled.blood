@@ -123,12 +123,26 @@ priv fn later(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 
 /// Goes back from `from` in steps of the rule to the last hour that no note takes back.
 priv fn back(marks: TableMarks, from: i32, step: i32, floor: i32) -> Option<i32> {
+    let at = count_up_to(marks.unread, from)
     let hour = from.to_i64()
     while hour >= floor.to_i64() {
-        if !holds(marks.unread, hour.to_i32()) { return .Some(hour.to_i32()) }
-        hour -= step.to_i64()
+        while at > 0 && marks.unread[at - 1].to_i64() > hour { at -= 1 }
+        if at == 0 || marks.unread[at - 1].to_i64() != hour { return .Some(hour.to_i32()) }
+        // A table that is read once a month or never has a note for every other hour, so the hours without a hole are passed at once.
+        at = unbroken(marks.unread, at - 1)
+        hour -= ((hour - marks.unread[at].to_i64()) / step.to_i64() + 1) * step.to_i64()
     }
     .None
+}
+/// The first of the hours that lead up to the one at `last` without a hole.
+priv fn unbroken(hours: [i32], last: u64) -> u64 {
+    if last == 0 || hours[last - 1].to_i64() + 1 != hours[last].to_i64() { return last }
+    let (low, high) = (0u64, last)
+    while low < high {
+        let middle = (low + high) / 2
+        if hours[last].to_i64() - hours[middle].to_i64() == (last - middle).to_i64() { high = middle } else { low = middle + 1 }
+    }
+    low
 }
 
 priv fn sampled_from(last: Option<i32>) -> SampledAt { if last is .Some(hour) { .Hour(hour) } else { .Unread } }

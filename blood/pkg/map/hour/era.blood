@@ -1,0 +1,479 @@
+/// One column over a stretch of hours, held in memory: full states, and after each the changes up to the next one. An hour costs
+/// the copy of one state and the few changes behind it. A column with too many different values for that is held row by row: an
+/// hour of it costs nothing, and a cell the steps of its row.
+namespace map.hour
+
+/// A full state, and where the changes after it begin.
+@derive(Copy)
+priv struct Block {
+    /// The first hour it answers for.
+    first: i32
+    rows: u32
+    state: u32
+    from: u32
+}
+
+/// How a change is written, by what its row and its code need.
+@derive(Copy, Eq)
+priv enum Shape {
+    /// One word: the code in the lower `bits`, above them how many rows lie between this one and the last. A word whose upper bits
+    /// are all set is followed by the row itself.
+    Packed { bits: u8 }
+    /// A word for the row and one for the code.
+    Pairs
+    /// Two words for the row, the lower half first, and one for the code.
+    Triples
+    /// Nothing by hour: `RowSteps` has the changes.
+    ByRow
+}
+
+/// The cells of a column row by row: for each row the code it begins with, then for each change the hours since the one before and
+/// the new code, all as numbers of seven bits a byte.
+priv struct RowSteps {
+    /// Where the steps of each row begin, and at the end of the list where the last ones end.
+    from: Vec<u32>
+    steps: Vec<u8>
+    /// The hours in which any row changed, ascending.
+    hours: Vec<i32>
+}
+
+/// With more bits for its code a change is written as a pair: too few rows would lie within reach.
+priv const MOST_PACKED_BITS: u8 = 11
+/// A state is not worth less than this many bytes, or a column of few rows would hold hardly anything but states.
+priv const LEAST_STATE: u64 = 64
+/// The most hours or changes that one word can tell.
+priv const MOST_IN_A_WORD: u32 = 65_535
+
+pub struct Era {
+    /// The hours it answers for.
+    pub first: i32
+    pub last: i32
+    pub rows: u32
+    pub changes: u64
+    pub book: Book
+    /// Which epoch of the file it was made of.
+    origin: Origin
+    priv shape: Shape
+    priv blocks: Vec<Block>
+    /// The codes of all states, one byte each when 256 codes are enough, else two.
+    priv narrow: Vec<u8>
+    priv wide: Vec<u16>
+    /// By hour: how long after the first hour of the block, how many changes, then the changes.
+    priv moves: Vec<u16>
+    priv by_row: RowSteps
+}
+
+/// The bytes it takes in memory.
+pub fn Era.memory(era: Era) -> u64 {
+    16 * era.blocks.len() + era.narrow.len() + 2 * era.wide.len() + 2 * era.moves.len() + era.book.memory()
+        + 4 * era.by_row.from.len() + era.by_row.steps.len() + 4 * era.by_row.hours.len()
+}
+
+pub fn Era.is_by_row(era: Era) -> bool { era.shape == .ByRow }
+
+/// The changes of a column over one epoch, with codes that may be more than two bytes can name.
+struct Traced {
+    coder: Coder
+    kind: record.file.ColumnKind
+    first: i32
+    last: i32
+    start: Vec<u32>
+    /// A row's changes stand in the order of their hours.
+    changes: Vec<Change>
+    refused: Option<record.file.Refused>
+}
+
+@derive(Copy)
+struct Change {
+    row: u32
+    /// Hours since the first one.
+    hour: u32
+    code: u32
+}
+
+fn Traced.new(kind: record.file.ColumnKind, first: i32, last: i32) -> Traced { Traced { coder: Coder.new(kind), kind, first, last, start: [], changes: [], refused: .None } }
+
+@inline
+priv fn Traced.put(mut traced: Traced, row: u64, hour: i32, code: u32) {
+    traced.changes.push(Change { row: row.to_u32(), hour: (hour.to_i64() - traced.first.to_i64()).to_u32(), code })
+}
+
+priv fn Traced.text(mut traced: Traced, row: u64, value: [u8]) -> u32 {
+    let coded = try traced.coder.bytes(row, value)
+    match coded {
+        .Ok(code) => code
+        .Err(refused) => {
+            traced.refused = .Some(refused)
+            0
+        }
+    }
+}
+
+impl record.file.Watcher for Traced {
+    fn hears(watcher: Traced) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Traced, plane: record.file.Plane, hour: i32) {
+        let _ = hour
+        watcher.kind = plane.kind
+        watcher.coder = Coder.new(plane.kind)
+        watcher.start = Vec.with_capacity(plane.len())
+        for row in 0..plane.len() {
+            let state = plane.states[row]
+            let code = if state != .Value { watcher.coder.empty(state, plane.numbers[row]) } else if plane.kind == .Bytes { watcher.text(row, plane.bytes(row)) } else { watcher.coder.number(plane.numbers[row]) }
+            watcher.start.push(code)
+        }
+    }
+    fn number(mut watcher: Traced, row: u64, hour: i32, number: i64) {
+        let code = watcher.coder.number(number)
+        watcher.put(row, hour, code)
+    }
+    fn bytes(mut watcher: Traced, row: u64, hour: i32, value: [u8]) {
+        let code = watcher.text(row, value)
+        watcher.put(row, hour, code)
+    }
+    fn emptied(mut watcher: Traced, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        let code = watcher.coder.empty(state, reason)
+        watcher.put(row, hour, code)
+    }
+}
+
+/// Lays an epoch out as eras. More different values than two bytes can name are cut apart at an hour; where a single hour has too
+/// many, the epoch is held row by row.
+fn Traced.eras(traced: Traced, origin: Origin, share: u64) -> Vec<Era> {
+    let eras: Vec<Era> = []
+    let spans: Vec<(i32, i32)> = [(traced.first, traced.last)]
+    while !spans.is_empty() {
+        let span = spans[spans.len() - 1]
+        spans.truncate(spans.len() - 1)
+        if traced.era(span.0, span.1, origin, share) is .Some(era) {
+            eras.push(era)
+            continue
+        }
+        if span.0 == span.1 { return [traced.by_row(origin)] }
+        let middle = span.0 + (span.1 - span.0) / 2
+        spans.push((middle + 1, span.1))
+        spans.push((span.0, middle))
+    }
+    eras
+}
+
+/// A change with its short code.
+@derive(Copy)
+priv struct Move {
+    row: u32
+    code: u16
+}
+
+/// The short codes of a span, numbered anew where the epoch has too many.
+priv struct Named {
+    /// For each code of the epoch one more than the number it has here, or 0.
+    number: Vec<u32>
+    picked: Vec<u32>
+}
+
+@inline
+priv fn Named.code(mut named: Named, code: u32) -> u32 {
+    let held = named.number[code.to_u64()]
+    if held != 0 { return held - 1 }
+    named.picked.push(code)
+    named.number[code.to_u64()] = named.picked.len().to_u32()
+    named.picked.len().to_u32() - 1
+}
+
+/// The hours from `first` to `last` as an era, or nothing when they have too many different values.
+priv fn Traced.era(traced: Traced, first: i32, last: i32, origin: Origin, share: u64) -> Option<Era> {
+    let from = (first.to_i64() - traced.first.to_i64()).to_u32()
+    let to = (last.to_i64() - traced.first.to_i64()).to_u32()
+    // Mostly the epoch stays in one piece, and then its codes are the era's.
+    let whole = first == traced.first && last == traced.last && traced.coder.len() <= MOST_CODES
+    let named = Named { number: [], picked: [] }
+    if whole { named.picked = Vec.from_fn(traced.coder.len()) { code => code.to_u32() } } else { named.number = Vec.filled(traced.coder.len(), 0u32) }
+    let now: Vec<u16> = []
+    if whole { now = [code.to_u16() for code in traced.start] } else {
+        let cells = traced.start.clone()
+        if from > 0 {
+            for change in traced.changes {
+                if change.hour > from { continue }
+                while cells.len() <= change.row.to_u64() { cells.push(0) }
+                cells[change.row.to_u64()] = change.code
+            }
+        }
+        let _none = named.code(0)
+        now.reserve(cells.len())
+        for code in cells { now.push(named.code(code).to_u16()) }
+        if named.picked.len() > MOST_CODES { return .None }
+    }
+    // The changes of the span by hour: how many lie before the end of each, then the changes themselves.
+    let ends: Vec<u32> = Vec.filled((to - from).to_u64() + 2, 0u32)
+    let rows = now.len()
+    for change in traced.changes {
+        if change.hour <= from && from > 0 || change.hour > to { continue }
+        ends[(change.hour - from).to_u64() + 1] += 1
+        rows = std.num.max(rows, change.row.to_u64() + 1)
+    }
+    for hour in 1..ends.len() { ends[hour] += ends[hour - 1] }
+    let count = ends[ends.len() - 1].to_u64()
+    let sorted = Vec.filled(count, Move { row: 0, code: 0 })
+    for change in traced.changes {
+        if change.hour <= from && from > 0 || change.hour > to { continue }
+        let hour = (change.hour - from).to_u64()
+        sorted[ends[hour].to_u64()] = Move { row: change.row, code: if whole { change.code.to_u16() } else { named.code(change.code).to_u16() } }
+        ends[hour] += 1
+    }
+    if named.picked.len() > MOST_CODES { return .None }
+    let book = traced.coder.book(named.picked, traced.kind)
+    let era = Era {
+        first, last, rows: rows.to_u32(), changes: count, origin, shape: shape_for(book.len(), rows), book
+        blocks: [], narrow: [], wide: [], moves: [], by_row: RowSteps { from: [], steps: [], hours: [] }
+    }
+    era.lay_out(mut now, sorted, ends, share)
+    .Some(era)
+}
+
+/// The whole epoch row by row.
+fn Traced.by_row(traced: Traced, origin: Origin) -> Era {
+    let rows = traced.start.len()
+    for change in traced.changes { rows = std.num.max(rows, change.row.to_u64() + 1) }
+    // The changes by row; those of a row keep the order of their hours.
+    let ends = Vec.filled(rows + 1, 0u32)
+    for change in traced.changes { ends[change.row.to_u64() + 1] += 1 }
+    for row in 0..rows { ends[row + 1] += ends[row] }
+    let next = ends.clone()
+    let sorted = Vec.filled(traced.changes.len(), 0u32)
+    for i in 0..traced.changes.len() {
+        let row = traced.changes[i].row.to_u64()
+        sorted[next[row].to_u64()] = i.to_u32()
+        next[row] += 1
+    }
+    let made = RowSteps { from: Vec.with_capacity(rows + 1), steps: [], hours: [] }
+    for row in 0..rows {
+        made.from.push(made.steps.len().to_u32())
+        push_varint(mut made.steps, if row < traced.start.len() { traced.start[row] } else { 0 })
+        let hour: u32 = 0
+        for i in ends[row]..ends[row + 1] {
+            let change = traced.changes[sorted[i.to_u64()].to_u64()]
+            push_varint(mut made.steps, change.hour - hour)
+            push_varint(mut made.steps, change.code)
+            hour = change.hour
+        }
+    }
+    made.from.push(made.steps.len().to_u32())
+    let hours = [change.hour for change in traced.changes]
+    hours.sort()
+    hours.dedup()
+    made.hours = [traced.first + hour.to_i32() for hour in hours]
+    made.steps = made.steps.clone()
+    let every: Vec<u32> = Vec.from_fn(traced.coder.len()) { code => code.to_u32() }
+    Era {
+        first: traced.first, last: traced.last, rows: rows.to_u32(), changes: traced.changes.len(), origin, shape: .ByRow, book: traced.coder.book(every, traced.kind)
+        blocks: [], narrow: [], wide: [], moves: [], by_row: move made
+    }
+}
+
+/// The code of a row at `hour`, of an era that is held row by row. A row it never had is not there.
+fn Era.code_at(era: Era, row: u64, hour: i32) -> u64 {
+    if row >= era.rows.to_u64() { return 0 }
+    let bytes = era.by_row.steps.view_of()
+    let (at, end) = (era.by_row.from[row].to_u64(), era.by_row.from[row + 1].to_u64())
+    let code = varint_at(bytes, mut at)
+    let left = (hour - era.first).to_u32()
+    while at < end {
+        let hours = varint_at(bytes, mut at)
+        if hours > left { return code.to_u64() }
+        left -= hours
+        code = varint_at(bytes, mut at)
+    }
+    code.to_u64()
+}
+
+/// The last hour up to `hour` in which a row changed, of an era that is held row by row.
+fn Era.row_since(era: Era, hour: i32) -> i32 {
+    let (low, high) = (0u64, era.by_row.hours.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if era.by_row.hours[middle] <= hour { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { era.first } else { era.by_row.hours[low - 1] }
+}
+
+/// The codes of all rows at `hour`, whatever the era is held as.
+fn Era.codes_at(era: Era, hour: i32) -> Vec<u32> {
+    if era.shape == .ByRow { return Vec.from_fn(era.rows.to_u64()) { row => era.code_at(row, hour).to_u32() } }
+    let cells = Vec.filled(era.rows.to_u64(), 0u16)
+    let _ = era.read(hour, era.block_at(hour, 0), mut cells.view_of_mut())
+    [code.to_u32() for code in cells]
+}
+
+priv fn shape_for(codes: u64, rows: u64) -> Shape {
+    let bits: u8 = 1
+    while (codes - 1) >> bits.to_u64() != 0 { bits += 1 }
+    if rows > MOST_CODES { return .Triples }
+    if bits > MOST_PACKED_BITS { .Pairs } else { .Packed { bits } }
+}
+
+/// Writes the changes hour by hour, `ends` telling where those of each hour end. A new state begins once the changes since the
+/// last one weigh `share` states, which bounds both the memory and what one hour reads, on any computer.
+priv fn Era.lay_out(mut era: Era, mut now: Vec<u16>, moves: [Move], ends: [u32], share: u64) {
+    let width: u64 = if era.book.len() <= 256 { 1 } else { 2 }
+    era.open_block(era.first, now)
+    let (opened, first) = (0u64, 0u32)
+    let from: u64 = 0
+    for hour in 0..(ends.len() - 1).to_u32() {
+        let to = ends[hour.to_u64()].to_u64()
+        if to == from { continue }
+        if 2 * (era.moves.len() - opened) >= share * std.num.max(now.len() * width, LEAST_STATE) || hour - first > MOST_IN_A_WORD {
+            era.open_block(era.first + hour.to_i32(), now)
+            opened = era.moves.len()
+            first = hour
+        }
+        // More changes than a word can count are written as several groups of the same hour.
+        while from < to {
+            let group = std.num.min(to, from + MOST_IN_A_WORD.to_u64())
+            era.moves.push((hour - first).to_u16())
+            era.moves.push((group - from).to_u16())
+            let next: u32 = 0
+            for i in from..group {
+                let one = moves[i]
+                era.push_move(one.row, one.code, next)
+                next = one.row + 1
+                while now.len() <= one.row.to_u64() { now.push(0) }
+                now[one.row.to_u64()] = one.code
+            }
+            from = group
+        }
+    }
+    // Exactly as much memory as it needs.
+    era.moves = era.moves.clone()
+    era.narrow = era.narrow.clone()
+    era.wide = era.wide.clone()
+}
+
+/// Begins with the cells as they stood just before `first`.
+priv fn Era.open_block(mut era: Era, first: i32, now: [u16]) {
+    let narrow = era.book.len() <= 256
+    let state = if narrow { era.narrow.len() } else { era.wide.len() }
+    era.blocks.push(Block { first, rows: now.len().to_u32(), state: state.to_u32(), from: era.moves.len().to_u32() })
+    if narrow {
+        for code in now { era.narrow.push(code.to_u8()) }
+    } else {
+        for code in now { era.wide.push(code) }
+    }
+}
+
+/// Writes one change. `next` is the row behind the last one of the same group.
+priv fn Era.push_move(mut era: Era, row: u32, code: u16, next: u32) {
+    match era.shape {
+        .Packed { bits } => {
+            let far = 0xffffu32 >> bits.to_u32()
+            // A damaged file may name rows out of order: those are written as they are.
+            if row >= next && row - next < far {
+                era.moves.push((((row - next) << bits.to_u32()) | code.to_u32()).to_u16())
+            } else {
+                era.moves.push(((far << bits.to_u32()) | code.to_u32()).to_u16())
+                era.moves.push(row.to_u16())
+            }
+        }
+        .Pairs => {
+            era.moves.push(row.to_u16())
+            era.moves.push(code)
+        }
+        .Triples => {
+            era.moves.push((row & 0xffff).to_u16())
+            era.moves.push((row >> 16).to_u16())
+            era.moves.push(code)
+        }
+        .ByRow => ()
+    }
+}
+
+pub fn Era.blocks_len(era: Era) -> u64 { era.blocks.len() }
+
+/// The block that holds `hour`, looked for from block `mark` on, which must not lie behind it.
+fn Era.block_at(era: Era, hour: i32, mark: u64) -> u64 {
+    let at = mark
+    while at + 1 < era.blocks.len() && era.blocks[at + 1].first <= hour { at += 1 }
+    at
+}
+
+/// Writes the codes at `hour`, which lies in block `at`, one for each row. Rows that `cells` has beyond the era's are not there.
+/// Returns the hour of the last change up to then, or the first hour of the era when it knows of none.
+fn Era.read(era: Era, hour: i32, at: u64, mut cells: [u16]) -> i32 {
+    let block = era.blocks[at]
+    let (rows, state) = (block.rows.to_u64(), block.state.to_u64())
+    if era.wide.is_empty() { widen(era.narrow.view_of()[state..state + rows], mut cells) } else { copy_codes(era.wide.view_of()[state..state + rows], mut cells) }
+    let to = if at + 1 < era.blocks.len() { era.blocks[at + 1].from.to_u64() } else { era.moves.len() }
+    let moves = era.moves.view_of()[block.from.to_u64()..to]
+    let due = (hour - block.first).to_u32()
+    let after = match era.shape {
+        .Packed { bits } => replay_packed(moves, bits.to_u32(), due, mut cells)
+        .Pairs => replay_pairs(moves, due, mut cells)
+        .Triples => replay_triples(moves, due, mut cells)
+        .ByRow => std.u32.MAX
+    }
+    // Every block but the first begins in an hour with a change.
+    if after == std.u32.MAX { era.first } else { block.first + after.to_i32() }
+}
+
+priv fn widen(state: [u8], mut cells: [u16]) {
+    for row in 0..state.len() { cells[row] = state[row].to_u16() }
+    for row in state.len()..cells.len() { cells[row] = 0 }
+}
+
+priv fn copy_codes(state: [u16], mut cells: [u16]) {
+    for row in 0..state.len() { cells[row] = state[row] }
+    for row in state.len()..cells.len() { cells[row] = 0 }
+}
+
+/// Replays the groups up to `due` hours after the block's first and returns the hours of the last one, or the highest number when
+/// there is none.
+priv fn replay_packed(moves: [u16], bits: u32, due: u32, mut cells: [u16]) -> u32 {
+    let mask = ((1u32 << bits) - 1).to_u16()
+    let far = (0xffffu32 >> bits).to_u64()
+    let last = std.u32.MAX
+    let at: u64 = 0
+    while at < moves.len() && moves[at].to_u32() <= due {
+        last = moves[at].to_u32()
+        let count = moves[at + 1].to_u64()
+        at += 2
+        let row: u64 = 0
+        for _ in 0..count {
+            let word = moves[at]
+            let step = (word.to_u32() >> bits).to_u64()
+            at += 1
+            if step == far {
+                row = moves[at].to_u64()
+                at += 1
+            } else {
+                row += step
+            }
+            cells[row] = word & mask
+            row += 1
+        }
+    }
+    last
+}
+
+priv fn replay_pairs(moves: [u16], due: u32, mut cells: [u16]) -> u32 {
+    let last = std.u32.MAX
+    let at: u64 = 0
+    while at < moves.len() && moves[at].to_u32() <= due {
+        last = moves[at].to_u32()
+        let count = moves[at + 1].to_u64()
+        at += 2
+        for i in 0..count { cells[moves[at + 2 * i].to_u64()] = moves[at + 2 * i + 1] }
+        at += 2 * count
+    }
+    last
+}
+
+priv fn replay_triples(moves: [u16], due: u32, mut cells: [u16]) -> u32 {
+    let last = std.u32.MAX
+    let at: u64 = 0
+    while at < moves.len() && moves[at].to_u32() <= due {
+        last = moves[at].to_u32()
+        let count = moves[at + 1].to_u64()
+        at += 2
+        for i in 0..count { cells[moves[at + 3 * i].to_u64() | moves[at + 3 * i + 1].to_u64() << 16] = moves[at + 3 * i + 2] }
+        at += 3 * count
+    }
+    last
+}

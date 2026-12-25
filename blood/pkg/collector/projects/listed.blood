@@ -1,0 +1,36 @@
+/// Tables that are short or seldom due, for which nobody vouches: read whole behind the gate each time they are due, and told once it is open.
+namespace collector.projects
+
+/// `T` is the row that a reader of `pkg/engine` gives, `R` that of the recording. Also for the folders below this one.
+struct Listed<T, R> { priv rows: Vec<T>, priv outcome: Option<engine.memory.Outcome>, priv held: collector.projection.Rows<R> }
+fn Listed.new<T, R>() -> Listed<T, R> { Listed { rows: [], outcome: .None, held: collector.projection.Rows.new() } }
+fn Listed.forget<T, R>(mut listed: Listed<T, R>) {
+    listed.held.forget()
+    listed.outcome = .None
+}
+/// `walk` pushes all rows there are, or says why it can't. It isn't called in an hour in which the table isn't due.
+///
+///     arsenal.nukes.read(.Nukes, at, mut arsenal.withheld) { mut rows => try engine.events.Nuke.walk(at.game, mut rows) }
+fn Listed.read<T: std.Storable, R>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.projection.At, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {
+    listed.rows.clear()
+    listed.outcome = .None
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    let rows: Vec<T> = std.mem.take(mut listed.rows)
+    let read = withheld.reading(table) { => walk(mut rows) }
+    listed.outcome = .Some(if read is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows.len()) })
+    listed.rows = move rows
+}
+fn Listed.tell<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, row: T -> R) -> collector.projection.Told<R> {
+    let ended = std.mem.replace(mut listed.outcome, .None)
+    let .Some(outcome) = ended else { return .NotRead }
+    tell_each(mut listed.held, table, at, stretch, outcome, listed.rows, row)
+}
+
+/// Tells a table that was read whole in this hour. `row` makes one out of each that the reader gave. The same for tables that come out of a common walk.
+fn tell_each<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held: collector.projection.Rows<R>, table: record.tables.Table, at: collector.projection.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, source: [T], row: T -> R) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    if outcome is .Unavailable(why) { return held.missed(table, moment, at.is_forced, why) }
+    let rows: Vec<R> = Vec.with_capacity(source.len())
+    for one in source { rows.push(row(one)) }
+    held.tell(moment, outcome, move rows)
+}

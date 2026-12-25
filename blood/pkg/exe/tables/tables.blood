@@ -42,8 +42,9 @@ pub fn Tables.without(identity: exe.build.Identity, reason: str) -> Tables {
 }
 priv fn missing<T>(part: str, reason: str) -> exe.Part<T> { exe.Part.without(exe.Withheld { part: part.clone(), reason: reason.clone() }) }
 
-/// Reads an executable. `documentation` is the text beside it that `exe.variables` reads, or why there is none.
+/// Reads an executable of either game. `documentation` is the text beside it that `exe.variables` reads, or why there is none.
 pub fn Tables.decode(identity: exe.build.Identity, move bytes: Vec<u8>, documentation: Result<str, str>) -> Tables needs { std.tasks.Tasks } {
+    if exe.elf.is_elf(bytes) { return decode_native(identity, move bytes, documentation) }
     let variables = exe.Part.decoded(VARIABLES, try variables_of(documentation, identity))
     match (try exe.program.Program.parse(move bytes)) {
         .Err(refusal) => {
@@ -55,6 +56,71 @@ pub fn Tables.decode(identity: exe.build.Identity, move bytes: Vec<u8>, document
 }
 priv fn variables_of(documentation: Result<str, str>, identity: exe.build.Identity) -> exe.variables.VariableTables fails { exe.Invalid } {
     match documentation { .Ok(text) => exe.variables.VariableTables.decode(text, identity)?, .Err(why) => fail exe.Invalid { why: why.clone() } }
+}
+
+/// The tables of the native Linux game. Where the code of a build lies otherwise than in the known ones only what has a form of its own is
+/// read: the version, the letters and the documentation.
+priv fn decode_native(identity: exe.build.Identity, move bytes: Vec<u8>, documentation: Result<str, str>) -> Tables needs { std.tasks.Tasks } {
+    match (try exe.elf.File.parse(move bytes)) {
+        .Err(refusal) => {
+            let image = exe.Withheld { part: "executable image", reason: refusal.why.clone() }
+            Tables { variables: exe.Part.decoded(VARIABLES, try variables_of(documentation, identity)), ..Tables.without(identity, image.for_part("").reason) }
+        }
+        .Ok(file) => match (try exe.linux.Layout.of_file(file, identity)) {
+            .Err(refusal) => Tables {
+                version: exe.Part.decoded(VERSION, try native_version(file))
+                variables: exe.Part.decoded(VARIABLES, try variables_of(documentation, identity))
+                folding: exe.Part.decoded(FOLDING, try exe.folding.Table.decode_native(file.program))
+                ..Tables.without(identity, refusal.why)
+            }
+            .Ok(layout) => native_program(file, identity, layout, documentation)
+        }
+    }
+}
+priv fn native_program(file: exe.elf.File, identity: exe.build.Identity, layout: exe.linux.Layout, documentation: Result<str, str>) -> Tables needs { std.tasks.Tasks } {
+    let (commands, numeric, folding, cursors, version, variables, keywords) = all {
+        try exe.commands.CommandTables.decode_native(file)
+        try exe.numeric.Tables.decode_native(file.program, layout)
+        try exe.folding.Table.decode_native(file.program)
+        try exe.cursors.CursorTable.decode_native(file.program, layout)
+        try native_version(file)
+        try native_variables(documentation)
+        try exe.keywords.KeywordTables.decode_native(file.program, layout)
+    }
+    let registries: exe.Part<exe.registries.RegistryTables> = missing(REGISTRIES, "")
+    let auxiliary: exe.Part<exe.auxiliary.Tables> = missing(AUXILIARY, "")
+    match keywords {
+        .Err(refusal) => {
+            let withheld = exe.Withheld { part: KEYWORDS, reason: refusal.why.clone() }
+            registries = exe.Part.without(withheld.for_part(REGISTRIES))
+            auxiliary = exe.Part.without(withheld.for_part(AUXILIARY))
+        }
+        .Ok(words) => {
+            let (found, others) = all { try exe.registries.RegistryTables.decode_native(file, words, layout), exe.auxiliary.Tables.decode_native(file.program, words, layout) }
+            registries = exe.Part.decoded(REGISTRIES, move found)
+            auxiliary = exe.Part.of(move others)
+        }
+    }
+    Tables {
+        identity
+        version: exe.Part.decoded(VERSION, move version)
+        keywords: exe.Part.decoded(KEYWORDS, move keywords)
+        registries: move registries
+        auxiliary: move auxiliary
+        variables: exe.Part.decoded(VARIABLES, move variables)
+        numeric: exe.Part.decoded(NUMERIC, move numeric)
+        commands: exe.Part.decoded(COMMANDS, move commands)
+        folding: exe.Part.decoded(FOLDING, move folding)
+        cursors: exe.Part.decoded(CURSORS, move cursors)
+    }
+}
+priv fn native_version(file: exe.elf.File) -> str fails { exe.Invalid } {
+    let texts: Vec<[u8]> = []
+    if file.section(exe.elf.TEXTS) is .Some(section) { texts.push(file.program.section_data(section)) }
+    exe.build.version_banner(texts)?
+}
+priv fn native_variables(documentation: Result<str, str>) -> exe.variables.VariableTables fails { exe.Invalid } {
+    match documentation { .Ok(text) => exe.variables.VariableTables.decode_native(text)?, .Err(why) => fail exe.Invalid { why: why.clone() } }
 }
 
 priv fn decode_program(program: exe.program.Program, identity: exe.build.Identity, move variables: exe.Part<exe.variables.VariableTables>) -> Tables needs { std.tasks.Tasks } {
@@ -142,8 +208,8 @@ pub fn Tables.fixed_words(tables: Tables) -> exe.sites.FixedWords {
     if (try tables.keywords.get_view()) is .Ok(keywords) { keywords.fixed_words() } else { .Unknown }
 }
 
-/// The files that the tables are read from.
-pub fn files_of(game_dir: str) -> Vec<str> { [std.path.join(game_dir, "hoi4.exe"), std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)] }
+/// The files that the tables are read from. The first is the game's program, `hoi4.exe` or on Linux `hoi4`.
+pub fn files_of(game_dir: str) -> Vec<str> needs { std.sys.Fs } { [exe.linux.program_in(game_dir), std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)] }
 
 /// The tables of the installed game.
 pub struct Installed {
@@ -152,7 +218,7 @@ pub struct Installed {
     pub read_whole: bool
 }
 pub fn Tables.from_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
-    of_files(std.path.join(game_dir, "hoi4.exe"), game_dir)?
+    of_files(exe.linux.program_in(game_dir), game_dir)?
 }
 /// The same for an executable of any name, with its documentation beside it.
 pub fn Tables.from_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {

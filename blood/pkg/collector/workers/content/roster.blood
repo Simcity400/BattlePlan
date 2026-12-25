@@ -1,0 +1,296 @@
+/// What the game that runs was started with, held against what the recorder prepared: the DLC and mods, and the folders in the order in which it
+/// looks into them. A recording reads names, pictures and rules from the same files later, so it has to know which these were.
+///
+/// The recorder writes its expectation into `collector.json`. Here the game's own lists are read once, behind the gate, and compared once the game
+/// goes on. What comes out goes into the head of the recording (`record.identity.Verification`), in Rust's words, for the app shows them.
+namespace collector.workers.content
+
+/// Whose files a mount holds. `.None` in the list of layers is the game itself.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "lowercase")
+pub enum MountLayer { Dlc(str), Mod(str) }
+priv fn MountLayer.kind(layer: MountLayer) -> str { if layer is .Dlc(_) { "DLC" } else { "mod" } }
+priv fn MountLayer.id(layer: MountLayer) -> str { match layer { .Dlc(id) => id.clone(), .Mod(id) => id.clone() } }
+
+/// Something odd that the recorder found while it worked out the order. `whole`: then nobody knows the order of anything.
+@derive(Eq, std.Json)
+pub struct OrderNote { pub text: str, pub whole: bool = false, pub dlc: Vec<str> = [], pub mods: Vec<str> = [] }
+
+/// What the recorder expects. One entry of `mounts` may name several ways to write the same folder, each on a line. The first is looked into first.
+pub struct Expected { pub mounts: Vec<str>, pub layers: Vec<Option<MountLayer>>, pub mod_descriptors: Vec<str>, pub notes: Vec<OrderNote> }
+
+/// The game's lists, as they were in the hour in which they were read.
+pub struct Roster { is_read: bool, deployment: engine.deploy.Deployment, mounts: Vec<Vec<u8>>, mounts_outcome: engine.memory.Outcome, hour: Option<i32> }
+pub fn Roster.read(hour: Option<i32>) -> Roster needs { engine.memory.Game } {
+    let mounts: Vec<Vec<u8>> = []
+    let read = try engine.deploy.read_search_path(mut mounts)
+    let outcome = engine.memory.Outcome.of(read, mut mounts, 0)
+    Roster.of(engine.deploy.read_deployment(), move mounts, move outcome, hour)
+}
+pub fn Roster.of(move deployment: engine.deploy.Deployment, move mounts: Vec<Vec<u8>>, move mounts_outcome: engine.memory.Outcome, hour: Option<i32>) -> Roster { Roster { is_read: true, deployment, mounts, mounts_outcome, hour } }
+/// Before anybody has read them.
+pub fn Roster.unread() -> Roster {
+    let missing = engine.memory.Outcome.Unavailable("not sampled")
+    let deployment = engine.deploy.Deployment { dlc_filter_strings_outcome: missing.clone(), requested_mods_outcome: missing.clone(), dlcs_outcome: missing.clone(), mods_outcome: missing.clone() }
+    Roster { is_read: false, deployment, mounts: [], mounts_outcome: missing, hour: .None }
+}
+priv const NAMES: [str; 5] = ["DLC filter strings", "requested mods", "DLC map", "mod map", "successful content mounts"]
+fn Roster.outcomes(roster: Roster) -> [engine.memory.Outcome; 5] {
+    let found = roster.deployment
+    [found.dlc_filter_strings_outcome.clone(), found.requested_mods_outcome.clone(), found.dlcs_outcome.clone(), found.mods_outcome.clone(), roster.mounts_outcome.clone()]
+}
+
+/// Reasons, one behind the other.
+priv fn add(mut reasons: str, reason: str) {
+    if reasons != "" { reasons.push("; ") }
+    reasons.push(reason)
+}
+
+/// Compares. `launcher` is what the recorder found on the disk (`Identity.roster`).
+/// An answer of `.Unverified` means that the files of this game are unknown, so nothing that is read from them later can be trusted.
+pub fn verify(roster: Roster, launcher: record.identity.Roster, expected: Expected) -> record.identity.Verification needs { std.sys.Fs } {
+    let whole: str = ""
+    let layered: str = ""
+    if !roster.is_read { add(mut whole, "content roster was not sampled") } else if roster.hour is .None { add(mut whole, "content roster sample had no readable hour") }
+    let outcomes = roster.outcomes()
+    for i in 0u64..5 {
+        match outcomes[i] {
+            .Rows(_) => {}
+            .Partial { rows, unread } => add(mut whole, "${NAMES[i]} truncated after $rows rows; $unread rows unread")
+            .Unavailable(why) => add(mut whole, "${NAMES[i]} unavailable: $why")
+        }
+    }
+    let memory = record.identity.Roster.empty()
+    memory.dlc = running(roster.deployment.dlcs, true, roster.deployment.dlc_filter_strings, mut whole)
+    memory.mods = running(roster.deployment.mods, false, [], mut whole)
+    let given = expected.mod_descriptors.len()
+    if given != launcher.mods.len() { add(mut whole, "$given mod descriptor files supplied for ${launcher.mods.len()} recorded mods") }
+    compare_members("DLC", launcher.dlc, launcher.dlc.len(), memory.dlc, mut whole, mut layered)
+    compare_members("mod", expected.mod_descriptors, if given == launcher.mods.len() { given } else { 0 }, memory.mods, mut whole, mut layered)
+    let differing = compare_mounts(roster.mounts, expected)
+    if differing.whole is .Some(why) { add(mut whole, "successful content mounts differ in membership or priority order (observed ${roster.mounts.len()}, expected ${expected.mounts.len()}): $why") }
+    let loaded = record.identity.Loaded.nothing()
+    for (layer, is_missing) in differing.layers {
+        let what = if is_missing { "was not loaded by the game, so the recording leaves its files out as the game did" } else { "was mounted in another order than its descriptors give, so the recording follows the game's order" }
+        add(mut layered, "${layer.kind()} ${layer.id()} $what")
+        if is_missing { push_once(mut loaded.absent, layer) }
+    }
+    if differing.layers.any({ one => !one.1 }) { for layer in differing.order { push_once(mut loaded.order, layer) } }
+    for (layer, why) in differing.unsettled {
+        add(mut layered, "${layer.kind()} ${layer.id()} is withheld: $why")
+        push_once(mut loaded.unproven, layer)
+    }
+    for note in expected.notes { if note.whole { add(mut whole, "content loading order is unverified: ${note.text}") } else { add(mut layered, note.text) } }
+    if whole != "" {
+        if layered != "" { add(mut whole, layered) }
+        return .Unverified { reason: whole, launcher: launcher.clone(), memory }
+    }
+    if layered != "" { return .Partial { reason: layered, launcher: launcher.clone(), memory, loaded } }
+    .Verified { launcher: launcher.clone(), memory: launcher.clone() }
+}
+priv fn push_once(mut roster: record.identity.Roster, layer: MountLayer) {
+    match layer {
+        .Dlc(id) => if !roster.dlc.contains(id) { roster.dlc.push(id.clone()) }
+        .Mod(id) => if !roster.mods.contains(id) { roster.mods.push(id.clone()) }
+    }
+}
+
+/// The names of the DLC or mods that run, by their descriptors. The launcher switches a DLC off by its descriptor; the game's map still calls it active.
+priv fn running(rows: [engine.deploy.ContentRow], is_dlc: bool, switched_off: [Vec<u8>], mut reasons: str) -> Vec<str> {
+    let (ids, seen): (Vec<str>, Vec<str>) = ([], [])
+    let kind = if is_dlc { "DLC" } else { "mod" }
+    for i in 0..rows.len() {
+        let runs = rows[i].reported_active && !(is_dlc && switched_off.any({ off => off == rows[i].descriptor }))
+        if !runs && !is_dlc { continue }
+        match (try { if is_dlc { dlc_id(rows[i].descriptor)? } else { mod_id(rows[i].descriptor)? } }) {
+            .Ok(id) => {
+                if seen.contains(id) { add(mut reasons, "duplicate in-memory $kind ID: $id") }
+                if runs && !ids.contains(id) { ids.push(id.clone()) }
+                seen.push(id.clone())
+            }
+            .Err(refused) => add(mut reasons, "$kind descriptor ${i + 1} has no recordable content ID: ${refused.why}")
+        }
+    }
+    ids
+}
+
+/// The parts of a descriptor's path. One that could lead out of its folder is refused, and nobody is told the path itself.
+priv fn parts_of(descriptor: [u8]) -> Vec<str> fails { engine.memory.Refused } {
+    let text = descriptor.to_str() catch { std.Malformed { .. } => fail engine.memory.Refused { why: "descriptor is not UTF-8" } }
+    for c in text.chars() { if c < 0x20 || (c >= 0x7f && c < 0xa0) || c == ':' { fail engine.memory.Refused { why: "descriptor contains a control character or drive separator" } } }
+    let parts = [part.clone() for part in text.replace("\\", "/").split("/")]
+    for part in parts { if part == "" || part == "." || part == ".." { fail engine.memory.Refused { why: "descriptor has an empty or relative path component" } } }
+    parts
+}
+priv fn dlc_id(descriptor: [u8]) -> str fails { engine.memory.Refused } {
+    let parts = parts_of(descriptor)?
+    if parts.len() == 3 && parts[0] == "dlc" && parts[1].starts_with("dlc") && parts[2].ends_with(".dlc") { return parts[1].clone() }
+    fail engine.memory.Refused { why: "expected dlc/<DLC folder>/<descriptor>.dlc" }
+}
+priv fn mod_id(descriptor: [u8]) -> str fails { engine.memory.Refused } {
+    let parts = parts_of(descriptor)?
+    if parts.len() == 2 && parts[0] == "mod" && parts[1].ends_with(".mod") { return parts[1].clone() }
+    fail engine.memory.Refused { why: "expected mod/<descriptor>.mod; remote file ID is not present in memory" }
+}
+
+/// `named` is how many of the launcher's have a layer of their own. What only the game has nobody can name a layer for.
+priv fn compare_members(kind: str, launcher: [str], named: u64, game: [str], mut whole: str, mut layered: str) {
+    for i in 0..launcher.len() {
+        if launcher[..i].any({ one => one == launcher[i] }) {
+            add(mut whole, "launcher lists $kind ${launcher[i]} more than once")
+            break
+        }
+    }
+    let launcher_only: Vec<str> = [id.clone() for id in launcher if !game.any({ one => one == id })]
+    let game_only: Vec<str> = [id.clone() for id in game if !launcher.any({ one => one == id })]
+    if launcher_only.is_empty() && game_only.is_empty() { return }
+    let shown = "launcher and in-memory $kind membership differ (launcher only: ${listed(launcher_only)}; game only: ${listed(game_only)}); the game's mounts decide which files it used"
+    if game_only.is_empty() && named == launcher.len() { add(mut layered, shown) } else { add(mut whole, shown) }
+}
+priv fn listed(ids: Vec<str>) -> str { if ids.is_empty() { "none" } else { std.text.join(ids, ", ") } }
+
+/// How the mounts differ: `whole` says why no layer can be blamed. `layers` are those that weren't mounted (true) or stood in another order, `order` all that
+/// were mounted, the last looked into first, and `unsettled` those of which nobody can say what the game took from them.
+priv struct Differing { whole: Option<str>, layers: Vec<(MountLayer, bool)>, order: Vec<MountLayer>, unsettled: Vec<(MountLayer, str)> }
+priv fn Differing.only(why: str) -> Differing { Differing { whole: .Some(why.clone()), layers: [], order: [], unsettled: [] } }
+
+/// `position` counts from 0.
+priv fn mount_words(position: u64, what: str) -> str { "mount ${position + 1}, highest priority first, $what (paths in content.json)" }
+priv fn folder_words(folders: engine.deploy.Folders) -> str {
+    match folders {
+        .Unreadable => "differs as written and one of the two is no path"
+        .Unopened { observed, expected } => if observed { "differs as written and the expected path does not open as a folder" } else if expected { "differs as written and the game's path does not open as a folder" } else { "differs as written and neither path opens as a folder" }
+        .Different => "differs as written and names a different folder"
+    }
+}
+priv fn difference_words(difference: engine.deploy.MountDifference) -> str {
+    match difference {
+        .NoneExpected => "no mounts were expected"
+        .Missing { position, .. } => mount_words(position, "was not mounted")
+        .Extra { position, .. } => mount_words(position, "was not expected")
+        .Differs { position, folders, .. } => mount_words(position, folder_words(folders))
+    }
+}
+
+/// Which expected mounts each of the game's may be. The same notation counts first; only a mount that has none is looked up on the disk.
+priv fn candidates_of(observed: [Vec<u8>], expected: [str]) -> Vec<Vec<u64>> needs { std.sys.Fs } {
+    let written: Vec<(str, u64, str)> = []
+    for at in 0..expected.len() {
+        for way in expected[at].split("\n") { if way != "" { if engine.deploy.mount_notation(way) is .Some(notation) { written.push((notation, at, way.clone())) } } }
+    }
+    let folders: Option<Vec<(engine.deploy.Folder, u64)>> = .None
+    let all: Vec<Vec<u64>> = []
+    for mount in observed {
+        let found: Vec<u64> = []
+        if (try mount.to_str()) is .Ok(path) {
+            if engine.deploy.mount_notation(path) is .Some(notation) {
+                for one in written { if one.0 == notation { push_new(mut found, one.1) } }
+                if found.is_empty() {
+                    if engine.deploy.mount_folder(path) is .Some(folder) {
+                        if folders is .None {
+                            let opened: Vec<(engine.deploy.Folder, u64)> = []
+                            for one in written { if engine.deploy.mount_folder(one.2) is .Some(there) { opened.push((there, one.1)) } }
+                            folders = .Some(move opened)
+                        }
+                        if folders is .Some(opened) { for one in opened { if one.0 == folder { push_new(mut found, one.1) } } }
+                    }
+                }
+            }
+        }
+        all.push(move found)
+    }
+    all
+}
+priv fn push_new(mut places: Vec<u64>, place: u64) { if places.is_empty() || places[places.len() - 1] != place { places.push(place) } }
+
+/// Finds a place for the mount at `position`, behind `after` if it can, and moves others away if it must. An expected mount has one holder.
+priv fn place(position: u64, after: Option<u64>, candidates: [Vec<u64>], mut holders: Vec<Option<u64>>, mut seen: Vec<bool>) -> Option<u64> {
+    let free: Option<u64> = .None
+    let in_order: Option<u64> = .None
+    for at in candidates[position] {
+        if holders[at].is_some() || seen[at] { continue }
+        if free is .None { free = .Some(at) }
+        let is_behind = if after is .Some(last) { at > last } else { true }
+        if in_order is .None && is_behind { in_order = .Some(at) }
+    }
+    if (if in_order.is_some() { in_order } else { free }) is .Some(at) {
+        seen[at] = true
+        holders[at] = .Some(position)
+        return .Some(at)
+    }
+    for at in candidates[position] {
+        if seen[at] { continue }
+        seen[at] = true
+        let holder = holders[at]
+        let is_free = if holder is .Some(other) { place(other, .None, candidates, mut holders, mut seen).is_some() } else { true }
+        if is_free {
+            holders[at] = .Some(position)
+            return .Some(at)
+        }
+    }
+    .None
+}
+
+priv fn compare_mounts(observed: [Vec<u8>], expected: Expected) -> Differing needs { std.sys.Fs } {
+    let count = expected.mounts.len()
+    if expected.layers.len() != count {
+        if engine.deploy.mount_difference(observed, expected.mounts) is .Some(difference) { return Differing.only(difference_words(difference)) }
+        return Differing.only("the expected mounts name no layer for each mount")
+    }
+    if count == 0 { return Differing.only("no mounts were expected") }
+    let candidates = candidates_of(observed, expected.mounts)
+    let holders: Vec<Option<u64>> = Vec.filled(count, Option<u64>.None)
+    let after: Option<u64> = .None
+    for position in 0..observed.len() {
+        let seen = Vec.filled(count, false)
+        if place(position, after, candidates, mut holders, mut seen) is .Some(at) { after = .Some(at) }
+    }
+    let matched: Vec<Option<u64>> = Vec.filled(observed.len(), Option<u64>.None)
+    for at in 0..count { if holders[at] is .Some(position) { matched[position] = .Some(at) } }
+    let places: Vec<u64> = []
+    for position in 0..observed.len() {
+        if matched[position] is .Some(at) { places.push(at) } else { return Differing.only(mount_words(position, "was not expected")) }
+    }
+    // Out of order is whatever has a lower one before it or a higher one behind it.
+    let is_moved = Vec.filled(count, false)
+    let highest: u64 = 0
+    for at in places {
+        if at < highest { is_moved[at] = true }
+        highest = std.num.max(highest, at)
+    }
+    let lowest = count
+    for i in 0..places.len() {
+        let at = places[places.len() - 1 - i]
+        if at > lowest { is_moved[at] = true }
+        lowest = std.num.min(lowest, at)
+    }
+    let differing = Differing { whole: .None, layers: [], order: [], unsettled: [] }
+    // From the mount that is looked into last: a recording lays the mods over all DLC, so a DLC above a mod is an order it can't follow.
+    let mods_below: Vec<MountLayer> = []
+    let is_above_mod = false
+    for i in 0..places.len() {
+        let .Some(layer) = expected.layers[places[places.len() - 1 - i]] else { continue }
+        differing.order.push(layer.clone())
+        if layer is .Mod(_) {
+            is_above_mod = true
+            mods_below.push(layer.clone())
+        } else if is_above_mod {
+            differing.unsettled.push((layer.clone(), "the game mounted it above mods, an order a recording keeps DLC below mods and cannot follow"))
+            for below in mods_below { differing.unsettled.push((below.clone(), "the game mounted a DLC above it, an order a recording cannot follow")) }
+            mods_below.clear()
+        }
+    }
+    for position in 0..places.len() {
+        let at = places[position]
+        if candidates[position].len() <= 1 || !is_moved[at] { continue }
+        if expected.layers[at] is .Some(layer) { differing.unsettled.push((layer.clone(), "the game mounted one folder that ${candidates[position].len()} layers share, so which of them it placed where is not known")) }
+    }
+    for at in 0..count {
+        let is_missing = holders[at].is_none()
+        if !is_missing && !is_moved[at] { continue }
+        if expected.layers[at] is .Some(layer) { differing.layers.push((layer.clone(), is_missing)) }
+        else if is_missing { return Differing.only(mount_words(at, "was not mounted")) }
+        else { return Differing.only("mount ${at + 1}, highest priority first, was mounted out of its expected priority order") }
+    }
+    differing
+}

@@ -1,0 +1,80 @@
+namespace collector.economy.supply
+
+priv const GAME: u64 = 0x10000
+priv const ROOT: u64 = 0x20000
+priv const DATA: u64 = 0x30000
+priv const PROVINCES_OF_MAP: u64 = 0x40000
+
+/// The supply of three provinces behind number 0, where the second one is controlled by this country.
+priv fn world(controller: u16) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, ROOT)
+    made.put_list(GAME + engine.world.GameState.PROVINCES.offset, PROVINCES_OF_MAP, [0, 0, 0, 0])
+    made.put_64(ROOT, engine.world.CountrySupplySystemWorld.VTABLE_RVA.at)
+    made.put_64(ROOT + 8, engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    let list = ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset
+    made.put_64(list, DATA)
+    made.put_32(list + 8, 4)
+    made.put_32(list + 12, 4)
+    for word in 0u64..16 { made.put_64(DATA + word * 8, 0) }
+    for province in 1u64..4 {
+        let at = DATA + province * engine.production.ProvinceSupplyData.STRIDE
+        made.put_16(at + 0x10, if province == 2 { controller } else { 7 })
+        made.put_16(at + 0x12, province.to_u16())
+        made.put_8(at + 0x14, 1)
+        made.put_8(at + 0x15, 2)
+        made.put_8(at + 0x18, 5)
+    }
+    made
+}
+priv fn row(province: u32, controller_index: u16) -> record.tables.domains.land.ProvinceSupplyRow { record.tables.domains.land.ProvinceSupplyRow { province, controller_index, capital_country_index: province.to_u16(), supply_node_level: 1, naval_base_level: 2, flags: 5 } }
+
+/// One hour. The rows are made when the gate is open again: from then on nothing of the game can be read.
+priv fn hour(mut supply: Supply, move image: engine.memory.Image, hour: i32, stretch: collector.projection.Stretch) -> SupplyTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.Recorded(move image) } { supply.read(at, mut times) }
+        let told = provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { supply.tell(at, stretch, mut times) }
+        supply.settled()
+        told
+    }
+}
+
+test "the provinces are copied in one piece and told by what differs" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let supply = Supply.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let first = hour(mut supply, world(3).image(), 1, stretch)
+        assert first.provinces == .Whole([row(1, 7), row(2, 3), row(3, 7)])
+        assert first.hubs == .NotRead && first.disrupted == .NotRead && first.homebases == .NotRead
+        assert hour(mut supply, world(3).image(), 2, stretch).provinces == .Same { on: 1 }
+        assert hour(mut supply, world(9).image(), 3, stretch).provinces == .Changed { on: 2, rows: [row(2, 9)], gone: [], kept: [] }
+        // The list and the map must have as many provinces.
+        let other = world(9)
+        other.put_32(ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset + 12, 3)
+        assert hour(mut supply, other.image(), 4, stretch).provinces == .Unavailable("province supply slot count differs from province array")
+        // A list that ends behind the last page is not all there, whatever its header says.
+        let torn = world(9)
+        for (list, count) in [(ROOT + engine.world.CountrySupplySystemWorld.PROVINCE_DATA.offset, 0x40_0000u32), (GAME + engine.world.GameState.PROVINCES.offset, 0x40_0000)] {
+            torn.put_32(list + 8, count)
+            torn.put_32(list + 12, count)
+        }
+        let before = std.perf.heap_bytes()
+        assert hour(mut supply, torn.image(), 5, stretch).provinces == .Unavailable("province supply rows unreadable")
+        assert std.perf.heap_bytes() - before < 4_000_000
+        assert hour(mut supply, world(9).image(), 6, stretch).provinces is .Whole(_)
+    }
+}
+
+test "at 17 o'clock the three daily tables are looked at, and one that can't be read says why" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let supply = Supply.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 17)
+        let told = hour(mut supply, world(3).image(), 17, stretch)
+        assert told.provinces is .Whole(_)
+        assert told.hubs == .Unavailable("country array unreadable or invalid") && told.disrupted == .Unavailable("country array unreadable or invalid") && told.homebases == .Unavailable("country array unreadable or invalid")
+        let next = hour(mut supply, world(3).image(), 18, stretch)
+        assert next.hubs == .NotRead && next.homebases == .NotRead
+    }
+}

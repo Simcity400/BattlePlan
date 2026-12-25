@@ -1,0 +1,406 @@
+/// The game's combat log as the facts have built it, and which of its rows an hour has touched (Rust: `history_reducer.rs`, `history_projection.rs`).
+///
+/// Rust keeps every row of the eleven tables a second time, in ordered maps. Here a row is made out of the log when it is told, and an hour notes only the places it has touched.
+namespace collector.combat.log
+
+/// The eleven tables, by their places in `Store.touches`.
+const GROUPS: u64 = 0
+const MONTHS: u64 = 1
+const MANPOWER: u64 = 2
+const TEMPLATES: u64 = 3
+const REFERENCES: u64 = 4
+const BATTLES: u64 = 5
+const ENEMY: u64 = 6
+const SIDES: u64 = 7
+const EQUIPMENT: u64 = 8
+const MODIFIERS: u64 = 9
+const COUNTRIES: u64 = 10
+const HISTORY_TABLES: u64 = 11
+
+/// Where a row stands. `owner`: the battle, or the country in the upper half and the number of the army in the lower one. `kind`: the kind of the list, the month, the side or the side with the pool. Rows
+/// in the order of their places are in the order of their keys.
+@derive(Copy, Eq)
+struct Place { owner: u64, kind: u32, ordinal: u32 }
+/// `was_there`: it had a row before this touch. Of several touches in an hour the first one says whether the recording has it.
+@derive(Copy)
+struct Touch { place: Place, at: u32, was_there: bool }
+/// By how much the owner and the kind are shifted in a table's keys.
+const SHIFTS: [(u64, u64); 11] = [(32, 0), (40, 32), (32, 32), (32, 32), (32, 32), (0, 0), (64, 32), (8, 0), (48, 32), (40, 32), (40, 32)]
+fn Place.key(place: Place, table: u64) -> uint.U128 {
+    let (owner, kind) = SHIFTS[table]
+    uint.U128.from_u64(place.owner).shl(owner).bit_or(uint.U128.from_u64(place.kind.to_u64()).shl(kind)).bit_or(uint.U128.from_u64(place.ordinal.to_u64()))
+}
+priv fn is_before(a: Touch, b: Touch) -> bool {
+    if a.place.owner != b.place.owner { return a.place.owner < b.place.owner }
+    if a.place.kind != b.place.kind { return a.place.kind < b.place.kind }
+    if a.place.ordinal != b.place.ordinal { return a.place.ordinal < b.place.ordinal }
+    a.at < b.at
+}
+
+/// Entries of the game, known by their addresses.
+struct Month { address: u64, month: engine.land.EquipmentMonth }
+@derive(Copy)
+struct People { address: u64, month: engine.land.ManpowerMonth }
+@derive(Copy)
+struct Design { address: u64, month: engine.land.TemplateMonth }
+/// The log of an army. `address` is 0 for a place that is free.
+struct Group {
+    address: u64
+    country: u32
+    reference: u64
+    /// Its place in the game's list of the country's logs.
+    ordinal: u32
+    /// One list for each kind.
+    months: Vec<Vec<Month>>
+    manpower: Vec<People>
+    templates: Vec<Design>
+    references: Vec<engine.land.BattleReference>
+}
+priv fn Group.free() -> Group { Group { address: 0, country: 0, reference: 0, ordinal: 0, months: [], manpower: [], templates: [], references: [] } }
+fn Group.owner(group: Group) -> u64 { group.country.to_u64() << 32 | group.reference >> 32 }
+
+struct Store {
+    groups: Vec<Group>
+    free: Vec<u64>
+    /// Their places by address, by country and number, and by country.
+    by_address: Map<u64, u64>
+    by_owner: Map<u64, u64>
+    by_country: Map<u32, u64>
+    members: Vec<Vec<u64>>
+    battles: Vec<engine.land.CombatLogHistoryBattle>
+    by_battle: Map<u32, u64>
+    /// How many logs name a battle.
+    named: Map<u32, u64>
+    /// Battles that were told but have no place yet, by the thread that told them.
+    pending: Vec<(u64, engine.land.CombatLogHistoryBattle)>
+    /// Battles to be looked at when the hour is over: those that a log has come to name, and those whose count may have changed.
+    newly_named: Set<u32>
+    recounted: Set<u32>
+    touches: Vec<Vec<Touch>>
+    /// The whole log is being read, and nobody asks what changed.
+    is_filling: bool
+}
+fn Store.new() -> Store {
+    Store {
+        groups: [], free: [], by_address: Map.new(), by_owner: Map.new(), by_country: Map.new(), members: [], battles: [], by_battle: Map.new(), named: Map.new(), pending: [], newly_named: Set.new(), recounted: Set.new()
+        touches: Vec.from_fn(HISTORY_TABLES) { _ => Vec.new<Touch>() }, is_filling: false
+    }
+}
+
+priv fn Store.touch(mut store: Store, table: u64, owner: u64, kind: u64, ordinal: u64, was_there: bool) {
+    if store.is_filling { return }
+    let at = store.touches[table].len().to_u32()
+    store.touches[table].push(Touch { place: Place { owner, kind: kind.to_u32(), ordinal: ordinal.to_u32() }, at, was_there })
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv const NOT_NAMED: str = "combat log missing reverse reference"
+
+priv fn Store.group_at(store: Store, address: u64) -> u64 fails { engine.memory.Refused } {
+    let .Some(at) = store.by_address.lookup(address) else { return refused("combat log event receiver not seeded")? }
+    at
+}
+
+/// Enters a fact.
+fn Store.apply(mut store: Store, fact: engine.land.CombatLogEventsFact) fails { engine.memory.Refused } {
+    let values = fact.values
+    if fact.kind == engine.land.CombatLogEvents.MONTH { return store.put_month(fact)? }
+    if fact.kind == engine.land.CombatLogEvents.ENEMY_EQUIPMENT { return store.put_enemy(fact)? }
+    if fact.kind == engine.land.CombatLogEvents.MANPOWER {
+        return store.put_people(fact.root, People { address: fact.item, month: engine.land.ManpowerMonth { reason: values[0].to_u32().to_i32(), date: values[1].to_u32().to_i32(), losses: [values[2].to_u32().to_i32(), values[3].to_u32().to_i32(), values[4].to_u32().to_i32()] } })?
+    }
+    if fact.kind == engine.land.CombatLogEvents.TEMPLATE {
+        return store.put_design(fact.root, Design { address: fact.item, month: engine.land.TemplateMonth { template: values[0], date: values[1].to_u32().to_i32(), wins: values[2].to_u32().to_i32(), total: values[3].to_u32().to_i32() } })?
+    }
+    if fact.kind == engine.land.CombatLogEvents.REFERENCE { return store.put_reference(fact.root, fact.item, engine.land.BattleReference { id: values[0].to_u32().to_i32(), attacker: values[1] != 0 })? }
+    if fact.kind == engine.land.CombatLogEvents.GROUP { return store.put_group(fact.root, values[0].to_u32(), values[1], values[2].to_u32())? }
+    if fact.kind == engine.land.CombatLogEvents.PREFIX_REMOVED { return store.drop_first(fact.root, fact.item, values[0])? }
+    if fact.kind == engine.land.CombatLogEvents.GROUP_REMOVED { return store.drop_group(fact.root)? }
+    if fact.kind == engine.land.CombatLogEvents.SLOT { return store.place_battle(fact.root, fact.item.to_u32())? }
+    if fact.kind == engine.land.CombatLogEvents.COUNT || fact.kind == engine.land.CombatLogEvents.RELEASE {
+        if !store.by_battle.contains(fact.root.to_u32()) { return refused("combat log reference changed unstaged battle")? }
+        let _ = store.recounted.insert(fact.root.to_u32())
+        return
+    }
+    store.put_battle(fact)?
+}
+
+priv fn Store.put_group(mut store: Store, address: u64, country: u32, reference: u64, ordinal: u32) fails { engine.memory.Refused } {
+    if store.by_address.lookup(address) is .Some(known) {
+        if store.groups[known].country != country || store.groups[known].reference != reference { return refused("combat log receiver reused without destruction")? }
+        return
+    }
+    let group = Group { address, country, reference, ordinal, months: Vec.from_fn(6) { _ => Vec.new<Month>() }, manpower: [], templates: [], references: [] }
+    let owner = group.owner()
+    let at = store.free.pop() catch { std.NotFound { .. } => store.groups.len() }
+    if at == store.groups.len() { store.groups.push(move group) } else { store.groups[at] = move group }
+    store.by_address.insert(address, at)
+    store.by_owner.insert(owner, at)
+    let list: u64 = store.members.len()
+    if store.by_country.lookup(country) is .Some(known) { list = known }
+    else {
+        store.by_country.insert(country, list)
+        store.members.push([])
+    }
+    store.members[list].push(at)
+    store.touch(GROUPS, owner, reference & 0xffff_ffff, 0, false)
+}
+
+/// The game writes to the last entries of its lists, so they are looked for from the end.
+priv fn Store.put_month(mut store: Store, fact: engine.land.CombatLogEventsFact) fails { engine.memory.Refused } {
+    let at = store.group_at(fact.root)?
+    let kind = fact.values[0]
+    if kind > ENEMY_KIND.to_u64() { return refused("combat log month kind unsupported")? }
+    let owner = store.groups[at].owner()
+    let (reason, date, allow_zero) = (fact.values[1].to_u32().to_i32(), fact.values[2].to_u32().to_i32(), fact.values[3] != 0)
+    let count = store.groups[at].months[kind].len()
+    let place = count
+    for back in 0..count { if store.groups[at].months[kind][count - 1 - back].address == fact.item { place = count - 1 - back; break } }
+    if place == count {
+        store.groups[at].months[kind].push(Month { address: fact.item, month: engine.land.EquipmentMonth { kind: kind.to_u8(), reason, date, allow_zero, enemy: [] } })
+        store.touch(MONTHS, owner, kind, place, false)
+        return
+    }
+    if store.groups[at].months[kind][place].month.reason != reason || store.groups[at].months[kind][place].month.date != date || store.groups[at].months[kind][place].month.allow_zero != allow_zero {
+        store.groups[at].months[kind][place].month.reason = reason
+        store.groups[at].months[kind][place].month.date = date
+        store.groups[at].months[kind][place].month.allow_zero = allow_zero
+        store.touch(MONTHS, owner, kind, place, true)
+    }
+    // What the enemy has lost in it comes next, all of it.
+    for ordinal in 0..store.groups[at].months[kind][place].month.enemy.len() { store.touch(ENEMY, owner, place, ordinal, true) }
+    store.groups[at].months[kind][place].month.enemy.clear()
+}
+priv fn Store.put_enemy(mut store: Store, fact: engine.land.CombatLogEventsFact) fails { engine.memory.Refused } {
+    let at = store.group_at(fact.root)?
+    let kind = ENEMY_KIND.to_u64()
+    let count = store.groups[at].months[kind].len()
+    let place = count
+    for back in 0..count { if store.groups[at].months[kind][count - 1 - back].address == fact.item { place = count - 1 - back; break } }
+    if place == count { return refused("combat log enemy month not begun")? }
+    let ordinal = store.groups[at].months[kind][place].month.enemy.len()
+    if fact.values[0] != ordinal { return refused(NOT_NEXT)? }
+    store.groups[at].months[kind][place].month.enemy.push(engine.land.CombatLogHistoryEquipment { variant: fact.values[1], amount_raw: fact.values[2].to_i64() })
+    let owner = store.groups[at].owner()
+    store.touch(ENEMY, owner, place, ordinal, false)
+}
+priv const NOT_NEXT: str = "combat log event ordinal differs"
+
+priv fn Store.put_people(mut store: Store, address: u64, people: People) fails { engine.memory.Refused } {
+    let at = store.group_at(address)?
+    let owner = store.groups[at].owner()
+    let count = store.groups[at].manpower.len()
+    for back in 0..count {
+        let place = count - 1 - back
+        if store.groups[at].manpower[place].address != people.address { continue }
+        if store.groups[at].manpower[place].month != people.month {
+            store.groups[at].manpower[place] = people
+            store.touch(MANPOWER, owner, 0, place, true)
+        }
+        return
+    }
+    store.groups[at].manpower.push(people)
+    store.touch(MANPOWER, owner, 0, count, false)
+}
+priv fn Store.put_design(mut store: Store, address: u64, design: Design) fails { engine.memory.Refused } {
+    let at = store.group_at(address)?
+    let owner = store.groups[at].owner()
+    let count = store.groups[at].templates.len()
+    for back in 0..count {
+        let place = count - 1 - back
+        if store.groups[at].templates[place].address != design.address { continue }
+        if store.groups[at].templates[place].month != design.month {
+            store.groups[at].templates[place] = design
+            store.touch(TEMPLATES, owner, 0, place, true)
+        }
+        return
+    }
+    store.groups[at].templates.push(design)
+    store.touch(TEMPLATES, owner, 0, count, false)
+}
+priv fn Store.put_reference(mut store: Store, address: u64, ordinal: u64, reference: engine.land.BattleReference) fails { engine.memory.Refused } {
+    let at = store.group_at(address)?
+    let id = reference.id.to_u32()
+    if ordinal != store.groups[at].references.len() { return refused(NOT_NEXT)? }
+    store.groups[at].references.push(reference)
+    store.named.insert(id, (store.named.lookup(id) ?? 0) + 1)
+    let _ = store.newly_named.insert(id)
+    let owner = store.groups[at].owner()
+    store.touch(REFERENCES, owner, 0, ordinal, false)
+}
+priv fn Store.unname(mut store: Store, id: u32) fails { engine.memory.Refused } {
+    let .Some(count) = store.named.lookup(id) else { return refused(NOT_NAMED)? }
+    if count == 0 { return refused("combat log reverse reference underflow")? }
+    store.named.insert(id, count - 1)
+}
+
+/// Touches every row that a list of an army's log has now.
+priv fn Store.touch_list(mut store: Store, at: u64, kind: u64, was_there: bool) {
+    let owner = store.groups[at].owner()
+    if kind == 6 { for i in 0..store.groups[at].manpower.len() { store.touch(MANPOWER, owner, 0, i, was_there) } }
+    else if kind == 7 { for i in 0..store.groups[at].templates.len() { store.touch(TEMPLATES, owner, 0, i, was_there) } }
+    else if kind == 8 { for i in 0..store.groups[at].references.len() { store.touch(REFERENCES, owner, 0, i, was_there) } }
+    else {
+        for i in 0..store.groups[at].months[kind].len() {
+            store.touch(MONTHS, owner, kind, i, was_there)
+            for j in 0..store.groups[at].months[kind][i].month.enemy.len() { store.touch(ENEMY, owner, i, j, was_there) }
+        }
+    }
+}
+/// The game has dropped the first `count` entries of a list, so all behind them have moved up.
+priv fn Store.drop_first(mut store: Store, address: u64, kind: u64, count: u64) fails { engine.memory.Refused } {
+    let at = store.group_at(address)?
+    if kind > 8 { return refused("combat log prune kind unsupported")? }
+    let length = if kind == 6 { store.groups[at].manpower.len() } else if kind == 7 { store.groups[at].templates.len() } else if kind == 8 { store.groups[at].references.len() } else { store.groups[at].months[kind].len() }
+    if count > length { return refused("combat log prune exceeds retained rows")? }
+    store.touch_list(at, kind, true)
+    if kind == 6 { store.groups[at].manpower = store.groups[at].manpower[count..].to_vec() }
+    else if kind == 7 { store.groups[at].templates = store.groups[at].templates[count..].to_vec() }
+    else if kind == 8 {
+        for i in 0..count {
+            let id = store.groups[at].references[i].id.to_u32()
+            store.unname(id)?
+        }
+        store.groups[at].references = store.groups[at].references[count..].to_vec()
+    } else {
+        let left: Vec<Month> = []
+        let i: u64 = 0
+        let old = std.mem.take(mut store.groups[at].months[kind])
+        for month in move old {
+            if i >= count { left.push(move month) }
+            i += 1
+        }
+        store.groups[at].months[kind] = move left
+    }
+    // An enemy's month may now stand where a shorter one stood.
+    if kind == ENEMY_KIND.to_u64() { store.touch_list(at, kind, false) }
+}
+/// The game puts a country's last log into the place of the one that goes.
+priv fn Store.drop_group(mut store: Store, address: u64) fails { engine.memory.Refused } {
+    let .Some(at) = store.by_address.lookup(address) else { return refused("combat log destroyed receiver not seeded")? }
+    for kind in 0u64..9 { store.touch_list(at, kind, true) }
+    let group = std.mem.replace(mut store.groups[at], Group.free())
+    let owner = group.owner()
+    store.touch(GROUPS, owner, group.reference & 0xffff_ffff, 0, true)
+    for reference in group.references { store.unname(reference.id.to_u32())? }
+    let _ = store.by_address.remove(address)
+    if store.by_owner.lookup(owner) == .Some(at) { let _ = store.by_owner.remove(owner) }
+    store.free.push(at)
+    let .Some(list) = store.by_country.lookup(group.country) else { return refused(NOT_NAMED)? }
+    let (gone, last): (u64, Option<u64>) = (store.members[list].len(), .None)
+    for i in 0..store.members[list].len() {
+        let member = store.members[list][i]
+        if member == at { gone = i }
+        else if store.groups[member].ordinal > group.ordinal {
+            let is_last = if last is .Some(known) { store.groups[member].ordinal > store.groups[known].ordinal } else { true }
+            if is_last { last = .Some(member) }
+        }
+    }
+    if gone < store.members[list].len() { let _ = try store.members[list].swap_remove(gone) }
+    if last is .Some(member) {
+        store.groups[member].ordinal = group.ordinal
+        let moved = store.groups[member].owner()
+        let kind = store.groups[member].reference & 0xffff_ffff
+        store.touch(GROUPS, moved, kind, 0, true)
+    }
+}
+
+priv fn Store.pending_at(store: Store, token: u64) -> u64 fails { engine.memory.Refused } {
+    for i in 0..store.pending.len() { if store.pending[i].0 == token { return i } }
+    refused("combat log event battle not begun")?
+}
+/// A part of a battle that has no place yet.
+priv fn Store.put_battle(mut store: Store, fact: engine.land.CombatLogEventsFact) fails { engine.memory.Refused } {
+    let values = fact.values
+    if fact.kind == engine.land.CombatLogEvents.BATTLE {
+        if (try store.pending_at(fact.root)).is_ok() { return refused("combat log battle token repeated")? }
+        let flags: [u8; 4] = [values[2].to_u8(), (values[2] >> 8).to_u8(), (values[2] >> 16).to_u8(), (values[2] >> 24).to_u8()]
+        store.pending.push((fact.root, engine.land.CombatLogHistoryBattle { ref_count: 0, date: values[0].to_u32().to_i32(), province: values[1].to_u32(), flags, attacker: Default.default(), defender: Default.default() }))
+        return
+    }
+    let at = store.pending_at(fact.root)?
+    let is_pool = fact.kind == engine.land.CombatLogEvents.POOL || fact.kind == engine.land.CombatLogEvents.EQUIPMENT
+    let side = if is_pool { fact.item / 3 } else { fact.item }
+    if side > 1 { return refused("combat log side unsupported")? }
+    if side == 0 { put_part(mut store.pending[at].1.attacker, fact, fact.item % 3)? } else { put_part(mut store.pending[at].1.defender, fact, fact.item % 3)? }
+}
+priv fn put_part(mut data: engine.land.SideData, fact: engine.land.CombatLogEventsFact, pool: u64) fails { engine.memory.Refused } {
+    let values = fact.values
+    if fact.kind == engine.land.CombatLogEvents.SIDE {
+        data.manpower = values[0].to_u32().to_i32()
+        data.air_factor_raw = values[1].to_i64()
+        data.leader = values[2]
+    } else if fact.kind == engine.land.CombatLogEvents.POOL {
+        let empty = engine.land.CombatLogHistoryPool { serialized: values[0] != 0, allow_zero: values[1] != 0, equipment: [] }
+        if pool == 0 { data.equipment = move empty } else if pool == 1 { data.captured_by_enemy = move empty } else { data.recovered = move empty }
+    } else if fact.kind == engine.land.CombatLogEvents.EQUIPMENT {
+        let one = engine.land.CombatLogHistoryEquipment { variant: values[1], amount_raw: values[2].to_i64() }
+        let count = if pool == 0 { data.equipment.equipment.len() } else if pool == 1 { data.captured_by_enemy.equipment.len() } else { data.recovered.equipment.len() }
+        if values[0] != count { return refused(NOT_NEXT)? }
+        if pool == 0 { data.equipment.equipment.push(one) } else if pool == 1 { data.captured_by_enemy.equipment.push(one) } else { data.recovered.equipment.push(one) }
+    } else if fact.kind == engine.land.CombatLogEvents.MODIFIER {
+        if values[0] != data.modifiers.len() { return refused(NOT_NEXT)? }
+        data.modifiers.push(engine.land.ModifierHours { modifier: values[1].to_u32().to_i32(), hours: values[2].to_u32().to_i32() })
+    } else if fact.kind == engine.land.CombatLogEvents.COUNTRY {
+        if values[0] != data.countries.len() { return refused(NOT_NEXT)? }
+        data.countries.push(values[1].to_u32())
+    } else { return refused("combat log event kind unsupported")? }
+}
+
+/// The battle that `token` has told of stands in this place of the game's list now.
+priv fn Store.place_battle(mut store: Store, token: u64, id: u32) fails { engine.memory.Refused } {
+    let found = try store.pending_at(token)
+    let .Ok(from) = found else { return refused("combat log allocated battle not staged")? }
+    let (_, battle) = store.pending.swap_remove(from) catch { std.NotFound { .. } => return }
+    store.enter(id, move battle)?
+}
+/// A battle whose count is not known yet: `count` tells it.
+fn Store.enter(mut store: Store, id: u32, move battle: engine.land.CombatLogHistoryBattle) fails { engine.memory.Refused } {
+    if store.by_battle.lookup(id) is .Some(at) {
+        if store.battles[at].ref_count != 0 && !store.recounted.contains(id) { return refused("combat log occupied battle slot replaced")? }
+        if store.battles[at].ref_count > 0 { store.touch_battle(id, at, true) }
+        store.battles[at] = move battle
+        store.battles[at].ref_count = 0
+    } else {
+        let at = store.battles.len()
+        store.battles.push(move battle)
+        store.battles[at].ref_count = 0
+        store.by_battle.insert(id, at)
+    }
+    let _ = store.recounted.insert(id)
+}
+/// How many logs name a battle, once the game has settled it. One that nobody names has no rows.
+fn Store.count(mut store: Store, id: u32, count: i32) fails { engine.memory.Refused } {
+    let .Some(at) = store.by_battle.lookup(id) else { return refused("combat log count has no staged record")? }
+    let before = store.battles[at].ref_count
+    if before == count { return }
+    if before > 0 && count > 0 { store.touch(BATTLES, id.to_u64(), 0, 0, true) }
+    else if before > 0 || count > 0 { store.touch_battle(id, at, before > 0) }
+    store.battles[at].ref_count = count
+}
+/// How many logs named it when the last hour was told. 0 for a place that was never used.
+fn Store.count_of(store: Store, id: u32) -> i32 { if store.by_battle.lookup(id) is .Some(at) { store.battles[at].ref_count } else { 0 } }
+priv fn Store.touch_battle(mut store: Store, id: u32, at: u64, was_there: bool) {
+    let owner = id.to_u64()
+    store.touch(BATTLES, owner, 0, 0, was_there)
+    for side in 0u64..2 {
+        let (pools, modifiers, countries) = lengths_of(side_of(store.battles[at], side))
+        store.touch(SIDES, owner, side, 0, was_there)
+        for kind in 0u64..3 { for i in 0..pools[kind] { store.touch(EQUIPMENT, owner, side << 8 | kind, i, was_there) } }
+        for i in 0..modifiers { store.touch(MODIFIERS, owner, side, i, was_there) }
+        for i in 0..countries { store.touch(COUNTRIES, owner, side, i, was_there) }
+    }
+}
+fn side_of(battle: engine.land.CombatLogHistoryBattle, side: u64) -> view engine.land.SideData from { battle } { if side == 0 { battle.attacker } else { battle.defender } }
+fn pool_of(data: engine.land.SideData, kind: u64) -> view engine.land.CombatLogHistoryPool from { data } { if kind == 0 { data.equipment } else if kind == 1 { data.captured_by_enemy } else { data.recovered } }
+priv fn lengths_of(data: engine.land.SideData) -> ([u64; 3], u64, u64) { ([data.equipment.equipment.len(), data.captured_by_enemy.equipment.len(), data.recovered.equipment.len()], data.modifiers.len(), data.countries.len()) }
+
+/// The hour's facts and counts are entered: no log may name a battle that isn't there.
+fn Store.closes(mut store: Store) fails { engine.memory.Refused } {
+    if !store.pending.is_empty() { return refused("combat log allocation has no returned slot")? }
+    for ids in [store.newly_named.items(), store.recounted.items()] {
+        for id in ids { if (store.named.lookup(id) ?? 0) != 0 && store.count_of(id) <= 0 { return refused("combat log group references unoccupied battle slot")? } }
+    }
+    store.newly_named.clear()
+    store.recounted.clear()
+}

@@ -1,5 +1,5 @@
 {
- "about": "The same losses, spending and damage of a real campaign as a ring, as parts and as a mosaic: all three say the same parts with the same amounts",
+ "about": "The same losses, spending and damage of a real campaign as a ring, as parts and as a mosaic: ring and parts say the same parts with the same amounts, and a mosaic tells a screen reader none of them, as in the Rust app",
  "from": [],
  "recordings": {"campaign": "long8"},
  "session": "forms",
@@ -17,7 +17,7 @@
       [["app", "page", "$(page_name)", "--add", "$(view)", "--timeout", "120"]],
       [["app", "widget", "$(title)", "--expand", "--values", "--timeout", "120"], "told = [*told, [it.body, sorted(rows_of(it['values'])), [part.name for part in it['values'] if part.role == 'status']]]"],
       [["app", "widget", "$(title)", "--restore", "--values", "--timeout", "120"], "it.expanded is False"]]},
-    {"check": ["told[0] == told[1] == told[2]", "compared = compared + len(told[0][1])"]}]},
+    {"check": ["told[0] == told[1]", "[each[0] for each in told] == ['picture'] * 3 and told[2][1] == []", "compared = compared + len(told[0][1])"]}]},
   {"check": ["compared > 20"]}
  ]
 }

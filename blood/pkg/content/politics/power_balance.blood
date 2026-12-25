@@ -169,13 +169,14 @@ priv struct SourceFile { shown: str, bytes: Vec<u8>, unread: Option<content.Fail
 /// modifiers of an hour. One that can't be read keeps its reason.
 pub struct Sources { priv files: Vec<SourceFile> }
 pub fn Sources.read(layers: content.layers.Layers) -> Sources needs { content.Reading } fails { content.Failure } {
-    let files: Vec<SourceFile> = []
-    for path in layers.directory_files("common/bop", ".txt")? {
+    let paths = layers.directory_files("common/bop", ".txt")?
+    // Side by side, because opening a file takes far longer than reading one of these.
+    let files = std.tasks.par_map_dynamic(paths, 1) { path =>
         let shown = content.politics.shown(path)
         let read = try layers.read_uncovered(path)
         match move read {
-            .Ok(bytes) => files.push(SourceFile { shown, bytes, unread: .None })
-            .Err(failure) => files.push(SourceFile { shown, bytes: [], unread: .Some(failure) })
+            .Ok(bytes) => SourceFile { shown, bytes, unread: .None }
+            .Err(failure) => SourceFile { shown, bytes: [], unread: .Some(failure) }
         }
     }
     Sources { files }

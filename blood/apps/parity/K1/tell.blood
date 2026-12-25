@@ -1,0 +1,271 @@
+/// Random hours of a table, told and put together again. `tell.rs` made the hours and wrote what the Rust collector tells and records of them.
+namespace parity_k1
+
+priv const PLAIN: u32 = 0
+priv const NOTED: u32 = 1
+priv const MASKED: u32 = 2
+priv const REFUSED: str = "the reader found no world"
+priv const ODD_ROW: str = "the writer found a row that breaks its rule"
+/// What happened in an hour, beside the outcomes that a reader has: nobody read, the reader could not begin, the writer refused a row.
+priv const NOT_READ: u32 = 3
+priv const MISSED: u32 = 4
+priv const ODD: u32 = 5
+
+priv fn tell(case: Vec<u8>) -> str fails { Failure } {
+    let cursor = Cursor { at: 0 }
+    let table = record.tables.Table.of(cursor.word(case).to_u16()) ?? .Clock
+    match table {
+        .AirWings => told_as<record.tables.domains.air.AirWingRow>(table, case, mut cursor)?
+        .ArmyOrderPlans => told_as<record.tables.domains.land.ArmyOrderPlanRow>(table, case, mut cursor)?
+        .StateBuildings => told_as<record.tables.domains.economy.BuildingRow>(table, case, mut cursor)?
+        .Divisions => told_as<record.tables.domains.land.DivisionRow>(table, case, mut cursor)?
+        .FeedEvents => told_as<record.tables.derived.FeedEventRow>(table, case, mut cursor)?
+        .FactionAccounts => told_as<record.tables.domains.wars.FactionAccountRow>(table, case, mut cursor)?
+        .HumanControllers => told_as<record.tables.domains.world.HumanControllerRow>(table, case, mut cursor)?
+        .ProvinceSupply => told_as<record.tables.domains.land.ProvinceSupplyRow>(table, case, mut cursor)?
+        .ScriptFlags => told_as<record.tables.domains.politics.ScriptFlagRow>(table, case, mut cursor)?
+        .States => told_as<record.tables.domains.world.StateRow>(table, case, mut cursor)?
+        .Politics => told_as<record.tables.domains.politics.PoliticsRow>(table, case, mut cursor)?
+        .DivisionMovement => told_as<record.tables.domains.land.DivisionMovementRow>(table, case, mut cursor)?
+        .StateResistance => told_as<record.tables.domains.politics.StateResistanceRow>(table, case, mut cursor)?
+        .CountryMarket => told_as<record.tables.domains.economy.CountryMarketRow>(table, case, mut cursor)?
+        .MarketContractTerms => told_as<record.tables.domains.economy.MarketContractTermsRow>(table, case, mut cursor)?
+        .LendLeaseAgreements => told_as<record.tables.domains.economy.LendLeaseAgreementRow>(table, case, mut cursor)?
+        .DivisionHistory => told_as<record.tables.domains.land.DivisionHistoryRow>(table, case, mut cursor)?
+        // Read once a day, or never after the first time.
+        .ResearchSlots => told_as<record.tables.domains.politics.ResearchSlotRow>(table, case, mut cursor)?
+        .LexicalTokens => told_as<record.tables.domains.politics.LexicalTokenRow>(table, case, mut cursor)?
+        .StateAssignedManpower => told_as<record.tables.domains.politics.StateAssignedManpowerRow>(table, case, mut cursor)?
+        .LandTheatreGroups => told_as<record.tables.domains.land.LandTheatreGroupRow>(table, case, mut cursor)?
+        .ProductionLines => told_as<record.tables.domains.economy.ProductionLineRow>(table, case, mut cursor)?
+        _ => fail Failure { text: "no such table here: ${table.name()}" }
+    }
+}
+
+priv fn told_as<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: record.tables.Table, case: [u8], mut cursor: Cursor) -> str fails { Failure } {
+    let way = cursor.word(case)
+    let pool: Vec<R> = []
+    for _ in 0..cursor.word(case) {
+        let count = cursor.word(case).to_u64()
+        let length = cursor.word(case).to_u64()
+        let at: u64 = 0
+        let block: Vec<R> = record.rows.take_rows(count, case[cursor.at..cursor.at + length], mut at) catch { record.Invalid { why } => fail Failure { text: "the pool can't be read: $why" } }
+        cursor.at += length
+        for row in move block { pool.push(row) }
+    }
+    let first = cursor.word(case)
+    let seeds = cursor.word(case)
+    let hours = cursor.word(case)
+    let out = ""
+    for seed in first..first + seeds {
+        out.push("seed $seed\n")
+        if way <= MASKED { push_listed(table, case, mut cursor, way, pool, hours, mut out)? } else { push_covered(table, case, mut cursor, seed % 2 != 0, pool, hours, mut out)? }
+    }
+    out
+}
+
+/// What the recording holds of a table: the rows of its last whole hour, or what became of it since, and which hour that was.
+/// `part`: how many rows it lacked when it was told last, if that was in part. Such a table stands so until it is read again.
+priv struct Recorded<R> { rows: Vec<R>, words: str, branch: u64, whole_at: Option<i32>, part: Option<u32> }
+
+/// A row, and whether anybody can tell this hour what it is made from.
+priv struct Given<R> { row: R, is_known: bool }
+
+/// The hours as K17 will count them: begun anew where the case says so.
+priv struct Hours { stretch: collector.projection.Stretch, branch: u64, since: i32 }
+priv fn Hours.new() -> Hours { Hours { stretch: collector.projection.Stretch.from_hour(0, 0), branch: 0, since: 0 } }
+priv fn Hours.at(mut hours: Hours, table: record.tables.Table, branch: u64, hour: i32, since: i32) -> collector.projection.Moment {
+    if hours.branch != branch || hours.since != since { hours = Hours { stretch: collector.projection.Stretch.from_hour(branch, since), branch, since } }
+    hours.stretch.at(table, hour)
+}
+
+priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(table: record.tables.Table, case: [u8], mut cursor: Cursor, way: u32, pool: [R], hours: u32, mut out: str) fails { Failure } {
+    let plain: collector.projection.Rows<R> = collector.projection.Rows.new()
+    let noted: collector.projection.Held<Vec<u32>> = collector.projection.Held.new()
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None, part: .None }
+    let last = record.rows.Row.columns<R>().len() - 1
+    let clock = Hours.new()
+    for _ in 0..hours {
+        let (branch, hour) = (cursor.word(case).to_u64(), cursor.word(case).to_i32())
+        let at = clock.at(table, branch, hour, cursor.word(case).to_i32())
+        let what = cursor.word(case)
+        let claimed = cursor.word(case).to_u64()
+        let missing = cursor.word(case)
+        let given = cursor.words(case)
+        let source: Vec<Given<R>> = []
+        for one in given {
+            source.push(Given { row: pool[one.to_u64()].clone(), is_known: case[cursor.at] == 0 })
+            cursor.at += 1
+        }
+        let outcome: engine.memory.Outcome = match what {
+            0 | ODD => .Rows(claimed)
+            1 => .Partial { rows: claimed, unread: missing }
+            _ => .Unavailable(REFUSED)
+        }
+        let told: collector.projection.Told<R> = .NotRead
+        if what == MISSED {
+            told = if way == PLAIN { plain.missed(table, at, false, REFUSED) } else { noted.missed(table, at, false, REFUSED) }
+        } else if what != NOT_READ {
+            told = match way {
+                PLAIN => plain.tell(at, outcome, [without(one.row, 0) for one in source])
+                NOTED => noted.tell_noted(at, outcome, source, { one, mut lists =>
+                    if one.is_known { for column in columns_of(one.row) { lists.text(column) } }
+                    (record.rows.Row.key(one.row), if one.is_known { .Some([]) } else { .None })
+                }, { one => without(one.row, 0) })
+                _ => noted.tell_masked(at, outcome, source, { one, mut lists => note_of(one, last, mut lists) }, { before, now, is_same =>
+                    let kept: u64 = if is_same { 1u64 << last } else { 0 }
+                    for i in 0..last { if before[i] == now[i] { kept |= 1u64 << i } }
+                    kept
+                }, { one, kept => without(one.row, kept) })
+            }
+        }
+        if what == ODD {
+            clock.stretch.refuse(table, hour)
+            told = .Unavailable(ODD_ROW)
+        }
+        out.push("$branch $hour ${words_of(told)}")
+        recorded.take(at, move told)?
+        out.push(" | ${recorded.words}\n")
+    }
+}
+
+/// The bytes of each column as the recording keeps them.
+priv fn columns_of<R: record.rows.Row>(row: R) -> Vec<Vec<u8>> {
+    let cells = record.rows.Cells.new()
+    let columns = record.rows.Row.columns<R>()
+    let out: Vec<Vec<u8>> = []
+    let _ = try record.rows.Row.put_cells(row, std.u64.MAX, mut cells)
+    for i in 0..columns.len() {
+        let bytes = std.bytes.Bytes.new()
+        let _ = try record.rows.put_whole(columns[i].kind, cells, i, mut bytes)
+        out.push(bytes.into_vec())
+    }
+    out
+}
+priv fn note_of<R: record.rows.Row>(one: Given<R>, last: u64, mut lists: collector.projection.Record) -> (uint.U128, Option<Vec<u32>>) {
+    if !one.is_known { return (record.rows.Row.key(one.row), .None) }
+    let columns = columns_of(one.row)
+    lists.text(columns[last])
+    (record.rows.Row.key(one.row), .Some([std.hash.crc32(columns[i]) for i in 0..last]))
+}
+/// The row with nothing in the columns that are said to be kept, so that a kept column that wasn't would show.
+priv fn without<R: record.rows.Row>(row: R, kept: u64) -> R from {} {
+    let cells = record.rows.Cells.new()
+    let _ = try record.rows.Row.put_cells(row, ~kept, mut cells)
+    record.rows.row_from_cells<R>(record.rows.Row.key(row), record.rows.all_columns<R>() & ~kept, cells) catch { record.Invalid { why } => {
+        assert why == ""
+        record.rows.Row.blank(record.rows.Row.key(row))
+    } }
+}
+
+/// Which columns of a row are as the recording has them, a bit for each. None of one that is new.
+priv fn kept_of<R: record.rows.Row>(recorded: [R], row: R) -> u64 {
+    let place = record.rows.find_row(recorded, record.rows.Row.key(row))
+    let .Ok(at) = place else { return 0 }
+    let (before, now) = (columns_of(recorded[at]), columns_of(row))
+    let kept: u64 = 0
+    for i in 0..now.len() { if before[i] == now[i] { kept |= 1u64 << i } }
+    kept
+}
+
+/// With `masked` a part leaves out what of each row is as it was. Rust's part has it, and the recording must hold the same.
+priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(table: record.tables.Table, case: [u8], mut cursor: Cursor, masked: bool, pool: [R], hours: u32, mut out: str) fails { Failure } {
+    let keys = collector.projection.Keys.new()
+    let recorded: Recorded<R> = Recorded { rows: [], words: "", branch: 0, whole_at: .None, part: .None }
+    let clock = Hours.new()
+    for _ in 0..hours {
+        let (branch, hour) = (cursor.word(case).to_u64(), cursor.word(case).to_i32())
+        let at = clock.at(table, branch, hour, cursor.word(case).to_i32())
+        let what = cursor.word(case)
+        // Rust tells a part only after an hour in which the table was told: a part may do then, and only then.
+        if keys.stands(at) != (cursor.word(case) != 0) { fail Failure { text: "in hour $hour of branch $branch a part ${if keys.stands(at) { "would" } else { "won't" }} do" } }
+        let is_part = cursor.word(case) != 0
+        let count = cursor.word(case)
+        let covers: Vec<collector.projection.Range> = []
+        for _ in 0..count {
+            let first = cursor.key(case)
+            covers.push(collector.projection.Range { first, last: cursor.key(case) })
+        }
+        let given = cursor.words(case)
+        let rows: Vec<R> = [pool[one.to_u64()].clone() for one in given]
+        let claimed = rows.len()
+        let kept: Vec<u64> = if masked && is_part { [kept_of(recorded.rows, row) for row in rows] } else { [] }
+        for i in 0..kept.len() { rows[i] = without(rows[i], kept[i]) }
+        let told = if what == MISSED { keys.missed(table, at, false, REFUSED) } else if is_part { keys.tell_masked(at, covers, move rows, move kept) } else { keys.tell_whole(at, .Rows(claimed), move rows) }
+        if what == ODD {
+            clock.stretch.refuse(table, hour)
+            told = .Unavailable(ODD_ROW)
+        }
+        out.push("$branch $hour ${words_of(told)}")
+        recorded.take(at, move told)?
+        out.push(" | ${recorded.words}\n")
+    }
+}
+
+priv fn words_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str {
+    match told {
+        .Same { .. } => "same"
+        .NotRead => "not read"
+        .Changed { rows, gone, .. } => "changed ${rows.len()} gone ${gone.len()}"
+        .Whole(rows) => "whole ${rows.len()}"
+        .Partial { rows, missing } => "partial ${sum(rows)} missing $missing"
+        .Unavailable(why) => "unavailable $why"
+    }
+}
+priv fn sum<R: record.rows.Row>(rows: [R]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    let _ = try record.rows.put_rows(rows, mut bytes)
+    "${rows.len()} ${std.text.fmt_hex_u64(std.hash.crc32(bytes).to_u64(), 8)}"
+}
+
+/// Puts an hour onto what was recorded, in the plainest way there is.
+priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>, at: collector.projection.Moment, move told: collector.projection.Told<R>) fails { Failure } {
+    let part: Option<u32> = if told is .Partial { missing, .. } { .Some(missing) } else { .None }
+    if recorded.branch != at.branch {
+        recorded.branch = at.branch
+        recorded.whole_at = .None
+        recorded.rows.clear()
+        recorded.words = "holds nothing"
+        recorded.part = .None
+        told = told.at_first()
+    }
+    if !(told is .NotRead) { recorded.part = part }
+    let stands_on: Option<i32> = match told { .Same { on } => .Some(on), .Changed { on, .. } => .Some(on), _ => .None }
+    if stands_on.is_some() {
+        if at.unbroken_since == at.hour { fail Failure { text: "something was carried over a gap" } }
+        if recorded.whole_at != stands_on { fail Failure { text: "hour ${at.hour} stands on ${stands_on ?? 0}, and the recording has the table whole ${if recorded.whole_at is .Some(hour) { "in hour $hour" } else { "nowhere" }}" } }
+    }
+    if told is .Same { .. } || told is .Changed { .. } || told is .Whole(_) { recorded.whole_at = .Some(at.hour) } else if !(told is .NotRead) { recorded.whole_at = .None }
+    match told {
+        .Same { .. } => ()
+        .NotRead => if recorded.part is .Some(missing) { recorded.words = "holds a part without $missing" }
+        .Whole(rows) => {
+            recorded.rows = [row.clone() for row in rows]
+            recorded.words = "holds ${sum(recorded.rows)}"
+        }
+        .Changed { rows, gone, kept, .. } => {
+            for key in gone {
+                let place = record.rows.find_row(recorded.rows, key)
+                if place is .Ok(row) { let _ = try recorded.rows.remove(row) } else { fail Failure { text: "a row is gone that wasn't there" } }
+            }
+            let cells = record.rows.Cells.new()
+            for i in 0..rows.len() {
+                let mask = if kept.is_empty() { std.u64.MAX } else { ~kept[i] }
+                match record.rows.find_row(recorded.rows, record.rows.Row.key(rows[i])) {
+                    .Ok(row) => {
+                        cells.clear()
+                        let _ = try record.rows.Row.put_cells(rows[i], mask, mut cells)
+                        let _ = try record.rows.Row.take_cells(mut recorded.rows[row], mask & record.rows.all_columns<R>(), cells)
+                    }
+                    .Err(place) => {
+                        if mask != std.u64.MAX { fail Failure { text: "a new row keeps columns" } }
+                        let _ = try recorded.rows.insert(place, rows[i].clone())
+                    }
+                }
+            }
+            recorded.words = "holds ${sum(recorded.rows)}"
+        }
+        .Partial { missing, .. } => recorded.words = "holds a part without $missing"
+        .Unavailable(_) => recorded.words = "holds nothing"
+    }
+}

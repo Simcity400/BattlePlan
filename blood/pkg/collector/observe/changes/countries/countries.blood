@@ -1,0 +1,360 @@
+/// What a country's tables are made from: its stability, research, focuses, projects, looks, counters and what it sees. The hooks lie in the
+/// functions that change one of them, and the hooks of other subjects say so here when they do (Rust: `country_input_changes.rs` and its
+/// `Forward`, `crew_changes.rs`, `project_variable_changes.rs`).
+///
+/// A row is a country's number. Which countries a function is about is worked out by `engine.events.CountryInputMutations.countries`: a technology
+/// also changes the research of those who share it, a state that of its old and its new owner.
+namespace collector.observe.changes.countries
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+pub const STABILITY: collector.timing.Watch = collector.timing.Watch.of(.CountryStability)
+/// What the stability is made of, line by line.
+pub const STABILITY_LINES: collector.timing.Watch = collector.timing.Watch.of(.CountryStabilityLines)
+pub const RESEARCH: collector.timing.Watch = collector.timing.Watch.of(.CountryResearch)
+/// The country's own technologies, not those of its partners.
+pub const TECHNOLOGIES: collector.timing.Watch = collector.timing.Watch.of(.CountryTechnologies)
+pub const FOCUSES: collector.timing.Watch = collector.timing.Watch.of(.CountryFocuses)
+/// Any project of the country. What a script writes into a project's variables is told by the watch of variables (`touched_owners`).
+pub const PROJECTS: collector.timing.Watch = collector.timing.Watch.of(.CountryProjects)
+pub const APPEARANCES: collector.timing.Watch = collector.timing.Watch.of(.CountryAppearances)
+/// For CountryCounterInputs and for the speeds of units.
+pub const COUNTERS: collector.timing.Watch = collector.timing.Watch.of(.CountryCounters)
+/// For what a country sees and for the designs.
+pub const VISIBILITY: collector.timing.Watch = collector.timing.Watch.of(.CountryVisibility)
+/// Groups that share research, by their address.
+pub const SHARED_RESEARCH: collector.timing.Watch = collector.timing.Watch.of(.SharedResearch)
+/// All modifiers of a country, by the country's address.
+pub const ACCUMULATORS: collector.timing.Watch = collector.timing.Watch.of(.Accumulators)
+/// Whether any country got another name.
+pub const COUNTRY_NAMES: collector.timing.Watch = collector.timing.Watch.of(.CountryNames)
+/// Countries that were made anew, by their number.
+pub const COUNTRY_RESETS: collector.timing.Watch = collector.timing.Watch.of(.CountryResets)
+/// Whether any network of spies grew or went.
+pub const INTEL_NETWORKS: collector.timing.Watch = collector.timing.Watch.of(.IntelNetworks)
+/// Whether anything but the hourly update changed the weather.
+pub const WEATHER: collector.timing.Watch = collector.timing.Watch.of(.Weather)
+/// Wings and ships whose crews change, by their address.
+pub const CREWS: collector.timing.Watch = collector.timing.Watch.of(.Crews)
+/// A project by its address: its phase, its progress, who works on it. All of a country's when that is in COUNTRY_RESETS.
+pub const PROJECT_PARTS: collector.timing.Watch = collector.timing.Watch.of(.ProjectParts)
+
+/// The tables that a function reaches, a bit for each, in the order of `TABLES`. `IN_STABILITY_LINES` and `IN_TECHNOLOGY` hold the coarser table too.
+priv const IN_STABILITY: u32 = 1
+priv const IN_STABILITY_LINES: u32 = 3
+priv const IN_RESEARCH: u32 = 4
+priv const TECHNOLOGIES_ALONE: u32 = 8
+priv const IN_TECHNOLOGY: u32 = 12
+priv const IN_FOCUS: u32 = 16
+priv const IN_PROJECTS: u32 = 32
+priv const IN_APPEARANCE: u32 = 64
+priv const IN_COUNTERS: u32 = 128
+priv const IN_VISIBILITY: u32 = 256
+priv const IN_BOTH: u32 = 7
+priv const IN_ALL: u32 = 511
+/// What a state gives a country as long as it holds any.
+priv const WITH_LAND: u32 = 60
+priv const TABLES: [collector.timing.Watch; 9] = [STABILITY, STABILITY_LINES, RESEARCH, TECHNOLOGIES, FOCUSES, PROJECTS, APPEARANCES, COUNTERS, VISIBILITY]
+
+priv fn touch(tables: u32, country: u32) needs { collector.timing.Marking } {
+    for i in 0u32..9 { if tables >> i & 1 != 0 { TABLES[i].touch_also(country.to_u64()) } }
+}
+priv fn touch_every(tables: u32) needs { collector.timing.Marking } {
+    for i in 0u32..9 { if tables >> i & 1 != 0 { TABLES[i].touch_every() } }
+}
+
+/// Touches the countries that a function is about in these tables. The technologies of a country are touched only if they are its own.
+fn changed(receiver: engine.events.CountryInputMutationsReceiver, tables: u32, first: u64, second: u64) needs { collector.observe.changes.Naming } {
+    let own = receiver.own()
+    if own == receiver { return reached(receiver, tables, first, second) }
+    reached(receiver, tables & ~TECHNOLOGIES_ALONE, first, second)
+    if tables & TECHNOLOGIES_ALONE != 0 { reached(own, TECHNOLOGIES_ALONE, first, second) }
+}
+priv fn reached(receiver: engine.events.CountryInputMutationsReceiver, tables: u32, first: u64, second: u64) needs { collector.observe.changes.Naming } {
+    if receiver == .Every { return touch_every(tables) }
+    let found = engine.events.CountriesReached.new()
+    if !named(receiver, first, second, mut found) { return touch_every(tables) }
+    for i in 0..found.len() { touch(tables, found.at(i)) }
+}
+/// False when it can't be told. Then `found` may hold some of them.
+pub fn named(receiver: engine.events.CountryInputMutationsReceiver, first: u64, second: u64, mut found: engine.events.CountriesReached) -> bool needs { collector.observe.changes.Naming } {
+    collector.core.LOCATED.look { game =>
+        provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { engine.events.CountryInputMutations.countries(receiver, first, second, mut found) }
+    } ?? false
+}
+@inline
+priv fn changes(receiver: engine.events.CountryInputMutationsReceiver, tables: u32, call: collector.core.Call) needs { collector.observe.changes.Naming } { changed(receiver, tables, call.arguments[0], call.arguments[1]) }
+
+/// What hooks of other subjects say. Each is Rust's `Forward` of the same name.
+///
+/// A country is made anew (`reset_country_appearance`, politics). It loses all that is kept of it. `country_was_reset` is for after the game's function.
+pub fn country_was_reset() needs { collector.slots.Native } { names_end() }
+pub fn country_reset(country: u64) needs { collector.observe.changes.Naming } {
+    names_begin()
+    changed(.Country, IN_ALL, country, 0)
+    let number = engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset))
+    collector.observe.changes.touch_row(COUNTRY_RESETS, number)
+    ACCUMULATORS.touch_also(country)
+    COUNTRY_NAMES.touch_also(ONLY)
+    INTEL_NETWORKS.touch_also(ONLY)
+    collector.observe.changes.war_goals.country_reset(number)
+    collector.observe.changes.political_status.country_reset(number)
+    collector.observe.changes.leaders.MODIFIER_TREES.touch_also(country)
+    collector.observe.changes.occupation.OCCUPATION.touch_also(country)
+}
+/// A focus is taken, given up or paid back (politics). `progress` is what the country has reached of its tree.
+pub fn focus_changed(progress: u64) needs { collector.observe.changes.Naming } { changed(.FocusProgress, IN_FOCUS, progress, 0) }
+pub fn ruling_party_changed(status: u64) needs { collector.observe.changes.Naming } { changed(.PoliticalStatus, IN_STABILITY_LINES | IN_APPEARANCE, status, 0) }
+pub fn ideas_changed(status: u64) needs { collector.observe.changes.Naming } { changed(.PoliticalStatus, IN_BOTH, status, 0) }
+pub fn popularity_changed(party: u64) needs { collector.observe.changes.Naming } { changed(.Party, IN_STABILITY, party, 0) }
+/// The leaders of a party (governance).
+pub fn party_leaders_changed(party: u64) needs { collector.observe.changes.Naming } { changed(.Party, IN_STABILITY_LINES | IN_APPEARANCE, party, 0) }
+/// The role of a head of state or of an adviser (characters). `.None`: nobody can say whose.
+pub fn role_changed(character: Option<u64>) needs { collector.observe.changes.Naming } { changed(.Character, IN_STABILITY_LINES | IN_APPEARANCE, character ?? 0, 0) }
+/// Who a character is (characters).
+pub fn character_identity_changed(character: u64) needs { collector.observe.changes.Naming } { changed(.Character, IN_RESEARCH, character, 0) }
+pub fn scientist_role_changed(character: u64) needs { collector.observe.changes.Naming } { changed(.Character, IN_RESEARCH, character, 0) }
+pub fn scientist_traits_changed(scientist: u64) needs { collector.observe.changes.Naming } { changed(.Scientist, IN_RESEARCH, scientist, 0) }
+/// The diplomacy of a country is emptied (relations between countries). Who stood with it isn't told.
+pub fn diplomacy_reset(diplomacy: u64) needs { collector.observe.changes.Naming } {
+    touch_every(IN_STABILITY_LINES | IN_APPEARANCE | IN_COUNTERS)
+    collector.observe.changes.war_goals.diplomacy_reset(diplomacy)
+    collector.observe.changes.relations.diplomacy_reset(diplomacy)
+    collector.observe.changes.occupation.OCCUPATION.touch_also(diplomacy)
+}
+/// Somebody joins or leaves the allies of a war (relations between countries).
+pub fn wartime_allies_changed(diplomacy: u64) needs { collector.observe.changes.Naming } { changed(.DiplomacyStatus, IN_COUNTERS, diplomacy, 0) }
+/// Call these two before and after: only then are both countries known.
+pub fn state_owner_changed(state: u64, owner: u64) needs { collector.observe.changes.Naming } { changed(.StateOwner, IN_COUNTERS | WITH_LAND, state, owner) }
+pub fn state_controller_changed(state: u64, controller: u64) needs { collector.observe.changes.Naming } { changed(.StateController, IN_COUNTERS, state, controller) }
+pub fn state_reset() needs { collector.timing.Marking } { touch_every(IN_COUNTERS | WITH_LAND) }
+pub fn cores_changed(tag: u64) needs { collector.observe.changes.Naming } { changed(.TagPointer, IN_COUNTERS, 0, tag) }
+pub fn relation_changed(status: u64) needs { collector.observe.changes.Naming } { changed(.RelationStatus, IN_COUNTERS, status, 0) }
+/// The advisers of some country come or go as a whole.
+pub fn country_characters_changed() needs { collector.timing.Marking } { touch_every(IN_COUNTERS) }
+
+/// Whether a country's modifiers can drift with its land: it owns a state, or it can't be told (Rust: `drifts`).
+pub fn drifts(country: u64) -> bool needs { engine.memory.Memory } {
+    let owned = engine.memory.read<i32>(country.wrapping_add(engine.country.Country.OWNED_STATE_COUNT.offset))
+    if owned is .Some(count) { count >= 1 } else { true }
+}
+
+/// A project as the reader of projects knows it: where it lies and whose it is.
+@derive(Copy)
+pub struct KnownProject { pub address: u64, pub owner: u32 }
+/// Whether what a reader keeps of a project still holds: nobody touched it or wrote a variable of it, and its country wasn't made anew. `variables` is
+/// the watch of all variables, whose keys are the addresses of their stores (intelligence, K7).
+pub fn is_project_same(project: KnownProject, variables: collector.timing.Watch, since: u32) -> bool needs { collector.timing.Marking } {
+    PROJECT_PARTS.is_same(project.address, since) && COUNTRY_RESETS.is_same(project.owner.to_u64(), since) && variables.is_same(variables_of(project), since)
+}
+pub fn variables_of(project: KnownProject) -> u64 { project.address.wrapping_add(engine.parts.Project.VARIABLES.offset) }
+/// Pushes the countries whose projects are to be read: those of PROJECTS, and the owner of each project whose variables were written. False when
+/// nobody vouches for the others; then nothing was pushed. A country may stand there twice.
+pub fn touched_owners(projects: [KnownProject], variables: collector.timing.Watch, since: u32, mut owners: Vec<u64>) -> bool needs { collector.timing.Marking } {
+    if !variables.is_same(NO_STORE, since) || !PROJECTS.touched(since, mut owners) { return false }
+    for project in projects { if !variables.is_same(variables_of(project), since) { owners.push(project.owner.to_u64()) } }
+    true
+}
+/// No store lies there, so only a touch of all touches it.
+priv const NO_STORE: u64 = 1
+
+/// The callbacks of hooks.def. What is particular about one stands at it.
+///
+/// Support for the war also belongs to a nuclear strike that is under way.
+pub fn add_war_support_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    changes(.Country, IN_STABILITY, call)
+    let kept: [u64; 2] = [0, 0]
+    let can_go_on = collector.observe.changes.strikes.war_support_begins(call.arguments[0], mut kept)
+    call.kept = kept
+    can_go_on
+}
+pub fn add_war_support_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { collector.observe.changes.strikes.war_support_ends(call.arguments[0], call.kept) }
+pub fn replace_relation_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let status = call.arguments[0]
+    collector.observe.changes.relations.OPINIONS.touch_also(status)
+    collector.observe.changes.relations.WARS.touch_also(ONLY)
+    collector.observe.changes.relations.war_replaced(status)
+    changes(.RelationStatus, IN_STABILITY_LINES | IN_COUNTERS, call)
+    true
+}
+pub fn replace_relation_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    collector.observe.changes.relations.war_replaced(call.arguments[0])
+    true
+}
+
+/// Three functions run often and seldom change anything. What they can change is copied before, and only what came out otherwise is touched. What can't be read counts as changed.
+priv fn keep(mut call: collector.core.Call, state: Option<[u8; 16]>) -> bool {
+    let .Some(bytes) = state else { return false }
+    call.kept = [std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)]
+    true
+}
+priv fn is_as_kept(call: collector.core.Call, state: Option<[u8; 16]>) -> bool {
+    if state is .Some(bytes) { [std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, 8)] == call.kept } else { false }
+}
+pub fn sync_research_slots_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !keep(mut call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
+    true
+}
+pub fn sync_research_slots_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !is_as_kept(call, engine.events.CountryInputMutations.slot_roster(call.arguments[0])) { changed(.TechnologyStatus, IN_TECHNOLOGY, call.arguments[0], 0) }
+    true
+}
+pub fn remove_unit_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !keep(mut call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
+    true
+}
+pub fn remove_unit_leader_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !is_as_kept(call, engine.events.CountryInputMutations.unit_leader_counts(call.arguments[0])) { changed(.CountryCharacters, IN_COUNTERS, call.arguments[0], 0) }
+    true
+}
+pub fn faction_sharing_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !keep(mut call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
+    true
+}
+pub fn faction_sharing_base_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if !is_as_kept(call, engine.events.CountryInputMutations.faction_sharing_base(call.arguments[0])) { sharing_changed(call.arguments[0]) }
+    true
+}
+priv fn sharing_changed(group: u64) needs { collector.observe.changes.Naming } {
+    SHARED_RESEARCH.touch_also(group)
+    changed(.FactionSharing, IN_RESEARCH, group, 0)
+}
+
+pub fn grow_intel_network_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let _ = call
+    INTEL_NETWORKS.touch_also(ONLY)
+    true
+}
+/// Every scientist's hour comes through here, and it is the hourly update's own. Only what a script gives is a change that no reader expects.
+pub fn research_progress_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    if call.arguments[2].to_u32() == engine.events.CountryInputMutations.EFFECT_PROGRESS_SOURCE { changed(.Technology, IN_TECHNOLOGY, call.arguments[0], 0) }
+    true
+}
+
+/// The figures of the country's designs hang on its modifiers (K8).
+pub fn recalculate_modifiers_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    ACCUMULATORS.touch_also(call.arguments[0])
+    collector.observe.changes.leaders.MODIFIER_TREES.touch_also(call.arguments[0])
+    collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0])
+    changes(.Country, IN_BOTH | IN_COUNTERS | IN_VISIBILITY, call)
+    collector.production.designs.modifiers_begin()
+    true
+}
+pub fn recalculate_modifiers_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn add_stability_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
+pub fn set_stability_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
+pub fn set_war_support_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY, call); true }
+pub fn weekly_update_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_STABILITY_LINES, call); true }
+pub fn add_air_statistic_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Interception, IN_STABILITY, call); true }
+pub fn set_instigator_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.relations.WARS.touch_also(ONLY); changes(.WarRelation, IN_STABILITY_LINES, call); true }
+pub fn set_instigator_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.WarRelation, IN_STABILITY_LINES, call); true }
+pub fn set_defender_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.relations.WARS.touch_also(ONLY); changes(.WarRelation, IN_STABILITY_LINES, call); true }
+pub fn set_defender_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.WarRelation, IN_STABILITY_LINES, call); true }
+pub fn become_exiled_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.Every, IN_STABILITY_LINES, call); true }
+pub fn clear_exile_links_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.Every, IN_STABILITY_LINES, call); true }
+pub fn return_from_exile_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.Every, IN_STABILITY_LINES, call); true }
+pub fn unappoint_advisor_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.advisor_pools.ADVISOR_POOLS.touch_also(call.arguments[0]); changes(.CountryCharacters, IN_STABILITY_LINES, call); true }
+pub fn set_technology_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedResearchSlot, IN_TECHNOLOGY, call); true }
+pub fn set_technology_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedResearchSlot, IN_TECHNOLOGY, call); true }
+pub fn set_level_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnology, IN_TECHNOLOGY, call); true }
+pub fn set_level_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnology, IN_TECHNOLOGY, call); true }
+pub fn claim_limited_use_bonuses_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Technology, IN_TECHNOLOGY, call); true }
+pub fn release_limited_use_bonuses_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Technology, IN_TECHNOLOGY, call); true }
+pub fn complete_research_slot_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.TechnologyStatus, IN_TECHNOLOGY, call); true }
+pub fn reset_research_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnology, IN_TECHNOLOGY, call); true }
+pub fn reset_research_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnology, IN_TECHNOLOGY, call); true }
+pub fn set_design_team_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Technology, IN_RESEARCH, call); true }
+pub fn set_boosted_by_xp_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Technology, IN_RESEARCH, call); true }
+pub fn research_completed_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.CompletedTechnology, IN_TECHNOLOGY, call); true }
+pub fn research_completed_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.CompletedTechnology, IN_TECHNOLOGY, call); true }
+pub fn rebuild_or_transfer_b_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnologyStatus, IN_TECHNOLOGY, call); true }
+pub fn rebuild_or_transfer_b_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnologyStatus, IN_TECHNOLOGY, call); true }
+pub fn rebuild_or_transfer_a_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_TECHNOLOGY, call); true }
+pub fn add_limited_use_bonus_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.TechnologyStatus, IN_RESEARCH, call); true }
+pub fn add_cost_reduction_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.TechnologyStatus, IN_RESEARCH, call); true }
+pub fn sharing_roster_add_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_RESEARCH, call); true }
+pub fn sharing_roster_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_RESEARCH, call); true }
+pub fn sharing_add_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SHARED_RESEARCH.touch_also(call.arguments[0]); changes(.Every, IN_RESEARCH, call); true }
+pub fn sharing_remove_member_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SHARED_RESEARCH.touch_also(call.arguments[0]); changes(.Every, IN_RESEARCH, call); true }
+pub fn sharing_bonus_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SHARED_RESEARCH.touch_also(call.arguments[0]); changes(.Every, IN_RESEARCH, call); true }
+pub fn register_license_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_RESEARCH, call); true }
+pub fn scientist_categories_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.ProgramStatus, IN_RESEARCH, call); true }
+pub fn research_console_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_TECHNOLOGY, call); true }
+pub fn fresh_init_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnologyStatus, IN_TECHNOLOGY, call); true }
+pub fn fresh_init_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.SharedTechnologyStatus, IN_TECHNOLOGY, call); true }
+pub fn focus_reset_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+pub fn focus_database_clear_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_FOCUS, call); true }
+pub fn continuous_focus_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+pub fn focus_completed_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+pub fn focus_copy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+pub fn focus_remove_completed_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+pub fn set_focus_tree_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_FOCUS, call); true }
+pub fn add_completed_focus_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.FocusProgress, IN_FOCUS, call); true }
+/// The equipment comes out of the same files, and all designs stand on it (K8).
+pub fn reload_technologies_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { changes(.Every, IN_TECHNOLOGY, call); collector.production.designs.reload_begins(); true }
+pub fn reload_technologies_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let _ = call; collector.production.designs.change_ends(); true }
+pub fn start_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn stop_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn cancel_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn complete_project_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn add_project_progress_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn project_reward_option_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn forced_project_update_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_also(call.arguments[0]); changes(.Project, IN_PROJECTS, call); true }
+pub fn project_database_resync_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { PROJECT_PARTS.touch_every(); changes(.Every, IN_PROJECTS, call); true }
+pub fn license_removal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.License, IN_RESEARCH, call); true }
+pub fn license_extension_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.License, IN_RESEARCH, call); true }
+pub fn faction_set_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Every, IN_RESEARCH, call); true }
+pub fn set_cosmetic_tag_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
+pub fn copy_country_colors_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
+pub fn resolve_graphical_culture_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
+pub fn resolve_graphical_culture_2d_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_APPEARANCE, call); true }
+/// While a country's names are written nobody can read them, and the feed of events does so within hooks (`EventFeedNameWriters`, `EventFeedNameChanges`).
+priv fn names_begin() needs { collector.slots.Native } {
+    let _ = collector.slots.Slot.EventFeedNameWriters.add(1)
+    let _ = collector.slots.Slot.EventFeedNameChanges.add(1)
+}
+priv fn names_end() needs { collector.slots.Native } { let _ = collector.slots.Slot.EventFeedNameWriters.subtract(1) }
+pub fn rebuild_localized_name_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    names_begin()
+    COUNTRY_NAMES.touch_also(ONLY)
+    changes(.Country, IN_APPEARANCE, call)
+    true
+}
+pub fn rebuild_localized_name_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } {
+    let _ = call
+    names_end()
+    true
+}
+pub fn rebuild_subjects_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Subjects, IN_APPEARANCE, call); true }
+pub fn rebuild_subjects_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Subjects, IN_APPEARANCE, call); true }
+pub fn add_army_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }
+pub fn remove_army_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }
+pub fn insert_unit_leader_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.CountryCharacters, IN_COUNTERS, call); true }
+pub fn refresh_neighbors_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }
+pub fn reload_mio_policies_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.world_inputs.ORGANISATION_POLICIES.touch_also(ONLY); changes(.Every, IN_COUNTERS, call); true }
+pub fn weather_reinitialize_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_reset_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_add_snow_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_set_mud_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_set_region_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_read_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_initial_passes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_reload_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_console_hours_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_add_province_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_remove_province_modifier_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn weather_expiry_rebuild_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WEATHER.touch_also(ONLY); true }
+pub fn set_recruitment_target_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Manpower, IN_STABILITY, call); true }
+pub fn set_recruitment_ratio_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Manpower, IN_STABILITY, call); true }
+pub fn add_exile_manpower_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { if call.arguments[2].to_u8() != 0 { changes(.Manpower, IN_STABILITY, call) }; true }
+pub fn restore_exile_manpower_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { if call.arguments[3].to_u8() != 0 { changes(.Manpower, IN_STABILITY, call) }; true }
+pub fn use_exile_manpower_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { if call.arguments[2].to_u8() != 0 { changes(.Manpower, IN_STABILITY, call) }; true }
+pub fn set_exile_manpower_cap_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Manpower, IN_STABILITY, call); true }
+pub fn add_exile_legitimacy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.DiplomacyStatus, IN_STABILITY, call); true }
+pub fn set_exile_legitimacy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.DiplomacyStatus, IN_STABILITY, call); true }
+pub fn exile_equipment_legitimacy_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { collector.observe.changes.occupation.OCCUPATION.touch_also(call.arguments[0]); changes(.DiplomacyStatus, IN_STABILITY, call); true }
+pub fn refresh_wing_crews_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { CREWS.touch_also(call.arguments[0]); true }
+pub fn refresh_ship_crews_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { CREWS.touch_also(call.arguments[0]); true }
+pub fn remove_ship_crews_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { CREWS.touch_also(call.arguments[0]); true }
+pub fn add_sent_expeditionary_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }
+pub fn remove_sent_expeditionary_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { changes(.Country, IN_COUNTERS, call); true }

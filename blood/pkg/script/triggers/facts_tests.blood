@@ -1,0 +1,40 @@
+/// Reading what scripts need out of a small made-up game.
+namespace script.triggers
+
+/// The facts of a game with one building, one resource and a scripted trigger. `resource`: what stands in the resource.
+priv fn made_facts(folder: str, resource: str, lent: bool) -> Facts needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    for (name, text) in [
+        ("game/common/defines/00_defines.lua", "NDefines = { NCountry = { BASE_SURRENDER_LIMIT = 0.8 } }"), ("game/common/buildings/made.txt", "buildings = { arms_factory = { base_cost = 100 max_level = 5 } }")
+        ("game/common/resources/made.txt", "resources = { oil = { $resource } }"), ("game/common/scripted_triggers/made.txt", "made_rule = { always = no }"), ("game/dlc/readme.txt", "")
+        ("user/settings.txt", "language=\"l_english\"\n"), ("user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")
+    ] {
+        let path = "$root/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)?
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = sample_words()
+    defer { let _ = (move mount).close() }
+    if !lent { return Facts.read(mount.layers(), ReadBefore {}, .Ok([]))? }
+    let defines = content.defines.read(mount.layers())?
+    let names = content.names.key_name_products.KeyNameProducts.read(mount.layers(), .Ok(defines.clone()))?
+    Facts.read(mount.layers(), ReadBefore { defines: .Some(defines), names: .Some(names) }, .Ok([]))?
+}
+
+test "a slip in a resource takes away what counts, and says so once; the scripts stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-triggers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let whole = made_facts(folder.join("whole")?, "icon_frame = 1", false)?
+        assert std.text.join(whole.warnings, "; ") == "" && whole.counts is .Some(counts) && counts.buildings.contains(std.bytes.of_str("arms_factory")) && whole.scripted.contains(std.bytes.of_str("made_rule"))
+        let slip = made_facts(folder.join("slip")?, "icon_frame = none", false)?
+        assert slip.warnings.len() == 1 && slip.warnings[0].starts_with("Triggers that count buildings, resources or ideologies are not known: building resource registry (1 diagnostics): ")
+        assert slip.counts is .None && slip.scripted.contains(std.bytes.of_str("made_rule"))
+        assert asked_of(sample_world(), slip, "made_rule = yes", .Country(GER)) == "no"
+        assert asked_of(sample_world(), slip, "arms_factory > 1", .Country(GER)) == "whether trigger arms_factory names a building or an ideology is unknown: the content's building and ideology databases are not loaded"
+        // What the app has read already gives the same.
+        let lent = made_facts(folder.join("lent")?, "icon_frame = 1", true)?
+        assert lent.counts is .Some(_) && lent.surrender.why == whole.surrender.why && lent.buildings.why == whole.buildings.why && asked_of(sample_world(), lent, "arms_factory > 1", .Country(GER)) == asked_of(sample_world(), whole, "arms_factory > 1", .Country(GER))
+    }
+}

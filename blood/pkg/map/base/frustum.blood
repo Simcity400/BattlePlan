@@ -1,0 +1,178 @@
+/// The space a camera sees, and cameras that stay near each other.
+namespace map.base
+
+/// No land lies higher.
+pub const TERRAIN_TOP: f32 = 25.5f32
+/// Nothing that stands on the land reaches higher.
+pub const OBJECT_TOP: f32 = 70.0f32
+
+/// The corners of the space, the near ones first: top left, top right, bottom left, bottom right.
+pub fn corners(camera: Camera, viewport: [u32; 2], near: f32, far: f32) -> [[f32; 3]; 8] needs { sys.maths.C } {
+    let tangent_y = sys.maths.C.tan(camera.lens_for(viewport).fov_y * 0.5f32)
+    let tangent_x = tangent_y * std.num.max(viewport[0], 1).to_f32() / std.num.max(viewport[1], 1).to_f32()
+    spread(camera, [tangent_x, tangent_y], [near, far])
+}
+
+priv const SIGNS: [[f32; 2]; 4] = [[-1.0f32, 1.0f32], [1.0f32, 1.0f32], [-1.0f32, -1.0f32], [1.0f32, -1.0f32]]
+
+priv fn spread(camera: Camera, tangents: [f32; 2], depths: [f32; 2]) -> [[f32; 3]; 8] needs { sys.maths.C } {
+    let axes = camera.axes()
+    let eye = camera.eye()
+    let none: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let out: [[f32; 3]; 8] = [none, none, none, none, none, none, none, none]
+    for at in 0..8 {
+        let depth = depths[at / 4]
+        let sign = SIGNS[at % 4]
+        for axis in 0..3 { out[at][axis] = eye[axis] + axes[2][axis] * depth + axes[0][axis] * sign[0] * tangents[0] * depth + axes[1][axis] * sign[1] * tangents[1] * depth }
+    }
+    out
+}
+
+/// The corners of a space that holds those of every camera turned by at most `turn`. None when that would be half the world.
+pub fn turned_corners(camera: Camera, viewport: [u32; 2], near: f32, far: f32, turn: f32) -> Option<[[f32; 3]; 8]> needs { sys.maths.C } {
+    let tangent_y = sys.maths.C.tan(camera.lens_for(viewport).fov_y * 0.5f32)
+    let tangent_x = tangent_y * std.num.max(viewport[0], 1).to_f32() / std.num.max(viewport[1], 1).to_f32()
+    let secant = (1.0f32 + tangent_x * tangent_x + tangent_y * tangent_y).sqrt()
+    let cosine = 1.0f32 / secant
+    if !(turn < cosine * 0.5f32) { return .None }
+    let lean = turn / (cosine - turn)
+    let wide_x = tangent_x + lean * (1.0f32 + tangent_x * tangent_x).sqrt()
+    let wide_y = tangent_y + lean * (1.0f32 + tangent_y * tangent_y).sqrt()
+    .Some(spread(camera, [wide_x, wide_y], [near * (cosine - turn), far.max(near) * (1.0f32 + turn * secant)]))
+}
+
+priv const EDGES: [[u64; 2]; 12] = [[0, 1], [1, 3], [3, 2], [2, 0], [4, 5], [5, 7], [7, 6], [6, 4], [0, 4], [1, 5], [2, 6], [3, 7]]
+
+/// Corners of what lies between two heights.
+pub fn in_band(corners: [[f32; 3]; 8], low: f32, high: f32) -> Vec<[f32; 3]> {
+    let points: Vec<[f32; 3]> = []
+    for point in corners { if low <= point[1] && point[1] <= high && finite(point) { points.push(point) } }
+    for edge in EDGES {
+        let (a, b) = (corners[edge[0]], corners[edge[1]])
+        for plane in [low, high] {
+            let (da, db) = (a[1] - plane, b[1] - plane)
+            if (da < 0.0f32) != (db < 0.0f32) && da != db {
+                let t = da / (da - db)
+                let point: [f32; 3] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+                if finite(point) { points.push(point) }
+            }
+        }
+    }
+    points
+}
+
+priv fn finite(point: [f32; 3]) -> bool { point[0].is_finite() && point[1].is_finite() && point[2].is_finite() }
+
+/// West, south, east and north end of points on the ground.
+pub fn bounds(points: [[f32; 3]]) -> Option<[f32; 4]> {
+    if points.is_empty() { return .None }
+    let rect: [f32; 4] = [points[0][0], points[0][2], points[0][0], points[0][2]]
+    for point in points[1..] { rect = [rect[0].min(point[0]), rect[1].min(point[2]), rect[2].max(point[0]), rect[3].max(point[2])] }
+    .Some(rect)
+}
+
+/// Left, right, top, bottom, near and far side of what a matrix shows.
+pub fn planes(matrix: [[f32; 4]; 4]) -> [[f32; 4]; 6] {
+    let none: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let out: [[f32; 4]; 6] = [none, none, none, none, none, none]
+    for row in 0..4 {
+        let (x, y, z, w) = (matrix[row][0], matrix[row][1], matrix[row][2], matrix[row][3])
+        out[0][row] = w + 1.0f32 * x
+        out[1][row] = w + -1.0f32 * x
+        out[2][row] = w + -1.0f32 * y
+        out[3][row] = w + 1.0f32 * y
+        out[4][row] = z
+        out[5][row] = w + -1.0f32 * z
+    }
+    out
+}
+
+/// How far a camera may move and turn before what was chosen for it is chosen again.
+@derive(Copy, Eq)
+pub struct Slack {
+    pub pad: f32
+    pub turn: f32
+}
+
+pub const PAD: f32 = 8.0f32
+pub const TURN: f32 = 0.05f32
+pub const Slack.NONE: Slack = Slack { pad: 0.0f32, turn: 0.0f32 }
+pub const Slack.PAN: Slack = Slack { pad: PAD, turn: 0.0f32 }
+pub const Slack.TURNING: Slack = Slack { pad: PAD, turn: TURN }
+
+pub fn Slack.at(slack: Slack, distance: f32) -> f32 { slack.pad + slack.turn * distance }
+
+fn Slack.covers(slack: Slack, moved: (f32, f32)) -> bool { moved.0 <= slack.pad && moved.1 <= slack.turn }
+
+@derive(Copy, Eq)
+priv struct Seen {
+    camera: Camera
+    viewport: [u32; 2]
+}
+
+@derive(Copy, Eq)
+priv struct Kept {
+    camera: Camera
+    viewport: [u32; 2]
+    slack: Slack
+}
+
+/// The camera that things are chosen for while the true one moves near it.
+@derive(Copy, Eq)
+pub struct Hold {
+    priv seen: Option<Seen> = .None
+    priv held: Option<Kept> = .None
+}
+
+pub fn Hold.new() -> Hold { Hold {} }
+
+priv fn holds(outer: Option<[f32; 4]>, inner: Option<[f32; 4]>) -> bool {
+    let .Some(out) = outer else { return false }
+    let .Some(within) = inner else { return false }
+    out[0] <= within[0] && out[1] <= within[1] && within[2] <= out[2] && within[3] <= out[3]
+}
+
+priv fn Hold.keep(mut hold: Hold, camera: Camera, viewport: [u32; 2], slack: Slack) -> (Camera, Slack) {
+    hold.held = .Some(Kept { camera, viewport, slack })
+    (camera, slack)
+}
+
+/// Notes the camera, and answers the one before if it was another.
+priv fn Hold.moved(mut hold: Hold, camera: Camera, viewport: [u32; 2]) -> Option<Seen> {
+    let now = Seen { camera, viewport }
+    let last = hold.seen
+    hold.seen = .Some(now)
+    if last is .Some(before) && before != now { .Some(before) } else { .None }
+}
+
+/// The camera to choose for, and how far the true one may be from it. A camera at rest is its own.
+pub fn Hold.at(mut hold: Hold, camera: Camera, viewport: [u32; 2]) -> (Camera, Slack) needs { sys.maths.C } {
+    let last = hold.moved(camera, viewport)
+    let .Some(before) = last else { return hold.keep(camera, viewport, Slack.NONE) }
+    if hold.held is .Some(kept) && kept.slack != Slack.NONE && kept.viewport == viewport {
+        let held = kept.camera
+        let near = if held.turned_from(camera) is .Some(moved) { kept.slack.covers(moved) } else { false }
+        if near || (held.pose == .Map && camera.pose == .Map && held.map == camera.map && held.defines == camera.defines && camera.height <= held.height && camera.height >= held.height * 0.7f32
+            && holds(held.visible_ground(kept.viewport, kept.slack.pad), camera.visible_ground(viewport, 0.0f32))) {
+            return (held, kept.slack)
+        }
+    }
+    let turned = before.viewport == viewport && before.camera.turned_from(camera) is .Some(moved) && moved.1 > 0.0f32
+    let slack = if turned && turned_corners(camera, viewport, 1.0f32, 1.0f32, TURN) is .Some(_) { Slack.TURNING } else { Slack.PAN }
+    hold.keep(camera, viewport, slack)
+}
+
+/// The same with more room for a free camera.
+pub fn Hold.at_free_slack(mut hold: Hold, camera: Camera, viewport: [u32; 2], free_pad: f32, free_turn: f32) -> (Camera, Slack) needs { sys.maths.C } {
+    if !camera.is_free() { return hold.at(camera, viewport) }
+    let last = hold.moved(camera, viewport)
+    let .Some(before) = last else { return hold.keep(camera, viewport, Slack.NONE) }
+    if hold.held is .Some(kept) && kept.slack != Slack.NONE && kept.viewport == viewport {
+        let held = kept.camera
+        let near = if held.free_moved_from(camera) is .Some(moved) { kept.slack.covers(moved) } else { false }
+        if near && (held.height == camera.height || holds(held.held_ground(kept.viewport, 0.0f32, kept.slack), camera.visible_ground(viewport, 0.0f32))) { return (held, kept.slack) }
+    }
+    let turned = before.viewport == viewport && before.camera.free_moved_from(camera) is .Some(moved) && moved.1 > 0.0f32
+    let turn = if !turned { 0.0f32 } else if turned_corners(camera, viewport, 1.0f32, 1.0f32, free_turn) is .Some(_) { free_turn } else if turned_corners(camera, viewport, 1.0f32, 1.0f32, TURN) is .Some(_) { TURN } else { 0.0f32 }
+    hold.keep(camera, viewport, Slack { pad: free_pad, turn })
+}

@@ -1,0 +1,232 @@
+/// Which place of the land lies under a pixel.
+namespace map.base
+
+/// The land that is picked from: its provinces and its heights, both by pixel with the northern row first.
+@derive(Copy)
+pub struct PickedLand {
+    pub width: u32
+    pub height: u32
+    pub provinces: [u32]
+    pub heights: [u8]
+}
+
+/// Whether the copies of the map to the west and east are looked at as well.
+@derive(Copy, Eq)
+priv enum Views { Seams, Own }
+
+/// The province under a pixel.
+pub fn pick(camera: Camera, screen: [f32; 2], viewport: [u32; 2], land: PickedLand) -> Option<u32> needs { sys.maths.C } fails { content.Refused } {
+    let .Some(point) = ground_point(camera, screen, viewport, land)? else { return .None }
+    land.province_at(point)
+}
+
+/// The place under a pixel, on the one map that the provinces count from.
+pub fn ground_point(camera: Camera, screen: [f32; 2], viewport: [u32; 2], land: PickedLand) -> Option<[f32; 3]> needs { sys.maths.C } fails { content.Refused } { ground(camera, screen, viewport, land, .Seams)? }
+
+/// The place under a pixel where the camera sees it, also beyond the map's west and east end: what a hand that drags the map holds.
+pub fn motion_ground_point(camera: Camera, screen: [f32; 2], viewport: [u32; 2], land: PickedLand) -> Option<[f32; 3]> needs { sys.maths.C } fails { content.Refused } { ground(camera, screen, viewport, land, .Own)? }
+
+/// The places where one ray may meet the land; more than the game keeps are not looked at.
+priv struct Hits { places: Vec<[f32; 3]> }
+priv const MOST_HITS: u64 = 256
+
+priv fn ground(camera: Camera, screen: [f32; 2], viewport: [u32; 2], land: PickedLand, mode: Views) -> Option<[f32; 3]> needs { sys.maths.C } fails { content.Refused } {
+    let count = land.width.to_u64() * land.height.to_u64()
+    if count == 0 || land.provinces.len() != count || land.heights.len() != count {
+        fail content.Refused { why: "province pick: raster size mismatch (${land.width}x${land.height}, province texels ${land.provinces.len()}, height texels ${land.heights.len()})" }
+    }
+    if !screen[0].is_finite() || !screen[1].is_finite() { return .None }
+    if camera.is_free() {
+        let .Some(point) = free_ground(camera, screen, viewport, land) else { return .None }
+        return .Some(if mode == .Seams { [point[0].rem_euclid(camera.map.x()), point[1], point[2]] } else { point })
+    }
+    let views: Vec<Camera> = if mode == .Seams { pick_views(camera, viewport) } else { [camera] }
+    let hits = Hits { places: [] }
+    let best: Option<[f32; 3]> = .None
+    let nearest = std.f32.MAX
+    for one in views {
+        let direction = one.pick_ray(screen, viewport)
+        let origin = one.eye()
+        height_hits(origin, direction, [0.0f32, 0.0f32, land.width.to_f32(), land.height.to_f32()], land, mut hits)
+        // Hits of the copies before this one count again, seen from this copy's eye, as in the game.
+        let own_nearest = std.f32.MAX
+        let own_best: Option<[f32; 3]> = .None
+        for hit in hits.places {
+            let distance = distance_of(hit, origin)
+            if distance < own_nearest {
+                own_nearest = distance
+                own_best = .Some(hit)
+            }
+        }
+        if own_nearest < nearest {
+            nearest = own_nearest
+            best = own_best
+        }
+    }
+    if best is .Some(_) { best } else { .Some(plane_pick(camera, screen, viewport, mode)) }
+}
+
+/// Where the ray of a free camera first meets the land.
+pub fn free_ground(camera: Camera, screen: [f32; 2], viewport: [u32; 2], land: PickedLand) -> Option<[f32; 3]> needs { sys.maths.C } {
+    let count = land.width.to_u64() * land.height.to_u64()
+    if count == 0 || land.heights.len() != count { return .None }
+    let origin = camera.eye()
+    let direction = camera.pick_ray(screen, viewport)
+    let forward = camera.look_direction()
+    let depth = direction[0] * forward[0] + direction[1] * forward[1] + direction[2] * forward[2]
+    if depth.is_nan() || depth <= 0.0f32 { return .None }
+    march(origin, direction, camera.lens().far / depth, land)
+}
+
+/// How far along the ray the next side of a pixel lies.
+priv fn next_side(position: f32, cell: i64, direction: f32, delta: f32) -> f32 {
+    if direction > 0.0f32 { (cell.to_f32() + 1.0f32 - position) * delta } else if direction < 0.0f32 { (position - cell.to_f32()) * delta } else { std.f32.INFINITY }
+}
+
+/// Walks from pixel to pixel under the ray until it is no higher than the land.
+priv fn march(origin: [f32; 3], direction: [f32; 3], far: f32, land: PickedLand) -> Option<[f32; 3]> {
+    let (ox, oy, oz) = (origin[0], origin[1], origin[2])
+    let (dx, dy, dz) = (direction[0], direction[1], direction[2])
+    let start = 0.0f32
+    let end = far
+    if oy > TERRAIN_TOP {
+        if dy >= 0.0f32 { return .None }
+        start = start.max((oy - TERRAIN_TOP) / -dy)
+    } else if dy > 0.0f32 {
+        end = end.min((TERRAIN_TOP - oy) / dy)
+    }
+    if start.is_nan() || end.is_nan() || start >= end { return .None }
+    let (width, rows) = (land.width.to_i64(), land.height.to_i64())
+    let (x, z) = (ox + dx * start, oz + dz * start)
+    let cell: [i64; 2] = [x.floor().to_i64(), z.floor().to_i64()]
+    let step: [i64; 2] = [sign_of(dx), sign_of(dz)]
+    let delta: [f32; 2] = [1.0f32 / dx.abs(), 1.0f32 / dz.abs()]
+    let boundary: [f32; 2] = [start + next_side(x, cell[0], dx, delta[0]), start + next_side(z, cell[1], dz, delta[1])]
+    let entered = start
+    let limit = ((end - start) * 2.0f32).to_u64().saturating_add(4)
+    let turn: u64 = 0
+    while turn < limit {
+        turn += 1
+        let exit = boundary[0].min(boundary[1]).min(end)
+        if cell[1] >= 0 && cell[1] < rows {
+            let column = game.number.rem_euclid(cell[0], width).to_u64()
+            let row = (rows - 1 - cell[1]).to_u64()
+            let height = (land.heights[row * land.width.to_u64() + column].to_f32() * HEIGHT_SCALE).max(WATER_HEIGHT)
+            let low_entry = oy + dy * entered
+            let low_exit = oy + dy * exit
+            if low_entry.min(low_exit) <= height {
+                let t = if low_entry <= height { entered } else { (oy - height) / -dy }
+                return .Some([ox + dx * t, height, oz + dz * t])
+            }
+        } else if (cell[1] < 0 && dz <= 0.0f32) || (cell[1] >= rows && dz >= 0.0f32) {
+            return .None
+        }
+        if exit >= end { return .None }
+        entered = exit
+        if boundary[0] <= boundary[1] {
+            cell[0] = cell[0].wrapping_add(step[0])
+            boundary[0] = boundary[0] + delta[0]
+        } else {
+            cell[1] = cell[1].wrapping_add(step[1])
+            boundary[1] = boundary[1] + delta[1]
+        }
+    }
+    .None
+}
+
+/// 1 or -1, also for zeros by their sign, and 0 for what is no number.
+priv fn sign_of(value: f32) -> i64 { value.signum().to_i64() }
+
+/// The camera, set over the one map, and its copies over the ends of the map that it sees.
+priv fn pick_views(camera: Camera, viewport: [u32; 2]) -> Vec<Camera> needs { sys.maths.C } {
+    let width = camera.map.x()
+    let corners = footprint(camera, viewport)
+    let (east, west) = reaches(corners, width)
+    let main = camera
+    if corners[1] < 0.0f32 && corners[3] < 0.0f32 { main.center[0] = main.center[0] + width }
+    if width < corners[0] && width < corners[2] { main.center[0] = main.center[0] - width }
+    let out: Vec<Camera> = [main]
+    if east { out.push(main.moved(-width)) }
+    if west { out.push(main.moved(width)) }
+    out
+}
+
+/// The camera farther to the east.
+fn Camera.moved(camera: Camera, east: f32) -> Camera { Camera { center: [camera.center[0] + east, camera.center[1]], ..camera } }
+
+/// Where the ray meets the height 0, for a ray that meets no land.
+priv fn plane_pick(camera: Camera, screen: [f32; 2], viewport: [u32; 2], mode: Views) -> [f32; 3] needs { sys.maths.C } {
+    let views: Vec<Camera> = if mode == .Seams { pick_views(camera, viewport) } else { [camera] }
+    for one in views {
+        let direction = one.pick_ray(screen, viewport)
+        let origin = one.eye()
+        let distance = if direction[1].abs() >= 0.0001f32 { (origin[1] / direction[1]).abs() } else { 4000.0f32 }
+        let x = direction[0] * distance + origin[0]
+        if mode == .Own || (x >= 0.0f32 && x <= camera.map.x()) { return [x, 0.0f32, direction[2] * distance + origin[2]] }
+    }
+    [0.0f32, 0.0f32, 0.0f32]
+}
+
+/// The province at a place, or none beyond the map.
+pub fn PickedLand.province_at(land: PickedLand, point: [f32; 3]) -> Option<u32> {
+    if !point[0].is_finite() || !point[2].is_finite() { return .None }
+    let (x, z) = (point[0].to_i32(), point[2].to_i32())
+    if x < 0 || z < 0 || x >= land.width.to_i32() || z >= land.height.to_i32() { return .None }
+    let id = land.provinces[(land.height.to_u64() - 1 - z.to_u64()) * land.width.to_u64() + x.to_u64()]
+    if id != 0 { .Some(id) } else { .None }
+}
+
+/// Collects where the ray meets the boxes over the pixels, halving the land until they are small, as the game does.
+priv fn height_hits(origin: [f32; 3], direction: [f32; 3], area: [f32; 4], land: PickedLand, mut hits: Hits) {
+    let (x, z, width, depth) = (area[0], area[1], area[2], area[3])
+    if width >= 2.0f32 || depth >= 2.0f32 {
+        let half_width = if width >= 2.0f32 { width * 0.5f32 } else { width }
+        let half_depth = if depth >= 2.0f32 { depth * 0.5f32 } else { depth }
+        let quarters: [[f32; 2]; 4] = [[x, z], [x + half_width, z], [x, z + half_depth], [x + half_width, z + half_depth]]
+        for corner in quarters {
+            if intersects(origin, direction, [corner[0], 0.0f32, corner[1]], [corner[0] + half_width, TERRAIN_TOP, corner[1] + half_depth]) {
+                height_hits(origin, direction, [corner[0], corner[1], half_width, half_depth], land, mut hits)
+            }
+        }
+    } else if hits.places.len() < MOST_HITS {
+        let height = terrain_height(land, [x, z])
+        let end: [f32; 3] = [x + width, height, z + depth]
+        if intersects(origin, direction, [x, 0.0f32, z], end) {
+            let distance = distance_of([end[0] - 0.5f32, height, end[2] - 0.5f32], origin)
+            hits.places.push([distance * direction[0] + origin[0], height, distance * direction[2] + origin[2]])
+        }
+    }
+}
+
+/// The height of the pixel at a place, and at least that of the water.
+pub fn terrain_height(land: PickedLand, at: [f32; 2]) -> f32 {
+    let x = std.num.max(0i32, std.num.min((at[0] + 0.5f32).to_i32(), land.width.to_i32() - 1)).to_u64()
+    let z = std.num.max(0i32, std.num.min((at[1] + 0.5f32).to_i32(), land.height.to_i32() - 1)).to_u64()
+    (land.heights[(land.height.to_u64() - 1 - z) * land.width.to_u64() + x].to_f32() * HEIGHT_SCALE).max(WATER_HEIGHT)
+}
+
+priv fn distance_of(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (x, y, z) = (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+    (y * y + x * x + z * z).sqrt()
+}
+
+/// How far along the ray one pair of sides lies, the nearer first.
+priv fn interval(origin: f32, direction: f32, low: f32, high: f32) -> (f32, f32) {
+    let inverse = 1.0f32 / direction
+    let (near, far) = if inverse < 0.0f32 { (high, low) } else { (low, high) }
+    ((near - origin) * inverse, (far - origin) * inverse)
+}
+
+/// Whether the ray meets a box in front of it. The comparisons stand as the game has them, because some sides may be no number.
+priv fn intersects(origin: [f32; 3], direction: [f32; 3], low: [f32; 3], high: [f32; 3]) -> bool {
+    let (x_near, x_far) = interval(origin[0], direction[0], low[0], high[0])
+    let (y_near, y_far) = interval(origin[1], direction[1], low[1], high[1])
+    if !(x_near <= y_far && y_near <= x_far) { return false }
+    let first = if y_near <= x_near { x_near } else { y_near }
+    let last = if x_far <= y_far { x_far } else { y_far }
+    let (z_near, z_far) = interval(origin[2], direction[2], low[2], high[2])
+    if !(first <= z_far && z_near <= last) { return false }
+    let near = if z_near <= first { first } else { z_near }
+    let far = if last <= z_far { last } else { z_far }
+    near < std.f32.MAX && 0.0f32 < far
+}

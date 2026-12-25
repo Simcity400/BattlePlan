@@ -1,0 +1,96 @@
+/// Where on the map an icon stands, also while what it stands for is on its way between two hours.
+namespace map.gui.sprites
+
+/// The hour that a picture shows, and how far into the next one it is.
+@derive(Copy, Eq)
+pub struct Head { pub hour: i32, pub fraction: f32 }
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum IconFamily { Pins, Bases, Raids, Labels, Columns, Combats, Missions, Occupation, Intel, Resources, AdjacencyRules }
+
+@derive(Copy, Eq)
+pub struct Stop { pub hour: i32, pub at: [f32; 3] }
+
+/// The places of something that moves, by hour. They run on over the map's seam. `width` is the map's.
+@derive(Eq)
+pub struct Track { stops: Vec<Stop>, pub width: f32 }
+
+pub fn Track.new(stops: [Stop], width: f32) -> Track {
+    let held = stops.to_vec()
+    let at = held.len()
+    while at > 1 {
+        at -= 1
+        held[at - 1].at[0] = unwrap_x(width, held[at].at[0], held[at - 1].at[0])
+    }
+    Track { stops: held, width }
+}
+
+pub fn Track.stops(track: Track) -> [Stop] from { track } { track.stops }
+
+priv fn over(stop: Stop, head: Head) -> f32 { (head.hour.wrapping_sub(stop.hour)).to_f32() + head.fraction }
+
+/// The place behind `head`, of a track that has begun and not ended.
+priv fn Track.segment(track: Track, head: Head) -> u64 {
+    let at = std.slice.find_index(track.stops, { stop => over(stop, head) < 0.0f32 }) ?? track.stops.len() - 1
+    std.num.max(at, 1)
+}
+
+pub fn Track.at(track: Track, head: Head) -> [f32; 3] {
+    if track.stops.is_empty() { return [0.0, 0.0, 0.0] }
+    let (first, last) = (track.stops[0], track.stops[track.stops.len() - 1])
+    let at = first.at
+    if over(first, head) > 0.0f32 {
+        if over(last, head) >= 0.0f32 { at = last.at } else {
+            let to = track.segment(head)
+            let (from, next) = (track.stops[to - 1], track.stops[to])
+            let hours = (next.hour - from.hour).to_f32()
+            let into = if hours > 0.0f32 { (over(from, head) / hours).max(0.0f32).min(1.0f32) } else { 1.0f32 }
+            for axis in 0u64..3 { at[axis] = from.at[axis] + (next.at[axis] - from.at[axis]) * into }
+        }
+    }
+    if track.width > 0.0f32 { at[0] = at[0].rem_euclid(track.width) }
+    at
+}
+
+pub fn Track.moves(track: Track) -> bool {
+    if track.stops.len() < 2 { return false }
+    let first = track.stops[0].at
+    std.slice.any(track.stops, { stop => stop.at[0] != first[0] || stop.at[1] != first[1] || stop.at[2] != first[2] })
+}
+
+/// -1 before the first place, 1 behind the last, else 0.
+pub fn Track.outside(track: Track, head: Head) -> i32 {
+    if track.stops.is_empty() { return 0 }
+    if over(track.stops[0], head) < 0.0f32 { -1 } else if over(track.stops[track.stops.len() - 1], head) > 0.0f32 { 1 } else { 0 }
+}
+
+pub fn Track.held_still(track: Track, head: Head) -> bool {
+    if track.stops.is_empty() || over(track.stops[0], head) <= 0.0f32 || over(track.stops[track.stops.len() - 1], head) >= 0.0f32 { return true }
+    let to = track.segment(head)
+    let (a, b) = (track.stops[to - 1].at, track.stops[to].at)
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
+}
+
+/// `x` on the turn of the map that lies nearest to `reference`.
+pub fn unwrap_x(width: f32, reference: f32, x: f32) -> f32 {
+    if width <= 0.0f32 || !reference.is_finite() || !x.is_finite() { return x }
+    x - width * ((x - reference) / width).round()
+}
+
+/// The point of the map that an icon stands at. Farther than `cutoff` it isn't shown.
+@derive(Copy, Eq)
+pub struct IconAnchor {
+    pub world: [f32; 3]
+    pub cutoff: f32
+    pub family: IconFamily
+    /// The number of its track in the batch.
+    pub moves: Option<u32> = .None
+}
+
+/// Equal for icons that always move together.
+@derive(Copy, Eq, Hash)
+pub struct AnchorKey { bits: [u32; 6] }
+
+pub fn IconAnchor.key(anchor: IconAnchor) -> AnchorKey {
+    AnchorKey { bits: [anchor.world[0].to_bits(), anchor.world[1].to_bits(), anchor.world[2].to_bits(), anchor.cutoff.to_bits(), std.arena.Ordinal.index(anchor.family).to_u32(), anchor.moves ?? std.u32.MAX] }
+}

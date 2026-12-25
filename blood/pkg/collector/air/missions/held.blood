@@ -1,0 +1,206 @@
+namespace collector.air.missions
+
+/// The missions of every country, taken over as long as nobody has touched its lists (Rust: `air/mission_store.rs`).
+///
+/// **What vouches.** `AIR_MISSIONS` by the address of the country's air war, together with the heads of its three lists, which are read in every hour: a list may be moved without a hook. Every mission that is taken over is still looked up among the wings
+/// by the engine's walk, so a wing that has gone can't stay.
+struct Held {
+    priv countries: Vec<Country>
+    priv registrations: Vec<engine.air.AirRegionalMissionRegistration>
+    /// What the walk at hand has found.
+    priv next: Vec<Country>
+    priv found: Vec<engine.air.AirRegionalMissionRegistration>
+    priv plans: Vec<Plan>
+    /// Whose lists were touched since the last hour. Without `is_vouched` it may be everybody's.
+    priv touched: Set<u64>
+    priv is_vouched: bool
+    priv since: u32
+    /// Countries whose missions were taken over in the last hour, and countries that were read.
+    reuse: collector.air.Reuse
+}
+/// The missions of a country are `count` from `first` on.
+struct Country { root: engine.air.AirRegionalMissionRoot, first: u64, count: u64 }
+@derive(Copy)
+priv struct Plan { root: engine.air.AirRegionalMissionRoot, held: Option<u64>, first: u64 }
+
+fn Held.new() -> Held { Held { countries: [], registrations: [], next: [], found: [], plans: [], touched: Set.new(), is_vouched: false, since: 0, reuse: collector.air.Reuse { kept: 0, read: 0 } } }
+
+/// Behind the closed gate, before the walk.
+fn Held.begin(mut held: Held) needs { collector.timing.Marking } {
+    held.next.clear()
+    held.found.clear()
+    held.plans.clear()
+    held.touched.clear()
+    held.reuse = collector.air.Reuse { kept: 0, read: 0 }
+    let touched: Vec<u64> = []
+    held.is_vouched = held.since != 0 && collector.naval.changes.AIR_MISSIONS.touched(held.since, mut touched)
+    for address in touched { let _ = held.touched.insert(address) }
+}
+/// Whether the lists of a country may be other ones than in the hour before.
+priv fn Held.is_touched(held: Held, address: u64) -> bool { !held.is_vouched || held.touched.contains(address) }
+
+/// After the walk. When it failed nothing is kept.
+fn Held.finish(mut held: Held, is_whole: bool, look: u32) {
+    if !is_whole {
+        held.next.clear()
+        held.found.clear()
+    }
+    held.countries = std.mem.take(mut held.next)
+    held.registrations = std.mem.take(mut held.found)
+    held.since = if is_whole { look } else { 0 }
+}
+
+/// The kept country at this address. They mostly come in the order of the hour before.
+priv fn Held.place_of(held: Held, address: u64) -> Option<u64> {
+    let next = held.plans.len()
+    if next < held.countries.len() && held.countries[next].root.address == address { return .Some(next) }
+    held.countries.find_index({ one => one.root.address == address })
+}
+
+impl engine.air.AirRegionalMissionCarry for Held {
+    fn plan(mut own: Held, root: engine.air.AirRegionalMissionRoot) -> (u64, bool) {
+        let place: Option<u64> = if own.is_touched(root.address) { .None } else { own.place_of(root.address) }
+        if place is .Some(at) { if own.countries[at].root != root { place = .None } }
+        own.plans.push(Plan { root, held: place, first: own.found.len() })
+        (own.plans.len() - 1, place.is_some())
+    }
+    fn held(own: Held, token: u64) -> [engine.air.AirRegionalMissionRegistration] {
+        let .Some(at) = own.plans[token].held else { return own.registrations[0..0] }
+        own.registrations[own.countries[at].first..own.countries[at].first + own.countries[at].count]
+    }
+    fn carried(mut own: Held, token: u64) {
+        let plan = own.plans[token]
+        let .Some(at) = plan.held else { return }
+        let (first, count) = (own.countries[at].first, own.countries[at].count)
+        for i in first..first + count { own.found.push(own.registrations[i]) }
+        own.next.push(Country { root: plan.root, first: plan.first, count })
+        own.reuse.kept += 1
+    }
+    fn record(mut own: Held, _token: u64, registration: engine.air.AirRegionalMissionRegistration) { own.found.push(registration) }
+    fn read(mut own: Held, token: u64) {
+        let plan = own.plans[token]
+        own.next.push(Country { root: plan.root, first: plan.first, count: own.found.len() - plan.first })
+        own.reuse.read += 1
+    }
+}
+
+/// In which order the game goes through the missions of a country, as a number for each wing that rises along the list (Rust: `mission_store/order.rs`). The numbers are recorded. A wing keeps its number as long as the order of the others allows it, so
+/// that one mission that comes or goes changes one row and not all.
+///
+/// The number depends on the hours before. Whoever reads a list again that nobody has changed gets the same numbers, and a list that can't be followed keeps the old ones for the hour in which it can be again. So the numbers are dropped only where Rust drops them: when the
+/// walk over the missions fails, and for another world or a lost frame.
+struct Labels {
+    /// In the order of the held countries.
+    priv countries: Vec<Order>
+    /// The wings of all countries whose order is known, rising.
+    all: Vec<Label>
+}
+@derive(Copy, Eq)
+struct Label { wing: u64, label: u64 }
+/// `members` rise by their wings.
+priv struct Order { address: u64, slot: u32, header: [u8; 16], members: Vec<Label>, is_known: bool }
+/// The slot of a country whose list nobody has looked at yet.
+priv const NO_SLOT: u32 = 0xffff_ffff
+
+fn Labels.new() -> Labels { Labels { countries: [], all: [] } }
+
+/// Where the head of the list of all missions lies among the three heads.
+priv const ALL_MISSIONS: u64 = engine.world.StrategicAir.ALL_ACTIVE_MISSIONS.offset - engine.world.StrategicAir.REGIONAL_MISSIONS.offset
+
+/// Brings the numbers to this hour, after `Held.finish`. `wings` rise by their missions. It reads only the lists of countries that were touched, one pointer for each mission.
+fn Labels.renew(mut labels: Labels, held: Held, wings: [engine.air.WingIdentity]) needs { engine.memory.Game } {
+    let is_changed = labels.follow(held)
+    for i in 0..held.countries.len() {
+        let root = held.countries[i].root
+        let header: [u8; 16] = [0; 16]
+        sys.bytes.copy(mut header, root.headers[ALL_MISSIONS..ALL_MISSIONS + 16])
+        if !held.is_touched(root.address) && labels.countries[i].slot == root.canonical_slot && labels.countries[i].header == header { continue }
+        is_changed = true
+        labels.countries[i].slot = root.canonical_slot
+        labels.countries[i].header = header
+        let members = try read_order(labels.countries[i], held.registrations[held.countries[i].first..held.countries[i].first + held.countries[i].count], wings)
+        labels.countries[i].is_known = members.is_ok()
+        if move members is .Ok(found) { labels.countries[i].members = move found }
+    }
+    if !is_changed { return }
+    labels.all.clear()
+    for country in labels.countries { if country.is_known { labels.all.append_copy(country.members) } }
+    labels.all.sort_by { a, b => a.wing.cmp(b.wing) }
+}
+/// Brings the countries into the order of the held ones. New ones have no order yet, and those that are gone are dropped. Answers whether anything was to be done, which is seldom.
+priv fn Labels.follow(mut labels: Labels, held: Held) -> bool {
+    let count = held.countries.len()
+    let same: u64 = 0
+    while same < count && same < labels.countries.len() && labels.countries[same].address == held.countries[same].root.address { same += 1 }
+    if same == count && same == labels.countries.len() { return false }
+    let before = std.mem.take(mut labels.countries)
+    let old: Map<u64, Order> = Map.with_capacity(before.len())
+    for order in move before {
+        let address = order.address
+        old.insert(address, move order)
+    }
+    for country in held.countries {
+        let address = country.root.address
+        let kept: Option<Order> = old.remove(address)
+        if move kept is .Some(own) { labels.countries.push(move own) } else { labels.countries.push(Order { address, slot: NO_SLOT, header: [0; 16], members: [], is_known: false }) }
+    }
+    true
+}
+fn Labels.of(labels: Labels, wing: u64) -> Option<u64> {
+    let at = std.slice.partition_point(labels.all) { one => one.wing < wing }
+    if at < labels.all.len() && labels.all[at].wing == wing { .Some(labels.all[at].label) } else { .None }
+}
+
+/// The wings of a country in the order of its list, with their numbers. Nobody hears the reason when it can't be told: the column is empty then.
+priv fn read_order(order: Order, registrations: [engine.air.AirRegionalMissionRegistration], wings: [engine.air.WingIdentity]) -> Vec<Label> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "Air all-active order vector unreadable"
+    let .Some(list) = engine.memory.List.from_header(order.header, 8) else { fail engine.memory.Refused { why: unreadable } }
+    if list.count.to_u64() != registrations.len() { fail engine.memory.Refused { why: "Air all-active order differs from the regional registrations" } }
+    let expected: Vec<u64> = [one.pointer for one in registrations]
+    expected.sort_unstable()
+    let members: Vec<Label> = Vec.with_capacity(expected.len())
+    list.pointers(unreadable) { _, pointer =>
+        let at = std.slice.partition_point(expected) { one => one < pointer }
+        if at == expected.len() || expected[at] != pointer { fail engine.memory.Refused { why: "Air all-active order mission is absent from regional registrations" } }
+        let place = std.slice.partition_point(wings) { wing => wing.mission_pointer < pointer }
+        if place == wings.len() || wings[place].mission_pointer != pointer { fail engine.memory.Refused { why: "Air all-active order mission is absent from wing census" } }
+        if wings[place].owner_slot != order.slot { fail engine.memory.Refused { why: "Air all-active order mission belongs to another country" } }
+        let wing = wings[place].wing
+        let old = std.slice.partition_point(order.members) { one => one.wing < wing }
+        members.push(Label { wing, label: if old < order.members.len() && order.members[old].wing == wing { order.members[old].label } else { 0 } })
+    }?
+    assign_labels(mut members)
+    members.sort_by { a, b => a.wing.cmp(b.wing) }
+    for i in 1..std.num.max(members.len(), 1) { if members[i - 1].wing == members[i].wing { fail engine.memory.Refused { why: "Air all-active order names a wing twice" } } }
+    members
+}
+
+/// The room between two new numbers at the end of a list.
+priv const SPACE: u64 = 65_536
+
+/// Gives numbers to those that have none or that no longer rise, and leaves the others alone. Where there is no room between two old numbers, all are laid out anew over the whole range.
+fn assign_labels(mut rows: [Label]) {
+    let left: u64 = 0
+    let first: u64 = 0
+    while first < rows.len() {
+        if rows[first].label > left {
+            left = rows[first].label
+            first += 1
+            continue
+        }
+        let end = first + 1
+        while end < rows.len() && rows[end].label.saturating_sub(left) <= end - first { end += 1 }
+        let count = end - first
+        let step = if end < rows.len() { (rows[end].label - left) / (count + 1) } else { std.num.min(SPACE, (std.u64.MAX - left) / count) }
+        if step == 0 {
+            let even = std.u64.MAX / (rows.len() + 1)
+            for i in 0..rows.len() { rows[i].label = even * (i + 1) }
+            return
+        }
+        for i in first..end {
+            left += step
+            rows[i].label = left
+        }
+        first = end
+    }
+}

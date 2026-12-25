@@ -20,7 +20,7 @@
   [["app", "map", "--move", "3010,1290,420", "--timeout", "120"]],
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
-    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour and it.report.counters.land + it.report.counters.naval > 0"]},
   {"sweep": [[572.5, 481.9], [872.5, 451.9], [557.5, 451.9], [715, 459.4], [1190, 326]], "as": "cards",
    "so": [
     "titles = [card.title for card in it.values()]",

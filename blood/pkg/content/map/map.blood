@@ -1,7 +1,7 @@
 /// Provinces: their definitions and the map's picture of them.
 namespace content.map
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, bind.Pack)
 pub enum ProvinceKind {
     Land
     Sea
