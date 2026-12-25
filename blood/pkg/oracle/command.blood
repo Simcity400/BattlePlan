@@ -1,0 +1,341 @@
+/// `dev oracle`: holds one hour of a recording against a save of the same hour and prints what differs.
+namespace oracle
+
+/// The command's lines in the help of `dev`, and what a wrong argument is answered with.
+pub const USAGE: str = "battleplan-cli dev oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change."
+
+/// Where things lie when the arguments don't say, or why nobody knows. Whoever starts the program looks them up, because this package reads
+/// neither the registry nor the environment. A folder that is not known refuses the command only when it is needed.
+pub struct Places {
+    /// The installed game, without `--game-dir`: `publish.games.game_folder()`.
+    pub game: Result<str, str>
+    /// The player's own folder, without `--user-dir`: `publish.games.user_folder()`.
+    pub user: Result<str, str>
+    /// Where the hashes of the game's files are kept: `record.settings.recorder_cache(folders, ..)`.
+    pub cache: Result<str, str>
+}
+
+/// Runs the command with what stands behind the word `oracle`. Everything it finds is printed, each line as soon as it is known; a refusal is
+/// the last line, for whoever started the program to print. Differences and groups that could not be compared refuse too, after the whole
+/// report. `--help` or `-h` anywhere prints `USAGE` and nothing else.
+///
+/// The recording and the save are only read. The one thing written is the book of file hashes in `places.cache`.
+///
+///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..], places)? } else { recorder.tools.command(args, oracle.USAGE, version, folders)? }
+///
+///     []                                          => refused with USAGE
+///     ["a.battleplan", "a.hoi4", "--hour", "x"]   => refused with "--hour requires an engine i32 hour"
+///
+/// Never in a frame: it hashes the mounted game and unpacks a whole hour, which takes seconds.
+pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+    if args.any({ arg => arg == "--help" || arg == "-h" }) {
+        say(USAGE)
+        return
+    }
+    let began = std.sys.Clock.now()
+    let asked = asked_of(args)?
+    let bytes = std.sys.Fs.read(asked.save) catch { std.sys.IoError { kind, .. } => fail invalid(sys.files.why_unreadable(asked.save) ?? kind.message()) }
+    let document = told_by_content(try content.save.countries.SaveDocument.read(bytes))?
+    let hour = matching_hour(told_by_content(try document.date().engine_hour())?, asked.hour)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { refused => fail invalid(refused.text()) }
+    defer recording.close()
+    let campaign = record.session.RecordedCampaign.of(recording, mut unpacker) catch { refused => fail invalid(refused.text()) }
+    if document.campaign_id() != campaign.campaign.view_of() { fail invalid("save campaign id differs from the replay") }
+    let kept = record.hour.Kept.nothing()
+    let past = Past.of(recording, kept, campaign, mut unpacker)?
+    let captured = hour_of(past, hour, asked.branch)?
+    let words = recorded_words(recording, session_of(campaign, captured.branch)?.identity, mut unpacker)
+    let report = compare_hour(past, captured, document, words, asked, places)?
+    let _ = try std.sys.Stdio.write_out(report.text())
+    say("Oracle elapsed: ${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} s")
+    // Behind the last line, so that differences are told with the whole report before them.
+    report.outcome()?
+}
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The arguments, each option at most once.
+struct Asked { recording: str, save: str, hour: Option<i32>, branch: Option<u64>, recounted: Option<Vec<u8>>, game: Option<str>, user: Option<str> }
+fn asked_of(args: [str]) -> Asked fails { record.Invalid } {
+    if args.len() < 2 { fail invalid(USAGE.clone()) }
+    let asked = Asked { recording: args[0].clone(), save: args[1].clone(), hour: .None, branch: .None, recounted: .None, game: .None, user: .None }
+    let at: u64 = 2
+    while at < args.len() {
+        if at + 1 == args.len() { fail invalid(USAGE.clone()) }
+        let (option, value) = (args[at].clone(), args[at + 1].clone())
+        at += 2
+        if option == "--hour" && asked.hour.is_none() {
+            let hour = std.num.parse_i32(value) catch { _ => fail invalid("--hour requires an engine i32 hour") }
+            asked.hour = .Some(hour)
+        } else if option == "--branch" && asked.branch.is_none() {
+            let branch = std.num.parse_u64(value) catch { _ => fail invalid("--branch requires a u64 branch id") }
+            asked.branch = .Some(branch)
+        } else if option == "--game-dir" && asked.game.is_none() { asked.game = .Some(value) } else if option == "--user-dir" && asked.user.is_none() { asked.user = .Some(value) } else if option == "--recounted-country" && asked.recounted.is_none() {
+            asked.recounted = .Some(std.bytes.of_str(value))
+        } else { fail invalid(USAGE.clone()) }
+    }
+    asked
+}
+fn matching_hour(saved: i32, requested: Option<i32>) -> i32 fails { record.Invalid } {
+    if requested is .Some(hour) && hour != saved { fail invalid("save hour $saved differs from requested hour $hour; pause and save at the captured hour") }
+    saved
+}
+/// Whether a save is of the recorded version: the same text, or with a checksum of four digits behind it, " (12ab)".
+fn is_same_version(saved: [u8], recorded: [u8]) -> bool {
+    if saved == recorded { return true }
+    if saved.len() != recorded.len() + 7 || saved[..recorded.len()] != recorded { return false }
+    let checksum = saved[recorded.len()..]
+    if checksum[0] != ' ' || checksum[1] != '(' || checksum[6] != ')' { return false }
+    checksum[2..6].all({ digit => (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') || (digit >= 'A' && digit <= 'F') })
+}
+
+/// The hour of the branch that was asked for, or of the only one that has it.
+priv fn hour_of(past: Past, hour: i32, explicit: Option<u64>) -> Captured from {} needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    if explicit is .Some(branch) {
+        if !past.campaign.records.branches.any({ start => start.id == branch }) { fail invalid("unknown branch $branch") }
+        return whole_captured(past, branch, hour)?
+    }
+    // A span has every one of its hours, so which branches have this one is known before any is unpacked.
+    let having: std.BTreeSet<u64> = std.BTreeSet.new()
+    for span in past.campaign.spans { if span.first_hour <= hour && hour <= span.last_hour { let _ = having.insert(span.branch) } }
+    let branches = having.to_vec_cloned()
+    if branches.is_empty() { fail invalid("hour $hour: no recorded frame; select --branch to report that branch's gap reason") }
+    if branches.len() > 1 { fail invalid("hour $hour: recorded on branches ${debugged(branches)}; pass --branch explicitly") }
+    whole_captured(past, branches[0], hour)?
+}
+priv fn whole_captured(past: Past, branch: u64, hour: i32) -> Captured from {} needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let seen = past.whole_hour(branch, hour)?
+    match move seen {
+        .Hour(frame) => Captured.of(branch, frame.take())
+        .Gap { reason } => fail invalid("branch $branch, hour $hour is a gap: $reason")
+    }
+}
+priv fn branch_of(campaign: record.session.RecordedCampaign, branch: u64) -> view record.records.BranchStart from { campaign } fails { record.Invalid } {
+    let .Some(at) = campaign.records.branches.find_index({ start => start.id == branch }) else { fail invalid("frame branch metadata is missing") }
+    campaign.records.branches[at]
+}
+priv fn session_of(campaign: record.session.RecordedCampaign, branch: u64) -> view record.records.Session from { campaign } fails { record.Invalid } {
+    let wanted = branch_of(campaign, branch)?.session
+    let .Some(at) = campaign.records.sessions.find_index({ session => session.id == wanted }) else { fail invalid("frame session metadata is missing") }
+    campaign.records.sessions[at]
+}
+/// Only a recording whose content was proven can be held against a save.
+fn check_verified(verification: record.identity.Verification) fails { record.Invalid } {
+    match verification {
+        .Verified { .. } => {}
+        .Unverified { reason, .. } => fail invalid("oracle refuses unverified session content: $reason")
+        .Partial { reason, .. } => fail invalid("oracle refuses unverified session content: $reason")
+        .Unchecked => fail invalid("oracle refuses unchecked session content")
+    }
+}
+priv fn check_identity(captured: Captured, save: content.save.Save) fails { record.Invalid } {
+    let _ = matching_hour(told_by_content(try save.date.engine_hour())?, .Some(captured.frame.hour))?
+    let clocks: Vec<record.tables.domains.world.ClockRow> = captured.frame.complete()?
+    if clocks.len() != 1 { fail invalid("clock table must contain one clock") }
+    let campaigns: Vec<record.tables.domains.world.CampaignRow> = captured.frame.complete()?
+    if campaigns.len() != 1 { fail invalid("campaign table must contain one identity") }
+    if clocks[0].hour != captured.frame.hour || clocks[0].seed != save.seed || campaigns[0].id != save.campaign_id { fail invalid("frame clock, seed or campaign identity differs from the save") }
+}
+
+priv fn described_boundary(boundary: record.identity.SampleBoundary) -> str {
+    match boundary {
+        .AfterHourlyUpdate => "frames sample the state after hour H's hourly update and, where the command batch is observed, the commands its batch ran behind it"
+        .EndOfHour => "frames sample the state at the end of hour H, at the entry of the next hourly update before its clock increment"
+    }
+}
+priv fn boundary_limitation(boundary: record.identity.SampleBoundary) -> str {
+    match boundary {
+        .AfterHourlyUpdate => "frames are read after their hour's update and, where the command batch is observed, the commands its batch ran behind it, but the frame compared with a save is taken to be one a refresh settled, read as the next hourly update is entered: it follows every command of hour H, including any executed after the save while paused or after unpausing and before the next tick; matching hours do not prove that no command ran after the save. The boundary witness below measures that gap from the engine's own allocation counters; differences still fail either way"
+        .EndOfHour => "the end-of-hour sample follows every command of hour H, including any executed after the save while paused (the session drain does not check pause) or after unpausing and before the next tick; matching hours do not prove that no command ran after the save. The boundary witness below measures that gap from the engine's own allocation counters; differences still fail either way"
+    }
+}
+
+/// Everything from the save's own checks to the finished report, which is not printed yet.
+priv fn compare_hour(past: Past, captured: Captured, document: content.save.countries.SaveDocument, recorded: Result<content.script.Vocabulary, str>, asked: Asked, places: Places) -> Report from {} needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+    let start = branch_of(past.campaign, captured.branch)?
+    let session = session_of(past.campaign, captured.branch)?
+    let identity: view record.identity.Identity = session.identity
+    check_verified(identity.verification)?
+    if !is_same_version(document.version(), std.bytes.of_str(identity.game_version)) {
+        fail invalid("save version ${std.text.from_utf8_lossy(document.version())} differs from recorded version ${identity.game_version}")
+    }
+    let save = read_save(document, captured)?
+    check_identity(captured, save)?
+    let roster = oracle.state.characters.fit_saved_roster(captured, mut save.characters, is_load_hour(start, captured.frame.hour))
+    let game_dir = asked.game.clone() ?? told(places.game)?
+    let user_dir = asked.user.clone() ?? told(places.user)?
+    let options = content.layers.ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: told(places.cache)? }
+    say("Oracle: save ${save.date.text()} / hour ${captured.frame.hour}, session ${session.id}, branch ${captured.branch}")
+    say("Sample boundary: ${session.sample_boundary.name()} (${described_boundary(session.sample_boundary)})")
+    say("Content: game $game_dir, user $user_dir")
+    let hashing = std.sys.Clock.now()
+    let mount = content.layers.resolve(mounted_as(identity), options) catch { content.Failure { why, .. } => fail invalid(why.clone()) }
+    defer { let _ = mount.close() }
+    told_by_content(try mount.exact())?
+    let milliseconds = (std.sys.Clock.now() - hashing) / 1_000_000
+    let installed = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { kind, .. } => fail invalid(sys.files.why_unreadable(std.path.join(game_dir, "hoi4.exe")) ?? kind.message()) }
+    mount.words = content.script.Vocabulary.of(installed.tables)
+    mount.reports_uncovered = true
+    say("Content verified under policy ${identity.coverage_policy}: ${mount.hashed.files} files, ${mount.hashed.bytes} bytes, $milliseconds ms")
+    let files = GameFiles.read(mount.layers(), save)
+    let recount: Option<oracle.state.intel.Recount> = .None
+    if asked.recounted is .Some(tag) { recount = .Some(oracle.state.intel.Recount { tag: tag.clone(), weights: reasoned(try recounted_weights(save, tag, files, mount.layers())) }) }
+
+    let report = Report.new(.Some(last_read_hours(captured.frame)))
+    compare_core(captured, session.sample_boundary, save, files, mut report)
+    report.set_load_hour(start)
+    if roster is .Some(fitted) { oracle.state.characters.note_saved_roster(mut report, fitted) }
+    oracle.rest.naval_missions.bind_save_fields(captured, document, mut save, mut report)
+    oracle.state.intel.compare_surrender_inputs(captured, save, recount, mut report)
+    compare_extended(captured, save, files, mut report)
+    compare_behind(past, captured, document, save, recorded, files, installed.tables.identity.sha256 == identity.exe_hash, mut report)
+    report.content_warning = uncovered_warning(mount.notes.so_far())
+    report
+}
+/// A folder that whoever started the program knows, or why he does not.
+priv fn told(place: Result<str, str>) -> str fails { record.Invalid } {
+    match place {
+        .Ok(folder) => folder.clone()
+        .Err(why) => fail invalid(why.clone())
+    }
+}
+/// When the daily tables were read last, for the groups that have nothing new in this hour.
+priv fn last_read_hours(frame: record.derive.Frame) -> std.BTreeMap<record.tables.Table, i32> {
+    let hours: std.BTreeMap<record.tables.Table, i32> = std.BTreeMap.new()
+    each_table { table => if table.refresh_slot().is_some() && frame.table(table) is .Some(held) && held.sampled is .Some(hour) { hours.insert(table, hour) } }
+    hours
+}
+
+/// The groups of the map and the units, in the order of the Rust app. `check_identity` came before.
+priv fn compare_core(captured: Captured, boundary: record.identity.SampleBoundary, save: content.save.Save, files: GameFiles, mut report: Report) {
+    report.record_tables(captured)
+    report.record_country_emissions(save)
+    report.refuse_uncaptured_reserved_operands()
+    let _ = report.attempt("content map membership", { mut report => try note_membership(files, mut report) })
+    let _ = report.attempt("content equipment", { _ => try needed("verified equipment", files.equipment) })
+    report.sample_boundary = .Some(boundary)
+    report.limitation(boundary_limitation(boundary), "all captured tables")
+    oracle.state.core.compare_boundary_counters(captured, save, mut report)
+    report.limitation("save session time includes elapsed wall time; it is not the captured persisted play_time", "clock.play_time")
+    report.limitation("process-local load timestamp is absent from saves", "clock.play_session_started_at")
+    report.limitation("saves retain country tags but erase raw country-link and canonical-slot identities", "countries / country links / province, state, division, war relation and faction member country references")
+    report.limitation("save serializer omits owner-equivalent and nonpositive controller references; these compare by resolved control", "provinces with no explicit saved controller")
+    let _ = report.attempt("map country context", { mut report => try compare_countries(captured, save, files, mut report) })
+    oracle.rest.military.compare_battles(captured, save, files.membership, mut report)
+    oracle.state.core.compare_province_names(captured, save, mut report)
+}
+priv fn note_membership(files: GameFiles, mut report: Report) fails { record.Invalid } {
+    let membership = required("known map membership", files.membership)?
+    report.membership_content(membership)
+}
+/// A group that only says whether a part of the game's files could be read.
+priv fn needed<T>(name: str, given: Result<T, str>) fails { record.Invalid } { let _ = required(name, given)? }
+priv fn compare_countries(captured: Captured, save: content.save.Save, files: GameFiles, mut report: Report) fails { record.Invalid } {
+    let _ = captured.countries()?
+    oracle.state.core.compare_map(captured, save, files.membership, files.equipment, mut report)
+    oracle.rest.military.compare_divisions(captured, save, files.membership, mut report)
+    oracle.state.relations.compare(captured, save, mut report)
+    oracle.rest.faction_theatres.compare(captured, save, mut report)
+    oracle.state.core.compare_players(captured, save, mut report)
+    oracle.rest.military.compare_units(captured, save, files.membership, mut report)
+}
+
+/// The other groups that need nothing but the hour, in the order of the Rust app.
+priv fn compare_extended(captured: Captured, save: content.save.Save, files: GameFiles, mut report: Report) {
+    report.record_country_emissions(save)
+    report.refuse_uncaptured_reserved_operands()
+    oracle.state.relations.compare_reserved(captured, save, mut report)
+    oracle.rest.plans.compare(captured, save, mut report)
+    oracle.rest.map_inputs.compare(captured, save, mut report)
+    oracle.rest.counters.compare(captured, save, mut report)
+    oracle.rest.railway_guns.compare(captured, save, mut report)
+    oracle.rest.unit_combat_references.compare(captured, mut report)
+    oracle.rest.selected_routes.compare(captured, save, files.graph, mut report)
+    oracle.rest.pass_inputs.compare(captured, save, mut report)
+    oracle.rest.supply_trains.compare(captured, save, files.membership, mut report)
+    oracle.rest.combat_details.compare(captured, save, mut report)
+    oracle.rest.modifier_breakdowns.compare(captured, save, mut report)
+    oracle.state.core.compare_state_flags(captured, save, mut report)
+    let divisions = oracle.rest.military.Kept.of(captured)
+    oracle.rest.military.compare_movement(save, divisions, mut report)
+    // Here, and only here, the report says that the recording has no words.
+    let _ = try captured.tokens(mut report)
+    oracle.rest.military.compare_transports(captured, save, files.sub_units, files.air_transport, mut report)
+    oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
+    oracle.state.wars.compare(captured, save, mut report)
+    oracle.rest.politics.compare(captured, save, mut report)
+    oracle.rest.military.compare_status(captured, save, divisions, files.defines, mut report)
+    oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
+    oracle.rest.naval_history.compare_railway_buildings(captured, save, mut report)
+    oracle.rest.air_missions.compare(captured, save, files.defines, mut report)
+    oracle.rest.military.compare_templates(captured, save, files.stats, mut report)
+    let _ = report.attempt("content base resources", { _ => try needed("verified base resources", files.base_resources) })
+    let _ = report.attempt("content railway adjacency", { _ => try needed("verified railway adjacency", files.railways) })
+    oracle.state.governance.compare(captured, save, mut report)
+    oracle.state.production.compare(captured, save, files.equipment, mut report)
+    oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+    oracle.rest.power_ledger.compare(captured, save, mut report)
+    oracle.rest.combat_log.compare(captured, save, mut report)
+    oracle.rest.factories.compare(captured, save, files.membership, files.buildings, mut report)
+    oracle.state.construction.compare(captured, save, files.membership, files.base_resources, files.buildings, files.defines, mut report)
+    oracle.state.characters.compare(captured, save, files.leader_traits, mut report)
+    oracle.state.relations.compare_relation_tuples(captured, save, mut report)
+    oracle.state.intel.compare(captured, save, files.agency_upgrades, files.membership, mut report)
+    oracle.rest.air.compare(captured, save, files.defines, mut report)
+    oracle.rest.naval_history.compare(captured, save, files.railways, mut report)
+    oracle.state.projects.compare(captured, save, files.graph, mut report)
+    oracle.rest.saved_event_targets.compare(captured, save, mut report)
+    oracle.rest.equipment_destruction.compare(captured, mut report)
+    oracle.rest.session.compare(captured, save, mut report)
+    oracle.state.projects.compare_scientists(captured, save, mut report)
+    oracle.rest.modifiers.compare(captured, save, mut report)
+    oracle.rest.stability.compare(captured, save, mut report)
+    oracle.state.weather.compare(captured, save, files.temperature, files.province_modifiers, mut report)
+    oracle.state.fog.compare(captured, save, mut report)
+    oracle.state.visibility.compare(captured, save, files.equipment, files.essential_caps, mut report)
+}
+/// The groups that follow a table through the hours before this one, and those of the game's program.
+priv fn compare_behind(past: Past, captured: Captured, document: content.save.countries.SaveDocument, save: content.save.Save, recorded: Result<content.script.Vocabulary, str>, files: GameFiles, is_same_program: bool, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
+    oracle.state.production.compare_line_output(past, captured, mut report)
+    oracle.rest.rocket_output.compare(past, captured, mut report)
+    oracle.state.peace.compare(past, captured, save, mut report)
+    oracle.state.construction.compare_output(past, captured, mut report)
+    oracle.rest.equipment_destruction.compare_deletions(past, captured, save, mut report)
+    oracle.rest.land.compare_units(captured, document, mut report)
+    let installed: Result<content.script.CategoryFamilies, str> = if recorded is .Ok(_) && !is_same_program { .Err("the installed executable is not the recorded one") } else { files.families.clone() }
+    let families: Result<content.script.CategoryFamilies, str> = match recorded {
+        .Ok(words) => families_of(words)
+        .Err(why) => .Err(why.clone())
+    }
+    oracle.state.production.compare_category_families(families, installed, mut report)
+    oracle.rest.land.compare_history(past, captured, document, save, mut report)
+    oracle.rest.naval_result_sources.compare(past, captured, mut report)
+    oracle.rest.event_feed.compare(past, captured, document, mut report)
+    oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
+}
+
+test "arguments are read as rust reads them" {
+    assert (try asked_of(["a"])) is .Err(few) && few.why == USAGE
+    let asked = asked_of(["a", "b", "--hour", "-5", "--branch", "7", "--recounted-country", "GER", "--user-dir", "u"])?
+    assert asked.recording == "a" && asked.save == "b" && asked.hour == .Some(-5) && asked.branch == .Some(7) && asked.user == .Some("u") && asked.game.is_none()
+    assert asked.recounted is .Some(tag) && tag.view_of() == b"GER"
+    assert (try asked_of(["a", "b", "--hour", "x"])) is .Err(hour) && hour.why == "--hour requires an engine i32 hour"
+    assert (try asked_of(["a", "b", "--branch", "-1"])) is .Err(branch) && branch.why == "--branch requires a u64 branch id"
+    assert (try asked_of(["a", "b", "--hour", "1", "--hour", "1"])) is .Err(twice) && twice.why == USAGE
+    assert (try asked_of(["a", "b", "--hour"])) is .Err(open) && open.why == USAGE
+}
+test "a save is of the recorded version with or without its checksum" {
+    assert is_same_version(b"1.17", b"1.17") && is_same_version(b"1.17 (12aB)", b"1.17")
+    assert !is_same_version(b"1.17 (12ag)", b"1.17") && !is_same_version(b"1.17.1", b"1.17") && !is_same_version(b"1.17 [12ab]", b"1.17") && !is_same_version(b"1.1", b"1.17")
+}
+test "a save of another hour is refused" {
+    assert matching_hour(5, .None)? == 5 && matching_hour(5, .Some(5))? == 5
+    assert (try matching_hour(5, .Some(6))) is .Err(refused) && refused.why == "save hour 5 differs from requested hour 6; pause and save at the captured hour"
+}
+test "only proven content is compared" {
+    let nothing = record.identity.Roster.empty()
+    assert (try check_verified(.Verified { launcher: nothing.clone(), memory: nothing.clone() })).is_ok()
+    assert (try check_verified(.Unchecked)) is .Err(unchecked) && unchecked.why == "oracle refuses unchecked session content"
+    assert (try check_verified(.Unverified { reason: "x", launcher: nothing.clone(), memory: nothing })) is .Err(refused) && refused.why == "oracle refuses unverified session content: x"
+}

@@ -1,0 +1,38 @@
+Unit saves-joined: pkg/oracle, the command `dev oracle` (Q2 and Q3)
+commit       compared at 03b06e1270 on blood/saves-joined, with t3/rewrite-repo-in-blood-1 at efe765fe80 and blood/for-merged at 9baefac43b merged
+reference    the app at 19f46a0997, called and not repeated; changed recordings by its own reader and writer (change.rs)
+compiler     the patched one, 27656d4
+
+COMPARED, the whole text of both reports, line by line and in order; left out are only the times and the place of a damaged value
+uk1942       0 of 214,232 lines differ, 155,345 differences told by both
+spr1943      0 of  60,873 lines differ,   2,788 differences told by both (a save and the hour it was made in)
+changed      0 of 687,663 lines of 8 reports differ (2,212 changed cells in 360 tables)
+large        6 of 1,439,122 lines of 8 reports differ, in uk0 and uk2: the second [[allowed]] (2,821 changed cells in 445 tables)
+With the program from before 03b06e1270 (it did not yet count damaged tables; nothing in these is damaged):
+day          0 of  79,477 lines differ,  14,501 differences told
+day25        0 of 103,641 lines differ,  44,890 differences told
+small        0 of 156,232 lines differ,  31,102 differences told
+refusals     0 of 15 answers differ
+In the 21 reports both told 1,608,252 differences, in 227 groups; 844 groups were refused at least once, together 956 groups.
+
+WHAT THE CHANGED CELLS REACHED (named.py)
+Of 360 changed tables 318 moved a line that bears their name or shows the changed number, of 445 tables 387. The lines moved are the same in both programs.
+The others are listed by named.py: tables that the checks only count, or whose change shows under another table's name.
+A judge that cannot fail proves nothing: a report with one line taken out and one digit changed is refused, and so are two reports that both have no end.
+
+FOUND AND REPAIRED
+1. A table with a damaged nested value was counted as whole ("1081 rows"), and one that no group asks for would have been damaged without a word. Now
+   it is unavailable before any check asks (Past.frames, damage_in), as in Rust. Test: "a table with one damaged value is damaged".
+2. Recorded facts of another build were refused in other words (content.layers.pack_differs is `pub` for it). spr1943 fails without it.
+3. A lent building template went through a function that owns what it returns; only a build refuses that.
+4. 15 unit tests had never compiled, one had a row that no recording can hold. All 237 pass.
+
+COST, uk1942
+On Windows, three rounds in turn on a busy computer, clock without the hashing of the game's files: Rust 34.8, 38.5, 20.2 s, ours 18.4, 9.5, 14.2 s: 1.9 times as fast [1.4, 4.1].
+On Boat (before repair 1), three rounds: threads Rust 11.4, 13.6, 10.9 s, ours 12.0, 13.0, 11.7 s; clock without hashing 1.84 [1.68, 3.05]; memory 1,506 against 1,095 MiB.
+Not ten times: it is a developer's command, and nobody waits for it in the app.
+With the hashes of the game's files kept, opening them took ours 5.3 to 6.2 s and Rust 2.3 to 2.7 s in the same rounds (pkg/content/layers, not this unit's).
+
+NOT PROVED
+A load in the middle of the walked hours, a truncated table, lost events. No wrong values were planted in the code. One of some fifty runs under Wine 9 ended in a page fault in Wine's
+own library behind the finished report; fourteen runs on Windows did not.

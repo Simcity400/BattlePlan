@@ -1,0 +1,149 @@
+/// How many factories each country has, by the buildings of the save.
+namespace oracle.rest.factories
+
+/// The bits of a country's refresh word that will count its factories anew.
+priv const RECOUNTS: u32 = 0x202
+
+/// The group "CountryFactories".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, buildings: Result<content.names.buildings.Buildings, str>, mut report: oracle.Report) {
+    let _ = report.attempt("CountryFactories", { mut report => try compare_factories(captured, save, membership, buildings, mut report) })
+}
+priv fn compare_factories(captured: oracle.Captured, save: content.save.Save, known: Result<content.save.PartialMapMembership, str>, given: Result<content.names.buildings.Buildings, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let membership = oracle.required("known map membership", known)?
+    let buildings = oracle.required("verified building types", given)?
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.economy.CountryFactoriesRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    let unread: u64 = 0
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let failures = compare_sinks(rows[at], oracle.shown(tag), mut report)
+        unread += failures
+        if left.contains(tag) { fail oracle.invalid("duplicate resolved country in factory table") }
+        left.insert(tag.to_owned(), at)
+    }
+    let holders = holders_of(captured, save, membership, countries)?
+    let levels = levels_of(save.construction, holders.by_state, buildings)?
+    let .Some(productions) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks the production countries") }
+    let (count, pending, refused) = (0u64, 0u64, 0u64)
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let text = oracle.text_of(tag)
+            if left.remove(tag) is .Some(at) {
+                let .Some(refresh) = country.refresh else { fail oracle.invalid("saved country $text lacks refresh") }
+                let dirty: Option<bool> = if productions.get_view(tag) is .Some(own) && oracle.there(own.production) is .Some(production) { production.dirty } else { .None }
+                let .Some(is_dirty) = dirty else { fail oracle.invalid("saved country $text lacks its production dirty flag") }
+                if is_dirty || refresh & RECOUNTS != 0 { pending += 1 } else if levels.ambiguous.contains(tag) { refused += 1 } else {
+                    count += 1
+                    let own = levels.sums.get_cloned(tag) ?? [0, 0, 0]
+                    compare_level(rows[at].military_levels, own[0], { => "$text.factories.military_levels" }, mut report)
+                    compare_level(rows[at].naval_levels, own[1], { => "$text.factories.naval_levels" }, mut report)
+                    compare_level(rows[at].civilian_levels, own[2], { => "$text.factories.civilian_levels" }, mut report)
+                }
+            } else { report.difference("$text.factories", "absent", "saved country present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${oracle.text_of(tag)}.factories", "present", "country absent") }
+    report.compared("CountryFactories", count)
+    if holders.unsaved > 0 {
+        report.limitation(
+            "a nonpositive-owner state's controller is omitted by the game; its captured signed-positive control is an input to the saved-building-level invariant, not an independently saved controller comparison",
+            "CountryFactories: ${holders.unsaved} nonpositive-owner states"
+        )
+    }
+    report.limitation(
+        "the save writes neither the stored group-head levels nor the other factory totals (the production save writer omits them; factory-total recalculation rebuilds them); levels are compared only with saved building inputs: totals, controlled, owned and damaged factories (state output factors and country modifiers are not saved), assigned and withheld factories, subject and other-country transfers, licence and trade exports and each civilian consumer's allocation, consumer goods included, are not compared",
+        "CountryFactories"
+    )
+    if unread > 0 { report.limitation("a construction or national project split the collector could not read is kept with its reason and not compared", "CountryFactories.sinks: $unread splits") }
+    if pending > 0 {
+        report.limitation(
+            "a country whose save shows a factory recalculation pending (production dirty, or refresh bit 1 or 9) holds totals from before it; its levels are not compared",
+            "CountryFactories: $pending countries"
+        )
+    }
+    if refused > 0 {
+        report.limitation(
+            "a building type declared again with different factory flags: which declaration the game uses is unverified, so countries with such buildings are not compared",
+            "CountryFactories: $refused countries"
+        )
+    }
+}
+priv fn compare_level(actual: i32, expected: i64, label: () -> str, mut report: oracle.Report) { if actual.to_i64() != expected { report.difference(label(), actual, expected) } }
+
+/// Who controls each state that has buildings. The save leaves out who controls a state that belongs to nobody; the recording says it then.
+priv struct Holders { by_state: std.BTreeMap<u32, Option<Vec<u8>>>, unsaved: u64 }
+priv fn holders_of(captured: oracle.Captured, save: content.save.Save, membership: content.save.PartialMapMembership, countries: oracle.Countries) -> Holders fails { record.Invalid } {
+    let control = oracle.told_by_content(try save.state_control_emissions(membership))?
+    let states: Vec<record.tables.domains.world.StateRow> = (try captured.frame.complete<record.tables.domains.world.StateRow>()).ok() ?? []
+    let built: std.BTreeSet<u32> = std.BTreeSet.new()
+    save.construction.state_buildings.for_each { key, _ => let _ = built.insert(key.0) }
+    let holders = Holders { by_state: std.BTreeMap.new(), unsaved: 0 }
+    for one in control {
+        match one {
+            .Positive(state) => holders.by_state.insert(state.id, .Some(state.controller.clone()))
+            .NonPositiveOwner { id } => {
+                if !built.contains(id) { continue }
+                let .Some(at) = oracle.found(states.len(), { place => states[place].id.to_u64() }, id.to_u64()) else { fail oracle.invalid("unowned state $id has no captured controller for factory inputs") }
+                let holder: Option<Vec<u8>> = .None
+                if states[at].controller.to_i32() > 0 { holder = .Some(countries.required_tag(states[at].controller)?.to_owned()) }
+                holders.by_state.insert(id, holder)
+                holders.unsaved += 1
+            }
+        }
+    }
+    holders
+}
+
+/// The levels of military, naval and civilian factories by country, and the countries that have a building whose kind is not certain.
+priv struct Levels { sums: std.BTreeMap<Vec<u8>, [i64; 3]>, ambiguous: std.BTreeSet<Vec<u8>> }
+priv fn levels_of(saved: content.save.construction.Pack, holders: std.BTreeMap<u32, Option<Vec<u8>>>, buildings: content.names.buildings.Buildings) -> Levels fails { record.Invalid } {
+    let levels = Levels { sums: std.BTreeMap.new(), ambiguous: std.BTreeSet.new() }
+    saved.state_buildings.for_each { key, building =>
+        let .Some(holder) = holders.get_view(key.0) else { fail oracle.invalid("saved buildings of state ${key.0} have no saved controller") }
+        levels.add(oracle.lent(holder), building, buildings)?
+    }
+    saved.country_buildings.for_each { key, building => levels.add(oracle.present(key.0), building, buildings)? }
+    levels
+}
+priv fn Levels.add(mut levels: Levels, holder: Option<view Vec<u8>>, building: content.save.construction.Building, buildings: content.names.buildings.Buildings) fails { record.Invalid } {
+    let name = oracle.text_of(building.building_type)
+    let .Some(flags) = buildings.factory_flags.get_view(name) else { fail oracle.invalid("saved building type $name is not declared in the content") }
+    let .Some(tag) = holder else { return }
+    if buildings.ambiguous_factory_types.contains(name) { let _ = levels.ambiguous.insert(tag.to_owned()) }
+    let own = levels.sums.remove(tag) ?? [0, 0, 0]
+    let level = building.level.to_i64()
+    if flags.military() { own[0] += level }
+    if flags.naval() { own[1] += level }
+    if flags.civilian() { own[2] += level }
+    levels.sums.insert(tag.to_owned(), own)
+}
+
+/// The parts of what civilian factories do add up. Answers how many parts could not be read.
+priv fn compare_sinks(row: record.tables.domains.economy.CountryFactoriesRow, tag: str, mut report: oracle.Report) -> u64 {
+    let failures: u64 = 0
+    let named = row.civilian_to_overlord.to_i64() + row.civilian_to_others.to_i64() + row.consumer_goods.to_i64() + row.contract_payments.to_i64() + row.special_projects.to_i64() + row.license_imports.to_i64() + row.trade_imports.to_i64()
+    if named != row.civilian_unavailable.to_i64() { report.difference("$tag.factories.civilian_withheld_parts", named, row.civilian_unavailable) }
+    if row.sinks.construction_failure.is_empty() {
+        let read: i64 = 0
+        for line in row.sinks.construction { read += line.factories.to_i64() }
+        if read != std.num.max(row.civilian_used, 0).to_i64() { report.difference("$tag.factories.construction_lines", read, row.civilian_used) }
+    } else { failures += 1 }
+    let label = "$tag.factories.national_project_sources"
+    if !row.sinks.projects_failure.is_empty() { failures += 1 } else if row.special_projects > 0 {
+        let demand: Option<i64> = if row.sinks.projects.is_empty() { .None } else { .Some(row.sinks.projects[0].value) }
+        // Half a factory is what rounding can hide.
+        let is_enough = demand is .Some(raw) && raw >= row.special_projects.to_i64() * 100_000 - 50_000
+        if !is_enough { report.difference(label, if demand is .Some(raw) { "$raw" } else { "absent" }, "at least the ${row.special_projects} factories allocated") }
+    } else if !row.sinks.projects.is_empty() { report.difference(label, "present", "none while no factories are allocated") }
+    failures
+}
+
+test "factories are counted by the kind of their building" {
+    let buildings = content.names.buildings.Buildings.default()
+    let nothing = Levels { sums: std.BTreeMap.new(), ambiguous: std.BTreeSet.new() }
+    let building = content.save.construction.Building { location: 1, building_type: b"arms_factory".to_vec(), ordinal: 0, level: 3, healthy_level: 3, partial_health: content.save.zero() }
+    let germany = b"GER".to_vec()
+    assert (try nothing.add(oracle.present(germany), building, buildings)) is .Err(unknown) && unknown.why == "saved building type arms_factory is not declared in the content"
+    assert nothing.sums.len() == 0
+}

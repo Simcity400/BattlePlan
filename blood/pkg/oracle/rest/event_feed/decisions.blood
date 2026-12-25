@@ -1,0 +1,116 @@
+/// The decisions of each country, as the feed followed them and as the save has them.
+namespace oracle.rest.event_feed
+
+priv const DECISIONS: str = "EventFeedHistory decisions"
+
+impl oracle.Debug for content.save.governance.Target {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Country(tag) => oracle.push_case(mut out, "Country", tag)
+            .Numeric(number) => oracle.push_case(mut out, "Numeric", number)
+        }
+    }
+}
+
+/// `items` are the countries of the save.
+fn compare_decisions(items: [view content.parser.Item], owners: [Owner], countries: oracle.Countries, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) fails { record.Invalid } {
+    let saved: std.BTreeMap<Vec<u8>, Result<Option<content.save.governance.Decisions>, str>> = std.BTreeMap.new()
+    for item in items {
+        let .Some(tag) = oracle.there(item.key) else { fail oracle.invalid("decision country lacks tag") }
+        saved.insert(tag.to_owned(), status_of(item.value))
+    }
+    compare_owners(saved, owners, countries, state, mut report)
+}
+/// The decisions in the block of a country, nothing where it has none.
+priv fn status_of(country: content.parser.Value) -> Result<Option<content.save.governance.Decisions>, str> {
+    let .Some(body) = country.items() else { return .Err("decision country body absent") }
+    for item in body {
+        if !item.keyword_is("decision_status") { continue }
+        let .Some(inside) = item.value.items() else { return .Err("decision status body absent") }
+        let read = try content.save.governance.parse_decisions(content.save.Fields { items: inside })
+        return match move read {
+            .Ok(own) => .Ok(.Some(own))
+            .Err(failure) => .Err(failure.why)
+        }
+    }
+    .Ok(.None)
+}
+priv fn compare_owners(saved: std.BTreeMap<Vec<u8>, Result<Option<content.save.governance.Decisions>, str>>, owners: [Owner], countries: oracle.Countries, state: record.tables.domains.events.state.ScriptEventState, mut report: oracle.Report) {
+    let refused: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for owner in owners {
+        let name = oracle.text_of(owner.tag)
+        let .Some(country) = owner.country else {
+            refuse_owner(mut refused, NO_WITNESS, name)
+            continue
+        }
+        let actual = state.decisions(country) catch { game.Refused { why } => {
+            refuse_owner(mut refused, why, name)
+            continue
+        } }
+        let compared = try compare_owner(actual, saved, owner.tag, countries, mut report)
+        if compared is .Err(failure) { report.incomplete(DECISIONS, "$name: ${failure.why}") }
+    }
+    note_uncertified(DECISIONS, owners.len(), refused, mut report)
+}
+/// One of the lists of a country, or the refusal in the words of the report.
+priv fn members_of(state: record.tables.domains.events.state.DecisionState, container: u8) -> [record.tables.domains.events.state.RetainedDecision] from { state } fails { record.Invalid } {
+    state.members(container) catch { game.Refused { why } => fail oracle.invalid(why) }
+}
+priv fn compare_owner(actual: record.tables.domains.events.state.DecisionState, all: std.BTreeMap<Vec<u8>, Result<Option<content.save.governance.Decisions>, str>>, tag: Vec<u8>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(read) = all.get_view(tag) else { fail oracle.invalid("saved decision owner absent") }
+    if read is .Err(reason) { fail oracle.invalid("saved decision_status unreadable: $reason") }
+    let saved = oracle.there(oracle.lent_or_refused(read)?)
+    let label = "${oracle.text_of(tag)}.event_feed_decision_status"
+    let members = members_of(actual, record.tables.domains.events.DecisionChange.TAKEN)?
+    let taken = [text(member.token) for member in members]
+    let written: Vec<Vec<u8>> = if saved is .Some(own) { own.taken.clone() } else { [] }
+    report.check({ => "$label.decisions_taken" }, taken, written)
+    for container in 1..record.tables.domains.events.DecisionChange.CONTAINERS {
+        let rows = members_of(actual, container)?
+        if saved is .Some(own) { compare_list(rows, own.containers[container.to_u64() - 1].view_of(), countries, "$label.$container", mut report)? } else { compare_list(rows, [], countries, "$label.$container", mut report)? }
+    }
+    let counts: Vec<(Vec<u8>, i32, i32)> = [(text(row.token), row.count, row.target) for row in actual.random_counts]
+    let expected: Vec<(Vec<u8>, i32, i32)> = []
+    if saved is .Some(own) { for item in own.random_items { expected.push((item.token.clone(), item.count, item.target)) } }
+    report.check({ => "$label.random_items" }, counts, expected)
+    report.compared("EventFeedHistory decision registry", 1)
+}
+priv fn compare_list(rows: [record.tables.domains.events.state.RetainedDecision], saved: [content.save.governance.Decision], countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    report.check({ => "$label.count" }, rows.len(), saved.len())
+    for at in 0..std.num.min(rows.len(), saved.len()) {
+        report.check({ => "$label.$at.token" }, content.parser.c_string(rows[at].token), saved[at].token.view_of())
+        report.check({ => "$label.$at.days" }, rows[at].days, saved[at].days)
+        if saved[at].lifecycle is .Some(lifecycle) { report.check({ => "$label.$at.lifecycle" }, rows[at].lifecycle, lifecycle) }
+        let .Some(target) = oracle.there(saved[at].target) else { continue }
+        let own = target_of(rows[at], countries)?
+        report.check({ => "$label.$at.target" }, own, target.to_owned())
+        let .Some(ignore) = saved[at].ignore else { fail oracle.invalid("saved targeted ignore absent") }
+        report.check({ => "$label.$at.ignore" }, rows[at].flags & record.tables.domains.events.DecisionChange.IGNORED != 0, ignore)
+    }
+}
+/// Whom a decision is about: a country, or a state or another number.
+priv fn target_of(row: record.tables.domains.events.state.RetainedDecision, countries: oracle.Countries) -> content.save.governance.Target fails { record.Invalid } {
+    let reference = row.country_target ?? 0
+    if reference.to_i32() <= 0 { return .Numeric((row.numeric_target ?? 0).to_u32()) }
+    let .Some(country) = countries.of_number(reference) else { fail oracle.invalid("decision target country link absent") }
+    .Country(country.tag.clone())
+}
+
+test "the list of decisions is held against the save, place by place" {
+    let countries = oracle.Countries.of([])
+    let row = record.tables.domains.events.state.RetainedDecision { instance: 1, token: b"help\x00x".to_vec(), days: 5, lifecycle: 0, flags: 2, country_target: .None, numeric_target: .Some(7) }
+    let own = content.save.governance.Decision { token: b"help".to_vec(), days: 5, lifecycle: .Some(0), target: .Some(.Numeric(8)), ignore: .Some(true) }
+    let report = oracle.Report.new(.None)
+    compare_list([row.clone(), row.clone()], [own.clone()], countries, "GER.4", mut report)?
+    assert report.scalar_checks == 6
+    assert report.differences == ["GER.4.count: replay 2, save 1", "GER.4.0.target: replay Numeric(7), save Numeric(8)"]
+    let abroad = record.tables.domains.events.state.RetainedDecision { country_target: .Some(3), ..row }
+    assert (try compare_list([abroad], [own], countries, "GER.4", mut report)) is .Err(refused) && refused.why == "decision target country link absent"
+}
+test "a country without decisions has none, and a broken block is told" {
+    let whole = content.parser.parse_save("a={ x=1 } b=5 c={ decision_status=5 } d={ decision_status={ decisions_taken={ one two } } }")?
+    assert status_of(whole.items[0].value) is .Ok(nothing) && nothing.is_none()
+    assert status_of(whole.items[1].value) is .Err(scalar) && scalar == "decision country body absent"
+    assert status_of(whole.items[2].value) is .Err(status) && status == "decision status body absent"
+    assert status_of(whole.items[3].value) is .Ok(.Some(own)) && own.taken.len() == 2
+}

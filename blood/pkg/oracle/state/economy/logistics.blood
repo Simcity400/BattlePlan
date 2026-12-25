@@ -1,0 +1,142 @@
+/// The stock of each kind of equipment, day by day, and whether a country has any to give.
+namespace oracle.state.economy
+
+/// The series of the game's logistics that are recorded, and how many days each holds.
+priv const STOCK_SERIES: u32 = 15
+priv const BALANCE_SERIES: u32 = 16
+priv const DAILY_RECORDS: i32 = 30
+
+/// What the save has of a country's logistics; nothing for a country that the computer plays.
+priv fn history_of(country: content.save.economy.Country) -> Option<view std.BTreeMap<u32, content.save.economy.LoopHistory>> from { country } {
+    let .Some(logistics) = oracle.there(country.logistics) else { return .None }
+    history_in(logistics)
+}
+priv fn history_in(logistics: content.save.economy.Logistics) -> Option<view std.BTreeMap<u32, content.save.economy.LoopHistory>> from { logistics } {
+    match logistics {
+        .History(history) => .Some(history)
+        .Empty => .None
+    }
+}
+
+/// How the report calls the archetype of a row: its word, or its place when the recording can't spell it.
+priv fn archetype_text(row: record.tables.domains.economy.LogisticsEquipmentRow, tokens: oracle.Tokens) -> str { if tokens.word(row.token) is .Some(name) { oracle.shown(name) } else { "${row.archetype}" } }
+
+fn compare_logistics(save: content.save.Save, read: Result<Vec<record.tables.domains.economy.LogisticsEquipmentRow>, record.Invalid>, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?
+    let left: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let own = left.remove(tag) ?? []
+        own.push(at)
+        left.insert(tag.to_owned(), own)
+    }
+    let ordered: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    left.for_each { tag, places =>
+        let own = places.clone()
+        own.sort_by { a, b => rows[a].archetype.cmp(rows[b].archetype) }
+        for index in 0..own.len() { if rows[own[index]].archetype.to_u64() != index { fail oracle.invalid("logistics rows of a country are not every archetype index from zero") } }
+        ordered.insert(tag.clone(), own)
+    }
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let name = std.text.from_utf8_lossy(tag)
+            let history = history_of(country)
+            let places = ordered.remove(tag)
+            if places is .Some(own) {
+                let held: Vec<record.tables.domains.economy.LogisticsEquipmentRow> = [rows[at] for at in own]
+                if history is .Some(series) { count += compare_history(name, series, held, tokens, mut report)? } else { report.difference("$name.logistics", "rows", "no saved history (AI-controlled)") }
+            } else if history.is_some() { report.difference("$name.logistics", "no rows", "saved history (not AI-controlled)") }
+        }
+    }
+    ordered.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)}.logistics", "rows", "country absent") }
+    report.compared("LogisticsEquipment", count)
+    report.limitation(
+        "historical available_raw is a temporary operand at history writes, not a loop-history field; the serializer writes only 19 histories and never this operand. Current saved convoy/supply state cannot replace it. Validate it independently at matched native writes; all saved stock15/balance16 differences remain fatal",
+        "LogisticsEquipment.available_raw"
+    )
+    report.limitation("the save does not name equipment archetypes: rows compare by record index, and the recorded archetype token has no save counterpart", "LogisticsEquipment")
+    report.limitation(
+        "only the current daily record of the stock and balance series is recorded; the save's other daily records, its twelve- and seven-record windows and its other 17 series are not compared",
+        "LogisticsEquipment"
+    )
+}
+/// The newest day of a series, one value for each archetype. Nothing, and a difference, when the save does not have it.
+priv fn newest_day(name: str, series: u32, history: std.BTreeMap<u32, content.save.economy.LoopHistory>, fields: u64, mut report: oracle.Report) -> Option<Vec<i64>> fails { record.Invalid } {
+    let label = "$name.logistics.series[$series]"
+    let .Some(own) = history.get_view(series) else {
+        report.difference(label, "read", "series absent")
+        return .None
+    }
+    let window: view content.save.economy.LoopWindow = own.windows[0]
+    report.equal({ => "$label.max_elements" }, window.max_elements, DAILY_RECORDS)
+    if window.offset < 0 { fail oracle.invalid("saved logistics offset is negative") }
+    let values = try window.record(window.offset.to_u64(), fields)
+    if values is .Err(refused) { report.difference("$label.data", "$fields archetypes", refused.why.clone()) }
+    values.ok()
+}
+/// Answers how many archetypes were compared.
+priv fn compare_history(name: str, history: std.BTreeMap<u32, content.save.economy.LoopHistory>, rows: [record.tables.domains.economy.LogisticsEquipmentRow], tokens: oracle.Tokens, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let stock = newest_day(name, STOCK_SERIES, history, rows.len(), mut report)?
+    let balance = newest_day(name, BALANCE_SERIES, history, rows.len(), mut report)?
+    let .Some(stocks) = stock else { return 0 }
+    let .Some(balances) = balance else { return 0 }
+    for at in 0..rows.len() {
+        let label = "$name.logistics[${archetype_text(rows[at], tokens)}]"
+        report.equal({ => "$label.stock_raw" }, rows[at].stock_raw, stocks[at])
+        report.equal({ => "$label.balance_raw" }, rows[at].balance_raw, balances[at])
+        if rows[at].available_raw is .Value(available) && available.is_none() { report.limitation("available_raw is unsaved and no matching native write operand is retained at this read", "$label.available_raw") }
+    }
+    rows.len()
+}
+
+/// Whether the recorded answer fits the amount from which the game made it. The save has neither.
+fn compare_availability(captured: oracle.Captured, read: Result<Vec<record.tables.domains.economy.LogisticsEquipmentRow>, record.Invalid>, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let held: Vec<record.tables.domains.economy.EquipmentAvailabilityRow> = captured.frame.complete()?
+    // They rise by country and archetype, so two of one kind stand side by side.
+    for at in 0..held.len() {
+        let _ = countries.required_tag(held[at].country)?
+        if at > 0 && held[at - 1].country == held[at].country && held[at - 1].archetype == held[at].archetype { fail oracle.invalid("equipment availability holds one archetype of a country twice") }
+    }
+    let count: u64 = 0
+    for row in record.derive.kept(read)?.view_of() {
+        let label = "${oracle.shown(countries.required_tag(row.country)?)}.equipment_availability[${archetype_text(row, tokens)}]"
+        let at = held.view_of().partition_point({ one => one.country < row.country || (one.country == row.country && one.archetype < row.archetype) })
+        let is_held = at < held.len() && held[at].country == row.country && held[at].archetype == row.archetype
+        let state: Option<u8> = if is_held { .Some(held[at].state) } else { .None }
+        if is_held { report.equal({ => "$label.token" }, held[at].token, row.token) }
+        let available: Option<i64> = if row.available_raw is .Value(raw) { raw } else { .None }
+        let .Some(amount) = available else {
+            report.limitation("the game's available operand was not retained for this archetype at this read", label)
+            continue
+        }
+        if state == .Some(record.tables.domains.economy.EquipmentAvailabilityRow.UNDECIDED) {
+            report.limitation("the country's convoy pool cache was stale at the read, so whether its convoys are available was not decided", label)
+        } else { report.equal({ => "$label.available" }, state == .Some(record.tables.domains.economy.EquipmentAvailabilityRow.AVAILABLE), amount > 0) }
+        count += 1
+    }
+    report.compared("EquipmentAvailability", count)
+    report.limitation(
+        "the save holds no available stockpile, and no logistics history for AI-controlled countries; availability is compared with the available operand the game computed in the same daily pass (LogisticsEquipment.available_raw), which it computes only for countries outside AI control",
+        "EquipmentAvailability"
+    )
+}
+
+priv fn window(data: Option<Vec<i64>>) -> content.save.economy.LoopWindow {
+    let amounts: Option<Vec<content.parser.Decimal>> = if data is .Some(values) { .Some([content.parser.Decimal { raw: value, fractional_digits: 0, lexeme: [] } for value in values]) } else { .None }
+    content.save.economy.LoopWindow { max_elements: 30, offset: 0, is_full: false, data: amounts }
+}
+test "a series without data is all zeros and one of another size is told" {
+    let history: std.BTreeMap<u32, content.save.economy.LoopHistory> = std.BTreeMap.new()
+    history.insert(STOCK_SERIES, content.save.economy.LoopHistory { windows: [window(.None), window(.None), window(.None)] })
+    history.insert(BALANCE_SERIES, content.save.economy.LoopHistory { windows: [window(.Some([5])), window(.None), window(.None)] })
+    let words = oracle.Tokens { rows: [] }
+    let row = record.tables.domains.economy.LogisticsEquipmentRow { country: 1, archetype: 0, token: 9, balance_raw: 0, stock_raw: 3, available_raw: .Value(.None) }
+    let report = oracle.Report.new(.None)
+    assert newest_day("GER", STOCK_SERIES, history, 1, mut report)? == .Some([0])
+    assert compare_history("GER", history, [row], words, mut report)? == 0
+    assert report.differences == ["GER.logistics.series[16].data: replay \"1 archetypes\", save \"save logistics data is not the window's records of the expected size\""]
+    history.insert(BALANCE_SERIES, content.save.economy.LoopHistory { windows: [window(.None), window(.None), window(.None)] })
+    assert compare_history("GER", history, [row], words, mut report)? == 1
+    assert report.differences.len() == 2 && report.differences[1] == "GER.logistics[0].stock_raw: replay 3, save 0" && report.limitations.len() == 1
+}

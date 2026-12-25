@@ -1,0 +1,420 @@
+/// Wings on their missions: where they are registered, their fuel and their way to another base, and whom an air force counts as an enemy.
+namespace oracle.rest.air_missions
+
+/// The tables that most groups ask for, made once.
+struct Kept { wings: Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid>, missions: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, record.Invalid>, bases: Result<Vec<record.tables.domains.air.AirBaseRow>, record.Invalid> }
+fn Kept.wings(kept: Kept) -> [record.tables.domains.air.AirWingRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.wings)?.view_of() }
+fn Kept.missions(kept: Kept) -> [record.tables.domains.air.AirRegionalMissionRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.missions)?.view_of() }
+fn Kept.bases(kept: Kept) -> [record.tables.domains.air.AirBaseRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.bases)?.view_of() }
+/// Where a wing or a base stands in its table, whose key is its handle.
+fn wing_at(wings: [record.tables.domains.air.AirWingRow], id: u64) -> Option<u64> { oracle.found(wings.len(), { at => wings[at].id }, id) }
+fn base_at(bases: [record.tables.domains.air.AirBaseRow], id: u64) -> Option<u64> { oracle.found(bases.len(), { at => bases[at].id }, id) }
+
+/// The group "air missions" with twelve inside.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { let _ = report.attempt("air missions") { mut report => try compare_tables(captured, save, defines, mut report) } }
+priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let kept = Kept { wings: try captured.frame.complete(), missions: try captured.frame.complete(), bases: try captured.frame.complete() }
+    let _ = report.attempt("Air wing fuel operands") { mut report => try check_fuel(captured, kept, mut report) }
+    let _ = report.attempt("country Air modifier operands") { mut report => try check_modifiers(captured, mut report) }
+    let _ = report.attempt_table(.AirTransferInputs) { mut report => try compare_transfers(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.AirGroundCrews) { mut report => try compare_crews(captured, save, kept, countries, mut report) }
+    let _ = report.attempt_table(.AirRegionalMissions) { mut report => try check_registrations(kept, countries, mut report) }
+    let _ = report.attempt_table(.AirCountryRelations) { mut report => try compare_relations(captured, save, countries, mut report) }
+    let _ = report.attempt_table(.AirReferenceWitnesses) { mut report => try compare_witnesses(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.NavalRegionalMines) { mut report => try compare_mines(captured, save, countries, mut report) }
+    let _ = report.attempt_table(.AirMissionInputs) { mut report => try compare_inputs(captured, save, kept, defines, mut report) }
+    let _ = report.attempt("air naval-patrol inputs") { mut report => try check_patrols(captured, countries, mut report) }
+    let _ = report.attempt("air sortie operands") { mut report => try check_sorties(captured, kept, countries, mut report) }
+    let _ = report.attempt_table(.AirWings) { mut report => try note_bombing(kept, mut report) }
+}
+
+/// Refuses positions that are not 0, 1, 2 and so on.
+priv fn check_contiguous(positions: std.BTreeSet<u32>, label: str) fails { record.Invalid } {
+    let next: u64 = 0
+    let is_whole = true
+    positions.for_each { position =>
+        if position.to_u64() != next { is_whole = false }
+        next += 1
+    }
+    if !is_whole { fail oracle.invalid("$label positions are not contiguous") }
+}
+
+/// What a wing burns is worked out from numbers that the recorder has to have read.
+priv fn check_fuel(captured: oracle.Captured, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let wings = kept.wings()?
+    let missions: Vec<record.tables.domains.air.AirMissionInputRow> = captured.frame.complete()?
+    for wing in wings {
+        let label = "AirWings ${wing.id} fuel_inputs"
+        let input = record.derive.told(try wing.fuel_inputs())?
+        let current = check_fuel_of(wing, input, label)?
+        let .Some(at) = oracle.found(missions.len(), { at => missions[at].wing }, wing.id) else { continue }
+        let mission_type: Option<u32> = missions[at].current_type.require("AirMissionInputs.current_type")?.to_owned()
+        let aircraft: Option<i32> = missions[at].effective_aircraft.require("AirMissionInputs.effective_aircraft")?.to_owned()
+        if mission_type != .Some(current.to_u32()) || aircraft != input.effective_aircraft { fail oracle.invalid("$label shared execution differs from AirMissionInputs") }
+    }
+    let aces: Vec<record.tables.domains.projects.AceRangeInputRow> = captured.frame.complete()?
+    for ace in aces { check_ace(ace)? }
+    report.compared("AirWings fuel columns", wings.len())
+    report.limitation(
+        "Wing cached fuel statistics, execution, training capacity and registry liveness, and living ace raw fuel modifiers are unsaved. Demanded packet leaves and shared execution joins are checked; compare their signed values with an independent native read at the matched paused hour.",
+        "AirWings fuel columns / AceRangeInputs.fuel_modifier"
+    )
+}
+/// Answers which mission the wing is flying, 0 for none.
+priv fn check_fuel_of(wing: record.tables.domains.air.AirWingRow, input: record.tables.domains.air.AirWingFuelInputs, label: str) -> i32 fails { record.Invalid } {
+    if input.base_fuel.is_none() { fail oracle.invalid("$label base fuel unreadable") }
+    let .Some(current) = input.current_type else { fail oracle.invalid("$label current execution unreadable") }
+    if (current != 0) != input.effective_aircraft.is_some() { fail oracle.invalid("$label current aircraft demand mismatch") }
+    let is_training = current == 0 && wing.mission_mask & record.tables.domains.air.AIR_MISSION_TRAINING != 0 && wing.eligibility_veto == 0 && wing.eligibility_counter <= wing.eligibility_limit && wing.planes > 0
+    if is_training && input.override_resolved.is_none() { fail oracle.invalid("$label training override liveness unreadable") }
+    let needs_training = is_training && input.override_resolved == .Some(false)
+    if needs_training && input.capacity_class.is_none() { fail oracle.invalid("$label training capacity class unreadable") }
+    if (current != 0 || needs_training) && input.context_mode.is_none() { fail oracle.invalid("$label fuel context mode unreadable") }
+    current
+}
+/// Only an ace who lives has numbers.
+priv fn check_ace(ace: record.tables.domains.projects.AceRangeInputRow) fails { record.Invalid } {
+    let has_fuel = ace.fuel_modifier.require("AceRangeInputs.fuel_modifier")?.is_some()
+    let is_known: bool = ace.combat_modifiers_known.require("AceRangeInputs.combat_modifiers_known")?.to_owned()
+    let flags: u8 = ace.type_combat_flags.require("AceRangeInputs.type_combat_flags")?.to_owned()
+    let has_speed = ace.speed_modifier_raw.require("AceRangeInputs.speed_modifier_raw")?.is_some()
+    let has_attack = ace.attack_modifier_raw.require("AceRangeInputs.attack_modifier_raw")?.is_some()
+    let has_defence = ace.defence_modifier_raw.require("AceRangeInputs.defence_modifier_raw")?.is_some()
+    let has_type_speed = ace.type_speed_modifier_raw.require("AceRangeInputs.type_speed_modifier_raw")?.is_some()
+    let is_alive = ace.alive != 0
+    if is_alive != has_fuel { fail oracle.invalid("AceRangeInputs ${ace.ace} living fuel demand mismatch") }
+    if is_alive != is_known || is_alive != (flags & 1 != 0) || flags > 7 { fail oracle.invalid("AceRangeInputs ${ace.ace} living combat demand mismatch") }
+    if !is_alive && (has_speed || has_attack || has_defence || has_type_speed) { fail oracle.invalid("AceRangeInputs ${ace.ace} dead combat operands were read") }
+}
+priv fn check_modifiers(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = captured.frame.complete()?
+    for row in rows {
+        if row.air_modifiers.require("CountryCounterInputs.air_modifiers")?.is_none() { fail oracle.invalid("country ${row.country} Air modifier accumulator unreadable") }
+        if row.air_combat_modifiers_known != .Value(true) { fail oracle.invalid("country ${row.country} Air combat modifier accumulator unreadable") }
+    }
+    report.compared("CountryCounterInputs.air_modifiers", rows.len())
+    report.limitation(
+        "The save does not serialize the country accumulator entries used by Air detection, normalization, volunteer capacity, fuel and combat/patrol statistics. Compare each raw entry's presence and signed value with an independent native read at the matched paused hour; effective values also require the recorded modifier metadata and feature mask. Living ace own and type combat operands likewise require an independent matched native read.",
+        "CountryCounterInputs.air_modifiers"
+    )
+}
+
+/// Wings on their way to another base.
+priv fn compare_transfers(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirTransferInputRow> = captured.frame.complete()?
+    let wings = kept.wings()?
+    let bases = kept.bases()?
+    save.air_wings.for_each { id, wing =>
+        if wing.transferring_to.is_some() && oracle.found(rows.len(), { at => rows[at].wing }, wing.id).is_none() { fail oracle.invalid("Air transfer $id saved destination has no incoming membership") }
+    }
+    let ordinals: std.BTreeMap<u64, std.BTreeSet<u32>> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("Air transfer has no current wing") }
+        if row.base == 0 || row.base != wings[at].base_override { fail oracle.invalid("Air transfer destination differs from its current wing") }
+        let .Some(ordinal) = row.ordinal else { fail oracle.invalid("Air transfer ${row.wing} incoming order is uncertified or unreadable") }
+        let own = ordinals.remove(row.base) ?? std.BTreeSet.new()
+        if !own.insert(ordinal) { fail oracle.invalid("Air transfer incoming ordinal repeats") }
+        ordinals.insert(row.base, own)
+        let .Some(saved) = save.air_wings.get_view(row.wing) else { fail oracle.invalid("Air transfer wing is absent from the save") }
+        if saved.transferring_to is .Some(target) {
+            let state: Option<u32> = if base_at(bases, row.base) is .Some(place) { bases[place].state } else { .None }
+            if state != .Some(target) { report.difference("Air transfer ${row.wing} destination state", if state is .Some(id) { "$id" } else { "absent" }, target) }
+        }
+        if wings[at].eligibility_counter > wings[at].eligibility_limit { continue }
+        let .Some(progress) = row.progress_raw else { fail oracle.invalid("Air transfer ${row.wing} progress is unreadable") }
+        if row.distance_raw.is_none() { fail oracle.invalid("Air transfer ${row.wing} total distance is unreadable") }
+        if saved.transfer_progress != .Some(progress) { report.difference("Air transfer ${row.wing} progress", progress, if saved.transfer_progress is .Some(raw) { "$raw" } else { "absent" }) }
+    }
+    ordinals.for_each { _, own => check_contiguous(own, "Air incoming-wing")? }
+    report.compared("AirTransferInputs", rows.len())
+    report.limitation(
+        "The save does not serialize direct incoming-wing order or the retained total relocation distance. Current admitted progress is compared exactly; incoming order and total distance need the integration live comparison.",
+        "Air transfer order and total distance"
+    )
+}
+
+/// Whether a country has more ground crews in a region. Only regions with a wing on a mission count.
+priv fn compare_crews(captured: oracle.Captured, save: content.save.Save, kept: Kept, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let wings = kept.wings()?
+    let demanded: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in kept.missions()? {
+        let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("Ground Crews registration has no wing") }
+        let .Some(owner) = countries.of_number(wings[at].owner) else { fail oracle.invalid("Ground Crews owner has no country link") }
+        let .Some(area) = wings[at].mission_region else { fail oracle.invalid("Ground Crews registration has no region") }
+        let _ = demanded.insert((owner.canonical_slot, area))
+    }
+    let expected: std.BTreeMap<(u32, u32), bool> = std.BTreeMap.new()
+    for row in save.air.ground_crews {
+        let key = (oracle.state.relations.saved_country_slot(row.country, save, countries)?, row.r#region)
+        if expected.contains(key) { fail oracle.invalid("saved Ground Crews country/region is repeated") }
+        expected.insert(key, row.enabled)
+    }
+    let rows: Vec<record.tables.domains.air.AirGroundCrewRow> = captured.frame.complete()?
+    for row in rows {
+        let is_wanted = demanded.contains((row.country, row.area)) || row.supply_summary() is .Value(.Some(_))
+        if !is_wanted || (row.enabled ?? 0) > 1 { fail oracle.invalid("Ground Crews names an undemanded region or invalid enabled flag") }
+    }
+    let compared: u64 = 0
+    demanded.for_each { key =>
+        let place = oracle.found(rows.len(), { at => rows[at].country.to_u64() << 32 | rows[at].area.to_u64() }, key.0.to_u64() << 32 | key.1.to_u64())
+        let enabled: Option<u32> = if place is .Some(at) { rows[at].enabled } else { .Some(0) }
+        if enabled is .Some(own) {
+            report.equal({ => "AirGroundCrews ${key.0}:${key.1} enabled" }, own != 0, expected.get_cloned(key) ?? false)
+            compared += 1
+        } else { report.incomplete("AirGroundCrews", "AirGroundCrews ${key.0}:${key.1} enabled: writer certification or enabled-byte acquisition was unavailable") }
+    }
+    report.compared("AirGroundCrews", compared)
+}
+
+/// The wings of each country in each region, and the order of all of a country's.
+priv fn check_registrations(kept: Kept, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let wings = kept.wings()?
+    let rows = kept.missions()?
+    let ordinals: std.BTreeMap<(u32, u32), std.BTreeSet<u32>> = std.BTreeMap.new()
+    let labels: std.BTreeSet<(u32, u64)> = std.BTreeSet.new()
+    let has_order: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("registered air mission lacks its AirWings row") }
+        let .Some(owner) = countries.of_number(wings[at].owner) else { fail oracle.invalid("registered air mission owner is not a linked country") }
+        let slot = owner.canonical_slot
+        let .Some(area) = wings[at].mission_region else { fail oracle.invalid("registered air mission has no region") }
+        if (has_order.get_cloned(slot) ?? row.active_order.is_some()) != row.active_order.is_some() { fail oracle.invalid("Air all-active order availability differs within one country") }
+        has_order.insert(slot, row.active_order.is_some())
+        if row.active_order is .Some(label) && (label == 0 || !labels.insert((slot, label))) { fail oracle.invalid("Air all-active order label is zero or repeats") }
+        let own = ordinals.remove((slot, area)) ?? std.BTreeSet.new()
+        if !own.insert(row.ordinal) { fail oracle.invalid("regional air mission ordinal repeats") }
+        ordinals.insert((slot, area), own)
+    }
+    ordinals.for_each { _, own => check_contiguous(own, "regional air mission")? }
+    report.compared("AirRegionalMissions", rows.len())
+    report.limitation(
+        "The save stores each wing's mission, not its regional or all-active registration vectors. Membership, owner, region and contiguous regional ordinals are checked against AirWings. Certified all-active labels must be nonzero and unique within a country, with country-wide availability; both native orders need a live comparison.",
+        "AirRegionalMissions order"
+    )
+}
+
+/// Whom the air force of a country fights, helps and is helped by.
+priv fn compare_relations(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let slots = oracle.numbers_of(countries.rows.len(), { at => countries.rows[at].canonical_slot.to_u64() })
+    let read: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    let wars: Vec<record.tables.domains.politics.CountryWarRow> = captured.frame.complete()?
+    for row in wars {
+        if row.enemies_read == 0 { continue }
+        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("CountryWars row names no linked country") }
+        if read.contains(country.canonical_slot) { fail oracle.invalid("CountryWars reads one country's enemies twice") }
+        read.insert(country.canonical_slot, row.enemies.clone())
+    }
+    let rows: Vec<record.tables.domains.air.AirCountryRelationRow> = captured.frame.complete()?
+    for row in rows {
+        if !slots.contains(row.country.to_u64()) || row.kind > record.tables.domains.air.AirCountryRelationRow.ENEMY || countries.of_number(row.other).is_none() {
+            fail oracle.invalid("air country relation ${row.country}:${row.kind}:${row.ordinal} names no live country or kind")
+        }
+    }
+    // The key is the country, the kind and the ordinal, so each list stands together and in its order.
+    let enemies: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    for group in oracle.runs(rows.len(), { at => rows[at].country.to_u64() << 8 | rows[at].kind.to_u64() }) {
+        for at in group.from..group.to { if rows[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("air country relation positions are not contiguous") } }
+        if rows[group.from].kind == record.tables.domains.air.AirCountryRelationRow.ENEMY { enemies.insert(rows[group.from].country, [rows[at].other for at in group.from..group.to]) }
+    }
+    let saved = saved_wars(save, countries)?
+    for country in countries.rows { compare_enemies(country, enemies.get_cloned(country.canonical_slot) ?? [], read, saved, countries, mut report) }
+    report.compared("AirCountryRelations", rows.len())
+    report.limitation(
+        "The save does not serialize the reciprocal-donor, wartime-ally or enemy vectors. Owners, references and contiguous positions are checked, and each enemy set against the saved wars or, where CountryWars read the same vector, exactly against that read; the native order of the other vectors needs a live comparison.",
+        "AirCountryRelations order"
+    )
+}
+/// Who is at war with whom in the save, and who has a war that was called off.
+priv struct Wars { enemies: std.BTreeMap<u32, std.BTreeSet<u32>>, cancelled: std.BTreeSet<u32> }
+priv fn saved_wars(save: content.save.Save, countries: oracle.Countries) -> Wars fails { record.Invalid } {
+    let wars = Wars { enemies: std.BTreeMap.new(), cancelled: std.BTreeSet.new() }
+    for war in save.war_relations {
+        let first = oracle.state.relations.saved_country_slot(war.first, save, countries)?
+        let second = oracle.state.relations.saved_country_slot(war.second, save, countries)?
+        if war.cancel {
+            let _ = wars.cancelled.insert(first)
+            let _ = wars.cancelled.insert(second)
+            continue
+        }
+        for (own, other) in [(first, second), (second, first)] {
+            let known = wars.enemies.remove(own) ?? std.BTreeSet.new()
+            let _ = known.insert(other)
+            wars.enemies.insert(own, known)
+        }
+    }
+    wars
+}
+priv fn compare_enemies(country: record.tables.domains.world.CountryRow, recorded: Vec<u32>, read: std.BTreeMap<u32, Vec<u32>>, wars: Wars, countries: oracle.Countries, mut report: oracle.Report) {
+    let tag = oracle.text_of(country.tag)
+    if read.get_view(country.canonical_slot) is .Some(own) {
+        report.equal({ => "$tag air enemies against CountryWars" }, recorded.view_of(), own.view_of())
+        report.limitation(
+            "CountryWars read this country's enemy vector because it can lag the saved wars (a civil-war revolter whose transferred wars were never rebuilt into it, or the owner of a retired war relation), so it is compared exactly with that read, not with the saved wars",
+            tag
+        )
+        return
+    }
+    if wars.cancelled.contains(country.canonical_slot) {
+        report.limitation("A cancelled saved war may still hold its status, so the enemy set of a country in one is not compared", tag)
+        return
+    }
+    let actual: std.BTreeSet<u32> = std.BTreeSet.new()
+    for number in recorded { if countries.of_number(number) is .Some(other) { let _ = actual.insert(other.canonical_slot) } }
+    let expected = wars.enemies.get_cloned(country.canonical_slot) ?? std.BTreeSet.new()
+    if actual.to_vec_cloned() != expected.to_vec_cloned() { report.difference("$tag air enemies", actual, expected) }
+}
+
+/// Every base that a wing names is still there or is not, as in the save.
+priv fn compare_witnesses(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let saved: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for at in 0..save.air.bases.len() { saved.insert(save.air.bases[at].id, at) }
+    let bases = kept.bases()?
+    let probed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for wing in kept.wings()? { for handle in [wing.air_base, wing.base_override] { if handle != 0 { let _ = probed.insert(handle) } } }
+    let rows: Vec<record.tables.domains.air.AirReferenceWitnessRow> = captured.frame.complete()?
+    let compared: u64 = 0
+    for row in rows {
+        let label = "air reference witness ${row.handle}"
+        if !probed.remove(row.handle) {
+            report.difference(label, "present", "unprobed")
+            continue
+        }
+        let .Some(place) = saved.get_cloned(row.handle) else {
+            report.difference(label, "resolved", "unsaved")
+            continue
+        }
+        let (kind, state, host) = (row.base_kind ?? 0, row.state, row.host ?? 0)
+        if row.base_kind.is_none() {
+            let .Some(at) = base_at(bases, row.handle) else { fail oracle.invalid(NO_BASE.clone()) }
+            kind = bases[at].kind
+            state = bases[at].state
+            host = bases[at].host
+        }
+        if row.host_without_task_force && (row.host_owner.is_some() || state.is_some() || host == 0) { fail oracle.invalid("$label marks a null host task force on a base without a resolved host") }
+        compared += 1
+        let expected: view content.save.air.AirBase = save.air.bases[place]
+        if kind != expected.kind || state != expected.state { report.difference("$label.kind/state", "$kind/${oracle.debugged(state)}", "${expected.kind}/${oracle.debugged(expected.state)}") }
+        if expected.host is .Some(own) { report.equal({ => "$label.host" }, host, own) }
+    }
+    probed.for_each { handle => if saved.contains(handle) { report.difference("air reference witness $handle", "unresolved", "saved") } }
+    report.compared("AirReferenceWitnesses", compared)
+}
+const NO_BASE: str = "handle-only air reference witness has no AirBases row"
+
+/// The mines of each country in each region.
+priv fn compare_mines(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRegionalMineRow> = captured.frame.complete()?
+    let navies: std.BTreeMap<u32, Vec<record.tables.domains.naval.NavalRegionalMineRow>> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(owner) = countries.of_number(row.country) else { fail oracle.invalid("regional mine country has no live link") }
+        let own = navies.remove(owner.canonical_slot) ?? []
+        own.push(row)
+        navies.insert(owner.canonical_slot, own)
+    }
+    let compared: u64 = 0
+    for country in countries.rows {
+        if country.canonical_slot == 0 { continue }
+        let label = "naval mines ${oracle.text_of(country.tag)}"
+        let known = navies.remove(country.canonical_slot)
+        let .Some(own) = oracle.there(known) else {
+            report.difference(label, "owner witness absent", "owner witness present")
+            continue
+        }
+        let (count, positive) = mines_of(own.view_of())?
+        let .Some(saved) = save.countries.get_view(country.tag) else { fail oracle.invalid("regional mine country absent from save") }
+        compare_field(count, positive, saved.naval_mines, label, mut report)
+        compared += 1
+    }
+    if navies.len() != 0 { fail oracle.invalid("regional mine witness names no saved positive country") }
+    report.compared("NavalRegionalMines", compared)
+    report.limitation(
+        "The mine vector length and nonpositive native values are not serialized; match the complete raw vector and its count with the native observation, including negative values allowed by content.",
+        "NavalRegionalMines.region/amount"
+    )
+}
+priv fn compare_field(count: u32, positive: std.BTreeMap<u32, i64>, given: Option<std.BTreeMap<u32, content.parser.Decimal>>, label: str, mut report: oracle.Report) {
+    let .Some(mines) = oracle.there(given) else {
+        if count != 0 { report.difference("$label.per_region_mines", "present", "absent") }
+        return
+    }
+    if count == 0 {
+        report.difference("$label.per_region_mines", "absent", "present")
+        return
+    }
+    let saved: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    mines.for_each { area, amount => saved.insert(area, amount.raw) }
+    if pairs_of(positive) != pairs_of(saved) { report.difference(label, positive, saved) }
+}
+priv fn pairs_of(map: std.BTreeMap<u32, i64>) -> Vec<(u32, i64)> {
+    let pairs: Vec<(u32, i64)> = []
+    map.for_each { key, value => pairs.push((key, value)) }
+    pairs
+}
+/// How many regions the country's list has, and the amounts above zero.
+priv fn mines_of(rows: [record.tables.domains.naval.NavalRegionalMineRow]) -> (u32, std.BTreeMap<u32, i64>) fails { record.Invalid } {
+    let count: Option<u32> = .None
+    let amounts: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        if row.kind == 0 && count.is_none() && row.amount == 0 { count = .Some(row.area) } else if row.kind == 1 && row.amount != 0 && seen.insert(row.area) { if row.amount > 0 { amounts.insert(row.area, row.amount) } } else {
+            fail oracle.invalid("regional mine vector has duplicate or malformed rows")
+        }
+    }
+    let .Some(length) = count else { fail oracle.invalid("regional mine completeness witness missing") }
+    let is_inside = true
+    seen.for_each { area => if area >= length { is_inside = false } }
+    if !is_inside { fail oracle.invalid("regional mine value lies outside its witnessed vector") }
+    (length, amounts)
+}
+
+/// The damage of strategic bombers is in no save.
+priv fn note_bombing(kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    for wing in kept.wings()? {
+        if wing.mission_mask & record.tables.domains.air.AIR_MENU_STRATEGIC_MISSIONS == 0 { continue }
+        let subject = "AirWings ${wing.id} strategic_bombing_raw"
+        if wing.strategic_bombing_raw is .Value(_) {
+            report.limitation("The selected mission-8 stat 0x32 is not serialized. Its recorded value or read refusal requires an independent native read at the same paused hour.", subject)
+        } else { report.limitation("The older recording did not capture the selected strategic bombing statistic.", subject) }
+    }
+}
+
+priv fn mine(kind: u8, area: u32, amount: i64) -> record.tables.domains.naval.NavalRegionalMineRow { record.tables.domains.naval.NavalRegionalMineRow { country: 3, kind, area, amount } }
+test "mines lie in the regions that the list has" {
+    let (count, amounts) = mines_of([mine(0, 9, 0), mine(1, 5, 700), mine(1, 6, -3)])?
+    assert count == 9 && pairs_of(amounts) == [(5, 700)]
+    assert (try mines_of([mine(1, 5, 700)])) is .Err(open) && open.why == "regional mine completeness witness missing"
+    assert (try mines_of([mine(0, 5, 0), mine(1, 5, -700)])) is .Err(outside) && outside.why == "regional mine value lies outside its witnessed vector"
+    assert (try mines_of([mine(0, 9, 0), mine(1, 5, 1), mine(1, 5, 2)])).is_err() && (try mines_of([mine(0, 9, 0), mine(1, 5, 0)])).is_err()
+}
+test "an ace who is dead has no numbers" {
+    let ace: record.tables.domains.projects.AceRangeInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    ace.ace = 5
+    ace.fuel_modifier = .Value(.None)
+    ace.combat_modifiers_known = .Value(false)
+    ace.type_combat_flags = .Value(0)
+    ace.speed_modifier_raw = .Value(.None)
+    ace.attack_modifier_raw = .Value(.None)
+    ace.defence_modifier_raw = .Value(.None)
+    ace.type_speed_modifier_raw = .Value(.None)
+    check_ace(ace)?
+    ace.attack_modifier_raw = .Value(.Some(7))
+    assert (try check_ace(ace)) is .Err(dead) && dead.why == "AceRangeInputs 5 dead combat operands were read"
+    ace.alive = 1
+    assert (try check_ace(ace)) is .Err(living) && living.why == "AceRangeInputs 5 living fuel demand mismatch"
+}
+test "a country is at war with those that the save names" {
+    let countries = oracle.Countries.of([(3, "GER"), (4, "ITA"), (5, "POL")])
+    let wars = Wars { enemies: std.BTreeMap.new(), cancelled: std.BTreeSet.new() }
+    let _ = wars.cancelled.insert(4)
+    let foes: std.BTreeSet<u32> = std.BTreeSet.new()
+    let _ = foes.insert(5)
+    wars.enemies.insert(3, foes)
+    let report = oracle.Report.new(.None)
+    compare_enemies(countries.rows[0], [5], std.BTreeMap.new(), wars, countries, mut report)
+    compare_enemies(countries.rows[1], [5], std.BTreeMap.new(), wars, countries, mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_enemies(countries.rows[2], [], std.BTreeMap.new(), wars, countries, mut report)
+    compare_enemies(countries.rows[0], [], std.BTreeMap.new(), wars, countries, mut report)
+    assert report.differences == ["GER air enemies: replay {}, save {5}"]
+}

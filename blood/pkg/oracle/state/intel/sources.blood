@@ -1,0 +1,289 @@
+/// Where a country's intelligence on others comes from: the pools of sources, what each gives, and the sources that things hold.
+namespace oracle.state.intel
+
+/// The place of a row that tells the extent of a list, and of a pool that is none.
+priv const NOWHERE: u32 = 0xffff_ffff
+/// The rows below this source, in no pool, are references that something holds: the cheat, radar, the tokens and the networks.
+priv const REFERENCES: u32 = 4
+priv const OF_NETWORK: u32 = 3
+
+impl oracle.Debug for record.tables.domains.intelligence.IntelContributionRow {
+    fn debug(value: Self, mut out: str) {
+        out.push("IntelContributionRow { owner: ${value.owner}, kind: ${value.kind}, pool: ${value.pool}, ordinal: ${value.ordinal}, target: ${value.target}, civilian: ${value.civilian}, army: ${value.army}, navy: ${value.navy}, air: ${value.air} }")
+    }
+}
+impl oracle.Debug for record.tables.domains.intelligence.IntelSourceRow {
+    fn debug(value: Self, mut out: str) {
+        out.push("IntelSourceRow { owner: ${value.owner}, pool: ${value.pool}, source: ${value.source}, ordinal: ${value.ordinal}, target: ${value.target}, civilian: ${value.civilian}, army: ${value.army}, navy: ${value.navy}, air: ${value.air}, id: ${value.id}, removed: ${value.removed}, next_id: ${value.next_id}, discriminant: ${value.discriminant}, count: ${value.count}, other_count: ${value.other_count}, reference_country: ${value.reference_country}, reference_pool: ${value.reference_pool} }")
+    }
+}
+priv fn source_row(owner: u32, pool: u32, source: u32, ordinal: u32) -> record.tables.domains.intelligence.IntelSourceRow {
+    record.tables.domains.intelligence.IntelSourceRow { owner, pool, source, ordinal, target: 0, civilian: 0, army: 0, navy: 0, air: 0, id: 0, removed: 0, next_id: 0, discriminant: 0, count: 0, other_count: 0, reference_country: 0, reference_pool: 0 }
+}
+priv fn is_root(row: record.tables.domains.intelligence.IntelSourceRow) -> bool { row.pool == NOWHERE && row.source == NOWHERE && row.ordinal == NOWHERE }
+
+/// Whether two numbers mean one country. 0 stands for the first place.
+priv fn is_same_country(left: u32, right: u32, countries: oracle.Countries) -> bool {
+    let .Some(a) = slot_of(left, countries) else { return false }
+    let .Some(b) = slot_of(right, countries) else { return false }
+    a == b
+}
+priv fn slot_of(raw: u32, countries: oracle.Countries) -> Option<u32> {
+    if raw == 0 { return .Some(0) }
+    if countries.of_number(raw) is .Some(country) { .Some(country.canonical_slot) } else { .None }
+}
+priv fn is_tagged(raw: u32, tag: [u8], countries: oracle.Countries) -> bool { raw != 0 && countries.of_number(raw) is .Some(country) && country.tag.view_of() == tag }
+
+/// What the recording must have of the contributions of a country, with their keys.
+priv fn contributions_of(owner: u32, saved: content.save.intel_sources.Sources) -> Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)> {
+    let all: Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)> = []
+    // Of these two a country without any intelligence is left out.
+    for kind in 0..2u8 {
+        let count = if kind == 0 { saved.allied.len() } else { saved.cryptology.len() }
+        add_contribution(mut all, owner, kind, 0, NOWHERE, count.to_i32(), [0, 0, 0, 0])
+        for ordinal in 0..count {
+            let values = if kind == 0 { saved.allied[ordinal] } else { saved.cryptology[ordinal] }
+            if values != [0, 0, 0, 0] { add_contribution(mut all, owner, kind, 0, ordinal.to_u32(), ordinal.to_i32(), values) }
+        }
+    }
+    for index in 0..3u64 {
+        let kind = index.to_u8() + 2
+        let pools: view Vec<Vec<content.save.intel_sources.Keyed>> = saved.contributions[index]
+        add_contribution(mut all, owner, kind, NOWHERE, NOWHERE, pools.len().to_i32(), [0, 0, 0, 0])
+        for pool in 0..pools.len() { add_entries(mut all, owner, kind, pool.to_u32(), pools[pool]) }
+    }
+    for pool in 0..saved.dynamics.len() {
+        add_entries(mut all, owner, 5, pool.to_u32(), saved.dynamics[pool].pending)
+        add_entries(mut all, owner, 6, pool.to_u32(), saved.dynamics[pool].accumulated)
+    }
+    all.sort_by { a, b => order_of(a.0, b.0) }
+    all
+}
+priv fn add_contribution(mut all: Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)>, owner: u32, kind: u8, pool: u32, ordinal: u32, target: i32, values: [i64; 4]) {
+    all.push(((kind, pool, ordinal), record.tables.domains.intelligence.IntelContributionRow { owner, kind, pool, ordinal, target, civilian: values[0], army: values[1], navy: values[2], air: values[3] }))
+}
+priv fn add_entries(mut all: Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)>, owner: u32, kind: u8, pool: u32, entries: [content.save.intel_sources.Keyed]) {
+    add_contribution(mut all, owner, kind, pool, NOWHERE, entries.len().to_i32(), [0, 0, 0, 0])
+    for ordinal in 0..entries.len() { add_contribution(mut all, owner, kind, pool, ordinal.to_u32(), entries[ordinal].target, entries[ordinal].values) }
+}
+/// The same of its pools of sources.
+priv fn statics_of(owner: u32, saved: content.save.intel_sources.Sources) -> Vec<((u32, u32, u32), record.tables.domains.intelligence.IntelSourceRow)> fails { record.Invalid } {
+    let .Some(discriminant) = saved.discriminant else { fail oracle.invalid("saved intel source root lacks discriminant") }
+    let all: Vec<((u32, u32, u32), record.tables.domains.intelligence.IntelSourceRow)> = []
+    let root = source_row(owner, NOWHERE, NOWHERE, NOWHERE)
+    root.count = saved.statics.len().to_u32()
+    root.other_count = saved.dynamics.len().to_u32()
+    root.discriminant = discriminant
+    add_source(mut all, root)
+    for pool in 0..saved.statics.len() {
+        let sources: view Vec<content.save.intel_sources.Source> = saved.statics[pool].sources
+        let header = source_row(owner, pool.to_u32(), NOWHERE, NOWHERE)
+        header.count = sources.len().to_u32()
+        header.next_id = saved.statics[pool].next_id
+        add_source(mut all, header)
+        for source in 0..sources.len() {
+            let values: view Vec<content.save.intel_sources.Keyed> = sources[source].values
+            let own = source_row(owner, pool.to_u32(), source.to_u32(), NOWHERE)
+            own.count = values.len().to_u32()
+            own.id = sources[source].id
+            own.removed = if sources[source].removed { 1 } else { 0 }
+            add_source(mut all, own)
+            for ordinal in 0..values.len() {
+                let lanes = values[ordinal].values
+                let row = source_row(owner, pool.to_u32(), source.to_u32(), ordinal.to_u32())
+                row.target = values[ordinal].target
+                row.civilian = lanes[0]
+                row.army = lanes[1]
+                row.navy = lanes[2]
+                row.air = lanes[3]
+                add_source(mut all, row)
+            }
+        }
+    }
+    all.sort_by { a, b => order_of(a.0, b.0) }
+    all
+}
+priv fn add_source(mut all: Vec<((u32, u32, u32), record.tables.domains.intelligence.IntelSourceRow)>, row: record.tables.domains.intelligence.IntelSourceRow) { all.push(((row.pool, row.source, row.ordinal), row)) }
+
+priv fn order_of<K: std.Ord>(a: K, b: K) -> std.Ordering { a.cmp(b) }
+/// Holds two lists against each other that rise by their keys. Rust shows the rows as texts, so they stand in quotes.
+priv fn compare_keyed<K: std.Ord + oracle.Debug, T: Eq + oracle.Debug>(label: str, own: [(K, T)], expected: [(K, T)], mut report: oracle.Report) {
+    let surplus: Vec<u64> = []
+    let at: u64 = 0
+    for wanted in 0..expected.len() {
+        while at < own.len() && own[at].0.cmp(expected[wanted].0) == .Less {
+            surplus.push(at)
+            at += 1
+        }
+        if at < own.len() && own[at].0.cmp(expected[wanted].0) == .Equal {
+            if own[at].1 != expected[wanted].1 { report.difference("$label.${oracle.debugged(expected[wanted].0)}", oracle.debugged(own[at].1), oracle.debugged(expected[wanted].1)) }
+            at += 1
+        } else { report.difference("$label.${oracle.debugged(expected[wanted].0)}", "absent", oracle.debugged(expected[wanted].1)) }
+    }
+    for more in surplus { report.difference("$label.${oracle.debugged(own[more].0)}", "present", "absent") }
+    for more in at..own.len() { report.difference("$label.${oracle.debugged(own[more].0)}", "present", "absent") }
+}
+priv fn check_keys<K: std.Ord, T>(own: [(K, T)], why: str) fails { record.Invalid } { for at in 1..own.len() { if own[at - 1].0.cmp(own[at].0) == .Equal { fail oracle.invalid(why.clone()) } } }
+
+/// The two tables, with the rows of each country together.
+priv struct Recorded {
+    contributions: Vec<record.tables.domains.intelligence.IntelContributionRow>
+    sources: Vec<record.tables.domains.intelligence.IntelSourceRow>
+    contribution_owners: Vec<oracle.Group>
+    source_owners: Vec<oracle.Group>
+    /// The references that networks hold. They may stand under another number of the country.
+    of_networks: Vec<u64>
+}
+
+fn compare_sources(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let contributions: Vec<record.tables.domains.intelligence.IntelContributionRow> = captured.frame.complete()?
+    let sources: Vec<record.tables.domains.intelligence.IntelSourceRow> = captured.frame.complete()?
+    let contribution_owners = oracle.runs(contributions.len(), { at => contributions[at].owner.to_u64() })
+    let source_owners = oracle.runs(sources.len(), { at => sources[at].owner.to_u64() })
+    let of_networks: Vec<u64> = [at for at in 0..sources.len() if sources[at].pool == NOWHERE && sources[at].source == OF_NETWORK]
+    let roots: Vec<u32> = []
+    for row in sources {
+        if !is_root(row) { continue }
+        if !roots.is_empty() && roots[roots.len() - 1] == row.owner { fail oracle.invalid("duplicate intel source owner root") }
+        roots.push(row.owner)
+    }
+    let read = Recorded { contributions, sources, contribution_owners, source_owners, of_networks }
+    let compared: std.BTreeSet<u32> = std.BTreeSet.new()
+    save.intel.countries.for_each { tag, country =>
+        if oracle.there(country.sources) is .Some(saved) {
+            let label = "intel.sources.${std.text.from_utf8_lossy(tag)}"
+            let owner: Option<u32> = .None
+            if is_reserved(save, tag) { owner = .Some(0) } else if roots.find_index({ own => is_tagged(own, tag, countries) }) is .Some(at) { owner = .Some(roots[at]) }
+            if owner is .Some(own) {
+                let _ = compared.insert(own)
+                compare_country(read, own, save.intel, country, saved, label, countries, mut report)?
+            } else { report.difference(label, "absent", "saved source root") }
+        }
+    }
+    for owner in roots {
+        if compared.contains(owner) { continue }
+        if owner == 0 { report.limitation("reserved intel source root is not emitted without an authenticated positive physical alias", "IntelSources owner0") } else {
+            report.difference("intel.sources.owner.$owner", "recorded root", "absent saved root")
+        }
+    }
+    check_roots(read, roots, countries)?
+    report.limitation("source root owner and source-reference country aliases serialize as country tags", "IntelSources.reference_country")
+    report.compared("IntelContributions", read.contributions.len())
+    report.compared("IntelSources", read.sources.len())
+}
+/// Whether the tag is that of the reserved country, which the save has under a place of its own.
+priv fn is_reserved(save: content.save.Save, tag: Vec<u8>) -> bool {
+    let .Some(emissions) = oracle.there(save.country_emissions) else { return false }
+    emissions.view_of().any({ one => one.identity.actual == .Reserved && one.identity.own_id == 0 && one.identity.physical_slot > 0 && one.identity.tag == tag })
+}
+/// Refuses rows of a country without a root.
+priv fn check_roots(read: Recorded, roots: [u32], countries: oracle.Countries) fails { record.Invalid } {
+    let is_whole = true
+    for own in read.contribution_owners { if !roots.any({ root => root.to_u64() == own.parent }) { is_whole = false } }
+    for own in read.source_owners {
+        let owner = own.parent.to_u32()
+        if roots.any({ root => root == owner }) { continue }
+        let is_known = roots.any({ root => is_same_country(owner, root, countries) })
+        for at in own.from..own.to { if !is_known || read.sources[at].pool != NOWHERE || read.sources[at].source != OF_NETWORK { is_whole = false } }
+    }
+    if !is_whole { fail oracle.invalid("intel source payload has no extent root") }
+}
+
+/// All of one country.
+priv fn compare_country(read: Recorded, owner: u32, save: content.save.intel.Pack, country: content.save.intel.Country, saved: content.save.intel_sources.Sources, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let wanted = contributions_of(owner, saved)
+    let wanted_statics = statics_of(owner, saved)?
+    let given: Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)> = []
+    let place = oracle.group_of(read.contribution_owners, owner.to_u64())
+    for at in place.from..place.to { given.push(((read.contributions[at].kind, read.contributions[at].pool, read.contributions[at].ordinal), read.contributions[at])) }
+    check_keys(given, "duplicate intel contribution occurrence")?
+    compare_keyed("$label.contributions", given, wanted, mut report)
+    let statics: Vec<((u32, u32, u32), record.tables.domains.intelligence.IntelSourceRow)> = []
+    let references: Vec<((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>))> = []
+    let own = oracle.group_of(read.source_owners, owner.to_u64())
+    for at in own.from..own.to {
+        let row = read.sources[at]
+        if row.pool == NOWHERE && row.source < REFERENCES {
+            references.push(reference_of(row, owner, countries)?)
+            continue
+        }
+        if row.removed != 0 { row.removed = 1 }
+        if is_root(row) { row.reference_country = 0 }
+        add_source(mut statics, row)
+    }
+    for at in read.of_networks { if read.sources[at].owner != owner && is_same_country(read.sources[at].owner, owner, countries) { references.push(reference_of(read.sources[at], owner, countries)?) } }
+    references.sort_by { a, b => order_of(a.0, b.0) }
+    check_keys(references, "duplicate held intel source reference")?
+    check_keys(statics, "duplicate static intel source occurrence")?
+    compare_keyed("$label.statics", statics, wanted_statics, mut report)
+    let held = expected_references(owner, save, country, saved, references, label, countries)?
+    compare_keyed("$label.references", references, held, mut report)
+}
+/// A reference with the tag of its country in place of the number.
+priv fn reference_of(row: record.tables.domains.intelligence.IntelSourceRow, owner: u32, countries: oracle.Countries) -> ((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>)) fails { record.Invalid } {
+    let tag: Option<Vec<u8>> = .None
+    if countries.tag(row.reference_country)? is .Some(name) { tag = .Some(name.to_owned()) }
+    ((row.source, row.ordinal), (record.tables.domains.intelligence.IntelSourceRow { owner, reference_country: 0, ..row }, tag))
+}
+priv fn saved_reference(owner: u32, kind: u32, target: u32, saved: content.save.intel_sources.Reference) -> (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>) {
+    let row = source_row(owner, NOWHERE, kind, target)
+    row.id = saved.id
+    row.discriminant = saved.discriminant
+    row.reference_pool = saved.pool
+    (row, saved.country.clone())
+}
+/// The references that the save has. `recorded` tells under which of its numbers a network's country stands in the recording.
+priv fn expected_references(owner: u32, save: content.save.intel.Pack, country: content.save.intel.Country, saved: content.save.intel_sources.Sources, recorded: [((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>))], label: str, countries: oracle.Countries) -> Vec<((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>))> fails { record.Invalid } {
+    let expected: std.BTreeMap<(u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>)> = std.BTreeMap.new()
+    let .Some(cheat) = oracle.there(saved.cheat) else { fail oracle.invalid("$label: saved held source reference 0 absent") }
+    expected.insert((0, 0), saved_reference(owner, 0, 0, cheat))
+    let .Some(radar) = oracle.there(country.radar_source) else { fail oracle.invalid("$label: saved held source reference 1 absent") }
+    expected.insert((1, 0), saved_reference(owner, 1, 0, radar))
+    let .Some(tokens) = oracle.there(country.token_source) else { fail oracle.invalid("$label: saved held source reference 2 absent") }
+    expected.insert((2, 0), saved_reference(owner, 2, 0, tokens))
+    let slot = if countries.of_number(owner) is .Some(own) { own.canonical_slot } else { owner }
+    if oracle.there(save.strategic_operatives) is .Some(operatives) && operatives.get_view(slot) is .Some(operative) {
+        for network in operative.networks {
+            let .Some(link) = countries.links.find_index({ one => countries.rows[one.1].tag == network.target }) else { fail oracle.invalid("network source target lacks country identity") }
+            let target = countries.links[link].0
+            for one in recorded {
+                let key = one.0
+                if key.0 != OF_NETWORK || !is_tagged(key.1, network.target, countries) { continue }
+                target = key.1
+                break
+            }
+            let .Some(source) = oracle.there(network.source) else { fail oracle.invalid("saved network source reference absent") }
+            expected.insert((OF_NETWORK, target), saved_reference(owner, OF_NETWORK, target, source))
+        }
+    }
+    expected.entries_cloned()
+}
+
+priv fn no_sources() -> content.save.intel_sources.Sources { content.save.intel_sources.Sources { allied: [[0, 0, 0, 0], [1, 2, 3, 4]], cryptology: [], contributions: [[], [], []], statics: [], dynamics: [], discriminant: .Some(3), cheat: .None } }
+test "countries without intelligence are left out of the two dense lists" {
+    let all = contributions_of(5, no_sources())
+    assert all.len() == 6 && all[0].0 == (0, 0, 1) && all[0].1.navy == 3 && all[1].0 == (0, 0, NOWHERE) && all[1].1.target == 2 && all[2].0 == (1, 0, NOWHERE) && all[5].0 == (4, NOWHERE, NOWHERE)
+    let roots = statics_of(5, no_sources())?
+    assert roots.len() == 1 && is_root(roots[0].1) && roots[0].1.discriminant == 3
+}
+test "lists are held against each other by their keys" {
+    let own: Vec<((u32, u32), i32)> = [((0, 1), 5), ((0, 2), 6), ((1, 0), 7)]
+    let wanted: Vec<((u32, u32), i32)> = [((0, 2), 8), ((0, 3), 9)]
+    let report = oracle.Report.new(.None)
+    compare_keyed("a", own, wanted, mut report)
+    assert report.differences == [
+        "a.(0, 2): replay \"6\", save \"8\""
+        "a.(0, 3): replay \"absent\", save \"9\""
+        "a.(0, 1): replay \"present\", save \"absent\""
+        "a.(1, 0): replay \"present\", save \"absent\""
+    ]
+    let twice: Vec<((u32, u32), i32)> = [((0, 1), 5), ((0, 1), 6)]
+    assert (try check_keys(twice, "twice")) is .Err(refused) && refused.why == "twice"
+}
+test "two numbers of a country are the same, and 0 is the first place" {
+    let hour = example_hour()?
+    let countries = hour.countries()?
+    assert is_same_country(5, 105, countries) && !is_same_country(5, 6, countries) && !is_same_country(5, 7, countries) && is_same_country(0, 0, countries)
+    assert is_tagged(105, b"GER", countries) && !is_tagged(0, b"GER", countries)
+}

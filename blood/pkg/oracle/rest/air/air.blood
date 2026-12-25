@@ -1,0 +1,280 @@
+/// Air bases, wings, aces, and what the game remembers of the fighting in the air.
+namespace oracle.rest.air
+
+/// The group "air" with six groups inside, and "AirRegionCombat".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    let _ = report.attempt("air", { mut report => try compare_tables(captured, save.air, mut report) })
+    let _ = report.attempt_table(.AirRegionCombat) { mut report => try compare_combat(captured, save.air, defines, mut report) }
+}
+priv fn compare_tables(captured: oracle.Captured, saved: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let whole = report.attempt("air AirBases", { mut report => try compare_bases(captured, saved, mut report) })
+    if !report.attempt("air WingCumulative", { mut report => try compare_cumulative(captured, saved, mut report) }) { whole = false }
+    if !report.attempt("air WingEquipment", { mut report => try compare_equipment(captured, saved, mut report) }) { whole = false }
+    if !report.attempt("air AirAces", { mut report => try compare_aces(captured, saved, countries, mut report) }) { whole = false }
+    if !report.attempt("air AirStatistics", { mut report => try compare_statistics(captured, saved, countries, mut report) }) { whole = false }
+    if !report.attempt("air RaidAirScores", { mut report => try note_scores(captured, countries, mut report) }) { whole = false }
+    if !whole { fail oracle.invalid("air comparison incomplete; see scoped table failures") }
+}
+
+/// Where each of the save's things stands, by its number. Refuses a number that comes twice.
+priv fn saved_places(count: u64, number: (u64) -> u64, what: str) -> std.BTreeMap<u64, u64> fails { record.Invalid } {
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for at in 0..count {
+        if places.contains(number(at)) { fail oracle.invalid("ambiguous duplicate $what parent identity") }
+        places.insert(number(at), at)
+    }
+    places
+}
+/// The same by country and region.
+priv fn saved_areas(count: u64, key: (u64) -> (Vec<u8>, u32), what: str) -> std.BTreeMap<(Vec<u8>, u32), u64> fails { record.Invalid } {
+    let places: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..count {
+        let own = key(at)
+        if places.contains(own) { fail oracle.invalid("ambiguous duplicate $what parent identity") }
+        places.insert(own, at)
+    }
+    places
+}
+/// The recorded rows by the tag of their country and the region.
+priv fn recorded_areas(count: u64, key: (u64) -> (u32, u32), countries: oracle.Countries) -> std.BTreeMap<(Vec<u8>, u32), u64> fails { record.Invalid } {
+    let places: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..count {
+        let (country, area) = key(at)
+        let own = (countries.required_tag(country)?.to_owned(), area)
+        if places.contains(own) { fail oracle.invalid("ambiguous duplicate captured air parent identity") }
+        places.insert(own, at)
+    }
+    places
+}
+/// The tag as the save writes it, with a word for no country.
+priv fn written_tag(number: u32, countries: oracle.Countries) -> Vec<u8> fails { record.Invalid } { if countries.tag(number)? is .Some(tag) { tag.to_owned() } else { b"---".to_vec() } }
+
+priv fn compare_bases(captured: oracle.Captured, saved: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirBaseRow> = captured.frame.complete()?
+    let places = saved_places(saved.bases.len(), { at => saved.bases[at].id }, "saved air base")?
+    let matched: u64 = 0
+    places.for_each { id, place =>
+        let label = "air base $id"
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            matched += 1
+            report.equal({ => "$label.state" }, rows[at].state, saved.bases[place].state)
+            report.equal({ => "$label.capacity" }, rows[at].capacity, saved.bases[place].capacity)
+            report.equal({ => "$label.kind" }, rows[at].kind, saved.bases[place].kind)
+            if saved.bases[place].host is .Some(host) { report.equal({ => "$label.host" }, rows[at].host, host) }
+        } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !places.contains(row.id) { report.difference("air base ${row.id}", "present", "absent") } }
+    report.compared("AirBases", matched)
+    report.limitation(
+        "air base province is a cached pointer-derived location omitted by the air-base writer; a state base's host reference and dense registered-country order are also omitted. Country order is certified by the existing registration writers and needs a matched native base hover",
+        "AirBases.province / state-base host / carrier.registered_countries"
+    )
+}
+
+priv fn compare_cumulative(captured: oracle.Captured, saved: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.WingCumulativeRow> = captured.frame.complete()?
+    let places = saved_places(saved.wings.len(), { at => saved.wings[at].id }, "saved wing")?
+    let matched: u64 = 0
+    places.for_each { id, place =>
+        let label = "wing $id"
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            matched += 1
+            report.scalar(label, "experience", .Some(rows[at].experience), .Some(saved.wings[place].experience.raw))
+            if saved.wings[place].accidents is .Some(accidents) { report.equal({ => "$label.accidents" }, rows[at].accidents, accidents) } else if rows[at].accidents > 0 {
+                report.difference("$label.accidents", rows[at].accidents, "omitted: native value must be nonpositive")
+            } else { report.limitation("the air-wing writer omits every nonpositive accident count; the exact raw omitted value is not serialized", "$label.accidents") }
+        } else { report.difference("$label.cumulative", "absent", "present") }
+    }
+    for row in rows { if !places.contains(row.id) { report.difference("wing cumulative ${row.id}", "present", "absent") } }
+    report.compared("WingCumulative", matched)
+    report.limitation("wing quantity differences are not evidence of combat losses; accidents and native annual statistics have distinct meanings", "WingCumulative / AirStatistics")
+}
+
+priv fn compare_equipment(captured: oracle.Captured, saved: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.WingEquipmentRow> = captured.frame.complete()?
+    let groups = oracle.runs(rows.len(), { at => rows[at].wing })
+    for group in groups { for at in group.from..group.to { if rows[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("wing equipment native ordinals are not contiguous") } } }
+    let places = saved_places(saved.wings.len(), { at => saved.wings[at].id }, "saved wing")?
+    let matched: u64 = 0
+    places.for_each { id, place =>
+        let own = oracle.group_of(groups, id)
+        let pool: view content.save.air.EquipmentPool = saved.wings[place].equipment
+        let visible = [at for at in own.from..own.to if pool.allow_zero || rows[at].amount_raw != 0]
+        report.equal({ => "wing $id.equipment.count" }, visible.len(), pool.entries.len())
+        for ordinal in 0..std.num.min(visible.len(), pool.entries.len()) {
+            matched += 1
+            let label = "wing $id.equipment[$ordinal]"
+            report.equal({ => "$label.variant" }, rows[visible[ordinal]].variant, pool.entries[ordinal].variant)
+            report.scalar(label, "amount", .Some(rows[visible[ordinal]].amount_raw), .Some(pool.entries[ordinal].amount.raw))
+        }
+    }
+    for group in groups { if !places.contains(group.parent) { report.difference("wing equipment parent ${group.parent}", "present", "absent") } }
+    report.compared("WingEquipment", matched)
+    report.limitation(
+        "equipment serialization preserves the ordered visible sequence, omitting zero entries when allow_zero_entries is false; omitted zero membership and absolute native ordinal are not save-certified",
+        "WingEquipment"
+    )
+}
+
+priv fn compare_aces(captured: oracle.Captured, saved: content.save.air.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirAceRow> = captured.frame.complete()?
+    let places = saved_places(saved.aces.len(), { at => saved.aces[at].id }, "saved ace")?
+    let flying = [at for at in 0..saved.wings.len() if saved.wings[at].ace.is_some()]
+    let assigned = saved_places(flying.len(), { at => saved.wings[flying[at]].ace ?? 0 }, "saved ace assignment")?
+    let matched: u64 = 0
+    places.for_each { id, place =>
+        let label = "air ace $id"
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            matched += 1
+            compare_ace(rows[at], saved.aces[place], countries, label, mut report)?
+            if assigned.get_cloned(id) is .Some(wing) { report.equal({ => "$label.assigned_wing" }, rows[at].assigned_wing, saved.wings[flying[wing]].id) } else {
+                report.limitation("ace writer does not serialize its reverse wing reference; an omitted wing ace field also permits an unresolved reference", "$label.assigned_wing")
+            }
+        } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !places.contains(row.id) { report.difference("air ace ${row.id}", "present", "absent") } }
+    report.compared("AirAces", matched)
+    report.limitation("ace aircraft-type mask is not compared: the saved modifier definition-to-mask mapping is not implemented/proven", "AirAces.aircraft_type_mask")
+    report.limitation(
+        "the raw nonzero gender byte and the game interface's retained portrait pools/culture are not serialized; is_female compares their boolean meaning only, and artwork needs a matched-hour native portrait",
+        "AirAces.presentation.portrait"
+    )
+    report.limitation("saved country tags cannot certify raw country-link alias bits", "extended air country references")
+}
+priv fn compare_ace(row: record.tables.domains.air.AirAceRow, saved: content.save.air.Ace, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.country" }, countries.required_tag(row.country)?, saved.country)
+    report.equal({ => "$label.ordinal" }, row.ordinal, saved.ordinal)
+    report.equal({ => "$label.alive" }, row.alive, byte_of(saved.alive))
+    report.equal({ => "$label.handled" }, row.handled, byte_of(saved.handled))
+    report.equal({ => "$label.kill_type" }, row.kill_type, saved.kill_type)
+    let name = report.saved_text({ => "$label.name" }, row.name).to_vec()
+    report.equal({ => "$label.name" }, name, saved.name)
+    let surname = report.saved_text({ => "$label.surname" }, row.surname).to_vec()
+    report.equal({ => "$label.surname" }, surname, saved.surname)
+    let callsign: Option<Vec<u8>> = .None
+    if !row.callsign.is_empty() { callsign = .Some(report.saved_text({ => "$label.callsign" }, row.callsign).to_vec()) }
+    report.equal({ => "$label.callsign" }, callsign, saved.callsign)
+    if oracle.read_of(row.presentation) is .Some(kept) {
+        if oracle.there(kept) is .Some(fields) {
+            report.equal({ => "$label.modifier" }, fields.definition, saved.modifier)
+            report.equal({ => "$label.is_female" }, fields.gender != 0, saved.female)
+            report.equal({ => "$label.portrait" }, fields.pool_index, saved.portrait)
+        } else { report.difference("$label.presentation", "capture failed", "saved modifier / portrait operands") }
+    } else { report.limitation("ace presentation operands not recorded; the established roster fields still compare", "$label.presentation") }
+    if row.death.is_some() == saved.alive {
+        report.difference("$label.death applicability", row.death.is_some(), !saved.alive)
+        return
+    }
+    let .Some(death) = row.death else { return }
+    report.equal({ => "$label.killer_ace" }, death.killer_ace, saved.killer_ace)
+    if oracle.lent(saved.killer_country) is .Some(country) {
+        let killer = written_tag(death.killer_country, countries)?
+        if killer != country { report.difference("$label.killer_country", killer, country) }
+    } else if death.killer_country.to_i32() > 0 { report.difference("$label.killer_country", death.killer_country, "omitted: native value must be nonpositive") } else {
+        report.limitation("ace writer omits every nonpositive killer-country reference; exact omitted reference bits are not serialized", "$label.killer_country")
+    }
+}
+priv fn byte_of(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }
+
+priv fn compare_statistics(captured: oracle.Captured, saved: content.save.air.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirStatisticsRow> = captured.frame.complete()?
+    let left = recorded_areas(rows.len(), { at => (rows[at].country, rows[at].area) }, countries)?
+    let places = saved_areas(saved.statistics.len(), { at => (saved.statistics[at].country.clone(), saved.statistics[at].r#region) }, "saved air statistics region")?
+    let matched: u64 = 0
+    places.for_each { key, place =>
+        let label = "air statistics ${oracle.text_of(key.0)}:${key.1}"
+        if left.remove(key) is .Some(at) {
+            matched += 1
+            report.equal({ => "$label.year_slot" }, rows[at].year_slot, saved.statistics[place].year_slot)
+            report.equal({ => "$label.year_window_wrapped" }, rows[at].year_window_wrapped, byte_of(saved.statistics[place].year_window_wrapped))
+            let channels = rows[at].channels()
+            for index in 0..24u64 { report.equal({ => "$label.channel[${content.save.air.STATISTIC_CHANNELS[index]}]" }, channels[index], saved.statistics[place].channels[index]) }
+        } else { report.difference(label, "absent", "present") }
+    }
+    left.for_each { key, _ => report.difference("air statistics ${oracle.debugged(key)}", "present", "absent") }
+    report.compared("AirStatistics", matched)
+    report.limitation(
+        "air statistics compare 24 native channels in each allocated country/region's current annual-ring bucket; it advances after twelve 30-day buckets, not calendar years or campaign lifetime; four previous annual buckets, daily/monthly windows and 65 other channels are outside captured scope",
+        "AirStatistics"
+    )
+}
+priv fn note_scores(captured: oracle.Captured, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.RaidAirScoreRow> = captured.frame.complete()?
+    for row in rows { let _ = countries.required_tag(row.country)? }
+    report.limitation("the strategic air save writer omits the entire regional-score array; fresh saves cannot certify the stored superiority and spotting operands", "RaidAirScores.friendly / enemy / impact / air_spotting_scale")
+}
+
+/// What each country remembers of the fights in a region. Once a day the game drops what is too old, but only for countries that still own a
+/// state.
+priv fn compare_combat(captured: oracle.Captured, saved: content.save.air.Pack, given: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let defines = oracle.required("verified air defines", given)?
+    let timeout = oracle.told_by_content(try defines.int32("NGame", "AIR_LOG_TIMEOUT_HOURS"))?
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.air.AirRegionCombatRow> = captured.frame.complete()?
+    let states: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
+    let landed: std.BTreeSet<u32> = std.BTreeSet.new()
+    for state in states { if countries.of_number(state.owner) is .Some(country) { let _ = landed.insert(country.canonical_slot) } }
+    let left = recorded_areas(rows.len(), { at => (rows[at].country, rows[at].area) }, countries)?
+    let places = saved_areas(saved.regions.len(), { at => (saved.regions[at].country.clone(), saved.regions[at].r#region) }, "saved air combat region")?
+    let pass = record.derive.air.last_pass(captured.frame.hour)
+    let matched: u64 = 0
+    places.for_each { key, place =>
+        let label = "air region ${oracle.text_of(key.0)}:${key.1}"
+        if left.remove(key) is .Some(at) {
+            let is_pruned = countries.of_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
+            if !is_pruned { report.limitation(record.derive.air.UNPRUNED_CONTAINER, label.clone()) }
+            let count = compare_area(rows[at], if is_pruned { pass } else { .None }, timeout, saved.regions[place], countries, label, mut report)?
+            matched += count
+        } else if !saved.regions[place].entries.is_empty() { report.difference(label, "absent", "present") }
+    }
+    left.for_each { key, at =>
+        let is_pruned = countries.of_number(rows[at].country) is .Some(country) && landed.contains(country.canonical_slot)
+        let kept = record.derive.air.Retained.through(rows[at], pass, timeout)
+        if !is_pruned || !kept.own.is_empty() || !kept.foreign.is_empty() { report.difference("air region combat ${oracle.debugged(key)}", "present", "absent") }
+    }
+    report.compared("AirRegionCombat", matched)
+    report.limitation("the copied equipment pools of a retained record are serialized but not recorded; their allow-zero byte is the recorded copied flag", "AirRegionCombat.equipment")
+    report.limitation("allocated holders without records have no row; the save's empty holders are not compared", "AirRegionCombat empty holders")
+}
+/// `pass`: when old fights were dropped last, nothing when they are all kept. Answers how many fights stand on both sides.
+priv fn compare_area(row: record.tables.domains.air.AirRegionCombatRow, pass: Option<i32>, timeout: i32, saved: content.save.air.Region, countries: oracle.Countries, label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let kept = record.derive.air.Retained.through(row, pass, timeout)
+    report.equal({ => "$label.owner" }, written_tag(row.owner, countries)?, saved.owner)
+    let total = kept.own.len() + kept.foreign.len()
+    report.equal({ => "$label.records" }, total, saved.entries.len())
+    let count = std.num.min(total, saved.entries.len())
+    for at in 0..count {
+        if at < kept.own.len() { compare_fight(0, kept.own[at], saved.entries[at], countries, "$label[$at]", mut report)? } else { compare_fight(1, kept.foreign[at - kept.own.len()], saved.entries[at], countries, "$label[$at]", mut report)? }
+    }
+    count
+}
+priv fn compare_fight(side: u8, row: record.tables.domains.air.AirCombatRecord, saved: content.save.air.CombatRecord, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.identity" }, (side, row.date, row.wing_id, row.classification), (saved.side, saved.date, saved.wing_id, byte_of(saved.classification)))
+    report.equal({ => "$label.planes" }, row.planes, saved.planes)
+    report.equal({ => "$label.mission_mask" }, row.mission_mask, saved.mission_mask)
+    report.equal({ => "$label.selection" }, row.selection, byte_of(saved.selection))
+    report.equal({ => "$label.copied" }, row.copied, byte_of(saved.equipment.allow_zero))
+    report.equal({ => "$label.attributed_country" }, written_tag(row.attributed_country, countries)?, saved.attributed_country)
+    compare_damage(row.first_damage, saved.damage[0], "$label.damage[0]", mut report)
+    compare_damage(row.second_damage, saved.damage[1], "$label.damage[1]", mut report)
+}
+priv fn compare_damage(rows: [record.tables.domains.air.AirCombatDamage], saved: [content.save.air.Damage], label: str, mut report: oracle.Report) {
+    report.equal({ => "$label.count" }, rows.len(), saved.len())
+    for at in 0..std.num.min(rows.len(), saved.len()) {
+        report.equal({ => "$label[$at].cause" }, rows[at].cause, saved[at].cause)
+        report.scalar("$label[$at]", "amount", .Some(rows[at].amount), .Some(saved[at].amount.raw))
+    }
+}
+
+test "a number that a save has twice is refused" {
+    let ids: [u64; 3] = [7, 5, 7]
+    assert saved_places(2, { at => ids[at] }, "saved wing")?.get_cloned(5) == .Some(1)
+    assert (try saved_places(3, { at => ids[at] }, "saved wing")) is .Err(refused) && refused.why == "ambiguous duplicate saved wing parent identity"
+}
+test "damage is compared as far as both sides have it" {
+    let report = oracle.Report.new(.None)
+    let row = record.tables.domains.air.AirCombatDamage { cause: 3, amount: 5 }
+    compare_damage([row.clone(), row], [content.save.air.Damage { cause: 4, amount: content.save.zero() }], "x", mut report)
+    assert report.differences == ["x.count: replay 2, save 1", "x[0].cause: replay 3, save 4", "x[0].amount: replay 5, save 0"] && report.scalar_checks == 1
+}
