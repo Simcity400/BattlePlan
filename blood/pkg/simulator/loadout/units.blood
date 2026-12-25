@@ -46,7 +46,7 @@ pub struct PartType {
     pub most_instances: i64
 }
 
-/// A type of wing.
+/// A type of wing, or any other unit that needs equipment, ships too: whoever looks for wings asks with a plane (`Content.flyer`).
 @derive(Eq)
 pub struct Flyer {
     /// As the files write it.

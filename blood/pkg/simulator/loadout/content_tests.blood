@@ -30,7 +30,11 @@ test "the files say what sails, what breaks and what helps" {
         assert slab.sprite == "zz_slab" && slab.role == .Capital && slab.kind.role == .Capital && slab.kind.priority == 300_000 && slab.hulls == ["zz_battle_hull"] && slab.parts == ["zz_rudder"]
         assert slab.stats == [(1u64, 50_000i64)] && slab.profile_factor == 120_000 && slab.part_vulnerability == 50_000 && slab.categories.contains("category_zz_line") && slab.categories.contains("capital_ship")
         assert own.type_named("zz_destroyer")?.sprite == "zz_destroyer" && (try own.type_named("zz_flyer")) is .Err(_)
-        assert own.units.flyers.len() == 1 && own.units.flyers[0].key == "zz_flyer" && own.units.flyers[0].names.contains("category_zz_air") && own.units.flyers[0].names.contains("zz_flyer")
+        // Where the battle window lists them: the bits of their types, then their numbers in the files.
+        assert slab.rank == [0x40i32, 1] && own.type_named("zz_carrier")?.rank == [0x40_0040i32, 3]
+        // Everything that needs equipment, ships too. Those have no categories here: a ship's stand in its type.
+        assert [flyer.key.clone() for flyer in own.units.flyers] == ["zz_battleship", "zz_destroyer", "zz_carrier", "zz_tender", "zz_flyer"] && own.units.flyers[0].names == set_of(["zz_battleship"])
+        assert own.units.flyers[4].names == set_of(["category_zz_air", "zz_flyer"]) && own.units.flyers[4].plane == std.bytes.of_str("zz_kite")
         assert own.units.module_types.get_cloned("zz_ram") == .Some("capital_ship") && own.makes_capital("zz_ram") && !own.makes_capital("zz_long_gun") && own.units.module_parts.get_cloned("zz_long_gun") == .Some(["zz_magazine"])
         // A hull that gives nothing itself has what its parent gives.
         for hull in ["zz_tender_hull_1", "zz_tender_hull_2"] { assert own.units.supports.get_cloned(hull) == .Some([("zz_fleet_aid", 3i64)]) }
@@ -38,8 +42,10 @@ test "the files say what sails, what breaks and what helps" {
         assert own.projects.contains("zz_deep_plant") && own.medals.contains("zz_sea_cross") && own.fixed("night").of(.HitChance) == -10_000 && own.fixed("zz_nothing").is_empty()
         if own.aces.get_view("zz_steady_hand") is .Some(ace) { assert ace.planes == 0x8000 && ace.weight == 50_000 && gathered(ace.effect).of(.NavalStrikeTargeting) == 40_000 } else { assert false }
         assert own.aimed_by_variable.keys_cloned() == ["zz_new_fear"] && own.aimed_by_variable.get_cloned("zz_new_fear") == .Some(set_of(["ZZA.ZZ_DREADED_RIVAL"]))
-        if own.flyer("ZZ_KITE_1") is .Some(flyer) { assert flyer.key == "zz_flyer" } else { assert false }
-        assert own.flyer("zz_nothing") is .None && own.flyer("zz_battle_hull_1") is .None
+        for (name, key) in [("ZZ_KITE_1", "zz_flyer"), ("zz_kite", "zz_flyer"), ("zz_battle_hull_1", "zz_battleship")] {
+            if own.flyer(name) is .Some(flyer) { assert flyer.key == key } else { assert false }
+        }
+        assert own.flyer("zz_nothing") is .None && own.flyer("zz_freighter_hull_1") is .None
         assert stats_in(own, content.parser.parse("sprite = x Naval_Speed = 0.1 max_strength = 0.2 max_strength = 0.3 zz_other = 1")?.items)? == [(1u64, 30_000i64), (21, 10_000)]
     }
 }
@@ -63,7 +69,7 @@ test "a design has a type, stats, a crew and parts that break" {
         assert own.stats(raised)? == stats
         raised.upgrades.insert("zz_no_upgrade", 1)
         assert (try own.stats(raised)) is .Err(_) && own.maker_bonuses(anvil())?.is_empty()
-        assert own.crew(anvil()) == 900 && own.crew(drawn_as("x", "zz_ghost", [])) == 0 && own.offensive(anvil()) && !own.offensive(drawn_as("x", "zz_freighter_hull_1", []))
+        assert own.crew(anvil()) == 90_000_000 && own.crew(drawn_as("x", "zz_ghost", [])) == 0 && own.crew(drawn_as("x", "zz_freighter_hull_1", [])) == 0 && own.offensive(anvil()) && !own.offensive(drawn_as("x", "zz_freighter_hull_1", []))
         if own.convoy()? is .Some(hull) { assert own.is_convoy(hull)? && hull.name == std.bytes.of_str("zz_freighter_hull_1") } else { assert false }
         // Her own part, then that of the magazine: two guns bring two of them.
         let twin = drawn_as("Twin", "zz_battle_hull_1", [("zz_main_slot", "zz_long_gun"), ("zz_side_slot", "zz_long_gun"), ("zz_engine_slot", "zz_boilers")])
@@ -82,13 +88,14 @@ test "parts that are lent give the stats of those that are owned" {
         let mount = sample_mount(folder.join("game")?, [])?
         defer close_sample(move mount)
         let own = sample_content(mount)?
-        // Reliability goes over 100% and the top speed below 0; the design team adds to stat 38 and multiplies stat 3.
-        let bonuses: Vec<Vec<(u64, i64)>> = [[(1u64, 50_000i64), (65, 90_000)], [(21, -200_000)]]
+        // Reliability goes over 100% and the top speed, the game's stat 62, below 0; the design team adds to stat 38 and multiplies stat 3.
+        let bonuses: Vec<Vec<(u64, i64)>> = [[(1u64, 50_000i64), (65, 90_000)], [(21, -200_000), (62, -200_000)]]
         let team: Vec<(u64, i64)> = [(38u64, -5_000i64), (3, 10_000)]
         let place = own.placed("zz_battle_hull_1")?
-        let hull: view content.names.equipment.Equipment = own.library.equipment.equipment[place]
+        let hull: content.names.equipment.Equipment = own.library.equipment.equipment[place].clone()
+        hull.stats[62] = 1_000_000
         let lent = content.names.equipment.design.LentParts { equipment: hull, bonuses: bonuses.clone(), organisation: team.clone(), upgrades: [], modules: [] }
-        let owned = content.names.equipment.design.DesignParts { equipment: hull.to_owned(), stat_count: 78, bonuses, organisation: team, upgrades: [], modules: [], plane: false, modular_plane: .None, committed: true }
+        let owned = content.names.equipment.design.DesignParts { equipment: hull.clone(), stat_count: 78, bonuses, organisation: team, upgrades: [], modules: [], plane: false, modular_plane: .None, committed: true }
         for module in ["zz_long_gun", "zz_long_gun", "zz_boilers"] {
             if own.library.equipment.module_stats(module) is .Some(group) {
                 let one: view content.names.equipment.design.StatGroup = group
@@ -97,7 +104,8 @@ test "parts that are lent give the stats of those that are owned" {
             }
         }
         assert lent.compose(own.words)?.to_vec() == content.names.equipment.design.StatComponents.compose(own.words, owned)?.stats && lent.modules.len() == 3
-        assert lent.compose(own.words)?[65] == SCALE && lent.compose(own.words)?[38] == -5_000
+        let stats = lent.compose(own.words)?
+        assert stats[65] == SCALE && stats[62] == 0 && stats[21] == -1_500_000 && stats[38] == -5_000 && stats[3] == 8_800_000
     }
 }
 
@@ -141,6 +149,7 @@ test "technologies, doctrines and spirits add up" {
         assert nation_bonuses(own, nation).unknown.contains("zz_no_school")
         if own.library.dynamics.find("zz_sea_spirit")? is .Some(dynamic) {
             assert is_naval(dynamic) && valued(dynamic, { _, _ => 15_000 }).entries_cloned() == [("naval_defense_factor", 5_000i64), ("naval_hit_chance", 15_000)]
+            if recorded_bonuses(dynamic, [15_000]) is .Some(values) { assert values.entries_cloned() == [("naval_defense_factor", 5_000i64), ("naval_hit_chance", 15_000)] } else { assert false }
             assert recorded_bonuses(dynamic, [1, 2, 3, 4, 5]) is .None
         } else {
             assert false

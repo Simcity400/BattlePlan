@@ -103,7 +103,7 @@ priv fn Content.take_trait(own: Content, held: content.military.mio_traits.Trait
     if !own.library.equipment.limited_to(own.words, own.groups, held.equipment_types, equipment)? { return }
     for bonus in held.bonuses { if content.names.equipment.stat_of(own.words, bonus.name) is .Some(stat) { bonuses.push((stat, bonus.value)) } }
 }
-/// The men aboard, 0 when the files don't say.
+/// The men aboard, 100,000 for each, as the pull request counts them. 0 when the files don't say, and for more than 21,474 men.
 pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 {
     let .Ok(hull) = (try own.hull_of(design)) else { return 0 }
     let amount = hull.manpower.clone()

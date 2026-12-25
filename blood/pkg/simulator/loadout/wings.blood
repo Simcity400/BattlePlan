@@ -70,6 +70,9 @@ priv fn Squadrons.crowding(squadrons: Squadrons, held: i64, most: i64) -> i64 {
 /// `value` with a bonus on it.
 @inline @overflow(wrap)
 priv fn percent(value: i64, bonus: i64) -> i64 { (bonus + SCALE) * value / SCALE }
+/// With what a ship gives to her own planes on top. Others are not multiplied again: with a bonus of 0 a huge value would wrap.
+@inline
+priv fn aboard_percent(value: i64, bonus: Option<i64>) -> i64 { if bonus is .Some(own) { percent(value, own) } else { value } }
 
 /// A wing of so many planes. `at` is the place of the group in its country, `carrier` the ship it flies from, `base` the one it belongs to.
 @overflow(wrap)
@@ -79,8 +82,8 @@ priv fn Squadrons.wing(squadrons: Squadrons, group: naval.setup.AirGroup, stats:
     let (strike_attack, strike_targeting, turning, speed, night_penalty) = (stats[2], stats[3], stats[6], stats[7], stats[8])
     let mission = if carrier.is_some() { 0 } else { country.of(.NavalStrikeEfficiency) }
     // Planes that belong to a ship have two bonuses of their own on top.
-    let targeting_aboard = if base.is_some() { country.of(.CarrierAirTargeting) } else { 0 }
-    let agility_aboard = if base.is_some() { country.of(.CarrierAirAgility) } else { 0 }
+    let targeting_aboard: Option<i64> = if base.is_some() { .Some(country.of(.CarrierAirTargeting)) } else { .None }
+    let agility_aboard: Option<i64> = if base.is_some() { .Some(country.of(.CarrierAirAgility)) } else { .None }
     let agility = turning * scenery.rules.strike_agility / SCALE
     let (kind, category) = scenery.own.kind_of(group, at)
     let gains: [AceGain] = scenery.own.ready.aces
@@ -94,8 +97,8 @@ priv fn Squadrons.wing(squadrons: Squadrons, group: naval.setup.AirGroup, stats:
         let effect = country.of(.AceEffect)
         let given = simulator.battle.Ace {
             attack: percent(strike_attack / 10, percent(gain.attack, effect) - SCALE)
-            targeting: percent(percent(strike_targeting / 10, percent(gain.targeting, effect) - SCALE), targeting_aboard)
-            agility: percent(percent(agility, percent(gain.agility, effect) - SCALE), agility_aboard)
+            targeting: aboard_percent(percent(strike_targeting / 10, percent(gain.targeting, effect) - SCALE), targeting_aboard)
+            agility: aboard_percent(percent(agility, percent(gain.agility, effect) - SCALE), agility_aboard)
             speed: percent(speed, percent(gain.speed, effect) - SCALE)
             wing_speed: if gain.speed == 0 { 0 } else { percent(speed, country.of(.AceBonuses)) - speed }
         }
@@ -106,8 +109,8 @@ priv fn Squadrons.wing(squadrons: Squadrons, group: naval.setup.AirGroup, stats:
         name: group.name.clone(), identity: group.identity, design: at.to_u32(), country: squadrons.nation, kind, flight: group.flight, planes, carrier, fighter: group.fighter, crowding: SCALE
         weather: scenery.weather.of(.CarrierTraffic), night: scenery.night.of(.CarrierTraffic) + country.of(.CarrierNightTraffic), strike_weather: scenery.weather.of(.NavalStrike)
         strike_night: percent(scenery.night.of(.NavalStrike), night_penalty), strike_attack: percent(strike_attack / 10, country.of(.NavalStrikeAttack) + mission)
-        strike_targeting: percent(percent(strike_targeting / 10, country.of(.NavalStrikeTargeting)), targeting_aboard)
-        strike_agility: percent(percent(agility, country.of(.NavalStrikeAgility) + mission), agility_aboard)
+        strike_targeting: aboard_percent(percent(strike_targeting / 10, country.of(.NavalStrikeTargeting)), targeting_aboard)
+        strike_agility: aboard_percent(percent(agility, country.of(.NavalStrikeAgility) + mission), agility_aboard)
         let_in: if carrier.is_some() { SCALE } else { group.let_in ?? group.getting_through }, through: group.getting_through, aboard_attack: if base.is_some() { country.of(.CarrierAirAttack) } else { 0 }
         resilience: squadrons.resilience(group, stats, carrier.is_none()), intercepted: [interception_of(met) for met in group.intercepted], air_attack: stats[4], air_defence: stats[5], agility: turning, speed
         search: [turning, strike_attack, strike_targeting, speed], stance, night_flying: percent(scenery.night.of(.BombingTargeting), night_penalty), joins: group.joins, leaves: group.leaves

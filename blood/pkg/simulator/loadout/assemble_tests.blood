@@ -31,7 +31,7 @@ test "a setup becomes ships, bonuses, berths and convoys" {
         assert battle.berths[0][4] == .Some(Berth { nation: 0, force: 0, group: 1, design: 1, class: 1 }) && [class.unit.clone() for class in battle.classes[0]] == ["zz_battleship", "zz_destroyer"]
         let ship: view simulator.battle.Ship = force.ships[1]
         // 200 strength with a half from her type and a tenth from research; 40 of heavy attack with a half from a spirit.
-        assert ship.stats.strength == 32_000_000 && ship.stats.heavy_attack == 6_000_000 && ship.stats.speed == 1_800_000 && ship.stats.cost == 370_000_000 && ship.stats.crew == 900 && ship.stats.profile_factor == 120_000
+        assert ship.stats.strength == 32_000_000 && ship.stats.heavy_attack == 6_000_000 && ship.stats.speed == 1_800_000 && ship.stats.cost == 370_000_000 && ship.stats.crew == 90_000_000 && ship.stats.profile_factor == 120_000
         assert ship.role == .Capital && ship.admiral == .Some(0) && ship.squad == 0 && ship.part_vulnerability == 50_000 && ship.attack_bonus == 10_000 && ship.speed_bonus == -20_000 && ship.exposure == 100_000
         // 7,000 from a spirit, 3,000 from a trait and 2,000 from a skill; research; the sea.
         assert ship.factors.of(.Damage) == 12_000 && ship.factors.of(.HitChance) == 13_000 && ship.factors.of(.Detection) == -3_000
@@ -106,7 +106,8 @@ test "what was worked out before changes nothing" {
         let stats = used.stats(own, setups[0].sides[0].nations[0], 0)?.to_vec()
         assert stats[3] == 6_000_000 && stats[1] == 20_000_000 && (try used.stats(own, setups[0].sides[0].nations[0], 9)) is .Err(_)
         let country = used.nation(own, setups[0].sides[0].nations[0])
-        assert used.stats_of(own, country, anvil())?.to_vec() == stats && used.countries.len() == 1
+        // Both countries of the battle, and asking for a design makes no third.
+        assert used.stats_of(own, country, anvil())?.to_vec() == stats && used.countries.len() == 2
         // Drafts of other files are of no use: here a gun is worth more.
         let other = sample_mount(folder.join("other")?, [("common/units/equipment/modules/zz_later.txt", "equipment_modules = { zz_long_gun = { category = zz_heavy_guns add_stats = { hg_attack = 80 } } }")])?
         defer close_sample(move other)

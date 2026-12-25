@@ -230,8 +230,9 @@ priv const PLACED: [(u64, str); 40] = [
 fn sample_words() -> content.script.Vocabulary {
     let stats: Vec<(str, str, bool)> = [("zz_spare_$at", "", false) for at in 0u64..79]
     for (at, name) in PLACED { stats[at] = (name.clone(), "", true) }
-    let kinds: [(str, u64); 9] = [
-        ("convoy", 1), ("capital_ship", 0x40), ("submarine", 0x80), ("screen_ship", 0x100), ("fighter", 0x400), ("cas", 0x4000), ("naval_bomber", 0x8000), ("carrier", 0x40_0000), ("support_ship", 0x80_0000)
+    // Without `support` no unit has categories.
+    let kinds: [(str, u64); 10] = [
+        ("convoy", 1), ("support", 2), ("capital_ship", 0x40), ("submarine", 0x80), ("screen_ship", 0x100), ("fighter", 0x400), ("cas", 0x4000), ("naval_bomber", 0x8000), ("carrier", 0x40_0000), ("support_ship", 0x80_0000)
     ]
     let categories: Vec<(str, u64)> = [(kind.0.clone(), kind.1) for kind in kinds]
     categories.push(("maritime_patrol_plane", 0x2_0000_0000))
