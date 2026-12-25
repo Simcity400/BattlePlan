@@ -1,0 +1,483 @@
+/// Pieces 1 (shaping & measuring a line), 2 (table of 40 rows + form of 40 rows), 3 (router walk over 2,000 places),
+/// 5 (a hover), 6 (a scroll step), and G1 settings (point 241).
+namespace parity.cost_audit
+
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+priv const BEGIN: i32 = 60759371
+
+/// Deterministic letter width measure (matches W2-W5 parity comparisons for apples-to-apples Rust comparison).
+priv fn ruled_letter_width(c: std.text.Char, style: glyph.TypeStyle) -> f32 {
+    let share: f32 = if c >= '0' && c <= '9' { 0.55f32 } else if c == 'i' || c == 'l' || c == '.' || c == ' ' || c == ',' { 0.25f32 } else { 0.6f32 }
+    let family: f32 = if style.family is .Tables { 1.125f32 } else { 1.0f32 }
+    share * style.size * family
+}
+priv fn ruled_width(words: str, style: glyph.TypeStyle) -> f32 {
+    let sum: f32 = 0.0
+    for c in words.chars() { sum += ruled_letter_width(c, style) }
+    sum
+}
+pub layer Ruled: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += ruled_letter_width(c, style)
+        }
+        let .Some(most) = max_width else { return out }
+        if !(out.width > most) { return out }
+        let end = words.len()
+        while end > 0 {
+            end = std.text.char_start_before(words, end)
+            let short = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: true }
+            let cut: str = "${words[..end]}…"
+            for c in cut.chars() {
+                short.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: short.width.round().to_i32(), y: 0 })
+                short.width += ruled_letter_width(c, style)
+            }
+            if short.width <= most { return short }
+        }
+        glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: true }
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { ruled_width(words, style) }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for one in words { most = most.max(ruled_width(one, style)) }
+        most
+    }
+}
+
+/// Stand-in picture atlas: every flag/icon is ready with fixed size.
+pub layer ReadyAtlas: draw.icons.Atlas {
+    fn sprite(_handle: str, _size: [u32; 2]) -> Option<draw.marks.ArtId> { .Some(draw.marks.ArtId { number: 1 }) }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { let _ = sprite; false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> {
+        let _ = sprite
+        .Some(draw.icons.ArtLook { size: [24, 16], luminance: 0.3, opaque: true, content: [0, 0, 24, 16] })
+    }
+    fn revision() -> u64 { 1 }
+    fn invalidation_revision() -> u64 { 1 }
+}
+
+pub fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+pub fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
+
+/// Builds a 40-row ranking table with 8 columns (country name, ideology text, 6 numeric columns with bars).
+/// `variant`: 0 = base, 1 = 1 of 20 figures changed, 2 = all figures changed.
+pub fn make_table_40(hour: i32, step: u64, mode: u64) -> widget.table.Model {
+    let b = widget.table.Builder.new(hour)
+    let c_name = b.names("name", "Country")
+    b.pin(c_name)
+    let c_note = b.words("ideology", "Ideology")
+    let c_f0 = b.figures("divs", "Divisions", .Integer)
+    let c_f1 = b.figures("manpower", "Manpower", .Integer)
+    let c_f2 = b.figures("factories", "Factories", .Integer)
+    let c_f3 = b.figures("losses", "Losses", .Integer)
+    let c_f4 = b.figures("planes", "Aircraft", .Integer)
+    let c_f5 = b.figures("ships", "Ships", .Integer)
+    b.columns[c_f0.at].has_bars = true
+    b.columns[c_f1.at].has_bars = true
+    b.columns[c_f2.at].has_bars = true
+    b.columns[c_f3.at].has_bars = true
+    b.sort(c_f0, .Descending)
+    let ideologies = ["Democratic", "Fascist", "Communist", "Non-Aligned"]
+    for i in 0u64..40 {
+        let line = widget.table.Line.new("C$i")
+        let who = widget.table.Who.named("Country $i Republic")
+        who.art = .Some(value.Art.of("flag:C$i", "C$i"))
+        line.put(c_name, move who)
+        line.put(c_note, widget.table.Words { text: plain_words(ideologies[i % 4]) })
+        let base = (40 - i).to_i64() * 100
+        let change_all = mode == 2
+        let d0: i64 = if change_all || (mode == 1 && (i * 6 + 0 + step) % 20 == 0) { (step % 17 + 1).to_i64() } else { 0 }
+        let d1: i64 = if change_all || (mode == 1 && (i * 6 + 1 + step) % 20 == 0) { (step % 37 + 1).to_i64() * 100 } else { 0 }
+        let d2: i64 = if change_all || (mode == 1 && (i * 6 + 2 + step) % 20 == 0) { (step % 9 + 1).to_i64() } else { 0 }
+        let d3: i64 = if change_all || (mode == 1 && (i * 6 + 3 + step) % 20 == 0) { (step % 53 + 1).to_i64() * 10 } else { 0 }
+        let d4: i64 = if change_all || (mode == 1 && (i * 6 + 4 + step) % 20 == 0) { (step % 23 + 1).to_i64() } else { 0 }
+        let d5: i64 = if change_all || (mode == 1 && (i * 6 + 5 + step) % 20 == 0) { (step % 7 + 1).to_i64() } else { 0 }
+        line.amount(c_f0, whole_figure(base + d0))
+        line.amount(c_f1, whole_figure(base * 500 + d1))
+        line.amount(c_f2, whole_figure(base / 2 + d2))
+        line.amount(c_f3, whole_figure(base * 120 + d3))
+        line.amount(c_f4, whole_figure(base * 3 + d4))
+        line.amount(c_f5, whole_figure(base / 4 + d5))
+        b.push(move line)
+    }
+    b.build() catch { _ => widget.table.Model.empty() }
+}
+
+pub fn make_table_given(width: f32, height: f32) -> widget.core.WidgetGiven {
+    widget.core.WidgetGiven {
+        frame: widget.core.Frame { title: "Countries", measure: .Some("Forces"), time: .Some(widget.core.TimeChip { time: .Campaign, is_static: false }) }
+        body: .Picture
+        subject: value.body.Subject { subject: "Countries", things: "countries", loading_label: .None, pinned: false }
+        width
+        height
+    }
+}
+
+/// Piece 1: shaping and measuring a line (real glyph.Text + HarfBuzz, Measure.Pilled, and draw.shapes.Letters).
+pub fn bench_text(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let body = tokens.type_scale.get(.Body)
+    let num_style = glyph.TypeStyle { tabular: true, ..body }
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+    let pill = draw.text.PillLook.of(tokens)
+
+    // Warm up cache for warm tests
+    let warm_line = "German Reich — 1941.06.22 (Operation Barbarossa)"
+    let _ = text.shape(glyph.INTER, warm_line, body, .None)
+    let _ = text.shape(glyph.INTER, warm_line, body, .Some(140.0))
+
+    measure(clock, "1a text.shape (warm, cached)", 64) { _ =>
+        let s = text.shape(glyph.INTER, warm_line, body, .None)
+        s.glyphs.len()
+    }
+    measure(clock, "1b text.width (warm, cached)", 64) { _ =>
+        let w = text.width(glyph.INTER, warm_line, body)
+        w.to_bits().to_u64()
+    }
+    measure(clock, "1c text.shape (tabular numeral)", 64) { turn =>
+        let s = text.shape(glyph.INTER, "12,345,678", num_style, .None)
+        let _ = turn
+        s.glyphs.len()
+    }
+    measure(clock, "1d text.width (tabular numeral)", 64) { _ =>
+        let w = text.width(glyph.INTER, "12,345,678", num_style)
+        w.to_bits().to_u64()
+    }
+    let cold_lines: Vec<str> = ["Division $i - 14,520 manpower (87.4%)" for i in 0u64..2048]
+    measure(clock, "1e text.shape (cold, HarfBuzz)", 4) { turn =>
+        let line = cold_lines[turn % cold_lines.len()]
+        let s = text.shape(glyph.INTER, line, body, .None)
+        s.glyphs.len()
+    }
+    let cold_widths: Vec<str> = ["Army Group $i - 284,190 men" for i in 0u64..2048]
+    measure(clock, "1f text.width (cold, HarfBuzz)", 4) { turn =>
+        let line = cold_widths[turn % cold_widths.len()]
+        text.width(glyph.INTER, line, body).to_bits().to_u64()
+    }
+    measure(clock, "1g text.shape (warm, ellipsized)", 64) { _ =>
+        let s = text.shape(glyph.INTER, warm_line, body, .Some(140.0))
+        s.glyphs.len()
+    }
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.text.Measure.Pilled(pill) } {
+        measure(clock, "1h Measure.Pilled.shape (numeral)", 64) { _ =>
+            draw.text.Measure.shape("12,345,678", num_style, .None).glyphs.len()
+        }
+    }
+    let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
+    defer draw.shapes.Letters.close(move letters)
+    let words = draw.shapes.Text.plain(warm_line, draw.shapes.Style { size: 13.0, ink: draw.shapes.Ink.from_rgba(draw.marks.Rgba.from_hex(0xffffff)) }, draw.shapes.INFINITE)
+    let _ = letters.lay(words, 1.0)
+    measure(clock, "1i draw.shapes.Letters.lay (warm)", 64) { _ =>
+        let id = letters.lay(words, 1.0)
+        if (try letters.laid(id)).ok() is .Some(laid) { laid.rows.len() } else { 0 }
+    }
+}
+
+/// Piece 2: laying out a table of 40 rows (both real fonts and Ruled), plus ui.form 40 rows.
+pub fn bench_table_40(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+    let pill = draw.text.PillLook.of(tokens)
+
+    // Pre-build models outside timed loops so we measure widget layout+draw, matching W2.toml!
+    let models_few: Vec<widget.table.Model> = [make_table_40(BEGIN + i.to_i32(), i, 1) for i in 0u64..16]
+    let models_all: Vec<widget.table.Model> = [make_table_40(BEGIN + i.to_i32(), i, 2) for i in 0u64..16]
+    let model_base = make_table_40(BEGIN, 0, 0)
+
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), ReadyAtlas, value.missing.Met.Nowhere } {
+        measure(clock, "2a table-40 first build (real fonts)", 2) { _ =>
+            let t = widget.table.Table.new()
+            let g = make_table_given(900.0, 500.0)
+            t.show(widget.table.Source { model: model_base.clone() })
+            t.tell(mut g)
+            let _ = t.build(g, SOFT, cx, design)
+            t.widget.kept.sheet.mark_count()
+        }
+        let t_few = widget.table.Table.new()
+        let g_few = make_table_given(900.0, 500.0)
+        t_few.show(widget.table.Source { model: model_base.clone() })
+        t_few.tell(mut g_few)
+        let _ = t_few.build(g_few, SOFT, cx, design)
+        measure(clock, "2b table-40 hour 1/20 changed (real fonts)", 4) { turn =>
+            let m = models_few[turn % models_few.len()].clone()
+            let hour = BEGIN + turn.to_i32() + 1
+            m.hour = hour
+            t_few.show(widget.table.Source { model: move m })
+            t_few.tell(mut g_few)
+            let gone = t_few.build(g_few, SOFT, cx, design)
+            let n = t_few.widget.kept.sheet.mark_count()
+            let _ = move gone
+            n
+        }
+        let t_same = widget.table.Table.new()
+        let g_same = make_table_given(900.0, 500.0)
+        t_same.show(widget.table.Source { model: model_base.clone() })
+        t_same.tell(mut g_same)
+        let _ = t_same.build(g_same, SOFT, cx, design)
+        measure(clock, "2c table-40 hour unchanged (real fonts)", 8) { turn =>
+            let m = model_base.clone()
+            let hour = BEGIN + turn.to_i32() + 1
+            m.hour = hour
+            t_same.show(widget.table.Source { model: move m })
+            t_same.tell(mut g_same)
+            let gone = t_same.build(g_same, SOFT, cx, design)
+            let n = t_same.widget.kept.sheet.mark_count()
+            let _ = move gone
+            n
+        }
+        let t_far = widget.table.Table.new()
+        let g_far = make_table_given(900.0, 500.0)
+        t_far.show(widget.table.Source { model: model_base.clone() })
+        t_far.tell(mut g_far)
+        let _ = t_far.build(g_far, SOFT, cx, design)
+        measure(clock, "2d table-40 far jump all changed (real fonts)", 2) { turn =>
+            let m = models_all[turn % models_all.len()].clone()
+            let hour = BEGIN + turn.to_i32() * 100 + 1
+            m.hour = hour
+            t_far.show(widget.table.Source { model: move m })
+            t_far.tell(mut g_far)
+            let gone = t_far.build(g_far, SOFT, cx, design)
+            let n = t_far.widget.kept.sheet.mark_count()
+            let _ = move gone
+            n
+        }
+    }
+    // Same table with Ruled measure for direct comparison against W2.toml / frame.toml!
+    provide { Ruled, ReadyAtlas, value.missing.Met.Nowhere } {
+        let t_few_r = widget.table.Table.new()
+        let g_few_r = make_table_given(900.0, 500.0)
+        t_few_r.show(widget.table.Source { model: model_base.clone() })
+        t_few_r.tell(mut g_few_r)
+        let _ = t_few_r.build(g_few_r, SOFT, cx, design)
+        measure(clock, "2e table-40 hour 1/20 changed (Ruled)", 4) { turn =>
+            let m = models_few[turn % models_few.len()].clone()
+            m.hour = BEGIN + turn.to_i32() + 1
+            t_few_r.show(widget.table.Source { model: move m })
+            t_few_r.tell(mut g_few_r)
+            let gone = t_few_r.build(g_few_r, SOFT, cx, design)
+            let n = t_few_r.widget.kept.sheet.mark_count()
+            let _ = move gone
+            n
+        }
+    }
+    // ui.form 40 rows (matching X2 cost layout-40)
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.text.Measure.Pilled(pill) } {
+        let form = ui.form.Form.new<()>()
+        let names: Vec<str> = ["Setting $i" for i in 0u64..40]
+        let notes: Vec<str> = ["A longer explanation that runs over more than one line, and has the number $i." for i in 0u64..40]
+        let bounds = ui.form.Bounds { min_width: 200.0, most_width: 600.0, most_height: 40000.0 }
+        let (body_t, label_t, strong_t) = (tokens.type_scale.get(.Body), tokens.type_scale.get(.Label), tokens.type_scale.get(.BodyStrong))
+        measure(clock, "2f ui.form layout-40 (real fonts)", 4) { turn =>
+            form.begin(draw.marks.Key { bits: 1 }, ui.flex.Style { padding: ui.flex.sides(8.0, 8.0), ..ui.flex.column(4.0) }, ())
+            for i in 0..names.len() {
+                let row = form.add(ui.flex.Style { align: .Middle, gap_x: 8.0, gap_y: 8.0, padding: ui.flex.sides(4.0, 2.0) }, ())
+                form.enter(row)
+                let _ = form.words(ui.flex.Style { shrink: 0.0 }, names[i], body_t, .One, ())
+                let _ = form.words(ui.flex.Style { grow: 1.0, basis: .Px(0.0) }, notes[i], label_t, .Wrapped(3), ())
+                let btn = form.place(draw.marks.Key.of("change").child(i), ui.route.Sense.CLICK, ui.flex.Style { align: .Middle, justify: .Middle, ..ui.flex.fixed(60.0, 20.0) }, ())
+                form.enter(btn)
+                let _ = form.words(ui.flex.Style {}, "Change", strong_t, .One, ())
+                form.leave()
+                form.leave()
+            }
+            form.lay_out(draw.marks.Stamp { bits: turn + 1 }, bounds)
+            form.len()
+        }
+    }
+}
+
+/// Piece 3: the router's walk over 2,000 places (flat grid and 3-layer realistic page).
+pub fn bench_router_2000(clock: Clock) needs { sys.process.Native, std.sys.Stdio } {
+    // 1,000 places (matches x2-reference pointer-1000)
+    let r1 = ui.route.Router.new()
+    let l1 = [ui.route.Layer.new(draw.marks.Key.of("page"))]
+    for i in 0u64..1000 {
+        l1[0].places.push(ui.route.Place { key: draw.marks.Key { bits: i + 1 }, rect: draw.marks.Rect.from_size((i % 25).to_f32() * 36.0, (i / 25).to_f32() * 18.0, 30.0, 14.0), sense: ui.route.Sense.CLICK })
+    }
+    let told: Vec<ui.route.Told> = []
+    measure(clock, "3a router.turn 1,000 places (flat)", 32) { turn =>
+        told.clear()
+        let ev: window.input.Event = .Moved(window.input.Point { x: (turn * 37 % 900).to_f32(), y: (turn * 53 % 720).to_f32() })
+        r1.turn(l1, [ev], turn.to_f64() * 0.016, mut told)
+        r1.hovered.len() + told.len()
+    }
+
+    // 2,000 places flat
+    let r2 = ui.route.Router.new()
+    let l2 = [ui.route.Layer.new(draw.marks.Key.of("page"))]
+    for i in 0u64..2000 {
+        l2[0].places.push(ui.route.Place { key: draw.marks.Key { bits: i + 1 }, rect: draw.marks.Rect.from_size((i % 40).to_f32() * 32.0, (i / 40).to_f32() * 18.0, 28.0, 14.0), sense: ui.route.Sense.CLICK })
+    }
+    measure(clock, "3b router.turn 2,000 places (flat)", 16) { turn =>
+        told.clear()
+        let ev: window.input.Event = .Moved(window.input.Point { x: (turn * 37 % 1280).to_f32(), y: (turn * 53 % 900).to_f32() })
+        r2.turn(l2, [ev], turn.to_f64() * 0.016, mut told)
+        r2.hovered.len() + told.len()
+    }
+
+    // 2,000 places across 3 layers (page 1900, bars 80, menu 20 with cover)
+    let r3 = ui.route.Router.new()
+    let l3 = [
+        ui.route.Layer.new(draw.marks.Key.of("page"))
+        ui.route.Layer.new(draw.marks.Key.of("bars"))
+        ui.route.Layer { cover: .Some(draw.marks.Rect.from_size(1000.0, 60.0, 240.0, 320.0)), is_popup: false, ..ui.route.Layer.new(draw.marks.Key.of("panel")) }
+    ]
+    for i in 0u64..1900 {
+        l3[0].places.push(ui.route.Place { key: draw.marks.Key { bits: i + 1 }, rect: draw.marks.Rect.from_size((i % 40).to_f32() * 32.0, (i / 40).to_f32() * 18.0, 28.0, 14.0), clip: .Some(draw.marks.Rect.from_size(0.0, 48.0, 1280.0, 850.0)), sense: ui.route.Sense.CLICK })
+    }
+    for i in 0u64..80 {
+        l3[1].places.push(ui.route.Place { key: draw.marks.Key { bits: 3000 + i }, rect: draw.marks.Rect.from_size((i % 20).to_f32() * 64.0, (i / 20).to_f32() * 12.0, 56.0, 10.0), sense: ui.route.Sense.CLICK })
+    }
+    for i in 0u64..20 {
+        l3[2].places.push(ui.route.Place { key: draw.marks.Key { bits: 4000 + i }, rect: draw.marks.Rect.from_size(1010.0, 70.0 + i.to_f32() * 15.0, 220.0, 14.0), sense: ui.route.Sense.CLICK })
+    }
+    measure(clock, "3c router.turn 2,000 places (3 layers+clip)", 16) { turn =>
+        told.clear()
+        let ev: window.input.Event = .Moved(window.input.Point { x: (turn * 37 % 1280).to_f32(), y: (turn * 53 % 900).to_f32() })
+        r3.turn(l3, [ev], turn.to_f64() * 0.016, mut told)
+        r3.hovered.len() + told.len()
+    }
+}
+
+/// Piece 5 (a hover) and Piece 6 (a scroll step) on a 40-row table and 30-row bars.
+pub fn bench_hover_and_scroll(clock: Clock) needs { sys.process.Native, std.sys.Stdio, glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    let drawings = draw.icons.Drawings.new()
+    let f = styles.frame
+    let cx = widget.core.Cx { tokens, styles, drawings }
+    let text = glyph.Text.open(.BuiltIn)
+    defer glyph.Text.close(move text)
+    let model = make_table_40(BEGIN, 0, 0)
+
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), ReadyAtlas, value.missing.Met.Nowhere } {
+        let t = widget.table.Table.new()
+        let g = make_table_given(900.0, 500.0)
+        t.show(widget.table.Source { model: model.clone() })
+        t.tell(mut g)
+        let _ = t.build(g, SOFT, cx, design)
+        let time = widget.core.FrameTime { dt: 0.016, fraction: 0.0, interval: 0.5, playing: false, reduced: false, reset: false }
+
+        // Piece 5: Hover (pointer moves from row to row + rebuild + step + hover card)
+        measure(clock, "5a hover table-40 row->row (real fonts)", 8) { turn =>
+            let y = 90.0 + (turn % 10).to_f32() * 28.0
+            let at = draw.marks.Point { x: 180.0, y }
+            let meant = t.widget.move_to(g, at)
+            if meant is .Body { input, then } {
+                let _ = t.obey(input)
+                if then is .Some(more) { let _ = t.obey(more) }
+            }
+            t.tell(mut g)
+            if !t.keep(g, BEGIN, cx) { let _ = t.build(g, SOFT, cx, design) }
+            let (_, step_meant) = t.widget.step(g, time, cx)
+            if step_meant is .Body { input, .. } { let _ = t.obey(input) }
+            let card = t.card(g, .None)
+            if card is .Some(tip) { tip.rows.len() } else { 0 }
+        }
+
+        // Piece 6: Scroll step (wheel + obey + rebuild + step)
+        measure(clock, "6a scroll step table-40 (real fonts)", 8) { turn =>
+            let dy: f32 = if (turn / 5) % 2 == 0 { -60.0 } else { 60.0 }
+            let at = draw.marks.Point { x: 240.0, y: 240.0 }
+            let meant = t.widget.wheel(g, at, draw.marks.Point { x: 0.0, y: dy }, .Free, f)
+            if meant is .Body { input, then } {
+                let _ = t.obey(input)
+                if then is .Some(more) { let _ = t.obey(more) }
+            }
+            t.tell(mut g)
+            if !t.keep(g, BEGIN, cx) { let _ = t.build(g, SOFT, cx, design) }
+            let (_, step_meant) = t.widget.step(g, time, cx)
+            if step_meant is .Body { input, .. } { let _ = t.obey(input) }
+            t.widget.kept.sheet.mark_count()
+        }
+    }
+    // Same with Ruled for direct comparison against W2.toml / frame.toml!
+    provide { Ruled, ReadyAtlas, value.missing.Met.Nowhere } {
+        let t = widget.table.Table.new()
+        let g = make_table_given(900.0, 500.0)
+        t.show(widget.table.Source { model: model.clone() })
+        t.tell(mut g)
+        let _ = t.build(g, SOFT, cx, design)
+        let time = widget.core.FrameTime { dt: 0.016, fraction: 0.0, interval: 0.5, playing: false, reduced: false, reset: false }
+        measure(clock, "5b hover table-40 row->row (Ruled)", 8) { turn =>
+            let y = 90.0 + (turn % 10).to_f32() * 28.0
+            let meant = t.widget.move_to(g, draw.marks.Point { x: 180.0, y })
+            if meant is .Body { input, then } {
+                let _ = t.obey(input)
+                if then is .Some(more) { let _ = t.obey(more) }
+            }
+            t.tell(mut g)
+            if !t.keep(g, BEGIN, cx) { let _ = t.build(g, SOFT, cx, design) }
+            let (_, step_meant) = t.widget.step(g, time, cx)
+            if step_meant is .Body { input, .. } { let _ = t.obey(input) }
+            let card = t.card(g, .None)
+            if card is .Some(tip) { tip.rows.len() } else { 0 }
+        }
+        measure(clock, "6b scroll step table-40 (Ruled)", 8) { turn =>
+            let dy: f32 = if (turn / 5) % 2 == 0 { -60.0 } else { 60.0 }
+            let meant = t.widget.wheel(g, draw.marks.Point { x: 240.0, y: 240.0 }, draw.marks.Point { x: 0.0, y: dy }, .Free, f)
+            if meant is .Body { input, then } {
+                let _ = t.obey(input)
+                if then is .Some(more) { let _ = t.obey(more) }
+            }
+            t.tell(mut g)
+            if !t.keep(g, BEGIN, cx) { let _ = t.build(g, SOFT, cx, design) }
+            let (_, step_meant) = t.widget.step(g, time, cx)
+            if step_meant is .Body { input, .. } { let _ = t.obey(input) }
+            t.widget.kept.sheet.mark_count()
+        }
+    }
+}
+
+/// Open point 241: G1 settings list-100, list-100 twins, and Persisted.change_with notes double copy.
+pub fn bench_settings(clock: Clock) needs { sys.process.Native, std.sys.Stdio } {
+    let rec_dir = "C:/Users/x/Documents/BattlePlan/Recordings"
+    let folder = settings.paths.Path.of(rec_dir)
+    let paths: Vec<settings.paths.Path> = [settings.paths.Path.of("$rec_dir/Folder ${at % 9}/Campaign $at.battleplan") for at in 0u64..100]
+    let ids: Vec<settings.campaigns.RecordingId> = [settings.campaigns.RecordingId { text: "${std.text.fmt_hex_u64((at * 2654435761) & 0xffffffff, 8)}-a1de-4239-976c-b1ea62fd4460" } for at in 0u64..100]
+    let entries: Vec<settings.library.Entry> = [settings.library.Entry { id: ids[at].clone(), path: paths[at].clone(), name: "Campaign Of The Year $at", unread: .None } for at in 0u64..100]
+    let shelf = settings.library.Shelf.of(entries.clone(), folder)
+    let open: Vec<settings.library.OpenEntry> = [
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 0 }, "Campaign Of The Year 0", .Some(paths[0]))
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 1 }, "Campaign Of The Year 20", .Some(paths[20]))
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 2 }, "Campaign Of The Year 40", .Some(paths[40]))
+    ]
+    measure(clock, "g1 list-100 nothing typed", 64) { _ =>
+        settings.library.find("", open, shelf, .None, true).library.len()
+    }
+    let alike: Vec<settings.library.Entry> = [settings.library.Entry { id: ids[at].clone(), path: settings.paths.Path.of("$rec_dir/Folder $at/Campaign.battleplan"), name: "Campaign", unread: .None } for at in 0u64..100]
+    let twins = settings.library.Shelf.of(alike.clone(), folder)
+    let held: Vec<settings.library.OpenEntry> = [
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 0 }, "Campaign", .Some(alike[0].path))
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 1 }, "Campaign", .Some(alike[20].path))
+        settings.library.OpenEntry.of(settings.campaigns.Role { number: 2 }, "Campaign", .Some(alike[40].path))
+    ]
+    measure(clock, "g1 list-100 files of one name", 64) { _ =>
+        settings.library.find("", held, twins, .None, true).library.len()
+    }
+    let notes = settings.campaigns.CampaignNotes.new()
+    for at in 0u64..100 {
+        if at % 3 != 0 { continue }
+        let _ = notes.edit(.Pin(ids[at].clone(), paths[at].clone(), true))
+        let _ = notes.edit(.Pin(ids[at].clone(), paths[(at + 1) % 100].clone(), true))
+    }
+    let persisted = settings.machine.Persisted.loaded(move notes)
+    measure(clock, "g1 pin-100 and written (Persisted)", 16) { turn =>
+        let writes = persisted.change_with { mut own => own.edit(.Pin(ids[7].clone(), paths[7].clone(), turn % 2 == 0)) } catch { _ => [] }
+        let n = writes.len()
+        if persisted.awaited() is .Some(token) {
+            let _ = try persisted.step(.Written(token))
+        }
+        n
+    }
+}

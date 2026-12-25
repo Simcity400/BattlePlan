@@ -1,0 +1,19 @@
+/// Frame cost audit: counts thread processor cycles, calibrated time, and heap allocations for each piece of a frame's work.
+Package {
+    name: "parity_cost_audit"
+    entry: "parity.cost_audit.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "ui", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "widget", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "value" }
+        Dep { name: "settings", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "window", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}
