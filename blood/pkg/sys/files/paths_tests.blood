@@ -54,6 +54,20 @@ test "join_in resolves dot and parent segments lexically inside Windows long for
     assert join_in(.Windows, "\\\\.\\C:\\work\\sub", "../a.txt") == "\\\\.\\C:\\work\\a.txt"
 }
 
+test "join_inside_in refuses traversal, drive, UNC, NUL and trailing-dot names on both OSes" {
+    for bad in ["", "../x", "C:x", "\\\\server\\x", "a/../../b", "a\0b", "foo.", "a./b", ".", "..", "/etc", "a//b", "a/"] {
+        assert join_inside_in(.Windows, "C:\\work", bad) is .None
+        assert join_inside_in(.Windows, "\\\\?\\C:\\work", bad) is .None
+        assert join_inside_in(.Posix, "/work", bad) is .None
+    }
+    assert join_inside_in(.Windows, "C:\\work", "sub/a.txt") == .Some("C:\\work\\sub\\a.txt")
+    assert join_inside_in(.Windows, "\\\\?\\C:\\work", "sub/a.txt") == .Some("\\\\?\\C:\\work\\sub\\a.txt")
+    assert join_inside_in(.Windows, "C:\\work", ".hidden") == .Some("C:\\work\\.hidden")
+    assert join_inside_in(.Windows, "C:\\work", "Été/file.txt") == .Some("C:\\work\\Été\\file.txt")
+    assert join_inside_in(.Posix, "/work", "sub/a.txt") == .Some("/work/sub/a.txt")
+    assert join_inside_in(.Posix, "/work", ".hidden") == .Some("/work/.hidden")
+}
+
 test "join opens files in plain, trailing-separator, long-form and over-260 folders on the host OS" {
     provide { std.sys.Host, Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-join")?

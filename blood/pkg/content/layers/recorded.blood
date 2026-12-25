@@ -106,7 +106,7 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
     match wanted.role {
         .Vanilla => (LayerSource.Folder(game_dir.clone()), Option<str>.None)
         .Builtin | .AboveMods => {
-            let path = joined(game_dir, wanted.id)
+            let .Some(path) = sys.files.join_inside(game_dir, wanted.id) else { fail content.Refused { why: "unsafe layer id" } }
             // One that isn't there may come back.
             let _ = try seen.root(path)
             if is_folder(path) {

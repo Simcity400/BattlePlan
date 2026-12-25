@@ -21,7 +21,7 @@ priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= '
 fn is_separator(byte: u8) -> bool { byte == '/' || (byte == '\\' && std.os.target() is .Windows) }
 /// Whether the text names one thing inside a folder and nothing else.
 fn is_plain_name(name: str) -> bool {
-    if name.is_empty() || is_separator(name.byte(0)) { return false }
+    if name.is_empty() || name.contains("\0") || is_separator(name.byte(0)) { return false }
     if std.os.target() is .Windows && name.len() >= 2 && name.byte(1) == ':' && is_letter(name.byte(0)) { return false }
     let end: u64 = 0
     while end < name.len() && !is_separator(name.byte(end)) { end += 1 }
