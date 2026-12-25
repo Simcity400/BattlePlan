@@ -102,7 +102,7 @@ priv fn write_hour(mut journal: record.journal.JournalWriter, decoder: record.fr
     let given = given_of(decoder, head)
     let not_taken = own.run.admit(mut given)?
     if !not_taken.is_empty() { fail failed("${not_taken[0].0.name()}: ${not_taken[0].1}") }
-    let made = own.run.frame(mut own.frames, move given, false) catch { record.frame.Refused { why: refused } => fail failed(refused) }
+    let made = own.run.frame(mut own.frames, move given) catch { record.frame.Refused { why: refused } => fail failed(refused) }
     let ready = own.run.prepare(made)?
     own.frames.commit(made) catch { record.frame.Refused { why: refused } => fail failed(refused) }
     journal.hour(witness, ready.manifest.view_of(), ready.sections.view_of()) catch { refused => fail failed(refused.text()) }

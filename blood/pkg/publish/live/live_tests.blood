@@ -6,7 +6,8 @@ test "a branch is kept by the load that it follows" {
     let running: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: false }
     let over: Admits = .Loads { admitted: [0, 7], refused: [9], is_over: true }
     assert Admits.answer(.Everything, asked(.None, false, true)) == .Write
-    for (load, now, later) in [(.Some(0i64), Admit.Write, Admit.Write), (.Some(7), .Write, .Write), (.Some(9), .Skip, .Skip), (.Some(8), .Wait, .Skip)] {
+    let answers: Vec<(Option<i64>, Admit, Admit)> = [(.Some(0), .Write, .Write), (.Some(7), .Write, .Write), (.Some(9), .Skip, .Skip), (.Some(8), .Wait, .Skip)]
+    for (load, now, later) in answers {
         assert running.answer(asked(load, true, false)) == now && over.answer(asked(load, false, false)) == later
     }
     // Without a mark only the end decides.
@@ -34,7 +35,7 @@ test "what was heard is added up until it is saved" {
 /// Which hours a test keeps.
 priv fn orders_of(admits: Admits, saves: bool) -> Orders {
     let orders = Orders.everything()
-    orders.admits = admits
+    orders.admits = admits.clone()
     orders.saves = saves
     orders
 }

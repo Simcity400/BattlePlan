@@ -177,7 +177,7 @@ priv struct Earlier {
 }
 
 /// The records that tell of the loss, as they come together. First stands the session.
-priv struct Telling {
+struct Telling {
     witness: record.witness.TerminalWitness
     held: Option<Earlier>
     found: Vec<record.spool.SpoolRecord>
@@ -222,7 +222,7 @@ priv fn Earlier.has_gap(held: Earlier, session: u64, branch: Option<u64>, first:
 }
 
 /// Adds what has to be said to `found`.
-priv fn Telling.apply(mut telling: Telling, lost: Lost, is_failing: bool) fails { record.Invalid } {
+fn Telling.apply(mut telling: Telling, lost: Lost, is_failing: bool) fails { record.Invalid } {
     let partial = partial_of(telling.witness, is_failing)
     if !lost.is_bundle && lost.ranges.len() <= 1 {
         let told = telling.answer(Asking { is_failing, range: if lost.ranges.is_empty() { .None } else { .Some(lost.ranges[0]) }, is_bundle: false }, partial, lost.ranges)?
@@ -594,7 +594,7 @@ priv fn joined(range_start: Option<record.records.BranchStart>, range: Option<re
 }
 
 /// What of `found` the recording does not say yet.
-priv fn Telling.new_records(telling: Telling) -> record.records.CampaignRecords {
+fn Telling.new_records(telling: Telling) -> record.records.CampaignRecords {
     let records = record.records.CampaignRecords.none()
     let known: record.records.CampaignRecords = if telling.held is .Some(held) { held.records.clone() } else { record.records.CampaignRecords.none() }
     for one in telling.found {

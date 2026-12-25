@@ -64,7 +64,7 @@ fn a_segment(session: u64, stretches: [Stretch]) -> Vec<u8> needs { codec.zstd.L
         for hour in stretch.first..stretch.first + stretch.count {
             let given = an_hour(stretch, hour)?
             assert run.admit(mut given)?.is_empty()
-            let made = run.frame(mut frames, move given, false)?
+            let made = run.frame(mut frames, move given)?
             let ready = run.prepare(made)?
             frames.commit(made)?
             run.commit(ready)?
