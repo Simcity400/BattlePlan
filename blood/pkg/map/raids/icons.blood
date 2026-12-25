@@ -189,7 +189,7 @@ priv fn SeenRaid.is_before(one: SeenRaid, other: SeenRaid) -> bool {
 }
 
 /// The icons of recorded raids. The game counts the raids of a province in a byte, so 256 of them count as none.
-priv fn RaidIcons.put_raids(mut out: RaidIcons, raids: Raids, memory: RaidMemory, ours: u32) {
+fn RaidIcons.put_raids(mut out: RaidIcons, raids: Raids, memory: RaidMemory, ours: u32) {
     let shown: Vec<u32> = []
     for at in 0..out.seen.len() {
         let seen = out.seen[at]
@@ -277,7 +277,7 @@ priv fn unusable(raids: Raids, memory: RaidMemory, look: RaidLook, whose: str) -
 }
 
 /// The icons of offers, among those of recorded raids. A province with a raid shows that alone.
-priv fn RaidIcons.put_offers(mut out: RaidIcons, raids: Raids, offers: RaidOffers) {
+fn RaidIcons.put_offers(mut out: RaidIcons, raids: Raids, offers: RaidOffers) {
     if !offers.withheld.is_empty() {
         for why in offers.withheld { note(mut out.reasons, why) }
         return

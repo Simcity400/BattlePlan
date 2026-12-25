@@ -62,6 +62,10 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
     match table {"""
 
 
+# A table without a line here would count as whole and have no rows: a wrong answer without a sign.
+NOT_LISTED = "        _ => {\n            // A table that `TABLES` does not name: run blood/parity/S1/rows.py.\n            assert false\n        }"
+
+
 def snake(name):
     return re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower()
 
@@ -112,9 +116,9 @@ def written():
         *[f"    pub {snake(name)}: {kind[name]}" for name in TABLES], "}",
         PLACE, *[f"        .{name} => {at}" for at, name in enumerate(TABLES)], "        _ => {\n            assert false\n            0\n        }", end,
         PARTS, *parts, "        _ => record.hour.Part.whole(table)", end,
-        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => ()", end,
-        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], "        _ => ()", end,
-        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => ()", end, "",
+        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], NOT_LISTED, end,
+        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], NOT_LISTED, end,
+        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], NOT_LISTED, end, "",
     ])
 
 

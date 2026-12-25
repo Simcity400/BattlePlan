@@ -53,7 +53,7 @@ struct FiguresShown {
     /// By kind how its models are drawn, what their events look like, and for how many models with which weather that was worked out.
     ways: Vec<map.models.Ways>
     happenings: Vec<map.models.Happenings>
-    happened_for: [(u64, bool); 7] = [(0, false); 7]
+    happened_for: [(u64, bool); 7]
     /// By kind what the cameras see of it, and room for what the light sees.
     looks: Vec<map.models.Looks>
     cast_looks: map.models.Looks = map.models.Looks {}
@@ -114,7 +114,7 @@ struct FiguresShown {
 
 fn FiguresShown.new() -> FiguresShown {
     let own = FiguresShown {
-        ways: [], happenings: [], looks: [], room: [], units: map.units.UnitsShown.new(), convoys: map.units.ConvoysShown.new(), flights: map.aircraft.FlightsShown.new()
+        ways: [], happenings: [], happened_for: [(0, false); 7], looks: [], room: [], units: map.units.UnitsShown.new(), convoys: map.units.ConvoysShown.new(), flights: map.aircraft.FlightsShown.new()
         unit_stock: map.units.Stock.new(), plane_stock: map.units.Stock.new(), no_trains: map.lines.TrainPlan.nothing(), way_room: map.reads.routes.WayRoom.new()
     }
     for at in 0..FIGURE_KINDS {
@@ -258,7 +258,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
         own.wanted.clear()
         hour.entities(mut own.wanted)
         // Near the ground a view asks for all planes at once, so that a drag finds them.
-        if slot.out(.Aircraft) is .Some(_) && !parts.aircraft.is_empty() { for entity in parts.aircraft[0].fleet() { own.wanted.push(entity) } }
+        if slot.out(.Aircraft) is .Some(_) && !parts.aircraft.is_empty() { for entity in parts.aircraft[0].fleet().view_of() { own.wanted.push(entity) } }
         own.miss(1)
     }
     if parts.weather.is_empty() { return }

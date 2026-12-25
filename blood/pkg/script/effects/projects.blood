@@ -161,7 +161,7 @@ priv fn Telling.output_unlocks(telling: Telling, mut w: Work, lists: [content.pa
     }
     let all = telling.equipment()
     for list in lists {
-        if field(children(list), "limit") is .Some(limit) && !telling.holds(mut w, children(limit), script.triggers.Scopes.empty())? { continue }
+        if field_in(list, "limit") is .Some(limit) && !telling.holds(mut w, children(limit) ?? [], script.triggers.Scopes.empty())? { continue }
         for entry in unlocked_tokens(list) {
             let token = content.parser.c_string(entry)
             if !noted((try telling.proven(mut w, "equipment", token)), mut lost) { continue }
@@ -293,7 +293,7 @@ fn Telling.complete_project(telling: Telling, mut w: Work, item: content.parser.
     if telling.scoped_scope(mut w, operand, scopes)? is .Some(.Project { owner, id }) { project = .Some((owner, id)) }
     let name = if project is .Some(own) { telling.project_name(mut w, own.0, own.1)? } else { utf8(content.parser.c_string(operand), "complete_special_project operand is not UTF-8")? }
     let text = telling.native(mut w, "EFFECT_COMPLETE_SPECIAL_PROJECT", [("PROJECT", .Text(name))], scopes, true)?
-    if content.parser.read_bool_field(children(item), "show_modifiers", true) && project is .Some(own) {
+    if content.parser.read_bool_field(children(item) ?? [], "show_modifiers", true) && project is .Some(own) {
         end_line(mut text)
         match (try telling.completed_output(mut w, item, scopes, own.0, own.1)) { .Ok(output) => text.push(output), .Err(lost) => telling.refuse_output(mut w, lost.why) }
     }
@@ -311,7 +311,7 @@ priv fn Telling.completed_output(telling: Telling, mut w: Work, item: content.pa
 }
 /// Who would lead the project: the one that the effect names, or the first of the country who knows the field.
 priv fn Telling.output_scientist(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, specialization: Option<str>) -> Option<u32> fails { content.Refused } {
-    if copied_field(children(item), "scientist") is .Some(operand) && telling.character_target(mut w, .Some(operand), scopes)? is .Some(character) {
+    if copied_field(children(item) ?? [], "scientist") is .Some(operand) && telling.character_target(mut w, .Some(operand), scopes)? is .Some(character) {
         return if telling.scientist(mut w, .Character(character.id))? is .Some(own) { .Some(own.id) } else { .None }
     }
     let country = country_in(scopes.this) ?? 0
@@ -336,7 +336,7 @@ priv fn Telling.output_facility(telling: Telling, mut w: Work, item: content.par
     let places = telling.country_places(rows, country_in(scopes.this) ?? 0)
     places.sort_by { a, b => rows[a].ordinal.cmp(rows[b].ordinal) }
     let named: Option<u32> = .None
-    if scalar_field(children(item), "state") is .Some(operand) {
+    if scalar_in(item, "state") is .Some(operand) {
         telling.wake(mut w)?
         named = .Some(w.e.scoped_state(telling.texts.given, operand, scopes) catch { why => fail told(why) })
     }

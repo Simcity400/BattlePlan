@@ -55,7 +55,7 @@ fn ScriptsHeld.campaign(held: ScriptsHeld, given: MapGiven) -> Option<script.tri
 priv fn asked_around(world: script.triggers.World, given: MapGiven, code: script.triggers.Code) -> Option<script.triggers.Given> from { world, given, code } {
     let .Some(facts) = given.facts else { return .None }
     let basis = given.world.basis()
-    .Some(script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) })
+    .Some(script.triggers.Given { world, facts, words: basis.words(), battle: .None, code, texts: .Some(basis.texts) })
 }
 
 /// Whether the world of an hour is there, and the offers for a country when somebody wants them.

@@ -254,8 +254,8 @@ priv fn add_relations(mut out: Vec<record.derive.Reads>) {
     join_reads(mut out, record.derive.visibility.SHARED_READS)
     join_reads(mut out, record.derive.visibility.INTEL_READS)
     join_reads(mut out, record.derive.visibility.FAMILY_READS)
-    out.push(record.derive.visibility.WAR_READS)
-    out.push(record.derive.visibility.LINK_READS)
+    out.push(record.derive.visibility.WAR_READS.clone())
+    out.push(record.derive.visibility.LINK_READS.clone())
 }
 /// What the rules of ways ask.
 priv fn add_ways(mut out: Vec<record.derive.Reads>) {

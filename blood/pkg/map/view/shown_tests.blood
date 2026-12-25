@@ -2,7 +2,6 @@
 namespace map.view
 
 priv const STILL_CLOCKS: Clocks = Clocks { ambient: 10.0f32, gliding: 20.0f32 }
-priv const NOBODY: Marked = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
 priv const HEIGHTS: map.layers.run.Limits = map.layers.run.Limits {
     counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
     bases: 900.0f32, map_objects: 350.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 380.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
@@ -28,63 +27,71 @@ priv fn options_of(mode: str) -> map.layers.run.MapOptions {
         overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
     }
 }
-priv fn turn_of(options: view map.layers.run.MapOptions, pace: Pace, camera: map.base.Camera) -> ViewTurn from { options } { ViewTurn { hour: 100, pace, clocks: STILL_CLOCKS, camera, target: .None, options, marked: NOBODY, interface: true } }
+priv fn turn_of(options: view map.layers.run.MapOptions, pace: Pace, camera: map.base.Camera, marked: Marked) -> ViewTurn from { options, marked } { ViewTurn { hour: 100, pace, clocks: STILL_CLOCKS, camera, target: .None, options, marked, interface: true } }
 
 test "a view reads for itself what its mode and marks ask for, and lists it once" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let (plain, air) = (options_of("default"), options_of("strategic_air"))
     let held = OwnHeld.nothing()
-    assert held.follow(plain, NOBODY) && held.reads.version == 1
+    assert held.follow(plain, nobody) && held.reads.version == 1
     // The speed of the clock and the texts of passed hours, nothing for the ground.
     assert held.reads.front.tables.is_empty() && !held.reads.beside.tables.is_empty()
-    assert !held.follow(plain, NOBODY) && held.reads.version == 1
+    assert !held.follow(plain, nobody) && held.reads.version == 1
     let few = held.reads.beside.tables.len()
     let units = [map.base.Unit.Division(7)]
-    let chosen = Marked { units, ..NOBODY }
+    let chosen = Marked { units, ..nobody }
     assert held.follow(plain, chosen) && held.reads.version == 2 && held.reads.beside.tables.len() > few
     // Another unit needs no other column.
     let others = [map.base.Unit.Division(8), map.base.Unit.RailwayGun(9)]
-    assert !held.follow(plain, Marked { units: others, ..NOBODY })
+    assert !held.follow(plain, Marked { units: others, ..nobody })
     // Wings count in the air mode alone, and task forces colour seas only in the naval one.
     let wings: [u64; 1] = [3]
-    assert held.follow(plain, NOBODY) && !held.follow(plain, Marked { wings, ..NOBODY })
-    assert held.follow(air, NOBODY) && !held.reads.front.tables.is_empty()
+    assert held.follow(plain, nobody) && !held.follow(plain, Marked { wings, ..nobody })
+    assert held.follow(air, nobody) && !held.reads.front.tables.is_empty()
     let missions = held.reads.beside.tables.len()
-    assert held.follow(air, Marked { wings, ..NOBODY }) && held.reads.beside.tables.len() > missions
+    assert held.follow(air, Marked { wings, ..nobody }) && held.reads.beside.tables.len() > missions
     // Whoever looks at the report is told of missions in every mode, and of wings that change their base. Neither lies on the ground.
     let reported = options_of("default")
     reported.report = true
-    assert held.follow(reported, NOBODY) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions && missions > few
-    assert held.follow(reported, Marked { wings, ..NOBODY }) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions + 2
+    assert held.follow(reported, nobody) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions && missions > few
+    assert held.follow(reported, Marked { wings, ..nobody }) && held.reads.front.tables.is_empty() && held.reads.beside.tables.len() == missions + 2
 }
 
 test "what is marked is noticed part by part" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let hour = MarkedHeld {}
-    assert !hour.follow(NOBODY).any
+    assert !hour.follow(nobody).any
     let (units, wings, bases): ([map.base.Unit; 1], [u64; 2], [u64; 1]) = ([map.base.Unit.TaskForce(5)], [1, 2], [9])
-    let marked = Marked { units, wings, pointed_bases: bases, ..NOBODY }
+    let marked = Marked { units, wings, pointed_bases: bases, ..nobody }
     let news = hour.follow(marked)
     assert news == MarkedNews { units: true, air: true, fleets: false, any: true } && !hour.follow(marked).any
     assert hour.follow(Marked { pointed_province: .Some(12), ..marked }) == MarkedNews { units: false, air: false, fleets: false, any: true }
 }
 
 test "the clocks of a picture" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let options = options_of("default")
     let camera = camera_at(2816.0f32, 1800.0f32)
-    let first = Times.of(turn_of(options, .Runs(2.0), camera), .None)
+    let first = Times.of(turn_of(options, .Runs(2.0), camera, nobody), .None)
     assert first.waited == 0.0f32 && !first.jumps && !first.film_starts && !first.went_back
     let before = Clocks { ambient: 9.5f32, gliding: 21.0f32 }
-    let next = Times.of(turn_of(options, .Runs(2.0), camera), .Some((before, .Stands)))
+    let next = Times.of(turn_of(options, .Runs(2.0), camera, nobody), .Some((before, .Stands)))
     // The clock of what glides went back.
     assert next.waited == 0.5f32 && next.glided == 0.0f32 && next.went_back && !next.film_starts
     let film = Pace.Film { hours_per_second: 6.0, starts: true }
-    let shot = Times.of(turn_of(options, film, camera), .None)
+    let shot = Times.of(turn_of(options, film, camera, nobody), .None)
     assert shot.film_starts && !shot.jumps && film.rate() == .Some(6.0)
-    assert Times.of(turn_of(options, .Jumps, camera), .None).jumps && Pace.Stands.rate() is .None
+    assert Times.of(turn_of(options, .Jumps, camera, nobody), .None).jumps && Pace.Stands.rate() is .None
 }
 
 test "what glides lies behind the clock only while the campaign plays" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let options = options_of("default")
-    let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32))
+    let turn = turn_of(options, .Jumps, camera_at(2816.0f32, 1800.0f32), nobody)
     let held = map.gui.sprites.FrameHead.new()
     // A step of a drag, an hour that stands and a film show their own moment. None lies beyond the hour whose places are known.
     let own_hour = map.reads.routes.Head { hour: 100, fraction: 0.0f32 }
@@ -111,8 +118,10 @@ test "passes that are left out are told in the app's order and words" {
 }
 
 test "what a person sees and what a comparison leaves out" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let options = options_of("default")
-    let turn = ViewTurn { leave_out: LeaveOut { trees: true, orders: true, models: true, finish: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32)) }
+    let turn = ViewTurn { leave_out: LeaveOut { trees: true, orders: true, models: true, finish: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32), nobody) }
     let shows = Shows.of(turn)
     assert !shows.graphics.trees && !shows.graphics.battle_plans && !shows.graphics.unit_figures() && !shows.has_finish && shows.graphics.water && shows.near_towns && shows.near_objects
     // Lines of trade are drawn in their mode although plans are left out, and those of planes only in the air mode.
@@ -121,20 +130,22 @@ test "what a person sees and what a comparison leaves out" {
     trading.mode.trade_routes = true
     assert trading.ribbon(false, .TradeRoute) && !trading.ribbon(false, .Front)
     let air_options = options_of("strategic_air")
-    let air = Shows.of(turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)))
+    let air = Shows.of(turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32), nobody))
     assert air.is_air && air.plans && air.ribbon(true, .TradeRoute) && !air.near_towns
-    assert !Shows.of(ViewTurn { interface: false, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)) }).plans
+    assert !Shows.of(ViewTurn { interface: false, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32), nobody) }).plans
     // Without orders no line at all is drawn, not even in the mode of its own.
-    assert !Shows.of(ViewTurn { leave_out: LeaveOut { orders: true }, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)) }).plans
+    assert !Shows.of(ViewTurn { leave_out: LeaveOut { orders: true }, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32), nobody) }).plans
     // Names go with the labels, smoke and lamps with the weather. The table is no model of the hour and stays.
-    let bare = Shows.of(ViewTurn { leave_out: LeaveOut { labels: true, weather: true, models: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32)) })
+    let bare = Shows.of(ViewTurn { leave_out: LeaveOut { labels: true, weather: true, models: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32), nobody) })
     assert !bare.graphics.country_names && !bare.has_particles && shows.has_particles && !bare.graphics.aircraft() && bare.graphics.map_table == options.graphics.map_table
 }
 
 test "only a picture in which nothing stands on the ground is sent in two halves" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let options = options_of("default")
     let far = camera_at(2816.0f32, 1800.0f32)
-    let shows = Shows.of(turn_of(options, .Jumps, far))
+    let shows = Shows.of(turn_of(options, .Jumps, far, nobody))
     assert is_flat(far, HEIGHTS, shows) && is_flat(camera_at(2816.0f32, 400.0f32), HEIGHTS, shows)
     // Below 400 the fog of war lies on the ground, whose picture is drawn with the shadows.
     assert !is_flat(camera_at(2816.0f32, 399.0f32), HEIGHTS, shows)
@@ -239,13 +250,15 @@ test "a sound keeps its number, and another one has another" {
 }
 
 test "an outline is another one when its area or its colour is" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let hour = HourShown.new()
     let (area, other): ([u32; 2], [u32; 2]) = ([4, 5], [4, 6])
     let ring = Ringed { provinces: area, color: [1.0f32, 0.0f32, 0.0f32, 1.0f32] }
-    assert !hour.outline(NOBODY) && hour.is_for(NOBODY)
-    let marked = Marked { pointed_ring: .Some(ring), ..NOBODY }
+    assert !hour.outline(nobody) && hour.is_for(nobody)
+    let marked = Marked { pointed_ring: .Some(ring), ..nobody }
     assert !hour.is_for(marked) && hour.outline(marked) && !hour.outline(marked) && hour.is_for(marked)
-    assert hour.outline(Marked { pointed_ring: .Some(Ringed { provinces: other, ..ring }), ..NOBODY }) && hour.outline(Marked { picked_ring: .Some(ring), ..NOBODY })
+    assert hour.outline(Marked { pointed_ring: .Some(Ringed { provinces: other, ..ring }), ..nobody }) && hour.outline(Marked { picked_ring: .Some(ring), ..nobody })
 }
 
 test "what is left out of an hour is told in the app's words" {

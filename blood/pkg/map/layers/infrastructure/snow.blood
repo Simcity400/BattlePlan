@@ -50,6 +50,8 @@ pub fn Snow.nothing() -> Snow { Snow {} }
 /// in the hour that stood here before.
 pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let snow = given.world.snow()?
+    // The boxes and the snow over them come from the same file, which a visual mod may replace: the finish has both.
+    let winter: Option<view map.ground.Winter> = if (try given.world.finish()) is .Ok(finish) { .Some(finish.winter) } else { .None }
     let count = snow.largest.to_u64() + 1
     map.reads.fill(mut out.hour.provinces, count, 0u32)
     map.reads.fill(mut out.known, count, false)
@@ -59,10 +61,10 @@ pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.l
     out.summary = SnowSummary { missing_edges: snow.edge_cells() }
     if readable(given.hour, .WeatherProvinces)? is .Some(table) {
         out.summary.is_complete = given.hour.seen(.WeatherProvinces)? == .Complete
-        out.read(table, snow)?
+        out.read(table, snow, winter)?
     } else {
         check_grid(snow)?
-        for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { _ => .None })) }
+        if winter is .Some(own) { for at in 0..own.records.len() { out.factors.push(own.factor(at, { _ => .None })) } }
     }
     // Of another map the same provinces lie in other cells.
     if out.summary.is_complete || out.world != given.world.version() {
@@ -76,7 +78,7 @@ pub fn Snow.build(mut out: Snow, given: map.layers.run.LayerGiven) needs { map.l
 priv fn check_grid(snow: map.ground.Snow) fails { map.hour.Withheld } { if snow.edge_cells() == 0 { fail map.hour.withheld("Snow/mud presentation: 1 refused empty grid") } }
 
 /// Takes in the rows that are there.
-priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow) fails { map.hour.Withheld } {
+priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow, winter: Option<view map.ground.Winter>) fails { map.hour.Withheld } {
     let rows = table.there(mut out.rows)
     low_keys(table, rows, mut out.ids)
     let white = table.numbers(SHOWN_SNOW)?.of_rows(rows, 0, mut out.white)
@@ -93,7 +95,7 @@ priv fn Snow.read(mut out: Snow, table: map.hour.TableAt, snow: map.ground.Snow)
         let deep: u64 = 0
         for own in lying.of_rows(rows, 0, mut out.depths) { if own > 0 { deep += 1 } }
         out.summary.with_snow = .Some(deep)
-        for at in 0..snow.winter.records.len() { out.factors.push(snow.winter.factor(at, { province => snow_in(table, lying, province) })) }
+        if winter is .Some(own) { for at in 0..own.records.len() { out.factors.push(own.factor(at, { province => snow_in(table, lying, province) })) } }
     }
     out.read_edges(table, snow)?
 }

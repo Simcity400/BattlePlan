@@ -5,7 +5,7 @@
 namespace map.raids
 
 /// Why an arrow is not drawn.
-priv struct NoArrow { why: str }
+struct NoArrow { why: str }
 
 /// The arrows of raids that are not over, in the country's own order.
 fn RaidIcons.put_arrows(mut out: RaidIcons, given: map.layers.run.LayerGiven, raids: Raids, memory: RaidMemory, run: RunRaids, fault: RaidFault, hour: i32, mut around: Stretch) needs { sys.maths.C } {
@@ -217,6 +217,6 @@ priv fn RaidIcons.plane_of(mut out: RaidIcons, given: map.layers.run.LayerGiven,
     }
     match out.choices.plane(tables, figures, design, owner, { _, items => given.holds(items) }) {
         .Ok(entity) => entity
-        .Err(reason) => fail NoArrow { why: out.choices.reason(reason).clone() }
+        .Err(reason) => fail NoArrow { why: out.choices.reason(reason).to_owned() }
     }
 }

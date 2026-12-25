@@ -33,7 +33,7 @@ priv fn Desk.sign_of(desk: Desk, is_gun: bool, id: u64, wars: Hostility, rails: 
     let .Some(movement) = found else { fail refused(if desk.frame().is_complete(.DivisionMovement) { map.reads.counters.ActionGap.NoDivision.reason() } else { map.reads.counters.ActionGap.NoMovement.reason() }) }
     let row: Option<record.tables.domains.land.DivisionRow> = told(try desk.frame().find_available(id))?
     let owner: Option<u32> = if row is .Some(own) { .Some(own.logical_owner) } else { .None }
-    let attacks = if movement.path_total.to_i32() <= 0 && movement.combat_count.to_i32() > 0 { desk.attacks(movement, owner) } else { .None }
+    let attacks: Option<bool> = if movement.path_total.to_i32() <= 0 && movement.combat_count.to_i32() > 0 { desk.attacks(movement, owner) } else { .None }
     let shipped = if movement.naval_transfer != 0 { desk.ships_fight(id)? } else { .None }
     map.reads.counters.division_action(map.reads.counters.Moving.of(movement), attacks, shipped, rails, { => wars.is_enemys(movement.path, movement.path_total, owner) }) catch { gap => fail refused(gap.reason()) }
 }
@@ -41,7 +41,8 @@ priv fn Desk.sign_of(desk: Desk, is_gun: bool, id: u64, wars: Hostility, rails: 
 /// Whether ways end in an enemy's land.
 struct Hostility { desk: Desk, owners: Result<record.derive.wars.Owners, record.Invalid> }
 priv fn Hostility.is_enemys(wars: Hostility, path: [u32], total: u32, owner: Option<u32>) -> Result<bool, map.reads.counters.ActionGap> {
-    try map.reads.counters.is_destination_enemy(path, total, owner, { province => wars.controller(province) }, { controller, own => wars.fights(controller, own) })
+    let (land, sides): (view Hostility, view Hostility) = (wars, wars)
+    try map.reads.counters.is_destination_enemy(path, total, owner, { province => land.controller(province) }, { controller, own => sides.fights(controller, own) })
 }
 priv fn Hostility.controller(wars: Hostility, province: u32) -> Option<u32> {
     let row: Result<Option<record.tables.domains.world.ProvinceRow>, record.Invalid> = try wars.desk.frame().find_available(province.to_u64())
@@ -209,7 +210,8 @@ priv fn Desk.gun_header(desk: Desk, first: record.tables.domains.presentation.Ra
     let country = desk.country_name(desk.slot(first.roster_owner)?)?
     if count != 1 { return desk.say("RAILWAY_GUN_HEADER_MULTIPLE", [("COUNT", .Int32(count)), ("COUNTRY", .Text(country))])? }
     let read = told(try first.name.require("RailwayGunCounterInputs.name"))?.to_owned()
-    let name = desk.stored(present(read, "RailwayGunCounterInputs.name was unreadable when recorded")?, "railway gun name")?
+    let bytes: Vec<u8> = present(read, "RailwayGunCounterInputs.name was unreadable when recorded")?
+    let name = desk.stored(bytes, "railway gun name")?
     desk.say("RAILWAY_GUN_HEADER_SINGLE", [("NAME", .Text(name)), ("COUNTRY", .Text(country))])?
 }
 priv fn Desk.gun_counts(desk: Desk, known: i32, unknown: bool, coarse: bool, mut out: map.base.Tooltip) {

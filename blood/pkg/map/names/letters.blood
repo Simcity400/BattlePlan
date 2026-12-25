@@ -81,7 +81,7 @@ pub fn Letters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
 }
 
 priv fn effect_or_why(given: map.world.LoadGiven, file: str) -> Result<shade.Effect, str> needs { map.world.Loading } {
-    match move (try given.effect(map.world.ProgramAsk { file, techniques: [] })) {
+    match move (try given.effect(map.world.ProgramAsk { file: file.clone(), techniques: [] })) {
         .Ok(effect) => .Ok(effect)
         .Err(fault) => .Err(fault.why.clone())
     }
@@ -239,5 +239,5 @@ priv fn style_among(objects: Vec<view content.gui.native.sprites.ObjectFacts>, r
     for at in 0..found { if objects[at].kind is .AnimatedMapText(_) { order += 1 } }
     if order > 32_767 { fail content.Refused { why: "animated-map-text bucket exceeds its native signed-i16 identity" } }
     if !own.scale.is_finite() || !text.speed.is_finite() { fail content.Refused { why: "animated-map-text scale or speed is not finite" } }
-    FloatingStyle { order, scale: own.scale, text: text.clone() }
+    FloatingStyle { order, scale: own.scale, text: text.to_owned() }
 }

@@ -7,7 +7,7 @@ priv const IMPASSABLE: u8 = 4
 /// Whether units can go from one province straight to the other.
 priv fn Land.adjacent(land: Land, a: u32, b: u32) -> bool {
     let .Some(beside) = land.ways.neighbours(a) else { return false }
-    beside.contains(b) && land.ways.crossing_kind(a, b) is .Some(kind) && kind != IMPASSABLE
+    std.slice.any(beside, { own => own == b }) && land.ways.crossing_kind(a, b) is .Some(kind) && kind != IMPASSABLE
 }
 
 /// An offensive line that lies on the border before it: the pairs of the border, and on which side it stands.
@@ -64,7 +64,7 @@ fn snapped(line: [u32], approach: [u32], land: Land) -> Option<Snap> {
         let .Some(center) = land.point(line[place]) else { continue }
         let .Some(beside) = land.ways.neighbours(line[place]) else { continue }
         for neighbour in beside {
-            if line.contains(neighbour) { continue }
+            if std.slice.any(line, { own => own == neighbour }) { continue }
             let .Some(other) = land.point(neighbour) else { continue }
             let v = map.view.ribbons.unit_way([other[0] - center[0], other[1] - center[1]])
             let value = v[0] * way[1] / SCALE - v[1] * way[0] / SCALE

@@ -173,7 +173,7 @@ priv fn Desk.template(desk: Desk, handle: u64) -> (u32, str) fails { content.Ref
     if key.is_empty() { return (slot, std.text.from_utf8_slice(row.name) catch { std.Malformed { .. } => fail refused("template name is not UTF-8") }) }
     let word = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("template name key is not UTF-8") }
     let country = desk.row<record.tables.domains.world.CountryRow>(raw.to_u64(), "Countries country $raw is absent")?
-    let tag: Result<str, str> = (try std.text.from_utf8_slice(country.tag)).map_err({ _ => "template country's tag is not UTF-8" })
+    let tag: Result<str, str> = (try std.text.from_utf8_slice(country.tag)).map_err({ move _bad => "template country's tag is not UTF-8" })
     (slot, map.base.country_localised(desk.texts(), tag, word)?)
 }
 
@@ -286,7 +286,7 @@ priv fn Desk.supply_text(desk: Desk, forces: Result<Vec<Force>, content.Refused>
             mean.add(0)
             continue
         }
-        let grace = answered(desk.cards.supply_grace)?
+        let grace = lent(desk.cards.supply_grace)?.to_owned()
         let remaining = present(force.status.displayed_supply_grace(.Some(grace)), NO_GRACE)?
         let ratio = present(force.status.displayed_supply_ratio(), "the division's supply ratio is not recorded")?
         mean.add(map.reads.counters.effective_supply(ratio, most, remaining, grace))
@@ -320,7 +320,7 @@ priv fn Desk.staff_of(desk: Desk, id: u64) -> Option<(str, record.tables.domains
     let input = desk.group_input(group.handle)?
     let read = told(try input.hq_distance.require("OrdersGroupCounterInputs.hq_distance"))?.to_owned()
     let distance = present(read, "OrdersGroupCounterInputs.hq_distance was unreadable when recorded")?
-    let most = answered(desk.cards.staff_reach)?
+    let most = lent(desk.cards.staff_reach)?.to_owned()
     let name = desk.leader_name(group.leader)?
     let key = if distance >= most { "UNIT_LEADER_FRONT_MAX_DISTANCE_TOOLTIP" } else if distance < 1 { "UNIT_LEADER_TOOLTIP" } else { "UNIT_LEADER_FRONT_DISTANCE_TOOLTIP" }
     .Some((desk.say(key, [("NAME", .Text(name)), ("DISTANCE", .Int32(distance))])?, input))
@@ -500,7 +500,7 @@ priv fn Desk.dig_in(desk: Desk, members: [u64]) -> str fails { content.Refused }
     if members.len() == 1 {
         let status = desk.status(members[0])?
         let factor = dig_in_factor(status)?
-        let define = answered(desk.cards.dig_in_factor)?
+        let define = lent(desk.cards.dig_in_factor)?.to_owned()
         let (now, most) = (dug_in(status.entrenchment, define, factor), dug_in(status.entrenchment_cap, define, factor))
         return desk.say("DIG_IN_UNIT", [("DIG", .Fixed5(now)), ("MAX", .Fixed5(most))])?
     }
@@ -512,7 +512,7 @@ priv fn Desk.dig_in(desk: Desk, members: [u64]) -> str fails { content.Refused }
         }
         let status = desk.status(id)?
         let value = 0i64
-        if status.entrenchment > 0 { value = dug_in(status.entrenchment, dig_in_factor(status)?, answered(desk.cards.dig_in_factor)?) }
+        if status.entrenchment > 0 { value = dug_in(status.entrenchment, dig_in_factor(status)?, lent(desk.cards.dig_in_factor)?.to_owned()) }
         mean.add(value)
     }
     desk.say("DIG_IN_AVG", [("DIG", .Fixed5(mean.value() ?? NO_QUOTIENT))])?

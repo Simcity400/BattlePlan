@@ -33,7 +33,8 @@ fn Desk.route_text(desk: Desk, lines: [map.units.TradeLine]) -> RouteText {
     let last: Option<map.units.Trade> = .None
     for line in order {
         let described = try teller.describe(line)
-        for why in std.mem.replace(mut teller.withheld, []) { out.refused.push(why) }
+        let withheld = std.mem.replace(mut teller.withheld, [])
+        for why in move withheld { out.refused.push(why) }
         if described is .Err(refusal) {
             out.told = true
             out.refused.push(if refusal.why.starts_with("trade route:") { refusal.why.clone() } else { "trade route: ${refusal.why}" })
@@ -93,7 +94,7 @@ priv fn RouteTeller.reduction(teller: RouteTeller, required: i32, base: record.r
     if base is .NotRecorded { fail refused("its convoy requirement before the reduction is not recorded") }
     let .Some(way) = route else { fail refused("its route is absent from TradeRoutes") }
     if way.kind != BY_SEA { return 0 }
-    let factor = answered(teller.desk.cards.navy.convoy)?
+    let factor = lent(teller.desk.cards.navy.convoy)?.to_owned()
     if way.path.is_empty() { fail refused("its naval route lists no sea region") }
     let (total, ruled_) = (0i64, 0i64)
     for area in way.path {
@@ -171,7 +172,7 @@ priv fn RouteTeller.lease(mut teller: RouteTeller, line: map.units.TradeLine, gi
     let way = teller.route(client_route(client))?
     let less = teller.reduction_line(client.convoys_required, client.convoys_base, client.other, way)?
     if client_factors(client) is .Some((a, b)) { return "$text$less\n${teller.efficiency(a.wrapping_mul(b) / ONE)?}" }
-    teller.withheld.push(LEASE_EFFICIENCY_UNRECORDED)
+    teller.withheld.push(LEASE_EFFICIENCY_UNRECORDED.clone())
     "$text$less"
 }
 
@@ -238,9 +239,9 @@ fn market_text(texts: content.texts.localisation.Localisation, bought: bool, cou
         if average > 0 { text = "$text${say(texts, "CONVOY_DOMINANCE_COST_REDUCTION", [("REDUCTION", .Fixed5(0i64.wrapping_sub(average)))])?}" }
     }
     text = "$text\n"
-    if known { text = "$text${say(texts, "ROUTE_EFFICIENCY", [("EFF", .Text(efficiency_text(weighted(efficiency, required))))])?}\n" } else { withheld.push(MARKET_EFFICIENCY_UNRECORDED) }
+    if known { text = "$text${say(texts, "ROUTE_EFFICIENCY", [("EFF", .Text(efficiency_text(weighted(efficiency, required))))])?}\n" } else { withheld.push(MARKET_EFFICIENCY_UNRECORDED.clone()) }
     // Why fewer convoys sail than should.
-    if !known { withheld.push(MARKET_REASON_UNRECORDED) }
+    if !known { withheld.push(MARKET_REASON_UNRECORDED.clone()) }
     if !late && !(known && sunk) { return text }
     text = "$text\n${say(texts, "TRADE_ROUTE_INTERNATIONAL_MARKET_CONVOY_DEFICIT_TT", [])?}\n\n"
     if !known { return text }

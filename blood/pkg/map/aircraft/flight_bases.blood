@@ -183,7 +183,7 @@ fn mission_slot(viewer: map.reads.Viewer, tables: FleetTables, hosts: [(u32, u32
         let raw = holder_of(tables, base)?
         let .Some(number) = raw else { return .None }
         let .Some(controller) = slot_or_zero(viewer, number) else { return .None }
-        if hosts.contains((own, controller)) { return .Some(if number.to_i32() > 0 { controller } else { own }) }
+        if std.slice.any(hosts, { pair => pair == (own, controller) }) { return .Some(if number.to_i32() > 0 { controller } else { own }) }
     }
     .Some(own)
 }
@@ -193,7 +193,7 @@ priv fn holder_of(tables: FleetTables, base: FlightBase) -> Option<u32> fails { 
     let (.Some(provinces), .Some(province)) = (tables.provinces, base.province) else { return .None }
     let .Some(row) = provinces.find(by_id(province.to_u64())) else { return .None }
     if (provinces.numbers(PROVINCE_STATE)?.value(row) ?? 0).to_u32() != state { return .None }
-    small(provinces.numbers(PROVINCE_HOLDER)?.value(row) ?? 0)
+    .Some((provinces.numbers(PROVINCE_HOLDER)?.value(row) ?? 0).to_u32())
 }
 
 /// Whom the planes of countries stand with and against.

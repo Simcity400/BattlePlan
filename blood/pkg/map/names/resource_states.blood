@@ -243,7 +243,9 @@ priv fn ResourceStates.read_links(mut own: ResourceStates, links: map.hour.Table
 priv fn ResourceStates.read_words(mut own: ResourceStates, hour: map.hour.Hour, words: map.hour.TableAt, rules: ResourceRules) fails { map.hour.Withheld } {
     own.words.clear()
     let frame = map.reads.frame_of(hour, map.base.sight.RESOURCE_WORD_READS)?
-    let read = try map.base.sight.ResourceWords.read(frame, rules.buildings)
+    // The numbers of the words belong to a run. `last_change` names it too, so the words are read again when the run is another one.
+    let run = if hour.unnoted() is .Some(at) { at.run } else { 0 }
+    let read = try map.base.sight.ResourceWords.read(frame, run, rules.buildings)
     match move read {
         .Ok(made) => own.words.push(made)
         .Err(record.Invalid { why }) => fail map.hour.Withheld { why: why.clone() }

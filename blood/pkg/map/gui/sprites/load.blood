@@ -467,6 +467,16 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
     .Some((out, broken))
 }
 
+/// How many pictures stand side by side in a sprite, as `Work.sprite_from` tells it once the sprite is loaded.
+pub fn frames_in(facts: content.gui.native.sprites.SpriteFacts) -> i32 {
+    match facts.kind {
+        .CorneredTile(held) => held.view().frames.to_i32()
+        .Resizeable(held) => held.view().frames.to_i32()
+        .Text(held) => held.view().frames.to_i32()
+        _ => if facts.kind.plain() is .Some(plain) { plain.frames } else { 1 }
+    }
+}
+
 /// The four kinds that show a picture with frames.
 priv fn Work.plain(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, facts: content.gui.native.sprites.SpriteFacts) -> Shown needs { content.Reading } fails { content.Failure } {
     let .Some(plain) = facts.kind.plain() else { fail content.Failure.invalid("a sprite of another kind") }

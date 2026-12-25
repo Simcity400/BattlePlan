@@ -111,7 +111,7 @@ test "what the units of a counter do" {
     assert deeds_text(texts, tally)? == "Mixed\n2 rest\n1 attack\n"
 }
 
-priv fn supplied(asked: i64, disruption: i64, origins: Option<Vec<record.tables.base.UnitSupplyOrigin>>) -> record.tables.base.UnitSupplyInputs {
+priv fn supplied(asked: i64, disruption: i64, move origins: Option<Vec<record.tables.base.UnitSupplyOrigin>>) -> record.tables.base.UnitSupplyInputs {
     let none = record.tables.base.UnitSupplyDemand { count: 0, value: 0 }
     record.tables.base.UnitSupplyInputs { asked, received: 0, from_state: 0, air_drops: 0, disruption, division_demand: record.tables.base.UnitSupplyDemand { count: 1, value: asked }, airplane_demand: none, ship_demand: none, origins }
 }

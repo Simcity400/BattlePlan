@@ -181,7 +181,7 @@ fn View.open_models(mut view_: View, given: MapGiven, card: wgpu.Card, steps: [m
     let opening = map.ground.Opening { card, passes: given.passes, shaders: given.shaders, basis: given.world.basis(), quality: view_.passes.quality }
     for at in 0..FIGURE_KINDS {
         let kind = FigureKind.of(at)
-        if kind is .Units | .Aircraft || steps.contains(kind.step()) { view_.figures.open_models(given.world, opening, kind) }
+        if kind is .Units | .Aircraft || std.slice.any(steps, { own => own == kind.step() }) { view_.figures.open_models(given.world, opening, kind) }
     }
 }
 

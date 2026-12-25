@@ -227,7 +227,7 @@ pub fn WayArrows.build(mut out: WayArrows, hour: map.hour.Hour, world: map.world
     out.refusals.clear()
     if units.is_empty() { return }
     let ordered = units.to_vec()
-    ordered.sort_by { a, b => unit_order(a).cmp(unit_order(b)) }
+    ordered.sort_by { a, b => unit_order(a).0.cmp(unit_order(b).0).then(unit_order(a).1.cmp(unit_order(b).1)) }
     ordered.dedup()
     let begun = try begin_ways(hour, world, viewer, ordered)
     if begun is .Err(refusal) {

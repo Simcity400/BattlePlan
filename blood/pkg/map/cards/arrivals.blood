@@ -221,10 +221,11 @@ priv fn Desk.gun_duration(desk: Desk, ways: map.base.sight.MovementContent, gun:
 }
 priv const NO_LEG_SPEED: str = "fresh railway ETA sea-leg transport speed is not recorded for the leg's region: capture records only the regions the owner's guns stand in or route through"
 priv fn Desk.transport_speed(desk: Desk, owner: u32, area: u32) -> i64 fails { content.Refused } {
-    let found = try desk.frame().find<record.tables.domains.world.OwnerTransportSpeedRow>(record.derive.pair_key(owner, area))
-    if found is .Err(refusal) { fail refused("fresh railway ETA sea-crossing speed: ${refusal.why}") }
-    let .Ok(.Some(row)) = found else { fail refused(NO_LEG_SPEED) }
-    present(row.speed, "fresh railway ETA sea-leg transport speed was refused at capture (collector status railway_gun_owner_transport)")?
+    // Divisions have a table of the same shape, so the table has to be named.
+    let key = record.derive.pair_key(owner, area)
+    let found = desk.frame().between_in<record.tables.domains.world.OwnerTransportSpeedRow>(.OwnerTransportSpeeds, key, key) catch { record.Invalid { why } => fail refused("fresh railway ETA sea-crossing speed: $why") }
+    if found.is_empty() { fail refused(NO_LEG_SPEED) }
+    present(found[0].speed, "fresh railway ETA sea-leg transport speed was refused at capture (collector status railway_gun_owner_transport)")?
 }
 /// How well the railway from one province to its neighbour works.
 priv fn Desk.rail_percentage(desk: Desk, ways: map.base.sight.MovementContent, from_: u32, to: u32) -> i64 fails { content.Refused } {

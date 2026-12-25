@@ -272,7 +272,7 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
         }
     }
     let speeds = [letters.speed(.CombatLoss), letters.speed(.Siege)]
-    texts.is_moving = false
+    let is_moving = false
     for own in mut texts.provinces {
         let height = if !own.rising.is_empty() { camera.icon_distance(own.rising[0].origin) } else if !own.waiting.is_empty() { camera.icon_distance(own.waiting[0].origin) } else { camera.height }
         if !is_in_view(own.province) || height >= cutoff {
@@ -281,9 +281,10 @@ pub fn FloatingTexts.advance(mut texts: FloatingTexts, letters: Letters, camera:
             continue
         }
         own.advance(before, now, speeds)
-        if !own.waiting.is_empty() { texts.is_moving = true }
-        for text in own.rising { if speeds[text.style.place()] > 0.0f32 { texts.is_moving = true } }
+        if !own.waiting.is_empty() { is_moving = true }
+        for text in own.rising { if speeds[text.style.place()] > 0.0f32 { is_moving = true } }
     }
+    texts.is_moving = is_moving
     texts.provinces.retain { own => !own.waiting.is_empty() || !own.rising.is_empty() }
 }
 fn TextStyle.place(style: TextStyle) -> u64 { if style == .CombatLoss { 0 } else { 1 } }

@@ -41,9 +41,17 @@ fn present<T>(move value: Option<T>, why: str) -> T fails { content.Refused } {
 fn cards_of(world: map.world.World) -> view Cards from { world } fails { content.Refused } { world.cards() catch { map.hour.Withheld { why } => fail refused(why) } }
 priv fn unit_rules_of(world: map.world.World) -> view map.reads.UnitRules from { world } fails { content.Refused } { world.unit_rules() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// What the files say of ways: the graph, the region of each province, the provinces of states.
-fn ways_of(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { content.Refused } { unit_rules_of(world)?.moves() catch { map.hour.Withheld { why } => fail refused(why) } }
+fn ways_of(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { content.Refused } {
+    let rules = unit_rules_of(world)?
+    rules.moves() catch { map.hour.Withheld { why } => fail refused(why) }
+}
 /// What the files say of how long a way takes.
-fn timing_of(world: map.world.World) -> view map.base.sight.MovementContent from { world } fails { content.Refused } { unit_rules_of(world)?.timing() catch { map.hour.Withheld { why } => fail refused(why) } }
+fn timing_of(world: map.world.World) -> view map.base.sight.MovementContent from { world } fails { content.Refused } {
+    let rules = unit_rules_of(world)?
+    rules.timing() catch { map.hour.Withheld { why } => fail refused(why) }
+}
+/// The game's texts. A part of something that is only lent has to be handed out by a function that is given it.
+fn texts_of(basis: map.world.Basis) -> view content.texts.localisation.Localisation from { basis } { basis.texts }
 /// A number of the rules, with the reason where the files have none.
 fn fixed_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i64, str> { (try defines.fixed5(group, name)).map_err({ move failure => failure.why }) }
 fn whole_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i32, str> { (try defines.int32(group, name)).map_err({ move failure => failure.why }) }
@@ -168,7 +176,7 @@ fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
 fn take_refusals(mut tip: map.base.Tooltip, other: map.base.Tooltip) { other.refused.for_each { reason, count => add_refusals(mut tip, reason, count) } }
 fn add_refusals(mut tip: map.base.Tooltip, reason: str, count: u64) {
     let before = tip.refused.get_cloned(reason) ?? 0
-    tip.refused.insert(reason, before + count)
+    tip.refused.insert(reason.clone(), before + count)
 }
 /// Whether a rising list has a number.
 fn holds(sorted: [u64], own: u64) -> bool {

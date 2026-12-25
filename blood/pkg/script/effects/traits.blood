@@ -3,10 +3,11 @@ namespace script.effects
 
 /// The traits of countries' leaders and advisors.
 fn Telling.country_traits(telling: Telling) -> view content.military.leader_traits.LeaderTraits from { telling } fails { content.Refused } {
-    let traits = telling.texts.given.facts.traits
-    let .Some(all) = lent(traits.value) else { fail unread(traits.why) }
-    all.leaders
+    let .Some(all) = lent(telling.texts.given.facts.traits.value) else { fail unread(telling.texts.given.facts.traits.why) }
+    leaders_in(all)
 }
+/// A part of something that is only lent has to be handed out by a function that is given it.
+priv fn leaders_in(all: script.triggers.TraitDatabases) -> view content.military.leader_traits.LeaderTraits from { all } { all.leaders }
 priv fn Telling.country_trait(telling: Telling, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } {
     let all = telling.country_traits()?
     all.get(name) catch { gap => fail from_gap(gap) }
@@ -43,7 +44,7 @@ priv fn Telling.trait_modifier(telling: Telling, mut w: Work, name: str) -> view
 }
 /// Whether the block says anything in this simulation.
 fn Telling.says_modifiers(telling: Telling, mut w: Work, source: content.script.modifiers.Modifiers) -> bool fails { content.Refused } {
-    if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    if source.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
     if !source.tooltips().is_empty() || !source.children.is_empty() { return true }
     for modifier in source.values {
         let definition = telling.trait_modifier(mut w, modifier.name)?
@@ -215,7 +216,7 @@ priv fn Telling.first_block(telling: Telling, mut w: Work, own: content.names.un
 
 /// A trait of a character, whether as a commander, a leader or an advisor.
 fn Telling.character_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let .Some(character) = telling.character_target(mut w, text_field(children(item), "character"), scopes)? else { return "" }
+    let .Some(character) = telling.character_target(mut w, text_field(children(item) ?? [], "character"), scopes)? else { return "" }
     let name = utf8(string_or(item, "trait"), "trait operand is not UTF-8")?
     let unit = telling.commander_traits(mut w)?.traits.get(name)
     let country = telling.country_trait(name)?
@@ -241,22 +242,22 @@ fn Telling.character_trait(telling: Telling, mut w: Work, item: content.parser.I
 }
 /// A trait of the commander whose scope it is. `timed`: only for some days.
 fn Telling.commander_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool, timed: bool) -> str fails { content.Refused } {
-    let token: Vec<u8> = if timed { text_field(children(item), "trait") ?? [] } else if item.value.scalar() is .Some(value) { value.to_vec() } else { [] }
+    let token: Vec<u8> = if timed { text_field(children(item) ?? [], "trait") ?? [] } else if item.value.scalar() is .Some(value) { value.to_vec() } else { [] }
     let .Some(own) = telling.commander_traits(mut w)?.traits.get(utf8(token, "unit trait operand is not UTF-8")?) else { return "" }
     let name = telling.own_word(mut w, own.name)?
     let body = telling.first_block(mut w, own)?
     let arguments: Vec<(str, content.texts.localisation.Argument)> = [("TRAITNAME", .Text(name)), ("TRAITMODIFIER", .Text(body))]
-    if timed { arguments.push(("NUMDAYS", .Int32(if text_field(children(item), "days") is .Some(days) { content.parser.decimal_i32(days) } else { 0 }))) }
+    if timed { arguments.push(("NUMDAYS", .Int32(if text_field(children(item) ?? [], "days") is .Some(days) { content.parser.decimal_i32(days) } else { 0 }))) }
     let key = if timed { "EFFECT_ADD_UNIT_LEADER_TRAIT_WITH_DURATION" } else if remove { "EFFECT_REMOVE_UNIT_LEADER_TRAIT" } else { "EFFECT_ADD_UNIT_LEADER_TRAIT" }
     telling.native(mut w, key, arguments, scopes, false)?
 }
 /// A trait of the country's leader.
 fn Telling.leader_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
     let chosen: Option<view record.tables.domains.intelligence.CharacterRow> = .None
-    if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item), "ideology"))? is .Some(_) { chosen = .Some(own) }
+    if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item) ?? [], "ideology"))? is .Some(_) { chosen = .Some(own) }
     if chosen is .None && country_in(scopes.this) is .Some(country) && country > 0 { chosen = telling.ruling_leader(mut w, country)? }
     let .Some(character) = chosen else { return "" }
-    let named = if item.value.scalar() is .Some(_) { item.value_keyword() is .Some(_) } else if field(children(item), "trait") is .Some(own) { own.value_keyword() is .Some(_) } else { false }
+    let named = if item.value.scalar() is .Some(_) { item.value_keyword() is .Some(_) } else if field_in(item, "trait") is .Some(own) { own.value_keyword() is .Some(_) } else { false }
     if !named { return "" }
     let all = telling.country_traits()?
     let found = all.by_token(content.parser.Token.c_str(string_or(item, "trait"))) catch { gap => fail from_gap(gap) }
@@ -267,7 +268,7 @@ fn Telling.leader_trait(telling: Telling, mut w: Work, item: content.parser.Item
     telling.native(mut w, if remove { "EFFECT_REMOVE_COUNTRY_LEADER_TRAIT" } else { "EFFECT_ADD_COUNTRY_LEADER_TRAIT" }, [("LEADER", .Text(leader)), ("TRAIT", .Text("\n    \u{11}H$title\u{11}!\n  - $body\n"))], scopes, true)?
 }
 priv fn Telling.swapped_trait(telling: Telling, item: content.parser.Item, name: str) -> Option<view content.military.leader_traits.LeaderTrait> from { telling } fails { content.Refused } {
-    let .Some(own) = field(children(item), name) else { return .None }
+    let .Some(own) = field_in(item, name) else { return .None }
     if own.value_keyword() is .None { return .None }
     let all = telling.country_traits()?
     all.by_token(content.parser.Token.c_str(own.value.scalar() ?? b"")) catch { gap => fail from_gap(gap) }
@@ -281,7 +282,7 @@ fn Telling.swap_traits(telling: Telling, mut w: Work, item: content.parser.Item,
     let .Some(new) = added else { return missing }
     let whose: Option<view record.tables.domains.intelligence.CharacterRow> = .None
     if character_only {
-        if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item), "ideology"))? is .Some(_) { whose = .Some(own) }
+        if telling.character(mut w, scopes.this)? is .Some(own) && telling.leader_role(mut w, own.id, text_field(children(item) ?? [], "ideology"))? is .Some(_) { whose = .Some(own) }
     } else { whose = telling.ruling_leader(mut w, current_country(scopes)?)? }
     let .Some(character) = whose else { return "" }
     let leader = telling.leader_display_name(mut w, character, scopes)?
@@ -298,12 +299,12 @@ fn Telling.swap_traits(telling: Telling, mut w: Work, item: content.parser.Item,
 }
 /// One of several traits that the commander does not have yet.
 fn Telling.random_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    if children(item).is_empty() { return "" }
+    if (children(item) ?? []).is_empty() { return "" }
     let .Some(who) = telling.commander(mut w, scopes.this)? else { return "" }
     let all = telling.commander_traits(mut w)?
     let held = telling.held_traits(mut w, who)?
     let candidates: Vec<str> = []
-    for own in children(item) {
+    for own in (children(item) ?? []) {
         let name = own.value.read_str() catch { why => fail not_text(why) }
         let ordinal = all.traits.first_ordinal(name)? ?? 0
         if !held.contains(ordinal.to_u32()) { candidates.push(name) }

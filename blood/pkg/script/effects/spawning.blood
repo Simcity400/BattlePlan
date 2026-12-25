@@ -19,7 +19,7 @@ fn Telling.create_unit(telling: Telling, mut w: Work, item: content.parser.Item,
 }
 priv fn Telling.create_unit_in(telling: Telling, mut w: Work, item: content.parser.Item, own: script.triggers.EventScope, caller: script.triggers.Scopes) -> str fails { content.Refused } {
     let scopes = telling.scope_like(mut w, own.clone(), caller)?
-    let fields = children(item)
+    let fields = children(item) ?? []
     let count: i32 = if field(fields, "count") is .Some(number) { rounded(telling.scoped_value(mut w, scalar_operand(number)?, scopes)?) } else { 1 }
     if count < 1 { return "" }
     // The game reads the owner once for the search and once for his name.
@@ -56,7 +56,7 @@ priv fn Telling.spawn_state(telling: Telling, mut w: Work, item: content.parser.
     telling.whole(mut w, .CountryLinks)?
     telling.whole(mut w, .Provinces)?
     let rows = given.world.rows.provinces.view_of()
-    let fields = children(item)
+    let fields = children(item) ?? []
     let score = field(fields, "country_score")
     let provinces: Vec<u32> = []
     if score is .Some(_) { provinces = given.world.state_order(given.facts, mut w.e.notes, state) catch { why => fail told(why) } } else { for row in rows { if row.state == state { provinces.push(row.id) } } }
@@ -85,7 +85,7 @@ priv fn Telling.spawn_state(telling: Telling, mut w: Work, item: content.parser.
             if !telling.admits(mut w, mut search, at, ignores)? { continue }
             let value: i64 = 0
             if score is .Some(own) {
-                value = telling.country_score(mut w, mut search, at, children(own), cursor)?
+                value = telling.country_score(mut w, mut search, at, children(own) ?? [], cursor)?
                 if value < 1 { continue }
             } else { value = telling.province_score(mut w, mut search, at)? }
             if value > best {

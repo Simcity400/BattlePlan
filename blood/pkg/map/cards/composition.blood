@@ -34,7 +34,7 @@ fn Desk.muster(desk: Desk, members: [u64]) -> Muster fails { content.Refused } {
         let icon = desk.row<record.tables.domains.presentation.ArmyIconInputRow>(first.id, "ArmyIconInputs division ${first.id} is absent")?
         if icon.alternate_template != 0 { fallback = icon.alternate_template }
     }
-    Muster { disclosed, groups: grouped(units, disclosed, fallback) }
+    Muster { disclosed, groups: grouped(mut units, disclosed, fallback) }
 }
 priv fn Desk.member(desk: Desk, division: u64) -> record.tables.domains.land.DivisionRow fails { content.Refused } { desk.row<record.tables.domains.land.DivisionRow>(division, "Divisions member $division is absent")? }
 priv fn Desk.linked(desk: Desk, raw: u32) -> u32 fails { content.Refused } { present(desk.links().slot(raw), "country $raw has no CountryLinks row")? }

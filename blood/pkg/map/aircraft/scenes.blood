@@ -159,7 +159,7 @@ priv fn rig_of(layers: content.layers.Layers, descriptors: content.map.mesh.desc
     let tree = content.map.mesh.parse(bytes)?
     let skeleton = content.map.mesh.native_skeleton(tree, definition.scale)?
     let mesh_places = map.models.mesh_places(tree, skeleton, definition.scale)?
-    let entity_places: Vec<map.models.NamedPlace> = if descriptors.entity(entity) is .Some(own) { map.models.entity_places(own.locators, skeleton, .Some(definition.name)) } else { [] }
+    let entity_places: Vec<map.models.NamedPlace> = if descriptors.entity(entity) is .Some(own) { map.models.entity_places(own.locators, skeleton, .Some(definition.name.clone())) } else { [] }
     map.models.Node {
         has_mesh: true, skeleton, binds: [], entity_places, mesh_places, clips: [], default: map.models.IDLE, follows_parent: false, attached: .None, scale: 1.0f32
         mesh_scale: definition.scale, entity_scale: scale, frozen: .None, game_data: .None

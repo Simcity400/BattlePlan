@@ -276,7 +276,9 @@ priv fn write_label(placed: Vec<PlacedLabel>, labels: Labels, province: u32, giv
     let .Some(text) = window.find(window.root(), .TextBox, TEXT) else { return .Some("no text box named $TEXT") }
     let label = placed[label_of(placed, province)]
     instance.set_frame(window, icon, label.frame)
-    if label.shown && words_of(labels, label.name) is .Some(words) {
+    if label.shown && words_of(labels, label.name) is .Some(held) {
+        // A window changes while the text is put into it, so it gets one of its own.
+        let words = held.to_owned()
         instance.set_text(given, window, text, words, mut pen)
         instance.set_hide_flag(window, text, false)
         instance.show(window, text)
@@ -343,8 +345,8 @@ pub fn LabelsShown.warnings(shown: LabelsShown) -> Vec<str> {
 fn listed(numbers: Vec<u32>) -> str {
     let out = ""
     for at in 0..numbers.len() {
-        if at > 0 { out.push_str(", ") }
-        out.push_str("${numbers[at]}")
+        if at > 0 { out.push(", ") }
+        out.push("${numbers[at]}")
     }
     out
 }

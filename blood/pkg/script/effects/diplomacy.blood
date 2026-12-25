@@ -11,9 +11,9 @@ fn Telling.on_pair(telling: Telling, mut w: Work, item: content.parser.Item, sco
 
 /// A contract on the international market.
 fn Telling.purchase_contract(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     each_once(fields, ["seller", "buyer", "civilian_factories"])?
-    for own in fields { if own.keyword_is("equipment") { each_once(children(own), ["amount", "producer", "variant_name"])? } }
+    for own in fields { if own.keyword_is("equipment") { each_once(children(own) ?? [], ["amount", "producer", "variant_name"])? } }
     let from_country = telling.contract_country(mut w, fields, "seller", scopes)?
     let seller = telling.texts.country_marked_name(mut w.x, from_country)?
     let to_country = telling.contract_country(mut w, fields, "buyer", scopes)?
@@ -35,7 +35,7 @@ priv fn Telling.contract_country(telling: Telling, mut w: Work, fields: [content
 }
 
 fn Telling.start_civil_war(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let asked: Option<[u8]> = if field(fields, "ideology") is .Some(own) { .Some(scalar_operand(own)?) } else { .None }
     let group = telling.ideology_group(mut w, asked, scopes)?
     let ideology = telling.localised(mut w, group, [], scopes, false)?
@@ -70,7 +70,7 @@ priv fn Telling.next_ruling(telling: Telling, mut w: Work, fields: [content.pars
 
 fn Telling.create_wargoal(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     let target: u32 = if telling.target_field(item, "target")? is .Some(own) { telling.country_target(mut w, own, scopes)? ?? 0 } else { 0 }
-    let fields = children(item)
+    let fields = children(item) ?? []
     let named: Option<str> = if field(fields, "type") is .Some(own) { own.value_keyword() } else { .None }
     let .Some(goal) = named else { return "" }
     let database = w.need(.Wargoals, telling.lent.content.wargoals)?
@@ -99,7 +99,7 @@ priv fn Telling.has_unused_goal(telling: Telling, mut w: Work, fields: [content.
     let goals = telling.lent.operands.country_wargoals
     let targets = telling.lent.operands.wargoal_targets
     let requested: Vec<i32> = []
-    if field(fields, "generator") is .Some(own) { for state in children(own) { requested.push(integer(scalar_operand(state)?)) } }
+    if field(fields, "generator") is .Some(own) { for state in (children(own) ?? []) { requested.push(integer(scalar_operand(state)?)) } }
     for member in targets {
         if member.kind != UNUSED || telling.slot(mut w, member.country) != .Some(source) { continue }
         if member.value == 0 { fail refused("create_wargoal unused goal reference is null") }
@@ -254,7 +254,7 @@ fn Telling.faction_spymaster(telling: Telling, mut w: Work, scopes: script.trigg
     telling.line(mut w, "EFFECT_SET_FACTION_SPYMASTER", [("NAME", .Text(faction))], scopes, true)?
 }
 fn Telling.faction_goal_slot(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let term: Option<str> = if field(fields, "category") is .Some(own) { own.value_keyword() } else { .None }
     let key = match term ?? "" { "short_term" => "SHORT_TERM", "medium_term" => "MEDIUM_TERM", "long_term" => "LONG_TERM", _ => "" }
     let category = telling.texts.localised(key)?
@@ -303,13 +303,13 @@ fn Telling.relation(telling: Telling, mut w: Work, item: content.parser.Item, sc
     if (country_in(scopes.this) ?? 0) == 0 { return "" }
     let .Some(aimed) = telling.target_field(item, "country")? else { return "" }
     let .Some(target) = telling.country_target(mut w, aimed, scopes)? else { return "" }
-    let word: Option<str> = if field(children(item), "relation") is .Some(own) { own.value_keyword() } else { .None }
+    let word: Option<str> = if field_in(item, "relation") is .Some(own) { own.value_keyword() } else { .None }
     let kind = word ?? ""
     if kind == "boost_party_popularity" { fail refused("temporary boost-party relation needs the null ideology-group identifier; shared content does not expose that null-object identity") }
     let .Some(title) = relation_title(kind) else { return "BROKEN DIPLOMATIC RELATION EFFECT" }
     let name = telling.texts.localised(title)?
     let country = telling.country_name(mut w, target, true)?
-    telling.line(mut w, if content.parser.read_bool_field(children(item), "active", true) { "EFFECT_ENACT_RELATION" } else { "EFFECT_CANCEL_RELATION" }, [("NAME", .Text(name)), ("WHO", .Text(country))], scopes, true)?
+    telling.line(mut w, if content.parser.read_bool_field(children(item) ?? [], "active", true) { "EFFECT_ENACT_RELATION" } else { "EFFECT_CANCEL_RELATION" }, [("NAME", .Text(name)), ("WHO", .Text(country))], scopes, true)?
 }
 
 /// `add_to_war`: on whose side, and against whom.
@@ -362,7 +362,7 @@ fn Telling.border_status(telling: Telling, mut w: Work, item: content.parser.Ite
     let on = operand_of(item) is .None && item.value.scalar() is .Some(value) && content.parser.read_bool(value) == .Some(true)
     telling.line(mut w, if on { "EFFECT_BORDER_WAR" } else { "EFFECT_END_BORDER_WAR" }, [("STATE", .Text(telling.texts.state_name(state)?))], scopes, false)?
 }
-priv fn Telling.border_state(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field(children(item), name) is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
+priv fn Telling.border_state(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field_in(item, name) is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
 /// The state with the flag of whoever holds it.
 priv fn Telling.border_label(telling: Telling, mut w: Work, state: u32) -> str fails { content.Refused } {
     let .Some(row) = telling.valid_state(mut w, state)? else { fail refused("invalid state $state: marked-state naming requires an existing state") }
@@ -374,8 +374,8 @@ fn Telling.end_border(telling: Telling, mut w: Work, item: content.parser.Item, 
     let first = telling.border_state(mut w, item, "attacker", scopes)?
     let second = telling.border_state(mut w, item, "defender", scopes)?
     if settled {
-        let attacker = content.parser.read_bool_field(children(item), "attacker_win", false)
-        if !attacker && !content.parser.read_bool_field(children(item), "defender_win", false) { return "" }
+        let attacker = content.parser.read_bool_field(children(item) ?? [], "attacker_win", false)
+        if !attacker && !content.parser.read_bool_field(children(item) ?? [], "defender_win", false) { return "" }
         if !attacker { std.mem.swap(mut first, mut second) }
     } else if telling.valid_state(mut w, first)? is .None || telling.valid_state(mut w, second)? is .None { return "" }
     let one = telling.border_label(mut w, first)?
@@ -384,7 +384,7 @@ fn Telling.end_border(telling: Telling, mut w: Work, item: content.parser.Item, 
 }
 fn Telling.update_border(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if scopes.this == .Combat { fail refused("combat-side target and attacker flag are not exposed by the description graph") }
-    let fields = children(item)
+    let fields = children(item) ?? []
     let attacker = telling.border_state(mut w, item, "attacker", scopes)?
     let defender = telling.border_state(mut w, item, "defender", scopes)?
     if telling.valid_state(mut w, attacker)? is .None || telling.valid_state(mut w, defender)? is .None { return "" }
@@ -425,15 +425,15 @@ fn Telling.autonomy_points(telling: Telling, mut w: Work, item: content.parser.I
         telling.whole(mut w, .Autonomy)?
         let rows = telling.texts.rows().autonomy
         let .Some(at) = telling.country_place(rows, current) else { return "" }
-        if field(children(item), "value") is .Some(own) { value = telling.scoped_value(mut w, scalar_operand(own)?, scopes)? }
+        if field_in(item, "value") is .Some(own) { value = telling.scoped_value(mut w, scalar_operand(own)?, scopes)? }
         value = rows[at].upper_score.wrapping_sub(rows[at].lower_score).wrapping_mul(value) / 100_000
-    } else { value = fixed_field(children(item), "value", 0) }
+    } else { value = fixed_field(children(item) ?? [], "value", 0) }
     if current > 0 { telling.line(mut w, "ADD_AUTONOMY_SCORE_DESC", [("VALUE", .Fixed5(value)), ("COUNTRY", .Int32(1))], scopes, true)? } else { telling.line(mut w, "ADD_AUTONOMY_SCORE_DETAILED_DESC", [("VALUE", .Fixed5(value))], scopes, true)? }
 }
 /// How free a subject is from now on. `release`: a new country becomes one.
 fn Telling.autonomy_level(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, release: bool) -> str fails { content.Refused } {
     let named: Option<view content.parser.Item> = .None
-    let fields = children(item)
+    let fields = children(item) ?? []
     for at in 0..fields.len() { if fields[at].keyword_is("autonomy_state") || fields[at].keyword_is("autonomous_state") { named = .Some(fields[at]) } }
     let target: Option<u32> = .None
     if release { if named is .None { return "" } } else {

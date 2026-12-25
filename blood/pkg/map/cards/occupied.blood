@@ -103,7 +103,7 @@ fn without_ends(text: str) -> str {
     let last = text.len()
     let bytes: [u8] = text
     while last > 0 && bytes[last - 1] == 10 { last -= 1 }
-    text[..last].to_owned()
+    text[..last].clone()
 }
 
 /// Puts the card of a state together. For a mark over the map (`marker`) also states without resistance have one.
@@ -472,11 +472,9 @@ priv fn Desk.source_text(desk: Desk, source: record.tables.base.OccupationModifi
     let _ = total_of(source)?
     if !source.failure.is_empty() { fail refused(std.text.from_utf8_lossy(source.failure)) }
     let row = desk.definition_of(source.key, "modifier definition ${source.key} is absent")?
-    let text = try script.texts.breakdown(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? })
-    match move text {
-        .Ok(own) => own
-        .Err(content.Refused { why }) => fail content.Refused { why }
-        .Err(record.Invalid { why }) => fail refused(why)
+    script.texts.breakdown<content.Refused>(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? }) catch {
+        record.Invalid { why } => fail refused(why)
+        content.Refused { why } => fail refused(why)
     }
 }
 priv fn Desk.source_node(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node, precision: i32, invert: bool) -> str fails { content.Refused } {

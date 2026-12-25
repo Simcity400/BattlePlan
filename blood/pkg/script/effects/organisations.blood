@@ -59,7 +59,7 @@ fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parse
         if found is .Some(own) { name = telling.trait_name(mut w, own, organisation, token, row.owner, scopes)? }
     }
     let text = telling.native(mut w, if complete { "EFFECT_MIO_COMPLETE_TRAIT" } else { "EFFECT_MIO_UNLOCK_TRAIT" }, [("TRAIT", .Text(name))], scopes, true)?
-    if content.parser.read_bool_field(children(item), "show_modifiers", true) && found is .Some(own) {
+    if content.parser.read_bool_field(children(item) ?? [], "show_modifiers", true) && found is .Some(own) {
         let class = if complete { "MIO trait completion" } else { "MIO trait tooltip" }
         let body = telling.bonus_list(mut w, own.bonuses, scopes, class)
         match (try telling.trait_block(mut w, own)) {
@@ -148,7 +148,7 @@ fn Telling.unlock_organisation(telling: Telling, mut w: Work, item: content.pars
     telling.native_line(mut w, "EFFECT_MIO_UNLOCK_MIO", [("NAME", .Text(name))], scopes, true)?
 }
 fn Telling.unlock_policy(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let operand: Vec<u8> = if item.value.scalar() is .Some(own) { own.to_vec() } else { text_field(children(item), "policy") ?? [] }
+    let operand: Vec<u8> = if item.value.scalar() is .Some(own) { own.to_vec() } else { text_field(children(item) ?? [], "policy") ?? [] }
     let country: u32 = 0
     if scopes.this is .IndustrialOrganisation(reference) {
         let row = telling.organisation(mut w, reference)?
@@ -164,7 +164,7 @@ fn Telling.unlock_policy(telling: Telling, mut w: Work, item: content.parser.Ite
     let selected = telling.seeded_country(mut w, country, .None)?
     let name = telling.localised(mut w, key, [], selected, true)?
     let text = telling.native_line(mut w, "EFFECT_MIO_UNLOCK_POLICY", [("NAME", .Text(name))], scopes, true)?
-    if content.parser.read_bool_field(children(item), "show_modifiers", true) { text.push(" (${telling.policy_modifiers(mut w, own, scopes)})") }
+    if content.parser.read_bool_field(children(item) ?? [], "show_modifiers", true) { text.push(" (${telling.policy_modifiers(mut w, own, scopes)})") }
     text
 }
 /// The policy, if the country has it.

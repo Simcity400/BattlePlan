@@ -106,7 +106,7 @@ priv fn BattleWindows.place(mut windows: BattleWindows, now: map.counters.naval.
         if still is .Ok(own) && own.terrain.combat_terrain.get_view(marker.province) is .Some(land) {
             if std.slice.find_index(windows.lands, { known => known == land }) is .Some(at_land) { terrain = at_land.to_u32() } else {
                 terrain = windows.lands.len().to_u32()
-                windows.lands.push(land.clone())
+                windows.lands.push(land.to_owned())
             }
         }
         if now.options.report && marker.progress is .Some(progress) && (try progress_text(basis.texts, progress)) is .Err(refused) { windows.notes.tell_battle("progress text refused: ${refused.why()}", marker.id) }

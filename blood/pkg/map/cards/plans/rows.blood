@@ -120,7 +120,7 @@ fn group_order(hour: map.hour.Hour, links: record.derive.Links, countries: [u32]
             tally.add("group whose theatre owner has no CountryLinks row", 1)
             continue
         }
-        if !countries.contains(owner) { continue }
+        if !std.slice.any(countries, { own => own == owner }) { continue }
         if !with_allies && slot is .None {
             tally.add("group country has no CountryLinks row", 1)
             continue
@@ -191,7 +191,7 @@ fn PlanRows.sent_units(rows: PlanRows) -> Vec<u64> {
     let out: Vec<u64> = []
     for order in rows.orders {
         if order.order_type != TYPE_INVASION && order.order_type != TYPE_PARADROP { continue }
-        if rows.plan(order.place()) is .Some(plan) { for unit in plan.assigned_divisions { out.push(unit) } }
+        if rows.plan(OrderPlace.of(order)) is .Some(plan) { for unit in plan.assigned_divisions { out.push(unit) } }
     }
     out.sort()
     out.dedup()
@@ -199,7 +199,7 @@ fn PlanRows.sent_units(rows: PlanRows) -> Vec<u64> {
 }
 fn PlanRows.order(rows: PlanRows, place: OrderPlace) -> Option<view record.tables.domains.land.ArmyOrderRow> from { rows } {
     let at = rows.orders.view_of().partition_point({ own => own.owner_group < place.group || (own.owner_group == place.group && own.instance < place.instance) })
-    if at < rows.orders.len() && rows.orders[at].place() == place { rows.orders.get_view(at) } else { .None }
+    if at < rows.orders.len() && OrderPlace.of(rows.orders[at]) == place { rows.orders.get_view(at) } else { .None }
 }
 fn PlanRows.plan(rows: PlanRows, place: OrderPlace) -> Option<view record.tables.domains.land.ArmyOrderPlanRow> from { rows } {
     let at = rows.plans.view_of().partition_point({ own => own.owner_group < place.group || (own.owner_group == place.group && own.instance < place.instance) })
@@ -226,7 +226,7 @@ fn PlanRows.visits(rows: PlanRows, groups: [u64], mut tally: Tally) -> Vec<Order
         let end = first
         let whole = true
         while end < rows.orders.len() && rows.orders[end].owner_group == group {
-            if rows.plan(rows.orders[end].place()) is .Some(plan) {
+            if rows.plan(OrderPlace.of(rows.orders[end])) is .Some(plan) {
                 for id in plan.predecessors { if rows.order(OrderPlace { group, instance: id }) is .None { whole = false } }
                 for id in plan.successors { if rows.order(OrderPlace { group, instance: id }) is .None { whole = false } }
             } else { whole = false }

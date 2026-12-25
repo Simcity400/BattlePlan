@@ -240,7 +240,7 @@ fn LetterPass.set_run(own: LetterPass, key: RunKey, before: Option<RunKey>, cons
         own.tied.set_pictures(mut pass, at)
     }
     if same_place { return }
-    own.tied.set_constants(mut pass, [constants.actor_frame(key.view_), key.block, 0u32, 0u32], 0)
+    own.tied.set_constants(mut pass, [constants.frame(key.view_), key.block, 0u32, 0u32], 0)
 }
 
 fn LetterPass.begin(own: LetterPass, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {

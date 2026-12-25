@@ -48,8 +48,9 @@ fn Telling.definition_place(telling: Telling, mut w: Work, name: str) -> Option<
     if lent(w.definitions) is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
 }
 fn Telling.definition(telling: Telling, mut w: Work, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { telling } fails { content.Refused } {
-    if telling.definition_place(mut w, name)? is .Some(at) { .Some(telling.texts.rows().modifier_definitions[at]) } else { .None }
+    if telling.definition_place(mut w, name)? is .Some(at) { .Some(definition_in(telling.texts.rows(), at)) } else { .None }
 }
+priv fn definition_in(rows: script.triggers.Rows, at: u64) -> view record.tables.domains.politics.ModifierDefinitionRow from { rows } { rows.modifier_definitions[at] }
 /// Whether the simulation has what the modifier belongs to.
 fn Telling.is_featured(telling: Telling, mut w: Work, definition: record.tables.domains.politics.ModifierDefinitionRow) -> bool fails { content.Refused } {
     if definition.feature_selector == 0 { return true }
@@ -58,7 +59,7 @@ fn Telling.is_featured(telling: Telling, mut w: Work, definition: record.tables.
 
 /// The modifiers in the order of the recorded definitions, and the tooltips behind them.
 fn Telling.modifier_lines(telling: Telling, mut w: Work, modifiers: content.script.modifiers.Modifiers, prefix: str, listing: Listing) -> str fails { content.Refused } {
-    if modifiers.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    if modifiers.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
     let values: Vec<(i64, u64)> = []
@@ -142,7 +143,7 @@ fn Telling.static_modifier(telling: Telling, mut w: Work, token: str) -> (Option
 }
 
 fn Telling.opinion_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool, reverse: bool) -> str fails { content.Refused } {
-    let token = word_field(children(item), "modifier")?
+    let token = word_field(children(item) ?? [], "modifier")?
     let database = w.need(.OpinionModifiers, telling.lent.content.opinion_modifiers)?
     telling.proven(mut w, "opinion modifiers", token)?
     let .Some(modifier) = database.find(token)? else {
@@ -163,7 +164,7 @@ fn Telling.opinion_modifier(telling: Telling, mut w: Work, item: content.parser.
 }
 
 fn Telling.relation_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item), "modifier")?)?
+    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item) ?? [], "modifier")?)?
     let .Some(named) = key else { return "" }
     let aimed = telling.country_target(mut w, item, scopes)?
     let own = current_country(scopes)?
@@ -174,7 +175,7 @@ fn Telling.relation_modifier(telling: Telling, mut w: Work, item: content.parser
 }
 
 fn Telling.dynamic_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let token = word_field(fields, "modifier")?
     let database = w.need(.DynamicModifiers, telling.lent.content.dynamic_modifiers)?
     telling.proven(mut w, "dynamic modifiers", token)?
@@ -215,7 +216,7 @@ fn Telling.dynamic_modifier(telling: Telling, mut w: Work, item: content.parser.
 }
 
 fn Telling.province_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
-    let listed = block_field(children(item), "static_modifiers")
+    let listed = block_field(children(item) ?? [], "static_modifiers")
     let tokens: Vec<[u8]> = []
     for at in 0..listed.len() { if listed[at].value.scalar() is .Some(token) { tokens.push(token) } }
     let list = ""
@@ -231,7 +232,7 @@ fn Telling.province_modifier(telling: Telling, mut w: Work, item: content.parser
 }
 
 fn Telling.state_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let modifiers = content.script.modifiers.values(block_field(children(item), "modifier"))
+    let modifiers = content.script.modifiers.values(block_field(children(item) ?? [], "modifier"))
     telling.whole(mut w, .ModifierDefinitions)?
     telling.whole(mut w, .LexicalTokens)?
     let text = ""
@@ -249,7 +250,7 @@ fn Telling.difference(telling: Telling, mut w: Work, add: content.script.modifie
     let joined = content.script.modifiers.Modifiers.default()
     for side in 0..2u64 {
         let source: view content.script.modifiers.Modifiers = if side == 0 { add } else { remove }
-        if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+        if source.unheld.cause() is .Some(why) { fail refused(why.to_owned()) }
         for value in source.values { add_value(mut joined.values, value, value.value.wrapping_mul(if side == 0 { 100_000 } else { -100_000 }) / 100_000) }
     }
     let listing = Listing { plus, ..Listing.every() }

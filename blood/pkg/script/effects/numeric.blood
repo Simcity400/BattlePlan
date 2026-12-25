@@ -35,9 +35,9 @@ priv fn Telling.whole_operand(telling: Telling, mut w: Work, item: content.parse
     }
 }
 /// The number in a field; 0 without it.
-fn Telling.number_field(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if field(children(item), name) is .Some(own) { telling.scoped_value(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
+fn Telling.number_field(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if field_in(item, name) is .Some(own) { telling.scoped_value(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
 /// The country in the field `target`; 0 is none.
-fn Telling.plain_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field(children(item), "target") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? ?? 0 } else { 0 } }
+fn Telling.plain_target(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field_in(item, "target") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? ?? 0 } else { 0 } }
 
 fn Telling.collaboration(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
     if !telling.has_agencies(mut w, "simulation features lacks the collaboration feature mask")? { return "" }
@@ -52,7 +52,7 @@ fn Telling.decryption(telling: Telling, mut w: Work, item: content.parser.Item, 
     let target = telling.plain_target(mut w, item, scopes)?
     if target == 0 || country_in(scopes.this) == .Some(target) { return "" }
     let country = telling.texts.country_marked_name(mut w.x, target)?
-    if field(children(item), "ratio") is .Some(_) {
+    if field_in(item, "ratio") is .Some(_) {
         let ratio = telling.number_field(mut w, item, "ratio", scopes)?
         return telling.native_line(mut w, "EFFECT_ADD_DECRYPTION_RATIO", [("COUNTRY", .Text(country)), ("RATIO", .Fixed5(ratio))], scopes, true)?
     }
@@ -108,7 +108,7 @@ fn Telling.truce(telling: Telling, mut w: Work, item: content.parser.Item, scope
 }
 /// `create_import`.
 fn Telling.import_order(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let fields = children(item)
+    let fields = children(item) ?? []
     let resource = content.parser.text(text_field(fields, "resource") ?? []) catch { why => fail not_text(why) }
     let icon = telling.resource_icon(mut w, resource)?
     let amount = whole_field(fields, "amount", 0)
@@ -149,8 +149,8 @@ priv fn Telling.resource_icon(telling: Telling, mut w: Work, resource: str) -> u
     fail refused("create_import resource $resource signed/default icon_frame is not preserved by content_reader_key_names::resources")
 }
 fn Telling.licence(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
-    let equipment = telling.equipment_reference(mut w, children(item), scopes)?
-    let target: u32 = if field(children(item), "target") is .None { country_in(scopes.this) ?? 0 } else { telling.country_target(mut w, item, scopes)? ?? 0 }
+    let equipment = telling.equipment_reference(mut w, children(item) ?? [], scopes)?
+    let target: u32 = if field_in(item, "target") is .None { country_in(scopes.this) ?? 0 } else { telling.country_target(mut w, item, scopes)? ?? 0 }
     let country = telling.country_name(mut w, target, true)?
     telling.native_line(mut w, "EFFECT_CREATE_LICENSE_PRODUCTION", [("TARGET", .Text(country)), ("NAME", .Text(equipment))], scopes, true)?
 }

@@ -348,7 +348,7 @@ priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.Arm
     }
     if unit == 0 { return [] }
     let owner: Option<u32> = .None
-    let found: Result<Option<record.tables.domains.land.InvasionPreparationRow>, record.Invalid> = try near.find(order.place().key())
+    let found: Result<Option<record.tables.domains.land.InvasionPreparationRow>, record.Invalid> = try near.find(OrderPlace.of(order).key())
     if found is .Ok(.Some(row)) { owner = .Some(row.unit_owner) }
     own.sea_way(sea, ways.graph, unit, owner, raw, from_, to)?
 }
@@ -396,7 +396,7 @@ priv fn Drawing.meet_lines(own: Drawing, order: [OrderPlace], mut made: std.BTre
         if drawn.raw.len() < 2 { continue }
         let (.Some(row), .Some(plan)) = (own.rows.order(place), own.rows.plan(place)) else { continue }
         let .Some(line) = own.rows.first_linked(place.group, plan.successors, TYPE_LINE) else { continue }
-        let .Some(border) = made.get_view(line.place()) else { continue }
+        let .Some(border) = made.get_view(OrderPlace.of(line)) else { continue }
         if row.path.is_empty() { continue }
         let .Some(target) = own.land.point(row.path[row.path.len() - 1]) else { continue }
         if nearest_point(border.points, target, width) is .Some(end) { ends.push((place, end)) }
@@ -579,12 +579,15 @@ priv fn Drawing.put_section(own: Drawing, plan: record.tables.domains.land.ArmyO
     let naming = Naming { texts: own.given.world.basis().texts, order_type: TYPE_LINE, plan: .None, group_name: if root is .Some(row) { row.name } else { [] }, army_group: if group is .Some(row) { row.is_army_group != 0 } else { false }, count }
     let (has_group, has_name) = (group is .Some(_), root is .Some(_))
     let look: view map.view.ribbons.ArrowType = types.rows[arrow.to_u64()]
-    let placed = try out.room.place(LabelGiven { font, size: look.text_size, offset: look.text_offset, heights: own.land.heights, arch: .None, alpha: color[3] }, section.points, mut out.labels) { wording =>
+    // A part of a front has no transports to tell of.
+    let transports: Result<i32, str> = .Ok(0)
+    let given = LabelGiven { font, size: look.text_size, offset: look.text_offset, heights: own.land.heights, arch: .None, alpha: color[3] }
+    let placed = try out.room.place(given, section.points, mut out.labels) { wording =>
         if wording == .Full {
             if count == 0 && !has_group { return .Err("army-group child kind row unavailable") }
             if (count > 0 || naming.army_group) && !has_name { return .Err("army-group child name row unavailable") }
         }
-        (try naming.drawn(wording, 0, 0, { => .Ok(0) })).map_err({ move refusal => refusal.why })
+        (try naming.drawn(wording, 0, 0, { => transports.clone() })).map_err({ move refusal => refusal.why })
     }
     match placed {
         .Ok(.Some(label)) => {

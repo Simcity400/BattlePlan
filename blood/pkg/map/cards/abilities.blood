@@ -133,7 +133,7 @@ priv fn Desk.communications(desk: Desk, original: record.tables.domains.intellig
     if reference == 0 { return "" }
     let group = desk.orders_group(reference)?
     if group.is_army_group != 0 { return "" }
-    if group.leader == 0 || group.hq_provider == 0 { return desk.communication_text(answered(desk.cards.no_staff_scaling)?, true)? }
+    if group.leader == 0 || group.hq_provider == 0 { return desk.communication_text(lent(desk.cards.no_staff_scaling)?.to_owned(), true)? }
     for table in [record.tables.Table.ArmyOrders, .ArmyOrderPlans, .OrdersGroupPlans] { desk.whole(table)? }
     let kind = desk.root_order_type(group.hq_provider, group)?
     if kind != .Some(2) && kind != .Some(3) { return "" }
