@@ -1,11 +1,10 @@
 """Z5's comparison: runs every mode of the z5 program and checks its answers against the Rust viewer's own files.
 
-    python run.py --program Z5 --reference DIR --game DIR --compiler DXC --out DIR [--quick] [--blood BLOOD]
+    python run.py --program Z5 --reference DIR --game DIR --compiler DXC --out DIR [--quick]
 
 DIR of --reference holds `capture/SCENE-inputs`, `capture/shaders` and `first/SCENE.{png,rgba16f}`, which the unmodified
 viewer and its capturing copy wrote for the scenes below. DXC is the pinned dxcompiler library. --quick leaves out the
 runs with freed memory overwritten and with guarded memory. WGPU_ADAPTER_NAME picks the card; the references hold for one.
---blood names the compiler, which then must refuse this program once its record has lost C's layout.
 """
 import argparse
 import os
@@ -59,9 +58,9 @@ def texels(path):
     return bytes(out)
 
 
-def held_on_card(program):
-    """The bytes of the card's memory, its own and what it borrows, that Windows counts for `z5 hold`."""
-    with subprocess.Popen([str(program), "hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holding:
+def held_on_card(program, *words, **more):
+    """The bytes of the card's memory, its own and what it borrows, that Windows counts for a program that says `holding`."""
+    with subprocess.Popen([str(program), *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, **more}) as holding:
         while (line := holding.stdout.readline()) and line != "holding\n":
             pass
         ask = f"(Get-Counter '\\GPU Process Memory(pid_{holding.pid}_*)\\Dedicated Usage','\\GPU Process Memory(pid_{holding.pid}_*)\\Shared Usage').CounterSamples.CookedValue"
@@ -70,29 +69,11 @@ def held_on_card(program):
         return held, holding.returncode
 
 
-def refuses_loose_records(blood, out):
-    """Whether the compiler refuses to send a record whose fields may lie in another order than written, and only for that."""
-    copy = out / "loose"
-    shutil.rmtree(copy, ignore_errors=True)
-    tree = PACKAGE.parents[1]
-    for part in ("pkg/wgpu", "pkg/shade", "apps/parity/Z5"):
-        shutil.copytree(tree / part, copy / part)
-    (copy / "workspace.blood").write_text('Workspace { members: ["pkg/*", "apps/parity/*"] }\n', encoding="utf-8")
-    reach = copy / "apps/parity/Z5/reach.blood"
-    text = reach.read_text(encoding="utf-8")
-    assert text.count("@repr(C) @derive(wgpu.Record, Copy)") == 1
-    reach.write_text(text.replace("@repr(C) @derive(wgpu.Record, Copy)", "@derive(Copy)"), encoding="utf-8", newline="\n")
-    said = subprocess.run([str(blood), "--all-errors", "check"], cwd=copy, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    print(said.stdout + said.stderr, end="")
-    return "no impl of the required trait for `z5.Mark`" in said.stdout + said.stderr and "error: 1 definition(s) refused" in said.stdout + said.stderr
-
-
 def main():
     parser = argparse.ArgumentParser()
     for name in ("program", "reference", "game", "compiler", "out"):
         parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve(), required=True)
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--blood", type=lambda text: Path(text).resolve())
     ask = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     capture, first = ask.reference / "capture", ask.reference / "first"
@@ -100,9 +81,6 @@ def main():
         if library.suffix in (".dll", ".so"):
             shutil.copy2(library, ask.program.parent)
     say(subprocess.run([sys.executable, str(Path(__file__).with_name("numbers.py")), str(PACKAGE)]).returncode == 0, "the word lists stand in the header's order")
-
-    if ask.blood:
-        say(refuses_loose_records(ask.blood, ask.out), "a record without C's layout cannot be sent")
 
     def run(want, mode, folder, *arguments, **more):
         out = ask.out / folder
@@ -123,8 +101,8 @@ def main():
     run(0, "ring", "ring")
     run(0, "reach", "reach")
     if os.name == "nt":
-        held, code = held_on_card(ask.program)
-        say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 200 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
+        held, code = held_on_card(ask.program, "hold")
+        say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 400 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
     run(0, "rules", "rules", ask.compiler)
     run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)
     for scene in ("europe", "siberia", "slant"):

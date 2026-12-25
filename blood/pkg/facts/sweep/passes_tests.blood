@@ -26,7 +26,7 @@ test "a sweep passes the first and the last hour of a run and those that some sw
         let directory: view record.file.RunDirectory = recording.runs[0].directory
         assert directory.first == 0 && directory.through == 59
         let sweeps: Vec<Asker> = [Asker { every: 25, hours: [], first: [], through: 0 }, Asker { every: 40, hours: [], first: [], through: 0 }]
-        sweep(recording, recording.runs[0], mut sweeps, mut unpacker)?
+        sweep(recording, recording.runs[0], mut sweeps, record.write.Stop.new(), mut unpacker)?
         for one in sweeps {
             assert one.hours == [0, 25, 40, 50, 59] && one.through == 59
             assert one.first == [true, false, false, false, false]

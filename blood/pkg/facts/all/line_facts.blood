@@ -1,0 +1,7 @@
+/// What belongs to a line of history as a whole and to none of its runs. Whoever opens a recording makes it once for each line.
+namespace facts.all
+
+/// `tenures`: who held which slot from when until when. `commands`: the orders that players gave and the clock they gave them by.
+pub struct LineFacts { pub tenures: facts.shared.Tenures, pub commands: facts.shared.Commands }
+/// While nothing is known of either. `why`: what a dataset says that rests on one of them.
+pub fn LineFacts.none(why: str) -> LineFacts { LineFacts { tenures: facts.shared.Tenures.none(why), commands: facts.shared.Commands.none(why) } }

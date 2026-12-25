@@ -29,7 +29,7 @@ priv fn Held.and(held: Held, amount: i64) -> Held {
 pub struct ReserveDrawing {}
 impl facts.sweep.Drawing for ReserveDrawing {
     fn looks_at(_drawing: ReserveDrawing) -> Vec<facts.kit.Field> { [field for field in RESERVE_READS] }
-    fn put_lines(mut _drawing: ReserveDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut _drawing: ReserveDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let tables = [facts.kit.COUNTRY_OCCUPATION_RESERVE_MANPOWER, facts.kit.OCCUPATION_SETTINGS, facts.kit.COUNTRY_COUNTER_INPUTS, facts.kit.COUNTRY_LINKS]
         for table in tables { if !past.at(table).complete() { out.blind(past.at(table).refusal().why); return } }
         let anew = out.lit()

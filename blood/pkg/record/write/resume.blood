@@ -94,6 +94,7 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     table.keys.rest()
     table.flushed = table.keys.len()
     table.standing = last_standing(held)
+    table.is_new = true
     if directory.through < directory.first { return table }
     table.ended = .Some(directory.through)
     table.is_dirty = false

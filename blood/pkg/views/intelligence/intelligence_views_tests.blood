@@ -164,10 +164,8 @@ test "an operation says how far it is" {
 test "a raid says how long it has been preparing" {
     assert words_said(raid_preparation(whole(50), false)) == "2 days preparing" && words_said(raid_preparation(whole(1), true)) == "1 hour prepared" && words_said(raid_preparation(unknown_figure("lost"), true)) == "lost"
 }
-test "a page of a log knows how many rows are newer and what makes the log whole again" {
+test "the rows of a page stand with the newest last, and are named by where they are in the answer" {
     let row = facts.kit.PageRow { position: 6, run: 0, row: 6, born: HOUR, id: 6, first: 0, count: 1, amended: .None }
     let page = facts.kit.Page { answer: made_answer(1, []), rows: [row, facts.kit.PageRow { position: 5, row: 5, id: 5, first: 1, ..row }], total: 10, bounded: false, gaps: [], reasons: [], light: .Lit }
-    assert page_offset(page) == 3 && [own.id for own in page_rows(page)] == [5u64, 6] && page_places(page_rows(page)) == [1, 0]
-    assert clearing(made_options(.RaidLog, [])) is .None && clearing(made_options(.RaidLog, [("country", .Country(.Some("GER")))])) == .Some(value.body.Pick.every("country", "Clear Filter"))
-    assert clearing(made_options(.RaidLog, [("country", .Country(.Some("GER"))), ("search", .Text("dam"))])) == .Some(value.body.Pick.every("search", "Clear Search"))
+    assert [own.id for own in page_rows(page)] == [5u64, 6] && page_places(page_rows(page)) == [1, 0]
 }

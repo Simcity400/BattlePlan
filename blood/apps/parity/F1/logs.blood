@@ -165,7 +165,7 @@ fn logs(asked: Asked) needs { std.sys.Fs } fails { Failed } {
         if fields.len() > 1 && fields[0] != "C" && fields[0] != "Q" && fields[0] != "L" { run = number(fields[1]).to_u64() }
         match fields[0] {
             "L" => { log = MadeLog { runs: [] }; settled = false }
-            "R" => log.runs.push(MadeRun { hours: facts.kit.RunHours { run: run.to_u32(), first: number(fields[2]).to_i32(), last: number(fields[3]).to_i32() }, loaded: fields[4] == "1", log: facts.kit.LogRows.nothing(), born: [], amended: [] })
+            "R" => log.runs.push(MadeRun { hours: facts.kit.RunHours { run: run.to_u32(), first: number(fields[2]).to_i32(), last: number(fields[3]).to_i32(), from: number(fields[2]).to_i32() }, loaded: fields[4] == "1", log: facts.kit.LogRows.nothing(), born: [], amended: [] })
             "D" => {
                 let why = log.runs[run].log.reasons.len().to_u32()
                 log.runs[run].log.reasons.push(std.bytes.of_str(fields[4]))

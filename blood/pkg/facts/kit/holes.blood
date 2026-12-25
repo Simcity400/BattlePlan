@@ -85,10 +85,13 @@ priv struct Told { cause: Hole, count: u32, first: i32, last: i32 }
 /// What to say of the uncounted hours, a sentence for each reason.
 pub fn Uncounted.reason(uncounted: Uncounted) -> Option<str> { uncounted.since(std.i32.MIN) }
 /// The same for those from an hour on.
-pub fn Uncounted.since(uncounted: Uncounted, from: i32) -> Option<str> {
+pub fn Uncounted.since(uncounted: Uncounted, from: i32) -> Option<str> { uncounted.within(from, std.i32.MAX) }
+/// And for those from one hour to another.
+pub fn Uncounted.within(uncounted: Uncounted, from: i32, to: i32) -> Option<str> {
     let told: Vec<Told> = []
     for run in uncounted.runs {
-        let end = std.num.min(run.start.to_i64() + run.hours.to_i64() - 1, std.i32.MAX.to_i64()).to_i32()
+        if run.start > to { break }
+        let end = std.num.min(run.start.to_i64() + run.hours.to_i64() - 1, to.to_i64()).to_i32()
         if end < from { continue }
         let first = std.num.max(run.start, from)
         let count: u32 = if run.cause == .Load || run.cause == .Paused { 1 } else { (end.to_i64() - first.to_i64() + 1).to_u32() }

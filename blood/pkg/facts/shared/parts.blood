@@ -1,0 +1,174 @@
+/// Keys and ids that several families share: the lines of parts, regions as two sides see them, tables of parts, and counts that may lack
+/// something.
+namespace facts.shared
+
+/// A country's line and one of its parts: `(slot << 32) | part`.
+pub fn part_line(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
+pub fn split_line(key: u64) -> (u32, u32) { ((key >> 32).to_u32(), key.to_u32()) }
+
+/// The parts of a line that are named by a text, such as types of equipment, stand from here on: their number is made of the text, the
+/// same in every run and every version of the app.
+pub const TEXT_PARTS: u32 = 2_147_483_648
+/// Stands for all parts together where the recording cannot split them. Never the number of a text.
+pub const UNSPLIT: u32 = TEXT_PARTS
+/// The number of a part with this key: `text_part("infantry_equipment")`. A lookup of the part's name by it is `facts.kit.PartColumn`.
+pub fn text_part(key: str) -> u32 {
+    let hash: u32 = 0x811c9dc5
+    for at in 0..key.len() { hash = (hash ^ key.byte(at).to_u32()).wrapping_mul(0x01000193) }
+    let part = TEXT_PARTS | (hash & (TEXT_PARTS - 1))
+    if part == UNSPLIT { UNSPLIT + 1 } else { part }
+}
+pub fn is_text_part(part: u32) -> bool { part >= TEXT_PARTS }
+/// What is said when two keys have the same number.
+pub const SAME_PART: str = "Two parts could not be told apart at this hour"
+/// Puts the parts of a country at an hour into its lines, for a drawing that puts in every line anew in that hour
+/// (`facts.kit.Points.start_over`): those that are gone end by themselves. Where there is a reason instead of parts the line `UNSPLIT` has
+/// it. Rust: `SeriesOut::parts`.
+pub fn put_parts(slot: u32, parts: Result<Vec<(str, facts.kit.Figure)>, str>, mut out: facts.kit.Points) { for (key, reading) in part_readings(slot, parts, mut out) { out.put(key, reading) } }
+/// By the number of the line, each once.
+priv fn part_readings(slot: u32, parts: Result<Vec<(str, facts.kit.Figure)>, str>, mut out: facts.kit.Points) -> Vec<(u64, facts.kit.Reading)> {
+    match parts {
+        .Err(why) => {
+            let reason = out.why(why)
+            [(part_line(slot, UNSPLIT), .Missing(reason))]
+        }
+        .Ok(held) => {
+            let readings: Vec<(u64, facts.kit.Reading)> = []
+            let names: Vec<u64> = []
+            for at in 0..held.len() {
+                let key = part_line(slot, text_part(held[at].0))
+                if readings.find_index({ own => own.0 == key }) is .Some(place) {
+                    if held[names[place]].0 != held[at].0 { let reason = out.why(SAME_PART); readings[place] = (key, .Missing(reason)) }
+                    continue
+                }
+                let reading = reading_of(held[at].1, mut out)
+                readings.push((key, reading))
+                names.push(at)
+            }
+            readings
+        }
+    }
+}
+/// A figure as a line has it.
+pub fn reading_of(figure: facts.kit.Figure, mut out: facts.kit.Points) -> facts.kit.Reading {
+    match figure {
+        .Known(units) => .Value(units)
+        .Large(_) => { let reason = out.why(facts.kit.TOO_LARGE); .Missing(reason) }
+        .Incomplete { units, why, .. } => { let reason = out.why(why); .AtLeast { units, why: reason } }
+        .None { why, .. } => { let reason = out.why(why); .Missing(reason) }
+        .Nothing => .Absent
+    }
+}
+/// The same for a drawing that puts in only the countries that changed: it remembers which parts each had, so that those that are gone end.
+///
+///     lines.put(slot, .Ok(parts), mut out)
+pub struct PartLines { held: Map<u32, Vec<u64>> }
+pub fn PartLines.new() -> PartLines { PartLines { held: Map.new() } }
+pub fn PartLines.put(mut lines: PartLines, slot: u32, parts: Result<Vec<(str, facts.kit.Figure)>, str>, mut out: facts.kit.Points) {
+    let readings = part_readings(slot, parts, mut out)
+    if lines.held.get_cloned(slot) is .Some(before) { for key in before { if !readings.any({ own => own.0 == key }) { out.put(key, .Absent) } } }
+    let now: Vec<u64> = []
+    for (key, reading) in readings {
+        out.put(key, reading)
+        now.push(key)
+    }
+    if now.is_empty() { let _ = lines.held.remove(slot) } else { lines.held.insert(slot, now) }
+}
+/// Everything is put in anew from here on.
+pub fn PartLines.start_over(mut lines: PartLines) { lines.held.clear() }
+
+/// Parts that are classes of things, such as types of aircraft or ships. `order`: the place of the class in the game's content.
+@derive(Eq)
+pub struct ClassPart { pub key: str, pub label: str, pub order: Option<u32> }
+/// In the order of the content, then those that it has no place for, by key. Parts of the app's own, whose keys begin with `:`, last.
+pub fn sort_class_parts(mut parts: Vec<ClassPart>) { parts.sort_by_key { part => class_place(part) } }
+priv fn class_place(part: ClassPart) -> (u32, u32, str) { (if part.key.starts_with(":") { 2 } else if part.order is .None { 1 } else { 0 }, if part.key.starts_with(":") && part.order is .None { std.u32.MAX } else { part.order ?? 0 }, part.key.clone()) }
+/// A country's total by its parts. `held`: the counts that were recorded, each with the place of its part; several of a part add up.
+/// Where they do not come to the total, or some are missing, `why` says so and the parts are not known.
+///
+///     let split = split_counts(ships, [(0, .Some(4)), (2, .Some(1)), (0, .Some(3))], 3, "The ships of a class were not recorded at this hour")
+///     // counts: 7, 0 and 1, when `ships` is 8
+pub fn split_counts(total: Option<i64>, held: [(u32, Option<i64>)], parts: u64, not_counted: str) -> SplitCounts {
+    let unknown: Vec<Option<i64>> = [.None for _ in 0..parts]
+    if held.is_empty() && total != .Some(0) { return SplitCounts { counts: unknown, why: .Some(NOT_SPLIT) } }
+    let counts: Vec<Option<i64>> = [.Some(0) for _ in 0..parts]
+    for (part, count) in held {
+        let at = part.to_u64()
+        counts[at] = if counts[at] is .Some(sum) && count is .Some(more) { (try sum.checked_add(more)).ok() } else { .None }
+    }
+    if counts.any({ count => count is .None }) { return SplitCounts { counts, why: .Some(not_counted.clone()) } }
+    let known = game.number.Wide.from_i64(0)
+    for count in counts { known = known.wrapping_add(game.number.Wide.from_i64(count ?? 0)) }
+    if total is .Some(whole) && known != game.number.Wide.from_i64(whole) { return SplitCounts { counts: unknown, why: .Some(NOT_RECONCILED) } }
+    SplitCounts { counts, why: .None }
+}
+@derive(Eq)
+pub struct SplitCounts { pub counts: Vec<Option<i64>>, pub why: Option<str> }
+pub const NOT_SPLIT: str = "Part breakdown was not recorded at this hour"
+pub const NOT_RECONCILED: str = "Part breakdown does not reconcile with the recorded total at this hour"
+/// The game's name of a class as a label, or these words where it has none that can be shown.
+pub fn class_label(key: str, unavailable: str) -> str needs { facts.kit.Content } { if facts.kit.text_of(key) is .Known(name) { name.text().to_owned() } else { unavailable.clone() } }
+
+/// How two sides see an area: the figure of its own, that of friends, that of enemies.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum SideMeasure { Main, Friendly, Enemy }
+/// An area's number takes 29 bits, which of the three figures the 3 above them.
+priv const AREAS: u32 = 536_870_912
+/// The line of an area as a country sees it. Nothing for an area whose number is too large to be one.
+pub fn side_line(slot: u32, area: u32, measure: SideMeasure) -> Option<u64> { if area >= AREAS { .None } else { .Some(part_line(slot, std.arena.Ordinal.index(measure).to_u32() * AREAS + area)) } }
+/// The country, the area, and which of the three, or nothing for a key that is none of these.
+pub fn split_side_line(key: u64) -> (u32, u32, Option<SideMeasure>) {
+    let (slot, low) = split_line(key)
+    let measure: Option<SideMeasure> = match low / AREAS {
+        0 => .Some(.Main)
+        1 => .Some(.Friendly)
+        2 => .Some(.Enemy)
+        _ => .None
+    }
+    (slot, low % AREAS, measure)
+}
+
+/// A table in which each row is a whole, a part of it or a part of a part (`dataset::parts`). Its columns are `facts.all.parts_columns(..)`,
+/// its keys `OWNER`, `OWNER/PART` and `OWNER/PARENT/PART`. The figures are the dataset's own.
+///
+/// The ids of a row are the owner's slot, the word of the part, the words of the parts above it (`air/t5031`), what is said beside the row,
+/// and what its name is made from, which only the dataset knows. The slot stands in the upper half of `RowKey.high`.
+pub struct PartKey { pub owner: str, pub parent: Option<str>, pub part: Option<str> }
+pub fn PartKey.spelled(key: PartKey) -> str {
+    let .Some(part) = key.part else { return key.owner.clone() }
+    if key.parent is .Some(parent) { "${key.owner}/$parent/$part" } else { "${key.owner}/$part" }
+}
+/// How many ids a row of such a table has.
+pub const PART_IDS: u64 = 5
+/// The places of its texts, its pictures and its colour in what `names` gives, in the order of the columns. The last three texts and the
+/// second picture are those of categories (`push_category`), where a table has them.
+pub const PART_OWNER: u64 = 0
+pub const PART_WORD: u64 = 1
+pub const PART_ABOVE: u64 = 2
+pub const PART_NAME: u64 = 3
+pub const PART_COMPOSITION: u64 = 4
+pub const PART_FACTORY: u64 = 5
+pub const PART_CATEGORY: u64 = 6
+pub const PART_CATEGORY_KEY: u64 = 7
+pub const PART_ART: u64 = 0
+pub const PART_CATEGORY_ART: u64 = 1
+pub const PART_PAINT: u64 = 0
+/// How far below its whole a row stands: 0 the whole itself, up to 3. The two bits below the slot.
+pub fn part_depth(key: facts.kit.RowKey) -> u64 { (key.high >> 30) & 3 }
+/// The word of a row's own part: `air`, `t5031`, `v77309411334`. Nothing for a whole. Costs a copy of the word.
+pub fn part_word(answer: facts.kit.Answer, row: u64) -> Option<str> { word_of_id(answer, row * PART_IDS + 1) }
+/// The words of the parts above it, `air/t5031`, or nothing for a whole and for a part right below it.
+pub fn part_above(answer: facts.kit.Answer, row: u64) -> Option<str> { word_of_id(answer, row * PART_IDS + 2) }
+priv fn word_of_id(answer: facts.kit.Answer, id: u64) -> Option<str> { if answer.ids[id] is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
+/// Why the row is not split any further, or not whole, or nothing.
+pub fn said_beside(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * PART_IDS + 3] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().to_owned()) } else { .None } }
+/// The key of a row: `GER#1` for a whole, `GER#1/air/t5031/v77309411334` for a part three deep.
+pub fn parts_row_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    PartKey { owner: country_key(holding, (answer.keys[row].high >> 32).to_u32()), parent: part_above(answer, row), part: part_word(answer, row) }.spelled()
+}
+
+/// A total as a figure: known, at least so much, or not at all. `missed`: what may be missing from it.
+pub fn at_least(units: game.number.Wide, missed: Option<str>) -> facts.kit.Figure { if missed is .Some(why) { incomplete_wide(units, why) } else { facts.kit.Figure.of(units) } }
+priv fn incomplete_wide(units: game.number.Wide, why: str) -> facts.kit.Figure {
+    if (try units.to_i64()) is .Ok(small) { .Incomplete { units: small, remark: .AtLeast, why: why.clone() } } else { facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+}

@@ -49,30 +49,6 @@ fn count_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> {
 /// The rows of a page in the order in which a log's table has them, the newest last, and their places in the page's answer.
 fn page_rows(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
 fn page_places(rows: [facts.kit.PageRow]) -> Vec<u32> { [row.first for row in rows] }
-/// The end of both tables: how many rows there are, and where the others stand. A page without rows says whether the search or the chosen
-/// country leaves none, with the control that clears it, or that there are none at all.
-priv fn built_log(options: views.shared.Options, move table: widget.table.Builder, page: facts.kit.Page, noun: (str, str), matching: str, every: str) -> widget.table.Model fails { views.shared.Fault } {
-    let own = move table
-    own.spec.end_note = .Some(value.format.counted(page.total.to_i64(), noun.0, noun.1))
-    let offset = page_offset(page)
-    let older = page.total.saturating_sub(offset + page.rows.len())
-    if offset > 0 || older > 0 { own.spec.paged = .Some(widget.table.Paged { newer: offset, older }) }
-    if page.total == 0 {
-        own.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) })
-        if page.gaps.is_empty() {
-            if clearing(options) is .Some(pick) { fail views.shared.asking(.NoMatch, value.body.Ask { title: .Some(matching.clone()), control: .Some(.Pick(pick)), rows: [] }) }
-            own.spec.empty = .Some(widget.table.NoRows { message: every.clone() })
-        }
-    }
-    views.shared.built(move own)?
-}
-/// What makes the log whole again: the search first, then the country.
-fn clearing(options: views.shared.Options) -> Option<value.body.Pick> {
-    if !game.text.trim(options.text(views.shared.SEARCH)).is_empty() { return .Some(value.body.Pick.every(views.shared.SEARCH, views.shared.CLEAR_SEARCH)) }
-    if options.country(views.shared.COUNTRY) is .Some(_) { .Some(value.body.Pick.every(views.shared.COUNTRY, views.shared.CLEAR_FILTER)) } else { .None }
-}
-/// How many rows are newer than the newest of the page. A row's position counts from the oldest one.
-fn page_offset(page: facts.kit.Page) -> u64 { if page.rows.is_empty() { page.total } else { page.total - 1 - page.rows[0].position } }
 
 /// In a frame: nothing while the page stands and no operation runs. The days that are left of one are counted from the hour itself.
 fn espionage_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -106,7 +82,8 @@ fn espionage_log(options: views.shared.Options, on: views.shared.Ground, mut wor
         line.info.tips = operation_tips(answer, row, when)
         table.push(move line)
     }
-    built_log(options, move table, page, ("Operation", "Operations"), "No Matching Espionage Operations", "No Espionage Operations")?
+    views.shared.log_counted(page, "Operation", "Operations", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Espionage Operations", "No Espionage Operations", false)?
 }
 priv fn has_running(answer: facts.kit.Answer, rows: [facts.kit.PageRow]) -> bool { rows.any({ row => facts.intelligence.operation_state(answer, row.first.to_u64()) is .Running }) }
 /// Two flags with an arrow between them, which is never left out.
@@ -198,7 +175,8 @@ fn raid_log(options: views.shared.Options, on: views.shared.Ground, mut work: vi
         if own is .Unseen { line.info.tips.push(day_line("No longer seen", when)) }
         table.push(move line)
     }
-    built_log(options, move table, page, ("Raid", "Raids"), "No Matching Raids", "No Raids")?
+    views.shared.log_counted(page, "Raid", "Raids", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Raids", "No Raids", false)?
 }
 priv fn raid_status(state: facts.intelligence.RaidState, word: value.Value<value.Text>) -> widget.table.Status {
     let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match state {

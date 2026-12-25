@@ -2,12 +2,9 @@
 namespace facts.all
 
 @derive(Copy, Eq)
-pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, AgencyWork, CipherWork, Operations, Raids, Projects, Research }
+pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Decisions, Feed, Tenures, AgencyWork, CipherWork, Operations, Raids, Projects, Research }
 /// Every finding, for whoever puts them into a recording.
-pub const FINDINGS: [Finding; 9] = [
-    Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices
-    Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research
-]
+pub const FINDINGS: [Finding; 12] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed, Finding.Tenures, Finding.AgencyWork, Finding.CipherWork, Finding.Operations, Finding.Raids, Finding.Projects, Finding.Research]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {
@@ -15,12 +12,15 @@ fn Finding.called(finding: Finding) -> (str, u32) {
         .EquipmentLosses => mark_of<facts.land.EquipmentLosses>()
         .PowerSpending => mark_of<facts.politics.Spending>()
         .EventChoices => mark_of<facts.politics.ChoiceEvents>()
+        .Decisions => mark_of<facts.politics.FoundDecisions>()
+        .Feed => mark_of<facts.politics.FoundFeed>()
         .AgencyWork => mark_of<facts.intelligence.AgencyWork>()
         .CipherWork => mark_of<facts.intelligence.CipherWork>()
         .Operations => mark_of<facts.intelligence.OperationEvents>()
         .Raids => mark_of<facts.intelligence.RaidEvents>()
         .Projects => mark_of<facts.research.ProjectsFound>()
         .Research => mark_of<facts.research.ResearchFound>()
+        .Tenures => mark_of<facts.shared.TenureRows>()
     }
 }
 
@@ -34,17 +34,46 @@ pub struct Found {
     pub equipment_losses: Option<facts.land.EquipmentLosses>
     pub spending: Option<facts.politics.Spending>
     pub choices: Option<facts.politics.ChoiceEvents>
-    /// The log that goes on through the runs of a line. It is put together when a recording is opened and stands in no file.
-    pub choice_log: Option<facts.politics.ChoiceLog> = .None
+    pub decisions: Option<facts.politics.FoundDecisions> = .None
+    pub feed: Option<facts.politics.FoundFeed> = .None
     pub agencies: Option<facts.intelligence.AgencyWork> = .None
     pub ciphers: Option<facts.intelligence.CipherWork> = .None
     pub operations: Option<facts.intelligence.OperationEvents> = .None
     pub raids: Option<facts.intelligence.RaidEvents> = .None
     pub projects: Option<facts.research.ProjectsFound> = .None
     pub research: Option<facts.research.ResearchFound> = .None
-    /// Like `choice_log` these stand in no file.
+    pub tenures: Option<facts.shared.TenureRows> = .None
+    /// What is worked out once when a recording is opened and stands in no file (`Dataset.join_log`): the log that goes on through the runs
+    /// of a line, and what the game's files say of the decisions.
+    pub choice_log: Option<facts.politics.ChoiceLog> = .None
+    pub decision_prices: Option<facts.politics.DecisionPrices> = .None
     pub operation_log: Option<facts.intelligence.OperationLog> = .None
     pub raid_log: Option<facts.intelligence.RaidLog> = .None
+}
+/// A finding, lent. `is .Some(own)` on the field itself copies all of it, also when it is only read.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { if held is .Some(own) { .Some(own) } else { .None } }
+/// Where the findings of a run stand, or nothing when there are none.
+pub fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
+/// The bytes that everything in it takes.
+pub fn Found.memory(found: Found) -> u64 {
+    let joined: u64 = if lent(found.choice_log) is .Some(log) { log.memory() } else { 0 }
+    let prices: u64 = if lent(found.decision_prices) is .Some(own) { own.memory() } else { 0 }
+    let bytes = joined + prices
+    if lent(found.equipment_losses) is .Some(own) { bytes += own.memory() }
+    if lent(found.spending) is .Some(own) { bytes += own.memory() }
+    if lent(found.choices) is .Some(own) { bytes += own.memory() }
+    if lent(found.decisions) is .Some(own) { bytes += own.memory() }
+    if lent(found.feed) is .Some(own) { bytes += own.memory() }
+    if lent(found.agencies) is .Some(own) { bytes += own.memory() }
+    if lent(found.ciphers) is .Some(own) { bytes += own.memory() }
+    if lent(found.operations) is .Some(own) { bytes += own.memory() }
+    if lent(found.raids) is .Some(own) { bytes += own.memory() }
+    if lent(found.projects) is .Some(own) { bytes += own.memory() }
+    if lent(found.research) is .Some(own) { bytes += own.memory() }
+    if lent(found.operation_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.raid_log) is .Some(own) { bytes += own.memory() }
+    if lent(found.tenures) is .Some(own) { bytes += own.memory() }
+    bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
 pub fn Found.has(found: Found, finding: Finding) -> bool {
@@ -52,26 +81,36 @@ pub fn Found.has(found: Found, finding: Finding) -> bool {
         .EquipmentLosses => found.equipment_losses is .Some(_)
         .PowerSpending => found.spending is .Some(_)
         .EventChoices => found.choices is .Some(_)
+        .Decisions => found.decisions is .Some(_)
+        .Feed => found.feed is .Some(_)
         .AgencyWork => found.agencies is .Some(_)
         .CipherWork => found.ciphers is .Some(_)
         .Operations => found.operations is .Some(_)
         .Raids => found.raids is .Some(_)
         .Projects => found.projects is .Some(_)
         .Research => found.research is .Some(_)
+        .Tenures => found.tenures is .Some(_)
     }
 }
-/// Adds what was found later in the same run.
+/// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, agencies, ciphers, operations, raids, projects, research, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, agencies, ciphers, operations, raids, projects, research, operation_log, raid_log, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
+    if decisions is .Some(_) { found.decisions = move decisions }
+    if feed is .Some(_) { found.feed = move feed }
+    if tenures is .Some(_) { found.tenures = move tenures }
+    if choice_log is .Some(_) { found.choice_log = move choice_log }
+    if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
     if agencies is .Some(_) { found.agencies = move agencies }
     if ciphers is .Some(_) { found.ciphers = move ciphers }
     if operations is .Some(_) { found.operations = move operations }
     if raids is .Some(_) { found.raids = move raids }
     if projects is .Some(_) { found.projects = move projects }
     if research is .Some(_) { found.research = move research }
+    if operation_log is .Some(_) { found.operation_log = move operation_log }
+    if raid_log is .Some(_) { found.raid_log = move raid_log }
 }
 /// Takes a finding from its bytes. It stays away when they are not those of a finding of a run with these hours.
 priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) {
@@ -79,65 +118,63 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
         .EquipmentLosses => found.equipment_losses = facts.sweep.from_bytes(bytes, first, through)
         .PowerSpending => found.spending = facts.sweep.from_bytes(bytes, first, through)
         .EventChoices => found.choices = facts.sweep.from_bytes(bytes, first, through)
+        .Decisions => found.decisions = facts.sweep.from_bytes(bytes, first, through)
+        .Feed => found.feed = facts.sweep.from_bytes(bytes, first, through)
         .AgencyWork => found.agencies = facts.sweep.from_bytes(bytes, first, through)
         .CipherWork => found.ciphers = facts.sweep.from_bytes(bytes, first, through)
         .Operations => found.operations = facts.sweep.from_bytes(bytes, first, through)
         .Raids => found.raids = facts.sweep.from_bytes(bytes, first, through)
         .Projects => found.projects = facts.sweep.from_bytes(bytes, first, through)
         .Research => found.research = facts.sweep.from_bytes(bytes, first, through)
+        .Tenures => found.tenures = facts.sweep.from_bytes(bytes, first, through)
     }
 }
 /// Its table in the recording, or nothing when it was not found.
 priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
     match finding {
-        .EquipmentLosses => if found.equipment_losses is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .PowerSpending => if found.spending is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .EventChoices => if found.choices is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .AgencyWork => if found.agencies is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .CipherWork => if found.ciphers is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Operations => if found.operations is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Raids => if found.raids is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Projects => if found.projects is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
-        .Research => if found.research is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .EquipmentLosses => stored_as(found.equipment_losses, found.run, nanoseconds)
+        .PowerSpending => stored_as(found.spending, found.run, nanoseconds)
+        .EventChoices => stored_as(found.choices, found.run, nanoseconds)
+        .Decisions => stored_as(found.decisions, found.run, nanoseconds)
+        .Feed => stored_as(found.feed, found.run, nanoseconds)
+        .AgencyWork => stored_as(found.agencies, found.run, nanoseconds)
+        .CipherWork => stored_as(found.ciphers, found.run, nanoseconds)
+        .Operations => stored_as(found.operations, found.run, nanoseconds)
+        .Raids => stored_as(found.raids, found.run, nanoseconds)
+        .Projects => stored_as(found.projects, found.run, nanoseconds)
+        .Research => stored_as(found.research, found.run, nanoseconds)
+        .Tenures => stored_as(found.tenures, found.run, nanoseconds)
     }
 }
+priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: u32, nanoseconds: u64) -> Option<record.write.FoundTable> {
+    let own = lent(held)?
+    (try facts.sweep.table_of<T>(own, run, nanoseconds)).ok()
+}
 /// The losses that were found in a run, if they were asked for.
-fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
-}
-
+fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> { if place_of_run(found, run) is .Some(at) { lent(found[at].equipment_losses) } else { .None } }
 /// What was spent in a run, if it was asked for.
-fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].spending is .Some(spending) { .Some(spending) } else { .None }
-}
-/// All that was found in a run.
-fn found_for(found: [Found], run: u32) -> Option<view Found> { if found.find_index({ held => held.run == run }) is .Some(at) { .Some(found[at]) } else { .None } }
-/// The work on ciphers that was found in a run, if it was asked for.
-fn ciphers_of(found: [Found], run: u32) -> Option<view facts.intelligence.CipherWork> {
-    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
-    if found[at].ciphers is .Some(work) { .Some(work) } else { .None }
-}
+fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> { if place_of_run(found, run) is .Some(at) { lent(found[at].spending) } else { .None } }
+/// Who held which slot in a run, if it was asked for. `facts.shared.Tenures.over` puts the runs of a line together.
+pub fn tenures_of(found: [Found], run: u32) -> Option<view facts.shared.TenureRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].tenures) } else { .None } }
 
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)
-enum AnySweep {
-    EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>)
-    AgencyWork(Box<facts.intelligence.AgencySweep>), CipherWork(Box<facts.intelligence.CipherSweep>), Operations(Box<facts.intelligence.OperationSweep>)
-    Raids(Box<facts.intelligence.RaidSweep>), Projects(Box<facts.research.ProjectSweep>), Research(Box<facts.research.ResearchSweep>)
-}
-priv fn Finding.begin(finding: Finding) -> AnySweep {
+enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>), AgencyWork(Box<facts.intelligence.AgencySweep>), CipherWork(Box<facts.intelligence.CipherSweep>), Operations(Box<facts.intelligence.OperationSweep>), Raids(Box<facts.intelligence.RaidSweep>), Projects(Box<facts.research.ProjectSweep>), Research(Box<facts.research.ResearchSweep>), Tenures(Box<facts.shared.TenureSweep>) }
+/// `run`: the number of the run it goes through.
+priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
     match finding {
         .EquipmentLosses => .EquipmentLosses(Box.new(facts.land.LossSweep.new()))
         .PowerSpending => .PowerSpending(Box.new(facts.politics.SpendingSweep.new()))
         .EventChoices => .EventChoices(Box.new(facts.politics.ChoiceSweep.new()))
+        .Decisions => .Decisions(Box.new(facts.politics.DecisionSweep.new(run)))
+        .Feed => .Feed(Box.new(facts.politics.FeedSweep.new(run)))
         .AgencyWork => .AgencyWork(Box.new(facts.intelligence.AgencySweep.new()))
         .CipherWork => .CipherWork(Box.new(facts.intelligence.CipherSweep.new()))
         .Operations => .Operations(Box.new(facts.intelligence.OperationSweep.new()))
         .Raids => .Raids(Box.new(facts.intelligence.RaidSweep.new()))
         .Projects => .Projects(Box.new(facts.research.ProjectSweep.new()))
         .Research => .Research(Box.new(facts.research.ResearchSweep.new()))
+        .Tenures => .Tenures(Box.new(facts.shared.TenureSweep.new()))
     }
 }
 priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
@@ -155,6 +192,16 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let held = move boxed
             let own = held.take()
             found.choices = .Some(own.found())
+        }
+        .Decisions(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.decisions = .Some(own.found())
+        }
+        .Feed(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.feed = .Some(own.found())
         }
         .AgencyWork(boxed) => {
             let held = move boxed
@@ -186,15 +233,20 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let own = held.take()
             found.research = .Some(own.found())
         }
+        .Tenures(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.tenures = .Some(facts.shared.TenureSweep.found(own))
+        }
     }
 }
 
-/// The wanted findings of one run: those that the recording holds, and the others made in one pass.
-pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// The wanted findings of one run: those that the recording holds, and the others made in one pass. Fails as `facts.sweep.sweep` does.
+pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let found = held_in(on, run, wanted)
     let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding)]
     if !left.is_empty() {
-        let Made { found: more, .. } = find(on, run, left, mut unpacker)?
+        let Made { found: more, .. } = find(on, run, left, stop, mut unpacker)?
         found.take_in(move more)
     }
     found
@@ -211,9 +263,9 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding
 /// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
 pub struct Made { pub found: Found, pub is_whole: bool }
 /// Makes the wanted findings of one run in one pass, whatever the recording holds.
-pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let sweeps: Vec<AnySweep> = [finding.begin() for finding in wanted]
-    let is_whole = facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
+pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted]
+    let is_whole = facts.sweep.sweep(on, run, mut sweeps, stop, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }
     Made { found, is_whole }
@@ -222,12 +274,12 @@ pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], 
 /// The tables with the wanted findings of a run that ended, for `record.write.Writer.add_found` and `treat`. The recorder calls it when a
 /// run ended, and the pass after play for runs that lack some (`lacking`). A run in which something is damaged gets none: they are made
 /// whenever it is opened, and say so.
-pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let made = find(on, run, wanted, mut unpacker)?
+pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let made = find(on, run, wanted, stop, mut unpacker)?
     if !made.is_whole { return [] }
     let tables: Vec<record.write.FoundTable> = []
     for finding in wanted {
-        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin()), mut unpacker)
+        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin(run.directory.run)), mut unpacker)
         if made.found.table(finding, nanoseconds) is .Some(table) { tables.push(table) }
     }
     tables
