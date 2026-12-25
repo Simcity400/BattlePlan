@@ -428,6 +428,11 @@ priv fn paths(mut rng: Random) -> str {
         out.push("${settings.paths.PathSyntax.Windows.is_full(path)} ${settings.paths.PathSyntax.Unix.is_full(path)}")
     }
     if settings.paths.PathSyntax.Windows.is_full(b) { out.push(named(a.way_from(b))) }
+    let ends: Vec<u64> = [at + 1 for at in 0..one.len() if one.byte(at) == '/' || one.byte(at) == '\\']
+    let above = if ends.is_empty() { "C:/" } else { "${one[..rng.pick<u64>(ends)]}" }
+    if rng.chance(40) { above.push(rng.pick<str>(["a", "A", "b.mp4", "..", "."])) }
+    let root = settings.paths.Path.of(above)
+    if settings.paths.PathSyntax.Windows.is_full(root) { out.push("${game.text.quoted(above)} ${named(a.way_from(root))}") }
     std.text.join(out, "\n")
 }
 priv fn themes(mut rng: Random) -> str {
