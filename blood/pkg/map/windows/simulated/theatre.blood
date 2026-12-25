@@ -1,0 +1,150 @@
+/// The battle window in the simulator's page: which hour is wanted, which one is shown, the pointer over it, and how it comes on the card (Rust: `Theatre` in shell/stage.rs).
+///
+/// The page plays the battle: it moves the hour of the simulator's state (`SimulatorEvent.Hour`). This only follows it, one hour at a time. An hour that is passed over while another one is on its
+/// way is never made, and the last window stays until the next one is whole.
+namespace map.windows.simulated
+
+/// What the page shows now.
+@derive(Copy)
+pub struct Play {
+    /// `setup.name`
+    pub name: view str
+    /// `report.hours.len()`
+    pub hours: u64
+    /// The hour in the simulator's view. None is the first; one behind the last counts as the last.
+    pub hour: Option<u64>
+    /// `simulator.editions().report`
+    pub report: u64
+    /// Another number for other files of the game or another recording: portraits and flags can be others then.
+    pub art: u64
+}
+/// A window that is wanted. The job gets it and hands it back with what it made.
+@derive(Eq)
+pub struct Scene { pub title: str, pub hour: u64, pub report: u64, pub art: u64 }
+
+/// Where the page has left room for the window. All in pixels of the screen.
+@derive(Copy, Eq)
+pub struct StagePlace {
+    pub corner: [f32; 2]
+    /// The height follows from `OnStage.size`.
+    pub width: f32
+    /// The part that can be seen: left, top, width, height. Without any, nothing is drawn, the tooltip neither.
+    pub seen: [u32; 4]
+    /// None: it is somewhere else, or something lies over the window there.
+    pub pointer: Option<[f32; 2]>
+    /// A button was pressed on the window and is still held.
+    pub is_down: bool
+}
+
+/// What stands in the page now (Rust: app-base `Stage`).
+@derive(Copy)
+pub enum Stage {
+    /// No window yet: the page turns its wheel.
+    Setting
+    /// Why there is none, in words for a person.
+    Failed(view str)
+    Shown(OnStage)
+}
+@derive(Copy)
+pub struct OnStage {
+    /// In pixels of the interface. The page scales it into its room, up to its own size.
+    pub size: [f32; 2]
+    /// Its rows, a line each, for a screen reader.
+    pub said: view str
+    /// The words of the tooltip that is shown.
+    pub tip: Option<view str>
+}
+
+pub linear struct Theatre {
+    pub window: BattleWindow
+    pointing: map.windows.host.Pointing
+    panel: map.windows.host.Panel
+    tip_panel: map.windows.host.Panel
+    /// One, or none.
+    asked: Vec<Scene>
+    on_stage: Vec<Scene>
+    shown: Vec<Shown>
+    /// Why there is no window. Empty: nothing went wrong.
+    failed: str
+    said: str
+    tip: str
+    place: Option<StagePlace>
+    version: u64
+}
+
+/// Makes the pipelines, so with the host and beside the pictures. `format` is that of the picture it is drawn into.
+pub fn Theatre.open(card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, format: wgpu.TextureFormat) -> Theatre needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+pub fn Theatre.close(move theatre: Theatre) needs { wgpu.Gpu } {
+    let Theatre { panel, tip_panel, .. } = move theatre
+    panel.close()
+    tip_panel.close()
+}
+
+// Which hour. Whoever runs the jobs (NS12).
+
+/// Whether a window has to be made now, and which. In each picture while the battle's tab is open and there is a report. None while one is on its way, for the one that is shown, and for a report
+/// without hours.
+///
+///     if theatre.ask(Play { name: setup.name, hours: report.hours.len(), hour: view_.hour, report: editions.report, art }) is .Some(scene) { begin(scene) }
+///
+/// Four comparisons and one of the name, no memory. A `Scene` is made only for a new window.
+pub fn Theatre.ask(mut theatre: Theatre, play: Play) -> Option<Scene> { sys.missing() }
+/// What became of it: `try room.stage(..)`, or `.Err(.Failed(why))` when the room could not be read or the job broke off. Between two pictures, behind `Pictures.arrive`. False: nobody waits for this
+/// one any more. Some ns.
+pub fn Theatre.arrive(mut theatre: Theatre, scene: Scene, move made: Result<Shown, map.windows.host.Unshown>) -> bool { sys.missing() }
+/// Another page is open: the window goes, and what is on its way is no longer wanted. Call it in each picture there; it costs nothing once it is empty.
+pub fn Theatre.leave(mut theatre: Theatre) { sys.missing() }
+
+// In each picture
+
+/// Writes what has come into the window: a new hour, another scale, pictures that were missing. True: the window is another one. `scale` is the number of pixels for a point of the page, and `given`
+/// is made with the same one; how large the window is drawn is said by `StagePlace.width` alone.
+///
+///     let given = host.given(texts, pictures.flags(), scale)
+///     if theatre.turn(given, pictures, scale) { asks for a picture }
+///     if theatre.take_wanted() is .Some(wanted) { a job: host.read(host_given, card, wanted), then host.arrive between two pictures }
+///
+/// Nothing new: some ns, no memory. A new hour: budget 0.15 ms, see `BattleWindow.show`. A window that can't be shown becomes `Stage.Failed`.
+pub fn Theatre.turn(mut theatre: Theatre, given: map.gui.files.Given<map.gui.sprites.WindowArt>, pictures: Pictures, scale: f32) -> bool needs { sys.maths.C } { sys.missing() }
+/// Pictures and letters that the last `turn` lacked, once. The window before stays until they are there; nobody has to call for another `turn`, it sees that the art has changed.
+pub fn Theatre.take_wanted(mut theatre: Theatre) -> Option<map.gui.sprites.Wanted> { sys.missing() }
+
+/// What the pointer does. True: the picture is another one. `place` is that of the last layout of the page, none while the page has no room for the window; `screen` is the size of the app's window
+/// in pixels, `now` nanoseconds of a clock that never goes back.
+///
+///     let is_moved = theatre.point(host, given, .Some(StagePlace { corner: [320.0, 96.0], width: 1100.0, seen: [320, 96, 1100, 700], pointer: .Some([500.0, 200.0]), is_down: false }), screen, now)
+///
+/// Budget: 1 us and no memory while nothing changes; a new tooltip 1 to 6 us.
+pub fn Theatre.point(mut theatre: Theatre, host: map.windows.host.Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, place: Option<StagePlace>, screen: [u32; 2], now: u64) -> bool { sys.missing() }
+
+/// What the page (NS11) puts into its layout and tells a screen reader. Views, nothing is copied: some ns.
+///
+///     match theatre.stage() { .Setting => wheel(mut m), .Failed(why) => m.status(..), .Shown(own) => m.hit(STAGE, .., own.size, own.said, own.tip) }
+pub fn Theatre.stage(theatre: Theatre) -> Stage from { theatre } { sys.missing() }
+/// Another number whenever `stage` answers something else, for the page's stamp.
+pub fn Theatre.version(theatre: Theatre) -> u64 { sys.missing() }
+/// Whether a click now orders the user's side out: the pointer is on the button and the button is not dead. The page asks it when it hears the click, and then changes the setup itself.
+pub fn Theatre.disengages(theatre: Theatre) -> bool { sys.missing() }
+/// Nanoseconds until something changes by itself: a tooltip that comes or goes, a button that still glows.
+pub fn Theatre.next_change(theatre: Theatre, now: u64) -> Option<u64> { sys.missing() }
+/// What a script or an agent still has to wait for, in the words that the app uses: `the battle window is still being drawn`, `the game’s own delay before a tooltip`.
+pub fn Theatre.awaits(theatre: Theatre) -> Vec<str> { sys.missing() }
+
+// On the card, as `map.windows.host.Panel`. The window lies in the page, below the popups; its tooltip above everything.
+
+/// After `Host.arrive`: pipelines for what came. Otherwise nothing.
+pub fn Theatre.follow(mut theatre: Theatre, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } { sys.missing() }
+/// Works out what the card needs for the place of the last `point`. The same window again 5 us; a new one 1,800 cycles a sprite, some 0.1 ms. What can't be drawn as the game draws it becomes
+/// `Stage.Failed`.
+pub fn Theatre.fill(mut theatre: Theatre, card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+pub fn Theatre.is_sent(theatre: Theatre) -> bool { sys.missing() }
+/// At the head of the picture's commands, unless `is_sent`.
+pub fn Theatre.write(mut theatre: Theatre, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } { sys.missing() }
+/// Before the pass. Nothing in most pictures.
+pub fn Theatre.draw_ahead(theatre: Theatre, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } { sys.missing() }
+/// The window, above the page and below its popups. It leaves the pass with the viewport of the whole picture, whose size is `target`.
+pub fn Theatre.paint(theatre: Theatre, mut pass: wgpu.RenderPass, target: [u32; 2]) needs { wgpu.Gpu } { sys.missing() }
+/// Its tooltip, above everything else.
+pub fn Theatre.paint_tip(theatre: Theatre, mut pass: wgpu.RenderPass, target: [u32; 2]) needs { wgpu.Gpu } { sys.missing() }
+/// The commands of `write` were thrown away.
+pub fn Theatre.lost(mut theatre: Theatre) { sys.missing() }

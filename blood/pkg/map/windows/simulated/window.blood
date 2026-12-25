@@ -1,0 +1,15 @@
+/// The window itself: from plain values to the elements of the game's file (Rust: viewer-game-windows/naval_battle.rs).
+namespace map.windows.simulated
+
+pub struct BattleWindow { pub form: map.windows.host.Form }
+pub fn BattleWindow.new() -> BattleWindow { sys.missing() }
+/// Writes an hour. Entries keep their places in their boxes, so an hour of playback lays out and paints only what differs.
+///
+///     let window = BattleWindow.new()                                             // when the page opens
+///     match window.show(given, shown, pictures, view_)? { .New => panel.show(window.form, given.pictures.art)?, .Same => (), .Waits => ask(window.form.take_wanted()) }
+///
+/// `Theatre.turn` does this for the page; a comparison and a picture without the page call it themselves. Its rows are called as in Rust, `battle_window/top_wnd/left_wnd/grid_screen:0`.
+/// Hovers of ships and planes stand beside the window, those of sunken ships and of everything above and below at the pointer.
+///
+/// Budget: 0.5 ms the first time, 0.15 ms for another hour with thirty entries of which ten are others, 50 us for the same hour again.
+pub fn BattleWindow.show(mut window: BattleWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Shown, pictures: Pictures, view_: map.windows.host.WindowView) -> map.windows.host.Finish needs { sys.maths.C } fails { map.windows.host.Unshown } { sys.missing() }

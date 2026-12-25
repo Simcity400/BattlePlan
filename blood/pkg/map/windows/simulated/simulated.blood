@@ -1,0 +1,132 @@
+/// The game's window of a battle at sea, filled from a simulated battle in place of a recorded one. Unit NS10 writes it, after pull request #2060.
+///
+/// It is one more window of `map.windows.host`. This folder has four things, and they are used in this order:
+/// - `BattleRoom` works out beside the pictures what the window shows in an hour (`Shown`), with every hover;
+/// - `Pictures` are the portraits and flags of the battle, on the card;
+/// - `BattleWindow` writes a `Shown` into the game's window;
+/// - `Theatre` is that window in the page: which hour is on its way, what the pointer does, how it is drawn.
+///
+/// Whoever runs the simulator (NS12) goes so, and never waits for any of it in a picture:
+///
+///     if theatre.ask(Play { name: setup.name, hours: report.hours.len(), hour, report: editions.report, art }) is .Some(scene) { begin the job }
+///     // the job: read `pictures.asks(setup, catalogue)`, and
+///     let made = try room.stage(StageGiven { texts, catalogue, setup, report, hour: scene.hour })
+///     // between two pictures, when it is done
+///     pictures.arrive(mut host, card, mut uploads, read, setup, catalogue)?
+///     let _ = theatre.arrive(scene, made)
+///     // in each picture
+///     let given = host.given(texts, pictures.flags(), scale)
+///     let is_new = theatre.turn(given, pictures, scale)
+///     let is_moved = theatre.point(host, given, place, screen, now)
+///
+/// simulated_tests.blood has all of it whole. The texts are those of `map.windows.naval_combat` (M20) and `map.windows.land_combat.texts` (M19). Nothing is written here a second time.
+///
+/// Costs in these files are budgets, reckoned from what N1, M19 and M20 say of theirs. Nothing was measured.
+namespace map.windows.simulated
+
+/// The window's name in the game's files.
+pub const WINDOW: str = "navalcombatview"
+/// The button that orders the user's side out of the battle.
+pub const DISENGAGE: str = "header_container/disengage"
+/// The title of a battle that has no name.
+pub const UNNAMED: str = "Naval Battle"
+
+/// All that the window shows in one hour. Plain values that own what they hold: any thread can make them, and a test can write them down.
+/// Pictures are named by their handles in the catalogue; one that is not there leaves its place empty, or an unknown admiral in it.
+///
+///     Shown {
+///         title: "Denmark Strait", terrain: "ocean", night: false, weather: [("weather_rain_heavy", hover)], balance: 50, sides: [own, enemy]
+///         hovers: [("header_container/carrier_penalty_attacker", hover)], pride: hover, pride_color: .None, is_fleeing: false
+///     }
+@derive(Eq)
+pub struct Shown {
+    pub title: str
+    pub terrain: str
+    pub night: bool
+    /// By the game's names, in the order of the badges.
+    pub weather: Vec<(str, map.windows.land_combat.texts.HoverTexts)>
+    /// How the battle goes, from 0 to 100 for the left side.
+    pub balance: i32
+    /// The user's side on the left, then the enemy.
+    pub sides: [SideShown; 2]
+    /// Of elements of the window, by their paths.
+    pub hovers: Vec<(str, map.windows.land_combat.texts.HoverTexts)>
+    /// Of the mark of a country's proudest ship.
+    pub pride: map.windows.land_combat.texts.HoverTexts
+    /// What the picture of an entry with that ship is multiplied with. None where no such ship is in the battle.
+    pub pride_color: Option<[f32; 4]>
+    /// The own ships flee already, so the button is dead.
+    pub is_fleeing: bool
+}
+
+@derive(Eq)
+pub struct SideShown {
+    /// One, or none where nobody commands.
+    pub admiral: Vec<AdmiralShown>
+    /// The handle of the flag that is a button.
+    pub flag: Option<str>
+    pub figures: Figures
+    /// More carrier planes than there is room for: the warning is bright.
+    pub is_crowded: bool
+    /// In the order of their rows; each goes into its box.
+    pub ships: Vec<ShipRow>
+    pub planes: Vec<PlaneRow>
+}
+@derive(Eq)
+pub struct AdmiralShown {
+    pub name: str
+    /// Attack, defence, maneuvering, coordination.
+    pub skills: [i32; 4]
+    /// By the names in the game's files, without those that it hides.
+    pub traits: Vec<(str, map.windows.land_combat.texts.HoverTexts)>
+    pub portrait: Option<str>
+}
+/// The numbers of a side, as they stand in the window.
+@derive(Eq, Default)
+pub struct Figures {
+    pub light_guns: str
+    pub heavy_guns: str
+    pub torpedoes: str
+    pub depth_charges: str
+    pub anti_air: str
+    pub positioning: str
+    pub capital_screening: str
+    pub carrier_screening: str
+}
+
+/// Ships that share an entry.
+@derive(Eq)
+pub struct ShipRow {
+    pub column: map.windows.naval_combat.Column
+    /// The end of the sprite's name, `battleship`. A sprite that the game lacks is drawn as an unknown ship.
+    pub sprite: str
+    pub count: u32
+    /// In percent, like the two below.
+    pub strength: i32
+    pub organisation: i32
+    /// How far they have got away. None: they do not flee.
+    pub escape: Option<i32>
+    /// They turn their backs to the enemy.
+    pub is_leaving: bool
+    pub has_pride: bool
+    /// Ships of the enemy that are still on their way: neither kind nor number is told.
+    pub is_unknown: bool
+    /// The handle of their country's flag.
+    pub flag: Option<str>
+    /// What a screen reader says, `4 Picket`.
+    pub title: str
+    pub hover: map.windows.land_combat.texts.HoverTexts
+}
+/// Planes that share an entry. All of them stand in the box of the carriers, above the ships.
+@derive(Eq)
+pub struct PlaneRow {
+    /// Names of sprites, the best first; the first that the game has counts. Of none the entry has no picture.
+    pub icons: Vec<str>
+    pub flying: u32
+    pub full: u32
+    /// The number stands in red.
+    pub is_grounded: bool
+    pub flag: Option<str>
+    pub title: str
+    pub hover: map.windows.land_combat.texts.HoverTexts
+}

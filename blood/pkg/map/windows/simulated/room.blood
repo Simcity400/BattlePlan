@@ -1,0 +1,45 @@
+/// From a report and an hour to what the window shows: rows and their order, figures, and every hover (Rust: `naval-hovers`, and `Set` in shell/stage.rs).
+namespace map.windows.simulated
+
+/// Beside the pictures, one for a set of mods. It keeps what the texts need of the game's files, and every text that it has told with what it was told from: in the next hour only those are told
+/// anew of which something is another.
+pub struct BattleRoom {
+    definitions: map.windows.land_combat.texts.Definitions
+    commanders: map.windows.land_combat.texts.Commanders
+    seas: map.windows.naval_combat.Seas
+    terrain: content.script.terrain.TerrainDefinitions
+    defines: content.tables.naval_combat_defines.Defines
+    /// Screening, night and weather, in the order of `STATICS`. One that can't be read gives nothing, as in Rust.
+    statics: Vec<content.script.modifiers.Modifiers>
+    pride_color: Result<[f32; 4], str>
+}
+
+/// Reads them. `files` are the files that the simulator fights with, and `layers` must know the words of their program: the numbers of the modifiers come from there, how each is written
+/// from `naval.setup.wording.MODIFIERS`.
+///
+///     let room = BattleRoom.read(CommanderFiles { layers: mount.layers(), names: lab.own.library.names, rules: lab.own.defines, terrain: lab.own.terrain })?
+///
+/// Reads files: once, in a job, with the first window that is wanted; tens of milliseconds is my guess. When it fails, hand the reason to `Theatre.arrive`: battles can still be fought.
+pub fn BattleRoom.read(files: map.windows.land_combat.texts.CommanderFiles) -> BattleRoom needs { content.Reading, sys.maths.C } fails { content.Failure } { sys.missing() }
+
+/// What an hour is told from. All views: copy it freely.
+@derive(Copy)
+pub struct StageGiven {
+    /// The game's texts, `lab.texts`.
+    pub texts: view content.texts.localisation.Localisation
+    pub catalogue: view naval.setup.Catalogue
+    /// The battle as it was when the hour was asked for.
+    pub setup: view naval.setup.Setup
+    /// With its `Roll` and `Watch`, which no JSON holds: a report that was read from a text has neither admirals here nor hovers of ships and planes.
+    pub report: view naval.setup.Report
+    /// The place in `report.hours`.
+    pub hour: u64
+}
+/// All that the window shows in that hour. It fails for an hour that the report doesn't have, and for the colour of a proudest ship that the game's files don't tell. A single hover that can't be
+/// told has the reason in its place, as in Rust.
+///
+///     let shown = room.stage(StageGiven { texts: lab.texts, catalogue, setup, report, hour: scene.hour })?
+///
+/// **Never in a picture.** Some forty hovers of the header, one for each badge and trait, and 4 to 15 texts for each ship: budget 3 ms for the first hour of two whole navies, 0.5 ms for the next.
+/// The Rust app tells all of them anew in every hour.
+pub fn BattleRoom.stage(mut room: BattleRoom, given: StageGiven) -> Shown fails { map.windows.host.Unshown } { sys.missing() }

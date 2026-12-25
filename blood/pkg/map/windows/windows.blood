@@ -6,6 +6,7 @@ pub enum AnyWindow {
     Event(Box<map.windows.event.EventWindow>)
     Organisation(Box<map.windows.organisation.OrganisationWindow>)
     Refusal(Box<map.windows.host.RefusalWindow>)
+    Simulated(Box<map.windows.simulated.BattleWindow>)
 }
 /// What all of them have: the form with the finished window. How one is filled in differs, so for that match the case and call its `show`.
 pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } { sys.missing() }

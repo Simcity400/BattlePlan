@@ -1,0 +1,56 @@
+/// The portraits and flags of a battle. The interface files don't name them, so the app reads them itself and lays them over the window (Rust: `gather` in shell/stage.rs).
+namespace map.windows.simulated
+
+@derive(Copy, Eq)
+pub enum FlagLook { Plain, Over, Down }
+@derive(Copy, Eq)
+pub enum PictureOf {
+    Portrait
+    /// A flag in the frame that the window gives it, which is a button.
+    Flag(FlagLook)
+    /// The one beside a number and in texts.
+    SmallFlag
+}
+/// How large it is wanted.
+pub fn PictureOf.size(of: PictureOf) -> [u32; 2] { match of { .Portrait => [156, 210], .Flag(_) => [41, 26], .SmallFlag => [10, 7] } }
+/// What is added to red, green and blue of each texel, held between 0 and 255: a flag is lighter under the pointer and darker while it is held down.
+pub fn PictureOf.light(of: PictureOf) -> i32 { match of { .Flag(.Over) => 26, .Flag(.Down) => -26, _ => 0 } }
+
+/// A picture that is wanted, by its handle in the catalogue or the setup.
+@derive(Eq)
+pub struct PictureAsk { pub handle: str, pub of: PictureOf }
+
+/// Those that are on the card, and the flags that texts name by a country's tag. One beside each `map.windows.host.Host`, as long as that is open.
+pub struct Pictures {
+    /// None: it was read in vain, and nobody asks for it again.
+    held: Vec<(PictureAsk, Option<map.windows.host.Still>)>
+    /// The texels of the small flags, for another set of countries.
+    small: Vec<(str, content.image.Rgba)>
+    /// The last one counts. The one before stays until the window that was filled with it is gone.
+    named: Vec<map.windows.host.NamedFlags>
+}
+pub fn Pictures.new() -> Pictures { sys.missing() }
+
+/// Which pictures a battle needs that nobody has read yet: of each country four flags, of each commander the portrait. The job reads them:
+///
+///     for ask in asks {
+///         // `.Flag`: the game's shield for the battle window, with `ask.of.light()`. If there is none, and for all others: the picture itself in `ask.of.size()`, then the light
+///         read.push((ask, image))                  // none where it can't be read
+///     }
+///
+/// A look for each country and commander, under 1 us, and no memory when nothing is wanted. Asked once for each hour that is asked for.
+pub fn Pictures.asks(pictures: Pictures, setup: naval.setup.Setup, catalogue: naval.setup.Catalogue) -> Vec<PictureAsk> { sys.missing() }
+/// Puts them on the card, and names the flags of the countries of `setup`. Between two pictures, **before** `Theatre.arrive` with the hour that they belong to, also when nothing was read: the
+/// countries may be others.
+///
+///     pictures.arrive(mut host, card, mut uploads, read, setup, catalogue)?
+///
+/// Nothing new: under 1 us. Else it goes through the texels of the new ones, some 10 us for a portrait.
+pub fn Pictures.arrive(
+    mut pictures: Pictures, mut host: map.windows.host.Host, card: wgpu.Card, mut uploads: map.base.Uploads, move read: Vec<(PictureAsk, Option<content.image.Rgba>)>, setup: naval.setup.Setup
+    catalogue: naval.setup.Catalogue
+) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+/// The flags that the window's texts name, for `Host.given`. None before the first `arrive`. Costs nothing.
+pub fn Pictures.flags(pictures: Pictures) -> Option<view map.windows.host.NamedFlags> from { pictures } { sys.missing() }
+/// Gives everything back, before the host is closed or gets other files.
+pub fn Pictures.release(mut pictures: Pictures, mut host: map.windows.host.Host) needs { wgpu.Gpu } { sys.missing() }
