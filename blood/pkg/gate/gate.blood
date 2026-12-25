@@ -477,7 +477,9 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 /// What a picture says, as one number: `pace.answer`. Rust and Blood must give the same for the same input, so it is made of what a reader hears and where, and not of pixels, in which two
 /// letters may differ by a shade. The pictures themselves are compared once for each input (`python perf/gate.py --pictures`).
 ///
-/// The nodes are those that `app ui` lists (`app.agent.seen.nodes`), every one of them in its order, so what the digest is made of has been held against the Rust app before.
+/// The nodes are those that `app ui` lists (`app.agent.seen.nodes`), every one of them in its order, so what the digest is made of has been held against the Rust app before. They have to be those of
+/// the picture that was just drawn: not of the turn before, and of the page that was asked for alone, also while the old one still fades. The Rust app is a turn late there and mixes both, so its
+/// `dev pace` lets the page turn first, behind the clock. A picture that is written down (`Do.Tell`) is one of a page that has turned.
 ///
 ///     let said = gate.Said.new(hour, camera)
 ///     for node in app.agent.seen.nodes(parts) { said.add(node.role, node.name, node.value ?? "", node.rect) }
@@ -485,6 +487,8 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 ///     stands.said = .Some(said.digest())
 @derive(Copy)
 pub struct Said { priv digest: u64 }
+/// What a widget's button says behind its name while anything is read for it (`widget.core.frame`): no part of what the picture says, and each app reads at its own times.
+priv const READING: str = ", reading"
 /// `hour`: the one that the picture shows: of the export dialog's preview while that is there, else of the map on its page, else of the pages; 0 where nothing is shown. `camera`: where the map
 /// is the page, to a hundredth of its unit.
 pub fn Said.new(hour: i32, camera: Option<settings.map.Place>) -> Said {
@@ -495,7 +499,7 @@ pub fn Said.new(hour: i32, camera: Option<settings.map.Place>) -> Said {
 /// A node of what is on the screen, in the order of reading: the texts of a reader, the box in points, rounded to whole ones. 20 ns.
 pub fn Said.add(mut said: Said, role: str, name: str, value: str, rect: [f32; 4]) {
     said.fold(role)
-    said.fold(name)
+    said.fold(name.strip_suffix(READING) ?? name)
     said.fold(value)
     for side in rect { said.digest = pace.folded(said.digest, side.round().to_i64().to_u64()) }
 }

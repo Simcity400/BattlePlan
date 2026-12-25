@@ -94,6 +94,10 @@ test "a picture that says the same has the same number, and any other has anothe
     let same = said_of(5, "Divisions", "24", 10.2f32)
     assert same == said_of(5, "Divisions", "24", 9.8f32)
     for other in [said_of(6, "Divisions", "24", 10.0f32), said_of(5, "Division", "s24", 10.0f32), said_of(5, "Divisions", "25", 10.0f32), said_of(5, "Divisions", "24", 11.0f32)] { assert other != same }
+    let (still, reads) = (Said.new(5, .None), Said.new(5, .None))
+    still.add("button", "Factories: time, Live", "", [1.0f32, 2.0f32, 3.0f32, 4.0f32])
+    reads.add("button", "Factories: time, Live, reading", "", [1.0f32, 2.0f32, 3.0f32, 4.0f32])
+    assert still.digest() == reads.digest()
     let (land, sea) = (Said.new(5, .None), Said.new(5, .None))
     land.add_card("Algerian Desert")
     sea.add_card("Reading...")
