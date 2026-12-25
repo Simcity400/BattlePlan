@@ -34,35 +34,22 @@ test "a row that is not whole is read field by field" {
         assert rows.get(1, Army.OWNER).is_none()
         assert rows.read(1, Army.OWNER) == .Some(0x4342_4140)
         assert rows.read(1, at<u64>(0x20)).is_none()
-        provide { Memory.Counted } {
-            assert rows.read(0, Army.OWNER) == .Some(0x1312_1110)
-            assert Counts.take() == ReadCounts {}
-        }
+        // A whole row answers from the copy: here the game is gone.
+        provide { Memory.Recorded(Image.new([])) } { assert rows.read(0, Army.OWNER) == .Some(0x1312_1110) && rows.read(1, Army.OWNER).is_none() }
     }
 }
 
-test "rows read ahead answer once for all, and the rest goes to the game" {
-    let words: Vec<u8> = []
-    for word in [0x1200u64, 0x1300, 0x1400, 0x1500] { words.push_u64_le(word) }
-    let pointer: Shape<Army> = Shape.new([Part { from: 0, length: 8 }])
-    provide { Memory.Recorded(Image.at(0x1000, words.clone())) } {
-        // The second is missing from the copy and is read from the game each time.
-        let held = gather([0x1010, 0x1000, 0, 0x5000], pointer).into_held()
-        provide { Memory.Counted } {
-            let _ = Counts.take()
-            provide { Memory.Ahead(held) } {
-                assert read<u64>(0x1000) == .Some(0x1200) && read<u64>(0x1010) == .Some(0x1400) && read<u8>(0x1011) == .Some(0x14)
-                assert Counts.take() == ReadCounts {}
-                assert read<u64>(0x1008) == .Some(0x1300) && read<u64>(0x1018) == .Some(0x1500)
-                assert Counts.take().words == 2
-                let page: [u8; 24] = [0; 24]
-                assert Memory.copy(0x1000, mut page) && page == words[..24]
-                assert Counts.take().copies == 1
-                assert Memory.copy(0x1010, mut page[..8]) && page[..8] == words[16..24]
-                assert Counts.take().copies == 0
-                assert read<u64>(0x5000).is_none() && read<u64>(8).is_none()
-            }
-        }
+/// A field as the engine of the native game has it when nobody found it there.
+priv const Army.LOST: Field<Army, u32> = Field { offset: OUT_OF_REACH + 0x20 }
+
+test "a field that nobody found leaves no row whole, and the others are still read" {
+    let lost: Shape<Army> = Shape.new([Army.HANDLE.part(), Army.LOST.part()])
+    let fuel: Moved<Wing, i64> = Moved { original: OUT_OF_REACH + 0x10 }
+    assert Army.OWNER.is_known() && !Army.LOST.is_known() && Wing.FUEL.is_known() && !fuel.is_known()
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
+        let rows = gather([0x1000], lost)
+        assert !rows.is_whole(0) && rows.get(0, Army.HANDLE).is_none() && rows.bytes(0, 0, 8).is_none()
+        assert rows.read(0, Army.HANDLE) == .Some(0x0706_0504_0302_0100) && rows.read(0, Army.LOST).is_none()
     }
 }
 
@@ -103,14 +90,14 @@ test "moved fields are read where the game at hand keeps them" {
     }
 }
 
-test "parts in any order move when they lie at the new number or behind it" {
-    let mixed: MovedShape<Wing> = MovedShape.behind([Part { from: 0x10, length: 8 }, Wing.POOL.part(), Part { from: 0x18, length: 16 }], 0x10)
+test "parts of both kinds keep their order" {
+    let mixed: MovedShape<Wing> = MovedShape.ordered([Wing.FUEL.part().moved(), Wing.POOL.part().kept(), Part { from: 0x18, length: 16 }.moved()])
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert mixed.now().parts() == [Part { from: 0x10, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x18, length: 16 }] }
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert mixed.now().parts() == [Part { from: 0x18, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x20, length: 16 }] }
 }
 
 test "both rows of a moved shape are equally long unless a part grew" {
-    let grown: MovedShape<Wing> = MovedShape.both(Shape.new([Part { from: 0, length: 0x18 }]), Shape.new([Part { from: 0, length: 0x20 }]))
+    let grown: MovedShape<Wing> = MovedShape.ordered([Part { from: 0, length: 0x18 }.grown()])
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x20 }
 }

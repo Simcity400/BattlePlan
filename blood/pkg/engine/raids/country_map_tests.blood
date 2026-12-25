@@ -1,0 +1,48 @@
+/// The map of a country's regions as the Windows game builds it, for the tests of both games, and what holds only for that
+/// one. `country_map_tests.linux` has the same names for the native game.
+namespace engine.raids
+
+priv const BUCKETS: u64 = 0x3000
+priv const ENDS: u64 = 0x4000
+/// Builds the map of `LAND`: at most two regions with their objects, in nodes at `NODE_A` and `NODE_B`.
+priv fn put_regions(mut made: engine.naval.Made, regions: [(u64, u64)]) {
+    let map = LAND + COUNTRY_AREA_MAP.offset
+    made.zeros(map, MAP_BYTES)
+    made.u64(map + MAP_BUCKETS, BUCKETS)
+    made.u64(map + MAP_MASK, 7)
+    made.u64(map + MAP_BUCKET_COUNT, 8)
+    // The reader walks the chain from its last link to its first.
+    let links = [NODE_B, NODE_A]
+    for (at, word) in engine.memory.made_hashed(map, ENDS, links[2 - regions.len()..]) { made.u64(at, word) }
+    let nodes = [NODE_A, NODE_B]
+    for i in 0..regions.len() {
+        made.u64(nodes[i] + NODE_KEY, regions[i].0)
+        made.u64(nodes[i] + NODE_VALUE, regions[i].1)
+    }
+    for i in 0..8u64 { put_bucket(mut made, i, ENDS, ENDS) }
+    for i in 0..regions.len() {
+        let own = [nodes[k] for k in 0..regions.len() if area_hash(regions[k].0) & 7 == area_hash(regions[i].0) & 7]
+        put_bucket(mut made, area_hash(regions[i].0) & 7, own[0], own[own.len() - 1])
+    }
+}
+priv fn put_bucket(mut made: engine.naval.Made, index: u64, first: u64, last: u64) {
+    made.u64(BUCKETS + index * 16, last)
+    made.u64(BUCKETS + index * 16 + 8, first)
+}
+
+test "a region is found behind others of the same hash" {
+    let made = held(123)
+    let other = PLACE + 0x100
+    while area_hash(other) & 7 != area_hash(PLACE) & 7 { other += 8 }
+    made_area(mut made, other)
+    assert read_held(made, other)?.is_none()
+    put_regions(mut made, [(PLACE, HELD_AREA), (other, HELD_AREA)])
+    let .Some(found) = read_held(made, other)? else { assert false; return }
+    assert found.bonus.raw == 123
+    assert regions_of(made)? == [PLACE, other]
+    made.u64(NODE_B + NODE_KEY, PLACE)
+    assert engine.naval.why(try read_held(made, PLACE)) == "air modifier region key duplicated"
+    made.u64(NODE_B + NODE_KEY, other)
+    made.u64(NODE_B + NODE_NEXT, NODE_B)
+    assert engine.naval.why(try read_held(made, PLACE)) == "air modifier bucket node invalid"
+}

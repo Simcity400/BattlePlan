@@ -1,0 +1,37 @@
+namespace collector.observe.changes.causes
+
+test "what a function was called for is gone when it comes back, however deep it was" {
+    provide { collector.slots.Native } {
+        let outer = collector.observe.changes.call_of(.AnnexCountry, [])
+        let inner = collector.observe.changes.call_of(.JoinWar, [])
+        scope_begins(.Decision, mut outer)
+        assert collector.observe.events.feed.Inside.now().route == .Decision && collector.observe.events.feed.Inside.now().within == .None
+        scope_begins(.OnAction, mut inner)
+        let inside = collector.observe.events.feed.Inside.now()
+        assert inside.route == .OnAction && inside.within == .Decision
+        scope_ends(inner)
+        assert collector.observe.events.feed.Inside.now().route == .Decision
+        scope_ends(outer)
+        assert collector.observe.events.feed.Inside.now().route == .None
+    }
+}
+
+test "every known way back leads to a route, and no other does" {
+    let base: u64 = 0x1_4000_0000
+    provide { collector.slots.Native } {
+        let is_open = provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base }) } { open() }
+        assert is_open
+        let known: u64 = 0
+        let entries = engine.events.EventFeedSitesProvenance.entries()
+        for i in 0..entries.len() {
+            for caller in entries[i].callers {
+                let route = route_of(std.arena.Ordinal.of(i), base + caller.return_rva.at)
+                assert route != .None && route.name() == caller.route
+                assert route_of(std.arena.Ordinal.of(i), base + caller.return_rva.at + 1) == .None
+                known += 1
+            }
+        }
+        assert known > 20
+        close()
+    }
+}

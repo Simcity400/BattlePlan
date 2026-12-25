@@ -114,7 +114,7 @@ fn DecisionStatus.of_country(country: u64) -> engine.memory.Object<DecisionStatu
     let head: [u8; 16] = [0; 16]
     fill(status, mut head, "decision status identity unreadable")?
     if exe.sites.at(DecisionStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("decision status vtable mismatch")? }
-    if held(head, DecisionStatus.COUNTRY) != country { return refused("decision status owner mismatch")? }
+    if engine.memory.held(head, DecisionStatus.COUNTRY) != country { return refused("decision status owner mismatch")? }
     object(status)
 }
 priv fn decision_list(status: engine.memory.Object<DecisionStatus>, list: engine.memory.Field<DecisionStatus, engine.memory.List>) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
@@ -168,14 +168,14 @@ priv fn wanted_seed(wanted: WantedTexts, row: DecisionStatusRow, definition: u64
 }
 /// The number drawn for a target. An item can name the decision by another definition of the same name.
 priv fn drawn_seed(items: engine.memory.List, definition: u64, token: [u8], target: i32) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let item: [u8; 0x18] = [0; 0x18]
+    let item: [u8; 64] = [0; 64]
     for ordinal in 0..items.count {
-        fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item, "decision seed row unreadable")?
+        fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item[..DecisionStatus.RANDOM_ITEM_STRIDE], "decision seed row unreadable")?
         if exe.sites.at(RANDOM_ITEM_TABLE_RVA) != .Some(std.bytes.load_u64_le(item, 0)) { return refused("decision seed row vtable mismatch")? }
-        let candidate = held(item, DecisionStatus.RANDOM_ITEM_DEFINITION)
+        let candidate = engine.memory.held(item, DecisionStatus.RANDOM_ITEM_DEFINITION)
         if candidate == 0 { return refused("decision seed definition is null")? }
         let is_same = candidate == definition || is_name_there(Decision.find_token(candidate)?, token)?
-        if is_same && held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() == target { return .Some(held(item, DecisionStatus.RANDOM_ITEM_SEED)) }
+        if is_same && engine.memory.held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() == target { return .Some(engine.memory.held(item, DecisionStatus.RANDOM_ITEM_SEED)) }
     }
     .None
 }
@@ -183,15 +183,15 @@ priv fn drawn_seed(items: engine.memory.List, definition: u64, token: [u8], targ
 /// Reads the random numbers of all countries.
 pub fn DecisionStatus.walk_random_items(game_state: u64, mut output: Vec<RandomItemRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
-    let item: [u8; 0x18] = [0; 0x18]
+    let item: [u8; 64] = [0; 64]
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         let items = need(DecisionStatus.of_country(country.pointer)?.list(DecisionStatus.RANDOM_ITEMS, DecisionStatus.RANDOM_ITEM_STRIDE), "decision random-item array unreadable or invalid")?
         for ordinal in 0..items.count {
-            fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item, "decision random-item entry unreadable")?
+            fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item[..DecisionStatus.RANDOM_ITEM_STRIDE], "decision random-item entry unreadable")?
             if exe.sites.at(RANDOM_ITEM_TABLE_RVA) != .Some(std.bytes.load_u64_le(item, 0)) { return refused("decision random-item vtable mismatch")? }
-            let token = push_place(Decision.find_token(held(item, DecisionStatus.RANDOM_ITEM_DEFINITION))?, mut tokens, "decision random-item token bytes unreadable")?
-            output.push(RandomItemRow { country: country.id, ordinal, token_start: token.start, token_len: token.length, count: held(item, DecisionStatus.RANDOM_ITEM_SEED), target: held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() })
+            let token = push_place(Decision.find_token(engine.memory.held(item, DecisionStatus.RANDOM_ITEM_DEFINITION))?, mut tokens, "decision random-item token bytes unreadable")?
+            output.push(RandomItemRow { country: country.id, ordinal, token_start: token.start, token_len: token.length, count: engine.memory.held(item, DecisionStatus.RANDOM_ITEM_SEED), target: engine.memory.held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() })
         }
     }
 }

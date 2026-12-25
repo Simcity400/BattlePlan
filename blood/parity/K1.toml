@@ -1,0 +1,71 @@
+unit = "K1"
+note = """The Rust collector's own code runs beside ours over the same made-up hours, touches and recorded memory (blood/apps/parity/K1, `reference.py` says how
+its program is made). What hooks and threads do is held against Z4's test game, whose every value the test knows; there is no Rust answer to that.
+In one direction the two may differ without an entry below, because the recording holds the same after every hour: ours tells fewer rows, or says that nothing changed, where
+Rust tells rows again."""
+folders = ["pkg/collector/timing", "pkg/collector/memory", "pkg/collector/raw", "pkg/collector/projection"]
+
+[[case]]
+kind = "vectors"
+what = "what an hour tells of a table: 22 tables with rows of real recordings, five of them read once a day or never again, in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, hours in which nobody reads the table, also after one that read it in part, tables that the writer refused, branches and gaps. In every second game a part of a table leaves out the columns that are as they were. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
+rust = "rows tell ROWS OUT 0 200 80"
+blood = "parity_k1 tell CASE OUT"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe and day.trace of Z6"
+what = "a walk over the countries and states into a log at 25 recorded hours, each twice, and the last one again 60 times with one word in 5,000 and 60 times with one in 300 changed or gone: what was read, reads of one to four bytes among them whose object or length is another one each time and with one between them that always fails, what was missed, for which table, and the same read again out of the log. What our log answers beyond a read, because a longer one holds it, must be the game's bytes; Rust answers nothing there. Our readers get the game's sites as in the DLL, from `collector.core.LOCATED`"
+rust = "rows walk GAME_FILE day.trace 25 60 5000 OUT"
+blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
+
+[[case]]
+kind = "vectors"
+what = "what may be carried from look to look, and the list of what was touched since the last look and since one up to 200 looks ago: 200 games of up to 6,000 objects, 300 looks each, in some more touches than there is room for, beside WatchRegistry and DirtySet with their `take`. The stamp of an object that was read is held against the same answers"
+rust = "rows watch 200 300 CASE OUT"
+blood = "parity_k1 watch CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "how 400 sets of durations are spread, beside Distribution"
+rust = "rows spread 400 CASE OUT"
+blood = "parity_k1 spread CASE OUT"
+
+[[case]]
+kind = "vectors"
+inputs = "hoi4.exe"
+what = "which of the fixed keywords the collector finds proven in the game's file, worked out on one thread"
+rust = "rows words GAME_FILE OUT"
+blood = "parity_k1 words GAME_FILE OUT"
+
+[[case]]
+kind = "cost"
+what = "touches, looks and lists of 1,000 to 200,000 objects, kept texts, tables of 1,000 to 15,000 rows told whole, unchanged and in part, and a walk over 500 to 50,000 objects with what is read out of its copy: both programs in turn, the middle of 41 turns each"
+rust = "rows cost OUT"
+blood = "parity_k1 cost OUT"
+# Time of ours : Rust's, the middle of 3 rounds [smallest, largest], 25 December, both in turn on one Boat machine with Wine 9. Rust's figure for plain rows and
+# keys has its encoder in it, which keeps and compares the rows that ours keeps in the unit. The list of touched rows is slower than Rust's: K1.done says why.
+cost = """
+a touch, 20,000 / 200,000 objects / 20,000 rows                     0.58 [0.55, 0.68]   0.50 [0.35, 0.54]   0.60 [0.59, 0.72]   no allocation
+a touch by eight threads at once                                    0.67 [0.54, 0.70]
+the list after 10,000 touches, 20,000 / 200,000 objects             0.47 [0.44, 0.49]   0.27 [0.25, 0.34]                       1 allocation
+the list of rows after 300 / 10,000 touches of 20,000               1.97 [1.75, 1.97]   1.65 [1.60, 1.97]                       1 allocation
+is it the same, 1,000 / 20,000 / 200,000 objects                    0.50 [0.47, 0.61]   0.73 [0.38, 0.79]   0.77 [0.38, 1.15]   no allocation
+a look at 100 watches                                               0.14 [0.14, 0.20]
+keep 40 bytes in a hook / read and let go                           0.80 [0.70, 0.91]   0.43 [0.40, 0.44]                       none / 1
+15,000 plain rows: whole, unchanged, 150 changed, all changed       0.41, 0.51, 0.49, 0.27                                      13 to 26 allocations
+1,000 plain rows: whole, unchanged, 10 changed                      0.05, 0.08, 0.08                                            9 to 12 allocations
+10,000 noted rows: unchanged, 100 changed, all changed              0.49, 0.58, 0.25                                            0, 12, 26 allocations
+10 / 1,000 keys of 15,000                                           0.03 / 0.77                                                 1 allocation
+a walk over 500 / 5,000 / 50,000 objects                            0.73 [0.68, 0.80]   0.10 [0.06, 0.66]   0.38 [0.21, 0.56]   no allocation
+reading them out of the copy                                        0.47, 0.42, 0.40                                            no allocation
+"""
+
+[[case]]
+kind = "scenarios"
+what = "95 scenarios of Z4's test game with a reader that carries rows and objects by two watches and takes names as kept texts: torn, old and lost values, traps before, after and while reading, exceptions, worlds that come and go, refused memory; and what the hooks cost"
+blood = "python blood/parity/K1/run.py play HOST DLL OUT"
+
+[[case]]
+kind = "controls"
+what = "eight mechanisms of the four folders and of the hook times, each broken, and a hook that touches a watch without waiting at the gate; the scenario named beforehand fails"
+blood = "python blood/parity/K1/run.py controls"

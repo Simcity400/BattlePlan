@@ -121,15 +121,11 @@ priv fn put_pool(mut works: Works, at: u64, items: u64, amounts: [i64]) {
 }
 /// A tree of as many price levels as asked for, each the right child of the one before.
 priv fn put_prices(mut works: Works, at: u64, count: u64) {
-    works.words(at, [PRICES_HEAD, count])
-    let first = if count == 0 { PRICES_HEAD } else { PRICES }
-    works.words(PRICES_HEAD, [first, first, if count == 0 { PRICES_HEAD } else { PRICES + (count - 1) * 0x30 }])
-    works.u8(PRICES_HEAD + 0x19, 1)
+    let nodes = [PRICES + i * 0x30 for i in 0..count]
+    for (word_at, word) in engine.memory.made_row(at, PRICES_HEAD, nodes) { works.u64(word_at, word) }
     for i in 0..count {
-        let node = PRICES + i * 0x30
-        works.words(node, [PRICES_HEAD, if i == 0 { PRICES_HEAD } else { node - 0x30 }, if i + 1 == count { PRICES_HEAD } else { node + 0x30 }])
-        works.u64(node + PriceNode.VARIANT.offset, ((i + 1) << 32) | 70)
-        works.u32(node + PriceNode.LEVEL.offset, (i % 3).to_u32())
+        works.u64(nodes[i] + PriceNode.VARIANT.offset, ((i + 1) << 32) | 70)
+        works.u32(nodes[i] + PriceNode.LEVEL.offset, (i % 3).to_u32())
     }
 }
 priv fn put_subsidies(mut works: Works, at: u64) {
@@ -205,7 +201,7 @@ test "price levels are all kept, and an odd level or a torn tree refuses them" {
     odd.u32(PRICES + PriceNode.LEVEL.offset, 3)
     assert why(drafted(odd)) == "market price level unsupported"
     let torn = subsidised_draft()
-    torn.u64(PRICES + 0x30 + 8, PRICES_HEAD)
+    torn.u64(PRICES + 0x30 + engine.memory.TreeNode.PARENT.offset, PRICES_HEAD)
     assert why(drafted(torn)) == "market price map traversal invalid"
 }
 

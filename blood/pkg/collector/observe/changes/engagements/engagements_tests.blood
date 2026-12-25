@@ -1,0 +1,61 @@
+namespace collector.observe.changes.engagements
+
+priv const BASE: u64 = 0x1_4000_0000
+priv const GAME: u64 = 0x10000
+priv const COMBAT: u64 = 0x20000
+priv const ATTACKER: u64 = 0x30000
+priv const DEFENDER: u64 = 0x40000
+priv const MANAGER: u64 = 0x50000
+
+/// A battle on land between two sides, looked at by a player of this country.
+priv fn battle() -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(BASE + engine.world.GameState.SINGLETON_RVA.at, GAME)
+    made.put_64(COMBAT, BASE + engine.army.LandCombat.VTABLE_RVA.at)
+    made.put_64(COMBAT + engine.army.LandCombat.BODY.offset, BASE + engine.army.LandCombat.BODY_VTABLE_RVA.at)
+    made.put_64(COMBAT + engine.army.LandCombat.HANDLE.offset, 0x9_0000_003e)
+    made.put_64(COMBAT + engine.army.LandCombat.ATTACKER.offset, ATTACKER)
+    made.put_64(COMBAT + engine.army.LandCombat.DEFENDER.offset, DEFENDER)
+    for side in [ATTACKER, DEFENDER] {
+        made.put_64(side, BASE + engine.army.LandCombatant.VTABLE_RVA.at)
+        made.put_64(side + engine.army.LandCombatant.COMBAT.offset, COMBAT)
+    }
+    made.put_64(MANAGER, BASE + engine.events.CombatEngagementMutations.COMBAT_MANAGER_VTABLE_RVA.at)
+    made
+}
+priv fn seen(move made: collector.observe.changes.Made, spot: Spot, object: u64) -> Result<[u64; 2], engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } { try looked_at(spot, object) }
+}
+priv fn why(answer: Result<[u64; 2], engine.memory.Refused>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "" } }
+
+test "a side is told from the other one, and a battle whose sides are one is refused" {
+    // The local player can't be read here, so each side is refused at that point and not before.
+    for side in [ATTACKER, DEFENDER] { assert why(seen(battle(), .UnitJoins, side)) == "combat engagement refresh local viewer unreadable" }
+    let same = battle()
+    same.put_64(COMBAT + engine.army.LandCombat.DEFENDER.offset, ATTACKER)
+    assert why(seen(move same, .UnitJoins, ATTACKER)) == "combat engagement refresh combat sides identical"
+    let stranger = battle()
+    stranger.put_64(COMBAT + engine.army.LandCombat.DEFENDER.offset, 0x60000)
+    assert why(seen(move stranger, .UnitLeaves, DEFENDER)) == "combat engagement refresh side backlink mismatch"
+    assert why(seen(battle(), .TransferJoins, ATTACKER)) == "combat engagement refresh naval combatant unauthenticated"
+    assert why(seen(battle(), .UnitJoins, COMBAT)) == "combat engagement refresh combatant unauthenticated"
+    assert why(seen(battle(), .UnitJoins, 0)) == "combat engagement refresh combatant null"
+}
+
+test "an hour of the battles is told when somebody else looks at them after it" {
+    provide { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing } {
+        for (before, after, told) in [(3u32, 3u32, 0u64), (3, 5, 1), (3, 0, 1)] {
+            let kept: [u64; 2] = [0, 0]
+            provide { engine.memory.Memory.Recorded(viewed(before)) } { assert begins(.HourGoesBy, MANAGER, mut kept) }
+            provide { engine.memory.Memory.Recorded(viewed(after)) } { assert ends(MANAGER, kept) }
+            let events = collector.observe.events.notes.Told.taken()
+            assert events.len() == told
+            if told == 1 { assert events[0][1] == after.to_u64() && (events[0][0] >> 24).to_u8() == RECORDED | CACHE_WRITE }
+        }
+    }
+}
+priv fn viewed(viewer: u32) -> engine.memory.Image {
+    let made = battle()
+    made.put_32(MANAGER + engine.events.CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER.offset, viewer)
+    made.image()
+}

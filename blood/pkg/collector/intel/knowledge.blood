@@ -1,0 +1,284 @@
+/// The tables of what countries do to each other in secret and know of each other: who works abroad (`StrategicOperatives`) and what their propaganda did, the networks of spies with their
+/// sums and their insides, what each country knows of each other one (`CountryIntel`), and where it knows it from.
+///
+/// They stand together because one walk serves several. Whoever goes over the operatives sees whose propaganda there is; the networks have the references that sources need, and the states
+/// that belong to their insides; and `CountryIntel` meets the lists of sources of all countries.
+///
+/// Rust: `capture_tables` in intel.rs with `CountryIntelPart` and `NetworkAuxPart`.
+namespace collector.intel
+
+/// What a row of `StrategicOperatives` is made from. Its lists stand in the record.
+@derive(Copy, Eq)
+priv struct StrategicNote { slot: u32, mission_activity: i64, operation_activity: i64 }
+
+/// What was read behind the gate. `.None` for a table that nobody looked at in this hour.
+priv struct KnowledgeReads {
+    strategic: Option<Read<engine.intel.StrategicOperativesRow, engine.intel.StrategicOperativesEntry>> = .None
+    networks: Option<Read<engine.intel.CountryIntelNetworkRow, u8>> = .None
+    summaries: Option<Read<engine.intel.CountryIntelNetworkSummary, u8>> = .None
+    country_intel: Option<Read<engine.country.CountryIntelRow, u8>> = .None
+    /// `.None` when the reserved country's list couldn't be read.
+    sample: Option<record.tables.domains.presentation.ReservedCountryIntelSample> = .None
+}
+
+struct Knowledge {
+    priv strategic: collector.projection.Held<StrategicNote>
+    priv networks: Plain<record.tables.domains.intelligence.IntelNetworkRow>
+    priv summaries: Plain<record.tables.domains.intelligence.IntelNetworkSummaryRow>
+    priv country_intel: Plain<record.tables.domains.intelligence.CountryIntelRow>
+    /// With the branch in which it was taken.
+    priv sample: Option<(u64, record.tables.domains.presentation.ReservedCountryIntelSample)>
+    priv reads: KnowledgeReads
+    /// The sums of the networks, which change only when a country is made anew, and once a day.
+    priv cache: engine.intel.SummaryCache
+    /// The look of the last walk over the networks.
+    priv network_sight: Sight
+    propaganda: Propaganda
+    sources: Sources
+    auxiliaries: Auxiliaries
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+}
+fn Knowledge.new() -> Knowledge {
+    Knowledge {
+        strategic: collector.projection.Held.new(), networks: Plain.new(), summaries: Plain.new(), country_intel: Plain.new(), sample: .None, reads: KnowledgeReads {}, cache: engine.intel.SummaryCache.new()
+        network_sight: Sight.none(), propaganda: Propaganda.new(), sources: Sources.new(), auxiliaries: Auxiliaries.new(), withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
+    }
+}
+fn Knowledge.forget(mut knowledge: Knowledge) {
+    knowledge.strategic.forget()
+    knowledge.networks.forget()
+    knowledge.summaries.forget()
+    knowledge.country_intel.forget()
+    knowledge.sample = .None
+    knowledge.reads = KnowledgeReads {}
+    knowledge.cache.invalidate()
+    knowledge.network_sight = Sight.none()
+    knowledge.propaganda.forget()
+    knowledge.sources.forget()
+    knowledge.auxiliaries.forget()
+}
+fn Knowledge.settle(mut knowledge: Knowledge) {
+    knowledge.network_sight.settle()
+    knowledge.sources.settle()
+}
+
+// ---- behind the closed gate ----
+
+/// False when a thread that helped has trapped.
+fn Knowledge.walk(mut knowledge: Knowledge, given: Given, events: [collector.core.Event]) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    knowledge.reads = KnowledgeReads {}
+    let reads = KnowledgeReads {}
+    let times = std.mem.replace(mut knowledge.times, collector.timing.TableTimes.new())
+    let withheld = std.mem.replace(mut knowledge.withheld, collector.memory.Withheld.nothing())
+    knowledge.walk_operatives(given, events, mut reads, mut times, mut withheld)
+
+    let has_sources = given.keeps(.IntelContributions) || given.keeps(.IntelSources)
+    let has_insides = given.keeps(.IntelNetworkAuxiliaries)
+    let is_asked = has_sources && knowledge.sources.hear(given, events)
+    if has_insides && knowledge.auxiliaries.hear(given, events) { is_asked = true }
+    let states: Vec<engine.intel.CountryIntelNetworkRow> = []
+    let summaries: Vec<engine.intel.CountryIntelNetworkSummary> = []
+    let (census, is_reset) = knowledge.walk_networks(given, is_asked, mut states, mut summaries, mut reads, mut times, mut withheld)
+
+    let roots: Vec<Root> = []
+    let is_whole = walk_country_intel(given, mut reads, mut roots, mut times, mut withheld)
+    if is_whole && has_sources { times.timed(.IntelContributions) { mut _within => withheld.reading(.IntelContributions, { => knowledge.sources.walk(given, roots, census, summaries) }) } }
+    if is_whole && has_insides { times.timed(.IntelNetworkAuxiliaries) { mut _within => withheld.reading(.IntelNetworkAuxiliaries, { => knowledge.auxiliaries.walk(given, census, summaries, states, is_reset) }) } }
+    knowledge.reads = move reads
+    knowledge.times = move times
+    knowledge.withheld = move withheld
+    is_whole
+}
+
+priv fn Knowledge.walk_operatives(mut knowledge: Knowledge, given: Given, events: [collector.core.Event], mut reads: KnowledgeReads, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    let has_propaganda = given.keeps(.PropagandaEfforts)
+    if !given.is_due(.StrategicOperatives) && !has_propaganda { return }
+    let game = given.at.game
+    let rows: Vec<engine.intel.StrategicOperativesRow> = []
+    let entries: Vec<engine.intel.StrategicOperativesEntry> = []
+    let result = times.timed(.StrategicOperatives) { mut _within => withheld.reading(.StrategicOperatives, { => try engine.intel.StrategicOperatives.walk(game, mut rows, mut entries) }) }
+    let is_read = result.is_ok()
+    if !is_read { rows.clear() }
+    let outcome: engine.memory.Outcome = if result is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(rows.len()) }
+    let objects: Option<engine.memory.List> = if result is .Ok(list) { list } else { .None }
+    let seats: Vec<Seat> = [Seat { object: row.native_pointer, country: row.country, slot: row.slot } for row in rows]
+    if given.is_due(.StrategicOperatives) { reads.strategic = .Some(Read { outcome, rows: move rows, parts: move entries }) }
+    if has_propaganda { times.timed(.PropagandaEfforts) { mut _within => withheld.reading(.PropagandaEfforts, { => knowledge.propaganda.walk(given, events, is_read, objects, seats) }) } }
+}
+
+/// Reads the networks when a hook told of one, once a day, and when `is_asked`. Answers what came of it, and whether a country may have been made anew since the walk before. Then its networks
+/// are others, though they may lie where the old ones lay.
+priv fn Knowledge.walk_networks(mut knowledge: Knowledge, given: Given, is_asked: bool, mut states: Vec<engine.intel.CountryIntelNetworkRow>, mut summaries: Vec<engine.intel.CountryIntelNetworkSummary>, mut reads: KnowledgeReads, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> (NetworkCensus, bool) needs { collector.core.Reading } {
+    let game = given.at.game
+    let since = knowledge.network_sight.staged
+    let is_quiet = if since is .Some(look) { collector.observe.changes.countries.INTEL_NETWORKS.is_quiet(look) } else { false }
+    let is_scheduled = given.is_due(.IntelNetworks) || given.is_due(.IntelNetworkSummaries)
+    let is_told = is_scheduled || (!is_quiet && (given.keeps(.IntelNetworks) || given.keeps(.IntelNetworkSummaries)))
+    if !is_told && !is_asked { return (.NotRead, false) }
+    let resets: Vec<u64> = []
+    let is_vouched = if since is .Some(look) { collector.observe.changes.countries.COUNTRY_RESETS.touched(look, mut resets) } else { false }
+    let is_refreshed = is_scheduled || !is_vouched || !resets.is_empty()
+    let cache = std.mem.replace(mut knowledge.cache, engine.intel.SummaryCache.new())
+    let walk = times.timed(.IntelNetworks) { mut _within => withheld.reading(.IntelNetworks, { => engine.intel.CountryIntelNetwork.walk_with_cached_summaries(game, mut states, mut summaries, mut cache, is_refreshed) }) }
+    knowledge.cache = move cache
+    let is_whole = walk.states is .Rows(_) && walk.summaries is .Rows(_)
+    if is_whole { knowledge.network_sight.saw(given.at.look) } else { knowledge.network_sight = Sight.none() }
+    // What `is_asked` alone has brought is as it was told: no hook told of a network that grew.
+    if is_told {
+        if given.keeps(.IntelNetworks) { reads.networks = .Some(Read { outcome: walk.states.clone(), rows: states.clone(), parts: [] }) }
+        if given.keeps(.IntelNetworkSummaries) { reads.summaries = .Some(Read { outcome: walk.summaries.clone(), rows: summaries.clone(), parts: [] }) }
+    }
+    let census: NetworkCensus = if walk.summaries is .Rows(_) { .Read } else { .Missing }
+    // Nobody saw the countries that were made anew: then a day's walk counts as one, as in Rust, and the others trust the hooks of the networks.
+    let is_reset = !resets.is_empty() || (!is_vouched && is_scheduled)
+    return (census, is_reset)
+}
+
+/// A run of countries, up to the slot `end`.
+@derive(Copy)
+struct SlotRun { game: u64, first: u32, end: u32 }
+struct SlotsRead { rows: Vec<engine.country.CountryIntelRow>, roots: Vec<Root>, has_country: bool, is_refused: bool }
+
+@c_fn("collector_intel_slots")
+fn read_slots_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<SlotRun, SlotsRead>(job, { move run => read_slots(run) }) } } ?? 0
+    }
+}
+priv fn read_slots(run: SlotRun) -> SlotsRead needs { engine.memory.Game } {
+    let rows: Vec<engine.country.CountryIntelRow> = []
+    let roots: Vec<Root> = []
+    let result = try push_slots(run, mut rows, mut roots)
+    let has_country = if result is .Ok(found) { found } else { false }
+    SlotsRead { rows: move rows, roots: move roots, has_country, is_refused: result.is_err() }
+}
+priv fn push_slots(run: SlotRun, mut rows: Vec<engine.country.CountryIntelRow>, mut roots: Vec<Root>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(run.game)?
+    engine.country.CountryIntel.walk_slot_range(countries, (run.first, run.end), mut rows) { owner, root, country => roots.push(Root { owner, root, country }) }?
+}
+
+/// So many threads read what countries know, each some of them. Rust's number: more of them wait for the same memory.
+priv const INTEL_SHARES: u64 = 4
+
+/// `roots` become those of all countries, when all of them were read, and stay empty otherwise. False when a thread that helped has trapped.
+priv fn walk_country_intel(given: Given, mut reads: KnowledgeReads, mut roots: Vec<Root>, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    if !given.is_due(.CountryIntel) { return true }
+    let game = given.at.game
+    let rows: Vec<engine.country.CountryIntelRow> = []
+    let seen: Vec<Root> = []
+    let done = times.timed(.CountryIntel) { mut _within => withheld.reading(.CountryIntel, { => read_country_intel(game, mut rows, mut seen) }) }
+    let .Some(capture) = move done else { return false }
+    let is_whole = capture.outcome is .Rows(_)
+    if is_whole && capture.vector_count is .Ok(count) {
+        reads.sample = .Some(record.tables.domains.presentation.ReservedCountryIntelSample { sample_hour: given.at.hour, vector_count: count })
+        roots = move seen
+    }
+    reads.country_intel = .Some(Read { outcome: capture.outcome.clone(), rows: move rows, parts: [] })
+    true
+}
+priv fn read_country_intel(game: u64, mut rows: Vec<engine.country.CountryIntelRow>, mut seen: Vec<Root>) -> Option<engine.country.ReservedCapture> needs { collector.core.Reading, collector.workers.Crews } {
+    let shares = std.num.min(hands(), INTEL_SHARES).to_u32()
+    let countries = try engine.country.CountryReader.new(game)
+    let end: u32 = if countries is .Ok(all) { all.count() } else { 0 }
+    if shares > 1 && end > 4 {
+        let width = (end - 2 + shares) / shares
+        let runs: Vec<SlotRun> = []
+        let first: u32 = 1
+        while first < end {
+            runs.push(SlotRun { game, first, end: std.num.min(first + width, end) })
+            first += width
+        }
+        let done = collector.workers.Crew.Readers.map<SlotRun, SlotsRead>(collector.workers.Crews.intel_slots(), move runs)
+        let .Some(parts) = move done else { return .None }
+        let has_country = false
+        let is_refused = false
+        for part in move parts {
+            let SlotsRead { rows: some, roots, has_country: has_some, is_refused: is_wrong } = move part
+            rows.append_move(move some)
+            seen.append_move(move roots)
+            has_country = has_country || has_some
+            is_refused = is_refused || is_wrong
+        }
+        if has_country && !is_refused {
+            let positive = rows.len()
+            return .Some(engine.country.CountryIntel.walk_reserved_only(game, positive, mut rows, { owner, root, country => seen.push(Root { owner, root, country }) }))
+        }
+        // Alone it is read once more, for the reason.
+        rows.clear()
+        seen.clear()
+    }
+    .Some(engine.country.CountryIntel.walk_with_reserved_visit(game, mut rows, { owner, root, country => seen.push(Root { owner, root, country }) }))
+}
+
+// ---- the gate is open again ----
+
+priv fn entries_end(row: engine.intel.StrategicOperativesRow) -> u64 {
+    let end = row.entries_start + row.trade_len + row.pressure_len
+    for count in row.mission_counts { end += count }
+    end
+}
+priv fn strategic_note(row: engine.intel.StrategicOperativesRow, entries: [engine.intel.StrategicOperativesEntry], mut record: collector.projection.Record) -> (uint.U128, Option<StrategicNote>) {
+    record.number(row.trade_len)
+    record.number(row.pressure_len)
+    for count in row.mission_counts { record.number(count) }
+    for entry in entries[row.entries_start..entries_end(row)] {
+        record.number(entry.operative)
+        record.number(entry.owner.to_u64())
+        record.number(entry.value.to_u64())
+        record.number(entry.tension.to_u64())
+    }
+    (uint.U128.from_u64(row.country.to_u64()), .Some(StrategicNote { slot: row.slot, mission_activity: row.mission_activity, operation_activity: row.operation_activity }))
+}
+priv fn strategic_row(row: engine.intel.StrategicOperativesRow, entries: [engine.intel.StrategicOperativesEntry]) -> record.tables.domains.intelligence.StrategicOperativeRow {
+    let trade_end = row.entries_start + row.trade_len
+    let pressure_end = trade_end + row.pressure_len
+    let rosters: [Vec<u64>; 5] = [[], [], [], [], []]
+    let from = pressure_end
+    for mission in 0u64..5 {
+        let end = from + row.mission_counts[mission]
+        for entry in entries[from..end] { rosters[mission].push(entry.operative) }
+        from = end
+    }
+    record.tables.domains.intelligence.StrategicOperativeRow {
+        country: row.country, slot: row.slot, mission_activity: row.mission_activity, operation_activity: row.operation_activity
+        trade_influence: [record.tables.domains.intelligence.TradeInfluence { owner: entry.owner, value: entry.value } for entry in entries[row.entries_start..trade_end]]
+        diplomatic_pressure: [record.tables.domains.intelligence.DiplomaticPressure { owner: entry.owner, acceptance: entry.value, tension: entry.tension } for entry in entries[trade_end..pressure_end]]
+        mission_rosters: .Value(.Some(move rosters))
+    }
+}
+priv fn network_row(row: engine.intel.CountryIntelNetworkRow) -> record.tables.domains.intelligence.IntelNetworkRow {
+    record.tables.domains.intelligence.IntelNetworkRow {
+        owner_country: row.owner_country, target_country: row.target_country, state_id: row.state_id, strength_raw: row.strength_raw, subnetwork_selector: row.subnetwork_selector
+        local_strength_raw: row.local_strength_raw, gain_raw: row.gain_raw, gain_from_operatives_raw: row.gain_from_operatives_raw, gain_from_adjacency_raw: row.gain_from_adjacency_raw
+        local_quiet: row.local_quiet, gain_factor_raw: row.gain_factor_raw, strength_target_raw: row.strength_target_raw, target_from_operatives_raw: row.target_from_operatives_raw
+        target_from_counterintelligence_raw: row.target_from_counterintelligence_raw, subnetwork_quiet: row.subnetwork_quiet
+    }
+}
+priv fn summary_row(row: engine.intel.CountryIntelNetworkSummary) -> record.tables.domains.intelligence.IntelNetworkSummaryRow {
+    record.tables.domains.intelligence.IntelNetworkSummaryRow {
+        owner_country: row.owner_country, target_country: row.target_country, covered_core_states: row.covered_core_states, covered_controlled_states: row.covered_controlled_states
+        covered_worth: row.covered_worth, controlled_strength_sum: row.controlled_strength_sum, core_strength_sum: row.core_strength_sum, max_state_strength: row.max_state_strength, ordinal: row.ordinal
+    }
+}
+
+/// Fills in the tables of this part.
+fn Knowledge.tell(mut knowledge: Knowledge, given: Given, stretch: collector.projection.Stretch, mut told: Tables) {
+    let reads = std.mem.replace(mut knowledge.reads, KnowledgeReads {})
+    let KnowledgeReads { strategic, networks, summaries, country_intel, sample } = move reads
+    let (hour, is_forced) = (given.at.hour, given.at.is_forced)
+    if move strategic is .Some(found) {
+        told.strategic_operatives = knowledge.strategic.tell_noted(stretch.at(.StrategicOperatives, hour), found.outcome, found.rows, { row, mut record => strategic_note(row, found.parts, mut record) }, { row => strategic_row(row, found.parts) })
+    }
+    if given.keeps(.PropagandaEfforts) { told.propaganda = knowledge.propaganda.tell(stretch.at(.PropagandaEfforts, hour), is_forced) }
+    told.networks = knowledge.networks.tell(stretch.at(.IntelNetworks, hour), move networks) { row, _none => network_row(row) }
+    told.network_summaries = knowledge.summaries.tell(stretch.at(.IntelNetworkSummaries, hour), move summaries) { row, _none => summary_row(row) }
+    if given.keeps(.IntelNetworkAuxiliaries) { told.network_auxiliaries = knowledge.auxiliaries.tell(stretch.at(.IntelNetworkAuxiliaries, hour), is_forced) }
+    let moment = stretch.at(.CountryIntel, hour)
+    if country_intel.is_some() { knowledge.sample = if sample is .Some(taken) { .Some((moment.branch, taken)) } else { .None } }
+    told.country_intel = knowledge.country_intel.tell(moment, move country_intel) { row, _none =>
+        record.tables.domains.intelligence.CountryIntelRow { owner_country: row.owner_country, target_index: row.target_index, army: row.army, air: row.air, civilian: row.civilian, navy: row.navy }
+    }
+    if knowledge.sample is .Some((branch, taken)) && branch == moment.branch { told.country_intel_sample = .Some(taken) }
+    knowledge.sources.tell(given, stretch, mut told)
+}

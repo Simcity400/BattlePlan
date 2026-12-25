@@ -15,8 +15,9 @@ priv const STOCK_SERIES: u32 = 15
 priv const STOCK_ROLL_UP: i32 = 0
 priv const BALANCE_ROLL_UP: i32 = 1
 
+priv const BALANCE_STACK: [u64; 2] = [0x90, 0x80]
 /// Where the game calls what writes a balance, and where on the stack the available amount lies then.
-pub fn LogisticsStatus.balance_calls() -> [(exe.Rva, u64); 2] { [(exe.Rva { at: 0x140bc04 }, 0x90), (exe.Rva { at: 0x140c402 }, 0x80)] }
+pub fn LogisticsStatus.balance_calls() -> [(exe.Rva, u64); 2] { [(exe.Rva { at: 0x140bc04 }, BALANCE_STACK[0]), (exe.Rva { at: 0x140c402 }, BALANCE_STACK[1])] }
 pub const LogisticsStatus.BALANCE_WRITE_RVA: exe.Rva = exe.Rva { at: 0x15b3220 }
 /// Where the game calls what moves a series on, and what is called there.
 pub fn LogisticsStatus.history_calls() -> [(exe.Rva, exe.Rva); 3] {

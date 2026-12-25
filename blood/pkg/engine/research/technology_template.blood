@@ -28,11 +28,9 @@ priv fn technology_header(pointer: u64, handle: u32, unreadable: str) -> Technol
     if copy.get(0, TechnologyTemplate.TECHNOLOGY_HANDLE) != .Some(handle) { return refused("technology template handle mismatch")? }
     let database_index = copy.get(0, TechnologyTemplate.DATABASE_INDEX) ?? 0
     if database_index <= 0 { return refused("technology template database index is not positive")? }
-    let id_len = std.bytes.load_u64_le(name, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(name, engine.memory.Text.CAPACITY.offset)
-    if id_len == 0 || id_len > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("technology id string header invalid")? }
-    let is_inline = capacity == engine.memory.Text.INLINE_CAPACITY
-    let id = if is_inline { copy.object(0).address_of(TechnologyTemplate.ID) } else { std.bytes.load_u64_le(name, engine.memory.Text.DATA.offset) }
+    let .Some(place) = engine.memory.TextPlace.of(copy.object(0).address_of(TechnologyTemplate.ID), name) else { return refused("technology id string header invalid")? }
+    let (id, id_len) = (place.source, place.length)
+    if id_len == 0 { return refused("technology id string header invalid")? }
     if id == 0 { return refused("technology id pointer invalid")? }
     TechnologyHeader {
         database_index

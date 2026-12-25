@@ -1,0 +1,138 @@
+/// The native Linux game: its known builds, where its parts lie, and where hooks go in. Its sites have the same keys as those of the
+/// game for Windows, so whoever asks `exe.sites` never asks which of the two is running.
+///
+/// `sites.tsv` beside this file says where the sites lie, one line for each place, in the order of KEY and then NATIVE:
+///
+///     KEY     the site as an `exe.Rva`. `-` for a place that nothing has a key for: it is only listed.
+///     KIND    function   the entry of a function. Several lines for a KEY are copies of it for different classes: `exe.sites.which` tells the KEY of
+///                        each, and whoever asks for its address gets the first
+///             inside     an instruction in a function
+///             return     the place behind a call, for `exe.sites.which`. A KEY may have several lines, because the compiler has laid
+///                        the caller into its own callers; whoever asks for its address gets the first
+///             merged     NATIVE is another KEY, with whose place this one has become one: `at` and `code` answer that place, and `which`
+///                        answers the other KEY for it. Only where both mean the same to whoever asks
+///             data       a global or a constant. What shows that it is still the same is the code that uses it
+///             class      a method table that its Windows name doesn't find. NATIVE is the name in the file, and `5CUnit+2` its third table
+///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
+///                        read if this function is unchanged, and nothing at all is read until every class that many readers stand on
+///                        (`veto` in exe.sites) has such a line and all of them hold
+///     NATIVE  the place in 1.20.2.0
+///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
+///
+/// All other method tables are found by their names and need no line. The places of hooks stand in linux.def (`Entry`).
+/// tools/blood/join.py makes places.blood of both. `known.blood` says what the code at these places looks like (`known_source`), and is
+/// asked in builds that nobody knows: after a new line here it is written again.
+namespace exe.linux
+
+pub const BUILD_1_20_2: exe.build.Build = exe.build.Build {
+    version: "1.20.2.0"
+    exe_size: 72663240
+    exe_sha256: b"\x3c\x0b\x4f\x5c\x3f\xe7\x64\xe1\xd2\xfa\x7b\x9e\xa2\x04\x00\x63\x79\xda\x5f\x26\x8e\xd7\xe4\x2d\x76\xc5\x33\x7b\x2d\xb4\x93\x4b"
+}
+pub const BUILD_1_20_2_1: exe.build.Build = exe.build.Build {
+    version: "1.20.2.1"
+    exe_size: 72663240
+    exe_sha256: b"\xa8\x1f\x82\x33\x1a\x2b\x3a\x46\xe8\xd4\x75\x46\xde\xad\xff\xbc\x5f\x4f\xdb\x49\x90\xdf\xb3\xcc\xe7\xfe\x14\x58\x9e\xd7\xe2\x97"
+}
+
+/// The two known builds. Data and method tables lie alike in both, and pieces of the code have moved.
+@derive(Copy, Eq)
+pub enum Layout { Initial, Hotfix }
+
+pub fn Layout.of(identity: exe.build.Identity) -> Option<Layout> {
+    if BUILD_1_20_2.matches(identity) { .Some(.Initial) } else if BUILD_1_20_2_1.matches(identity) { .Some(.Hotfix) } else { .None }
+}
+/// The layout of the program in this file, for whoever reads tables out of its code. A build that nobody knows has that of the known one
+/// whose code, texts and method tables have the same bounds, so that a changed byte costs only the table it lies in. Whoever reads there
+/// checks every place by its own form.
+pub fn Layout.of_file(file: exe.elf.File, identity: exe.build.Identity) -> Layout fails { exe.Invalid } {
+    if Layout.of(identity) is .Some(layout) { return layout }
+    if file.bounds(exe.elf.TEXTS) == .Some((0x3690000, 0x3b04299)) && file.bounds(exe.elf.OBJECT_TABLES) == .Some((0x43581b0, 0x451b9f8)) {
+        if file.bounds(exe.elf.CODE) == .Some((0x5171c0, 0x368effe)) { return .Initial }
+        if file.bounds(exe.elf.CODE) == .Some((0x5171c0, 0x368f0de)) { return .Hotfix }
+    }
+    fail exe.Invalid { why: "the native game's code and data have other bounds than in 1.20.2.0 and 1.20.2.1, so nothing in them is known" }
+}
+
+/// The pieces of the code that lie further on in 1.20.2.1: from, to before, and by how much.
+priv const MOVED: [(u32, u32, u32); 6] = [
+    (0x00a376a0, 0x01171660, 0x30)
+    (0x01171660, 0x0119ff60, 0x40)
+    (0x0119ff60, 0x01d0c640, 0x60)
+    (0x01d0c640, 0x021b15c0, 0x90)
+    (0x021b15c0, 0x02f35dd0, 0xd0)
+    (0x02f35dd0, 0x0368effe, 0xe0)
+]
+/// One place whose function grew in front of it.
+priv const GROWN: (u32, u32) = (0x021b1004, 0x94)
+
+/// Where something lies in this build whose place in 1.20.2.0 is known: `Layout.Hotfix.address(0xa376a0)` is 0xa376d0.
+pub fn Layout.address(layout: Layout, first: u32) -> u32 {
+    if layout == .Initial { return first }
+    if first == GROWN.0 { return first + GROWN.1 }
+    for (from, to, by) in MOVED { if first >= from && first < to { return first + by } }
+    first
+}
+/// The same for a piece of code or data that moved as a whole, as (start, end).
+pub fn Layout.span(layout: Layout, from: u32, to: u32) -> (u32, u32) {
+    let start = layout.address(from)
+    (start, start + (to - from))
+}
+
+/// The game's program in its folder: `hoi4.exe` if it is there, or else on Linux `hoi4` if that is. If there is neither it is the path of
+/// `hoi4.exe`, so that the failure to read it names the file that is missing.
+pub fn program_in(game_dir: str) -> str needs { std.sys.Fs } {
+    let windows = std.path.join(game_dir, "hoi4.exe")
+    if std.os.target() is .Windows || is_file(windows) { return windows }
+    let native = std.path.join(game_dir, "hoi4")
+    if is_file(native) { native } else { windows }
+}
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .File } else { false }
+}
+
+/// What a line of sites.tsv names.
+@derive(Copy, Eq)
+priv enum Kind { Function, Inside, Return, Data, Layout }
+
+/// Finds every site of a game whose program begins at `base`. A function counts as found if all its code is that of a known build but for
+/// the addresses in it. In a build that nobody knows it is looked for by that code. What isn't there, or is there twice, is withheld by name
+/// and the rest stays, unless a class that many readers stand on may have changed: then every site is withheld, as on Windows. `exe.build` has
+/// the warning. `is_postern_1_20_2()` is true for it, as for the same version on Windows.
+///
+/// `exe.sites.Located.from_file` does the same from the bytes of either game's file. This is for whoever needs the `File` for more.
+pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located {
+    let natives: Vec<u32> = [native for (_, _, native) in SITES]
+    let finder = finder_for(file.program, Layout.of(identity), natives)
+    let found = exe.sites.NativeSites { places: [], missing: [], proven: Set.new(), unproven: Set.new(), is_known: finder.layout.is_some() }
+    for (key, kind, native) in SITES {
+        let place = if kind == .Data { find_data(finder, file.program, native) } else { find_code(finder, file.program, native) }
+        if kind == .Layout {
+            // Its class is found by name; this says whether the fields still lie where they did.
+            let _ = if place.is_ok() { found.proven.insert(key) } else { found.unproven.insert(key) }
+            continue
+        }
+        match place {
+            .Ok(place) => { found.places.push(exe.sites.NativePlace { key, at: place.at, start: place.start, end: place.end }) }
+            .Err(why) => { found.missing.push((key, why)) }
+        }
+    }
+    for (key, name, number) in CLASSES {
+        if table_of_class(file, name, number) is .Some(at) { found.places.push(exe.sites.NativePlace { key, at, start: 0, end: 0 }) }
+        else { found.missing.push((key, .Changed)) }
+    }
+    exe.sites.Located.of_native(file, found, identity.sha256, base)
+}
+/// Table number `number` of the class with this name, in the order in which they lie in its objects.
+priv fn table_of_class(file: exe.elf.File, name: str, number: u64) -> Option<u32> {
+    let first = file.table_named(name)?
+    let tables: Vec<(u32, u32)> = [(table.offset, table.vtable) for table in file.tables() if table.class == first.class]
+    tables.sort()
+    if number < tables.len() { .Some(tables[number].1) } else { .None }
+}
+
+/// The game's words, and with `fixed_words()` those that `exe.sites.Sites.Installed` asks for. Whoever wants all tables calls
+/// `exe.tables.Tables.from_game`, which reads both games.
+pub fn keywords(file: exe.elf.File, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } {
+    exe.keywords.KeywordTables.decode_native(file.program, Layout.of_file(file, identity)?)?
+}

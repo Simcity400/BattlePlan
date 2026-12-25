@@ -213,6 +213,14 @@ priv fn nationality_at(values: engine.memory.List, index: u32) -> u32 needs { en
     value_at<u32>(need(values.element(index, 4), lost)?, lost)?
 }
 
+/// The keys of the modifiers that make a mission stronger.
+priv const NETWORK_GAIN_KEYS: [u32; 2] = [0x212, 0x213]
+priv const COUNTER_INTELLIGENCE_KEY: u32 = game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE
+priv const CONTROL_TRADE_KEY: u32 = 0x20b
+priv const DIPLOMATIC_PRESSURE_KEY: u32 = 0x20c
+priv const PROPAGANDA_KEY: u32 = 0x20d
+priv const BOOST_IDEOLOGY_KEY: u32 = 0x20e
+
 /// Where the effect of a mission, or of the one that comes next, gets its modifiers from. `.None` for a mission without
 /// such an effect.
 pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.CountryReader, row: OperativeMissionsRow, pending: bool, mut root_out: engine.world.NamedKey) -> Option<EffectRoots> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -224,15 +232,15 @@ pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.Count
     let keys: [u32; 2] = [0; 2]
     let key_count: u64 = 1
     if variant == engine.equipment.OperativeAction.BUILD_NETWORK {
-        keys = [0x212, 0x213]
+        keys = NETWORK_GAIN_KEYS
         key_count = 2
     }
-    else if variant == engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { keys[0] = 0x1ff }
+    else if variant == engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { keys[0] = COUNTER_INTELLIGENCE_KEY }
     else if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE { keys[0] = root_out_number(mut root_out)? }
-    else if variant == engine.equipment.OperativeAction.BOOST_IDEOLOGY { keys[0] = 0x20e }
-    else if variant == engine.equipment.OperativeAction.CONTROL_TRADE { keys[0] = 0x20b }
-    else if variant == engine.equipment.OperativeAction.DIPLOMATIC_PRESSURE { keys[0] = 0x20c }
-    else if variant == engine.equipment.OperativeAction.PROPAGANDA { keys[0] = 0x20d }
+    else if variant == engine.equipment.OperativeAction.BOOST_IDEOLOGY { keys[0] = BOOST_IDEOLOGY_KEY }
+    else if variant == engine.equipment.OperativeAction.CONTROL_TRADE { keys[0] = CONTROL_TRADE_KEY }
+    else if variant == engine.equipment.OperativeAction.DIPLOMATIC_PRESSURE { keys[0] = DIPLOMATIC_PRESSURE_KEY }
+    else if variant == engine.equipment.OperativeAction.PROPAGANDA { keys[0] = PROPAGANDA_KEY }
     else { return refused("operative effect variant unsupported")? }
     let operative = object<engine.parts.OperativeLeader>(row.native_pointer)
     if operative.expect(engine.parts.OperativeLeader.IDENTITY, OPERATIVE_FIELD)? != row.id || operative.expect(engine.parts.OperativeLeader.OWNER_COUNTRY, OPERATIVE_FIELD)? != row.owner_country { return refused("operative effect identity changed")? }

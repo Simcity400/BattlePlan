@@ -99,6 +99,6 @@ pub fn mount_notation(path: str) -> Option<str> {
 priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 /// Unicode's control characters.
 priv fn has_control(text: str) -> bool {
-    for c in text.chars() { if c < 0x20 || (c >= 0x7f && c < 0xa0) { return true } }
+    for c in text.chars() { if c < 32 || (c >= 127 && c < 160) { return true } }
     false
 }

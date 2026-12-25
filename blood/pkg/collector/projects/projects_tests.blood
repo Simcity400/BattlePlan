@@ -1,0 +1,206 @@
+namespace collector.projects
+
+/// In place of the watch of all variables.
+priv const VARIABLES: collector.timing.Watch = collector.timing.Watch.of(.Crews)
+priv fn status_of(country: u32) -> u64 { 0x300_0000 + country.to_u64() * 0x1_0000 }
+priv fn project_at(country: u32, i: u64) -> u64 { status_of(country) + 0x1000 + i * engine.parts.Project.POOL_STRIDE }
+/// What a project points at: its machine, and from 0x300 on a list, the variables, a reward and a definition.
+priv fn room_of(country: u32, i: u64) -> u64 { status_of(country) + 0x4000 + i * 0x1000 }
+
+/// Countries 1 and 2 with the projects 11 and 12 each, that have no variables, offer nothing and have finished nothing. Neither country owns land.
+priv fn world() -> collector.sorties.Made {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(3, 0x1500)
+    for country in 1u32..3 {
+        let status = status_of(country)
+        made.u64(collector.sorties.country_at(country) + engine.country.Country.PROGRAM_STATUS.offset, status)
+        made.object(status, 0x100, engine.equipment.ProgramStatus.VTABLE_RVA)
+        made.u64(status + 8, collector.sorties.PROGRAM + engine.equipment.ProgramStatus.SECONDARY_VTABLE_RVA.at)
+        made.u32(status + engine.equipment.ProgramStatus.OWNER.offset, country)
+        made.u64(status + engine.equipment.ProgramStatus.PROJECT_POOL.offset, status + 0x200)
+        made.object(status + 0x200, 0x60, engine.equipment.ProjectPool.VTABLE_RVA)
+        made.header(status + 0x200 + engine.equipment.ProjectPool.PROJECTS.offset, project_at(country, 0), 2)
+        for i in 0u64..2 { put_project(mut made, country, i) }
+    }
+    made
+}
+priv fn put_project(mut made: collector.sorties.Made, country: u32, i: u64) {
+    let (at, machine) = (project_at(country, i), room_of(country, i))
+    made.object(at, engine.parts.Project.POOL_STRIDE, engine.parts.Project.VTABLE_RVA)
+    made.u32(at + engine.parts.Project.TYPE.offset, game.values.native.project.REFERENCE_TYPE)
+    made.u32(at + engine.parts.Project.ID.offset, 11 + i.to_u32())
+    made.u32(at + engine.parts.Project.OWNER.offset, country)
+    made.u64(at + engine.parts.Project.STATE_MACHINE.offset, machine)
+    made.u8(at + engine.parts.Project.STARTED.offset, 1)
+    // An empty store of variables.
+    made.u64(store_of(at), collector.sorties.PROGRAM + 0x2853318)
+    made.u32(store_of(at) + 8, 7)
+    made.u64(store_of(at) + 0x18, collector.sorties.PROGRAM + 0x30fd1a0)
+    made.object(machine, 0x268, exe.Rva { at: 0x2aa8930 })
+    made.u64(machine + 8, machine + 0x168)
+    for (state, table) in [(0x18u64, 0x2aa88d8u64), (0xe8, 0x2aa8880), (0x168, 0x2aa8880), (0x1e8, 0x2aa8880)] { made.u64(machine + state, collector.sorties.PROGRAM + table) }
+}
+priv fn put_progress(mut made: collector.sorties.Made, country: u32, i: u64, progress: i64) { made.i64(room_of(country, i) + 0x168 + 0x48, progress) }
+/// One variable with the name x.
+priv fn put_variable(mut made: collector.sorties.Made, country: u32, i: u64, value: i64) {
+    let (store, nodes) = (store_of(project_at(country, i)), room_of(country, i) + 0x400)
+    made.header(store + 0x18, nodes, 1)
+    made.u32(store + 0x24, 7)
+    made.u8(store + 0x28, 5)
+    made.zeros(nodes, 14 * 0x30)
+    made.u8(nodes + 13 * 0x30 + 4, 0xff)
+    made.u32(nodes + 2 * 0x30, 2)
+    made.u8(nodes + 2 * 0x30 + 4, 1)
+    made.text(nodes + 2 * 0x30 + 8, "x")
+    made.i64(nodes + 2 * 0x30 + 0x28, value)
+}
+/// The second of the two rewards that its definition has.
+priv fn put_reward(mut made: collector.sorties.Made, country: u32, i: u64, name: u32) {
+    let (at, reward, definition) = (project_at(country, i), room_of(country, i) + 0x700, room_of(country, i) + 0x800)
+    made.object(reward, 0x10, engine.parts.Project.REWARD_VTABLE_RVA)
+    made.u32(reward + 8, name)
+    made.u64(at + engine.parts.Project.PENDING_REWARD.offset, reward)
+    made.object(definition, 0x400, exe.Rva { at: 0x29bdee8 })
+    made.u64(at + 0x20, definition + 0x18)
+    made.longs(definition + 0x18 + 0x358, room_of(country, i) + 0x740, [reward + 0x1_0000, 0, reward, 0])
+    made.header(definition + 0x18 + 0x358, room_of(country, i) + 0x740, 2)
+}
+/// One thing that it has finished.
+priv fn put_history(mut made: collector.sorties.Made, country: u32, i: u64, date: i32) {
+    let entry = room_of(country, i) + 0x300
+    made.header(project_at(country, i) + engine.parts.Project.HISTORY.offset, entry, 1)
+    made.object(entry, 0x58, exe.Rva { at: 0x29ff3b0 })
+    made.u64(entry + 0x10, collector.sorties.PROGRAM + 0x29ff360)
+    made.i32(entry + 0x48, date)
+}
+
+priv fn hour(mut projects: Projects, made: collector.sorties.Made, hour: i32) -> ProjectTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let at = collector.projection.At { game: collector.sorties.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { projects.read(at, VARIABLES) }
+    let told = projects.tell(at, collector.sorties.since(25))
+    projects.settled()
+    told
+}
+priv fn open_watches() needs { collector.timing.Marking } {
+    for table in [collector.timing.Marks.CountryProjects, .ProjectParts, .CountryResets, .Crews] { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 64) != 0 }
+}
+priv fn close_watches() needs { collector.timing.Marking } {
+    collector.observe.changes.countries.PROJECTS.close()
+    collector.observe.changes.countries.PROJECT_PARTS.close()
+    collector.observe.changes.countries.COUNTRY_RESETS.close()
+    VARIABLES.close()
+}
+priv fn runtime(reward: Option<u32>, ordinal: Option<u32>, value: Option<i64>) -> record.rows.Recorded<record.tables.domains.projects.ProjectRuntime> {
+    let entries: Vec<record.tables.domains.projects.ProjectVariable> = if value is .Some(value_raw) { [record.tables.domains.projects.ProjectVariable { name: std.bytes.of_str("x"), value_raw }] } else { [] }
+    .Value(record.tables.domains.projects.ProjectRuntime { pending_known: true, pending_reward: reward, pending_ordinal: ordinal, variables: .Some(record.tables.domains.projects.ProjectVariableStore { seed: 7, entries }) })
+}
+
+test "a country's projects are read when somebody touched them, and of each only what was touched" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        open_watches()
+        let projects = Projects.new()
+        let made = world()
+        put_variable(mut made, 1, 0, 5)
+        put_reward(mut made, 1, 0, 77)
+        put_history(mut made, 2, 1, 900)
+        let first = hour(mut projects, made, 25)
+        assert first.projects is .Whole(_) && first.history is .Whole(_) && projects.selection().read_owners() == [1u32, 2]
+        let rows = collector.sorties.rows_of(first.projects)
+        assert [(row.owner, row.local_id) for row in rows] == [(1u32, 11u32), (1, 12), (2, 11), (2, 12)]
+        assert rows[0].runtime == runtime(.Some(77), .Some(1), .Some(5)) && rows[3].runtime == runtime(.None, .None, .None)
+        let past = collector.sorties.rows_of(first.history)
+        assert past.len() == 1 && past[0].owner == 2 && past[0].project == 12 && past[0].date == 900
+        // What nobody touched isn't looked at.
+        for country in 1u32..3 { put_progress(mut made, country, 0, 4_000) }
+        put_variable(mut made, 1, 0, 6)
+        let quiet = hour(mut projects, made, 26)
+        assert quiet.projects == .Same { on: 25 } && quiet.history == .Same { on: 25 } && projects.selection().read_owners().is_empty()
+        // Of a country that is read only the progress differs: its variables come from memory.
+        collector.observe.changes.countries.PROJECTS.touch_also(1)
+        let moved = hour(mut projects, made, 27)
+        assert moved.projects is .Changed { on: 26, rows, gone, kept } && rows.len() == 1 && rows[0].local_id == 11 && rows[0].state_phase_progress == 4_000 && gone.is_empty() && kept == [ALL_COLUMNS & ~(1u64 << 10)]
+        assert moved.history == .Same { on: 26 } && projects.selection().read_owners() == [1u32]
+        VARIABLES.touch_also(store_of(project_at(1, 0)))
+        let written = hour(mut projects, made, 28)
+        assert written.projects is .Changed { on: 27, rows, kept, .. } && rows.len() == 1 && rows[0].runtime == runtime(.Some(77), .Some(1), .Some(6)) && kept == [ALL_COLUMNS & ~RUNTIME]
+        // A country without land isn't read at its turn, one with land is.
+        made.i32(collector.sorties.country_at(2) + engine.country.Country.OWNED_STATE_COUNT.offset, 1)
+        put_progress(mut made, 1, 1, 9)
+        let daily = hour(mut projects, made, 48)
+        assert [(row.owner, row.local_id) for row in collector.sorties.rows_of(daily.projects)] == [(2u32, 11u32)] && projects.selection().read_owners() == [2u32]
+        close_watches()
+    }
+}
+
+test "a country that is gone takes its rows along, and a table that fails doesn't take the other one along" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        open_watches()
+        let projects = Projects.new()
+        let made = world()
+        put_history(mut made, 1, 0, 100)
+        put_history(mut made, 2, 1, 900)
+        assert hour(mut projects, made, 25).projects is .Whole(_)
+        let alone = world()
+        put_history(mut alone, 1, 0, 100)
+        alone.u64(collector.sorties.GAME + 0x8000 + 16, 0)
+        let gone = hour(mut projects, alone, 26)
+        assert gone.projects is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2
+        assert gone.history is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        // What was finished can't be read, and progress is told all the same.
+        let torn = world()
+        put_history(mut torn, 1, 0, 100)
+        torn.u64(room_of(1, 0) + 0x300, 0)
+        put_progress(mut torn, 1, 1, 50)
+        torn.u64(collector.sorties.GAME + 0x8000 + 16, 0)
+        collector.observe.changes.countries.PROJECTS.touch_also(1)
+        let half = hour(mut projects, torn, 27)
+        assert collector.sorties.why_of(half.history) == "project history vtable unreadable or mismatched" && collector.sorties.rows_of(half.projects).len() == 1
+        // Nobody was touched since, but nothing vouches for the lists any more.
+        let healed = hour(mut projects, alone, 28)
+        assert healed.history is .Whole(_) && healed.projects is .Changed { rows, .. } && rows.len() == 1
+        // Without the list of the countries both are missing, and the next hour tells both whole.
+        let nothing = hour(mut projects, collector.sorties.Made.new(), 29)
+        assert collector.sorties.why_of(nothing.projects) == "country array unreadable or invalid" && nothing.history is .Unavailable(_)
+        assert hour(mut projects, made, 30).projects is .Whole(_)
+        close_watches()
+    }
+}
+
+test "a number that has become another country's loses its rows when that country is read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        open_watches()
+        let projects = Projects.new()
+        assert hour(mut projects, world(), 25).projects is .Whole(_)
+        // The place of country 2 holds country 1, and its number leads there.
+        let joined = world()
+        joined.u64(collector.sorties.GAME + 0x8000 + 16, collector.sorties.country_at(1))
+        joined.u32(collector.sorties.GAME + 0x9000 + 8, 1)
+        assert hour(mut projects, joined, 26).projects == .Same { on: 25 }
+        collector.observe.changes.countries.PROJECTS.touch_also(1)
+        let read = hour(mut projects, joined, 27)
+        assert read.projects is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 2
+        assert projects.selection().read_owners() == [1u32, 2]
+        close_watches()
+    }
+}
+
+test "a reward or variables that can't be read are unknown, and are asked for again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        open_watches()
+        let projects = Projects.new()
+        let made = world()
+        put_reward(mut made, 1, 0, 77)
+        made.u64(room_of(1, 0) + 0x740 + 16, 0)
+        made.u64(store_of(project_at(1, 1)), 0)
+        let rows = collector.sorties.rows_of(hour(mut projects, made, 25).projects)
+        assert rows[0].runtime is .Value(own) && !own.pending_known && own.pending_reward.is_none() && own.variables.is_some()
+        assert rows[1].runtime is .Value(own) && own.pending_known && own.variables.is_none()
+        put_reward(mut made, 1, 0, 77)
+        made.u64(store_of(project_at(1, 1)), collector.sorties.PROGRAM + 0x2853318)
+        collector.observe.changes.countries.PROJECTS.touch_also(1)
+        let healed = collector.sorties.rows_of(hour(mut projects, made, 26).projects)
+        assert healed.len() == 2 && healed[0].runtime == runtime(.Some(77), .Some(1), .None) && healed[1].runtime == runtime(.None, .None, .None)
+        close_watches()
+    }
+}

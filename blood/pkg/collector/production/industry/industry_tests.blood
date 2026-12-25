@@ -1,0 +1,171 @@
+namespace collector.production.industry
+
+priv const STATUS: u64 = collector.production.GROUND + 0x4_0000
+priv const TRAINING: u64 = collector.production.GROUND + 0x5_0000
+priv const DESIGN: u64 = collector.production.GROUND + 0x6_0000
+priv const KIND: u64 = collector.production.GROUND + 0x6_1000
+priv const ARCHETYPE: u64 = collector.production.GROUND + 0x6_2000
+priv const LINE: u64 = collector.production.GROUND + 0x6_3000
+priv const RECORD: u64 = collector.production.GROUND + 0x6_4000
+priv const CONVEYOR: u64 = collector.production.GROUND + 0x6_5000
+priv const TRAINED: u64 = collector.production.GROUND + 0x6_6000
+priv const NAME: u64 = collector.production.GROUND + 0x6_7000
+priv const GATHERED: u64 = collector.production.GROUND + 0x6_8000
+priv const TEMPLATE: u64 = collector.production.GROUND + 0x6_9000
+priv const LISTS: u64 = collector.production.GROUND + 0x7_0000
+priv const HANDLE: u64 = 0x9_0000_0046
+
+/// Two countries. The first has a line with three factories of five efficiencies, a stock of two, two licences, a licence with its record, and a conveyor with one line. The second has nothing.
+priv fn game() -> collector.production.Ground {
+    let ground = collector.production.Ground.new(2)
+    for number in 1u64..=2 {
+        let country = collector.production.country_at(number)
+        let (status, training) = (STATUS + number * 0x1000, TRAINING + number * 0x1000)
+        ground.word(country + engine.country.Country.PRODUCTION_STATUS.offset, status)
+        ground.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+        ground.word(status + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+        ground.table(status + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+        ground.word(country + engine.country.Country.DEPLOYMENT_MANAGER.offset, training)
+        ground.table(training, engine.parts.DeploymentStatus.VTABLE_RVA)
+        ground.word(training + engine.parts.DeploymentStatus.OWNER.offset, country)
+    }
+    ground.design(DESIGN, HANDLE)
+    ground.word(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, KIND)
+    ground.table(KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    ground.word(KIND + engine.equipment.EquipmentType.ARCHETYPE.original, ARCHETYPE)
+    ground.table(ARCHETYPE, engine.equipment.EquipmentType.VTABLE_RVA)
+    ground.half(ARCHETYPE + engine.equipment.EquipmentType.MAX_MIL_FACTORIES.original, 150)
+    ground.byte(ARCHETYPE + engine.equipment.EquipmentType.MAX_MIL_FACTORIES.original + 4, 1)
+    for place in engine.equipment.LIMIT_RVAS { ground.global(place, [2u8, 0, 0, 0]) }
+    let status = STATUS + 0x1000
+    ground.pointers(status + engine.equipment.ProductionStatus.LINES.offset, LISTS, [LINE])
+    ground.table(LINE, engine.parts.MilitaryProductionLine.VTABLE_RVA)
+    ground.word(LINE + 8, 0x11_0000_0038)
+    ground.half(LINE + engine.parts.ProductionLine.ACTIVE_FACTORIES.offset, 3)
+    ground.word(LINE + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+    ground.word(LINE + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, DESIGN)
+    ground.half(LINE + engine.equipment.ProductionStatusEquipmentLine.REQUESTED_FACTORIES.offset, 5)
+    ground.pointers(LINE + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, LISTS + 0x100, [10u64, 20, 60, 1000, 1000])
+    ground.pool(status + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset, LISTS + 0x200, [(DESIGN, 700i64), (DESIGN, -3)])
+    ground.pointers(status + engine.equipment.ProductionStatus.LICENSES.offset, LISTS + 0x300, [DESIGN, DESIGN])
+    ground.pointers(status + engine.equipment.ProductionStatus.LICENSE_RECORDS.offset, LISTS + 0x400, [RECORD])
+    ground.table(RECORD, exe.Rva { at: 0x2a3b258 })
+    ground.half(RECORD + engine.equipment.ProductionStatusEquipmentLicense.OWNER.offset, 1)
+    ground.word(RECORD + engine.equipment.LICENSE_PARENT, DESIGN)
+    ground.pointers(RECORD + engine.equipment.LICENSE_EQUIPMENT, LISTS + 0x500, [DESIGN])
+    ground.pointers(TRAINING + 0x1000 + engine.parts.DeploymentStatus.CONVEYORS.offset, LISTS + 0x600, [CONVEYOR])
+    trained(mut ground)
+    ground
+}
+priv fn trained(mut ground: collector.production.Ground) {
+    ground.table(CONVEYOR, exe.Rva { at: 0x29daa08 })
+    ground.word(CONVEYOR + 8, 0x21_0000_0040)
+    ground.word(CONVEYOR + engine.research.CONVEYOR_TEMPLATE.offset, TEMPLATE)
+    ground.table(TEMPLATE, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    ground.half(TEMPLATE + 8, engine.equipment.ReferencedDivisionTemplate.REFERENCE_TYPE)
+    ground.text(CONVEYOR + engine.research.CONVEYOR_NAME.offset, LISTS + 0x700, b"Panzerdivision, neu")
+    ground.pointers(CONVEYOR + engine.research.CONVEYOR_LINES.offset, LISTS + 0x800, [TRAINED])
+    ground.table(TRAINED, exe.Rva { at: 0x29da9b0 })
+    ground.word(TRAINED + 8, 0x31_0000_003f)
+    ground.word(TRAINED + 0x38, CONVEYOR)
+    ground.word(TRAINED + engine.research.LINE_NAME.offset, NAME)
+    ground.word(TRAINED + engine.research.LINE_DEPLOYMENT.offset, GATHERED)
+    ground.table(NAME, engine.army.NameGroupMember.VTABLE_RVA)
+    ground.half(NAME + engine.army.NameGroupMember.ORDER.offset, 7)
+    ground.text(NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset, LISTS + 0x900, b"a name that is long")
+    ground.table(GATHERED, exe.Rva { at: 0x29da928 })
+    ground.table(GATHERED + engine.research.GATHERING_SECONDARY_VTABLE.offset, exe.Rva { at: 0x29da960 })
+    ground.word(GATHERED + engine.research.GATHERING_LINE.offset, TRAINED)
+    ground.amount(GATHERED + engine.research.GATHERING_TRAINING.offset, 44)
+    ground.byte(GATHERED + engine.research.GATHERING_IS_HALTED.offset, 1)
+    ground.pool(GATHERED + engine.research.GATHERING_EQUIPMENT.offset, LISTS + 0xa00, [(DESIGN, 12i64)])
+    for (people, data) in [(engine.research.GATHERING_MANPOWER_HAVE.offset, LISTS + 0xb00), (engine.research.GATHERING_MANPOWER_WANT.offset, LISTS + 0xc00)] {
+        ground.table(GATHERED + people, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+        ground.list(GATHERED + people + engine.parts.ArmyManpowerValues.DATA.offset, data, 1)
+        ground.half(data, 1)
+        ground.half(data + engine.country.ManpowerValueEntry.COUNT.offset, 500)
+    }
+}
+
+/// One hour of the game, behind the gate and after it. Once the gate is open, nothing can be read there any more.
+priv fn hour(mut industry: Industry, ground: collector.production.Ground, hour: i32) -> IndustryTables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let at = collector.production.at(hour)
+    provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing } {
+        provide { engine.memory.Memory.Recorded(ground.image()) } { industry.read(at) }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])) } { industry.tell(collector.projection.Stretch.from_hour(1, 0), at) }
+    }
+}
+priv fn all<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
+
+test "the copy holds everything that the readers ask for" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let told = hour(mut industry, game(), 8)
+        let lines = all(told.lines)
+        assert lines.len() == 1 && lines[0].handle == 0x11_0000_0038 && lines[0].variant == HANDLE && lines[0].max_factories == 150 && lines[0].efficiency_raw == 30 && lines[0].requested_factories == 5
+        let row = record.tables.domains.economy.StockpileRow { country: 1, ordinal: 0, variant_handle: HANDLE, amount_raw: 700 }
+        assert told.stockpiles == .Whole([row, record.tables.domains.economy.StockpileRow { ordinal: 1, amount_raw: -3, ..row }])
+        assert all(told.licenses).len() == 2 && all(told.licenses)[1].variant == HANDLE
+        let records = all(told.license_records)
+        assert records.len() == 1 && records[0].owner == 1 && records[0].parent == HANDLE && records[0].equipment == [HANDLE]
+        let conveyors = all(told.conveyors)
+        assert conveyors.len() == 1 && conveyors[0].name == b"Panzerdivision, neu".to_vec() && conveyors[0].template == engine.equipment.ReferencedDivisionTemplate.REFERENCE_TYPE.to_u64()
+        let training = all(told.conveyor_lines)
+        assert training.len() == 1 && training[0].conveyor == conveyors[0].handle && training[0].custom_name == b"a name that is long".to_vec() && training[0].name_order == 7
+        assert training[0].training_raw == 44 && training[0].halting_reason_present == 1
+        assert all(told.manpower).len() == 2 && all(told.manpower)[1].side == 1 && all(told.manpower)[1].amount == 500
+        assert all(told.equipment).len() == 1 && all(told.equipment)[0].amount_raw == 12
+    }
+}
+
+test "nothing is read in the hours between, and the next day tells what is new" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let ground = game()
+        let _ = hour(mut industry, ground, 8)
+        for between in [9i32, 31] {
+            let told = hour(mut industry, ground, between)
+            assert told.lines is .NotRead && told.stockpiles is .NotRead && told.conveyors is .NotRead && told.equipment is .NotRead
+        }
+        assert industry.lines().is_empty() && industry.lines_outcome().is_none()
+        ground.amount(LISTS + 0x208, 900)
+        // Without a limit of its own the design has that of the game's defines.
+        ground.byte(ARCHETYPE + engine.equipment.EquipmentType.MAX_MIL_FACTORIES.original + 4, 0)
+        let told = hour(mut industry, ground, 32)
+        assert told.stockpiles == .Changed { on: 8, rows: [record.tables.domains.economy.StockpileRow { country: 1, ordinal: 0, variant_handle: HANDLE, amount_raw: 900 }], gone: [], kept: [] }
+        if told.lines is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].max_factories == 2 && rows[0].efficiency_raw == 15 } else { assert false }
+        assert told.licenses == .Same { on: 8 } && told.conveyors == .Same { on: 8 }
+        // Whoever needs all lines has them also when the table has nothing new.
+        assert hour(mut industry, ground, 56).lines == .Same { on: 32 } && industry.lines().len() == 1 && industry.lines_outcome() == .Some(.Rows(1))
+    }
+}
+
+test "what is broken refuses its own table, and a missing world all of them" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let broken = game()
+        broken.word(LINE, 1)
+        broken.word(TRAINED + 0x38, 0)
+        let told = hour(mut industry, broken, 8)
+        assert told.lines == .Unavailable("production line vtable mismatch") && told.stockpiles is .Whole(_) && told.license_records is .Whole(_)
+        for why in [why_of(told.conveyors), why_of(told.conveyor_lines), why_of(told.manpower), why_of(told.equipment)] { assert why == "deployment line parent conveyor mismatch" }
+        assert why_of(hour(mut industry, collector.production.Ground.new(0), 32).lines) == "country table has no country slots"
+        let next = hour(mut industry, game(), 56)
+        assert next.lines is .Whole(_) && next.stockpiles is .Whole(_)
+        let missed = industry.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(80), "no capture")
+        assert missed.lines == .Unavailable("no capture") && industry.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(81), "no capture").lines is .NotRead
+    }
+}
+priv fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }
+
+test "a torn length asks for no memory that the game doesn't fill" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let industry = Industry.new()
+        let torn = game()
+        torn.half(STATUS + 0x1000 + engine.equipment.ProductionStatus.STOCKPILE.offset + 8, 0x40_0000)
+        torn.half(STATUS + 0x1000 + engine.equipment.ProductionStatus.STOCKPILE.offset + 12, 0x40_0000)
+        let before = std.perf.heap_bytes()
+        let told = hour(mut industry, torn, 8)
+        assert told.stockpiles is .Unavailable(_) && std.perf.heap_bytes() - before < 32_000_000
+    }
+}

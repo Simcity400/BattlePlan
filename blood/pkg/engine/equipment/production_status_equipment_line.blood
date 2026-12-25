@@ -23,14 +23,14 @@ priv const LINE_PRODUCED: engine.memory.Field<ProductionStatusEquipmentLine, i64
 priv const LINE_PRIORITY: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x44 }
 priv const LINE_AMOUNT: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x48 }
 priv const LINE_SHAPE: engine.memory.Shape<ProductionStatusEquipmentLine> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 16 }
-    engine.memory.Part { from: 0x18, length: 4 }
-    engine.memory.Part { from: 0x20, length: 8 }
-    engine.memory.Part { from: 0x28, length: 24 }
-    engine.memory.Part { from: 0x44, length: 8 }
-    engine.memory.Part { from: 0x88, length: 16 }
-    engine.memory.Part { from: 0xe8, length: 4 }
-    engine.memory.Part { from: 0xc0, length: 16 }
+    LINE_TABLE.through(LINE_HANDLE.part())
+    LINE_ACTIVE.part()
+    LINE_STATUS.part()
+    LINE_COST.through(LINE_PRODUCED.part())
+    LINE_PRIORITY.through(LINE_AMOUNT.part())
+    ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.through(ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.part())
+    ProductionStatusEquipmentLine.REQUESTED_FACTORIES.part()
+    ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.span(engine.memory.List.HEADER)
 ])
 
 /// How many factories a line may have, from the game's defines.
@@ -40,7 +40,7 @@ priv const LIMIT_FLOATING_HARBOR: u64 = 2
 priv const LIMIT_NAVAL: u64 = 3
 priv const LIMIT_CAPITAL_SHIP: u64 = 4
 priv const LIMIT_RAILWAY_GUN: u64 = 5
-priv const LIMIT_RVAS: [exe.Rva; 6] = [exe.Rva { at: 0x33e06cc }, exe.Rva { at: 0x33e04c8 }, exe.Rva { at: 0x33e0558 }, exe.Rva { at: 0x33e0430 }, exe.Rva { at: 0x33e060c }, exe.Rva { at: 0x33e081c }]
+pub const LIMIT_RVAS:[exe.Rva; 6] = [exe.Rva { at: 0x33e06cc }, exe.Rva { at: 0x33e04c8 }, exe.Rva { at: 0x33e0558 }, exe.Rva { at: 0x33e0430 }, exe.Rva { at: 0x33e060c }, exe.Rva { at: 0x33e081c }]
 /// The limits, once somebody has asked for one.
 @derive(Copy)
 priv struct LineDefines { values: Option<[i32; 6]> }

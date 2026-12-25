@@ -124,16 +124,25 @@ priv fn walk_bases<R: RegistrationReuse>(game_state: u64, mut buffers: Registrat
                 if ordinal < rows.len() && rows[ordinal].id == handle { carrier.authenticated_base(rows[ordinal]) }
             }
             ordinal += 1
-            if !by_state { read_registrations(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, false)? }
-            else if !reuse_registrations(pointer, handle, mut buffers, mut state, mut reuse) { read_registrations(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, true)? }
+            if !by_state { read_countries(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, false)? }
+            else if !reuse_registrations(pointer, handle, mut buffers, mut state, mut reuse) { read_countries(pointer, handle, mut buffers, mut carrier, mut state, mut reuse, true)? }
         }?
     }
 }
 
 priv const NO_CONTAINER: str = "air base container pointer unreadable or address overflow"
 
+/// The wings at one base, by its short list of countries where that is sound. `resolved` goes on from what the caller has found already. What was pushed before a refusal stays in `buffers`.
+pub fn AirBase.read_registrations(pointer: u64, handle: u64, countries: engine.country.CountryReader, mut resolved: Resolved, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = RegistrationState { countries: countries.clone(), resolved: std.mem.replace(mut resolved, Resolved.new()), slots: SlotMode { dense: true } }
+    let none = NoReuse {}
+    let read = try read_countries(pointer, handle, mut buffers, mut carrier, mut state, mut none, false)
+    resolved = std.mem.replace(mut state.resolved, Resolved.new())
+    if read is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+}
+
 /// Reads a base. `reuse` hears of it when `is_kept`.
-priv fn read_registrations<R: RegistrationReuse>(pointer: u64, handle: u64, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R, is_kept: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_countries<R: RegistrationReuse>(pointer: u64, handle: u64, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture, mut state: RegistrationState, mut reuse: R, is_kept: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if is_kept { reuse.begin(handle, pointer) }
     let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
     let first_row = buffers.registrations.len()
@@ -192,7 +201,7 @@ priv fn full_page(list: engine.memory.List, first: u32, why: str) -> Vec<u64> ne
 
 priv const AirBase.POOL: engine.memory.Shape<engine.parts.AirWingPool> = engine.memory.Shape.new([TABLE, part(engine.parts.AirWingPool.WINGS, 16)])
 /// Both method tables of a wing, its reference and its pool.
-priv const AirBase.WING: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 32 }, part(engine.parts.AirWing.POOL, 8)])
+priv const AirBase.WING: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([TABLE, part(engine.parts.AirWing.SECONDARY, 8), part(engine.parts.AirWing.REFERENCE_TYPE, 8), part(engine.parts.AirWing.POOL, 8)])
 
 priv fn read_pools(page: Vec<u64>, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let overflow = "module address overflow"

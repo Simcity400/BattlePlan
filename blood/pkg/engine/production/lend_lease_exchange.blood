@@ -84,10 +84,7 @@ priv fn read_need(exchange: u64, place: engine.memory.Field<LendLeaseExchange, e
     let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
     let allow_zero = take(the<engine.equipment.EquipmentVariantPool>(pool), engine.equipment.EquipmentVariantPool.ALLOW_ZERO, Words { behind: LEND_OVERFLOW, lost: "lend-lease terms zero-entry flag unreadable" })? != 0
     let equipment: Vec<MarketLedgerEquipment> = []
-    for ordinal in 0..entries.count {
-        let entry = engine.equipment.EquipmentEntry.read(need(entries.element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "lend-lease terms entry address invalid")?, ordinal)?
-        equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw })
-    }
+    engine.equipment.EquipmentEntry.each(entries, "lend-lease terms entry address invalid") { entry => equipment.push(MarketLedgerEquipment { variant: entry.variant_handle, amount_raw: entry.amount_raw }) }?
     MarketLedgerPool { allow_zero, equipment: move equipment }
 }
 
@@ -103,11 +100,10 @@ pub fn LendLeaseExchange.schedules(sources: [u64; 3], header: (ScheduleHeader) -
     header(shape)?
     let count: u64 = 0
     for mode in 0..3u64 {
-        for ordinal in 0..lists[mode].count {
-            let item = engine.equipment.EquipmentEntry.read(need(lists[mode].element(ordinal, engine.equipment.EquipmentEntry.STRIDE), "lend-lease schedule entry address overflow")?, ordinal)?
-            emit(ScheduleItem { mode: mode.to_u8(), ordinal, variant: item.variant_handle, amount_raw: item.amount_raw })?
+        engine.equipment.EquipmentEntry.each(lists[mode], "lend-lease schedule entry address overflow") { item =>
+            emit(ScheduleItem { mode: mode.to_u8(), ordinal: item.source_ordinal, variant: item.variant_handle, amount_raw: item.amount_raw })?
             count += 1
-        }
+        }?
     }
     count
 }

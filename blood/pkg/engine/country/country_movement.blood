@@ -100,7 +100,7 @@ priv const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memo
 priv const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
 priv const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
 
-/// `is_wide` says that a bucket holds a number of 64 bits, not one of 32.
+/// `is_wide` says that a bucket holds a number of 64 bits, not one of 32: then it is one of `engine.memory.HashBucket`.
 priv fn supply_table(at: engine.memory.Object<SupplyOwner>, is_wide: bool) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {
     if at.address == 0 { return refused("movement supply hash is null")? }
     let data = at.expect(SupplyOwner.DATA, UNREADABLE)?
@@ -120,17 +120,17 @@ priv fn supply_hash(key: u32) -> u32 {
 
 pub fn SupplyTable.number_of(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let first = (supply_hash(key) & table.mask).to_u64()
-    let stride: u64 = if table.is_wide { 0x18 } else { 0x0c }
+    let stride: u64 = if table.is_wide { engine.memory.HashBucket.STRIDE } else { 12 }
     let distance: u64 = 1
     loop {
         let slot = first + distance - 1
         if slot > table.end { return refused("movement supply hash probe outside allocation")? }
         if slot * stride > std.u64.MAX - table.data { return refused("movement supply hash address overflow")? }
         let bucket = table.data + slot * stride
-        if distance > expect_at<u8>(bucket, if table.is_wide { 4 } else { 0 })?.to_u64() { return .None }
-        if expect_at<u32>(bucket, if table.is_wide { 8 } else { 4 })? == key {
+        if distance > expect_at<u8>(bucket, if table.is_wide { engine.memory.HashBucket.DISTANCE_PLUS_ONE.offset } else { 0 })?.to_u64() { return .None }
+        if expect_at<u32>(bucket, if table.is_wide { engine.memory.HashBucket.KEY.offset } else { 4 })? == key {
             if slot == table.end { return .None }
-            return .Some(if table.is_wide { expect_at<i64>(bucket, 0x10)? } else { expect_at<i32>(bucket, 8)?.to_i64() })
+            return .Some(if table.is_wide { expect_at<i64>(bucket, engine.memory.HashBucket.VALUE.offset)? } else { expect_at<i32>(bucket, 8)?.to_i64() })
         }
         if distance == 255 { return refused("movement supply hash probe distance overflow")? }
         distance += 1

@@ -1,0 +1,338 @@
+/// What is kept of each design, and how a job of the crew reads some of them.
+namespace collector.production.designs
+
+/// What a row of `VariantDefinitions` is made from. The state names its bonuses by their numbers in `VariantBonusSnapshots`.
+@derive(Eq, Default)
+struct Definition {
+    identity: engine.equipment.EquipmentVariantRow
+    display_name: Vec<u8>
+    variant_name: Vec<u8>
+    explicit_entity: Vec<u8>
+    icon: Vec<u8>
+    icon_active: u8
+    icon_kind: u32
+    version: u8
+    state: game.values.equipment.VariantDesignState<u64>
+}
+
+/// A design as it was read last. A place without one has the number 0.
+struct Known {
+    id: u64
+    address: u64
+    definition: Definition
+    modules: Vec<record.tables.domains.economy.VariantSnapshotModule>
+    upgrades: Vec<record.tables.domains.economy.VariantSnapshotUpgrade>
+    /// Those that `EquipmentVariant.stat_lanes` names. One that the game didn't get from the design's parts is missing.
+    figures: [Option<i64>; 10]
+    /// Where its bonuses of ideas and traits lie, in the order of `state.bonus_sources`, and the country whose named bonuses it has with that country's production.
+    direct: Vec<u64>
+    provider: Option<(u32, u64)>
+    /// The modifiers of its country that a designer goes by, rising, and the country of the organisation that made it. Without `has_keys` one of them couldn't be read.
+    keys: Vec<u32>
+    maker: Option<u32>
+    has_keys: bool
+    witness: Witness
+}
+fn Known.nobody() -> Known {
+    Known { id: 0, address: 0, definition: Definition.default(), modules: [], upgrades: [], figures: [.None; 10], direct: [], provider: .None, keys: [], maker: .None, has_keys: false, witness: Witness.none() }
+}
+
+/// How many figures were left out, by lane, and the last of them with the reason.
+struct LeftOut { counts: [u64; 10], last: Option<(u64, str)> }
+fn LeftOut.nothing() -> LeftOut { LeftOut { counts: [0; 10], last: .None } }
+fn LeftOut.add(mut all: LeftOut, other: LeftOut) {
+    for lane in 0..10u64 { all.counts[lane] += other.counts[lane] }
+    if other.last.is_some() { all.last = other.last.clone() }
+}
+/// Behind the closed gate nobody writes to a design, so one question before the reading answers all that the reader asks.
+struct Witnessing { quiet: Quiet, left_out: LeftOut }
+impl engine.equipment.StatWitness for Witnessing {
+    fn quiet(own: Witnessing) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.StatWitness.quiet(own.quiet)? }
+    fn record_withheld(mut own: Witnessing, lane: u64, reason: str) {
+        own.left_out.counts[lane] += 1
+        own.left_out.last = .Some((lane, reason.clone()))
+    }
+}
+/// The figures' reader needn't read what an organisation gives a design: it is in the design's own state.
+@derive(Copy)
+struct KnownOrganisations {}
+impl engine.equipment.OrganisationCarry for KnownOrganisations { fn fresh(mut _own: KnownOrganisations, _index: u64, _source: engine.equipment.RegistryRow) -> bool fails { engine.memory.Refused } { false } }
+
+/// Bonuses by their numbers.
+struct Numbered { bonuses: Map<u64, game.values.equipment.VariantBonusSource> }
+/// The number of a bonus, which is noted if it is a new one.
+fn Numbered.number(mut numbered: Numbered, bonus: game.values.equipment.VariantBonusSource) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let count = exe.sites.stat_count()
+    for entry in bonus.stats { if entry.index.to_u64() >= count { fail engine.memory.Refused { why: "applied design bonus stat index outside native metadata" } } }
+    let number = record.tables.domains.economy.variant_bonus_snapshot_id(bonus)
+    if numbered.bonuses.get_view(number) is .Some(held) {
+        if held != bonus { fail engine.memory.Refused { why: COLLISION } }
+        return number
+    }
+    numbered.bonuses.insert(number, bonus.clone())
+    number
+}
+const COLLISION: str = "applied design bonus snapshot identity collision"
+priv fn Numbered.state(mut numbered: Numbered, move state: game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>) -> game.values.equipment.VariantDesignState<u64> needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let bonuses: Vec<u64> = Vec.with_capacity(state.bonus_sources.len())
+    for bonus in state.bonus_sources { bonuses.push(numbered.number(bonus)?) }
+    let named: Vec<u64> = Vec.with_capacity(state.named_sources.len())
+    for bonus in state.named_sources { named.push(numbered.number(bonus)?) }
+    state.with_sources(move bonuses, move named)
+}
+
+/// What a job has to do: designs of the game's list, or those that were touched.
+struct Job { all: Vec<engine.equipment.RegistryRow>, marked: Vec<Marked>, quiet: Quiet }
+struct Marked { address: u64, id: u64, witness: Witness }
+
+/// The four tables that are read of a design, in the order of `Found.refusals`.
+const DEFINITIONS: u64 = 0
+const MODULES: u64 = 1
+const FIGURES_OF: u64 = 2
+const UPGRADES: u64 = 3
+
+struct Found {
+    /// All of `Job.all`, or those of `Job.marked` that aren't as they were.
+    designs: Vec<Known>
+    /// One for each of `Job.marked`: none for a design that was read anew.
+    same: Vec<Witness>
+    numbered: Numbered
+    /// Why a table can't be told. For marked designs any of them ends the reading.
+    refusals: [Option<str>; 4]
+    left_out: LeftOut
+    withheld: collector.memory.Withheld
+}
+fn Found.nothing() -> Found { Found { designs: [], same: [], numbered: Numbered { bonuses: Map.new() }, refusals: [.None, .None, .None, .None], left_out: LeftOut.nothing(), withheld: collector.memory.Withheld.nothing() } }
+fn Found.refusal(found: Found) -> Option<str> {
+    for i in 0..4u64 { if found.refusals[i] is .Some(why) { return .Some(why.clone()) } }
+    .None
+}
+priv fn Found.refuse(mut found: Found, table: u64, why: str) { if found.refusals[table].is_none() { found.refusals[table] = .Some(why.clone()) } }
+
+fn found_by(move job: Job) -> Found needs { engine.memory.Game } {
+    let Job { all, marked, quiet } = move job
+    let found = Found.nothing()
+    if !all.is_empty() { found.read(all, quiet) }
+    if !marked.is_empty() { found.read_marked(move marked, quiet) }
+    found
+}
+
+/// Those that are as they were stay as they are. The others are read one by one, for each of them gets a witness of its own.
+priv fn Found.read_marked(mut found: Found, move marked: Vec<Marked>, quiet: Quiet) needs { engine.memory.Game } {
+    let room: Vec<u8> = []
+    let others: Vec<(u64, u64)> = []
+    for one in move marked {
+        let Marked { address, id, witness } = move one
+        if witness.holds(mut room) { found.same.push(move witness) } else {
+            found.same.push(Witness.none())
+            others.push((address, id))
+        }
+    }
+    let seen: Vec<Option<Vec<engine.memory.Copied>>> = Vec.with_capacity(others.len())
+    provide { Seeing() } {
+        for (address, id) in others {
+            Seen.begin()
+            match (try engine.equipment.RegistryRow.read(address)) {
+                .Ok(design) => if design.id == id { found.read([design], quiet) } else { found.refuse(DEFINITIONS, "variant repair identity changed without observed replacement") }
+                .Err(refused) => found.refuse(DEFINITIONS, refused.why)
+            }
+            if found.refusal().is_some() { break }
+            seen.push(Seen.places())
+        }
+    }
+    let at: u64 = 0
+    for places in move seen {
+        if move places is .Some(spans) { found.designs[at].witness = Witness.of(move spans, mut room) }
+        at += 1
+    }
+}
+
+/// Reads these designs and puts them behind the others. All of them come, also when a table is refused: what the others say is right.
+priv fn Found.read(mut found: Found, designs: [engine.equipment.RegistryRow], quiet: Quiet) needs { engine.memory.Game } {
+    let withheld = std.mem.replace(mut found.withheld, collector.memory.Withheld.nothing())
+    let numbered = std.mem.replace(mut found.numbered, Numbered { bonuses: Map.new() })
+    let some: Vec<Known> = Vec.with_capacity(designs.len())
+    for design in designs { some.push(Known { id: design.id, address: design.pointer(), ..Known.nobody() }) }
+
+    let rows: Vec<engine.equipment.DefinitionRow<game.values.equipment.VariantDesignState<u64>>> = []
+    let names: Vec<u8> = []
+    let walked = withheld.reading(.VariantDefinitions, { =>
+        try engine.equipment.EquipmentVariant.walk_definitions_carried<game.values.equipment.VariantDesignState<u64>>(designs, mut rows, mut names, { _design => .None }, { move state => numbered.state(move state)? })
+    })
+    match walked {
+        .Ok(went) => if went.outcome is .Unavailable(why) { found.refuse(DEFINITIONS, why) }
+        .Err(refused) => found.refuse(DEFINITIONS, refused.why)
+    }
+    let (pointers, organisations): (Vec<u64>, Vec<Option<u64>>) = ([], [])
+    if found.refusals[DEFINITIONS].is_none() {
+        let at: u64 = 0
+        for row in move rows {
+            pointers.push(row.archetype_pointer)
+            organisations.push(row.organisation_pointer)
+            some[at].define(move row, names)
+            at += 1
+        }
+    }
+
+    let modules: Vec<engine.production.EquipmentModuleContainerRow> = []
+    let read = withheld.reading(.VariantModules, { => try engine.production.EquipmentModuleContainer.walk(designs, mut modules) })
+    if read is .Err(refused) { found.refuse(MODULES, refused.why) }
+
+    let figures: Vec<engine.equipment.StatsRow> = Vec.with_capacity(designs.len())
+    for design in designs { figures.push(engine.equipment.StatsRow { variant: design.id, values: [.None; 10], organisation: engine.equipment.EquipmentVariantOrganisation { author: 0, trait_count: 0, bonuses: [] } }) }
+    let organisations_known = KnownOrganisations {}
+    let witnessing = Witnessing { quiet, left_out: LeftOut.nothing() }
+    read = withheld.reading(.VariantStats, { => try engine.equipment.EquipmentVariant.walk_stats_carried(designs, mut figures, mut organisations_known, mut witnessing) })
+    if read is .Err(refused) { found.refuse(FIGURES_OF, refused.why) } else if figures.len() != designs.len() { found.refuse(FIGURES_OF, "variant change children decode failed") }
+    else { for i in 0..figures.len() { some[i].figures = figures[i].values } }
+    found.left_out.add(witnessing.left_out)
+
+    let upgrades: Vec<engine.production.EquipmentUpgradesInstanceRow> = []
+    read = withheld.reading(.VariantUpgrades, { => try engine.production.EquipmentUpgradesInstance.walk(designs, mut upgrades) })
+    if read is .Err(refused) { found.refuse(UPGRADES, refused.why) }
+
+    // Both lists stand in the order of the designs.
+    let (module, upgrade): (u64, u64) = (0, 0)
+    for i in 0..some.len() {
+        let first_module = module
+        while module < modules.len() && modules[module].variant == some[i].id {
+            let row = modules[module]
+            some[i].modules.push(record.tables.domains.economy.VariantSnapshotModule { ordinal: row.source_ordinal, slot: row.slot, definition_token: row.definition_token, active: row.definition_active })
+            module += 1
+        }
+        let first_upgrade = upgrade
+        while upgrade < upgrades.len() && upgrades[upgrade].variant == some[i].id {
+            let row = upgrades[upgrade]
+            some[i].upgrades.push(record.tables.domains.economy.VariantSnapshotUpgrade { ordinal: row.source_ordinal, definition_token: row.definition_token, level: row.level })
+            upgrade += 1
+        }
+        if i >= pointers.len() { continue }
+        let currency_of: Option<u64> = if first_upgrade < upgrade { .Some(upgrades[first_upgrade].definition_pointer) } else { .None }
+        let wants = withheld.reading(.DesignCountryModifiers, { =>
+            try {
+                let keys = keys_of(some[i].definition.identity.classifier_flags, pointers[i], modules[first_module..module], currency_of)?
+                (move keys, maker_of(some[i].definition.state, organisations[i])?)
+            }
+        })
+        if move wants is .Ok((keys, maker)) {
+            some[i].keys = move keys
+            some[i].maker = maker
+            some[i].has_keys = true
+        }
+    }
+    found.designs.append_move(move some)
+    found.withheld = move withheld
+    found.numbered = move numbered
+}
+
+priv fn Known.define(mut known: Known, move row: engine.equipment.DefinitionRow<game.values.equipment.VariantDesignState<u64>>, names: [u8]) {
+    let engine.equipment.DefinitionRow { identity, source_links, display_name, variant_name, explicit_entity, icon_active, icon_kind, icon, version, design, .. } = move row
+    known.definition = Definition {
+        identity
+        display_name: collector.production.text_of(names, display_name).to_vec()
+        variant_name: collector.production.text_of(names, variant_name).to_vec()
+        explicit_entity: collector.production.text_of(names, explicit_entity).to_vec()
+        icon: collector.production.text_of(names, icon).to_vec()
+        icon_active, icon_kind, version, state: move design
+    }
+    if move source_links is .Some(links) {
+        let engine.equipment.DesignSourceLinks { direct, provider } = move links
+        known.direct = move direct
+        known.provider = provider
+    }
+}
+
+/// The modifiers that make it dearer or cheaper to design, to convert and to refit.
+priv const COMMON_COST: u32 = 0x1d7
+priv const AIR_COST: u32 = 0x1da
+priv const TANK_COST: u32 = 0x1d9
+priv const SHIP_COST: u32 = 0x1d8
+priv const CONVERSION_SPEED: u32 = 0xdc
+priv const REFIT_COST: u32 = 0x1d6
+priv const AIR_TRAINING: u32 = 0x73
+priv const KEY_LOST: str = "design content modifier key unreadable"
+
+/// The modifiers that the designer asks for when somebody changes this design: those of its kind, of its archetype and of every module, rising. Rust: `Cache::track` in design_context.rs. `archetype` and
+/// `upgrade`, the first one's definition, are addresses.
+priv fn keys_of(flags: u64, archetype: u64, modules: [engine.production.EquipmentModuleContainerRow], upgrade: Option<u64>) -> Vec<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let currency: u32 = if upgrade is .Some(definition) { word_at(definition.wrapping_add(engine.parts.EquipmentUpgrade.COST_CURRENCY.offset))? } else { 0 }
+    let is_ship = flags & game.values.native.equipment_type.SHIP_MASK != 0
+    let keys: Vec<u32> = [COMMON_COST, if currency == 1 { SHIP_COST } else if currency == 2 { AIR_COST } else { TANK_COST }, if is_ship { REFIT_COST } else { CONVERSION_SPEED }]
+    if is_ship { keys.push(SHIP_COST) }
+    else if flags & game.values.native.equipment_type.TANK_MASK != 0 { keys.push(TANK_COST) }
+    else if flags & game.values.native.equipment_type.PLANE_MASK != 0 {
+        keys.push(AIR_COST)
+        keys.push(AIR_TRAINING)
+    }
+    let kind: engine.memory.Object<engine.equipment.EquipmentType> = engine.memory.Object { address: archetype }
+    keys.push(kind.expect(engine.equipment.EquipmentType.DESIGN_COST_MODIFIER.now(), KEY_LOST)?)
+    let cap = kind.expect(engine.equipment.EquipmentType.PRODUCTION_COST_MAX_MODIFIER.now(), KEY_LOST)?
+    if cap != 0 { keys.push(cap) }
+    for module in modules { keys.push(word_at(module.definition_pointer.wrapping_add(engine.parts.EquipmentModule.DESIGN_COST_MODIFIER.offset))?) }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+priv fn word_at(address: u64) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(word) = engine.memory.read<u32>(address) else { fail engine.memory.Refused { why: KEY_LOST } }
+    word
+}
+
+/// The country of the organisation that made the design, if there is still one.
+priv fn maker_of(state: game.values.equipment.VariantDesignState<u64>, organisation: Option<u64>) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if state.design_team == 0 || !state.design_team_serialized { return .None }
+    let .Some(address) = organisation else { fail engine.memory.Refused { why: "design organisation owner resolution not held by this visit" } }
+    .Some(owner_of(state.design_team, address)?)
+}
+/// The country that an organisation belongs to.
+fn owner_of(handle: u64, organisation: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if handle.to_u32() != engine.production.IndustrialOrganisation.REFERENCE_TYPE_ID { fail engine.memory.Refused { why: "design organisation owner has wrong reference kind" } }
+    let object: engine.memory.Object<engine.parts.IndustrialOrganisation> = engine.memory.Object { address: organisation }
+    if !object.is_at(engine.parts.IndustrialOrganisation.VTABLE_RVA) || engine.memory.read<u64>(organisation.wrapping_add(engine.production.IndustrialOrganisation.REFERENCE.offset)) != .Some(handle) {
+        fail engine.memory.Refused { why: "design organisation owner identity mismatch" }
+    }
+    object.expect(engine.parts.IndustrialOrganisation.OWNER, "design organisation owner unreadable")?
+}
+
+@c_fn("collector_production_designs")
+fn designs_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Job, Found>(job, { move job => found_by(move job) }) } } ?? 0
+    }
+}
+
+/// The rows of a design.
+fn Known.definition_row(known: Known) -> record.tables.domains.economy.VariantDefinitionRow {
+    let identity = known.definition.identity
+    record.tables.domains.economy.VariantDefinitionRow {
+        id: known.id, equipment_token: identity.equipment_token, creator_link: identity.creator_link, origin_link: identity.origin_link, append_variant_name: identity.append_variant_name
+        obsolete: identity.obsolete, classifier_flags: identity.classifier_flags, mission_mask: identity.mission_mask, display_name: known.definition.display_name.clone()
+        variant_name: known.definition.variant_name.clone(), explicit_entity: known.definition.explicit_entity.clone(), archetype_token: identity.archetype_token
+        icon_active: known.definition.icon_active, icon_kind: known.definition.icon_kind, icon: known.definition.icon.clone(), version: .Value(known.definition.version), design: .Value(known.definition.state.clone())
+    }
+}
+fn Known.figures_row(known: Known) -> record.tables.domains.economy.VariantStatsRow {
+    let figures = known.figures
+    record.tables.domains.economy.VariantStatsRow {
+        variant: known.id, values_0: figures[0], values_1: figures[1], values_2: figures[2], values_3: figures[3], values_4: figures[4], values_5: figures[5], values_6: figures[6], values_7: figures[7]
+        values_8: figures[8], values_9: figures[9], organisation: known.definition.state.design_team, organisation_trait_count: known.definition.state.design_team_traits
+        organisation_bonuses: [game.values.equipment.OrganisationBonus { key: entry.index, value_raw: entry.value } for entry in known.definition.state.design_team_bonus]
+    }
+}
+fn Known.push_modules(known: Known, mut rows: Vec<record.tables.domains.economy.VariantModuleRow>) {
+    for one in known.modules { rows.push(record.tables.domains.economy.VariantModuleRow { variant: known.id, source_ordinal: one.ordinal, slot: one.slot, definition_token: one.definition_token, definition_active: one.active }) }
+}
+fn Known.push_upgrades(known: Known, mut rows: Vec<record.tables.domains.economy.VariantUpgradeRow>) {
+    for one in known.upgrades { rows.push(record.tables.domains.economy.VariantUpgradeRow { variant: known.id, source_ordinal: one.ordinal, definition_token: one.definition_token, level: one.level }) }
+}
+/// All of it, for a row of `VariantChanges`.
+fn Known.snapshot(known: Known) -> record.tables.domains.economy.VariantSnapshot {
+    let identity = known.definition.identity
+    let definition = record.tables.domains.economy.VariantSnapshotDefinition {
+        id: known.id, equipment_token: identity.equipment_token, creator_link: identity.creator_link, origin_link: identity.origin_link, append_variant_name: identity.append_variant_name
+        obsolete: identity.obsolete, classifier_flags: identity.classifier_flags, mission_mask: identity.mission_mask, display_name: known.definition.display_name.clone()
+        variant_name: known.definition.variant_name.clone(), explicit_entity: known.definition.explicit_entity.clone(), archetype_token: identity.archetype_token
+        icon_active: known.definition.icon_active, icon_kind: known.definition.icon_kind, icon: known.definition.icon.clone(), version: .Value(known.definition.version), design: .Value(known.definition.state.clone())
+    }
+    record.tables.domains.economy.VariantSnapshot { definition: move definition, modules: known.modules.clone(), stats: known.figures.to_vec(), upgrades: known.upgrades.clone() }
+}

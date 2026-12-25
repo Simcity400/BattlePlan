@@ -59,6 +59,13 @@ priv const CUSTOM: TextReasons = TextReasons {
     bytes: "division name override bytes unreadable"
     end: "division name override terminator unreadable or invalid"
 }
+/// The same where the parts of the text are asked for one by one.
+priv const CUSTOM_PARTS: engine.memory.TextFaults = engine.memory.TextFaults {
+    length: "division name override length unreadable"
+    capacity: "division name override capacity unreadable"
+    layout: "division name override header invalid"
+    pointer: "division name override pointer unreadable or null"
+}
 priv const KEY: TextReasons = TextReasons {
     header: "division naming group key header invalid"
     pointer: "division naming group key pointer unreadable or null"
@@ -74,16 +81,15 @@ priv const CACHED: TextReasons = TextReasons {
 
 /// Pushes the text whose 32 bytes are at hand. The end of an empty text is not looked at.
 pub fn NameGroupMember.copy_string(header: [u8], mut bytes: Vec<u8>, reasons: TextReasons) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused(reasons.header)? }
+    let .Some(place) = engine.memory.TextPlace.of(0, header) else { return refused(reasons.header)? }
+    let (source, length) = (place.source, place.length)
     let start = bytes.len()
-    if capacity == engine.memory.Text.INLINE_CAPACITY {
-        if length != 0 && header[length] != 0 { return refused(reasons.end)? }
-        bytes.push_bytes(header[..length])
+    if place.is_inline {
+        let held = place.held(header)
+        if length != 0 && held[length] != 0 { return refused(reasons.end)? }
+        bytes.push_bytes(held[..length])
         return engine.memory.Span { start, length }
     }
-    let source = std.bytes.load_u64_le(header, 0)
     if source == 0 { return refused(reasons.pointer)? }
     if length == 0 { return engine.memory.Span { start, length } }
     let tail: [u8; 2] = [0; 2]
@@ -109,11 +115,8 @@ pub fn NameGroupMember.order(pointer: u64) -> i32 needs { engine.memory.Game } f
 pub fn NameGroupMember.custom(pointer: u64) -> (u64, u64, u8, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
     NameGroupMember.expect_member(pointer, "division name module address overflow", "division name vtable mismatch")?
     let member = object<NameGroupMember>(pointer)
-    let text = member.part(NameGroupMember.OVERRIDE_NAME)
-    let length = text.expect(engine.memory.Text.LENGTH, "division name override length unreadable")?
-    let capacity = text.expect(engine.memory.Text.CAPACITY, "division name override capacity unreadable")?
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused(CUSTOM.header)? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { text.address } else { text.read(engine.memory.Text.DATA) ?? 0 }
+    let place = engine.memory.TextPlace.read(member.address_of(NameGroupMember.OVERRIDE_NAME), CUSTOM_PARTS)?
+    let (source, length) = (place.source, place.length)
     if source == 0 { return refused(CUSTOM.pointer)? }
     if length != 0 && engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { return refused(CUSTOM.end)? }
     let has_order = member.expect(NameGroupMember.FLAG_A, "division name flag unreadable")?
@@ -197,7 +200,7 @@ pub fn NameGroupMember.member(pointer: u64) -> [u8; 170] needs { engine.memory.G
 }
 
 /// For `engine.memory.gather`: many members are copied together, and `member_in` takes them from the copy.
-pub const NameGroupMember.MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 170 }])
+pub const NameGroupMember.MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([NameGroupMember.VTABLE.through(NameGroupMember.FLAG_B.part())])
 
 pub fn NameGroupMember.member_in(rows: engine.memory.Gathered<NameGroupMember>, row: u64) -> [u8; 170] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(copied) = rows.bytes(row, 0, 170) else { return NameGroupMember.member(rows.object(row).address)? }
@@ -208,9 +211,8 @@ pub fn NameGroupMember.member_in(rows: engine.memory.Gathered<NameGroupMember>, 
 /// Fetches the cached names of the copied members ahead, for a pass that reads them next.
 pub fn NameGroupMember.hint_cached_names(rows: engine.memory.Gathered<NameGroupMember>) needs { engine.memory.Game } {
     for row in 0..rows.len() {
-        if rows.bytes(row, NameGroupMember.CACHED_NAME.offset, 32) is .Some(header) && std.bytes.load_u64_le(header, 24) > engine.memory.Text.INLINE_CAPACITY {
-            engine.memory.Memory.hint(std.bytes.load_u64_le(header, 0), std.num.min(std.bytes.load_u64_le(header, 16), 256))
-        }
+        let .Some(header) = rows.bytes(row, NameGroupMember.CACHED_NAME.offset, 32) else { continue }
+        if engine.memory.heap_span(header) is .Some(span) { engine.memory.Memory.hint(span.from, std.num.min(span.length, 256)) }
     }
 }
 
@@ -308,11 +310,9 @@ priv fn group_pointer(at: u64) -> u64 needs { engine.memory.Game } fails { engin
     pointer
 }
 priv fn key_source(text: u64, header: [u8]) -> u64 fails { engine.memory.Refused } {
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset) > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("operative name group key header invalid")? }
-    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { text } else { std.bytes.load_u64_le(header, 0) }
-    if source == 0 { return refused("operative name group key pointer null")? }
-    source
+    let .Some(place) = engine.memory.TextPlace.of(text, header) else { return refused("operative name group key header invalid")? }
+    if place.source == 0 { return refused("operative name group key pointer null")? }
+    place.source
 }
 /// Compares as the game does, up to the first zero and without regard to case. Beyond ASCII that would depend on the
 /// computer's language, so it is refused.

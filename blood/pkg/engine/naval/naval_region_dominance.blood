@@ -1,11 +1,12 @@
 /// How much each country rules the sea of a strategic region, `CNavalRegionDominance`. The game works it out once a day.
+/// `dominance_entries.blood` goes through the countries of a region.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalRegionDominance {}
 pub const NavalRegionDominance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a01090 }
 pub const NavalRegionDominance.AREA: engine.memory.Field<NavalRegionDominance, u64> = engine.memory.Field { offset: 0x08 }
-pub const NavalRegionDominance.ENTRIES: engine.memory.Field<NavalRegionDominance, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const NavalRegionDominance.ENTRIES: engine.memory.Field<NavalRegionDominance, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
 
 /// The figures of one country, `CDominanceValues`.
 @derive(Copy)
@@ -19,12 +20,11 @@ priv const DominanceValues.TARGET: engine.memory.Field<DominanceValues, i64> = e
 priv const DominanceValues.INDIVIDUAL_RATIO: engine.memory.Field<DominanceValues, i64> = engine.memory.Field { offset: 0x30 }
 priv const DominanceValues.PREVIOUS: engine.memory.Field<DominanceValues, i64> = engine.memory.Field { offset: 0x38 }
 priv const DominanceValues.DECLINE_FROM: engine.memory.Field<DominanceValues, i64> = engine.memory.Field { offset: 0x40 }
-/// An entry of the list has the country's number and then its values.
+/// How large an entry of the container is, and where the country's figures lie in it. They go to its end.
 pub const DominanceValues.STRIDE: u64 = 0x50
 pub const DominanceValues.IN_ENTRY: u64 = 0x08
 
 priv const AREA_DOMINANCE: engine.memory.Moved<engine.world.StrategicRegion, u64> = engine.memory.Moved { original: 0xe8 }
-priv const VALUES_AT_ONCE: u32 = 32
 
 @derive(Copy, Eq)
 pub struct NavalRegionDominanceRow {
@@ -66,39 +66,37 @@ priv fn push_dominance(pointer: u64, ordinal: u32, tables: DominanceTables, mut 
     let unreadable = "naval supremacy region unreadable"
     let whole = object<engine.world.StrategicRegion>(pointer)
     let slot_from_id = engine.world.StrategicRegion.RUNTIME_SLOT.offset - engine.world.StrategicRegion.ID.offset
-    let heads = bytes_at(pointer, 16, unreadable)?
+    // One by one: in the native Linux game the second table lies behind the numbers.
+    let first_table = some(engine.memory.read<u64>(pointer), unreadable)?
+    let second_table = some(engine.memory.read<u64>(whole.address_of(engine.world.StrategicRegion.SECONDARY)), unreadable)?
     let numbers = bytes_at(whole.address_of(engine.world.StrategicRegion.ID), slot_from_id + 4, unreadable)?
     let dominance = object<NavalRegionDominance>(whole.expect(AREA_DOMINANCE.now(), unreadable)?)
-    if u64_in(heads, 0) != tables.area || u64_in(heads, engine.world.StrategicRegion.SECONDARY.offset) != tables.area_secondary { return refused("naval supremacy region vtable mismatch")? }
+    if first_table != tables.area || second_table != tables.area_secondary { return refused("naval supremacy region vtable mismatch")? }
     let area = u32_in(numbers, 0)
     let region_slot = u32_in(numbers, slot_from_id)
     if region_slot != ordinal { return refused("naval supremacy region roster identity mismatch")? }
     if dominance.address == 0 { return refused("naval supremacy container null or invalid")? }
     let owner = bytes_at(dominance.address, 16, "naval supremacy container unreadable")?
     if u64_in(owner, 0) != tables.dominance || u64_in(owner, NavalRegionDominance.AREA.offset) != pointer { return refused("naval supremacy container identity mismatch")? }
-    let entries = some(dominance.list(NavalRegionDominance.ENTRIES, DominanceValues.STRIDE), "naval supremacy values vector unreadable or invalid")?
-    let first: u32 = 0
-    while first < entries.count {
-        let count = std.num.min(entries.count - first, VALUES_AT_ONCE)
-        let at = some(entries.element(first, DominanceValues.STRIDE), "naval supremacy values address overflow")?
-        let bytes = bytes_at(at, count.to_u64() * DominanceValues.STRIDE, "naval supremacy values unreadable")?
-        for i in 0..count.to_u64() {
-            let entry = i * DominanceValues.STRIDE
-            let country = u32_in(bytes, entry)
-            let values = entry + DominanceValues.IN_ENTRY
-            if u64_in(bytes, values) != tables.values || u32_in(bytes, values + DominanceValues.COUNTRY.offset) != country || u64_in(bytes, values + DominanceValues.AREA.offset) != pointer {
-                return refused("naval supremacy value identity mismatch")?
-            }
-            output.push(NavalRegionDominanceRow {
-                area, region_slot, country
-                current: i64_in(bytes, values + DominanceValues.CURRENT.offset)
-                base_target: i64_in(bytes, values + DominanceValues.BASE_TARGET.offset)
-                target: i64_in(bytes, values + DominanceValues.TARGET.offset)
-                individual_ratio: i64_in(bytes, values + DominanceValues.INDIVIDUAL_RATIO.offset)
-                previous: i64_in(bytes, values + DominanceValues.PREVIOUS.offset)
-                decline_from: i64_in(bytes, values + DominanceValues.DECLINE_FROM.offset)
-            })
-        }
-        first += count
+    push_rulers(dominance, RuledRegion { pointer, area, region_slot, values_table: tables.values }, mut output)?
+}
+
+/// A region whose countries are read, and where the method table of their figures lies.
+@derive(Copy)
+priv struct RuledRegion { pointer: u64, area: u32, region_slot: u32, values_table: u64 }
+
+/// The row of a country, `bytes` being a copy of its figures.
+priv fn ruled_row(sea: RuledRegion, country: u32, bytes: [u8]) -> NavalRegionDominanceRow fails { engine.memory.Refused } {
+    if u64_in(bytes, 0) != sea.values_table || u32_in(bytes, DominanceValues.COUNTRY.offset) != country || u64_in(bytes, DominanceValues.AREA.offset) != sea.pointer {
+        return refused("naval supremacy value identity mismatch")?
+    }
+    NavalRegionDominanceRow {
+        area: sea.area, region_slot: sea.region_slot, country
+        current: i64_in(bytes, DominanceValues.CURRENT.offset)
+        base_target: i64_in(bytes, DominanceValues.BASE_TARGET.offset)
+        target: i64_in(bytes, DominanceValues.TARGET.offset)
+        individual_ratio: i64_in(bytes, DominanceValues.INDIVIDUAL_RATIO.offset)
+        previous: i64_in(bytes, DominanceValues.PREVIOUS.offset)
+        decline_from: i64_in(bytes, DominanceValues.DECLINE_FROM.offset)
     }
 }

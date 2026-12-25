@@ -372,13 +372,7 @@ priv fn conflicted() -> Made {
     let province = place_of(2)
     made.put_i32(0xb100 + ProvinceDefinition.PORT_SEA.offset, 77)
     made.put_u64(province + Province.OWNER_AREA.offset, 0x12000)
-    made.put_u64(province + Province.BORDER_CONFLICT_TREE.offset, 0x11000)
-    made.put_u64(province + Province.BORDER_CONFLICT_COUNT.offset, 1)
-    for link in [0u64, 8, 0x10] {
-        made.put_u64(0x11000 + link, 0x11040)
-        made.put_u64(0x11040 + link, 0x11000)
-    }
-    made.put_u8(0x11000 + engine.memory.TreeNode.NIL.offset, 1)
+    for (at, word) in engine.memory.made_row(province + Province.BORDER_CONFLICT_TREE.offset, 0x11000, [0x11040]) { made.put_u64(at, word) }
     made.put_u64(0x11040 + engine.memory.TreeNode.PAYLOAD.offset, 0x11100)
     made.put_u64(0x11100, engine.parts.LandBorderWarCombat.VTABLE_RVA.at)
     let kind = game.values.native.orders_group.REFERENCE_TYPE.to_u64()
@@ -426,7 +420,9 @@ test "a conflict names the groups that are at war over the border" {
 }
 
 test "a broken conflict fails alone, and a sound one is read every hour" {
-    for (at, word) in [(place_of(2) + Province.BORDER_CONFLICT_COUNT.offset, 2u64), (0x11018, 0), (0x11100, 0)] {
+    let breaks: Vec<(u64, u64)> = [(place_of(2) + Province.BORDER_CONFLICT_COUNT.offset, 2), (0x11100, 0)]
+    if engine.memory.made_unmarked(0x11000) is .Some(unmarked) { breaks.push(unmarked) }
+    for (at, word) in breaks {
         let made = conflicted()
         made.put_u64(at, word)
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {

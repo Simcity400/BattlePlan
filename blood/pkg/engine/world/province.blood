@@ -237,16 +237,16 @@ priv fn push_names(game_state: u64, mut output: Vec<NameRow>, mut bytes: Vec<u8>
 priv fn push_name(address: u64, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header: [u8; 32] = [0; 32]
     if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: "province name header unreadable" } }
-    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
-    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
-    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail engine.memory.Refused { why: "province name header invalid" } }
+    let .Some(place) = engine.memory.TextPlace.of(address, header) else { fail engine.memory.Refused { why: "province name header invalid" } }
+    let length = place.length
     let unterminated = "province name terminator invalid or unreadable"
-    if capacity == engine.memory.Text.INLINE_CAPACITY {
-        if header[length] != 0 { return refused(unterminated)? }
-        bytes.push_bytes(header[..length])
+    if place.is_inline {
+        let held = place.held(header)
+        if held[length] != 0 { return refused(unterminated)? }
+        bytes.push_bytes(held[..length])
         return
     }
-    let source = target(.Some(std.bytes.load_u64_le(header, 0)), "province name heap pointer invalid")?
+    let source = target(.Some(place.source), "province name heap pointer invalid")?
     if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { return refused(unterminated)? }
     engine.memory.push_bytes(source, length, mut bytes, "province name bytes unreadable")?
 }

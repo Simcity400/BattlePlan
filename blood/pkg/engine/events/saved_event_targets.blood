@@ -26,7 +26,8 @@ priv const SavedTarget.REFERENCES: [engine.memory.Field<SavedTarget, u64>; 9] = 
 /// Two more that are plain pointers, with bits 9 and 10.
 priv const SavedTarget.POINTERS: [engine.memory.Field<SavedTarget, u64>; 2] = [engine.memory.Field { offset: 0x20 }, engine.memory.Field { offset: 0x28 }]
 priv const SavedTarget.NAME: engine.memory.Field<SavedTarget, u16> = engine.memory.Field { offset: 0x68 }
-priv const SAVED_TARGET: engine.memory.Shape<SavedTarget> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x6a }])
+priv const SAVED_FIELDS: engine.memory.Part = SavedTarget.TABLE.through(SavedTarget.NAME.part())
+priv const SAVED_TARGET: engine.memory.Shape<SavedTarget> = engine.memory.Shape.new([SAVED_FIELDS])
 /// The bit of a target that the game would not save, because its name is the first of all.
 priv const UNSAVED_BIT: u16 = 0x800
 /// The object that stands for no equipment.
@@ -70,7 +71,7 @@ pub fn SavedEventTargets.walk(game_state: u64, mut output: Vec<SavedEventTargets
         let count = std.num.min(targets.count - first, 64)
         let rows = engine.memory.gather_table(targets.data + first.to_u64() * SavedTarget.STRIDE, SavedTarget.STRIDE, count.to_u64(), SAVED_TARGET)
         for i in 0..count {
-            let target = need(rows.bytes(i.to_u64(), 0, 0x6a), "saved event target record unreadable")?
+            let target = need(rows.bytes(i.to_u64(), SAVED_FIELDS.from, SAVED_FIELDS.length), "saved event target record unreadable")?
             output.push(read_target(target, first + i, table, names, mut resolver, mut text)?)
         }
         first += count
@@ -87,18 +88,18 @@ priv fn saved_target_head(address: u64) -> [u8; 16] needs { engine.memory.Memory
 priv fn saved_target_list(head: [u8; 16], stride: u64) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(head, stride), "saved event target header invalid")? }
 
 priv fn read_target(target: [u8], ordinal: u32, table: u64, names: engine.memory.List, mut resolver: engine.equipment.ScopedResolver, mut text: Vec<u8>) -> SavedEventTargetsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if held(target, SavedTarget.TABLE) != table { return refused("saved event target vtable mismatch")? }
-    let name_id = held(target, SavedTarget.NAME)
+    if engine.memory.held(target, SavedTarget.TABLE) != table { return refused("saved event target vtable mismatch")? }
+    let name_id = engine.memory.held(target, SavedTarget.NAME)
     let name = push_target_name(names, name_id, mut text)?
-    let state = held(target, SavedTarget.STATE)
-    let country = held(target, SavedTarget.COUNTRY)
+    let state = engine.memory.held(target, SavedTarget.STATE)
+    let country = engine.memory.held(target, SavedTarget.COUNTRY)
     let live: u16 = if name_id == 0 { UNSAVED_BIT } else { 0 }
-    for i in 0..SavedTarget.POINTERS.len() { if held(target, SavedTarget.POINTERS[i]) != 0 { live |= 1u16 << (9 + i).to_u16() } }
+    for i in 0..SavedTarget.POINTERS.len() { if engine.memory.held(target, SavedTarget.POINTERS[i]) != 0 { live |= 1u16 << (9 + i).to_u16() } }
     let character_leader: Option<u64> = .None
     // The game looks at the others only when the target is neither a state nor a country.
     if state == 0 && country <= 0 {
         for i in 0..SavedTarget.REFERENCES.len() {
-            let .Some(found) = resolver.resolve(held(target, SavedTarget.REFERENCES[i]))? else { continue }
+            let .Some(found) = resolver.resolve(engine.memory.held(target, SavedTarget.REFERENCES[i]))? else { continue }
             if i == 3 && found == NO_OBJECT { continue }
             live |= 1u16 << i.to_u16()
             if i == 0 { character_leader = commander_of(found, mut resolver)? }
@@ -110,7 +111,7 @@ priv fn read_target(target: [u8], ordinal: u32, table: u64, names: engine.memory
         name_len: name.length
         state
         country
-        character: (held(target, SavedTarget.REFERENCES[0]) >> 32).to_u32()
+        character: (engine.memory.held(target, SavedTarget.REFERENCES[0]) >> 32).to_u32()
         live
         character_leader
     }
@@ -120,10 +121,11 @@ priv fn push_target_name(names: engine.memory.List, id: u16, mut text: Vec<u8>) 
     let head: [u8; 32] = [0; 32]
     fill(at, mut head, TARGET_NAME.lost)?
     let place = text_place(at, head, TARGET_NAME)?
-    if held(head, engine.memory.Text.CAPACITY) == engine.memory.Text.INLINE_CAPACITY {
-        if head[place.length] != 0 { return refused("saved event target name terminator invalid")? }
+    if engine.memory.TextPlace.of(at, head) is .Some(own) && own.is_inline {
+        let bytes = own.held(head)
+        if bytes[place.length] != 0 { return refused("saved event target name terminator invalid")? }
         let start = text.len()
-        text.push_bytes(head[..place.length])
+        text.push_bytes(bytes[..place.length])
         return engine.memory.Span { start, length: place.length }
     }
     if engine.memory.read<u8>(plus(place.from, place.length, TARGET_NAME.behind)?) != .Some(0) { return refused(NAME_UNENDED)? }

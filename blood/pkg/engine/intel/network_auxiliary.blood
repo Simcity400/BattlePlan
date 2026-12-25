@@ -45,12 +45,6 @@ pub struct NetworkAuxiliaryState { pub ordinal: u32, pub state: i32, pub selecto
 priv const LOCAL_SUBNETWORK_COUNT: u64 = 0x10
 priv const LOCAL_PREVIOUS_MAX_DEPTH: u64 = 0x30
 priv const LOCAL_PREVIOUS_SOURCES: u64 = 0x38
-/// The edges of the graph are a ring of nodes that begins and ends at its head.
-priv const GRAPH_EDGES: u64 = 0x00
-priv const GRAPH_EDGE_COUNT: u64 = 0x08
-priv const EDGE_NEXT: u64 = 0x00
-priv const EDGE_FROM: u64 = 0x10
-priv const EDGE_TO: u64 = 0x18
 priv const ROW_DEPTH: u64 = 0x20
 priv const NETWORK_OPERATIVES: u64 = 0x60
 priv const NETWORK_RECORDS: u64 = 0x90
@@ -62,6 +56,12 @@ priv const SUB_RECORDS: u64 = 0x78
 priv const SUB_STATES: u64 = 0x90
 priv const SUB_CORE_STATES: u64 = 0xa8
 priv const SUB_OPERATIVES: u64 = 0xc0
+/// What a country adds to the whole network: the country, two counts, and three numbers of 64 bits.
+priv const NETWORK_RECORD_STRIDE: u64 = 40
+priv const NETWORK_RECORD_COUNTS: u64 = 0x08
+priv const NETWORK_RECORD_GAIN: u64 = 0x10
+priv const NETWORK_RECORD_DETECTION: u64 = 0x18
+priv const NETWORK_RECORD_DETECTION_FACTOR: u64 = 0x20
 
 priv const AUXILIARY_FIELD: str = "network auxiliary field unreadable"
 priv fn aux<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { value_at<T>(address.wrapping_add(offset), AUXILIARY_FIELD)? }
@@ -102,13 +102,13 @@ pub fn NetworkAuxiliary.acquire(seed: CountryIntelNetworkSummary, states: [Netwo
         entry.first = aux<i64>(at, 0)?
         entry.count_a = aux<i32>(at, 8)?
     }?
-    push_list(mut out, aux_list(network.address, NETWORK_RECORDS, 40)?, 40, NetworkAuxiliaryKind.RECORD, NetworkAuxiliary.NATIONAL) { at, mut entry =>
+    push_list(mut out, aux_list(network.address, NETWORK_RECORDS, NETWORK_RECORD_STRIDE)?, NETWORK_RECORD_STRIDE, NetworkAuxiliaryKind.RECORD, NetworkAuxiliary.NATIONAL) { at, mut entry =>
         entry.country = aux<u32>(at, 0)?
-        entry.count_a = aux<i32>(at, 0x08)?
-        entry.count_b = aux<i32>(at, 0x0c)?
-        entry.first = aux<i64>(at, 0x10)?
-        entry.second = aux<i64>(at, 0x18)?
-        entry.third = aux<i64>(at, 0x20)?
+        entry.count_a = aux<i32>(at, NETWORK_RECORD_COUNTS)?
+        entry.count_b = aux<i32>(at, NETWORK_RECORD_COUNTS + 4)?
+        entry.first = aux<i64>(at, NETWORK_RECORD_GAIN)?
+        entry.second = aux<i64>(at, NETWORK_RECORD_DETECTION)?
+        entry.third = aux<i64>(at, NETWORK_RECORD_DETECTION_FACTOR)?
     }?
     for i in 0..subnetworks.count { push_subnetwork(object(need(subnetworks.element(i, Subnetwork.STRIDE), "network auxiliary subnetwork address overflow")?), i, states, mut out)? }
     out.sort_by_key { entry => entry.key() }
@@ -123,23 +123,17 @@ priv fn push_graph(local: engine.memory.Object<LocalNetwork>, graph: engine.memo
         if state.ordinal.to_u64() >= rows { return refused("network auxiliary cached vertex ordinal out of bounds")? }
         out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.VERTEX, subnetwork: whole, ordinal: state.ordinal.to_u64(), count_a: state.state, count_b: aux<i32>(begin.wrapping_add(state.ordinal.to_u64() * GraphRow.STRIDE), ROW_DEPTH)? })
     }
-    let head = aux<u64>(graph.address, GRAPH_EDGES)?
-    let count = aux<u64>(graph.address, GRAPH_EDGE_COUNT)?
-    let node = aux<u64>(head, EDGE_NEXT)?
-    // A node that comes again before the head shows that the ring never gets there, so its edges are more than any count.
-    let earlier = node
-    let next_look: u64 = 1
-    for ordinal in 0..count {
-        if node == head || node == 0 { return refused("network auxiliary edge list shorter than count")? }
-        out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.EDGE, subnetwork: whole, ordinal, first: aux<i64>(node, EDGE_FROM)?, second: aux<i64>(node, EDGE_TO)? })
-        node = aux<u64>(node, EDGE_NEXT)?
-        if node == earlier { break }
-        if ordinal + 1 == next_look {
-            earlier = node
-            next_look *= 2
-        }
+    let edges = need(engine.memory.Chain.read(graph.address_of(NetworkGraph.EDGES)), AUXILIARY_FIELD)?
+    let ordinal: u64 = 0
+    edges.walk(16) { _, edge =>
+        out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.EDGE, subnetwork: whole, ordinal, first: std.bytes.load_u64_le(edge, 0).to_i64(), second: std.bytes.load_u64_le(edge, 8).to_i64() })
+        ordinal += 1
+    } catch {
+        engine.memory.LinkError.NullLink => return refused("network auxiliary edge list shorter than count")?
+        engine.memory.LinkError.MissingNodes => return refused("network auxiliary edge list shorter than count")?
+        engine.memory.LinkError.UnreadableNode => return refused(AUXILIARY_FIELD)?
+        engine.memory.LinkError.ExcessNodes => return refused("network auxiliary edge list exceeds count")?
     }
-    if node != head { return refused("network auxiliary edge list exceeds count")? }
     push_list(mut out, aux_list(local.address, LOCAL_PREVIOUS_SOURCES, 4)?, 4, NetworkAuxiliaryKind.PREVIOUS_SOURCE, whole) { at, mut entry => entry.count_a = aux<i32>(at, 0)? }?
     push_list(mut out, aux_list(local.address, LocalNetwork.QUIET.offset, 1)?, 1, NetworkAuxiliaryKind.QUIET, whole) { at, mut entry => entry.count_a = aux<u8>(at, 0)?.to_i32() }?
 }
