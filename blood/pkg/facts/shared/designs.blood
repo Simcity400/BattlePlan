@@ -85,15 +85,11 @@ fn Designs.naming_tag(designs: Designs, tables: facts.kit.Tables, holding: facts
     if origin.to_i32() > 0 { return some_tag(tag_of(holding, linked(tables, origin)?)?) }
     if creator == 0 { return .Ok(.None) }
     let slot = linked(tables, creator)?
-    match designs.original_tags {
-        .Err(why) => .Err(why.clone())
-        .Ok(tags) => {
-            let .Some(tag) = tags.get_view(slot) else { return .Err("Country appearance lacks the equipment creator's row (country slot $slot)") }
-            if tag.is_empty() { return some_tag(tag_of(holding, slot)?) }
-            let .Ok(text) = try std.text.from_utf8_slice(tag.view_of()) else { return .Err("The equipment creator's original tag is not UTF-8") }
-            some_tag(text)
-        }
-    }
+    let .Some(tags) = lent_ok(designs.original_tags) else { return .Err(why_not(designs.original_tags)) }
+    let .Some(tag) = tags.get_view(slot) else { return .Err("Country appearance lacks the equipment creator's row (country slot $slot)") }
+    if tag.is_empty() { return some_tag(tag_of(holding, slot)?) }
+    let .Ok(text) = try std.text.from_utf8_slice(tag.view_of()) else { return .Err("The equipment creator's original tag is not UTF-8") }
+    some_tag(text)
 }
 priv fn some_tag(tag: str) -> Result<Option<str>, str> { .Ok(.Some(tag.clone())) }
 
