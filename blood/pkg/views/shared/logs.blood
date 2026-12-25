@@ -28,7 +28,7 @@ pub fn log_ask(options: Options, on: Known, sorts: [LogSort], countries: Option<
         let tags: Vec<str> = if options.country(own.option) is .Some(tag) { [tag.to_owned()] } else { options.countries(own.option).to_vec() }
         if !tags.is_empty() {
             let slots: Vec<u64> = []
-            for tag in tags { for slot in slots_ever(on.tenures, tag) { slots.push(slot.to_u64()) } }
+            for tag in tags { for slot in slots_by(on.tenures, tag, on.hour) { slots.push(slot.to_u64()) } }
             ask.filter = .Some(facts.kit.Filter.of(own.column, slots))
         }
     }
@@ -54,6 +54,11 @@ pub struct LogCountries { pub column: u8, pub option: str }
 pub fn slots_ever(tenures: facts.shared.Tenures, tag: str) -> Vec<u32> {
     let (name, slot) = split_tag(tag)
     if slot is .Some(own) { [own] } else { tenures.slots_of(name) }
+}
+/// The same of those that it had taken by an hour. Before a tag takes a slot, what stands there in a log is somebody else's.
+priv fn slots_by(tenures: facts.shared.Tenures, tag: str, hour: i32) -> Vec<u32> {
+    let (name, _) = split_tag(tag)
+    [slot for slot in slots_ever(tenures, tag) if name.len() < tag.len() || tenures.of_slot(slot).any({ place => tenures.list()[place.to_u64()].tag == name && tenures.list()[place.to_u64()].first <= hour })]
 }
 
 /// The table of a log before it has columns: the newest first, the order as it was chosen, the gaps.

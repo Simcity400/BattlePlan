@@ -196,7 +196,7 @@ priv fn FlowChoice.keeps(choice: FlowChoice, world: World, from: u32, to: u32) -
 priv fn flow_node(world: World, choice: FlowChoice, key: str, side: widget.flow.Side, slot: u32) -> widget.flow.Node {
     let who = world.who(slot)
     let paint = data_paint(who.paint)
-    if choice.country_colours is .Some(colours) { if widget.core.country_paint(colours, country_row_key(world, slot)) is .Some(own) { paint = .Some(own) } }
+    if lent(choice.country_colours) is .Some(colours) { if widget.core.country_paint(colours, country_row_key(world, slot)) is .Some(own) { paint = .Some(own) } }
     widget.flow.Node { key: value.RowKey.of(key), side, name: who.name.clone(), art: who.art.clone(), paint, is_held: choice.follows(world, slot), country: if world.shown_tag(slot) is .Some(tag) { .Some(tag.to_owned()) } else { .None } }
 }
 /// The step into a country's own flow: "Germany Trade".
@@ -401,11 +401,15 @@ priv fn MatrixSource.figure(source: MatrixSource, row: u64, parts: [widget.matri
     }
     source.rounded(own)
 }
+/// The same without its parts, which are only put together where they are what it says.
+priv fn MatrixSource.amount(source: MatrixSource, row: u64) -> value.Value<value.number.Fixed> from {} {
+    let parts: Vec<widget.matrix.CellPart> = if source.look.round is .Some(_) { source.parts(row) } else { [] }
+    source.figure(row, parts)
+}
 priv fn MatrixSource.total(source: MatrixSource, pairs: Pairs, slot: u32) -> value.Value<value.number.Fixed> from {} {
     let amounts: Vec<value.Value<value.number.Fixed>> = []
     for at in pairs.pairs.view_of().partition_point({ pair => pair.from < slot })..pairs.pairs.view_of().partition_point({ pair => pair.from <= slot }) {
-        let row = pairs.pairs[at].row.to_u64()
-        amounts.push(source.figure(row, source.parts(row)))
+        amounts.push(source.amount(pairs.pairs[at].row.to_u64()))
     }
     if amounts.is_empty() { .Known(value.number.Fixed.ZERO) } else { sum_or(amounts, source.look.unread) }
 }
@@ -417,7 +421,7 @@ priv fn MatrixSource.cell(source: MatrixSource, pairs: Pairs, from: MatrixEnd, s
     let cell = widget.matrix.Cell { at }
     if look.back is .Some(words) {
         let label = std.text.replace(std.text.replace(words, "{row}", end_name(from)), "{column}", end_name(to))
-        let back: value.Value<value.number.Fixed> = if pairs.find(other, slot) is .Some(row) { source.figure(row.to_u64(), source.parts(row.to_u64())) } else { .Known(value.number.Fixed.ZERO) }
+        let back: value.Value<value.number.Fixed> = if pairs.find(other, slot) is .Some(row) { source.amount(row.to_u64()) } else { .Known(value.number.Fixed.ZERO) }
         cell.facts.push(.Figure { label, figure: back, format: source.format.clone() })
     }
     let .Some(pair) = pairs.find(slot, other) else { return if cell.facts.is_empty() { .None } else { .Some(cell) } }

@@ -158,7 +158,7 @@ priv fn put_part(options: Options, own: TreePart, parent: Option<value.RowKey>, 
     let holder = last_word(word)
     if is_country_key(holder) {
         part.is_country = true
-        if options.look.country_colours is .Some(colours) { if widget.core.country_paint(colours, holder) is .Some(paint) { part.paint = .Some(paint) } }
+        if lent(options.look.country_colours) is .Some(colours) { if widget.core.country_paint(colours, holder) is .Some(paint) { part.paint = .Some(paint) } }
     }
     let key: Option<value.RowKey> = .Some(part.key.clone())
     into.push(part)
