@@ -146,7 +146,7 @@ fn put_aside(what: str, folder: settings.paths.Path) -> settings.machine.Notice 
 pub fn App.light(app: App) -> App {
     App {
         location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
-        pinned: app.pinned.clone(), pinned_at: app.pinned_at, playback: app.playback, speeds: app.speeds.clone(), pages: app.pages.clone(), layouts: app.layouts.clone(),
+        pinned: app.pinned.clone(), pinned_at: app.pinned_at, playback: app.playback, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
         layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
         session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
         width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(),
