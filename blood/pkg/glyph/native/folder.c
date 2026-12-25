@@ -27,19 +27,23 @@ static int list(const char *path, names *n) {
     int verbatim = len >= 4 && base[0] == L'\\' && base[1] == L'\\' && (base[2] == L'?' || base[2] == L'.') && base[3] == L'\\';
     if (!verbatim && len + 2 >= 248) {
         DWORD room = GetFullPathNameW(base, 0, NULL, NULL);
-        if (room > 0) {
+        while (room > 0) {
             WCHAR *whole = malloc(((size_t)room + 9) * sizeof(WCHAR));
-            if (whole && GetFullPathNameW(base, room, whole + 8, NULL)) {
-                free(base);
-                int is_share = whole[8] == L'\\' && whole[9] == L'\\' && whole[10] != L'.';
-                const WCHAR *before = is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
-                size_t skipped = is_share ? 2 : 0, put = wcslen(before), rest = wcslen(whole + 8 + skipped);
-                memmove(whole + put, whole + 8 + skipped, (rest + 1) * sizeof(WCHAR));
-                memcpy(whole, before, put * sizeof(WCHAR));
-                base = whole;
-                len = put + rest;
-                verbatim = 1;
-            } else free(whole);
+            if (!whole) break;
+            DWORD got = GetFullPathNameW(base, room, whole + 8, NULL);
+            if (got == 0) { free(whole); break; }
+            if (got >= room) { free(whole); room = got; continue; }
+            free(base);
+            int is_verbatim = got >= 4 && whole[8] == L'\\' && whole[9] == L'\\' && (whole[10] == L'?' || whole[10] == L'.') && whole[11] == L'\\';
+            int is_share = !is_verbatim && got >= 2 && whole[8] == L'\\' && whole[9] == L'\\';
+            const WCHAR *before = is_verbatim ? L"" : is_share ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+            size_t skipped = is_share ? 2u : 0u, put = wcslen(before), rest = (size_t)got - skipped;
+            memmove(whole + put, whole + 8 + skipped, (rest + 1) * sizeof(WCHAR));
+            if (put) memcpy(whole, before, put * sizeof(WCHAR));
+            base = whole;
+            len = put + rest;
+            verbatim = 1;
+            break;
         }
     }
     WCHAR *pattern = malloc((len + 3) * sizeof(WCHAR));
