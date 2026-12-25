@@ -54,15 +54,15 @@ pub struct RaidRules {
     pub ace_wing_size_max_bonus: i64
     /// How fast units go on land, ships at sea, and convoys. None when one of them cannot be read.
     pub unit_speeds: Option<[i64; 3]>
-    /// How much faster the unit of a raid goes than that. Without it the arrows of raids have no rules either (`Arrows.raids`), and there is no unit.
-    pub unit_speed_multiplier: i64
+    /// How much faster the unit of a raid goes than that. None when it cannot be read: then there is no unit, and nobody tells how far it has come.
+    pub unit_speed_multiplier: Option<i64>
 }
 fn RaidRules.read(defines: content.defines_values.Defines) -> RaidRules fails { content.Failure } {
     RaidRules {
         base_max_command_power: defines.fixed5("NCountry", "BASE_MAX_COMMAND_POWER")?, naval_invasion_priority: defines.int32("NNavy", "NAVAL_INVASION_PRIORITY")?
         map_scale: defines.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?, naval_commando_distance: defines.fixed5("NRaids", "BASE_NAVAL_COMMANDO_RAID_DISTANCE")?
         ace_wing_size: defines.fixed5("NAir", "ACE_WING_SIZE")?, ace_wing_size_max_bonus: defines.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")?, unit_speeds: (try speeds_of(defines)).ok()
-        unit_speed_multiplier: (try defines.fixed5("NRaids", "RAID_UNIT_SPEED_MULTIPLIER")).ok() ?? 0
+        unit_speed_multiplier: (try defines.fixed5("NRaids", "RAID_UNIT_SPEED_MULTIPLIER")).ok()
     }
 }
 priv fn speeds_of(defines: content.defines_values.Defines) -> [i64; 3] fails { content.Failure } { [defines.fixed5("NMilitary", "LAND_SPEED_MODIFIER")?, defines.fixed5("NNavy", "NAVAL_SPEED_MODIFIER")?, defines.fixed5("NNavy", "NAVAL_TRANSFER_BASE_SPEED")?] }

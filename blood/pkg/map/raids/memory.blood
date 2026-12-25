@@ -114,8 +114,6 @@ pub fn RaidMemory.nothing() -> RaidMemory { RaidMemory { version: 0, runs: [], w
 /// ```
 pub fn RaidMemory.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts) -> RaidMemory needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
     let memory = RaidMemory.nothing()
-    // Another memory never has the same number, or a layer would take the raids of another recording for these.
-    memory.version = std.perf.now_ns()
     memory.follow(on, kept, line, world, facts)?
     memory
 }
@@ -142,7 +140,9 @@ pub fn RaidMemory.follow(mut memory: RaidMemory, on: record.file.Recording, kept
         memory.runs[place].last = stretch.last
         has_grown = true
     }
-    if has_grown { memory.version += 1 }
+    // It begins at a clock, also when somebody goes on with `nothing`: another memory never has the same number, or a layer would take the raids
+    // of another line or recording for these.
+    if has_grown { memory.version = if memory.version == 0 { std.perf.now_ns() } else { memory.version + 1 } }
 }
 
 /// What stays the same for all hours.
@@ -490,7 +490,7 @@ priv struct UnitTold { moving: RaidMove, names: Vec<str>, plane_why: str }
 
 priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, mut found: RaidWays) -> UnitTold fails { content.Refused } {
     let .Some(travelled) = raid.travelled else { fail refused(PLANE_UNRECORDED) }
-    let speed = hour.speed_of(raid, kind, hour.raids.rules.unit_speed_multiplier)?
+    let speed = hour.speed_of(raid, kind)?
     let distance = hour.distance_of(raid, scope, mut found)?
     let countries = record.derive.names.model_countries(hour.frame) catch { record.Invalid { why } => fail refused(why) }
     let .Some(at) = countries.find_index({ own => own.slot == raid.parent_slot }) else { fail refused("the raid owner has no CountryAppearance row") }

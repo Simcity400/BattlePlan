@@ -96,7 +96,7 @@ priv fn RaidDesk.progress_of(own: RaidDesk, raid: record.tables.domains.projects
     }
     if raid.phase == LAUNCHED {
         let travelled = map.cards.present(raid.travelled, map.view.ribbons.PLANE_UNRECORDED)?
-        let speed = own.hour.speed_of(raid, kind, own.hour.raids.rules.unit_speed_multiplier)?
+        let speed = own.hour.speed_of(raid, kind)?
         let ways = RaidWays.new()
         let distance = own.hour.distance_of(raid, scope, mut ways)?
         elapsed = map.view.ribbons.elapsed_hours(travelled, speed)

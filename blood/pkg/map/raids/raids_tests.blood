@@ -42,7 +42,7 @@ test "an hour without raids says so only when nothing is still to be told" {
 }
 
 priv fn bare_scope() -> record.tables.domains.projects.RaidScope { record.tables.domains.projects.RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None } }
-priv fn bare_rules() -> RaidRules { RaidRules { base_max_command_power: 0, naval_invasion_priority: 0, map_scale: 0, naval_commando_distance: 0, ace_wing_size: 10_000_000, ace_wing_size_max_bonus: 500_000, unit_speeds: .Some([50_000, 80_000, 1_000_000]), unit_speed_multiplier: 200_000 } }
+priv fn bare_rules() -> RaidRules { RaidRules { base_max_command_power: 0, naval_invasion_priority: 0, map_scale: 0, naval_commando_distance: 0, ace_wing_size: 10_000_000, ace_wing_size_max_bonus: 500_000, unit_speeds: .Some([50_000, 80_000, 1_000_000]), unit_speed_multiplier: .Some(200_000) } }
 priv fn bare_raids() -> Raids {
     let kind = content.raids.UncertainType { name: "twice", kind: .Refused, reason: "it is declared more than once", declarations: [] }
     let catalog = content.raids.Catalog.default()
@@ -95,6 +95,8 @@ test "the share of an ace in a wing" {
     assert ace_wing_scale(100, 10_000_000, 500_000) == 100_000 && ace_wing_scale(1, 10_000_000, 500_000) == 500_000
     // The largest number is none to the game.
     assert ace_wing_scale(100, std.i64.MAX, 0x1_0000_0000) == 0xffff_ffff
+    // So many planes that the product runs over to nothing: no division by it.
+    assert ace_wing_scale(1i64 << 59, 10_000_000, 500_000) == 100_000
 }
 
 test "a raid needs so many of each kind of equipment" {
@@ -197,7 +199,7 @@ test "what the card of a hit is about" {
     let offers = RaidOffers.nothing()
     offers.targets.push(OfferTarget { scope: bare_scope(), kinds: [4, 5] })
     offers.provinces.push(offer_at(0, 1))
-    let details = RaidDetails { province: 9, at: record.file.RunHour { run: 0, hour: 5 }, header: .Ok(""), entries: [RaidDetail { scope: bare_scope(), name: .Ok(""), kinds: .Ok([]) }] }
+    let details = RaidDetails { number: 1, province: 9, at: record.file.RunHour { run: 0, hour: 5 }, header: .Ok(""), entries: [RaidDetail { scope: bare_scope(), name: .Ok(""), kinds: .Ok([]) }] }
     let hit = RaidHit { part: .Icon(.Offer(0)), province: 9, rect: [0.0f32, 0.0f32, 10.0f32, 10.0f32], layer: 1, is_supported: true }
     assert RaidAsk.of(hit, offers, .None) is .Some(.Offers(targets)) && targets.len() == 1 && targets[0].kinds == [4, 5]
     assert RaidAsk.of(RaidHit { part: .Icon(.Offer(1)), ..hit }, offers, .None) is .None && RaidAsk.of(RaidHit { is_supported: false, ..hit }, offers, .None) is .None

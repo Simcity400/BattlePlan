@@ -20,7 +20,7 @@ priv fn Bench.new() -> Bench fails { content.Failure } {
     Bench { interface: map.gui.files.sample_interface(MADE), texts: map.gui.files.sample_texts()?, art: map.gui.files.Sample.new(), walk: map.gui.files.Walk.new(), made: IntelIcons.nothing(), notes: std.BTreeMap.new(), version: 0 }
 }
 priv fn Bench.ask(bench: Bench, time: f32) -> IntelAsk<map.gui.files.Sample> from { bench } {
-    IntelAsk { given: map.gui.files.Given.of(bench.interface, bench.texts, bench.art), viewport: [800, 600], tick: map.gui.files.Tick { time, dt: 0.0f32 }, stamp: 1, regions: true, made: bench.made, land: .None }
+    IntelAsk { given: map.gui.files.Given.of(bench.interface, bench.texts, bench.art), viewport: [800, 600], tick: map.gui.files.Tick { time, dt: 0.0f32 }, stamp: 1, regions: true, made: bench.made, land: .None, faces: 0 }
 }
 priv fn shield(country: u32, rating: IntelText) -> IntelEntry { IntelEntry { subject: .Shield(country), look: .Shield { tint: [1.0f32, 0.0f32, 0.0f32, 1.0f32], tint_why: 0, rating } } }
 /// Brings a state's window up to date, and answers its version.

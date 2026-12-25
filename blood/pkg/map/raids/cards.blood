@@ -116,6 +116,9 @@ priv fn RaidDesk.offers_told(own: RaidDesk, mut pen: RaidPen, targets: [OfferTar
 
 /// The list of targets below an offer that was clicked (the game's `raid_map_target_details_window`).
 pub struct RaidDetails {
+    /// Another number for every list that is made, so that a window built for one never passes for another: at the same hour and province another
+    /// country may have as many targets.
+    pub number: u64
     /// The province of the icon that it hangs from.
     pub province: u32
     pub at: record.file.RunHour
@@ -154,7 +157,7 @@ pub fn RaidDetails.make(mut room: map.cards.CardRoom, given: map.cards.CardGiven
     }
     let RaidPen { voice, .. } = move pen
     room.voice = move voice
-    RaidDetails { province, at: given.moment.at, header, entries }
+    RaidDetails { number: std.perf.now_ns(), province, at: given.moment.at, header, entries }
 }
 priv fn details_of(room: map.cards.CardRoom, given: map.cards.CardGiven, mut pen: RaidPen, targets: [OfferTarget]) -> Vec<RaidDetail> needs { std.tasks.Tasks } fails { content.Refused } {
     let desk = room.desk(given)?
