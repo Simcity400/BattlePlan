@@ -1,0 +1,17 @@
+{
+ "about": "Command-line export refusals: a configured FFmpeg encoder that does not exist fails with encoder.unavailable, and rendering a damaged widget fails with export.failed without writing an output file",
+ "from": [],
+ "recordings": {"campaign": "two-days", "damaged": "damaged-fixture8"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"alpha": ["factories/race"], "partial": ["production-lines/default"]}},
+  {"settings": "$(changed(defaults.settings, 'export_backend', {'Ffmpeg': run + '/no-such-ffmpeg'}))"},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "0", "--to", "10", "--fps", "24", "--speed", "24", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/no-encoder.mp4"],
+    "fails encoder.unavailable",
+    "not exists(run + '/no-encoder.mp4')"],
+  [["recording", "info", "$(damaged)"], "last = it.span.last.hour"],
+  [["render", "$(damaged)", "--target", "page:partial", "--hour", "$(last)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/damaged.png"],
+    "fails export.failed",
+    "not exists(run + '/damaged.png')"]
+ ]
+}
