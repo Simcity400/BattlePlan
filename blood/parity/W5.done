@@ -1,52 +1,53 @@
 Unit W5: pkg/widget/breakdown, pkg/widget/matrix, pkg/widget/lanes, and what they share in pkg/widget/heat; cuts, dates, lists and told in pkg/widget/family
-commit       936f35a344 on blood/W5, with the joined branch as of 5775ea907d in it
-             Merged again afterwards with 76cef83e39 (W3, X1): in widget, draw, value and game that merge only added files of W3, so nothing was compared again; check is ok
+commit       bac6fb91b1 on blood/W5, with the joined branch as of a61bb3884d in it; what follows it changes a comment, a test, parity/W5.toml and this file.
+             A build of the state with that comment has another checksum; it was compared on the set without AGAIN as well: 6 of 6 parts, 9341453 lines, 0 differ
 reference    the crates of the same commit, with w5-reference and w5-models laid in and the named faults repaired by blood/apps/parity/W5/reference.py
-compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are release builds from an empty store (FRESH=1)
-machines     Rust: built on Boat. w5-reference ran there (Wine 9), like ours; w5-models read the recordings and the game's content on Windows. Ours reads only what
-             the Rust side wrote, so the wrong Wine of 24 December, 21:52, to 25 December, 01:56 could take nothing from it
+compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are those that ship (--final: an empty store, ThinLTO)
+machines     both sides ran on Boat (Wine 9), the views too: there the Rust app's own page read the recordings and our copy of the game
 
-COMPARED (the commands are in W5.toml)
-breakdowns: 1015564 lines, 300 widgets, 0 differ
-matrices: 1659881 lines, 300 widgets, 0 differ
-cells: 901543 lines, 200 widgets, 0 differ
-lanes: 1703507 lines, 300 widgets, 0 differ
-views of the recording long8 (GER): 44 of 44, 264 widgets, 2092825 lines, 0 differ
-views of the recording uk8 (ENG): 41 of 44, 246 widgets, 2042382 lines, 0 differ. weather-by-region (3 views) is not available at any hour of it, in the Rust app too
-Every way of running:
-  release build from an empty store: 4 of 4 parts, all views, 0 lines differ
-  release build of the patched compiler from an empty store: 4 of 4 parts, all views, 0 lines differ
-  the first with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1: 4 of 4 parts, 0 lines differ (not the views)
-The lines of a picture are all marks, clips, places, spoken nodes, facts and the hover card after one step, frame or input.
+COMPARED (the commands are in W5.toml). A frame goes as in the app: inputs, a build where one is due, the step, and then it is looked at.
+Made-up widgets in seven sets (AGAIN: none, 21 to 26), release program: 42 of 42 parts, 11900 widgets, 64387358 lines, 0 differ, 0 broken runs
+  breakdowns     set without AGAIN: 933064 lines, 0 differ; all sets: 6920707 lines, 0 differ in 0 of 2100 widgets
+  matrices       set without AGAIN: 2116614 lines, 0 differ; all sets: 13167195 lines, 0 differ in 0 of 2100 widgets
+  cells          set without AGAIN: 932115 lines, 0 differ; all sets: 6556214 lines, 0 differ in 0 of 1400 widgets
+  lanes          set without AGAIN: 1701410 lines, 0 differ; all sets: 12310812 lines, 0 differ in 0 of 2100 widgets
+  held-lanes     set without AGAIN: 1745513 lines, 0 differ; all sets: 11842851 lines, 0 differ in 0 of 2100 widgets
+  held-matrices  set without AGAIN: 1912737 lines, 0 differ; all sets: 13589579 lines, 0 differ in 0 of 2100 widgets
+The set without AGAIN built with the patched compiler: 3 of 6 parts, 3566589 lines, 0 differ; the other 3 parts asked again after their machine had run out of memory: each answer is the same file, byte for byte
+The set without AGAIN with BLOOD_RT_SCRUB=1: 6 of 6 parts, 9341453 lines, 0 differ
+The set without AGAIN with BLOOD_RT_GUARD=1: 6 of 6 parts, 9341453 lines, 0 differ
+Views of the recording long8 (GER), release: 44 of 44, 264 widgets, 1863805 lines, 0 differ
+Views of the recording long8 (GER), patched: 44 of 44, 264 widgets, 1863805 lines, 0 differ
+Views of the recording uk8 (ENG), release: 41 of 44, 246 widgets, 2044195 lines, 0 differ
+Views of the recording uk8 (ENG), patched: 41 of 44, 246 widgets, 2044195 lines, 0 differ
+weather-by-region (3 views) is not available at any hour of uk8, in the Rust app too.
+Before the review the drivers looked at a sheet right after a build, before the step. Seen like that, what eases on a slot that moves stands at another place than in the Rust app for that
+moment; nobody sees it. The set without AGAIN, the only one that was compared then, showed neither that nor the four faults of ours that the reviewer found. So the sets are named here.
 
-TESTS
-python tools/blood.py test pkg/widget/FOLDER, for breakdown (5), matrix (7), lanes (4), heat (3), family (3)
-22 of 22 pass, also scrubbed, with --guard, with BLOOD_CPU=generic and with the patched compiler, on Linux (Boat). check: ok with both compilers. lint of these folders and
-apps/parity/W5: 0 findings. In each family one test proves that a frame in which nothing changed takes no memory, and one that an hour draws only what changed.
+THE COST: the table in W5.toml
 
-WRONG VALUES
-62 in one release program from an empty store, one after the other, in all folders of the unit; the right program was equal everywhere. 59 found by the comparison of the made-up
-widgets. Not found:
-  the cell that was left does not shrink: the unit test "the cell that was left shrinks out of the bar that it was" was written for it. The wrong value was not run against that test.
-  the words of legend entries that have no room stay as they were: found by nothing. The comparison had shown this fault in our code once, with other made-up widgets.
-  what a lane says now keeps its number when it is another: cannot show, the stamp of the part holds what it says as well.
-In the first round 8 of 54 were not found. For them the made-up widgets were widened (the part cells, data of the same hour), unit tests were written, or the line that did nothing went.
+TESTS (pkg/widget/breakdown, matrix, lanes, heat, family)
+  as they are          40 passed, 0 failed in 5 of 5 folders
+  BLOOD_RT_SCRUB=1     40 passed, 0 failed in 5 of 5 folders
+  --guard              40 passed, 0 failed in 5 of 5 folders
+  BLOOD_CPU=generic    40 passed, 0 failed in 5 of 5 folders
+  PATCHED=1            40 passed, 0 failed in 5 of 5 folders
+check: ok with both compilers. lint of these folders and apps/parity/W5: 0 findings.
 
-COST
-The table is in W5.toml. The Boat machine had other work beside it, so single rounds scatter widely; the figures here are the middle ones.
-Breakdowns: 6 to 27 times as fast as the Rust app in every frame that is built. Some first builds and some frames under the pointer or the wheel stay below ten times (6 to 9).
-Matrices and lanes: 1.2 to 8 times as fast in every frame that is built, so the goal of ten times is NOT reached. For 40 and 100 countries 1.6 to 2.3 times where every figure
-is another, 1.9 to 2.9 times for the next hour, the pointer and the wheel. Lanes 2 to 6 times for an hour, 1.7 to 2.9 for a far jump, 2.6 to 8 times for the pointer. Where the time goes in a matrix in which
-every figure changed: a good half lays out (writing figures goes through the text of a 128-bit number, then shaping them), a quarter draws, a tenth steps.
-SLOWER than the Rust app, by the middle of the rounds: a frame that only plays, with 300 lanes (474 to 301 us, 0.9 to 1.7 times as long) and in a ring of 60 parts (64 to 52 us).
-That time is spent in widget/core (Pose.ease_marks makes its map of all eased marks anew in every step), which this unit must not change. Frames in which the pointer rests on a
-matrix take 4 to 15 us against 4 to 10. A frame in which nothing changed takes about 1 us and no memory.
-
-FUNCTIONS THAT NO CASE REACHES
-widget.heat.Category.on_ramp has only its unit test (a constructor for views). Which branches are reached was not measured.
-
-catch_unwind: there is none in the crates of this unit. The Rust side of the comparison has one (drive.rs, survivors), for widgets that end in a panic of the Rust app: 0 did.
-
-NOT DONE
-Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Two recordings, two countries, the options that a view has by itself. A breakdown with two detail tables of
-the same part. Not read by a second pair of eyes yet. Small things for later: notes/later/W5.md.
+WRONG VALUES, like the slips that the review found or that are near them, in one release program from an empty store, and each with the unit tests where the comparison's first set does not show it
+  a a lane that was let go stays lifted, in the place it was dragged to: found, held-lanes: 1675330 lines differ
+  b a lane is put down by the gap of a widget that is not zoomed: found, held-lanes: 659 lines differ
+  c a lane is held after the distance of a widget that is not zoomed: found, held-lanes: 661289 lines differ
+  d a lane that is held keeps its cut: found, held-lanes: 564 lines differ
+  e a row is held after the distance of a widget that is not zoomed: found, held-matrices: 1058201 lines differ
+  f an opened cell is left at an hour in which it has no parts: found, matrices: 977768 lines differ
+  g a key right behind the click scrolls the parts of the cell: not in set 0; found by a unit test (1 failed)
+  h the cell that was left does not shrink: found, cells: 6 lines differ
+  i a ring keeps the part of the keyboard lit when the pointer moves: found, breakdowns: 3348 lines differ
+  j a saved place that is held again is not shown from its beginning: not in set 0; found by a unit test (1 failed)
+  k the names of entries that are left out stay as they were: not in set 0; found by a unit test (1 failed)
+  l a click counts by the distance of a widget that is not zoomed: not in set 0; found by a unit test (1 failed)
+  m a lane is put down by where the lanes are scrolled to with it among them: not in set 0; found by a unit test (1 failed)
+  n an order of a row that is gone is not asked for: not in set 0; found by a unit test (1 failed)
+  the right program: equal in 5 of 5 jobs
+The 62 wrong values of the first round (59 found) were run against the drivers as they were before; they stand in the history of this file (e2e67614bb).
