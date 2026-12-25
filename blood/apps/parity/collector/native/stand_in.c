@@ -89,26 +89,26 @@ uint32_t cp_foresee(uint64_t address, const uint8_t *changes, size_t length) {
 }
 /* Words that today's app has seen in a register on their way into the game's memory, and what the trace takes to lie there. */
 enum { WORDS = 4096 };
-static struct { uint64_t address, base; } put[WORDS];
-static uint32_t puts;
+static struct { uint64_t address, base; } words[WORDS];
+static uint32_t written;
 uint32_t cp_put(uint64_t address, uint64_t value) {
     Block *block = block_of(address / BLOCK), *end = block_of((address + 7) / BLOCK);
-    if (!block->known || !end->known || puts == WORDS) return 0;
-    put[puts].address = address;
-    memcpy(&put[puts++].base, (void *)address, 8);
+    if (!block->known || !end->known || written == WORDS) return 0;
+    words[written].address = address;
+    memcpy(&words[written++].base, (void *)address, 8);
     memcpy((void *)address, &value, 8);
     return 1;
 }
 static void put_back(uint64_t address, uint64_t length) {
-    for (uint32_t i = puts; i-- > 0;) {
-        if (put[i].address >= address + length || put[i].address + 8 <= address) continue;
-        memcpy((void *)put[i].address, &put[i].base, 8);
-        memmove(&put[i], &put[i + 1], (--puts - i) * sizeof *put);
+    for (uint32_t i = written; i-- > 0;) {
+        if (words[i].address >= address + length || words[i].address + 8 <= address) continue;
+        memcpy((void *)words[i].address, &words[i].base, 8);
+        memmove(&words[i], &words[i + 1], (--written - i) * sizeof *words);
     }
 }
 /* What is laid at an address is XORed onto what was there, and stands for itself where nothing was. What nobody ever read holds `poison`. */
 uint32_t cp_lay(uint64_t address, const uint8_t *changes, size_t length, uint32_t poison, uint32_t is_late) {
-    if (puts) put_back(address, length);
+    if (written) put_back(address, length);
     for (size_t done = 0; done < length;) {
         uint64_t here = address + done, number = here / BLOCK, at = here % BLOCK;
         size_t some = length - done < BLOCK - at ? length - done : BLOCK - at;
