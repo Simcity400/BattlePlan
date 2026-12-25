@@ -253,6 +253,7 @@ pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> 
             map.cards.join_reads(mut out, record.derive.air.MENU_READS)
             map.cards.join_reads(mut out, record.derive.wars.READS)
             map.cards.join_reads(mut out, record.derive.visibility.FAMILY_READS)
+            map.cards.join_reads(mut out, [record.derive.visibility.WAR_READS])
             map.cards.join_reads(mut out, script.texts.variants.READS)
         }
         .Land(_) | .Naval(_) | .NavalResult(_) => ()

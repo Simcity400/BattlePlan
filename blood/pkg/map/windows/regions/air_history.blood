@@ -57,7 +57,7 @@ priv fn ring_of(desk: map.windows.land_combat.host.Desk, area: u32, range: u64) 
     let marker = rows[rows.len() - 1]
     if marker.index != 0xffff_ffff { fail map.cards.refused("air menu history range is unavailable") }
     let state = map.cards.present(marker.window, "air menu history ring metadata is unavailable")?
-    if state.capacity == 0 || state.capacity > 0x7fff_ffff || state.current >= state.capacity { fail map.cards.refused("air history window metadata invalid") }
+    if state.capacity == 0 || state.capacity > 0x7fff_ffff || state.current >= state.capacity { fail map.cards.refused("air history ring has an invalid shape") }
     if !state.complete { fail map.cards.refused("air menu history channels were unreadable") }
     let ring = Ring { capacity: state.capacity.to_u64(), current: state.current.to_u64(), wrapped: state.wrapped, places: [], records: [] }
     // They come by their places.

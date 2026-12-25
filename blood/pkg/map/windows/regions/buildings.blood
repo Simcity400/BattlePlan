@@ -127,7 +127,7 @@ fn building_inputs(desk: map.windows.land_combat.host.Desk, state: u32) -> recor
 }
 /// The buildings of a state or a province with their names in small letters.
 priv struct Standing { rows: Vec<record.tables.domains.economy.BuildingRow>, names: Vec<str> }
-priv fn standing_of(frame: record.derive.Frame, table: record.tables.Table, location: u32) -> Standing fails { content.Refused } {
+priv fn standing_in(frame: record.derive.Frame, table: record.tables.Table, location: u32) -> Standing fails { content.Refused } {
     let rows = located(frame, table, location)?
     let names: Vec<str> = []
     for row in rows { names.push(std.text.ascii_lower_str(map.cards.token_word(frame, row.building_type)?)) }
@@ -153,7 +153,7 @@ priv fn buildings_of(world: map.world.World) -> view content.names.buildings.Bui
 fn state_energy(desk: map.windows.land_combat.host.Desk, state: record.tables.domains.world.StateRow) -> i64 fails { content.Refused } {
     let inputs = building_inputs(desk, state.id)?
     let types = buildings_of(desk.world)?
-    let standing = standing_of(desk.frame, .StateBuildings, state.id)?
+    let standing = standing_in(desk.frame, .StateBuildings, state.id)?
     let infrastructure = 0i64
     let active: Vec<(i16, content.names.buildings.FactoryFlags)> = []
     // By name, as the app walks: the last infrastructure and the first refusal depend on it.
@@ -266,7 +266,7 @@ fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bind
         return
     }
     let is_refused = false
-    let state = try standing_of(facts.frame(), .StateBuildings, facts.state.id)
+    let state = try standing_in(facts.frame(), .StateBuildings, facts.state.id)
     let shared = try yard.shared_rows(mut out, state)
     match shared {
         .Ok(rows) => fill_grid(mut out, facts.sheet, "state_shared_slot_building_entries", SHARED_SLOT, rows)
@@ -471,7 +471,7 @@ priv fn empty_row(mut out: map.windows.land_combat.host.Bindings, unlocked: bool
 priv struct ProvinceRows { plain: Vec<map.windows.land_combat.host.Values>, landmarks: Vec<map.windows.land_combat.host.Values> }
 priv fn Yard.province_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings) -> ProvinceRows fails { content.Refused } {
     let facts = yard.facts
-    let standing = standing_of(facts.frame(), .ProvinceBuildings, facts.province.id)?
+    let standing = standing_in(facts.frame(), .ProvinceBuildings, facts.province.id)?
     let controller = facts.slot(facts.province.controller)?
     let rows = ProvinceRows { plain: [], landmarks: [] }
     for name in yard.types.declaration_order {

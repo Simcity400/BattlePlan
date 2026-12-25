@@ -107,3 +107,10 @@ fn fill_grid(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, name:
 fn frame_of(native: i64) -> u32 { native.to_u32().wrapping_sub(1) }
 /// The text with one line end behind it, if there is any text.
 fn end_line(text: str) -> str { map.base.with_newlines(text, 1) }
+
+/// A look at something that was read, or its refusal once more.
+fn read_of<T>(answer: Result<T, content.Refused>) -> view T from { answer } fails { content.Refused } {
+    if answer is .Err(refusal) { fail map.cards.refused(refusal.why) }
+    let .Ok(own) = answer else { fail map.cards.refused("") }
+    own
+}

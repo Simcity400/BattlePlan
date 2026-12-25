@@ -1,7 +1,7 @@
 /// The window of a sea region: its picture and weather, ships, convoys and planes of both sides, mines, who rules it (Rust: `naval_region_view.rs` and its folder).
 namespace map.windows.regions
 
-priv const SEA_WINDOW: str = "navalregionview"
+const SEA_WINDOW: str = "navalregionview"
 priv const MINE_NAMES: [str; 4] = ["mine_text", "enemy_mine_text", "mine_icon", "enemy_mine_icon"]
 priv const ACCESS_RULES: [str; 3] = ["naval_access_rule_allowed", "naval_access_rule_avoid", "naval_access_rule_blocked"]
 priv const ACCESS_KEYS: [str; 3] = ["NAVAL_REGION_ACCESS_ALLOWED", "NAVAL_REGION_ACCESS_AVOID", "NAVAL_REGION_ACCESS_BLOCKED"]
@@ -221,12 +221,6 @@ priv fn Sea.show_counts(sea: Sea, mut out: map.windows.land_combat.host.Bindings
         let text: Result<str, content.Refused> = match shares { .Ok(both) => .Ok(percent(both[side])), .Err(refusal) => .Err(refusal.clone()) }
         show_text(mut out, sea.sheet, if side == 0 { "plane_text" } else { "enemy_plane_text" }, about("naval region view air shares", text))
     }
-}
-/// A look at something that was read, or its refusal once more.
-priv fn read_of<T>(answer: Result<T, content.Refused>) -> view T from { answer } fails { content.Refused } {
-    if answer is .Err(refusal) { fail map.cards.refused(refusal.why) }
-    let .Ok(own) = answer else { fail map.cards.refused("") }
-    own
 }
 priv fn Sea.own_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str fails { content.Refused } { "${read_of(read)?.count(sea.ours())?}" }
 priv fn Sea.enemy_ships(sea: Sea, read: Result<Ledgers, content.Refused>) -> str fails { content.Refused } {
