@@ -70,7 +70,7 @@ hours = 30048
 ours_s = [7.96, 7.02, 7.76]
 rust_s = [37.04, 37.02, 36.08]
 ratio = "0.21 [0.19, 0.21]"
-note = "three rounds in turn on a full machine; 4.7 s alone on it. The first 1,024 hours are told after 0.5 to 0.7 s, the app tells none before the last. Before this repair every hour was read for itself: 8,236 hours in 90 s. One thread works out the hours, in turn; a third of its time decodes NavalCombatDetails three times an hour"
+note = "three rounds in turn on a full machine; 4.7 s in an earlier run with more room. The first 1,024 hours are told after 0.5 to 0.7 s, the app tells none before the last. Before this repair every hour was read for itself: 8,236 hours in 90 s. One thread works out the hours, in turn; a third of its time decodes NavalCombatDetails three times an hour"
 
 [[cost]]
 step = "marks: all battles of the whole recording, worked out (the app's rebuild of map.engaged, wall time in seconds)"
