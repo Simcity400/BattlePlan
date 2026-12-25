@@ -10,4 +10,24 @@ pub enum AnyWindow {
     Refusal(Box<map.windows.host.RefusalWindow>)
 }
 /// What all of them have: the form with the finished window. How one is filled in differs, so for that match the case and call its `show`.
-pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } { sys.missing() }
+pub fn AnyWindow.form(window: AnyWindow) -> view map.windows.host.Form from { window } {
+    if event_of(window) is .Some(own) { return form_of_event(own) }
+    if organisation_of(window) is .Some(own) { return form_of_organisation(own) }
+    let .Some(own) = refusal_of(window) else { assert false }
+    form_of_refusal(own)
+}
+priv fn event_of(window: AnyWindow) -> Option<view Box<map.windows.event.EventWindow>> from { window } { match window { .Event(own) => .Some(own), _ => .None } }
+priv fn form_of_event(own: Box<map.windows.event.EventWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.event.EventWindow = own.view()
+    window.form
+}
+priv fn organisation_of(window: AnyWindow) -> Option<view Box<map.windows.organisation.OrganisationWindow>> from { window } { match window { .Organisation(own) => .Some(own), _ => .None } }
+priv fn form_of_organisation(own: Box<map.windows.organisation.OrganisationWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.organisation.OrganisationWindow = own.view()
+    window.form
+}
+priv fn refusal_of(window: AnyWindow) -> Option<view Box<map.windows.host.RefusalWindow>> from { window } { match window { .Refusal(own) => .Some(own), _ => .None } }
+priv fn form_of_refusal(own: Box<map.windows.host.RefusalWindow>) -> view map.windows.host.Form from { own } {
+    let window: view map.windows.host.RefusalWindow = own.view()
+    window.form
+}

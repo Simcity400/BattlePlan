@@ -33,7 +33,8 @@ priv fn every_example() needs { map.world.Loading, sys.maths.C64 } {
 }
 priv fn with_host(host: Host, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let texts: content.texts.localisation.Localisation = sys.missing()
-    let given = host.given(texts, .None, 1.0)
+    let art = host.window_art(.None, 1.0)
+    let given = host.given(texts, art)
     let refusal = RefusalWindow.new()
     let _ = refusal.show(given, "Event", no_window("EventWindow").why(), WindowView {}) catch { why => fail Bad { why: why.why() } }
     let form = Form.new()
@@ -57,8 +58,8 @@ priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.
     look_at(sent is .Ok(_))
     if still is .Some(own) { host.keep_only([own]) }
     if move flags is .Some(own) {
-        let words = host.given(given.texts, .Some(own), 1.0)
-        look_at(words.pictures.flags is .Some(_))
+        let named_art = host.window_art(.Some(own), 1.0)
+        look_at(host.given(given.texts, named_art).pictures.flags is .Some(_))
         own.release(mut host)
     }
     let form = Form.new()
@@ -73,7 +74,7 @@ priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.
 }
 
 /// N2 and N3: a designer with its buttons, a menu over it, lists, pages, and what is missing.
-priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C } {
+priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
     let view_ = WindowView { scale: 1.5, scroll: [("stats/list", 40.0)], sub_view: .Some("designer:edit"), is_draft: true }
     form.begin(given, "countryequipmentdesignerview", view_)
     form.text(given, "title", "Destroyer")
@@ -117,12 +118,13 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
 }
 
 /// NS10: the sea window, whose rows are as large as their ships, with flags that light up and tooltips beside it.
-priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, portrait: Still, small: Still, flag: LitStill) needs { sys.maths.C } {
+priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, portrait: Still, small: Still, flag: LitStill) needs { sys.maths.C, sys.maths.C64 } {
     form.begin(given, "navalcombatview", WindowView {})
     form.still("header_container/leader_defender", portrait)
     form.lights("header_container/disengage")
     form.lay(given)
-    form.picture(form.rect("header_container/leader_attacker"), portrait)
+    form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+    form.tells_beside("battle_window")
     form.lit_picture("header_container/flag_attacker", flag, .Some(Hover { title: "Germany" }))
     let grid = "battle_window/top_wnd/left_wnd/grid_screen"
     let asks: Vec<RowAsk> = [RowAsk { name: "ships:7", of: .Window("navalcombat_ship_entry"), place: .Later }]
@@ -130,7 +132,7 @@ priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
     form.rows(given, grid, asks) { at, mut row =>
         row.sprite(given, "icon", "GFX_navalcombat_ship_icon_destroyer")
         row.hover("icon", Hover { title: "Z1", later: .Some("Torpedoes"), is_beside: true })
-        row.within { window, mut instance, mut walk =>
+        row.within(given) { window, mut instance, mut walk =>
             let icon = window.named_path("icon") ?? window.root()
             let drawn = try instance.drawable_extent(given, window, icon, mut walk)
             if drawn is .Ok(.Some(size)) { sizes[at] = size }
@@ -142,7 +144,7 @@ priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wi
 }
 
 /// A5 and NS10: a finished window under the pointer and on the card, with its tooltip on a panel of its own.
-priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut form: Form, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading } fails { Bad } {
+priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut form: Form, mut card: wgpu.Card, passes: shade.Passes) needs { map.world.Loading, sys.maths.C64 } fails { Bad } {
     let art = given.pictures.art
     let panel = Panel.open(card, passes, art, .Rgba8Unorm) catch { _ => fail Bad { why: "no panel" } }
     let tips = Panel.open(card, passes, art, .Rgba8Unorm) catch { _ => {
@@ -151,8 +153,7 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
     } }
     let finished = try form.finish(given)
     if finished is .Ok(.New) {
-        let shown = try panel.show(form, art)
-        look_at(shown is .Ok(_))
+        panel.show(form)
     }
     let pointing = Pointing.new()
     let now: u64 = 5
@@ -168,7 +169,7 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
         }
     }
     if pointing.tip() is .Some(tip) {
-        let laid = try tips.show_tip(tip, art)
+        let laid = try tips.show_tip(tip, given)
         look_at(laid is .Ok(_) && pointing.tip_at()[0] >= 0.0)
     }
     let walk = map.gui.files.Walk.new()
@@ -180,7 +181,7 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
     let pieces: Vec<wgpu.Piece> = Vec.new_linear<wgpu.Piece>()
     let encoder = card.encoder()
     panel.follow(card, passes, art)
-    let filled: Option<()> = try panel.fill(card, passes, art, 1.5)
+    let filled: Option<()> = try panel.fill(card, passes, given, 1.5)
     look_at(filled is .Some(_))
     if !panel.is_sent() {
         let written = try panel.write(card, mut ring, mut pieces, mut encoder)

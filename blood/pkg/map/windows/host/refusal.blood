@@ -1,9 +1,20 @@
 /// The game's own popup with a title, a text and a button, in which the app says why another window can't be shown.
 namespace map.windows.host
 
+priv const POPUP: str = "default_info_popup_window"
+
 pub struct RefusalWindow { pub form: Form }
-pub fn RefusalWindow.new() -> RefusalWindow { sys.missing() }
+pub fn RefusalWindow.new() -> RefusalWindow { RefusalWindow { form: Form.new() } }
 /// `title` is that of the window that should have been here.
 ///
 ///     refusal.show(given, "Event", why.why(), view_)?
-pub fn RefusalWindow.show(mut window: RefusalWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, title: str, why: str, view_: WindowView) -> Finish needs { sys.maths.C } fails { Unshown } { sys.missing() }
+pub fn RefusalWindow.show(mut window: RefusalWindow, given: map.gui.files.Given<map.gui.sprites.WindowArt>, title: str, why: str, view_: WindowView) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
+    window.form.begin(given, POPUP, view_)
+    window.form.text(given, "title", title)
+    window.form.text(given, "description", why)
+    window.form.closes("ok_button")
+    window.form.tell(Told { title: .Some(title.clone()) })
+    window.form.say("title", "Title", .Ok(title.clone()))
+    window.form.say("description", "Refused", .Ok(why.clone()))
+    window.form.finish(given)?
+}

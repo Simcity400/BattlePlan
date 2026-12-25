@@ -3,7 +3,7 @@
 ///
 ///     if pointing.step(host, given, shown, PointerNow { at, is_down, focused, origin, screen, now }) { asks for a picture }
 ///     panel.light(pointing.light(now))
-///     if pointing.tip() is .Some(tip) { tip_panel.show_tip(tip, given.pictures.art)?; draws it at pointing.tip_at() }
+///     if pointing.tip() is .Some(tip) { tip_panel.show_tip(tip, given)?; draws it at pointing.tip_at() }
 namespace map.windows.host
 
 /// All in pixels of the interface.
@@ -30,38 +30,189 @@ pub struct Tip {
     layout: map.gui.files.Layout
 }
 /// Lays a text out in it: as a small window, 5 to 27 thousand cycles (1 to 6 us).
-pub fn Host.tip(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, mut walk: map.gui.files.Walk) -> Tip fails { content.Refused } { sys.missing() }
+pub fn Host.tip(host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, mut walk: map.gui.files.Walk) -> Tip fails { content.Refused } {
+    if host.tip is .Err(why) { fail content.Refused { why: why.clone() } }
+    lay_tip(tooltip_of(host.tip), given, text, mut walk)?
+}
+priv fn tooltip_of(made: Result<map.gui.files.Window, str>) -> view map.gui.files.Window from { made } {
+    let .Ok(own) = made else { assert false }
+    own
+}
+fn lay_tip(window: map.gui.files.Window, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, mut walk: map.gui.files.Walk) -> Tip fails { content.Refused } {
+    let root: view map.gui.files.Element = window.element(window.root())
+    let has_flags = given.pictures.flags is .Some(own) && own.small.len() > 0
+    map.gui.files.lay_tooltip(given, window, mut walk, text, 0.0, has_flags) catch { map.gui.files.Refusals { all } => fail content.Refused { why: refusals_text(all) } }
+    // An icon that no file defines leaves a gap in the game too.
+    let failed: Vec<str> = ["${own.path}: ${own.detail}" for own in walk.out.diagnostics if own.kind != .UndefinedTextIcon]
+    if !failed.is_empty() { fail content.Refused { why: std.text.join(failed, "; ") } }
+    let size = walk.out.size
+    if size[0] <= 0 || size[1] <= 0 { fail content.Refused { why: "${root.path} has no drawable size" } }
+    let wrap: f32 = if root.text_sprite() is .Some(box_) { box_.max_width.to_f32() } else { 0.0 }
+    Tip { text: text.clone(), size: [size[0].to_u32(), size[1].to_u32()], wrap, layout: std.mem.replace(mut walk.out, map.gui.files.Layout.new()) }
+}
 /// The left and upper edge of a tooltip. `at` says to what it belongs:
 ///
 ///     TooltipPosition { point }                                        // at the pointer
 ///     TooltipPosition { point, anchor: .Some(.NavalWindow(window)) }   // beside a window, on the side where the pointer is not
 ///     TooltipPosition { point, anchor: .Some(.At { at, below: true }) }
-pub fn Tip.place(tip: Tip, at: map.gui.sprites.TooltipPosition, screen: [f32; 2], rules: Result<map.gui.sprites.TooltipDefines, str>) -> [f32; 2] { sys.missing() }
+pub fn Tip.place(tip: Tip, at: map.gui.sprites.TooltipPosition, screen: [f32; 2], rules: Result<map.gui.sprites.TooltipDefines, str>) -> [f32; 2] {
+    let offsets: [i32; 4] = if rules is .Ok(own) { own.offsets } else { [0, 0, 0, 0] }
+    at.placed([tip.size[0].to_f32(), tip.size[1].to_f32()], screen, offsets, tip.wrap)
+}
 
 pub struct Pointing {
     hover: map.gui.sprites.HoverState
     walk: map.gui.files.Walk
+    /// The window whose regions the numbers here are.
+    version: u64
     over: Option<u64>
-    /// One, or none; or why there is none for the region's text.
-    tips: Vec<Result<Tip, str>>
+    timing: [f32; 3]
+    /// The words of the region that the pointer is on, or that has the keyboard, and which it is.
+    line: str
+    later: str
+    shortcut: str
+    line_of: Option<u64>
+    /// Where the pointer was last on something with a tooltip, on the screen.
+    from: map.gui.sprites.TooltipPosition
+    /// One, or none, and then why, if there should be one. With the text and the pictures that it was laid out with.
+    tips: Vec<Tip>
+    refusal: Option<str>
+    tip_text: str
+    tip_art: u64
+    tip_of: Option<u64>
     tip_corner: [f32; 2]
+    /// What is lit, whether the button is down, and since when.
+    lit: Option<(u32, bool, u64)>
 }
-pub fn Pointing.new() -> Pointing { sys.missing() }
+pub fn Pointing.new() -> Pointing {
+    Pointing {
+        hover: map.gui.sprites.HoverState.new(), walk: map.gui.files.Walk.new(), version: 0, over: .None, timing: [0.0, 0.0, 0.0], line: "", later: "", shortcut: "", line_of: .None
+        from: map.gui.sprites.TooltipPosition { point: [0.0, 0.0] }, tips: [], refusal: .None, tip_text: "", tip_art: 0, tip_of: .None, tip_corner: [0.0, 0.0], lit: .None
+    }
+}
+
+/// So long a light moves.
+priv const GLOW: u64 = 1_000_000_000
+
 /// Takes what the pointer does now. True: the picture is another one. The tooltip's text stays laid out while it is the same, also in another hour.
 /// When nothing changes it is the search for the region. Budget: 1 us, and no memory.
-pub fn Pointing.step(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Composition, pointer: PointerNow) -> bool { sys.missing() }
-pub fn Pointing.over(pointing: Pointing) -> Option<u64> { sys.missing() }
-pub fn Pointing.tip(pointing: Pointing) -> Option<view Tip> from { pointing } { sys.missing() }
+pub fn Pointing.step(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Composition, pointer: PointerNow) -> bool {
+    pointing.timing = if host.rules is .Ok(own) { own.timing } else { [0.0, 0.0, 0.0] }
+    if pointing.version != shown.version {
+        pointing.version = shown.version
+        pointing.line_of = .None
+        pointing.tip_of = .None
+    }
+    pointing.over = if pointer.at is .Some(at) { shown.region_at(given.pictures.art, at, false) } else { .None }
+    let relit = pointing.take_light(shown, pointer)
+    let moves = pointing.lit is .Some(own) && pointer.now.saturating_sub(own.2) < GLOW
+    let changed = pointing.take_tip(host, given, shown, pointer)
+    relit || moves || changed
+}
+priv fn Pointing.take_light(mut pointing: Pointing, shown: Composition, pointer: PointerNow) -> bool {
+    let which: Option<u64> = .None
+    if pointing.over is .Some(at) && !shown.regions[at].is_disabled && shown.lights.len() > 0 { which = std.slice.find_index(shown.lights, { path => path == shown.regions[at].path }) }
+    let .Some(own) = which else {
+        let was_lit = pointing.lit is .Some(_)
+        pointing.lit = .None
+        return was_lit
+    }
+    if pointing.lit is .Some(held) && held.0.to_u64() == own && held.1 == pointer.is_down { return false }
+    pointing.lit = .Some((own.to_u32(), pointer.is_down, pointer.now))
+    true
+}
+/// Whether the tooltip is another one, or stands elsewhere.
+priv fn Pointing.take_tip(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, shown: Composition, pointer: PointerNow) -> bool {
+    let told: Option<u64> = .None
+    if pointing.over is .Some(at) && shown.regions[at].hover is .Some(_) {
+        pointing.read_line(shown, at)
+        if !pointing.line.is_empty() || !pointing.later.is_empty() || !pointing.shortcut.is_empty() { told = .Some(at) }
+    }
+    let point: Option<[f32; 2]> = if pointer.at is .Some(at) { .Some([pointer.origin[0] + at[0], pointer.origin[1] + at[1]]) } else { .None }
+    let hit: Option<map.gui.sprites.TooltipHit> = if told is .Some(at) { .Some(map.gui.sprites.TooltipHit { text: pointing.line, delayed: .Some(pointing.later), shortcut: .Some(pointing.shortcut), rect: shown.regions[at].rect }) } else { .None }
+    let is_shown = pointing.hover.shown(hit, point, pointer.now, pointing.timing)
+    if told is .Some(at) && point is .Some(own) {
+        let window = [pointer.origin[0], pointer.origin[1], shown.size[0].to_f32(), shown.size[1].to_f32()]
+        let is_beside = shown.regions[at].hover is .Some(hover) && hover.is_beside
+        pointing.from = map.gui.sprites.TooltipPosition { point: own, anchor: if is_beside { .Some(.NavalWindow(window)) } else { .None } }
+    }
+    if is_shown {
+        if told is .Some(_) { pointing.tip_of = told }
+        let text = pointing.hover.text.clone()
+        return pointing.put_tip(host, given, text, pointing.from, pointer)
+    }
+    // The keyboard's region has its say while the pointer has none.
+    if told is .None && pointer.focused is .Some(at) && at < shown.regions.len() {
+        pointing.read_line(shown, at)
+        if !pointing.line.is_empty() {
+            let rect = shown.regions[at].rect
+            let corner = [pointer.origin[0] + rect[0], pointer.origin[1] + rect[1]]
+            pointing.tip_of = .Some(at)
+            let text = pointing.line.clone()
+            return pointing.put_tip(host, given, text, map.gui.sprites.TooltipPosition { point: corner, anchor: .Some(.At { at: [corner[0], corner[1] + rect[3]], below: true }) }, pointer)
+        }
+    }
+    pointing.tip_of = .None
+    if pointing.tips.is_empty() && pointing.refusal is .None { return false }
+    pointing.tips.clear()
+    pointing.refusal = .None
+    true
+}
+/// The words of a region, put together once.
+priv fn Pointing.read_line(mut pointing: Pointing, shown: Composition, at: u64) {
+    if pointing.line_of == .Some(at) { return }
+    pointing.line_of = .Some(at)
+    pointing.line.clear()
+    pointing.later.clear()
+    pointing.shortcut.clear()
+    let .Some(hover) = shown.regions[at].hover else { return }
+    if hover.line() is .Some(line) { pointing.line.push(line) }
+    if hover.later is .Some(later) { pointing.later.push(later) }
+    if hover.shortcut is .Some(shortcut) { pointing.shortcut.push(shortcut) }
+}
+priv fn Pointing.put_tip(mut pointing: Pointing, host: Host, given: map.gui.files.Given<map.gui.sprites.WindowArt>, text: str, at: map.gui.sprites.TooltipPosition, pointer: PointerNow) -> bool {
+    let is_other = pointing.tips.is_empty() && pointing.refusal is .None || pointing.tip_text != text || pointing.tip_art != given.pictures.art.version
+    if is_other {
+        let made = try host.tip(given, text, mut pointing.walk)
+        pointing.tips.clear()
+        pointing.refusal = .None
+        match move made {
+            .Ok(own) => pointing.tips.push(own)
+            .Err(refused) => { pointing.refusal = .Some(refused.why) }
+        }
+        pointing.tip_text = text.clone()
+        pointing.tip_art = given.pictures.art.version
+    }
+    let corner: [f32; 2] = [0.0, 0.0]
+    if pointing.tip() is .Some(tip) {
+        let placed = tip.place(at, pointer.screen, host.rules)
+        corner = [placed[0] - pointer.origin[0], placed[1] - pointer.origin[1]]
+    }
+    let is_moved = corner != pointing.tip_corner
+    pointing.tip_corner = corner
+    is_other || is_moved
+}
+pub fn Pointing.over(pointing: Pointing) -> Option<u64> { pointing.over }
+pub fn Pointing.tip(pointing: Pointing) -> Option<view Tip> from { pointing } { pointing.tips.get_view(0) }
 /// Counted from the window's corner, like `PointerNow.at`.
-pub fn Pointing.tip_at(pointing: Pointing) -> [f32; 2] { sys.missing() }
+pub fn Pointing.tip_at(pointing: Pointing) -> [f32; 2] { pointing.tip_corner }
 /// The region whose tooltip should be shown and can't be drawn, and why. The app then writes its text itself.
-pub fn Pointing.tip_refusal(pointing: Pointing) -> Option<(u64, str)> { sys.missing() }
+pub fn Pointing.tip_refusal(pointing: Pointing) -> Option<(u64, str)> {
+    let at = pointing.tip_of?
+    if pointing.refusal is .Some(why) { .Some((at, why.clone())) } else { .None }
+}
 
 /// What is lit: its place in `Composition.lights`, whether the button is held down, and for how many seconds. After one second nothing moves in it.
 @derive(Copy, Eq)
 pub struct Light { pub which: u32, pub is_down: bool, pub seconds: f32 }
-pub fn Pointing.light(pointing: Pointing, now: u64) -> Option<Light> { sys.missing() }
+pub fn Pointing.light(pointing: Pointing, now: u64) -> Option<Light> {
+    let own = pointing.lit?
+    .Some(Light { which: own.0, is_down: own.1, seconds: std.num.min(now.saturating_sub(own.2), GLOW).to_f32() / GLOW.to_f32() })
+}
 /// Nanoseconds until something changes by itself: a tooltip that comes or goes, a light that still moves.
-pub fn Pointing.next_change(pointing: Pointing, now: u64) -> Option<u64> { sys.missing() }
+pub fn Pointing.next_change(pointing: Pointing, now: u64) -> Option<u64> {
+    if pointing.lit is .Some(own) && now.saturating_sub(own.2) < GLOW { return .Some(0) }
+    pointing.hover.next_change(now, pointing.timing)
+}
 /// Whether a tooltip is about to come, for scripts that wait until the picture is finished.
-pub fn Pointing.waits(pointing: Pointing) -> bool { sys.missing() }
+pub fn Pointing.waits(pointing: Pointing) -> bool { pointing.hover.waits() }
