@@ -125,6 +125,15 @@ test "lines run down from a trait to those behind it, and across between those t
     assert has_lines(bare.tree(traits, .None)) && !has_lines(bare.tree(alone, .None))
 }
 
+test "traits stand where their script says, and one that puts them too far apart is refused" {
+    let near: Vec<Standing> = [Standing { which: 0, grid: [3, 2], at: [0, 0] }, Standing { which: 1, grid: [1, 5], at: [0, 0] }]
+    let least = place_traits(mut near, [88, 112])?
+    assert least == [1, 2] && near[0].at == [176, 0] && near[1].at == [0, 336]
+    let far: Vec<Standing> = [Standing { which: 0, grid: [std.i32.MIN, 0], at: [0, 0] }, Standing { which: 1, grid: [std.i32.MAX, 0], at: [0, 0] }]
+    let lost = try place_traits(mut far, [88, 112])
+    assert lost is .Err(_)
+}
+
 test "marks below a trait say what it changes" {
     let own = made_trait("one")
     assert marks_of(own).is_empty()
@@ -219,6 +228,22 @@ test "the history shows designs and products with their pictures, and says where
         assert window.show(given, 17, view_, mut named) { _, _ => .Err(("GFX_gun", "not there")) }? == .New
         let .Some(own) = window.form.composition() else { assert false }
         assert own.version != first && own.placeholders.len() == 4
+    }
+}
+
+test "of a long history only the rows that can be seen are told" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = map.windows.host.Bench.of(MADE)?
+        let art = map.windows.host.art_of(bench.art)
+        let files = Organisations { traits: .Err("no scripts"), database: .Err("no scripts"), funds: .Err("no defines") }
+        let frame = made_frame()?
+        frame.put(record.derive.Held.of_rows([made_history(100, 5, .Value(.None)), made_history(101, 1, .Value(.None)), made_history(102, 9, .Value(.None)), made_history(103, 2, .Value(.None))], .Complete, .None)?)
+        let given = OrganisationGiven { given: map.gui.files.Given.of(bench.interface, bench.texts, art), files, frame, texts: .Err("made up without them"), hour: 7 }
+        let (window, named) = (OrganisationWindow.new(), Named {})
+        // The list is 40 pixels high, a row 20.
+        assert window.show(given, 17, map.windows.host.WindowView { sub_view: .Some("history") }, mut named) { _, _ => .Ok(.Some(.Sprite("GFX_alpha"))) }? == .New
+        let .Some(own) = window.form.composition() else { assert false }
+        assert said_at(own, "production:0") is .Some(_) && said_at(own, "production:1") is .Some(_) && said_at(own, "production:2") is .None && said_at(own, "production:3") is .None
     }
 }
 

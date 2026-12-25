@@ -40,11 +40,11 @@ priv struct Shown { at: u64, place: [i32; 2], name: str, archetype: str, fact: s
 
 priv fn OrganisationWindow.write_designs(mut window: OrganisationWindow, given: OrganisationGiven, path: str, prefix: str, label: str, rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>, mut words: Words, icon_of: (record.tables.domains.economy.VariantDefinitionRow, str) -> Result<Option<map.windows.host.Icon>, (str, str)>) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(size) = window.row_size(given, HISTORY_ITEM) else { return }
-    if rows.is_empty() { return window.form.say(path, label, .Ok("None")) }
     let holder = window.holder_of(path)
+    if rows.is_empty() { return window.form.say(path, label, .Ok("None")) }
     let shown: Vec<Shown> = []
-    let _ = window.form.list(given.given, path, .Uniform { size, count: rows.len() })
-    for (at, place) in window.form.placed_rows() {
+    let seen = window.form.list(given.given, path, .Uniform { size, count: rows.len() })
+    for (at, place) in seen {
         let row = rows[at]
         let design = Design.of(given.frame, row.variant)
         let (name, archetype, missing) = design_words(design, mut words)
@@ -128,9 +128,8 @@ fn OrganisationWindow.write_policies<E: Effects>(mut window: OrganisationWindow,
     let prices = Prices.of(given, own, details)
     let sizes: Vec<[i32; 2]> = Vec.filled(entries.len(), size)
     let seen = window.form.list(given.given, POLICIES, .Each(sizes))
-    // Whoever hears the window hears all of them, also those that the list hides.
     let offered: Vec<Offered> = []
-    for (at, place) in window.form.placed_rows() {
+    for (at, place) in seen {
         let one = window.tell_policy(given, details, entries[at], at, prices, undecided, mut words, mut effects)
         one.place = place
         if one.icon is .Err(lost) && holder is .Some(around) && window.form.kit.element_of(given.given, POLICY_ITEM, "icon") is .Some(element) {
@@ -139,7 +138,7 @@ fn OrganisationWindow.write_policies<E: Effects>(mut window: OrganisationWindow,
             let side = (size[1].to_f32() - top - 8.0f32).max(24.0f32).min(52.0f32)
             window.form.placeholder("policy:$at/icon", place_by_file(element, [around.origin[0] + one.place[0].to_f32(), around.origin[1] + one.place[1].to_f32()], [side, side], around.clip), "${one.name} icon", lost.0, lost.1)
         }
-        if std.slice.any(seen, { own_row => own_row.0 == at }) { offered.push(one) }
+        offered.push(one)
     }
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "policy:${one.at}", of: .Window(POLICY_ITEM.clone()), place: .At(one.place) } for one in offered]
     window.form.rows(given.given, POLICIES, asks) { at, mut row =>

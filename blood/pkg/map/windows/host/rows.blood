@@ -169,11 +169,12 @@ priv fn Form.take_over(mut form: Form, at: u64, spot: map.gui.files.Spot, holder
     form.rows[at].is_later = ask.place == .Later
     form.rows[at].is_silent = ask.is_silent
     let own = holder
-    if ask.is_over && form.instance.len() > 0 { own.before = form.instance[0].laid.layout.own.parts.to_u32() }
+    if ask.is_over && form.instance.len() > 0 { own.before = form.part_count() }
     form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: turn_of(at, 0), place: .None, is_over: ask.is_over }
 }
 
 /// Gives the rows from `first` on their places in one holder.
+@overflow(wrap)
 priv fn Form.place_all(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk]) {
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let element: view map.gui.files.Element = window.element(spot)
@@ -206,7 +207,10 @@ priv fn Form.place_all(mut form: Form, given: map.gui.files.Given<map.gui.sprite
         }
     } else { for at in next { form.rows[first + at].stands.place = .Some([0, 0]) } }
 }
-/// A row's window, its layout, and where an element lies in it. Only of one that is laid out: `Row.form.is_laid`.
+/// Whether a row was asked for this time and is laid out. Once the window is refused its rows are filled in no more, so one that was asked for may
+/// not be there.
+fn Form.is_row_laid(form: Form, at: u64) -> bool { at < form.row_at && form.rows[at].form.is_laid }
+/// A row's window, its layout, and where an element lies in it. The first two only of one that is laid out.
 fn Form.row_window(form: Form, at: u64) -> view map.gui.files.Window from { form } { form.kit.windows[form.rows[at].form.template.to_u64()] }
 fn Form.row_layout(form: Form, at: u64) -> view map.gui.files.Layout from { form } {
     let row: view Row = form.rows[at]
@@ -214,12 +218,12 @@ fn Form.row_layout(form: Form, at: u64) -> view map.gui.files.Layout from { form
     own.laid.layout
 }
 fn Form.row_rect(form: Form, at: u64, path: str) -> Option<[f32; 4]> {
-    if form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
     let window: view map.gui.files.Window = form.row_window(at)
     form.rows[at].form.rect_of(window.element(find_path(window, path)?).known)
 }
 fn Form.row_element(form: Form, at: u64, path: str) -> Option<view map.gui.files.Element> from { form } {
-    if form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
     let window: view map.gui.files.Window = form.row_window(at)
     .Some(window.element(find_path(window, path)?))
 }
@@ -322,8 +326,6 @@ struct KeptList {
     /// Left, top, right and bottom of what can be seen of it.
     bounds: [i32; 4]
     seen: Vec<(u64, [i32; 2])>
-    /// Which row `rows` begins with.
-    first: u64
 }
 
 /// The rows of a scrolled list that can be seen, each with its place, and beside them the scrollbar with its regions. The list stands where
@@ -335,7 +337,6 @@ struct KeptList {
 /// As long as what is seen, a few microseconds; with `.Each` one addition for every row.
 pub fn Form.list(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, sizes: RowSizes) -> Vec<(u64, [i32; 2])> needs { sys.maths.C, sys.maths.C64 } {
     form.lay(given)
-    form.listed = .None
     if form.fault is .Some(_) { return [] }
     let .Some(spot) = form.spot_of(path) else { return [] }
     form.list_in(given, spot, sizes)
@@ -357,7 +358,6 @@ priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.
     let own = form.list_at
     form.list_at += 1
     form.now.extras.push(.List(own))
-    form.listed = .Some(own)
     if own < form.lists.len() && form.lists[own].stands(spot, holder, uniform, sizes, position) { return form.lists[own].seen.clone() }
     let current: Option<f32> = if position > 0.0f32 { .Some(position) } else { .None }
     let (first, last): (u64, u64) = (0, count)
@@ -376,7 +376,7 @@ priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.
             []
         }
         .Ok(rows) => {
-            let kept = KeptList { spot, holder, uniform, sizes: if sizes is .Each(all) { all.to_vec() } else { [] }, position, range, step: list_step(is_smooth, is_vertical, sizes), is_vertical, rows, bounds: [0, 0, 0, 0], seen: [], first }
+            let kept = KeptList { spot, holder, uniform, sizes: if sizes is .Each(all) { all.to_vec() } else { [] }, position, range, step: list_step(is_smooth, is_vertical, sizes), is_vertical, rows, bounds: [0, 0, 0, 0], seen: [] }
             kept.find_seen(first, sizes)
             let seen = kept.seen.clone()
             if own < form.lists.len() { form.lists[own] = move kept } else { form.lists.push(move kept) }
@@ -384,15 +384,6 @@ priv fn Form.list_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.
             seen
         }
     }
-}
-/// The rows of the last list that have a place in it, also where that can't be seen: what is told to somebody who listens.
-fn Form.placed_rows(form: Form) -> Vec<(u64, [i32; 2])> {
-    let out: Vec<(u64, [i32; 2])> = []
-    let .Some(which) = form.listed else { return out }
-    if which >= form.lists.len() { return out }
-    let own: view KeptList = form.lists[which]
-    for at in 0..own.rows.places.len() { if own.rows.places[at] is .Some(place) { out.push((own.first + at, place)) } }
-    out
 }
 priv fn KeptList.stands(kept: KeptList, spot: map.gui.files.Spot, holder: map.gui.files.Holder, uniform: Option<([i32; 2], u64)>, sizes: RowSizes, position: f32) -> bool {
     if kept.spot != spot || kept.holder != holder || kept.uniform != uniform || kept.position != position { return false }

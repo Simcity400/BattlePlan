@@ -17,7 +17,9 @@ struct Words {
     graph: script.triggers.EventScopes
     organisation: u64
     name: Result<str, str>
+    /// What messages call it where its name can't be told. It is shown then, unless the files keep it back.
     fallback: str
+    is_withheld: bool
     failures: Vec<str>
 }
 fn Words.of(given: OrganisationGiven, own: Reading, move x: script.texts.Expander) -> Words from { given } {
@@ -34,8 +36,8 @@ fn Words.of(given: OrganisationGiven, own: Reading, move x: script.texts.Expande
         }
     }
     let fallback = if own.custom_name.is_empty() { own.script_key() } else { own.custom_name.clone() }
-    if own.custom_name.is_empty() && given.given.texts.withheld(fallback) is .Some(_) { fallback = content.texts.localisation.WITHHELD_TEXT.clone() }
-    Words { texts: given.texts, localisation: given.given.texts, x: expander, graph, organisation: own.row.organisation, name, fallback, failures: [] }
+    let is_withheld = own.custom_name.is_empty() && given.given.texts.withheld(fallback) is .Some(_)
+    Words { texts: given.texts, localisation: given.given.texts, x: expander, graph, organisation: own.row.organisation, name, fallback, is_withheld, failures: [] }
 }
 priv fn plain(move told: Result<str, content.Refused>) -> Result<str, str> { match move told { .Ok(text) => .Ok(text), .Err(lost) => .Err(lost.why) } }
 
@@ -115,7 +117,7 @@ fn Words.organisation_name(mut words: Words) -> str {
         }
         .Err(why) => words.fail_for(words.fallback.clone(), why)
     }
-    words.fallback.clone()
+    if words.is_withheld { content.texts.localisation.WITHHELD_TEXT.clone() } else { words.fallback.clone() }
 }
 /// An hour as the game writes it. Empty where that can't be told.
 fn Words.date(mut words: Words, hour: i32) -> str {

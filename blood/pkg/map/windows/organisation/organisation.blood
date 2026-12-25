@@ -96,6 +96,7 @@ pub fn OrganisationWindow.show<E: Effects>(mut window: OrganisationWindow, given
     let tab = Tab.of(view_.sub_view)?
     let own = Reading.of(given.frame, organisation, given.hour)?
     window.form.begin(given.given, tab.window(), view_)
+    for line in own.warnings { window.form.warn(line) }
     window.want_all(given, tab, own)
     let words = Words.of(given, own, std.mem.replace(mut window.x, script.texts.Expander.new()))
     if tab == .Policy { window.write_policies(given, own, mut words, mut effects) } else {
@@ -106,7 +107,6 @@ pub fn OrganisationWindow.show<E: Effects>(mut window: OrganisationWindow, given
     }
     window.form.closes("close_button")
     window.form.tell(map.windows.host.Told { title: .Some(words.organisation_name()), read_hour: .Some(given.hour) })
-    for line in own.warnings { window.form.warn(line) }
     let failures: Vec<str> = std.mem.replace(mut words.failures, [])
     for line in failures { window.form.warn(line) }
     window.x = std.mem.replace(mut words.x, script.texts.Expander.new())

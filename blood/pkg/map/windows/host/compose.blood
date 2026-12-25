@@ -13,10 +13,11 @@ struct Whole {
     /// The paths of all pictures that are missing, also of those that have no place.
     art: Vec<str> = []
     warnings: Vec<str> = []
-    /// What the laid out windows leave out.
-    noted: Vec<str> = []
+    noted: Vec<Noted> = []
     absent: Vec<str> = []
 }
+/// What a laid out window leaves out: which window, where in it, and why.
+struct Noted { window: str, path: str, detail: str }
 /// A place to hit. `at` has its rectangle, and where its picture lets the pointer through.
 struct Seen {
     path: str
@@ -69,8 +70,10 @@ priv fn Form.empty_outs(mut form: Form, given: map.gui.files.Given<map.gui.sprit
         form.instance[0].laid.known = false
         let _ = form.instance[0].lay(given, form.kit.windows[form.template.to_u64()], map.gui.files.LayFor { regions: true, stamp: form.stamp.art, flag_stamp: .Some(form.stamp.flags) }, mut form.kit.walk)
         form.taken.clear()
+        form.painted.clear()
         form.is_bare = false
     }
+    if form.now.is_bare || !form.now.outs.is_empty() { for at in 0..form.instance[0].laid.layout.own.parts { form.painted.push(form.instance[0].laid.layout.parts[at].path) } }
     if form.now.is_bare {
         for spot in form.backgrounds() { form.instance[0].laid.layout.unpaint(spot) }
         form.is_bare = true
@@ -175,7 +178,8 @@ priv fn Form.covers(form: Form) -> Vec<(u32, [f32; 4])> {
     for own in form.rows {
         if own.stands.is_over && own.stands.place is .Some(place) && own.form.is_laid {
             let (holder, size) = (own.stands.holder, own.form.instance[0].laid.layout.size)
-            out.push((holder.before, [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32(), size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]))
+            // As it is painted (`turns`): with an element taken out the window has fewer parts, and a menu must not cover its own rows.
+            out.push((std.num.min(holder.before, layout.own.parts.to_u32()), [holder.origin[0] + holder.scale * place[0].to_f32(), holder.origin[1] + holder.scale * place[1].to_f32(), size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale]))
         }
     }
     out
@@ -307,6 +311,7 @@ fn raised_rect(holder: map.gui.files.Holder, place: [i32; 2], rect: [f32; 4]) ->
 /// Where an element lies, or would lie if the window did not hide it: a button by its file's place in what is around it.
 ///
 ///     form.picture(form.place(given, "header_container/leader_attacker"), portrait)
+@overflow(wrap)
 pub fn Form.place(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str) -> Option<[f32; 4]> {
     if form.rect(path) is .Some(rect) { return .Some(rect) }
     // While the window's pictures are missing there is no window to look in.
@@ -344,7 +349,7 @@ priv fn Form.gather_words(mut form: Form) {
     let undrawn = std.mem.replace(mut form.whole.warnings, [])
     for own in form.now.warnings { form.whole.warnings.push(own.clone()) }
     for own in undrawn { form.whole.warnings.push(own.clone()) }
-    for own in form.instance[0].laid.layout.diagnostics { form.whole.noted.push(noted_line(form.name, own)) }
+    for own in form.instance[0].laid.layout.diagnostics { form.whole.noted.push(noted_of(form.name, own)) }
     for at in 0..form.rows.len() {
         let row: view Row = form.rows[at]
         if row.stands.place is .None && !std.slice.any(form.now.copies, { own => own.row == at }) { continue }
@@ -357,9 +362,9 @@ priv fn Form.gather_words(mut form: Form) {
             if !form.whole.absent.contains(called) { form.whole.absent.push(called) }
         }
     }
-    for own in form.lists { for line in own.rows.scrollbar.diagnostics { form.whole.noted.push(noted_line(form.kit.windows[form.template.to_u64()].element(own.spot).path, line)) } }
+    for own in form.lists { for line in own.rows.scrollbar.diagnostics { form.whole.noted.push(noted_of(form.kit.windows[form.template.to_u64()].element(own.spot).path, line)) } }
 }
-priv fn noted_line(window: str, own: map.gui.files.Diagnostic) -> str { "$window (${own.path}): ${own.detail}" }
+priv fn noted_of(window: str, own: map.gui.files.Diagnostic) -> Noted { Noted { window: window.clone(), path: own.path.clone(), detail: own.detail.clone() } }
 
 /// Ends the filling in. When nothing changed it compares a number for each row, 70 cycles (100 rows: 2 us); else it makes the list of regions anew.
 pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C, sys.maths.C64 } fails { Unshown } {
@@ -444,9 +449,10 @@ priv fn Form.light_button(mut form: Form, given: map.gui.files.Given<map.gui.spr
     form.lit.push(Lit { path, at, over, down })
 }
 priv fn undrawn(given: map.gui.files.Given<map.gui.sprites.WindowArt>, own: map.gui.sprites.Lacking) -> Unshown { .Failed("Could not draw game window: ${map.gui.files.Refusal { path: given.interface.path(own.path), kind: own.kind, detail: own.detail.clone() }.text()}") }
-priv fn nothing_drawn(noted: Vec<str>) -> Unshown {
+priv fn nothing_drawn(noted: Vec<Noted>) -> Unshown {
     if noted.is_empty() { return .Refused("Game window produced no drawable art (missing artwork or unsupported interface layout).") }
-    .Refused("Game window produced no drawable art (${std.text.join(noted[..std.num.min(noted.len(), 4)].to_vec(), "; ")}).")
+    let lines: Vec<str> = ["${noted[at].path}: ${noted[at].detail}" for at in 0..std.num.min(noted.len(), 4)]
+    .Refused("Game window produced no drawable art (${std.text.join(lines, "; ")}).")
 }
 
 /// The finished window out of all that was gathered, counted from the corner of what is drawn.
@@ -466,13 +472,31 @@ priv fn Form.composed(mut form: Form, given: map.gui.files.Given<map.gui.sprites
     let told = form.last.told.clone()
     if told.title is .Some(title) { told.title = .Some(map.gui.sprites.strip_markup(title)) }
     let warnings = form.whole.warnings.clone()
-    for line in form.whole.noted { warnings.push(line.clone()) }
+    for own in form.whole.noted { warnings.push("${own.window} (${own.path}): ${own.detail}") }
     let placeholders = [Placeholder { path: own.path.clone(), rect: [own.rect[0] - origin[0], own.rect[1] - origin[1], own.rect[2], own.rect[3]], label: own.label.clone() } for own in form.whole.placeholders]
     let withheld = withheld_of(regions, form.whole.said, form.whole.art, told.title ?? form.name)
     form.made += 1
-    // Another window has other numbers, so that nobody takes the one for the other.
-    let version = std.hash.xxh64(std.bytes.of_str(form.name), 0) << 24 | form.made & 0xff_ffff
+    let version = form.version_of(regions, told)
     Composition { version, size: [extent[2].to_u32(), extent[3].to_u32()], origin: [extent[0], extent[1]], regions, texts: form.whole.said.clone(), placeholders, lights: [own.path.clone() for own in form.lit], told, warnings, withheld }
+}
+/// A number for the finished window. Two events have one name and were each made once when they open, so what they show counts too: a panel that
+/// goes from the one to the other would keep the first.
+priv fn Form.version_of(form: Form, regions: Vec<Region>, told: Told) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(form.made)
+    bytes.push_str(form.name)
+    if told.title is .Some(title) { bytes.push_str(title) }
+    for own in form.whole.said {
+        bytes.push_str(own.path)
+        match own.value { .Ok(words) | .Err(words) => bytes.push_str(words) }
+    }
+    for own in regions {
+        bytes.push_str(own.path)
+        for side in own.rect { bytes.push_u32_le(side.to_bits()) }
+        if own.hover is .Some(hover) && hover.line() is .Some(line) { bytes.push_str(line) }
+    }
+    for own in form.batch.now.quads { bytes.push_u32_le(own.picture.at) }
+    std.hash.xxh64(bytes.view_of(), 0)
 }
 priv fn Seen.placed(own: Seen, origin: [f32; 2], area: Option<map.gui.files.HitArea>) -> Region {
     let rect = own.at.rect

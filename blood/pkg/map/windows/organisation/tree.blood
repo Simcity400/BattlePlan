@@ -48,25 +48,27 @@ fn has_lines(tree: content.military.mio_traits.Tree) -> bool { std.slice.any(tre
 
 /// A trait in the tree: which one, its place in columns and rows, then in pixels, and why nobody can say whether it shows.
 @derive(Copy)
-priv struct Standing { which: u64, grid: [i32; 2], at: [i32; 2] }
+struct Standing { which: u64, grid: [i32; 2], at: [i32; 2] }
 /// One way of the tree's scrollbars.
 priv struct Axis { key: str, at: f32, range: f32, step: f32, page: f32 }
 /// How the tree's own window came out.
 priv struct TreeView { axes: [Option<Axis>; 2], shift: [i32; 2], offset: [i32; 2], traits_at: [i32; 2] }
 
+@overflow(wrap)
 fn OrganisationWindow.write_tree<E: Effects>(mut window: OrganisationWindow, given: OrganisationGiven, own: Reading, mut words: Words, mut effects: E) needs { sys.maths.C, sys.maths.C64 } {
     let .Some(tree) = given.files.tree(own.token) else { return window.refuse_tab(own, .Traits, given.files.no_tree(own.token)) }
     let hidden: Vec<(u64, str)> = []
     let traits = standing_traits(given.files, own, tree, words, mut hidden) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
     let entry = size_of_entry(given.given)
     let step = [std.num.max(STEP[0], entry[0]), std.num.max(STEP[1], entry[1])]
-    let least = place_traits(mut traits, step)
+    let least = place_traits(mut traits, step) catch { lost => return window.refuse_tab(own, .Traits, lost.why) }
     let content = content_of(traits, entry)
     window.form.lay(given.given)
     let .Some(holder) = window.holder_of(TREE) else { return window.want_tree_rows(given) }
     let name = words.organisation_name()
     let (at, scrolled) = window.write_tree_window(given, tree, holder, content, step, name)
-    if !window.form.rows[at].form.is_laid { return }
+    // Something before the tree may have refused the window, and then nothing of the tree is there.
+    if !window.form.is_row_laid(at) { return }
 
     let layout: view map.gui.files.Layout = window.form.row_layout(at)
     let inner: view map.gui.files.Window = window.form.row_window(at)
@@ -116,12 +118,18 @@ priv fn size_of_entry(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> 
     if given.interface.number(TRAIT_ENTRY) is .Some(number) && given.interface.window(number).container() is .Some(own) { return [std.num.max(own.size.size[0].value, 1), std.num.max(own.size.size[1].value, 1)] }
     STEP
 }
-/// Gives them their pixels, and answers the first column and row that are used.
-priv fn place_traits(mut traits: Vec<Standing>, step: [i32; 2]) -> [i32; 2] {
+/// Gives them their pixels, and answers the first column and row that are used. Scripts give any numbers, and lines add two places up.
+fn place_traits(mut traits: Vec<Standing>, step: [i32; 2]) -> [i32; 2] fails { content.Refused } {
     if traits.is_empty() { return [0, 0] }
     let least = traits[0].grid
     for own in traits { least = [std.num.min(least[0], own.grid[0]), std.num.min(least[1], own.grid[1])] }
-    for own in mut traits { own.at = [own.grid[0].saturating_sub(least[0]).saturating_mul(step[0]), own.grid[1].saturating_sub(least[1]).saturating_mul(step[1])] }
+    for own in mut traits {
+        for axis in 0u64..2 {
+            let at = (own.grid[axis].to_i64() - least[axis].to_i64()) * step[axis].to_i64()
+            if at > std.i32.MAX.to_i64() / 2 - step[axis].to_i64() { fail refused("its traits stand too far apart to be drawn") }
+            own.at[axis] = at.to_i32()
+        }
+    }
     least
 }
 /// How large the tree is with all of them.
@@ -160,7 +168,7 @@ priv fn OrganisationWindow.write_tree_window(mut window: OrganisationWindow, giv
         row.within(pictures) { inner, mut instance, mut walk => if map.windows.host.find_path(inner, SCROLLED) is .Some(spot) { let _ = try instance.synchronize_scroll(pictures, inner, spot, true, mut walk) } }
         row.settled(pictures) { inner, mut instance => if keys.len() == 2 { scroll_tree(inner, mut instance, keys, wanted, content, step, mut out) } }
     }
-    if lost is .Some(why) && window.form.rows[at].form.is_laid {
+    if lost is .Some(why) && window.form.is_row_laid(at) {
         let layout: view map.gui.files.Layout = window.form.row_layout(at)
         let top = if inside(window.form.row_window(at), layout, SCROLLED) is .Some(bar) { bar.logical[1] } else { 0 }
         let high: f32 = if top >= 22 { 22.0 } else { std.num.min(22i32, std.num.max(layout.size[1], 1)).to_f32() }
@@ -178,6 +186,7 @@ priv fn background_of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> 
     if name is .Ok(own) && !own.is_empty() { .Some(own.clone()) } else { .None }
 }
 /// Scrolls the tree by its own scrollbars. One that is too large for its window without having any is moved by hand.
+@overflow(wrap)
 priv fn scroll_tree(inner: map.gui.files.Window, mut instance: map.gui.files.Instance, keys: Vec<str>, wanted: [f32; 2], content: [i32; 2], step: [i32; 2], mut out: TreeView) {
     let .Some(spot) = map.windows.host.find_path(inner, SCROLLED) else { return }
     if map.windows.host.find_path(inner, TRAITS) is .Some(traits) && inner.element(traits).container() is .Some(own) { out.traits_at = [own.position.x.value, own.position.y.value] }
@@ -204,6 +213,7 @@ priv fn scroll_tree(inner: map.gui.files.Window, mut instance: map.gui.files.Ins
 /// A container of the tree's window as a place for rows.
 priv fn inside(inner: map.gui.files.Window, layout: map.gui.files.Layout, path: str) -> Option<map.gui.files.Holder> { map.windows.host.container_holder(layout, inner, inner.element(map.windows.host.find_path(inner, path)?).known) }
 /// A clip of the tree's window in the window around it.
+@overflow(wrap)
 priv fn moved_clip(holder: map.gui.files.Holder, clip: Option<[i32; 4]>) -> Option<[i32; 4]> {
     let own = clip?
     .Some([own[0] + holder.logical[0], own[1] + holder.logical[1], own[2] + holder.logical[0], own[3] + holder.logical[1]])
@@ -251,6 +261,7 @@ priv fn tracks_of(inner: map.gui.files.Window) -> [Option<map.gui.files.Spot>; 2
 
 // The texts over the columns
 
+@overflow(wrap)
 priv fn header_holder(inner: map.gui.files.Window, layout: map.gui.files.Layout, holder: map.gui.files.Holder) -> Option<map.gui.files.Holder> {
     let element: view map.gui.files.Element = inner.element(map.windows.host.find_path(inner, HEADERS)?)
     let own = inside(inner, layout, HEADERS)?
@@ -279,11 +290,12 @@ priv fn OrganisationWindow.write_headers(mut window: OrganisationWindow, given: 
     let places: Vec<[i32; 2]> = [[own.x.saturating_sub(first_column).saturating_mul(step).saturating_add(left), 0] for own in tree.tree_header_texts]
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "mio_header:$at", of: .Window(HEADER_WINDOW.clone()), place: .At(places[at]), is_silent: true } for at in 0..labels.len()]
     let first = window.form.rows_in(given.given, holder, asks) { at, mut row => row.text(given.given, "flavortext", labels[at]) }
-    for at in 0..labels.len() { if !labels[at].is_empty() && first + at < window.form.row_at && window.is_text_seen(first + at, "flavortext", holder, places[at]) { window.form.say("mio_header:$at", "Tree header", .Ok(labels[at].clone())) } }
+    for at in 0..labels.len() { if !labels[at].is_empty() && window.is_text_seen(first + at, "flavortext", holder, places[at]) { window.form.say("mio_header:$at", "Tree header", .Ok(labels[at].clone())) } }
 }
 /// Whether any letter of a row's text lies within the holder's clip.
+@overflow(wrap)
 priv fn OrganisationWindow.is_text_seen(window: OrganisationWindow, row: u64, path: str, holder: map.gui.files.Holder, place: [i32; 2]) -> bool {
-    if !window.form.rows[row].form.is_laid { return false }
+    if !window.form.is_row_laid(row) { return false }
     let layout: view map.gui.files.Layout = window.form.row_layout(row)
     let inner: view map.gui.files.Window = window.form.row_window(row)
     let .Some(spot) = map.windows.host.find_path(inner, path) else { return false }

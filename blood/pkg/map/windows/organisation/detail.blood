@@ -183,6 +183,7 @@ fn OrganisationWindow.write_funds(mut window: OrganisationWindow, given: Organis
     if window.form.element("top_left_window/funds_progressbar_position") is .Some(element) && element.position_type() is .Some(at) { place = at.position } else {
         window.form.fail_with(.Refused("Window '$DETAIL_WINDOW' is missing required '${if window.form.element("top_left_window") is .None { "top_left_window" } else { "top_left_window/funds_progressbar_position" }}' for the funds bar."))
     }
+    if window.form.holder("top_left_window") is .None { window.form.fail_with(.Refused("Window '$DETAIL_WINDOW' is missing required 'top_left_window layout' for the funds bar.")) }
     window.form.row(given.given, "top_left_window", map.windows.host.RowAsk { name: "funds_progressbar", of: .Window("progressbar_widget"), place: .At(place) }) { mut row =>
         row.change("bar_progress") { mut control => control.progress = .Some(std.num.max(0, std.num.min(percent, 100))) }
         if percent <= 0 { row.hide("bar_begin") }
@@ -219,7 +220,7 @@ fn OrganisationWindow.write_bonuses<E: Effects>(mut window: OrganisationWindow, 
     }
     let _ = window.holder_of(BONUSES)
     let seen = window.form.list(given.given, BONUSES, .Each(sizes))
-    for (at, _) in window.form.placed_rows() { window.form.say("bonus:$at", names[at][2], if lines[at].missing is .Some(why) { .Err(why.clone()) } else { .Ok(lines[at].text.clone()) }) }
+    for (at, _) in seen { window.form.say("bonus:$at", names[at][2], if lines[at].missing is .Some(why) { .Err(why.clone()) } else { .Ok(lines[at].text.clone()) }) }
     let asks: Vec<map.windows.host.RowAsk> = [map.windows.host.RowAsk { name: "bonus:${one.0}", of: .Window(names[one.0][0].clone()), place: .At(one.1) } for one in seen]
     window.form.rows(given.given, BONUSES, asks) { at, mut row =>
         let (text, missing) = (lines[seen[at].0].text.clone(), lines[seen[at].0].missing.clone())

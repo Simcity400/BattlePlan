@@ -105,6 +105,38 @@ test "a window is as large as what is drawn of it, stays the same while the same
     }
 }
 
+test "two windows of one name are never taken for each other, and of what is said twice of an element the last counts" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let (one, other) = (Form.new(), Form.new())
+        one.begin(given, "Popup", WindowView {})
+        one.say("picture", "Title", .Ok("Anschluss"))
+        one.hover("picture", Hover { title: "first" })
+        one.hover("picture", Hover { title: "last" })
+        other.begin(given, "Popup", WindowView {})
+        other.say("picture", "Title", .Ok("Munich"))
+        assert one.finish(given)? == .New && other.finish(given)? == .New && whole_of(one).version != whole_of(other).version
+        assert whole_of(one).regions.len() == 1 && whole_of(one).regions[0].hover == .Some(Hover { title: "last" })
+    }
+}
+
+test "a window that was refused has no rows to ask about" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        let form = Form.new()
+        form.begin(given, "Board", WindowView {})
+        form.lay(given)
+        form.fail_with(.Refused("one"))
+        let first = form.row_at
+        form.rows(given, "grid", [RowAsk { name: "a", of: .Window("Row") }]) { _, mut row => row.hide("one") }
+        assert form.rows.is_empty() && !form.is_row_laid(first) && form.row_rect(first, "one") is .None && form.row_element(first, "one") is .None
+    }
+}
+
 test "a window that the files lack is refused, and an element that they lack is told and changes nothing" {
     provide { sys.maths.C, sys.maths.C64 } {
         let bench = Bench.new()?
@@ -222,6 +254,24 @@ test "a picture that is missing in a row is written there by the app, and is no 
         assert own.texts.len() == 2 && own.texts[0] == Said { path: own.placeholders[0].path.clone(), label: "Armour", value: .Err("GFX_armour: not installed") } && own.texts[1].path == "a/why"
         assert own.warnings == ["Armour: GFX_armour: not installed"] && own.withheld == [("Speed", "Not recorded: speed")]
         assert own.regions.len() == 1 && own.regions[0].is_disabled && own.regions[0].hover == .Some(Hover { title: "Armour" })
+    }
+}
+
+test "where a picture is missing the window is the same in the next hour, and a menu over it can be hit" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let bench = Bench.new()?
+        let art = art_of(bench.art)
+        let given = map.gui.files.Given.of(bench.interface, bench.texts, art)
+        for is_over in [false, true] {
+            let form = Form.new()
+            for wanted in [Finish.New, .Same] {
+                form.begin(given, "Menu", WindowView {})
+                form.placeholder("under", .None, "Armour", "GFX_armour", "not installed")
+                form.rows(given, "menu", [RowAsk { name: "list", of: .Window("Row"), place: .At([0, 0]), is_over }]) { _, mut row => row.press("one", Press { act: .Show("entry") }) }
+                assert form.finish(given)? == wanted
+            }
+            assert whole_of(form).placeholders.len() == 1 && std.slice.any(whole_of(form).regions, { own => own.path.starts_with("list/") })
+        }
     }
 }
 
