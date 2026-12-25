@@ -148,6 +148,9 @@ fn rows_of_country(table: facts.kit.TableAt, country: u32) -> Vec<u32> {
 /// Whether a table came, went or changed in this hour, or stands otherwise than before.
 fn has_moved(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.moved(table) || past.moves(table).stood }
 
+/// The bytes that a history in a finding takes.
+fn history_bytes(spans: facts.kit.SpanRows) -> u64 { facts.sweep.list_bytes(spans.spans) + facts.sweep.list_bytes(spans.dark) + facts.sweep.texts_bytes(spans.reasons) }
+
 /// A number of the game that has to be one: a country, a character, a word.
 fn id_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
     let number = table.number(field, row)?

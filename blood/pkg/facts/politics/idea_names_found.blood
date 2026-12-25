@@ -29,6 +29,7 @@ impl facts.sweep.Lasting for IdeaNamings {
         let hours: Vec<i32> = [event.hour for event in found.events]
         facts.sweep.in_hours(hours, first, through) && found.events.all({ event => is_place(event.tag, texts) && (event.look == NO_LOOK || event.look.to_u64() < found.looks.len()) }) && found.looks.all({ look => look.is_sound(texts) })
     }
+    fn memory(found: IdeaNamings) -> u64 { facts.sweep.list_bytes(found.looks) + facts.sweep.list_bytes(found.events) + facts.sweep.texts_bytes(found.texts) }
 }
 priv fn NameLook.is_sound(look: NameLook, texts: u64) -> bool {
     look.token.to_u64() < texts && [look.seat, look.own, look.literal, look.no_characters, look.no_words, look.country, look.refused, look.cosmetic, look.name_tag, look.original].all({ place => is_place(place, texts) })

@@ -28,7 +28,7 @@ fn GivenSpans.start_anew(mut given: GivenSpans) {
 pub fn spans(found: [Found], entries: [Entry], line: record.hour.Line, questions: [SpansQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { facts.kit.Content } {
     out.spans.truncate(questions.len())
     for place in 0..questions.len() {
-        let (dataset, at) = (questions[place].dataset, hour)
+        let (dataset, at) = (questions[place].dataset, questions[place].hour ?? hour)
         if place == out.spans.len() { out.spans.push(GivenSpans { dataset, line: 0, hour: at, held: facts.kit.no_hour(at), version: 0, missing: .None, spans: nothing(), whole: [], turns: [] }) }
         let same = out.spans[place].dataset == dataset && out.spans[place].line == line.id && out.spans[place].version > 0
         if !same || out.spans[place].whole.is_empty() {
@@ -62,7 +62,7 @@ priv fn over_line(found: [Found], entries: [Entry], line: record.hour.Line, data
     let stretches: Vec<facts.kit.SpanStretch> = []
     for at in 0..line.stretches.len() {
         let run = line.stretches[at].run
-        let place = found.find_index({ held => held.run == run })?
+        let place = place_of_run(found, run)?
         let entry = brought[at]?
         let rows = dataset.span_rows(found[place], entries[entry])?
         stretches.push(facts.kit.SpanStretch { first: line.stretches[at].first, last: line.stretches[at].last, rows })

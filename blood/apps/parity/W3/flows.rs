@@ -185,12 +185,10 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     let made = b.build().expect("flows that can be drawn");
     FlowModel::clone(&made)
 }
-/// So many numbers stand for all nodes and flows that change by themselves.
 const TURNS: usize = 40;
 pub fn flows(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_flows(d, given, out, false);
 }
-/// The same, but from hour to hour only a few flows change.
 pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_flows(d, given, out, true);
 }

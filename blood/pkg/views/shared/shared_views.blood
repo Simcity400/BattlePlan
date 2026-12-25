@@ -6,20 +6,325 @@ pub enum SharedView { ArmyRace, ArmyMix, ArmyTable, ArmyLines, FactoriesRace, Fa
 pub const SHARED_VIEWS: [SharedView; 9] = [.ArmyRace, .ArmyMix, .ArmyTable, .ArmyLines, .FactoriesRace, .FactoriesMix, .FactoriesCountry, .FactoriesSources, .FactoriesLines]
 
 /// Made for each view once, when the list of all views is put together.
-pub fn SharedView.sheet(view: SharedView) -> Sheet { sys.missing() }
+pub fn SharedView.sheet(view: SharedView) -> Sheet {
+    match view {
+        .ArmyRace => army_sheet("race", "Race", .Bars, race_offers())
+        .ArmyMix => army_sheet("mix", "Mix", .Bars, mix_offers())
+        .ArmyTable => army_sheet("table", "Table", .Table, [army_measure_option("manpower"), count_for_option(), top_option(), follow_option(), countries_option()])
+        .ArmyLines => army_sheet("lines", "Lines", .Chart, army_line_offers())
+        .FactoriesRace => factories_sheet("race", "Race", .Bars, [mode_option(), types_option(), split_option("Split Bars By Type"), top_option(), follow_option(), countries_option(), legend_option().shown(on(SPLIT)), hidden_option()], false)
+        .FactoriesMix => factories_sheet("mix", "Mix", .Bars, factory_mix_offers(), false)
+        .FactoriesCountry => factories_sheet(COUNTRY_VIEW, "One Country", .Bars, [country_option(), legend_option(), hidden_option()], true)
+        .FactoriesSources => factories_sheet(SOURCES_VIEW, "One Country Over Time", .Chart, source_offers(), true)
+        .FactoriesLines => factories_sheet("lines", "Lines", .Chart, factory_line_offers(), false)
+    }
+}
 /// Asked again when an option, a country or the room of the widget changes, not in a frame.
-pub fn SharedView.ask(view: SharedView, options: Options, on: Known, mut asks: Asks) { sys.missing() }
-pub fn SharedView.make(view: SharedView, options: Options, on: Ground, mut work: Work) -> Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+pub fn SharedView.ask(view: SharedView, options: Options, on: Known, mut asks: Asks) {
+    match view {
+        .ArmyRace => { let _ = asks.rows(army_dataset(options, options.toggle(BY_TYPE))) }
+        .ArmyMix | .ArmyTable => { let _ = asks.rows(army_dataset(options, true)) }
+        .ArmyLines => {
+            // The parts and their names are only asked for while they are drawn.
+            let is_split = options.toggle(SPLIT)
+            let _ = asks.lines(army_dataset(options, is_split), chart_reach(options, on.room))
+            if is_split { let _ = asks.rows(army_dataset(options, true)) }
+        }
+        .FactoriesRace | .FactoriesMix => { let _ = asks.rows(.Factories) }
+        .FactoriesCountry => { let _ = asks.rows_of_country(.Factories, options, on) }
+        .FactoriesSources | .FactoriesLines => { let _ = asks.lines(.Factories, chart_reach(options, on.room)) }
+    }
+}
+pub fn SharedView.make(view: SharedView, options: Options, on: Ground, mut work: Work) -> Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    match view {
+        .ArmyRace => .Bars(Box.new(army_race(options, on, mut work)?))
+        .ArmyMix => .Bars(Box.new(army_mix(options, on, mut work)?))
+        .ArmyTable => .Table(Box.new(army_table(options, on, mut work)?))
+        .ArmyLines => .Chart(Box.new(army_lines(options, on, mut work)?))
+        .FactoriesRace => .Bars(Box.new(factory_ranking(options, on, .Race, mut work)?))
+        .FactoriesMix => .Bars(Box.new(factory_ranking(options, on, .Shares, mut work)?))
+        .FactoriesCountry => .Bars(Box.new(factories_of_country(options, on, mut work)?))
+        .FactoriesSources => .Chart(Box.new(factory_sources(options, on, mut work)?))
+        .FactoriesLines => .Chart(Box.new(factory_lines(options, on, mut work)?))
+    }
+}
 
+// Army Size.
 /// The measure of army size that is chosen, for the families' views with the same option. `measure`: which figure of `land.army`.
 pub struct ArmyMeasured { pub measure: facts.shared.ArmyMeasure, pub label: str, pub unit: str, pub format: value.format.Format, pub scale: value.number.Scale }
-pub fn army_measured(options: Options) -> ArmyMeasured { sys.missing() }
+pub fn army_measured(options: Options) -> ArmyMeasured {
+    let whole = ArmyMeasured { measure: .Manpower, label: "Fielded Manpower", unit: "Manpower", format: .Integer, scale: .Decimal(0) }
+    match options.choice(MEASURE) {
+        "divisions" => ArmyMeasured { measure: .Divisions, label: "Divisions", unit: "Divisions", ..whole }
+        "battalions" => ArmyMeasured { measure: .Battalions, label: "Line Battalions", unit: "Battalions", ..whole }
+        "support" => ArmyMeasured { measure: .Support, label: "Support Companies", unit: "Companies", ..whole }
+        "strength" => ArmyMeasured { measure: .Strength, label: "Strength", unit: "Strength", format: .Number(value.format.NumberFormat { decimals: 2 }), scale: .Decimal(5) }
+        "equipment" => ArmyMeasured { measure: .Equipment, label: "Equipment Value", unit: "IC", format: .Integer, scale: .Decimal(5) }
+        _ => whole
+    }
+}
 /// "Expeditionary Forces Count For", and the measure. `default`: `manpower`.
 pub const COUNT_FOR: str = "countFor"
 pub const MEASURE: str = "measure"
-pub fn count_for_option() -> Offer { sys.missing() }
-pub fn army_measure_option(default: str) -> Offer { sys.missing() }
+priv const BY_TYPE: str = "byType"
+priv const ARMY_MEASURES: [(str, str); 6] = [("manpower", "Fielded Manpower"), ("divisions", "Divisions"), ("battalions", "Line Battalions"), ("support", "Support Companies"), ("strength", "Strength"), ("equipment", "Equipment Value")]
+/// The measures that have parts: all of them.
+priv fn with_parts() -> settings.widgets.When {
+    let measures: Vec<str> = [own.0.clone() for own in ARMY_MEASURES]
+    one_of(MEASURE, measures)
+}
+priv fn own_choices(choices: [(str, str)]) -> Vec<(str, str)> { [(own.0.clone(), own.1.clone()) for own in choices] }
+pub fn count_for_option() -> Offer { Offer { name: COUNT_FOR.clone(), label: "Expeditionary Forces Count For", kind: .Choice { choices: [("host", "Commanding Country"), ("owner", "Sending Country")], default: "host" } } }
+pub fn army_measure_option(default: str) -> Offer { Offer { name: MEASURE.clone(), label: MEASURE_LABEL.clone(), kind: .Measure { choices: own_choices(ARMY_MEASURES), default: default.clone() } } }
 /// `land.army` as these options ask for it. `split`: with the parts of the measure.
-pub fn army_dataset(options: Options, split: bool) -> facts.all.Dataset { sys.missing() }
+pub fn army_dataset(options: Options, split: bool) -> facts.all.Dataset {
+    .Army { count: if options.choice(COUNT_FOR) == "owner" { .Owner } else { .Host }, parts: if split { army_measured(options).measure.parts() } else { .Without } }
+}
 /// What is said where a measure has no parts.
 pub const NO_BREAKDOWN: str = "No Breakdown"
+
+priv fn army_sheet(view: str, label: str, family: Family, move offers: Vec<Offer>) -> Sheet { Sheet { kind: "army-size", view: view.clone(), title: "Army Size", label: label.clone(), family, offers } }
+priv fn race_offers() -> Vec<Offer> {
+    let by_type = Offer { name: BY_TYPE.clone(), label: "Split Bars Into Parts", kind: .Toggle { default: false } }.shown(with_parts())
+    [army_measure_option("manpower"), count_for_option(), by_type, top_option(), follow_option(), countries_option(), legend_option().shown(on(BY_TYPE)), hidden_option()]
+}
+priv fn mix_offers() -> Vec<Offer> { with_ends([army_measure_option("battalions"), count_for_option(), top_option(), follow_option(), countries_option()], mix_options()) }
+priv fn army_line_offers() -> Vec<Offer> { with_ends([army_measure_option("manpower"), count_for_option(), split_option("Split Into Parts").shown(with_parts()), top_option(), follow_option(), countries_option()], split_line_chart_options()) }
+/// These, then those that several views have, then the legend and what it hides.
+priv fn with_ends(move first: Vec<Offer>, move more: Vec<Offer>) -> Vec<Offer> {
+    let all = move first
+    for own in move more { all.push(move own) }
+    all.push(legend_option())
+    all.push(hidden_option())
+    all
+}
+priv fn army_race(options: Options, on: Ground, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let own = army_measured(options)
+    let spec = widget.bars.Spec { form: .Race, label: own.label, unit: .Some(own.unit), format: own.format, ranks: true }
+    let ask = widget.bars.Ask { summed: .Some(army_measured(options).format) }
+    by_countries(options, on.world, mut spec, mut ask)
+    bars_of(on, options, move spec, move ask, 0, BarColumns { figure: .Some(own.measure.figure()), parts: if options.toggle(BY_TYPE) { .Family(facts.shared.PART.clone()) } else { .Without } }, mut work)?
+}
+priv fn army_mix(options: Options, on: Ground, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let own = army_measured(options)
+    let spec = widget.bars.Spec { form: .Shares, label: own.label, unit: .Some(own.unit), format: own.format }
+    let ask = widget.bars.Ask { summed: .Some(army_measured(options).format) }
+    by_countries_mixed(options, on.world, mut spec, mut ask)
+    bars_of(on, options, move spec, move ask, 0, BarColumns { figure: .Some(own.measure.figure()), parts: .Family(facts.shared.PART.clone()) }, mut work)?
+}
+/// In the order of `facts.shared.ArmyMeasure`: the keys of the columns.
+priv const ARMY_COLUMNS: [str; 6] = ["battalions", "support", "divisions", "manpower", "strength", "equipment"]
+priv fn army_table(options: Options, on: Ground, mut work: Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let own = army_measured(options)
+    let key: str = ARMY_COLUMNS[own.measure.figure()].clone()
+    let look = TableLook {
+        who: "Country", is_ranked: true, absent: "The recording holds no army totals for this country at this hour.", empty: "No Armies", sort: .Some((key.clone(), .Descending)), total: .Some((key.clone(), own.unit))
+        columns: [TableColumn { shown: .Figure(key), format: .Some(own.format.clone()) }, TableColumn { shown: .Family(facts.shared.PART.clone()), format: .Some(own.format) }]
+    }
+    table_of(on, options, look, 0, mut work)?
+}
+priv fn army_lines(options: Options, on: Ground, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let own = army_measured(options)
+    let look = ChartLook { measure: own.label, format: own.format, scale: own.scale, absent: facts.shared.ARMY_ABSENT.clone(), steps: true, unit: .Some(own.unit) }
+    chart_of(on, options, look, LinesLook { of: .Split { total: own.measure.line(), names: .Family { ask: 0 } } }, 0, [], mut work)?
+}
+
+// Factories.
+const MODE: str = "mode"
+const TYPES: str = "types"
+priv const GROUP: str = "group"
+priv const SIDE: str = "side"
+priv const BUILT: str = "built"
+priv const COUNTRY_VIEW: str = "country"
+priv const SOURCES_VIEW: str = "sources"
+priv const FACTORY_UNIT: str = "Factories"
+priv const NO_FACTORIES: str = "No factories recorded for this country"
+/// The two sides of a country's factories: where they come from and what they are used for.
+priv const FROM_SIDE: str = "From"
+priv const USED_SIDE: str = "Used"
+priv fn factories_sheet(view: str, label: str, family: Family, move offers: Vec<Offer>, is_of_one: bool) -> Sheet {
+    let prompt: Option<Prompt> = if is_of_one { .Some(Prompt { option: COUNTRY.clone(), words: "Choose a country to see its factories" }) } else { .None }
+    Sheet { kind: "factories", view: view.clone(), title: "Factories", label: label.clone(), family, offers, prompt }
+}
+priv fn mode_option() -> Offer { Offer { name: MODE.clone(), label: MEASURE_LABEL.clone(), kind: .Measure { choices: [("available", "Available"), (BUILT.clone(), "Built")], default: "available" } } }
+priv const TYPE_LABELS: [(str, str); 7] = [
+    ("all", "All Types"), ("military", "Military"), ("naval", "Naval"), ("civilian", "Civilian")
+    ("military+naval", "Military And Naval"), ("military+civilian", "Military And Civilian"), ("naval+civilian", "Naval And Civilian")
+]
+priv fn types_option() -> Offer { Offer { name: TYPES.clone(), label: "Factory Types", kind: .Choice { choices: own_choices(TYPE_LABELS), default: "all" } } }
+priv fn factory_mix_offers() -> Vec<Offer> { with_ends([mode_option(), types_option(), top_option(), follow_option(), countries_option()], mix_options()) }
+priv fn factory_line_offers() -> Vec<Offer> { with_ends([mode_option(), types_option(), split_option("Split By Type"), top_option(), follow_option(), countries_option()], split_line_chart_options()) }
+priv fn source_offers() -> Vec<Offer> {
+    let group = Offer { name: GROUP.clone(), label: "Factory Type", kind: .Choice { choices: [("military", "Military"), ("naval", "Naval"), ("civilian", "Civilian")], default: "civilian" } }
+    let side = Offer { name: SIDE.clone(), label: "Show", kind: .Choice { choices: [(FROM_SIDE.clone(), FROM_SIDE.clone()), (USED_SIDE.clone(), USED_SIDE.clone())], default: USED_SIDE.clone() } }
+    with_ends([country_option(), group, side], area_count_options(COUNT))
+}
+
+priv const EVERY_GROUP: [facts.shared.FactoryGroup; 3] = [facts.shared.FactoryGroup.Military, facts.shared.FactoryGroup.Naval, facts.shared.FactoryGroup.Civilian]
+/// A group on its own as a choice of groups.
+priv fn alone(group: facts.shared.FactoryGroup) -> facts.shared.FactoryTypes { std.arena.Ordinal.of(std.arena.Ordinal.index(group)) }
+priv fn is_built(options: Options) -> bool { options.choice(MODE) == BUILT }
+priv fn mode_label(options: Options) -> str { if is_built(options) { "Built" } else { "Available" } }
+priv fn chosen_types(options: Options) -> facts.shared.FactoryTypes { facts.shared.FactoryTypes.of(options.choice(TYPES)) ?? facts.shared.FactoryTypes.All }
+priv fn factory_total(options: Options, types: facts.shared.FactoryTypes) -> facts.shared.FactoryCount { if is_built(options) { .Built(types) } else { .Available(types) } }
+/// What the bars are split into. Of the built ones those that are damaged are hatched; the available ones are a country's own and those it
+/// received.
+priv fn factory_parts(options: Options, is_split: bool) -> BarParts {
+    let types = chosen_types(options)
+    let (figures, hatched): (Vec<u64>, Vec<u64>) = ([], [])
+    if is_built(options) {
+        let sets: Vec<facts.shared.FactoryTypes> = if is_split { [alone(group) for group in types.groups()] } else { [types] }
+        for own in sets {
+            figures.push(facts.shared.FactoryCount.Intact(own).figure())
+            figures.push(facts.shared.FactoryCount.Damaged(own).figure())
+            hatched.push(facts.shared.FactoryCount.Damaged(own).figure())
+        }
+        return .Columns { figures, hatched }
+    }
+    if !is_split { return .Without }
+    for group in types.groups() { figures.push(facts.shared.FactoryCount.OwnAvailable(group).figure()) }
+    figures.push(facts.shared.FactoryCount.Received(types).figure())
+    .Columns { figures, hatched }
+}
+/// A race or a mix. A bar can be entered and shows then where the country has its factories from and what it uses them for.
+priv fn factory_ranking(options: Options, on: Ground, form: widget.bars.Form, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let path = options.drilled()
+    if !path.is_empty() { return entered_country(options, on, path[0], mut work)? }
+    let is_race = form is .Race
+    let spec = widget.bars.Spec { form, unit: .Some(FACTORY_UNIT.clone()), ranks: is_race }
+    let ask = widget.bars.Ask { summed: .Some(.Integer) }
+    if is_race { by_countries(options, on.world, mut spec, mut ask) } else { by_countries_mixed(options, on.world, mut spec, mut ask) }
+    let columns = BarColumns { figure: .Some(factory_total(options, chosen_types(options)).figure()), parts: factory_parts(options, !is_race || options.toggle(SPLIT)) }
+    let bars = bars_of(on, options, move spec, move ask, 0, columns, mut work)?
+    open_countries(on, work.answer(0)?, mut bars)
+    bars
+}
+priv fn entered_country(options: Options, on: Ground, step: str, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let key: str = if step.starts_with(COUNTRY_MARK) { "${step[COUNTRY_MARK.len()..]}" } else { step.clone() }
+    let answer = work.answer(0)?
+    let at = answer.keys.find_index({ own => country_row_key(on.world, own.high.to_u32()) == key }) ?? answer.keys.len()
+    if at == answer.keys.len() { fail not_recorded(NO_FACTORIES) }
+    let who = on.world.who(answer.keys[at].high.to_u32())
+    let name: str = if who.name.measured() is .Some(text) { text.text().to_owned() } else { key.clone() }
+    let total = figure_at(answer, factory_total(options, chosen_types(options)).figure(), at, NO_FACTORIES)
+    let bars = country_factories(options, on, at, mut work)?
+    bars.spec.caption = .Some(value.text_or(.Some("${mode_label(options)} ${written_count(total)}"), value.Reason.of(NO_FACTORIES)))
+    if bars.spec.drill is .Some(drill) {
+        let own = drill.clone()
+        own.trail = [widget.core.Into { ids: [step.clone()], name, title: "Factory Breakdown" }]
+        own.held = [widget.core.HeldOption { option: option.clone(), why: "The breakdown shows every type" } for option in [MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES]]
+        bars.spec.drill = .Some(own)
+    }
+    bars
+}
+priv fn written_count(figure: value.Value<value.number.Fixed>) -> str {
+    let .Some(x) = figure.figure() else { return "" }
+    let words = (try value.format.format_shown(x, .Integer)).ok() ?? ""
+    if figure is .Part { bound: .AtLeast, .. } { "$words${value.format.AT_LEAST}" } else { words }
+}
+priv fn factories_of_country(options: Options, on: Ground, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let .Some(_) = options.country(COUNTRY) else { fail choose_country() }
+    let count = work.answer(0)?.keys.len()
+    if count == 0 { fail not_recorded(NO_FACTORIES) }
+    if count > 1 { fail shared_tag() }
+    country_factories(options, on, 0, mut work)?
+}
+
+/// What a country's factories are split into: first where they come from, then what they are used for, the last only for civilian ones. A part
+/// has its place here for its colour.
+priv const COUNTRY_PARTS: [str; 12] = ["own-built", "from-subjects", "from-others", "available", "damaged", "to-overlord", "to-others", "consumer-goods", "contracts", "projects", "licence-imports", "trade-imports"]
+priv const DAMAGED_PART: u64 = 4
+priv const SOURCE_PARTS: u64 = 3
+priv const GROUP_PARTS: u64 = 7
+priv fn part_count(group: facts.shared.FactoryGroup, part: u64) -> facts.shared.FactoryCount {
+    match part {
+        0 => .OwnBuilt(group)
+        1 => .Flow(group, .FromSubjects)
+        2 => .Flow(group, .FromOthers)
+        3 => .Available(alone(group))
+        4 => .Damaged(alone(group))
+        5 => .Flow(group, .ToOverlord)
+        6 => .Flow(group, .ToOthers)
+        _ => .Used(std.arena.Ordinal.of(part - GROUP_PARTS))
+    }
+}
+/// Whether a row of this side has such a part.
+priv fn has_part(is_source: bool, group: facts.shared.FactoryGroup, part: u64) -> bool { if is_source { part < SOURCE_PARTS } else { part >= SOURCE_PARTS && (part < GROUP_PARTS || group == .Civilian) } }
+/// The breakdown of the country in row `at`: a row for each group and side, all as long as what is built.
+priv fn country_factories(options: Options, on: Ground, at: u64, mut work: Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let columns = work.columns(0)
+    work.has_countries(on)
+    let answer = work.answer(0)?
+    let country = country_row_key(on.world, answer.keys[at].high.to_u32())
+    // The largest group first; one that is not known comes last.
+    let groups = EVERY_GROUP.to_vec()
+    groups.sort_by({ a, b => compare_known(figure_at(answer, facts.shared.FactoryCount.Built(alone(b)).figure(), at, NO_FACTORIES).figure(), figure_at(answer, facts.shared.FactoryCount.Built(alone(a)).figure(), at, NO_FACTORIES).figure()) })
+    let shown: Vec<u64> = []
+    for part in 0..COUNTRY_PARTS.len() {
+        let has_any = false
+        for is_source in [true, false] { for group in groups { if has_part(is_source, group, part) { if !figure_at(answer, part_count(group, part).figure(), at, NO_FACTORIES).is_nothing() { has_any = true } } } }
+        if has_any { shown.push(part) }
+    }
+    let parts: Vec<widget.bars.BarPart> = []
+    for part in shown {
+        // The labels are those of the military columns; what only civilian ones are used for has its own.
+        let label = columns.label_at(columns.of_figure(part_count(if part < GROUP_PARTS { .Military } else { .Civilian }, part).figure()))
+        parts.push(widget.bars.BarPart { key: "${widget.bars.PART}${COUNTRY_PARTS[part]}", label, paint: .Some(.Series(part.to_u8())), is_hatched: part == DAMAGED_PART })
+    }
+    let rows: Vec<widget.bars.BarRow> = []
+    let into: Vec<(str, widget.core.Into)> = []
+    for is_source in [true, false] {
+        let side: str = if is_source { FROM_SIDE.clone() } else { USED_SIDE.clone() }
+        let heading: str = if is_source { "Sources" } else { "Uses" }
+        rows.push(widget.bars.BarRow { key: value.RowKey.of(side), name: value.text_or(.Some(heading.clone()), value.Reason.of(NO_FACTORIES)), is_section: true })
+        for group in groups {
+            let label = facts.shared.factory_group_label(group)
+            let key: str = "$side/${alone(group).key()}"
+            let row = widget.bars.BarRow { key: value.RowKey.of(key), name: value.text_or(.Some(label.clone()), value.Reason.of(NO_FACTORIES)), figure: .Some(figure_at(answer, facts.shared.FactoryCount.Built(alone(group)).figure(), at, NO_FACTORIES)) }
+            for part in shown { row.parts.push(.Some(if has_part(is_source, group, part) { figure_at(answer, part_count(group, part).figure(), at, NO_FACTORIES) } else { .Known(value.number.Fixed.ZERO) })) }
+            rows.push(row)
+            let sibling = widget.core.Sibling { view: SOURCES_VIEW.clone(), options: [(COUNTRY.clone(), country.clone()), (GROUP.clone(), alone(group).key()), (SIDE.clone(), side.clone())] }
+            into.push((key.clone(), widget.core.Into { ids: [key], name: "$label $heading", title: "$label $heading", sibling: .Some(sibling) }))
+        }
+    }
+    let spec = widget.bars.Spec { form: .Race, label: FACTORY_UNIT.clone(), parts, splits: true, axis: .Off, legend: legend_at(options), hidden: hidden_keys(options).to_vec(), drill: .Some(widget.core.Drillable { trail: [], parts: into, share: .None, held: [], moved: .None }) }
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { why => fail not_built(why.why) }
+}
+/// One that is not known is less than any other.
+priv fn compare_known(a: Option<value.number.Fixed>, b: Option<value.number.Fixed>) -> Ordering {
+    let .Some(x) = a else { return if b is .Some(_) { .Less } else { .Equal } }
+    let .Some(y) = b else { return .Greater }
+    std.Ord.cmp(x, y)
+}
+
+priv const SOURCE_UNITS: [str; 3] = ["Military Factories", "Naval Dockyards", "Civilian Factories"]
+/// Where the factories of one group come from over time, or what they are used for.
+priv fn factory_sources(options: Options, on: Ground, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let group: facts.shared.FactoryGroup = match options.choice(GROUP) { "military" => .Military, "naval" => .Naval, _ => .Civilian }
+    let is_source = options.choice(SIDE) == FROM_SIDE
+    let (paints, drawn): (Vec<(u32, widget.core.Paint)>, Vec<(u32, widget.chart.Role)>) = ([], [])
+    for part in 0..COUNTRY_PARTS.len() {
+        if !has_part(is_source, group, part) { continue }
+        if part_count(group, part).line() is .Some(line) {
+            paints.push((line, .Series(part.to_u8())))
+            drawn.push((line, .Primary))
+        }
+    }
+    let look = ChartLook { measure: FACTORY_UNIT.clone(), format: .Integer, scale: .Decimal(0), absent: facts.shared.FACTORIES_ABSENT.clone(), steps: true, unit: .Some(SOURCE_UNITS[std.arena.Ordinal.index(group)].clone()) }
+    chart_of(on, options, look, LinesLook { of: .Parts(PartsLook { names: .Painted(paints), form: .Stacked, area: true, drawn }) }, 0, [], mut work)?
+}
+priv fn factory_lines(options: Options, on: Ground, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let types = chosen_types(options)
+    let total = factory_total(options, types).line() ?? 0
+    let drawn: Vec<DrawnPart> = [DrawnPart { part: total, role: .Primary }]
+    for group in types.groups() {
+        // Of one group alone its total is already there.
+        let part = factory_total(options, alone(group)).line() ?? 0
+        if part != total { drawn.push(DrawnPart { part, role: .Part, label: TYPE_LABELS[std.arena.Ordinal.index(group) + 1].1.clone() }) }
+    }
+    let look = ChartLook { measure: mode_label(options), format: .Integer, scale: .Decimal(0), absent: facts.shared.FACTORIES_ABSENT.clone(), steps: true, unit: .Some(FACTORY_UNIT.clone()) }
+    let lines = LinesLook { of: .Ranked { drawn, by: total } }
+    let chosen = options.countries(COUNTRIES)
+    if chosen.len() == 1 { lines.opens = .Some(widget.core.Sibling { view: COUNTRY_VIEW.clone(), options: [(COUNTRY.clone(), chosen[0].clone())] }) }
+    chart_of(on, options, look, lines, 0, [], mut work)?
+}

@@ -1,0 +1,15 @@
+namespace views.all
+
+test "every view is declared as it must be, has a name of its own and is found by it" {
+    let names: Vec<str> = []
+    for view in every_view() {
+        let sheet = view.sheet()
+        assert sheet.fault() is .None && view_of(sheet.reference()) == .Some(view)
+        names.push("${sheet.kind}/${sheet.view}")
+    }
+    let count = names.len()
+    names.sort()
+    names.dedup()
+    assert names.len() == count
+    assert view_of(settings.pages.ViewRef { kind: "army-size", view: "gone" }) is .None
+}

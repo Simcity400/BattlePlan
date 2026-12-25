@@ -1,0 +1,95 @@
+/// The small sums and comparisons that pictures are made of.
+namespace views.shared
+
+fn figure_like(text: str) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.parse(text) ?? value.number.Fixed.ZERO) }
+priv fn not_read() -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of("Not read")) }
+
+test "a page of a log is asked for in steps, with some rows above what was seen" {
+    assert log_offset(0) == 0 && log_offset(127) == 0 && log_offset(128) == 64 && log_offset(200) == 128
+}
+
+test "a difference has a sign, and its colour says whether more is better" {
+    let gap = difference(figure_like("2.5"), figure_like("5"))
+    assert gap is .Some(less) && signed(less, .Number(value.format.NumberFormat { decimals: 1 })) == .Some("${value.format.MINUS}2.5")
+    assert difference(figure_like("5"), figure_like("5.0")) is .None && difference(not_read(), figure_like("5")) is .None
+    let more = value.number.Fixed.integer(1)
+    assert signed(more, .Integer) == .Some("+1")
+    assert difference_tone(more, .Some(true)) is .Positive && difference_tone(more, .Some(false)) is .Negative && difference_tone(more, .None) is .Secondary
+}
+
+test "the best of the compared ones is marked, and what all have alike stands apart" {
+    let stat = ComparedStat { key: "attack", name: value.not_recorded(value.Reason.of("")), panel: value.not_recorded(value.Reason.of("")), order: 0, higher: .Some(true), is_percent: false }
+    let (cells, is_equal) = compared_figures(stat, [figure_like("4"), figure_like("5")], [0, 1], [.None, .None], true)
+    assert !is_equal && !cells[0].is_strong && cells[1].is_strong && cells[0].note is .None && cells[1].note is .Some(note) && note.text() == "+1"
+    assert cells[1].bar == .Some(figure_like("1")) && cells[0].mark is .Some(.Grey) && cells[1].mark is .Some(.Accent)
+    let (_, alike) = compared_figures(stat, [figure_like("4"), figure_like("4.0")], [0, 1], [.None, .None], true)
+    assert alike
+}
+
+test "a bar in a cell goes from nothing to all" {
+    assert track_cell(figure_like("50")).bar == .Some(figure_like("0.50")) && track_cell(figure_like("150")).bar == .Some(figure_like("1")) && track_cell(figure_like("-3")).bar == .Some(figure_like("0")) && track_cell(not_read()).bar is .None
+}
+
+test "what goes through a country is a lower bound where something is missing" {
+    assert traffic_of([figure_like("2"), figure_like("-1"), figure_like("3")], "") == figure_like("5")
+    let part = traffic_of([figure_like("2"), not_read()], "")
+    assert part is .Part { bound: .AtLeast, .. } && part.figure() == figure_like("2").figure()
+    assert traffic_of([not_read(), value.not_applicable(value.Reason.of("None"))], "").is_absent()
+}
+
+test "pairs are found whatever order they came in, and a row without a second country is the first one's own" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 5 }, [0, 0, 0])
+    let rows: [(i64, Option<i64>); 4] = [(5, .Some(2)), (2, .None), (2, .Some(9)), (2, .Some(5))]
+    for (from, to) in rows {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: answer.keys.len() })
+        answer.push(0, .Known(from))
+        answer.push(1, if to is .Some(own) { .Known(own) } else { .Nothing })
+        answer.push(2, .Known(1))
+    }
+    let pairs = pairs_of(answer, 0, 1)
+    let owners: Vec<(u32, u32)> = [(2, 1)]
+    assert pairs.owners == owners && [pair.row for pair in pairs.pairs] == [3u32, 2, 0]
+    assert pairs.find(5, 2) == .Some(0) && pairs.find(2, 5) == .Some(3) && pairs.find(5, 9) is .None
+}
+
+test "what was dragged into place comes first, and the others keep their order" {
+    assert arranged(["a", "b", "c", "d"], ["c", "x", "a", "c"]) == [2u64, 0, 1, 3]
+}
+
+test "only the highest of a matrix are kept, and nothing is said to be ranked where all have nothing" {
+    let figures: std.BTreeMap<u32, value.Value<value.number.Fixed>> = std.BTreeMap.new()
+    for (slot, amount) in [(1u32, "0"), (2, "7"), (3, "9")] { figures.insert(slot, figure_like(amount)) }
+    let options = holding_options([(TOP, .Count(.Some(2)))])
+    let (kept, nothing) = topped([1, 2, 3], figures, options)
+    assert kept == [3u32, 2] && nothing is .None
+    let (none, why) = topped([1], figures, options)
+    assert none.is_empty() && why is .Some(_)
+    let (every, _) = topped([1, 2, 3], figures, holding_options([]))
+    assert every == [1u32, 2, 3]
+}
+
+test "spending over hours is told in whole amounts, and else to the nearest millionth" {
+    let units = game.number.Wide.from_i64(2_400_000)
+    assert ic_of_hours(units) == figure_like("1") && ic_of_hours(game.number.Wide.ZERO) == figure_like("0") && ic_of_hours(game.number.Wide.from_i64(600_000)) == figure_like("0.25")
+    assert ic_of_hours(game.number.Wide.from_i64(8_000_000)) == figure_like("3.333333") && ic_of_hours(game.number.Wide.from_i64(-8_000_000)) == figure_like("-3.333333")
+    assert ic_between(figure_like("5"), .Some(figure_like("2"))) == figure_like("3") && ic_between(figure_like("5"), .None) == figure_like("5") && ic_between(figure_like("5"), .Some(not_read())).is_absent()
+}
+
+test "a mix adds its parts up, and says why it cannot" {
+    let answer = facts.kit.Answer.new(record.file.RunHour { run: 0, hour: 5 }, [0])
+    let figures: [facts.kit.Figure; 3] = [.Known(4), .Known(6), .None { remark: .NotRecorded, why: "Not read" }]
+    for at in 0..figures.len() {
+        answer.keys.push(facts.kit.RowKey { high: if at < 2 { 1 } else { 2 }, low: at % 2 })
+        answer.push(0, figures[at])
+    }
+    let look = MixLook { measure: "Votes", format: .Integer, form: .Shares, names: .Columns, absent: "No votes" }
+    let cells = MixCells.of(answer, look)
+    let named: Vec<widget.bars.BarPart> = [widget.bars.BarPart { key: "part:0", label: "A" }, widget.bars.BarPart { key: "part:1", label: "B" }]
+    let empty = widget.bars.BarRow { key: value.RowKey.of("x"), name: value.not_recorded(value.Reason.of("")) }
+    let whole = empty.clone()
+    mix_country(answer, look, cells.every_part(), named, cells.of_slot(1), mut whole)
+    assert whole.figure == .Some(figure_like("10")) && whole.parts.len() == 2
+    let lacks = empty
+    mix_country(answer, look, cells.every_part(), named, cells.of_slot(2), mut lacks)
+    assert lacks.figure is .Some(why) && why.is_absent() && lacks.parts[1] is .Some(part) && part.is_absent()
+}

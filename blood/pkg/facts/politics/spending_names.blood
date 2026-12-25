@@ -11,7 +11,7 @@ namespace facts.politics
 pub struct FoundSaid { pub how: u8, pub text: u32, pub with: u32 }
 const NOTHING_SAID: FoundSaid = FoundSaid { how: 0, text: 0, with: 0 }
 /// The country that an item is aimed at. `state`: 0 none, 1 it stood in `slot` and had the tag `text`, 2 it stood nowhere, for `text`, 3 nobody
-/// can say, for `text`.
+/// can say, for `text`, 4 it stood in `slot` and had no name of its own, for `text`.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundAim { pub state: u8, pub slot: u32, pub text: u32 }
 const AIMED_AT_NOBODY: FoundAim = FoundAim { state: 0, slot: 0, text: 0 }
@@ -113,12 +113,12 @@ priv fn SpendingSweep.aim_of(mut sweep: SpendingSweep, tables: facts.kit.Tables,
     if !links.complete() { return FoundAim { state: 3, slot: 0, text: sweep.say(links.refusal().why) } }
     let .Some(slot) = facts.kit.slot_of(links, country) else { return FoundAim { state: 2, slot: 0, text: sweep.say("The target country was not recorded") } }
     if !has(sweep.standing, slot) { return FoundAim { state: 2, slot, text: sweep.say("The target country was not held at this hour") } }
-    let tag = tag_of(facts.kit.Holding.at(tables), slot)
-    if tag is .Some(own) { FoundAim { state: 1, slot, text: sweep.say(own) } } else { FoundAim { state: 3, slot, text: sweep.say(NAMELESS_TARGET) } }
+    let tag = tag_of(sweep.holding, slot)
+    if tag is .Some(own) { FoundAim { state: 1, slot, text: sweep.say(own) } } else { FoundAim { state: 4, slot, text: sweep.say(NAMELESS_TARGET) } }
 }
 /// The place of how the payer looks now, each look once.
 priv fn SpendingSweep.look_of_payer(mut sweep: SpendingSweep, tables: facts.kit.Tables, payer: u32) -> u32 {
-    let tag = tag_of(facts.kit.Holding.at(tables), payer)
+    let tag = tag_of(sweep.holding, payer)
     let countries = sweep.ids.get_cloned(payer) ?? []
     let own = PayerLook { tag: .None, look: .None, ruling: .None }
     if tag is .Some(word) { own.tag = .Some(sweep.say(word)) }
@@ -139,7 +139,7 @@ priv fn SpendingSweep.look_of_payer(mut sweep: SpendingSweep, tables: facts.kit.
     sweep.found.looks.push(own)
     sweep.found.looks.len().to_u32() - 1
 }
-fn FoundItem.is_named_well(item: FoundItem, texts: u64, looks: u64) -> bool { item.subject.how <= 5 && is_text(item.subject.text, texts) && is_text(item.subject.with, texts) && item.aimed.state <= 3 && is_text(item.aimed.text, texts) && (item.state != 0 || item.look.to_u64() < looks) }
+fn FoundItem.is_named_well(item: FoundItem, texts: u64, looks: u64) -> bool { item.subject.how <= 5 && is_text(item.subject.text, texts) && is_text(item.subject.with, texts) && item.aimed.state <= 4 && is_text(item.aimed.text, texts) && (item.state != 0 || item.look.to_u64() < looks) }
 fn PayerLook.is_sound(look: PayerLook, texts: u64) -> bool { is_place(look.tag, texts) && is_place(look.ruling, texts) && (if look.look is .Some(own) { is_text(own[0], texts) && is_text(own[1], texts) && is_text(own[2], texts) } else { true }) }
 
 // What a row is called.
@@ -309,7 +309,7 @@ priv fn Spending.defined_text(found: Spending, item: FoundItem, token: str) -> O
     let .Some(own) = tag else { return .Some(text_missing("This decision's name depends on its country, which is not known at that hour")) }
     let .Some(drawn) = look.look else { return .Some(text_missing("This decision's name depends on its country's look, which is not known at that hour")) }
     let .Some(ruling) = look.ruling else { return .Some(text_missing("This decision's name depends on the ruling party, which is not known at that hour")) }
-    let aim: DecisionAim = if item.cause == DECISION { .Nothing } else if item.cause != TARGETED_DECISION { .Unkept } else if item.aimed.state == 1 { .Country(.Some(item.aimed.slot)) } else if item.aimed.state == 2 { .Country(.None) } else { .Unkept }
+    let aim: DecisionAim = if item.cause == DECISION { .Nothing } else if item.cause != TARGETED_DECISION { .Unkept } else if item.aimed.state == 1 || item.aimed.state == 4 { .Country(.Some(item.aimed.slot)) } else if item.aimed.state == 2 { .Country(.None) } else { .Unkept }
     .Some(match facts.kit.Content.decision_name_key(token, own, found.text(drawn[0]), found.text(ruling)) {
         .Ok(.Some(key)) => text_fired(key, fired_decision(.Some(token), .Some(item.payer), aim, item.hour))
         .Ok(.None) => text_missing("This decision is not in the recording's game content")

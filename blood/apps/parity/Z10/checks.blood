@@ -184,6 +184,40 @@ priv fn hour_sections(recording: record.file.Recording, tables: [facts.kit.Wante
     extents
 }
 
+/// How many rows a page shows at a time.
+const ROWS_SHOWN: u64 = 40
+
+/// What a page costs that shows one dataset while the hour moves. Only `cost.py` times it, from outside: a run without an hour is taken
+/// off, so what is left is the work of the questions alone.
+fn spend(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    if !asked.prepare { return }
+    let datasets = datasets_of(asked.only)
+    opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    let .Some(line) = opened.lines.find_index({ held => held.branch.id == asked.line }) else { fail Failed { message: "there is no history ${asked.line}" } }
+    let (first, last) = (opened.lines[line].stretches[0].first, opened.lines[line].through())
+    let given = facts.all.Answers.nothing()
+    let (rows, made, version) = (0u64, 0u64, 0u64)
+    let names = facts.kit.Names.of(0, 0)
+    for at in 0..asked.count {
+        let hour = first + game.number.rem_euclid_i32(asked.from - first + at * asked.stride, last - first + 1)
+        opened.answers(line, hour, facts.all.Questions.of(datasets), mut given) catch { why => fail Failed { message: why.text() } }
+        let count = given.of[0].answer.keys.len()
+        if version != given.of[0].answer.version || !names.held.holds(hour) {
+            let shown: Vec<u32> = [row.to_u32() for row in 0..std.num.min(count, ROWS_SHOWN)]
+            names = opened.names(line, mut given, 0, shown) catch { why => fail Failed { message: why.text() } }
+            version = given.of[0].answer.version
+            made += 1
+        }
+        rows += count
+    }
+    let _ = Unanswered.told()
+    say("$rows rows in ${asked.count} hours, names made $made times")?
+}
+
 /// A line for each block of keys and each part of an epoch of one table: the run, `keys` or the column, the first and the last
 /// hour, and the place and length of its bytes.
 fn list_sections(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {

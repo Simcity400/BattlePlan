@@ -12,9 +12,9 @@ pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach, pub
 @derive(Eq)
 pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk, pub hour: Option<i32> = .None }
 
-/// What held from when until when, from the start of the line up to the page's hour (`Shape.History`).
+/// What held from when until when, from the start of the line up to the page's hour or another one (`Shape.History`).
 @derive(Copy, Eq)
-pub struct SpansQuestion { pub dataset: Dataset }
+pub struct SpansQuestion { pub dataset: Dataset, pub hour: Option<i32> = .None }
 
 /// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`, `.spans`).
 pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [], pub spans: Vec<SpansQuestion> = [] }

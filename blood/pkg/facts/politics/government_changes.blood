@@ -17,6 +17,7 @@ impl facts.sweep.Lasting for GovernmentFound {
         let texts = found.texts.len()
         facts.sweep.is_sound_log(found.log, found.changes.len(), first, through) && found.changes.all({ change => is_text(change.ideology, texts) && is_text(change.no_slot, texts) })
     }
+    fn memory(found: GovernmentFound) -> u64 { facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.changes) + facts.sweep.texts_bytes(found.texts) }
 }
 const CHANGE_EPOCH_OF: facts.kit.Field = facts.kit.GOVERNMENT_CHANGES.field("epoch")
 const CHANGE_HOUR: facts.kit.Field = facts.kit.GOVERNMENT_CHANGES.field("hour")

@@ -184,6 +184,7 @@ impl facts.sweep.Lasting for RulingFound {
         for at in 1..std.num.max(found.numbers.len(), 1) { if found.numbers[at] <= found.numbers[at - 1] { return false } }
         found.spans.spans.all({ span => found.place_of(span.key) is .Some(_) })
     }
+    fn memory(found: RulingFound) -> u64 { history_bytes(found.spans) + facts.sweep.list_bytes(found.numbers) + facts.sweep.texts_bytes(found.words) }
 }
 priv fn RulingFound.place_of(found: RulingFound, key: u64) -> Option<u64> {
     let part = key.to_u32()

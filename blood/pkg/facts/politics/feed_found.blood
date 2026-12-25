@@ -123,6 +123,7 @@ pub struct FeedSweep {
     run: u32
     found: FoundFeed
     texts: FeedTexts
+    scopes: ScopeBook
     book: facts.sweep.LogBook
     holders: facts.sweep.Holders
     tags: facts.kit.Holding
@@ -153,7 +154,7 @@ pub struct FeedSweep {
 }
 pub fn FeedSweep.new(run: u32) -> FeedSweep {
     FeedSweep {
-        run, found: FoundFeed.nothing(), texts: FeedTexts.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nobody(), open_spans: Map.new(), looks: Map.new()
+        run, found: FoundFeed.nothing(), texts: FeedTexts.new(), scopes: ScopeBook.new(), book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), tags: facts.kit.Holding.nothing(), open_spans: Map.new(), looks: Map.new()
         factions: Map.new(), seen: Set.new(), struck: Set.new(), partial_reads: Set.new(), pending: Map.new(), war_starts: Set.new(), capitulated: Set.new(), subjects: Set.new(), completions: Set.new(), native_ends: []
         inferred: [], wars: .None, deadline: std.i32.MAX, then: .None, project_stands: [], history_stands: [], stamps: Map.new(), were_slices: false, were_wars: false, first: .None
     }
@@ -161,6 +162,7 @@ pub fn FeedSweep.new(run: u32) -> FeedSweep {
 pub fn FeedSweep.found(mut sweep: FeedSweep) -> FoundFeed {
     let found = std.mem.replace(mut sweep.found, FoundFeed.nothing())
     found.texts = std.mem.replace(mut sweep.texts.list, [])
+    found.scopes = std.mem.replace(mut sweep.scopes.list, [])
     found
 }
 
@@ -497,7 +499,7 @@ priv fn FeedSweep.scripted(mut sweep: FeedSweep, tables: facts.kit.Tables, row: 
     let target = sweep.side(table.number(TARGET_SLOT, row), table.number(TARGET_ID, row), "The recording names no target country")
     let steps: Vec<FeedStep> = []
     if kind < 11 {
-        let scopes: u32 = found_scopes(mut sweep.texts, mut sweep.found.scopes, sweep.holders, table.bytes(SCOPES, row) ?? []) ?? NOT_THERE
+        let scopes: u32 = found_scopes(mut sweep.texts, mut sweep.scopes, sweep.holders, table.bytes(SCOPES, row) ?? []) ?? NOT_THERE
         let event = FeedWord { code: EVENT_TITLE, a: token, b: scopes, c: 0 }
         if kind.to_i64() == EVENT_OPTION {
             steps.push(answered(event, token, table.number(OPTION, row), date))

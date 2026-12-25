@@ -63,11 +63,11 @@ pub fn World.slots(world: World, tag: str) -> Vec<u32> {
     [own.slot for own in world.countries if own.tag == name && !name.is_empty() && (slot is .None || slot == .Some(own.slot))]
 }
 /// `GER` and 1 out of `GER#1`.
-fn split_tag(tag: str) -> (str, Option<u32>) {
+fn split_tag(tag: str) -> (str, Option<u32>) from {} {
     let mark = std.bytes.find_byte(tag, 0, tag.len(), '#')
-    if mark == tag.len() { return (tag.clone(), .None) }
+    if mark == tag.len() { return ("$tag", .None) }
     let slot: Option<u32> = try std.num.parse_u32(tag[mark + 1..])
-    (tag[..mark].clone(), slot)
+    ("${tag[..mark]}", slot)
 }
 /// Every slot that somebody holds, in their order.
 pub fn World.all_slots(world: World) -> Vec<u32> { [own.slot for own in world.countries] }
@@ -114,7 +114,7 @@ pub fn World.names_of(world: World, tags: [str]) -> Option<str> {
 /// The rank of each slot's name among all, for a log that is sorted by country.
 pub fn World.name_ranks(world: World) -> Vec<(i64, u32)> {
     let named: Vec<(str, u32)> = []
-    for own in world.countries { if !own.tag.is_empty() { if own.who.name.measured() is .Some(name) { named.push((game.text.lower(name.text()), own.slot)) } } }
+    for own in world.countries { if !own.tag.is_empty() { if own.who.name.measured() is .Some(name) { named.push(("${game.text.lower(name.text())}", own.slot)) } } }
     named.sort()
     [(named[rank].1.to_i64(), rank.to_u32()) for rank in 0..named.len()]
 }
@@ -154,7 +154,7 @@ priv const MANY_THEN: str = "More than one country held this on that date, so it
 /// The country as it was called then: what a line of a chart or a row of a log is named by.
 pub fn who_then(tenures: facts.shared.Tenures, slot: u32, hour: i32) -> Who needs { facts.kit.Content } {
     if tenures.refused() is .Some(why) { return Who.unknown(why) }
-    let there: Vec<str> = [tag for tag in tenures.held_at(slot, hour) if facts.kit.Content.country_from(tag, slot, hour, hour) is .Some(_)]
+    let there: Vec<str> = [tag.clone() for tag in tenures.held_at(slot, hour) if facts.kit.Content.country_from(tag, slot, hour, hour) is .Some(_)]
     if there.is_empty() { return Who.unknown(NOBODY_THEN) }
     if there.len() > 1 { return Who.unknown(MANY_THEN) }
     Who.of(facts.kit.Content.country(there[0], .Some(slot), hour))
@@ -306,7 +306,7 @@ priv fn Tenancy.add_tag(mut tenancy: Tenancy, stays: [facts.shared.Stay], places
         let is_offered = !is_there || own.any({ place => stays[place].last is .None })
         let who = Who.of(facts.kit.Content.country(tag, .Some(slot), stays[latest].named_at(hour)))
         tenancy.ids.insert(id.clone(), number)
-        tenancy.countries.push(LineCountry { id, tag: tag.clone(), seed: stays[own[0]].slot, is_offered, key: "$tag#$slot", who })
+        tenancy.countries.push(LineCountry { id: id.clone(), tag: tag.clone(), seed: stays[own[0]].slot, is_offered, key: "$tag#$slot", who })
     }
 }
 /// A tag that reads like the number of a line or like a part gets a mark, so that no two lines are called alike.
@@ -324,6 +324,15 @@ priv fn Tenancy.stays_of(tenancy: Tenancy, slot: u32) -> [u32] from { tenancy } 
 fn Tenancy.spans(tenancy: Tenancy, slot: u32, first: i32, last: i32) -> Vec<HolderSpan> {
     let parts: Vec<HeldPart> = [HeldPart { by: tenancy.owners[place.to_u64()], first: tenancy.stays[place.to_u64()].first, last: tenancy.stays[place.to_u64()].last ?? std.i32.MAX } for place in tenancy.stays_of(slot)]
     spans_of(parts, first, last)
+}
+/// Whether exactly one country has a slot at an hour.
+fn Tenancy.has_one_holder(tenancy: Tenancy, slot: u32, hour: i32) -> bool {
+    let holders: u64 = 0
+    for place in tenancy.stays_of(slot) {
+        let stay: view facts.shared.Stay = tenancy.stays[place.to_u64()]
+        if stay.first <= hour && hour <= (stay.last ?? std.i32.MAX) { holders += 1 }
+    }
+    holders == 1
 }
 fn Tenancy.country(tenancy: Tenancy, id: str) -> Option<u32> { tenancy.ids.get_cloned(id) }
 /// The countries that a tag means: one, or each of those that had it at once. `GER#1`: the one that ever had this slot.

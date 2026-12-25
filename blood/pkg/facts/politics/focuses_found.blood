@@ -38,6 +38,9 @@ impl facts.sweep.Lasting for FocusFound {
             && found.starts.all({ own => is_place(own.focus, texts) }) && found.paces.all({ own => first <= own.at && own.at <= own.last && own.last <= through && own.every >= 0 })
             && facts.sweep.is_sound_dark(found.unread, texts, first, through)
     }
+    fn memory(found: FocusFound) -> u64 {
+        facts.sweep.list_bytes(found.first) + facts.sweep.list_bytes(found.done) + facts.sweep.list_bytes(found.starts) + facts.sweep.list_bytes(found.paces) + facts.sweep.list_bytes(found.unread) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 
 /// A focus in a list that the sweep follows.

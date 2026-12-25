@@ -99,6 +99,7 @@ impl facts.sweep.Lasting for IdeaFound {
         facts.sweep.is_sound_history(found.spans, first, through)
             && found.holdings.all({ own => first <= own.first && own.first <= own.last && (own.last <= through || own.last == facts.kit.STILL) })
     }
+    fn memory(found: IdeaFound) -> u64 { history_bytes(found.spans) + facts.sweep.list_bytes(found.holdings) }
 }
 
 pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
@@ -110,7 +111,7 @@ pub fn ideas_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> 
 
 /// Who stands where, for sweeps that ask whether a country is one that the app shows.
 struct Standing { placing: Placing, holding: facts.kit.Holding, vacant: Vec<u32> }
-fn Standing.nobody() -> Standing { Standing { placing: Placing.nobody(), holding: facts.kit.Holding.nobody(), vacant: [] } }
+fn Standing.nobody() -> Standing { Standing { placing: Placing.nobody(), holding: facts.kit.Holding.nothing(), vacant: [] } }
 /// True when somebody stands elsewhere, goes by another tag or is shown from now on. How a country looks says only whether a slot is vacant,
 /// so a new flag or name alone changes nothing here.
 fn Standing.follow(mut standing: Standing, past: facts.sweep.Past) -> bool {

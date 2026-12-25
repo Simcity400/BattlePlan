@@ -193,7 +193,7 @@ priv fn resource_key(token: str) -> str {
 pub fn Resource.column_label(resource: Resource) -> str needs { facts.kit.Content } {
     let named = resource.name()
     if named.measured() is .Some(text) { return text.text().to_owned() }
-    let word = resource.token ?? "${resource.id}"
+    let word: str = resource.token.clone() ?? "${resource.id}"
     if resource.ordinal > 1 { "$word (${resource.ordinal})" } else { word }
 }
 pub fn Resource.art(resource: Resource) -> Option<value.Art> { if resource.token is .Some(token) { .Some(resource_picture(token, resource.ordinal, token)) } else { .None } }

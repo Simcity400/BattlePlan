@@ -86,7 +86,7 @@ pub struct Descriptor {
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
         .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
-            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "name", label: "name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
             Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
             Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
             Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
@@ -104,7 +104,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
             Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
                 Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
-                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
+                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "name", kind: .Text }
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
@@ -304,6 +304,26 @@ pub fn Dataset.carry(dataset: Dataset) -> Carry {
     way ?? .Nothing
 }
 
+/// What a table shows in an hour that cannot be told, because the tables it rests on are not there or not whole. Which one is a
+/// dataset's stands in `ways.blood`. A page of the app shows a reason alone wherever there is one; `data read` gives the rows beside it.
+@derive(Copy, Eq)
+pub enum Untold {
+    /// The reason and no rows.
+    Reason
+    /// The rows as they were shown last, and the reason beside them.
+    RowsAndReason
+    /// The rows as they were shown last, and nothing said. Names that were known once stay known.
+    Rows
+    /// Rows whose cells say what is missing, and nothing said for the whole.
+    Cells
+}
+/// Nothing for series, histories and logs. Stops for a dataset whose name the Rust app does not have.
+pub fn Dataset.untold(dataset: Dataset) -> Option<Untold> {
+    let name = dataset.descriptor().name
+    assert way_of(name) is .Some(_)
+    untold_of(name)
+}
+
 /// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
 /// only what is its own, and a later run that goes on from it has no more.
 pub struct Entry { pub brought: Brought, pub lost: bool }
@@ -412,9 +432,9 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
-        .EventChoices => if found.choice_log is .Some(log) { .Some(log.log) } else { .None }
-        .Decisions => if found.decisions is .Some(own) { .Some(own.log) } else { .None }
-        .Feed => if found.feed is .Some(own) { .Some(own.log) } else { .None }
+        .EventChoices => if lent(found.choice_log) is .Some(log) { .Some(log.log) } else { .None }
+        .Decisions => if found.is_joined(dataset) && lent(found.decisions) is .Some(own) { .Some(own.log) } else { .None }
+        .Feed => if lent(found.feed) is .Some(own) { .Some(own.log) } else { .None }
         .Politics(.GovernmentChanges) => if lent(found.governments) is .Some(own) { .Some(own.log) } else { .None }
         _ => .None
     }
@@ -425,20 +445,23 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
     match dataset {
         .EventChoices => {
             let own: view Found = found[places[row.run]]
-            let .Some(events) = own.choices else { return 0 }
-            let .Some(log) = own.choice_log else { return 0 }
+            let (.Some(events), .Some(log)) = (lent(own.choices), lent(own.choice_log)) else { return 0 }
             let now = facts.politics.ChoiceNow.of(log, row.row)
-            for change in row.changes { if found[places[change.run]].choice_log is .Some(later) { now.change(later, change.at) } }
+            for change in row.changes { if lent(found[places[change.run]].choice_log) is .Some(later) { now.change(later, change.at) } }
             now.put(events, log, own.run, mut answer)
         }
-        .Decisions => if found[places[row.run]].decisions is .Some(own) { facts.politics.put_decision(own, found[places[row.run]].run, row, mut answer) } else { 0 }
+        .Decisions => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(decisions), .Some(prices)) = (lent(own.decisions), lent(own.decision_prices)) else { return 0 }
+            facts.politics.put_decision(decisions, prices, own.run, row, mut answer)
+        }
         .Feed => {
-            let .Some(own) = found[places[row.run]].feed else { return 0 }
+            let .Some(own) = lent(found[places[row.run]].feed) else { return 0 }
             // A guarantee from before the run is dated by what the runs before know of the tags at its start.
             let tags: [Option<str>; 2] = [.None, .None]
             if own.guarantee_of(row.row) is .Some(told) {
                 for at in 0..=row.run {
-                    let .Some(known) = found[places[at]].feed else { continue }
+                    let .Some(known) = lent(found[places[at]].feed) else { continue }
                     if told.actor is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[0] = .Some(tag) }
                     if told.target is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[1] = .Some(tag) }
                 }
