@@ -89,28 +89,57 @@ pub struct Values {
 pub fn Values.new() -> Values { Values {} }
 pub fn Values.is_empty(values: Values) -> bool { values.names.is_empty() }
 /// What is said of an element.
-pub fn Values.get(values: Values, path: str) -> Option<view Widget> from { values } { sys.missing() }
+pub fn Values.get(values: Values, path: str) -> Option<view Widget> from { values } {
+    let at = values.spot(path)
+    if at < values.order.len() && values.names[values.order[at].to_u64()] == path { .Some(values.widgets[values.order[at].to_u64()]) } else { .None }
+}
+/// Where a path stands in `order`, or would stand.
+priv fn Values.spot(values: Values, path: str) -> u64 { values.order.view_of().partition_point({ at => values.names[at.to_u64()] < path }) }
+/// The place of what is said of an element. It begins with nothing said.
+priv fn Values.made(mut values: Values, path: str) -> u64 {
+    let at = values.spot(path)
+    if at < values.order.len() && values.names[values.order[at].to_u64()] == path { return values.order[at].to_u64() }
+    let own = values.names.len()
+    values.names.push(path.clone())
+    values.widgets.push(Widget {})
+    // `at` is never behind the end.
+    let _ = try values.order.insert(at, own.to_u32())
+    own
+}
 /// Changes what is said of an element, and begins with nothing said.
 ///
 /// ```blood
 /// values.change("terrain_picture", { mut own => own.frame = .Some(3) })
 /// ```
-pub fn Values.change(mut values: Values, path: str, to: (mut Widget) -> ()) { sys.missing() }
+pub fn Values.change(mut values: Values, path: str, to: (mut Widget) -> ()) {
+    let at = values.made(path)
+    to(mut values.widgets[at])
+}
 /// Puts a widget in the place of whatever was said before.
-pub fn Values.put(mut values: Values, path: str, move widget: Widget) { sys.missing() }
+pub fn Values.put(mut values: Values, path: str, move widget: Widget) {
+    let at = values.made(path)
+    values.widgets[at] = widget
+}
 /// Goes through all of them in the order of their paths, byte by byte.
-pub fn Values.each(values: Values, look: (str, Widget) -> ()) { sys.missing() }
+pub fn Values.each(values: Values, look: (str, Widget) -> ()) { for at in values.order { look(values.names[at.to_u64()], values.widgets[at.to_u64()]) } }
 
 /// The commonest changes, each leaving the rest of the widget as it is.
-pub fn Values.set_text(mut values: Values, path: str, text: str) { sys.missing() }
-pub fn Values.set_sprite(mut values: Values, path: str, sprite: str) { sys.missing() }
-pub fn Values.set_fill(mut values: Values, path: str, fill: f32) { sys.missing() }
-pub fn Values.set_frame(mut values: Values, path: str, frame: u32) { sys.missing() }
-pub fn Values.hide(mut values: Values, path: str) { sys.missing() }
+pub fn Values.set_text(mut values: Values, path: str, text: str) { values.change(path, { mut own => own.text = .Some(text.clone()) }) }
+pub fn Values.set_sprite(mut values: Values, path: str, sprite: str) { values.change(path, { mut own => own.sprite = .Some(sprite.clone()) }) }
+pub fn Values.set_fill(mut values: Values, path: str, fill: f32) { values.change(path, { mut own => own.fill = .Some(fill) }) }
+pub fn Values.set_frame(mut values: Values, path: str, frame: u32) { values.change(path, { mut own => own.frame = .Some(frame) }) }
+pub fn Values.hide(mut values: Values, path: str) { values.change(path, { mut own => own.hidden = true }) }
 /// Decides about the hover of an element; none says that it has no such text. The texts go through `map.windows.land_combat.texts.trimmed`.
-pub fn Values.set_hover(mut values: Values, path: str, text: Option<str>, later: Option<str>) { sys.missing() }
+pub fn Values.set_hover(mut values: Values, path: str, text: Option<str>, later: Option<str>) {
+    values.change(path, { mut own =>
+        own.tooltip = kept_words(text)
+        own.tooltip_description = kept_words(later)
+        own.hover_owned = true
+    })
+}
+priv fn kept_words(text: Option<str>) -> Option<str> { if text is .Some(own) { map.windows.land_combat.texts.trimmed(own) } else { .None } }
 /// Takes the hovers of these elements away, those of the file too (Rust: `refuse_hovers`).
-pub fn Values.refuse_hovers(mut values: Values, paths: [str]) { sys.missing() }
+pub fn Values.refuse_hovers(mut values: Values, paths: [str]) { for path in paths { values.set_hover(path, .None, .None) } }
 
 /// Stands before the key of a flag that is drawn in a text (Rust: `INLINE_FLAG`). See `flag_in_text`.
 pub const INLINE_FLAG: str = "\u{1f}"

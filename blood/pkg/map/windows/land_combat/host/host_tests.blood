@@ -47,9 +47,26 @@ priv fn button_example(given: map.gui.files.Given<map.gui.sprites.WindowArt>, ar
     own.rect_of("slots")
 }
 
+/// What nobody else calls yet: names of places and flags, the hovers of the files, and what a window tells of its last picture.
+priv fn reached(mut out: Bindings, desk: Desk, frame: record.derive.Frame, flags: map.gui.sprites.Flags, interface: map.gui.files.Interface, mut window: BoundWindow) -> str fails { content.Refused } {
+    let keys = FlagKeys.read(frame, flags)
+    let tag: str = match desk.viewing_tag() { .Ok(own) => own.clone(), .Err(why) => why.clone() }
+    let own: str = match own_tag(frame, 3) { .Ok(told) => told.clone(), .Err(why) => why.clone() }
+    bind_authored(mut out, desk.words, interface, .Land(1))
+    window.with_instance({ mut own, on => own.hide(on, on.root()) })
+    window.place_at([1, 2])
+    window.scroll(ScrollTarget { path: "list" }, 1, true)
+    let lines = [element.0.clone() for element in elements(window.window())]
+    if window.rect_of("list") is .Some(_) && window.hit_area("list") is .Some(_) && window.size() == [1, 1] { return window.highlighted() ?? "" }
+    if window.is_active() || window.is_holding() || window.is_pointing() || desk.has_sprite("GFX_made") { return std.text.join(lines, " ") }
+    "$tag$own${desk.naval_title(4)?}${keys.key(1)?}"
+}
+
 test "windows, pictures and buttons are written like this" {
     provide { sys.maths.C, sys.maths.C64 } {
         if are_written() {
+            let (told, idle) = (Bindings.new(), sys.missing<BoundWindow>())
+            assert (try reached(mut told, sys.missing(), sys.missing(), sys.missing(), sys.missing(), mut idle)) is .Ok(_)
             let (out, speech, walk, batch) = (Bindings.new(), Speech.new(), map.gui.files.Walk.new(), map.gui.sprites.Batch.new())
             bind_example(mut out, sys.missing(), mut speech, 11, 3)
             let window = CombatWindow.new()
