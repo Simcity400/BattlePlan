@@ -282,13 +282,12 @@ priv fn Pages.page_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDoc
         }
         .ResetOverrides(key) => {
             let drafts = std.BTreeMap.new<PageId, Draft>()
-            for item in pages.drafts.entries_cloned() { drafts.insert(item.0.clone(), Draft { placements: [pages.catalogue.without_overrides(placement, key) for placement in item.1.placements], panel: item.1.panel.clone() }) }
-            for i in 0..document.pages.len() {
-                for j in 0..document.pages[i].layouts.len() {
-                    let placements = document.pages[i].layouts[j].placements.clone()
-                    document.pages[i].layouts[j].placements = [pages.catalogue.without_overrides(placement, key) for placement in placements]
-                }
+            for page in pages.drafts.keys_cloned() {
+                let .Some(draft) = pages.drafts.get_cloned(page) else { continue }
+                pages.catalogue.drop_overrides(mut draft.placements, key)
+                drafts.insert(page.clone(), draft)
             }
+            for page in mut document.pages { for layout in mut page.layouts { pages.catalogue.drop_overrides(mut layout.placements, key) } }
             if document == pages.doc && drafts == pages.drafts { fail .Unchanged }
             pages.drafts = drafts
             pages.save(document)?

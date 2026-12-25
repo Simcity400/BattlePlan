@@ -238,7 +238,8 @@ pub fn view(app: &App, at: usize) -> String {
     let prompt = app.prompt().map_or_else(|| "-".to_owned(), |prompt| format!("{} | {} | {} | {} | {} {}", prompt.title, prompt.detail, prompt.discard, prompt.keep, prompt.save, prompt.loses));
     say("leaving", format!("{} {prompt}", j(&app.leaving().due())));
     say("files", j(&app.files().job()));
-    say("library", format!("{} {} {}", app.library().read_once(), j(&app.edits().renamed()), app.edits().busy()));
+    let pinned: Vec<bool> = app.library().entries().iter().map(|entry| app.notes().value().pinned(&entry.id, &entry.path)).collect();
+    say("library", format!("{} {} {} {}", app.library().read_once(), j(&app.edits().renamed()), app.edits().busy(), j(&pinned)));
     say("update", format!("{} {}", j(app.update().release_notes()), j(&app.update().install_refusal())));
     let input = app.input();
     say("input", format!("{} {} {} {}", j(&input.grab()), input.speed_keys(), input.typing(), input.recording()));

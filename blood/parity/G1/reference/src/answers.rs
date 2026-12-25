@@ -149,6 +149,15 @@ pub fn events(folder: &Path, sheet: &mut crate::Sheet) {
     }
 }
 
+fn found(app: &App, query: &str) -> String {
+    let names: Vec<_> = app.campaigns().roles().map(|(role, slot)| (role, slot.path().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(), slot.path().map(|path| path.as_path()))).collect();
+    let open: Vec<_> = names.iter().map(|(role, name, path)| (*role, name.as_str(), *path)).collect();
+    let library: Vec<_> = app.library().entries().iter().map(|entry| (entry.name.as_str(), entry.path.as_path())).collect();
+    let found = app_state::library::find(query, &open, &library, app.library().read_once());
+    let sole = found.sole.as_ref().map_or_else(|| "-".to_owned(), app_state::library::Sole::spoken);
+    format!("{} {} {} {sole}", found.searching, crate::tell::j(&found.open), crate::tell::j(&found.library))
+}
+
 pub fn answer(folder: &Path, sheet: &mut crate::Sheet) {
     let catalogue = app_base::catalogue::build();
     for path in crate::documents::files(folder, "script-") {
@@ -160,6 +169,7 @@ pub fn answer(folder: &Path, sheet: &mut crate::Sheet) {
             sheet.tell(&format!("{name} {at} outcome"), outcome);
             sheet.tell(&format!("{name} {at} snapshot"), &crate::tell::j(&app.snapshot()));
             sheet.tell(&format!("{name} {at} view"), &crate::tell::view(app, at));
+            sheet.tell(&format!("{name} {at} found"), &found(app, ["", "n1", "battleplan", "\u{dc}BUNG"][at / 8 % 4]));
         };
         tell(0, &effects(&first), &app);
         for (at, line) in lines.enumerate() {

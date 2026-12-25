@@ -43,6 +43,26 @@ test "zooming in one go is one step back" {
     let _ = exported.step(.Undo)?
     assert config_of(exported).crop.is_full() && !exported.can_undo() && exported.can_redo()
 }
+test "a step back forgets where the camera was moved without a framing" {
+    let exported = dialog()
+    let _ = exported.step(.Camera(CameraSpec { mode: .Scripted, ..CameraSpec.new() }))?
+    let _ = exported.step(.Frame(settings.map.Place { x: 1.0f32, z: 2.0f32, height: 3.0f32 }))?
+    assert exported.configuring() is .Some(held) && held.job.framed.pending.is_some()
+    let _ = exported.step(.Undo)?
+    assert exported.configuring() is .Some(back) && back.job.framed.pending.is_none() && back.job.framed.camera.mode is .Fixed
+}
+test "a widget that a preset doesn't show isn't selected any more" {
+    let exported = dialog()
+    let _ = exported.step(.Select(.Some(MAP_TILE)))?
+    let .Some(held) = exported.configuring() else { assert false; return }
+    let (same, without) = (held.job.clone(), held.job.clone())
+    same.config.audio = !same.config.audio
+    without.framed.board.map = false
+    exported.wear(.Some(same), true)?
+    assert exported.selected() == .Some(MAP_TILE)
+    exported.wear(.Some(without), true)?
+    assert exported.selected().is_none() && exported.can_undo()
+}
 test "an export asks for a file, runs and is done" {
     let exported = dialog()
     let effects = exported.step(.Start)?

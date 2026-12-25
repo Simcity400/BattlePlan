@@ -255,7 +255,7 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     let prompt = if app.prompt() is .Some(own) { "${own.title} | ${own.detail} | ${own.discard} | ${own.keep} | ${own.save} ${own.loses}" } else { "-" }
     out.push("leaving: ${j(app.leaving().due())} $prompt")
     out.push("files: ${jv(app.files().job())}")
-    out.push("library: ${app.library().has_been_read()} ${jv(app.edits().renamed())} ${app.edits().is_busy()}")
+    out.push("library: ${app.library().has_been_read()} ${jv(app.edits().renamed())} ${app.edits().is_busy()} ${j(app.pinned().to_vec())}")
     out.push("update: ${j(app.update().release_notes().to_owned())} ${j(app.update().install_refusal())}")
     let input = app.input()
     out.push("input: ${j(input.grab())} ${input.has_speed_keys()} ${input.is_typing()} ${input.is_recording()}")

@@ -20,6 +20,16 @@ test "what a map told before its options changed is stale" {
     assert effects.len() == 1 && map.generation() == generation + 1
     assert (try map.step(.Changed(Changed { token, generation, change: .Toggle(.Fog) }))) is .Err(.Stale)
 }
+test "what a map said about an aircraft goes with the aircraft" {
+    let (map, token) = ready()
+    let _ = map.step(.Camera(Camera { mode: .Fly, overlays: true, aircraft: .Some("fw190") }))?
+    let status = AircraftStatus { aircraft: .Some("fw190"), state: .Ready }
+    let _ = map.step(.Changed(Changed { token, generation: map.generation(), change: .Aircraft(status) }))?
+    map.set_aircraft(.Some("fw190"))
+    assert map.feedback().aircraft.is_some()
+    map.set_aircraft(.Some("bf109"))
+    assert map.feedback().aircraft.is_none() && map.camera().aircraft == .Some("bf109")
+}
 test "a closed map is parked and ended when another campaign comes" {
     let (map, token) = ready()
     assert map.step(.Close)? == [MapEffect.Park { token }]

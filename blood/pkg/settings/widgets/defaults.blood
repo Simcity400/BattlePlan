@@ -242,13 +242,12 @@ pub fn table_overrides(key: Key, table: TableChoices) -> bool {
         _ => false
     }
 }
-pub fn without_table(key: Key, table: TableChoices) -> TableChoices {
-    let next = table.clone()
+/// Takes away what a table says of its own about a default.
+pub fn drop_from_table(key: Key, mut table: TableChoices) {
     match key {
-        .RowHeight => next.height = .None
-        .Bars => next.bars = .None
-        .RankChanges => next.rank = .None
+        .RowHeight => table.height = .None
+        .Bars => table.bars = .None
+        .RankChanges => table.rank = .None
         _ => {}
     }
-    next
 }

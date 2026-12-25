@@ -18,7 +18,7 @@ use crate::random::Random;
 use crate::tell::{extent, j};
 
 const LETTERS: &[u8] = b"0123456789.:dhDH e-+";
-const QUERIES: [&str; 7] = ["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}"];
+const QUERIES: [&str; 10] = ["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}", "karte", "the campaign 1936 of", "Übung/é"];
 const PATHS: [&str; 14] = ["C:/a/b.mp4", "C:\\a\\b.MP4", "c:/a//b.mp4", "C:b", "\\\\srv\\share\\x.y", "\\\\?\\C:\\a", "/a/b", "a/b.gif", "C:/", "", "C:/a/.hidden", "C:/a/..", "C:/a/b.", "D:/Übung/é.png"];
 
 fn share(rng: &Random) -> Share {
@@ -274,7 +274,7 @@ fn windows(rng: &Random) -> String {
 }
 
 fn found(rng: &Random) -> String {
-    let names = ["Campaign 1936", "Berlin", "übung", "x", "Karte"];
+    let names = ["Campaign 1936", "Berlin", "übung", "x", "Karte", "\u{212a}ARTE 2", "Then The Campaign 1936 Of The Year"];
     let paths: Vec<PathBuf> = (0..6).map(|_| PathBuf::from(*rng.pick(&PATHS))).collect();
     let open: Vec<(Role, &str, Option<&Path>)> = (0..rng.below(3)).map(|at| (Role(at as u16), *rng.pick(&names), rng.chance(80).then(|| rng.pick(&paths).as_path()))).collect();
     let library: Vec<(&str, &Path)> = (0..rng.below(5)).map(|_| (*rng.pick(&names), rng.pick(&paths).as_path())).collect();
@@ -302,7 +302,8 @@ fn compared(rng: &Random) -> String {
     let position = f64::from(rng.between(-600.0, 6500.0));
     let hour = rng.within(-600, 6500) as i32;
     let time = *rng.pick(&[TimeMode::Follow, TimeMode::Pin(hour), TimeMode::Range { from: hour, to: hour + 700 }]);
-    let mut out = vec![format!("{} {}", compare.reference().0, extent(Some(compare.axis())))];
+    let roles: Vec<u16> = compare.roles().map(|role| role.0).collect();
+    let mut out = vec![format!("{} {} {roles:?}", compare.reference().0, extent(Some(compare.axis())))];
     for role in (0..4).map(Role) {
         let place = match compare.place(role, position) {
             Place::Hour(hour) => format!("hour {hour}"),
@@ -334,6 +335,39 @@ fn folders(rng: &Random) -> String {
         format!("{:?} {} {} {} {}", a.cmp(&b), a == b, app_state::files::label(&a), PathSyntax::Windows.full(&a), PathSyntax::Unix.full(&a)),
     ]
     .join("\n")
+}
+
+const STARTS: [&str; 26] = [
+    "", "", "/", "\\", "C:", "c:", "C:/", "c:\\", "\\\\srv\\share", "//srv/share/", "\\\\srv", "\\\\?\\C:", "\\\\?\\c:\\", "\\\\?\\C:/", "\\\\?\\C:x", "\\\\?\\UNC\\srv\\share", "\\\\?\\UNC/srv\\share\\", "\\\\?\\UNC\\srv\\", "\\\\?\\UNC\\",
+    "\\\\?\\share", "\\\\.\\srv", "//./srv/", "//?/C:/", ".", "./", "..",
+];
+const PIECES: [&str; 13] = ["a", "A", "b.mp4", ".", "..", "", "film.tar.gz", ".hidden", "x.", "Übung", "C:", "a b", "srv"];
+
+fn made_up(rng: &Random) -> String {
+    let mut text = (*rng.pick(&STARTS)).to_owned();
+    for _ in 0..rng.below(5) {
+        text.push_str(rng.pick(&PIECES));
+        text.push_str(rng.pick(&["/", "\\", "/", "\\", "//", ""]));
+    }
+    text
+}
+
+fn paths(rng: &Random) -> String {
+    let one = made_up(rng);
+    let other = match rng.below(4) {
+        0 => one.replace('\\', "/"),
+        1 => format!("{one}{}", rng.pick(&["/", "\\", ".", "/.", "a"])),
+        2 => format!("{}{one}", rng.pick(&["./", "x", ".", "/"])),
+        _ => made_up(rng),
+    };
+    let (a, b) = (Path::new(&one), Path::new(&other));
+    let named = |name: Option<&std::ffi::OsStr>| name.map_or_else(|| "-".to_owned(), |name| format!("{name:?}"));
+    let mut out = vec![format!("{one:?} {other:?} {:?} {}", a.cmp(b), a == b)];
+    for path in [a, b] {
+        out.push(format!("{} {} {} {} {}", named(path.file_name()), named(path.parent().and_then(Path::file_name)), named(path.file_stem()), named(path.extension()), j(&path.with_extension("new"))));
+        out.push(format!("{} {}", PathSyntax::Windows.full(path), PathSyntax::Unix.full(path)));
+    }
+    out.join("\n")
 }
 
 fn themes(rng: &Random) -> String {
@@ -388,8 +422,8 @@ fn limits(rng: &Random) -> String {
 }
 
 pub fn answer(seed: u64, count: u64, sheet: &mut Sheet) {
-    let topics: [(&str, fn(&Random) -> String); 13] = [
-        ("rooms", rooms), ("shares", shares), ("texts", texts), ("configs", configs), ("boards", boards), ("colours", colours), ("keys", keys), ("windows", windows), ("found", found), ("compared", compared), ("folders", folders), ("themes", themes), ("limits", limits),
+    let topics: [(&str, fn(&Random) -> String); 14] = [
+        ("rooms", rooms), ("shares", shares), ("texts", texts), ("configs", configs), ("boards", boards), ("colours", colours), ("keys", keys), ("windows", windows), ("found", found), ("compared", compared), ("folders", folders), ("themes", themes), ("limits", limits), ("paths", paths),
     ];
     for at in 0..count {
         for (place, (topic, tell)) in topics.iter().enumerate() {

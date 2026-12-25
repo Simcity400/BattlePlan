@@ -1,21 +1,25 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use app_state::app::{App, AppEvent};
 use app_state::input::{InputEvent, PointerId, Surface};
 use app_state::compare::Alignment;
-use app_state::export::{Crop, ExportConfig, ExportEvent, Exporting};
+use app_state::export::{Crop, ExportConfig, ExportEvent, Exporting, Sheet};
 use app_state::frame::FramesEvent;
-use app_state::layout::{Catalogue, Change, PagesDocument, Reads, Share};
+use app_state::keys::Action;
+use app_state::layout::{Catalogue, Change, GridMetrics, PagesDocument, Reads, Room, Share};
 use app_state::machine::Machine;
 use app_state::map::{MapEvent, MapSurface, Place, ViewerChange};
 use app_state::map_settings::MapChange;
-use app_state::pages::PagesEvent;
-use app_state::session::Role;
+use app_state::pages::{PagesEvent, SaveAs};
+use app_state::session::{CampaignNotes, NoteEdit, RecordingId, Role};
 use app_state::settings::Settings;
 use app_state::playback::PlaybackEvent;
+use app_state::table::TableChoices;
+use app_state::widget_defaults::Key;
 use serde_json::{Value, json};
 
 struct Counting;
@@ -75,9 +79,30 @@ pub fn first_version(catalogue: &Catalogue) -> String {
     format!("{{\n\"version\": 1,\n\"document\": {}\n}}", serde_json::to_string_pretty(&document).unwrap())
 }
 
+fn listed(size: &str) -> (usize, usize) {
+    match size { "small" => (10, 1), "large" => (1000, 3), _ => (100, 3) }
+}
+
+fn listed_path(at: usize) -> PathBuf {
+    format!("C:/Users/x/Documents/BattlePlan/Recordings/Folder {}/Campaign {at}.battleplan", at % 9).into()
+}
+
+fn listed_id(at: usize) -> RecordingId {
+    RecordingId(format!("{:08x}-a1de-4239-976c-b1ea62fd4460", (at as u32).wrapping_mul(2_654_435_761)))
+}
+
+fn notes_with_pins(count: usize) -> CampaignNotes {
+    let pinned = (0..count).step_by(3).flat_map(|at| [(at, at), (at, (at + 1) % count)]);
+    pinned.fold(CampaignNotes::default(), |notes, (id, path)| notes.edited(NoteEdit::Pin(listed_id(id), listed_path(path), true)))
+}
+
 pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let none = json!({ "game": null, "user": null, "recordings": null });
-    let start = json!({ "settings": crate::documents::written(&Settings::default()), "pages": pages(catalogue, size), "notes": null, "updates_off": null, "content_ready": false, "launch": null, "session": none, "set_aside": none, "grid": { "row": 24.0, "gap": 12.0, "least": 260.0 }, "channel": null });
+    let (count, _) = listed(size);
+    let folder = json!({ "game": null, "user": null, "recordings": "C:/Users/x/Documents/BattlePlan/Recordings" });
+    let entries: Vec<Value> = (0..count).map(|at| json!({ "id": listed_id(at), "path": listed_path(at), "name": format!("Campaign Of The Year {at}"), "unread": null })).collect();
+    let notes = crate::documents::written(&notes_with_pins(count));
+    let start = json!({ "settings": crate::documents::written(&Settings::default()), "pages": pages(catalogue, size), "notes": notes, "updates_off": null, "content_ready": false, "launch": null, "session": folder, "set_aside": none, "grid": { "row": 24.0, "gap": 12.0, "least": 260.0 }, "channel": null });
     let choices: Vec<Value> = (0..3).map(|at| json!({ "segment": format!("p{at}"), "extent": { "first": 0, "last": 5 } })).collect();
     let joins: Vec<Value> = (0..2).map(|at| json!({ "segment": format!("s{at}"), "at": 5, "evidence": "Confirmed", "parent": "p0", "choices": choices })).collect();
     let gaps: Vec<Value> = (0..10).map(|at| json!({ "first": 100 * at + 10, "last": 100 * at + 20 })).collect();
@@ -85,7 +110,7 @@ pub fn script(catalogue: &Catalogue, size: &str) -> String {
     let id = "a65471ca-a1de-4239-976c-b1ea62fd4460";
     let path = |at: usize| format!("C:/Users/x/Documents/Recordings/Campaign{at}.battleplan");
     let recording = |at: usize| json!({ "id": format!("{id}{at}"), "origin": id, "revision": "1720599f00000000000000000000000000000000000000000000000000000000", "path": path(at), "name": "Campaign", "branches": branches, "notices": [], "map_levels": { "Read": [2.0, 0.5, 0.2, 0.1, 0.0] } });
-    let mut events = vec![json!({ "Go": "Analytics" }), json!({ "Width": 1920 }), json!({ "Room": [1920, 1080] })];
+    let mut events = vec![json!({ "Library": { "Listed": { "token": 1, "entries": entries } } }), json!({ "Go": "Analytics" }), json!({ "Width": 1920 }), json!({ "Room": [1920, 1080] })];
     for at in 0..if size == "large" { 3 } else { 1 } {
         events.extend([json!({ "Load": path(at) }), json!({ "Campaign": [at, { "Opened": { "token": 1, "recording": recording(at) } }] })]);
     }
@@ -145,8 +170,47 @@ fn frame(app: &mut App, at: u64) -> u64 {
     moved + speed + shown + black_box(app.arrangement()).widgets.len() as u64 + options(app) + countries(app) + titles(app) + states(app) + black_box(app.map_options()).fog as u64
 }
 
+fn list(size: &str) {
+    let (count, opened) = listed(size);
+    let paths: Vec<PathBuf> = (0..count).map(listed_path).collect();
+    let names: Vec<String> = (0..count).map(|at| format!("Campaign Of The Year {at}")).collect();
+    let open: Vec<(Role, &str, Option<&Path>)> = (0..opened).map(|at| (Role(at as u16), names[at * 20].as_str(), Some(paths[at * 20].as_path()))).collect();
+    for (name, query) in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
+        measure(name, 10, |_| {
+            let listed: Vec<(&str, &Path)> = names.iter().zip(&paths).map(|(name, path)| (name.as_str(), path.as_path())).collect();
+            black_box(app_state::library::find(query, &open, &listed, true)).library.len() as u64
+        });
+    }
+    measure("list: the next frame, nothing changed", 10, |_| {
+        let listed: Vec<(&str, &Path)> = names.iter().zip(&paths).map(|(name, path)| (name.as_str(), path.as_path())).collect();
+        black_box(app_state::library::find("year 39", &open, &listed, true)).library.len() as u64
+    });
+    let notes = notes_with_pins(count);
+    let text = crate::documents::written(&notes);
+    measure("open: read the campaign notes", 10, |_| u64::from(matches!(black_box(crate::documents::restored::<CampaignNotes>(text.as_bytes())), app_state::notice::Restored::Read(_))));
+    measure("save: write the campaign notes", 10, |_| black_box(crate::documents::written(&notes)).len() as u64);
+    let text = crate::documents::written(&CampaignNotes::default());
+    measure("open: read campaign notes without a word", 100, |_| u64::from(matches!(black_box(crate::documents::restored::<CampaignNotes>(text.as_bytes())), app_state::notice::Restored::Read(_))));
+}
+
+const METRICS: GridMetrics = GridMetrics { row: 24.0, gap: 12.0, least: 260.0 };
+
+fn bar(app: &App) -> u64 {
+    let keys = [Action::Search, Action::Play, Action::FullScreen].into_iter().filter(|action| black_box(app.keymap().first(*action)).is_some()).count();
+    let read = black_box(app.read_by(Reads::Shown)).and_then(|(_, hour)| hour).unwrap_or_default();
+    (keys + black_box(app.playback().speed().label()).len() + app.speed_surface().speed_name().len()) as u64 + read as u64
+}
+
+fn laid(app: &App) -> u64 {
+    let Exporting::Configuring { job, .. } = app.export().state() else { return 0 };
+    let catalogue = app.pages().catalogue();
+    let sheet = Sheet { grid: METRICS, band: 60.0, least: &|placement| catalogue.least_rows(&placement.view) };
+    black_box(job.framed.board.laid(job.at(), &sheet)).widgets.len() as u64
+}
+
 fn others(app: &mut App) {
     let step = |app: &mut App, event: Value| u64::from(app.step(AppEvent::from_json(event).unwrap()).applied());
+    measure("step: pin a recording", 10, |at| u64::from(app.step(AppEvent::Note(NoteEdit::Pin(listed_id(7), listed_path(7), at % 2 == 0))).applied()));
     let second = app.pages().document().pages[1].id.clone();
     let first = app.pages().shown().clone();
     measure("step: show another page", 10, |at| {
@@ -169,12 +233,22 @@ fn others(app: &mut App) {
         let config = ExportConfig { crop: Crop { x: (at % 40) as f32 / 100.0, y: 0.1, width: 0.5, height: 0.5 }, ..job.config };
         u64::from(app.step(AppEvent::Export(ExportEvent::Edit(config))).applied())
     });
+    measure("ask: where the widgets of an exported page lie", 20, |_| laid(app));
     step(app, json!({ "Export": "Dismiss" }));
     step(app, json!({ "Pages": "Edit" }));
     let id = app.pages().placements()[0].id;
     measure("step: drag a widget over its page", 10, |at| u64::from(app.step(AppEvent::Pages(PagesEvent::Move(id, Share::ZERO, (at % 5 * 12) as u16))).applied()));
     step(app, json!({ "Pages": "Discard" }));
     step(app, json!({ "Pages": "Confirm" }));
+    measure("step: edit a page, move a widget, save", 5, |at| {
+        let events = [PagesEvent::Edit, PagesEvent::Move(id, Share::ZERO, (at % 5 * 12) as u16), PagesEvent::Save(SaveAs::Update)];
+        events.into_iter().map(|event| u64::from(app.step(AppEvent::Pages(event)).applied())).sum()
+    });
+    let table = TableChoices { rank: Some(true), ..Default::default() };
+    measure("step: a widget's own choice, and back for all", 5, |_| {
+        let own = app.step(AppEvent::Frames(FramesEvent::Set(id, Change::Table(table.clone())))).applied();
+        u64::from(own) + 2 * u64::from(app.step(AppEvent::Pages(PagesEvent::ResetOverrides(Key::RankChanges))).applied())
+    });
     step(app, json!({ "Go": "Map" }));
     step(app, json!({ "Map": ["Page", { "Created": { "token": 1 } }] }));
     measure("step: the map is panned", 50, |at| {
@@ -227,6 +301,10 @@ pub fn tell(folder: &std::path::Path, size: &str) {
     measure("ask: which options follow a default", 5, |_| {
         app.pages().catalogue().views.iter().flat_map(|entry| &entry.options).filter(|option| black_box(app_state::widget_defaults::bound(option)).is_some()).count() as u64
     });
+    measure("ask: the bar", 100, |_| bar(app));
+    measure("ask: which recordings are pinned", 10, |_| app.library().entries().iter().filter(|entry| black_box(app.notes().value().pinned(&entry.id, &entry.path))).count() as u64);
+    measure("ask: a page in a narrow window", 20, |_| black_box(app.pages().fitted(Room::new(700.0, METRICS))).len() as u64);
     measure("ask: snapshot", 10, |_| black_box(app.snapshot()).pages.len() as u64);
     others(held);
+    list(size);
 }

@@ -19,6 +19,8 @@ pub struct Library {
     /// What was listed last, also while the folder is read again.
     priv entries: Vec<Entry>
     priv unread: Vec<Entry>
+    /// Counts up whenever the list may be another one.
+    priv edition: u64
     priv mint: settings.machine.Mint
 }
 @derive(Eq, game.json.Serde)
@@ -37,9 +39,16 @@ pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token>
 pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path }
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
-pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], mint: settings.machine.Mint.new() } }
+pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], edition: 0, mint: settings.machine.Mint.new() } }
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
 pub fn Library.entries(library: Library) -> [Entry] from { library } { library.entries }
+pub fn Library.edition(library: Library) -> u64 { library.edition }
+/// Another list in place of the one that was there.
+priv fn Library.hold(mut library: Library, move entries: Vec<Entry>, move unread: Vec<Entry>) {
+    library.entries = move entries
+    library.unread = move unread
+    library.edition += 1
+}
 /// The files that can't be read.
 pub fn Library.unread(library: Library) -> [Entry] from { library } { library.unread }
 /// Whether there is something to show.
@@ -73,10 +82,7 @@ priv fn Library.ask_again(mut library: Library) -> Option<ListFolder> fails { se
 pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<ListFolder> fails { settings.machine.Undone } {
     let is_same = library.folder is .Some(own) && own == chosen
     if is_same && library.awaited().is_some() { return library.ask_again()? }
-    if !is_same {
-        library.entries = []
-        library.unread = []
-    }
+    if !is_same { library.hold([], []) }
     library.folder = .Some(chosen.clone())
     library.read()?
 }
@@ -84,8 +90,7 @@ pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
     if library.state is .NoFolder { fail .NotNow }
     library.state = .NoFolder
     library.folder = .None
-    library.entries = []
-    library.unread = []
+    library.hold([], [])
 }
 pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFolder> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, library.awaited())? }
@@ -97,8 +102,7 @@ pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFol
         }
         .Listed(e) => {
             let .Reading { again, .. } = library.state else { fail .NotNow }
-            library.entries = [entry.clone() for entry in e.entries if entry.unread.is_none()]
-            library.unread = [entry.clone() for entry in e.entries if entry.unread.is_some()]
+            library.hold([entry.clone() for entry in e.entries if entry.unread.is_none()], [entry.clone() for entry in e.entries if entry.unread.is_some()])
             if again { return library.read()? }
             library.state = .Listed
             .None
@@ -121,29 +125,51 @@ pub fn Sole.spoken(sole: Sole) -> str { if sole.enter is .Show(_) { "Press Enter
 /// `library` holds places in the list that was searched.
 @derive(Eq)
 pub struct Found { pub searching: bool, pub open: Vec<settings.campaigns.Role>, pub library: Vec<u64>, pub sole: Option<Sole> }
-@derive(Eq)
-pub struct OpenEntry { pub role: settings.campaigns.Role, pub name: str, pub path: Option<settings.paths.Path> }
+/// A campaign that is open, as the list shows it. Names and paths are lent, because this is asked in every frame. Both are made with
+/// `of`: the compiler refuses the bare struct when its views are elements of lists.
+pub struct OpenEntry { pub role: settings.campaigns.Role, pub name: view str, pub path: Option<view settings.paths.Path> }
+pub fn OpenEntry.of(role: settings.campaigns.Role, name: str, move path: Option<view settings.paths.Path>) -> OpenEntry from { name, path } { OpenEntry { role, name, path: move path } }
+/// A recording in the folder, under the name that the list gives it.
+pub struct Candidate { pub name: view str, pub path: view settings.paths.Path }
+pub fn Candidate.of(name: str, path: settings.paths.Path) -> Candidate from { name, path } { Candidate { name, path } }
+/// Whether a text holds the needle, whatever large letters it has. The needle has none.
+priv fn holds(text: str, needle: str) -> bool {
+    if !std.text.is_ascii(text) { return game.text.lower(text).contains(needle) }
+    (try std.text.find_fold_from(text, needle, 0)).is_ok()
+}
 /// By the name, the file or its folder.
-priv fn is_match(needle: str, name: str, path: Option<settings.paths.Path>) -> bool {
-    if game.text.lower(name).contains(needle) { return true }
+priv fn is_match(needle: str, name: str, path: Option<view settings.paths.Path>) -> bool {
+    if holds(name, needle) { return true }
     let .Some(own) = path else { return false }
-    for part in [own.name(), own.folder_name()] { if part is .Some(text) && game.text.lower(text).contains(needle) { return true } }
-    false
+    let (file, folder) = own.names()
+    (file is .Some(text) && holds(text, needle)) || (folder is .Some(place) && holds(place, needle))
 }
 /// Searches what is open and what isn't. `settled`: nothing is being read any more, so one hit is the only one.
-pub fn find(query: str, open: [OpenEntry], library: [Entry], settled: bool) -> Found {
+pub fn find(query: str, open: [OpenEntry], library: [Candidate], settled: bool) -> Found {
     let needle = game.text.lower(game.text.trim(query).to_owned())
     let searching = !needle.is_empty()
     let shown: Vec<u64> = [i for i in 0..open.len() if !searching || is_match(needle, open[i].name, open[i].path)]
-    let listed: Vec<u64> = []
+    let listed: Vec<u64> = Vec.with_capacity(if searching { 0 } else { library.len() })
     for i in 0..library.len() {
-        let path = library[i].path.clone()
-        if open.any({ held => held.path == .Some(path.clone()) }) { continue }
-        if !searching || is_match(needle, library[i].name, .Some(path)) { listed.push(i) }
+        let path = library[i].path
+        if searching && !is_match(needle, library[i].name, .Some(path)) { continue }
+        if !open.any({ held => held.path is .Some(own) && own == path }) { listed.push(i) }
     }
     let sole: Option<Sole> = .None
     if searching && settled && shown.len() + listed.len() == 1 {
-        sole = .Some(if shown.is_empty() { Sole { enter: .Open(library[listed[0]].path.clone()), name: library[listed[0]].name.clone() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.clone() } })
+        sole = .Some(if shown.is_empty() { Sole { enter: .Open(library[listed[0]].path.to_owned()), name: library[listed[0]].name.to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })
     }
     Found { searching, open: [open[i].role for i in shown], library: listed, sole }
 }
+/// A search that is kept from frame to frame: `if !search.holds(query, stamp) { search.look(query, stamp, ..) }`, then `found`. The stamp
+/// counts what names, paths and campaigns hang on, `App.changes()`. While it and the words are the same the answer is lent again, and the
+/// caller needn't gather anything.
+pub struct Search { priv query: str, priv stamp: Option<u64>, priv found: Found }
+pub fn Search.new() -> Search { Search { query: "", stamp: .None, found: Found { searching: false, open: [], library: [], sole: .None } } }
+pub fn Search.holds(search: Search, query: str, stamp: u64) -> bool { search.stamp == .Some(stamp) && search.query == query }
+pub fn Search.look(mut search: Search, query: str, stamp: u64, open: [OpenEntry], library: [Candidate], settled: bool) {
+    search.found = find(query, open, library, settled)
+    search.query = query.clone()
+    search.stamp = .Some(stamp)
+}
+pub fn Search.found(search: Search) -> view Found from { search } { search.found }

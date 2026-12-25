@@ -304,21 +304,32 @@ priv fn windows(mut rng: Random) -> str {
     "${j(placed)} ${j(one.meet(other))} ${one.contains(other.x, other.y)}"
 }
 priv fn found(mut rng: Random) -> str {
-    let names: [str; 5] = ["Campaign 1936", "Berlin", "übung", "x", "Karte"]
+    let names: Vec<str> = ["Campaign 1936", "Berlin", "übung", "x", "Karte", "\u{212a}ARTE 2", "Then The Campaign 1936 Of The Year"]
     let paths: Vec<settings.paths.Path> = []
     for _ in 0..6 { paths.push(some_path(mut rng)) }
-    let open: Vec<settings.library.OpenEntry> = []
-    for at in 0..rng.below(3) {
-        let name = rng.pick<str>(names)
-        open.push(settings.library.OpenEntry { role: settings.campaigns.Role { number: at.to_u16() }, name, path: if rng.chance(80) { .Some(paths[rng.below(6)].clone()) } else { .None } })
+    let open: Vec<(u64, Option<u64>)> = []
+    for _ in 0..rng.below(3) {
+        let name = rng.below(names.len())
+        open.push((name, if rng.chance(80) { .Some(rng.below(6)) } else { .None }))
     }
-    let library: Vec<settings.library.Entry> = []
+    let library: Vec<(u64, u64)> = []
     for _ in 0..rng.below(5) {
-        let name = rng.pick<str>(names)
-        library.push(settings.library.Entry { id: settings.campaigns.RecordingId { text: "" }, path: paths[rng.below(6)].clone(), name, unread: .None })
+        let name = rng.below(names.len())
+        library.push((name, rng.below(6)))
     }
-    let query = rng.pick<str>(["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}"])
-    let answer = settings.library.find(query, open, library, rng.chance(80))
+    let query = rng.pick<str>(["", "a", "CAMP", " berlin ", "x", "Übung", "\u{130}", "karte", "the campaign 1936 of", "Übung/é"])
+    let settled = rng.chance(80)
+    searched(query, names, paths, open, library, settled)
+}
+priv fn searched(query: str, names: Vec<str>, paths: Vec<settings.paths.Path>, held: [(u64, Option<u64>)], listed: [(u64, u64)], settled: bool) -> str {
+    let open: Vec<settings.library.OpenEntry> = []
+    for i in 0..held.len() {
+        let path: Option<view settings.paths.Path> = if held[i].1 is .Some(at) { .Some(paths[at]) } else { .None }
+        open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: i.to_u16() }, names[held[i].0], move path))
+    }
+    let library: Vec<settings.library.Candidate> = []
+    for item in listed { library.push(settings.library.Candidate.of(names[item.0], paths[item.1])) }
+    let answer = settings.library.find(query, open, library, settled)
     let sole = "-"
     if answer.sole is .Some(own) { sole = match own.enter { .Show(role) => "show ${role.number} ${own.spoken()}", .Open(path) => "open ${j(path)} ${own.spoken()}" } }
     "${answer.searching} ${j(answer.open)} ${j(answer.library)} $sole"
@@ -340,7 +351,8 @@ priv fn compared(mut rng: Random) -> str {
     let position = rng.between(-600.0, 6500.0).to_f64()
     let hour = rng.within(-600, 6500).to_i32()
     let time = [settings.pages.TimeMode.Follow, .Pin(hour), .Range(settings.pages.Hours { from: hour, to: hour + 700 })][rng.below(3)]
-    let out: Vec<str> = ["${compare.reference().number} ${extent_text(.Some(compare.axis()))}"]
+    let roles: Vec<str> = ["${role.number}" for role in compare.roles()]
+    let out: Vec<str> = ["${compare.reference().number} ${extent_text(.Some(compare.axis()))} [${std.text.join(roles, ", ")}]"]
     for at in 0..4 {
         let role = settings.campaigns.Role { number: at.to_u16() }
         let place = match compare.place(role, position) {
@@ -369,6 +381,34 @@ priv fn folders(mut rng: Random) -> str {
     let out: Vec<str> = [folders_text(one), folders_text(kept), std.text.join(dropped, "|"), folders_text(one.over(other)), folders_text(one.without(other)), folders_text(one.changed_from(other, third))]
     out.push(match checked { .Ok(_) => "null", .Err(undone) => refusal_of(undone) })
     out.push("${order_text(std.Ord.cmp(a, b))} ${a == b} ${settings.app.picture_label(a)} ${settings.paths.PathSyntax.Windows.is_full(a)} ${settings.paths.PathSyntax.Unix.is_full(a)}")
+    std.text.join(out, "\n")
+}
+priv const STARTS: [str; 26] = [
+    "", "", "/", "\\", "C:", "c:", "C:/", "c:\\", "\\\\srv\\share", "//srv/share/", "\\\\srv", "\\\\?\\C:", "\\\\?\\c:\\", "\\\\?\\C:/", "\\\\?\\C:x", "\\\\?\\UNC\\srv\\share", "\\\\?\\UNC/srv\\share\\", "\\\\?\\UNC\\srv\\", "\\\\?\\UNC\\",
+    "\\\\?\\share", "\\\\.\\srv", "//./srv/", "//?/C:/", ".", "./", "..",
+]
+priv const PIECES: [str; 13] = ["a", "A", "b.mp4", ".", "..", "", "film.tar.gz", ".hidden", "x.", "Übung", "C:", "a b", "srv"]
+priv fn made_up(mut rng: Random) -> str {
+    let text = rng.pick<str>(STARTS)
+    for _ in 0..rng.below(5) {
+        text.push(rng.pick<str>(PIECES))
+        text.push(rng.pick<str>(["/", "\\", "/", "\\", "//", ""]))
+    }
+    text
+}
+priv fn named(name: Option<view str>) -> str { if name is .Some(own) { game.text.quoted(own) } else { "-" } }
+priv fn paths(mut rng: Random) -> str {
+    let one = made_up(mut rng)
+    let how = rng.below(4)
+    let other = ""
+    if how == 0 { other = one.replace("\\", "/") } else if how == 1 { other = "$one${rng.pick<str>(["/", "\\", ".", "/.", "a"])}" } else if how == 2 { other = "${rng.pick<str>(["./", "x", ".", "/"])}$one" } else { other = made_up(mut rng) }
+    let (a, b) = (settings.paths.Path.of(one), settings.paths.Path.of(other))
+    let out: Vec<str> = ["${game.text.quoted(one)} ${game.text.quoted(other)} ${order_text(std.Ord.cmp(a, b))} ${a == b}"]
+    for path in [a, b] {
+        let (name, folder) = path.names()
+        out.push("${named(name)} ${named(folder)} ${named(path.stem())} ${named(path.ending())} ${j(path.with_ending("new"))}")
+        out.push("${settings.paths.PathSyntax.Windows.is_full(path)} ${settings.paths.PathSyntax.Unix.is_full(path)}")
+    }
     std.text.join(out, "\n")
 }
 priv fn themes(mut rng: Random) -> str {
@@ -417,7 +457,7 @@ priv fn limits(mut rng: Random) -> str {
     std.text.join(out, "\n")
 }
 fn tell_pure(seed: u64, count: u64, mut sheet: Sheet) fails { Failed } {
-    let topics: [str; 13] = ["rooms", "shares", "texts", "configs", "boards", "colours", "keys", "windows", "found", "compared", "folders", "themes", "limits"]
+    let topics: [str; 14] = ["rooms", "shares", "texts", "configs", "boards", "colours", "keys", "windows", "found", "compared", "folders", "themes", "limits", "paths"]
     for at in 0..count {
         if !sheet.takes(at) { continue }
         for place in 0..topics.len() {
@@ -435,7 +475,8 @@ fn tell_pure(seed: u64, count: u64, mut sheet: Sheet) fails { Failed } {
                 9 => compared(mut rng)
                 10 => folders(mut rng)
                 11 => themes(mut rng)
-                _ => limits(mut rng)
+                12 => limits(mut rng)
+                _ => paths(mut rng)
             }
             sheet.tell("pure ${seed + at} ${topics[place]}", text)
         }
