@@ -292,10 +292,11 @@ fn LiveMap.open_painter(mut own: LiveMap, given: map.view.MapGiven, card: wgpu.C
     }
 }
 
+/// The pointer in pixels, where no window lies under it.
+fn LiveMap.free_pointer(own: LiveMap, now: MapNow) -> Option<[f32; 2]> { if own.ear.at is .Some(at) && !own.is_over_window(at) { .Some([at[0] * now.scale, at[1] * now.scale]) } else { .None } }
 /// What the pointer does this turn, for the camera. Lists that the windows have used are not given again.
 fn LiveMap.hand(own: LiveMap, now: MapNow, lines: [f32], pulls: [([f32; 2], [f32; 2])], keys: [map.input.heard.KeyDown]) -> EyeHand from { lines, pulls, keys } {
-    let pointer: Option<[f32; 2]> = if own.ear.at is .Some(at) && !own.is_over_window(at) { .Some([at[0] * now.scale, at[1] * now.scale]) } else { .None }
-    EyeHand { size: now.size, pointer, is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
+    EyeHand { size: now.size, pointer: own.free_pointer(now), is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
 }
 fn LiveMap.is_over_window(own: LiveMap, at: [f32; 2]) -> bool {
     let point = own.to_interface(at)
@@ -329,7 +330,8 @@ fn LiveMap.move_eye(mut own: LiveMap, given: map.view.MapGiven, source: map.view
     if own.eye.is_free() && own.ear.is_down(.Primary) && own.ear.at is .Some(at) && !own.is_over_window(at) { own.steering.capture() }
 }
 fn LiveMap.steer_by(mut own: LiveMap, basis: map.world.Basis, now: MapNow, keymap: settings.keys.Keymap, lines: [f32], pulls: [([f32; 2], [f32; 2])], keys: [map.input.heard.KeyDown]) -> bool needs { sys.maths.C } {
-    own.eye.steer_map(basis, keymap, own.steering, own.hand(now, lines, pulls, keys))
+    let hand = EyeHand { size: now.size, pointer: own.free_pointer(now), is_led: now.is_led && !own.over[0].controls.is_typing(), lines, pulls, keys, seconds: now.seconds, scale: now.scale }
+    own.eye.steer_map(basis, keymap, own.steering, hand)
 }
 fn attacker_of(markers: Option<view map.layers.counters.LandMarkers>, battle: u64) -> Option<Option<(u32, u32)>> {
     let .Some(own) = markers else { return .None }

@@ -171,17 +171,10 @@ fn LiveMap.take_done(mut own: LiveMap, given: map.view.MapGiven, move done: MapD
         for note in notes { own.note_fault(note) }
     }
     for one in move told {
-        let (is_refused, why, is_lost) = refusal_in(one)
-        if is_lost { fault = .Some(wgpu.CardFault { why: why.clone(), lost: true }) }
-        if is_refused { own.take_refusal(given, asked, why) } else { own.take_told_job(ticket, move one) }
+        let lost = own.take_told_job(given, asked, ticket, move one)
+        if lost is .Some(why) { fault = .Some(wgpu.CardFault { why: why.clone(), lost: true }) }
     }
     if fault is .Some(why) { fail why.clone() }
-}
-fn refusal_in(told: JobTold) -> (bool, str, bool) {
-    match told {
-        .Refused { why, lost } => (true, why.clone(), lost)
-        _ => (false, "", false)
-    }
 }
 fn LiveMap.note_fault(mut own: LiveMap, why: str) { map.gui.sprites.count_note(mut own.faults, why, 1) }
 fn LiveMap.take_refusal(mut own: LiveMap, given: map.view.MapGiven, asked: AskedFor, why: str) {
@@ -196,7 +189,8 @@ fn LiveMap.take_refusal(mut own: LiveMap, given: map.view.MapGiven, asked: Asked
     let hour: Option<i32> = if own.view_[0].slot.shown is .Some(shown) { .Some(shown.hour) } else { .None }
     own.refusals.push(JobRefused { asked, why: why.clone(), hour, still: map.windows.land_combat.host.StillStamp.of(given.world), has_facts: given.facts is .Some(_) })
 }
-fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
+/// Why the card is lost, if the answer says so.
+fn LiveMap.take_told_job(mut own: LiveMap, given: map.view.MapGiven, asked: AskedFor, ticket: u64, move told: JobTold) -> Option<str> {
     match move told {
         .Click(answer) => own.take_click(move answer)
         .Targets(details) => {
@@ -215,9 +209,14 @@ fn LiveMap.take_told_job(mut own: LiveMap, ticket: u64, move told: JobTold) {
             own.cursors.clear()
             own.cursors.push(move cursors)
         }
-        // Only the battle window asks for one, and a refusal was taken before.
-        .Battle(_) | .Refused { .. } => ()
+        // Only the battle window asks for one.
+        .Battle(_) => ()
+        .Refused { why, lost } => {
+            own.take_refusal(given, asked, why)
+            if lost { return .Some(why) }
+        }
     }
+    .None
 }
 
 /// `settle`: goes on until nothing is missing, with every job done here.
