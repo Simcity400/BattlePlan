@@ -51,6 +51,7 @@ static __forceinline void begin(Call *call) {
     call->depth = atomic_load_explicit(&call->thread->inside, memory_order_relaxed);
     call->row = EVERY_ROW;
     call->has_event = call->counted = 0;
+    call->kept[0] = call->kept[1] = 0;
 }
 static __forceinline void before(Call *call, const Rules *rules) {
     begin(call);

@@ -7,7 +7,8 @@
 /// the coming events of a country (K7, variable changes), and the selection of a decision against somebody (K9, politics).
 namespace collector.observe.events.feed
 
-/// A moment at a hook, as C hands it over: what the function was given, and after it what it answered. `kept` goes from the one to the other.
+/// A moment at a hook, as C hands it over: what the function was given, and after it what it answered. `kept` goes from the one to the other, and what
+/// the first leaves alone is 0 for the second.
 @derive(Copy)
 pub struct Seen { pub arguments: [u64; 8], pub result: u64, pub kept: [u64; 2], pub registers: [u64; 16], pub stack: u64 }
 pub fn Seen.register(seen: Seen, register: collector.core.Register) -> u64 { seen.registers[std.arena.Ordinal.index(register)] }
@@ -64,6 +65,7 @@ priv fn Aids.has_moved(aids: Aids, spot: Spot) -> bool {
 
 /// What a hook has seen. `is_after`: the game's function is over. Only for the callbacks, and for whoever plays them.
 pub fn act(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } {
+    if !is_after { seen.kept = [0; 2] }
     let a = seen.arguments[0]
     let b = seen.arguments[1]
     let c = seen.arguments[2]

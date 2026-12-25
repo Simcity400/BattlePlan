@@ -98,7 +98,7 @@ priv fn plan_of(bytes: Vec<u8>, places: Map<u64, u64>, ties: [u64], late: u64) -
 priv fn seen_of(call: engine.trace.Call) -> collector.observe.events.feed.Seen {
     let arguments: [u64; 8] = [call.rcx, call.rdx, call.r8, call.r9, call.stack[5], call.stack[6], call.stack[7], call.stack[8]]
     let registers: [u64; 16] = [call.r15, call.r14, call.r13, call.r12, call.r11, call.r10, call.r9, call.r8, call.rdi, call.rsi, call.rbp, call.rbx, call.rdx, call.rcx, call.rax, call.flags]
-    collector.observe.events.feed.Seen { arguments, result: 0, kept: [0; 2], registers, stack: call.rsp }
+    collector.observe.events.feed.Seen { arguments, result: 0, kept: LEFT_OVER, registers, stack: call.rsp }
 }
 
 /// What the hooks of politics (K9) do for the feed, done by us as long as they aren't ported: the functions that take a decision tell it and name

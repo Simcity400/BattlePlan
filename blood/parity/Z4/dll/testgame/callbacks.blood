@@ -74,7 +74,8 @@ pub fn forecast_after(mut call: collector.core.Call) -> bool needs { Asked } {
 }
 
 /// A call of a function: the row is known before, and told only after, with the result and where it was called from.
-/// The game keeps the fort and the amount in RBX and R15 there, and the way back lies where the stack points.
+/// The game keeps the fort and the amount in RBX and R15 there, and the way back lies where the stack points. It leaves `call.kept` alone,
+/// and `drill_after` tells what it finds there.
 pub fn drill_before(mut call: collector.core.Call) -> bool needs { Asked } {
     call.row = row_at(call.arguments[0])
     let is_seen = collector.core.seen_register(.Rbx) == call.arguments[0] && collector.core.seen_register(.R15) == call.arguments[1] && engine.memory.read<u64>(collector.core.seen_stack()) == .Some(call.caller)
@@ -82,7 +83,7 @@ pub fn drill_before(mut call: collector.core.Call) -> bool needs { Asked } {
 }
 pub fn drill_after(mut call: collector.core.Call) -> bool needs { Asked } {
     call.row = row_at(call.arguments[0])
-    call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, 0, 0])
+    call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, call.kept[0], call.kept[1]])
     true
 }
 /// A call through a table.

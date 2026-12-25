@@ -20,4 +20,8 @@ layer Overheard(): collector.observe.events.notes.Telling, Overhearing {
     fn taken() -> Vec<(u32, [u64; 6])> { Shared.with_mutex(heard) { mut all => std.mem.take(mut all.told) } }
 }
 
+/// What lies in the two words that `before` leaves for `after` when a hook is called: whatever the stack held. These two were found there in Z4's test game.
+/// Whoever takes them for something that `before` has written is seen by the comparison.
+const LEFT_OVER: [u64; 2] = [0x14cb7000000005, 2]
+
 fn number_of(hook: collector.timing.Hook) -> u32 { std.arena.Ordinal.index(hook).to_u32() }

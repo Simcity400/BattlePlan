@@ -900,11 +900,33 @@ class Plot(Ground):
         super().u64(at, value)
 
 
+class Day(Plot):
+    """For the cost: hours with the calls that the recorded day has most of. 794 looks at one target that add nothing to a list, 173 updates of a
+    country's decisions and 58 looks at states, of 1,250 calls an hour."""
+
+    def play(self, hours):
+        self.look()
+        for _ in range(hours):
+            self.hour += 1
+            self.clock()
+            for i in range(173):
+                status = self.countries[i % len(self.countries)]["status"]
+
+                def inside(first=status + CANDIDATES[0], turn=i):
+                    for _ in range(794 // 173 + (turn % 173 < 794 % 173)):
+                        self.call(0x76A610, first, 1, 2, 3)
+                    if turn % 3 == 0:
+                        self.call(0x76F400, 0, self.decisions[5], 0, first)
+
+                self.call(0x777E30, status, self.hour, inside=inside)
+            self.look()
+
+
 def main():
     out, first, games, hours = sys.argv[1], *(int(word) for word in sys.argv[2:5])
     with open(out, "w", encoding="ascii", newline="\n") as file:
         for seed in range(first, first + games):
-            plot = Plot(seed, "postern" in sys.argv, "faults" in sys.argv)
+            plot = (Day if "day" in sys.argv else Plot)(seed, "postern" in sys.argv, "faults" in sys.argv)
             plot.play(hours)
             file.write(plot.script_text())
 
