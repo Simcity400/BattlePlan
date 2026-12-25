@@ -38,6 +38,71 @@ pub struct IntelIcons {
     pub reasons: std.BTreeMap<str, u64>
 }
 
+/// The numbers behind them (Rust: `IntelDefines`), in the game's fixed numbers. What only one entry needs costs that entry alone.
+pub struct IntelRules {
+    /// From which height on they are not drawn: UNITS_ICONS_DISTANCE_CUTOFF.
+    pub cutoff: i64
+    /// How far the window stands from the place of the label.
+    pub offset: [i32; 2]
+    /// So many operations and offers a state shows.
+    pub max_stack: i32
+    pub priorities: OperationPriorities
+    pub counter: Result<CounterRules, str>
+    /// How busy an agency is, and the colour of its shield for it.
+    pub thresholds: Result<Vec<i64>, str>
+    pub colors: Vec<[f32; 4]>
+    /// What an operative adds when resistance is rooted out, what each further one adds of that, and what the target's own nationality adds.
+    pub root_out: Result<[i64; 2], str>
+    pub nationality: Result<i64, str>
+    pub control_trade_most: Result<i64, str>
+    pub diplomatic_most: Result<i64, str>
+    /// The most that propaganda takes of stability and of war support.
+    pub propaganda_most: Result<[i64; 2], str>
+}
+/// In which order operations stand.
+@derive(Copy, Eq)
+pub struct OperationPriorities { pub can_start: i32, pub completed: i32, pub in_progress: i32, pub prepared: i32, pub other: i32 }
+/// How a country's operatives defend it.
+@derive(Copy, Eq)
+pub struct CounterRules { pub base: i64, pub operative_base: i64, pub stacking: i64, pub foreign_agent: i64, pub log_factor: i64, pub divisor: i64 }
+
+fn IntelRules.read(defines: content.defines_values.Defines, nationality: Result<i64, str>) -> IntelRules fails { content.Failure } {
+    let offset = defines.numbers("NMapIcons", "INTEL_MAP_MODE_MAP_ICON_OFFSET")?
+    if offset.len() != 2 { fail content.Failure.invalid("NDefines.NMapIcons.INTEL_MAP_MODE_MAP_ICON_OFFSET does not hold two numbers") }
+    let (thresholds, colors) = match (try activity_of(defines)) { .Ok(own) => (Result<Vec<i64>, str>.Ok(own.0), own.1), .Err(failure) => (.Err(failure.why.clone()), []) }
+    IntelRules {
+        cutoff: defines.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?, offset: [offset[0].to_i32(), offset[1].to_i32()], max_stack: defines.int32("NMapMode", "MAP_MODE_INTEL_MAX_HORIZONTAL_STACK")?
+        priorities: OperationPriorities {
+            can_start: defines.int32("NMapIcons", "OPERATION_PRIORITY_CAN_START")?, completed: defines.int32("NMapIcons", "OPERATION_PRIORITY_COMPLETED")?, in_progress: defines.int32("NMapIcons", "OPERATION_PRIORITY_IN_PROGRESS")?
+            prepared: defines.int32("NMapIcons", "OPERATION_PRIORITY_PREPARED")?, other: defines.int32("NMapIcons", "OPERATION_PRIORITY_DEFAULT")?
+        }
+        counter: (try counter_of(defines)).map_err({ move failure => failure.why }), thresholds, colors
+        root_out: (try pair_of(defines, "NOperatives", "OPERATIVE_BASE_ROOT_OUT_RESISTANCE_EFFICIENCY", "ROOT_OUT_RESISTANCE_STACKING_FACTOR")).map_err({ move failure => failure.why }), nationality: nationality.clone()
+        control_trade_most: (try told_fixed(defines, "NOperatives", "CONTROL_TRADE_MAX_INFLUENCE")).map_err({ move failure => failure.why })
+        diplomatic_most: (try told_fixed(defines, "NOperatives", "DIPLOMATIC_PRESSURE_MAX_AI_ACCEPTANCE_SCORE_INCREASE")).map_err({ move failure => failure.why })
+        propaganda_most: (try pair_of(defines, "NCountry", "MAX_PROPAGANDA_STABILITY_IMPACT", "MAX_PROPAGANDA_WAR_SUPPORT_IMPACT")).map_err({ move failure => failure.why })
+    }
+}
+/// A number, with its name before the reason why it cannot be read.
+priv fn told_fixed(defines: content.defines_values.Defines, section: str, name: str) -> i64 fails { content.Failure } { defines.fixed5(section, name) catch { content.Failure { why, .. } => fail content.Failure.invalid("NDefines.$section.$name: $why") } }
+priv fn pair_of(defines: content.defines_values.Defines, section: str, first: str, second: str) -> [i64; 2] fails { content.Failure } { [told_fixed(defines, section, first)?, told_fixed(defines, section, second)?] }
+priv fn counter_of(defines: content.defines_values.Defines) -> CounterRules fails { content.Failure } {
+    CounterRules {
+        base: told_fixed(defines, "NOperatives", "BASE_COUNTER_INTELLIGENCE_RATING")?, operative_base: told_fixed(defines, "NOperatives", "OPERATIVE_BASE_INTEL_AGENCY_DEFENSE")?
+        stacking: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_STACKING_FACTOR")?, foreign_agent: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_FOREIGN_AGENT_FACTOR")?
+        log_factor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_LOG_FACTOR")?, divisor: told_fixed(defines, "NOperatives", "COUNTER_INTELLIGENCE_TO_DEFENSE_DIVISOR")?
+    }
+}
+priv fn activity_of(defines: content.defines_values.Defines) -> (Vec<i64>, Vec<[f32; 4]>) fails { content.Failure } {
+    let thresholds = defines.fixed5_array("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_VALUES")?
+    let colors: Vec<[f32; 4]> = []
+    for own in defines.number_lists("NInterface", "COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS")? {
+        if own.len() != 4 { fail content.Failure.invalid("NDefines.NInterface.COUNTERINTELLIGENCE_ACTIVITY_LEVEL_THRESHOLD_COLORS holds a colour that is not RGBA") }
+        colors.push([own[0].to_f32(), own[1].to_f32(), own[2].to_f32(), own[3].to_f32()])
+    }
+    (thresholds, colors)
+}
+
 pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons { states: [], entries: [], waits: false, reasons: std.BTreeMap.new() } }
 
 /// Adds the columns that `build` reads: those of `intel_icons::TABLES` that no card alone needs.
