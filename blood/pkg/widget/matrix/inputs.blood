@@ -54,7 +54,9 @@ pub fn leave_matrix(mut w: widget.core.Widget, mut state: State) {
 pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let own = given.now
     if l.cell is .Some(open) {
-        if state.opened is .None { return [] }
+        if state.opened is .None {
+            return if input is .Press { button: .Secondary, .. } | .Key { nav: .Menu, .. } { [.Menu] } else { [] }
+        }
         fix_path(mut state)
         let asked = widget.breakdown.obey_breakdown(mut w, mut state.parts, open.given, open.laid, input)
         if state.parts.path.is_empty() && !state.is_root { leave_matrix(mut w, mut state) }

@@ -287,3 +287,19 @@ test "two rows put down within one frame both keep their new place" {
         assert page.state.order == .Some(["c3", "c1", "c0", "c2"])
     }
 }
+test "a menu press or Menu key right after Escape leaving a cell still asks for the menu" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(opened_ones(true))
+        page.state.opened = .Some(("c0", "c1"))
+        page.show(kit)
+        page.rest(kit)
+        let .Some(l) = page.laid else { assert false; return }
+        let at = draw.marks.Point { x: 10.0, y: 10.0 }
+        let _ = obey_matrix(mut page.w, mut page.state, page.own, l, .Key { nav: .Escape, mods: widget.core.Mods {}, time_ms: 0 })
+        assert page.state.opened is .None
+        assert obey_matrix(mut page.w, mut page.state, page.own, l, .Press { at, over: .None, button: .Secondary }) == [.Menu]
+        assert obey_matrix(mut page.w, mut page.state, page.own, l, .Key { nav: .Menu, mods: widget.core.Mods {}, time_ms: 0 }) == [.Menu]
+        assert page.w.list == widget.core.ListState {} && !page.w.is_at_once
+    }
+}

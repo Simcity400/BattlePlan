@@ -233,7 +233,8 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     seen = Set.new()
     for own in draft.markers { if !seen.insert(own.key.text.clone()) { fail refused_at("two chart rows share the key ${quoted(own.key)}", own.key) } }
     check_spans(draft.gaps, "gaps")?
-    check_spans(draft.marker_gaps, "marker_gaps")?
+    let marker_gaps: Vec<DarkSpan> = [span.clone() for span in draft.marker_gaps if span.kind.is_gap()]
+    check_spans(marker_gaps, "marker_gaps")?
 
     let series = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
     let facts = value.series.Series.new(draft.origin, draft.hour) catch { error => fail series_refused(error) }
@@ -269,7 +270,7 @@ pub fn TimeChart.of(move draft: ChartDraft, history: draw.marks.Stamp) -> TimeCh
     let marked = [i for i in 0..draft.markers.len()]
     let markers = draft.markers.clone()
     marked.sort_by_key({ i => markers[i].hour })
-    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps: draft.marker_gaps.clone(), series, facts, marked }
+    TimeChart { spec, history, lines, markers, gaps: draft.gaps.clone(), marker_gaps, series, facts, marked }
 }
 
 /// Takes a chart on to `step.hour`, keeping its earlier lines and history as they are. On refusal the chart is left unchanged.
@@ -278,7 +279,9 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     if step.hour < prev { fail series_refused(value.series.Error.Backwards { hour: step.hour }) }
     if c.spec.months is .Some(_) && !step.markers.is_empty() { fail ChartRefused { why: "month bars carry no markers" } }
     check_step_spans(c.gaps, prev, step.gap_end, step.gaps, "gaps")?
-    check_step_spans(c.marker_gaps, prev, step.marker_gap_end, step.marker_gaps, "marker_gaps")?
+    let added_marker_gaps: Vec<DarkSpan> = [span.clone() for span in step.marker_gaps if span.kind.is_gap()]
+    let marker_gap_end: Option<i32> = if !c.marker_gaps.is_empty() && c.marker_gaps[c.marker_gaps.len() - 1].last is .None { step.marker_gap_end } else { .None }
+    check_step_spans(c.marker_gaps, prev, marker_gap_end, added_marker_gaps, "marker_gaps")?
 
     let new_covered = (step.hour.to_i64() - c.origin().to_i64() + 1).to_u64()
     let base_lines = c.lines.len()
@@ -362,8 +365,8 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
     c.facts.go_on(step.hour) catch { error => fail series_refused(error) }
     if step.gap_end is .Some(end) { c.gaps[c.gaps.len() - 1].last = .Some(end) }
     for span in move step.gaps { c.gaps.push(span) }
-    if step.marker_gap_end is .Some(end) { c.marker_gaps[c.marker_gaps.len() - 1].last = .Some(end) }
-    for span in move step.marker_gaps { c.marker_gaps.push(span) }
+    if marker_gap_end is .Some(end) { c.marker_gaps[c.marker_gaps.len() - 1].last = .Some(end) }
+    for span in move added_marker_gaps { c.marker_gaps.push(span) }
     for spec in move step.fact_specs { c.spec.facts.push(spec) }
     for own in move step.lines {
         if own.window is .Some(window) {

@@ -628,3 +628,17 @@ test "a chart step refuses a reading inside an earlier known gap and accepts a v
         assert_same_chart(c, fresh, [START, START + 9, START + 10, START + 12, START + 13, START + 14])
     }
 }
+test "marker gaps of kind Blind and Load are discarded in construction and stepping" {
+    let blind = DarkSpan { first: START + 2, last: .Some(START + 4), kind: .Blind, reason: value.Reason.of("blind") }
+    let load = DarkSpan { first: START + 6, last: .None, kind: .Load, reason: value.Reason.of("load") }
+    let gap = DarkSpan { first: START + 12, last: .None, kind: .Gap, reason: value.Reason.of("off") }
+    let .Ok(c) = try TimeChart.of(ChartDraft { origin: START, hour: START + 8, spec: a_spec(.Lines), lines: [a_line("GER", 0, [(START, known(1))])], marker_gaps: [blind, load] }, draw.marks.Stamp { bits: 1 }) else { assert false; return }
+    assert c.marker_gaps.is_empty()
+    // Closing the discarded open Load marker gap is a no-op; a new Load is discarded while a real Gap is kept and closed.
+    let .Ok(()) = try c.go_on(ChartStep { hour: START + 10, marker_gap_end: .Some(START + 9), marker_gaps: [DarkSpan { first: START + 9, last: .None, kind: .Load, reason: value.Reason.of("load2") }] }) else { assert false; return }
+    assert c.marker_gaps.is_empty()
+    let .Ok(()) = try c.go_on(ChartStep { hour: START + 14, marker_gap_end: .Some(START + 11), marker_gaps: [gap] }) else { assert false; return }
+    assert c.marker_gaps.len() == 1 && c.marker_gaps[0].first == START + 12 && c.marker_gaps[0].last is .None
+    let .Ok(()) = try c.go_on(ChartStep { hour: START + 16, marker_gap_end: .Some(START + 15) }) else { assert false; return }
+    assert c.marker_gaps.len() == 1 && c.marker_gaps[0].last == .Some(START + 15)
+}
