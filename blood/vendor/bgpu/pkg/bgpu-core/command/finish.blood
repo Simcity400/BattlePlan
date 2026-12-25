@@ -28,8 +28,8 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: En
         match move try { encode(mut s, mut g, mut w[0], tape)? } {
             .Ok(_) => {
                 let is_kept = false
-                if is_noted && wants_kept && s.can_keep(g, w[0]) { is_kept = try { w[0].rest_at_both_ends(mut s, mut g)? } is .Ok(_) }
                 s.hold_all(mut w[0])
+                if is_noted && wants_kept && s.can_keep(g, w[0]) { is_kept = try { w[0].rest_at_both_ends(mut s, mut g)? } is .Ok(_) }
                 if is_kept {
                     idle = .Some(encoder)
                     list = .Some(s.keep_work(mut g, move w))

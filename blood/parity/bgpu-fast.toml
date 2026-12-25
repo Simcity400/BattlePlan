@@ -8,22 +8,27 @@ the wgpu crate by X1's comparison. The Rust app keeps nothing, so kept lists hav
 [cost]
 how = """
 `x1-oracle times` and `z5 times` on the viewer's captured frames, in turn, 3 rounds of 150 pictures each: thousand cycles of the thread for
-one picture, the driver's share included, the middle of the rounds with the smallest and the largest. A busy computer. "Before" is the library
+one picture, the driver's share included, the middle of the rounds with the smallest and the largest. A busy computer. gate, front and
+empty with the RTX 5090 and Vulkan were timed again with the library of this state, 5 rounds of 100 pictures; the other rows are from the
+states before. "Before" is the library
 of 16c2f29ea2. "Kept" is the frame in 7 lists that are sent again, "moved" has a copy of 64 KiB in front, as every picture of the app does.
 gate is the map from afar (117 draws), front is over the front (225), near is near the ground (1,492; not on the AMD chip, which it hung before),
 empty is one pass without a draw.
 What is left of a kept picture is mostly the driver's: looks at the stack found 4,600 to 7,400 cycles of ours in gate with Vulkan, warm. With
 emptied caches `again` alone takes 55,000 to 62,000 for 7 lists. The goal was 10,000 for all of ours with emptied caches: not reached.
 The card's own time for gate on the RTX 5090: 277 us in one new list, 279 in one that is kept, 287 in seven. On the AMD chip no difference.
-Slower than Rust in the middle of these rounds, with Vulkan: front and the empty frame when recorded anew. Three rounds an hour and a half
-before gave 1612 against 2205 and 288 against 261. So it is not shown that a small new frame got no slower with Vulkan."""
+Front, recorded anew with Vulkan, was slower than Rust in three rounds in between (ours 2784, Rust 2207). It was not in the three before
+(ours 1612, Rust 2205) nor in any of the last five.
+The empty frame recorded anew came out slower than Rust in all three sets while kept lists ran in the same program: ours 288, 387 and 302,
+Rust 261, 197 and 158. Alone, 12 rounds of 300 pictures, it is not: ours 151 [116, 280], before 156 [116, 297], Rust 171 [113, 299]. Why it
+costs more beside kept lists is not known."""
 rows = [
     "RTX 5090, Vulkan        gate                    front                   near                    empty",
-    "Rust                    1585 [1572, 1589]       2207 [2139, 2219]       11500 [8546, 12072]     197 [187, 217]",
-    "ours before, new        1217 [1187, 1235]       1639 [1571, 1676]       6647 [4075, 7744]       162 [148, 289]",
-    "ours now, new           1047 [942, 1088]        2784 [1365, 3041]       6036 [3558, 6429]       387 [131, 483]",
-    "ours now, kept          162 [150, 186]          200 [164, 306]          203 [177, 532]          176 [65, 214]",
-    "ours now, moved, kept   319 [310, 327]          533 [299, 549]          349 [337, 523]          250 [169, 329]",
+    "Rust                    1601 [1558, 1610]       2179 [2158, 2306]       11500 [8546, 12072]     158 [142, 239]",
+    "ours before, new        1218 [1217, 1241]       1608 [1561, 1667]       6647 [4075, 7744]       157 [123, 165]",
+    "ours now, new           1009 [865, 1064]        1328 [1176, 1360]       6036 [3558, 6429]       302 [109, 339]",
+    "ours now, kept          151 [130, 180]          170 [151, 196]          203 [177, 532]          76 [57, 167]",
+    "ours now, moved, kept   292 [239, 327]          316 [179, 896]          349 [337, 523]          113 [97, 314]",
     "RTX 5090, D3D 12        gate                    front                   near                    empty",
     "Rust                    4822 [2207, 5071]       not timed               13905 [12977, 14478]    446 [219, 1253]",
     "ours before, new        3516 [1674, 3583]       not timed               5883 [4734, 8031]       376 [270, 426]",
@@ -46,7 +51,7 @@ what = "200 pictures of one to six lists out of 40, which clear, draw, mix, copy
 [[case]]
 name = "cases"
 kind = "passes"
-what = "what nobody has written is zeros once and is not wiped again; five lent at once; released while lent; a piece of the ring; counted samples; each kind of object released; the card lost"
+what = "what nobody has written is zeros once and is not wiped again; five lent at once; released while lent; a piece of the ring, which is not kept because it is still mapped; counted samples; a list without commands, alone and between others; each kind of object released; the card lost"
 
 [[case]]
 name = "stale"
@@ -61,4 +66,4 @@ what = "60 pictures in a row of each captured frame while its numbers change, 7 
 [[case]]
 name = "the library's own tests"
 kind = "passes"
-what = "319, without a card: each copy sets all that a draw needs, each barrier begins where the one before ended, a thousand kept frames take no memory"
+what = "322, without a card: each copy sets all that a draw needs, each barrier begins where the one before ended, a thousand kept frames take no memory, a list without commands is kept and the driver hears nothing of it, one with a buffer that is still mapped or that draws into a window's picture is not kept"

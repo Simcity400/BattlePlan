@@ -121,6 +121,111 @@ test "a kept list that nobody disturbs is submitted alone, and takes no memory" 
     } }
 }
 
+test "a list without commands is kept like any other, and the driver hears nothing of it" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let x = seen(d)
+        let drawn = record_seen(d, x)
+        let full = kept_of(drawn.finish_to_keep(""))
+        CommandEncoder.close(move drawn)
+        // The first time brings clears and barriers of its own.
+        let _ = d.submit([d.lend(full) ?? CommandBufferId {}])
+        let _ = d.take_hal_calls()
+        let e = d.create_command_encoder("")
+        let list = kept_of(e.finish_to_keep(""))
+        CommandEncoder.close(move e)
+        let went = true
+        for at_once in [true, false] {
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].copies_run_at_once = at_once })
+            let orders: Vec<Vec<KeptId>> = [[list], [list, full, list], [full, list, list]]
+            for order in orders {
+                let work = [d.lend(id) ?? CommandBufferId {} for id in order]
+                went = went && d.submit(work) is .Some
+            }
+        }
+        let sent = [call.clone() for call in d.take_hal_calls() if call.contains("submit")]
+        d.drop_kept(list)
+        d.drop_kept(full)
+        // The device still takes work.
+        let more = record_seen(d, x)
+        let last = more.finish("")
+        CommandEncoder.close(move more)
+        went = went && d.submit([last]) is .Some
+        d.drop_command_buffer(last)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went && went_well
+        assert sent.len() == 6 && !sent.any(|call: str| -> bool { call.contains(",") })
+    } }
+}
+
+test "a list that uses a buffer which is still mapped is not kept, and refused as long as it is" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let went: Vec<bool> = []
+        for is_mapped in [true, false] {
+            let target = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 16, usage: bgpu_types.BufferUsages.COPY_DST, mapped_at_creation: is_mapped })
+            let e = d.create_command_encoder("")
+            e.clear_buffer(target, 0, .None)
+            let finished = e.finish_to_keep("")
+            CommandEncoder.close(move e)
+            match finished {
+                .Once(id) => {
+                    went.push(is_mapped && d.submit([id]) is .None)
+                    d.drop_command_buffer(id)
+                }
+                .Kept(id) => {
+                    went.push(!is_mapped && d.submit([d.lend(id) ?? CommandBufferId {}]) is .Some)
+                    d.drop_kept(id)
+                }
+            }
+            d.drop_buffer(target)
+        }
+        let errors = d.take_uncaptured_errors().len()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went == [true, true]
+        assert errors == 1
+    } }
+}
+
+test "a list that draws into a window's picture is not kept" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_first(quiet(), bgpu_types.DeviceDescriptor {})?
+        let picture = d.create_texture(bgpu_types.TextureDescriptor { size: bgpu_types.Extent3d { width: 4, height: 4 }, mip_level_count: 1, sample_count: 1, dimension: .D2, format: .Rgba8Unorm, usage: bgpu_types.TextureUsages.RENDER_ATTACHMENT })
+        let view = d.create_view(picture, bgpu_types.TextureViewDescriptor {})
+        let went: Vec<bool> = []
+        for is_shown in [true, false] {
+            // This back end has no windows.
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
+                if l.state[0].textures.find(picture.at, l.state[0].facts.tag, l.state[0].clock.now) is .Some(at) { l.state[0].textures.items[at.to_u64()].surface = if is_shown { .Some(bgpu_hal.SurfaceTexture {}) } else { .None } }
+            })
+            let e = d.create_command_encoder("")
+            let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: attachment(view) })
+            pass.end(mut e)
+            RenderPass.close(move pass)
+            let finished = e.finish_to_keep("")
+            CommandEncoder.close(move e)
+            match finished {
+                .Once(id) => {
+                    went.push(is_shown)
+                    d.drop_command_buffer(id)
+                }
+                .Kept(id) => {
+                    went.push(!is_shown)
+                    d.drop_kept(id)
+                }
+            }
+        }
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went == [true, true]
+        assert went_well
+    } }
+}
+
 test "a thousand frames of a kept list take no memory" {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
         let how = quiet()

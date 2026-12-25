@@ -72,6 +72,22 @@ priv fn first_use(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.s
     told(mut passed, empty && same && stays, "what nobody has written is zeros once and is not wiped again: $empty, $same, $stays")?
 }
 
+/// A part of the picture that is switched off records nothing. Its list stays, alone and between others, and the card goes on.
+priv fn nothing(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    card.write(world.spots, 0, spots_of(5, 1))?
+    let kept = card.encoder().finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    let paints = world.list(card, [PAINTS]).finish_to_keep()?
+    defer wgpu.Kept.release(move paints)
+    let sent = true
+    for _ in 0..5 { sent = send(mut card, mut kept)? && send(mut card, mut paints)? && send(mut card, mut kept)? && sent }
+    let drawn = is_as_anew(mut card, world, PAINTS)?
+    let lasts = kept.lasts() && is_lent(mut kept)
+    told(mut passed, sent && drawn && lasts, "a list without commands is sent as often as one likes: $sent, kept $lasts, and the others still draw: $drawn")?
+}
+
 /// As many command buffers at once of a list that is released before any of them is sent.
 priv fn lend_all(card: wgpu.Card, world: World, count: u64, mut work: Vec<wgpu.CommandBuffer>) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let kept = world.list(card, [PAINTS]).finish_to_keep()?
@@ -131,6 +147,7 @@ priv fn mapped(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.
         }
     }
     defer wgpu.Kept.release(move kept)
+    let lasts = kept.lasts()
     let sent = false
     if move kept.again() is .Some(commands) {
         let _ = ring.send_one(mut card, move piece, move commands)?
@@ -138,7 +155,7 @@ priv fn mapped(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.
     } else { ring.give_back(move piece) }
     let after = is_lent(mut kept)
     let copied = card.read_buffer(world.other, 16)? == bytes_of([1, 2, 3, 4])
-    told(mut passed, sent && !after && copied, "a list that copies out of a piece of the ring is sent once: $sent, afterwards $after, copied $copied")?
+    told(mut passed, sent && !lasts && !after && copied, "a list that copies out of a piece of the ring is sent once: $sent, kept $lasts, afterwards $after, copied $copied")?
 }
 
 /// Counting samples and reading the answers.
@@ -209,6 +226,7 @@ priv fn with_card(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.s
     lent_early(mut card, mut passed)?
     mapped(mut card, mut passed)?
     counted(mut card, mut passed)?
+    nothing(mut card, mut passed)?
     for which in 0..GOES.len() { goes(mut card, mut passed, which)? }
 }
 

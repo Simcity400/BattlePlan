@@ -11,7 +11,7 @@ enum Temp {
     /// It goes back to the device.
     Draws(DrawBuffer),
     /// A copy of a kept list. It goes back to the encoder that made it.
-    KeptCopy { keeper: u32, raw: bgpu_hal.CommandBuffer, extras: Vec<u64> },
+    KeptCopy { keeper: u32, raw: Option<bgpu_hal.CommandBuffer>, extras: Vec<u64> },
 }
 
 /// Commands, and what they need until the GPU has run them. Its memory is used again: [[State.spare_runs]].

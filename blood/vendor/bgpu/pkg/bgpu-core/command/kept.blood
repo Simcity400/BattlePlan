@@ -22,7 +22,8 @@ priv const NO_LIST: u32 = 0xFFFF_FFFF
 struct KeptCopy {
     /// The encoder that made it, by its place in [[Gear.encoders]].
     keeper: u32
-    raw: bgpu_hal.CommandBuffer
+    /// `None` if nothing was recorded: then there is nothing to send either.
+    raw: Option<bgpu_hal.CommandBuffer>
     extras: Vec<u64>
     /// The command buffer that stands for it, by its place in [[State.command_buffers]].
     name: u32
@@ -139,9 +140,11 @@ fn State.track_texture(mut s: State, i: u32, extent: TextureExtent, state: u32) 
     s.unwritten.insert(i)
 }
 
-/// Whether what was recorded can run more than once.
+/// Whether what was recorded, and is held, can run more than once. What cannot run now, because a buffer is still mapped, is not kept:
+/// nobody looks at that again when a kept list is submitted, for whoever maps a buffer later ends the lists that use it.
 fn State.can_keep(s: State, g: Gear, w: Work) -> bool {
     if !g.hal.can_keep() || !w.resolves.is_empty() || !w.draw_buffers.is_empty() || !w.draw_metadata.is_empty() || !w.rays.is_empty() || !w.built.is_empty() || !w.run.temps.is_empty() { return false }
+    if s.why_not_ready(w.run.held[0]) is .Some { return false }
     for i in w.run.held[0].textures { if s.textures.items[i.to_u64()].surface is .Some { return false } }
     // A slice of a volume that was thrown away is cleared behind the commands.
     for d in w.memory.discards { if s.textures.items[d.index.to_u64()].desc.dimension is .D3 { return false } }
@@ -245,7 +248,7 @@ fn end_copy(mut s: State, mut g: Gear, i: u32, move a: AwayKeeper, failed: Optio
     } else {
         let number = s.kept.items[k].copies.len().to_u32()
         let name = s.command_buffers.insert(CommandBuffer { kept: Lent { list: i, copy: number } }, true)
-        let raw = encoder.made()[0]
+        let raw: Option<bgpu_hal.CommandBuffer> = if encoder.made().is_empty() { .None } else { .Some(encoder.made()[0]) }
         let extras = encoder.take_extras()
         s.kept.items[k].copies.push(KeptCopy { keeper, raw, extras: move extras, name })
         copy = .Some(number)
@@ -380,8 +383,8 @@ priv fn strip(mut s: State, mut g: Gear, move k: KeptList) needs { bgpu_hal.Gpu 
 }
 
 /// Gives a copy back to the encoder that made it.
-fn give_back_copy(mut s: State, mut g: Gear, keeper: u32, raw: bgpu_hal.CommandBuffer, extras: [u64]) needs { bgpu_hal.Gpu } {
-    g.encoders[keeper.to_u64()].give_back(raw, extras)
+fn give_back_copy(mut s: State, mut g: Gear, keeper: u32, raw: Option<bgpu_hal.CommandBuffer>, extras: [u64]) needs { bgpu_hal.Gpu } {
+    if raw is .Some(commands) { g.encoders[keeper.to_u64()].give_back(commands, extras) }
     if !g.hal.keeps_many() { s.idle_keepers.push(keeper) }
 }
 
@@ -429,7 +432,7 @@ fn State.run_of_copy(mut s: State, one: Lent, index: u64) -> Run {
     let r = s.new_run(0)
     let k = one.list.to_u64()
     r.kept = one
-    r.list.push(s.kept.items[k].copies[one.copy.to_u64()].raw)
+    if s.kept.items[k].copies[one.copy.to_u64()].raw is .Some(commands) { r.list.push(commands) }
     s.kept.items[k].copies[one.copy.to_u64()].runs += 1
     s.kept.items[k].copies[one.copy.to_u64()].runs_in = index
     if s.kept.items[k].is_dead {
