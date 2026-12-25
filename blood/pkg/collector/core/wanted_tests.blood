@@ -21,6 +21,26 @@ test "a family that the recorder doesn't want stays out in Rust's words, and eve
     assert unwanted("map_events.building_damage", one, .Full) == .Some("map event family disabled by attach config")
 }
 
+test "hooks for the scripted maps of a mod stand only where such a map shows what they see" {
+    let none = ScriptedMaps.none()
+    let cases: [(Option<ScriptedMaps>, bool, bool); 6] = [
+        (.None, true, true)
+        (.Some(none.clone()), true, true)
+        (.Some(ScriptedMaps { sharing_roster: true, ..none.clone() }), true, true)
+        (.Some(ScriptedMaps { all_controllers: true, ..none.clone() }), false, true)
+        (.Some(ScriptedMaps { controller_states: [7], ..none.clone() }), false, true)
+        (.Some(ScriptedMaps { victory_point: true, ..none.clone() }), true, false)
+    ]
+    for (maps, controllers, points) in cases {
+        let config = config(.None)
+        config.scripted_maps = maps.clone()
+        assert is_needless("scripted_controllers", config) == controllers && is_needless("scripted_victory_points", config) == points
+        assert !is_needless("territory_changes", config) && !is_needless("building_changes", config)
+    }
+    let asked: ScriptedMaps = std.json.decode("{\"victory_point\":true,\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[5,9]}") catch { std.json.Bad { .. } => return assert false }
+    assert asked.victory_point && asked.controller_states == [5u32, 9]
+}
+
 test "a map recording does without the hooks whose events nobody plays there, and keeps those that a watch rests on" {
     let all = config(.None)
     for family in [

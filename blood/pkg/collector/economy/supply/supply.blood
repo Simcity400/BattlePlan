@@ -60,6 +60,8 @@ priv fn read_disrupted(mut found: collector.economy.Found<engine.production.Disr
 priv fn copy_provinces(mut log: collector.raw.Log, game: u64, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     log.start()
     times.timed(.ProvinceSupply) { mut _inner =>
+        // The first read of the log's own brings all places of the hour before in one pass. The reader below would not.
+        let _ = log.read<u64>(game.wrapping_add(engine.world.GameState.PROVINCES.offset), 0)
         let list: Option<engine.memory.List> = .None
         provide { engine.memory.Memory.Noting() } {
             list = withheld.reading(.ProvinceSupply, { => list_of(game) })

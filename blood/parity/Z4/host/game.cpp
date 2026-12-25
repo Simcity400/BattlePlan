@@ -78,6 +78,7 @@ static int64_t change_fort(Fort *fort, int64_t level) {
     return level;
 }
 extern "C" GAME int64_t game_drill_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + amount); }
+extern "C" GAME int64_t game_widen_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + amount); }
 extern "C" GAME int64_t game_repair_work(Fort *fort, int64_t amount) { return change_fort(fort, fort->level + 2 * amount); }
 
 int64_t saved_stock(uint64_t save, uint32_t row) { return (int64_t)(save * 1000000 + row * 7); }
@@ -125,6 +126,7 @@ void build(FortWork how, uint32_t row, int64_t amount) {
         case RAZED: got = game_raze(fort, &amount); break;
         case DRILLED: got = game_enter_drill(fort, amount); break;
         case REPAIRED: got = game_enter_repair(fort, amount, table); break;
+        case WIDENED: got = game_enter_widen(fort, amount); break;
     }
     if (got != wanted || fort->level != wanted || fort->mirror != -wanted) truth.wrong++;
     truth.works.push_back({how, row, amount});
@@ -133,7 +135,7 @@ void build(FortWork how, uint32_t row, int64_t amount) {
 }
 static void work_on_forts() {
     static std::minstd_rand random(11);
-    for (int i = 0; i < 4; i++) build((FortWork)(random() % 4), random() % FORTS, (int64_t)(random() % 100));
+    for (int i = 0; i < 4; i++) build((FortWork)(random() % 5), random() % FORTS, (int64_t)(random() % 100));
 }
 static uint32_t some_row() { static std::minstd_rand random(7); return (uint32_t)(random() % QUIET_ROW); }
 void play_hour() {

@@ -86,6 +86,12 @@ pub fn drill_after(mut call: collector.core.Call) -> bool needs { Asked } {
     call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, call.kept[0], call.kept[1]])
     true
 }
+/// A function of which this game names only the one call. Its hook doesn't know that.
+pub fn widen_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.row = row_at(call.arguments[0])
+    call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, 0, 0])
+    true
+}
 /// A call through a table.
 pub fn repair_before(mut call: collector.core.Call) -> bool needs { Asked } {
     call.row = row_at(call.arguments[0])

@@ -1,0 +1,16 @@
+/// Our side of the comparison of the derived tables, units V1 and V2.
+Package {
+    name: "parity_v1"
+    entry: "parity_v1.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "derived", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

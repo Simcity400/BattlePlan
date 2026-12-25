@@ -41,11 +41,17 @@ static void has_waited(u64 since) {
     atomic_fetch_add(&waited_for, waited);
     while (waited > longest && !atomic_compare_exchange_weak(&longest_wait, &longest, waited)) {}
 }
+static HANDLE opens(u32 closing) { return (HANDLE)core_held(closing & 2 ? OPENS_NEXT : OPENS); }
+u32 core_gate_begins(void) {
+    for (u32 which = OPENS; which <= OPENS_NEXT; which++) core_hold(which, (u64)CreateEventW(NULL, TRUE, TRUE, NULL));
+    return core_held(OPENS) && core_held(OPENS_NEXT);
+}
 static void wait_once(u32 closing) {
     if (!closing) return;
     if (reader && !atomic_load(&for_a_stop)) core_readers_hurry();
     if (atomic_load(&asked_for) == closing) wake_reader();
-    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);
+    WaitForSingleObject(opens(closing), INFINITE);
+    if (atomic_load(&core_gate) == closing) Sleep(1);
 }
 void core_wait_at_gate(void) {
     u64 since = begin_to_wait();
@@ -62,11 +68,16 @@ void core_wait_until_read(u32 closing) {
 }
 
 static u32 close_gate(void) {
+    if (atomic_load(&core_gate)) return 0;
     u32 open = 0, closing = atomic_fetch_add(&closings, 2) | 1;
-    return atomic_compare_exchange_strong(&core_gate, &open, closing) ? closing : 0;
+    ResetEvent(opens(closing));
+    if (atomic_compare_exchange_strong(&core_gate, &open, closing)) return closing;
+    SetEvent(opens(closing));
+    return 0;
 }
 static void open_gate(u32 closing) {
-    if (closing && atomic_compare_exchange_strong(&core_gate, &closing, 0)) WakeByAddressAll(&core_gate);
+    u32 number = closing;
+    if (closing && atomic_compare_exchange_strong(&core_gate, &closing, 0)) SetEvent(opens(number));
 }
 
 static int others_inside(const Thread *held) {
@@ -94,7 +105,7 @@ static int writers_are_out(u32 placement) {
 }
 
 static void slow_down(void) {
-    core_readers_beside(atomic_load(&game_runs_on));
+    core_readers_rest();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     if (atomic_load(&kept_waiting)) hurry_reader();
     core_reach(AT_LOWERED);

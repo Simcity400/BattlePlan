@@ -47,6 +47,8 @@ fn Capitals.read(mut unit: Capitals, at: collector.projection.At) needs { Readin
     unit.is_copied = !CAPITALS.touched(unit.looked, mut touched) || !touched.is_empty()
     if !unit.is_copied { return }
     unit.log.start()
+    // The first read of the hour brings all places of the last one in one pass, but only a read of the log's own does. So the walk doesn't begin with the ordinary reader below. The 0: no table hangs on this read.
+    let _ = unit.log.read<u64>(world + engine.world.GameState.COUNTRIES.offset, 0)
     let found: Result<Vec<engine.memory.Country>, engine.memory.Refused> = .Ok([])
     provide { engine.memory.Memory.Noting() } {
         found = unit.withheld.reading(TABLE, { => try countries(world) })
@@ -117,6 +119,38 @@ priv fn hour(mut unit: Capitals, at: collector.projection.Moment, move image: en
         unit.settled()
         told
     }
+}
+
+/// The memory beneath, and how often it was asked for a single place.
+layer Asked(singles: view std.cell.Cell<u64>): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        singles.set(singles.get() + 1)
+        engine.memory.Memory.word(address, width)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        singles.set(singles.get() + 1)
+        engine.memory.Memory.copy(address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        singles.set(singles.get() + 1)
+        engine.memory.Memory.rows(objects, parts, stride, mut to)
+    }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 { engine.memory.Memory.spans(spans, mut to) }
+}
+test "from its second hour on the unit asks for no place one by one, but for those of the ordinary reader" {
+    let unit = Capitals.new()
+    let asked: [u64; 3] = [0; 3]
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(game([7, 9], 8)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            for i in 0u64..3 {
+                let singles = std.cell.Cell.new(0u64)
+                provide { Asked(singles) } { unit.read(collector.projection.At { game: 0, world: WORLD, hour: 10, look: 0, is_forced: false }) }
+                asked[i] = singles.get()
+            }
+        }
+    }
+    // The first read and the two capitals.
+    assert asked[0] == asked[1] + 3 && asked[1] == asked[2]
 }
 
 test "a unit goes from its hook to its table with what a reader has at hand" {

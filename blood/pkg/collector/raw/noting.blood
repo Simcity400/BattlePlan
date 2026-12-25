@@ -7,7 +7,7 @@
 ///         log.add(collector.raw.Noted.taken())
 ///     }
 ///
-/// It is not for the long part of a walk: each read passes a lock, and what is worked out here is worked out while the game waits.
+/// It is not for the beginning of a walk, for only the log's own first read brings the places of the hour before (log.blood). And it is not for the long part: each read passes a lock, and what is worked out here is worked out while the game waits.
 namespace collector.raw
 
 /// What was read since the last time.

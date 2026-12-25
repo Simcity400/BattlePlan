@@ -37,7 +37,7 @@ static size_t count_missing_works(const Session &s, size_t from) {
     size_t at = from, wrong = 0;
     for (auto &f : s.frames) for (auto &e : f.events) {
         FortWork how;
-        switch (e.hook) { case BUILD: how = BUILT; break; case RAZE: how = RAZED; break; case DRILL: how = DRILLED; break; case REPAIR: how = REPAIRED; break; default: continue; }
+        switch (e.hook) { case BUILD: how = BUILT; break; case RAZE: how = RAZED; break; case DRILL: how = DRILLED; break; case REPAIR: how = REPAIRED; break; case WIDEN: how = WIDENED; break; default: continue; }
         if (at >= truth.works.size()) { wrong++; continue; }
         const Work &w = truth.works[at++];
         wrong += w.how != how || w.row != e.fields[0] || (uint64_t)w.amount != e.fields[1];
@@ -309,6 +309,45 @@ static void refused_family() {
     }
     check_game();
 }
+static void refused_alone() {
+    Recorder r(dll, folder);
+    strcpy_s(game_missing, "widen");
+    check(r.attach(), "ready although the call of one function isn't there");
+    check(original.same(WIDEN) && !original.same(DRILL) && !original.same(REPAIR) && !original.same(BUILD) && !original.same(SET_STOCK), "it stays out alone: the others that change the same table stand");
+    size_t from = truth.works.size();
+    for (int i = 0; i < 40; i++) play_hour();
+    quiet_hour();
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    std::string status = r.status();
+    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"},{\"family\":\"politics_changes\",\"site\":\"\",\"stage\":\"construction\",\"cause\":\"politics_capture disabled by attach config\"") && !has(status, "\"family\":\"scripted_"), "it is named with the reason, and beside it only the politics that this recorder doesn't want");
+    check(has(status, "\"watched\":[true,false,false]"), "the table that it changes is blind, and no other");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    size_t forts_carried = 0, widened = 0, told = 0;
+    for (auto &f : s.frames) { forts_carried += f.forts_carried; for (auto &e : f.events) told += e.hook == DRILL || e.hook == REPAIR || e.hook == BUILD || e.hook == RAZE; }
+    for (size_t i = from; i < truth.works.size(); i++) widened += truth.works[i].how == WIDENED;
+    check(v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0 && v.frames >= 39 && forts_carried == 0, "the forts are read whole at each of %zu hours, and are right: %zu old values", v.frames, v.stale);
+    check(v.carried > 30, "the stocks are still carried (%zu)", v.carried);
+    check(widened > 50 && told + widened == truth.works.size() - from, "the others still tell their %zu works; the %zu it would have told are missing", told, widened);
+    // The forts' table names a family for the scripted map of a mod, which has no hook here. In all other recordings nobody asks for it.
+    game_missing[0] = 0;
+    Recorder::Lies shows;
+    shows.points = true;
+    check(r.attach(shows), "ready with a scripted map of a mod");
+    for (int i = 0; i < 10; i++) play_hour();
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    status = r.status();
+    check(has(status, "\"family\":\"scripted_victory_points\"") && !has(status, "\"family\":\"widenings\"") && has(status, "\"watched\":[true,false,false]"), "what only such a map shows is asked for: it is named as missing, and the table that needs it is blind");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    check_game();
+}
 static decltype(&GetThreadContext) quick_context;
 static std::atomic<DWORD> answers_late;
 static BOOL WINAPI later_context(HANDLE thread, CONTEXT *context) {
@@ -549,6 +588,10 @@ static void cores() {
     const char *at = strstr(status.c_str(), "\"beside\":");
     bool read = at && sscanf(at, "\"beside\":%llu,\"beside_off_game_core\":%llu", &beside, &away) == 2;
     check(read && away == beside && beside > 20 && has(status, "\"off_game_core_failures\":0"), "the status counts it: %llu of %llu captures", away, beside);
+    unsigned long long threads = 0, width = 1;
+    at = strstr(status.c_str(), "\"crews\":{\"readers\":{");
+    read = at && sscanf(at, "\"crews\":{\"readers\":{\"threads\":%llu,\"width\":%llu", &threads, &width) == 2;
+    check(read && threads > 0 && width == 0, "once an hour is read, the crew that helped to read it rests: %llu of its %llu threads take part", width, threads);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     check_game();
@@ -1095,7 +1138,7 @@ const std::vector<Scenario> more_scenarios = {
     {L"foreign", foreign}, {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
-    {L"refused-family", refused_family}, {L"busy-family", busy_family},
+    {L"refused-family", refused_family}, {L"refused-alone", refused_alone}, {L"busy-family", busy_family},
     {L"files", files}, {L"between", between}, {L"not-continued", not_continued}, {L"damaged-length", damaged_length},
     {L"cores", cores}, {L"exceptions", exceptions},
     {L"trap-nested", [] { broken_off(AT_NESTED); }}, {L"trap-nobody", [] { broken_off(AT_NOBODY); }},

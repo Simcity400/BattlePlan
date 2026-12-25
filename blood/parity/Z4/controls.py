@@ -127,8 +127,18 @@ CONTROLS = {
         ("native/gate.c", "    read_in_time(core_world_unread);\n", "")]),
     "forgets-the-events-world": ("load", "each event says in which world it happened", "an event doesn't say where it belongs", [
         ("native/ledger.c", "    event->world = world;\n", "    event->world = 0;\n")]),
+    "wants-the-beginning": ("kinds", "each of", "a hook whose function is known only by the one call of it stays out", [
+        ("hook/hook.blood", "    if code[0] != 0xe8 || kind == .PushFrame { return .None }\n", "    if code[0] != 0xe8 || kind != .PushFrame { return .None }\n")]),
+    "never-rests": ("cores", "the crew that helped to read it rests", "the readers' crew stays as wide as beside the game while an hour is told", [
+        ("native/gate.c", "static void slow_down(void) {\n    core_readers_rest();\n", "static void slow_down(void) {\n    core_readers_beside(atomic_load(&game_runs_on));\n")]),
+    "vouches-without-the-one": ("refused-alone", "the forts are read whole at each", "a table doesn't know that a hook of another family changes it", [
+        ("testgame/hooks.def", "MARKS(fort_marks, forts, USES(widenings), USES(points))", "MARKS(fort_marks, forts, USES(points))")]),
+    "misses-what-nobody-shows": ("refused-family", "the other table is still carried", "a family that only the scripted map of a mod needs is refused where there is no such map", [
+        ("hookup.blood", "            if is_needless(family_name(family), session.config) { continue }\n", "")]),
+    "forgets-the-scripted-map": ("refused-alone", "is asked for", "a family that a scripted map needs is left out without a word", [
+        ("hookup.blood", "if is_controllers { !maps.all_controllers && maps.controller_states.is_empty() } else { !maps.victory_point }", "true")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
-        ("native/shells.c", "if (marked_by[table] == family) core_marks_blind(table);", "if (marked_by[table] == family + 100) core_marks_blind(table);")]),
+        ("native/shells.c", "if (marked_by[table].families[i] == family) core_marks_blind(table);", "if (marked_by[table].families[i] == family + 100) core_marks_blind(table);")]),
     "leaves-the-dependent": ("refused-family", "its whole family stays out, and so do the names", "a family stays although one that it stands on is missing", [
         ("hookup.blood", "        if Core.family_needs(other, family) != 0 {", "        if Core.family_needs(other, family) == 9 {")]),
     "any-family-ends-it": ("refused-family", "ready although a function of the stocks isn't there", "every family is essential", [
@@ -180,9 +190,12 @@ CONTROLS = {
     "raises-whoever-shuts-it": ("still-closing", "nobody changes the priority of the thread that plays the hours", "the game's thread raises itself to shut the gate", [
         ("native/gate.c", "    u32 closing = close_gate();\n    int wanted = closing && may_read() && waits() && !atomic_load(&telling);\n    if (wanted) reads(); else open_gate(closing);\n", "    int own = GetThreadPriority(GetCurrentThread());\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);\n    u32 closing = close_gate();\n    int wanted = closing && may_read() && waits() && !atomic_load(&telling);\n    if (wanted) reads(); else open_gate(closing);\n    SetThreadPriority(GetCurrentThread(), own);\n")]),
     "sleeps-among-the-others": ("still-closing", "already when it is woken", "the reader sleeps at the game's own priority", [
-        ("native/gate.c", "        hurry_reader();\n        has_told();\n", "        has_told();\n")]),
+        ("native/gate.c", "        raise_reader();\n        has_told();\n", "        has_told();\n")]),
     "leaves-it-to-the-first": ("still-lost", "whoever comes to the gate wakes it", "only the one who shut the gate wakes the reader", [
         ("native/gate.c", "    if (atomic_load(&asked_for) == closing) wake_reader();\n", "")]),
+    "waits-by-address": ("still-steps", "the others go on when the gate opens", "the gate waits by address, as it did", [
+        ("native/gate.c", "    WaitForSingleObject(opens(closing), INFINITE);\n", "    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);\n"),
+        ("native/gate.c", " SetEvent(opens(number));", " (void)number, WakeByAddressAll(&core_gate);")]),
     "forgets-who-waits": ("still-hurried", "takes it again", "a reader gives its priority up although an update waits for what it tells", [
         ("native/gate.c", "    if (atomic_load(&kept_waiting)) hurry_reader();\n", "")]),
     "looks-again-and-again": ("still-batches", "gets out of its batch all the same", "a thread that may be in a batch is looked at every millisecond, whether it had a turn or not", [

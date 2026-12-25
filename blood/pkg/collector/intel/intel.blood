@@ -259,8 +259,8 @@ pub fn Intel.forget(mut intel: Intel) {
     intel.knowledge.forget()
 }
 
-/// For the status of the tables that are read country by country (`relations` in `collector.workers.owners.sliced`): how the last hour's choice went. `.None` before the first.
-pub fn Intel.relations_report(intel: Intel) -> Option<collector.workers.owners.SelectionReport> { intel.relations.report() }
+/// Whom the last read of `RelationOpinions` and `RelationTuples` chose, for `SliceReads` and, by its `report`, for the status (`relations` in `collector.workers.owners.sliced`).
+pub fn Intel.relations_selection(intel: Intel) -> view collector.workers.owners.Selection from { intel } { intel.relations.selection }
 
 /// The two objects of `status.json` that tell what the hooks of this unit have lost, under Rust's names. Not in every hour: it builds its texts anew.
 pub fn Intel.status(intel: Intel) -> Status {

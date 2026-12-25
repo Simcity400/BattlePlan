@@ -257,6 +257,55 @@ test "what hooks of other families tell for the feed is the feed's" {
         assert hear(collector.observe.events.notes.Told.taken()[0], mut pages) is .Fact(plain) && plain.source == .WarEnded && plain.hour == 11
     }
 }
+/// A list of targets at 0x1000 with so many in it, a decision's definition at 0x2000 without targets of its own, and a country at 0x100000 for which so many events are to come.
+priv fn yard(targets: u32, coming: u32) -> engine.memory.Image {
+    let header = std.bytes.Bytes.new()
+    header.push_u64_le(0x5000)
+    header.push_u32_le(64)
+    header.push_u32_le(targets)
+    let country: Vec<u8> = Vec.zeroed_u8(engine.country.Country.DELAYED_EVENTS_COUNT.offset + 8)
+    std.bytes.store_u32_le_slice(mut country, engine.country.Country.DELAYED_EVENTS_COUNT.offset, coming)
+    engine.memory.Image.new([
+        engine.memory.Stretch { address: 0x1000, bytes: header.into_vec() }
+        engine.memory.Stretch { address: 0x2000, bytes: Vec.zeroed_u8(engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset + 8) }
+        engine.memory.Stretch { address: 0x10_0000, bytes: move country }
+    ])
+}
+/// Whether the short way is enough for that half, and what it leaves for the second.
+priv fn alone(spot: Spot, is_after: bool, arguments: [u64; 4], kept: [u64; 2], targets: u32, coming: u32) -> (bool, [u64; 2]) needs { collector.slots.Native } {
+    let seen = Seen { arguments: [arguments[0], arguments[1], arguments[2], arguments[3], 0, 0, 0, 0], result: 0, kept, registers: [0; 16], stack: 0 }
+    provide { engine.memory.Memory.Recorded(yard(targets, coming)) } { (act_alone(spot, is_after, mut seen), seen.kept) }
+}
+test "a call that changes nothing needs no lock, and every other one goes the long way" {
+    let old: [u64; 2] = [0x14cb7000000005, 2]
+    provide { collector.slots.Native } {
+        let list: [u64; 4] = [0x1000, 0, 0, 0]
+        let (is_enough, kept) = alone(.CountryCandidate, false, list, old, 7, 0)
+        assert is_enough && kept == [7 | 1 << 32, 0]
+        assert alone(.CountryCandidate, true, list, kept, 7, 0).0 && !alone(.CountryCandidate, true, list, kept, 8, 0).0 && !alone(.CountryCandidate, true, list, kept, 6, 0).0
+        // A list that can't be read is refused behind the lock, whichever half finds it.
+        assert alone(.CountryCandidate, false, [0x9000, 0, 0, 0], old, 7, 0) == (true, [0; 2]) && !alone(.CountryCandidate, true, [0x9000, 0, 0, 0], [0; 2], 7, 0).0
+
+        let states: [u64; 4] = [0, 0x2000, 0, 0x1000]
+        assert alone(.StateCandidates, false, states, old, 7, 0) == (true, [0; 2]) && alone(.StateCandidates, true, states, [0; 2], 9, 0).0
+        assert !alone(.StateCandidates, false, [0, 0x9000, 0, 0x1000], old, 7, 0).0
+        assert alone(.StateCandidates, true, states, [7 | 1 << 32, 1], 7, 0).0 && !alone(.StateCandidates, true, states, [7 | 1 << 32, 1], 9, 0).0 && !alone(.StateCandidates, true, states, [0, 1], 7, 0).0
+
+        let country: [u64; 4] = [0x10_0000, 0, 0, 0]
+        assert alone(.DelayedPass, false, country, old, 0, 0) == (true, [0; 2]) && alone(.DelayedPass, true, country, [0; 2], 0, 0).0
+        assert !alone(.DelayedPass, false, country, old, 0, 3).0 && !alone(.DelayedPass, true, country, [1, 0], 0, 3).0
+
+        // The update puts back what was open around it. Only the timers of its own status are still to be told as over.
+        collector.slots.Local.EventFeedReenable.store(0x77)
+        assert alone(.HourlyDecisions, false, country, old, 0, 0) == (true, [0x77, 0])
+        collector.slots.Local.EventFeedReenable.store(0x10_0000)
+        assert !alone(.HourlyDecisions, true, country, [0x77, 0], 0, 0).0 && collector.slots.Local.EventFeedReenable.load() == 0x10_0000
+        collector.slots.Local.EventFeedReenable.store(0)
+        assert alone(.HourlyDecisions, true, country, [0x77, 0], 0, 0).0 && collector.slots.Local.EventFeedReenable.load() == 0x77
+        collector.slots.Local.EventFeedReenable.store(0)
+        assert !alone(.TimedPass, false, country, old, 0, 0).0
+    }
+}
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn look_without_memory(spot: Spot, is_after: bool, mut seen: Seen, mut aids: Aids) needs { Seeing } { act(spot, is_after, mut seen, mut aids) }
 test "a hook takes no memory, whatever it can or can't read" {

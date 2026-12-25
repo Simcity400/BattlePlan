@@ -21,7 +21,7 @@ struct Kept {
     map_events: collector.world.events.MapEvents
 }
 /// The numbers come from the recording that goes on.
-fn Kept.new(maps: collector.world.states.ScriptedMaps, last: collector.world.ledgers.Numbers, epoch: u64, last_sequence: u64) -> Kept fails { engine.memory.Refused } {
+fn Kept.new(maps: collector.core.ScriptedMaps, last: collector.world.ledgers.Numbers, epoch: u64, last_sequence: u64) -> Kept fails { engine.memory.Refused } {
     Kept {
         weather: collector.world.weather.Weather.new(), states: collector.world.states.States.new(maps), wars: collector.world.wars.Wars.new()
         players: collector.world.map.Players.new(), combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), icons: collector.world.map.Icons.new(), army_orders: collector.world.map.ArmyOrders.new()
@@ -165,7 +165,7 @@ test "the examples for the users of the world are compiled" {
     let stretch = collector.projection.Stretch.from_hour(1, 8)
     provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.balance.Balances, std.sys.Clock.Live } {
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-            let kept = Kept.new(collector.world.states.ScriptedMaps.none(), collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None }, 0, 0) catch { engine.memory.Refused { .. } => return }
+            let kept = Kept.new(collector.core.ScriptedMaps.none(), collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None }, 0, 0) catch { engine.memory.Refused { .. } => return }
             let times = collector.timing.TableTimes.new()
             let others = Others { battles: 0, ships: 0, fleets: 0, bases: 0, whole: 0 }
             assert behind_the_gate(mut kept, mut others, at, [], [], [], mut times)

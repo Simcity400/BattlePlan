@@ -1,11 +1,13 @@
-"""One mistake in the code of each folder, all in one build, and whether the comparison tells each of them.
+"""Mistakes in the code of each folder, all in one build, and whether the comparison tells each of them.
 
     python wrong.py plant            changes the files of this worktree; `git checkout` takes it back
     python wrong.py judge RUST OURS  the outputs of both sides; ends with 1 if a mistake was not told
 
-A mistake counts as told when the step whose first call is at its site differs in its watch, or in its kind of event."""
+A mistake counts as told when a step differs in its watch or its kind of event. Where several mistakes meet in one watch, `/every` asks for a step where ours touches all, and `@SITE` for a step with no call
+but the one at that site."""
 from collections import defaultdict
 from pathlib import Path
+import subprocess
 import sys
 
 here = Path(__file__).resolve().parent
@@ -40,7 +42,15 @@ MISTAKES = [
     ("war_goals/war_goals.blood", "if collector.observe.changes.countries.named(receiver, first, 0, mut found)", "found.at(found.len() - 1)", "found.at(0)", "WarGoals"),
     ("war_goals/war_goals.blood", "ActivityInsert => is_justification(", SECOND, FIRST, "Justifications"),
     ("wings/wings.blood", "pub fn move_airplanes_before(", f"wing_changed({SECOND}); ", "", "WingPools"),
-    ("world_inputs/world_inputs.blood", "pub fn design_mio_move_before(", f"DESIGN_ORGANISATIONS.touch_also({SECOND}); ", "", "DesignOrganisations"),
+    ("world_inputs/world_inputs.blood", f"    DESIGN_ORGANISATIONS.touch_also({SECOND})", SECOND, FIRST, "DesignOrganisations"),
+    ("doctrines/doctrines.blood", "pub fn doctrine_daily_grants_before(", f"DOCTRINES.touch_also(part(.StatusFolders, {FIRST})); ", "", "daily"),
+    ("political_status/political_status.blood", "if is_named { for i in 0..found.len()", "found.at(i).to_u64()", "(found.at(i) ^ 1).to_u64()", "Popularities"),
+    ("political_status/political_status.blood", "    touch(.PoliticalStatus, status, false, true)", "status, false", "status.wrapping_add(8), false", "Popularities/every"),
+    ("political_status/political_status.blood", "    collector.observe.changes.touch_row(STRUCTURE, engine.memory", "Country.ID.offset", "Country.ID.offset + 4", "PoliticsStructure@758f50"),
+    ("strikes/strikes.blood", "    call.kept[0] = 0", "= 0", "= call.kept[0]", "unasked-strike"),
+    ("occupation/hooks.def", "MARKS(occupation, ", "USES(relation_changes), ", "", "unnamed-Occupation"),
+    ("divisions/hooks.def", "MARKS(unit_histories, ", ", USES(equipment_destruction)", "", "unnamed-UnitHistories"),
+    ("territory/hooks.def", "MARKS(provinces, ", ", USES(building_changes)", "", "unnamed-Provinces"),
     ("changes.blood", "if number is .Some(row)", "else { watch.touch_every() }", "else { watch.touch_also(0) }", "States"),
 ]
 
@@ -54,6 +64,7 @@ def plant():
             raise SystemExit(f"{name}: {len(found)} lines with {place!r}")
         lines[found[0]] = lines[found[0]].replace(old, new, 1)
         path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    subprocess.run([sys.executable, here / "doors.py"], check=True)
     print(len(MISTAKES), "mistakes planted")
 
 
@@ -61,11 +72,13 @@ def judge(rust, ours):
     told = defaultdict(int)
     first, ahead = {}, [0]
     for a, b in zip(compare.games(rust), compare.games(ours)):
+        calls = next((line.split()[1:] for line in a[2] if line.startswith("calls ")), [])
         for text, name, how, rule in compare.judge(a[2], b[2], ahead):
             if not rule:
                 kind = name.split()[-1]
-                told[kind] += 1
-                first.setdefault(kind, f"{a[0]} {a[1]}: {text.splitlines()[0][:150]}")
+                for key in (kind, f"{kind}/{how}", *(f"{kind}@{site}" for site in calls if len(calls) == 1)):
+                    told[key] += 1
+                    first.setdefault(key, f"{a[0]} {a[1]}: {text.splitlines()[0][:150]}")
     missing = 0
     for name, _, old, new, kind in MISTAKES:
         missing += not told[kind]

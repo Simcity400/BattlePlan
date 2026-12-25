@@ -8,7 +8,8 @@
 /// 64 KiB and ends at the first page that isn't there.
 ///
 /// **The path of the hour before.** A walk mostly reads the same places hour after hour, but where it goes next it only learns
-/// by reading. So the first read of an hour copies all the places of the hour before in one guarded pass, each to where it lay. The walk then
+/// by reading. So the first read of an hour copies all the places of the hour before in one guarded pass, each to where it lay. It has to be a read of the
+/// log's own, `take` or `read`: behind an `add` or `keep` there is no pass, so a walk doesn't begin with one. The walk then
 /// goes its way as always, and a read that asks for just such a place finds its bytes there. Where the way differs it reads for itself, and as
 /// soon as the places fall together again, it finds the others. So the pass saves time and decides nothing. It stands for `raw_plan.rs` and
 /// `snapshot_plan.rs` of Rust, which run the last path again in C and leave the walk out while what it had looked at is the same.
