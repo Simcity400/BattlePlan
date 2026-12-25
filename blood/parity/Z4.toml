@@ -6,9 +6,10 @@ folders = ["pkg/collector", "apps/collector"]
 covers = ["pkg/collector/core", "pkg/collector/hook", "pkg/collector/world", "pkg/collector/politics", "pkg/collector/capture", "apps/collector"]
 blood = "python blood/parity/Z4/run.py"
 cost = """Before and now in turn, five rounds, middles in ns a hooked call: an event 64.7 and 60.5, a marked row 33.8 and 29.1, a change with an
-event 89.1 and 90.6, a command batch 3.7 and 3.9; with four threads at once 356 and 362, 27.2 and 29.8, 440 and 446, 11.2 and 12.9. An hour
-costs three system calls more, for the thread that shuts the gate. On a computer with three times more to do than it can, a writer that has a
-processor waited 233 to 337 ms at the longest at the gate, now 7 to 11, and in the four variants 3 to 41. Today's
+event 89.1 and 90.6, a command batch 3.7 and 3.9; with four threads at once 356 and 362, 27.2 and 29.8, 440 and 446, 11.2 and 12.9. With the
+gate of the afternoon of 25 December one round gave 60.7, 27.2, 80.5 and 5.8. An hour costs the thread that plays the hours two system calls, to
+shut an event and to wake the reader; it is neither raised nor lowered. On a computer with three times more to do than it can, a writer that has a
+processor waited 233 to 337 ms at the longest at the gate at first, up to 712 while waiting by address, and 62 in the one run since. Today's
 collector runs in nothing but the game, so there is no ratio to Rust for the calls: its way of stopping the game's threads, rebuilt from its
 source, is timed beside ours (hooks many), and B7 tells how long the game stood still for it.
 What Rust's core reuses, and where ours has it. The same: the sets of processors are worked out once (cores.c), a thread's record stays for the
