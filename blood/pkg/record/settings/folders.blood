@@ -140,7 +140,7 @@ priv fn from_recorder(path: str) -> ReadFolders needs { std.sys.Fs, sys.files.Na
 pub struct FolderStore { pub path: str, pub recorder: str, pub default_recordings: str }
 pub fn FolderStore.of(folders: sys.process.Folders) -> FolderStore fails { sys.process.NoFolder } {
     let data = folders.data()?
-    FolderStore { path: game.text.join_path(data, FOLDERS_FILE), recorder: recorder_settings_path(folders)?, default_recordings: folders.captures()? }
+    FolderStore { path: sys.files.join(data, FOLDERS_FILE), recorder: recorder_settings_path(folders)?, default_recordings: folders.captures()? }
 }
 /// When the file was written and how long it is. Another stamp means that somebody changed it.
 @derive(Copy, Eq)

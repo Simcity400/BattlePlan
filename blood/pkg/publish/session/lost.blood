@@ -9,8 +9,8 @@ priv const LOST_REASON: str = "collector allocation failed"
 
 /// Every record that the collector left when it failed. None when it did not.
 fn failure_witnesses(session: str) -> Vec<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } {
-    let path = game.text.join_path(session, record.witness.FILE_NAME)
-    let config = game.text.join_path(session, COLLECTOR_FILE)
+    let path = sys.files.join(session, record.witness.FILE_NAME)
+    let config = sys.files.join(session, COLLECTOR_FILE)
     let is_modern = is_file(config)
     let .Some(bytes) = read_if_there(path)? else {
         if is_modern { fail failure(path, "precreated terminal witness is missing") }
@@ -66,7 +66,7 @@ priv fn is_same_campaign(id: [u8; 36], campaign: str) -> bool { id == std.bytes.
 
 /// The records of a campaign, with the stretches of each branch joined.
 priv fn lost_of(session: str, campaign: str, primary: record.witness.TerminalWitness) -> Lost needs { publish.Outside } fails { publish.Failed } {
-    let records: Vec<record.witness.TerminalWitness> = if is_file(game.text.join_path(session, record.witness.FILE_NAME)) { failure_witnesses(session)? } else { [] }
+    let records: Vec<record.witness.TerminalWitness> = if is_file(sys.files.join(session, record.witness.FILE_NAME)) { failure_witnesses(session)? } else { [] }
     if records.is_empty() { records.push(primary) } else if records[0] != primary { fail failure(session, "terminal witness changed during finalization") }
     let ranges: Vec<record.witness.UncommittedRange> = []
     for one in records {
@@ -116,7 +116,7 @@ fn name_lost_hours(places: Places, campaign: str, located: Option<str>, primary:
 
 /// The session that the last words belong to.
 priv fn failure_session(session: str, witness: record.witness.TerminalWitness) -> record.records.Session needs { publish.Outside } fails { publish.Failed } {
-    let config = game.text.join_path(session, COLLECTOR_FILE)
+    let config = sys.files.join(session, COLLECTOR_FILE)
     if !is_file(config) { fail failure(session, "terminal ranges have no surviving process session identity") }
     let (id, own) = configured_session(config)?
     if id != own.id || own.id != witness.session || own.process_start_time != witness.process_start_time { fail failure(config, "terminal witness does not match the prepared process session") }

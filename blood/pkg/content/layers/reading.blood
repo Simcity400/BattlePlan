@@ -419,7 +419,7 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
     } else if layer.source is .Folder(root) {
         let own = Walked {}
         let shown = layer.facts != .Own || layer.is_overlay()
-        let top = joined(root, "")
+        let top = folder_prefix(root)
         witness_folder(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
         let seen = mount.standing.begin()
         for place in folded(root, std.text.from_utf8_lossy(folder), true)? {

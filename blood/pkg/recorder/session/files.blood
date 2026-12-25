@@ -8,7 +8,7 @@ fn failed_at(path: str, why: str) -> publish.Failed { publish.Failed { why: "$pa
 fn words_for(path: str, error: std.sys.IoError) -> str needs { sys.files.Native } { sys.files.why_unreadable(path) ?? error.kind.message() }
 fn refused_at(path: str, error: std.sys.IoError) -> publish.Failed needs { sys.files.Native } { failed_at(path, words_for(path, error)) }
 
-fn path_in(folder: str, name: str) -> str { game.text.join_path(folder, name) }
+fn path_in(folder: str, name: str) -> str { sys.files.join(folder, name) }
 fn is_file(path: str) -> bool needs { std.sys.Fs } {
     let stat = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
     if stat is .Ok(found) { found.kind is .File } else { false }

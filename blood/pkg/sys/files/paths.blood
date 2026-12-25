@@ -1,0 +1,75 @@
+/// Joining a folder and a name for the operating system.
+///
+/// `std.path.join` always inserts `/`, which Windows refuses with error 123 inside verbatim long-form
+/// folders (`\\?\...`, `\\?\UNC\...`). Product code uses `sys.files.join` for every path that goes
+/// to the operating system, and keeps `/` explicitly (or `std.path.join_in(.Posix, ...)`) for keys.
+namespace sys.files
+
+/// Joins `folder` and `name` using the host operating system's path rules.
+pub fn join(folder: str, name: str) -> str { join_in(std.path.host_flavor(), folder, name) }
+
+/// Joins `folder` and `name` under `flavor`.
+///
+/// On POSIX this matches `std.path.join_in(.Posix, folder, name)`. On Windows it joins with `\`,
+/// turns `/` in `name` into `\` (collapsing repeated separators), and cleans any `/` or repeated `\`
+/// inside a verbatim `\\?\` or `\\.\` prefix so Win32 never rejects the result with error 123.
+pub fn join_in(flavor: std.path.PathFlavor, folder: str, name: str) -> str {
+    if flavor is .Posix { return std.path.join_in(.Posix, folder, name) }
+    let base = if is_verbatim_win(folder) { clean_verbatim_win(folder) } else { folder.clone() }
+    let child = clean_win_child(name)
+    std.path.join_in(.Windows, base, child)
+}
+
+priv fn is_verbatim_win(path: str) -> bool { path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") }
+
+/// Replaces `/` with `\` and collapses repeated `\` inside `rest`.
+priv fn push_win_clean(mut out: str, rest: view str) {
+    let bytes: [u8] = rest
+    let i: u64 = 0
+    let prev_sep = false
+    while i < bytes.len() {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            if !prev_sep {
+                out.push("\\")
+                prev_sep = true
+            }
+            i += 1
+        } else {
+            let start = i
+            while i < bytes.len() && bytes[i] != '/' && bytes[i] != '\\' { i += 1 }
+            out.push(rest[start..i])
+            prev_sep = false
+        }
+    }
+}
+
+priv fn clean_verbatim_win(path: str) -> str {
+    let out = std.text.with_capacity(path.len())
+    out.push(path[..4])
+    push_win_clean(mut out, path[4..])
+    out
+}
+
+priv fn clean_win_child(name: str) -> str {
+    if name.is_empty() { return "" }
+    if is_verbatim_win(name) { return clean_verbatim_win(name) }
+    let bytes: [u8] = name
+    let needs_clean = false
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' || (bytes[i] == '\\' && i > 0 && bytes[i - 1] == '\\') {
+            needs_clean = true
+            break
+        }
+    }
+    if !needs_clean { return name.clone() }
+    let out = std.text.with_capacity(name.len())
+    if bytes.len() >= 2 && (bytes[0] == '\\' || bytes[0] == '/') && (bytes[1] == '\\' || bytes[1] == '/') {
+        out.push("\\\\")
+        let at: u64 = 2
+        while at < bytes.len() && (bytes[at] == '\\' || bytes[at] == '/') { at += 1 }
+        push_win_clean(mut out, name[at..])
+    } else {
+        push_win_clean(mut out, name[..])
+    }
+    out
+}

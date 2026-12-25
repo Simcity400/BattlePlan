@@ -53,6 +53,12 @@ void Recorder::close() {
     for (HANDLE *event : {&ready, &detach, &done, &idle}) { if (*event) CloseHandle(*event); *event = nullptr; }
 }
 
+static std::wstring long_form(const std::wstring &path) {
+    wchar_t full[2048];
+    DWORD length = GetFullPathNameW(path.c_str(), 2048, full, nullptr);
+    return length && length < 2048 ? L"\\\\?\\" + std::wstring(full, length) : path;
+}
+
 void Recorder::prepare(Lies lies) {
     static uint32_t nonce;
     close();
@@ -90,8 +96,8 @@ void Recorder::prepare(Lies lies) {
     std::string bytes;
     for (uint8_t b : head.all) bytes += (bytes.empty() ? "" : ",") + std::to_string(b);
     std::string fault = lies.fault ? std::string("{\"phase\":\"") + lies.fault + "\",\"ordinal\":" + std::to_string(lies.ordinal) + "}" : "null";
-    std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(session) + ",\"replay_dir\":" + quoted(replay) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
-        + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(bin + L"\\collector.cancel")
+    std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(long_form(session)) + ",\"replay_dir\":" + quoted(long_form(replay)) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
+        + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(long_form(bin) + L"\\collector.cancel")
         + ",\"content_order_notes\":[],\"expected_mounts\":[\"game\"],\"mount_layers\":[null,{\"name\":\"a mod\"}],\"mod_descriptors\":[\"mod/a.mod\"],\"game_score\":true,\"operation_outcomes\":true,\"politics_capture\":false,"
           "\"scripted_maps\":{\"victory_point\":" + (lies.points ? "true" : "false") + ",\"sharing_roster\":false,\"all_controllers\":false,\"controller_states\":[1,2]},\"without_history\":[],\"alloc_fault\":" + fault + (lies.sampler ? ",\"worker_sampler\":\"x\"}" : "}");
     write_file(bin + L"\\collector.json", json.data(), json.size());

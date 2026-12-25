@@ -209,7 +209,7 @@ pub fn Tables.fixed_words(tables: Tables) -> exe.sites.FixedWords {
 }
 
 /// The files that the tables are read from. The first is the game's program, `hoi4.exe` or on Linux `hoi4`.
-pub fn files_of(game_dir: str) -> Vec<str> needs { std.sys.Fs } { [exe.linux.program_in(game_dir), std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)] }
+pub fn files_of(game_dir: str) -> Vec<str> needs { std.sys.Fs } { [exe.linux.program_in(game_dir), sys.files.join(game_dir, exe.variables.DOCUMENTATION_FILE)] }
 
 /// The tables of the installed game.
 pub struct Installed {
@@ -222,7 +222,7 @@ pub fn Tables.from_game(game_dir: str) -> Installed needs { std.sys.Fs, std.task
 }
 /// The same for an executable of any name, with its documentation beside it.
 pub fn Tables.from_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
-    of_files(path, std.path.parent(path) ?? "")?
+    of_files(path, std.path.parent_in(std.path.host_flavor(), path) ?? "")?
 }
 priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(path)?
@@ -231,7 +231,7 @@ priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.
     let documentation: Result<str, str> = try { Result<str, str>.Ok(exe.variables.documentation(game_dir)?) } catch {
         std.sys.IoError { kind, .. } => {
             read_whole = kind == .NotFound
-            let why = sys.files.why_unreadable(std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)) ?? kind.message()
+            let why = sys.files.why_unreadable(sys.files.join(game_dir, exe.variables.DOCUMENTATION_FILE)) ?? kind.message()
             .Err("dynamic variable documentation could not be read: $why")
         }
         std.Malformed { .. } => {

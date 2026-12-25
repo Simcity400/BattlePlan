@@ -79,9 +79,9 @@ pub fn Layout.span(layout: Layout, from: u32, to: u32) -> (u32, u32) {
 /// The game's program in its folder: `hoi4.exe` if it is there, or else on Linux `hoi4` if that is. If there is neither it is the path of
 /// `hoi4.exe`, so that the failure to read it names the file that is missing.
 pub fn program_in(game_dir: str) -> str needs { std.sys.Fs } {
-    let windows = std.path.join(game_dir, "hoi4.exe")
+    let windows = sys.files.join(game_dir, "hoi4.exe")
     if std.os.target() is .Windows || is_file(windows) { return windows }
-    let native = std.path.join(game_dir, "hoi4")
+    let native = sys.files.join(game_dir, "hoi4")
     if is_file(native) { native } else { windows }
 }
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {

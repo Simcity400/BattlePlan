@@ -24,7 +24,7 @@ fn latest(one: Option<record.file.RevisionPlace>, other: Option<record.file.Revi
 fn Writing.checkpoint(writing: Writing) -> Option<record.file.RevisionPlace> { latest(writing.before, writing.saved) }
 
 fn read_writing(folder: str) -> Option<Writing> needs { publish.Outside } fails { publish.Failed } {
-    let path = game.text.join_path(folder, WRITING_FILE)
+    let path = sys.files.join(folder, WRITING_FILE)
     let .Some(bytes) = read_if_there(path)? else { return .None }
     let value = game.json.read(bytes) catch { unread => fail failure(path, unread.text()) }
     let (.Some(before), .Some(saved), .Some(is_discarding)) = (noted_revision(value, "before"), noted_revision(value, "saved"), game.json.bool_at(value, "discarding")) else {
@@ -42,7 +42,7 @@ priv fn noted_revision(value: std.json.Value, key: str) -> Option<Option<record.
 }
 
 fn write_writing(folder: str, writing: Writing) needs { publish.Outside } fails { publish.Failed } {
-    write_json(game.text.join_path(folder, WRITING_FILE), game.json.object([
+    write_json(sys.files.join(folder, WRITING_FILE), game.json.object([
         ("before", revision_json(writing.before))
         ("discarding", game.json.of_bool(writing.is_discarding))
         ("saved", revision_json(writing.saved))
@@ -53,7 +53,7 @@ fn write_writing(folder: str, writing: Writing) needs { publish.Outside } fails 
 /// The folder of the recordings that a discard belongs to. An older note doesn't name it, but the collector's settings do.
 priv fn Writing.discard_target(writing: Writing, session: str) -> str needs { publish.Outside } fails { publish.Failed } {
     if writing.target is .Some(target) { return target.clone() }
-    let path = game.text.join_path(session, COLLECTOR_FILE)
+    let path = sys.files.join(session, COLLECTOR_FILE)
     let .Some(bytes) = read_if_there(path)? else { fail refused(path, std.sys.io(.NotFound, path)) }
     let config = game.json.read(bytes) catch { unread => fail failure(path, unread.text()) }
     let folder = game.json.text_at(config, "replay_dir") ?? ""
@@ -166,18 +166,18 @@ fn finish_discard(places: Places, campaign: str, own: Option<str>) needs { publi
     }
     // The game still writes the journal, so the note stays for whoever comes after it.
     if is_producing(folder)? { return }
-    delete_if_there(game.text.join_path(folder, STATE_FILE))?
+    delete_if_there(sys.files.join(folder, STATE_FILE))?
     let held = record.journal.segments(folder) catch { error => fail refused(folder, error) }
-    for segment in held { delete_if_there(game.text.join_path(folder, segment.text()))? }
+    for segment in held { delete_if_there(sys.files.join(folder, segment.text()))? }
     let spooled = record.spool.segment_files(folder) catch { why => fail failure(folder, why.text()) }
     for file in spooled { delete_if_there(file.path)? }
-    delete_if_there(game.text.join_path(folder, WRITING_FILE))?
+    delete_if_there(sys.files.join(folder, WRITING_FILE))?
     if checkpoint != writing.before && located is .Some(path) { let _ = try attach_session_facts(places.session, path) }
 }
 
 /// Gives the recording the session's game facts, if it has none and they are there.
 fn attach_session_facts(session: str, path: str) -> bool needs { publish.Outside } fails { publish.Failed } {
-    let facts = game.text.join_path(session, record.session.FACTS_FILE)
+    let facts = sys.files.join(session, record.session.FACTS_FILE)
     let read = try std.sys.Fs.read(facts)
     let bytes = match read {
         .Ok(bytes) => bytes

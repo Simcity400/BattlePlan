@@ -15,7 +15,7 @@ pub fn same_path(first: str, second: str) -> bool { if std.os.target() is .Windo
 /// The folder with this name in `root`, or `root` itself when the name is none or could lead elsewhere.
 pub fn folder_in(root: str, name: Option<str>) -> str {
     let .Some(own) = name else { return root.clone() }
-    if is_plain_name(own) { game.text.join_path(root, own) } else { root.clone() }
+    if is_plain_name(own) { sys.files.join(root, own) } else { root.clone() }
 }
 priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
 fn is_separator(byte: u8) -> bool { byte == '/' || (byte == '\\' && std.os.target() is .Windows) }
@@ -39,7 +39,7 @@ fn is_plain_name(name: str) -> bool {
 }
 
 /// Where the recorder keeps its settings.
-pub fn recorder_folder(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { game.text.join_path(folders.data()?, "recorder") }
+pub fn recorder_folder(folders: sys.process.Folders) -> str fails { sys.process.NoFolder } { sys.files.join(folders.data()?, "recorder") }
 /// Where it keeps what it can make again. `own` is what `CACHE_VARIABLE` says.
 pub fn recorder_cache(folders: sys.process.Folders, own: Option<str>) -> str fails { sys.process.NoFolder } {
     if own is .Some(path) && !path.is_empty() { return path.clone() }

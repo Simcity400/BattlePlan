@@ -24,7 +24,7 @@ pub linear struct Staged { pub path: str, priv folder: str, priv lock: u64 }
 /// Lays setup into `update-stage/run-PID-N` below a folder. What earlier updates left there is removed.
 pub fn Staged.new(below: str, version: str, package: sys.blocks.Blocks) -> Staged needs { Shell, std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     if !is_safe(version) { fail update.Refused { why: "The release version ${game.text.quoted(version)} isn’t a safe installer version." } }
-    let stage = game.text.join_path(below, STAGE)
+    let stage = sys.files.join(below, STAGE)
     std.sys.Fs.make_dir_all(stage) catch { error => fail update.Refused { why: "The update staging folder $stage couldn’t be prepared: ${update.file_error(error)}" } }
     let lock = hold(stage)?
     match (try lay_out(stage, version, package)) {
@@ -53,7 +53,7 @@ priv fn release(lock: u64) needs { Shell } { if std.os.target() is .Windows { le
 /// Opens the lock file and shares it with nobody.
 priv fn hold(stage: str) -> u64 needs { Shell, sys.errors.Native } fails { update.Refused } {
     if !(std.os.target() is .Windows) { fail update.Refused { why: "only Windows has setup" } }
-    let lock = Shell.open(wide(game.text.join_path(stage, "stage.lock")), 0x4000_0000, 0, 0, 4, 0x80, 0)
+    let lock = Shell.open(wide(sys.files.join(stage, "stage.lock")), 0x4000_0000, 0, 0, 4, 0x80, 0)
     if lock != NO_HANDLE { return lock }
     let code = Shell.last_error()
     fail update.Refused { why: if code == SHARING_VIOLATION { "Another BattlePlan update is starting." } else { "The update staging folder $stage couldn’t be locked: ${sys.errors.text(code)}" } }
@@ -66,18 +66,18 @@ priv fn is_safe(version: str) -> bool {
 
 priv fn lay_out(stage: str, version: str, package: sys.blocks.Blocks) -> (str, str) needs { std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     for entry in std.sys.Fs.list(stage) ?? [] {
-        if entry.kind == .Dir && entry.name.starts_with("run-") { let _ = try std.sys.Fs.remove_tree(game.text.join_path(stage, entry.name)) }
+        if entry.kind == .Dir && entry.name.starts_with("run-") { let _ = try std.sys.Fs.remove_tree(sys.files.join(stage, entry.name)) }
     }
     let number: u64 = 0
     let folder = loop {
-        let candidate = game.text.join_path(stage, "run-${std.os.current_pid()}-$number")
+        let candidate = sys.files.join(stage, "run-${std.os.current_pid()}-$number")
         number += 1
         match (try std.sys.Fs.create_dir(candidate)) {
             .Ok(_) => { break candidate }
             .Err(error) => { if error.kind != .Exists { fail update.Refused { why: "The private update folder $candidate couldn’t be created: ${update.file_error(error)}" } } }
         }
     }
-    let path = game.text.join_path(folder, "battleplan-$version-setup.exe")
+    let path = sys.files.join(folder, "battleplan-$version-setup.exe")
     if (try write_new(path, package)) is .Err(error) {
         let _ = try std.sys.Fs.remove_tree(folder)
         fail update.Refused { why: "The installer couldn’t be saved to $path: ${update.file_error(error)}" }

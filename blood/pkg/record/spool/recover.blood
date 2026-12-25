@@ -78,7 +78,7 @@ pub fn segment_files(folder: str) -> Vec<SegmentFile> needs { std.sys.Fs } fails
     let files: Vec<SegmentFile> = []
     for entry in entries {
         if entry.kind != .File { continue }
-        if segment_number(entry.name)? is .Some(number) { files.push(SegmentFile { number, path: std.path.join(folder, entry.name) }) }
+        if segment_number(entry.name)? is .Some(number) { files.push(SegmentFile { number, path: sys.files.join(folder, entry.name) }) }
     }
     files.sort_by_key({ file => file.number })
     for i in 1..std.num.max(files.len(), 1) { if files[i - 1].number == files[i].number { fail .Named { why: "$folder: duplicate spool segment number" } } }

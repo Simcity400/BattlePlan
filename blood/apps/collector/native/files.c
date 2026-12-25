@@ -6,12 +6,23 @@ static wchar_t *paths[2], *nexts[2];
 static u64 session, process_start;
 u32 core_session_at(const wchar_t *folder, u64 units, u64 id, u64 start) {
     static const wchar_t *const names[] = {L"\\status.json", L"\\not-continued.json"};
+    size_t len = wcslen(folder);
+    int verbatim = len >= 4 && folder[0] == L'\\' && folder[1] == L'\\' && (folder[2] == L'?' || folder[2] == L'.') && folder[3] == L'\\';
     for (u32 i = 0; i < 2; i++) {
         size_t room = (units + 32) * sizeof *folder;
         paths[i] = core_zeroed(room);
         nexts[i] = core_zeroed(room);
         if (!paths[i] || !nexts[i]) return 0;
-        wcscat(wcscpy(paths[i], folder), names[i]);
+        size_t out = 0;
+        for (size_t k = 0; k < len; k++) {
+            wchar_t c = folder[k];
+            if (verbatim && k >= 4 && c == L'/') c = L'\\';
+            if (verbatim && k >= 4 && c == L'\\' && out > 0 && paths[i][out - 1] == L'\\') continue;
+            paths[i][out++] = c;
+        }
+        while (out > (verbatim ? 4u : 0u) && (paths[i][out - 1] == L'\\' || paths[i][out - 1] == L'/')) out--;
+        paths[i][out] = 0;
+        wcscat(paths[i], names[i]);
         wcscat(wcscpy(nexts[i], paths[i]), L".tmp");
     }
     session = id;

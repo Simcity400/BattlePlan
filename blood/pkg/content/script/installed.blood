@@ -7,8 +7,8 @@ priv const FORM: str = "tables of the installed program 1"
 /// What the game's program in `game_dir` says. `cache_dir` is the app's folder for what is worked out from the game, or empty; `program` the
 /// app's own version, for another one may find more.
 pub fn Vocabulary.installed(game_dir: str, cache_dir: str, program: str) -> Vocabulary needs { content.Reading } fails { content.Failure } {
-    let folder = std.path.join(cache_dir, "layers")
-    let path = std.path.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
+    let folder = sys.files.join(cache_dir, "layers")
+    let path = sys.files.join(folder, "words-${content.kept.tag(std.hash.blake3(std.bytes.of_str(game_dir)))}.bin")
     let key: Option<[u8; 32]> = if cache_dir == "" { .None } else { key_of(game_dir, program) }
     if key is .Some(own) && content.kept.read(path, own) is .Some(bytes) && (try exe.tables.Tables.from_recorded(bytes[content.kept.HEAD..])) is .Ok(tables) { return Vocabulary.of(tables) }
     let found = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { path, kind } => fail content.Failure { cause: if kind is .NotFound { .NotFound } else { .System }, why: "$path: ${kind.message()}" } }

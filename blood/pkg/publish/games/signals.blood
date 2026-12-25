@@ -105,7 +105,7 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The game's folder below somebody's documents.
-priv fn below_documents(documents: str) -> str { game.text.join_path(game.text.join_path(documents, "Paradox Interactive"), "Hearts of Iron IV") }
+priv fn below_documents(documents: str) -> str { sys.files.join(sys.files.join(documents, "Paradox Interactive"), "Hearts of Iron IV") }
 
 /// The player's folder of the game: below the Documents that Windows names, or in OneDrive or the user's profile.
 pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { publish.Failed } {
@@ -119,7 +119,7 @@ pub fn user_folder() -> str needs { Native, std.sys.Fs, std.sys.Env } fails { pu
     }
     for variable in ["OneDrive", "USERPROFILE"] {
         let .Some(root) = std.sys.Env.var(variable) else { continue }
-        let folder = below_documents(game.text.join_path(root, "Documents"))
+        let folder = below_documents(sys.files.join(root, "Documents"))
         if is_folder(folder) { return folder }
     }
     fail publish.Failed { why: "Paradox user directory was not found in the registry or Documents; pass --user-dir" }
@@ -130,7 +130,7 @@ pub fn game_folder() -> str needs { Native, std.sys.Fs } fails { publish.Failed 
     for path in ["SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360", "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 394360"] {
         let .Some(units) = registry_text(COMPUTER, path, "InstallLocation", A_TEXT) else { continue }
         let folder = until_zero(units)
-        if is_file(game.text.join_path(folder, PROGRAM)) { return folder }
+        if is_file(sys.files.join(folder, PROGRAM)) { return folder }
     }
     fail publish.Failed { why: "Steam the game installation was not found in the registry; pass --game-dir" }
 }

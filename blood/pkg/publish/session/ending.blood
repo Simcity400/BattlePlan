@@ -45,7 +45,7 @@ priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.l
     let admissions = session_admissions(places.session)?
     let witness = session_witness(places.session)?
     let campaigns = written_campaigns(places.session)?
-    let has_ended = is_file(game.text.join_path(places.session, SessionEnd.file_name(.Completed))) || is_file(game.text.join_path(places.session, SessionEnd.file_name(.Waiting)))
+    let has_ended = is_file(sys.files.join(places.session, SessionEnd.file_name(.Completed))) || is_file(sys.files.join(places.session, SessionEnd.file_name(.Waiting)))
     if campaigns.is_empty() && admissions.is_none() && !has_ended { fail failure(places.session, "no campaign journal found") }
     let finalized = Finalized.nothing()
     for campaign in campaigns {
@@ -147,7 +147,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     placed?
     let folder = places.campaign(campaign)
     trim_spool(folder, true)
-    for name in [STATE_FILE, WRITING_FILE] { let _ = try std.sys.Fs.remove(game.text.join_path(folder, name)) }
+    for name in [STATE_FILE, WRITING_FILE] { let _ = try std.sys.Fs.remove(sys.files.join(folder, name)) }
     ended
 }
 
@@ -204,7 +204,7 @@ priv fn session_witness(session: str) -> Option<record.witness.TerminalWitness> 
     let witness = read_failure_witness(session)?
     if witness.is_some() { return witness }
     for name in ["status.json", "completed.json"] {
-        let has_failed = read_json_if_whole(game.text.join_path(session, name)) is .Some(status) && (game.json.bool_at(status, "capture_failed") ?? false)
+        let has_failed = read_json_if_whole(sys.files.join(session, name)) is .Some(status) && (game.json.bool_at(status, "capture_failed") ?? false)
         if has_failed { fail failure(session, "capture failed without a valid terminal witness; spool retained") }
     }
     .None

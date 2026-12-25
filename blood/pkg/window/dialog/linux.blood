@@ -11,7 +11,7 @@ pub fn begin_with_sdl(ticket: u64, move pick: Pick, over: window.sdl.Window, mov
     provide { std.mem.Arena } {
         let _ = window.sdl.Sdl.set_text(properties, c"SDL.filedialog.title", window.sdl.text(pick.title))
         let folder = pick.start ?? ""
-        let place = if pick.name.is_empty() { folder } else if folder.is_empty() { pick.name.clone() } else { "$folder/${pick.name}" }
+        let place = sys.files.join(folder, pick.name)
         if !place.is_empty() { let _ = window.sdl.Sdl.set_text(properties, c"SDL.filedialog.location", window.sdl.text(place)) }
         if !over.missing() { let _ = window.sdl.Sdl.set_window(properties, c"SDL.filedialog.window", over) }
     }

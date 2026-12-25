@@ -7,7 +7,7 @@ namespace publish.session
 @derive(Eq)
 pub struct Places { pub session: str, pub recordings: str }
 
-fn Places.campaign(places: Places, campaign: str) -> str { game.text.join_path(places.session, campaign) }
+fn Places.campaign(places: Places, campaign: str) -> str { sys.files.join(places.session, campaign) }
 
 /// Beside the campaigns' folders: how often a recorder took the session over from another one.
 pub const RESTARTS_FILE: str = "recorder-restarts.json"
@@ -33,7 +33,7 @@ pub fn SessionEnd.file_name(ended: SessionEnd) -> str { match ended { .Completed
 /// Writes that record, after every discard that was noted has been carried out.
 pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } {
     reconcile_session(places)?
-    write_json(game.text.join_path(places.session, ended.file_name()), value)?
+    write_json(sys.files.join(places.session, ended.file_name()), value)?
 }
 
 /// A sentence for the log, which begins with what it is about.
@@ -101,7 +101,7 @@ priv fn folders_in(session: str) -> Vec<str> needs { publish.Outside } fails { p
 pub fn journal_campaigns(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } {
     let campaigns: Vec<str> = []
     for name in folders_in(session)? {
-        let folder = game.text.join_path(session, name)
+        let folder = sys.files.join(session, name)
         let held = record.journal.segments(folder) catch { error => fail refused(folder, error) }
         if !held.is_empty() { campaigns.push(name.clone()) }
     }
@@ -117,7 +117,7 @@ pub fn written_campaigns(session: str) -> Vec<str> needs { publish.Outside } fai
 }
 
 /// Those with a note of the recording that is being written, by name.
-fn campaigns_being_written(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { [name.clone() for name in folders_in(session)? if is_file(game.text.join_path(game.text.join_path(session, name), WRITING_FILE))] }
+fn campaigns_being_written(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { [name.clone() for name in folders_in(session)? if is_file(sys.files.join(sys.files.join(session, name), WRITING_FILE))] }
 
 /// The name of the file without its extension.
 fn stem_of(path: str) -> str {
@@ -150,7 +150,7 @@ pub fn is_restart(note: record.records.RecoveryNote) -> bool { note.reason.start
 
 /// What the recording of a campaign has to say of recorders that took the session over.
 fn restart_reasons(session: str, campaign: str) -> Vec<str> needs { publish.Outside } {
-    let path = game.text.join_path(session, RESTARTS_FILE)
+    let path = sys.files.join(session, RESTARTS_FILE)
     let read = try std.sys.Fs.read(path)
     let bytes = match read {
         .Ok(bytes) => bytes

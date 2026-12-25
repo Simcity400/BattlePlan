@@ -71,7 +71,7 @@ priv fn decode_with(documentation: str, leaders: str) -> VariableTables fails { 
 
 /// The documentation of the game in this folder.
 pub fn documentation(game_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    std.sys.Fs.read_text(std.path.join(game_dir, DOCUMENTATION_FILE))?
+    std.sys.Fs.read_text(sys.files.join(game_dir, DOCUMENTATION_FILE))?
 }
 
 priv struct Scope { name: str, names: Vec<str> }

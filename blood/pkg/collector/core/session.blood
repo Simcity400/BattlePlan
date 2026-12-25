@@ -197,8 +197,8 @@ priv fn read_session(module: u64) -> Session needs { Win, std.sys.Fs } fails { F
     let path = module_path(module)?
     let bin = folder_of(path)?
     let folder = folder_of(bin)?
-    let identity = read_witness(read_file(std.path.join_in(.Windows, folder, "collector-failure.bin"), "collector bootstrap witness")?)?
-    let text = read_file(std.path.join_in(.Windows, bin, "collector.json"), "collector config")?
+    let identity = read_witness(read_file(sys.files.join_in(.Windows, folder, "collector-failure.bin"), "collector bootstrap witness")?)?
+    let text = read_file(sys.files.join_in(.Windows, bin, "collector.json"), "collector config")?
     let config: Config = std.json.decode(std.text.from_utf8_lossy(text)) catch { std.json.Bad { .. } => fail Failure { why: "collector JSON config invalid" } }
     if config.worker_sampler is .Some(sampler) && sampler != "" { fail Failure { why: "worker_sampler requested but collector built without the worker_sampler feature" } }
     let start = SessionStart.read(config.session_start)?

@@ -45,7 +45,7 @@ priv fn is_cancelled(config: Config) -> bool needs { Win, Core, std.sys.Fs } {
 
 /// The recorder takes the replay folder back once this lock is gone.
 priv fn reserve_output(config: Config) needs { Win, Core, std.sys.Fs } fails { Failure } {
-    let path = wide(std.path.join_in(.Windows, config.replay_dir, "finalize.lock"))
+    let path = wide(sys.files.join_in(.Windows, config.replay_dir, "finalize.lock"))
     let until = Win.milliseconds() + 60_000
     loop {
         if is_cancelled(config) { fail Failure { why: "recording cancelled while waiting for campaign output" } }
@@ -71,12 +71,12 @@ priv fn open_files(session: Session) needs { Win, Core } fails { Failure } {
     let folder = wide(session.config.output_dir)
     Core.session_is(session.start.identity.session)
     if Core.session_at(folder, folder.len(), session.start.identity.session, session.start.identity.process_start) == 0 { fail Failure { why: "no memory for the paths of the session" } }
-    open_file(.Witness, std.path.join_in(.Windows, session.folder, "collector-failure.bin"), GENERIC_READ_WRITE, OPEN_EXISTING)?
-    open_file(.Detail, std.path.join_in(.Windows, session.config.output_dir, "collector-failure-detail.json"), GENERIC_READ_WRITE, CREATE_ALWAYS)?
+    open_file(.Witness, sys.files.join_in(.Windows, session.folder, "collector-failure.bin"), GENERIC_READ_WRITE, OPEN_EXISTING)?
+    open_file(.Detail, sys.files.join_in(.Windows, session.config.output_dir, "collector-failure-detail.json"), GENERIC_READ_WRITE, CREATE_ALWAYS)?
     if !stand([session.start.identity.witness()]) { fail Failure { why: "no memory for the failure witness" } }
 }
 priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
-    let path = std.path.join_in(.Windows, session.config.output_dir, "progress")
+    let path = sys.files.join_in(.Windows, session.config.output_dir, "progress")
     open_file(.Progress, path, GENERIC_READ_WRITE, CREATE_ALWAYS)?
     // From now on only ever added to, in one piece for each line, whichever thread writes it.
     let empty = Core.held(.Progress)

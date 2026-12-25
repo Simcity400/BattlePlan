@@ -174,7 +174,7 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     defer { let _ = mount.close() }
     told_by_content(try mount.exact())?
     let milliseconds = (std.sys.Clock.now() - hashing) / 1_000_000
-    let installed = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { kind, .. } => fail invalid(sys.files.why_unreadable(std.path.join(game_dir, "hoi4.exe")) ?? kind.message()) }
+    let installed = exe.tables.Tables.from_game(game_dir) catch { std.sys.IoError { kind, .. } => fail invalid(sys.files.why_unreadable(sys.files.join(game_dir, "hoi4.exe")) ?? kind.message()) }
     mount.words = content.script.Vocabulary.of(installed.tables)
     mount.reports_uncovered = true
     say("Content verified under policy ${identity.coverage_policy}: ${mount.hashed.files} files, ${mount.hashed.bytes} bytes, $milliseconds ms")
