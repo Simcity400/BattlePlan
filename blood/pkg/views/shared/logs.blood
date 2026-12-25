@@ -75,14 +75,20 @@ pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Bui
 /// that clears it. `matching`: "No Matching Raids", `every`: "No Raids", the same twice for a log that knows only one of them.
 /// `is_kept_out`: the view leaves out rows of some kinds (`Sift.keep`), so that a log without rows is not said to be empty.
 pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, matching: str, every: str, is_kept_out: bool) -> widget.table.Model fails { Fault } {
-    let clears = clearing(options)
-    if clears is .Some(own) { if own != SEARCH && on.tenures.refused() is .Some(why) { fail not_recorded(why) } }
+    if on.tenures.refused() is .Some(why) { if names_a_country(options) { fail not_recorded(why) } }
     if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) }) }
     let model = built(move table)?
     if page.total > 0 || !model.rows.is_empty() || !model.spec.gaps.is_empty() { return model }
-    if clears is .Some(own) { fail asking(.NoMatch, titled(matching, .Some(.Pick(value.body.Pick.every(own, if own == SEARCH { CLEAR_SEARCH } else { CLEAR_FILTER }))))) }
+    // Rows that the view leaves out itself are not said to be the country's fault.
+    let clears = clearing(options)
+    if clears is .Some(own) { if own == SEARCH || !is_kept_out { fail asking(.NoMatch, titled(matching, .Some(.Pick(value.body.Pick.every(own, if own == SEARCH { CLEAR_SEARCH } else { CLEAR_FILTER }))))) } }
     if !is_kept_out { model.spec.empty = .Some(widget.table.NoRows { message: every.clone() }) }
     model
+}
+/// Whether some tag is chosen whose slots only the tenures know.
+priv fn names_a_country(options: Options) -> bool {
+    if options.country(COUNTRY) is .Some(tag) { if tag_part(tag).len() == tag.len() { return true } }
+    options.countries(COUNTRIES).any({ tag => tag_part(tag).len() == tag.len() })
 }
 /// The option that leaves rows out and that somebody can clear: the search before the countries. The country in the header is cleared there.
 priv fn clearing(options: Options) -> Option<str> {
@@ -245,7 +251,7 @@ priv fn bands_of(block: [MeasuredStat], present: [u64], items: u64) -> Vec<Vec<O
 /// The cells of one row, and whether all items have the same.
 priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.Fixed>], present: [u64], bands: [Option<widget.table.Band>], has_bars: bool) -> (Vec<widget.table.Figure>, bool) {
     let known: Vec<value.number.Fixed> = []
-    for item in present { if figures[item].exact() is .Some(x) { known.push(x.clone()) } }
+    for item in present { if figures[item].exact() is .Some(x) { known.push(x.to_owned()) } }
     let is_same = known.len() == present.len()
     for x in known { if x != known[0] { is_same = false } }
     // The best one, where one can be better than another.
@@ -267,8 +273,8 @@ priv fn compared_figures(stat: ComparedStat, figures: [value.Value<value.number.
         if bands[item] is .Some(band) { cell.band = .Some(band); cells.push(cell); continue }
         let .Some(x) = figures[item].figure() else { cells.push(cell); continue }
         if has_bars && largest <= 0.0 { cell.bar = .Some(value.not_applicable(value.Reason.of(NOTHING_TO_COMPARE))); cells.push(cell); continue }
-        let is_best = best is .Some(_) && present.contains(item) && figures[item].exact() is .Some(own) && best == .Some(own.clone())
-        if largest > 0.0 { cell.bar = .Some(.Known(value.number.Fixed.from_f64(x.approx_f64().abs() / largest) ?? value.number.Fixed.ZERO)) }
+        let is_best = best is .Some(_) && present.any({ own => own == item }) && figures[item].exact() is .Some(own) && best == .Some(own.to_owned())
+        if largest > 0.0 { cell.bar = .Some(.Known((try value.number.Fixed.from_f64(x.approx_f64().abs() / largest)).ok() ?? value.number.Fixed.ZERO)) }
         if has_bars && stat.higher is .Some(_) { cell.mark = .Some(if is_best { .Accent } else { .Grey }) }
         cell.is_strong = is_best
         if !present.is_empty() && present[0] != item && !is_same {
@@ -310,7 +316,7 @@ priv fn letters_in(text: str) -> u64 {
 }
 priv fn written_figure(own: widget.table.Figure) -> str {
     let shown: str = ""
-    if own.amount.figure() is .Some(x) { shown = value.format.format_shown(x, own.format.clone() ?? .Amount) ?? "" }
+    if own.amount.figure() is .Some(x) { shown = (try value.format.format_shown(x, own.format.clone() ?? .Amount)).ok() ?? "" }
     if own.note is .Some(note) { "$shown ${note.text()}" } else { shown }
 }
 priv fn stat_line(stat: ComparedStat, who: widget.table.Col<widget.table.Who>, places: [u64], row: ComparedRow, group: Option<u64>, is_muted: bool) -> widget.table.Line {
