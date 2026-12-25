@@ -13,7 +13,7 @@ pub fn Held.gaps(held: Held) -> Vec<(str, u64)> {
         let plane: view record.file.Plane = held.columns[column]
         // The supply of a division is the only value whose lack is written down, as one without bytes.
         let is_written = held.table == .DivisionStatus && described[column].name == "supply"
-        if !is_written && plane.len() >= reach && lacking(plane.states) == 0 { continue }
+        if !is_written && plane.len() >= reach && !lacks_any(plane.states) { continue }
         let count: u64 = 0
         for place in held.places {
             let row = place.to_u64()
@@ -24,9 +24,10 @@ pub fn Held.gaps(held: Held) -> Vec<(str, u64)> {
     gaps
 }
 
-/// How many of the cells hold neither a value nor a reason why there is none.
-priv fn lacking(states: [record.file.State]) -> u64 {
-    let count: u64 = 0
-    for state in states { count += if state.carries() { 0 } else { 1 } }
-    count
+/// Whether one of the cells holds neither a value nor a reason why there is none. It looks at all of them, because without a way out
+/// the compiler takes many at once.
+priv fn lacks_any(states: [record.file.State]) -> bool {
+    let lacks = false
+    for state in states { lacks = lacks | !(state == .Value | state == .Missing) }
+    lacks
 }
