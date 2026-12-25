@@ -1,0 +1,25 @@
+{
+ "about": "Adding a ready-made preset from the widget picker in Edit Layout places the preset's view, preset id and preset options into pages.json and brings them back after a restart",
+ "from": [],
+ "recordings": {"campaign": "rich"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1920, 1080]}, 2, {"press": "Edit Layout"}, 2, {"press": "Add Widget"}, 2, {"press": "Find A Widget"}, 1, {"text": "Territory"}, 4, {"press": "Territory"}, 4, {"snapshot": "opened_card"}, {"press": "Add Occupied Territory"}, 4, {"snapshot": "added_preset"}, {"press": "Done Adding"}, 2, {"press": "Done"}, 4, "settle", 2],
+   "so": [
+    "on(opened_card, 'Add Occupied Territory') and on(opened_card, 'Add Foreign States Controlled')",
+    "len(it.app.page.widgets) == 2",
+    "it.app.page.widgets[1].kind == 'territory' and it.app.page.widgets[1].view == 'race'",
+    "placed = it.documents.layouts.pages[0].layouts[0].placements[1]",
+    "placed.view == {'kind': 'territory', 'view': 'race'}",
+    "placed.preset == 'territory:rule=occupied'",
+    "placed.options.rule == {'Choice': 'occupied'}",
+    "disk = read_json(config + '/pages.json').document.pages[0].layouts[0].placements[1]",
+    "disk.view == {'kind': 'territory', 'view': 'race'} and disk.preset == 'territory:rule=occupied' and disk.options.rule == {'Choice': 'occupied'}"]},
+  {"play": [{"opened": "$(campaign)"}, {"settled": "restarted"}],
+   "so": [
+    "len(restarted.app.page.widgets) == 2",
+    "restarted.app.page.widgets[1].kind == 'territory' and restarted.app.page.widgets[1].view == 'race'",
+    "placed = restarted.documents.layouts.pages[0].layouts[0].placements[1]",
+    "placed.preset == 'territory:rule=occupied' and placed.options.rule == {'Choice': 'occupied'}"]}
+ ]
+}

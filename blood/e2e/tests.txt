@@ -729,7 +729,7 @@ reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_comman
 inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | waits for ours
 the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | waits for ours
 
-[# asked by no Rust test] 30
+[# asked by no Rust test] 42
 cameras/failure-details | cameras | script | cameras/failure-details | waits for ours
 cameras/loading | cameras | script | cameras/loading | waits for ours
 cameras/pop-out | cameras | script | cameras/pop-out | waits for ours
@@ -747,15 +747,27 @@ commands/session-profile | commands | script | commands/session-profile | passes
 commands/session-refused | commands | script | commands/session-refused | passes Rust
 data-states/every-dataset-of-old-ones | data-states | script | data-states/every-dataset-of-old-ones | waits for ours
 data-states/formats | data-states | script | data-states/formats | waits for ours
+designer-behaviour/design-arrows | designer-behaviour | script | designer-behaviour/design-arrows | waits for ours
 export/map-dialog-and-command | export | script | export/map-dialog-and-command | waits for ours
+export/on-screen | export | script | export/on-screen | waits for ours
+export/presets | export | script | export/presets | waits for ours
+export/save-partial | export | script | export/save-partial | waits for ours
 export/viewport-and-follow | export | script | export/viewport-and-follow | waits for ours
 library/failed-opens | library | script | library/failed-opens | waits for ours
 library/row-menu | library | script | library/row-menu | waits for ours
+map-controls/minimap-pings | map-controls | script | map-controls/minimap-pings | waits for ours
+map-controls/mode-bar | map-controls | script | map-controls/mode-bar | waits for ours
 pages/added-views | pages | script | pages/added-views | passes Rust
+pages/picker-preset | pages | script | pages/picker-preset | waits for ours
+pages/reset-all | pages | script | pages/reset-all | waits for ours
 recorder-panel/panel | recorder-panel | script | recorder-panel/panel | waits for ours
+settings/country-colour | settings | script | settings/country-colour | waits for ours
+settings/remove-image | settings | script | settings/remove-image | waits for ours
 shell/agents-window | shell | script | shell/agents-window | waits for ours
 widgets-bars/folded-sections | widgets-bars | script | widgets-bars/folded-sections | waits for ours
 widgets-bars/wars-to-choose | widgets-bars | script | widgets-bars/wars-to-choose | passes Rust
+widgets-menus/collect | widgets-menus | script | widgets-menus/collect | waits for ours
+widgets-menus/use-default | widgets-menus | script | widgets-menus/use-default | waits for ours
 widgets-shares/ring-by-hand | widgets-shares | script | widgets-shares/ring-by-hand | waits for ours
 widgets-shares/three-forms | widgets-shares | script | widgets-shares/three-forms | waits for ours
 widgets-tables/compared-templates | widgets-tables | script | widgets-tables/compared-templates | waits for ours

@@ -1,0 +1,39 @@
+{
+ "about": "Every switch under On Screen in the export dialog (Widget Titles, Widget Countries, Widget Totals, Drill-Down Path, Play Pinned Widgets, Skip Recording Gaps and Gap Notice Length) toggles, clamps, stores in settings.json, comes back after a restart, and changes the exported picture",
+ "from": [],
+ "recordings": {"campaign": "gap-of-two-hours"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"fixture": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}]}},
+  {"play": [{"opened": "$(campaign)"}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, "settle", 10, {"snapshot": "initial"}], "size": "1400x1600", "points": true,
+   "so": [
+    "all(on(initial, label) for label in ('Widget Titles', 'Widget Countries', 'Widget Totals', 'Play Pinned Widgets', 'Skip Recording Gaps', 'Gap Notice Length'))",
+    "not on(initial, 'Drill-Down Path')",
+    "gap_field = box(initial, 'Gap Notice Length', 'TextInput')"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, "settle", 10, {"press": "Widget Titles"}, 4, {"press": "Widget Countries"}, 4, {"press": "Widget Totals"}, 4, {"press": "Play Pinned Widgets"}, 4, [{"click": "$(middle(gap_field))"}, 2, {"key": "ctrl+a"}, {"text": "9"}, {"key": "Enter"}, 6], {"snapshot": "clamped"}, [{"click": "$(middle(gap_field))"}, 2, {"key": "ctrl+a"}, {"text": "2.5"}, {"key": "Enter"}, 6], {"snapshot": "notice_set"}, {"app": {"Export": "Dismiss"}}, 10, "settle", 2], "size": "1400x1600", "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "node(clamped, 'Gap Notice Length', 'TextInput').value == '5'",
+    "node(notice_set, 'Gap Notice Length', 'TextInput').value == '2.5'",
+    "kept = it.documents.settings.exports.last[0].look.config",
+    "kept.header == {'title': False, 'country': False, 'path': False, 'total': False}",
+    "kept.follow_pinned is True and kept.skip_gaps is True and kept.cut_card_seconds == 2.5",
+    "disk = read_json(config + '/settings.json').document.exports.last[0].look.config",
+    "disk.header == {'title': False, 'country': False, 'path': False, 'total': False}",
+    "disk.follow_pinned is True and disk.skip_gaps is True and disk.cut_card_seconds == 2.5"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, "settle", 10, {"snapshot": "reopened"}, {"press": "Skip Recording Gaps"}, 10, {"snapshot": "gaps_off"}, {"app": {"Export": "Dismiss"}}, 10, "settle", 2], "size": "1400x1600", "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "on(reopened, 'Gap Notice Length') and node(reopened, 'Gap Notice Length', 'TextInput').value == '2.5'",
+    "not on(gaps_off, 'Gap Notice Length')",
+    "it.documents.settings.exports.last[0].look.config.skip_gaps is False",
+    "read_json(config + '/settings.json').document.exports.last[0].look.config.skip_gaps is False"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, "settle", 10, {"snapshot": "reopened_off"}, {"press": "Picture"}, 10, {"app": {"Export": {"Destination": "$(run)/headers-off.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 5, {"snapshot": "pic_off"}, {"app": {"Export": "Another"}}, 10, {"press": "Widget Titles"}, 4, {"press": "Widget Countries"}, 4, {"press": "Widget Totals"}, 4, {"app": {"Export": {"Destination": "$(run)/headers-on.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 5, {"snapshot": "pic_on"}, {"app": {"Export": "Dismiss"}}, 10, {"app": {"ExportOf": {"Widget": ["fixture", 1]}}}, 10, {"app": {"Export": {"Drilled": {"path": ["ger"], "title": "Factories", "drawn": null}}}}, 20, {"snapshot": "drilled_open"}, {"press": "Drill-Down Path"}, 6, {"app": {"ExportPreset": {"Save": "WithPath"}}}, 6, "settle", 2, {"snapshot": "drilled_on"}, {"press": "Drill-Down Path"}, 6, {"app": {"ExportPreset": {"Save": "WithoutPath"}}}, 6, "settle", 2], "size": "1400x1600", "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "not on(reopened_off, 'Gap Notice Length')",
+    "pic_off.app.export.state == 'done' and pic_on.app.export.state == 'done'",
+    "not (picture(run + '/headers-on.png') == picture(run + '/headers-off.png'))",
+    "on(drilled_open, 'Drill-Down Path')",
+    "one(drilled_on.documents.settings.exports.presets, name='WithPath').look.config.header.path is True",
+    "one(read_json(config + '/settings.json').document.exports.presets, name='WithPath').look.config.header.path is True",
+    "one(it.documents.settings.exports.presets, name='WithoutPath').look.config.header.path is False"]}
+ ]
+}

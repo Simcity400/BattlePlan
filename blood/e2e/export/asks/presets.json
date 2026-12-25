@@ -1,0 +1,31 @@
+{
+ "about": "Export dialog presets: Save stores size, output, layout and widget settings in settings.json without dates, Use restores them while keeping current dates, and Delete removes the preset across restarts",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/race"]}},
+  {"play": [{"opened": "$(campaign)"}, {"seek": 30}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"press": "Factories Settings"}, 20], "points": true,
+   "so": [
+    "field = box(it, 'Text Size', 'TextInput')"]},
+  {"play": [{"seek": 30}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"press": "Loop"}, 10, {"press": "Factories Settings"}, 20, [{"click": "$(middle(field))"}, 2, {"key": "ctrl+a"}, {"text": "105"}, {"key": "Enter"}, 10], {"press": "Back To Export Settings"}, 20, {"press": "Presets"}, 5, {"snapshot": "empty_menu"}, {"press": "Preset Name"}, 2, {"text": "My Loop"}, 2, {"press": "Save"}, 10, "settle", 2, {"snapshot": "saved"}, {"press": "Video"}, 10, {"app": {"Export": {"Edit": {"from": 10, "to": 30, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 1920, "height": 1080, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Video", "at": 20.0}}}}, 10, {"press": "Factories Settings"}, 20, [{"click": "$(middle(field))"}, 2, {"key": "ctrl+a"}, {"text": "112"}, {"key": "Enter"}, 10], {"press": "Back To Export Settings"}, 20, {"snapshot": "changed_away"}, {"press": "Presets"}, 5, {"snapshot": "has_preset"}, {"press": "My Loop"}, 20, {"snapshot": "applied"}, {"app": {"Export": "Dismiss"}}, 10, "settle", 2], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "not on(empty_menu, 'My Loop')",
+    "stored = one(saved.documents.settings.exports.presets, name='My Loop')",
+    "stored.look.config.output == {'Loop': 'Gif'} and [stored.look.config.width, stored.look.config.height] == [640, 360]",
+    "one(read_json(config + '/settings.json').document.exports.presets, name='My Loop').look.config.width == 640",
+    "changed_away.exportPreview.size == [1920, 1080] and changed_away.exportPreview.widgets[0].zoom == 112",
+    "changed_away.exportPreview['from'] == 10 and changed_away.exportPreview.to == 30",
+    "on(has_preset, 'My Loop') and on(has_preset, 'Delete Preset My Loop')",
+    "applied.exportPreview.size == [640, 360] and applied.exportPreview.widgets[0].zoom == 105",
+    "applied.exportPreview['from'] == 10 and applied.exportPreview.to == 30"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"press": "Presets"}, 5, {"snapshot": "restarted"}, {"press": "Delete Preset My Loop"}, 10, "settle", 2, {"snapshot": "deleted"}, {"app": {"Export": "Dismiss"}}, 10, "settle", 2], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "on(restarted, 'My Loop') and on(restarted, 'Delete Preset My Loop')",
+    "not on(deleted, 'My Loop') and not on(deleted, 'Delete Preset My Loop')",
+    "it.documents.settings.exports.presets == []",
+    "read_json(config + '/settings.json').document.exports.presets == []"]},
+  {"play": [2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"press": "Presets"}, 5], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "not on(it, 'My Loop') and it.documents.settings.exports.presets == []"]}
+ ]
+}

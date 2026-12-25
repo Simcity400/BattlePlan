@@ -1,0 +1,26 @@
+{
+ "about": "Use Default in a widget option's own menu removes the widget's override from pages.json so it follows Settings again, both for Countries Shown and Always Show, and persists across restarts",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race"]}},
+  {"play": [1, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'top': 'Fifteen'}))"}}, {"opened": "$(campaign)"}, {"settled": "initial"}, {"app": {"Frames": {"Open": [1, "Countries"]}}}, 4, {"press": "5"}, 4, "settle", 2, {"snapshot": "overridden_top"}, {"press": "Use Default (15)"}, 4, "settle", 2, {"snapshot": "default_top"}, {"app": {"Frames": {"Set": [1, {"Option": ["follow", "NoCountry"]}]}}}, 4, "settle", 2, {"snapshot": "overridden_follow"}, {"press": "Use Default (Selected Country)"}, 4, "settle", 2, {"snapshot": "default_follow"}, {"app": {"Frames": "Close"}}, 2, {"app": {"Settings": "$(changed(defaults.settings, 'widgets', {'top': 'Ten'}))"}}, 2, "settle", 2],
+   "so": [
+    "opts = lambda seen: one(seen.documents.layouts.pages[0].layouts[0].placements, id=1).options",
+    "widget(initial, 1).resolved.top == {'Count': 15} and opts(initial).top is None",
+    "widget(overridden_top, 1).resolved.top == {'Count': 5} and opts(overridden_top).top == {'Count': 5}",
+    "on(overridden_top, 'Use Default (15)')",
+    "widget(default_top, 1).resolved.top == {'Count': 15} and opts(default_top).top is None",
+    "not on(default_top, 'Use Default (15)')",
+    "opts(overridden_follow).follow == 'NoCountry' and on(overridden_follow, 'Use Default (Selected Country)')",
+    "opts(default_follow).follow is None and not on(default_follow, 'Use Default (Selected Country)')",
+    "widget(it, 1).resolved.top == {'Count': 10}",
+    "disk = one(read_json(config + '/pages.json').document.pages[0].layouts[0].placements, id=1).options",
+    "disk.top is None and disk.follow is None"]},
+  {"play": [{"opened": "$(campaign)"}, {"settled": "restarted"}],
+   "so": [
+    "widget(restarted, 1).resolved.top == {'Count': 10}",
+    "one(restarted.documents.layouts.pages[0].layouts[0].placements, id=1).options.top is None",
+    "one(restarted.documents.layouts.pages[0].layouts[0].placements, id=1).options.follow is None"]}
+ ]
+}
