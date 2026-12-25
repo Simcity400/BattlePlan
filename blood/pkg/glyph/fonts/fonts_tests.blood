@@ -58,3 +58,90 @@ test "what the environment says leads to the folders of fonts" {
     assert seen[3] == "/usr/share/fonts /usr/local/share/fonts /home/me/.fonts /home/me/.local/share/fonts"
     assert seen[4] == "/usr/share/fonts /usr/local/share/fonts /.fonts /.local/share/fonts"
 }
+
+/// Covers all 19 fontconfig scenarios of `blood/apps/parity/X3/settings.sh` after the Whereabouts repair (point 317).
+test "all 19 fontconfig settings cases match fontconfig rules via Whereabouts" {
+    let w = "/work"
+    let base = Whereabouts { system: .None, windows: .None, home: .Some("$w/home"), settings: .None, config: .None, data: .None }
+    let results: Vec<Vec<str>> = []
+    provide { std.sys.MemFs } {
+        for dir in ["/etc", "/etc/fonts", "$w", "$w/home", "$w/home/.fonts", "$w/home/.local", "$w/home/.local/share", "$w/home/.local/share/fonts", "$w/data", "$w/data/fonts", "$w/config", "$w/config/fontconfig", "$w/etc", "$w/etc/conf.d", "$w/more"] {
+            std.sys.Fs.create_dir(dir)?
+        }
+        write_settings("/etc/fonts/fonts.conf", "<dir>/usr/share/fonts</dir>")?
+        write_settings("$w/etc/conf.d/10-more.conf", "<dir>$w/more</dir>")?
+        write_settings("$w/etc/conf.d/05-reset.conf", "<reset-dirs/><dir prefix=\"xdg\">fonts</dir>")?
+        write_settings("$w/config/fontconfig/fonts.conf", "<dir>~/.fonts</dir>")?
+        let broken_bytes = std.bytes.Bytes.new()
+        broken_bytes.push_str("<fontconfig><dir>$w/home</dir>")
+        std.sys.Fs.write("$w/etc/conf.d/07-broken.conf", broken_bytes.into_vec())?
+
+        let cases: Vec<(str, Option<str>, Option<str>, Option<str>)> = [
+            // 1: default /etc/fonts/fonts.conf (no FONTCONFIG_FILE)
+            ("", .None, .None, .None)
+            // 2: empty FONTCONFIG_FILE -> falls back to default 4 folders
+            ("", .Some("$w/etc/2.conf"), .None, .None)
+            // 3: missing FONTCONFIG_FILE -> falls back to default 4 folders
+            ("", .Some("/nowhere"), .None, .None)
+            // 4: single <dir>
+            ("<dir>$w/more</dir>", .Some("$w/etc/4.conf"), .None, .None)
+            // 5: duplicate + nonexistent <dir>
+            ("<dir>$w/more</dir><dir>$w/more</dir><dir>/nowhere</dir>", .Some("$w/etc/5.conf"), .None, .None)
+            // 6: ~ and prefix='xdg' with default XDG_DATA_HOME
+            ("<dir>~/.fonts</dir><dir prefix='xdg'>fonts</dir>", .Some("$w/etc/6.conf"), .None, .None)
+            // 7: prefix='xdg' with explicit XDG_DATA_HOME
+            ("<dir prefix='xdg'>fonts</dir>", .Some("$w/etc/7.conf"), .None, .Some("$w/data"))
+            // 8: relative, cwd, and default prefixes
+            ("<dir prefix='relative'>../more</dir><dir prefix='cwd'>data</dir><dir>data/fonts</dir>", .Some("$w/etc/8.conf"), .None, .None)
+            // 9: <include> folder with 05-reset (<reset-dirs/> + xdg), 07-broken (ignored), 10-more (sorted order)
+            ("<dir>/usr/share/fonts</dir><include>$w/etc/conf.d</include>", .Some("$w/etc/9.conf"), .None, .Some("$w/data"))
+            // 10: <include prefix='relative'>, missing include, <include prefix='xdg'> with XDG_CONFIG_HOME
+            ("<include prefix='relative'>conf.d/10-more.conf</include><include>nowhere.conf</include><include prefix='xdg'>fontconfig/fonts.conf</include>", .Some("$w/etc/10.conf"), .Some("$w/config"), .None)
+            // 11: unknown prefix='other' stops file; falls back to defaults
+            ("<dir prefix='other'>$w/more</dir><dir>$w/data</dir>", .Some("$w/etc/11.conf"), .None, .None)
+            // 12: empty <dir></dir> stops file after prior <dir>
+            ("<dir>$w/data</dir><dir></dir><dir>$w/more</dir>", .Some("$w/etc/12.conf"), .None, .None)
+            // 13: comment before text in <dir> makes text .None -> stops file -> defaults
+            ("<dir><!-- a -->$w/more</dir>", .Some("$w/etc/13.conf"), .None, .None)
+            // 14: CDATA inside <dir> + trailing comment
+            ("<dir>$w/<![CDATA[more]]></dir><!-- <dir>x</dir> -->", .Some("$w/etc/14.conf"), .None, .None)
+            // 15: decimal & hex character entities
+            ("<dir>$w&#47;mor&#x65;</dir>", .Some("$w/etc/15.conf"), .None, .None)
+            // 16: unknown entity &nbsp; fails XML parsing -> defaults
+            ("<dir>$w/data</dir><dir>$w/more&nbsp;</dir>", .Some("$w/etc/16.conf"), .None, .None)
+            // 17: <match> with &lt; before <dir>
+            ("<match target='pattern'><edit name='x'><string>a &lt; b</string></edit></match><dir>$w/more</dir>", .Some("$w/etc/17.conf"), .None, .None)
+            // 18: XDG_CONFIG_HOME without FONTCONFIG_FILE merges user config then /etc/fonts/fonts.conf
+            ("", .None, .Some("$w/config"), .None)
+            // 19: XDG_CONFIG_HOME + XDG_DATA_HOME without FONTCONFIG_FILE
+            ("", .None, .Some("$w/config"), .Some("$w/data"))
+        ]
+        for i in 0..cases.len() {
+            let c = cases[i]
+            let n = i + 1
+            write_settings("$w/etc/$n.conf", c.0)?
+            let places = Whereabouts { settings: c.1.clone(), config: c.2.clone(), data: c.3.clone(), ..base.clone() }
+            results.push(font_config_folders(places))
+        }
+    }
+    let defaults = ["/usr/share/fonts", "/usr/local/share/fonts", "$w/home/.fonts", "$w/home/.local/share/fonts"]
+    assert results[0] == ["/usr/share/fonts"]
+    assert results[1] == defaults
+    assert results[2] == defaults
+    assert results[3] == ["$w/more"]
+    assert results[4] == ["$w/more", "$w/more", "/nowhere"]
+    assert results[5] == ["$w/home/.fonts", "$w/home/.local/share/fonts"]
+    assert results[6] == ["$w/data/fonts"]
+    assert results[7] == ["$w/etc/../more", "./data", "./data/fonts"]
+    assert results[8] == ["$w/data/fonts", "$w/more"]
+    assert results[9] == ["$w/more", "$w/home/.fonts"]
+    assert results[10] == defaults
+    assert results[11] == ["$w/data"]
+    assert results[12] == defaults
+    assert results[13] == ["$w/more"]
+    assert results[14] == ["$w/more"]
+    assert results[15] == defaults
+    assert results[16] == ["$w/more"]
+    assert results[17] == ["$w/home/.fonts", "/usr/share/fonts"]
+    assert results[18] == ["$w/home/.fonts", "/usr/share/fonts"]
+}
