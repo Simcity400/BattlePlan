@@ -23,11 +23,12 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: En
         match move try { encode(mut s, mut g, mut w[0], tape)? } {
             .Ok(_) => {
                 s.hold_all(mut w[0])
-                out.work = .Some(move w)
                 if is_noted {
+                    g.encoders[encoder.to_u64()].arrange(w[0].run.list, w[0].cuts())
                     noted = .Some(encoder)
                     s.playing += 1
                 }
+                out.work = .Some(move w)
             }
             .Err(e) => {
                 error = .Some(move e)
@@ -69,7 +70,9 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
             g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             discard_work(mut s, mut g, move w)
         } else {
-            for k in 0..w[0].run.list.len() { w[0].run.list[k] = encoder.made()[w[0].run.list[k].noted_place()] }
+            w[0].run.list.clear()
+            for made in encoder.made() { w[0].run.list.push(made) }
+            w[0].follow_cuts()
             g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             s.command_buffers.items[i.to_u64()].work = .Some(move w)
         }
@@ -77,12 +80,36 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
         // Whoever finishes has the only name of it.
         bgpu_hal.CommandEncoder.close(move encoder)
     }
+    s.stop_playing(mut g)
+}
+
+/// One less makes driver calls without the lock. With the last goes what waited for that.
+fn State.stop_playing(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     s.playing -= 1
     if s.playing > 0 { return }
     let waiting = std.mem.take(mut s.after_playing)
     destroy_all(mut waiting, mut s, mut g)
     s.after_playing = move waiting
     tell_idle(move std.mem.replace(mut g.until_idle, Vec.new_linear()))
+}
+
+/// Where something may still have to go between two command buffers when it is submitted.
+priv fn Work.cuts(w: Work) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in w.resolves { out.push(r.position) }
+    out
+}
+
+/// The same places among the command buffers that the driver has been given, one of which begins at each.
+priv fn Work.follow_cuts(mut w: Work) {
+    let (before, last): (u64, u64) = (0, 0)
+    for i in 0..w.resolves.len() {
+        if w.resolves[i].position != last {
+            last = w.resolves[i].position
+            before += 1
+        }
+        w.resolves[i].position = before
+    }
 }
 
 /// Wakes whoever waits until no driver call is made without the lock.

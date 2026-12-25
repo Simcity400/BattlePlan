@@ -126,17 +126,23 @@ priv fn State.why_not_ready(s: State, w: Work) -> Option<QueueSubmitError> {
     .None
 }
 
-/// Records what has to come before a command buffer, now that it is known what does: clears and barriers.
+/// Records what has to come before a command buffer, now that it is known what does: clears and barriers. If nothing has to, the driver
+/// gets no command buffer for it, unless each has a name for whoever looks at them.
 priv fn prepare_work(mut s: State, mut g: Gear, mut w: Work) needs { bgpu_hal.Gpu, std.Log } fails { QueueSubmitError } {
     try { record_deferred_resolves(mut s, mut g, mut w)? } catch { e => fail QueueSubmitError.Queue(move e) }
-    try { w.open_new(mut s, mut g, "(wgpu internal) Transit")? } catch { e => fail QueueSubmitError.Queue(move e) }
     let e = w.run.encoder.to_u64()
-    clear_buffers_before(mut s, mut g, w)
-    try { clear_textures_before(mut s, mut g, w)? } catch { x => fail QueueSubmitError.CommandEncoder(.Clear(move x)) }
+    if s.has_hal_labels() || !w.buffer_inits.is_empty() || !w.memory.actions.is_empty() {
+        try { w.open_new(mut s, mut g, "(wgpu internal) Transit")? } catch { x => fail QueueSubmitError.Queue(move x) }
+        clear_buffers_before(mut s, mut g, w.buffer_inits, e)
+        try { clear_textures_before(mut s, mut g, w)? } catch { x => fail QueueSubmitError.CommandEncoder(.Clear(move x)) }
+    }
     s.buffer_uses.set_from_tracker(w.buffers)
     s.texture_uses.set_from_tracker(w.textures)
-    flush_device_barriers(mut s, mut g, e)
-    try { w.close_at(mut s, mut g, 0)? } catch { x => fail QueueSubmitError.Queue(move x) }
+    if !w.is_open && s.has_device_barriers() { try { w.open_new(mut s, mut g, "(wgpu internal) Transit")? } catch { x => fail QueueSubmitError.Queue(move x) } }
+    if w.is_open {
+        flush_device_barriers(mut s, mut g, e)
+        try { w.close_at(mut s, mut g, 0)? } catch { x => fail QueueSubmitError.Queue(move x) }
+    }
 
     // Slices of 3D textures that a pass threw away are cleared now, because nobody remembers them after this.
     let slices: Vec<SurfaceDiscard> = []
@@ -160,11 +166,10 @@ priv fn prepare_work(mut s: State, mut g: Gear, mut w: Work) needs { bgpu_hal.Gp
 }
 
 /// Clears the parts of buffers that the commands read and nobody has written.
-priv fn clear_buffers_before(mut s: State, mut g: Gear, w: Work) needs { bgpu_hal.Gpu } {
+fn clear_buffers_before(mut s: State, mut g: Gear, inits: [BufferInitAction], e: u64) needs { bgpu_hal.Gpu } {
     let clears = std.mem.take(mut s.buffer_clears)
-    for a in w.buffer_inits { plan_buffer_init(mut clears, mut s.buffers.items[a.index.to_u64()].init, a) }
+    for a in inits { plan_buffer_init(mut clears, mut s.buffers.items[a.index.to_u64()].init, a) }
     join_buffer_clears(mut clears)
-    let e = w.run.encoder.to_u64()
     for i in 0..clears.len() {
         let c = clears[i]
         if i == 0 || clears[i - 1].index != c.index {

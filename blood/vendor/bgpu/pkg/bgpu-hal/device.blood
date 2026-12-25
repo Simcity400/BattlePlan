@@ -197,12 +197,28 @@ pub fn Device.destroy_sampler(d: Device, sampler: Sampler) needs { Gpu } {
     }
 }
 
+/// Makes an encoder whose command buffers run more than once. [[CommandEncoder.give_back]] takes them back.
+pub fn Device.create_keeper(d: Device) -> CommandEncoder needs { Gpu, std.Log } fails { DeviceError } {
+    if d.backend is .Vulkan {
+        let made = d.vulkan[0].create_command_encoder(.None, true)?
+        return CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
+    }
+    d.create_command_encoder(.None)?
+}
+
+/// Whether a command buffer can run more than once.
+pub fn Device.can_keep(d: Device) -> bool { !(d.backend is .Gles) }
+
+/// Whether one encoder of [[Device.create_keeper]] holds any number of command buffers. Direct3D gives the memory of all of them back at
+/// once, so there each has an encoder of its own.
+pub fn Device.keeps_many(d: Device) -> bool { !(d.backend is .Dx12) }
+
 /// Makes an encoder, closed, for the queue the device was opened with.
 pub fn Device.create_command_encoder(d: Device, label: Option<view str>) -> CommandEncoder needs { Gpu, std.Log } fails { DeviceError } {
     match d.backend {
         .Noop => CommandEncoder { backend: .Noop, noop: d.noop[0].create_command_encoder(), vulkan: bgpu_hal.vulkan.CommandEncoder.empty(), dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() },
         .Vulkan => {
-            let made = d.vulkan[0].create_command_encoder(label)?
+            let made = d.vulkan[0].create_command_encoder(label, false)?
             CommandEncoder { backend: .Vulkan, noop: bgpu_hal.noop.CommandEncoder.empty(), vulkan: move made, dx12: bgpu_hal.dx12.CommandEncoder.empty(), gles: bgpu_hal.gles.CommandEncoder.empty() }
         }
         .Dx12 => {
