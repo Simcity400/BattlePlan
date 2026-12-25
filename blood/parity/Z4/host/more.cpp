@@ -321,7 +321,7 @@ static void refused_alone() {
     r.settle_status();
     r.settle_status();
     std::string status = r.status();
-    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"}") && !has(r.file(L"progress"), "hook family forts not installed"), "it alone is named, with the reason");
+    check(has(status, "\"failed_hook_families\":[{\"family\":\"widenings\",\"site\":\"widen\",\"stage\":\"sentinel\",\"cause\":\"the game has no widen\",\"refusal\":\"hook family widenings not installed: the game has no widen\"},{\"family\":\"politics_changes\",\"site\":\"\",\"stage\":\"construction\",\"cause\":\"politics_capture disabled by attach config\"") && !has(status, "\"family\":\"scripted_"), "it is named with the reason, and beside it only the politics that this recorder doesn't want");
     check(has(status, "\"watched\":[true,false,false]"), "the table that it changes is blind, and no other");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
@@ -333,6 +333,19 @@ static void refused_alone() {
     check(v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0 && v.frames >= 39 && forts_carried == 0, "the forts are read whole at each of %zu hours, and are right: %zu old values", v.frames, v.stale);
     check(v.carried > 30, "the stocks are still carried (%zu)", v.carried);
     check(widened > 50 && told + widened == truth.works.size() - from, "the others still tell their %zu works; the %zu it would have told are missing", told, widened);
+    // The forts' table names a family for the scripted map of a mod, which has no hook here. In all other recordings nobody asks for it.
+    game_missing[0] = 0;
+    Recorder::Lies shows;
+    shows.points = true;
+    check(r.attach(shows), "ready with a scripted map of a mod");
+    for (int i = 0; i < 10; i++) play_hour();
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    status = r.status();
+    check(has(status, "\"family\":\"scripted_victory_points\"") && !has(status, "\"family\":\"widenings\"") && has(status, "\"watched\":[true,false,false]"), "what only such a map shows is asked for: it is named as missing, and the table that needs it is blind");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
     check_game();
 }
 static decltype(&GetThreadContext) quick_context;

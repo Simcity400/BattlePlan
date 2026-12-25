@@ -175,6 +175,18 @@ def stage(flavour, to):
     if flavour.startswith("ship") and (foreign := [name for name in foreign if not name.endswith("core/world_now.blood")]):
         raise SystemExit(f"{to} holds files that the tree does not have: {', '.join(foreign[:5])}. Stage into an empty folder.")
     rejoin(to, flavour)
+    names_nothing_left_out(to, flavour)
+
+
+def names_nothing_left_out(to, flavour):
+    """What a build keeps may name nothing of the folders it leaves out. The compiler says so too, minutes later and only to whoever
+    builds this flavour."""
+    folders = [{path.parent.relative_to(top / "pkg" / "collector").as_posix().replace("/", ".") for path in (top / "pkg" / "collector").rglob("*.blood")} for top in (TREE, to)]
+    gone = re.compile(rf"\bcollector\.(?:{'|'.join(map(re.escape, sorted(folders[0] - folders[1] - {'.'}, key=len, reverse=True)))})\b") if folders[0] - folders[1] else None
+    for path in (path for folder in ("pkg/collector", "apps/collector") for path in (to / folder).rglob("*.blood")) if gone else ():
+        for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if named := gone.search(line.partition("//")[0]):
+                raise SystemExit(f"{path.relative_to(to).as_posix()}:{at}: names {named[0]}, which the build {flavour} leaves out")
 
 
 def rejoin(to, flavour):
