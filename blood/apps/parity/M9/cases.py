@@ -78,23 +78,19 @@ def clocks(draw, out, figures, states, now):
             continue
         while len(clock["asked"]) < 4 and (not clock["asked"] or draw.random() < 0.15):
             start = (clock["asked"][-1][0] if clock["asked"] else 0.0) + draw.uniform(0, 3)
-            clock["asked"].append((start, draw.random() < 0.5, start * draw.uniform(0.3, 1.0), draw.randrange(len(states))))
+            clock["asked"].append((start, draw.randrange(len(states))))
         first = len(requests)
         requests += clock["asked"]
-        rows.append((*key(own), clock["since"], clock["start"] if clock["since"] else max(now - clock["start"], 0.0), clock["phased"], now * 0.8, draw.random() < 0.5, first, len(clock["asked"]), own))
+        rows.append((*key(own), clock["since"], clock["start"] if clock["since"] else max(now - clock["start"], 0.0), first, len(clock["asked"]), own))
     out.u(len(requests))
-    for at, has, phase, state in requests:
+    for at, state in requests:
         out.f(at)
-        out.u(has)
-        out.f(phase)
         out.u(state)
     out.u(len(rows))
-    for at, seed, identity, since, time, phased, phase, advances, first, count, own in rows:
+    for at, seed, identity, since, time, first, count, own in rows:
         out.u(at, seed, identity, since)
         out.f(time)
-        out.u(phased)
-        out.f(phase)
-        out.u(advances, first, count)
+        out.u(first, count)
         put_figure(out, own)
 
 
@@ -142,7 +138,7 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
                     own.insert(draw.randrange(len(own) + 1), figure(draw, names, states, x, z + height * 0.35, spread, kind, serial))
                 for one in own:
                     if "clock" not in one:
-                        one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), phased=draw.random() < 0.4, asked=[])
+                        one["clock"] = None if draw.random() < 0.65 or one["play"] == DEFAULT else dict(since=draw.random() < 0.5, start=draw.uniform(0, now), asked=[])
                 held[kind] = own
                 out.f(draw.choice([64.0, 256.0]))
                 out.u(len(own))

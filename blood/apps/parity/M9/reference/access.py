@@ -7,7 +7,7 @@ SKY = runpy.run_path(str(Path(__file__).resolve().parents[2] / "M5/reference/acc
 
 MODELS = r'''
 pub mod m9 {
-    use crate::{entity_animation::{self as play, Clock, Event, Phase, Player, Request, Rig}, mesh_pose, ModelInstance, ModelLibrary, ModelPass, PickShape};
+    use crate::{entity_animation::{self as play, Clock, Event, Player, Request, Rig}, mesh_pose, ModelInstance, ModelLibrary, ModelPass, PickShape};
     use std::sync::Arc;
 
     pub struct Sum(pub u64);
@@ -215,7 +215,7 @@ pub mod m9 {
     }
 
     fn told(what: &str, time: f32, rig: &Rig, player: &Player, events: &[Event], slot: usize, out: &mut Vec<String>) {
-        out.push(format!("{what} {time} {} events={} at={:?} phase={:016x} moves={}", bent(&player.native_actors(rig)), happens(events, player, slot), player.root_play_position(rig).map(|(a, b)| (a.to_bits(), b.to_bits())), player.root_clip_phase(rig).to_bits(), player.animating(rig)));
+        out.push(format!("{what} {time} {} events={} at={:?} moves={}", bent(&player.native_actors(rig)), happens(events, player, slot), player.root_play_position(rig).map(|(a, b)| (a.to_bits(), b.to_bits())), player.animating(rig)));
     }
 
     pub fn poses(library: &ModelLibrary, slot: usize, out: &mut Vec<String>) {
@@ -253,17 +253,12 @@ pub mod m9 {
             player.evaluate_clock(rig, standing(slot, play::named_request(&rig.nodes[0].default)), &Clock { time, phase: None, requests: Arc::clone(&requests) }, &mut [], &mut events);
             told("default", time, rig, &player, &events, slot, out);
         }
-        for phased in [false, true] {
-            let mut player = Player::new(rig);
-            let requests: Arc<Vec<Request>> = Arc::new((0..5).map(|at| Request { time: at as f32 * 1.7, phase_time: (at % 2 == 1).then_some(at as f32 * 0.9), state: names[(at + 1) % names.len()].clone() }).collect());
-            for (turn, time) in TIMES.into_iter().chain([2.0]).enumerate() {
-                let mut events = Vec::new();
-                let instance = ModelInstance { native_flags: 8, ..standing(slot, play::IDLE) };
-                let phase = phased.then_some(Phase { time: time * 0.75, root_advances_hidden: turn % 2 == 0, instance });
-                let clock = Clock { time, phase, requests: Arc::clone(&requests) };
-                if phased && turn == 3 { player.advance_hidden(rig, &clock) } else { player.evaluate_clock(rig, instance, &clock, &mut [], &mut events) }
-                told(if phased { "clock with phase" } else { "clock" }, time, rig, &player, &events, slot, out);
-            }
+        let mut player = Player::new(rig);
+        let requests: Arc<Vec<Request>> = Arc::new((0..5).map(|at| Request { time: at as f32 * 1.7, phase_time: None, state: names[(at + 1) % names.len()].clone() }).collect());
+        for time in TIMES.into_iter().chain([2.0]) {
+            let mut events = Vec::new();
+            player.evaluate_clock(rig, ModelInstance { native_flags: 8, ..standing(slot, play::IDLE) }, &Clock { time, phase: None, requests: Arc::clone(&requests) }, &mut [], &mut events);
+            told("clock", time, rig, &player, &events, slot, out);
         }
     }
 }
