@@ -1,0 +1,125 @@
+/// What the game itself had added up for the ships of a battle: bonuses of countries, medals, broken parts, fuel, and who commands.
+namespace campaign.navies
+
+const HULL_SHIP: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("ship")
+const HULL_LIVE: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("live_ship")
+const HULL_FLAGS: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("formation_flags")
+const HULL_CONTEXT: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("weapon_context")
+const HULL_ARRIVAL: facts.kit.Field = facts.kit.NAVAL_COMBAT_SHIPS.field("arrival_hours")
+const MODIFIER_TOKEN: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("token")
+
+/// Where a sum comes from, as the game numbers it.
+priv const OF_COUNTRY: u8 = 0
+priv const OF_MEDALS: u8 = 3
+priv const OF_DAMAGE: u8 = 11
+priv const FIRST_HEADQUARTERS: u8 = 12
+priv const LAST_HEADQUARTERS: u8 = 15
+/// The bit that a submarine has among its flags.
+priv const SUBMARINE: u64 = 1 << 7
+
+/// A modifier by its number, and how much of it.
+@derive(Copy, Eq)
+struct Term { key: u32, amount: i64 }
+/// What is left of a ship's attacks, and for each broken part how often it was hit and what that takes.
+struct Damage { attack: [i64; 5], parts: Vec<(u32, Vec<Term>)> }
+@derive(Copy, Eq, Ord)
+struct SideCountry { side: u8, country: u32 }
+
+/// The first hour that tells something of a ship or a country counts. `headquarters`: by country, the characters that lead one.
+struct Sources {
+    countries: std.BTreeMap<SideCountry, Vec<Term>>
+    headquarters: std.BTreeMap<u32, std.BTreeSet<u32>>
+    commanders: [Option<u64>; 2]
+    damage: Map<u64, Damage>
+    medals: Map<u64, Vec<Term>>
+    fuel: Map<u64, i64>
+    submarines: Set<u64>
+}
+fn Sources.nothing() -> Sources { Sources { countries: std.BTreeMap.new(), headquarters: std.BTreeMap.new(), commanders: [.None, .None], damage: Map.new(), medals: Map.new(), fuel: Map.new(), submarines: Set.new() } }
+
+/// The key of a place in a battle, which both tables of its ships have.
+fn member_key(combat: u64, side: u64, place: u32) -> record.file.Key { keyed(combat >> 31, (combat << 33) | (side << 32) | place.to_u64()) }
+fn side_of(key: record.file.Key) -> u8 { ((key.low >> 32) & 1).to_u8() }
+fn combat_of(key: record.file.Key) -> u64 { (key.high << 31) | (key.low >> 33) }
+fn members_of(table: facts.kit.TableAt, combat: u64) -> Vec<u32> { rows_between(table, member_key(combat, 0, 0), member_key(combat, 1, std.u32.MAX)) }
+
+/// Takes in what the ships of a battle say at a later hour than those before.
+fn Sources.add(mut sources: Sources, ships: facts.kit.TableAt, combat: u64) {
+    for row in members_of(ships, combat) {
+        let at = RowAt { table: ships, row }
+        if at.number(HULL_LIVE) == 0 { continue }
+        let ship = at.number(HULL_SHIP).to_u64()
+        if at.number(HULL_FLAGS).to_u64() & SUBMARINE != 0 { let _ = sources.submarines.insert(ship) }
+        let read: Option<record.tables.domains.land.NavalShipWeaponContext> = at.decoded(HULL_CONTEXT)
+        if read is .Some(context) { sources.take(ship, side_of(ships.key(row)), context) }
+    }
+}
+priv fn Sources.take(mut sources: Sources, ship: u64, side: u8, context: record.tables.domains.land.NavalShipWeaponContext) {
+    if !sources.fuel.contains(ship) { sources.fuel.insert(ship, record.derive.naval.fuel_fraction(context.fuel[0], context.fuel[1])) }
+    if sources.commanders[side.to_u64()] is .None && context.commander != 0 { sources.commanders[side.to_u64()] = .Some(context.commander) }
+    let owner = SideCountry { side, country: context.country }
+    let is_new = !sources.damage.contains(ship)
+    let damage = Damage { attack: context.weapon_bases, parts: [] }
+    let medals: Vec<Term> = []
+    let posts = sources.headquarters.remove(context.country) ?? std.BTreeSet.new()
+    for source in context.sources {
+        let kind = source.r#scope
+        if kind == OF_COUNTRY && !sources.countries.contains(owner) { sources.countries.insert(owner, terms_of(source)) }
+        if kind == OF_DAMAGE && is_new { damage.parts.push((number_or_none(source.weights[0]), terms_of(source))) }
+        if kind == OF_MEDALS && is_new { for term in terms_of(source) { medals.push(term) } }
+        if kind >= FIRST_HEADQUARTERS && kind <= LAST_HEADQUARTERS { let _ = posts.insert((source.reference >> 32).to_u32()) }
+    }
+    sources.headquarters.insert(context.country, move posts)
+    if is_new {
+        sources.damage.insert(ship, move damage)
+        sources.medals.insert(ship, move medals)
+    }
+}
+priv fn terms_of(source: record.tables.domains.land.NavalShipModifierSource) -> Vec<Term> { [Term { key: term.key, amount: term.raw } for term in source.terms] }
+/// How often a part was hit; a number that can't be one counts as never.
+priv fn number_or_none(number: i64) -> u32 { if number < 0 || number > std.u32.MAX.to_i64() { 0 } else { number.to_u32() } }
+
+/// The name of a modifier, as the recording's own list has it.
+fn Held.modifier(held: Held, key: u32) -> Option<str> { if held.row(facts.kit.MODIFIER_DEFINITIONS, 0, key.to_u64()) is .Some(row) { held.token(row.number(MODIFIER_TOKEN).to_u32()) } else { .None } }
+/// Terms by the names of their modifiers. Of two with one name the later counts.
+priv fn Held.by_modifier(held: Held, terms: [Term]) -> std.BTreeMap<str, i64> {
+    let named: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for term in terms { if held.modifier(term.key) is .Some(name) { named.insert(name, term.amount) } }
+    named
+}
+/// Those of them that a naval battle knows, added up.
+fn factors_by_name(sum: simulator.battle.Factors) -> std.BTreeMap<str, i64> {
+    let named: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for (factor, amount) in sum.listed() { named.insert(factor.name(), amount) }
+    named
+}
+
+fn Sources.commander(sources: Sources, side: u64) -> Option<u64> { sources.commanders[side] }
+fn Sources.fuel_of(sources: Sources, ship: u64) -> Option<i64> { sources.fuel.get_cloned(ship) }
+/// The characters that lead a headquarters of a country in a slot.
+fn Sources.posts(sources: Sources, held: Held, slot: u32) -> std.BTreeSet<u32> {
+    let all: std.BTreeSet<u32> = std.BTreeSet.new()
+    sources.headquarters.for_each { country, posts => if held.slot(country) == .Some(slot) { posts.for_each { post => let _ = all.insert(post) } } }
+    all
+}
+/// What was broken on a ship, or nothing when nothing was.
+fn Sources.harm(sources: Sources, held: Held, ship: u64) -> Option<naval.setup.Harm> {
+    let damage = sources.damage.get_view(ship)?
+    if damage.parts.is_empty() { return .None }
+    .Some(naval.setup.Harm { attack: damage.attack, parts: [(part.0, held.by_modifier(part.1)) for part in damage.parts] })
+}
+fn Sources.medal_bonuses(sources: Sources, held: Held, ship: u64) -> std.BTreeMap<str, i64> {
+    let sum = simulator.battle.Factors.default()
+    if sources.medals.get_view(ship) is .Some(terms) {
+        for term in terms { if held.modifier(term.key) is .Some(name) { if simulator.battle.Factor.named(name) is .Some(factor) { sum.raise(factor, term.amount) } } }
+    }
+    factors_by_name(sum)
+}
+/// What each country of a side had from the game, by its tag.
+fn Sources.bonuses(sources: Sources, held: Held, side: u8) -> std.BTreeMap<str, std.BTreeMap<str, i64>> {
+    let told: std.BTreeMap<str, std.BTreeMap<str, i64>> = std.BTreeMap.new()
+    sources.countries.for_each { owner, terms =>
+        if owner.side == side && held.slot(owner.country) is .Some(slot) { if held.tag(slot) is .Some(tag) { told.insert(tag, held.by_modifier(terms)) } }
+    }
+    told
+}

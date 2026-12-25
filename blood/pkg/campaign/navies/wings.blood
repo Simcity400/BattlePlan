@@ -1,0 +1,282 @@
+/// The air wings of a side: those on its carriers, and those that came from land.
+namespace campaign.navies
+
+const WING_OWNER: facts.kit.Field = facts.kit.AIR_WINGS.field("owner")
+const WING_BASE: facts.kit.Field = facts.kit.AIR_WINGS.field("air_base")
+const WING_PLANES: facts.kit.Field = facts.kit.AIR_WINGS.field("planes")
+const WING_ACE: facts.kit.Field = facts.kit.AIR_WINGS.field("ace")
+const WING_NAME: facts.kit.Field = facts.kit.AIR_WINGS.field("name")
+const FLOWN_VARIANT: facts.kit.Field = facts.kit.WING_EQUIPMENT.field("variant")
+const FLOWN_AMOUNT: facts.kit.Field = facts.kit.WING_EQUIPMENT.field("amount_raw")
+const ACE_ALIVE: facts.kit.Field = facts.kit.AIR_ACES.field("alive")
+const ACE_SHOWN: facts.kit.Field = facts.kit.AIR_ACES.field("presentation")
+const BASE_PROVINCE: facts.kit.Field = facts.kit.AIR_BASES.field("province")
+
+/// What a wing has on board, the hour before included: a wing that took off may have none any more.
+fn wing_fields() -> Vec<facts.kit.Field> { [FLOWN_VARIANT, FLOWN_AMOUNT] }
+
+/// The stats of a plane in the order in which they are worked out here, by their names in the game.
+priv const PLANE_STATS: [str; 9] = ["naval_strike_attack", "naval_strike_targetting", "air_attack", "air_defence", "air_agility", "maximum_speed", "surface_detection", "sub_detection", "night_penalty"]
+priv fn stats_of(group: naval.setup.AirGroup) -> [i64; 9] {
+    [group.strike_attack, group.strike_targeting, group.air_attack, group.air_defence, group.agility, group.speed, group.surface_detection, group.submarine_detection, group.night_penalty]
+}
+/// A stat that the recording has of a design, by the game's number for it.
+priv fn recorded_stat(held: Held, variant: u64, state: Option<game.values.equipment.VariantDesignState<u64>>, number: u32) -> Option<i64> {
+    for lane in 0u64..10 {
+        if record.tables.domains.economy.VariantStatsRow.LANE_STATS[lane] == number { return if held.row(facts.kit.VARIANT_STATS, 0, variant) is .Some(row) { row.recorded(LANES[lane]) } else { .None } }
+    }
+    if state is .Some(own) { for entry in own.stat_cache { if entry.index == number { return .Some(entry.value) } } }
+    .None
+}
+
+/// Wings that come in the same hour. `decks`: the air bases of the carriers that do. `raids`: wings from land with their hours.
+struct Party { joins: i32, decks: std.BTreeSet<u64>, raids: std.BTreeMap<u64, i32> }
+priv fn party_at(mut parties: Vec<Party>, joins: i32) -> u64 {
+    if parties.find_index({ party => party.joins == joins }) is .Some(at) { return at }
+    parties.push(Party { joins, decks: std.BTreeSet.new(), raids: std.BTreeMap.new() })
+    parties.len() - 1
+}
+/// A design of a plane as it flies: what the files make of it, if they know it.
+priv struct Plane { variant: u64, sent: bool, worked: [Option<i64>; 9], unhelped: std.BTreeMap<str, i64> }
+/// The stats that the recording has of a design in the hour in which a party came. The game may change them from one hour to another.
+priv struct SeenPlane { variant: u64, joins: i32, stats: [Option<i64>; 9] }
+/// `homes`: the name of the carrier that each deck belongs to. `planes`: what was worked out, once for each design and way to fly. `seen`: what was
+/// read, once for each design and party.
+priv struct Hangar { start: i32, homes: Map<u64, Option<str>>, numbers: [Option<u32>; 9], fighters: Option<Fighters>, planes: Vec<Plane>, seen: Vec<SeenPlane> }
+
+/// A wing on its way into a setup, with where it first fought: those that did stand in that order, before all others.
+priv struct Placed { slot: u32, flight: Option<Flight>, group: naval.setup.AirGroup }
+
+/// The air base of a carrier, or nothing for any other ship.
+fn deck_of(held: Held, ship: u64) -> Option<u64> {
+    let model = held.row(facts.kit.SHIP_MODELS, 0, ship)?
+    let read: Option<Option<record.tables.domains.presentation.ShipCounterInputs>> = model.decoded(MODEL_COUNTER)
+    if read is .Some(.Some(counter)) { if counter.carrier_air_base != 0 { return .Some(counter.carrier_air_base) } }
+    .None
+}
+/// All wings that `flown` may ask of: those that came from land and all whose base is a deck of these ships.
+fn wings_to_ask(held: Held, ships: [Afloat], battle: Battle) -> std.BTreeSet<u64> {
+    let wings: std.BTreeSet<u64> = std.BTreeSet.new()
+    battle.raids().for_each { wing, _ => let _ = wings.insert(wing) }
+    let joins: Vec<i32> = []
+    for ship in ships { if !joins.contains(ship.joins) { joins.push(ship.joins) } }
+    for hour in joins {
+        let seen: view Held = battle.seen(held, hour)
+        let decks: Set<u64> = Set.new()
+        for ship in ships { if ship.joins == hour { if deck_of(seen, ship.id) is .Some(deck) { let _ = decks.insert(deck) } } }
+        if decks.is_empty() { continue }
+        let table: view facts.kit.TableAt = seen.at(facts.kit.AIR_WINGS)
+        for row in rows_in(table) { if decks.contains((table.number(WING_BASE, row) ?? 0).to_u64()) { let _ = wings.insert(table.key(row).low) } }
+    }
+    wings
+}
+
+/// The wings of a side by the slot of their country, each hour's from the tables of that hour.
+fn flown(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, ships: [Afloat], battle: Battle, mut notes: Notes) -> std.BTreeMap<u32, Vec<naval.setup.AirGroup>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let parties: Vec<Party> = []
+    let homes: Map<u64, Option<str>> = Map.new()
+    for ship in ships {
+        let .Some(deck) = deck_of(battle.seen(held, ship.joins), ship.id) else { continue }
+        homes.insert(deck, ship.name.clone())
+        let at = party_at(mut parties, ship.joins)
+        let _ = parties[at].decks.insert(deck)
+    }
+    for (wing, joins) in battle.raids().entries_cloned() {
+        let at = party_at(mut parties, std.num.max(joins, 0))
+        parties[at].raids.insert(wing, joins)
+    }
+    let found: std.BTreeMap<u32, Vec<naval.setup.AirGroup>> = std.BTreeMap.new()
+    if parties.is_empty() { return found }
+    parties.sort_by_key { party => party.joins }
+    let numbers: [Option<u32>; 9] = [.None, .None, .None, .None, .None, .None, .None, .None, .None]
+    for at in 0u64..9 { if content.names.equipment.stat_of(own.words, PLANE_STATS[at]) is .Some(number) { numbers[at] = .Some(number.to_u32()) } }
+    let hangar = Hangar { start: held.hour, homes, numbers, fighters: Fighters.of(own), planes: [], seen: [] }
+    let placed: Vec<Placed> = []
+    for party in parties { hangar.fly(on, battle.seen(held, party.joins), own, party, battle, mut placed, mut notes) }
+    placed.sort_by { a, b => a.slot.cmp(b.slot).then(flight_order(a.flight, b.flight)) }
+    for one in move placed {
+        let Placed { slot, flight, group } = move one
+        if flight is .Some(place) { group.flight = .Some(place.index) }
+        let groups = found.remove(slot) ?? []
+        groups.push(move group)
+        found.insert(slot, move groups)
+    }
+    found
+}
+/// Wings that fought in the battle come first, by where they did.
+fn flight_order(a: Option<Flight>, b: Option<Flight>) -> Ordering {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.cmp(y)
+        (.Some(_), .None) => .Less
+        (.None, .Some(_)) => .Greater
+        (.None, .None) => .Equal
+    }
+}
+
+priv fn Hangar.fly(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, party: Party, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    held.doubt(facts.kit.WING_EQUIPMENT, "the planes in each air wing", mut notes)
+    let wings: view facts.kit.TableAt = held.noted(facts.kit.AIR_WINGS, "air wings", mut notes)
+    let found: u64 = 0
+    for row in rows_in(wings) {
+        let (wing, at) = (wings.key(row).low, RowAt { table: wings, row })
+        let is_aboard = party.decks.contains(at.number(WING_BASE).to_u64())
+        let sent = party.raids.get_cloned(wing)
+        if sent is .Some(_) { found += 1 }
+        if at.number(WING_PLANES) <= 0 || (!is_aboard && sent is .None) { continue }
+        let .Some(slot) = held.slot(at.number(WING_OWNER).to_u32()) else {
+            notes.add("Some air wings are left out because the recording does not name their country.")
+            continue
+        }
+        let crew = crew_of(held, wing, at, mut notes)
+        if crew.planes.is_empty() { continue }
+        // A wing may fight from its carrier and be sent out as well: then it is two groups.
+        if is_aboard { hangar.launch(on, held, own, crew, slot, party.joins, .None, battle, mut placed, mut notes) }
+        if sent is .Some(joins) { hangar.launch(on, held, own, crew, slot, party.joins, .Some(joins), battle, mut placed, mut notes) }
+    }
+    if found < party.raids.len() { notes.add("Some air wings that attacked later are left out because the recording does not hold them at this hour.") }
+}
+
+/// The planes of a wing, how many of each design it has, and its ace. `most`: the design that it has most of, a place in the list.
+priv struct Crew { wing: u64, row: RowAt, planes: Vec<(RowAt, i64)>, most: u64, ace: Option<str> }
+priv fn crew_of(held: Held, wing: u64, at: RowAt, mut notes: Notes) -> Crew from { held, at } {
+    let flying = held.first(facts.kit.WING_EQUIPMENT, below(wing, 0), below(wing, std.u32.MAX), { row => row.number(FLOWN_AMOUNT) > 0 })
+    if flying.is_empty() { notes.add("Some air wings are left out because the recording does not hold their planes.") }
+    let planes: Vec<(RowAt, i64)> = []
+    let (most, amount): (u64, i64) = (0, 0)
+    for row in flying {
+        let own = row.number(FLOWN_AMOUNT)
+        if held.row(facts.kit.VARIANT_DEFINITIONS, 0, row.number(FLOWN_VARIANT).to_u64()) is .Some(plane) {
+            // Of two that it has as many of the later counts.
+            if own >= amount {
+                most = planes.len()
+                amount = own
+            }
+            planes.push((plane, own))
+        } else { notes.add("Some planes are left out because the recording does not hold their design.") }
+    }
+    Crew { wing, row: at, planes, most, ace: ace_of(held, at.number(WING_ACE).to_u64()) }
+}
+/// The name by which the game's files know what an ace can do, if he is alive.
+priv fn ace_of(held: Held, ace: u64) -> Option<str> {
+    if ace == 0 { return .None }
+    let row = held.row(facts.kit.AIR_ACES, 0, ace)?
+    if row.number(ACE_ALIVE) == 0 { return .None }
+    let read: Option<Option<record.tables.domains.air.AirAcePresentation>> = row.decoded(ACE_SHOWN)
+    let .Some(.Some(shown)) = read else { return .None }
+    let name = text_in(shown.definition?)?
+    .Some(std.text.ascii_lower_str(name))
+}
+
+/// Puts a wing into the side: from its deck, or with `raid` as one from land that came in that hour. `arrives`: the hour of its carrier.
+@overflow(wrap)
+priv fn Hangar.launch(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, crew: Crew, slot: u32, arrives: i32, raid: Option<i32>, battle: Battle, mut placed: Vec<Placed>, mut notes: Notes) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let is_sent = raid is .Some(_)
+    let most = crew.planes[crew.most].0
+    let is_fighter = !is_sent && most.number(VARIANT_FLAGS).to_u64() & record.tables.domains.air.AIR_MENU_FIGHTER_FLAGS != 0
+    // Planes that could strike and did not are no part of the battle, where that is recorded.
+    if !is_sent && !is_fighter && battle.stays_aboard(crew.wing) { return }
+    let joins = raid ?? arrives
+    let planes = crew.row.number(WING_PLANES).to_i32() + (if is_sent && joins >= 0 { battle.lost(crew.wing) } else { 0 })
+    let (leaves, reaching): (Option<i32>, Option<Reaching>) = (.None, .None)
+    let idle: Vec<[i32; 2]> = []
+    if battle.met is .Some(met) {
+        if is_sent { leaves = met.stands_down(crew.wing) } else { idle = met.idle_hours(crew.wing, hangar.start) }
+        if !is_fighter && hangar.fighters is .Some(fighters) {
+            reaching = met.reaching(fighters, battle.area, crew.wing, planes, hangar.start, hangar.start + joins, leaves, if is_sent { battle.entries() } else { .None })
+        }
+    }
+    let all: i64 = 0
+    for plane in crew.planes { all += plane.1 }
+    if all == 0 { all = 1 }
+    let stats: [i64; 9] = [0; 9]
+    let unhelped: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for plane in crew.planes {
+        let part = plane.1 * naval.setup.SCALE / all
+        let at = hangar.plane_of(on, held, own, plane.0, is_sent, mut notes)
+        let seen = hangar.seen_of(held, arrives, plane.0)
+        let worked = hangar.planes[at].worked
+        for (name, amount) in hangar.planes[at].unhelped.entries_cloned() { add_to(mut unhelped, name, amount * part / naval.setup.SCALE) }
+        for stat in 0u64..9 {
+            // A fighter's stats are those that the recording saw; planes that strike do so with what the files give them for it.
+            let first = if is_fighter { seen[stat] } else { worked[stat] }
+            let value = if first is .Some(_) { first } else if is_fighter { worked[stat] } else { seen[stat] }
+            if value is .None { notes.add("Some planes' stats are neither in the recording nor in these files, so those stats are zero.") }
+            stats[stat] += (value ?? 0) * part / naval.setup.SCALE
+        }
+    }
+    let home: Option<u32> = if held.row(facts.kit.AIR_BASES, 0, crew.row.number(WING_BASE).to_u64()) is .Some(base) { if base.recorded(BASE_PROVINCE) is .Some(province) { area_of(province.to_u32()) } else { .None } } else { .None }
+    let is_away = if is_sent && home is .Some(there) && battle.area is .Some(here) { there != here } else { false }
+    let name = crew.row.stored_text(WING_NAME) ?? held.design_name(most) ?? "Unnamed air wing"
+    let group = naval.setup.AirGroup {
+        name, identity: .Some(crew.wing), planes, fighter: is_fighter, carrier: !is_sent, aboard: hangar.homes.get_cloned(crew.row.number(WING_BASE).to_u64()) ?? .None
+        equipment: held.token(most.number(VARIANT_TOKEN).to_u32()), strike_attack: stats[0], strike_targeting: stats[1], air_attack: stats[2], air_defence: stats[3], agility: stats[4], speed: stats[5]
+        surface_detection: stats[6], submarine_detection: stats[7], night_penalty: stats[8], ace: crew.ace.clone(), unhelped, away: is_away, joins: raid, idle, ..naval.setup.AirGroup.usual()
+    }
+    if leaves is .Some(hour) { group.leaves = .Some(std.num.max(hour - hangar.start, (raid ?? 0) + 1)) }
+    if move reaching is .Some(told) {
+        group.flown = told.stats
+        group.let_in = if is_sent { .Some(told.let_in) } else { .None }
+        group.getting_through = told.through
+        group.intercepted = told.intercepted
+    }
+    placed.push(Placed { slot, flight: battle.flight(crew.wing, is_sent), group })
+}
+@overflow(wrap)
+priv fn add_to(mut sums: std.BTreeMap<str, i64>, name: str, more: i64) {
+    let before = sums.remove(name) ?? 0
+    sums.insert(name.clone(), before + more)
+}
+
+/// The place of a design among those that were worked out. `row`: of the designs.
+priv fn Hangar.plane_of(mut hangar: Hangar, on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, row: RowAt, sent: bool, mut notes: Notes) -> u64 needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let variant = row.table.key(row.row).low
+    if hangar.planes.find_index({ plane => plane.variant == variant && plane.sent == sent }) is .Some(at) { return at }
+    let plane = Plane { variant, sent, worked: [.None, .None, .None, .None, .None, .None, .None, .None, .None], unhelped: std.BTreeMap.new() }
+    let made = built(on, held, own, variant, sent, mut notes)
+    if move made is .Some(group) {
+        let stats = stats_of(group)
+        for at in 0u64..9 { plane.worked[at] = .Some(stats[at]) }
+        plane.unhelped = group.unhelped
+    }
+    hangar.planes.push(move plane)
+    hangar.planes.len() - 1
+}
+/// What the recording has of a design in the hour of the party that came after `joins` hours. `held`: the tables of that hour.
+priv fn Hangar.seen_of(mut hangar: Hangar, held: Held, joins: i32, row: RowAt) -> [Option<i64>; 9] {
+    let variant = row.table.key(row.row).low
+    if hangar.seen.find_index({ own => own.variant == variant && own.joins == joins }) is .Some(at) { return hangar.seen[at].stats }
+    let state = design_state(row)
+    let stats: [Option<i64>; 9] = [.None, .None, .None, .None, .None, .None, .None, .None, .None]
+    for at in 0u64..9 { if hangar.numbers[at] is .Some(number) { stats[at] = recorded_stat(held, variant, state, number) } }
+    hangar.seen.push(SeenPlane { variant, joins, stats })
+    stats
+}
+/// Works a plane out of its design and of what its maker and its country added when it was drawn up.
+priv fn built(on: campaign.open.Campaign, held: Held, own: simulator.loadout.Content, variant: u64, sent: bool, mut notes: Notes) -> Option<naval.setup.AirGroup> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let drawn = design(on, held, variant, mut notes)?
+    let (given, by_maker) = improvements(held, own, variant, mut notes)
+    let drawing = simulator.loadout.Drawing { key: drawn.hull, modules: drawn.modules, upgrades: drawn.upgrades, bonuses: given, designer: by_maker }
+    (try own.air_group(drawn.name, drawing, sent)).ok()
+}
+/// What the country and the maker add to a design, by the numbers of the stats.
+priv fn improvements(held: Held, own: simulator.loadout.Content, variant: u64, mut notes: Notes) -> (Vec<(u64, i64)>, Vec<(u64, i64)>) {
+    let state: Option<game.values.equipment.VariantDesignState<u64>> = if held.row(facts.kit.VARIANT_DEFINITIONS, 0, variant) is .Some(row) { design_state(row) } else { .None }
+    let .Some(drawn) = state else {
+        notes.add("Planes fly without their designer's and their country's improvements, which this recording does not hold.")
+        return ([], [])
+    }
+    let given: Vec<(u64, i64)> = []
+    for list in [drawn.bonus_sources.clone(), drawn.named_sources.clone()] {
+        for id in list {
+            let source: Option<game.values.equipment.VariantBonusSource> = if held.row(facts.kit.VARIANT_BONUS_SNAPSHOTS, 0, id) is .Some(row) { row.decoded(BONUS_SOURCE) } else { .None }
+            if source is .Some(one) { for entry in one.stats { given.push((entry.index.to_u64(), entry.value)) } } else {
+                notes.add("Some planes fly without some of their country's improvements, which the recording does not hold at this hour.")
+            }
+        }
+    }
+    let by_maker: Vec<(u64, i64)> = []
+    for entry in drawn.design_team_bonus {
+        if held.token(entry.index) is .Some(name) { if content.names.equipment.stat_of(own.words, std.text.ascii_lower_str(name)) is .Some(number) { by_maker.push((number, entry.value)) } }
+    }
+    (given, by_maker)
+}

@@ -1,0 +1,408 @@
+/// Fleets and battles out of a recording, as the plain data that the simulator takes (`naval.setup`).
+///
+/// All of it runs in jobs, nothing in a frame. `on` is a campaign that nobody changes meanwhile, `line` the place of a history in `on.lines`.
+/// No file of the game is read here: names come from `facts.kit.Content`, designs, planes and settings from the lab's content (`own`), which
+/// has to be that of the same recording. What the recording does not hold is no failure: the rest is given, with a sentence for the user.
+///
+///     on.prepare(campaign.navies.needed())?
+///     let shown = campaign.navies.listed(on, line, hour)                          // shown.recorded.battles[3] is "battle 3"
+///     let key = shown.battles[3]
+///     let fought = campaign.navies.battle(on, line, key, key.first_hour, own, centres)?    // then the lab settles `fought.setup`
+///
+/// This file: what there is to choose from.
+namespace campaign.navies
+
+const SOURCE_COMBAT: facts.kit.Field = facts.kit.NAVAL_RESULT_SOURCES.field("combat")
+const SOURCE_HOUR: facts.kit.Field = facts.kit.NAVAL_RESULT_SOURCES.field("game_hour")
+const SOURCE_RESULT: facts.kit.Field = facts.kit.NAVAL_RESULT_SOURCES.field("result")
+const RESULT_SIDES: facts.kit.Field = facts.kit.NAVAL_COMBAT_RESULT_DETAILS.field("sides")
+
+/// What the campaign has to be made ready for before anything here is asked, as for a page. Without it there are no battles in the list, and
+/// its `battle_gaps` say why.
+pub fn needed() -> Vec<facts.all.Dataset> { [.Naval(.BattlesLog)] }
+
+/// A battle that the recording saw going on. The game gives the number of a battle that is over to a later one, so the first hour belongs to it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct BattleKey { pub combat: u64, pub first_hour: i32 }
+
+/// What a history offers. `battles` are the keys of `recorded.battles`, place for place. Keep them with the list: in a recording that is still
+/// written, the next list may number the battles in another way.
+pub struct Listed { pub recorded: naval.setup.Recorded, pub battles: Vec<BattleKey> }
+
+/// The task forces with ships at an hour, and all battles of the history up to its end. Never fails: what could not be read stands in
+/// `fleet_gaps` and `battle_gaps`.
+///
+/// Decodes the ships' task forces and six small tables at the hour, the countries wherever they changed until the last hour of a battle, and
+/// what the game's results say of sunk ships; then makes a name for each force and each battle. Some milliseconds (a guess), more with the
+/// number of battles.
+pub fn listed(on: campaign.open.Campaign, line: u64, hour: i32) -> Listed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let (fleet_notes, battle_notes) = (Notes.none(), Notes.none())
+    let read = try fleets(on, line, hour, mut fleet_notes)
+    let lines: Vec<naval.setup.FleetLine> = []
+    match move read {
+        .Ok(found) => lines = move found
+        .Err(why) => fleet_notes.add(why.why)
+    }
+    let seen = seen_battles(on, line)
+    note_battles(on, line, mut battle_notes)
+    let told = try battle_lines(on, line, seen, mut battle_notes)
+    let (battles, keys): (Vec<naval.setup.BattleLine>, Vec<BattleKey>) = ([], [])
+    match move told {
+        .Ok(found) => {
+            battles = move found
+            keys = [own.key for own in seen]
+        }
+        .Err(why) => battle_notes.add(why.why)
+    }
+    let branch: u64 = if line < on.lines.len() { on.lines[line].branch.id } else { 0 }
+    Listed { recorded: naval.setup.Recorded { branch, hour, fleets: lines, battles, fleet_gaps: fleet_notes.told.clone(), battle_gaps: battle_notes.told.clone() }, battles: keys }
+}
+
+/// The keys alone, in the same order: by the first hour, then the last, then the number of the battle. For `simulator setup "battle N"`.
+/// Reads nothing: a walk through what the runs have found, some microseconds (a guess).
+pub fn battles(on: campaign.open.Campaign, line: u64) -> Vec<BattleKey> { [own.key for own in seen_battles(on, line)] }
+
+/// The task forces that have ships, by country, fleet and name.
+priv fn fleets(on: campaign.open.Campaign, line: u64, hour: i32, mut notes: Notes) -> Vec<naval.setup.FleetLine> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    let held = Held.read(on, line, hour, [[LINK_SLOT, COUNTRY_SLOT, COUNTRY_TAG, FLEET_NAME, FORCE_FLEET, FORCE_OWNER, FORCE_PROVINCE, FORCE_MISSION, FORCE_NAME, FORCE_AREA, SHIP_FORCE]])?
+    held.doubt(facts.kit.SHIPS, "ships", mut notes)
+    let ships = held.ships_by_force()
+    let table: view facts.kit.TableAt = held.noted(facts.kit.TASK_FORCES, "task forces", mut notes)
+    let (countries, areas): (Map<u32, str>, Map<u32, str>) = (Map.new(), Map.new())
+    let found: Vec<(Option<str>, naval.setup.FleetLine)> = []
+    for row in rows_in(table) {
+        let (id, at) = (table.key(row).low, RowAt { table, row })
+        let count = ships.get_cloned(id) ?? 0
+        if count == 0 { continue }
+        let slot = held.slot(at.number(FORCE_OWNER).to_u32())
+        let tag: Option<str> = if slot is .Some(own) { held.tag(own) } else { .None }
+        let (.Some(owner), .Some(letters)) = (slot, tag) else {
+            notes.add("Some task forces are left out because the recording does not name their country.")
+            continue
+        }
+        if !countries.contains(owner) { countries.insert(owner, country_name(letters, owner, hour)) }
+        let area = force_area(held, at)
+        if area is .Some(own) && !areas.contains(own) { areas.insert(own, area_name(own)) }
+        let fleet: Option<str> = if held.row(facts.kit.FLEETS, 0, at.number(FORCE_FLEET).to_u64()) is .Some(own) { own.stored_text(FLEET_NAME) } else { .None }
+        found.push((fleet, naval.setup.FleetLine {
+            id, tag: letters, country: countries.get_cloned(owner) ?? "", name: force_name(held, id) ?? "Unnamed task force", mission: mission_of(at.number(FORCE_MISSION)), ships: count
+            area: if area is .Some(own) { areas.get_cloned(own) } else { .None }
+        }))
+    }
+    found.sort_by { a, b => a.1.country.cmp(b.1.country).then(texts_order(a.0, b.0)).then(a.1.name.cmp(b.1.name)).then(a.1.id.cmp(b.1.id)) }
+    [one.1.clone() for one in found]
+}
+/// Where a task force is on its mission, or else where it lies.
+priv fn force_area(held: Held, force: RowAt) -> Option<u32> needs { facts.kit.Content } {
+    let sent: i64 = if held.row(facts.kit.TASK_FORCE_MISSIONS, 0, force.table.key(force.row).low) is .Some(own) { own.number(FORCE_AREA) } else { 0 }
+    if sent != 0 { return .Some(sent.to_u32()) }
+    let province = force.number(FORCE_PROVINCE).to_u32()
+    if province == 0 { .None } else { area_of(province) }
+}
+/// Nothing comes before any text.
+priv fn texts_order(a: Option<str>, b: Option<str>) -> Ordering {
+    if a is .Some(x) { return if b is .Some(y) { x.cmp(y) } else { .Greater } }
+    if b is .Some(_) { .Less } else { .Equal }
+}
+
+/// A battle of a line in the last hour in which its run saw it. `run`: the place of what was found in that run; `sight`: what the tables said last.
+struct SeenBattle { key: BattleKey, end: i32, run: u64, sight: facts.naval.LiveSight }
+/// What the battles of a run are, lent: `is .Some(..)` on the field copies all of it.
+fn battles_in(found: facts.all.Found) -> Option<view facts.naval.NavalBattles> from { found } { if found.naval_battles is .Some(own) { .Some(own) } else { .None } }
+
+/// The battles of a line, in the order of the list. One that two runs saw under the same key counts as the later one has it.
+priv fn seen_battles(on: campaign.open.Campaign, line: u64) -> Vec<SeenBattle> {
+    if line >= on.lines.len() { return [] }
+    let latest: std.BTreeMap<BattleKey, SeenBattle> = std.BTreeMap.new()
+    for stretch in on.lines[line].stretches {
+        let .Some(run) = facts.all.place_of_run(on.found, stretch.run) else { continue }
+        if battles_in(on.found[run]) is .Some(found) { for own in ended_in(found, run, stretch.first, stretch.last) { latest.insert(own.key, own.clone()) } }
+    }
+    let seen: Vec<SeenBattle> = [entry.1.clone() for entry in latest.entries_cloned()]
+    seen.sort_by { a, b => a.key.first_hour.cmp(b.key.first_hour).then(a.end.cmp(b.end)) }
+    seen
+}
+/// The battles that a run saw between two hours, each in the last of them in which it went on. It ends in the last hour before it was gone that
+/// could be told at all, or where the line leaves the run.
+fn ended_in(found: facts.naval.NavalBattles, run: u64, first: i32, last: i32) -> Vec<SeenBattle> {
+    if first > last { return [] }
+    let sights: Vec<Option<facts.naval.LiveSight>> = [.None for _ in found.lives]
+    for sight in found.live {
+        if sight.hour > last { break }
+        sights[sight.battle.to_u64()] = .Some(sight)
+    }
+    let gone: Vec<Option<i32>> = [.None for _ in found.lives]
+    for own in found.gone {
+        if own.hour > last { break }
+        let battle = own.battle.to_u64()
+        if gone[battle] is .None && sights[battle] is .Some(sight) && own.hour > sight.hour { gone[battle] = .Some(own.hour) }
+    }
+    let ended: Vec<SeenBattle> = []
+    for battle in 0..found.lives.len() {
+        let .Some(sight) = sights[battle] else { continue }
+        let end = last_lit(found.dark, if gone[battle] is .Some(hour) { hour - 1 } else { last })
+        if end < first || end < sight.hour { continue }
+        ended.push(SeenBattle { key: BattleKey { combat: found.lives[battle].combat, first_hour: found.lives[battle].first_hour }, end, run, sight })
+    }
+    ended
+}
+/// The last hour up to one in which the battles could be told.
+priv fn last_lit(dark: [facts.kit.DarkHours], hour: i32) -> i32 {
+    let own = hour
+    for back in 0..dark.len() {
+        let hours = dark[dark.len() - 1 - back]
+        if hours.first <= own && own <= hours.last { own = hours.first.saturating_sub(1) }
+    }
+    own
+}
+/// Says what of the line holds no battles, by what the runs say of the table.
+priv fn note_battles(on: campaign.open.Campaign, line: u64, mut notes: Notes) {
+    if line >= on.lines.len() || !on.recording.runs.any({ run => run.directory.table(.Recorded(facts.kit.NAVAL_BATTLES.id)).is_some() }) { return }
+    for stretch in on.lines[line].stretches {
+        if stretch.first > stretch.last { continue }
+        if !is_whole_between(on, stretch) { notes.add("Some hours do not hold naval battles, so battles then are missing.") }
+        let place = facts.all.place_of_run(on.found, stretch.run)
+        let is_there = if place is .Some(run) { battles_in(on.found[run]).is_some() } else { false }
+        if !is_there { notes.add("The battles of this recording are not worked out yet.") }
+    }
+}
+priv fn is_whole_between(on: campaign.open.Campaign, stretch: record.hour.Stretch) -> bool {
+    let .Some(run) = on.recording.run(stretch.run) else { return false }
+    let .Some(table) = run.directory.table(.Recorded(facts.kit.NAVAL_BATTLES.id)) else { return false }
+    if table.standing_at(stretch.first) != .Complete { return false }
+    !table.standings.any({ own => own.from > stretch.first && own.from <= stretch.last && own.standing != .Complete })
+}
+
+/// Where a battle was, for a person.
+fn sea_name(province: Option<u32>) -> str needs { facts.kit.Content } {
+    let own = province ?? 0
+    if own == 0 { return "Unknown waters" }
+    match facts.shared.province_area_name(own) {
+        .Ok(name) => name
+        .Err(_) => "Sea zone $own"
+    }
+}
+/// The lines of battles, in the order in which they are given.
+priv fn battle_lines(on: campaign.open.Campaign, line: u64, seen: [SeenBattle], mut notes: Notes) -> Vec<naval.setup.BattleLine> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotTaken } {
+    if seen.is_empty() { return [] }
+    // Hour after hour, so that tables are only read where they changed.
+    let order: Vec<u64> = [at for at in 0..seen.len()]
+    order.sort_by_key { at => seen[at].end }
+    let sides: Vec<[Vec<str>; 2]> = [[[], []] for _ in seen]
+    let wanted = facts.kit.wanted([COUNTRY_SLOT, COUNTRY_TAG])
+    let tables = facts.kit.Tables.none()
+    for at in order {
+        bring(on, mut tables, wanted, placed(on, line, seen[at].end)?)?
+        let .Some(found) = battles_in(on.found[seen[at].run]) else { continue }
+        sides[at] = [tags_in(tables, found.sides[seen[at].sight.sides[0].to_u64()].slots), tags_in(tables, found.sides[seen[at].sight.sides[1].to_u64()].slots)]
+    }
+    let sunk = sunk_by_results(on, line, seen)?
+    let results: Map<u64, Results> = Map.new()
+    let names: Map<u32, str> = Map.new()
+    let lines: Vec<naval.setup.BattleLine> = []
+    for at in 0..seen.len() {
+        let own: view SeenBattle = seen[at]
+        let province = own.sight.province ?? 0
+        if !names.contains(province) { names.insert(province, sea_name(.Some(province))) }
+        let result = result_after(on, line, own, mut results)
+        let (counts, is_whole) = Counts.of(own.sight, result)
+        if !is_whole { notes.add("The recording does not hold every ship count for some battles, so those show what was seen.") }
+        lines.push(naval.setup.BattleLine {
+            start_hour: own.key.first_hour, end_hour: own.end, area: names.get_cloned(province) ?? "", sides: sides[at].clone(), ships: counts.ships
+            sunk: [std.num.max(counts.sunk[0], sunk[at][0]), std.num.max(counts.sunk[1], sunk[at][1])], convoys: counts.convoys
+        })
+    }
+    lines
+}
+/// The tags of the countries in some slots, each once.
+priv fn tags_in(tables: facts.kit.Tables, slots: [u32]) -> Vec<str> {
+    let countries: view facts.kit.TableAt = tables.at(facts.kit.COUNTRIES)
+    let rows = rows_in(countries)
+    let tags: Vec<str> = []
+    for slot in slots {
+        let .Some(at) = rows.find_index({ row => (countries.number(COUNTRY_SLOT, row) ?? 0) == slot.to_i64() }) else { continue }
+        if (RowAt { table: countries, row: rows[at] }).text(COUNTRY_TAG) is .Some(tag) && !tags.contains(tag) { tags.push(tag) }
+    }
+    tags
+}
+
+/// What a battle's line counts.
+@derive(Copy, Eq)
+struct Counts { ships: [u32; 2], sunk: [u32; 2], convoys: bool }
+/// By what was seen in the last hour, and by the game's result where the recorder knows that it is this battle's. False when a number is missing
+/// that would count more.
+fn Counts.of(sight: facts.naval.LiveSight, result: Option<facts.naval.ResultSight>) -> (Counts, bool) {
+    let is_whole = sight.sunk[0] is .Some(_) && sight.sunk[1] is .Some(_)
+    let counts = Counts { ships: [sight.ships[0] ?? 0, sight.ships[1] ?? 0], sunk: [sight.sunk[0] ?? 0, sight.sunk[1] ?? 0], convoys: (sight.convoys[0] ?? 0) > 0 || (sight.convoys[1] ?? 0) > 0 }
+    let .Some(told) = result else { return (counts, is_whole) }
+    for side in 0u64..2 {
+        if told.ships[side] is .Some(count) { counts.ships[side] = count } else { is_whole = false }
+        if told.sunk[side] is .Some(count) { counts.sunk[side] = count } else { is_whole = false }
+    }
+    for side in 0u64..2 {
+        // The second side is only asked while the first had none.
+        if told.convoys[side] is .Some(count) { if count > 0 { counts.convoys = true; break } } else { is_whole = false }
+    }
+    (counts, is_whole)
+}
+
+/// The results that a run saw, by the battle that each belongs to: places in `NavalBattles.results`, in their order.
+priv struct Results { of: Map<BattleKey, Vec<u32>> }
+/// The result of a battle in the hour after its last one, as far as the recorder knew it then.
+priv fn result_after(on: campaign.open.Campaign, line: u64, own: SeenBattle, mut results: Map<u64, Results>) -> Option<facts.naval.ResultSight> {
+    let hour = own.end.saturating_add(1)
+    let place = on.lines[line].place(hour)
+    let .At(at) = place else { return .None }
+    let run = facts.all.place_of_run(on.found, at.run)?
+    let found = battles_in(on.found[run])?
+    if !results.contains(run) { results.insert(run, Results.of_run(found)) }
+    let places = (results.get_view(run)?).of.get_cloned(own.key)?
+    result_at(found, places, hour)
+}
+priv fn Results.of_run(found: facts.naval.NavalBattles) -> Results {
+    let of: Map<BattleKey, Vec<u32>> = Map.new()
+    for at in 0..found.results.len() {
+        let own = found.results[at]
+        if !own.is_seen || own.combat == 0 { continue }
+        let key = BattleKey { combat: own.combat, first_hour: own.first_hour }
+        let places = of.remove(key) ?? []
+        places.push(at.to_u32())
+        of.insert(key, move places)
+    }
+    Results { of }
+}
+/// Of the results at some places the one with the lowest number that was there at an hour, as it was told last.
+fn result_at(found: facts.naval.NavalBattles, places: [u32], hour: i32) -> Option<facts.naval.ResultSight> {
+    let best: Option<facts.naval.ResultSight> = .None
+    for place in places {
+        let own = found.results[place.to_u64()]
+        if own.hour > hour || found.results_gone.any({ gone => gone.result == own.result && gone.hour > own.hour && gone.hour <= hour }) { continue }
+        // Later ones of the same result take the place of those before.
+        if best is .None || (best is .Some(held) && own.result <= held.result) { best = .Some(own) }
+    }
+    best
+}
+
+/// A result whose list of ships is asked for at an hour. `battle`: for which one of the list.
+@derive(Copy)
+priv struct ResultAsk { battle: u64, hour: i32, result: u64 }
+/// What was written down when a combat went into a result. `came`: in which hour of the recording; `said`: the hour that the game says.
+@derive(Copy, Eq)
+struct ResultSource { came: i32, key: record.file.Key, combat: u64, said: i64, result: u64 }
+/// The warships that the game's own results name as sunk, for each battle and side. In the last volley more may sink than the battle ever showed.
+priv fn sunk_by_results(on: campaign.open.Campaign, line: u64, seen: [SeenBattle]) -> Vec<[u32; 2]> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let sunk: Vec<[u32; 2]> = [[0, 0] for _ in seen]
+    // By run, its battles with the hour behind the last one of each.
+    let after: std.BTreeMap<u32, Vec<(u64, i32)>> = std.BTreeMap.new()
+    for battle in 0..seen.len() {
+        let hour = seen[battle].end.saturating_add(1)
+        let place = on.lines[line].place(hour)
+        let .At(at) = place else { continue }
+        let own = after.remove(at.run) ?? []
+        own.push((battle, hour))
+        after.insert(at.run, move own)
+    }
+    for (run, own) in after.entries_cloned() {
+        let last: i32 = own[0].1
+        for one in own { last = std.num.max(last, one.1) }
+        let sources = sources_up_to(on, run, last)?
+        let asks: Vec<ResultAsk> = []
+        for (battle, hour) in own { if result_told(sources, seen[battle].key.combat, hour) is .Some(result) { asks.push(ResultAsk { battle, hour, result }) } }
+        if !asks.is_empty() { count_sunk(on, run, asks, mut sunk) }
+    }
+    sunk
+}
+/// All that was written down about results in a run up to an hour, by the hour in which it came and then by key. The table is a log: `Tables` has
+/// no row of it, and what an hour tells of it are the rows that came in that hour, not all that there are by then.
+priv fn sources_up_to(on: campaign.open.Campaign, run: u32, hour: i32) -> Vec<ResultSource> needs { record.file.Reading, std.tasks.Tasks } fails { NotTaken } {
+    let found: Vec<ResultSource> = []
+    let id: record.file.TableId = .Recorded(facts.kit.NAVAL_RESULT_SOURCES.id)
+    let .Some(own) = on.recording.run(run) else { return found }
+    let .Some(table) = own.directory.table(id) else { return found }
+    let (.Some(combats), .Some(hours), .Some(results)) = (place_in_log(table, SOURCE_COMBAT), place_in_log(table, SOURCE_HOUR), place_in_log(table, SOURCE_RESULT)) else { return found }
+    let log = record.hour.log_at(on.recording, id, record.file.RunHour { run, hour }, 0, std.u64.MAX)
+    if log.standing is .Unreadable(damage) { if damage.why is .Some(why) { if why is .Superseded { .. } { fail NotTaken { why: CHANGED } } } }
+    for row in 0..log.rows.len() {
+        let came = log.born[row]
+        if !tells(table.standing_at(came)) { continue }
+        found.push(ResultSource { came, key: log.keys[row], combat: number_in(log.columns[combats], row).to_u64(), said: number_in(log.columns[hours], row), result: number_in(log.columns[results], row).to_u64() })
+    }
+    found.sort_by { a, b => a.came.cmp(b.came).then(a.key.cmp(b.key)) }
+    found
+}
+/// Which of a log's columns is the one of a field.
+priv fn place_in_log(table: record.file.TableDirectory, field: facts.kit.Field) -> Option<u64> {
+    let wanted: record.file.Field = .Value(field.column)
+    table.columns.find_index({ column => column.field == wanted })
+}
+priv fn number_in(plane: record.file.Plane, row: u64) -> i64 { if plane.state(row) == .Value { plane.numbers[row] } else { 0 } }
+/// The result that a combat went into last, by what came in `hour`, the one behind its last, and is said of no hour before the one before its last.
+fn result_told(sources: [ResultSource], combat: u64, hour: i32) -> Option<u64> {
+    let (found, latest): (Option<u64>, i64) = (.None, hour.to_i64() - 2)
+    for at in sources.partition_point({ own => own.came < hour })..sources.len() {
+        let own = sources[at]
+        if own.came != hour { break }
+        if own.combat != combat || own.said < latest { continue }
+        latest = own.said
+        found = .Some(own.result)
+    }
+    found
+}
+/// Reads the lists of ships of some results in one run. All of them come out of one reading of what changed, for the lists of a whole run lie
+/// together.
+priv fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut sunk: Vec<[u32; 2]>) needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(own) = on.recording.run(run) else { return }
+    let .Some(table) = own.directory.table(.Recorded(RESULT_SIDES.table)) else { return }
+    let last = own.directory.first
+    for ask in asks { last = std.num.max(last, ask.hour) }
+    let .Some(first) = first_told(table, own.directory.first, last) else { return }
+    let read = try on.recording.keys_of(on.kept, table)
+    let .Ok(keys) = read else { return }
+    let numbers: Map<u64, u32> = Map.new()
+    for row in 0..keys.len() { numbers.insert(keys[row].low, row.to_u32()) }
+    let rows: Vec<u32> = []
+    for ask in asks { if numbers.get_cloned(ask.result) is .Some(row) { rows.push(row) } }
+    if rows.is_empty() { return }
+    rows.sort()
+    rows.dedup()
+    let wish = record.hour.Wish { table: .Recorded(RESULT_SIDES.table), fields: [.Value(RESULT_SIDES.column)], rows: .Rows(rows.clone()) }
+    for steps in record.hour.steps(on.recording, on.kept, [wish], run, first, last) {
+        if !steps.start.standing.has_values() || steps.start.columns.is_empty() || steps.columns.is_empty() { continue }
+        for ask in asks {
+            let .Some(row) = numbers.get_cloned(ask.result) else { continue }
+            let .Some(place) = rows.find_index({ held => held == row }) else { continue }
+            if !tells(table.standing_at(ask.hour)) || !was_there(steps, place, ask.hour) { continue }
+            let counts = sunk_in(cell_at(steps, place, ask.hour))
+            sunk[ask.battle] = counts
+        }
+    }
+}
+/// Whether a row was there at an hour of the stretch that was read.
+priv fn was_there(steps: record.hour.Steps, place: u64, hour: i32) -> bool {
+    let is_there = steps.start.alive.state(place) == .Value
+    for step in steps.alive.steps {
+        if step.hour > hour { break }
+        if step.place.to_u64() == place { is_there = step.state == .Value }
+    }
+    is_there
+}
+/// What its cell held then.
+priv fn cell_at(steps: record.hour.Steps, place: u64, hour: i32) -> [u8] from { steps } {
+    let column: view record.hour.ColumnSteps = steps.columns[0]
+    let found: Option<u64> = .None
+    for at in 0..column.steps.len() {
+        if column.steps[at].hour > hour { break }
+        if column.steps[at].place.to_u64() == place { found = .Some(at) }
+    }
+    if found is .Some(at) { return if column.steps[at].state == .Value { column.bytes(column.steps[at]) } else { [] } }
+    if steps.start.columns[0].state(place) == .Value { steps.start.columns[0].bytes(place) } else { [] }
+}
+/// The warships of both sides that something sank, in the list of a result.
+fn sunk_in(cell: [u8]) -> [u32; 2] {
+    let counts: [u32; 2] = [0, 0]
+    if cell.is_empty() { return counts }
+    let at: u64 = 0
+    let read: Result<[record.tables.domains.land.NavalResultSideDetails; 2], record.Invalid> = try record.rows.Value.take(cell, mut at)
+    if read is .Ok(sides) { for side in 0u64..2 { for ship in sides[side].ships { if ship.is_convoy == 0 && !ship.sunk_by.is_empty() { counts[side] += 1 } } } }
+    counts
+}

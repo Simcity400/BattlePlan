@@ -1,0 +1,147 @@
+/// Where and when a recorded battle is fought: the sea, the weather, day and night, and who controls the area.
+namespace campaign.navies
+
+const IS_BLIZZARD: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("blizzard")
+const IS_HEAVY_RAIN: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("heavy_rain")
+const IS_SANDSTORM: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("sandstorm")
+const IS_SNOW: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("snow")
+const IS_LIGHT_RAIN: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("light_rain")
+const IS_ARCTIC: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("arctic_water")
+const CONTROL_FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("friendly")
+const CONTROL_ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("enemy")
+
+/// Where the provinces of a map lie on its picture, and how large that is. Whoever asks for recorded battles makes it once for the files of a
+/// recording, when the first of them is asked for, and keeps it: the picture is by far the largest file that a battle needs.
+///
+///     let read = try content.map.province_geometry.ProvinceGeometry.read(layers)
+///     let centres = match move read { .Ok(geometry) => Centres.of(geometry), .Err(failure) => Centres.unread(failure.why) }
+pub struct Centres { priv width: i32, priv height: i32, priv places: std.BTreeMap<u32, [i32; 2]>, priv unread: Option<str> }
+pub fn Centres.of(geometry: content.map.province_geometry.ProvinceGeometry) -> Centres { Centres { width: geometry.width, height: geometry.height, places: geometry.centroids.clone(), unread: .None } }
+/// For a map that could not be read. A battle is given all the same and says why it has neither sunrise nor sunset.
+pub fn Centres.unread(why: str) -> Centres { Centres { width: 0, height: 0, places: std.BTreeMap.new(), unread: .Some(why.clone()) } }
+
+const SEVERAL_KINDS: str = "Several kinds of weather were active here, but a setup holds only one, so the harshest is used."
+
+/// The weather of an area, the harshest of what falls there, and whether there is more than one kind.
+fn weather_of(at: RowAt) -> (naval.setup.Weather, bool) {
+    let (found, count): (naval.setup.Weather, u32) = (.Clear, 0)
+    for (field, kind) in [(IS_BLIZZARD, naval.setup.Weather.Blizzard), (IS_HEAVY_RAIN, .HeavyRain), (IS_SANDSTORM, .Sandstorm), (IS_SNOW, .Snow), (IS_LIGHT_RAIN, .LightRain)] {
+        if at.number(field) == 0 { continue }
+        if count == 0 { found = kind }
+        count += 1
+    }
+    (found, count > 1)
+}
+
+/// How long the day of a battle is. `place`: where it lies on the globe. `hour`, `sunrise`, `sunset`: by the clock there.
+@derive(Copy, Eq)
+struct Daylight { place: [i64; 2], hour: u8, sunrise: u8, sunset: u8 }
+priv const HOURS: i32 = 24
+/// The day around an hour at a place of the globe: from the first of its hours with daylight to the one behind the last, or 0 and 0 where the sun
+/// does not rise.
+fn daylight_at(place: [i64; 2], hour: i32, defines: record.tables.base.day_night.Defines) -> Daylight fails { game.Refused } {
+    let clock = record.tables.base.day_night.ProvinceClock.at(place)
+    let midnight = hour - game.number.rem_euclid_i32(hour.wrapping_sub(record.tables.base.day_night.EPOCH), HOURS)
+    let (sunrise, sunset): (Option<u8>, u8) = (.None, 0)
+    let light: [bool; 24] = [false; 24]
+    for own in midnight..midnight + HOURS {
+        let (at, is_day) = local_hour(clock, own, defines)?
+        light[at.to_u64()] = is_day
+    }
+    for at in 0u8..24 {
+        if !light[at.to_u64()] { continue }
+        if sunrise is .None { sunrise = .Some(at) }
+        sunset = at + 1
+    }
+    let (now, _) = local_hour(clock, hour, defines)?
+    Daylight { place, hour: now, sunrise: sunrise ?? 0, sunset }
+}
+/// The hour there, and whether the sun shines.
+priv fn local_hour(clock: record.tables.base.day_night.ProvinceClock, hour: i32, defines: record.tables.base.day_night.Defines) -> (u8, bool) fails { game.Refused } {
+    let now = clock.update(record.tables.base.day_night.HourOperands.new(hour, defines)?)
+    (game.number.rem_euclid_i32(now.local_hour, HOURS).to_u8(), now.icon_frame() == 1)
+}
+/// The same for a province, or why it can't be said.
+fn daylight_of(own: simulator.loadout.Content, centres: Centres, province: u32, hour: i32) -> Result<Daylight, str> {
+    let read = try day_night_defines(own.defines)
+    let defines = match read {
+        .Ok(found) => found
+        .Err(failure) => return .Err(failure.why.clone())
+    }
+    if centres.unread is .Some(why) { return .Err(why) }
+    let .Some(centre) = centres.places.get_cloned(province) else { return .Err("the map does not place this battle") }
+    let found = try daylight_at(record.tables.base.day_night.ProvinceClock.place(centre, [centres.width, centres.height], defines), hour, defines)
+    match found {
+        .Ok(day) => .Ok(day)
+        .Err(refused) => .Err(refused.why.clone())
+    }
+}
+priv fn day_night_defines(defines: content.defines_values.Defines) -> record.tables.base.day_night.Defines fails { content.Failure } {
+    record.tables.base.day_night.Defines {
+        gmt_offset: defines.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: defines.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?
+        north_pole_offset: defines.fixed5("NGraphics", "NORTH_POLE_OFFSET")?, day_night_feather: defines.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
+    }
+}
+
+/// What the game calls the sea of a battle: as one of its ships has it, else as the area or the province is drawn.
+priv fn terrain_of(held: Held, combat: u64, province: u32, area: Option<u32>) -> Option<str> needs { facts.kit.Content } {
+    let hulls: view facts.kit.TableAt = held.at(facts.kit.NAVAL_COMBAT_SHIPS)
+    for row in members_of(hulls, combat) {
+        let read: Option<record.tables.domains.land.NavalShipWeaponContext> = (RowAt { table: hulls, row }).decoded(HULL_CONTEXT)
+        if read is .Some(context) { if text_in(context.terrain_name) is .Some(name) { return .Some(name) } }
+    }
+    let drawn = sea_of(area)
+    if drawn is .Some(_) { return drawn }
+    if facts.kit.Content.province_terrain(province) is .Ok(.Some(kind)) { .Some(kind) } else { .None }
+}
+priv fn sea_of(area: Option<u32>) -> Option<str> needs { facts.kit.Content } { if facts.kit.Content.strategic_area(area?) is .Ok(.Some(own)) { own.naval_terrain.clone() } else { .None } }
+
+/// The conditions of a battle at the hour of the tables. The user's side is the one that attacked.
+fn conditions(held: Held, own: simulator.loadout.Content, centres: Centres, combat: u64, province: u32, mut notes: Notes) -> naval.setup.Conditions needs { facts.kit.Content } {
+    let found = naval.setup.Conditions.usual()
+    found.attacker = .Own
+    if game.time.game_date(held.hour) is .Some(date) {
+        found.year = date.year
+        found.month = date.month
+        found.day = date.day
+        found.start_hour = date.hour % 24
+    }
+    found.game_hour = .Some(held.hour.wrapping_sub(game.time.HOUR_EPOCH))
+    found.area = area_of(province)
+    if terrain_of(held, combat, province, found.area) is .Some(terrain) { found.terrain = terrain } else { notes.add("The recording does not hold the sea terrain here, so it is ${found.terrain}.") }
+    let sky: Option<RowAt> = if found.area is .Some(area) { held.row(facts.kit.WEATHER_REGIONS, 0, area.to_u64()) } else { .None }
+    if sky is .Some(row) {
+        let (weather, several) = weather_of(row)
+        if several { notes.add(SEVERAL_KINDS) }
+        found.weather = weather
+        found.arctic_water = row.number(IS_ARCTIC) != 0
+    } else { notes.add("The recording does not hold the weather here, so it is clear.") }
+    match daylight_of(own, centres, province, held.hour) {
+        .Ok(day) => {
+            found.place = .Some(day.place)
+            found.start_hour = day.hour
+            found.sunrise = day.sunrise
+            found.sunset = day.sunset
+        }
+        .Err(why) => notes.add("Sunrise and sunset could not be worked out: $why.")
+    }
+    found
+}
+/// The share of an area that a country in a slot holds against its enemies, by the game's own score. Half of it while nobody controls it.
+fn dominance(held: Held, own: simulator.loadout.Content, area: u32, slot: u32) -> Option<i64> needs { facts.kit.Content } {
+    let threshold: Option<i64> = (try own.defines.fixed5("NNavy", "DOMINANCE_CONTROLLED_THRESHOLD_RATIO")).ok()
+    let known = facts.kit.Content.strategic_area(area)
+    let .Ok(.Some(sea)) = known else { return .None }
+    let least = facts.shared.naval_minimum(sea.naval_terrain)
+    let (.Some(ratio), .Ok(minimum)) = (threshold, least) else { return .None }
+    let table: view facts.kit.TableAt = held.at(facts.kit.NAVAL_REGION_CONTROL)
+    if !table.complete() { return .None }
+    let (friendly, enemy): (i64, i64) = (0, 0)
+    if find_in(table, 0, (slot.to_u64() << 32) | area.to_u64()) is .Some(row) {
+        friendly = table.number(CONTROL_FRIENDLY, row)?
+        enemy = table.number(CONTROL_ENEMY, row)?
+    }
+    let control = game.values.naval_supremacy.control(friendly, enemy, minimum, ratio) catch { _ => return .None }
+    if control == game.values.naval_supremacy.CONTROL_CONTESTED { return .Some(naval.setup.SCALE / 2) }
+    (try game.values.naval_supremacy.share(friendly, enemy)).ok()
+}
