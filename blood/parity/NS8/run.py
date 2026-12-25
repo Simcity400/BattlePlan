@@ -212,7 +212,7 @@ def scenarios_cmd(args):
     """The answers must not depend on the number of threads, nor on who writes the file meanwhile."""
     program, out = Path(args.program), Path(args.out)
     game, user, rec, _, _ = LABS["plain"]
-    guns, other = f"{NAVY}/recordings/guns.battleplan", f"{DRIVE}/reference/inputs/made/{args.other}.battleplan"
+    guns, other = f"{NAVY}/recordings/{args.before}.battleplan", f"{DRIVE}/reference/inputs/made/{args.other}.battleplan"
     base = f"./{program.name}"
     flags = f"--recording {rec} --game {game} --user {user}"
     data = [game, user, rec, guns, other]
@@ -275,6 +275,7 @@ def main(argv):
     p4.add_argument("program")
     p4.add_argument("out")
     p4.add_argument("--other", default="campaign-alpha")
+    p4.add_argument("--before", default="no-admiral", help="a recording of the same campaign that is answered otherwise than plain")
     p4.add_argument("--only", default="", help="only the commands with this word")
 
     args = p.parse_args(argv)
