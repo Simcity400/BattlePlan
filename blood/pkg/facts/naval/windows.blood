@@ -320,7 +320,7 @@ pub fn sinking_summary(sinkings: facts.kit.Page, names: facts.kit.Names, occurre
     .Some(game.model.naval_battle.SinkingSummary {
         occurrence, sink_hour: hour_at(answer, SINKINGS_DATE, row) ?? occurrence.born, ship, ship_missing, class_name, class_missing
         victim_slot: slot_at(answer, SINKINGS_VICTIM, row), victim_missing: figure_missing(answer, SINKINGS_VICTIM, row), killer_slot: slot_at(answer, SINKINGS_KILLER, row), killer_missing: figure_missing(answer, SINKINGS_KILLER, row)
-        sea_zone, sea_zone_missing, cause, cause_missing, combat_ref: if combat is .Ok(own) { .Some(own.combat) } else { .None }, battle_missing: if combat is .Err(why) { .Some(why) } else { .None }
+        sea_zone, sea_zone_missing, cause, cause_missing, combat_ref: if combat is .Ok(own) { .Some(own.combat) } else { .None }, battle_missing: if combat is .Err(why) { .Some(why.clone()) } else { .None }
     })
 }
 /// Why a figure is not known; nothing for one that is, or that the row does not have.

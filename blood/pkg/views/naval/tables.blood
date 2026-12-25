@@ -230,14 +230,8 @@ fn sinkings_table(options: views.shared.Options, on: views.shared.Ground, mut wo
     table.spec.end_note = .Some(value.format.counted(page.total.to_i64(), "Sinking", "Sinkings"))
     views.shared.log_built(on, options, move table, page, "No Sinkings", "No Sinkings For ")?
 }
-/// The same words with a large first letter.
-fn capitalised(text: value.Value<value.Text>) -> value.Value<value.Text> {
-    match text {
-        .Known(own) => known_words(facts.naval.capitalised(own.text()))
-        .Part { value: own, reason, bound } => if (try value.Text.of(facts.naval.capitalised(own.text()))) is .Ok(held) { .Part { value: held, reason: reason.clone(), bound } } else { text.clone() }
-        _ => text.clone()
-    }
-}
+/// The same words with a large first letter, or why there are none.
+fn capitalised(text: value.Value<value.Text>) -> value.Value<value.Text> { if text is .Known(own) { known_words(facts.naval.capitalised(own.text())) } else { text.clone() } }
 
 const BY_IC: str = "total_ic"
 priv const BATTLE_SORTS: [views.shared.LogSort; 2] = [
