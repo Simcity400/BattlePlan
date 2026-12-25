@@ -152,7 +152,7 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
 }
 /// The hours around one in which nothing about the repairs of some countries changes. A rate that is not nothing adds something in every hour,
 /// so what most countries have repaired holds until a rate changes. Two searches by halves for each design.
-priv fn RepairsFound.held_around(found: RepairsFound, countries: [u32], hour: i32) -> record.hour.Held {
+fn RepairsFound.held_around(found: RepairsFound, countries: [u32], hour: i32) -> record.hour.Held {
     let held = record.hour.Held.EVER
     for one in found.seen { turns(mut held, hour, one.hour) }
     for one in found.dark { turns(mut held, hour, one.first); turns(mut held, hour, one.last.saturating_add(1)) }

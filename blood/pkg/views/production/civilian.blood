@@ -126,7 +126,11 @@ priv fn put_construction(on: views.shared.Ground, options: views.shared.Options,
         return
     }
     let construction = views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(CONSTRUCTION_USE), name: words("Construction"), figure: own.whole.clone(), paint: .Some(.Series(0)), title: .Some("Construction IC") }, children: own.parts.clone() }
-    if place < tree.parts.len() { tree.parts[place] = construction } else { tree.parts.insert(0, construction) }
+    if place < tree.parts.len() { tree.parts[place] = construction } else {
+        let parts: Vec<views.shared.TreePart> = [construction]
+        for other in tree.parts { parts.push(other.clone()) }
+        tree.parts = parts
+    }
     tree.whole = summed(tree.parts)
 }
 
@@ -191,7 +195,7 @@ fn projects_detail(listed: [ListedProject], building: str, repairs: bool) -> Opt
         for next in 1..own.cells.len() { if has_factories || next != FACTORIES_HEAD - 1 { cells.push(own.cells[next].clone()) } }
         rows.push(widget.breakdown.DetailRow { key: value.RowKey.of("${own.born}-${own.id}"), cells })
     }
-    .Some(.Table(widget.breakdown.DetailTable { title: PROJECTS_LIST.clone(), columns: [widget.breakdown.DetailColumn { head } for head in heads], rows }))
+    .Some(.Table(widget.breakdown.DetailTable { title: PROJECTS_LIST.clone(), columns: [widget.breakdown.DetailColumn { head: head.clone() } for head in heads], rows }))
 }
 priv fn is_known_figure(cell: widget.breakdown.DetailCell) -> bool { if cell is .Figure(own) { !own.is_absent() } else { true } }
 /// The larger amount first, then the later start, then the later number. One that is not known comes last.

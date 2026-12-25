@@ -428,7 +428,8 @@ pub fn model_payload(answer: facts.kit.Answer, row: u64) -> str {
         .Design(_) => {
             let rows: [game.model.production_detail.DesignRow; 4] = [game.model.production_detail.DesignRow { purpose: 0, units: 0, inexact_rows: 0, spent: .None, spent_reason: 0 }; 4]
             let count = model_counts(answer, row, mut rows)
-            game.model.production_detail.encode_design_rows([rows[at] for at in 0..count])
+            let made: Vec<game.model.production_detail.DesignRow> = [rows[at] for at in 0..count]
+            game.model.production_detail.encode_design_rows(made)
         }
         .Rocket(_) => game.model.production_detail.encode_rocket_row(rocket_counts(answer, row))
     }

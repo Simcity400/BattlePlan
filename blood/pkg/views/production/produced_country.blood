@@ -139,7 +139,7 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
         let kind: view ProducedKind = produced.kinds[own.kind.to_u64()]
         let part = output_part("${kind.category.token()}/${kind.key}", kind.name, type_picture(pictures, kind.key), own.all, produced, missed)
         // The first thing that is missing is what is told of the whole.
-        if part.figure.reason() is .Some(reason) { if why is .None { why = .Some(reason.clone()) } }
+        if part.figure.reason() is .Some(reason) { if why is .None { why = .Some(reason.to_owned()) } }
         if part.figure.figure() is .Some(_) { all.units = all.units.wrapping_add(own.all.spent.units); all.measured += 1 }
         let children: Vec<views.shared.TreePart> = []
         own.designs.for_each { design, output =>
@@ -149,7 +149,8 @@ fn produced_ring(options: views.shared.Options, on: views.shared.Ground, mut wor
         }
         if !part.figure.is_nothing() { parts.push(views.shared.TreePart { part, children }) }
     }
-    let whole: value.Value<value.number.Fixed> = if why is .Some(reason) && all.measured == 0 { value.not_recorded(reason) } else { all.value(produced, 5, if why is .None { missed } else { why }) }
+    let told: Option<value.Reason> = if why is .None { missed.clone() } else { why.clone() }
+    let whole: value.Value<value.number.Fixed> = if why is .Some(reason) && all.measured == 0 { value.not_recorded(reason) } else { all.value(produced, 5, told) }
     let tree = views.shared.PartTree { format: .Number(value.format.NumberFormat { decimals: 0 }), whole, count_label: .Some(("New Units", .None)) }
     if tree.whole.is_nothing() || tree.whole.is_absent() { tree.empty = .Some(nothing_made(false, branch, !tree.whole.is_zero())) } else { tree.parts = parts }
     let look = views.shared.BreakdownLook {

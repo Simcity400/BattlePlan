@@ -15,6 +15,9 @@ pub struct FoundCost { pub design: u32, pub hour: i32, pub cost: i64 }
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundMaker { pub design: u32, pub country: u32 }
 
+/// A design of convoys, from the hour on in which the recording had it first.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundConvoyDesign { pub hour: i32, pub design: u32 }
 /// What the recording says of its own count of losses, from this hour on. `counted_from`, `withheld_from`: as the recorder told them.
 /// `unread`: which sources were not read at some hour. `why`: one more than the place in `texts` of the first thing that is missing, or 0.
 @derive(Copy, Eq, record.rows.Value)
@@ -34,7 +37,7 @@ pub struct ShipsLost {
     pub sunk: Vec<FoundSunk>
     pub costs: Vec<FoundCost>
     pub makers: Vec<FoundMaker>
-    pub convoys: Vec<(i32, u32)>
+    pub convoys: Vec<FoundConvoyDesign>
     pub counts: Vec<FoundLossCount>
     pub parts: Vec<FoundPartHour>
     pub countries: Vec<FoundLossCountry>
@@ -45,7 +48,7 @@ impl facts.sweep.Lasting for ShipsLost {
     fn name() -> str { "ships-lost" }
     fn version() -> u32 { 1 }
     fn is_sound(found: ShipsLost, first: i32, through: i32) -> bool {
-        let (sunk, convoys, counts, parts): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.sunk], [one.0 for one in found.convoys], [one.hour for one in found.counts], [one.hour for one in found.parts])
+        let (sunk, convoys, counts, parts): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([one.hour for one in found.sunk], [one.hour for one in found.convoys], [one.hour for one in found.counts], [one.hour for one in found.parts])
         for at in 1..std.num.max(found.costs.len(), 1) { if found.costs[at].design <= found.costs[at - 1].design { return false } }
         for at in 1..std.num.max(found.makers.len(), 1) { let (a, b) = (found.makers[at - 1], found.makers[at]); if (b.design, b.country) <= (a.design, a.country) { return false } }
         for at in 1..std.num.max(found.countries.len(), 1) { let (a, b) = (found.countries[at - 1], found.countries[at]); if (b.slot, b.country, b.hour) <= (a.slot, a.country, a.hour) { return false } }
@@ -119,7 +122,7 @@ impl facts.sweep.Sweep for ShipSweep {
         let definitions: view facts.kit.TableAt = past.at(facts.kit.VARIANT_DEFINITIONS)
         for row in news(past, facts.kit.VARIANT_DEFINITIONS) {
             if (definitions.number(DESIGN_FLAGS, row) ?? 0) & CONVOY_FLAG == 0 { continue }
-            if record.tables.derived.EquipmentLossTotalRow.variant_id(definitions.key(row).low) is .Some(design) && sweep.convoys.insert(design) { sweep.found.convoys.push((past.hour, design)) }
+            if record.tables.derived.EquipmentLossTotalRow.variant_id(definitions.key(row).low) is .Some(design) && sweep.convoys.insert(design) { sweep.found.convoys.push(FoundConvoyDesign { hour: past.hour, design }) }
         }
         let totals: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_TOTALS)
         for row in news(past, facts.kit.PRODUCTION_TOTALS) {

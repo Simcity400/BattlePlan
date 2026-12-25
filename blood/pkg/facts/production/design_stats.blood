@@ -96,7 +96,7 @@ priv fn packed_others(definitions: facts.kit.TableAt, variant: u64, count: u32) 
     for entry in design.stat_cache { if entry.index < count && lane_of(entry.index) is .None { held.insert(entry.index, entry.value) } }
     let zero: Vec<u8> = [0u8 for _ in 0..(count.to_u64() + 7) / 8]
     let others: Vec<str> = []
-    held.for_each { place, units => if units == 0 { zero[place.to_u64() / 8] = zero[place.to_u64() / 8] | (1u8 << (place & 7)) } else { others.push("$place:$units") } }
+    held.for_each { place, units => if units == 0 { zero[place.to_u64() / 8] = zero[place.to_u64() / 8] | (1u8 << (place & 7).to_u8()) } else { others.push("$place:$units") } }
     while !zero.is_empty() && zero[zero.len() - 1] == 0 { zero.truncate(zero.len() - 1) }
     let bits = std.bytes.Bytes.new()
     for byte in zero { bits.push_hex(byte.to_u64(), 2, .Lower) }
@@ -139,14 +139,16 @@ pub fn DesignStats.of(text: str) -> Option<DesignStats> {
     let .Ok(middle) = try std.text.rfind(text, "|") else { return .None }
     let (first, second): (str, str) = (text[..middle].clone(), text[middle + 1..].clone())
     let stats = DesignStats { lanes: .Err(NO_STATS_ROW), zero: [], others: [], lacking: .None }
-    if first.starts_with("O") { stats.lanes = .Ok(lanes_in(first[1..])?) } else if first.starts_with("R") { stats.lanes = .Err(first[1..].clone()) } else if first != "N" { return .None }
+    if first.starts_with("O") { stats.lanes = .Ok(lanes_in(first[1..])?) } else if first.starts_with("R") { stats.lanes = .Err("${first[1..]}") } else if first != "N" { return .None }
     if second.starts_with("C") {
         let .Ok(end) = try std.text.find(second, ";") else { return .None }
         stats.zero = bits_in(second[1..end])
         if end + 1 < second.len() { for pair in std.text.split(second[end + 1..], ",") {
             let .Ok(colon) = try std.text.find(pair, ":") else { return .None }
-            let (.Ok(place), .Ok(units)) = (try std.num.parse_u32(pair[..colon]), try std.num.parse_i64(pair[colon + 1..])) else { return .None }
-            stats.others.push((place, units))
+            let place: Option<u32> = try std.num.parse_u32(pair[..colon])
+            let units: Option<i64> = try std.num.parse_i64(pair[colon + 1..])
+            let (.Some(own_place), .Some(own_units)) = (place, units) else { return .None }
+            stats.others.push((own_place, own_units))
         } }
     } else if second == "M" { stats.lacking = .Some(value.missing.made_before("every stat of every design")) } else if second == "U" { stats.lacking = .Some(UNREADABLE) } else if second == "D" { stats.lacking = .Some("$NO_CACHE: its design state was not recorded at this hour") } else { return .None }
     .Some(stats)
@@ -158,8 +160,9 @@ priv fn lanes_in(text: str) -> Option<[Option<i64>; 10]> {
     for lane in 0..10u64 {
         if parts[lane] == "w" { continue }
         if parts[lane].is_empty() { lanes[lane] = .Some(0); continue }
-        let .Ok(units) = try std.num.parse_i64(parts[lane]) else { return .None }
-        lanes[lane] = .Some(units)
+        let units: Option<i64> = try std.num.parse_i64(parts[lane])
+        if units is .None { return .None }
+        lanes[lane] = units
     }
     .Some(lanes)
 }
@@ -194,6 +197,6 @@ pub fn DesignStats.value(stats: DesignStats, index: StatIndex, stat: str) -> val
     let at = stats.others.view_of().partition_point({ held => held.0 < place })
     if at < stats.others.len() && stats.others[at].0 == place { return five_decimals(stats.others[at].1) }
     let byte = place.to_u64() / 8
-    if byte < stats.zero.len() && stats.zero[byte] & (1u8 << (place & 7)) != 0 { value.not_applicable(value.Reason.of(UNLISTED)) } else { value.not_recorded(value.Reason.of(NO_CACHE)) }
+    if byte < stats.zero.len() && stats.zero[byte] & (1u8 << (place & 7).to_u8()) != 0 { value.not_applicable(value.Reason.of(UNLISTED)) } else { value.not_recorded(value.Reason.of(NO_CACHE)) }
 }
 priv fn five_decimals(units: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(units, 5)) is .Ok(figure) { .Known(figure) } else { value.not_recorded(value.Reason.of("The value is too large to show")) } }

@@ -323,7 +323,8 @@ fn produced_table(options: views.shared.Options, on: views.shared.Ground, saved:
     table.pin(first)
     let columns: Vec<widget.table.Col<widget.table.Figure>> = [table.figures("value", shown.unit, .Integer)]
     if has_more {
-        columns.push(table.figures("other", if shown.by_units { IC_UNIT } else { shown.maker.unit }, .Integer))
+        let other: str = if shown.by_units { IC_UNIT.clone() } else { shown.maker.unit.clone() }
+        columns.push(table.figures("other", other, .Integer))
         columns.push(table.figures("per-unit", "IC Per Unit", .Number(value.format.NumberFormat { decimals: 2 })))
         columns.push(table.figures("new", MadeAs.New.name(is_naval), .Integer))
         columns.push(table.figures("conversions", MadeAs.Reworked.name(is_naval), .Integer))
@@ -345,14 +346,16 @@ fn produced_table(options: views.shared.Options, on: views.shared.Ground, saved:
     for own in shown.level.rows {
         let row: Vec<value.Value<value.number.Fixed>> = [shown.counted(own)]
         if has_more {
-            for figure in [if shown.by_units { own.total.clone() } else { own.units.clone() }, per_unit(own), own.new.clone(), own.reworked.clone()] { row.push(figure) }
+            for figure in [if shown.by_units { own.total.clone() } else { own.units.clone() }, per_unit(own), own.new.clone(), own.reworked.clone()] { row.push(figure.clone()) }
         } else if columns.len() > 1 { for part in own.parts { row.push(part.clone()) } }
         there.keys.push(facts.kit.RowKey { high: produced.countries[own.country.to_u64()].slot.to_u64(), low: 0 })
         there.push(0, .Known(if row.any({ figure => !figure.is_zero() }) { 1 } else { 0 }))
         cells.push(row)
     }
     views.shared.rank_countries(options, on, there, mut table)
-    let chosen = views.shared.contenders(options, on.world, there, if has_main { [] } else { [0] })
+    // With words among them no country has nothing.
+    let judged: Vec<u64> = if has_main { [] } else { [0] }
+    let chosen = views.shared.contenders(options, on.world, there, judged)
     for place in chosen.rows {
         let row = place.to_u64()
         let slot = there.keys[row].high.to_u32()

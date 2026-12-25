@@ -317,7 +317,7 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
     let answer = facts.kit.Answer.new(at, CONVERSION_DECIMALS)
     let texts = before.texts.clone()
     let runs = before.runs_at(tables, found, at.hour, mut texts)
-    let sums: std.BTreeMap<(u32, u64, u64, u8, u64), ConversionSum> = std.BTreeMap.new()
+    let sums: std.BTreeMap<((u32, u64), (u64, u8, u64)), ConversionSum> = std.BTreeMap.new()
     // By line: the source it was seen to take from last, and when.
     let current: Map<u64, (i32, u8, u64)> = Map.new()
     let unplaced: Set<u64> = Set.new()
@@ -327,7 +327,7 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
         if !stands(desk, slot) { let _ = unplaced.insert(run.line); continue }
         let now = current.get_cloned(run.line)
         if now is .None || (now is .Some(held) && run.latest > held.0) { current.insert(run.line, (run.latest, run.state, run.source)) }
-        let key = (slot, run.design, run.line, run.state, run.source)
+        let key = ((slot, run.design), (run.line, run.state, run.source))
         let sum = sums.get_cloned(key) ?? ConversionSum { units: .Some(game.number.Wide.ZERO), spent: .Some(game.number.Wide.ZERO), is_exact: true, since: run.first, ended: false, ended_at: .None, why: 0, some: run }
         sum.units = summed(sum.units, run.units)
         sum.spent = summed(sum.spent, run.spent)
@@ -346,10 +346,11 @@ pub fn conversions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record
     if !whys.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(whys, "; "))) }
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let start = facts.kit.campaign_start(tables)
-    let rows: Vec<((u32, u64, u64, u8, u64), ConversionSum)> = []
-    sums.for_each { key, sum => rows.push((key, sum)) }
+    let rows: Vec<(((u32, u64), (u64, u8, u64)), ConversionSum)> = []
+    sums.for_each { key, sum => rows.push((key.clone(), sum.clone())) }
     for (key, sum) in rows {
-        let (slot, design, line, state, source) = key
+        let (slot, design) = key.0
+        let (line, state, source) = key.1
         let own = conversion_row_key(slot, design, line, state, source)
         if !which.takes(.Some(slot), own) { continue }
         let counted = before.line_start(tables, found, at.hour, Conversion { first: sum.since, ..sum.some }, start)

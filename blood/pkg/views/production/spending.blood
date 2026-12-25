@@ -41,9 +41,9 @@ fn spent_on(purpose: str, is_naval: bool) -> Option<SpentOn> {
 /// The parts of one or two tables on their way into categories. `opens`: the keys of the types in which something can be converted or
 /// refitted, for the option that counts it.
 struct Gathering { is_naval: bool, held: Vec<CategoryHeld> = [], opens: Vec<str> = [] }
-priv struct CategoryHeld { of: InCategory, types: Vec<TypeHeld> }
+struct CategoryHeld { of: InCategory, types: Vec<TypeHeld> }
 /// `reworks`: whether it can be made into something else, where that is known. `spent`: its designs by `SpentOn`.
-priv struct TypeHeld { part: widget.breakdown.Part, reworks: Option<bool>, spent: Vec<Vec<views.shared.TreePart>> }
+struct TypeHeld { part: widget.breakdown.Part, reworks: Option<bool>, spent: Vec<Vec<views.shared.TreePart>> }
 fn Gathering.put(mut all: Gathering, category: Option<InCategory>, kind: widget.breakdown.Part, reworks: Option<bool>, on: SpentOn, move design: views.shared.TreePart) {
     let of = category.clone() ?? InCategory.unknown()
     let at = all.held.find_index({ own => own.of.order == of.order && own.of.key == of.key }) ?? all.held.len()
@@ -115,11 +115,11 @@ priv fn TypeHeld.whole(kind: TypeHeld, is_naval: bool) -> views.shared.TreePart 
     let groups: Vec<views.shared.TreePart> = []
     for at in 0..kind.spent.len() {
         let on: SpentOn = std.arena.Ordinal.of(at)
-        let designs: view Vec<views.shared.TreePart> = kind.spent[at]
+        let designs = kind.spent[at].view_of()
         if designs.is_empty() { continue }
         if (on == .Refit || on == .Converted) && kind.reworks == .Some(false) && !designs.any({ design => is_something(design.part.figure) }) { continue }
         let called = on.name(is_naval)
-        groups.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(on.key()), name: words(called), figure: summed(designs), paint: on.paint(), title: .Some("$name $called") }, children: designs.clone() })
+        groups.push(views.shared.TreePart { part: widget.breakdown.Part { key: value.RowKey.of(on.key()), name: words(called), figure: summed(designs), paint: on.paint(), title: .Some("$name $called") }, children: designs.to_vec() })
     }
     let figure = summed(groups)
     views.shared.TreePart { part: widget.breakdown.Part { key: kind.part.key.clone(), name: kind.part.name.clone(), figure, art: kind.part.art.clone(), title: .Some("$name Spending") }, children: groups }
@@ -186,9 +186,14 @@ priv fn of_percent(figure: value.Value<value.number.Fixed>) -> value.Value<value
     let .Some(x) = figure.figure() else { return figure.clone() }
     if (try value.number.Fixed.from_wide(x.units(), x.scale().saturating_add(2))) is .Ok(share) { .Known(share) } else { figure.clone() }
 }
+priv fn times_named(names: [str], name: str) -> u64 {
+    let count: u64 = 0
+    for own in names { if own == name { count += 1 } }
+    count
+}
 /// The lines that make these designs of a type. A line names no design, only what it is called, so designs of one name have none.
 priv fn lines_detail(lines: [RunningLine], kind: str, designs: [str], is_naval: bool) -> Option<widget.breakdown.Detail> {
-    let rows: Vec<widget.breakdown.DetailRow> = [line.row.clone() for line in lines if line.kind == kind && [design for design in designs if design == line.design].len() == 1]
+    let rows: Vec<widget.breakdown.DetailRow> = [line.row.clone() for line in lines if line.kind == kind && times_named(designs, line.design) == 1]
     if rows.is_empty() { return .None }
     let factories: str = if is_naval { "Dockyards" } else { "Factories" }
     let columns: Vec<widget.breakdown.DetailColumn> = [widget.breakdown.DetailColumn { head: head.clone() } for head in [LINES_NOW, factories, "Efficiency", "Per Week"]]
@@ -207,7 +212,7 @@ fn Moves.add(mut moves: Moves, key: str, from: value.Value<value.Text>, to: valu
     let second = std.bytes.find_byte(key, first + 1, key.len(), '/')
     if second == key.len() { return }
     let kind: str = "${key[first + 1..second]}"
-    let part = widget.breakdown.Part { key: value.RowKey.of(key[second + 1..]), name: arrow(from, to), figure: spent.clone(), count: count.clone() }
+    let part = widget.breakdown.Part { key: value.RowKey.of("${key[second + 1..]}"), name: arrow(from, to), figure: spent.clone(), count: count.clone() }
     let held = moves.by_type.remove(kind) ?? []
     held.push(views.shared.TreePart { part })
     moves.by_type.insert(kind, held)

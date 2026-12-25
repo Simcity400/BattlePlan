@@ -247,12 +247,16 @@ priv fn MonthSweep.follow_repairs(mut sweep: MonthSweep, past: facts.sweep.Past)
     let was = std.mem.replace(mut sweep.is_unrepaired, false)
     if was { let last = sweep.found.unrepaired.len(); sweep.found.unrepaired[last - 1].last = past.hour - 1 }
     if !past.whole && !was && !past.moved(facts.kit.DOCKYARD_REPAIR_RATES) { return }
-    sweep.take_repairers(past.hour, [(one.country, one.total is .Some(_)) for one in repairers_at(rates)])
+    let now: Vec<(u32, bool)> = [(one.country, one.total is .Some(_)) for one in repairers_at(rates)]
+    sweep.take_repairers(past.hour, now)
 }
 /// `now`: the countries whose repairs the hour tells, and whether it tells how much.
 priv fn MonthSweep.take_repairers(mut sweep: MonthSweep, hour: i32, now: [(u32, bool)]) {
     let gone: Vec<(u32, u32)> = []
-    sweep.repairing.for_each { country, place => if !now.contains((country, sweep.found.repairing[place.to_u64()].known)) { gone.push((country, place)) } }
+    sweep.repairing.for_each { country, place =>
+        let known = sweep.found.repairing[place.to_u64()].known
+        if !now.any({ own => own.0 == country && own.1 == known }) { gone.push((country, place)) }
+    }
     for (country, place) in gone {
         sweep.found.repairing[place.to_u64()].last = hour - 1
         sweep.repairing.remove(country)

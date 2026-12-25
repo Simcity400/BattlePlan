@@ -49,13 +49,13 @@ priv const NO_COUNT: u32 = 3
 /// `before`: the outputs of all hours of the slot before `first`, added up. `lost`: the place of the next stretch, this one included, in
 /// which it is not known, or `NONE_LOST`.
 @derive(Copy)
-priv struct OutputStretch { slot: u32, first: i32, output: i64, why: u32, before: i64, lost: u32 }
+struct OutputStretch { slot: u32, first: i32, output: i64, why: u32, before: i64, lost: u32 }
 priv const NONE_LOST: u32 = std.u32.MAX
 /// A use at some hour. `sums`: factories and IC up to `since`, in which one of the two rates changed last. `counted`: the same up to `reached`,
 /// from where this run counts on; it is another hour than `since` only for a use that came with the line. `lost`: the numbers of the
 /// reasons why each sum is a lower bound, or 0.
 @derive(Copy)
-priv struct UseHeld { since: i32, factories: Option<i64>, unsplit: u8, sums: (i64, i64), reached: i32, counted: (i64, i64), lost: (u32, u32) }
+struct UseHeld { since: i32, factories: Option<i64>, unsplit: u8, sums: (i64, i64), reached: i32, counted: (i64, i64), lost: (u32, u32) }
 /// How a use stood when the line left the run before: with what a factory gave then, and why hours are missing that nobody saw.
 @derive(Copy)
 priv struct CarriedUse { slot: u32, used: u64, held: UseHeld, output: (i64, u32), lower: u32 }
@@ -187,7 +187,7 @@ priv fn CivilianEntry.output_at(entry: CivilianEntry, slot: u32, hour: i32) -> (
 
 /// What a use adds from where it was counted up to an hour, that one not counted: factories, IC, and the number of the reason why some of
 /// the IC is not known, or 0.
-priv fn CivilianEntry.counted_until(entry: CivilianEntry, slot: u32, held: UseHeld, hour: i32) -> (i64, i64, u32) {
+fn CivilianEntry.counted_until(entry: CivilianEntry, slot: u32, held: UseHeld, hour: i32) -> (i64, i64, u32) {
     let hours = hour.to_i64() - held.reached.to_i64()
     let count = held.factories ?? 0
     if count == 0 || hours <= 0 { return (0, 0, 0) }

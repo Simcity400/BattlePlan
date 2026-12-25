@@ -154,7 +154,7 @@ struct ProducedFigures { country: u32, total: value.Value<value.number.Fixed>, u
 struct ProducedLevel { node: Node, parts: Vec<ProducedPart>, rows: Vec<ProducedFigures>, opened: Option<str> }
 
 /// A part with so much of the whole is opened, and one that was open stays so down to the second.
-const GROWS: f64 = 2.0 / 3.0
+const GROWS: f64 = 0.6666666666666666
 const CLOSES: f64 = 0.62
 
 priv fn ProducedScope.counts(scope: ProducedScope, leaf: ProducedLeaf) -> bool { scope.reworks || leaf.is_new }
@@ -218,12 +218,14 @@ fn ProducedScope.children(scope: ProducedScope, node: Node) -> Vec<(Node, i64)> 
             children.sort_by_key { own => if own.0 is .Purpose(_, .New) { 0u8 } else { 1 } }
         }
         // Categories in the game's order; types that have nothing in common stand behind them, the largest first.
-        .Top => children.sort_by_key { own => if own.0 is .Category(category) { (place_in_order(category), 0i64, 0u32) } else { (place_in_order(.OtherShips), own.1.wrapping_neg(), kind_number(own.0)) } }
-        _ => children.sort_by_key { own => (own.1.wrapping_neg(), kind_number(own.0)) }
+        .Top => children.sort_by_key { own => if own.0 is .Category(category) { (place_in_order(category), 0i64, 0u32) } else { (place_in_order(.OtherShips), largest_first(own.1), kind_number(own.0)) } }
+        _ => children.sort_by_key { own => (largest_first(own.1), kind_number(own.0)) }
     }
     children.retain({ own => own.1 > 0 || !(own.0 is .Kind(_)) })
     children
 }
+/// Puts large sizes before small ones.
+priv fn largest_first(size: i64) -> i64 { std.i64.MAX.wrapping_sub(size) }
 priv fn kind_number(node: Node) -> u32 { if node is .Kind(kind) { kind + 1 } else { 0 } }
 
 /// What stands at the last of these nodes. `kept`: what was opened there before.
@@ -302,7 +304,7 @@ priv fn ProducedScope.tally(scope: ProducedScope, node: Node, cells: [Node], row
             sums[row].new.add_ic(leaf)
             sums[row].units.add_units(leaf)
         } else { sums[row].reworked.add_ic(leaf) }
-        if cell_of[leaf.kind.to_u64()][if leaf.is_new { 0 } else { 1 }] is .Some(cell) { if scope.by_units { sums[row].parts[cell.to_u64()].add_units(leaf) } else { sums[row].parts[cell.to_u64()].add_ic(leaf) } }
+        if cell_of[leaf.kind.to_u64()][if leaf.is_new { 0u64 } else { 1 }] is .Some(cell) { if scope.by_units { sums[row].parts[cell.to_u64()].add_units(leaf) } else { sums[row].parts[cell.to_u64()].add_ic(leaf) } }
         of_design[leaf.design.to_u64()] = .Some((of_design[leaf.design.to_u64()] ?? 0).saturating_add(if leaf.ic_why == 0 { leaf.ic } else { 0 }))
     }
     // Of equal ones the first counts.

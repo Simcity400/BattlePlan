@@ -68,8 +68,8 @@ priv fn joined_offers(move first: Vec<views.shared.Offer>, move more: Vec<views.
     all
 }
 /// `both`: the words for land and air together.
-priv fn branch_option(both: str) -> views.shared.Offer { measure(BRANCH, [(BOTH_BRANCHES, both), (LAND_BRANCH, "Land"), (AIR_BRANCH, "Air")], BOTH_BRANCHES) }
-priv fn count_option(units: str) -> views.shared.Offer { choice(COUNTING, "Count", [(COUNT_IC, "IC"), (COUNT_UNITS, units)], COUNT_IC) }
+priv fn branch_option(both: str) -> views.shared.Offer { measure(BRANCH, [(BOTH_BRANCHES, both.clone()), (LAND_BRANCH, "Land"), (AIR_BRANCH, "Air")], BOTH_BRANCHES) }
+priv fn count_option(units: str) -> views.shared.Offer { choice(COUNTING, "Count", [(COUNT_IC, "IC"), (COUNT_UNITS, units.clone())], COUNT_IC) }
 /// What every breakdown offers behind its own options, by its form.
 priv fn form_options(form: widget.breakdown.Form) -> Vec<views.shared.Offer> {
     match form {

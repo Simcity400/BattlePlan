@@ -174,7 +174,7 @@ priv fn CivilianSweep.take_uses(mut sweep: CivilianSweep, slot: u32, hour: i32, 
         if is_there { old += 1 }
         new += 1
     }
-    if own.is_empty() { sweep.running.remove(slot) } else { sweep.running.insert(slot, own.to_vec()) }
+    if own.is_empty() { let _ = sweep.running.remove(slot) } else { sweep.running.insert(slot, own.to_vec()) }
 }
 priv fn CivilianSweep.take_power(mut sweep: CivilianSweep, slot: u32, hour: i32, modifiers: facts.kit.TableAt, country: u32) {
     let (power, impact, has_row, why): (i64, i64, bool, Option<str>) = (0, 0, false, .None)
