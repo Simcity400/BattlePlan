@@ -52,8 +52,8 @@ pub struct App {
     priv notes: settings.machine.Persisted<settings.campaigns.CampaignNotes>
     /// The notes on the disk couldn't be read. They are not written over until the user changes one.
     priv notes_refused: bool
-    /// Which entries of the library are pinned, in their order, and the edition of the library that they are of.
-    priv pinned: Vec<bool>
+    /// The places of the pinned recordings in the list, and the edition of the library that they are of.
+    priv pinned: Vec<u64>
     priv pinned_at: Option<u64>
     priv playback: settings.play.Playback
     priv speeds: settings.play.SurfaceSpeeds
@@ -116,7 +116,7 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let (session, refused) = start.session.kept(start.paths)
     for why in refused { dropped.push(why.clone()) }
     if !dropped.is_empty() { notices.push(settings.machine.Notice.refusal("settings", std.text.join(dropped, " "))) }
-    for item in start.set_aside.named() { if item.1 is .Some(path) { notices.push(settings.machine.Notice.refusal("settings", "The saved ${item.0} ${path.text} $SET_ASIDE it was not changed.")) } }
+    for item in start.set_aside.named() { if item.1 is .Some(path) { notices.push(put_aside(item.0, path)) } }
     let has_none = start.notes is .Missing
     let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(move start.notes, mut notices)
     let notes_refused = notes.is_none() && !has_none
@@ -141,6 +141,20 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     app.follow_pins()
     (app, effects)
 }
+fn put_aside(what: str, folder: settings.paths.Path) -> settings.machine.Notice { settings.machine.Notice.refusal("settings", "The saved $what ${folder.text} $SET_ASIDE it was not changed.") }
+/// A copy of the state for a question or a trial: an agent's look, or whether an event would be refused. It leaves out what only jobs take along.
+pub fn App.light(app: App) -> App {
+    App {
+        location: app.location, campaigns: app.campaigns.clone(), library: app.library.light(), edits: app.edits.clone(), notes: app.notes.clone(), notes_refused: app.notes_refused,
+        pinned: app.pinned.clone(), pinned_at: app.pinned_at, playback: app.playback, speeds: app.speeds, pages: app.pages.clone(), layouts: app.layouts.clone(),
+        layouts_at: app.layouts_at, frames: app.frames.clone(), export: app.export.clone(), update: app.update.clone(), leaving: app.leaving.clone(), settings: app.settings.clone(),
+        session: app.session.clone(), theme: app.theme.clone(), input: app.input.clone(), game_keys: app.game_keys.clone(), keys_from: app.keys_from.clone(), details: app.details.clone(),
+        width: app.width, room: app.room, timeline_span: app.timeline_span, headers: app.headers.clone(), map: app.map.clone(), popout: app.popout.clone(), chosen: app.chosen.clone(),
+        expanded: app.expanded.clone(), expanded_for: app.expanded_for.clone(), place: app.place, borrowed: app.borrowed, notices: app.notices.clone(), files: app.files.clone(),
+        paths: app.paths, grid: app.grid, set_aside: app.set_aside.clone(), asked: app.asked.clone(), back: app.back, resume: app.resume.clone(), assigning: app.assigning.clone(),
+        launch: app.launch.clone(), mint: app.mint, changes: app.changes, beside_clock: app.beside_clock,
+    }
+}
 /// The effects of something that may have done nothing.
 fn add(mut effects: Vec<AppEffect>, move more: Result<Vec<AppEffect>, settings.machine.Undone>) { if move more is .Ok(found) { for effect in move found { effects.push(move effect) } } }
 
@@ -153,19 +167,21 @@ pub fn App.campaigns(app: App) -> view settings.campaigns.Campaigns from { app }
 pub fn App.library(app: App) -> view settings.library.Library from { app } { app.library }
 pub fn App.edits(app: App) -> view settings.library.Edits from { app } { app.edits }
 pub fn App.notes(app: App) -> view settings.machine.Persisted<settings.campaigns.CampaignNotes> from { app } { app.notes }
-/// Which entries of the library are pinned, in the order of `library().entries()`.
-pub fn App.pinned(app: App) -> [bool] from { app } { app.pinned }
+/// The places of the pinned recordings in `library().entries()`, in their order: what `settings.library.find` is offered while the list is folded.
+pub fn App.pinned(app: App) -> view Vec<u64> from { app } { app.pinned }
 fn App.follow_pins(mut app: App) {
     if app.pinned_at == .Some(app.library.edition()) { return }
-    app.pinned = [app.notes.value().is_pinned(entry.id, entry.path) for entry in app.library.entries()]
+    app.pinned = app.library.shelf().pinned(app.notes.value())
     app.pinned_at = .Some(app.library.edition())
 }
-/// The pins of one recording are others. No other change of the notes touches a pin.
-fn App.follow_pins_of(mut app: App, recording: settings.campaigns.RecordingId) {
-    for i in 0..std.num.min(app.pinned.len(), app.library.entries().len()) {
-        let is_its = app.library.entries()[i].id == recording
-        if is_its { app.pinned[i] = app.notes.value().is_pinned(recording, app.library.entries()[i].path) }
-    }
+/// This file was pinned or let go. No other change of the notes touches a pin.
+fn App.follow_pin(mut app: App, recording: settings.campaigns.RecordingId, path: settings.paths.Path) {
+    let .Some(at) = app.library.shelf().place(path) else { return }
+    if app.library.entries()[at].id != recording { return }
+    app.pinned.retain({ held => held != at })
+    if !app.notes.value().is_pinned(recording, path) { return }
+    app.pinned.push(at)
+    app.pinned.sort_by { a, b => std.Ord.cmp(a, b) }
 }
 pub fn App.playback(app: App) -> settings.play.Playback { app.playback }
 pub fn App.pages(app: App) -> view settings.pages.Pages from { app } { app.pages }
