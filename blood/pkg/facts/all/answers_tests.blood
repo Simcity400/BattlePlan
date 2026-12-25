@@ -36,9 +36,15 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.aces = .Some(aces.found())
     found.air_loss_holes = .Some(holes.found())
     found.bombing = .Some(bombing.found())
+    let ideas = facts.politics.IdeaSweep.new()
+    found.ideas = .Some(ideas.found())
+    let focuses = facts.politics.FocusSweep.new()
+    found.focuses = .Some(focuses.found())
         for dataset in every_dataset() {
             // A log is asked for its pages, and who held what is known of the line and not of the tables of an hour.
             if dataset.descriptor().shape == .Log || dataset is .Holders { .. } { continue }
+            // The categories of ideas stand in the game's files alone, and nobody opened any here.
+            if dataset == .Politics(.IdeaCategories) { continue }
             let fields = with_all(dataset.reads(), facts.shared.desk_reads(dataset.desk_parts()))
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(fields), 50)
             let ask = asked(dataset, .Some(0))
@@ -56,7 +62,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
     names.sort()
     names.dedup()
-    assert names.len() == 119 && every_dataset().len() == 184 + 2 * ARMY_PARTS.len()
+    assert names.len() == 135 && every_dataset().len() == 200 + 2 * ARMY_PARTS.len()
 }
 
 test "rows beside a reason are left out only where the app has none" {

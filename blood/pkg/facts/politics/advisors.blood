@@ -1,0 +1,166 @@
+/// `politics.advisor-modifiers`: what each advisor does, line by line as the game's tooltip has it.
+namespace facts.politics
+
+const ADVISOR_KEY: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("key")
+const ADVISOR_IDEA: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("idea")
+const ADVISOR_SEAT: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("slot")
+const ADVISOR_CACHE: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("modifier_cache")
+const ADVISOR_TOOLTIPS: facts.kit.Field = facts.kit.ADVISOR_ROLES.field("tooltip_keys")
+pub fn advisor_modifiers_reads() -> Vec<facts.kit.Field> { [ADVISOR_KEY, ADVISOR_IDEA, ADVISOR_SEAT, ADVISOR_CACHE, ADVISOR_TOOLTIPS] }
+/// The figures: the character's number, the role's place among his roles, the value, and the line's place in the tooltip.
+pub const ADVISOR_CHARACTER: u64 = 0
+pub const ADVISOR_ROLE: u64 = 1
+pub const ADVISOR_VALUE: u64 = 2
+pub const ADVISOR_ORDER: u64 = 3
+priv const ADVISOR_DECIMALS: [u8; 4] = [0, 0, 5, 0]
+/// The texts: the role's key, the idea's word, the seat, the modifier's name, its value as the game writes it, and `good`, `bad` or
+/// `neutral`.
+pub const ADVISOR_KEY_TEXT: u64 = 0
+pub const ADVISOR_IDEA_TEXT: u64 = 1
+pub const ADVISOR_SEAT_TEXT: u64 = 2
+pub const ADVISOR_LINE_TEXT: u64 = 3
+pub const ADVISOR_SHOWN_TEXT: u64 = 4
+pub const ADVISOR_TONE_TEXT: u64 = 5
+priv const NO_VALUE_THERE: str = "A tooltip line carries no value"
+priv const NO_TEXT_THERE: str = "The role recorded no text here"
+priv const BLANK_LINE: str = "The recording's localisation gives only blank text"
+
+pub fn advisor_modifiers_refused(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Option<value.missing.Missing> {
+    if desk.modifiers().refused() is .Some(why) { return .Some(why.clone()) }
+    let roles: view facts.kit.TableAt = tables.at(facts.kit.ADVISOR_ROLES)
+    if roles.complete() { .None } else { .Some(roles.stand.refused("Advisor roles are")) }
+}
+
+/// A line of a tooltip as the recording has it: a modifier with its value, a text of the game, or why there is nothing.
+priv enum AdvisorLine { Modifier { number: u32, units: i64 }, Tooltip(str), Nothing(str) }
+/// All lines of a role. Which of the modifiers the game lists is not known here.
+priv fn lines_of_role(roles: facts.kit.TableAt, row: u32) -> Vec<AdvisorLine> {
+    if roles.bytes(ADVISOR_CACHE, row) is .None { return [.Nothing("The role's modifier cache was not recorded")] }
+    let cached: Option<Option<record.tables.domains.intelligence.AdvisorModifierCache>> = nested_at(roles, ADVISOR_CACHE, row)
+    let .Some(held) = move cached else { return [.Nothing("This role's effects could not be read from the recording")] }
+    let .Some(cache) = move held else { return [.Nothing("The game held no modifier cache for the role when it was read")] }
+    if roles.bytes(ADVISOR_TOOLTIPS, row) is .None { return [.Nothing("This role's effects were not recorded")] }
+    let told: Option<Option<Vec<Vec<u8>>>> = nested_at(roles, ADVISOR_TOOLTIPS, row)
+    let .Some(kept) = move told else { return [.Nothing("This role's effects could not be read from the recording")] }
+    let .Some(keys) = move kept else { return [.Nothing("The game held no effects for this role when it was read")] }
+    let lines: Vec<AdvisorLine> = []
+    for entry in cache.entries { lines.push(.Modifier { number: entry.definition, units: entry.value }) }
+    for key in keys {
+        let word = std.text.from_utf8_lossy(before_zero(key))
+        if !word.is_empty() { lines.push(.Tooltip(word)) }
+    }
+    lines
+}
+/// The bytes before the first zero: so the game ends its texts.
+priv fn before_zero(bytes: [u8]) -> [u8] from { bytes } {
+    let end = bytes.find_index({ byte => byte == 0 }) ?? bytes.len()
+    bytes[..end]
+}
+priv fn role_text(roles: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<str> { if roles.bytes(field, row) is .Some(bytes) { .Some(std.text.from_utf8_lossy(before_zero(bytes))) } else { .None } }
+
+/// The ids of a row: the role's three words, what the line is (0 a modifier, 1 a text of the game, 2 nothing), and what it is made from: the
+/// modifier's number and its value, the text's key, or why there is nothing.
+priv const ADVISOR_IDS: u64 = 6
+priv const A_MODIFIER: u64 = 0
+priv const A_TOOLTIP: u64 = 1
+priv const NO_LINE: u64 = 2
+/// A row for each line of each advisor's tooltip. Every character with such a role has some, hired or not, so a window that shows one
+/// character asks for the keys that `advisor_rows` gives.
+///
+/// Work: nothing for a role that was not asked for; a line costs its modifier's name, because only the game's rules say whether it is listed.
+pub fn advisor_modifiers(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if advisor_modifiers_refused(tables, desk) is .Some(why) { return facts.kit.Answer.refused(at, ADVISOR_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, ADVISOR_DECIMALS)
+    let roles: view facts.kit.TableAt = tables.at(facts.kit.ADVISOR_ROLES)
+    for row in roles.rows() {
+        let (character, role) = ((roles.key(row).low >> 32).to_u32(), roles.key(row).low.to_u32())
+        if !is_asked_for(which, character, role) { continue }
+        let words = [role_text(roles, ADVISOR_KEY, row), role_text(roles, ADVISOR_IDEA, row), role_text(roles, ADVISOR_SEAT, row)]
+        let order: u32 = 0
+        for line in lines_of_role(roles, row) {
+            let figure: facts.kit.Figure = match line {
+                .Nothing(why) => facts.kit.Figure.missing(why)
+                .Tooltip(_) => does_not_apply(NO_VALUE_THERE, false)
+                .Modifier { number, units } => {
+                    let .Some(own) = desk.modifiers().line(number, units) else { continue }
+                    figure_of_value(own.figure, 5)
+                }
+            }
+            answer.keys.push(facts.kit.RowKey { high: character.to_u64(), low: (role.to_u64() << 32) | order.to_u64() })
+            answer.push(ADVISOR_CHARACTER, .Known(character.to_i64()))
+            answer.push(ADVISOR_ROLE, .Known(role.to_i64()))
+            answer.push(ADVISOR_VALUE, figure)
+            answer.push(ADVISOR_ORDER, .Known(order.to_i64()))
+            for word in words { push_word(mut answer, word) }
+            match line {
+                .Modifier { number, units } => for id in [A_MODIFIER, number.to_u64(), units.to_u64()] { answer.ids.push(.Number(id)) }
+                .Tooltip(key) => { answer.ids.push(.Number(A_TOOLTIP)); push_word(mut answer, .Some(key)); answer.ids.push(.Nothing) }
+                .Nothing(why) => { answer.ids.push(.Number(NO_LINE)); push_word(mut answer, .Some(why)); answer.ids.push(.Nothing) }
+            }
+            order += 1
+        }
+    }
+    answer
+}
+/// Whether a line of a role may be among the asked rows: its keys stand together.
+priv fn is_asked_for(which: facts.kit.Which, character: u32, role: u32) -> bool {
+    match which {
+        .All => true
+        .Of(_) => false
+        .Keys(keys) => {
+            let (first, last) = (facts.kit.RowKey { high: character.to_u64(), low: role.to_u64() << 32 }, facts.kit.RowKey { high: character.to_u64(), low: (role.to_u64() << 32) | 0xffff_ffff })
+            let at = keys.view_of().partition_point({ key => key < first })
+            at < keys.len() && keys[at] <= last
+        }
+    }
+}
+/// A figure of the game's rules in units of so many decimals.
+priv fn figure_of_value(told: value.Value<value.number.Fixed>, decimals: u8) -> facts.kit.Figure {
+    let why: str = if told.reason() is .Some(reason) { reason.text().clone() } else { "" }
+    let .Some(number) = told.figure() else { return facts.kit.Figure.missing(why) }
+    if number.scale() > decimals { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    let units = number.units().wrapping_mul(value.number.power_of_ten(decimals - number.scale()))
+    if why.is_empty() { return facts.kit.Figure.of(units) }
+    let .Ok(small) = try units.to_i64() else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    .Incomplete { units: small, remark: .Partial, why }
+}
+/// The keys of a character's lines: `facts.kit.Which.Keys(facts.politics.advisor_rows(tables, character))`. Some may name a line that the
+/// game does not list, and then no row has them.
+pub fn advisor_rows(tables: facts.kit.Tables, character: u32) -> Vec<facts.kit.RowKey> {
+    let roles: view facts.kit.TableAt = tables.at(facts.kit.ADVISOR_ROLES)
+    let keys: Vec<facts.kit.RowKey> = []
+    if !roles.complete() { return keys }
+    for row in rows_of_country(roles, character) {
+        let role = roles.key(row).low.to_u32()
+        for order in 0..lines_of_role(roles, row).len() { keys.push(facts.kit.RowKey { high: character.to_u64(), low: (role.to_u64() << 32) | order }) }
+    }
+    keys
+}
+pub fn advisor_modifiers_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(6, 0)
+    for row in rows {
+        let at = row.to_u64() * ADVISOR_IDS
+        for text in 0..3u64 { names.texts[text].push(.Some(if word_in(answer, at + text) is .Some(word) { text_said(word, NO_TEXT_THERE) } else { text_missing(NO_TEXT_THERE) })) }
+        let what = number_id(answer, at + 3) ?? NO_LINE
+        let (name, shown, tone): (value.Value<value.Text>, value.Value<value.Text>, str) = if what == A_MODIFIER {
+            if desk.modifiers().line((number_id(answer, at + 4) ?? 0).to_u32(), (number_id(answer, at + 5) ?? 0).to_i64()) is .Some(line) { (line.name, line.text, facts.shared.tone_word(line.tone)) } else { (text_missing(BLANK_LINE), text_missing(BLANK_LINE), "neutral") }
+        } else if what == A_TOOLTIP { (facts.kit.text_of(word_in(answer, at + 4) ?? ""), value.not_applicable(value.Reason.of(NO_VALUE_THERE)), "neutral") } else {
+            let why = word_in(answer, at + 4) ?? ""
+            (text_missing(why), text_missing(why), "neutral")
+        }
+        names.texts[ADVISOR_LINE_TEXT].push(.Some(trimmed(name)))
+        names.texts[ADVISOR_SHOWN_TEXT].push(.Some(trimmed(shown)))
+        names.texts[ADVISOR_TONE_TEXT].push(.Some(text_said(tone, "The recording gives no text")))
+    }
+    names
+}
+/// A text without the blanks around it.
+priv fn trimmed(text: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Some(own) = text.measured() else { return text.clone() }
+    value.relabelled(text, "${game.text.trim(own.text())}")
+}
+/// `77/0/3`
+pub fn advisor_modifiers_key(answer: facts.kit.Answer, row: u64) -> str {
+    let key = answer.keys[row]
+    "${key.high}/${key.low >> 32}/${key.low & 0xffff_ffff}"
+}

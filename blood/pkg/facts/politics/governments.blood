@@ -1,0 +1,332 @@
+/// Governments: who leads each country (`politics.country-leaders`), when it votes next (`politics.elections`), which governments live
+/// abroad (`politics.exiles`), and what the advisors do (`politics.advisor-modifiers`).
+///
+/// The first three have a row for each country, whose key is `GER#1` and whose id is the slot. Names, flags and colours of countries, and
+/// how that key is spelled, come from `facts.shared`.
+namespace facts.politics
+
+const PARTY_DEFAULT: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("name_default")
+const PARTY_NAME: facts.kit.Field = facts.kit.POLITICAL_PARTIES.field("name")
+const LEADER_CHARACTER_OF: facts.kit.Field = facts.kit.PARTY_LEADERS.field("character")
+const LEADER_ROLE: facts.kit.Field = facts.kit.PARTY_LEADERS.field("role")
+const CHARACTER_NAME: facts.kit.Field = facts.kit.CHARACTERS.field("name")
+const CHARACTER_TOKEN: facts.kit.Field = facts.kit.CHARACTERS.field("token")
+const ROLE_IDEOLOGY: facts.kit.Field = facts.kit.COUNTRY_LEADER_ROLES.field("current_ideology")
+const ORIGINAL_REFERENCE: facts.kit.Field = facts.kit.COUNTRY_APPEARANCE.field("original_tag_reference")
+priv const LEADER_COLUMNS: [facts.kit.Field; 12] = [
+    IS_RULING, PARTY_TOKEN, PARTY_DEFAULT, PARTY_NAME, LEADER_CHARACTER_OF, LEADER_ROLE, CHARACTER_NAME, CHARACTER_TOKEN, ROLE_IDEOLOGY, LITERAL_WORD, ORIGINAL_TAG, ORIGINAL_REFERENCE
+]
+/// It has no figures, so all of these are for its names; the rows need only the parties and who holds a slot.
+pub fn country_leaders_reads() -> Vec<facts.kit.Field> { with_countries([facts.kit.POLITICAL_PARTIES.rows()]) }
+pub fn country_leaders_name_reads() -> Vec<facts.kit.Field> { with_countries(LEADER_COLUMNS) }
+/// The texts: the leader's name, his ideology's, and the ruling party's.
+pub const LEADER_NAME: u64 = 0
+pub const LEADER_IDEOLOGY: u64 = 1
+pub const LEADER_PARTY: u64 = 2
+pub const NO_CHARACTER: str = "No character for the country leader"
+priv const NO_RULING: str = "The country's parties mark no single party ruling at this hour"
+priv const NO_LEADER: str = "The ruling party lists no country leader at this hour"
+priv const NO_LEADER_IDEOLOGY: str = "No ideology for the country leader at this hour"
+priv const LEADER_HOLDS_NONE: str = "The country leader holds no ideology of its own"
+priv const IDEOLOGY_UNSPELLED: str = "No name for the country leader's ideology"
+priv const NO_ORIGINAL: str = "No original tag to name the country's party"
+
+pub fn country_leaders_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { countries_and(tables, facts.kit.POLITICAL_PARTIES, "Political parties are") }
+/// Why countries cannot be told, or else a table.
+priv fn countries_and(tables: facts.kit.Tables, table: facts.kit.Table, subject: str) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    if tables.at(table).complete() { .None } else { .Some(tables.at(table).stand.refused(subject)) }
+}
+/// A row for every country that holds a slot.
+pub fn country_leaders(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if country_leaders_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], why) }
+    let answer = facts.kit.Answer.new(at, [])
+    for slot in desk.holding().slots() {
+        if !stands_in(desk.holding(), desk.vacant(), slot) { continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+    }
+    answer
+}
+pub fn country_leaders_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(3, 0)
+    let placing = Placing.at(tables)
+    for row in rows {
+        let slot = answer.keys[row.to_u64()].high.to_u32()
+        let said = leader_of_slot(tables, desk, placing.ids_of(slot), slot)
+        for text in 0..3u64 { names.texts[text].push(.Some(said[text].clone())) }
+    }
+    names
+}
+/// The leader, his ideology and the ruling party of the first of a slot's countries that has a party in power.
+priv fn leader_of_slot(tables: facts.kit.Tables, desk: facts.shared.Desk, ids: [u32], slot: u32) -> [value.Value<value.Text>; 3] needs { facts.kit.Content } {
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    let nobody = text_missing(NO_RULING)
+    for id in ids {
+        let ruling: Vec<u32> = [row for row in rows_of_country(parties, id) if (parties.number(IS_RULING, row) ?? 0) != 0]
+        if ruling.is_empty() { continue }
+        if ruling.len() > 1 { break }
+        let .Some(token) = spelled_at(parties, PARTY_TOKEN, ruling[0]) else { break }
+        // The tag as the app shows it, with the slot where two countries have one: so the Rust app looks for the party's name.
+        let tag = facts.shared.shown_tag(desk.holding(), slot) ?? ""
+        let party = party_name(tables, ruling[0], token, tag, id)
+        let leaders: view facts.kit.TableAt = tables.at(facts.kit.PARTY_LEADERS)
+        if !leaders.complete() {
+            let why = text_missing(leaders.stand.refused("The country leader is").why)
+            return [why.clone(), why, party]
+        }
+        let .Some(first) = leaders.find(id.to_u64(), parties.key(ruling[0]).low << 32) else { return [text_missing(NO_LEADER), text_missing(NO_LEADER), party] }
+        let .Some(character) = id_at(leaders, LEADER_CHARACTER_OF, first) else { return [text_missing(NO_CHARACTER), text_missing(NO_CHARACTER), party] }
+        let ideology = if leaders.small_number(LEADER_ROLE, first) is .Some(role) { leader_ideology(tables, character, role) } else { text_missing(NO_LEADER_IDEOLOGY) }
+        return [leader_name(tables, character), ideology, party]
+    }
+    [nobody.clone(), nobody.clone(), nobody]
+}
+/// The ruling party's name as the game makes it: its own, `TAG_ideology_party`, the same with the original tag, or the ideology's.
+priv fn party_name(tables: facts.kit.Tables, row: u32, token: str, tag: str, id: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    if parties.number(PARTY_DEFAULT, row) == .Some(0) && spelled_at(parties, PARTY_NAME, row) is .Some(own) { return facts.kit.text_of(own) }
+    let key = "${tag}_${token}_party"
+    if facts.kit.Content.holds_text(key) { return facts.kit.text_of(key) }
+    let looks: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    if !looks.complete() { return text_missing(looks.stand.refused("The ruling party's name is").why) }
+    match original_or_own(looks, id, tag) {
+        .Err(why) => text_missing(why)
+        .Ok(original) => {
+            let other = "${original}_${token}_party"
+            if original != tag && facts.kit.Content.holds_text(other) { facts.kit.text_of(other) } else { facts.kit.text_of(token) }
+        }
+    }
+}
+/// The tag that a country was made from, or its own (Rust: `country_flags::original_tag_of`).
+priv fn original_or_own(looks: facts.kit.TableAt, id: u32, own: str) -> Result<str, str> {
+    let .Some(row) = looks.find(0, id.to_u64()) else { return .Err(NO_ORIGINAL) }
+    let .Some(reference) = looks.small_number(ORIGINAL_REFERENCE, row) else { return .Err("original tag reference of country appearance not recorded") }
+    if reference <= 0 { return .Ok(own.clone()) }
+    let kept: Option<Option<Vec<u8>>> = nested_at(looks, ORIGINAL_TAG, row)
+    let .Some(told) = kept else { return .Err("original tag of country appearance not recorded") }
+    let .Some(bytes) = told else { return .Err("original tag of country appearance capture refused") }
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) { .Ok(text.clone()) } else { .Err("country original-or-own tag is not UTF-8") }
+}
+priv fn leader_name(tables: facts.kit.Tables, id: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let characters: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    if !characters.complete() { return text_missing(characters.stand.refused("The country leader's character is").why) }
+    let .Some(row) = characters.find(0, id.to_u64()) else { return text_missing(NO_CHARACTER) }
+    if spelled_at(characters, CHARACTER_NAME, row) is .Some(saved) { return facts.kit.text_of(saved) }
+    if spelled_at(characters, CHARACTER_TOKEN, row) is .Some(script) { character_name(script) } else { text_missing(NO_CHARACTER) }
+}
+priv fn leader_ideology(tables: facts.kit.Tables, character: u32, role: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let (roles, words): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.COUNTRY_LEADER_ROLES), tables.at(facts.kit.LEXICAL_TOKENS))
+    if !roles.complete() { return text_missing(roles.stand.refused("The country leader's ideology is").why) }
+    if !words.complete() { return text_missing(words.stand.refused("The country leader's ideology is").why) }
+    let .Some(row) = roles.find(0, (character.to_u64() << 32) | role.to_u32().to_u64()) else { return text_missing(NO_LEADER_IDEOLOGY) }
+    let kept: Option<Option<Option<u32>>> = nested_at(roles, ROLE_IDEOLOGY, row)
+    let .Some(.Some(held)) = kept else { return text_missing(NO_LEADER_IDEOLOGY) }
+    let .Some(token) = held else { return value.not_applicable(value.Reason.of(LEADER_HOLDS_NONE)) }
+    if words.find(0, token.to_u64()) is .Some(at) && spelled_at(words, LITERAL_WORD, at) is .Some(literal) { facts.kit.text_of(literal) } else { text_missing(IDEOLOGY_UNSPELLED) }
+}
+
+const LAST_VOTE: facts.kit.Field = facts.kit.POLITICS.field("last_election")
+const VOTES: facts.kit.Field = facts.kit.POLITICS.field("has_elections")
+const VOTE_INTERVAL: facts.kit.Field = facts.kit.POLITICS.field("election_interval")
+const NEXT_VOTE: facts.kit.Field = facts.kit.POLITICS.field("next_election_cache")
+const OWNED_STATES: facts.kit.Field = facts.kit.COUNTRY_COUNTER_INPUTS.field("owned_state_count")
+pub fn elections_reads() -> Vec<facts.kit.Field> { with_countries([LAST_VOTE, VOTES, VOTE_INTERVAL, NEXT_VOTE, OWNED_STATES]) }
+/// The figures: the hours of the last election and of the next one, and the months between them.
+pub const ELECTION_LAST: u64 = 0
+pub const ELECTION_NEXT: u64 = 1
+pub const ELECTION_INTERVAL: u64 = 2
+priv const VOTES_UNPLACED: str = "Some election schedules could not be placed on a country because who holds a tag is not known at this hour"
+priv const VOTES_UNRECORDED: str = "Whether this country holds elections was not recorded at this hour"
+priv const OWNED_UNRECORDED: str = "Owned state count was not recorded for this country at this hour"
+priv const LAST_UNRECORDED: str = "The last election date was not recorded at this hour"
+priv const LAST_UNSET: str = "The last election date is unset or reset; only the next election cache is recorded"
+priv const CACHE_UNRECORDED: str = "The next election cache was not recorded at this hour"
+priv const INTERVAL_UNRECORDED: str = "The time between elections was not recorded at this hour"
+
+pub fn elections_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { countries_and(tables, facts.kit.POLITICS, "Politics are") }
+/// When a country votes, or nothing for one that does not. `.Err`: why that is not known.
+priv struct Votes { last: Result<i64, str>, next: Result<i64, str>, interval: Option<i64> }
+priv fn votes_of(tables: facts.kit.Tables, id: u32) -> Option<Votes> {
+    let (politics, counters): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.POLITICS), tables.at(facts.kit.COUNTRY_COUNTER_INPUTS))
+    let row = politics.find(0, id.to_u64())?
+    let interval = politics.number(VOTE_INTERVAL, row)
+    let .Some(votes) = politics.number(VOTES, row) else { return .Some(Votes { last: .Err(VOTES_UNRECORDED), next: .Err(VOTES_UNRECORDED), interval }) }
+    if votes == 0 { return .None }
+    // Of counters that are there in part, those that were read in this hour count.
+    let owns: Option<bool> = .None
+    if counters.find(0, id.to_u64()) is .Some(own) { if counters.witnessed(own) { owns = .Some((counters.number(OWNED_STATES, own) ?? 0) > 0) } }
+    let .Some(has_land) = owns else {
+        let why: str = if counters.complete() { OWNED_UNRECORDED } else { counters.refusal().why }
+        return .Some(Votes { last: .Err(why.clone()), next: .Err(why), interval })
+    }
+    if !has_land { return .None }
+    let .Some(last) = politics.small_number(LAST_VOTE, row) else { return .Some(Votes { last: .Err(LAST_UNRECORDED), next: .Err(LAST_UNRECORDED), interval }) }
+    let is_unset = game.model.elections.needs_election_cache(last)
+    let next = game.model.elections.next_election(last, politics.small_number(VOTE_INTERVAL, row), politics.small_number(NEXT_VOTE, row))
+    .Some(Votes {
+        last: if is_unset { .Err(LAST_UNSET) } else { .Ok(last.to_i64()) }
+        next: if next is .Some(hour) { .Ok(hour.to_i64()) } else { .Err(if is_unset { CACHE_UNRECORDED } else { INTERVAL_UNRECORDED }) }
+        interval
+    })
+}
+/// A figure, or why there is none.
+fn figure_of_result(told: Result<i64, str>) -> facts.kit.Figure {
+    match told {
+        .Ok(units) => .Known(units)
+        .Err(why) => facts.kit.Figure.missing(why)
+    }
+}
+/// A row for each country that votes, or of which that is not known.
+pub fn elections(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if elections_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0], why) }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    let placing = Placing.at(tables)
+    let politics: view facts.kit.TableAt = tables.at(facts.kit.POLITICS)
+    // How many vote and stand nowhere, and how many share a slot with another that votes.
+    let (unplaced, voting): (u32, std.BTreeMap<u32, u32>) = (0, std.BTreeMap.new())
+    for row in politics.rows() {
+        let id = politics.key(row).low.to_u32()
+        if votes_of(tables, id) is .None { continue }
+        let slots = placing.slots_of(id)
+        if slots.is_empty() { unplaced += 1 }
+        for slot in slots {
+            let count = voting.remove(slot) ?? 0
+            if count > 0 { unplaced += 1 }
+            voting.insert(slot, count + 1)
+        }
+    }
+    voting.for_each { slot, _ =>
+        if stands_in(desk.holding(), desk.vacant(), slot) {
+            let first: Option<Votes> = .None
+            for id in placing.ids_of(slot) { if first is .None { first = votes_of(tables, id) } }
+            if first is .Some(votes) {
+                answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+                answer.ids.push(.Number(slot.to_u64()))
+                answer.push(ELECTION_LAST, figure_of_result(votes.last))
+                answer.push(ELECTION_NEXT, figure_of_result(votes.next))
+                answer.push(ELECTION_INTERVAL, figure_or(votes.interval, INTERVAL_UNRECORDED))
+            }
+        }
+    }
+    answer.population.unplaced = unplaced
+    if desk.holding().unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of(VOTES_UNPLACED)) }
+    answer
+}
+/// The country's own four: name, colour, flag and tag.
+pub fn elections_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows { facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
+    names
+}
+
+const EXILE_HOST: facts.kit.Field = facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_host")
+const EXILE_RIGHTFUL: facts.kit.Field = facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_legitimacy")
+const EXILE_MEN: facts.kit.Field = facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_manpower")
+const EXILE_MOST_MEN: facts.kit.Field = facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_manpower_cap")
+const EXILE_GENERALS: facts.kit.Field = facts.kit.COUNTRY_STABILITY_INPUTS.field("exile_leaders")
+const EXILE_AIR: facts.kit.Field = facts.kit.COUNTRY_DEPLOYED_MANPOWER.field("exile_air")
+pub fn exiles_reads() -> Vec<facts.kit.Field> { with_countries([EXILE_HOST, EXILE_RIGHTFUL, EXILE_MEN, EXILE_MOST_MEN, EXILE_GENERALS, EXILE_AIR, READ_STAMP]) }
+/// The rows of `SliceReads` that it looks at: one for each country (`Dataset.only`).
+pub fn exiles_only() -> Vec<facts.kit.KeyRange> {
+    let first = facts.kit.COUNTRY_STABILITY_INPUTS.id.to_u64() << 32
+    [facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff })]
+}
+/// The figures: legitimacy in hundred thousandths of a percent, manpower and its cap, air crews, army leaders, and the hour at which all this
+/// was read last, for the recorder reads only some countries at a time.
+pub const EXILE_LEGITIMACY: u64 = 0
+pub const EXILE_MANPOWER: u64 = 1
+pub const EXILE_MANPOWER_CAP: u64 = 2
+pub const EXILE_AIR_CREWS: u64 = 3
+pub const EXILE_LEADERS: u64 = 4
+pub const EXILE_READ_HOUR: u64 = 5
+priv const EXILE_DECIMALS: [u8; 6] = [5, 0, 0, 0, 0, 0]
+/// The texts and pictures behind those of the country itself: the host's name and tag, and its flag.
+pub const EXILE_HOST_TEXT: u64 = 2
+pub const EXILE_HOST_TAG_TEXT: u64 = 3
+pub const EXILE_HOST_ART: u64 = 1
+pub const HOST_NO_IDENTITY: str = "The host has no identity at this hour"
+priv const EXILES_UNPLACED: str = "Some governments in exile could not be placed on a country because who holds a tag is not known at this hour"
+pub fn exiles_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { countries_and(tables, facts.kit.COUNTRY_STABILITY_INPUTS, "Exile status is") }
+
+/// The ids of a row: its slot, the host's slot, and the host's number where no country stands in a slot of its.
+priv const EXILE_IDS: u64 = 3
+/// A row for each country whose government is a guest of another. Its second id is the host's slot, or the host's number where no slot
+/// has it.
+pub fn exiles(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if exiles_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, EXILE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, EXILE_DECIMALS)
+    let placing = Placing.at(tables)
+    let status: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_STABILITY_INPUTS)
+    let (unknown, unplaced): (u32, u32) = (0, 0)
+    // By slot: the rows of its countries that are guests, by their numbers.
+    let guests: std.BTreeMap<u32, Vec<(u32, u32)>> = std.BTreeMap.new()
+    for row in status.rows() {
+        let id = status.key(row).low.to_u32()
+        let .Some(host) = status.number(EXILE_HOST, row) else { unknown += 1; continue }
+        if host <= 0 { continue }
+        let slots = placing.slots_of(id)
+        if slots.is_empty() { unplaced += 1 }
+        for slot in slots {
+            let own = guests.remove(slot) ?? []
+            if !own.is_empty() { unplaced += 1 }
+            own.push((id, row))
+            guests.insert(slot, own)
+        }
+    }
+    guests.for_each { slot, held =>
+        if stands_in(desk.holding(), desk.vacant(), slot) {
+            // Rows of the table come by the countries' numbers, so the first is the lowest.
+            let (id, row) = held[0]
+            answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+            answer.ids.push(.Number(slot.to_u64()))
+            push_host(mut answer, desk, placing, (status.number(EXILE_HOST, row) ?? 0).to_u32())
+            answer.push(EXILE_LEGITIMACY, figure_or(status.number(EXILE_RIGHTFUL, row), "Exile legitimacy was not recorded at this hour"))
+            answer.push(EXILE_MANPOWER, figure_or(status.number(EXILE_MEN, row), "Exile manpower was not recorded at this hour"))
+            answer.push(EXILE_MANPOWER_CAP, figure_or(status.number(EXILE_MOST_MEN, row), "Exile manpower cap was not recorded at this hour"))
+            answer.push(EXILE_AIR_CREWS, looked_up(tables.at(facts.kit.COUNTRY_DEPLOYED_MANPOWER), EXILE_AIR, slot.to_u64(), "Exile deployed air crews were not recorded at this hour"))
+            answer.push(EXILE_LEADERS, figure_or(status.number(EXILE_GENERALS, row), "Exile army leaders were not recorded at this hour"))
+            answer.push(EXILE_READ_HOUR, looked_up(tables.at(facts.kit.SLICE_READS), READ_STAMP, (facts.kit.COUNTRY_STABILITY_INPUTS.id.to_u64() << 32) | id.to_u64(), "The hour this country's exile figures were read was not recorded"))
+        }
+    }
+    answer.population.unplaced = unplaced
+    let reasons: Vec<str> = []
+    if unknown > 0 { reasons.push("$unknown countries' exile hosts are not recorded at this hour") }
+    if desk.holding().unplaced() is .Some(_) { reasons.push(EXILES_UNPLACED) }
+    if !reasons.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(reasons, "; "))) }
+    answer
+}
+/// A figure of another table by its key, or why there is none.
+priv fn looked_up(table: facts.kit.TableAt, field: facts.kit.Field, low: u64, missing: str) -> facts.kit.Figure {
+    if !table.complete() { return facts.kit.Figure.missing(table.refusal().why) }
+    let .Some(row) = table.find(0, low) else { return facts.kit.Figure.missing(missing) }
+    figure_or(table.number(field, row), missing)
+}
+/// The first slot of the host in which a country stands; otherwise its number is all that is known of it.
+priv fn push_host(mut answer: facts.kit.Answer, desk: facts.shared.Desk, placing: Placing, host: u32) {
+    for slot in placing.slots_of(host) {
+        if !stands_in(desk.holding(), desk.vacant(), slot) { continue }
+        answer.ids.push(.Number(slot.to_u64()))
+        answer.ids.push(.Nothing)
+        return
+    }
+    answer.ids.push(.Nothing)
+    answer.ids.push(.Number(host.to_u64()))
+}
+pub fn exiles_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(4, 2, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * EXILE_IDS
+        facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names)
+        if number_id(answer, at + 1) is .Some(slot) {
+            facts.shared.name_country(desk, .Some(slot.to_u32()), answer.at.hour, facts.shared.CountrySpots { name: .Some(EXILE_HOST_TEXT), tag: .Some(EXILE_HOST_TAG_TEXT), paint: .None, art: .Some(EXILE_HOST_ART) }, mut names)
+            continue
+        }
+        names.texts[EXILE_HOST_TEXT].push(.Some(text_in_part("${number_id(answer, at + 2) ?? 0}", HOST_NO_IDENTITY)))
+        names.texts[EXILE_HOST_TAG_TEXT].push(.None)
+        names.arts[EXILE_HOST_ART].push(.None)
+    }
+    names
+}

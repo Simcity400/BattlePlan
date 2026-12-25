@@ -1,0 +1,296 @@
+/// `politics.command-power`, command power and its ceiling, and `politics.power-balance`, the balances of power that countries have.
+namespace facts.politics
+
+pub const COMMAND_ABSENT: str = "This country was not recorded at this hour"
+pub const BALANCE_ABSENT: str = "No balance of power was recorded for this country at this hour"
+priv const POWER_UNRECORDED: str = "Command power was not recorded at this hour"
+priv const CEILING_UNRECORDED: str = "Maximum command power was not recorded at this hour"
+
+priv const COMMAND_POINTS: facts.kit.Field = facts.kit.COUNTRIES.field("command_power_raw")
+priv const COMMAND_CEILING: facts.kit.Field = facts.kit.COUNTRY_STABILITY.field("max_command_power")
+pub fn command_power_reads() -> Vec<facts.kit.Field> { with_holders([COMMAND_POINTS, COMMAND_CEILING]) }
+
+/// Two lines for each country, in hundred thousandths of a point: command power is part 0, its ceiling part 1. They come out of two tables,
+/// and while one of them is not whole the other's line goes on.
+///
+/// Who stands where is looked up when that changes; in every other hour only the countries whose rows moved are put in.
+pub struct CommandPowerDrawing { placing: Placing }
+pub fn CommandPowerDrawing.new() -> CommandPowerDrawing { CommandPowerDrawing { placing: Placing.nobody() } }
+impl facts.sweep.Drawing for CommandPowerDrawing {
+    fn looks_at(_drawing: CommandPowerDrawing) -> Vec<facts.kit.Field> { command_power_reads() }
+    fn put_lines(mut drawing: CommandPowerDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS)
+        if are_others { drawing.placing = Placing.of(holders) }
+        if !holders.complete() { out.blind(holders.stand.refused("Countries are").why); return }
+        let (no_power, no_ceiling) = (refusal_of(past.tables, facts.kit.COUNTRIES), refusal_of(past.tables, facts.kit.COUNTRY_STABILITY))
+        if no_power is .Some(one) && no_ceiling is .Some(other) { out.blind("$one; $other"); return }
+        let was_dark = out.lit()
+        let slots: Vec<u32> = if was_dark || are_others || past.moves(facts.kit.COUNTRIES).stood || past.moves(facts.kit.COUNTRY_STABILITY).stood {
+            out.start_over()
+            drawing.placing.slots()
+        } else { drawing.placing.slots_moved(past, [facts.kit.COUNTRIES, facts.kit.COUNTRY_STABILITY]) }
+        for slot in slots {
+            let ids = drawing.placing.ids_of(slot)
+            let power = first_reading(past.at(facts.kit.COUNTRIES), COMMAND_POINTS, ids, POWER_UNRECORDED, mut out)
+            let ceiling = first_reading(past.at(facts.kit.COUNTRY_STABILITY), COMMAND_CEILING, ids, CEILING_UNRECORDED, mut out)
+            let shown_power = beside(power, no_power, ceiling, mut out)
+            let shown_ceiling = beside(ceiling, no_ceiling, power, mut out)
+            out.put(part_key(slot, 0), shown_power)
+            out.put(part_key(slot, 1), shown_ceiling)
+        }
+    }
+}
+/// The slots of the countries whose rows moved in one of the tables, each once.
+fn Placing.slots_moved(placing: Placing, past: facts.sweep.Past, tables: [facts.kit.Table]) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for table in tables { for row in past.moves(table).all() { slots.append_copy(placing.slots_of(past.at(table).key(row).low.to_u32())) } }
+    slots.sort()
+    slots.dedup()
+    slots
+}
+/// What the first of some countries that has a row says in a column. A table that is not whole says nothing.
+priv fn first_reading(table: facts.kit.TableAt, field: facts.kit.Field, ids: [u32], missing: str, mut out: facts.kit.Points) -> facts.kit.Reading {
+    if !table.complete() { return .Absent }
+    for id in ids { if table.find(0, id.to_u64()) is .Some(row) { return if table.number(field, row) is .Some(units) { .Value(units) } else { .Missing(out.why(missing)) } } }
+    .Absent
+}
+/// A line of a table that is not whole says why, as long as the country has the other line.
+priv fn beside(own: facts.kit.Reading, refused: Option<str>, other: facts.kit.Reading, mut out: facts.kit.Points) -> facts.kit.Reading {
+    if own != .Absent || other == .Absent { return own }
+    if refused is .Some(why) { .Missing(out.why(why)) } else { .Absent }
+}
+
+priv const BALANCE_VALUE: facts.kit.Field = facts.kit.POWER_BALANCES.field("value_raw")
+priv const BALANCE_TOKEN: facts.kit.Field = facts.kit.POWER_BALANCES.field("balance")
+priv const MEMBER: facts.kit.Field = facts.kit.POWER_BALANCE_MEMBERS.field("country")
+pub fn power_balance_reads() -> Vec<facts.kit.Field> { with_countries([BALANCE_VALUE, BALANCE_TOKEN, MEMBER]) }
+/// The figures: the lower and the upper end of the axis, in hundred thousandths; never closer than -1 and 1.
+pub const BALANCE_MIN: u64 = 0
+pub const BALANCE_MAX: u64 = 1
+/// The texts: name, word, the names of the left and of the right side, and the ranges, a line for each.
+pub const BALANCE_NAME: u64 = 0
+pub const BALANCE_WORD: u64 = 1
+pub const BALANCE_LEFT: u64 = 2
+pub const BALANCE_RIGHT: u64 = 3
+pub const BALANCE_RANGES: u64 = 4
+
+priv const BALANCE_NO_NAME: str = "This balance of power's name was not recorded at this hour"
+priv const BALANCE_BAD_NAME: str = "This balance of power's name could not be read from the recording"
+priv const BALANCE_NO_VALUE: str = "Power balance value was not recorded at this hour"
+priv const BALANCE_GONE: str = "This balance of power was not recorded at this hour"
+priv const BALANCES_ALIKE: str = "Two balances of power could not be told apart at this hour"
+priv const NOT_A_BALANCE: str = "This balance of power is not in the recording's game content"
+
+/// A word that has to be there and readable, or why it is not.
+fn token_at(table: facts.kit.TableAt, field: facts.kit.Field, row: u32, missing: str, unreadable: str) -> Result<str, str> {
+    let .Some(bytes) = table.bytes(field, row) else { return .Err(missing) }
+    if bytes.is_empty() { return .Err(missing) }
+    let read = try std.text.from_utf8_slice(bytes)
+    if read is .Ok(text) { .Ok(text.clone()) } else { .Err(unreadable) }
+}
+
+/// Which slots have which balances: by slot, then by the balance's record, each once.
+priv fn balances_by_slot(placing: Placing, members: facts.kit.TableAt) -> Vec<(u32, u32)> {
+    let pairs: Vec<(u32, u32)> = []
+    for row in members.rows() {
+        let .Some(country) = id_at(members, MEMBER, row) else { continue }
+        for slot in placing.slots_of(country) { pairs.push((slot, (members.key(row).low >> 32).to_u32())) }
+    }
+    pairs.sort()
+    pairs.dedup()
+    pairs
+}
+/// A balance of a slot: its part, its word where one word alone has this part, and its value or why there is none.
+priv struct SlotBalance { part: u32, token: Option<str>, units: Option<i64>, why: str }
+priv fn balances_in(balances: facts.kit.TableAt, records: [(u32, u32)]) -> Vec<SlotBalance> {
+    let found: Vec<SlotBalance> = []
+    for record in records {
+        let row = balances.find(0, record.1.to_u64())
+        let word: Result<str, str> = if row is .Some(own) { token_at(balances, BALANCE_TOKEN, own, BALANCE_NO_NAME, BALANCE_BAD_NAME) } else { .Err(BALANCE_GONE) }
+        let units: Option<i64> = if row is .Some(own) { balances.number(BALANCE_VALUE, own) } else { .None }
+        match word {
+            .Err(why) => if !found.any({ held => held.part == UNNAMED }) { found.push(SlotBalance { part: UNNAMED, token: .None, units: .None, why }) }
+            .Ok(token) => {
+                let part = word_number(token)
+                if found.find_index({ held => held.part == part }) is .Some(at) {
+                    if found[at].token != .Some(token) { found[at] = SlotBalance { part, token: .None, units: .None, why: BALANCES_ALIKE } }
+                } else { found.push(SlotBalance { part, token: .Some(token), units, why: BALANCE_NO_VALUE }) }
+            }
+        }
+    }
+    found
+}
+/// The end of the pairs that begin with the same slot as the one at a place.
+priv fn end_of_slot(pairs: [(u32, u32)], from: u64) -> u64 {
+    let at = from
+    while at < pairs.len() && pairs[at].0 == pairs[from].0 { at += 1 }
+    at
+}
+
+pub fn power_balance_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    for table in [facts.kit.POWER_BALANCES, facts.kit.POWER_BALANCE_MEMBERS] { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    .None
+}
+/// The ids of a row: the balance's word, how many words it has (0, 1, or 2 for more), and the tag of the first country that has it.
+priv const BALANCE_IDS: u64 = 3
+/// A row for each balance of power that a country has at the hour. The axis comes out of the game's files.
+pub fn power_balance(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    if power_balance_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [5, 5], why) }
+    let answer = facts.kit.Answer.new(at, [5, 5])
+    let pairs = balances_by_slot(Placing.at(tables), tables.at(facts.kit.POWER_BALANCE_MEMBERS))
+    // By part: the first slot that has it, and its words.
+    let parts: std.BTreeMap<u32, (u32, Vec<str>)> = std.BTreeMap.new()
+    let from: u64 = 0
+    while from < pairs.len() {
+        let end = end_of_slot(pairs, from)
+        for own in balances_in(tables.at(facts.kit.POWER_BALANCES), pairs.view_of()[from..end]) {
+            let (first, words) = parts.remove(own.part) ?? (pairs[from].0, [])
+            if own.token is .Some(token) && !words.contains(token) { words.push(token) }
+            parts.insert(own.part, (first, words))
+        }
+        from = end
+    }
+    parts.for_each { part, held =>
+        let (first, words) = held
+        answer.keys.push(facts.kit.RowKey { high: 0, low: part.to_u64() })
+        push_word(mut answer, if words.len() == 1 { .Some(words[0].clone()) } else { .None })
+        answer.ids.push(.Number(std.num.min(words.len(), 2)))
+        push_word(mut answer, if stands_in(desk.holding(), desk.vacant(), first) { tag_of(desk.holding(), first) } else { .None })
+    }
+    for row in 0..answer.keys.len() {
+        let (min, max): (facts.kit.Figure, facts.kit.Figure) = if word_in(answer, row * BALANCE_IDS) is .Some(token) { axis_of(token) } else { (.Nothing, .Nothing) }
+        answer.push(BALANCE_MIN, min)
+        answer.push(BALANCE_MAX, max)
+    }
+    answer
+}
+priv fn axis_of(token: str) -> (facts.kit.Figure, facts.kit.Figure) needs { facts.kit.Content } {
+    match facts.kit.Content.power_balance(token) {
+        .Ok(.Some(balance)) => {
+            let (min, max) = axis_bounds(balance.ranges)
+            (.Known(min), .Known(max))
+        }
+        .Ok(.None) => (facts.kit.Figure.missing(NOT_A_BALANCE), facts.kit.Figure.missing(NOT_A_BALANCE))
+        .Err(why) => (facts.kit.Figure.missing(why), facts.kit.Figure.missing(why))
+    }
+}
+/// Both ends of the axis: those of its ranges, but at least from -1 to 1.
+fn axis_bounds(ranges: [facts.rules.PowerRange]) -> (i64, i64) {
+    let (min, max): (i64, i64) = (-100_000, 100_000)
+    for range in ranges {
+        min = std.num.min(min, range.min)
+        max = std.num.max(max, range.max)
+    }
+    (min, max)
+}
+
+pub fn power_balance_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    for row in rows {
+        names.arts[0].push(.None)
+        names.paints[0].push(.None)
+        let at = row.to_u64() * BALANCE_IDS
+        let .Some(token) = word_in(answer, at) else {
+            names.texts[BALANCE_NAME].push(.Some(text_missing(if number_id(answer, at + 1) == .Some(0) { BALANCE_NO_NAME } else { BALANCES_ALIKE })))
+            for text in BALANCE_WORD..=BALANCE_RANGES { names.texts[text].push(.None) }
+            continue
+        }
+        names.texts[BALANCE_NAME].push(.Some(facts.kit.text_of(token)))
+        names.texts[BALANCE_WORD].push(token_text(token))
+        push_balance(token, word_in(answer, at + 2), answer.at.hour, mut names)
+    }
+    names
+}
+/// A word of the recording as it stands, or nothing for a blank one.
+fn token_text(token: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(token)) is .Ok(own) { .Some(.Known(own)) } else { .None } }
+priv fn push_balance(token: str, tag: Option<str>, hour: i32, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let balance = match facts.kit.Content.power_balance(token) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => { for text in BALANCE_LEFT..=BALANCE_RANGES { names.texts[text].push(.Some(text_missing(NOT_A_BALANCE))) }; return }
+        .Err(why) => { for text in BALANCE_LEFT..=BALANCE_RANGES { names.texts[text].push(.Some(text_missing(why))) }; return }
+    }
+    let place = names.texts[BALANCE_LEFT].len()
+    for (text, key) in [(BALANCE_LEFT, balance.left), (BALANCE_RIGHT, balance.right)] {
+        let (side, is_passing): (value.Value<value.Text>, bool) = if key is .Some(own) {
+            if tag is .Some(of) { facts.kit.text_in(own, of, hour) } else { (facts.kit.text_of(own), false) }
+        } else { (text_missing("This balance of power defines no side here"), false) }
+        if is_passing { names.only_now(place) }
+        names.texts[text].push(.Some(side))
+    }
+    names.texts[BALANCE_RANGES].push(.Some(text_said(ranges_text(balance.ranges), "This balance of power defines no ranges")))
+}
+/// The ranges as `balance_ranges` reads them.
+priv fn ranges_text(ranges: [facts.rules.PowerRange]) -> str needs { facts.kit.Content } {
+    let lines: Vec<str> = []
+    for range in ranges {
+        let name: str = if range.id.is_empty() { "Unnamed range" } else { words_or(facts.kit.text_of(range.id), range.id).replace("\n", " ") }
+        lines.push("${range.min}..${range.max}=$name")
+    }
+    std.text.join(lines, "\n")
+}
+/// `#2166136261`
+pub fn power_balance_key(answer: facts.kit.Answer, row: u64) -> str { "#${answer.keys[row].low}" }
+/// The key of the line that a country has for the balance of a row, and the row behind the key of a line.
+pub fn balance_line(answer: facts.kit.Answer, row: u64, slot: u32) -> u64 { part_key(slot, answer.keys[row].low.to_u32()) }
+pub fn balance_row(answer: facts.kit.Answer, key: u64) -> Option<u64> {
+    let part = key & 0xffff_ffff
+    let at = answer.keys.view_of().partition_point({ held => held.low < part })
+    if at < answer.keys.len() && answer.keys[at].low == part { .Some(at) } else { .None }
+}
+/// A named stretch of the axis, in hundred thousandths.
+@derive(Eq)
+pub struct BalanceRange { pub first: i64, pub last: i64, pub name: str }
+/// The ranges out of their text, in the order of the files. A line of another form is passed over.
+///
+///     balance_ranges("-100000..-20000=Left Side\n-20000..20000=Even").len() == 2
+pub fn balance_ranges(text: str) -> Vec<BalanceRange> {
+    let ranges: Vec<BalanceRange> = []
+    for line in game.text.lines(text) {
+        let .Some(equals) = place_in(line, "=") else { continue }
+        let bounds = line[..equals].clone()
+        let .Some(dots) = place_in(bounds, "..") else { continue }
+        let (first, last) = (try std.num.parse_i64(bounds[..dots]), try std.num.parse_i64(bounds[dots + 2..]))
+        if first is .Ok(low) && last is .Ok(high) { ranges.push(BalanceRange { first: low, last: high, name: line[equals + 1..].clone() }) }
+    }
+    ranges
+}
+/// Where a text begins in another one.
+fn place_in(text: str, wanted: str) -> Option<u64> {
+    if wanted.len() > text.len() { return .None }
+    for at in 0..=text.len() - wanted.len() {
+        let is_here = true
+        for own in 0..wanted.len() { if text.byte(at + own) != wanted.byte(own) { is_here = false; break } }
+        if is_here { return .Some(at) }
+    }
+    .None
+}
+
+/// The value of each balance of each country, in hundred thousandths: a line by slot and `word_number` of the balance's word. A membership
+/// whose record is not there stands under `UNNAMED` with the reason.
+///
+/// Who is a member of what is worked out when that changes, not in every hour in which a value moves.
+pub struct PowerBalanceDrawing { pairs: Vec<(u32, u32)> }
+pub fn PowerBalanceDrawing.new() -> PowerBalanceDrawing { PowerBalanceDrawing { pairs: [] } }
+impl facts.sweep.Drawing for PowerBalanceDrawing {
+    fn looks_at(_drawing: PowerBalanceDrawing) -> Vec<facts.kit.Field> { with_holders([BALANCE_VALUE, BALANCE_TOKEN, MEMBER]) }
+    fn put_lines(mut drawing: PowerBalanceDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+        let are_others = past.whole || has_moved(past, facts.kit.TAG_HOLDERS) || has_moved(past, facts.kit.POWER_BALANCE_MEMBERS)
+        if are_others { drawing.pairs = balances_by_slot(Placing.at(past.tables), past.at(facts.kit.POWER_BALANCE_MEMBERS)) }
+        if power_balance_refused(past.tables) is .Some(why) { out.blind(why.why); return }
+        let was_dark = out.lit()
+        if !was_dark && !are_others && !has_moved(past, facts.kit.POWER_BALANCES) { return }
+        out.start_over()
+        let from: u64 = 0
+        while from < drawing.pairs.len() {
+            let (slot, end) = (drawing.pairs[from].0, end_of_slot(drawing.pairs, from))
+            for own in balances_in(past.at(facts.kit.POWER_BALANCES), drawing.pairs.view_of()[from..end]) {
+                let reading: facts.kit.Reading = if own.units is .Some(units) { .Value(units) } else { .Missing(out.why(own.why)) }
+                out.put(part_key(slot, own.part), reading)
+            }
+            from = end
+        }
+    }
+}

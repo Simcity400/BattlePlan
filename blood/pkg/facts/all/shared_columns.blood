@@ -196,7 +196,7 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .ResourceNames | .TradeTotals => [.Resources]
         .LendLease | .MarketContracts | .MarketInventory | .MarketRequests => [.Holding, .Vacant, .Designs]
         .LicenceTotals | .Licences => [.Holding, .Designs]
-        .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
+        .Army { .. } | .Countries | .Factories | .PowerSpending { .. } => [.Holding, .Vacant]
         .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .TemplateEquipment | .TrainingQueue | .LeaderChoices | .LeaderCareer => [.Holding, .Vacant]
         .DivisionEquipment => [.Holding, .Vacant, .Designs]
         .LeaderTraitValues | .LeaderSkillValues => [.Words, .Modifiers]
@@ -208,6 +208,8 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .ProductionSpending { .. } | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .ProducedModels | .EquipmentLost { .. } => [.Holding, .Vacant, .Designs]
         .EquipmentProduced { .. } => [.Holding, .Vacant]
         .EquipmentStockpile => [.Holding, .Vacant, .Designs, .Words]
+        .Feed => [.Words]
+        .Politics(own) => politics_desk_parts(own)
         _ => []
     }
 }

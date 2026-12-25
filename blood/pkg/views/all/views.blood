@@ -10,6 +10,7 @@ pub enum View {
     Intelligence(views.intelligence.IntelligenceView)
     Naval(views.naval.NavalView)
     Players(views.players.PlayersView)
+    Politics(views.politics.PoliticsView)
     Research(views.research.ResearchView)
     World(views.world.WorldView)
     Shared(views.shared.SharedView)
@@ -24,6 +25,7 @@ pub fn every_view() -> Vec<View> {
     for view in views.intelligence.INTELLIGENCE_VIEWS { all.push(.Intelligence(view)) }
     for view in views.naval.NAVAL_VIEWS { all.push(.Naval(view)) }
     for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
+    for view in views.politics.POLITICS_VIEWS { all.push(.Politics(view)) }
     for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
     for view in views.world.WORLD_VIEWS { all.push(.World(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
@@ -38,6 +40,7 @@ pub fn View.sheet(view: View) -> views.shared.Sheet {
         .Intelligence(own) => own.sheet()
         .Naval(own) => own.sheet()
         .Players(own) => own.sheet()
+        .Politics(own) => own.sheet()
         .Research(own) => own.sheet()
         .World(own) => own.sheet()
         .Shared(own) => own.sheet()
@@ -52,6 +55,7 @@ pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Know
         .Intelligence(own) => own.ask(options, on, mut asks)
         .Naval(own) => own.ask(options, on, mut asks)
         .Players(own) => own.ask(options, on, mut asks)
+        .Politics(own) => own.ask(options, on, mut asks)
         .Research(own) => own.ask(options, on, mut asks)
         .World(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
@@ -66,6 +70,7 @@ pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Gro
         .Intelligence(own) => own.make(options, on, mut work)?
         .Naval(own) => own.make(options, on, mut work)?
         .Players(own) => own.make(options, on, mut work)?
+        .Politics(own) => own.make(options, on, mut work)?
         .Research(own) => own.make(options, on, mut work)?
         .World(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?

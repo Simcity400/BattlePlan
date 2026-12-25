@@ -6,8 +6,9 @@ namespace facts.politics
 
 const FEED_COUNTRY: u8 = 7
 /// The ids of a row: its kind, or 1,000 and more for a step; the code of its text and three things that go with it; and its run. For a text of
-/// the recording or of the app itself the three are the text, why it is not all or not there, and nothing.
-const FEED_IDS: u64 = 6
+/// the recording or of the app itself the three are the text, why it is not all or not there, and nothing. At last the hour of the event,
+/// in whose words its texts are told.
+const FEED_IDS: u64 = 7
 priv const STEPS_FROM: u64 = 1_000
 
 pub const NO_ROLE: str = "No country in this role"
@@ -17,6 +18,11 @@ pub const NAMES_NO_ITEM: str = "This kind of event names no item"
 
 /// The guarantee of a row that is dated by what an earlier run knows, if it is one.
 pub fn FoundFeed.guarantee_of(found: FoundFeed, row: u32) -> Option<FeedGuarantee> { if found.rows[row.to_u64()].guarantee is .Some(place) { .Some(found.guarantees[place.to_u64()]) } else { .None } }
+/// The hour of a guarantee that began before the run did. `tags`: what both sides were called when it began, as the runs of the line know it.
+pub fn FoundFeed.guarantee_hour(found: FoundFeed, own: FeedGuarantee, tags: [Option<str>; 2]) -> i32 {
+    let then: [Option<str>; 2] = [if own.tags[0] is .Some(tag) { .Some(found.text(tag)) } else { .None }, if own.tags[1] is .Some(tag) { .Some(found.text(tag)) } else { .None }]
+    game.model.guarantees.guarantee_date(own.read, .Some(own.dated), then, tags).0
+}
 /// The one tag that a slot had at an hour of the run.
 pub fn FoundFeed.tag_text(found: FoundFeed, slot: u32, hour: i32) -> Option<str> { if tag_at(found.spans, slot, hour) is .Some(tag) { .Some(found.text(tag)) } else { .None } }
 priv fn FoundFeed.text(found: FoundFeed, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
@@ -56,7 +62,7 @@ pub fn put_feed(found: FoundFeed, run: u32, at: facts.kit.LogRowAt, tags: [Optio
     answer.push(3, does_not_apply(NOT_A_FIGURE, false))
     answer.push(4, .Nothing)
     answer.ids.push(.Number(row.kind.to_u64()))
-    found.push_word(mut answer, row.event, start, run)
+    found.push_word(mut answer, row.event, start, run, row.date)
     let count: u32 = 1
     for (first, last) in steps {
         for place in first..last {
@@ -68,13 +74,13 @@ pub fn put_feed(found: FoundFeed, run: u32, at: facts.kit.LogRowAt, tags: [Optio
             answer.push(3, found.amount(step.amount))
             answer.push(4, .Nothing)
             answer.ids.push(.Number(STEPS_FROM + step.what.to_u64()))
-            found.push_word(mut answer, step.text, start, run)
+            found.push_word(mut answer, step.text, start, run, row.date)
             count += 1
         }
     }
     count
 }
-priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word: FeedWord, start: Option<(i32, bool)>, run: u32) {
+priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word: FeedWord, start: Option<(i32, bool)>, run: u32, hour: i32) {
     let own = word
     let (text, why): (str, str) = ("", "")
     if word.code <= DOES_NOT_APPLY { text = found.text(word.a); why = found.text(word.b) }
@@ -95,7 +101,10 @@ priv fn FoundFeed.push_word(found: FoundFeed, mut answer: facts.kit.Answer, word
         answer.ids.push(.Nothing)
     } else { for part in [own.a, own.b, own.c] { answer.ids.push(if part == NOT_THERE { .Nothing } else { .Number(part.to_u64()) }) } }
     answer.ids.push(.Number(run.to_u64()))
+    answer.ids.push(.Number(hour.to_u32().to_u64()))
 }
+/// The hour of the event that a row tells of.
+fn feed_hour(answer: facts.kit.Answer, row: u64) -> i32 { id_number(answer, row * FEED_IDS + 6).to_i32() }
 
 /// What the app calls a row, and its category; a step has none.
 pub fn feed_kind(answer: facts.kit.Answer, row: u64) -> (str, Option<str>) {

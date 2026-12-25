@@ -303,6 +303,7 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
+        .Politics(own) => politics_answer(tables, desk, found, entries[place], ask, own)
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
@@ -481,10 +482,11 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             .LandBattleDetails => facts.land.battle_details_names(found, answer, unnamed)
             .ServiceRecord => facts.land.service_record_names(found, answer, unnamed)
             .ArmyExperience | .Supply | .MenLostMonths | .LeaderCommands => facts.kit.Names.of(0, 0)
-            // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
-            .PowerSpending { .. } => sys.missing()
-            // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
-            .EventChoices | .Decisions | .Feed => sys.missing()
+            .PowerSpending { currency } => spending_names(desk, found, answer, unnamed, currency)
+            .EventChoices => choice_names(found, answer, unnamed)
+            .Decisions => decision_names(found, answer, unnamed)
+            .Feed => feed_names(desk, found, answer, unnamed)
+            .Politics(own) => politics_names(tables, desk, found, answer, unnamed, own)
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
             .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
                 | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
@@ -623,10 +625,8 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         .EquipmentTypeNames => [facts.production.type_names_key(answer.keys[row.to_u64()]) for row in rows]
         .EquipmentProduced { .. } | .SpendingMonths { .. } => [slot_key(answer, row.to_u64()) for row in rows]
         .ConstructionLog => []
-        .PowerSpending { .. } => {
-            let holding = facts.kit.Holding.at(out.hours[hour])
-            [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
-        }
+        .PowerSpending { .. } => [facts.politics.spending_key(out.desks[hour].holding(), answer, row.to_u64()) for row in rows]
+        .Politics(own) => politics_keys(out.desks[hour], answer, rows, own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve | .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } | .WorldTension => [slot_key(answer, row.to_u64()) for row in rows]
         .ThreatEvents => []
         .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
