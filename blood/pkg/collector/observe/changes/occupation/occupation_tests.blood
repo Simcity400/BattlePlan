@@ -1,0 +1,19 @@
+namespace collector.observe.changes.occupation
+
+test "resistance leads to its state, a table of rules to its holder, and one without a holder to all" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(0x20000 + engine.projects.CountryOccupationData.PARENT_STATUS.offset, 0x5000)
+    made.put_64(0x30000 + engine.projects.CountryOccupationData.PARENT_STATUS.offset, 0)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([OCCUPATION])
+        let call = collector.observe.changes.call_of(.SetResistance, [0x10000 + engine.world.State.RESISTANCE.offset])
+        assert set_resistance_before(mut call) && collector.observe.changes.taken(OCCUPATION, mut look) == [0x10000]
+        state_changed(0x10000)
+        assert collector.observe.changes.taken(OCCUPATION, mut look) == [0x10000, modifiers_of(0x10000)]
+        for (data, keys) in [(0x20000u64, [0x5000u64]), (0x30000, [collector.observe.changes.EVERY]), (0, [collector.observe.changes.EVERY]), (0x40000, [collector.observe.changes.EVERY])] {
+            call = collector.observe.changes.call_of(.RebuildCoreActiveDefinitions, [data])
+            assert rebuild_core_active_definitions_before(mut call) && collector.observe.changes.taken(OCCUPATION, mut look) == keys
+        }
+        collector.observe.changes.end([OCCUPATION])
+    }
+}

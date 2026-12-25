@@ -1,0 +1,351 @@
+namespace collector.raw
+
+@derive(Copy)
+struct Thing {}
+priv const Thing.OWNER: engine.memory.Field<Thing, u32> = engine.memory.Field { offset: 4 }
+priv const Thing.PLACES: engine.memory.Field<Thing, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+
+/// 4,096 bytes at 0x1000, each its place times 7, and nothing around them.
+priv fn page() -> engine.memory.Image { engine.memory.Image.at(0x1000, [(i * 7).to_u8() for i in 0u64..4096]) }
+priv fn bytes(from: u64, length: u64) -> Vec<u8> { [((from + i) * 7).to_u8() for i in 0..length] }
+
+/// The log must be prepared.
+priv fn copied(log: Log, address: u64, length: u64) -> Option<Vec<u8>> {
+    provide { engine.memory.Memory.Kept(log) } {
+        let to = Vec.zeroed_u8(length)
+        if engine.memory.Memory.copy(address, mut to) { .Some(move to) } else { .None }
+    }
+}
+
+test "what was taken can be read, also in part, and nothing else" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert log.take(0x1010, 100, 1) == .Some(0) && log.read<u32>(0x1100, 2) == engine.memory.read<u32>(0x1100)
+        assert log.take(0x1010, 0, 1) == .Some(104) && log.len() == 104 && !log.has_failed(3)
+    }
+    log.prepare()
+    for _ in 0u64..2 {
+        assert copied(log, 0x1010, 100) == .Some(bytes(0x10, 100)) && copied(log, 0x1033, 7) == .Some(bytes(0x33, 7))
+        assert copied(log, 0x1100, 4) == .Some(bytes(0x100, 4)) && copied(log, 0x1102, 2) == .Some(bytes(0x102, 2))
+        assert copied(log, 0x100f, 4).is_none() && copied(log, 0x1070, 5).is_none() && copied(log, 0x1100, 5).is_none() && copied(log, 0x5000, 1).is_none()
+        assert copied(log, 0x5000, 0) == .Some([])
+        provide { engine.memory.Memory.Kept(log) } {
+            assert engine.memory.read<u16>(0x1102).is_some() && engine.memory.read<u64>(0x1100).is_none() && engine.memory.read<u32>(0).is_none()
+        }
+    }
+    assert log.value<u32>(100) == std.bytes.load_u32_le(bytes(0x100, 4), 0)
+}
+
+test "a read that fails is a fault of its tables, and the walk goes on" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert log.take(0x1ff0, 0x20, 0b100).is_none() && log.read<u64>(0, 0b1).is_none()
+        assert log.has_failed(0b101) && !log.has_failed(0b10) && log.len() == 0 && log.refusal() is .None
+        assert log.take_each([(0x1000, 8, 1), (0x1008, 4, 1), (0x9000, 4, 0b1000), (0x1010, 4, 1)]) == Taken { at: 0, whole: 2 }
+        assert log.has_failed(0b1000) && log.len() == 12
+        assert log.take_elements(0x1fe0, 8, 6, 0b1_0000) == Taken { at: 12, whole: 4 } && log.has_failed(0b1_0000) && log.len() == 44
+        let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }]
+        assert log.take_rows([0x1000, 0x1100, 0x8000, 0x1200], parts, 6, 0b10_0000) == Taken { at: 44, whole: 2 } && log.has_failed(0b10_0000) && log.len() == 56
+        log.start()
+        assert !log.has_failed(std.u32.MAX) && log.len() == 0 && log.spans().is_empty()
+    }
+    log.prepare()
+    assert copied(log, 0x1000, 8).is_none()
+}
+
+test "a length out of the game asks for no more memory than there is" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        let before = std.perf.heap_bytes()
+        assert log.take(0x1000, 0xffff_fff0, 1).is_none() && log.take_elements(0x1000, 0x1000, 0xf_ffff, 1).whole == 1
+        assert std.perf.heap_bytes() - before < 2_000_000
+        assert log.refusal() is .None
+        assert log.take(0x1000, 1 << 32, 2).is_none() && log.refusal() == .Some(TORN)
+        log.start()
+        assert log.take_elements(0x1000, std.u64.MAX / 2, 3, 2).whole == 0 && log.refusal() == .Some(TORN) && log.has_failed(2)
+    }
+}
+
+test "the same path as an hour ago needs no new index, and another path gets one" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        for hour in 0u64..6 {
+            log.start()
+            for i in 0u64..200 { let _ = log.take(0x1000 + (i * 40 + if hour == 3 && i > 150 { 8 } else { 0 }) % 4000, 8, 1) ?? 0 }
+            // One read less than before, although all others are the same.
+            if hour != 4 { let _ = log.take(0x1ff0, 8, 1) }
+            log.prepare()
+            for i in 0u64..200 {
+                let at = (i * 40 + if hour == 3 && i > 150 { 8 } else { 0 }) % 4000
+                assert copied(log, 0x1000 + at, 8) == .Some(bytes(at, 8))
+            }
+            assert copied(log, 0x1ff0, 8).is_some() == (hour != 4)
+        }
+    }
+}
+
+test "a reader that walks leaves behind what the same reader needs" {
+    let words = std.bytes.Bytes.new()
+    for word in [0x0000_0009_0000_0000u64, 0, 0x2000, 0x0000_0003_0000_0008] { words.push_u64_le(word) }
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: 0x1000, bytes: words.into_vec() }, engine.memory.Stretch { address: 0x2000, bytes: [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0] }])
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(move image) } {
+        let first = read_thing()?
+        assert first == (9, [1, 2, 3])
+        provide { engine.memory.Memory.Noting() } {
+            assert read_thing()? == first
+            log.add(Noted.taken())
+            assert Noted.taken().len() == 0
+        }
+    }
+    assert log.len() == 4 + 16 + 12
+    log.prepare()
+    provide { engine.memory.Memory.Kept(log) } { assert read_thing()? == (9, [1, 2, 3]) }
+}
+priv fn read_thing() -> (u32, Vec<u32>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let thing: engine.memory.Object<Thing> = engine.memory.Object { address: 0x1000 }
+    let owner = thing.expect(Thing.OWNER, "no owner")?
+    let .Some(places) = thing.list(Thing.PLACES, 4) else { fail engine.memory.Refused { why: "no places" } }
+    let numbers: Vec<u32> = []
+    places.push_numbers(mut numbers, "no numbers")?
+    (owner, move numbers)
+}
+
+test "logs join with their faults, and rows of parts are read from a log as from the game" {
+    let (first, second) = (Log.new(), Log.new())
+    let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }]
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert first.take(0x1800, 16, 1) == .Some(0)
+        let _ = second.take_rows([0x1000, 0x1100], parts, 6, 1)
+        let _ = second.take(0x9000, 1, 0b10)
+        first.add(second)
+    }
+    assert first.has_failed(0b10) && first.len() == 28 && first.spans().len() == 5
+    first.prepare()
+    provide { engine.memory.Memory.Kept(first) } {
+        let to: [u8; 18] = [0; 18]
+        assert engine.memory.Memory.rows([0x1100, 0x1000, 0x1200], parts, 6, mut to) == 2
+        assert to[..4] == bytes(0x104, 4) && to[4..6] == bytes(0x120, 2) && to[6..10] == bytes(4, 4) && to[10..12] == bytes(0x20, 2)
+        assert engine.memory.read<u64>(0x1808).is_some()
+    }
+}
+
+test "a walk can say itself that a table lacks something" {
+    let log = Log.new()
+    log.fail_tables(0b110)
+    assert log.has_failed(0b10) && log.has_failed(0b100) && !log.has_failed(0b1) && log.refusal() is .None
+    let all = Log.new()
+    all.add(log)
+    assert all.has_failed(0b10) && all.len() == 0
+}
+
+test "long reads come back whole over the steps of 64 KiB, and end where the memory does" {
+    let bytes: Vec<u8> = [((i * 7) ^ (i >> 9)).to_u8() for i in 0u64..300_000]
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(0x10000, bytes.clone())) } {
+        assert log.take(0x10005, 200_000, 1) == .Some(0) && log.bytes() == bytes[5..200_005]
+        let all = log.take_elements(0x10010, 24, 10_000, 1)
+        assert all.whole == 10_000 && log.bytes()[all.at..] == bytes[16..240_016] && !log.has_failed(1)
+        let from = 100_000u64
+        let cut = log.take_elements(0x10000 + from, 24, 10_000, 2)
+        assert cut.whole == 200_000 / 24 && log.bytes()[cut.at..] == bytes[from..from + cut.whole * 24] && log.has_failed(2)
+        assert log.take(0x10000 + from, 200_001, 4) is .None && log.has_failed(4) && log.len() == cut.at + cut.whole * 24
+    }
+    log.prepare()
+    provide { engine.memory.Memory.Kept(log) } {
+        let to = Vec.zeroed_u8(140_000)
+        assert engine.memory.Memory.copy(0x10000 + 60_000, mut to) && to == bytes[60_000..200_000]
+    }
+}
+
+test "rows that a walking reader copies are kept part by part" {
+    let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }, engine.memory.Part { from: 0x30, length: 8 }]
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        provide { engine.memory.Memory.Noting() } {
+            let to: [u8; 56] = [0; 56]
+            // The third object is nowhere, so the fourth isn't tried.
+            assert engine.memory.Memory.rows([0x1000, 0x1200, 0x9000, 0x1300], parts, 14, mut to) == 2
+            assert to[14..18] == bytes(0x204, 4) && to[18..20] == bytes(0x220, 2) && to[20..28] == bytes(0x230, 8)
+            log.add(Noted.taken())
+        }
+    }
+    assert log.spans() == [engine.memory.Copied { address: 0x1004, start: 0, length: 4 }, engine.memory.Copied { address: 0x1020, start: 4, length: 2 }, engine.memory.Copied { address: 0x1030, start: 6, length: 8 },
+        engine.memory.Copied { address: 0x1204, start: 14, length: 4 }, engine.memory.Copied { address: 0x1220, start: 18, length: 2 }, engine.memory.Copied { address: 0x1230, start: 20, length: 8 }]
+    log.prepare()
+    for object in [0u64, 0x200] { for part in parts { assert copied(log, 0x1000 + object + part.from, part.length) == .Some(bytes(object + part.from, part.length)) } }
+    assert copied(log, 0x1304, 4).is_none()
+}
+
+test "a log that takes in another one knows as well that the memory made no sense" {
+    let (torn, all) = (Log.new(), Log.new())
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert torn.take(0x1000, 1 << 32, 0b10) is .None && all.take(0x1000, 8, 1) is .Some(_)
+    }
+    assert all.refusal() is .None
+    all.add(torn)
+    assert all.refusal() == .Some(TORN) && all.has_failed(0b10) && !all.has_failed(1) && all.len() == 8
+}
+
+/// The page with some of its bytes changed or gone, and a count of the reads that were asked for one by one.
+layer Counting(base: u64, gone: u64, singles: view std.cell.Cell<u64>): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        singles.set(singles.get() + 1)
+        if fill(base, gone, address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        singles.set(singles.get() + 1)
+        fill(base, gone, address, mut to)
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        singles.set(singles.get() + 1)
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if !fill(base, gone, objects[i] + part.from, mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+    fn spans(spans: [engine.memory.Copied], mut to: [u8]) -> u64 {
+        for i in 0..spans.len() {
+            let from = spans[i].start.to_u64()
+            if !fill(base, gone, spans[i].address, mut to[from..from + spans[i].length.to_u64()]) { return i }
+        }
+        spans.len()
+    }
+}
+priv fn fill(base: u64, gone: u64, address: u64, mut to: [u8]) -> bool {
+    for i in 0..to.len() { to[i] = ((address + i) * 7 + base).to_u8() }
+    address >= 0x1000 && address + to.len() <= 0x9000 && !(address <= gone && gone < address + to.len())
+}
+
+/// One hour of a walk with all ways to read. `turn` changes where it goes in the middle, and `skips` leaves one read out.
+priv fn walk_page(mut log: Log, turn: u64, skips: bool) needs { engine.memory.Memory } {
+    log.start()
+    for i in 0u64..20 { let _ = log.take(0x1000 + i * 0x40, 24, 1) }
+    let _ = log.read<u32>(0x2000, 1)
+    let _ = log.read<u64>(0x2010 + turn, 2)
+    if !skips { let _ = log.take(0x2100, 9, 1) }
+    let _ = log.take_elements(0x3000, 24, 5000 / 24, 4)
+    let _ = log.take_rows([0x4000, 0x4100, 0x4200], [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }], 6, 8)
+    for i in 0u64..20 { let _ = log.read<u64>(0x5000 + i * 0x100, 16) }
+}
+
+test "a walk that finds the path of the hour before holds the same as one that goes alone" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let log = Log.new()
+    // Each hour: how the bytes changed, which one is gone, where the walk turns, and whether it leaves a read out; and how many reads it must ask for
+    // itself, because the hour before has not read them just there.
+    let hours: Vec<(u64, u64, u64, bool, u64)> = [
+        (0, 0, 0, false, 45), (1, 0, 0, false, 0), (2, 0, 8, false, 1), (3, 0, 8, false, 0), (4, 0, 8, true, 22), (5, 0, 8, false, 23), (6, 0x1105, 0, false, 41)
+        (7, 0, 0, false, 41), (8, 0, 0, false, 0), (9, 0x3500, 0, false, 76), (10, 0, 0, false, 22), (11, 0x5005, 0, false, 20), (12, 0, 0, false, 20), (13, 0, 0, false, 0)
+    ]
+    for (base, gone, turn, skips, own) in hours {
+        let alone = Log.new()
+        singles.set(0)
+        provide { Counting(base, gone, singles) } { walk_page(mut log, turn, skips) }
+        let asked = singles.get()
+        provide { Counting(base, gone, singles) } { walk_page(mut alone, turn, skips) }
+        assert log.spans() == alone.spans() && log.bytes() == alone.bytes()
+        for tables in [1u32, 2, 4, 8, 16] { assert log.has_failed(tables) == alone.has_failed(tables) }
+        assert asked == own
+        log.prepare()
+        for span in alone.spans() { assert copied(log, span.address, span.length.to_u64()) == .Some(alone.bytes()[span.start.to_u64()..span.start.to_u64() + span.length.to_u64()].to_vec()) }
+    }
+}
+
+test "a read that fails halfway spoils nothing of what the hour before has laid ready, also behind a short one that succeeds" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let log = Log.new()
+    provide { Counting(0, 0, singles) } {
+        log.start()
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x1100, 8, 1) == .Some(24) && log.take(0x1200, 64, 1) == .Some(32)
+    }
+    // The second read goes elsewhere now, and leaves its bytes behind where those of 0x1100 and of 0x1200 were laid.
+    provide { Counting(1, 0x2030, singles) } {
+        log.start()
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2003, 72, 2) is .None && log.take(0x1100, 8, 1) == .Some(24) && log.take(0x1200, 64, 1) == .Some(32)
+    }
+    let wanted: Vec<u8> = [((0x1200 + i) * 7 + 1).to_u8() for i in 0u64..64]
+    assert log.has_failed(2) && !log.has_failed(1) && log.bytes()[32..] == wanted
+}
+
+test "a short read that goes elsewhere leaves what lies behind it as it is, and nothing else is read again" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let log = Log.new()
+    // In the second hour another object stands at the head of the list.
+    for (hour, object, own) in [(0u64, 0x1000u64, 6u64), (1, 0x1300, 4), (2, 0x1300, 0)] {
+        let alone = Log.new()
+        for turn in 0u64..2 {
+            singles.set(0)
+            provide { Counting(hour, 0, singles) } {
+                if turn == 0 { short_reads(mut log, object) } else { short_reads(mut alone, object) }
+            }
+            if turn == 0 { assert singles.get() == own }
+        }
+        assert log.bytes() == alone.bytes() && log.spans() == alone.spans() && !log.has_failed(1)
+    }
+}
+priv fn short_reads(mut log: Log, object: u64) needs { engine.memory.Memory } {
+    log.start()
+    let _ = log.read<u8>(object, 1)
+    let _ = log.read<u16>(object + 2, 1)
+    let _ = log.read<u32>(object + 4, 1)
+    let _ = log.take(object + 8, 2, 1)
+    let _ = log.read<u64>(0x1800, 1)
+    let _ = log.take(0x1900, 100, 1)
+}
+
+/// A step of a made-up walk.
+@derive(Copy)
+struct Step { way: u64, address: u64, size: u64 }
+priv fn draw(mut state: u64, most: u64) -> u64 {
+    state ^= state << 13
+    state ^= state >> 7
+    state ^= state << 17
+    state % most
+}
+priv fn go(mut log: Log, steps: [Step]) needs { engine.memory.Memory } {
+    log.start()
+    for one in steps {
+        match one.way {
+            0 => { let _ = log.read<u8>(one.address, 1) }
+            1 => { let _ = log.read<u16>(one.address, 2) }
+            2 => { let _ = log.read<u32>(one.address, 4) }
+            3 => { let _ = log.read<u64>(one.address, 8) }
+            4 => { let _ = log.take_elements(one.address, 6, one.size, 16) }
+            5 => { let _ = log.take_rows([one.address, one.address + 0x40], [engine.memory.Part { from: 4, length: 2 }, engine.memory.Part { from: 0x20, length: 1 }], 3, 32) }
+            _ => { let _ = log.take(one.address, one.size, 64) }
+        }
+    }
+}
+
+test "whatever way a walk goes and whatever fails, it holds the same as one that has no hour before" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let state = 88_172_645_463_325_252u64
+    let (asked, asked_alone): (u64, u64) = (0, 0)
+    for walk in 0u64..400 {
+        let log = Log.new()
+        let steps: Vec<Step> = [Step { way: draw(mut state, 9), address: 0x1000 + draw(mut state, 0x2000), size: 1 + draw(mut state, 24) } for _ in 0u64..40]
+        for hour in 0u64..20 {
+            // Up to two of its objects are other ones now, read in the same way.
+            for _ in 0..draw(mut state, 3) { steps[draw(mut state, 40)].address = 0x1000 + draw(mut state, 0x2000) }
+            // In half of the walks one byte is gone in every second hour.
+            let gone = if walk % 2 == 1 && hour % 2 == 1 { 0x1000 + draw(mut state, 0x2000) } else { 0u64 }
+            let alone = Log.new()
+            singles.set(0)
+            provide { Counting(hour, gone, singles) } { go(mut log, steps) }
+            asked += singles.get()
+            singles.set(0)
+            provide { Counting(hour, gone, singles) } { go(mut alone, steps) }
+            asked_alone += singles.get()
+            assert log.bytes() == alone.bytes() && log.spans() == alone.spans()
+            for table in 0u32..7 { assert log.has_failed(1 << table) == alone.has_failed(1 << table) }
+        }
+    }
+    // The pass over the hour before spares most of the reads, or this would say nothing.
+    assert asked * 2 < asked_alone
+}

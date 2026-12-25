@@ -1,0 +1,37 @@
+/// Air bases: who may use them, which wings stand there and how much room there is (Rust: `air_base_carry_changes.rs`). A base is known by the reference that the game
+/// itself gives it, for a pool of wings names its base by that.
+namespace collector.observe.changes.air_bases
+
+pub const AIR_BASES: collector.timing.Watch = collector.timing.Watch.of(.AirBases)
+/// Stands for the list of all air bases. No base has this reference.
+pub const MEMBERSHIP: u64 = 1
+
+priv fn touch_at(object: u64, offset: u64) needs { collector.observe.changes.Touching } {
+    let reference: Option<u64> = if object == 0 { .None } else { engine.memory.read<u64>(object.wrapping_add(offset)) }
+    if reference is .Some(base) { AIR_BASES.touch_also(base) } else { AIR_BASES.touch_every() }
+}
+pub fn base_changed(base: u64) needs { collector.observe.changes.Touching } { touch_at(base, engine.parts.AirBase.HANDLE.offset) }
+priv fn pool_changed(pool: u64) needs { collector.observe.changes.Touching } { touch_at(pool, engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset) }
+/// A base is deleted (models of ships, K10).
+pub fn base_destroyed(base: u64) needs { collector.observe.changes.Touching } {
+    base_changed(base)
+    AIR_BASES.touch_also(MEMBERSHIP)
+}
+/// The map is being edited.
+pub fn any_base_changed() needs { collector.timing.Marking } { AIR_BASES.touch_every() }
+
+pub fn create_air_container_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { base_changed(call.arguments[0]); true }
+pub fn remove_air_access_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { base_changed(call.arguments[0]); true }
+pub fn register_wing_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { base_changed(call.arguments[0]); true }
+pub fn erase_wing_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { base_changed(call.arguments[0]); true }
+pub fn add_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); collector.observe.changes.wings.preference_unknown(call.arguments[1]); true }
+pub fn remove_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); true }
+pub fn destroy_all_wings_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); true }
+pub fn split_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); true }
+pub fn split_wing_after(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { if call.result != 0 { collector.observe.changes.wings.preference_unknown(call.result) }; true }
+pub fn destroy_wing_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); true }
+pub fn rebind_wing_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { pool_changed(call.arguments[0]); true }
+pub fn ensure_state_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { AIR_BASES.touch_also(MEMBERSHIP); true }
+pub fn ensure_rocket_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { AIR_BASES.touch_also(MEMBERSHIP); true }
+pub fn ensure_gun_air_base_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { AIR_BASES.touch_also(MEMBERSHIP); true }
+pub fn refresh_base_capacity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { base_changed(call.arguments[0]); true }

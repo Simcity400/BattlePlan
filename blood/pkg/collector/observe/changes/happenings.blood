@@ -1,0 +1,72 @@
+/// For the families that tell what happened and not what changed: lost aircraft, bombed buildings, nuclear strikes, battles that somebody else sees now (Rust: `event_ledger.rs` and the
+/// four observers that use it). A hook looks before the game's function and after it, and tells one event. The reader makes rows of the events of an hour.
+///
+/// **An hour is told whole or not at all.** If one event couldn't be read, or the hour before wasn't recorded, somebody would take a part of the losses for all of them. In Rust the hour after such a
+/// one is given up as well, because a writer may have run into it; no writer is under way here while a capture reads, so it is told.
+namespace collector.observe.changes
+
+/// What a hook of these families uses.
+pub bundle Seeing = { engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling }
+
+/// The first number of an event says in its lowest byte what it is; each family numbers its own from 1. This is one that couldn't be read: the second number is a kept text that says why.
+const REFUSED: u64 = 0xff
+
+/// Tells that something happened which can't be told. False when there is no memory for the reason: then the recording can't go on.
+pub fn tell_refusal(why: str) -> bool needs { collector.memory.Keeping, collector.observe.events.notes.Telling } {
+    let .Some(text) = collector.memory.keep(std.bytes.of_str(why)) else { return false }
+    collector.observe.events.notes.Telling.tell([REFUSED, text, 0, 0, 0, 0])
+    true
+}
+
+/// What a callback of these families answers.
+pub fn went_on(is_told: Option<bool>) -> bool needs { collector.core.Words } { (is_told ?? false) || collector.core.refuse("no memory for what a hook has to tell") }
+
+/// The hour whose events are read.
+@derive(Copy)
+pub struct HourOfEvents {
+    /// The world that the capture reads. What happened in one that is gone isn't told.
+    pub world: u64
+    /// All events since the last capture belong to this hour (`Moment.unbroken_since` is an earlier hour).
+    pub is_unbroken: bool
+    /// The family's hooks stand (`collector.core.why_missing`).
+    pub is_hooked: bool
+}
+
+/// What the events of a family come to. `numbered` is how many were given a number of their own, also in an hour that isn't told, so that the numbers go on behind them.
+pub struct Heard<T> { pub rows: Result<Vec<T>, str>, pub numbered: u64 }
+
+/// Makes the rows of a family. `make` pushes those of one event, which are numbered from the number it is given.
+pub fn hear<T>(events: [collector.core.Event], family: collector.timing.Family, hour: HourOfEvents, unhooked: str, first: u64, make: (move collector.core.Event, u64, mut Vec<T>) -> ()) -> Heard<T> needs { collector.memory.Keeping } {
+    let rows: Vec<T> = []
+    let why: Option<str> = .None
+    for event in events {
+        if event.world != hour.world || collector.timing.Hook.of(event.hook).family() != family { continue }
+        if event.fields[0] & 0xff == REFUSED {
+            if why.is_none() { why = .Some(kept_words(event.fields[1])) }
+            continue
+        }
+        if why.is_none() {
+            let next = first + rows.len()
+            make(event, next, mut rows)
+        }
+    }
+    let numbered = rows.len()
+    if !hour.is_hooked { return Heard { rows: .Err(unhooked.clone()), numbered } }
+    if !hour.is_unbroken { return Heard { rows: .Err("event ledger first/branch/recovery interval is partial"), numbered } }
+    if why is .Some(words) { return Heard { rows: .Err(words), numbered } }
+    Heard { rows: .Ok(move rows), numbered }
+}
+priv fn kept_words(text: u64) -> str needs { collector.memory.Keeping } {
+    let bytes: Vec<u8> = []
+    collector.memory.push_kept(text, mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+/// Pushes the texts that these events hold, to be let go of (`collector.memory.let_go`) once the frame is staged. Also for events of a world that is gone.
+pub fn push_texts(events: [collector.core.Event], mut texts: Vec<u64>) {
+    for event in events {
+        let family = collector.timing.Hook.of(event.hook).family()
+        if family != .AirLosses && family != .BuildingBombing && family != .NuclearStrikes && family != .CombatEngagementRefreshes { continue }
+        let kind = event.fields[0] & 0xff
+        if kind == REFUSED || (family == .NuclearStrikes && kind == collector.observe.changes.strikes.PART_REFUSED) { texts.push(event.fields[1]) }
+    }
+}

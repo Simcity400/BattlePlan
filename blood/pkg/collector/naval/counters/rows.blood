@@ -1,0 +1,140 @@
+/// The rows of counters and of the ways of task forces, and what each is made from (Rust: `table_inputs`, `port_inputs` and `motion_input` in `naval_counters.rs`). **Whatever a row gets, its note has to say too.**
+namespace collector.naval.counters
+
+/// Where the supply of a task force comes from. Missing when the game's list couldn't be read.
+priv fn origins_of(one: engine.ship.TaskForceCounterRow, found: engine.ship.FleetCounters) -> Option<[engine.army.UnitSupplyInputsOrigin]> from { found } {
+    let .Some(supply) = one.supply else { return .None }
+    let .Ok(count) = supply.origins_len else { return .None }
+    .Some(found.supply_origins[one.supply_origins_start..one.supply_origins_start + count])
+}
+
+fn note_counter(one: engine.ship.TaskForceCounterRow, found: engine.ship.FleetCounters, mut lists: collector.projection.Record) {
+    lists.numbers([one.is_in_regions.to_i64(), one.running_away.to_i64(), one.engagement_rule.to_i64(), one.mission_region_count.to_i64(), one.bombardment_region.to_i64(), one.repair_parent.to_i64(), one.detached_activity.to_i64()])
+    lists.numbers([one.repair_last_mission.to_i64(), one.received_supply_ratio, one.attached_headquarters.to_i64(), if one.name.is_some() { 1 } else { 0 }])
+    if one.name is .Some(span) { lists.text(span.of(found.names)) }
+    collector.workers.divisions.note_supply(one.supply, origins_of(one, found), mut lists)
+    if one.port_mission is .Some(inputs) && found.port is .Some(_) { note_port(inputs, found, mut lists) } else { lists.number(0) }
+}
+/// What of a stay in port is there: a bit for each of the three.
+priv fn note_port(inputs: engine.ship.TaskForcePortMissionInputs, found: engine.ship.FleetCounters, mut lists: collector.projection.Record) {
+    let parts: u64 = 1
+    if inputs.searching.is_some() { parts |= 2 }
+    if inputs.engagement_target.is_some() { parts |= 4 }
+    if inputs.avoided_ship_types.is_some() { parts |= 8 }
+    lists.number(parts)
+    match found.port {
+        .None => {}
+        .Some(port) => {
+            if inputs.searching is .Some(span) {
+                lists.number(span.length)
+                for one in port.searchers[span.start..span.start + span.length] { lists.numbers([maybe_long(one.reference), (one.reference ?? 0).to_i64(), maybe_flag(one.resolves), if one.roster_owner is .Some(owner) { owner.to_i64() } else { -1 }]) }
+            }
+            if inputs.engagement_target is .Some(target) { lists.numbers([target.reference.to_i64(), maybe_flag(target.resolves)]) }
+            if inputs.avoided_ship_types is .Some(span) {
+                lists.number(span.length)
+                for one in port.avoided[span.start..span.start + span.length] {
+                    lists.number(if one.is_some() { 1 } else { 0 })
+                    if one is .Some(text) { lists.text(text.of(port.bytes)) }
+                }
+            }
+        }
+    }
+}
+priv fn maybe_long(value: Option<u64>) -> i64 { if value.is_some() { 1 } else { 0 } }
+priv fn maybe_flag(value: Option<bool>) -> i64 { if value is .Some(flag) { if flag { 1 } else { 0 } } else { -1 } }
+
+fn counter_row(one: engine.ship.TaskForceCounterRow, found: engine.ship.FleetCounters) -> record.tables.domains.presentation.TaskForceCounterInputRow {
+    let name: Option<Vec<u8>> = if one.name is .Some(span) { .Some(span.of(found.names).to_vec()) } else { .None }
+    let supply: Option<record.tables.base.UnitSupplyInputs> = if one.supply is .Some(inputs) { .Some(collector.workers.divisions.supply(inputs, origins_of(one, found))) } else { .None }
+    record.tables.domains.presentation.TaskForceCounterInputRow {
+        task_force: one.id, is_in_regions: one.is_in_regions, running_away: one.running_away, engagement_rule: one.engagement_rule, mission_region_count: one.mission_region_count, bombardment_region: one.bombardment_region
+        repair_parent: one.repair_parent, detached_activity: one.detached_activity, repair_last_mission: one.repair_last_mission, received_supply_ratio: one.received_supply_ratio, attached_headquarters: one.attached_headquarters
+        name: .Value(move name), supply: .Value(move supply), port_mission: .Value(port_row(one, found))
+    }
+}
+priv fn port_row(one: engine.ship.TaskForceCounterRow, found: engine.ship.FleetCounters) -> Option<record.tables.domains.presentation.NavalPortMissionInputs> {
+    let .Some(inputs) = one.port_mission else { return .None }
+    match found.port {
+        .None => .None
+        .Some(port) => {
+            let searching: Option<Vec<record.tables.domains.presentation.NavalSearcher>> = .None
+            if inputs.searching is .Some(span) { searching = .Some([record.tables.domains.presentation.NavalSearcher { reference: each.reference, resolves: each.resolves, roster_owner: each.roster_owner } for each in port.searchers[span.start..span.start + span.length]]) }
+            let avoided_ship_types: Option<Vec<Option<Vec<u8>>>> = .None
+            if inputs.avoided_ship_types is .Some(span) {
+                let names: Vec<Option<Vec<u8>>> = []
+                for each in port.avoided[span.start..span.start + span.length] { names.push(if each is .Some(text) { .Some(text.of(port.bytes).to_vec()) } else { .None }) }
+                avoided_ship_types = .Some(move names)
+            }
+            let engagement_target: Option<record.tables.domains.presentation.NavalEngagementTarget> = if inputs.engagement_target is .Some(target) { .Some(record.tables.domains.presentation.NavalEngagementTarget { reference: target.reference, resolves: target.resolves }) } else { .None }
+            .Some(record.tables.domains.presentation.NavalPortMissionInputs { sample_hour: .Host, searching: move searching, engagement_target, avoided_ship_types: move avoided_ship_types })
+        }
+    }
+}
+
+fn Counters.note_fleet(counters: Counters, one: engine.ship.FleetCounterRow, mut lists: collector.projection.Record) {
+    lists.ids(one.rgba)
+    lists.numbers([one.mission_region_count.to_i64()])
+    lists.number(one.len)
+    for force in collector.naval.stretch_of(counters.found.rosters, [one.start, one.len]) { lists.number(force) }
+    match counters.areas.get_view(one.id) {
+        .Some(known) => match known.numbers {
+            .Some(numbers) => {
+                lists.number(1)
+                lists.ids(numbers)
+            }
+            .None => lists.number(0)
+        }
+        .None => lists.number(0)
+    }
+}
+fn Counters.fleet_row(counters: Counters, one: engine.ship.FleetCounterRow) -> record.tables.domains.presentation.FleetCounterInputRow {
+    let areas: Option<Vec<u32>> = match counters.areas.get_view(one.id) {
+        .Some(known) => known.numbers.clone()
+        .None => .None
+    }
+    record.tables.domains.presentation.FleetCounterInputRow {
+        fleet: one.id, red: one.rgba[0], green: one.rgba[1], blue: one.rgba[2], alpha: one.rgba[3], mission_region_count: one.mission_region_count
+        task_forces: collector.naval.stretch_of(counters.found.rosters, [one.start, one.len]).to_vec(), mission_regions: .Value(move areas)
+    }
+}
+
+priv fn had<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> Option<T> { if read is .Ok(value) { .Some(value) } else { .None } }
+priv fn arrival(one: engine.ship.MapMotionRow) -> Option<record.tables.domains.weather.FreshTaskForceCounterEta> {
+    match one.fresh {
+        .None => .None
+        .Some(fresh) => .Some(record.tables.domains.weather.FreshTaskForceCounterEta {
+            sample_hour: .Host, base_speed: had(fresh.base_speed), speed_modifier: had(fresh.speed_modifier), terrain_class: had(fresh.terrain_class), modified_range: had(fresh.modified_range), exiled: had(fresh.exiled)
+            strategic_redeployment: had(fresh.strategic_redeployment)
+        })
+    }
+}
+/// A number that may be missing: whether it is there, and the number.
+priv fn note_maybe(value: Option<i64>, mut lists: collector.projection.Record) {
+    lists.number(if value.is_some() { 1 } else { 0 })
+    lists.number((value ?? 0).to_u64())
+}
+priv fn wide<T: std.Copy>(value: Option<T>, widen: T -> i64) -> Option<i64> { if value is .Some(there) { .Some(widen(there)) } else { .None } }
+fn note_motion(one: engine.ship.MapMotionRow, paths: [u32], mut lists: collector.projection.Record) {
+    lists.numbers([one.target.to_i64(), one.combat_role.to_i64()])
+    lists.ids(paths[one.ordinary_start..one.ordinary_start + one.ordinary_len])
+    lists.ids(paths[one.ordinary_start + one.ordinary_len..one.ordinary_start + one.ordinary_len + one.alternate_len])
+    note_maybe(one.movement_numerator, mut lists)
+    for flag in [one.retreat, one.withdrawal, one.naval_transfer] { note_maybe(wide(flag, { value => value.to_i64() }), mut lists) }
+    let links = one.combat_links ?? [0, 0]
+    lists.numbers([if one.combat_links.is_some() { 1 } else { 0 }, links[0].to_i64(), links[1].to_i64()])
+    let .Some(fresh) = arrival(one) else {
+        lists.number(0)
+        return
+    }
+    lists.number(1)
+    for value in [fresh.base_speed, fresh.speed_modifier, fresh.modified_range] { note_maybe(value, mut lists) }
+    note_maybe(wide(fresh.terrain_class, { value => value.to_i64() }), mut lists)
+    for flag in [fresh.exiled, fresh.strategic_redeployment] { note_maybe(wide(flag, { value => value.to_i64() }), mut lists) }
+}
+fn motion_row(one: engine.ship.MapMotionRow, paths: [u32]) -> record.tables.domains.weather.TaskForceMapMotionRow {
+    let alternate = one.ordinary_start + one.ordinary_len
+    record.tables.domains.weather.TaskForceMapMotionRow {
+        task_force: one.id, target: one.target, combat_role: one.combat_role, path: paths[one.ordinary_start..alternate].to_vec(), alternate_path: paths[alternate..alternate + one.alternate_len].to_vec()
+        movement_numerator: .Value(one.movement_numerator), retreat: .Value(one.retreat), withdrawal: .Value(one.withdrawal), naval_transfer: .Value(one.naval_transfer), combat_links: .Value(one.combat_links), fresh: .Value(arrival(one))
+    }
+}

@@ -1,0 +1,62 @@
+/// Air wings: their aircraft, what the map shows of them, and which aircraft they ask for (Rust: `wing_changes.rs`, `wing_preferences.rs`).
+namespace collector.observe.changes.wings
+
+/// The aircraft of a wing, by the address of its pool (`pool_of`).
+pub const WING_POOLS: collector.timing.Watch = collector.timing.Watch.of(.WingPools)
+/// Single parts of a wing, a raid or a base, by the keys below.
+pub const WING_PLACES: collector.timing.Watch = collector.timing.Watch.of(.WingPlaces)
+/// Which aircraft a wing asks for as a replacement, by the wing's reference.
+pub const WING_PREFERENCES: collector.timing.Watch = collector.timing.Watch.of(.WingPreferences)
+
+pub fn pool_of(wing: u64) -> u64 { wing.wrapping_add(engine.events.AirWingEquipmentMutations.POOL.offset) }
+/// The keys of WING_PLACES: the object's address and a small number for the part. Objects lie further apart than that. (Rust takes the address of the field, which
+/// two builds of the game keep in different places.)
+pub fn training_of(wing: u64) -> u64 { wing.wrapping_add(1) }
+pub fn coverage_of(wing: u64) -> u64 { wing.wrapping_add(2) }
+pub fn raid_of(wing: u64) -> u64 { wing.wrapping_add(3) }
+/// Whether the raid that a wing points at is there.
+pub fn raid_life_of(raid: u64) -> u64 { raid.wrapping_add(4) }
+/// The list of wings that are on their way to a base.
+pub fn incoming_of(base: u64) -> u64 { base.wrapping_add(5) }
+
+/// A wing loses aircraft (destruction of equipment, K10).
+pub fn wing_changed(wing: u64) needs { collector.timing.Marking } { WING_POOLS.touch_also(pool_of(wing)) }
+/// A wing is deleted, and another one may lie there soon.
+priv fn wing_goes(wing: u64) needs { collector.observe.changes.Touching } {
+    wing_changed(wing)
+    for key in [training_of(wing), coverage_of(wing), raid_of(wing)] { WING_PLACES.touch_also(key) }
+    preference_unknown(wing)
+}
+/// A wing is made, handed over or deleted: what it asked for may not be what is known of its reference.
+pub fn preference_unknown(wing: u64) needs { collector.observe.changes.Touching } {
+    let object: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    if object.read(engine.parts.AirWing.REFERENCE_TYPE) is .Some(reference) { WING_PREFERENCES.touch_also(reference) } else { WING_PREFERENCES.touch_every() }
+}
+/// A command sets it for the wings that it lists by their references.
+priv fn preference_ordered(command: u64) needs { collector.observe.changes.Touching } { if !touch_listed(command) { WING_PREFERENCES.touch_every() } }
+priv fn touch_listed(command: u64) -> bool needs { collector.observe.changes.Touching } {
+    let .Some(wings) = engine.memory.List.read(command.wrapping_add(engine.air.AirWingReplacement.COMMAND_WINGS), 8) else { return false }
+    for i in 0..wings.count {
+        let .Some(at) = wings.element(i, 8) else { return false }
+        let .Some(reference) = engine.memory.read<u64>(at) else { return false }
+        if reference == 0 { continue }
+        if reference.to_u32() != engine.parts.AirWing.TYPE { return false }
+        WING_PREFERENCES.touch_also(reference)
+    }
+    true
+}
+
+pub fn add_airplanes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { wing_changed(call.arguments[0]); true }
+pub fn add_equipment_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { wing_changed(call.arguments[0]); true }
+pub fn move_airplanes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { wing_changed(call.arguments[0]); wing_changed(call.arguments[1]); true }
+pub fn subtract_equipment_pool_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { wing_changed(call.arguments[0]); true }
+pub fn trim_airplanes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_POOLS.touch_also(call.arguments[0]); true }
+pub fn return_airplanes_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_POOLS.touch_also(call.arguments[0]); true }
+pub fn destroy_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { wing_goes(call.arguments[0]); true }
+pub fn wing_training_stop_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(training_of(call.arguments[0].wrapping_sub(engine.events.AirWingEquipmentMutations.MISSION.offset))); true }
+pub fn wing_attachment_coverage_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(coverage_of(call.arguments[2])); true }
+pub fn wing_raid_reference_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(raid_of(call.arguments[0])); true }
+pub fn raid_reference_lifetime_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(raid_life_of(call.arguments[0])); true }
+pub fn append_incoming_air_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(incoming_of(call.arguments[0])); true }
+pub fn erase_incoming_air_wing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { WING_PLACES.touch_also(incoming_of(call.arguments[0])); true }
+pub fn set_wing_replacement_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { preference_ordered(call.arguments[0]); true }

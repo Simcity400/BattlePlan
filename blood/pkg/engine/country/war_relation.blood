@@ -5,6 +5,8 @@ namespace engine.country
 pub struct WarRelation {}
 
 pub const WarRelation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dcc08 }
+/// The word that the names of wars begin with: eight letters in the program, with a zero behind them.
+pub const WarRelation.NAME_PREFIX_RVA: exe.Rva = exe.Rva { at: 0x29ddc90 }
 pub const WarRelation.FIRST_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x50 }
 pub const WarRelation.SECOND_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x58 }
 pub const WarRelation.FIRST_UNKNOWN_CASUALTIES: engine.memory.Field<WarRelation, i64> = engine.memory.Field { offset: 0x60 }

@@ -1,0 +1,41 @@
+namespace collector.projects.supply
+
+test "the places that a country may draw supply from come as runs, and its trains one by one" {
+    let trains = engine.world.SupplyTrains.new()
+    for (variant, count) in [(0u64, std.i32.MIN), (std.u64.MAX, std.i32.MAX), (0, 0)] { trains.entries.push(engine.world.CountrySupplySystemTrainEntryRow { variant, count }) }
+    trains.access.push_bytes([1, 255, 128, 7])
+    let runs: Vec<[u32; 2]> = [[0, 1], [1, 2], [9, 1]]
+    trains.runs = move runs
+    let one = engine.world.SupplyTrainsRow { country: 99, node_count: 4, entries_start: 1, entries_len: 2, access_count: 12, runs_start: 1, runs_len: 2, values_start: 1, values_len: 3, allocated_trucks: .Some(-1), required_trucks_raw: .None, required_trains: .Some(3) }
+    let told = train_row(one, trains)
+    assert told.country == 99 && told.allocations.len() == 2 && told.allocations[0].variant == std.u64.MAX && told.allocations[1].count == 0
+    assert told.controller_access == record.tables.domains.land.SparseBytes { len: 12, runs: [record.tables.domains.land.ByteRun { start: 1, bytes: [255, 128] }, record.tables.domains.land.ByteRun { start: 9, bytes: [7] }] }
+    assert told.required_trucks_raw == .Value(.None) && told.allocated_trucks == .Value(.Some(-1)) && told.required_trains == .Value(.Some(3))
+}
+
+test "a hub's row has its own way out of the way of all" {
+    let route = engine.land.SupplyRouteRow { r#from: 1, to: 65_535, break_after: 255, start: 2, len: 3 }
+    let one = engine.land.SupplyNodeRow { country: 3, index: 0, province: 13, kind: std.u32.MAX, flag: 255, available: std.i64.MIN, consumed: std.i64.MAX, parent: -1, route }
+    let told = node_row(one, [9, 9, 3, 0, 3])
+    assert told.path == [3u32, 0, 3] && told.route_to == 65_535 && told.parent == -1 && told.available == std.i64.MIN && told.kind == std.u32.MAX
+}
+
+test "a country whose supply can't be read costs the table this hour, and the next one reads everybody" {
+    let made = collector.sorties.Made.new()
+    made.zeros(collector.sorties.GAME, 0x1000)
+    made.countries(6, 0x200)
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let supply = Supply.new()
+        for hour in [30i32, 31] {
+            let at = collector.sorties.hour_of(hour)
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { supply.read(at) }
+            assert supply.selection().is_whole && supply.selection().read_owners() == [1u32, 2, 3, 4, 5]
+            let told = supply.tell(at, collector.sorties.since(0))
+            assert !collector.sorties.why_of(told.nodes).is_empty() && !collector.sorties.why_of(told.trains).is_empty()
+            supply.settled()
+        }
+        // Without a reading there is nothing to tell.
+        supply.forget()
+        assert supply.tell(collector.sorties.hour_of(32), collector.sorties.since(0)).nodes is .NotRead
+    }
+}

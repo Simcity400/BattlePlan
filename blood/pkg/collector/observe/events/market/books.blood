@@ -1,0 +1,262 @@
+/// What the recording has of the market: of each country what it offers, every contract and request, every agreement about lend-lease. The events of an hour are played
+/// on it in their order, and then only what they marked is read out of the game again.
+///
+/// Rust keeps the same (`held.rs`), and besides the state of four watches, their renewals, epochs and half-told totals. All that falls away: a
+/// capture reads while the game stands still, and a hook tells the totals of an agreement in one piece.
+namespace collector.observe.events.market
+
+/// The three tables that say how the market stands.
+const COUNTRIES: u64 = 0
+const CONTRACTS: u64 = 1
+const AGREEMENTS: u64 = 2
+
+/// `since`: what happened before this number is in the row already.
+struct HeldCountry { identity: engine.memory.Country, manager: u64, since: u64, row: record.tables.domains.economy.CountryMarketRow }
+struct HeldAgreement { since: u64, row: record.tables.domains.economy.LendLeaseAgreementRow }
+struct HeldContract {
+    pointer: u64
+    since: u64
+    row: record.tables.domains.economy.MarketContractTermsRow
+    /// How much had been delivered when it was read last, and what it costs in all.
+    delivered: record.tables.domains.economy.MarketPool
+    cost: i64
+    /// The look at which its variables were read last.
+    looked: u32
+}
+/// An agreement or a contract that is to be read at the capture: its last event, where it lies, and which parts.
+struct Mark { event: record.tables.domains.economy.MarketEventRow, pointer: u64, demand: u8 }
+
+struct Books {
+    countries: Shelf<HeldCountry>
+    contracts: Shelf<HeldContract>
+    agreements: Shelf<HeldAgreement>
+    /// All countries of the last look, in the order of their slots.
+    roster: Vec<engine.memory.Country>
+    /// Countries that are to be read again as a whole, with the market that they belong to.
+    pending: Shelf<(engine.memory.Country, u64)>
+    /// Countries whose market has changed and which nobody has found in the game.
+    strangers: Set<u32>
+    wants: Shelf<engine.production.MarketLedgerDemand>
+    agreement_marks: Shelf<Mark>
+    contract_marks: Shelf<Mark>
+    /// New contracts and requests, and where they lie.
+    admissions: Shelf<u64>
+    /// Those of which an amount was missed. A total says nothing about them any more.
+    unsure_agreements: Set<uint.U128>
+    unsure_contracts: Set<uint.U128>
+    /// The agreements that say how much fuel came last. That holds for one hour.
+    fuelled: Vec<uint.U128>
+    fuel_hour: Option<i32>
+    /// Rows that are new, other or gone, by table.
+    changed: [Vec<uint.U128>; 3]
+    refusals: [Option<str>; 3]
+}
+fn Books.new() -> Books {
+    Books {
+        countries: Shelf.new(), contracts: Shelf.new(), agreements: Shelf.new(), roster: [], pending: Shelf.new(), strangers: Set.new(), wants: Shelf.new()
+        agreement_marks: Shelf.new(), contract_marks: Shelf.new(), admissions: Shelf.new(), unsure_agreements: Set.new(), unsure_contracts: Set.new(), fuelled: [], fuel_hour: .None
+        changed: [[], [], []], refusals: [.None, .None, .None]
+    }
+}
+
+fn Books.refuse(mut books: Books, table: u64, why: str) { books.refusals[table] = .Some(why.clone()) }
+/// Whether a newly read agreement or contract has the event in it already.
+priv fn Books.has_agreement_after(books: Books, key: uint.U128, number: u64) -> bool { if books.agreements.place(key) is .Some(at) { number < books.agreements.all[at].since } else { false } }
+priv fn Books.has_contract_after(books: Books, key: uint.U128, number: u64) -> bool { if books.contracts.place(key) is .Some(at) { number < books.contracts.all[at].since } else { false } }
+
+/// Amounts that can't be told. From then on a total of this agreement or contract says nothing, until it was read anew.
+fn Books.miss(mut books: Books, event: record.tables.domains.economy.MarketEventRow, is_contract: bool, demand: u8, why: u32, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    if is_contract {
+        if demand & READ_PURCHASE_TOTAL == 0 { return }
+        let _ = books.unsure_contracts.insert(contract_key(event.country, event.agreement, 1))
+    } else {
+        if demand & (READ_DELIVERED | READ_SUNK) == 0 { return }
+        let _ = books.unsure_agreements.insert(agreement_key(event.country, event.agreement))
+    }
+    push_missing(event, is_contract, demand, why, mut events)
+}
+
+/// The fuel that came last counts for the hour in which it came.
+fn Books.begin(mut books: Books, hour: i32) {
+    books.refusals[COUNTRIES] = .None
+    if books.fuel_hour == .Some(hour) { return }
+    books.fuel_hour = .Some(hour)
+    for key in std.mem.take(mut books.fuelled) {
+        let .Some(at) = books.agreements.place(key) else { continue }
+        if books.agreements.all[at].row.last_fuel_delivered_raw == 0 { continue }
+        books.agreements.all[at].row.last_fuel_delivered_raw = 0
+        books.changed[AGREEMENTS].push(key)
+    }
+}
+
+/// Plays one event. A row that can't be told any more is told as such; the event is.
+fn Books.play(mut books: Books, step: Step, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    let (root, number) = (step.root, step.number)
+    let event = event_of(root, number, 0)
+    let key = agreement_key(root.country, root.id)
+    match step.heard {
+        .Amended { flags, date, daily, share, items, .. } => {
+            books.erase_mark(key, mut events)
+            if !books.has_agreement_after(key, number) { books.amend(root, number, flags, date, daily, share, items) }
+        }
+        .Totals { delivered, sunk } => if !books.has_agreement_after(key, number) { books.take_totals(root, event, delivered, sunk, mut events) }
+        .AgreementGone => {
+            books.erase_mark(key, mut events)
+            if !books.has_agreement_after(key, number) {
+                let _ = books.agreements.take(key)
+                books.fuelled.retain({ one => one != key })
+                books.changed[AGREEMENTS].push(key)
+            }
+        }
+        .Fuel { amount, is_lost } => if books.refusals[AGREEMENTS].is_none() && !books.has_agreement_after(key, number) { books.burn(key, amount, is_lost) }
+        .Stock => {
+            let own = country_key(root.country)
+            if books.countries.place(own) is .Some(at) { if number >= books.countries.all[at].since { books.want(root.country, ONLY_STOCK) } }
+        }
+        .Touched(part) => books.want(root.country, engine.production.MarketLedgerDemand { stockpile: false, price_levels: part == PART_PRICES, subsidies: part == PART_SUBSIDIES, automation: part == PART_OPTIONS })
+        .AgreementMarked { demand, pointer } => if !books.has_agreement_after(key, number) { mark(mut books.agreement_marks, key, event, pointer, demand) }
+        .ContractMarked { demand, pointer } => books.mark_contract(root, number, demand, pointer)
+        .Delivery { demand, pointer } => books.mark_contract(root, number + 1, demand, pointer)
+        .Created { kind, pointer } => {
+            books.end_contract(root, number, kind, false)
+            let _ = books.admissions.put(contract_key(root.country, root.id, kind), pointer)
+        }
+        .RequestGone(_) => books.end_contract(root, number, 0, true)
+        .ContractGone { has_cost, completed, progress, cost } => {
+            books.finish_contract(event, has_cost, completed, progress, cost, mut events)
+            books.end_contract(root, number, 1, true)
+        }
+        .Reset => books.reset_country(root.country)
+        .Refused(_) | .Paid { .. } => {}
+    }
+    step.push_rows(mut events)
+}
+
+priv fn mark(mut marks: Shelf<Mark>, key: uint.U128, event: record.tables.domains.economy.MarketEventRow, pointer: u64, demand: u8) {
+    let before: u8 = 0
+    if marks.place(key) is .Some(at) { before = marks.all[at].demand }
+    let _ = marks.put(key, Mark { event, pointer, demand: before | demand })
+}
+priv fn Books.mark_contract(mut books: Books, root: Root, number: u64, demand: u8, pointer: u64) {
+    let key = contract_key(root.country, root.id, 1)
+    if !books.has_contract_after(key, number) { mark(mut books.contract_marks, key, event_of(root, number, 0), pointer, demand) }
+}
+priv const ONLY_STOCK: engine.production.MarketLedgerDemand = engine.production.MarketLedgerDemand { stockpile: true, price_levels: false, subsidies: false, automation: false }
+/// The game erases what a mark meant before it was read, and nobody has told the totals.
+priv fn Books.erase_mark(mut books: Books, key: uint.U128, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    if books.agreement_marks.take(key) is .Some(lost) { books.miss(lost.event, false, lost.demand, ERASED, mut events) }
+}
+priv fn Books.want(mut books: Books, country: u32, demand: engine.production.MarketLedgerDemand) {
+    let key = country_key(country)
+    let all = demand
+    if books.wants.place(key) is .Some(at) {
+        let before = books.wants.all[at]
+        all = engine.production.MarketLedgerDemand {
+            stockpile: before.stockpile || demand.stockpile, price_levels: before.price_levels || demand.price_levels
+            subsidies: before.subsidies || demand.subsidies, automation: before.automation || demand.automation
+        }
+    }
+    let _ = books.wants.put(key, all)
+}
+
+/// The place of an agreement, which is put there if it is new.
+priv fn Books.agreement(mut books: Books, root: Root) -> u64 {
+    let key = agreement_key(root.country, root.id)
+    if books.agreements.place(key) is .Some(at) { return at }
+    books.agreements.put(key, HeldAgreement { since: 0, row: blank_agreement(root) })
+}
+priv fn Books.amend(mut books: Books, root: Root, number: u64, flags: u8, date: i32, daily: i64, share: i64, items: [Item]) {
+    let at = books.agreement(root)
+    let is_followed = books.refusals[AGREEMENTS].is_none()
+    let needs_of: [record.tables.domains.economy.MarketPool; 3] = [
+        record.tables.domains.economy.MarketPool { allow_zero: flags & 1 != 0, items: [] }
+        record.tables.domains.economy.MarketPool { allow_zero: flags & 2 != 0, items: [] }
+        record.tables.domains.economy.MarketPool { allow_zero: flags & 4 != 0, items: [] }
+    ]
+    if is_followed { for item in items { needs_of[item.mode.to_u64()].items.push(record.tables.domains.economy.MarketEquipment { variant: item.variant, amount_raw: item.amount_raw }) } }
+    books.agreements.all[at].row.revision = number + 1
+    books.agreements.all[at].row.active_since = date
+    books.agreements.all[at].row.last_delivery = date
+    books.agreements.all[at].row.fuel_daily_raw = daily
+    books.agreements.all[at].row.fuel_percentage_raw = share
+    books.agreements.all[at].row.fuel_sent_raw = 0
+    books.agreements.all[at].row.monthly = needs_of[0].clone()
+    books.agreements.all[at].row.percentage = needs_of[1].clone()
+    books.agreements.all[at].row.once = needs_of[2].clone()
+    books.agreements.all[at].row.delivered.items = []
+    books.agreements.all[at].row.sunk.items = []
+    books.changed[AGREEMENTS].push(agreement_key(root.country, root.id))
+}
+priv fn Books.take_totals(mut books: Books, root: Root, event: record.tables.domains.economy.MarketEventRow, delivered: record.tables.domains.economy.MarketPool, sunk: record.tables.domains.economy.MarketPool, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    let key = agreement_key(root.country, root.id)
+    let _ = books.agreement_marks.take(key)
+    // Of one that nobody has read it isn't known how much was told before. Rust counts from nothing then, and tells again all that was ever delivered.
+    let is_unknown = !books.agreements.has(key) && !(delivered.items.is_empty() && sunk.items.is_empty())
+    if books.unsure_agreements.contains(key) || is_unknown {
+        books.miss(event, false, READ_DELIVERED | READ_SUNK, NO_BASELINE, mut events)
+        return
+    }
+    let at = books.agreement(root)
+    increments(books.agreements.all[at].row.delivered.items, delivered.items, event, DELIVERED, mut events)
+    increments(books.agreements.all[at].row.sunk.items, sunk.items, event, LOST, mut events)
+    books.agreements.all[at].row.delivered = delivered.clone()
+    books.agreements.all[at].row.sunk = sunk.clone()
+    books.changed[AGREEMENTS].push(key)
+}
+priv fn Books.burn(mut books: Books, key: uint.U128, amount: i64, is_lost: bool) {
+    let .Some(at) = books.agreements.place(key) else {
+        books.refuse(AGREEMENTS, "market event names an unobserved agreement revision")
+        return
+    }
+    if is_lost { books.agreements.all[at].row.fuel_sunk_raw = books.agreements.all[at].row.fuel_sunk_raw.wrapping_add(amount) }
+    else {
+        books.agreements.all[at].row.fuel_sent_raw = books.agreements.all[at].row.fuel_sent_raw.wrapping_add(amount)
+        books.agreements.all[at].row.last_fuel_delivered_raw = amount
+        books.fuelled.push(key)
+    }
+    books.changed[AGREEMENTS].push(key)
+}
+
+/// A contract or a request is gone, or one begins where another may have been.
+priv fn Books.end_contract(mut books: Books, root: Root, number: u64, kind: u8, is_gone: bool) {
+    let key = contract_key(root.country, root.id, kind)
+    if books.has_contract_after(key, number) { return }
+    let _ = books.contracts.take(key)
+    if is_gone {
+        let _ = books.contract_marks.take(key)
+        let _ = books.admissions.take(key)
+    }
+    books.changed[CONTRACTS].push(key)
+}
+/// What was delivered of a contract until its end.
+priv fn Books.finish_contract(mut books: Books, event: record.tables.domains.economy.MarketEventRow, has_cost: bool, completed: u32, progress: i64, cost: i64, mut events: Vec<record.tables.domains.economy.MarketEventRow>) {
+    let key = contract_key(event.country, event.agreement, 1)
+    let _ = books.contract_marks.take(key)
+    let has_delivered = progress != 0 || completed != 0
+    let place = books.contracts.place(key)
+    let is_unsure = books.unsure_contracts.contains(key)
+    if is_unsure || (place.is_none() && has_delivered) {
+        books.miss(event, true, READ_PURCHASE_TOTAL, if is_unsure { NO_BASELINE } else { NOT_ADMITTED }, mut events)
+        return
+    }
+    let .Some(at) = place else { return }
+    if event.occurrence < books.contracts.all[at].since { return }
+    let next = record.tables.domains.economy.MarketPool { allow_zero: false, items: [] }
+    if has_delivered { next = contract_total(books.contracts.all[at].row.equipment, progress, if has_cost { cost } else { books.contracts.all[at].cost }) }
+    increments(books.contracts.all[at].delivered.items, next.items, event, CONTRACT_DELIVERED, mut events)
+    books.contracts.all[at].delivered = next
+}
+/// Everything about the country's market is read again. Its contracts and agreements stay.
+priv fn Books.reset_country(mut books: Books, country: u32) {
+    let key = country_key(country)
+    if books.countries.take(key) is .Some(held) { if !books.pending.has(key) { let _ = books.pending.put(key, (held.identity, held.manager)) } }
+    let _ = books.wants.take(key)
+    books.changed[COUNTRIES].push(key)
+}
+/// The country couldn't be read. That costs the table this hour, and the country is read as a whole in the next.
+fn Books.refuse_country(mut books: Books, country: u32, why: str) {
+    books.refuse(COUNTRIES, why)
+    let key = country_key(country)
+    if books.countries.place(key) is .Some(at) { if !books.pending.has(key) { let _ = books.pending.put(key, (books.countries.all[at].identity, books.countries.all[at].manager)) } }
+    else if !books.pending.has(key) { let _ = books.strangers.insert(country) }
+}

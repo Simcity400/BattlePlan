@@ -1,0 +1,83 @@
+/// The unit's work behind the gate in four parts. They touch nothing of each other, so the crew does them side by side; alone they are done one after the other.
+namespace collector.intel
+
+/// How many threads may work for whoever asks, himself among them. One when there is no crew.
+fn hands() -> u64 needs { collector.workers.Crews } {
+    let report = collector.workers.Crew.Readers.report()
+    if report.threads == 0 { 1 } else { report.width + 1 }
+}
+
+/// A part of the work: what it needs of the unit, and nothing else. It comes back with what it found.
+struct Part {
+    given: Given
+    /// What the hooks of this unit told, for `knowledge` alone.
+    events: Vec<collector.core.Event> = []
+    plain: Option<PlainTables> = .None
+    flags: Option<collector.intel.flags.Flags> = .None
+    variables: Option<collector.intel.variables.Variables> = .None
+    relations: Option<Relations> = .None
+    knowledge: Option<Knowledge> = .None
+    withheld: collector.memory.Withheld
+    times: collector.timing.TableTimes
+    /// False when a thread that helped has trapped.
+    is_whole: bool = true
+}
+fn Part.of(given: Given) -> Part { Part { given, withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new() } }
+
+@c_fn("collector_intel_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.workers.work<Part, Part>(job, { move part => worked_off(move part) }) } } ?? 0
+    }
+}
+priv fn worked_off(move part: Part) -> Part needs { collector.core.Reading, collector.workers.Crews } {
+    let own = move part
+    own.work()
+    own
+}
+
+priv fn Part.work(mut part: Part) needs { collector.core.Reading, collector.workers.Crews } {
+    let given = part.given
+    let times = std.mem.replace(mut part.times, collector.timing.TableTimes.new())
+    let withheld = std.mem.replace(mut part.withheld, collector.memory.Withheld.nothing())
+    let knowledge = std.mem.replace(mut part.knowledge, .None)
+    if move knowledge is .Some(held) {
+        let own = move held
+        part.is_whole = own.walk(given, part.events)
+        part.knowledge = .Some(move own)
+    }
+    let variables = std.mem.replace(mut part.variables, .None)
+    if move variables is .Some(held) {
+        let own = move held
+        part.is_whole = times.timed(.ScriptVariables) { mut _within => withheld.reading(.ScriptVariables, { => own.walk(given.at) }) }
+        part.variables = .Some(move own)
+    }
+    let relations = std.mem.replace(mut part.relations, .None)
+    if move relations is .Some(held) {
+        let own = move held
+        part.is_whole = own.walk(given)
+        part.relations = .Some(move own)
+    }
+    let plain = std.mem.replace(mut part.plain, .None)
+    if move plain is .Some(held) {
+        let own = move held
+        own.walk(given)
+        part.plain = .Some(move own)
+    }
+    let flags = std.mem.replace(mut part.flags, .None)
+    if move flags is .Some(held) {
+        let own = move held
+        times.timed(.ScriptFlags) { mut _within => withheld.reading(.ScriptFlags, { => own.walk(given.at) }) }
+        part.flags = .Some(move own)
+    }
+    part.times = move times
+    part.withheld = move withheld
+}
+
+/// Does all of them. `.None` when one has trapped: then what they held is lost with the recording.
+fn work_off(move parts: Vec<Part>) -> Option<Vec<Part>> needs { collector.core.Reading, collector.workers.Crews } {
+    if hands() > 1 { return collector.workers.Crew.Readers.map<Part, Part>(collector.workers.Crews.intel_part(), move parts) }
+    let done: Vec<Part> = Vec.with_capacity(parts.len())
+    for part in move parts { done.push(worked_off(move part)) }
+    .Some(move done)
+}

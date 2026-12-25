@@ -1,0 +1,188 @@
+/// All armies of the world, their orders and what each order plans, walked once an hour for everybody who needs them: K14 tells `ArmyOrders` from it, K16 joins the plans and tells `ArmyOrderPlans`, the
+/// groups and the fronts, and K6, K11 and K12 take the armies. Rust: `collector-orders`.
+///
+///     orders.read_groups()                                          // behind the closed gate, first: others can work with `groups()` meanwhile
+///     orders.read()                                                 // the orders and their plans
+///     plans.read(at, orders.walked(), orders.plan_parts(), ..)      // K16
+///     .. orders.rows(), orders.geometry() ..                        // K14, once the gate is open: a row's path is geometry[row.path_start..][..row.path_len]
+///
+/// Nothing is told here, so there is no `Held` and no `tell`: whoever tells a table holds its rows. What is read counts until the next `read_groups`.
+///
+/// **What it costs a frame.** Every hour the whole walk, for nobody vouches for it: the hooks of `orders.ORDER_MEMBERS` name the group whose orders changed, but not that a front line has moved. The groups are shared
+/// among the readers' crew by the orders that each had in the hour before (Rust: `Split`, there in at most 8 parts by the time they took), and every list keeps its room for the next hour. All answers below it cost
+/// nothing: they lend what is there.
+namespace collector.production.orders
+
+pub struct Orders {
+    /// The tables that this build of the game withholds something from: `ArmyOrders` and `ArmyOrderPlans`.
+    pub withheld: collector.memory.Withheld
+    priv walked: engine.land.OrderExecutionOrders
+    priv plans: Vec<engine.equipment.PlanPart>
+    /// How many orders each group had in the hour before, by its handle, rising.
+    priv counts: Vec<(u64, u64)>
+    /// The lists of the jobs of the hour before, for the room they have.
+    priv spare: Vec<Room>
+}
+pub fn Orders.new() -> Orders {
+    let walked = engine.land.OrderExecutionOrders { roots: [], root_source: .Unavailable(NOT_WALKED), visits: [], rows: [], source: .Unavailable(NOT_WALKED), geometry: [], lists: engine.equipment.SuccessorLists {} }
+    Orders { withheld: collector.memory.Withheld.nothing(), walked: move walked, plans: [], counts: [], spare: [] }
+}
+priv const NOT_WALKED: str = "army order census not acquired"
+
+/// Behind the closed gate: every army and army group.
+pub fn Orders.read_groups(mut orders: Orders) needs { collector.core.Reading } {
+    orders.clear(NOT_WALKED)
+    let roots = std.mem.take(mut orders.walked.roots)
+    let withheld = collector.memory.Withheld.nothing()
+    let read = withheld.reading(.ArmyOrders, { => try engine.army.OrdersGroup.walk_roots(mut roots) })
+    orders.walked.root_source = engine.memory.Outcome.of(read, mut roots, 0)
+    orders.walked.roots = move roots
+    orders.withheld.add(withheld)
+}
+/// Nothing of the hour before counts any more. The plans stay until the next walk takes their room.
+priv fn Orders.clear(mut orders: Orders, why: str) {
+    orders.walked.roots.clear()
+    orders.walked.root_source = .Unavailable(why.clone())
+    orders.walked.rows.clear()
+    orders.walked.source = .Unavailable(why.clone())
+    orders.walked.geometry.clear()
+}
+
+/// Behind the closed gate, after `read_groups`: the orders of all groups with everything that follows from them, and their plans.
+pub fn Orders.read(mut orders: Orders) needs { collector.core.Reading, collector.workers.Crews } {
+    if engine.equipment.OrderInstance.refuse_census(orders.walked.root_source, mut orders.walked.lists) is .Some(refused) {
+        orders.plans.clear()
+        orders.walked.source = refused.outcome.clone()
+        return
+    }
+    let done = collector.production.each_share<Job, Done>(collector.workers.Crews.production_orders(), orders.jobs(), { move job => done_by(move job) })
+    let .Some(all) = move done else { return orders.fail("army order part did not run") }
+    let parts: Vec<engine.equipment.CensusPart> = Vec.with_capacity(all.len())
+    let rooms: Vec<Room> = Vec.with_capacity(all.len())
+    for one in move all {
+        let Done { census, plan, room, withheld } = move one
+        orders.withheld.add(withheld)
+        parts.push(move census)
+        orders.plans.push(move plan)
+        rooms.push(move room)
+    }
+    let walk = engine.equipment.OrderInstance.stitch_census(parts, mut orders.walked.rows, mut orders.walked.geometry, mut orders.walked.visits, mut orders.walked.lists)
+    orders.walked.source = walk.outcome.clone()
+    orders.walked.root_source = walk.root_outcome.clone()
+    for part in move parts {
+        let engine.equipment.CensusPart { rows, geometry, visits, .. } = move part
+        let room = rooms.pop() catch { std.NotFound { .. } => break }
+        room.rows = move rows
+        room.geometry = move geometry
+        room.visits = move visits
+        orders.spare.push(move room)
+    }
+    if walk.outcome is .Rows(_) { orders.counts = counts_of(orders.walked.rows) }
+}
+priv fn Orders.fail(mut orders: Orders, why: str) {
+    orders.clear(why)
+    orders.plans.clear()
+}
+/// In place of both when the capture couldn't begin: all outcomes give this reason.
+pub fn Orders.missed(mut orders: Orders, why: str) { orders.fail(why) }
+
+/// All that the walk of this hour has found, as `OrderExecutionPrepared` and `OrderInstanceChildFronts` want it. Costs nothing.
+pub fn Orders.walked(orders: Orders) -> view engine.land.OrderExecutionOrders from { orders } { orders.walked }
+/// The plans of the same walk, part by part and not joined yet. Costs nothing.
+pub fn Orders.plan_parts(orders: Orders) -> [engine.equipment.PlanPart] from { orders } { orders.plans.view_of() }
+
+/// The groups by their handles, and how reading them went. Without them there are no orders either.
+pub fn Orders.groups(orders: Orders) -> [engine.army.OrdersGroupRoot] from { orders } { orders.walked.roots.view_of() }
+pub fn Orders.groups_outcome(orders: Orders) -> engine.memory.Outcome { orders.walked.root_source.clone() }
+/// The orders by group and number. When the outcome isn't `.Rows` they don't count, and the list is empty.
+pub fn Orders.rows(orders: Orders) -> [engine.equipment.OrderInstanceRow] from { orders } { orders.walked.rows.view_of() }
+pub fn Orders.outcome(orders: Orders) -> engine.memory.Outcome { orders.walked.source.clone() }
+/// The provinces of all paths and the states of all targets, one behind the other.
+pub fn Orders.geometry(orders: Orders) -> [u32] from { orders } { orders.walked.geometry.view_of() }
+
+/// The lists that a job fills besides its plans.
+struct Room { roots: Vec<engine.army.OrdersGroupRoot> = [], rows: Vec<engine.equipment.OrderInstanceRow> = [], geometry: Vec<u32> = [], visits: Vec<engine.equipment.OrderInstanceVisit> = [], lists: engine.equipment.SuccessorLists = engine.equipment.SuccessorLists {} }
+/// The groups from `first` to before `end`. `room.roots` has all of them, for an order names its group by its place there.
+struct Job { first: u64, end: u64, room: Room, plan: engine.equipment.PlanPart }
+struct Done { census: engine.equipment.CensusPart, plan: engine.equipment.PlanPart, room: Room, withheld: collector.memory.Withheld }
+
+fn done_by(move job: Job) -> Done needs { engine.memory.Game } {
+    let Job { first, end, room, plan } = move job
+    let withheld = collector.memory.Withheld.nothing()
+    let groups: engine.memory.Outcome = .Rows(room.roots.len())
+    room.rows.clear()
+    room.geometry.clear()
+    let walk = withheld.reading(.ArmyOrders, { => engine.equipment.OrderInstance.walk_listing_successors_part(mut room.rows, mut room.geometry, room.roots, groups, first, end, mut room.visits, mut room.lists) })
+    plan.rows.clear()
+    plan.assigned.clear()
+    plan.links.clear()
+    plan.names.clear()
+    plan.orders.clear()
+    plan.walk = withheld.reading(.ArmyOrderPlans, { =>
+        engine.equipment.OrderInstance.walk_plans_ordered_with_sources(room.roots, room.visits, room.lists, walk.walk.outcome, mut plan.rows, mut plan.assigned, mut plan.links, mut plan.names, mut plan.order, mut plan.hosts)
+    })
+    plan.orders.append_copy(room.rows)
+    let census = engine.equipment.CensusPart { walk: move walk, rows: std.mem.take(mut room.rows), geometry: std.mem.take(mut room.geometry), visits: std.mem.take(mut room.visits) }
+    Done { census: move census, plan: move plan, room: move room, withheld: move withheld }
+}
+
+@c_fn("collector_production_orders")
+fn orders_door(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Job, Done>(job, { move job => done_by(move job) }) } } ?? 0
+    }
+}
+
+/// What a group and an order cost beside each other, as Rust weighs them, and how much a job of the crew does: some 120 orders.
+priv const GROUP: u64 = 10
+priv const ORDER: u64 = 17
+priv const SHARE: u64 = 2048
+
+/// One job for each stretch of groups, with the room of an earlier one. At least one, also without a group.
+priv fn Orders.jobs(mut orders: Orders) -> Vec<Job> {
+    let ends = ends_of(orders.walked.roots, orders.counts)
+    let jobs: Vec<Job> = Vec.with_capacity(ends.len())
+    let plans = std.mem.take(mut orders.plans)
+    let first: u64 = 0
+    for end in ends {
+        let room = orders.spare.pop() catch { std.NotFound { .. } => Room {} }
+        room.roots.clear()
+        room.roots.append_copy(orders.walked.roots)
+        let plan = plans.pop() catch { std.NotFound { .. } => no_plan() }
+        jobs.push(Job { first, end, room: move room, plan: move plan })
+        first = end
+    }
+    orders.spare.clear()
+    jobs
+}
+priv fn no_plan() -> engine.equipment.PlanPart {
+    engine.equipment.PlanPart {
+        walk: engine.equipment.PlanWalk { outcome: .Rows(0), assigned: 0, links: 0, names: 0 }, rows: [], assigned: [], links: [], names: [], order: engine.equipment.PlanOrder {}
+        hosts: .Some(engine.equipment.AssignedSources {}), orders: []
+    }
+}
+/// Where the stretches end. The last one ends behind the last group. Both lists rise by the handles of the groups; a group that is new has no orders that anybody knows of.
+fn ends_of(roots: [engine.army.OrdersGroupRoot], counts: [(u64, u64)]) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let (known, sum): (u64, u64) = (0, 0)
+    for i in 0..roots.len() {
+        if sum >= SHARE {
+            ends.push(i)
+            sum = 0
+        }
+        while known < counts.len() && counts[known].0 < roots[i].handle { known += 1 }
+        sum += GROUP
+        if known < counts.len() && counts[known].0 == roots[i].handle { sum += counts[known].1 * ORDER }
+    }
+    ends.push(roots.len())
+    ends
+}
+/// The orders stand by their groups.
+fn counts_of(rows: [engine.equipment.OrderInstanceRow]) -> Vec<(u64, u64)> {
+    let counts: Vec<(u64, u64)> = []
+    for row in rows {
+        let last = counts.len()
+        if last > 0 && counts[last - 1].0 == row.owner_group { counts[last - 1].1 += 1 } else { counts.push((row.owner_group, 1)) }
+    }
+    counts
+}

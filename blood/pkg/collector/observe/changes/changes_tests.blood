@@ -1,0 +1,72 @@
+/// What the tests of this package share: memory that a test puts together, and watches that a test asks what was touched. Each watch is opened by one test alone, for all tests share them.
+namespace collector.observe.changes
+
+struct Made { priv reads: Vec<engine.memory.Stretch> }
+fn Made.new() -> Made { Made { reads: [] } }
+priv fn Made.put(mut made: Made, at: u64, value: u64, width: u64) {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, value)
+    made.reads.push(engine.memory.Stretch { address: at, bytes: bytes[..width].to_vec() })
+}
+fn Made.put_8(mut made: Made, at: u64, value: u8) { made.put(at, value.to_u64(), 1) }
+fn Made.put_16(mut made: Made, at: u64, value: u16) { made.put(at, value.to_u64(), 2) }
+fn Made.put_32(mut made: Made, at: u64, value: u32) { made.put(at, value.to_u64(), 4) }
+fn Made.put_64(mut made: Made, at: u64, value: u64) { made.put(at, value, 8) }
+/// A list of the game, with these addresses in it.
+fn Made.put_list(mut made: Made, at: u64, data: u64, elements: [u64]) {
+    made.put_64(at, data)
+    made.put_32(at + 8, elements.len().to_u32())
+    made.put_32(at + engine.memory.List.COUNT.offset, elements.len().to_u32())
+    for i in 0..elements.len() { made.put_64(data + i * 8, elements[i]) }
+}
+fn Made.image(made: Made) -> engine.memory.Image { engine.memory.Image.joined([engine.memory.Stretch { address: read.address, bytes: read.bytes.clone() } for read in made.reads]) }
+
+/// Opens watches and answers the look from which on they are asked.
+fn begin(watches: [collector.timing.Watch]) -> u32 needs { collector.timing.Marking } {
+    for watch in watches { assert collector.timing.Marking.open(watch.number(), 64) != 0 }
+    collector.timing.Marking.look()
+}
+fn end(watches: [collector.timing.Watch]) needs { collector.timing.Marking } { for watch in watches { watch.close() } }
+/// Who was touched since the last look, or `EVERY`, and a new look.
+fn taken(watch: collector.timing.Watch, mut look: u32) -> Vec<u64> needs { collector.timing.Marking } {
+    let keys: Vec<u64> = []
+    if !watch.touched(look, mut keys) { keys = [EVERY] }
+    keys.sort()
+    look = collector.timing.Marking.look()
+    keys
+}
+const EVERY: u64 = std.u64.MAX
+
+/// A call with these first arguments.
+fn call_of(hook: collector.timing.Hook, first: [u64]) -> collector.core.Call {
+    let arguments: [u64; 8] = [0; 8]
+    for i in 0..first.len() { arguments[i] = first[i] }
+    collector.core.Call.made(hook, 0, arguments)
+}
+
+priv fn loss(fields: [u64; 6], world: u64) -> collector.core.Event { collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields, world } }
+
+test "a refusal costs the hour of its family, and no other" {
+    provide { collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        let hour = HourOfEvents { world: 3, is_unbroken: true, is_hooked: true }
+        let two = [loss([1, 0, 0, 0, 0, 0], 3), loss([1, 7, 0, 0, 0, 0], 3), loss([1, 9, 0, 0, 0, 0], 2)]
+        let told = hear(two, .AirLosses, hour, "gone", 5, { move event, id, mut rows => rows.push((id, event.fields[1])) })
+        assert told.rows == .Ok([(5, 0), (6, 7)]) && told.numbered == 2
+        assert hear(two, .AirLosses, HourOfEvents { is_hooked: false, ..hour }, "gone", 5, { move event, id, mut rows => rows.push((id, event.fields[1])) }).rows == .Err("gone")
+        assert hear(two, .AirLosses, HourOfEvents { is_unbroken: false, ..hour }, "gone", 5, { move event, id, mut rows => rows.push((id, event.fields[1])) }).rows == .Err("event ledger first/branch/recovery interval is partial")
+        assert tell_refusal("the wing is gone")
+        let refused = loss(collector.observe.events.notes.Told.taken()[0], 3)
+        let both = [two[0], refused, two[1]]
+        let heard = hear(both, .AirLosses, hour, "gone", 5, { move event, id, mut rows => rows.push((id, event.fields[1])) })
+        // The first was numbered before the refusal came, so the next hour goes on behind it.
+        assert heard.rows == .Err("the wing is gone") && heard.numbered == 1
+        assert hear(both, .BuildingBombing, hour, "gone", 0, { move event, id, mut rows => rows.push((id, event.fields[1])) }).rows == .Ok([])
+        let texts: Vec<u64> = []
+        push_texts(both, mut texts)
+        assert texts == [refused.fields[1]]
+        // What a strike says of one part it couldn't read is a kept text too. The other families have numbers there.
+        let part = loss([collector.observe.changes.strikes.PART_REFUSED | 2 << 8, refused.fields[1], 0, 0, 0, 0], 3)
+        push_texts([collector.core.Event { hook: std.arena.Ordinal.index<collector.timing.Hook>(.NuclearImpact).to_u32(), ..part }, part], mut texts)
+        assert texts == [refused.fields[1], refused.fields[1]]
+    }
+}

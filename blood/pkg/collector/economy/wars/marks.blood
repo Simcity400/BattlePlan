@@ -1,0 +1,65 @@
+/// Who tells what the sides of a war have done (Rust: the hooks of `participation.rs`). Each hook touches the ledger or the status that the game writes, and works nothing out: the reader reads all ten scores of a ledger in one go, so which of
+/// them has changed doesn't matter, nor how many losses it takes until the game's score is another one.
+///
+/// A province that was taken comes as an event, because the game keeps them in a tree of thousands.
+namespace collector.economy.wars
+
+/// The ledgers in which a war counts, by their address. With `WHOLE` added the ledger may be another one, and its provinces are read again as well.
+pub const LEDGERS: collector.timing.Watch = collector.timing.Watch.of(.WarLedgers)
+/// What two countries have sent each other, by the address of the status between them.
+pub const DELIVERIES: collector.timing.Watch = collector.timing.Watch.of(.WarDeliveries)
+const WHOLE: u64 = 1
+
+/// An event: a side has taken a province. Its ledger, and the province's number.
+const CAPTURED: u64 = 1
+
+fn open_watches() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    LEDGERS.open(1024)?
+    DELIVERIES.open(1024)?
+}
+fn close_watches() needs { collector.timing.Marking } {
+    LEDGERS.close()
+    DELIVERIES.close()
+}
+
+priv fn score_changes(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let ledger = call.arguments[0]
+    LEDGERS.touch(mut call, ledger)
+    true
+}
+pub fn war_bombing_decay_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_air_damage_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_equipment_damage_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_destroyed_unit_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_strategic_bombing_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_strength_damage_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_sunk_convoys_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_sunk_ships_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+pub fn war_casualty_score_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { score_changes(mut call) }
+/// Without the number of the province the whole tree is read again.
+pub fn war_province_capture_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    let ledger = call.arguments[0]
+    let province = engine.memory.read<u32>(call.arguments[1].wrapping_add(engine.world.Province.ID.offset))
+    if province is .Some(number) {
+        LEDGERS.touch(mut call, ledger)
+        call.report([CAPTURED, ledger, number.to_u64(), 0, 0, 0])
+    } else { LEDGERS.touch(mut call, ledger | WHOLE) }
+    true
+}
+/// A war gets the ledgers of another one.
+pub fn war_replace_ledger_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } {
+    let relation = call.arguments[0]
+    LEDGERS.touch(mut call, relation.wrapping_add(engine.country.WarRelationParticipation.DIRECTIONAL_LEDGERS[0]) | WHOLE)
+    LEDGERS.touch_also(relation.wrapping_add(engine.country.WarRelationParticipation.DIRECTIONAL_LEDGERS[1]) | WHOLE)
+    true
+}
+/// The game counts what was sent also when it was nothing.
+priv fn delivery_changes(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let status = call.arguments[0]
+    if call.arguments[1] == 0 { call.row = 0 } else { DELIVERIES.touch(mut call, status) }
+    true
+}
+pub fn war_fuel_sent_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { delivery_changes(mut call) }
+pub fn war_industry_sent_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { delivery_changes(mut call) }
+pub fn war_fuel_received_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { delivery_changes(mut call) }
+pub fn war_industry_received_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { delivery_changes(mut call) }
