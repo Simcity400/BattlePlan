@@ -73,6 +73,8 @@ pub struct ChartSpec {
     pub point: Option<widget.core.Sibling> = .None
     /// The fact that stands above the plot.
     pub headline: Option<str> = .None
+    /// The other view this chart belongs to, when the chosen subject moved there.
+    pub moved: Option<str> = .None
 }
 
 @derive(Eq)
@@ -404,6 +406,7 @@ pub fn TimeChart.go_on(mut c: TimeChart, move step: ChartStep) fails { ChartRefu
 }
 
 pub fn TimeChart.hour(c: TimeChart) -> i32 { c.series.hour() }
+pub fn TimeChart.moved(c: TimeChart) -> Option<str> { c.spec.moved.clone() }
 pub fn TimeChart.origin(c: TimeChart) -> i32 { c.series.origin() }
 /// How many hours it has.
 pub fn TimeChart.covered(c: TimeChart) -> u64 { c.series.covered() }

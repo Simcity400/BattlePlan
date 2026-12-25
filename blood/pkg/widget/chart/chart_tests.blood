@@ -573,3 +573,11 @@ test "block summaries in Answers.widen respect the 32-step boundary" {
         assert data_extent(c, [0], .Lines, (1.0, 31.0), 0, mut kept) == .Some((10.0, 500.0))
     }
 }
+test "ChartSpec.moved names another view and stays through steps" {
+    assert a_spec(.Lines).moved is .None
+    let spec = ChartSpec { moved: .Some("ships-produced"), ..a_spec(.Lines) }
+    let c = a_chart(5, spec, [a_line("GER", 0, [(START, known(10))])], 1)
+    assert c.moved() == .Some("ships-produced")
+    let .Ok(()) = try c.go_on(ChartStep { hour: START + 6, readings: [(value.RowKey.of("GER"), [(START + 6, known(20))])] }) else { assert false; return }
+    assert c.moved() == .Some("ships-produced")
+}

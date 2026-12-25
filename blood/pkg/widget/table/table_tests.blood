@@ -787,3 +787,20 @@ test "opening a folded log row with wider children fits columns like a fresh lay
         assert kl.fit() == fl.fit() && kl.fit() != closed_fit
     }
 }
+test "a hover card line with the table's own hour follows Table.keep without rebuilding" {
+    provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let model = countries([50, 40], HOUR)
+        model.rows[0].info.tips.push(TipLine { divider: true, tone: .Muted, ..TipLine.table_hour("Totals At") })
+        let own = Shown.of(model, 600.0, 300.0)
+        assert own.draw(kit)
+        let at = own.at(.Row("c0"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        let .Some(first) = own.table.card(own.given, .None) else { assert false; return }
+        assert first.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR)) && row.divider && row.tone is .Muted && !row.seen })
+        own.hour = HOUR + 48
+        assert !own.draw(kit)
+        let .Some(later) = own.table.card(own.given, .None) else { assert false; return }
+        assert later.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR + 48)) && row.divider && row.tone is .Muted && !row.seen })
+    }
+}
