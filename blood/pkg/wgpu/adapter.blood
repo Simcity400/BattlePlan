@@ -109,8 +109,8 @@ priv fn Power.rank(power: Power, kind: CardKind) -> u32 {
     }
 }
 
-/// The words the Rust app says these in.
-priv fn CardKind.word(kind: CardKind) -> str {
+/// The words the Rust app says these in: "DiscreteGpu", "Vulkan".
+pub fn CardKind.word(kind: CardKind) -> str {
     match kind {
         .Other => "Other"
         .Integrated => "IntegratedGpu"
@@ -120,7 +120,7 @@ priv fn CardKind.word(kind: CardKind) -> str {
     }
 }
 
-priv fn Backend.word(backend: Backend) -> str {
+pub fn Backend.word(backend: Backend) -> str {
     match backend {
         .Vulkan => "Vulkan"
         .Dx12 => "Dx12"

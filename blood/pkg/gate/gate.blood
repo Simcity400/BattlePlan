@@ -402,11 +402,12 @@ pub struct Take { pub seconds: f64 = 0.0, pub events: Vec<settings.app.AppEvent>
 
 /// What is dropped, so that a round finds the app as it was. `Caches`: all that was worked out of the recording since it was opened, columns held in memory included, as Rust's
 /// `Shell::release_all_caches`. `Map`: the still map and every live map as well, as in a program that has shown none; with `is_kept` the files stay that the data folder keeps of the game's
-/// content. `Recording`: the campaign is closed too, the page is the first one, and the data folder holds nothing but the pages.
+/// content. `Recording`: the campaign is closed too and the page is the first one; the data folder holds nothing but the pages, or with `is_kept` all that it held before. That is for the Rust
+/// app, which keeps an index of the recording there. Ours keeps nothing of one, only of the game's content.
 ///
 /// 1 ms, 50 ms and 0.2 s, roughly: never in a frame.
 @derive(Copy, Eq)
-pub enum Forget { Caches, Map { is_kept: bool }, Recording }
+pub enum Forget { Caches, Map { is_kept: bool }, Recording { is_kept: bool } }
 
 /// What is looked for. `Widgets`: all that are seen of the page, in its order. `Marks`: rows, cells, list entries, points and lines of a widget, in the order of reading. `WayBack`: the button that
 /// leads out of a widget's step. `Room`: the page's or the map's part of the window. `PreviewDate`: the slider of the export dialog.

@@ -149,7 +149,7 @@ fn conducted(mut gate: Gate, mut own: MadeUp) needs { Timing } {
             .Await { .. } | .Present | .Common(_) => {}
             .Forget(what) => {
                 own.forgot.push(what)
-                if what is .Recording {
+                if (what is .Recording { .. }) {
                     let (late, drawn, forgot, told) = (own.late, own.drawn, std.mem.take(mut own.forgot), own.told)
                     own = MadeUp { late, drawn, forgot: move forgot, told }
                 }

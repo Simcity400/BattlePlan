@@ -32,7 +32,7 @@ test "what stands beside a row has the row's number and a hundred more" {
             conducted(mut gate, mut own)
             assert gate.rows.timed_ones.len() == inputs && own.told.to_u64() == inputs + 1
             // Right after an opening: both sweeps began with one.
-            if row == 41 { assert [what for what in own.forgot if what is .Recording].len() == 2 }
+            if row == 41 { assert own.forgot == [.Recording { is_kept: true }, .Recording { is_kept: true }] }
         }
         assert Row.of(0).is_none() && Row.of(60).is_none() && Row.of(BESIDE).is_none() && Row.of(BESIDE + 60).is_none() && Row.of(59).is_some()
     }
@@ -72,6 +72,21 @@ test "a turn may begin with any input, and the round is the same" {
     }
 }
 
+test "a storm of all kinds does the near seeks first, then the far ones, then the pages, as the rows of each kind do them" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        // The map's storm has 109 near seeks, the pages' 125 and 84 far ones.
+        for (whole, input, part, own_input) in [(48u32, 108u32, 49u32, 108u32), (48, 110, 51, 1), (26, 130, 29, 5), (26, 210, 31, 1)] {
+            let (all, one) = (paced_gate(), paced_gate())
+            let (first, second) = (MadeUp {}, MadeUp {})
+            all.begin_turn(turn_of(whole, input, 1))
+            conducted(mut all, mut first)
+            one.begin_turn(turn_of(part, own_input, 1))
+            conducted(mut one, mut second)
+            assert first.position == second.position && first.page == second.page && first.told == 1 && second.told == 1
+        }
+    }
+}
+
 test "the caches are dropped before every round that is to be cold, and before no other" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
         // Seeks of three hours with nothing worked out, and once more.
@@ -89,7 +104,7 @@ test "the caches are dropped before every round that is to be cold, and before n
         let (again, other) = (paced_gate(), MadeUp {})
         again.begin_turn(turn_of(1, 0, 3))
         conducted(mut again, mut other)
-        assert other.forgot == [.Recording, .Recording]
+        assert other.forgot == [.Recording { is_kept: false }, .Recording { is_kept: false }]
     }
 }
 

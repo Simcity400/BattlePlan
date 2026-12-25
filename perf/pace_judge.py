@@ -107,6 +107,7 @@ def operations():
     ours = tomllib.loads((HERE / "operations.toml").read_text(encoding="utf-8"))
     held, scenes = {one["name"]: one for one in baseline["operation"]}, {one["name"]: one["baseline_mib"] for one in baseline["memory"]}
     told, groups = [one["name"] for one in ours["operation"]], ours["group"]
+    plainly = {one["name"]: one for one in ours["operation"]}
     faults = [f"{name} is told {told.count(name)} times" for name in held if told.count(name) != 1] + [f"{name} is no operation" for name in told if name not in held]
     faults += [f"[answers] names {name}, which is no operation" for name in ours["answers"] if name not in held] + [f"nobody answers for {name}" for name in told if set(ours["answers"].get(name, ())) != {"unit", "call", "script"}]
     if re.findall(r'^    \("(\w+)", \.', GATE_ROWS.read_text(encoding="utf-8"), re.MULTILINE) != told:
@@ -120,12 +121,17 @@ def operations():
             continue
         row = {**groups[one["group"]], **one, **ours["answers"].get(one["name"], {}), "number": number}
         faults += [f"{row['name']}: the baseline has no memory called {name}" for name in row["memory"] if name not in scenes]
+        if "process" not in row or "beside_goal_ms" in row and "beside_process" not in row:
+            faults.append(f"{row['name']} does not say with which rows it shares a process")
         if "beside_goal_ms" in row and "beside_inputs" not in row:
             faults.append(f"{row['name']} has a goal for what stands beside it, and nothing says how many inputs that has")
         if (row["name"].endswith("_p95") or "goal_ms" in row) and row.get("at") != 95:
             faults.append(f"{row['name']} is not judged at its 95th percentile")
         if "_cold" in row["name"] and row.get("warm") != 0:
             faults.append(f"{row['name']} may not warm up")
+        sources = [plainly.get(name, {}) for name in row.get("rounds_of", ())]
+        if sources and (sum(one.get("inputs", 0) for one in sources) != row["inputs"] or any("rounds_of" in one or one.get("group") != row["group"] for one in sources)):
+            faults.append(f"{row['name']}: the rows whose rounds it takes (rounds_of) have to be of its group, with rounds of their own, and with as many inputs together")
         if not (isinstance(row.get("inputs"), int) and row["inputs"] > 0):
             faults.append(f"{row['name']} does not say how many inputs it has")
         if row.get("slowest", False) != row["name"].endswith("_settle"):
@@ -153,7 +159,7 @@ def beside(row):
     its own. No baseline is of the same thing, so it is held against Rust in the same run, or against a goal of the user's own."""
     goal = {"goal_ms": row["beside_goal_ms"], "at": 95} if "beside_goal_ms" in row else {}
     return {key: value for key, value in row.items() if not key.startswith("beside")} | {
-        "name": row["name"] + BESIDE_IT, "number": row["number"] + BESIDE, "inputs": row["beside_inputs"], "times": row["beside"], "baseline_stood_still": True} | goal
+        "name": row["name"] + BESIDE_IT, "number": row["number"] + BESIDE, "inputs": row["beside_inputs"], "times": row["beside"], "process": row.get("beside_process", row["process"]), "baseline_stood_still": True} | goal
 
 
 def goal_ms(row):
@@ -180,7 +186,7 @@ class Run:
         for one in self.pairs:
             grouped[one["start"]].append(one)
         self.groups = list(grouped.values())
-        self.sides = list(self.pairs[0]["sides"])
+        self.sides = list(dict.fromkeys(side for pair in self.pairs for side in pair["sides"]))
         self.plain = [side for side in self.sides if not side.endswith("_added")]
         self.clock, self.share, self.shape = self.note["clock"], self.note["at"] / 100, (self.note["warm"], self.note["count"], self.note["inputs"])
         self.inputs, self.in_parts = self.note["inputs"], self.note["count"] < self.note["inputs"]
@@ -220,10 +226,14 @@ class Run:
         return self.starts[group[0]["start"]]["first"][side]
 
     def rounds(self, side, group=None):
-        return [one for pair in group or self.pairs for one in pair["sides"][side]["rounds"]]
+        return [one for pair in group or self.pairs if side in pair["sides"] for one in pair["sides"][side]["rounds"]]
 
     def turns(self, side, group):
-        return [self.first(group, side)["rounds"], *(pair["sides"][side]["rounds"] for pair in group)]
+        return [self.first(group, side)["rounds"], *(pair["sides"][side]["rounds"] for pair in group if side in pair["sides"])]
+
+    def of_both(self, over, under):
+        """The starts, each with those of its pairs that both sides did: what only proves the method is done in one of four."""
+        return [held for held in ([pair for pair in group if {over, under} <= pair["sides"].keys()] for group in self.groups) if held]
 
     def every(self, side, group=None):
         """The rounds of the first turns too."""
@@ -235,10 +245,11 @@ class Run:
     def ratio(self, over, under, by=None, over_by=None):
         """By the clock of the run at its percentile, by another clock over whole turns, by `all` the work of every thread, in a round and
         behind it until the next. `over_by` is what the upper side alone is read by."""
+        groups = self.of_both(over, under)
         if by is None and self.share:
-            return interval_of_logs([[self.high_end(group, over, over_by or self.clock) / self.high_end(group, under, self.clock)] for group in self.groups])
+            return interval_of_logs([[self.high_end(group, over, over_by or self.clock) / self.high_end(group, under, self.clock)] for group in groups])
         by = by or self.clock
-        return interval_of_logs([[ours / theirs for ours, theirs in zip(self.figures(group, over, over_by or by), self.figures(group, under, by), strict=True)] for group in self.groups])
+        return interval_of_logs([[ours / theirs for ours, theirs in zip(self.figures(group, over, over_by or by), self.figures(group, under, by), strict=True)] for group in groups])
 
     def length(self, side, by=None):
         by = by or self.clock
@@ -279,17 +290,17 @@ class Run:
 
     def held(self, side, name):
         """What a side held in each start, in MiB."""
-        return [median([pair["sides"][side]["memory"][name] for pair in group]) / 1048576 for group in self.groups]
+        return [median(held) / 1048576 for held in ([pair["sides"][side]["memory"][name] for pair in group if side in pair["sides"]] for group in self.groups) if held]
 
     def answers(self):
         """How many rounds with the exact picture have another answer than they should, how many could not be compared, how many
         have none, how many there are, and how many different answers. What an exact round should answer is what Rust showed when it
         was given all the time it wanted, and where every side was exact at once, what Rust answered there and then. A Rust that did
-        fewer rounds did them all on one input."""
+        fewer rounds did each input of the row in them."""
         wrong, unknown, silent, asked, different = 0, 0, 0, 0, set()
         sides = self.plain if self.clock == "card" else self.sides
         turns = [(self.exact.get((start, "first")), one["first"]) for start, one in self.starts.items()]
-        turns += [(self.exact.get((pair["start"], pair["at"])), {side: pair["sides"][side] for side in sides}) for pair in self.pairs]
+        turns += [(self.exact.get((pair["start"], pair["at"])), {side: pair["sides"][side] for side in sides if side in pair["sides"]}) for pair in self.pairs]
         for settled, held in turns:
             should = settled or [False if one["behind"] else answer for answer, one in zip(held["rust"]["answers"], held["rust"]["rounds"], strict=True)]
             for one in held.values():
@@ -309,6 +320,28 @@ class Run:
         off = [one["behind"] or 0 for one in self.every(side)]
         late = [hours for hours in off if hours]
         return 1 - len(late) / len(off), median(late) if late else 0, max(late, default=0)
+
+
+def put_together(row, files):
+    """The run of a row without rounds of its own (`rounds_of`): the pairs of its sources, one source behind the other, whose inputs are
+    counted on in the same order (blood/pkg/gate/rows.blood lays them out so). The sources were made in the same starts of the same
+    programs, else there is no such run. What a start did first is what it did first of the first source."""
+    notes, ends = [known(lines)[0] for lines in files], [one["ended"] for lines in files for one in lines if "ended" in one]
+    alike = [[note.get(name) for name in ("programs", "began", "clock", "emptied", "cores", "threads", "warm", "input")] for note in notes]
+    if any(one != alike[0] for one in alike) or len(ends) < len(files):
+        raise Failed(f"{row['name']}: the runs that its own is put together of were not made together")
+    found, pairs, before = [notes[0] | {"operation": row["number"], "name": row["name"], "row": row["name"], "at": row.get("at", 0), "inputs": row["inputs"]}], Counter(), 0
+    found += [one for one in files[0] if "rates" in one or one.get("at") == "first"]
+    for note, lines in zip(notes, files, strict=True):
+        added = {one["start"]: one["added_ns"] for one in lines if "rates" in one}
+        for one in lines:
+            if "pair" in one:
+                found.append(one | {"pair": pairs[one["start"]], "at": one["at"] + before, "added_ns": added[one["start"]]})
+                pairs[one["start"]] += 1
+            elif "exact" in one and one["at"] != "first":
+                found.append(one | {"at": one["at"] + before})
+        before += note["inputs"]
+    return [*found, {"ended": max(ends)}]
 
 
 def least_of(starts):
@@ -447,7 +480,7 @@ def faults_of(run):
     if run.behind("blood")[0] < 1:
         faults.append("Blood showed another hour than the one asked for")
     programs = note["programs"]
-    if programs["control"] != programs["rust"]:
+    if programs.get("control", programs["rust"]) != programs["rust"]:
         faults.append("the control is not the Rust program")
     rates = [rate for one in run.starts.values() for rate in one["rates"].values()]
     if max(rates) > min(rates) * (1 + SAME_RATE):
@@ -483,16 +516,25 @@ def tell(run, say=print, beside=()):
         card = f", card {mib['card']:.1f}" if mib["card"] else ""
         say(f"  {side:<12} median {shown(median(every)):>12}   95th {shown(quantile(every, 0.95)):>12}   first {shown(median(firsts)):>12}   most {shown(max(every)):>12}"
             f"   MiB: private {mib['private']:.1f} (at most {mib['peak_private']:.1f}), committed {mib['committed']:.1f} (at most {mib['peak_committed']:.1f}){card}")
-    point, low, high = run.ratio("control", "rust")
-    good = 1 - CONTROL_WITHIN <= low and high <= 1 + CONTROL_WITHIN
-    say(f"  control      Rust / Rust  {point:.4f}  [{low:.4f}, {high:.4f}]  {'within' if good else 'NOT within'} {CONTROL_WITHIN:.0%}")
-    unsure = [] if good else ["the control is not 1"]
+    unsure = []
+    if "control" in run.sides:
+        point, low, high = run.ratio("control", "rust")
+        good = 1 - CONTROL_WITHIN <= low and high <= 1 + CONTROL_WITHIN
+        say(f"  control      Rust / Rust  {point:.4f}  [{low:.4f}, {high:.4f}]  {'within' if good else 'NOT within'} {CONTROL_WITHIN:.0%}")
+        unsure += [] if good else ["the control is not 1"]
+    else:
+        unsure.append("there was no control")
+
+    def asked(pair, side):
+        """What was added to a side in this pair: a run that was put together of others has another figure in each of them."""
+        return (pair.get("added_ns") or run.starts[pair["start"]]["added_ns"])[side]
+
     for plain in ("rust", "blood"):
         if plain + "_added" not in run.sides:
+            unsure += ["nothing was added to rust"] if plain == "rust" and note["row"] else []
             continue
-        asked = {start: one["added_ns"][plain] for start, one in run.starts.items()}
-        point, low, high = interval([[(run.turn(pair, plain + "_added", clock) - run.turn(pair, plain, clock)) / asked[pair["start"]] for pair in group] for group in run.groups])
-        ns = median(list(asked.values()))
+        point, low, high = interval([[(run.turn(pair, plain + "_added", clock) - run.turn(pair, plain, clock)) / asked(pair, plain) for pair in group] for group in run.of_both(plain + "_added", plain)])
+        ns = median([asked(pair, plain) for pair in run.pairs])
         within = ADDED_WITHIN_US * 1000 / ns if ns == ADDED_US * 1000 else SHARE_WITHIN
         good = 1 - within <= low and high <= 1 + within
         say(f"  added {plain:<6} {shown(ns)} asked, {shown(point * ns)} read back  [{shown(low * ns)}, {shown(high * ns)}]  {'found' if good else 'NOT found'}")

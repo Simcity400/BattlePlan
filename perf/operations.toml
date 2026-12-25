@@ -42,10 +42,19 @@ with work added. Blood shows the exact hour in every round, or the run counts fo
 memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
 in the same turns, of its own and committed, now and at most, and of the card.
 
+The Rust app keeps an index of a recording on the disk. That is its ordinary state, so its processes begin with a data folder that holds it,
+for every row but the opening that asks for a first one. Ours keeps none and begins with an empty folder.
+
 A row is judged on Spain, on one of the files of [recording], both programs on the same one or each on the form it writes itself.
 What a run cannot tell leaves its row open: a wait or a send that was not told of, a goal that holds only without what waits took
 longer than they should, an input that was left out, another operation or recording, more than four cores, too few rounds, a round
 without an answer, a run that was broken off.
+
+process names the rows that share a process, so that the recording is opened once for all of them (lead, 25 December, 18:39): those that
+hold as much memory, need no fresh program and leave none of the others another state. Several rows time the same rounds and differ only in
+what is taken of them, the median, the 95th percentile or the mean of all kinds of change: these name the rows whose runs they are judged
+on, one behind the other (rounds_of), and have none of their own. A row whose rounds are put together with others' has none to warm up, so
+that each turn begins at the input that it names.
 
 [answers] at the end says of each row which unit answers for it in our app, what the app is given and which call does the work then, and
 which step of the old script (tools/check-desktop-perf.py) reads it.
@@ -147,46 +156,55 @@ operation = 1006
 what = "takes INPUT MiB of the card's memory and keeps them"
 
 [group.open]
+process = "opening"
 memory = ["analytics_idle_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "Z10", "F1 to F11", "V1", "V2", "H1", "H2", "H3", "A7"]
 provides = "H1: a mark after the directory is read, after each kind of answers that others wait for, and when nothing is left to work out"
 
 [group.page]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib", "analytics_idle_commit_mib"]
 needs = ["F1", "F2", "F3", "F4", "F5", "F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: a mark when the answers of the page are read and one when its marks are built"
 
 [group.page_frame]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["W1 to W5", "D2", "X2", "H3", "A1", "A7"]
 provides = "D2: the card's time stamps and the number of redrawn pixels; H3: how many widgets were built anew"
 
 [group.page_drag]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: which hour each widget shows, for the share of exact frames"
 
 [group.play]
+process = "pages"
 memory = ["analytics_play_private_ws_mib", "analytics_play_commit_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "A7: playback by dt and not by the wall clock; H3: which hour each widget shows"
 
 [group.map_load]
+process = "first-map"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["C1 to C5", "X4", "M1 to M17", "M23", "H1", "A7"]
 provides = "M1: marks after the mount, the shaders, the pictures and the first hour; none of them works from a file that comes from a recording"
 
 [group.map_hour]
+process = "map"
 memory = ["map_open_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "H1", "A7"]
 provides = "M3: a mark when the hour's columns are read and one when the layers stand; M2: the card's time stamps, one pair for each half that is sent, and their number"
 
 [group.map_frame]
+process = "map"
 memory = ["map_open_private_ws_mib"]
 needs = ["M2", "M5 to M17", "M23", "A7"]
 provides = "M2: the card's time stamps and the camera after the turn; M23: the thing under the pointer"
 
 [group.export]
+process = "export"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "G3", "A4", "A7"]
 provides = "G3: the hour and the number of the preview that is shown; A4: the place of the slider"
@@ -264,6 +282,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_frame_p50"
 group = "play"
+warm = 0
 inputs = 120
 times = "frames of two seconds at speed 5, sixty a second"
 fault = "timed whatever they show: 120 of 121 had a widget behind; most of it is the card waking up after 14 ms of rest"
@@ -272,6 +291,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_frame_p95"
 group = "play"
+rounds_of = ["dashboard_play_frame_p50"]
 at = 95
 inputs = 120
 times = "the same frames, the 95th percentile"
@@ -416,13 +436,17 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_change"
 group = "page"
+rounds_of = ["dashboard_storm_seek_near_p50", "dashboard_storm_seek_far_p50", "dashboard_storm_page_p50"]
+process = "page-storm"
 inputs = 300
-times = "the mean of 300 changes from seed to seed: 4 near seeks, 3 far ones, 3 page switches in ten"
+times = "the mean of 300 changes from seed to seed: 4 near seeks, 3 far ones, 3 page switches in ten. Its inputs are the near seeks, then the far ones, then the page switches, each in the order of the storm"
 blood_now = false
 
 [[operation]]
 name = "dashboard_storm_seek_near_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 125
 times = "the storm's seeks within a day"
 blood_now = false
@@ -430,6 +454,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_near_p95"
 group = "page"
+rounds_of = ["dashboard_storm_seek_near_p50"]
+process = "page-storm"
 at = 95
 inputs = 125
 times = "the storm's seeks within a day, the 95th percentile"
@@ -438,6 +464,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_far_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 84
 times = "the storm's seeks anywhere"
 blood_now = false
@@ -445,6 +473,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_far_p95"
 group = "page"
+rounds_of = ["dashboard_storm_seek_far_p50"]
+process = "page-storm"
 at = 95
 inputs = 84
 times = "the storm's seeks anywhere, the 95th percentile"
@@ -453,6 +483,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_page_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 91
 times = "the storm's page switches"
 blood_now = false
@@ -460,6 +492,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_page_p95"
 group = "page"
+rounds_of = ["dashboard_storm_page_p50"]
+process = "page-storm"
 at = 95
 inputs = 91
 times = "the storm's page switches, the 95th percentile"
@@ -477,6 +511,7 @@ blood_now = false
 [[operation]]
 name = "map_load_repeat"
 group = "map_load"
+process = "next-map"
 inputs = 1
 times = "the map in a second process over the first one's data folder"
 blood_now = false
@@ -552,6 +587,7 @@ fault = "timed whatever it shows; the exact map came 2 s after letting go"
 beside = "the same right after the recording was opened and the map shown for the first time"
 beside_inputs = 6
 beside_goal_ms = 4
+beside_process = "after-opening"
 now = "In Blood: the drag prototype (proofs/drag) with its own clock, not this one"
 blood_now = false
 
@@ -569,6 +605,7 @@ blood_now = false
 [[operation]]
 name = "map_drag_settle"
 group = "map_hour"
+process = "map-storm"
 inputs = 4
 slowest = true
 times = "from letting go until the map shows the hour, the slowest of four sweeps"
@@ -620,13 +657,17 @@ blood_now = false
 [[operation]]
 name = "map_storm_change"
 group = "map_hour"
+rounds_of = ["map_storm_seek_near_p50", "map_storm_seek_far_p50"]
+process = "map-storm"
 inputs = 200
-times = "the mean of 200 changes, near and far seeks alike"
+times = "the mean of 200 changes, near and far seeks alike. Its inputs are the near ones, then the far ones"
 blood_now = false
 
 [[operation]]
 name = "map_storm_seek_near_p50"
 group = "map_hour"
+warm = 0
+process = "map-storm"
 inputs = 109
 times = "the storm's seeks within a day"
 blood_now = false
@@ -634,6 +675,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_near_p95"
 group = "map_hour"
+rounds_of = ["map_storm_seek_near_p50"]
+process = "map-storm"
 at = 95
 inputs = 109
 times = "the storm's seeks within a day, the 95th percentile"
@@ -642,6 +685,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_far_p50"
 group = "map_hour"
+warm = 0
+process = "map-storm"
 inputs = 91
 times = "the storm's seeks anywhere"
 blood_now = false
@@ -649,6 +694,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_far_p95"
 group = "map_hour"
+rounds_of = ["map_storm_seek_far_p50"]
+process = "map-storm"
 at = 95
 inputs = 91
 times = "the storm's seeks anywhere, the 95th percentile"
@@ -657,6 +704,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_used_change"
 group = "map_hour"
+warm = 0
+process = "used-map"
 inputs = 30
 times = "the mean of 30 changes after zoom, pan, click and drag"
 fault = "its spread (171 ms) is nearly as large as itself (213 ms): Rust has to be read anew before a tenth means anything"
@@ -665,6 +714,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_used_p95"
 group = "map_hour"
+rounds_of = ["map_storm_used_change"]
+process = "used-map"
 at = 95
 inputs = 30
 times = "the same 30 changes, the 95th percentile"
@@ -673,6 +724,7 @@ blood_now = false
 [[operation]]
 name = "analytics_return"
 group = "page"
+process = "after-map"
 memory = ["after_map_private_ws_mib"]
 inputs = 1
 times = "from the map back to page A"

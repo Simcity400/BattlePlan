@@ -403,7 +403,7 @@ class MadeUp(Program):
     wait. WORDs: a `late` program shows the hour before in every third round unless it may take its time, a `never` one always,
     a `slow` one takes a hundred times as long in its very first round, one with `inputs=6,5,40` forty times as long at every sixth input, one with `new=101,24`
     24 times as long in its first 101 rounds, one with `jumps=0.25,10` ten times as long in a quarter of its rounds, whichever they are, a `blind` one shows no picture, a `cardless` one doesn't say how long the
-    card took, the `same` one answers alike in every round of a turn, one that `waits` does so for
+    card took, the `same` one answers alike in every round of a turn, one `of=6` begins again after so many inputs, one that `waits` does so for
     20 ms in the last round of a turn and tells nobody, one with `held=20` takes 20 ms longer than it should in each wait that it tells of. The card takes a tenth of a round,
     or `card=2.2` ms; an `awaited` one says that the frame waited for it."""
 
@@ -443,7 +443,7 @@ class MadeUp(Program):
             stages = [length / 2] * 2 if place % 2 else [length / 4, length / 2, length / 4]
             unsaid, held, card = 20e6 * ("waits" in self.words and place == warm + count - 1), self.told("held", 0)[0] * 1e6, self.told("card", length / 1e7)[0] * 1e6
             told = [self.stage_line(stage, at == 1, unsaid * (at == 0), held) for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
-            cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{at + place * ('same' not in self.words) - behind:012x}"
+            cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{(at + place * ('same' not in self.words)) % int(self.told('of', 1 << 40)[0]) - behind:012x}"
             self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {card:.1f} {card * ('awaited' in self.words):.1f} {cards} 1 {answer} {behind}", *told]))
         self.lines.append(" ".join(["done", *[str(80 << 20)] * 5]))
 
@@ -500,6 +500,7 @@ def prove_commands(check):
         check("a made-up Blood whose very first round is slow, in a row with a goal: conditions that fail",
               float([name for name, (holds, _) in paired("slow too", rust, program(1.5, "slow"))[2]["conditions"].items() if holds is False] == ["the goal in the first turn after the start", "the goal in the first round after the start"]), 1, 0)
         prove_turns(check, paired, kept, program, Path(folder), call)
+        prove_together(check, paired, kept, program, Path(folder))
         few = call("run", "--row", "recording_first_open", "--rust", program(50, "same"), "--blood", program(5, "same"), "--rust-count", 1, "--starts", 5, "--pairs", 1, "--count", 10, "--out", Path(folder) / "few")
         check("a made-up Rust that does one round where Blood does ten: how it ends", few[0], COUNTS, 0)
         check("a made-up Rust that does one round where Blood does ten: rounds of both in a start", sum(len(one["rounds"]) for line in kept("few")[1:3] for turns in (line.get("first", {}), line.get("sides", {})) for one in turns.values()), 12 + 24, 0)
@@ -596,6 +597,43 @@ def prove_turns(check, paired, kept, program, folder, call):
     judged("openings of 40 ms", COUNTS, "recording_first_open", program(850, "same"), program(40, "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     said = judged("openings of 40 ms, the first of each start 4 s", NOT_MET, "recording_first_open", program(850, "same"), program(40, "slow", "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     check("openings of 40 ms, the first of each start 4 s: that both name the first round", float("the goal in the first round after the start fails in 3 of 3 runs" in said and "pass on a free machine in the first round after the start" in said), 1, 0)
+
+
+def prove_together(check, paired, kept, program, folder):
+    """Several rows in one process, what only proves the method in one pair of four, and the rows that are judged on the rounds of others."""
+    import pace
+    kinds, begun = ["dashboard_storm_seek_near_p50", "dashboard_storm_seek_far_p50", "dashboard_storm_page_p50"], []
+
+    def begin(command, threads=0):
+        begun.append(command)
+        return MadeUp(command, threads)
+
+    def words(name, *more):
+        return pace.read_words(["run", "--row", name, "--rust", program(100), "--blood", program(4), "--starts", "5", "--proof-every", "4", "--seconds", "0.001", "--out", str(folder / name), *more])
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        codes = pace.together([words(name) for name in kinds], begin)
+    check("three rows in one process: how their runs end", sum(codes), 0, 0)
+    check("three rows in one process: programs that were started in five starts", len(begun), 15, 0)
+    pairs = {name: [line for line in kept(name) if "pair" in line and line["start"] == 0] for name in kinds}
+    check("three rows of 125, 84 and 91 inputs that may take no time: pairs of each in a start", float([len(held) for held in pairs.values()] == [7, 5, 5]), 1, 0)
+    check("the control in one pair of four: the pairs that it did", float([line["pair"] for line in pairs[kinds[0]] if "control" in line["sides"]] == [0, 4]), 1, 0)
+    check("work added to Rust in the same pairs, and to Blood in all", float([(line["pair"] in (0, 4)) == ("rust_added" in line["sides"]) and "blood_added" in line["sides"] for line in pairs[kinds[0]]] == [True] * 7), 1, 0)
+    check("the control in one pair of four: how the run ends", tell(Run(kept(kinds[0])), quiet)["code"], COUNTS, 0)
+    whole = Run(pace_judge.put_together(row_named("dashboard_storm_change"), [kept(name) for name in kinds]))
+    told = tell(whole, quiet)
+    check("the storm of all changes, put together of its three kinds: how it ends", told["code"], COUNTS, 0)
+    check("the storm of all changes, put together of its three kinds: rounds that count in a start", sum(len(pair["sides"]["blood"]["rounds"]) for pair in whole.groups[0]), 300, 0)
+    check("the storm of all changes, put together of its three kinds: Blood's length, ms", told["length_blood"][0] / 1e6, 4.4, 0.05)
+    check("the near seeks at the 95th percentile, by the run at the median: how it ends", tell(Run(pace_judge.put_together(row_named("dashboard_storm_seek_near_p95"), [kept(kinds[0])])), quiet)["code"], COUNTS, 0)
+    with contextlib.suppress(Failed):
+        apart = kept(kinds[1])
+        pace_judge.put_together(row_named("dashboard_storm_change"), [kept(kinds[0]), [apart[0] | {"began": "another day"}, *apart[1:]], kept(kinds[2])])
+        check("runs of different starts are not put together", 0, 1, 0)
+    once = paired("rust once", program(6, "late", "of=6"), program(1.5, "of=6"), "--rust-beside", "--rust-count", 6, "--count", 12, "--pairs", 1)
+    check("Rust beside a goal, each jump once and without a control: how it ends", once[0], COUNTS, 0)
+    check("Rust beside a goal: rounds of both in a pair", sum(len(one["rounds"]) * (100 if side.startswith("blood") else 1) for side, one in next(line for line in kept("rust once") if "pair" in line)["sides"].items()), 2406, 0)
+    check("a row that is judged by Rust's length is refused Rust beside it", paired("refused", program(100), program(4), "--rust-beside", row="dashboard_page_switch_cold")[0], 1, 0)
 
 
 def prove_medians(check, paired, kept, program, judged):

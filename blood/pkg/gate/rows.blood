@@ -16,7 +16,7 @@ priv enum Home { Nowhere, Shut, Page, Map, Dialog }
 priv enum Course { Opening, FirstPage, OtherPage, PageAgain, Seeks, PlayStart, PlayFrames, Scroll, Chart, Drag, DragEnd, Hover, Expand, Drill, Storm, MapFirst, MapAgain, MapMoves, UsedStorm, PageReturn, MapReturn, Previews, Slider }
 
 /// Every row in the order of `perf/operations.toml`, whose first has number 1. `pace_judge.py` holds the names here against those there. The slot says which scenes of the course are timed; of a
-/// storm without one all of them are.
+/// storm without one all of them are, kind after kind as `STORM_KINDS` has them. For such a row has no rounds of its own there: `pace_judge.put_together` makes its run of those of its kinds.
 priv const ROWS: [(str, Home, Course, Slot); 59] = [
     ("recording_first_open", .Shut, .Opening, .Once)
     ("dashboard_load_cold", .Page, .FirstPage, .Once)
@@ -78,6 +78,7 @@ priv const ROWS: [(str, Home, Course, Slot); 59] = [
     ("export_preview_scrub_warm_p50", .Dialog, .Previews, .Warm)
     ("export_preview_drag_frame_p50", .Dialog, .Slider, .Frame)
 ]
+priv const STORM_KINDS: [Slot; 3] = [.Near, .Far, .Page]
 /// What stands `beside` a row, where the row is timed as wrongly as its baseline: the row's number and this.
 const BESIDE: u32 = 100
 /// The operations that every program answers (`[common]` in operations.toml). This one needs nothing but the harness, the others the card.
@@ -300,7 +301,8 @@ priv fn Gate.lay_out(mut gate: Gate) needs { pace.Harness } {
         let course = gate.scenes_of(row)
         gate.rows.course = move course
         gate.rows.last = .None
-        let every = places_of(gate.rows.course, if row.slot is .Nothing { .None } else { .Some(row.slot) })
+        let every: Vec<u64> = []
+        if row.slot is .Nothing { for kind in STORM_KINDS { every.append_move(places_of(gate.rows.course, kind)) } } else { every = places_of(gate.rows.course, row.slot) }
         if row.is_first_alone() { every.truncate(1) }
         gate.rows.timed_ones = every
     }
@@ -333,7 +335,7 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
     let is_map = row.home is .Map
     match row.course {
         .Opening => {
-            let forget: Option<Forget> = if gate.rows.has_recording { .Some(.Recording) } else { .None }
+            let forget: Option<Forget> = if gate.rows.has_recording { .Some(.Recording { is_kept: false }) } else { .None }
             gate.rows.has_recording = true
             [Scene { forget, take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Opened, slot: .Once, is_anchor: true }]
         }
@@ -377,7 +379,7 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
             let scenes: Vec<Scene> = []
             if row.is_beside && is_map {
                 // The same right after the campaign was opened and the map shown for the first time.
-                scenes.push(Scene { forget: .Some(.Recording), take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Seen(Wanted {}), is_anchor: true })
+                scenes.push(Scene { forget: .Some(.Recording { is_kept: true }), take: Take { events: [.Load(gate.rows.subject.recording.clone())] }, until: .Seen(Wanted {}), is_anchor: true })
                 scenes.push(Scene { take: Take { events: [.Go(.Map), .Playback(.Seek(hours[0]))] }, until: .Seen(Wanted { hour: .Some(hours[0]), is_map: .Some(true) }) })
                 scenes.push(Scene { take: Take { events: [.Playback(.ScrubBegin(hours[0].to_f64()))] } })
                 push_frames(mut scenes, hours, 0, .Cold)

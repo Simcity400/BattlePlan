@@ -250,8 +250,8 @@ fn playing() -> Vec<settings.app.AppEvent> { [.Playback(.Speed(settings.play.Spe
 /// How far time has gone after so many frames.
 fn played(frames: u64) -> i32 { (frames.to_f64() * (settings.play.Speed.at(SPEED) ?? settings.play.Speed.DEFAULT).hours_per_second() * A_FRAME + 1e-6).floor().to_i32() }
 
-/// Where the scenes with this slot stand in a course; of every slot if none is named.
-fn places_of(course: [Scene], slot: Option<Slot>) -> Vec<u64> { [at for at in 0..course.len() if course[at].slot != .Nothing && (slot.is_none() || slot == .Some(course[at].slot))] }
+/// Where the scenes with this slot stand in a course.
+fn places_of(course: [Scene], slot: Slot) -> Vec<u64> { [at for at in 0..course.len() if course[at].slot == slot] }
 /// The scenes that lead to the one at `at`, itself the last. `last`: the one that was done right before, if nothing else has been done since.
 fn scenes_to(course: [Scene], last: Option<u64>, at: u64) -> Vec<Scene> {
     let begin = at

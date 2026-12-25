@@ -64,7 +64,7 @@ test "hours of a sweep go from the first to the last and back" {
 
 test "a scene is come to from the last anchor, or from where the row is" {
     let course = scroll_course([0.0f32, 40.0f32, 1920.0f32, 1080.0f32])
-    let (down_, up_) = (places_of(course, .Some(.ScrollCold)), places_of(course, .Some(.ScrollWarm)))
+    let (down_, up_) = (places_of(course, .ScrollCold), places_of(course, .ScrollWarm))
     assert down_.len() == 6 && up_.len() == 6
     // From nowhere: the page is scrolled to its top first, seven scenes. The next one goes on. From the last to the first it begins anew.
     assert scenes_to(course, .None, down_[0]).len() == 8 && scenes_to(course, .Some(down_[0]), down_[1]).len() == 1 && scenes_to(course, .Some(down_[5]), down_[0]).len() == 8
