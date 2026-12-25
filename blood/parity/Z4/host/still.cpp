@@ -224,6 +224,7 @@ static void many() {
         Stops out = stops_of(progress, "hooks_taken_out");
         printf("NOTE to begin took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all; to end took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all\n",
             took, placed.stops, placed.let_go, placed.total / 1e3, took_to_end(progress), out.stops, out.let_go, out.total / 1e3);
+        if (took_to_end(progress) >= SOON_MS + 4 * out.total / 1000) printf("INFO %s\n", progress.substr(progress.find(" ready")).c_str());
         check(out.lines == 3 && took_to_end(progress) < SOON_MS + 4 * out.total / 1000, "whoever ends the recording doesn't wait long for it: %llu ms, and the game stood %.1f ms of them", took_to_end(progress), out.total / 1e3);
         check_left(r, nullptr);
     }

@@ -489,10 +489,15 @@ static void within() {
     check_game();
 }
 
+void until_read(const Recorder &r) {
+    Commands nothing{[] {}, 0};
+    wait_until([&] { if (r.look().unread) { game_batch(&nothing); Sleep(10); } return !r.look().unread; }, 30000);
+}
 static void overrun() {
     Recorder r(dll, folder);
-    check(r.attach(), "ready");
+    check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
+    until_read(r);
     std::atomic<bool> go{false}, there{false};
     std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
     std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 5, 0); });

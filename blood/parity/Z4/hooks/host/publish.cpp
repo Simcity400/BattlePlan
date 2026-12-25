@@ -203,7 +203,7 @@ struct ImportLog {
 static void name_calls_while_stopped(Dll &dll) {
     static const std::set<std::string> harmless = {"SuspendThread", "ResumeThread", "GetThreadContext", "GetThreadPriority", "SetThreadPriority", "WaitForSingleObject", "NtGetNextThread",
         "GetThreadId", "GetCurrentThreadId", "CloseHandle", "VirtualQuery", "ReadProcessMemory", "FlushInstructionCache", "GetLastError", "memset",
-        "NtQueryInformationThread", "QueryThreadCycleTime", "SetEvent"};
+        "NtQueryInformationThread", "QueryThreadCycleTime", "QueryPerformanceCounter", "SetEvent"};
     Family family(dll);
     for (auto &site : sites) family.add(site, dll.address("hooks_keep_lightly"), 0);
     static ImportLog &log = *new ImportLog(dll.module);

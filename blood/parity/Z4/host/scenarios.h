@@ -34,6 +34,7 @@ void check_left(const Recorder &r, const char *error, const char *batches = "pro
 void check_game();
 int stray_threads();
 void quiet_hour(const std::function<void()> &work = [] {});
+void until_read(const Recorder &r);
 template <class F> void replace_import(HMODULE module, const char *name, F with, F &was) {
     auto base = (uint8_t *)module;
     auto headers = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
