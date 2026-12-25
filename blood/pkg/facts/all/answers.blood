@@ -240,9 +240,18 @@ priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
+        .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
         // A log is asked for its pages (`pages`).
         .EventChoices | .Decisions | .Feed => return not_ready(ask)
-        .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => column_rows(tables, ask)
+        .WorldTension => drawn_rows(tables, found, entries[place], ask)
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => {
+            let own = air_world_answer(tables, desk, found, entries, place, ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
+        }
         .Army { count, parts } => facts.shared.army(tables, desk, ask.at, count, parts)
         .Countries => facts.shared.countries(tables, desk, ask.at)
         .Factories => facts.shared.factories(tables, desk, ask.at)
@@ -392,6 +401,10 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices | .Decisions | .Feed => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+                | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+                | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+                | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_names(dataset, tables, desk, answer, unnamed)
             .Army { .. } => facts.shared.army_names(desk, answer, unnamed)
             .Countries => facts.shared.countries_names(desk, answer, unnamed)
             .Factories => facts.shared.factories_names(desk, answer, unnamed)
@@ -430,6 +443,7 @@ pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Fou
     let names = match dataset {
         .Trade | .TradeTotals => facts.economy.trade_part_names(out.desks[hour], answer)
         .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
+        .AirForceParts { .. } | .AirLosses | .NavyClasses { .. } | .NuclearTypes => air_world_part_names(dataset, answer)
         _ => {
             assert answer.parts.is_empty() || found.is_empty()
             facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
@@ -492,7 +506,12 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
         }
-        .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve | .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } | .WorldTension => [slot_key(answer, row.to_u64()) for row in rows]
+        .ThreatEvents => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_keys(out.of[place].dataset, out.desks[hour], answer, rows)
         .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
         .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]

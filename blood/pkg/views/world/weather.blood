@@ -1,0 +1,93 @@
+/// The weather over time: a lane for each region in which a country holds states, or for each that somebody picked.
+namespace views.world
+
+/// The regions in which the chosen country holds states, those where it holds the most first in line. `land_at`: the question for its land.
+priv fn home_lanes(options: views.shared.Options, on: views.shared.Ground, land_at: u64, work: views.shared.Work) -> Vec<views.shared.SeenLane> fails { views.shared.Fault } {
+    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
+    let answer = work.answer(land_at)?
+    let seen: Vec<views.shared.SeenLane> = []
+    for slot in on.world.slots(tag.to_owned()) {
+        for held in facts.world.regions_of(answer, slot) {
+            // Region 0 stands for no place.
+            if held.0 == 0 { continue }
+            let key: str = "${held.0}"
+            if seen.find_index({ own => own.key == key }) is .Some(at) { seen[at].latest += held.1 } else { seen.push(views.shared.SeenLane { key, is_active: true, latest: held.1 }) }
+        }
+    }
+    seen
+}
+/// `16` of `#16`.
+fn bare_key(key: str) -> str { if key.starts_with("#") { "${key[1..]}" } else { key.clone() } }
+/// The regions that have a lane, in their order.
+priv fn weather_areas(options: views.shared.Options, on: views.shared.Ground, land_at: u64, work: views.shared.Work) -> Vec<u32> fails { views.shared.Fault } {
+    let picked: Vec<str> = [bare_key(key) for key in options.rows(views.shared.PICKED_REGIONS)]
+    let by_hand: Vec<str> = [bare_key(key) for key in views.shared.lanes_by_hand(options)]
+    let seen: Vec<views.shared.SeenLane> = if picked.is_empty() { home_lanes(options, on, land_at, work)? } else { [] }
+    let areas: Vec<u32> = []
+    for key in views.shared.arranged_lanes(by_hand, picked, seen) { if (try std.num.parse_u32(key)).ok() is .Some(area) { areas.push(area) } }
+    areas
+}
+
+/// `weather-by-region/default` and `/temperature`. In a frame: nothing while the lines stand; else the hours after the last whole step, for each
+/// lane, and once for a page the names of the lanes.
+fn weather_lanes(options: views.shared.Options, on: views.shared.Ground, look: views.shared.LanesLook, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let areas = weather_areas(options, on, 1, work)?
+    let only: Vec<u64> = [area.to_u64() for area in areas]
+    .Lanes(Box.new(views.shared.lanes_of(on, options, look, 0, .Some(only), mut work)?))
+}
+fn condition_look() -> views.shared.LanesLook { views.shared.LanesLook { tiles: .Codes(condition_tiles()), scale: .Decimal(0), names: .Rows { ask: 0 } } }
+/// Warm is drawn as little, so that it is red.
+fn temperature_look() -> views.shared.LanesLook {
+    let scale = widget.heat.Scale { ramp: .Diverging, format: .Number(value.format.NumberFormat { decimals: 1, signed: true }), unit: .Some("°C"), reversed: true }
+    views.shared.LanesLook { tiles: .Level(scale), scale: .Decimal(5), names: .Rows { ask: 0 } }
+}
+
+/// The key of a modifier's line over a region.
+fn modifier_line(modifier: u64, area: u32) -> u64 { (modifier << 32) | area.to_u64() }
+/// `weather-by-region/modifiers`: the same with one of the eight. Its lines have keys of their own, so the lanes get those of the regions, and
+/// their names.
+fn modifier_lanes(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let areas = weather_areas(options, on, 1, work)?
+    let modifier = chosen_modifier(options)
+    let scale = widget.heat.Scale { ramp: .Diverging, format: .Number(value.format.NumberFormat { decimals: 3, signed: true, percent: .Points }) }
+    let look = views.shared.LanesLook { tiles: .Level(scale), scale: .Decimal(3), names: .Rows { ask: 0 } }
+    let only: Vec<u64> = [modifier_line(modifier, area) for area in areas]
+    let lanes = views.shared.lanes_of(on, options, look, 0, .Some(only), mut work)?
+    let names = area_names(on, areas, mut work)?
+    for at in 0..lanes.lanes.len() {
+        lanes.lanes[at].key = value.RowKey.of("#${areas[at]}")
+        lanes.lanes[at].name = names[at].clone()
+    }
+    if modifier_name(on, modifier, mut work)? is .Some(name) { lanes.spec.scale.unit = .Some(name) }
+    .Lanes(Box.new(lanes))
+}
+/// What the regions are called, by the rows of `Weather`.
+priv fn area_names(on: views.shared.Ground, areas: [u32], mut work: views.shared.Work) -> Vec<value.Value<value.Text>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let why: str = "world.weather-modifiers holds no name for this line at this hour."
+    let (rows, places): (Vec<u32>, Vec<u64>) = ([], [])
+    match work.answer_or_why(0) {
+        .Err(missing) => why = missing.why.clone()
+        .Ok(answer) => {
+            for at in 0..areas.len() {
+                let found = answer.keys.find_index({ key => key.low == areas[at].to_u64() })
+                if found is .Some(row) { rows.push(row.to_u32()); places.push(at) }
+            }
+        }
+    }
+    let unnamed: value.Value<value.Text> = value.not_recorded(value.Reason.of(why))
+    let names: Vec<value.Value<value.Text>> = Vec.filled(areas.len(), unnamed)
+    if rows.is_empty() { return names }
+    let held = views.shared.Work.names(on, mut work, 0, rows)?
+    for at in 0..places.len() { if held.texts[0][at] is .Some(name) { names[places[at]] = name.clone() } }
+    names
+}
+/// What the game calls the modifier, if the recording says so.
+priv fn modifier_name(on: views.shared.Ground, modifier: u64, mut work: views.shared.Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let found: Option<u64> = if work.answer_or_why(2) is .Ok(answer) { answer.keys.find_index({ key => key.low == modifier }) } else { .None }
+    let .Some(row) = found else { return .None }
+    let names = views.shared.Work.names(on, mut work, 2, [row.to_u32()])?
+    if names.texts[0][0] is .Some(own) { if own.measured() is .Some(text) { return .Some(text.text().to_owned()) } }
+    .None
+}

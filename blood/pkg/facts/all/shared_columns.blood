@@ -201,6 +201,8 @@ pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
         .DivisionEquipment => [.Holding, .Vacant, .Designs]
         .LeaderTraitValues | .LeaderSkillValues => [.Words, .Modifiers]
         .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [part for part in facts.intelligence.COUNTRY_PARTS]
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .AirMissions | .AirSuperioritySides | .GameScores | .NavyClasses { .. } | .NuclearTypes
+            | .TerritoryRegions { .. } | .TerritoryShare { .. } => air_world_desk_parts(dataset)
         _ => []
     }
 }

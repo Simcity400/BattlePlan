@@ -1,0 +1,79 @@
+/// The options that only views of the war in the air have, and what is read out of them.
+namespace views.air
+
+const THEATRES: str = "theatres"
+const SIDES: str = "sides"
+const CAUSES: str = "causes"
+const CHANNEL: str = "channel"
+const DIRECTION: str = "direction"
+const MODE: str = "mode"
+const VIEWPOINT: str = "viewpoint"
+
+/// Rows of a dataset with one name each, all of them until somebody chooses.
+priv fn rows_offer(name: str, label: str, dataset: facts.all.Dataset, choose: str, find: str) -> views.shared.Offer {
+    views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Rows(Box.new(views.shared.Choices { dataset, label: "name", choose: choose.clone(), find: find.clone(), unset: .Every })) }
+}
+fn strategic_choices() -> views.shared.Choices { views.shared.Choices { dataset: .AirStrategicRegions, label: "name", choose: "Choose Regions", find: "Find A Region", unset: .Every } }
+fn picked_regions_option() -> views.shared.Offer { rows_offer(views.shared.PICKED_REGIONS, "Regions", .AirStrategicRegions, "Choose Regions", "Find A Region") }
+fn theatres_option() -> views.shared.Offer { rows_offer(THEATRES, "Air Theatres", .AirTheatres, "Choose Air Theatres", "Find An Air Theatre") }
+/// Sides are chosen by their words, such as `w:GER`.
+fn sides_option() -> views.shared.Offer {
+    views.shared.Offer { name: SIDES.clone(), label: "Sides Compared", kind: .Rows(Box.new(views.shared.Choices { dataset: .AirSuperioritySides, key: "side", label: "side-name", choose: "Choose Sides", find: "Find A Side", unset: .Every })) }
+}
+fn loss_regions_option() -> views.shared.Offer {
+    views.shared.Offer { name: views.shared.PICKED_REGIONS.clone(), label: "Air Regions", kind: .Rows(Box.new(views.shared.Choices {
+        dataset: .AirLossRegions, label: "name", choose: "Choose Air Regions", find: "Find An Air Region", every: .Some(("Every Region", "All Regions")), unset: .Every
+    })) }
+}
+fn loss_causes_option() -> views.shared.Offer {
+    views.shared.Offer { name: CAUSES.clone(), label: "Loss Causes", kind: .Rows(Box.new(views.shared.Choices {
+        dataset: .AirLossCauses, label: "name", choose: "Choose Loss Causes", find: "Find A Loss Cause", every: .Some(("Every Cause", "All Causes")), unset: .Every
+    })) }
+}
+/// "Statistic": fighters lost until somebody chooses.
+fn channel_option() -> views.shared.Offer {
+    views.shared.Offer { name: CHANNEL.clone(), label: "Statistic", kind: .Row(Box.new(views.shared.Choices {
+        dataset: .AirStatisticChannels, label: "name", choose: "Choose A Statistic", find: "Find A Statistic", unset: .Follow(views.shared.LeadRule { pick: fighters_lost })
+    })) }
+}
+/// The place of that statistic among the twelve.
+const FIGHTERS_LOST: u32 = 3
+priv fn fighters_lost(_seen: views.shared.Leading) -> views.shared.Leads { .Rows([FIGHTERS_LOST]) }
+
+/// Two choices with the words that people read, the option being the measure in the widget's head or an ordinary one.
+fn measure_offer(name: str, first: (str, str), second: (str, str), default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [first.clone(), second.clone()], default: default.clone() } } }
+fn rank_offer(first: (str, str), second: (str, str), default: str) -> views.shared.Offer { views.shared.Offer { name: views.shared.MEASURE.clone(), label: "Rank By", kind: .Choice { choices: [first.clone(), second.clone()], default: default.clone() } } }
+
+/// The numbers among some keys, in their order. A key that is none is left out.
+fn numbers_of(keys: [str]) -> Vec<u32> {
+    let numbers: Vec<u32> = []
+    for key in keys { if (try std.num.parse_u32(key)).ok() is .Some(number) { numbers.push(number) } }
+    numbers
+}
+/// The strategic regions that somebody chose, in the order of the choice.
+fn picked_areas(options: views.shared.Options) -> Vec<u32> { numbers_of(options.rows(views.shared.PICKED_REGIONS)) }
+/// The lists that `air.losses` is asked with: the regions, then the causes, each number once and in rising order. An empty one stands for all.
+fn loss_lists(options: views.shared.Options) -> Vec<Vec<u32>> { [in_rising_order(picked_areas(options)), in_rising_order(numbers_of(options.rows(CAUSES)))] }
+fn in_rising_order(numbers: [u32]) -> Vec<u32> {
+    let own = numbers.to_vec()
+    own.sort()
+    own.dedup()
+    own
+}
+
+/// The regions in which the wings of the chosen theatres fly, in rising order, or nothing while all theatres count. `ask_at`: the question with
+/// the rows of `AirTheatreRegions`.
+fn chosen_theatre_areas(options: views.shared.Options, ask_at: u64, work: views.shared.Work) -> Option<Vec<u32>> fails { views.shared.Fault } {
+    let theatres: Vec<u64> = []
+    for key in options.rows(THEATRES) { if (try std.num.parse_u64(key)).ok() is .Some(number) { theatres.push(number) } }
+    if theatres.is_empty() { return .None }
+    let answer = work.answer(ask_at)?
+    .Some(areas_of_theatres(answer.keys, theatres))
+}
+/// `pairs`: a theatre above and a region below in each key.
+fn areas_of_theatres(pairs: [facts.kit.RowKey], theatres: [u64]) -> Vec<u32> {
+    let areas: Vec<u32> = [pair.low.to_u32() for pair in pairs if theatres.any({ own => own == pair.high })]
+    in_rising_order(areas)
+}
+/// Whether a region is among some, in rising order; every one is while nothing was chosen.
+fn is_within(areas: Option<Vec<u32>>, area: u32) -> bool { if areas is .Some(own) { facts.air.has_slot(own, area) } else { true } }

@@ -1,0 +1,223 @@
+/// World tension: what raised it, what each country adds, and its part of the whole.
+namespace views.world
+
+priv const TENSION_LABEL: str = "World Tension"
+priv const ADDS_LABEL: str = "Contribution To World Tension"
+priv const TENSION_ABSENT: str = "World tension was not recorded for this country at this hour"
+priv const NO_READING: str = "The recording holds no world tension contribution for this country at this hour."
+priv const NOT_SAID: str = "Not recorded"
+priv const NO_CREATION: str = "The threat source's creation date was not recorded"
+priv const NO_CAUSE: str = "The threat source's reason was not recorded"
+priv fn percent_points(is_signed: bool) -> value.format.Format { .Number(value.format.NumberFormat { decimals: 1, fixed: true, signed: is_signed, percent: .Points }) }
+priv fn not_said<T>() -> value.Value<T> { value.not_recorded(value.Reason.label(NOT_SAID) ?? value.Reason.of(NOT_SAID)) }
+
+/// The hour whose name a country has in a row: that in which its source was made, if the same country held the slot when it was first listed.
+/// `born`: when it was listed first.
+priv fn named_then(on: views.shared.Ground, slot: u32, born: i32, created: i32) -> i32 {
+    if created >= born { return born }
+    let (then, before) = (on.tenures.only_tag(slot, born), on.tenures.only_tag(slot, created))
+    if then is .Some(_) && then == before { created } else { born }
+}
+/// A country of a row, or why nobody can say which it is.
+priv fn threat_party(on: views.shared.Ground, answer: facts.kit.Answer, column: u64, row: u64, born: i32, created: i32) -> widget.table.Who needs { facts.kit.Content } {
+    let figure = answer.figure(column, row)
+    if !(figure is .Known(_)) { return widget.table.Who { name: if figure is .Absent { gap, reason } { .Absent { gap, reason: reason.clone() } } else { value.not_recorded(value.Reason.of("This country is not known at this hour")) } } }
+    let slot = answer.figures[column].units[row].to_u32()
+    let who = views.shared.who_then(on.tenures, slot, named_then(on, slot, born, created))
+    widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }
+}
+/// The last day on which a source was listed. `is_open`: it still is.
+fn until_words(until: value.Value<value.number.Fixed>, is_open: bool) -> value.Value<value.Text> {
+    if is_open { return value.text_or(.Some("Still listed"), value.Reason.of(NOT_SAID)) }
+    if until.figure() is .Some(x) {
+        let hour: Option<i32> = if (try x.trunc().to_i64()).ok() is .Some(whole) { game.number.fit_i32(whole) } else { .None }
+        return if hour is .Some(own) { value.text_or(.Some(value.date.format_day(own)), value.Reason.of(NOT_SAID)) } else { not_said() }
+    }
+    if until is .Absent { gap, reason } { .Absent { gap, reason: reason.clone() } } else { not_said() }
+}
+
+/// `world-tension/events`. In a frame: nothing while the page stands; else a line for each of its rows.
+fn threat_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows: Vec<u32> = [row.first for row in work.page(0)?.rows]
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let table = views.shared.log_table(on, options, [], page)
+    let created = table.dates("date", "Created")
+    let countries = table.flags("country", "Countries")
+    table.columns[countries.at].is_led = true
+    table.columns[countries.at].names = false
+    table.columns[countries.at].can_hide = false
+    let event = table.words("reason", "Event")
+    table.pin(event)
+    let added = table.figures("added", "Change", .Number(value.format.NumberFormat { decimals: 5, signed: true, percent: .Points }))
+    table.columns[added.at].is_balance = true
+    table.columns[added.at].can_hide = false
+    let until = table.words("until", "Listed Until")
+    table.columns[until.at].tone = .Secondary
+    table.spec.title = .Some("Threat events")
+    // The page has the newest row first, a log the last.
+    let left = page.rows.len()
+    while left > 0 {
+        left -= 1
+        let own = page.rows[left]
+        let row = own.first.to_u64()
+        let born = std.num.min(own.born, on.hour())
+        let date: value.Value<value.number.Fixed> = if answer.is_nothing(facts.world.THREAT_CREATED, row) { value.not_recorded(value.Reason.of(NO_CREATION)) } else { answer.figure(facts.world.THREAT_CREATED, row) }
+        let made: i32 = if date is .Known(_) { game.number.fit_i32(answer.figures[facts.world.THREAT_CREATED].units[row]) ?? born } else { born }
+        let line = widget.table.Line.new("${own.born}-${own.id}")
+        line.info.hour = .Some(own.born)
+        line.put(created, widget.table.Moment { hour: date })
+        let parties: Vec<widget.table.Who> = [threat_party(on, answer, facts.world.THREAT_COUNTRY, row, born, made)]
+        if !(answer.figure(facts.world.THREAT_TARGET, row) is .Absent { gap: .NotApplicable, .. }) { parties.push(threat_party(on, answer, facts.world.THREAT_TARGET, row, born, made)) }
+        line.put(countries, widget.table.Listed { items: parties })
+        line.put(event, widget.table.Words { text: if names.texts[facts.world.THREAT_REASON][left] is .Some(text) { text.clone() } else { not_said() } })
+        line.amount(added, answer.figure(facts.world.THREAT_ADDED, row))
+        line.put(until, widget.table.Words { text: until_words(answer.figure(facts.world.THREAT_UNTIL, row), answer.is_nothing(facts.world.THREAT_UNTIL, row)) })
+        table.push(line)
+    }
+    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Threat Event" } else { "Threat Events" }}")
+    let newer: u64 = if page.rows.is_empty() { 0 } else { page.rows[0].position }
+    let older = page.total.saturating_sub(newer + page.rows.len())
+    table.spec.paged = if newer > 0 || older > 0 { .Some(widget.table.Paged { newer, older }) } else { .None }
+    if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Matching Threat Events", unfiltered: .Some("No Threat Events") }) }
+    .Table(Box.new(views.shared.built(table)?))
+}
+
+/// A threat on its way to a marker: the hour of its creation, what it changed then in hundred-thousandths of a point, and its number.
+struct ThreatMark { hour: i32, delta: Option<i64>, id: u64, text: value.Value<value.Text>, art: Option<value.Art> }
+/// One marker for each hour, that of the threat that changed most, with the number of the others.
+fn threat_markers(move marks: Vec<ThreatMark>) -> Vec<widget.chart.ChartMarker> {
+    marks.sort_by({ a, b => a.hour.cmp(b.hour).then(size_of(b.delta).cmp(size_of(a.delta))).then(a.id.cmp(b.id)) })
+    let out: Vec<widget.chart.ChartMarker> = []
+    let next: u64 = 0
+    while next < marks.len() {
+        let lead = marks[next].clone()
+        let first = next
+        while next < marks.len() && marks[next].hour == lead.hour { next += 1 }
+        let (title, detail) = threat_words(lead.text, lead.delta, next - first)
+        let paint: draw.style.ColourRole = if (lead.delta ?? 0) > 0 { .Negative } else if (lead.delta ?? 0) < 0 { .Positive } else { .Warning }
+        out.push(widget.chart.ChartMarker { key: value.RowKey.of("threat:${lead.hour}:${lead.id}"), hour: lead.hour, title, detail, art: lead.art, paint: .Some(.Role(paint)) })
+    }
+    out
+}
+/// How much it changed, either way; less than nothing for one of which it is not known.
+priv fn size_of(delta: Option<i64>) -> i64 { if delta is .Some(own) { if own < 0 { 0 - own } else { own } } else { -1 } }
+/// "Justifies War Goal (+2.5%)", and "+3 More".
+priv fn threat_words(text: value.Value<value.Text>, delta: Option<i64>, count: u64) -> (value.Value<value.Text>, Option<value.Value<value.Text>>) {
+    let lead: str = if text is .Known(own) { own.text().to_owned() } else { "" }
+    let (title, more) = game.model.chart_markers.format_threat_group(lead, delta, count)
+    let detail: Option<value.Value<value.Text>> = if more is .Some(words) { .Some(value.text_or(.Some(words.clone()), value.Reason.of(NO_CAUSE))) } else { .None }
+    (if text is .Known(_) { value.text_or(.Some(title), value.Reason.of(NO_CAUSE)) } else { text.clone() }, detail)
+}
+/// The threats of a page as they were at their creation. A source is often listed with a date still to come: then what it adds is what was read
+/// last before that day.
+priv fn threat_marks(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> Vec<ThreatMark> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let allowed: Vec<u32> = []
+    let chosen = options.countries(views.shared.COUNTRIES).to_vec()
+    for tag in chosen { for slot in on.world.slots(tag) { allowed.push(slot) } }
+    let (marks, rows): (Vec<ThreatMark>, Vec<u32>) = ([], [])
+    {
+        let page = work.page(0)?
+        let answer: view facts.kit.Answer = page.answer
+        for own in page.rows {
+            let row = own.first.to_u64()
+            let slot: Option<u32> = if answer.figure(facts.world.THREAT_COUNTRY, row) is .Known(_) { .Some(answer.figures[facts.world.THREAT_COUNTRY].units[row].to_u32()) } else { .None }
+            if !chosen.is_empty() { if slot is .Some(held) { if !allowed.contains(held) { continue } } else { continue } }
+            if answer.is_nothing(facts.world.THREAT_CREATED, row) || !(answer.figure(facts.world.THREAT_CREATED, row) is .Known(_)) { continue }
+            let .Some(hour) = game.number.fit_i32(answer.figures[facts.world.THREAT_CREATED].units[row]) else { continue }
+            let read: Option<u64> = if (own.amended ?? own.born) <= hour { .Some(row) } else { .None }
+            if read is .None && own.count > 1 {
+                let last = row + own.count.to_u64() - 1
+                if facts.world.threat_reading_hour(answer, last) is .Some(then) { if then <= hour { read = .Some(last) } }
+            }
+            let delta: Option<i64> = .None
+            if read is .Some(at) { if answer.figure(facts.world.THREAT_ADDED, at) is .Known(_) { delta = .Some(answer.figures[facts.world.THREAT_ADDED].units[at]) } }
+            marks.push(ThreatMark { hour, delta, id: own.id, text: value.not_recorded(value.Reason.of(NO_CAUSE)), art: if slot is .Some(held) { on.world.who(held).art.clone() } else { .None } })
+            rows.push(own.first)
+        }
+    }
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    for at in 0..marks.len() { if names.texts[facts.world.THREAT_REASON][at] is .Some(text) { marks[at].text = text.clone() } }
+    marks
+}
+/// Why the log of threats cannot be told, or nothing when it can: a chart without its markers is still a chart.
+priv fn log_refusal(work: views.shared.Work) -> Option<str> fails { views.shared.Fault } {
+    let _ = work.page(0) catch { why => match why { .Rewritten(refused) => fail .Rewritten(refused), .Blocked(own) => return .Some("$own") } }
+    .None
+}
+/// `world-tension/lines`
+fn tension_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let markers: Vec<views.shared.Markers> = []
+    if options.toggle(MARKERS) {
+        work.has_countries(on)
+        if log_refusal(work)? is .Some(own) { markers.push(views.shared.no_markers(work.lines(0)?.frame.first, own)) } else {
+            let marks = threat_marks(options, on, mut work)?
+            markers.push(views.shared.Markers { markers: threat_markers(marks), gaps: views.shared.marker_gaps(work.page(0)?, on.hour()) })
+        }
+    }
+    let look = views.shared.ChartLook { measure: ADDS_LABEL.clone(), format: percent_points(true), scale: .Decimal(5), absent: TENSION_ABSENT.clone(), steps: true }
+    .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(facts.world.TENSION_ADDED) }, 0, markers, mut work)?))
+}
+/// `world-tension/tension`: up to 100, with the tension itself above the plot.
+fn tension_stack(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: "Share Of World Tension", format: percent_points(false), scale: .Decimal(5), absent: TENSION_ABSENT.clone(), steps: true, unit: .Some(TENSION_LABEL.clone()) }
+    let facts_of_world: Vec<views.shared.LineFact> = [
+        views.shared.LineFact { part: facts.world.TENSION_WHOLE, label: TENSION_LABEL.clone(), format: percent_points(false), scale: .Decimal(5) }
+        views.shared.LineFact { part: facts.world.TENSION_SUM, label: "Uncapped Sum", format: percent_points(false), scale: .Decimal(5) }
+    ]
+    let chart = views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(facts.world.TENSION_SHARE), other: .Some("Other"), facts: facts_of_world, world_facts: .Some(0) }, 0, [], mut work)?
+    chart.spec.form = .Stacked
+    chart.spec.headline = .Some(TENSION_LABEL.clone())
+    chart.spec.area = true
+    chart.spec.axis.full = .Some(value.number.Fixed.integer(100))
+    .Chart(Box.new(chart))
+}
+
+/// `world-tension/race`: bars on both sides of nothing. In a frame: nothing while the answer stands; else a bar for each country that adds or
+/// takes something.
+fn tension_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let held = held_figures(on, work.answer(0)?, 0)
+    let chosen = options.countries(views.shared.COUNTRIES).to_vec()
+    let followed: Option<str> = if options.country(views.shared.FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    let wanted: Vec<str> = []
+    for tag in chosen { if !wanted.contains(tag) { wanted.push(tag.clone()) } }
+    if followed is .Some(tag) { if !wanted.contains(tag) { wanted.push(tag.clone()) } }
+    let spec = widget.bars.Spec { form: .Net, label: ADDS_LABEL.clone(), format: percent_points(true), sides: ("In", "Out"), ranks: true, emphasis: options.look.emphasis, top: if chosen.is_empty() { options.count(views.shared.TOP) } else { .None } }
+    let kept: Vec<u64> = []
+    let lacking: Vec<widget.bars.BarRow> = []
+    let follows: Option<u64> = .None
+    for tag in wanted {
+        let slots = on.world.slots(tag)
+        let present: Vec<u64> = [at for at in 0..held.slots.len() if slots.contains(held.slots[at])]
+        let is_followed = if followed is .Some(own) { own == tag } else { false }
+        if present.len() == 1 {
+            kept.push(present[0])
+            if is_followed { follows = .Some(present[0]); spec.followed = .Some(value.RowKey.of(row_key(on, held.slots[present[0]]))) }
+            continue
+        }
+        let bar = views.shared.pinned_bar(on, options, tag)
+        let keys: Vec<str> = [row_key(on, held.slots[at]) for at in present]
+        let named = std.text.join(keys, ", ")
+        bar.figure = .Some(if present.is_empty() { value.not_recorded(value.Reason.of(NO_READING)) } else { value.not_applicable(value.Reason.of("$tag is held by ${present.len()} countries at this hour ($named); choose one of them.")) })
+        lacking.push(bar)
+        if is_followed { spec.followed = .Some(value.RowKey.of(tag)) }
+    }
+    if chosen.is_empty() { kept = [at for at in 0..held.slots.len() if follows == .Some(at) || !held.figures[at].is_nothing()] } else {
+        kept.sort()
+        kept.dedup()
+    }
+    let rows: Vec<widget.bars.BarRow> = []
+    for at in kept {
+        let bar = views.shared.country_bar(on, options, held.slots[at])
+        bar.figure = .Some(held.figures[at].clone())
+        rows.push(bar)
+    }
+    for bar in lacking { rows.push(bar.clone()) }
+    if chosen.is_empty() { push_shared(held, mut rows) }
+    let bars = widget.bars.Bars.of(on.hour(), spec, rows, .Some(.Descending)) catch { refused => fail views.shared.not_built(refused.why) }
+    .Bars(Box.new(bars))
+}
+priv fn row_key(on: views.shared.Ground, slot: u32) -> str { if on.world.key(slot) is .Some(own) { own.to_owned() } else { "#$slot" } }

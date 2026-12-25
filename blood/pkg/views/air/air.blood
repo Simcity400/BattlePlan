@@ -1,0 +1,181 @@
+/// How the war in the air is shown: aces, missions, losses, bombing, superiority and the game's own statistics.
+///
+/// Every picture stays as it is while its answers, names and options stay (`views.shared.made`): that is the usual frame, and costs a
+/// comparison for each answer. The work named with a view is what it does when one of them is another one.
+namespace views.air
+
+/// What `ask` asks stands with each view in the order of its questions: the first is what the view shows. Nobody asks for the countries:
+/// `Ground.world` and `Known.tenures` have them.
+@derive(Copy, Eq)
+pub enum AirView {
+    /// `aces/default`: all aces, or those of the chosen countries, with their aircraft. Asks `AirAces`. A cell for each ace and column.
+    Aces
+    /// `air-missions/default`: where a country's wings fly and on which missions. Asks `AirMissions` for that country. A row for each region.
+    AirMissions
+    /// `air-kills-losses/lines`: aircraft lost and shot down over time. Asks the lines of `AirLosses` with the chosen regions and causes as the
+    /// lists of the question, and `AirLossRegions` and `AirLossCauses` for the menus of these two filters.
+    AirLossesLines
+    /// `air-kills-losses/butterfly`: the same at the hour, a pair of bars for each country. Asks `AirLosses` and the two lists.
+    AirLossesButterfly
+    /// `air-kills-losses/breakdown`: what each country lost its aircraft to. Asks the same.
+    AirLossesCauses
+    /// `bombing-damage-breakdown/parts`, `/ring` and `/mosaic`: a country's damage by kind of building and by state. They ask `AirBombing`, in
+    /// the chosen direction, for that country.
+    BombingParts
+    BombingRing
+    BombingMosaic
+    /// `bombing-damage/default`: levels destroyed and lost, a pair of bars for each country. Asks `AirBombingTotals`.
+    BombingTotals
+    /// `air-superiority/region`: who is ahead over each region, between the sides of the wars or as one country sees it. Asks
+    /// `AirSuperioritySides`, or `AirSuperiority` for the country with the option on its viewpoint, then `AirRegionWings`, `AirStrategicRegions`,
+    /// `AirTheatres` and `AirTheatreRegions`. A bar for each region where something flies.
+    SuperiorityRegions
+    /// `air-superiority/timeline`: a lane for each region, as one country sees it. Asks the lines of `AirSuperiority`, its rows for that
+    /// country, `AirStrategicRegions`, `AirTheatres` and `AirTheatreRegions`. Only the hours after the last whole step are put together anew.
+    SuperiorityTimeline
+    /// `air-superiority/timeline-sides`: the same between the sides of the wars. Asks the lines of `AirSuperioritySides`, its rows, the three
+    /// lists, and `FactionNames` and `Factions` (F9) for the sides that are gone by the page's hour. The others are named by the rows.
+    SuperiorityTimelineSides
+    /// `air-statistics/default`: one of the game's twelve yearly statistics by region, a country's own beside its enemies'. Asks
+    /// `AirStatistics` for that country, `AirStatisticChannels` for the menu, and the three lists of regions and theatres. Without a choice it
+    /// shows fighters lost.
+    AirStatistics
+}
+pub const AIR_VIEWS: [AirView; 13] = [
+    .Aces, .AirMissions, .AirLossesLines, .AirLossesButterfly, .AirLossesCauses, .BombingParts, .BombingRing, .BombingMosaic, .BombingTotals
+    .SuperiorityRegions, .SuperiorityTimeline, .SuperiorityTimelineSides, .AirStatistics
+]
+
+/// What a view says of itself. Asked once, when the list of all views is made.
+///
+/// | Kind and view | Title | Label | Family | Options, in their order | Prompt, for `country` |
+/// |---|---|---|---|---|---|
+/// | aces/default | Aces | Table | Table | countries | none |
+/// | air-missions/default | Air Missions | Table | Table | country | Choose a country to see its air missions. |
+/// | air-kills-losses/lines | Air Kills & Losses | Lines | Chart | top, follow, countries, measure (a choice, "Rank By"), regions, causes, window, endLabels, from, to, log, legend, hidden | none |
+/// | air-kills-losses/butterfly | Air Kills & Losses | Butterfly | Bars | top, follow, countries, measure, regions, causes, ratio | none |
+/// | air-kills-losses/breakdown | Air Kills & Losses | Loss Causes | Bars | top, follow, countries, regions, causes, legend, hidden | none |
+/// | bombing-damage-breakdown/parts | Bombing Damage Breakdown | Parts | Breakdown | country, direction, labels on the bar | Choose a country to see its bombing damage. |
+/// | bombing-damage-breakdown/ring | the same | Ring | Breakdown | country, direction, labels on the ring, showLegend, hidden | the same |
+/// | bombing-damage-breakdown/mosaic | the same | Mosaic | Breakdown | country, direction, legend, hidden | the same |
+/// | bombing-damage/default | Bombing Damage | Butterfly | Bars | top, follow, countries, measure (a choice, "Rank By") | none |
+/// | air-superiority/region | Air Superiority | By Region | Bars | mode, sides, theatres, regions, order, country (while mode is viewpoint), legend, hidden | none |
+/// | air-superiority/timeline | Air Superiority | Timeline | Lanes | country, theatres, regions, laneOrder, window, legend | Choose a country to see its air superiority over time |
+/// | air-superiority/timeline-sides | Air Superiority | Timeline By Side | Lanes | sides, theatres, regions, laneOrder, hidden, window, legend | none |
+/// | air-statistics/default | Air Statistics | Butterfly | Bars | country, channel, regions, theatres, top (a count of regions), ratio | Choose a country to see its air statistics |
+pub fn AirView.sheet(view: AirView) -> views.shared.Sheet {
+    match view {
+        .Aces => sheet_of("aces", "default", "Aces", "Table", .Table, [views.shared.countries_option()], "")
+        .AirMissions => sheet_of("air-missions", "default", "Air Missions", "Table", .Table, [views.shared.country_option()], "Choose a country to see its air missions.")
+        .AirLossesLines => {
+            let offers: Vec<views.shared.Offer> = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), rank_offer(("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken"), loss_regions_option(), loss_causes_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
+            for own in views.shared.plain_axis_options() { offers.push(own.clone()) }
+            offers.push(views.shared.log_scale_option())
+            offers.push(views.shared.legend_option())
+            offers.push(views.shared.hidden_option())
+            sheet_of("air-kills-losses", "lines", "Air Kills & Losses", "Lines", .Chart, offers, "")
+        }
+        .AirLossesButterfly => sheet_of("air-kills-losses", "butterfly", "Air Kills & Losses", "Butterfly", .Bars, [
+            views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), measure_offer(views.shared.MEASURE, ("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken")
+            loss_regions_option(), loss_causes_option(), views.shared.ratio_option()
+        ], "")
+        .AirLossesCauses => sheet_of("air-kills-losses", "breakdown", "Air Kills & Losses", "Loss Causes", .Bars, [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), loss_regions_option(), loss_causes_option(), views.shared.legend_option(), views.shared.hidden_option()], "")
+        .BombingParts => bombing_sheet("parts", "Parts", [views.shared.labels_on_bar_option()])
+        .BombingRing => bombing_sheet("ring", "Ring", [views.shared.labels_on_ring_option(), views.shared.show_legend_option(), views.shared.hidden_option()])
+        .BombingMosaic => bombing_sheet("mosaic", "Mosaic", [views.shared.legend_option(), views.shared.hidden_option()])
+        .BombingTotals => sheet_of("bombing-damage", "default", "Bombing Damage", "Butterfly", .Bars, [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), rank_offer(("dealt", INFLICTED_LABEL.clone()), ("taken", SUFFERED_LABEL.clone()), "dealt")], "")
+        .SuperiorityRegions => sheet_of("air-superiority", "region", "Air Superiority", "By Region", .Bars, [
+            views.shared.Offer { name: MODE.clone(), label: "Comparison", kind: .Choice { choices: [("sides", "Per Side"), (VIEWPOINT.clone(), "Country Viewpoint")], default: "sides" } }
+            sides_option(), theatres_option(), picked_regions_option()
+            views.shared.Offer { name: views.shared.ORDER.clone(), label: "Sort Regions By", kind: .Choice { choices: [("contested", "Most Contested First"), ("active", "Most Active"), ("name", "Name")], default: "contested" } }
+            views.shared.country_option().shown(views.shared.equal(MODE, VIEWPOINT)), views.shared.legend_option(), views.shared.hidden_option()
+        ], "")
+        .SuperiorityTimeline => sheet_of("air-superiority", "timeline", "Air Superiority", "Timeline", .Lanes, [
+            views.shared.country_option(), theatres_option(), picked_regions_option(), views.shared.lane_order_option(strategic_choices()), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.legend_option()
+        ], "Choose a country to see its air superiority over time")
+        .SuperiorityTimelineSides => sheet_of("air-superiority", "timeline-sides", "Air Superiority", "Timeline By Side", .Lanes, [
+            sides_option(), theatres_option(), picked_regions_option(), views.shared.lane_order_option(strategic_choices()), views.shared.hidden_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.legend_option()
+        ], "")
+        .AirStatistics => sheet_of("air-statistics", "default", "Air Statistics", "Butterfly", .Bars, [
+            views.shared.country_option(), channel_option(), picked_regions_option(), theatres_option()
+            views.shared.Offer { name: views.shared.TOP.clone(), label: "Number Of Regions", kind: .Count { min: 1, max: 1_500, default: .Some(10) } }, views.shared.ratio_option()
+        ], "Choose a country to see its air statistics")
+    }
+}
+/// `prompt`: what is said while no country is chosen, or "" for a view that needs none.
+priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>, prompt: str) -> views.shared.Sheet {
+    let asked: Option<views.shared.Prompt> = if prompt.is_empty() { .None } else { .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: prompt.clone() }) }
+    views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers, prompt: asked }
+}
+priv fn bombing_sheet(view: str, label: str, more: [views.shared.Offer]) -> views.shared.Sheet {
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option(), measure_offer(DIRECTION, ("taken", SUFFERED_LABEL.clone()), ("dealt", INFLICTED_LABEL.clone()), "taken")]
+    for own in more { offers.push(own.clone()) }
+    sheet_of("bombing-damage-breakdown", view, "Bombing Damage Breakdown", label, .Breakdown, offers, CHOOSE_BOMBED)
+}
+
+/// Puts the view's questions among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn AirView.ask(view: AirView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .Aces => { let _ = asks.rows(.AirAces) }
+        .AirMissions => { let _ = asks.rows_of_country(.AirMissions, options, on) }
+        .AirLossesLines => {
+            let _ = asks.lines_listed(.AirLosses, views.shared.chart_reach(options, on.room), loss_lists(options))
+            ask_loss_menus(mut asks)
+        }
+        .AirLossesButterfly | .AirLossesCauses => {
+            let _ = asks.rows_listed(.AirLosses, loss_lists(options))
+            ask_loss_menus(mut asks)
+        }
+        .BombingParts | .BombingRing | .BombingMosaic => { let _ = asks.rows_of_country(.AirBombing { direction: if options.choice(DIRECTION) == "dealt" { .Dealt } else { .Taken } }, options, on) }
+        .BombingTotals => { let _ = asks.rows(.AirBombingTotals) }
+        .SuperiorityRegions => {
+            let _ = if options.choice(MODE) == VIEWPOINT { asks.rows_of_country(.AirSuperiority, options, on) } else { asks.rows(.AirSuperioritySides) }
+            let _ = asks.rows(.AirRegionWings)
+            ask_places(mut asks)
+        }
+        .SuperiorityTimeline => {
+            let _ = asks.lines(.AirSuperiority, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows_of_country(.AirSuperiority, options, on)
+            ask_places(mut asks)
+        }
+        .SuperiorityTimelineSides => {
+            let _ = asks.lines(.AirSuperioritySides, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows(.AirSuperioritySides)
+            ask_places(mut asks)
+        }
+        .AirStatistics => {
+            let _ = asks.rows_of_country(.AirStatistics, options, on)
+            let _ = asks.rows(.AirStatisticChannels)
+            ask_places(mut asks)
+        }
+    }
+}
+/// The three lists of regions and theatres, in this order.
+priv fn ask_places(mut asks: views.shared.Asks) {
+    let _ = asks.rows(.AirStrategicRegions)
+    let _ = asks.rows(.AirTheatres)
+    let _ = asks.rows(.AirTheatreRegions)
+}
+priv fn ask_loss_menus(mut asks: views.shared.Asks) {
+    let _ = asks.rows(.AirLossRegions)
+    let _ = asks.rows(.AirLossCauses)
+}
+
+/// The picture out of the answers.
+pub fn AirView.make(view: AirView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .Aces => aces_table(options, on, mut work)?
+        .AirMissions => missions_table(options, on, mut work)?
+        .AirLossesLines => losses_lines(options, on, mut work)?
+        .AirLossesButterfly => pairs_picture(options, on, losses_pairs(options), mut work)?
+        .AirLossesCauses => causes_picture(options, on, mut work)?
+        .BombingParts => bombing_picture(options, on, .Parts, mut work)?
+        .BombingRing => bombing_picture(options, on, .Ring, mut work)?
+        .BombingMosaic => bombing_picture(options, on, .Mosaic, mut work)?
+        .BombingTotals => pairs_picture(options, on, bombing_pairs(options), mut work)?
+        .SuperiorityRegions => superiority_regions(options, on, mut work)?
+        .SuperiorityTimeline => viewpoint_timeline(options, on, mut work)?
+        .SuperiorityTimelineSides => sides_timeline(options, on, mut work)?
+        .AirStatistics => statistics_picture(options, on, mut work)?
+    }
+}

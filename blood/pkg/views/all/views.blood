@@ -4,60 +4,68 @@ namespace views.all
 
 @derive(Copy, Eq)
 pub enum View {
-    Intelligence(views.intelligence.IntelligenceView)
-    Research(views.research.ResearchView)
+    Air(views.air.AirView)
     Diplomacy(views.diplomacy.DiplomacyView)
     Economy(views.economy.EconomyView)
+    Intelligence(views.intelligence.IntelligenceView)
     Players(views.players.PlayersView)
+    Research(views.research.ResearchView)
+    World(views.world.WorldView)
     Shared(views.shared.SharedView)
 }
 
 /// All of them, family by family. `Views` has them in their order.
 pub fn every_view() -> Vec<View> {
     let all: Vec<View> = []
-    for view in views.intelligence.INTELLIGENCE_VIEWS { all.push(.Intelligence(view)) }
-    for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
+    for view in views.air.AIR_VIEWS { all.push(.Air(view)) }
     for view in views.diplomacy.DIPLOMACY_VIEWS { all.push(.Diplomacy(view)) }
     for view in views.economy.ECONOMY_VIEWS { all.push(.Economy(view)) }
+    for view in views.intelligence.INTELLIGENCE_VIEWS { all.push(.Intelligence(view)) }
     for view in views.players.PLAYERS_VIEWS { all.push(.Players(view)) }
+    for view in views.research.RESEARCH_VIEWS { all.push(.Research(view)) }
+    for view in views.world.WORLD_VIEWS { all.push(.World(view)) }
     for view in views.shared.SHARED_VIEWS { all.push(.Shared(view)) }
     all
 }
 /// What the view says of itself. It is made at each call: ask `Views` for it.
 pub fn View.sheet(view: View) -> views.shared.Sheet {
     match view {
-        .Intelligence(own) => own.sheet()
-        .Research(own) => own.sheet()
+        .Air(own) => own.sheet()
         .Diplomacy(own) => own.sheet()
         .Economy(own) => own.sheet()
+        .Intelligence(own) => own.sheet()
         .Players(own) => own.sheet()
+        .Research(own) => own.sheet()
+        .World(own) => own.sheet()
         .Shared(own) => own.sheet()
     }
 }
 /// What the view wants to know at the hour of `on` with these options.
 pub fn View.ask(view: View, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
     match view {
-        .Intelligence(own) => own.ask(options, on, mut asks)
-        .Research(own) => own.ask(options, on, mut asks)
+        .Air(own) => own.ask(options, on, mut asks)
         .Diplomacy(own) => own.ask(options, on, mut asks)
         .Economy(own) => own.ask(options, on, mut asks)
+        .Intelligence(own) => own.ask(options, on, mut asks)
         .Players(own) => own.ask(options, on, mut asks)
+        .Research(own) => own.ask(options, on, mut asks)
+        .World(own) => own.ask(options, on, mut asks)
         .Shared(own) => own.ask(options, on, mut asks)
     }
 }
 /// The picture out of the answers (`views.shared.made` calls it).
 pub fn View.make(view: View, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     match view {
-        .Intelligence(own) => own.make(options, on, mut work)?
-        .Research(own) => own.make(options, on, mut work)?
+        .Air(own) => own.make(options, on, mut work)?
         .Diplomacy(own) => own.make(options, on, mut work)?
         .Economy(own) => own.make(options, on, mut work)?
+        .Intelligence(own) => own.make(options, on, mut work)?
         .Players(own) => own.make(options, on, mut work)?
+        .Research(own) => own.make(options, on, mut work)?
+        .World(own) => own.make(options, on, mut work)?
         .Shared(own) => own.make(options, on, mut work)?
     }
 }
 /// Why an option, or one choice of it, does nothing with what else is chosen, in the words of the menu. `value_of`: what another option
-/// holds, a switch as `on` or `off`. A family that greys something out adds a line for it:
-///
-///     if views.production.greyed(kind, option, choice, value_of) is .Some(why) { return .Some(why) }
+/// holds, a switch as `on` or `off`. A family that greys something out adds a line for it.
 pub fn greyed(_kind: str, _option: str, _choice: Option<str>, _value_of: str -> Option<str>) -> Option<str> { .None }
