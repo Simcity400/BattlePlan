@@ -84,7 +84,7 @@ pub fn Flags.find(paths: FlagPaths, set: content.gui.flags.FlagSet, cell: [u32; 
     let count = index.len()
     Flags {
         index, pages: map.base.CellPages.plan(cell, limit, folder)?, cells: Vec.filled(count, WANTED), order: [], asked: Vec.from_fn(count / 32 + 1) { _ => std.sync.Atomic.new(0u32) }
-        texels: [], fresh: [], on_card: [], refused: 0, version: 0
+        texels: [], fresh: [], on_card: [], refused: 0, version: first_version()
     }
 }
 

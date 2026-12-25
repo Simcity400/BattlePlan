@@ -5,11 +5,13 @@ rust = "the example m12 of crates/viewer-window-host out of blood/apps/parity/M1
 build = "python tools/blood.py build apps/parity/M12 -o OURS"
 wrong = "python blood/apps/parity/M12/wrong.py"
 inputs = """
-GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look and shader
-are made by compare.py, whose head says what is broken in them. The Rust program lays windows out, loads what they need and writes down
-what it had and what it made of it; ours reads what it had. pictures and load need a graphics card. Our program is compared on Windows:
-under Wine 9 it takes longer than a command on Boat may, and hypotf gives another last bit there. The reference calls the app's own
-functions but in one place: the countries of the case flags stand in for the hour's, as viewer-counter-kit's WindowFlags would give them."""
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look, shader, skin
+and arrow are made by compare.py, whose head says what is broken in them; in all but torn the broken mod is a visual one, and both programs
+stop when it is not shown. The Rust program lays windows out, loads what they need and writes down what it had and what it made of it; ours
+reads what it had. pictures, opened, load, lost and drag need a graphics card. Our program is compared on Windows, where hypotf has the last
+bit of the app's. The reference calls the app's own functions but in two places: the countries of the case flags stand in for the hour's, as
+viewer-counter-kit's WindowFlags would give them; and opened puts the calls that decide which files the map's interface comes from in the
+order of map_icons.rs, `load_core_with_products`, which no other crate can call."""
 
 [[case]]
 name = "made"
@@ -52,6 +54,16 @@ kind = "texts"
 what = "18 views of map icons through nine pictures each: who has a window, where it begins, what it draws (painted anew, or taken over from the last picture and moved, as the app's Painted does), notes, what runs by itself; 267 tooltips; the places of every element under the pointer; authored words, orders of ports"
 
 [[case]]
+name = "opened"
+kind = "texts"
+what = "which files the map takes its interface from, with its fonts for the texts over the map, what is said of them, and the note where a visual mod's cannot be used. Ours is asked through Basis.load and Sprites.load, on the card"
+
+[[case]]
+name = "late"
+kind = "texts"
+what = "what is told of sprites, fonts and pictures that come behind the first ones: missing and unproven files, broken fonts. Ours alone: the same art asked for twice is news once"
+
+[[case]]
 name = "pictures"
 kind = "pixels"
 what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out"
@@ -59,7 +71,12 @@ what = "pictures of the same windows on the card: on the screen, as a layer, as 
 [[case]]
 name = "load"
 kind = "lines"
-what = "ours alone: Sprites.load with the basis of a map, as the app opens it: every sprite and font of the map's windows is on the card; a sprite that was looked for in vain and flags that were asked for come with the next arrival; portraits stay while somebody looks at them and go after eight pictures. A line with WRONG says what is not so"
+what = "ours alone: Sprites.load with the basis of a map, as the app opens it: every sprite and font of the map's windows is on the card; a sprite that was looked for in vain and flags that were asked for come with the next arrival, one that brings nothing changes nothing, and for a flag only the windows that show flags are laid out anew; a portrait stays while somebody looks for it or a window shows it, also one that stands, and goes after eight pictures without. A line with WRONG says what is not so"
+
+[[case]]
+name = "lost"
+kind = "lines"
+what = "ours alone, over the pictures of a part: every text that is drawn onto a picture of its own loses its letters. That is told of each sprite with one, again in the next picture, and for two sprites with the same text twice"
 
 [[case]]
 name = "drag"
@@ -128,7 +145,8 @@ each of the 150 windows for its owner, place and layout; flags wait for the file
 
 [[allowed]]
 part = "rest"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 The clock of a shader that has come to rest. When an icon's window is written again with the same words, the Rust app starts the clock of
 its shader anew and lays the window out again; ours sees that nothing changed. A shader at rest shows the same at any clock. compare.py
@@ -137,17 +155,20 @@ game, which nobody draws or asks for, has moved along in ours; corners and const
 
 [[allowed]]
 part = "nan"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = "The place of a letter on a page without a size is no number on both sides, with another sign. Nothing is drawn there."
 
 [[allowed]]
 part = "capitals"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = "A flag that is asked for in two spellings has one cell, and is told in capitals. The Rust app loads it once for each spelling."
 
 [[allowed]]
 part = "far"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 An icon that was pushed more than 32,768 pixels out of the picture and comes back lies up to 1/64 of a pixel elsewhere (ten sprites of one
 made-up scene, at most 0.002 of a pixel). The Rust app adds each step to the place it has, which loses its last bits out there; ours adds
@@ -155,7 +176,8 @@ the whole way to the place where the sprite was painted. compare.py takes it onl
 
 [[allowed]]
 part = "unreadable"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 A picture that the system does not let us read for now leaves its place empty, is named, and is read again with the next pictures, as
 notes/plan.md takes it from #2148. The Rust app at the reference commit ends the load of the map's windows. No case holds it, because no
@@ -163,7 +185,8 @@ file of the copies refuses to be read; a unit test does."""
 
 [[allowed]]
 part = "recorded-font"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 Where a visual mod breaks a font, the texts over the map take the whole font of the recording, as the windows do. The Rust app reads the
 fonts of the two apart, and mixes the mod's files with the recording's for the texts over the map."""

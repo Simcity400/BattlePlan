@@ -124,7 +124,7 @@ pub struct PoolView<K> {
     /// The view's number in the batch that it paints into, once it did.
     number: Option<u32>
 }
-pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, asked: [], places: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], stamps: .None, is_kept: false, kept_outside: false, drawn: [], is_running: false, lines: [], layouts: [], version: 0, number: .None } }
+pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, asked: [], places: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], stamps: .None, is_kept: false, kept_outside: false, drawn: [], is_running: false, lines: [], layouts: [], version: first_version(), number: .None } }
 
 /// Forgets all windows: for another recording, or when the interface was read for another size of the picture.
 pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) {

@@ -95,9 +95,14 @@ priv struct Job { from: From, name: Vec<u8>, font: Option<content.gui.native.fon
 /// A picture, or a font with its pages.
 priv struct Fetched { pictures: Vec<(Vec<u8>, Found)>, font: Option<FontRead> }
 
+/// Where a count begins by which somebody else knows what he has seen. The art of the next recording, or the view of a map that is opened again,
+/// must not reach the numbers of the one before; no count rises as fast as this clock.
+fn first_version() -> u64 { std.perf.now_ns() }
+
 /// An empty art with the names of all sprites that the files declare.
 pub fn Art.begin(given: ArtGiven) -> Art {
     let out = Art.empty()
+    out.version = first_version()
     given.registry.names().for_each { name => out.names.push(name.clone()) }
     out.declared = out.names.len()
     out.grow()
