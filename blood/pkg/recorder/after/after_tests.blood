@@ -20,7 +20,7 @@ priv fn write_recording(path: str, hours: i32, end: End, is_ours: bool) needs { 
     let writer = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, [])?
     defer writer.close()
     writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
-    if is_ours { writer.file.put_named(record.session.OURS_NAME, record.session.ours_section(0))? }
+    if is_ours { writer.file.put_named(record.session.OURS_NAME, record.session.ours_section(0, FIRST + hours - 1))? }
     let declared = record.write.table_of(.Recorded(900), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Bytes, 1)])
     let .State(place) = writer.file.declare(0, declared)? else { return }
     let at = place.to_u64()

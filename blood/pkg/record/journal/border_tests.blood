@@ -1,0 +1,185 @@
+namespace record.journal
+
+/// The next record in words, or nothing.
+priv fn next_told(mut journal: Journal) -> str needs { std.sys.Fs } fails { Failed } {
+    let word = match journal.record()? {
+        .None => return "nothing"
+        .Some(.Begin { .. }) => "begin"
+        .Some(.Run { branch, first_hour, .. }) => "run $branch $first_hour"
+        .Some(.Hour { manifest, .. }) => {
+            let sections = std.bytes.Bytes.new()
+            while journal.sections_left() > 0 { sections.push_bytes(journal.section(std.num.min(300_000, journal.sections_left()))?) }
+            "hour ${std.text.from_utf8_lossy(manifest)} ${sections.len()} ${std.hash.crc32(sections.view_of())}"
+        }
+        .Some(.Controls(_)) => "controls"
+        .Some(.Next) => "next"
+        .Some(.Finish { .. }) => "finish"
+    }
+    journal.advance()
+    word
+}
+
+priv fn rest_told(mut journal: Journal, mut words: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    loop {
+        let word = next_told(mut journal)?
+        if word == "nothing" { break }
+        words.push(word)
+    }
+    if journal.damage()? is .Some((segment, good)) { words.push("damage $segment $good") }
+}
+
+priv fn some_bytes(length: u64, salt: u64) -> Vec<u8> { Vec.from_fn(length) { i => (((i * 31) >> 3) + salt).to_u8() } }
+
+/// Leaves what a disk that got full in the middle leaves: the beginning of an hour's record behind the last whole one.
+priv fn leave_broken(claims: u64, holds: u64, salt: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(SESSION, "columnar.0.1.h4j")
+    let bytes = std.sys.Fs.read(path)?
+    let part = std.bytes.Bytes.new()
+    part.push_byte(HOUR)
+    let body = std.bytes.Bytes.new()
+    Witness.put(.None, mut body)
+    put_field(mut body, b"two")
+    part.push_u32_le((body.len() + claims).to_u32())
+    part.push_bytes(body.view_of())
+    part.push_bytes(some_bytes(holds, salt))
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    let done = try std.sys.Fs.write_at(file, bytes.len(), part.view_of())
+    std.sys.Fs.close_quiet(move file)
+    let _ = done?
+}
+
+priv fn write_over(mut writer: JournalWriter, mut along: Journal, old: (u64, u64), new: u64, looks: bool, mut seen: Vec<str>) needs { std.sys.Fs } fails { Failed } {
+    let _ = is_none(writer.next_segment()?)
+    writer.run(7, RUN_WHY, -3)?
+    writer.hour(.None, b"one", b"sections")?
+    leave_broken(old.0, old.1, 1) catch { error => fail .File(error) }
+    // The reader holds the beginning of the broken record from here on, because it reads ahead.
+    for _ in 0..4u8 { seen.push(next_told(mut along)?) }
+    if looks { assert next_told(mut along)? == "nothing" }
+    writer.hour(.None, b"two", some_bytes(new, 2))?
+    writer.hour(.None, b"three", b"sections")?
+}
+
+test "a long hour written over a broken one is told as it is" {
+    provide { std.sys.MemFs } {
+        // What the broken record claims and holds, and the length of the hour that takes its place.
+        let cases: Vec<((u64, u64), u64)> = [
+            ((1_500_000, 900_000), 1_500_000), ((1_500_000, 200_000), 1_500_000), ((1_500_000, 1_400_000), 2_500_000), ((2_500_000, 1_400_000), 1_500_000)
+            ((1_500_000, 900_000), 40), ((40, 20), 1_500_000), ((1_500_000, 3), 1_500_000)
+        ]
+        for (old, new) in cases {
+            for looks in [false, true] {
+                std.sys.Fs.make_dir_all(SESSION)?
+                let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+                let along = Journal.open(SESSION, 0, true)
+                let seen: Vec<str> = []
+                let done = try write_over(mut writer, mut along, old, new, looks, mut seen)
+                let ended = try writer.finish(.Some(STOP))
+                let rest = try rest_told(mut along, mut seen)
+                along.close()
+                done?
+                ended?
+                rest?
+                let after = Journal.open(SESSION, 0, true)
+                let whole: Vec<str> = []
+                let read = try rest_told(mut after, mut whole)
+                after.close()
+                read?
+                assert seen == whole && whole.len() == 7
+                assert whole[4] == "hour two $new ${std.hash.crc32(some_bytes(new, 2))}" && whole[6] == "finish"
+                std.sys.Fs.remove_tree(SESSION)?
+            }
+        }
+    }
+}
+
+/// What becomes of an hour whose clock was told in another way than whole.
+priv fn told_by_clock(move told: record.frame.TableGiven) -> str needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
+    let run = RunWriter.new()
+    let frames = a_spool()
+    let decoder = record.frame.FrameDecoder.new(.None)
+    let (first, _, _) = write_hour(mut run, mut frames, an_hour(FIRST_HOUR)?)?
+    decoder.advance(first.bytes.view_of()[record.frame.PREFIX..])?
+    let given = an_hour(FIRST_HOUR + 1)?
+    given.tables[0] = move told
+    if (try run.admit(mut given)) is .Err(record.Invalid { why }) { return "refused by admit: $why" }
+    let framed = try run.frame(mut frames, move given)
+    match move framed {
+        .Err(record.frame.Refused { why }) => "refused by frame: $why"
+        .Ok(made) => {
+            let ready = run.prepare(made)?
+            decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
+            let status = match ready.tables[0].status { .Complete => "complete", _ => "not complete" }
+            match decoder.view(.Clock) {
+                .Rows(.Clock(rows)) => "taken, $status, the clock says ${rows[0].hour - FIRST_HOUR} for 1"
+                .Unavailable { reason } => "taken, $status, unavailable: $reason"
+                _ => "taken, $status, something else"
+            }
+        }
+    }
+}
+
+test "what becomes of an hour by how its clock was told" {
+    provide { codec.zstd.Library } {
+        let words = [
+            told_by_clock(.Same { since: FIRST_HOUR })?, told_by_clock(.NotRead)?, told_by_clock(.Changed { since: FIRST_HOUR, rows: .Clock([]), gone: [], kept: [] })?
+            told_by_clock(.Unavailable { reason: "why" })?, told_by_clock(an_hour(FIRST_HOUR + 1)?.tables[0].clone())?
+        ]
+        let refused = "refused by admit: Clock: told as of another hour"
+        assert words == [refused.clone(), refused.clone(), refused, "taken, not complete, unavailable: why", "taken, complete, the clock says 1 for 1"]
+    }
+}
+
+/// The recipe of the notes, with files: a run of 1,441 hours, and one that is begun anew exactly where a segment ended.
+priv fn write_recipe(mut journal: JournalWriter) needs { codec.zstd.Library, std.sys.Fs } fails { record.Invalid, record.frame.Refused, Failed } {
+    let frames = record.frame.FrameWriter.new(Vec.filled(record.tables.TABLE_COUNT, false))
+    let run = RunWriter.new()
+    for step in 0..2_165i32 {
+        let begins = step == 0 || step == 1_440
+        if begins { run = RunWriter.new() }
+        let (_, ready, _) = write_hour(mut run, mut frames, an_hour(FIRST_HOUR + step)?)?
+        if begins {
+            let is_empty = is_none(journal.next_segment()?)
+            // The capture's own record stands before the first run. Behind an ended segment there is nothing to end.
+            assert is_empty == (step != 0)
+            journal.run(7, RUN_WHY, FIRST_HOUR + step)?
+        }
+        journal.hour(.None, ready.manifest.view_of(), ready.sections.view_of())?
+        if ready.ends_segment { assert !is_none(journal.next_segment()?) }
+    }
+}
+
+test "segments of a run that goes on" {
+    provide { codec.zstd.Library, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(SESSION)?
+        let writer = JournalWriter.create(SESSION, 0, b"identity", a_capture())?
+        let done: Option<()> = try write_recipe(mut writer)
+        let ended = try writer.finish(.None)
+        ended?
+        assert done.is_some()
+        let journal = Journal.open(SESSION, 0, false)
+        let counts: Vec<(u32, u64, u64)> = []
+        let read = try count_hours(mut journal, mut counts)
+        journal.close()
+        read?
+        assert counts == [(0, 0, 0), (1, 1, 720), (2, 0, 720), (3, 1, 720), (4, 0, 5)]
+    }
+}
+
+/// For each segment how many runs begin in it and how many hours it holds. Those that were read go.
+priv fn count_hours(mut journal: Journal, mut counts: Vec<(u32, u64, u64)>) needs { std.sys.Fs } fails { Failed } {
+    loop {
+        let segment = journal.segment()
+        let word = next_told(mut journal)?
+        if word == "nothing" { return }
+        if counts.is_empty() || counts[counts.len() - 1].0 != segment { counts.push((segment, 0, 0)) }
+        let last = counts.len() - 1
+        if word.starts_with("run ") { counts[last].1 += 1 }
+        if word.starts_with("hour ") { counts[last].2 += 1 }
+        if word == "next" {
+            journal.retire(journal.segment())?
+            let left = segments(SESSION) catch { error => fail .File(error) }
+            assert left[0].segment == journal.segment()
+        }
+    }
+}

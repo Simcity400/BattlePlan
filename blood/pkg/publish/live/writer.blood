@@ -128,6 +128,10 @@ pub linear struct LiveWriter {
     told_loads: Vec<i64>
     run: Option<RunNow>
     started: Option<record.session.RunStarted>
+    /// Whether our recorder wrote every hour of the run that is under way.
+    is_own_run: bool
+    /// The branch and the last hour of the run before the one that is being read.
+    ended: Option<(u64, i32)>
     /// Why the run that was taken up ends and its branch goes on in a new one.
     continuing: Option<record.records.RecoveryNote>
     /// What the next commit adds to the recorder's records.
@@ -186,7 +190,7 @@ priv fn LiveWriter.new(opening: Opening) -> LiveWriter {
     LiveWriter {
         wrote: Wrote.at(opening.path), source: opening.source.clone(), capture: opening.capture, kept, segments: 0, read: 0, catching: .None, is_finished: false
         file: .None, cadence: opening.rhythm.cadence, compactions: compactions_of(opening.path, opening.rhythm.compacts, kept), laid: .None
-        begun: .None, session_id: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, continuing: .None
+        begun: .None, session_id: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, is_own_run: false, ended: .None, continuing: .None
         pending: record.records.CampaignRecords.none(), pending_runs: [], runs: [], hours: 0, columns, store, intake, writers
         is_defined: false, refused_facts: false, spent: Spent {}
     }
@@ -291,6 +295,8 @@ fn LiveWriter.make_file(mut writer: LiveWriter) needs { publish.Outside } fails 
         std.sys.Fs.close_quiet(move fd)
         fail why
     }
+    // The journal goes once its hours are committed, so the recording's name must be on the disk by then.
+    if (try sys.places.sync_name(writer.wrote.path)) is .Err(refused) { std.sys.Stdio.eprintln("${writer.wrote.path}: made, but the system didn\u{2019}t confirm that its name reached the disk: ${sys.files.system_words(refused.code)}") }
     let file = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, writer.cadence, record.write.hours.recorded_tables(mode)) catch { why => fail .Recording(why) }
     writer.put_back(move file)
 }

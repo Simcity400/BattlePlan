@@ -66,6 +66,15 @@ uint64_t sys_place_sync(const uint8_t *path, size_t length) {
     return answer;
 }
 
+uint64_t sys_place_sync_name(const uint8_t *path, size_t length) {
+    char *target = text_of(path, length);
+    int folder = target ? open_folder_of(target) : -1;
+    uint64_t answer = folder < 0 || fsync(folder) != 0 ? (uint64_t)errno : 0;
+    if (folder >= 0) close(folder);
+    free(target);
+    return answer;
+}
+
 uint64_t sys_place_open(const uint8_t *path, size_t length, uint32_t alone, uint64_t *held) {
     (void)alone;
     char *target = text_of(path, length);
