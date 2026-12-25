@@ -421,7 +421,7 @@ pub fn raiders_card_reads() -> Vec<record.derive.Reads> {
     reads
 }
 /// The orders of a force that has found convoys in a region.
-priv fn raiding_row(frame: record.derive.Frame, area: u32, force: u64) -> Option<record.tables.domains.naval.NavalMissionTaskForceRow> fails { record.Invalid } {
+fn raiding_row(frame: record.derive.Frame, area: u32, force: u64) -> Option<record.tables.domains.naval.NavalMissionTaskForceRow> fails { record.Invalid } {
     if force_row(frame, force)?.mission != RAIDERS { return .None }
     let row = orders_row(frame, force)?
     let counter: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = frame.find_available(force)?
@@ -589,7 +589,7 @@ priv fn wings_name(given: CardGiven, words: script.texts.variants.Words, wings: 
     let .Some(wing) = row else { fail record.Invalid { why: "wing ${wings[0]} has no AirWings row" } }
     if wings.len() == 1 {
         let bytes: Vec<u8> = if wing.name is .Value(.Some(own)) { own.clone() } else { fail record.Invalid { why: "wing's stored name is unavailable" } }
-        let text = std.text.from_utf8_slice(content.parser.c_string(bytes)) catch { std.Malformed {} => fail record.Invalid { why: "wing's stored name is not UTF-8" } }
+        let text = std.text.from_utf8_slice(content.parser.c_string(bytes)) catch { std.Malformed {} => fail record.Invalid { why: content.script.utf8_error(content.parser.c_string(bytes)) } }
         return say_or_why(words, "HEADER", [("KEY", CardValue.words(text))])?
     }
     let index: u32 = if wing.pool_subunit is .Value(.Some(own)) { own } else { fail record.Invalid { why: "pool type is unavailable" } }
@@ -615,7 +615,7 @@ priv fn country_tag(frame: record.derive.Frame, slot: Option<u32>) -> str fails 
     let own = needed(slot, missing)?
     let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     let .Some(at) = rows.find_index({ row => row.canonical_slot == own }) else { fail record.Invalid { why: missing } }
-    let tag = std.text.from_utf8_slice(rows[at].tag) catch { std.Malformed {} => fail record.Invalid { why: "country tag is not UTF-8" } }
+    let tag = std.text.from_utf8_slice(rows[at].tag) catch { std.Malformed {} => fail record.Invalid { why: content.script.utf8_error(rows[at].tag) } }
     tag.clone()
 }
 /// The card out of what is known. `icon` is the picture of their kind of plane. `looks` has at least one.
@@ -678,15 +678,21 @@ pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads
     missions.gather(given.frame, handles)?
     missions.begin_ways(given, mut ways)?
     // Only strike forces have to pass straits.
-    if !missions.facts.forces.any({ own => own.mission == STRIKERS }) { return missions.add_up(given, area, registers, .Err(record.Invalid { why: "no strike force works here" }), mut ways)? }
-    let content_ = move_content(given.world) catch { refused => fail withheld_rows(refused) }
-    // `Moves` keeps what it is given, so it gets one of its own. The hour is read once for all strike forces.
+    if !missions.facts.forces.any({ own => own.mission == STRIKERS }) { return missions.add_up(given, area, registers, .None, mut ways)? }
+    // Without the files of straits only a force is refused that has to get somewhere: `is_active` asks for them first and says why.
+    let content_ = move_content(given.world) catch { _ => return missions.add_up(given, area, registers, .None, mut ways)? }
+    // `Moves` keeps what it is given, so it gets one of its own. The hour is read once for all strike forces. It holds views of these locals, and
+    // `try` would put it into a `Result` of its own, which the compiler refuses.
     let scripts = script.triggers.Given { battle: .None, ..given.scripts }
-    let moves = try map.reads.moves.Moves.read(given.frame, given.links, scripts, content_)
-    missions.add_up(given, area, registers, moves, mut ways)?
+    let moves = map.reads.moves.Moves.read(given.frame, given.links, scripts, content_) catch { record.Invalid { why } => {
+        missions.no_moves = why.clone()
+        return missions.add_up(given, area, registers, .None, mut ways)?
+    } }
+    missions.add_up(given, area, registers, .Some(moves), mut ways)?
 }
-/// What the registered forces give together: `registers` has those of our country first, then those of each enemy.
-priv fn CardMissions.add_up(mut missions: CardMissions, given: CardGiven, area: u32, registers: Vec<(u32, Vec<u64>)>, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } {
+/// What the registered forces give together: `registers` has those of our country first, then those of each enemy. Without `moves` a force is refused
+/// whose way leads through a strait with a rule.
+priv fn CardMissions.add_up(mut missions: CardMissions, given: CardGiven, area: u32, registers: Vec<(u32, Vec<u64>)>, moves: Option<view map.reads.moves.Moves>, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } {
     let still = card_still(given)?
     let (patrol, friends, raiding, strikes): (i64, i64, i64, i64) = (0, 0, 0, 0)
     for at in 0..registers.len() { for id in registers[at].1 {

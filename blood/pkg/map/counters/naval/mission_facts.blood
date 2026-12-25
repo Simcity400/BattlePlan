@@ -320,12 +320,13 @@ fn MissionFacts.combined(mut facts: MissionFacts, at: u64, term: u64, ground: Mi
 }
 priv fn MissionFacts.combine(mut facts: MissionFacts, at: u64, term: u64, ground: MissionGround) -> i64 fails { record.Invalid } {
     let own = facts.orders_of(at)?
+    // Where both the country and the place are unknown the app tells the country here, and the place in a search (`CardMissions.detection`).
+    let _ = mission_country(ground.bonds, facts.forces[at].roster)?
     facts.combine_with(at, term, own, ground)?
 }
-/// The same with the leader, the headquarters, the place and the weather of `own`, for a patrol whose orders nobody recorded.
+/// The same with the leader, the headquarters, the place and the weather of `own`, for a search: a patrol may have them without recorded orders.
 fn MissionFacts.combine_with(mut facts: MissionFacts, at: u64, term: u64, own: MissionOrders, ground: MissionGround) -> i64 fails { record.Invalid } {
     let force = facts.forces[at]
-    let country = mission_country(ground.bonds, force.roster)?
     let location: Option<record.derive.naval.Location> = .None
     if force.province != 0 {
         location = .Some(record.derive.naval.Location {
@@ -333,6 +334,7 @@ fn MissionFacts.combine_with(mut facts: MissionFacts, at: u64, term: u64, own: M
             weather_reduction: record.derive.naval.weather_reduction(facts.country_value(ground.bonds, force.roster, WEATHER)?), local: facts.effective(term, own.local[term])?
         })
     }
+    let country = mission_country(ground.bonds, force.roster)?
     let headquarters: Vec<i64> = []
     for place in own.headquarters.from..own.headquarters.to {
         let reference = facts.headquarters[place.to_u64()]
