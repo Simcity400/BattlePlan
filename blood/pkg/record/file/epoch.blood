@@ -187,8 +187,14 @@ fn EventChunk.of(move runs: Vec<KeyRun>, move hours: Vec<i32>, masks: [u64], pla
         any.push(own)
         from += run.changes
     }
-    let first_masks: Vec<u32> = [(mask & 0xffff_ffff).to_u32() for mask in masks]
-    let later_masks: Vec<u32> = if present >> 32 == 0 { [] } else { [(mask >> 32).to_u32() for mask in masks] }
+    // Room for just as many: a list that grows by itself ends with half as much again.
+    let first_masks: Vec<u32> = Vec.with_capacity(masks.len())
+    for mask in masks { first_masks.push((mask & 0xffff_ffff).to_u32()) }
+    let later_masks: Vec<u32> = []
+    if present >> 32 != 0 {
+        later_masks.reserve(masks.len())
+        for mask in masks { later_masks.push((mask >> 32).to_u32()) }
+    }
     EventChunk { runs, any, hours, first_masks, later_masks, present, planes }
 }
 

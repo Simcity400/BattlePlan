@@ -154,8 +154,7 @@ priv fn facts.kit.TableAt.put_cell(mut table: facts.kit.TableAt, plane: u32, row
 }
 struct CellCopy { state: record.file.State, number: i64, bytes: Vec<u8> }
 priv fn cell_of(plane: record.file.Plane, row: u64) -> CellCopy {
-    let state = plane.state(row)
-    CellCopy { state, number: if state.carries() { plane.numbers[row] } else { 0 }, bytes: if plane.kind == .Bytes { plane.bytes(row).to_vec() } else { [] } }
+    CellCopy { state: plane.state(row), number: plane.number(row), bytes: if plane.kind == .Bytes { plane.bytes(row).to_vec() } else { [] } }
 }
 /// Bytes that do not fit into 4 GiB are refused when the recording is written, so they cannot come up here.
 priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, number: i64, bytes: [u8]) {

@@ -94,7 +94,7 @@ priv fn Reckoned.compare_log(mut reckoned: Reckoned, log: record.hour.LogAt, hou
                 reckoned.cells += 1
                 let same = if last.get_cloned((row, column)) is .Some(i) {
                     reckoned.changed += 1
-                    is_change(log.columns[column], place, later[changes[i].block].cells, changes[i].at)
+                    is_change(log.columns[column], place, later[changes[i].block], changes[i].at)
                 } else if column < rows.columns.len() {
                     log.columns[column].same_cell(place, rows.columns[column], at)
                 } else {
@@ -110,9 +110,9 @@ priv fn Reckoned.compare_log(mut reckoned: Reckoned, log: record.hour.LogAt, hou
 }
 
 /// Whether a cell is what a change made it. The changes of a block lie in one plane, whatever kind their columns have.
-priv fn is_change(plane: record.file.Plane, place: u64, changes: record.file.Plane, at: u64) -> bool {
-    let state = changes.state(at)
+priv fn is_change(plane: record.file.Plane, place: u64, changes: record.file.Amendments, at: u64) -> bool {
+    let state = changes.cells.state(at)
     if plane.state(place) != state { return false }
-    if state == .Value && plane.kind == .Bytes { return plane.bytes(place) == changes.bytes(at) }
-    !state.carries() || plane.numbers[place] == changes.numbers[at]
+    if state == .Value && plane.kind == .Bytes { return plane.bytes(place) == changes.cells.bytes(at) }
+    plane.number(place) == changes.number(at)
 }

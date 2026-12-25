@@ -11,14 +11,12 @@ pub fn Era.plane(era: Era, kind: record.file.ColumnKind, hour: i32, listed: Opti
             let code = era.code_at(if listed is .Some(own) { own[i].to_u64() } else { i }, hour)
             let state = era.book.state(code)
             plane.states.push(state)
-            plane.numbers.push(era.book.number(code))
-            if kind != .Bytes { continue }
-            if state != .Value {
-                plane.spans.push(record.file.Span { from: 0, length: 0 })
+            if kind != .Bytes || state != .Value {
+                plane.numbers.push(era.book.number(code))
                 continue
             }
             let text = era.book.bytes(code, mut room)
-            plane.spans.push(record.file.span_at(plane.heap.len(), text.len())?)
+            plane.numbers.push(record.file.span_at(plane.heap.len(), text.len())?.number())
             plane.heap.push_bytes(text)
         }
         let quiet = era.quiet_by_row(hour)
@@ -65,20 +63,16 @@ priv fn look_up<T: std.Copy>(book: [T], codes: [u16], mut out: [T]) { for i in 0
 
 /// Rows that hold the same text share its bytes.
 priv fn put_texts(mut plane: record.file.Plane, book: Book, codes: [u16]) fails { record.file.Refused } {
-    plane.spans.reserve(codes.len())
     let places: Vec<record.file.Span> = Vec.filled(book.len(), record.file.Span { from: std.u32.MAX, length: 0 })
     let room: Vec<u8> = []
-    for code in codes {
-        let at = code.to_u64()
-        if book.states[at] != .Value {
-            plane.spans.push(record.file.Span { from: 0, length: 0 })
-            continue
-        }
+    for row in 0..codes.len() {
+        let at = codes[row].to_u64()
+        if book.states[at] != .Value { continue }
         if places[at].from == std.u32.MAX {
             let text = book.bytes(at, mut room)
             places[at] = record.file.span_at(plane.heap.len(), text.len())?
             plane.heap.push_bytes(text)
         }
-        plane.spans.push(places[at])
+        plane.numbers[row] = places[at].number()
     }
 }

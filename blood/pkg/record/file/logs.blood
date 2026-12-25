@@ -90,8 +90,7 @@ priv fn read_log_column(mut c: Cursor, coding: Coding, count: u64, from: u64, to
     for at in 0..count {
         let bytes = c.raw(if states[at] == .Value { length_of(lengths[at])? } else { 0 })?
         if at < from || at >= to { continue }
-        plane.numbers.push(lengths[at])
-        plane.spans.push(span_at(plane.heap.len(), bytes.len())?)
+        plane.numbers.push(if states[at] == .Value { span_at(plane.heap.len(), bytes.len())?.number() } else { lengths[at] })
         plane.heap.push_bytes(bytes)
     }
     plane
@@ -139,9 +138,14 @@ pub struct Amendments {
     pub rows: Vec<u64>
     /// The column that changes.
     pub columns: Vec<u64>
-    /// The new cells. Bytes are only held where the column is one of bytes.
+    /// The new cells as those of a column of bytes. The value of a cell in a number column is empty here and stands in `numbers`.
     pub cells: Plane
+    /// 0 for every other cell.
+    pub numbers: Vec<i64>
 }
+
+/// The number that a new cell carries, as `Plane.number` says it.
+pub fn Amendments.number(amendments: Amendments, at: u64) -> i64 { if amendments.cells.states[at] == .Value { amendments.numbers[at] } else { amendments.cells.number(at) } }
 
 pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amendments fails { Refused } {
     let c = open_section(.LogAmendments, raw)?
@@ -163,13 +167,17 @@ pub fn Amendments.decode(raw: [u8], coding: Coding, kinds: [ColumnKind]) -> Amen
     c.skip(1 + marks.bits.len())?
     for at in 0..count { cells.states.push(marks.state(at)) }
     read_log_numbers(mut c, coding, count, 0, count, AMENDMENTS, mut cells.numbers)?
+    let numbers: Vec<i64> = Vec.filled(count, 0i64)
     for at in 0..count {
-        let value: [u8] = if cells.states[at] == .Value && kinds[columns[at]] == .Bytes { c.blob()? } else { [] }
-        cells.spans.push(span_at(cells.heap.len(), value.len())?)
+        if cells.states[at] != .Value { continue }
+        let is_number = kinds[columns[at]] == .Number
+        if is_number { numbers[at] = cells.numbers[at] }
+        let value: [u8] = if is_number { [] } else { c.blob()? }
+        cells.numbers[at] = span_at(cells.heap.len(), value.len())?.number()
         cells.heap.push_bytes(value)
     }
     c.finish(AMENDMENTS)?
-    Amendments { hours, rows, columns, cells }
+    Amendments { hours, rows, columns, cells, numbers }
 }
 
 @cold

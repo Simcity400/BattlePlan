@@ -445,7 +445,7 @@ priv fn same_log(container: record.file.Container, table: record.file.TableDirec
     stop.check()?
     let changes = all_amendments(container, table, mut unpacker) catch { why => fail .Held(why) }
     let others = all_amendments(treated, other, mut second) catch { why => fail .Held(why) }
-    changes.hours == others.hours && changes.rows == others.rows && changes.columns == others.columns && same_planes(changes.cells, others.cells)
+    changes.hours == others.hours && changes.rows == others.rows && changes.columns == others.columns && changes.numbers == others.numbers && same_planes(changes.cells, others.cells)
 }
 
 priv fn same_planes(plane: record.file.Plane, other: record.file.Plane) -> bool {
@@ -458,12 +458,7 @@ priv fn all_amendments(container: record.file.Container, table: record.file.Tabl
     let all = no_amendments()
     for block in table.amendments {
         let held = container.log_amendments(table, block, mut unpacker)?
-        for i in 0..held.rows.len() {
-            all.cells.push_cell(held.cells, i)?
-            all.hours.push(held.hours[i])
-            all.rows.push(held.rows[i])
-            all.columns.push(held.columns[i])
-        }
+        for i in 0..held.rows.len() { all.take_from(held, i)? }
     }
     settled_amendments(all)?
 }

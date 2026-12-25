@@ -205,12 +205,7 @@ priv fn Laying.lay_amendments(mut laying: Laying, container: record.file.Contain
     let joined = no_amendments()
     for block in blocks.view_of()[at..] {
         let held = container.log_amendments(table, block, mut unpacker)?
-        for i in 0..held.rows.len() {
-            joined.cells.push_cell(held.cells, i)?
-            joined.hours.push(held.hours[i])
-            joined.rows.push(held.rows[i])
-            joined.columns.push(held.columns[i])
-        }
+        for i in 0..held.rows.len() { joined.take_from(held, i)? }
     }
     let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
     let (block, raw) = encode_amendments(settled_amendments(joined)?, kinds)

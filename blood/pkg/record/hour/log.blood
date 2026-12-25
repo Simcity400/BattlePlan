@@ -143,7 +143,7 @@ priv fn LogAt.take_changes(mut log: LogAt, move read: Result<record.file.Amendme
     for at in 0..later.rows.len() {
         let .Some(place) = log.place_of(later.rows[at]) else { continue }
         let until = match wanted { .Numbers { until, .. } => until, .Births(_) => log.born[place] }
-        if later.hours[at] <= until { log.columns[later.columns[at]].set_cell(place, later.cells, at)? }
+        if later.hours[at] <= until { log.columns[later.columns[at]].set(place, later.cells.states[at], later.number(at), later.cells.bytes(at))? }
     }
 }
 

@@ -93,10 +93,21 @@ pub fn encode_log_rows(rows: record.file.LogRows) -> Vec<u8> {
     out.into_vec()
 }
 
-pub fn no_amendments() -> record.file.Amendments { record.file.Amendments { hours: [], rows: [], columns: [], cells: record.file.Plane.with_capacity(.Bytes, 0) } }
+pub fn no_amendments() -> record.file.Amendments { record.file.Amendments { hours: [], rows: [], columns: [], cells: record.file.Plane.with_capacity(.Bytes, 0), numbers: [] } }
+
+/// Puts a change of another list behind these.
+fn record.file.Amendments.take_from(mut amendments: record.file.Amendments, other: record.file.Amendments, at: u64) fails { record.file.Refused } {
+    amendments.cells.push_cell(other.cells, at)?
+    amendments.numbers.push(other.numbers[at])
+    amendments.hours.push(other.hours[at])
+    amendments.rows.push(other.rows[at])
+    amendments.columns.push(other.columns[at])
+}
 
 pub fn add_amendment(mut amendments: record.file.Amendments, hour: i32, row: u64, field: u16, cell: Cell) fails { record.file.Refused } {
-    put_cell(mut amendments.cells, amendments.rows.len(), cell)?
+    let at = amendments.rows.len()
+    if cell is .Number(_) { amendments.cells.put_bytes(at, [])? } else { put_cell(mut amendments.cells, at, cell)? }
+    amendments.numbers.push(if cell is .Number(number) { number } else { 0 })
     amendments.hours.push(hour)
     amendments.rows.push(row)
     amendments.columns.push(field.to_u64())
@@ -111,10 +122,7 @@ pub fn settled_amendments(amendments: record.file.Amendments) -> record.file.Ame
     for i in 0..order.len() {
         let (hour, row, column, at) = order[i]
         if i + 1 < order.len() && order[i + 1].0 == hour && order[i + 1].1 == row && order[i + 1].2 == column { continue }
-        settled.hours.push(hour)
-        settled.rows.push(row)
-        settled.columns.push(column)
-        settled.cells.push_cell(amendments.cells, at)?
+        settled.take_from(amendments, at)?
     }
     settled
 }
@@ -136,7 +144,7 @@ pub fn encode_amendments(amendments: record.file.Amendments, kinds: [record.file
     push_packed(mut out, amendments.columns)
     push_flagged_marks(mut out, amendments.cells.states)
     let numbers: Vec<i64> = Vec.with_capacity(count)
-    for at in 0..count { numbers.push(number_of(amendments.cells, at, kinds[amendments.columns[at]])) }
+    for at in 0..count { numbers.push(if kinds[amendments.columns[at]] == .Number { amendments.number(at) } else { number_of(amendments.cells, at, .Bytes) }) }
     push_log_numbers(mut out, numbers, true)
     for at in 0..count {
         if amendments.cells.states[at] == .Value && kinds[amendments.columns[at]] == .Bytes { push_blob(mut out, amendments.cells.bytes(at)) }

@@ -110,8 +110,7 @@ pub fn Plane.rewritten(plane: Plane, rewrite: Rewrite) -> Plane fails { Refused 
                 let from = out.heap.len()
                 if plane.states[row] == .Value { rewrite_value(rule, plane.bytes(row), mut out.heap)? }
                 out.states.push(plane.states[row])
-                out.numbers.push(if plane.states[row] == .Value { 0i64 } else { plane.numbers[row] })
-                out.spans.push(span_at(from, out.heap.len() - from)?)
+                out.numbers.push(if plane.states[row] == .Value { span_at(from, out.heap.len() - from)?.number() } else { plane.numbers[row] })
             }
             out
         }

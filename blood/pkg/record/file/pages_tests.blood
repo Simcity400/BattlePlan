@@ -231,7 +231,7 @@ test "the rows of a log are found with their later changes" {
             let changes = container.log_amendments(log, block, mut unpacker)?
             for i in 0..changes.rows.len() {
                 let row = changes.rows[i]
-                if changes.columns[i] == 0 { numbers[row] = changes.cells.numbers[i] } else { texts[row] = std.text.from_utf8_lossy(changes.cells.bytes(i)) }
+                if changes.columns[i] == 0 { numbers[row] = changes.number(i) } else { texts[row] = std.text.from_utf8_lossy(changes.cells.bytes(i)) }
                 changed += 1
             }
         }

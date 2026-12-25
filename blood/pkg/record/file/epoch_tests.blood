@@ -18,6 +18,12 @@ test "the events of a bundle with up to 32 columns hold four bytes of marks each
     assert narrow.first_masks.len() == 4 && narrow.later_masks.is_empty() && narrow.column(31, 13).hours == [11, 13]
 }
 
+test "a chunk's marks take the room of its events and no more" {
+    let masks: Vec<u64> = [if at % 9 == 0 { 1u64 << 40 } else { 1u64 } for at in 0u64..10_007]
+    let events = EventChunk.of([KeyRun { row: 4, changes: 10_007, due: 10_007 }], Vec.filled(10_007, 3i32), masks, 0)
+    assert events.first_masks.cap() == 10_007 && events.later_masks.cap() == 10_007 && events.column(40, 3).hours.len() == 1_112
+}
+
 test "a directory's short lists take the room of what they hold, and one that a page adds to grows by itself" {
     let blocks: Vec<KeyBlock> = []
     let c = Cursor.over([0, 0, 0])

@@ -94,8 +94,7 @@ impl record.file.Watcher for Collector {
         let .Some(before) = move ended else { return }
         for row in 0..std.num.max(plane.len(), before.len()) {
             if plane.same_cell(row, before, row) { continue }
-            let number = if row < plane.len() { plane.numbers[row] } else { 0i64 }
-            watcher.push(row, hour, plane.state(row), number, plane.bytes(row))
+            watcher.push(row, hour, plane.state(row), plane.number(row), plane.bytes(row))
         }
     }
     fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) {

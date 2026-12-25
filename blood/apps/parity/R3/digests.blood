@@ -433,7 +433,7 @@ priv fn push_log(container: record.file.Container, words: Words, table: record.f
         let later = container.log_amendments(table, block, mut unpacker)?
         for at in 0..later.rows.len() {
             let column = later.columns[at]
-            let change = event(mix(later.rows[at]), later.hours[at], words.cell(later.cells, table.columns[column].kind, at))
+            let change = event(mix(later.rows[at]), later.hours[at], if later.cells.state(at) == .Value && table.columns[column].kind == .Number { hash_of_number(later.number(at)) } else { words.cell(later.cells, .Bytes, at) })
             amended[column].0 += 1
             amended[column].1 += change
         }

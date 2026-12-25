@@ -29,6 +29,23 @@ priv fn epochs(hours: [(i32, i32)]) -> EpochList fails { Refused } {
     let c = Cursor.over(raw)
     EpochList.read(mut c, .Compact)?
 }
+test "the parts of an epoch take the room of what they are, and pages go on adding to them" {
+    let raw: Vec<u8> = []
+    // One epoch from hour 0 to 100 with 100 parts of one change.
+    for value in [1u64, 0, 100, 0, 3, 100, 100] { push_varint(mut raw, value) }
+    for at in 0..100u64 {
+        for value in [at, 1, 1, at, 1, 1, 0] { push_varint(mut raw, value) }
+        raw.push_u64_le(0)
+        raw.push(0)
+    }
+    let c = Cursor.over(raw)
+    let list = EpochList.read(mut c, .Compact)?
+    assert list.parts.len() == 100 && list.parts.cap() <= 112
+    list.continue_open(0, .Some(EpochPart { after: 100, through: 101, changes: 1, section: section_at(100) }), 101, false)?
+    let parts = list.parts_of(list.entries[0])
+    assert parts.len() == 101 && parts[99].after == 99 && parts[99].section.extent.offset == 99 && parts[100].through == 101
+}
+
 test "the epoch that closes in an hour answers for it, before the one that opens" {
     let list = epochs([(0, 10), (10, 20), (25, 30)])?
     let told = [(-1i32, -1i32), (0, 0), (9, 0), (10, 0), (11, 10), (20, 10), (21, -1), (25, 25), (30, 25), (31, -1)]

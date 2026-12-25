@@ -223,8 +223,9 @@ priv fn Plane.read_bytes_chunk(mut plane: Plane, rest: Cursor, flags: u8, start:
     let from = plane.heap.len()
     let end = from
     for row in start..start + count {
-        let length = if plane.states[row] == .Value { length_of(plane.numbers[row])? } else { 0 }
-        plane.spans.push(span_at(end, length)?)
+        if plane.states[row] != .Value { continue }
+        let length = length_of(plane.numbers[row])?
+        plane.numbers[row] = span_at(end, length)?.number()
         end += length
     }
     let total = end - from
@@ -302,13 +303,10 @@ priv fn Plane.read_dictionary_chunk(mut plane: Plane, rest: Cursor, start: u64, 
     let spans = read_dictionary(mut c, entries, SNAPSHOT, mut plane.heap)?
     c.finish("a snapshot chunk")?
     for row in start..start + count {
-        let span = Span { from: 0, length: 0 }
-        if plane.states[row] == .Value {
-            let entry = plane.numbers[row]
-            if entry < 0 || entry.to_u64() >= entries { fail damaged(SNAPSHOT, "vdict index out of range") }
-            span = spans[entry.to_u64()]
-        }
-        plane.spans.push(span)
+        if plane.states[row] != .Value { continue }
+        let entry = plane.numbers[row]
+        if entry < 0 || entry.to_u64() >= entries { fail damaged(SNAPSHOT, "vdict index out of range") }
+        plane.numbers[row] = spans[entry.to_u64()].number()
     }
 }
 

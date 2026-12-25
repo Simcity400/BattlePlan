@@ -74,9 +74,7 @@ impl record.file.Watcher for Hearing {
     fn opened(mut watcher: Hearing, plane: record.file.Plane, hour: i32) {
         for row in 0..std.num.max(plane.len(), watcher.held.len()) {
             if watcher.looks.passes_over(row) || plane.same_cell(row, watcher.held, row) { continue }
-            let state = plane.state(row)
-            let number = if state.carries() { plane.numbers[row] } else { 0 }
-            watcher.note(row, hour, state, number, plane.bytes_if_any(row))
+            watcher.note(row, hour, plane.state(row), plane.number(row), plane.bytes_if_any(row))
         }
     }
     fn number(mut watcher: Hearing, row: u64, hour: i32, number: i64) { watcher.note(row, hour, .Value, number, []) }

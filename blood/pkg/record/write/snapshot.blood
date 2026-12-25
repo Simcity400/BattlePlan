@@ -5,22 +5,17 @@ namespace record.write
 @derive(Copy)
 struct CellsView {
     states: [record.file.State]
-    /// Values of a number column, and the reasons of missing cells in any column.
+    /// As in a plane: values of a number column, the reasons of missing cells in any column, and where in `heap` the values of a
+    /// bytes column lie.
     numbers: [i64]
-    /// Values of a bytes column.
-    spans: [record.file.Span]
     heap: [u8]
 }
 
-fn view_of_rows(plane: record.file.Plane, from: u64, to: u64) -> CellsView from { plane } {
-    // Only a column of bytes has spans.
-    let (start, end) = if plane.kind == .Bytes { (from, to) } else { (0u64, 0u64) }
-    CellsView { states: plane.states[from..to], numbers: plane.numbers[from..to], spans: plane.spans[start..end], heap: plane.heap }
-}
+fn view_of_rows(plane: record.file.Plane, from: u64, to: u64) -> CellsView from { plane } { CellsView { states: plane.states[from..to], numbers: plane.numbers[from..to], heap: plane.heap } }
 
 @inline
 fn CellsView.bytes(cells: CellsView, row: u64) -> [u8] from { cells } {
-    let span = cells.spans[row]
+    let span = record.file.Span.of(cells.numbers[row])
     cells.heap[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()]
 }
 
@@ -71,7 +66,7 @@ priv fn push_chunk_bytes(mut out: std.bytes.Bytes, cells: CellsView) -> u8 {
     for row in 0..cells.states.len() {
         match cells.states[row] {
             .Value => {
-                let span = cells.spans[row]
+                let span = record.file.Span.of(cells.numbers[row])
                 values.push(Piece { from: span.from.to_u64(), length: span.length.to_u64() })
                 lengths.push(span.length.to_i64())
                 total += span.length.to_u64()

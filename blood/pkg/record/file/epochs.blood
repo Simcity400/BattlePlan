@@ -39,6 +39,8 @@ pub fn EpochList.read(mut c: Cursor, coding: Coding) -> EpochList fails { Refuse
     let room = c.room_for(count)
     let list = EpochList { entries: Vec.with_capacity(room), parts: Vec.with_capacity(room) }
     for _ in 0..count { list.read_entry(mut c, coding)? }
+    // Where epochs have several parts the list has grown, and with it the room behind it.
+    if list.parts.cap() > list.parts.len() + list.parts.len() / 8 { list.parts = roomier(list.parts, list.parts.len()) }
     list
 }
 
