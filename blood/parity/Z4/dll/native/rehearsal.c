@@ -1,4 +1,5 @@
 #include "core.h"
+#include "stand.h"
 
 enum { NOTHING, TRAP, WAIT, ALWAYS };
 static struct { _Atomic(u32) what, reached; _Atomic(i64) passes; } places[PLACES];
@@ -13,6 +14,8 @@ __declspec(dllexport) void core_rehearse(u32 place, u32 what, i64 pass) {
 __declspec(dllexport) u32 core_reached(u32 place) { return atomic_load(&places[place].reached); }
 
 #pragma comment(linker, "/EXPORT:core_stopped,DATA")
+#pragma comment(linker, "/EXPORT:core_gate,DATA")
+__declspec(dllexport) void core_enlist(void) { hooks_ours_begins(); }
 
 typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_ran_on, telling; } Look;
 __declspec(dllexport) void core_look(Look *out) {

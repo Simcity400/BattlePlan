@@ -12,7 +12,7 @@ static HANDLE watcher, up, begins, over;
 static DWORD watcher_id;
 static int64_t since, until, gone;
 static Stood stood;
-enum { TICKS = 2, UNITS_PER_MS = 10000, UNITS_PER_SECOND = 1000 * UNITS_PER_MS };
+enum { TICKS = 2, UNITS_PER_US = 10, UNITS_PER_MS = 1000 * UNITS_PER_US, UNITS_PER_SECOND = 1000 * UNITS_PER_MS };
 static uint64_t usual, needed;
 static _Atomic(uint32_t) untold;
 
@@ -106,14 +106,14 @@ uint64_t hooks_time_one(uint64_t thread) {
     QueryPerformanceFrequency(&second);
     return (uint64_t)(now() - from) * UNITS_PER_SECOND / (uint64_t)second.QuadPart;
 }
-void hooks_need(uint64_t units) { needed = units; }
+uint64_t hooks_need(uint64_t units) { if (units > needed) needed = units; return needed; }
+static uint64_t longest_stop(void) { return atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual; }
 static DWORD WINAPI watch(void *unused) {
     (void)unused;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     SetEvent(up);
     WaitForSingleObject(begins, INFINITE);
-    uint64_t longest = atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual;
-    if (WaitForSingleObject(over, (DWORD)((longest + UNITS_PER_MS - 1) / UNITS_PER_MS)) == WAIT_OBJECT_0) return 0;
+    if (WaitForSingleObject(over, (DWORD)((longest_stop() + UNITS_PER_MS - 1) / UNITS_PER_MS)) == WAIT_OBJECT_0) return 0;
     uint32_t holding = HOLDING;
     if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;
     let_all_go();
@@ -156,7 +156,7 @@ void hooks_stand_ends(void) {
     stood.total += stood.last;
     if (stood.last > *longest) *longest = stood.last;
     stood.late += hooks_is_late();
-    if (hooks_is_late()) needed = 2 * needed > usual ? 2 * needed : usual;
+    if (atomic_load(&untold)) hooks_need(hooks_is_late() ? longest_stop() : stood.last * UNITS_PER_US);
 }
 void hooks_stood(Stood *out) { *out = stood; }
 void hooks_count_anew(void) { stood = (Stood){0}; }

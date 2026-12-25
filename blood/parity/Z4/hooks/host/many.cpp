@@ -18,10 +18,11 @@ static double busy_with_others() {
     return 100 * (1 - (sum(idle[1]) - sum(idle[0])) / (sum(kernel[1]) - sum(kernel[0]) + sum(user[1]) - sum(user[0])));
 }
 
-static int64_t first_stop, last_start;
-static int stopped;
-static DWORD WINAPI timed_stop(HANDLE thread) { if (!stopped++) first_stop = now(); return SuspendThread(thread); }
-static DWORD WINAPI timed_start(HANDLE thread) { DWORD before = ResumeThread(thread); if (!--stopped) last_start = now(); return before; }
+static int64_t first_stop, stood;
+static std::atomic<int> stopped, together;
+static int let_go;
+static DWORD WINAPI timed_stop(HANDLE thread) { if (!stopped++) { first_stop = now(); together = 0; } together++; return SuspendThread(thread); }
+static DWORD WINAPI timed_start(HANDLE thread) { DWORD before = ResumeThread(thread); if (!--stopped && together > 1) { stood += now() - first_stop; let_go++; } return before; }
 
 struct Todays {
     struct One { HANDLE thread; int own; bool raised; };
@@ -87,11 +88,13 @@ void place_many(Dll &dll) {
             if (!dll.add(family.handle, Inline, (uint64_t)at, at, 16, &landing, &placed, why, sizeof why)) { ok = false; printf("INFO hook %zu: %s\n", i, why); }
         }
         std::vector<double> ours, todays;
+        let_go = -2 * ROUNDS;
         Todays way(threads);
         for (int round = 0; round < 2 * ROUNDS; round++) {
             bool publish = round % 2 == 0;
+            stood = 0;
             ok &= family.settle(publish) == Done;
-            ours.push_back(milliseconds(last_start - first_stop));
+            ours.push_back(milliseconds(stood));
             for (size_t i = 0; i < count; i++) ok &= (code[i * PAGE] == 0xe9) == publish;
             todays.push_back(way.swap(other, count, publish));
             Sleep(10);
@@ -101,7 +104,7 @@ void place_many(Dll &dll) {
         most = max(most, ours_middle);
         most_today = max(most_today, todays_middle);
         check(ok, "%zu hooks are placed and taken out again, %d times, each time in one stop", count, ROUNDS);
-        printf("TIME %3zu hooks, %zu threads: the game stands %.3f ms (longest %.3f), today's way %.3f ms (longest %.3f)\n", count, threads.size(), ours_middle, ours.back(), todays_middle, todays.back());
+        printf("TIME %3zu hooks, %zu threads: the game stands %.3f ms (longest %.3f, with the %d stops that were let go), today's way %.3f ms (longest %.3f)\n", count, threads.size(), ours_middle, ours.back(), let_go, todays_middle, todays.back());
     }
     if (tells_who_sleeps()) check(most < 31, "that takes less than two ticks of the clock, however many hooks there are: %.3f ms", most);
     else check(most < 1.2 * most_today, "where nobody tells who sleeps everybody is asked, and the game stands no longer than for today's way: %.3f and %.3f ms", most, most_today);

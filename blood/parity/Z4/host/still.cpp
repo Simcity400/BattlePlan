@@ -1,5 +1,6 @@
 #include "scenarios.h"
 #include <memory>
+#include <mutex>
 
 constexpr ULONGLONG BURNS_MS = 50000;
 int burn(DWORD parent, DWORD times) {
@@ -142,6 +143,11 @@ static Stops stops_of(const std::string &progress, const char *what) {
     return all;
 }
 
+static unsigned long long took_to_end(const std::string &progress) {
+    size_t from = progress.find(" detach_requested"), to = progress.rfind(" done");
+    return from == std::string::npos || to == std::string::npos || to < from ? ~0ull : time_at(progress, to) - time_at(progress, from);
+}
+
 static ULONGLONG longest_stop() {
     DWORD adjustment, tick = 0;
     BOOL disabled;
@@ -193,11 +199,35 @@ static void full(bool limited) {
     SetEvent(r.detach);
     check(r.wait_done(LONG_ENOUGH) && r.wait_gone(LONG_ENOUGH) && (limited || processor->still_burns()), "called off, done and gone, on a full computer");
     Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
-    printf("NOTE %s: to take them out it stood for %.2f ms at the longest and %.2f ms in all, in %llu stops\n", where, out.longest / 1e3, out.total / 1e3, out.stops);
+    printf("NOTE %s: to take them out it stood for %.2f ms at the longest and %.2f ms in all, in %llu stops, %llu of them let go; the end took %llu ms\n", where, out.longest / 1e3, out.total / 1e3, out.stops, out.let_go, took_to_end(r.file(L"progress")));
     check(out.told && out.lines == 3 && out.stops - out.let_go == 3, "they are taken out in three stops: the hour, the others, the worlds");
     check_left(r, nullptr, has(r.status(), "\"batch_publication\":\"proven\"") ? "proven" : "unproven");
     check(game.keeps_priorities(), "each thread still has its own priority");
     processor->end();
+    check(game.end(), "each thread of the game goes on");
+    check_game();
+}
+
+constexpr int RECORDINGS = 3;
+constexpr unsigned long long SOON_MS = 4000;
+static void many() {
+    Likeness game(2);
+    for (int i = 0; i < RECORDINGS; i++) {
+        Recorder r(dll, folder);
+        ULONGLONG from = GetTickCount64();
+        bool ready = r.attach();
+        ULONGLONG took = GetTickCount64() - from;
+        check(ready && is_hooked() && r.reads(), "ready, with %zu threads in the game", game.own.size());
+        Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
+        check(r.leave(), "called off, done and gone");
+        std::string progress = r.file(L"progress");
+        Stops out = stops_of(progress, "hooks_taken_out");
+        printf("NOTE to begin took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all; to end took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all\n",
+            took, placed.stops, placed.let_go, placed.total / 1e3, took_to_end(progress), out.stops, out.let_go, out.total / 1e3);
+        check(out.lines == 3 && took_to_end(progress) < SOON_MS, "whoever ends the recording doesn't wait long for it: %llu ms", took_to_end(progress));
+        check_left(r, nullptr);
+    }
+    check(game.keeps_priorities(), "each thread has its own priority again");
     check(game.end(), "each thread of the game goes on");
     check_game();
 }
@@ -375,8 +405,44 @@ static void untold() {
     player.end();
     check_game();
 }
+static std::atomic<int> held_now;
+static decltype(&ResumeThread) real_resume;
+static DWORD WINAPI counted_suspend(HANDLE thread) { DWORD before = real_suspend(thread); held_now += before != (DWORD)-1; return before; }
+static DWORD WINAPI counted_resume(HANDLE thread) { DWORD before = real_resume(thread); held_now -= before != (DWORD)-1; return before; }
+static BOOL WINAPI slow_together(HANDLE thread, CONTEXT *context) {
+    if (held_now > 1) for (ULONGLONG t = microseconds(); microseconds() - t < A_QUESTION_MS * 1000;) SwitchToThread();
+    return plain_context(thread, context);
+}
+static void together() {
+    HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    std::vector<std::thread> sleepers;
+    for (int i = 0; i < SLEEPERS; i++) sleepers.emplace_back([&] { WaitForSingleObject(never, INFINITE); });
+    Sleep(300);
+    Recorder r(dll, folder);
+    hold_the_attach(r, [&] {
+        replace_import(r.module, "NtQueryInformationThread", untold_question, real_question);
+        replace_import(r.module, "QueryThreadCycleTime", untold_cycles, real_cycles);
+        replace_import(r.module, "SuspendThread", counted_suspend, real_suspend);
+        replace_import(r.module, "ResumeThread", counted_resume, real_resume);
+        replace_import(r.module, "GetThreadContext", slow_together, plain_context);
+    });
+    bool ready = r.wait_ready(LONG_ENOUGH);
+    Stops placed = stops_of(r.file(L"progress"), "hooks_placed");
+    check(ready && is_hooked() && r.reads() && placed.stops - placed.let_go == 1, "threads that answer more slowly together than one alone get twice the time after each stop that was too short, until it is enough: %llu stops, %llu of them let go", placed.stops, placed.let_go);
+    for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    std::string progress = r.file(L"progress");
+    Stops out = stops_of(progress, "hooks_taken_out");
+    check(out.told && out.lines == 3 && out.let_go == 0 && took_to_end(progress) < SOON_MS, "what the stops of the beginning have shown still holds at the end: %llu of %llu were let go, and it took %llu ms", out.let_go, out.stops, took_to_end(progress));
+    check_left(r, nullptr);
+    SetEvent(never);
+    for (auto &one : sleepers) one.join();
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
 constexpr DWORD LONG_STOP_MS = 22;
-constexpr int IN_THE_WAY_FOR = 6;
+constexpr int IN_THE_WAY_FOR = 5;
 static std::atomic<DWORD> comes_and_goes;
 static std::atomic<int> looks_at_him;
 static BOOL WINAPI context_of_one_who_comes(HANDLE thread, CONTEXT *context) {
@@ -395,7 +461,8 @@ static void coming_and_going() {
     replace_import(r.module, "GetThreadContext", context_of_one_who_comes, plain_context);
     comes_and_goes = GetThreadId(one.native_handle());
     SetEvent(r.detach);
-    check(r.wait_done() && r.wait_gone(), "somebody who comes and goes is not taken for one who stays, though a stop takes %lu ms and few fit into five seconds: he was asked %d times", LONG_STOP_MS, looks_at_him.load());
+    bool gone = r.wait_done() && r.wait_gone();
+    check(gone, "somebody who comes and goes is not taken for one who stays, though a stop takes %lu ms and few fit into five seconds: he was asked %d times", LONG_STOP_MS, looks_at_him.load());
     stop = true;
     one.join();
     check_left(r, nullptr);
@@ -559,10 +626,12 @@ struct FirstInLine {
 };
 struct InTheWay {
     std::atomic<bool> stop{false};
-    std::thread thread{[this] { while (!stop) YieldProcessor(); }};
-    HANDLE handle = thread.native_handle();
+    std::atomic<bool> is_up{false};
+    std::thread thread;
+    HANDLE handle;
     alignas(16) CONTEXT own{}, there{};
-    explicit InTheWay(const void *at) {
+    explicit InTheWay(const void *at, void (*first)() = nullptr) : thread([this, first] { if (first) first(); is_up = true; while (!stop) YieldProcessor(); }), handle(thread.native_handle()) {
+        while (!is_up) Sleep(1);
         SuspendThread(handle);
         own.ContextFlags = CONTEXT_FULL;
         GetThreadContext(handle, &own);
@@ -576,8 +645,13 @@ struct InTheWay {
 static const DWORD MUTE_MS = longer_than_a_stop(1500);
 static std::atomic<DWORD> mute, counted;
 static std::atomic<int> times_mute, times_counted;
+static std::atomic<ULONGLONG> spoke_at, longest_pause;
 static BOOL WINAPI mute_context(HANDLE thread, CONTEXT *context) {
-    if (GetThreadId(thread) == mute) { times_mute++; Sleep(MUTE_MS); }
+    if (GetThreadId(thread) == mute) {
+        if (times_mute++) longest_pause = max(longest_pause.load(), GetTickCount64() - spoke_at);
+        Sleep(MUTE_MS);
+        spoke_at = GetTickCount64();
+    }
     if (GetThreadId(thread) == counted) times_counted++;
     return real_context(thread, context);
 }
@@ -602,6 +676,7 @@ static void late_out() {
         check(two && longest < MUTE_MS * 1000 / 2, "who comes to the gate while a stop takes too long goes on with the rest of the game: a hooked call took %.1f ms at the longest, the stop %lu", longest / 1e3, MUTE_MS);
     }
     wait_until([&] { return times_mute == 3; });
+    check(longest_pause < 2000, "somebody waits for the end, so the next try comes soon after a stop that took too long: after %llu ms", longest_pause.load());
     Sleep(100);
     r.rehearse(AT_READ, WAIT, 1);
     quiet_hour();
@@ -618,16 +693,15 @@ static void late_out() {
     check_session(s, judge(s), 0);
     check_game();
 }
-constexpr DWORD LONGER_THAN_PATIENCE = 6500;
-static void found_late(const InTheWay &somebody) {
+static void found_late(const InTheWay &somebody, DWORD longer_than_patience = 6500) {
     counted = GetThreadId(somebody.handle);
     ULONGLONG since = GetTickCount64();
-    wait_until([&] { return times_mute > 0 && GetTickCount64() - since > LONGER_THAN_PATIENCE; });
+    wait_until([&] { return times_mute > 0 && GetTickCount64() - since > longer_than_patience; });
     int late = times_mute, found = times_counted;
     wait_until([&] { return times_mute > late; });
     mute = 0;
     bool seen = wait_until([&] { return times_counted > found; });
-    check(late > 0 && seen, "%d stops took too long, for more than six seconds, and only then somebody is found in the way", late + 1);
+    check(late > 0 && seen, "%d stops took too long, for more than %.1f seconds, and only then somebody is found in the way", late + 1, longer_than_patience / 1e3);
 }
 static void late_then_busy(bool out) {
     Recorder r(dll, folder);
@@ -636,13 +710,13 @@ static void late_then_busy(bool out) {
     if (out) check(r.attach() && r.reads(), "ready");
     InTheWay somebody((const uint8_t *)(void *)game_hourly + 1);
     if (out) { begins(); SetEvent(r.detach); } else hold_the_attach(r, begins);
-    found_late(somebody);
+    found_late(somebody, out ? 6500 : 16500);
     std::thread later([&] { Sleep(1000); somebody.leaves(); });
     if (out) {
         check(r.wait_done() && r.wait_gone(), "somebody who stands in the way for a moment, after the threads didn't stop in time for six seconds, is waited for when the hooks go");
         later.join();
     } else {
-        check(r.wait_ready(), "somebody who stands in the way for a moment, after the threads didn't stop in time for six seconds, is waited for");
+        check(r.wait_ready(), "somebody who stands in the way for a moment, after the threads didn't stop in time for sixteen seconds, is waited for");
         later.join();
         check(r.leave(), "called off, done and gone");
     }
@@ -694,6 +768,54 @@ static void called_then_inside() {
     std::thread later([&] { Sleep(1000); somebody.leaves(); });
     check(r.wait_done() && r.wait_gone(), "somebody who stands in the DLL for a moment has his own five seconds, and not what a call has left of them");
     later.join();
+    check_left(r, nullptr);
+    check_game();
+}
+
+static decltype(&CreateThread) real_create;
+static decltype(&GetThreadId) real_id;
+static std::mutex starts;
+static std::vector<std::pair<HANDLE, DWORD>> collectors;
+static std::atomic<DWORD> namesake;
+static std::atomic<int> times_named;
+static HANDLE WINAPI noted_create(LPSECURITY_ATTRIBUTES security, SIZE_T stack, LPTHREAD_START_ROUTINE run, LPVOID of, DWORD flags, LPDWORD id) {
+    HANDLE thread = real_create(security, stack, run, of, flags, id), kept;
+    if (thread && stack == 16 << 20 && DuplicateHandle(GetCurrentProcess(), thread, GetCurrentProcess(), &kept, SYNCHRONIZE, FALSE, 0)) { std::lock_guard guard(starts); collectors.emplace_back(kept, GetThreadId(thread)); }
+    return thread;
+}
+static DWORD WINAPI id_of_one_that_ended(HANDLE thread) {
+    DWORD id = real_id(thread);
+    if (id != namesake) return id;
+    std::lock_guard guard(starts);
+    for (auto &[one, its] : collectors) if (WaitForSingleObject(one, 0) == WAIT_OBJECT_0) { times_named++; return its; }
+    return id;
+}
+static void has_the_number_of_ours() {
+    Recorder r(dll, folder);
+    hold_the_attach(r, [&] { replace_import(r.module, "CreateThread", noted_create, real_create); });
+    check(r.wait_ready() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    InTheWay somebody((const uint8_t *)(void *)game_strike + 1);
+    replace_import(r.module, "GetThreadId", id_of_one_that_ended, real_id);
+    namesake = GetThreadId(somebody.handle);
+    SetEvent(r.detach);
+    check(wait_until([&] { return times_named > 0 && original.same(FORECAST); }), "a thread of the game has the number that one of ours had, and the other hooks go");
+    Sleep(1000);
+    check(!original.same(STRIKE), "it is a thread of the game all the same: the bytes that it stands in stay as they are");
+    somebody.leaves();
+    check(r.wait_done() && r.wait_gone(), "once it is gone the hook goes too, and the DLL");
+    check_left(r, nullptr);
+    check_game();
+}
+static void one_of_ours_inside() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    InTheWay somebody((const void *)r.look_at, (void (*)())GetProcAddress(r.module, "core_enlist"));
+    SetEvent(r.detach);
+    check(!r.wait_done(2500) && has(r.file(L"progress"), " spool_finished") && original.same(), "the hooks go though a thread that counts as ours isn't stopped for them, but as long as it stands in the DLL that stays");
+    somebody.leaves();
+    check(r.wait_done() && r.wait_gone(), "once it is out the DLL goes");
     check_left(r, nullptr);
     check_game();
 }
@@ -850,6 +972,63 @@ static void at_every_step() {
     check_session(s, judge(s), 0);
     check_game();
 }
+static const void *gate_at;
+static std::atomic<int> looks_at_the_gate, looks_too_early;
+static std::atomic<bool> follows;
+static bool names(const uint8_t *code, const void *what) {
+    for (int at = 1; at < 8; at++) for (int behind : {0, 1, 4}) { int32_t distance; memcpy(&distance, code + at, sizeof distance); if (code + at + 4 + behind + distance == what) return true; }
+    return false;
+}
+static bool finishes_stores(const uint8_t *code) {
+    if (*code == 0xf0 || (code[0] == 0x0f && code[1] == 0xae && code[2] == 0xf0)) return true;
+    if ((*code & 0xf0) == 0x40) code++;
+    return (*code == 0x86 || *code == 0x87) && code[1] < 0xc0;
+}
+static LONG CALLBACK watch_the_order(EXCEPTION_POINTERS *what) {
+    static bool has_finished;
+    if (what->ExceptionRecord->ExceptionCode != (DWORD)EXCEPTION_SINGLE_STEP || GetCurrentThreadId() != walks) return EXCEPTION_CONTINUE_SEARCH;
+    what->ContextRecord->EFlags |= STEPS;
+    if (!follows) { what->ContextRecord->EFlags &= ~(DWORD)STEPS; return EXCEPTION_CONTINUE_EXECUTION; }
+    auto code = (const uint8_t *)what->ContextRecord->Rip;
+    bool is_inside = looked_at->look().inside != 0;
+    has_finished = is_inside && (has_finished || finishes_stores(code));
+    if (is_inside && names(code, gate_at)) { looks_at_the_gate++; looks_too_early += !has_finished; }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static decltype(&FlushProcessWriteBuffers) real_flush;
+static VOID WINAPI no_flush() {}
+static void fences() {
+    Recorder r(dll, folder);
+    looked_at = &r;
+    hold_the_attach(r, [&] { replace_import(r.module, "FlushProcessWriteBuffers", no_flush, real_flush); });
+    check(r.wait_ready() && r.reads(), "ready where a flush of the write buffers does nothing");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    gate_at = (const void *)GetProcAddress(r.module, "core_gate");
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    check(wait_until([&] { return r.reached(AT_READ) != 0; }), "an hour is read, and the gate is shut");
+    void *handler = AddVectoredExceptionHandler(1, watch_the_order);
+    std::thread walker([] {
+        walks = GetCurrentThreadId();
+        follows = true;
+        __writeeflags(__readeflags() | STEPS);
+        set_stock(QUIET_ROW, 1, 0);
+        follows = false;
+    });
+    bool waits = wait_until([&] { return r.look().waiting == 1; });
+    int shut = looks_at_the_gate;
+    r.rehearse(AT_READ, NOTHING, 0);
+    walker.join();
+    RemoveVectoredExceptionHandler(handler);
+    check(waits && shut > 0 && looks_at_the_gate > shut, "a writer was followed step by step to the shut gate, and through it when it opened: he looked at it %d times before and %d times behind", shut, looks_at_the_gate - shut);
+    check(looks_too_early == 0, "each time he has finished his own stores before he looks at the gate: %d of %d times not", looks_too_early.load(), looks_at_the_gate.load());
+    r.settle();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
 static void hurried() {
     closer = GetCurrentThreadId();
     Recorder r(dll, folder);
@@ -915,4 +1094,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-batches", long_batches}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-lost", lost_its_processor}, {L"still-steps", at_every_step}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-comes-and-goes", coming_and_going}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-call-then-inside", called_then_inside}, {L"still-batches", long_batches}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-lost", lost_its_processor}, {L"still-steps", at_every_step}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-untold", untold}, {L"still-together", together}, {L"still-many", many}, {L"still-namesake", has_the_number_of_ours}, {L"still-ours-inside", one_of_ours_inside}, {L"still-fences", fences}, {L"still-comes-and-goes", coming_and_going}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

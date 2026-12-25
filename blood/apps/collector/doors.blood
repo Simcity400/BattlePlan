@@ -37,7 +37,8 @@
 /// thread is let go by whoever takes it out of `held` first, so exactly once. One that is held or raised while the time runs out is
 /// seen by its holder, who looks at `state` after each of these acts. Whoever lets the game go calls `hooks_goes_on`. `ours` holds our
 /// threads that need no stop; one for which there is no place in it is held like any other. `needed`
-/// is what all threads take if each is like the middle one of those asked one by one, and after a stop that was too short twice what that one was given.
+/// is the longest that a stop of all threads has shown to take: at first twice as long as they took when they were asked one by one, behind a
+/// stop that ended what that one took, and behind one that was too short all that it was given. It outlives the change that learned it.
 ///
 /// **guard.c: what catches Blood when it can't catch itself.** `hooks_guarded` stands around the stop and names a trap in it. The gate is
 /// shut meanwhile, and `hooks_goes_on` opens it: when the watching thread has let the game go, the one that stopped it may still wait for
