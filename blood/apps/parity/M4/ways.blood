@@ -28,6 +28,12 @@ fn move_reads() -> Vec<record.derive.Reads> {
     reads
 }
 
+/// Reads the files of the commanders' roles that the world does not know yet, as in S1.
+fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+}
+
 fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All, lua.Native } fails { Broken } {
     let read = rules_of(basis)
     let own = read.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
@@ -38,7 +44,7 @@ fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.
         let name = "${at.run} ${at.hour}"
         let (frame, _) = record.derive.read_frame(on, kept, reads, at)
         let world = script.triggers.World.read(on, kept, at, at.hour)
-        world.learn(basis.layers())
+        learn(mut world, basis.layers())
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
         let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { why } => {
