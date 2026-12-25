@@ -112,6 +112,14 @@ fn made(recording: &str, room: &str, options: &[String]) -> io::Result<()> {
                         if let Some(pack) = recorded.facts() {
                             fs::write(own.join("facts.bin"), replay::campaign::encode_session_facts(&session.identity, pack)?)?;
                         }
+                        if options.iter().any(|word| word == "whole") {
+                            // What `dev finalize` asks for: whose session it is, and that its collector did not fail.
+                            let mut start = Vec::new();
+                            session.encode(&mut start)?;
+                            fs::create_dir_all(own.join("bin"))?;
+                            fs::write(own.join("bin/collector.json"), serde_json::json!({ "session_id": session.id, "session_start": start, "replay_dir": "REPLAYS", "done_event": "Local\\BattlePlan.Parity.Done", "detach_event": "Local\\BattlePlan.Parity.Detach" }).to_string())?;
+                            fs::write(own.join(replay_data::witness::WITNESS_FILE_NAME), replay_data::witness::TerminalWitness::prepared(session.id, session.process_start_time))?;
+                        }
                         (own.join(&campaign), 0)
                     }
                 };
@@ -472,6 +480,6 @@ fn main() -> io::Result<()> {
         }
         ["inspect", recording] => sessions::inspect(Path::new(recording)).map_err(io::Error::other),
         ["characters", recording, needle, hour, branch] => sessions::inspect_characters(Path::new(recording), needle, hour.parse().map_err(io::Error::other)?, branch.parse().map_err(io::Error::other)?).map_err(io::Error::other),
-        _ => Err(io::Error::other("made RECORDING ROOM [hours=N] [each=N] [from=RUN] [capture=HOURS] [loads=EVERY,BACK] [campaign=ID] [open] | run ROOM SESSION STEP .. | room ROOM | segments FOLDER | inspect RECORDING | characters RECORDING NEEDLE HOUR BRANCH")),
+        _ => Err(io::Error::other("made RECORDING ROOM [hours=N] [each=N] [from=RUN] [capture=HOURS] [loads=EVERY,BACK] [campaign=ID] [open] [whole] | run ROOM SESSION STEP .. | room ROOM | segments FOLDER | inspect RECORDING | characters RECORDING NEEDLE HOUR BRANCH")),
     }
 }

@@ -281,7 +281,7 @@ test "orders and news go over a line each, and lines of the log lie between them
 
 test "a flag's name leads into the folder of flags and nowhere else" {
     assert is_plain_key("GER") && is_plain_key("cosmetic/GER_fascism") && is_plain_key("Ö X")
-    for key in ["", "/GER", "a//b", "../GER", "a/..", ".", "a\\b", "C:", "a\0"] { assert !is_plain_key(key) }
+    for key in ["", "/GER", "GER/", "a//b", "../GER", "a/./b", "a/..", ".", "a\\b", "C:", "C:GER", "a\0"] { assert !is_plain_key(key) }
 }
 
 test "a flag is at most 128 pixels long" {
@@ -291,6 +291,10 @@ test "a flag is at most 128 pixels long" {
         let small = bounded(content.image.Rgba { width: 300, height: 200, pixels: red.clone() })
         let pixels = std.enc.base64_decode_vec(small.pixels, .Standard)?
         assert small.width == 128 && small.height == 85 && pixels.len() == 128 * 85 * 4 && pixels[0..4] == [255u8, 0, 0, 255]
+        for (width, height, wide, high) in [(82u32, 52u32, 82u32, 52u32), (256, 3, 128, 2), (5120, 1, 128, 1)] {
+            let own = bounded(content.image.Rgba { width, height, pixels: red[0..(width * height * 4).to_u64()].to_vec() })
+            assert own.width == wide && own.height == high
+        }
         let whole = bounded(content.image.Rgba { width: 100, height: 1, pixels: red[0..400].to_vec() })
         assert whole.width == 100 && whole.height == 1
         let news = News.Flag(.Some(whole.clone()))

@@ -1,0 +1,11 @@
+/// The recorder's developer commands as a program, to be compared with `battleplan-recorder.exe dev` of the Rust app.
+Package {
+    name: "parity_q1"
+    entry: "parity_q1.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "recorder", caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio], allow_ffi: true }
+    ]
+}

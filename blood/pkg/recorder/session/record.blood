@@ -399,7 +399,7 @@ priv fn attach_and_record(around: Around, session: Session, recordings: str, eve
     if !is_taken { write_active(around.made.root, around.recorder.itself, session.configured.start, session.folder, library, session.configured.text("detach_event")?, session.configured.text("done_event")?)? }
     say("Recording process ${around.target.pid}. Spool: ${session.folder}")
     known.started = true
-    if course.asks { Owner.recording(course.progress(.None, .None)) }
+    if course.asks { Owner.recording(course.progress(.None, around.loaded())) }
     let unwatched: Option<str> = if around.probe is .Some(probe) { probe.transfer_refusal() } else { .Some("this build's data can't be read") }
     if unwatched is .Some(why) { say("Game saves aren't watched, so recordings keep their temporary names: $why") }
     around.control.accept_requests()

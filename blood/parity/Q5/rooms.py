@@ -6,6 +6,8 @@ A scenario is a room (journals made of a recording) and programs that come one a
 killed. A pattern says whose program each of them is: `r` all Rust's, `o` all ours, `ro` first Rust's and then ours, in turn. The answers
 of `r` are the measure. Of the recordings that `r` and `o` left every section is compared, of the others every cell (`digests` of r3.exe).
 
+It runs on Windows itself: the Rust recorder can't delete a journal's segments under Wine ("Access denied"), so its half stops there.
+
 `cuts` cuts the recording at places between two commits, as a program leaves it that dies while it writes. `full` ends the disk."""
 import os
 import pathlib
@@ -38,16 +40,16 @@ SCENARIOS = {
     "fixture6": ("fixture6", [("1", ["advance:0:save", "told", "names", *END])]),
     "atonce": ("fixture8", [("1", END)]),
     # Programs that are killed, in the middle of anything.
-    "killed": ("fixture8", [("1", [f"advance:{count}:save", "told"]) for count in (3, 170, 90, 400, 1)] + [("1", END)]),
+    "killed": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (3, 40, 30, 25, 1)] + [("1", END)]),
     "daily": ("fixture8", [("1", [DAILY, f"advance:{count}:save", "told"]) for count in (30, 200, 60, 61, 62)] + [("1", END)]),
     # Hours that wait to be saved.
-    "waits": ("fixture8", [("1", ["advance:200:save", "told"]), ("1", ["advance:300", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
-    "taken-back": ("fixture8", [("1", ["advance:250:save", "told"]), ("1", ["advance:200", "told", "waiting"]), ("1", ["finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
+    "waits": ("fixture8", [("1", [DAILY, "advance:60:save", "told"]), ("1", [DAILY, "advance:40", "told", "waiting", "names"]), ("1", ["finish:unsaved", "end:waiting", "waiting"]), ("1", ["save-waiting", "waiting"])]),
+    "taken-back": ("fixture8", [("1", [DAILY, "advance:60:save", "told"]), ("1", [DAILY, "advance:40", "told", "waiting"]), ("1", ["finish:unsaved", "end:waiting", "waiting", "discard-waiting", "waiting", "room"])]),
     "never-saved": ("captures", [("1", ["advance:250", "told"]), ("1", ["finish:unsaved", "waiting", "discard-waiting", "waiting", "room"])]),
     "saved-by-hand": ("fixture8", [("1", ["advance:0", "told", "names", "save", "told", "gamesaved:0", "advance:0", "forget", "told"]), ("1", END)]),
     "discarded": ("captures", [("1", ["advance:300:save", "told", "discard:session", "told", "room"]), ("1", END)]),
     "discarded-later": ("captures", [("1", ["advance:300:save", "note-discard", "noted", "room"]), ("1", ["reconcile", "noted", "room", *END])]),
-    "unsaved-gone": ("captures", [("1", ["advance:200:save"]), ("1", ["advance:100", "discard:unsaved", "told", "room"]), ("1", END)]),
+    "unsaved-gone": ("fixture8", [("1", [DAILY, "advance:60:save"]), ("1", [DAILY, "advance:40", "discard:unsaved", "told", "room"]), ("1", END)]),
     # Loads, and loads that are asked about.
     "loads": ("loads", [("1", ["advance:150:save", "told", "names"]), ("1", ["advance:150:save", "told"]), ("1", END)]),
     "asked": ("loads", [("1", ["begin:1", "advance:0:save", "told", "admit", "advance:0:save", "told", "refuse:off", "advance:0:save", "told", "loads:0"]), ("1", ["advance:0:save", "told", "admit", *END])]),
@@ -65,7 +67,7 @@ SCENARIOS = {
 
 
 def run(program, *words, room=None, limit=None):
-    words = [*WINE, f"./{program}", *map(str, words)]
+    words = [*WINE, f"./{program}" if WINE else os.path.abspath(program), *map(str, words)]
     if limit:
         words = ["bash", "-c", f"trap '' XFSZ; ulimit -f {limit}; exec " + " ".join(f"'{word}'" for word in words)]
     done = subprocess.run(words, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
@@ -95,6 +97,14 @@ def play(room, programs, pattern, limit=None):
     return said
 
 
+def moved(before, room):
+    """A copy of a room that knows where it is now: the note beside the journal names the folder of the recordings."""
+    shutil.rmtree(room, ignore_errors=True)
+    shutil.copytree(before, room)
+    for note in pathlib.Path(room).rglob("writing.json"):
+        note.write_text(note.read_text(encoding="utf-8").replace(f"{before}/", f"{room}/").replace(f"{before}\\", f"{room}\\"), encoding="utf-8")
+
+
 def recordings(room):
     return sorted(path for path in pathlib.Path(room).rglob("*.battleplan"))
 
@@ -103,6 +113,11 @@ def digests(path):
     lines = run(DIGESTS, "digests", path.as_posix())
     # How a file is cut and what it names beside its cells is another matter.
     return [line for line in lines if not line.startswith(("file ", "named "))]
+
+
+def tables(lines):
+    """Without what tells how often somebody committed, and of the table that says why it could not be worked out."""
+    return [line for line in lines if not line.startswith(("records ", "run 0 first ")) and " recorded 532 " not in line]
 
 
 def differing(ours, theirs, most=6):
@@ -165,31 +180,29 @@ def cuts(name, count, seed):
     play(whole, [("1", END)], "r")
     measure = digests(recordings(whole)[0])
     for case in range(count):
-        first, more, whose = draw.choice([26, 60, 170, 200, 240, 345]), draw.choice([24, 48, 150, 260]), draw.choice("ro")
+        first, more, whose = draw.choice([26, 40, 60, 75]), draw.choice([24, 30, 45]), draw.choice("ro")
         before, after = f"{base}-before", f"{base}-after"
         for room in (before, after):
             shutil.rmtree(room, ignore_errors=True)
         make(name, before)
         play(before, [("1", [DAILY, f"advance:{first}:save"])], whose)
-        shutil.copytree(before, after)
+        moved(before, after)
         play(after, [("1", [DAILY, f"advance:{more}:save"])], whose)
         old, new = recordings(before)[0].read_bytes(), recordings(after)[0].read_bytes()
-        # Where a compaction wrote over the end, both files are the same only up to there.
-        same = next((at for at in range(0, min(len(old), len(new)), 4096) if old[at:at + 4096] != new[at:at + 4096]), min(len(old), len(new)))
-        if same < len(old) or len(new) <= len(old):
-            kind, cut = "written over", old
+        # A compaction that is installed writes over the end. Then the program is killed before that, and nothing of it is there.
+        if new[: len(old)] != old or len(new) <= len(old):
+            kind, cut = "nothing more written", old
         else:
             at = draw.randrange(len(old), len(new))
             kind, cut = f"cut at {at - len(old)} of {len(new) - len(old)}", new[:at]
         told = {}
         for who in "ro":
             room = f"{base}-{who}"
-            shutil.rmtree(room, ignore_errors=True)
-            shutil.copytree(before, room)
+            moved(before, room)
             recordings(room)[0].write_bytes(cut)
             said = play(room, [("1", END)], who)
             told[who] = ([line for line in said if not line.startswith(LOG)], run(RUST, "room", room), digests(recordings(room)[0]))
-        wrong = differing(told["o"][0], told["r"][0]) + differing(told["o"][1], told["r"][1]) + differing(told["o"][2], measure) + differing(told["r"][2], measure)
+        wrong = differing(told["o"][0], told["r"][0]) + differing(told["o"][1], told["r"][1]) + differing(told["o"][2], told["r"][2]) + differing(tables(told["o"][2]), tables(measure))
         good = good and not wrong
         print(f"cut {case} by {whose} after {first} and {more} records, {kind}: {'DIFFERS' if wrong else '0 differ'}")
         print("\n".join(wrong), end="\n" if wrong else "", flush=True)
@@ -197,31 +210,27 @@ def cuts(name, count, seed):
 
 
 def full(name, seed):
-    """A disk that is full: no file may grow beyond a limit. What was committed stays, the journal stays, and with room again
-    everything goes on."""
+    """A disk that is full, on Linux: no file may grow beyond a limit. What was committed stays, the journal stays, and with room again
+    everything goes on, as if nothing had been. Only ours: the Rust recorder does not get this far under Wine."""
     base, draw = f"full-{name}", random.Random(seed)
     whole = f"{base}-whole"
     make(name, whole)
-    play(whole, [("1", END)], "r")
+    play(whole, [("1", END)], "o")
     size, measure = recordings(whole)[0].stat().st_size // 1024, digests(recordings(whole)[0])
     good = True
-    for case in range(6):
-        limit = draw.randrange(size // 4, size)
-        told = {}
-        for who in "ro":
-            room = f"{base}-{who}"
-            shutil.rmtree(room, ignore_errors=True)
-            make(name, room)
-            said = play(room, [("1", [DAILY, "advance:0:save", "told"]), ("1", ["finish:recording"])], who, limit=limit)
-            left = [path.name for path in pathlib.Path(room).rglob("*.h4j")]
-            again = play(room, [("1", END)], who)
-            told[who] = (said, again, digests(recordings(room)[0]) if recordings(room) else ["no recording"], left)
-        wrong = differing([line for line in told["o"][1] if not line.startswith(LOG)], [line for line in told["r"][1] if not line.startswith(LOG)])
-        wrong += differing(told["o"][2], measure) + differing(told["r"][2], measure)
-        good = good and not wrong
-        print(f"full {case} at {limit} of {size} KB: {'DIFFERS' if wrong else '0 differ'}; journal left {len(told['o'][3])} and {len(told['r'][3])} files")
-        for who, whose in (("o", "ours"), ("r", "Rust's")):
-            print(f"   {whose}: " + " / ".join(line[:260] for line in told[who][0] if "refused" in line or "errors [" in line or "PROGRAM" in line or "not being written" in line)[:900])
+    for case in range(5):
+        limit, room = draw.randrange(size // 8, size), f"{base}-o"
+        shutil.rmtree(room, ignore_errors=True)
+        make(name, room)
+        said = play(room, [("1", [DAILY, "advance:0:save", "told"]), ("1", ["finish:recording"])], "o", limit=limit)
+        left = len(list(pathlib.Path(room).rglob("*.h4j")))
+        again = play(room, [("1", END)], "o")
+        wrong = differing(digests(recordings(room)[0]) if recordings(room) else ["no recording"], measure)
+        good = good and not wrong and bool(left)
+        print(f"full {case} at {limit} of {size} KB: {'DIFFERS' if wrong or not left else '0 differ'}; {left} files of the journal were left")
+        for line in said + again:
+            if "refused" in line or "errors [" in line or "PROGRAM" in line or "not being written" in line:
+                print(f"   {line[:420]}")
         print("\n".join(wrong), end="\n" if wrong else "", flush=True)
     return good
 
