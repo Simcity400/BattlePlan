@@ -291,11 +291,11 @@ fn FindBox.present(mut own: FindBox, given: ControlsGiven, now: map.windows.land
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let is_fresh = own.board[0].show(now, input, own.values, own.rows, mut walk, mut refused) || is_moved || own.placed.is_empty() || own.is_due
     own.is_due = false
-    own.step_scrolls(mut refused)
+    own.step_scrolls()
     if input is .Some(pointer) { own.slide(pointer, place, mut refused) }
     if is_fresh { own.place() }
     if input is .Some(pointer) { own.press_field(pointer, now, mut walk, mut refused) }
-    if is_fresh { own.window_refused = move refused } else { refused.for_each { why, count => own.window_refused.insert(why.clone(), count) } }
+    own.window_refused = move refused
     let has_lines = own.placed.any({ placed => placed.control is .Find(.Result(_)) })
     own.is_opening = own.rect is .None || !own.results.is_empty() && !has_lines && !results_refused(own.window_refused)
     is_fresh
@@ -371,11 +371,10 @@ priv fn FindBox.write(mut own: FindBox, texts: content.texts.localisation.Locali
 }
 
 priv fn FindBox.results_spot(own: FindBox) -> Option<map.gui.files.Spot> { own.board[0].window.window().named_path(RESULTS) }
-/// Clicks on the buttons of the scrollbar.
-priv fn FindBox.step_scrolls(mut own: FindBox, mut refused: std.BTreeMap<str, u64>) {
-    let .Some(results) = own.results_spot() else { return }
+/// Clicks on the buttons of the scrollbar: the next picture shows what they do.
+priv fn FindBox.step_scrolls(mut own: FindBox) {
     let steps: Vec<(bool, i32)> = []
-    if own.board[0].window.instance().layout() is .Some(layout) {
+    if own.board[0].window.layout() is .Some(layout) {
         for click in own.board[0].window.clicks() {
             if click.row is .Some(_) || own.board[0].buttons.any({ button => button.path == click.path }) { continue }
             for region in layout.regions {
@@ -386,15 +385,11 @@ priv fn FindBox.step_scrolls(mut own: FindBox, mut refused: std.BTreeMap<str, u6
             }
         }
     }
-    for (vertical, direction) in steps {
-        own.scroll({ mut instance, window => (try instance.step_scroll(window, results, vertical, direction)).err() }, mut refused)
-    }
+    for (vertical, direction) in steps { own.scroll(vertical, direction, false) }
 }
-/// Scrolls the results, and has the next picture show it.
-priv fn FindBox.scroll(mut own: FindBox, by: (mut map.gui.files.Instance, map.gui.files.Window) -> Option<map.gui.files.Refusals>, mut refused: std.BTreeMap<str, u64>) {
-    let told: Vec<map.gui.files.Refusal> = []
-    own.board[0].window.with_instance({ mut instance, window => if by(mut instance, window) is .Some(refusals) { for one in refusals.all { told.push(one.clone()) } } })
-    map.gui.sprites.count_refused(mut refused, RESULTS, told)
+/// Has the next picture scroll the results.
+priv fn FindBox.scroll(mut own: FindBox, vertical: bool, direction: i32, wheel: bool) {
+    own.board[0].window.scroll(map.windows.land_combat.host.ScrollTarget { path: RESULTS, vertical }, direction, wheel)
     own.is_due = true
 }
 /// The thumb of the scrollbar follows the pointer that holds it.
@@ -405,7 +400,7 @@ priv fn FindBox.slide(mut own: FindBox, pointer: map.gui.files.PointerInput, pla
         if !button.down { continue }
         let .Some(at) = button.place else { continue }
         let found: Option<map.gui.files.Slide> = .None
-        if own.board[0].window.instance().layout() is .Some(layout) {
+        if own.board[0].window.layout() is .Some(layout) {
             let origin = own.board[0].window.position()
             for region in layout.regions { if region.slide is .Some(slide) && map.windows.land_combat.host.seen_part(region, origin) is .Some(rect) && map.base.rect_holds(rect, at.at) { found = .Some(slide) } }
         }
@@ -419,7 +414,10 @@ priv fn FindBox.slide(mut own: FindBox, pointer: map.gui.files.PointerInput, pla
             let to = slide.dragged(now[if slide.vertical { 1u64 } else { 0u64 }] - held.0, range.0)
             if own.slid_to == .Some(to) { return }
             own.slid_to = .Some(to)
-            own.scroll({ mut instance, window => (try instance.scroll_to(window, results, slide.vertical, to)).err() }, mut refused)
+            let told: Vec<map.gui.files.Refusal> = []
+            own.board[0].window.with_instance({ mut instance, window => if (try instance.scroll_to(window, results, slide.vertical, to)) is .Err(refusals) { for one in refusals.all { told.push(one.clone()) } } })
+            map.gui.sprites.count_refused(mut refused, RESULTS, told)
+            own.is_due = true
         }
         .Ok(.None) => ()
         .Err(refusals) => map.gui.sprites.count_refused(mut refused, RESULTS, refusals.all)
@@ -428,11 +426,7 @@ priv fn FindBox.slide(mut own: FindBox, pointer: map.gui.files.PointerInput, pla
 /// Turns of the wheel over the results: above 0 towards the ground, which is up in the list.
 fn FindBox.turn_wheel(mut own: FindBox, point: [f32; 2], notches: i32) {
     if own.board.is_empty() || !(own.results_rect is .Some(rect) && map.base.rect_holds(rect, point)) { return }
-    let .Some(results) = own.results_spot() else { return }
-    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let step: i32 = if notches > 0 { -1 } else { 1 }
-    for _ in 0..notches.unsigned_abs() { own.scroll({ mut instance, window => (try instance.wheel_scroll(window, results, true, step)).err() }, mut refused) }
-    refused.for_each { why, count => map.gui.sprites.count_note(mut own.refused, why, count) }
+    for _ in 0..notches.unsigned_abs() { own.scroll(true, if notches > 0 { -1 } else { 1 }, true) }
 }
 
 /// The editable field, on the screen.
@@ -452,7 +446,7 @@ priv fn FindBox.place(mut own: FindBox) {
         own.results_rect = own.board[0].window.rect_of(RESULTS)
         if own.field_rect() is .Some(field) { placed.push(Placed.plain(.Find(.Field), field.0)) }
         own.board[0].place_buttons(mut placed)
-        own.board[0].place_rows({ line => .Some(.Find(.Result(line))) }, true, mut placed)
+        own.board[0].place_rows(own.rows, { line => .Some(.Find(.Result(line))) }, mut placed)
     }
     own.placed = move placed
 }

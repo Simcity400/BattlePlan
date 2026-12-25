@@ -224,23 +224,17 @@ priv fn Bar.present_all(mut own: Bar, given: ControlsGiven, now: map.windows.lan
     if is_other { own.write(given, now.given.interface) }
 
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    if own.root[0].show(now, inputs[0].clone(), own.root_values, [], mut walk, mut refused) || is_fresh {
-        own.refused[0] = move refused
-        is_fresh = true
-    }
+    if own.root[0].show(now, inputs[0].clone(), own.root_values, [], mut walk, mut refused) { is_fresh = true }
+    own.refused[0] = move refused
     if !own.slots.is_empty() {
         let more: std.BTreeMap<str, u64> = std.BTreeMap.new()
-        if own.slots[0].show(now, inputs[1].clone(), own.slot_values, own.slot_rows, mut walk, mut more) || is_fresh {
-            own.refused[1] = move more
-            is_fresh = true
-        }
+        if own.slots[0].show(now, inputs[1].clone(), own.slot_values, own.slot_rows, mut walk, mut more) { is_fresh = true }
+        own.refused[1] = move more
     }
     if !own.modes.is_empty() {
         let more: std.BTreeMap<str, u64> = std.BTreeMap.new()
-        if own.modes[0].show(now, inputs[2].clone(), map.windows.land_combat.host.Values.new(), own.mode_rows, mut walk, mut more) || is_fresh {
-            own.refused[2] = move more
-            is_fresh = true
-        }
+        if own.modes[0].show(now, inputs[2].clone(), map.windows.land_combat.host.Values.new(), own.mode_rows, mut walk, mut more) { is_fresh = true }
+        own.refused[2] = move more
     }
     if own.fitted != .Some((given.text.scale, now.extent)) { is_fresh = true }
     if is_fresh {
@@ -463,13 +457,13 @@ priv fn Bar.place(mut own: Bar) {
     if !own.slots.is_empty() && own.slots[0].rect() is .Some(rect) {
         popup.push(Placed.plain(.Window, rect))
         own.slots[0].place_buttons(mut popup)
-        own.slots[0].place_rows({ key => .Some(.SlotEntry(key)) }, false, mut popup)
+        own.slots[0].place_rows(own.slot_rows, { key => .Some(.SlotEntry(key)) }, mut popup)
     }
     own.slot_places = popup.len()
     if !own.modes.is_empty() && own.modes[0].rect() is .Some(rect) {
         popup.push(Placed.plain(.Window, rect))
         own.modes[0].place_buttons(mut popup)
-        own.modes[0].place_rows({ key => own.row_control(key) }, false, mut popup)
+        own.modes[0].place_rows(own.mode_rows, { key => own.row_control(key) }, mut popup)
     }
     if own.zoom is .Some(zoom) {
         for one in mut placed { one.enlarge(zoom) }

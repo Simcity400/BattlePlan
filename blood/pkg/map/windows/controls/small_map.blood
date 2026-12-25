@@ -246,6 +246,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
     own.turns = 0
     slide = slide + beside.round().to_i32()
     own.measure(now, mut walk)
+    own.cut_border(now, mut walk)
     own.follow_camera(given)
     let shown = MapShown { frame: own.frame, slide, ping: own.ping }
     let is_other = own.shown != .Some(shown)
@@ -261,7 +262,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
     if now.input is .Some(pointer) { input = .Some(pointer.filter(is_mine)) }
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let is_fresh = own.board[0].show(now, input, own.values, [], mut walk, mut refused)
-    if is_fresh || is_new { own.refused = move refused }
+    own.refused = move refused
     if is_fresh || is_new || is_moved { own.place(origin) }
     is_fresh || is_new || is_moved
 }
@@ -298,22 +299,23 @@ priv fn SmallMap.measure(mut own: SmallMap, now: map.windows.land_combat.host.Wi
         .Ok(.None) => ()
         .Err(refusals) => map.gui.sprites.count_refused(mut own.made_refused, WORLD_PICTURE, refusals.all)
     }
-    if own.picture == before { return }
-    own.camera = .None
-    if own.picture is .Some(picture) { own.cut_border(now, picture, mut walk) }
+    if own.picture != before { own.camera = .None }
 }
 /// Why a sprite of the interface has no picture. One that is still read counts as there.
 priv fn missing_art(art: map.gui.sprites.Art, name: [u8]) -> Option<str> {
     let .Some(sprite) = art.find(name) else { return .Some("is not declared") }
     if art.sprite(sprite) is .Some(info) { info.missing.clone() } else { .None }
 }
-/// The camera's frame is drawn within the picture of the world only.
-priv fn SmallMap.cut_border(mut own: SmallMap, now: map.windows.land_combat.host.WindowPicture, picture: [i32; 4], mut walk: map.gui.files.Walk) {
+/// The camera's frame is drawn within the picture of the world only. A look, unless the window or the picture is another one.
+priv fn SmallMap.cut_border(mut own: SmallMap, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) {
+    let .Some(picture) = own.picture else { return }
     let .Some(border) = own.board[0].window.window().named_path(BORDER) else { return }
+    let cut: Option<[i32; 4]> = .Some([picture[0], picture[1], picture[0] + picture[2], picture[1] + picture[3]])
+    if own.board[0].window.instance().control_of(own.board[0].window.window(), border).clip == cut { return }
     let refused: Vec<map.gui.files.Refusal> = []
     own.board[0].window.with_instance({ mut instance, window =>
         if (try instance.set_size(now.given, window, border, [picture[2], picture[3]], mut walk)) is .Err(refusals) { for one in refusals.all { refused.push(one.clone()) } }
-        instance.control(window, border, { mut control => control.clip = .Some([picture[0], picture[1], picture[0] + picture[2], picture[1] + picture[3]]) })
+        instance.control(window, border, { mut control => control.clip = cut })
     })
     map.gui.sprites.count_refused(mut own.made_refused, BORDER, refused)
 }
@@ -378,7 +380,7 @@ priv fn SmallMap.write(mut own: SmallMap) {
 priv fn SmallMap.place(mut own: SmallMap, origin: [i32; 2]) {
     own.placed = []
     own.image = .None
-    if own.board[0].window.instance().layout() is .None { return }
+    if own.board[0].window.layout() is .None { return }
     if own.picture is .Some(picture) {
         let image: [i32; 4] = [origin[0] + picture[0], origin[1] + picture[1], picture[2], picture[3]]
         own.image = .Some(image)

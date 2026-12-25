@@ -364,7 +364,7 @@ pub fn ControlsView.second_button(mut own: ControlsView, shown: map.gui.files.Gi
     if is_down || is_grey || before != slot { return }
     let .Some(clicked) = slot else { return }
     own.clicks.push(ControlClick { control: .Slot(clicked), is_secondary: true, order })
-    if own.bar.slot_sound(shown, clicked) is .Some(heard) { own.sounds.push(map.windows.land_combat.host.Played { path: heard.0.clone(), sound: heard.1.clone(), order }) }
+    if own.bar.slot_sound(shown, clicked) is .Some(heard) { own.sounds.push(map.windows.land_combat.host.Played { path: heard.0.clone(), sound: heard.1.clone(), order, is_click: true }) }
 }
 
 pub fn ControlsView.clicks(own: ControlsView) -> [ControlClick] from { own } { own.clicks }
