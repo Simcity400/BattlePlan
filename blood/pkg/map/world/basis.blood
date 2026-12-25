@@ -14,7 +14,7 @@ pub struct LoadAsk {
     /// 0 is the finest of three.
     pub texture_quality: u8
     pub opening: Opening
-    /// The app's folder for what is made of the installation's files, or none. Nothing that a recording carries is ever put there.
+    /// The app's folder for what is made of the installed game's files, or none. Nothing that is made from a recording's own is ever put there.
     pub cache: Option<str>
 }
 
@@ -34,7 +34,6 @@ pub struct BasisGiven {
     pub layers: content.layers.Layers
     pub ask: view LoadAsk
     pub decode: content.image.Decode
-    kept: view Kept
 }
 
 /// The pictures of the map that say what lies where, one byte a province pixel.
@@ -106,11 +105,6 @@ pub linear struct Basis {
     /// What a person should hear about the files.
     pub warnings: Vec<str>
     pub costs: Vec<Cost>
-    region_notes: Vec<str>
-    state_notes: Vec<str>
-    kept: Kept
-    /// The pieces that no cache had.
-    pub made: Vec<Piece>
 }
 
 /// How many cycles of its own thread a reader took. What it shared out to other threads is not in it.
@@ -142,7 +136,8 @@ pub struct Changed { pub why: str }
 /// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
 /// `stop` ends the load early when nobody wants the map any more.
 pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } {
-    match move (try read_contents(mount.layers().stopped_by(stop), ask, shaders)) {
+    if ask.cache is .Some(folder) { mount.keep_in(folder, ask.program) }
+    match move mount.loading({ => try read_contents(mount.layers().stopped_by(stop), ask, shaders) }) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
             // A file that somebody was just writing explains the failure, and the next load may well succeed.
@@ -154,7 +149,7 @@ pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade
     }
 }
 
-/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part, `Basis.keep` before it writes.
+/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part.
 pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
 
 /// Tells the store that nobody draws with the shader files of this map any more: whoever closes a map asks this before `Basis.close`,

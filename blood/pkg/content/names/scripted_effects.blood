@@ -38,7 +38,7 @@ priv fn with_more(move before: Result<Vec<content.parser.Item>, str>, item: cont
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> ScriptedEffects needs { content.Reading } fails { content.Failure } {
     let result = ScriptedEffects.default()
     names.scripted_effects.for_each { name => result.bodies.insert(name.clone(), .Ok([])) }
-    for path in content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, "")?) { result.read_file(layers.words(), layers.read(path)?, names) }
+    for path in content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, b".txt")?) { result.read_file(layers.words(), layers.read(path)?, names) }
     result
 }
 

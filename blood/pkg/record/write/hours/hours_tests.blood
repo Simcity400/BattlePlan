@@ -146,6 +146,66 @@ priv layer Stopping(way: Way, whole: Vec<u8>): std.sim.CutSweepTarget needs { st
     fn verify() -> bool fails { std.sys.IoError } { ends_the_same(way, whole) catch { why => fail io_error(why) } }
 }
 
+/// Notes in a file of its own what is written where, and when it is synced.
+priv layer Noting: std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        note("$at ${at + bytes.len()}")?
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        note("sync")?
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+priv fn note(line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = std.sys.Fs.read_text("notes") ?? ""
+    std.sys.Fs.write("notes", std.bytes.of_str("$before$line\n"))?
+}
+/// The pieces that were written between two syncs, as places in the file.
+priv fn pieces_noted() -> Vec<(u64, u64)> needs { std.sys.Fs } {
+    let pieces: Vec<(u64, u64)> = [(std.u64.MAX, 0)]
+    for line in game.text.lines(std.sys.Fs.read_text("notes") ?? "") {
+        let words = std.text.split("$line", " ")
+        if words.len() < 2 {
+            pieces.push((std.u64.MAX, 0))
+            continue
+        }
+        let last = pieces.len() - 1
+        pieces[last] = (std.num.min(pieces[last].0, std.num.parse_u64(words[0]) ?? 0), std.num.max(pieces[last].1, std.num.parse_u64(words[1]) ?? 0))
+    }
+    pieces
+}
+
+test "a power cut that keeps the later sectors and loses the earlier ones leaves a file to go on with" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for seed in 0..3u64 {
+            let way = Way { seed, hours: 40, commits: 2, compacts: 0, budget: 0 }
+            provide { Noting } { write_whole("whole", way)? }
+            let whole = std.sys.Fs.read("whole")?
+            let cuts: u64 = 0
+            for (first, end) in pieces_noted() {
+                if first >= end { continue }
+                // Up to `lost` nothing of this piece is on the disk, and behind that all of it.
+                let lost = first / 512 * 512 + 512
+                loop {
+                    let bytes = whole.view_of()[..end].to_vec()
+                    for i in first..std.num.min(lost, end) { bytes[i] = 0 }
+                    std.sys.Fs.write("cut", bytes)?
+                    let ended = try ends_the_same(way, whole)
+                    assert (match ended { .Ok(same) => "$same", .Err(why) => "seed $seed, $first to $end without $lost: ${why.text()}" }) == "true"
+                    cuts += 1
+                    if lost >= end { break }
+                    lost += 512
+                }
+            }
+            assert cuts > 40
+            std.sys.Fs.remove("whole")?
+            std.sys.Fs.remove("notes")?
+        }
+    }
+}
+
 priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
 
 test "a recorder that stops at any write, or whose computer does, goes on as the same file" {

@@ -4,7 +4,7 @@ namespace content.script.trigger_keys
 @derive(Copy, Eq)
 pub enum CountKind { Building, Resource, Ideology, Equipment }
 /// Names of the content that are triggers by themselves: how many of a building, how much support for an ideology.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct CountTriggerNames {
     pub buildings: std.BTreeSet<Vec<u8>>
     /// Whether the building stands in a province; nothing if two definitions disagree.

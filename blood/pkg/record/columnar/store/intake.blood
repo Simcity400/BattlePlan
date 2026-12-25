@@ -97,6 +97,7 @@ pub fn Intake.take(mut intake: Intake, mut store: Store, section: record.columna
     }
     store.taking = table
     let kinds = store.tables[table].shape.kinds.clone()
+    store.tables[table].rows.expect(intake.parts.inserted)
     intake.parts.run(bytes, kinds, mut intake.scratch, mut store)?
     if truncated { store.read_done(table) }
 }
@@ -167,6 +168,7 @@ priv fn Intake.take_log(mut intake: Intake, mut store: Store, table: u64, bytes:
     }
     let kinds = store.tables[table].shape.kinds.clone()
     let new = NewRows { rows: record.columnar.table.Table.new(kinds), slots: [], deleted: [], log, written: .None }
+    new.rows.expect(intake.parts.inserted)
     intake.parts.run(bytes, kinds, mut intake.scratch, mut new)?
     let again = new.given_again()
     let NewRows { rows, slots, deleted, log, written } = move new
@@ -225,11 +227,10 @@ pub fn Intake.given_bytes(intake: Intake) -> u64 {
     bytes
 }
 
-/// Gives back the room that only an hour needs.
-pub fn Intake.shed(mut intake: Intake, mut store: Store) {
+/// Gives back the room that sections need while they are taken.
+pub fn Intake.shed(mut intake: Intake) {
     intake.parts = record.columnar.section.Parts.new()
     intake.scratch = record.columnar.section.Scratch.new()
-    store.shed()
 }
 
 /// Writes what the next hours need, for a recorder that goes on after a restart.

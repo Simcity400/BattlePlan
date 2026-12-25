@@ -101,11 +101,12 @@ priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Ch
                         if told is .Err(failure) { failed = failure.why.clone() }
                     }
                 }
-                for file in found.files {
-                    let lower = content.parser.lower(file.below)
+                for at in 0..found.files.len() {
+                    let lower = content.parser.lower(found.path(at))
                     if !overlay_sees(scope, lower) && lower.view_of() != std.bytes.of_str("map/provinces.bmp").view_of() { continue }
-                    push_field(mut hash, file.below)
-                    push_field(mut hash, stamp(file.path))
+                    push_field(mut hash, found.path(at))
+                    // Of a link what it leads to counts.
+                    push_field(mut hash, if !found.files[at].link && found.files[at].stamp is .Some(own) { "${own.length} ${own.modified}" } else { stamp(joined(root, std.text.from_utf8_lossy(found.path(at)))) })
                 }
                 push_field(mut hash, failed)
             }
@@ -120,7 +121,7 @@ priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Ch
 /// Whether the mod draws another map than the recording's.
 priv fn another_map(mount: Mount, layer: Layer) -> bool needs { content.Reading } fails { content.Failure } {
     let path = std.bytes.of_str("map/provinces.bmp")
-    let found = find_in(mount, layer, 0, path, path, true)?
+    let found = find_in(mount, layer, 0, path, path, true, false)?
     let .Some(hit) = found else { return false }
     let theirs = load(mount, layer, hit)?
     let ours = mount.layers().read(path)?
@@ -156,12 +157,14 @@ priv fn show_nothing(mut mount: Mount) {
     // The layers of an earlier selection are the last ones.
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
     mount.standing.forget_shown()
+    mount.pieces.forget_rests()
 }
 priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     show_nothing(mut mount)
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
     let asked = mount.standing.begin()
     let shown: Vec<u64> = []
+    let shelf = open_shelf(options.cache_dir, true, .None, mount.standing.doubted())
     for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut asked)?, selected, recorded, mut plan.warnings) {
         if stop.requested() { fail cancelled() }
         let .Some(source) = one.source else { continue }
@@ -177,11 +180,12 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
             layer.descriptor = .Some(one.descriptor.clone())
             layer.replace_paths = one.replace_paths.clone()
             layer.display_name = .Some(name.clone())
-            let listed = try inventory_layer(mut layer, true, mut files)
+            let listed = try inventory_layer(mut layer, true, mut files, mut shelf)
             if listed is .Err(failure) {
                 plan.warnings.push(not_shown(name, id, "its files cannot be listed (${failure.why})"))
                 continue
             }
+            shelf.keep_one(layer)
         }
         if scope != .LookAndAircraft && layer.art_unmounted is .None {
             let other = try another_map(mount, layer)
@@ -216,6 +220,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
     if shown.len() == 0 { return plan }
     let presentation = stacked(mount.layers, with_shown(mount, shown), scope)?
     mount.shown.push(presentation)
+    mount.pieces.forget_rests()
     if scope == .Look { show_defines(mut mount, shown, mut plan) }
     plan
 }

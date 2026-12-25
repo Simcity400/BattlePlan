@@ -1,14 +1,14 @@
 /// Provinces: their definitions and the map's picture of them.
 namespace content.map
 
-@derive(Copy, Eq, bind.Pack)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum ProvinceKind {
     Land
     Sea
     Lake
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct ProvinceDefinition {
     pub id: u32
     pub rgb: [u8; 3]
@@ -25,7 +25,7 @@ pub struct MapData {
     pub country_colors: CountryColors
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct CountryColors {
     pub use_overlord_color: std.BTreeMap<Vec<u8>, bool>
 }
@@ -153,7 +153,7 @@ pub fn load(layers: content.layers.Layers, names: content.script.key_names.KeyNa
 pub fn read_country_colors(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> CountryColors needs { content.Reading } fails { content.Failure } {
     let colors = CountryColors { use_overlord_color: std.BTreeMap.new() }
     for path in content.layers.script_files(layers, "common/autonomous_states/", ".txt")? {
-        for item in content.script.autonomy_definitions.settled_definitions(layers.words(), layers.read(path)?, names)? {
+        for item in content.script.autonomy_definitions.settled_definitions(layers.grammar(), layers.read(path)?, names)? {
             let .Some(fields) = item.value.items() else { continue }
             let id: Option<str> = .None
             let inherit = false

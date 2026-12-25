@@ -60,7 +60,7 @@ priv fn known_names(session: str, folders: sys.process.Folders) -> u64 needs { S
 }
 
 priv fn treated(files: [str], folders: sys.process.Folders) -> u64 needs { System } fails { publish.Failed } {
-    let treating = Treating.start(files, folders)?
+    let treating = Treating.start(files, .Whole, folders)?
     let smaller: u64 = 0
     while treating.next() is .Some(done) { if done.outcome is .Treated(_) { smaller += 1 } }
     treating.end()

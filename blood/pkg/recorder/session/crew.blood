@@ -21,6 +21,9 @@ linear struct Crew {
 fn Crew.start(gather: GatherOrder) -> Crew needs { System } fails { publish.Failed } {
     let helper = Helper.start()?
     let _ = helper.tell(.Gather(gather.clone()))
+    Crew.of(move helper, gather)
+}
+fn Crew.of(move helper: Helper, gather: GatherOrder) -> Crew {
     Crew { helpers: one_helper(move helper), gather: gather.clone(), write: .None, is_promoted: false, is_resting: false, choices: [], lost: .None, again: Backoff.up_to(60 * SECOND) }
 }
 fn Crew.close(move crew: Crew) needs { System } {

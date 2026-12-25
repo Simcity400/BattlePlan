@@ -1,11 +1,12 @@
 how = """
 The recorder's program as a whole, without a game. blood/parity/recorder-app holds what leads both programs; `made`, `session` and the Rust programs are laid beside it.
 
-  oracle/build.sh CHECKOUT OUT                     (blood/apps/parity/recorder-app) the Rust recorder with `dev panel`; nothing else in it is changed
+  oracle/build.sh CHECKOUT OUT                     (blood/apps/parity/recorder-app) the Rust recorder with `dev panel` and `dev content`; nothing else in it is changed
   cases.py OURS.json RUST.json                     130 states of the panel; both programs draw theirs with `dev panel CASES --out FOLDER`
   pictures.py OURS RUST                            holds the pictures, the controls and the words against each other; `--sheet` lays pairs side by side
   scenes.py SCENE ours|rust                        under Wine with a screen of its own: first, settings, commands, listed, recovered, recovered-itself, rest
   logs.py RUNS SCENE ..                            the two logs of a scene line by line
+  content.py OURS RUST GAME USER WORK [ROUNDS] [wine]   the check of the game's content before a recording may begin, both in turn; fails where ours is slower once the files are known
   flag.py PROGRAM GAME USER                        on Windows: a flag through the recorder's helper against the game's file
   pass.py PROGRAM RECORDING r3.exe                 on Windows: the pass after play by the recorder's helper over a copy of one recording
 
@@ -67,6 +68,27 @@ case = "commands"
 line = "a request whose `data` names another folder than the recorder's is refused (`recorder.refused`), also `record status`"
 reason = "the Rust recorder passes over `--data`, so `record stop --discard --data B` discards what is being recorded into A (LX10-review-1, point 7)"
 approved = true
+
+[[case]]
+name = "content"
+kind = "bytes"
+what = "the check before a recording: how many files and bytes are covered, the mounts and descriptors that are expected, what map modes ask of the collector; the plain game and a large mod with map modes of its own. Not compared here: the digests of the layers (C1 does)"
+
+# Milliseconds from the order to the answer, ours : Rust, both in turn, first with an empty cache folder, then the median of three (smallest to
+# largest). Ours with the start of its helper, Rust's without the start of a program. What is left of ours is the helper's start (0.2 s on Windows) and
+# the tables of the game's program.
+[[cost]]
+what = "Windows, the plain game, five rounds, before what map modes ask was kept (it asks nothing); a computer that others filled"
+table = "6,378 : 9,041, later 2,424 (867 to 4,577) : 1,579 (1,018 to 11,160). The check alone 234, 227, 2,334, 3,089 : 1,059, 11,159, 1,017, 2,099. NOT shown faster: the start of a program swings by seconds here"
+[[cost]]
+what = "Windows, the large mod, files known at first, what map modes ask not"
+table = "3,255 : 6,934, later 301 (288 to 810) : 4,676 (4,628 to 5,120)"
+[[cost]]
+what = "Wine 9 on Boat, the plain game"
+table = "84,788 : 181,709, later 2,924 (2,489 to 3,642) : 4,558 (2,187 to 7,037) on a full machine; one round of three was slower than Rust's. The state before on a quieter one: 20,228 : 46,430, later 1,337 (1,153 to 1,534) : 2,961 (2,346 to 3,076)"
+[[cost]]
+what = "Wine 9 on Boat, the large mod"
+table = "15,512 : 19,825, later 830 (771 to 868) : 5,233 (3,908 to 6,849)"
 
 [[allowed]]
 case = "first"

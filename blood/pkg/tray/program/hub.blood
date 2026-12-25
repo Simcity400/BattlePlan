@@ -43,7 +43,7 @@ struct Held {
     names: Mutex<Names>
     flags: Mutex<FlagAsks>
     /// The recordings that are packed tighter next.
-    treats: Mutex<Vec<str>>
+    treats: Mutex<Treats>
     stops_treating: std.sync.Atomic<bool>
     /// What wakes each of the tasks: the one that records, the panel's, and those that work things out.
     wake: std.sync.Semaphore
@@ -66,7 +66,7 @@ fn Held.new(places: Places) -> Held {
     let icon = tray.icon.Shown.of(course.snapshot(), places.name, false, false)
     Held {
         places: places.clone(), known: Mutex.new<Known>(Known { course, icon }), control: recorder.session.Control.new(), exit: record.settings.Exit.new(), library: Mutex.new<Library>(Library.new())
-        names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Vec<str>>([]), stops_treating: std.sync.Atomic.new(false), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
+        names: Mutex.new<Names>(Names {}), flags: Mutex.new<FlagAsks>(FlagAsks {}), treats: Mutex.new<Treats>(Treats {}), stops_treating: std.sync.Atomic.new(false), wake: std.sync.Semaphore.new(0), rung: std.sync.Semaphore.new(0)
         names_wanted: std.sync.Semaphore.new(0), flags_wanted: std.sync.Semaphore.new(0), treats_wanted: std.sync.Semaphore.new(0), leaving: std.sync.Semaphore.new(0), is_launching: std.sync.Atomic.new(false), has_packed: std.sync.Atomic.new(false), is_hurried: std.sync.Atomic.new(false)
         is_over: std.sync.Atomic.new(false), has_closed: std.sync.Atomic.new(false)
     }

@@ -16,9 +16,13 @@ enum Word {
 
 fn Helper.start() -> Helper needs { System } fails { publish.Failed } {
     let program = std.sys.Process.self_path() catch { refused => fail failed("the recorder's own program can't be found: ${refused.kind.message()}") }
+    Helper.run(program, [HELPER])?
+}
+/// Any program that takes orders and gives news as the helper does.
+fn Helper.run(program: str, args: [str]) -> Helper needs { System } fails { publish.Failed } {
     // A process group of its own: Ctrl+C in a console is meant for the recorder, which then lets the helper finish.
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
-    let command = std.sys.Command { program, args: [HELPER], cwd: "", stdout: .Capture, stderr: .Inherit, timeout_ns: 0 }
+    let command = std.sys.Command { program: program.clone(), args: args.to_vec(), cwd: "", stdout: .Capture, stderr: .Inherit, timeout_ns: 0 }
     let child = std.sys.spawn_io(command, options) catch { refused => fail failed("the recorder's helper could not be started: ${refused.kind.message()}") }
     Helper { child: move child, came: std.bytes.Bytes.new() }
 }

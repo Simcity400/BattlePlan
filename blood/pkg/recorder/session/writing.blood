@@ -119,12 +119,10 @@ fn Lag.rhythm(lag: Lag) -> publish.live.Rhythm {
 priv const LOOK_AGAIN: u64 = SECOND
 priv const REST: u64 = 25 * MILLISECOND
 
-/// Writes until the recorder says `Rest`. Comes back with the game's texts, if they could be read.
-priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move taken: Taken, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) -> Option<content.texts.localisation.Localisation> needs { Helping } {
+/// Writes until the recorder says `Rest`. Comes back with the game's texts, if they could be read. `held` is the installation until then, or nothing
+/// when it could not be gathered. It is a list because nobody can look whether an `Option` holds what has to be closed.
+priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move held: Vec<Taken>, identity: Option<record.identity.Identity>, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) -> Option<content.texts.localisation.Localisation> needs { Helping } {
     let texts: Option<content.texts.localisation.Localisation> = .None
-    // One until the texts are read, as a list: nobody can look whether an `Option` holds what has to be closed.
-    let held = Vec.new_linear<Taken>()
-    held.push_linear(move taken)
     let lag = Lag { is_behind: false, defers: false, looked: std.sys.Clock.now() }
     let looked_for_texts: u64 = 0
     let worked: u64 = 0
@@ -405,13 +403,13 @@ priv fn Writing.settle(mut writing: Writing, mut live: publish.session.Live, nam
 }
 
 /// A whole session: its facts, its hours, its end.
-fn write_session(order: WriteOrder, move taken: Taken, inbox: Inbox) needs { Helping } {
+fn write_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing, inbox: Inbox) needs { Helping } {
     let (pace, beside, exit) = (record.session.Pace.new(), publish.live.Beside.new(), record.settings.Exit.new())
     let installed = order.installation.options()
     scope {
         let works = fork { beside.work(pace) }
         let lent = publish.live.Lent { pace, beside: .Some(beside), installed }
-        run_session(order, move taken, inbox, lent, exit)
+        run_session(order, move taken, missing, inbox, lent, exit)
         beside.end()
         works.join_ok()
     }
@@ -419,20 +417,36 @@ fn write_session(order: WriteOrder, move taken: Taken, inbox: Inbox) needs { Hel
     pace.close()
     exit.close()
 }
-priv fn run_session(order: WriteOrder, move taken: Taken, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
+priv fn packed_facts(taken: Taken, session: str, identity: record.identity.Identity) -> Result<str, str> needs { Helping } {
+    match (try taken.pack_facts(session, identity)) { .Ok(how) => .Ok(how.clone()), .Err(refused) => .Err(refused.why.clone()) }
+}
+priv fn run_session(order: WriteOrder, move taken: Vec<Taken>, missing: Missing, inbox: Inbox, lent: publish.live.Lent, exit: record.settings.Exit) needs { Helping } {
     let writing = Writing.of(order)
     give_back_left_over(order.session)
     let read = try session_identity(order.session)
     let identity: Option<record.identity.Identity> = if read is .Ok(own) { .Some(own.clone()) } else { .None }
     let facts: Result<str, str> = .Err("the session's configuration can't be read")
     if identity is .Some(own) {
-        let packed = try taken.pack_facts(order.session, own)
-        facts = match packed { .Ok(how) => .Ok(how.clone()), .Err(refused) => .Err(refused.why.clone()) }
+        facts = if taken.is_empty() { missing.facts(order.session, own) } else { packed_facts(taken[0], order.session, own) }
     }
+    let is_missing = taken.is_empty()
     let live = publish.session.Live.new()
     let texts = writing.run(mut live, move taken, identity, inbox, lent, exit)
     let undone: Vec<Choice> = std.mem.replace(mut writing.requests, [])
     tell(.Rested(undone))
+    // By the end the installation may be whole again.
+    if is_missing && missing.order is .Some(again) && identity is .Some(own) {
+        match move (try take_content(again, inbox.quit)) {
+            .Ok(made) => {
+                let (content, _) = move made
+                if facts.is_err() { facts = packed_facts(content, order.session, own) }
+                let late = Vec.new_linear<Taken>()
+                late.push_linear(move content)
+                texts = read_and_close(move late, identity, content_verdict(order.session))
+            }
+            .Err(refused) => std.sys.Stdio.eprintln("Countries are named by tag: ${refused.why}")
+        }
+    }
     let naming = publish.session.Naming { texts: lent_texts(texts), settings: order.settings.clone(), exit }
     while inbox.wait() is .Some(next) {
         match next {

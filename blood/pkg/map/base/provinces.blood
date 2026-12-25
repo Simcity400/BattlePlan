@@ -2,7 +2,7 @@
 namespace map.base
 
 /// One bit for each pixel, the lowest of a byte first.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct BitMask {
     bits: Vec<u8>
     count: u64

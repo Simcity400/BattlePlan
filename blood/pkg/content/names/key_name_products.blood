@@ -1,6 +1,7 @@
 /// All names that the game knows while it reads scripts. What a key means depends on them.
 namespace content.names.key_name_products
 
+@derive(content.kept.Keep)
 pub struct KeyNameProducts {
     pub names: content.script.key_names.KeyNames
     /// Nothing if no file declares any.

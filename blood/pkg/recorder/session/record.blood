@@ -220,7 +220,7 @@ priv fn Known.read(mut known: Known, session: str) -> Option<std.json.Value> nee
 }
 
 /// What stays the same during a recording.
-priv struct Around { process: view publish.games.Process, probe: Option<view Probe>, made: view Recording, demands: view Demands, folders: view sys.process.Folders, control: view Control, recorder: view Recorder, target: ProcessOf }
+struct Around { process: view publish.games.Process, probe: Option<view Probe>, made: view Recording, demands: view Demands, folders: view sys.process.Folders, control: view Control, recorder: view Recorder, target: ProcessOf }
 
 priv fn record_claimed(process: publish.games.Process, probe: Option<view Probe>, made: Recording, demands: Demands, folders: sys.process.Folders, control: Control, mut known: Known) -> Captured needs { System, Owner } fails { publish.Failed } {
     let target = ProcessOf.of(process)
@@ -338,7 +338,8 @@ priv const PRINT_EVERY: u64 = 60 * SECOND
 priv const PATIENCE_TOLD: u64 = 10 * SECOND
 
 /// Waits until the helper knows the installation. Nothing when somebody asked for the end before that. A collector that is in the game
-/// already is asked to leave then, and its session goes on to its end.
+/// already is asked to leave then, and its session goes on to its end. Such a session needs no installation: what the game does is written
+/// without it, and only names and facts may be missing.
 priv fn await_gathered(around: Around, mut crew: Crew, inside: Option<view Events>) -> Option<GatheredNews> needs { System } fails { publish.Failed } {
     say("Verifying game, DLC and enabled mod hashes in the background...")
     let others = publish.games.OtherGames.nothing()
@@ -355,7 +356,11 @@ priv fn await_gathered(around: Around, mut crew: Crew, inside: Option<view Event
                 for line in found.lines { say(line) }
                 return .Some(found)
             }
-            .Some(.Failed(why)) => fail failed(why)
+            .Some(.Ungathered(why)) => {
+                if inside.is_none() { fail failed(why) }
+                std.sys.Stdio.eprintln("The installation can't be read, so the recording that is there goes on without it: $why")
+                return .None
+            }
             _ => if !crew.is_alive() { fail failed(crew.why_lost()) }
         }
         if around.process.has_exited()? { fail failed(LEFT_WHILE_CHECKING) }
@@ -394,7 +399,7 @@ priv fn attach_and_record(around: Around, session: Session, recordings: str, eve
     crew.write(course.write_order(around)?)
     let library = collector_path(session.folder)
     if !is_taken { around.bring_collector(session.folder)? }
-    await_ready(around, session, events)?
+    await_ready(around, session, events, mut course, mut crew)?
     if step_summary(session.folder, "attach_started", "ready") is .Some(summary) { say("Collector attach $summary") }
     if !is_taken { write_active(around.made.root, around.recorder.itself, session.configured.start, session.folder, library, session.configured.text("detach_event")?, session.configured.text("done_event")?)? }
     say("Recording process ${around.target.pid}. Spool: ${session.folder}")
@@ -406,8 +411,8 @@ priv fn attach_and_record(around: Around, session: Session, recordings: str, eve
     course.follow(around, session, events, mut crew, mut known)?
     course.end(around, session, events, mut crew, mut known)?
 }
-/// Waits for the collector for as long as it gets on.
-priv fn await_ready(around: Around, session: Session, events: Events) needs { System } fails { publish.Failed } {
+/// Waits for the collector for as long as it gets on, and hears meanwhile what the helper says: one that nobody hears stands still once the pipe is full.
+fn await_ready(around: Around, session: Session, events: Events, mut course: Course, mut crew: Crew) needs { System, Owner } fails { publish.Failed } {
     let error_path = path_in(session.folder, COLLECTOR_ERROR)
     let began = std.sys.Clock.now()
     let wait = CollectorWait.new(began, READY_STALL)
@@ -430,7 +435,7 @@ priv fn await_ready(around: Around, session: Session, events: Events) needs { Sy
             say("Preparing collector and prior campaign history before hourly sampling...")
             next_told = now + PATIENCE_TOLD
         }
-        std.sys.Clock.sleep(std.time.nanos(COLLECTOR_POLL))
+        if crew.hear(COLLECTOR_POLL) is .Some(news) { course.take(news) }
     }
 }
 
@@ -447,7 +452,7 @@ priv fn StopMoment.seconds(moment: StopMoment, frequency: u64) -> Option<f64> ne
 }
 
 /// A recording on its way.
-priv struct Course {
+struct Course {
     places: publish.session.Places
     /// Somebody is asked about loads and told how it stands.
     asks: bool
@@ -465,7 +470,7 @@ priv struct Course {
     was_read_at_stop: bool
     read_at_stop: Option<str>
 }
-priv fn Course.begin(around: Around, places: publish.session.Places) -> Course needs { System } fails { publish.Failed } {
+fn Course.begin(around: Around, places: publish.session.Places) -> Course needs { System } fails { publish.Failed } {
     let course = Course { places: places.clone(), asks: false, admission: Admission.resume(places)?, current: .None, names: std.BTreeMap.new(), recordings: std.BTreeMap.new(), failures: [], requested_detach: false, rerouted: false, stop: .None, was_read_at_stop: false, read_at_stop: .None }
     if around.made.loads is .Asked { opening, first_asked_for } {
         course.asks = true
@@ -499,6 +504,7 @@ priv fn Course.take(mut course: Course, news: News) needs { std.sys.Stdio, Owner
         .SetAside(told) => tell_set_aside(told)
         .Saving => Owner.saving()
         .Failed(why) => std.sys.Stdio.eprintln("The recorder's helper: $why")
+        .Ungathered(why) => std.sys.Stdio.eprintln("The recorder's helper goes on writing without the installation: $why")
         _ => ()
     }
 }

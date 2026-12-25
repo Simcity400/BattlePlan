@@ -75,32 +75,37 @@ pub fn help(_args: [str]) -> u8 needs { Helping } {
     0
 }
 
-/// Carries out one order after the other. The installation that was gathered goes to the session that is written next.
-priv fn serve(inbox: Inbox) needs { Helping } {
+/// Carries out one order after the other. The installation that was gathered goes to the session that is written next. One that can't be
+/// gathered holds no hour back: a mod's folder may go away while somebody plays, and the hours need only the journals.
+fn serve(inbox: Inbox) needs { Helping } {
     let exit = record.settings.Exit.new()
     let stacks = Stacks.none()
     let held: Option<Taken> = .None
+    let missing = Missing { order: .None, why: "nobody has gathered the installation" }
     while inbox.wait() is .Some(order) {
         match order {
             .Gather(asked) => {
                 let earlier = std.mem.replace(mut held, .None)
                 if move earlier is .Some(content) { content.close() }
+                missing.order = .Some(asked.clone())
                 let taken = try take_content(asked, inbox.quit)
                 match move taken {
                     .Ok(made) => {
                         let (content, news) = move made
-                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                         tell(.Gathered(news))
+                        content.keep()
+                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
                     }
-                    .Err(refused) => tell(.Failed(refused.why))
+                    .Err(refused) => {
+                        missing.why = refused.why.clone()
+                        tell(.Ungathered(refused.why))
+                    }
                 }
             }
             .Write(asked) => {
-                let gathered = std.mem.replace(mut held, .None)
-                match move gathered {
-                    .Some(content) => write_session(asked, move content, inbox)
-                    .None => tell(.Failed("the installation has to be gathered before a session is written"))
-                }
+                let gathered = Vec.new_linear<Taken>()
+                if std.mem.replace(mut held, .None) is .Some(content) { gathered.push_linear(move content) }
+                write_session(asked, move gathered, missing, inbox)
             }
             .Save(asked) => tell(match (try stacks.save(asked, exit)) { .Ok(saved) => News.Saved(saved.clone()), .Err(refused) => .Failed(refused.why.clone()) })
             .Discard(asked) => tell(match (try discard_recording(asked.root, asked.recordings, asked.campaign)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
@@ -121,36 +126,48 @@ priv fn serve(inbox: Inbox) needs { Helping } {
     exit.close()
 }
 
-/// The pass over one recording, with the numbers of its own game for the looks of the map. The game's files are only mounted for a
+/// The findings of one recording, or the pass over it, with the numbers of its own game for the looks of the map. The game's files are only mounted for a
 /// recording that lacks looks.
 priv fn treat_one(order: TreatOrder, stop: record.write.Stop) -> recorder.after.Outcome needs { Helping } {
     if stop.is_asked() { return .Stopped }
+    if !order.is_whole { return add_findings(order.path, stop) }
     recorder.after.treat(order.path, recorder.after.rules_for(order.path, order.installation.options()), stop)
 }
 
 /// The pass over finished recordings (`recorder.after.treat`), one after the other in the helper. It has to be ended, but isn't marked
 /// `linear`: the compiler lends no value with that mark to a task.
 pub struct Treating { priv held: Mutex<TreatingHeld>, priv stopped: std.sync.Atomic<bool> }
-priv struct TreatingHeld { helpers: Vec<Helper>, files: Vec<str>, at: u64, installation: Installation }
+priv struct TreatingHeld { helpers: Vec<Helper>, files: Vec<str>, at: u64, installation: Installation, is_whole: bool }
+
+/// What is done to recordings.
+@derive(Copy, Eq)
+pub enum Treatment {
+    /// Only what the next opening would have to work out goes in, behind the rest: a second for a long campaign. For recordings that have just been saved.
+    Findings
+    /// `recorder.after.treat`: the looks of the map as well, and everything packed tighter.
+    Whole
+}
 
 /// What became of one recording.
 pub struct TreatedFile { pub path: str, pub outcome: recorder.after.Outcome }
+/// What the log says of it.
+pub fn TreatedFile.line(file: TreatedFile, treatment: Treatment) -> Option<str> { if treatment == .Whole { file.outcome.line(file.path) } else { unfound(file.path, file.outcome) } }
 
 /// Begins with the first of `files`.
 ///
-///     let treating = recorder.session.Treating.start(files, folders)?
+///     let treating = recorder.session.Treating.start(files, .Whole, folders)?
 ///     while treating.next() is .Some(done) { if done.outcome is .Treated(_) { recordings_changed() } }
 ///     treating.end()
-pub fn Treating.start(files: [str], folders: sys.process.Folders) -> Treating needs { System } fails { publish.Failed } {
+pub fn Treating.start(files: [str], treatment: Treatment, folders: sys.process.Folders) -> Treating needs { System } fails { publish.Failed } {
     let known = KnownInstallation.nothing()
     let helper = Helper.start()?
-    let held = TreatingHeld { helpers: one_helper(move helper), files: files.to_vec(), at: 0, installation: known.get(folders) }
+    let held = TreatingHeld { helpers: one_helper(move helper), files: files.to_vec(), at: 0, installation: known.get(folders), is_whole: treatment == .Whole }
     held.order()
     Treating { held: Mutex.new<TreatingHeld>(move held), stopped: std.sync.Atomic.new(false) }
 }
 priv fn TreatingHeld.order(mut held: TreatingHeld) {
     if held.at >= held.files.len() { return }
-    let order = Order.Treat(TreatOrder { path: held.files[held.at].clone(), installation: held.installation.clone() })
+    let order = Order.Treat(TreatOrder { path: held.files[held.at].clone(), installation: held.installation.clone(), is_whole: held.is_whole })
     if !held.helpers.is_empty() { let _ = held.helpers[0].tell(order) }
 }
 
