@@ -14,9 +14,6 @@ struct Out { asks: Vec<window.Ask> = [], orders: Vec<Order> = [], is_over: bool 
 
 /// A panel with its number.
 priv struct Owned { model: tray.panel.Model, panel: u64 }
-/// The panel is to come up once its window has the right size.
-priv struct Reveal { activates: bool, until: u64 }
-
 /// What the front needs: to draw the panel, to ask Windows, and the hub.
 bundle Fronting = { tray.panel.Painting, Hub, Native, window.win32.Win32, window.sdl.Sdl, sys.files.Native, std.sys.Stdio, std.sys.Clock }
 linear struct Front {
@@ -42,7 +39,8 @@ linear struct Front {
     priv is_dark: bool
     priv screens: Vec<window.Screen>
     priv is_visible: bool
-    priv reveal: Option<Reveal>
+    /// The panel comes up with the next turn, with the keyboard or without.
+    priv reveal: Option<bool>
     /// It opens as soon as there is a window.
     priv wants: Option<(bool, bool)>
     /// When it looks different by itself, by the clock.
@@ -73,14 +71,11 @@ fn Front.close(move front: Front) needs { tray.panel.Painting } {
 }
 
 priv const MILLISECOND: u64 = 1_000_000
-/// How long the panel waits for its window's new size before it is shown as it is.
-priv const LONGEST_REVEAL: u64 = 150 * MILLISECOND
 /// How often it is looked whether a game still has the screen.
 priv const SCREEN_EVERY: u64 = SECOND
 /// Until when the task may sleep. Nothing: until something is heard.
 fn Front.wait(front: Front, now: u64) -> Option<u64> {
     let at: Option<u64> = if front.shown.is_empty() { .None } else { front.again_at }
-    if front.reveal is .Some(own) { at = .Some(std.num.min(at ?? own.until, own.until)) }
     if front.alerts.is_waiting() { at = .Some(std.num.min(at ?? now + SCREEN_EVERY, now + SCREEN_EVERY)) }
     if at is .Some(own) { .Some(own.saturating_sub(now)) } else { .None }
 }
@@ -228,8 +223,7 @@ fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, act
         }
         // It waited for an answer, out of sight, or it comes up at this moment: whoever asked first for the keyboard still gets it.
         front.showing.is_closing = false
-        let was_asked = if front.reveal is .Some(own) { own.activates } else { false }
-        front.reveal = .Some(Reveal { activates: activates || was_asked, until: now + LONGEST_REVEAL })
+        front.reveal = .Some(activates || (front.reveal ?? false))
         return
     }
     let at = if icon.is_some() { icon } else { window.tray.icon_area() }
@@ -248,7 +242,7 @@ fn Front.open(mut front: Front, icon: Option<window.Area>, is_compact: bool, act
     } else { front.shown[0].model.status(front.latest.clone()) }
     let first = front.shown[0].model.first()
     front.asked_size = .None
-    front.reveal = .Some(Reveal { activates, until: now + LONGEST_REVEAL })
+    front.reveal = .Some(activates)
     front.carry_out(move first, now, mut out)
     Hub.panel_opened()
     front.list(mut out)
@@ -262,16 +256,19 @@ priv fn Front.open_for_alert(mut front: Front, now: u64, mut out: Out) needs { F
     front.alerts.opened()
 }
 
-/// Shows it once the window has the size that the page wants. The first picture is there before anybody sees the window.
-priv fn Front.go_on_showing(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
-    let .Some(reveal) = front.reveal else { return }
-    if front.shown.is_empty() || front.panels.is_empty() { front.reveal = .None; return }
-    front.turn_panel(now, mut out)
-    let wanted = front.place(mut out)
-    let is_fitted = if front.shape is .Some(shape) { wanted == .Some(shape.size) } else { false }
-    if !is_fitted && now < reveal.until { return }
+/// Shows it at once. The desk carries out the size, the place and the showing one after the other, so the window has the size that the page wants, and its picture, before anybody sees it.
+priv fn Front.go_on_showing(mut front: Front, activates: bool, now: u64, mut out: Out) needs { Fronting } {
+    if !front.shown.is_empty() && !front.panels.is_empty() {
+        let own = std.mem.replace(mut front.shown, [])
+        front.panels[0].measure(mut own[0].model, moment(now))
+        front.shown = move own
+        if front.place(mut out) is .Some(size) { front.panels[0].gets_size(size) }
+        front.turn_panel(now, mut out)
+    }
     front.reveal = .None
-    if reveal.activates {
+    // No card could draw it.
+    if front.shown.is_empty() || front.panels.is_empty() { return }
+    if activates {
         out.asks.push(.Show(PANEL))
         out.asks.push(.ToFront(PANEL))
     } else { out.asks.push(.ShowQuietly(PANEL)) }
@@ -409,13 +406,13 @@ priv fn Front.take_status(mut front: Front, snapshot: tray.state.Snapshot, now: 
     front.list(mut out)
 }
 
+priv fn moment(now: u64) -> tray.panel.Now needs { std.sys.Clock } { tray.panel.Now { seconds: now.to_f64() / 1e9, clock: std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64() } }
 /// The panel does what was heard and shows it.
 priv fn Front.turn_panel(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
     if front.panels.is_empty() || front.shown.is_empty() { return }
     // Taken out for the moment, because the window is part of the same thing.
     let own = std.mem.replace(mut front.shown, [])
-    let clock = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
-    let done = try front.panels[0].turn(mut own[0].model, tray.panel.Now { seconds: now.to_f64() / 1e9, clock })
+    let done = try front.panels[0].turn(mut own[0].model, moment(now))
     let is_over = own[0].model.is_over()
     front.shown = move own
     match move done {
@@ -452,7 +449,7 @@ fn Front.go_on(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
         front.open(icon, is_compact, activates, now, mut out)
     }
     if front.alerts.is_waiting() && front.alerts.is_released(is_screen_taken()) { front.open_for_alert(now, mut out) }
-    if front.reveal.is_some() { front.go_on_showing(now, mut out) } else if front.is_visible { front.turn_panel(now, mut out) }
+    if front.reveal is .Some(activates) { front.go_on_showing(activates, now, mut out) } else if front.is_visible { front.turn_panel(now, mut out) }
     front.list(mut out)
 }
 
