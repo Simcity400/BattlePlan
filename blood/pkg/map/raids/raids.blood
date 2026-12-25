@@ -138,12 +138,10 @@ priv const NATIONALITY_MODIFIER: str = "operative_nationality_mission"
 priv const NATIONALITY_KEY: str = "root_out_resistance_effectiveness_factor"
 
 /// What an hour's icons of intelligence are worked out with.
-/// The buildings of the files, or `nothing` when no file declares any.
-fn buildings_of(basis: map.world.Basis, nothing: content.names.buildings.Buildings) -> view content.names.buildings.Buildings from { basis, nothing } {
-    let .Some(own) = map.cards.there_in(basis.names.buildings) else { return nothing }
+fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } {
+    let .Ok(own) = raids.intel else { fail content.Refused { why: if raids.intel is .Err(why) { why.clone() } else { "" } } }
     own
 }
-fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { map.cards.lent(raids.intel)? }
 
 /// Finishes what hangs on several files, and tells what a person should hear of them, in the app's words.
 priv fn Raids.settle(mut out: Raids, basis: map.world.Basis, buildings: content.names.buildings.Buildings, nationality: Result<i64, str>, mut notes: Vec<str>) {
@@ -204,6 +202,13 @@ fn Raids.glyph_of(raids: Raids, kind: u32, building: Option<str>) -> u32 {
     raids.glyph(name ?? UNKNOWN_GLYPH.clone())
 }
 
+/// The buildings of the files, or `nothing` when no file declares any.
+fn buildings_of(basis: map.world.Basis, nothing: content.names.buildings.Buildings) -> view content.names.buildings.Buildings from { basis, nothing } {
+    if lent(basis.names.buildings) is .Some(own) { own } else { nothing }
+}
+/// Lends what an option holds. Asked of a field with `is`, the whole value would be copied.
+fn lent<T>(held: Option<T>) -> Option<view T> from { held } { match held { .Some(own) => .Some(own), .None => .None } }
+
 /// Why it is not known where the buildings of a state stand.
 priv fn refused_sites_of(buildings: content.names.buildings.Buildings) -> Option<str> {
     let told: Option<str> = .None
@@ -261,7 +266,7 @@ pub fn Raids.release(part: Raids) needs { wgpu.Gpu } {}
 /// ```
 pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
     let nothing = content.names.buildings.Buildings.default()
-    let buildings: view content.names.buildings.Buildings = if map.cards.there_in(basis.names.buildings) is .Some(own) { own } else { nothing }
+    let buildings = buildings_of(basis, nothing)
     let registry: view content.gui.native.resources.Registry = basis.interface.registry
     let catalog = content.raids.read(layers, basis.names.names, basis.names.equipment, buildings)?
     for name in glyphs_of(catalog, buildings, { own => registry.sprite(own) is .Some(_) }) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) }

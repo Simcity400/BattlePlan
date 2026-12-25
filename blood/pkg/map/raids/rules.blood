@@ -65,6 +65,16 @@ fn RaidHour.building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u3
     building
 }
 
+/// The same for a text that tells of the building: not everything of every building can be read.
+fn RaidHour.told_building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> view content.names.buildings.BuildingType from { hour } fails { content.Refused } {
+    let building = hour.building(mut e, token)?
+    if building.tooltip_refused is .Some(why) {
+        let told = why.clone()
+        fail content.Refused { why: told }
+    }
+    building
+}
+
 /// The province that a target stands for: its own, that of its building or of a captured leader, or the one in the middle of its state.
 fn RaidHour.province_of(hour: RaidHour, scope: record.tables.domains.projects.RaidScope) -> Option<u32> {
     if scope.province != 0 { return .Some(scope.province) }
@@ -227,23 +237,7 @@ fn RaidHour.used_up(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32
 
 /// Whether the country has raided this target so lately that it has to wait.
 fn RaidHour.on_cooldown(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
-    if (try hour.frame.check_complete(.RaidCooldowns)) is .Err(invalid) { return unknown(mut e, invalid.why) }
-    let read: Result<Vec<record.tables.domains.projects.RaidCooldownRow>, record.Invalid> = try hour.frame.of_first(owner)
-    let told: script.triggers.Eval = .False
-    match read {
-        .Err(invalid) => return unknown(mut e, invalid.why)
-        .Ok(rows) => for row in rows {
-            if told is .True { return .True }
-            if !same_target(row.scope(), scope) { continue }
-            let next: script.triggers.Eval = match (try hour.raid_type(mut e, row.raid_type)) {
-                .Ok(.Known(at)) => script.triggers.Eval.of(hour.raids.catalog.types[at.to_u64()].name == kind.name)
-                .Ok(.Uncertain(at)) => script.triggers.Eval.of(hour.raids.catalog.uncertain[at.to_u64()].name == kind.name)
-                .Err(refusal) => unknown(mut e, refusal.why)
-            }
-            told = told.or(next)
-        }
-    }
-    told
+    match (try cooldowns_of(hour, owner, mut e)) { .Ok(list) => hour.is_among(mut e, list, kind, scope), .Err(refusal) => unknown(mut e, refusal.why) }
 }
 fn same_target(a: record.tables.domains.projects.RaidScope, b: record.tables.domains.projects.RaidScope) -> bool {
     a.building_type == b.building_type && (b.building_type == 0 || (a.building_location == b.building_location && a.building_flags == b.building_flags)) && a.province == b.province && a.state == b.state && a.leader_reference == b.leader_reference
@@ -314,8 +308,8 @@ fn RaidHour.is_unit_at(hour: RaidHour, raid: record.tables.domains.projects.Raid
     false
 }
 
-/// Whether the equipment that a raid has gathered is what its kind needs.
-fn RaidHour.is_equipped(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType) -> bool fails { content.Refused } {
+/// What a raid has gathered.
+fn RaidHour.pool_of_raid(hour: RaidHour, raid: record.tables.domains.projects.RaidRow) -> record.tables.domains.projects.RaidEquipmentRow fails { content.Refused } {
     let read: Result<Option<record.tables.domains.projects.RaidEquipmentRow>, record.Invalid> = try hour.frame.find(record.derive.pair_key(raid.id, raid.reference_type))
     match read {
         .Err(invalid) => fail refused("the raid's own equipment pool is withheld: ${invalid.why}")
@@ -323,11 +317,16 @@ fn RaidHour.is_equipped(hour: RaidHour, mut e: script.triggers.Evaluator, raid: 
         .Ok(.Some(pool)) => {
             let (tokens, amounts) = (pool.archetype_tokens.len(), pool.archetype_amounts.len())
             if tokens != amounts { fail refused("the raid's RaidEquipment row has $tokens archetype tokens and $amounts archetype amounts") }
-            let names: Vec<str> = []
-            for token in pool.archetype_tokens { names.push(hour.spelling(mut e, token, "equipment archetype")?) }
-            holds_pool(kind.essential_equipment, kind.nukes, names, pool.archetype_amounts, pool.nukes) && holds_pool(kind.additional_equipment, kind.additional_nukes, names, pool.archetype_amounts, pool.nukes)
+            pool
         }
     }
+}
+/// Whether the equipment that a raid has gathered is what its kind needs.
+fn RaidHour.is_equipped(hour: RaidHour, mut e: script.triggers.Evaluator, raid: record.tables.domains.projects.RaidRow, kind: content.raids.RaidType) -> bool fails { content.Refused } {
+    let pool = hour.pool_of_raid(raid)?
+    let names: Vec<str> = []
+    for token in pool.archetype_tokens { names.push(hour.spelling(mut e, token, "equipment archetype")?) }
+    holds_pool(kind.essential_equipment, kind.nukes, names, pool.archetype_amounts, pool.nukes) && holds_pool(kind.additional_equipment, kind.additional_nukes, names, pool.archetype_amounts, pool.nukes)
 }
 /// Whether there are so many of each. Of two stocks with one name the first counts.
 fn holds_pool(needs: [(str, i32)], nukes: i32, names: [str], amounts: [i64], own_nukes: i32) -> bool {
@@ -410,7 +409,10 @@ fn RaidHour.way_length(hour: RaidHour, first: u32, last: Option<u32>, path: cont
     let recorded: Result<Option<record.tables.domains.projects.RaidPathDistanceRow>, record.Invalid> = try hour.frame.find(key)
     if recorded is .Ok(.Some(row)) { return if row.ok != 0 { .Some(row.distance) } else { .None } }
     let way: view RaidWay = found.rows[found.find(hour.ways, first, end, path).to_u64()]
-    if way.why is .Some(why) { fail content.Refused { why: why.clone() } }
+    if way.why is .Some(why) {
+        let told = why.clone()
+        fail content.Refused { why: told }
+    }
     way.distance
 }
 

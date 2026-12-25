@@ -1,0 +1,509 @@
+/// The windows of the icons of intelligence in a picture: over each state a list of shields, operatives and operations
+/// (crates/viewer-raids/src/map/intel_icons/windows.rs).
+///
+/// The Rust app writes, lays out and paints every window in every picture. Here an entry keeps its window as long as its state shows it, from hour to
+/// hour. It is written when it shows something else, laid out when it was written or runs by itself, and a state is painted when one of its windows
+/// was laid out.
+namespace map.raids
+
+/// The list in the window of a state.
+priv const ENTRIES: str = "entries"
+/// The middle of the window stands at the icon's place.
+priv const CENTRED: u8 = 0x12
+
+/// The kinds of entries, and the elements of each that are written to, by their places in `EntryKit.parts`.
+priv const SHIELD: u64 = 0
+priv const OPERATIVE: u64 = 1
+priv const OPERATION: u64 = 2
+priv const MORE: u64 = 3
+priv const WINDOWS: [str; 4] = [map.gui.files.INTEL_SHIELD_WINDOW, map.gui.files.INTEL_OPERATIVE_WINDOW, map.gui.files.INTEL_OPERATION_WINDOW, map.gui.files.INTEL_MORE_WINDOW]
+priv const SHIELD_PARTS: [str; 2] = ["shield_icn", "rating_txt"]
+priv const OPERATIVE_PARTS: [str; 7] = ["frame_select_hl_icn", "frame_warn_hl_icn", "portrait_icn", "mission_icon", "mission_status_icn", "leader_enroute", "mission_progress_text"]
+priv const OPERATION_PARTS: [str; 8] = [
+    "operation_icon", "phase_circular_progress_icon", "phase_btn", "portrait_btn", "operation_completed_overlay", "operation_completed_warning", "operation_equipment_overlay", "operation_progress_text"
+]
+fn kind_of(look: IntelLook) -> u64 { match look { .Shield { .. } => SHIELD, .Operative(_) => OPERATIVE, .Operation(_) => OPERATION, .More => MORE } }
+
+/// The window of a kind of entry as the game's files have it, and where the elements lie that are written to. None for one that the files lack.
+struct EntryKit { window: map.gui.files.Window, size: [i32; 2], names: Vec<str>, parts: Vec<Option<map.gui.files.Spot>> }
+priv fn EntryKit.of<P: map.gui.files.Pictures>(given: map.gui.files.Given<P>, viewport: [i32; 2], name: str, names: [str]) -> EntryKit from {} fails { content.Refused } {
+    let window = container_window(given, name)?
+    let size = window_size(window, viewport)?
+    let parts: Vec<Option<map.gui.files.Spot>> = []
+    for part in names { parts.push(part_named(window, window.root(), part)) }
+    EntryKit { window, size, names: names.to_vec(), parts }
+}
+/// All windows that the icons are built of.
+struct IntelKit {
+    around: map.gui.files.Window
+    list: map.gui.files.Spot
+    size: [i32; 2]
+    /// By kind. A kind without a window is not drawn, the others are.
+    entries: Vec<Result<EntryKit, str>>
+}
+fn IntelKit.of<P: map.gui.files.Pictures>(given: map.gui.files.Given<P>, viewport: [i32; 2]) -> IntelKit from {} fails { content.Refused } {
+    let name = map.gui.files.INTEL_CONTAINER_WINDOW
+    let around = container_window(given, name)?
+    let .Some(list) = around.find_within(around.root(), .List, ENTRIES) else { fail refused("$name declares no list $ENTRIES") }
+    let size = window_size(around, viewport)?
+    let entries: Vec<Result<EntryKit, str>> = []
+    let none: Vec<str> = []
+    entries.push((try EntryKit.of(given, viewport, WINDOWS[0], SHIELD_PARTS)).map_err({ move refusal => refusal.why }))
+    entries.push((try EntryKit.of(given, viewport, WINDOWS[1], OPERATIVE_PARTS)).map_err({ move refusal => refusal.why }))
+    entries.push((try EntryKit.of(given, viewport, WINDOWS[2], OPERATION_PARTS)).map_err({ move refusal => refusal.why }))
+    entries.push((try EntryKit.of(given, viewport, WINDOWS[3], none)).map_err({ move refusal => refusal.why }))
+    IntelKit { around, list, size, entries }
+}
+priv fn container_window<P: map.gui.files.Pictures>(given: map.gui.files.Given<P>, name: str) -> map.gui.files.Window from {} fails { content.Refused } {
+    let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { .. } => fail refused("no .gui file declares the containerWindowType $name") }
+    if !(window.element(window.root()).kind is .Container) { fail refused("no .gui file declares the containerWindowType $name") }
+    window
+}
+priv fn window_size(window: map.gui.files.Window, viewport: [i32; 2]) -> [i32; 2] fails { content.Refused } {
+    let root = window.element(window.root())
+    let .Some(container) = root.container() else { fail refused("${root.path} is not a containerWindowType") }
+    let frame = map.gui.files.container_frame(container, .Some(viewport), root.path) catch { map.gui.files.NoParent { why } => fail refused("${root.path} has no size: $why") }
+    frame.size
+}
+/// The first element of a name in a window, whatever it is and however deep it lies.
+priv fn part_named(window: map.gui.files.Window, around: map.gui.files.Spot, name: str) -> Option<map.gui.files.Spot> {
+    for spot in window.nested(around) {
+        if content.parser.same_word(window.element(spot).name, name) { return .Some(spot) }
+        if part_named(window, spot, name) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// What all windows of a picture are written and laid out with.
+@derive(Copy)
+struct IntelAsk<P> {
+    given: map.gui.files.Given<P>
+    viewport: [i32; 2]
+    tick: map.gui.files.Tick
+    /// Another number for other pictures.
+    stamp: u64
+    /// Whether the layouts say where the pointer hits what.
+    regions: bool
+    made: view IntelIcons
+    /// Who has the faces of operatives.
+    land: Option<view map.counters.land.LandCounters>
+}
+
+/// An entry of a state, with its window.
+struct IntelItem {
+    subject: IntelSubject
+    kind: u64
+    instance: map.gui.files.Instance
+    /// What was written last, of whose words, and with which pictures.
+    shown: Option<(IntelLook, u64, u64)>
+    /// The parts that nobody could tell, by bits. They show again when they are told.
+    withheld: u32
+    /// What is missing in it. It is told in every picture.
+    lacking: Vec<str>
+    /// Where it lay in the list when the state was put together.
+    placed: [i32; 2]
+}
+
+/// Fills the window, unless it shows this already. One that runs by itself is written in every picture, as the game does it.
+fn IntelItem.write<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, look: IntelLook, mut walk: map.gui.files.Walk) {
+    let wanted: Option<(IntelLook, u64, u64)> = .Some((look, ask.made.words_of, ask.stamp))
+    if item.shown == wanted && !item.instance.active(kit.window) { return }
+    item.shown = wanted
+    item.lacking.clear()
+    match look {
+        .Shield { tint, tint_why, rating } => {
+            if tint_why != 0 { item.withhold(kit, 0, ask.made.told(tint_why)) } else if item.told(kit, 0) is .Some(spot) { item.instance.control(kit.window, spot, { mut own => own.color = .Some(tint) }) }
+            item.put_text(ask, kit, 1, rating, mut walk)
+        }
+        .Operative(own) => item.write_operative(ask, kit, own, mut walk)
+        .Operation(own) => if own.is_offered { item.write_offer(ask, kit, own, mut walk) } else { item.write_operation(ask, kit, own, mut walk) }
+        .More => ()
+    }
+}
+priv fn IntelItem.write_operative<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, look: OperativeLook, mut walk: map.gui.files.Walk) {
+    item.put_mark(ask.made, kit, 0, look.selected)
+    item.put_mark(ask.made, kit, 1, look.warned)
+    if look.portrait_why != 0 { item.withhold(kit, 2, ask.made.told(look.portrait_why)) } else if item.told(kit, 2) is .Some(spot) {
+        item.instance.set_sprite(ask.given, kit.window, spot, std.bytes.of_str(UNKNOWN_OPERATIVE), setter_of(kit.window, spot))
+        let face: Option<map.gui.files.Texture> = if ask.land is .Some(land) { land.operative_portrait(ask.made.words[look.portrait.to_u64()]) } else { .None }
+        item.instance.control(kit.window, spot, { mut own => own.texture = face })
+    }
+    if item.part(kit, 2) is .Some(spot) {
+        let is_enabled = look.is_on_mission
+        item.instance.control(kit.window, spot, { mut own => own.enabled = .Some(is_enabled) })
+    }
+    item.show(kit, 3, !look.is_resting)
+    if !look.is_resting { item.put_frame(kit, 3, look.mission) }
+    if look.growth_why != 0 { item.withhold(kit, 4, ask.made.told(look.growth_why)) } else { item.show_frame(kit, 4, look.growth) }
+    item.show(kit, 5, look.is_resting)
+    item.put_text(ask, kit, 6, look.progress, mut walk)
+}
+/// An operation that is only offered: its picture is a button.
+priv fn IntelItem.write_offer<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, look: OperationLook, mut walk: map.gui.files.Walk) {
+    for part in [0u64, 1, 2, 4, 5, 6] { item.show(kit, part, false) }
+    item.show_picture(ask, kit, 3, look.picture, look.picture_why)
+    item.put_text(ask, kit, 7, look.progress, mut walk)
+}
+priv fn IntelItem.write_operation<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, look: OperationLook, mut walk: map.gui.files.Walk) {
+    // Its picture lies below its phase, and is a button while it has none.
+    if look.has_begun {
+        item.show_picture(ask, kit, 0, look.picture, look.picture_why)
+        item.put_frame(kit, 0, 1)
+    } else { item.show(kit, 0, false) }
+    item.show(kit, 1, look.ring is .Some(_))
+    if look.ring is .Some(_) && item.part(kit, 1) is .Some(spot) { item.instance.control(kit.window, spot, { mut own => own.progress = look.ring }) }
+    if look.phase_why != 0 {
+        item.show(kit, 3, false)
+        item.withhold(kit, 2, ask.made.told(look.phase_why))
+    } else if look.phase != 0 {
+        item.show(kit, 3, false)
+        item.show_picture(ask, kit, 2, look.phase, 0)
+    } else {
+        item.show(kit, 2, false)
+        item.show_picture(ask, kit, 3, look.picture, look.picture_why)
+    }
+    item.put_text(ask, kit, 7, look.progress, mut walk)
+    if look.seal_why != 0 { for part in [4u64, 5] { item.withhold(kit, part, ask.made.told(look.seal_why)) } } else {
+        item.show_frame(kit, 4, look.seal)
+        item.show_frame(kit, 5, if look.seal == 2 { 3 } else { 0 })
+    }
+    if look.equipment_why != 0 { item.withhold(kit, 6, ask.made.told(look.equipment_why)) } else { item.show_frame(kit, 6, look.equipment) }
+}
+
+priv fn bit(at: u64) -> u32 { 1u32 << at.to_u32() }
+priv fn setter_of(window: map.gui.files.Window, spot: map.gui.files.Spot) -> map.gui.files.SpriteSetter { if window.element(spot).kind is .Button { .ButtonStandard } else { .Icon } }
+/// The element to write to. Tells of one that the window lacks.
+priv fn IntelItem.part(mut item: IntelItem, kit: EntryKit, at: u64) -> Option<map.gui.files.Spot> {
+    if kit.parts[at] is .Some(spot) { return .Some(spot) }
+    let why = "${kit.window.element(kit.window.root()).path} declares no ${kit.names[at]}, which the update writes"
+    if item.lacking.find_index({ held => held == why }) is .None { item.lacking.push(why) }
+    .None
+}
+/// The same for something that is told: a part that was withheld shows again.
+priv fn IntelItem.told(mut item: IntelItem, kit: EntryKit, at: u64) -> Option<map.gui.files.Spot> {
+    let spot = item.part(kit, at)?
+    if item.withheld & bit(at) != 0 {
+        item.withheld ^= bit(at)
+        item.instance.set_hide_flag(kit.window, spot, false)
+        item.instance.show(kit.window, spot)
+    }
+    .Some(spot)
+}
+priv fn IntelItem.show(mut item: IntelItem, kit: EntryKit, at: u64, shown: bool) {
+    let .Some(spot) = item.part(kit, at) else { return }
+    if item.withheld & bit(at) != 0 { item.withheld ^= bit(at) }
+    if shown {
+        item.instance.set_hide_flag(kit.window, spot, false)
+        item.instance.show(kit.window, spot)
+    } else {
+        item.instance.hide(kit.window, spot)
+        item.instance.set_hide_flag(kit.window, spot, true)
+    }
+}
+/// Hides what nobody can tell, and says why.
+priv fn IntelItem.withhold(mut item: IntelItem, kit: EntryKit, at: u64, why: str) {
+    let .Some(spot) = item.part(kit, at) else { return }
+    item.instance.hide(kit.window, spot)
+    item.instance.set_hide_flag(kit.window, spot, true)
+    item.withheld |= bit(at)
+    item.lacking.push("${kit.window.element(spot).path} is hidden: $why")
+}
+priv fn IntelItem.put_mark(mut item: IntelItem, made: IntelIcons, kit: EntryKit, at: u64, mark: IntelMark) { match mark { .Hidden => item.show(kit, at, false), .Shown => item.show(kit, at, true), .Withheld(why) => item.withhold(kit, at, made.told(why)) } }
+priv fn IntelItem.put_frame(mut item: IntelItem, kit: EntryKit, at: u64, frame: i32) { if item.part(kit, at) is .Some(spot) { item.instance.set_frame(kit.window, spot, frame) } }
+/// Shows an element with a frame of its picture, or hides it for frame 0.
+priv fn IntelItem.show_frame(mut item: IntelItem, kit: EntryKit, at: u64, frame: i32) {
+    item.show(kit, at, frame != 0)
+    if frame != 0 { item.put_frame(kit, at, frame) }
+}
+/// Shows an element with the picture of a name, or hides it if nobody knows which.
+priv fn IntelItem.show_picture<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, at: u64, picture: u32, why: u32) {
+    if why != 0 { return item.withhold(kit, at, ask.made.told(why)) }
+    item.show(kit, at, true)
+    let .Some(spot) = item.part(kit, at) else { return }
+    let name: [u8] = ask.made.words[picture.to_u64()]
+    if map.gui.files.sprite_resolves(ask.given, name) { item.instance.set_sprite(ask.given, kit.window, spot, name, setter_of(kit.window, spot)) } else {
+        item.lacking.push("${kit.window.element(spot).path} keeps its sprite: no interface file loads ${std.text.from_utf8_lossy(name)}")
+    }
+}
+priv fn IntelItem.put_text<P: map.gui.files.Pictures>(mut item: IntelItem, ask: IntelAsk<P>, kit: EntryKit, at: u64, text: IntelText, mut walk: map.gui.files.Walk) {
+    if text is .Withheld(why) { return item.withhold(kit, at, ask.made.told(why)) }
+    let written = try text.told(ask.given.texts)
+    match written {
+        .Ok(own) => if item.told(kit, at) is .Some(spot) { item.instance.set_text(ask.given, kit.window, spot, own, mut walk) }
+        .Err(refusal) => item.withhold(kit, at, refusal.why)
+    }
+}
+
+/// The window over a state, with those of its entries.
+struct IntelHeld {
+    state: u32
+    around: map.gui.files.Instance
+    items: Vec<IntelItem>
+    /// In which order the entries are painted, and where each lies in the list.
+    places: Vec<(u64, [i32; 2])>
+    /// Where the pointer hits something, with the entry it belongs to.
+    regions: Vec<(u32, map.gui.files.Region)>
+    /// Another number whenever something in it looks different.
+    version: u64
+    /// Whether something in it moves by itself.
+    is_running: bool
+    /// Whether this picture shows the state.
+    is_seen: bool
+}
+fn IntelHeld.new<P: map.gui.files.Pictures>(ask: IntelAsk<P>, kit: IntelKit, state: u32, mut walk: map.gui.files.Walk) -> IntelHeld from {} fails { content.Refused } {
+    let around = map.gui.files.Instance.new(ask.given, kit.around, ask.viewport, mut walk) catch { map.gui.files.Unmade { why } => fail refused(why) }
+    IntelHeld { state, around, items: [], places: [], regions: [], version: 0, is_running: false, is_seen: true }
+}
+
+/// Brings the window of a state up to date, with its corner at `point`. Another `version` says that it looks different. False when it is hidden.
+///
+/// In this order, as the game does it: write, find the places in the list, let time pass, lay out.
+fn IntelHeld.update<P: map.gui.files.Pictures>(mut held: IntelHeld, ask: IntelAsk<P>, kit: IntelKit, point: [i32; 2], entries: [IntelEntry], mut last_version: u64, mut walk: map.gui.files.Walk, mut notes: std.BTreeMap<str, u64>) -> bool needs { sys.maths.C, sys.maths.C64 } fails { content.Refused } {
+    let root = kit.around.root()
+    held.around.set_position(kit.around, root, point)
+    if !held.around.drawn() { held.around.gui_show(kit.around, root) }
+    let _ = held.around.take_held()
+    let is_new = held.seat(ask, kit, entries, mut walk)?
+    let next: u64 = 0
+    for entry in entries {
+        match kit.entries[kind_of(entry.look)] {
+            .Ok(own) => {
+                held.items[next].write(ask, own, entry.look, mut walk)
+                for why in held.items[next].lacking { map.gui.sprites.count_note(mut notes, why, 1) }
+                next += 1
+            }
+            .Err(why) => map.gui.sprites.count_note(mut notes, "an entry is not drawn: $why", 1)
+        }
+    }
+    if held.lay_around(ask, kit, mut walk)? { is_new = true }
+    if is_new { held.find_places(kit) }
+    for (index, place) in held.places { if held.items[index].instance.position() != place { match kit.entries[held.items[index].kind] { .Ok(own) => held.items[index].instance.set_position(own.window, own.window.root(), place), .Err(_) => () } } }
+    held.is_running = false
+    let_pass(mut held.around, ask, kit.around, mut held.is_running, mut walk)
+    if held.lay_around(ask, kit, mut walk)? {
+        is_new = true
+        held.find_places(kit)
+    }
+    for at in 0..held.items.len() { match kit.entries[held.items[at].kind] {
+        .Ok(own) => {
+            let_pass(mut held.items[at].instance, ask, own.window, mut held.is_running, mut walk)
+            if held.items[at].instance.lay(ask.given, own.window, map.gui.files.LayFor { regions: ask.regions, stamp: ask.stamp, flag_stamp: .None }, mut walk) || held.items[at].instance.position() != held.items[at].placed { is_new = true }
+            map.gui.sprites.count_refused(mut notes, WINDOWS[held.items[at].kind], held.items[at].instance.refused())
+            if held.items[at].instance.layout() is .Some(layout) { map.gui.sprites.count_noted(mut notes, WINDOWS[held.items[at].kind], layout.diagnostics) }
+        }
+        .Err(_) => ()
+    } }
+    if is_new {
+        last_version += 1
+        held.version = last_version
+        held.put_together(kit)
+    }
+    let .Some(layout) = held.around.layout() else { return false }
+    map.gui.sprites.count_noted(mut notes, map.gui.files.INTEL_CONTAINER_WINDOW, layout.diagnostics)
+    true
+}
+/// Lets time pass in a window, unless nothing in it could change.
+priv fn let_pass<P: map.gui.files.Pictures>(mut instance: map.gui.files.Instance, ask: IntelAsk<P>, window: map.gui.files.Window, mut runs: bool, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    if !instance.idle(window) { instance.tick(ask.given, window, ask.tick, mut walk) }
+    if instance.active(window) { runs = true }
+}
+priv fn IntelHeld.lay_around<P: map.gui.files.Pictures>(mut held: IntelHeld, ask: IntelAsk<P>, kit: IntelKit, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C } fails { content.Refused } {
+    let is_new = held.around.lay(ask.given, kit.around, map.gui.files.LayFor { regions: false, stamp: ask.stamp, flag_stamp: .None }, mut walk)
+    if !held.around.refused().is_empty() { fail told_all(held.around.refused()) }
+    is_new
+}
+
+/// Gives every entry its window, that of the last picture if there is one. Whether they are others now, or stand in another order.
+priv fn IntelHeld.seat<P: map.gui.files.Pictures>(mut held: IntelHeld, ask: IntelAsk<P>, kit: IntelKit, entries: [IntelEntry], mut walk: map.gui.files.Walk) -> bool fails { content.Refused } {
+    let (count, is_same) = (0u64, true)
+    for entry in entries {
+        let kind = kind_of(entry.look)
+        if kit.entries[kind] is .Err(_) { continue }
+        if count >= held.items.len() || held.items[count].subject != entry.subject || held.items[count].kind != kind { is_same = false }
+        count += 1
+    }
+    if is_same && count == held.items.len() { return false }
+    let kept = std.mem.replace(mut held.items, [])
+    for entry in entries {
+        let kind = kind_of(entry.look)
+        match kit.entries[kind] {
+            .Ok(own) => {
+                let at = kept.find_index({ item => item.subject == entry.subject && item.kind == kind })
+                if at is .Some(found) && kept.try_remove(found) is .Some(item) { held.items.push(move item) } else {
+                    let instance = map.gui.files.Instance.new(ask.given, own.window, ask.viewport, mut walk) catch { map.gui.files.Unmade { why } => fail refused(why) }
+                    instance.gui_show(own.window, own.window.root())
+                    held.items.push(IntelItem { subject: entry.subject, kind, instance, shown: .None, withheld: 0, lacking: [], placed: [0, 0] })
+                }
+            }
+            .Err(_) => ()
+        }
+    }
+    true
+}
+/// Where the entries lie in the list: all are as wide as the first, and overlap when there are too many.
+priv fn IntelHeld.find_places(mut held: IntelHeld, kit: IntelKit) {
+    held.places.clear()
+    if held.items.is_empty() { return }
+    let .Some(list) = kit.around.element(kit.list).list() else { return }
+    let .Some(layout) = held.around.layout() else { return }
+    let .Some(at) = map.counters.naval.holder_of(layout, kit.list) else { return }
+    let size: [i32; 2] = match kit.entries[held.items[0].kind] { .Ok(own) => own.size, .Err(_) => return }
+    held.places = map.gui.files.list_places(list, layout.holders[at].content, size, held.items.len(), layout.holders[at].position)
+}
+/// Puts the windows of the entries into that of the state.
+priv fn IntelHeld.put_together(mut held: IntelHeld, kit: IntelKit) {
+    for own in mut held.items { own.placed = own.instance.position() }
+    let regions = std.mem.replace(mut held.regions, [])
+    regions.clear()
+    let (items, places): ([IntelItem], [(u64, [i32; 2])]) = (held.items, held.places)
+    held.around.place_items({ mut out => put_items(mut out, kit, items, places, mut regions) })
+    held.regions = move regions
+}
+priv fn put_items(mut out: map.gui.files.Layout, kit: IntelKit, items: [IntelItem], places: [(u64, [i32; 2])], mut regions: Vec<(u32, map.gui.files.Region)>) {
+    out.clear_placed()
+    let .Some(at) = map.counters.naval.holder_of(out, kit.list) else { return }
+    let holder = out.holders[at]
+    for (index, _) in places {
+        let .Some(item) = items[index].instance.layout() else { continue }
+        out.place(at, items[index].placed, item)
+        match kit.entries[items[index].kind] {
+            .Ok(own) => for hit_region in item.regions { if is_hit(own.window, hit_region) { regions.push((index.to_u32(), out.place_region(holder, items[index].placed, item, hit_region))) } }
+            .Err(_) => ()
+        }
+    }
+}
+/// Whether an entry answers where this region of its window is hit: not over containers, nor over what the pointer goes through.
+fn is_hit(window: map.gui.files.Window, hit_region: map.gui.files.Region) -> bool {
+    if hit_region.owner is .Some(_) { return false }
+    let known = window.element(hit_region.path).known
+    let own = window.element(known)
+    if known == window.root() || own.kind is .Container || goes_through(own) { return false }
+    hit_region.hit is .Some(shape) && shape.form != .Through
+}
+priv fn goes_through(own: map.gui.files.Element) -> bool { own.button() is .Some(button) && button.always_transparent || own.icon() is .Some(icon) && icon.always_transparent || own.text_box() is .Some(text) && text.always_transparent }
+
+/// Which state, and where it stands in this picture.
+@derive(Copy)
+priv struct PlacedIntel { at: u32, world: [f32; 3], depth: f32, screen: [f32; 2] }
+
+/// The icons of intelligence. They show in the map mode of operatives alone, below UNITS_ICONS_DISTANCE_CUTOFF.
+pub struct IntelWindows {
+    /// One once something was shown.
+    kits: Vec<IntelKit>
+    /// Why there are no windows.
+    failed: Option<str>
+    viewport: [i32; 2]
+    held: Vec<IntelHeld>
+    placed: Vec<PlacedIntel>
+    last: Option<f32>
+    version: u64
+    /// The number of the view in the batch that it paints into.
+    number: Option<u32>
+}
+pub fn IntelWindows.new() -> IntelWindows { IntelWindows { kits: [], failed: .None, viewport: [0, 0], held: [], placed: [], last: .None, version: 0, number: .None } }
+pub fn IntelWindows.clear(mut windows: IntelWindows) {
+    let (version, number) = (windows.version, windows.number)
+    windows = IntelWindows.new()
+    // What was painted for an earlier window is never taken for a new one.
+    windows.version = version
+    windows.number = number
+}
+pub fn IntelWindows.is_running(windows: IntelWindows) -> bool { std.slice.any(windows.held, { own => own.is_running }) }
+
+/// A frame: as for raids, 50 ns for each state, and 10 us for each entry that shows something else. Limit 0.2 ms for 50 states whose texts
+/// all changed.
+pub fn IntelWindows.present(mut windows: IntelWindows, now: map.counters.naval.Picture, made: IntelIcons, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } {
+    let read = try now.world.raids()
+    let .Ok(raids) = read else { return }
+    let (cutoff, offset): (f32, [i32; 2]) = match raids.intel { .Ok(rules) => (map.base.fixed5_camera_distance(rules.cutoff), rules.offset), .Err(_) => return }
+    windows.place(now, made, cutoff, mut canvas.notes)
+    if windows.placed.is_empty() {
+        windows.held.clear()
+        return
+    }
+    windows.make_ready(now)
+    if windows.failed is .Some(why) { map.gui.sprites.count_note(mut canvas.notes, "${map.gui.files.INTEL_CONTAINER_WINDOW} is not drawn: $why", windows.placed.len()) }
+    if windows.kits.is_empty() { return }
+    let counters = try now.world.land_counters()
+    let land: Option<view map.counters.land.LandCounters> = match counters { .Ok(own) => .Some(own), .Err(_) => .None }
+    let ask = IntelAsk { given: now.given(), viewport: windows.viewport, tick: map.counters.naval.tick_of(mut windows.last, now.time), stamp: now.art_stamp(), regions: now.wants_hits, made, land }
+    let number = windows.number ?? batch.new_view()
+    windows.number = .Some(number)
+    for own in mut windows.held { own.is_seen = false }
+    for ordinal in 0..windows.placed.len() {
+        let placed = windows.placed[ordinal]
+        let layer = map.gui.sprites.layer(raids.priority, ordinal.to_u32(), 0)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: placed.world, cutoff, family: .Intel }))
+        batch.at_layer(layer)
+        let done = try windows.draw(ask, now, placed, offset, layer, number, mut batch, mut canvas)
+        if done is .Err(refusal) {
+            let state = made.states[placed.at.to_u64()].state
+            windows.held.retain { own => own.state != state }
+            map.gui.sprites.count_note(mut canvas.notes, "${map.gui.files.INTEL_CONTAINER_WINDOW} is not drawn: ${refusal.why}", 1)
+        }
+    }
+    batch.at_anchor(.None)
+    windows.held.retain { own => own.is_seen }
+}
+/// Finds the states that the camera sees, farthest first.
+priv fn IntelWindows.place(mut windows: IntelWindows, now: map.counters.naval.Picture, made: IntelIcons, cutoff: f32, mut notes: std.BTreeMap<str, u64>) {
+    windows.placed.clear()
+    if !now.options.mode.is(.Operatives) || !(now.camera.is_free() || now.camera.height < cutoff) { return }
+    let basis = now.world.basis()
+    for at in 0..made.states.len() {
+        let state = made.states[at]
+        let world = state.centre
+        if state.province is .Some(province) {
+            let .Some(label) = basis.stacks.at(province, map.base.VICTORY_POINT) else {
+                map.gui.sprites.count_note(mut notes, "a state's anchor province has no label anchor, so its icon is not drawn", 1)
+                continue
+            }
+            world = label
+        }
+        let .Some(projected) = now.project(world) else { continue }
+        windows.placed.push(PlacedIntel { at: at.to_u32(), world, depth: projected.depth, screen: projected.position })
+    }
+    windows.placed.sort_by { a, b => game.number.total_cmp_f32(b.depth, a.depth) }
+}
+/// Reads the windows from the game's files, once for each size of the picture.
+priv fn IntelWindows.make_ready(mut windows: IntelWindows, now: map.counters.naval.Picture) {
+    let viewport = now.extent()
+    if windows.viewport == viewport && (windows.kits.len() > 0 || windows.failed is .Some(_)) { return }
+    windows.held.clear()
+    windows.kits.clear()
+    windows.viewport = viewport
+    windows.failed = .None
+    match move (try IntelKit.of(now.given(), viewport)) {
+        .Ok(kit) => windows.kits.push(kit)
+        .Err(refusal) => { windows.failed = .Some(refusal.why.clone()) }
+    }
+}
+priv fn IntelWindows.draw(mut windows: IntelWindows, ask: IntelAsk<map.gui.sprites.WindowArt>, now: map.counters.naval.Picture, placed: PlacedIntel, offset: [i32; 2], layer: u64, number: u32, mut batch: map.gui.sprites.Batch, mut canvas: RaidCanvas) needs { sys.maths.C, sys.maths.C64 } fails { content.Refused } {
+    let kit: view IntelKit = windows.kits[0]
+    let state = ask.made.states[placed.at.to_u64()]
+    let corner = map.gui.sprites.window_point(placed.screen, kit.size, CENTRED)
+    let point: [i32; 2] = [corner[0].wrapping_add(offset[0]), corner[1].wrapping_add(offset[1])]
+    let at = windows.held.find_index({ own => own.state == state.state }) ?? windows.held.len()
+    if at == windows.held.len() { windows.held.push(IntelHeld.new(ask, kit, state.state, mut canvas.walk)?) }
+    windows.held[at].is_seen = true
+    let entries: [IntelEntry] = ask.made.entries[state.entries.from.to_u64()..state.entries.to.to_u64()]
+    if !windows.held[at].update(ask, kit, point, entries, mut windows.version, mut canvas.walk, mut canvas.notes)? { return }
+    let origin = windows.held[at].around.position()
+    let key = map.gui.sprites.WindowKey { view_: number, id: state.state.to_u64() }
+    if !paint_window(windows.held[at].around, map.gui.files.INTEL_CONTAINER_WINDOW, key, windows.held[at].version, origin, now, mut batch, mut canvas.notes) { return }
+    canvas.drawn += 1
+    if now.wants_hits { windows.held[at].note_hits(origin, layer, mut canvas) }
+}
+/// Notes where the pointer hits the entries of a state, in the order in which they are painted.
+fn IntelHeld.note_hits(held: IntelHeld, origin: [i32; 2], layer: u64, mut canvas: RaidCanvas) {
+    let .Some(layout) = held.around.layout() else { return }
+    let from = canvas.shapes.len().to_u32()
+    for at in 0..held.regions.len() {
+        let (index, hit_region) = held.regions[at]
+        if layout.hit_area(hit_region, origin) is .Some(area) { canvas.shapes.push(area) }
+        if at + 1 < held.regions.len() && held.regions[at + 1].0 == index { continue }
+        let to = canvas.shapes.len().to_u32()
+        if to > from { canvas.intel.push(IntelHit { subject: held.items[index.to_u64()].subject, shapes: map.gui.files.Span { from, to }, layer }) }
+        from = to
+    }
+}

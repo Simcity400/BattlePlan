@@ -93,6 +93,8 @@ struct RaidMove {
     /// The design whose model comes first, and the design that most planes of its wing have. 0: none.
     designer: u64 = 0
     plane: u64 = 0
+    /// Why nobody knows what its wing has.
+    plane_why: u32 = 0
     /// The wing that flies, or 0.
     wing: u64 = 0
     /// The number that the country has in the recording.
@@ -159,7 +161,7 @@ priv fn Asking.hour(asking: Asking, world: script.triggers.World, frame: record.
 }
 
 /// A table that is looked at.
-priv struct Source {
+struct Source {
     wanted: record.derive.Wanted
     for_scripts: bool
     /// The hours for which its values are in hand.
@@ -167,15 +169,15 @@ priv struct Source {
     /// Whether the hour that is worked out looks at it. The others may grow old.
     is_used: bool
 }
-priv struct Sources { list: Vec<Source> }
+struct Sources { list: Vec<Source> }
 
 priv fn Sources.new() -> Sources { Sources { list: [Source { wanted: whole(.Raids), for_scripts: false, held: record.hour.Held.NEVER, is_used: true }] } }
-priv fn whole(table: record.tables.Table) -> record.derive.Wanted { record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: "*" }) } }
+fn whole(table: record.tables.Table) -> record.derive.Wanted { record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: "*" }) } }
 
 /// Begins an hour: whether there are raids at all says one table.
-priv fn Sources.begin(mut sources: Sources) { for own in mut sources.list { own.is_used = own.wanted.table == .Raids } }
+fn Sources.begin(mut sources: Sources) { for own in mut sources.list { own.is_used = own.wanted.table == .Raids } }
 
-priv fn Sources.want(mut sources: Sources, wanted: record.derive.Wanted, for_scripts: bool) {
+fn Sources.want(mut sources: Sources, wanted: record.derive.Wanted, for_scripts: bool) {
     let at = sources.list.find_index({ own => own.wanted.table == wanted.table }) ?? sources.list.len()
     if at == sources.list.len() {
         sources.list.push(Source { wanted, for_scripts, held: record.hour.Held.NEVER, is_used: true })
@@ -187,7 +189,7 @@ priv fn Sources.want(mut sources: Sources, wanted: record.derive.Wanted, for_scr
     sources.list[at].for_scripts = sources.list[at].for_scripts || for_scripts
     sources.list[at].held = record.hour.Held.NEVER
 }
-priv fn Sources.reads(mut sources: Sources, table: record.tables.Table, columns: str) { sources.want(record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: columns.clone() }) }, false) }
+fn Sources.reads(mut sources: Sources, table: record.tables.Table, columns: str) { sources.want(record.derive.Wanted { table, mask: record.derive.mask_of(record.derive.Reads { table, columns: columns.clone() }) }, false) }
 
 /// The tables that these raids are worked out from. What scripts read besides is found out when one misses it (`miss`).
 priv fn Sources.want_for(mut sources: Sources, rows: [record.tables.domains.projects.RaidRow]) {
@@ -232,27 +234,32 @@ priv fn Sources.miss(mut sources: Sources, missed: [record.tables.Table]) -> boo
     is_new
 }
 
-/// Reads what the hour looks at and nobody has in hand. The scripts' tables go into the world, all of them into the frame.
-priv fn Sources.refresh(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, move world: script.triggers.World, mut frame: record.derive.Frame) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
+/// Whether the rows of the hour are in hand.
+fn Sources.has(sources: Sources, table: record.tables.Table, hour: i32) -> bool { sources.list.any({ own => own.wanted.table == table && own.held.holds(hour) }) }
+
+/// Reads what the hour looks at and nobody has in hand into the frame. The tables that scripts ask for too are the answer.
+fn Sources.bring(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, mut frame: record.derive.Frame) -> Vec<record.derive.Held> needs { record.file.Reading, std.tasks.Tasks } {
     let stale = [place for place in 0..sources.list.len() if sources.list[place].is_used && !sources.list[place].held.holds(at.hour)]
     frame.hour = at.hour
     let fresh: Vec<record.derive.Held> = []
-    let mine: Vec<record.derive.Held> = []
-    if !stale.is_empty() {
-        let wishes = [sources.list[place].wanted.wish() for place in stale]
-        let read = record.hour.read(on, kept, wishes, [at])
-        let next: u64 = 0
-        for planes in move read {
-            let place = stale[next]
-            next += 1
-            sources.list[place].held = planes.held
-            let own = record.derive.held_of(on, kept, sources.list[place].wanted, move planes)
-            if sources.list[place].for_scripts { fresh.push(move own) } else { mine.push(move own) }
-        }
+    if stale.is_empty() { return fresh }
+    let wishes = [sources.list[place].wanted.wish() for place in stale]
+    let read = record.hour.read(on, kept, wishes, [at])
+    let next: u64 = 0
+    for planes in move read {
+        let place = stale[next]
+        next += 1
+        sources.list[place].held = planes.held
+        let own = record.derive.held_of(on, kept, sources.list[place].wanted, move planes)
+        if sources.list[place].for_scripts { fresh.push(move own) } else { frame.put(move own) }
     }
+    fresh
+}
+/// The same for whoever has a world of the scripts, which takes in its tables.
+priv fn Sources.refresh(mut sources: Sources, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, move world: script.triggers.World, mut frame: record.derive.Frame) -> script.triggers.World needs { record.file.Reading, std.tasks.Tasks } {
+    let fresh = sources.bring(on, kept, at, mut frame)
     let now = world.with_held(at.hour, fresh)
     for own in move fresh { frame.put(move own) }
-    for own in move mine { frame.put(move own) }
     now
 }
 /// The first hour behind `now` at which one of the tables that the hour looked at is another one.
@@ -471,12 +478,15 @@ priv const PLANE_UNRECORDED: str = map.view.ribbons.PLANE_UNRECORDED
 priv fn RaidMemory.move_of(mut memory: RaidMemory, hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: u32) -> RaidMove {
     let made = try hour.unit_of(raid, scope, hour.raids.catalog.types[kind.to_u64()], mut memory.ways)
     match made {
-        .Ok(unit) => RaidMove { names: memory.word(std.text.join(unit.names, "\n")), ..unit.moving }
+        .Ok(unit) => {
+            let names = memory.word(std.text.join(unit.names, "\n"))
+            RaidMove { names, plane_why: memory.word(unit.plane_why), ..unit.moving }
+        }
         .Err(refusal) => RaidMove { why: memory.word(refusal.why) }
     }
 }
 /// The same before its texts have places.
-priv struct UnitTold { moving: RaidMove, names: Vec<str> }
+priv struct UnitTold { moving: RaidMove, names: Vec<str>, plane_why: str }
 
 priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, kind: content.raids.RaidType, mut found: RaidWays) -> UnitTold fails { content.Refused } {
     let .Some(travelled) = raid.travelled else { fail refused(PLANE_UNRECORDED) }
@@ -491,15 +501,16 @@ priv fn RaidHour.unit_of(hour: RaidHour, raid: record.tables.domains.projects.Ra
         hour.frame.check_complete(.AirWings) catch { record.Invalid { why } => fail refused(why) }
         if hour.frame.spot(.AirWings, record.file.Key { high: 0, low: raid.air_wing }) is .Some(_) { moving.wing = raid.air_wing }
     }
+    let plane_why = ""
     if moving.wing != 0 {
         let read: Result<Vec<record.tables.domains.air.WingEquipmentRow>, record.Invalid> = try hour.frame.between(record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 }, record.file.Key { high: raid.air_wing >> 32, low: raid.air_wing << 32 | 0xffff_ffff })
-        // A wing without equipment is told only when its planes are what is shown.
-        if read is .Ok(rows) { moving.plane = map.reads.air.primary_variant(rows, raid.air_wing) ?? 0 }
+        // What is missing here is told only when the wing's planes are what is shown.
+        match read { .Ok(rows) => { moving.plane = map.reads.air.primary_variant(rows, raid.air_wing) ?? 0 }, .Err(invalid) => { plane_why = invalid.why.clone() } }
     }
     let names: Vec<str> = []
     if kind.unit_model.entity is .Some(entity) && !entity.is_empty() { for name in ["${countries[at].tag}_$entity", "${culture}_$entity", entity.clone()] { names.push(name.clone()) } }
     if kind.unit_model.default_entity is .Some(entity) && !entity.is_empty() { names.push(entity.clone()) }
-    UnitTold { moving, names }
+    UnitTold { moving, names, plane_why }
 }
 /// The lowest number that stands for a country.
 priv fn RaidHour.number_of(hour: RaidHour, slot: u32) -> u32 fails { content.Refused } {
