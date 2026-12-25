@@ -1,13 +1,13 @@
 /// The marks of whole runs at every hour, as reference/whole.rs prints them out of what the app's rebuild has written.
 ///
 /// `whole GAME STACK CACHE OUT RECORDING HOW`: HOW is `fold` (worked out, a piece at a time, as the map does it), `found` (the same through the bytes of
-/// our finding) or a file with the app's table `map.engaged`, which is then read in place of the recording's own.
+/// our finding), `late` (told only from the middle of each run on), `hourly` (every hour read for itself, which takes minutes) or a file with the app's table `map.engaged`, which is then read in place of the recording's own.
 namespace parity_m4
 
 fn whole_marks(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let is_file = args[6] != "fold" && args[6] != "found"
+    let is_file = !(args[6] == "fold" || args[6] == "found" || args[6] == "late" || args[6] == "hourly")
     let on = record.file.Recording.open_runs(if is_file { args[6] } else { args[5] }, .Today, mut unpacker) catch { refused => fail Broken { why: refused.text() } }
     defer on.close()
     on.hold_epochs()
@@ -20,7 +20,15 @@ fn whole_marks(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
             pieces.push(marks)
             continue
         }
+        if args[6] == "hourly" {
+            pieces.push(read_hourly(on, run.directory))
+            continue
+        }
         let fold = record.derive.engaged.MarksFold.of_run(run.directory)
+        if args[6] == "late" {
+            pieces.push(fold.follow(on, run.directory.through, run.directory.first + (run.directory.through - run.directory.first) / 2, { => true }))
+            continue
+        }
         while fold.next() <= run.directory.through {
             let before = std.perf.now_ns()
             pieces.push(fold.follow(on, run.directory.through, fold.next(), { => args[6] == "found" }))
@@ -35,6 +43,18 @@ fn whole_marks(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     }
     std.sys.Stdio.eprintln("${pieces.len()} pieces in ${(std.perf.now_ns() - begun) / 1_000_000} ms, $bytes bytes")
     for piece in pieces { tell_hours(piece, mut out) }
+}
+
+/// Without anything kept from hour to hour but the fold itself.
+priv fn read_hourly(on: record.file.Recording, run: record.file.RunDirectory) -> record.derive.engaged.RunMarks needs { All } {
+    let (fold, writer) = (record.derive.engaged.EngagedFold.new(run.start.join is .Some(_)), record.derive.engaged.MarksWriter.new(run.run, run.first))
+    let kept = record.hour.Kept.nothing()
+    for hour in run.first..run.through + 1 {
+        let (frame, _) = record.derive.read_frame(on, kept, record.derive.engaged.READS, record.file.RunHour { run: run.run, hour })
+        let _ = try fold.advance(hour, .Some(frame), hour == run.first && run.start.loaded == .Some(hour), false)
+        writer.note(hour, record.derive.engaged.MarksAtHour.of(fold))
+    }
+    writer.done()
 }
 
 priv fn words_of(rows: std.BTreeMap<(u64, u64), i64>) -> Vec<u64> {

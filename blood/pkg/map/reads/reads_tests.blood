@@ -49,3 +49,30 @@ test "who is bound to whom" {
     // One faction shares nothing while its members fight each other.
     assert ties.family(3, 69) && !ties.shared(3, 69) && ties.shared(5, 3) && !ties.family(5, 69)
 }
+
+/// Marks of a run in which `player` plays for these hours.
+priv fn marks_between(run: u32, first: i32, last: i32, player: u32) -> MarksNews {
+    let writer = record.derive.engaged.MarksWriter.new(run, first)
+    for hour in first..last + 1 { writer.note(hour, record.derive.engaged.MarksAtHour { land: [], naval: [], land_icons: [], naval_icons: [], player: .Some(player), borrowed: false }) }
+    MarksNews.of(writer.done())
+}
+
+test "marks come piece by piece, and a later piece stands in place of what it tells anew" {
+    let marks = BattleMarks.none()
+    marks.take(marks_between(4, 100, 109, 1))
+    let first = marks.version
+    marks.take(marks_between(4, 110, 129, 1))
+    marks.take(marks_between(5, 100, 104, 2))
+    assert marks.version > first && marks.runs.len() == 2
+    for hour in [100i32, 109, 110, 129] { assert marks.of(4, hour, 1) is .Some(piece) && piece.first <= hour && hour <= piece.last }
+    assert marks.of(4, 99, 1) is .None && marks.of(4, 130, 1) is .None && marks.of(4, 105, 2) is .None && marks.of(5, 105, 2) is .None && marks.of(6, 100, 1) is .None
+    // The recording holds the whole run now.
+    marks.take(marks_between(4, 100, 140, 3))
+    assert marks.runs[0].pieces.len() == 1 && marks.of(4, 140, 3) is .Some(_) && marks.of(4, 105, 1) is .None && marks.of(5, 104, 2) is .Some(_)
+}
+
+test "a setting that cannot be read refuses whoever asks for it" {
+    let (known, unknown): (Result<i32, str>, Result<i32, str>) = (.Ok(7), .Err("NMilitary.COMBAT_MINIMUM_TIME is not there"))
+    assert map.reads.moves.setting(known)? == 7
+    assert (try map.reads.moves.setting(unknown)) is .Err(refused) && refused.why == "NMilitary.COMBAT_MINIMUM_TIME is not there"
+}

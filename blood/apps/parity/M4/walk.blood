@@ -1,0 +1,178 @@
+/// What is kept from hour to hour: one walk over a run with small and large steps, where at each hour the results that were kept
+/// stand against the same made anew. `sight` and `units` ask hours far apart, or begin with a new room, and cannot see something that is stale.
+namespace parity_m4
+
+priv struct Walked { asked: u64, wrong: u64, battles: u64, marked: u64, orders: u64 }
+priv fn Walked.note(mut walked: Walked, at: record.file.RunHour, what: str, mut out: Out) {
+    walked.wrong += 1
+    if walked.wrong <= 25 { out.text.push_str("${at.run} ${at.hour}: $what\n") }
+}
+
+fn walk(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    if hours.is_empty() { return }
+    let looks: [map.layers.run.Layer; 3] = [.Viewer, .Vision, .Engagements]
+    let more: Vec<record.derive.Reads> = []
+    for table in [record.tables.Table.Divisions, .OrdersGroups, .OrdersGroupPlans, .ArmyOrderPlans, .ArmyOrders] { more.push(record.derive.Reads { table, columns: "*" }) }
+    let stage = Stage.with(basis, on, rules_of(basis), looks, wanted_by(more))
+    let rules = rules_of(basis)
+    let walked = Walked { asked: 0, wrong: 0, battles: 0, marked: 0, orders: 0 }
+    let room = map.reads.counters.OrderRoom.new()
+    let middle = hours[hours.len() / 2]
+    let .Some(run) = on.run(middle.run) else { fail Broken { why: "there is no run ${middle.run}" } }
+    let (first, through) = (run.directory.first, run.directory.through)
+    let stride = std.num.max((through - first) / 24, 1)
+    for looker in 0..2u64 {
+        stage.options.country = if looker == 0 { .Recorded } else { .Tag("eng") }
+        for i in 0..24i32 {
+            for later in [0i32, 1, 5, 24, 170] {
+                let at = record.file.RunHour { run: middle.run, hour: first + i * stride + later }
+                if at.hour > through { continue }
+                stage.show(on, at)
+                stage.build(basis)
+                walked.asked += 1
+                walked.sight(stage, rules, at, mut out)
+                if looker == 0 { walked.orders(stage.hour(), at, mut room, mut out) }
+            }
+        }
+    }
+    // Marks that were followed: every hour of a window, in an order that goes to and fro.
+    stage.options.country = .Recorded
+    let last = std.num.min(middle.hour + 240, through)
+    let fold = record.derive.engaged.MarksFold.at(middle.run, middle.hour, false, false)
+    stage.marks.take(map.reads.MarksNews.of(fold.follow(on, last, middle.hour, { => true })))
+    let count = last - middle.hour + 1
+    for i in 0..count {
+        let at = record.file.RunHour { run: middle.run, hour: middle.hour + (if i < count / 2 { i } else { i * 37 % count }) }
+        stage.show(on, at)
+        stage.build(basis)
+        walked.asked += 1
+        walked.fights(stage, basis, at, mut out)
+    }
+    // Hours as they are shown before the history is filled, and behind its end while somebody records: straight from the file.
+    for i in 0..5i32 { walked.unread(basis, on, map.hour.Moment { at: record.file.RunHour { run: middle.run, hour: first + (through - first) / 6 * (i + 1) }, read_from: std.i32.MIN }, rules, mut out) }
+    out.text.push_str("${walked.asked} hours, ${walked.battles} marks of battles, ${walked.marked} of them followed, ${walked.orders} orders, ${walked.wrong} differ\n")
+    if walked.wrong > 0 { fail Broken { why: "${walked.wrong} differ" } }
+}
+
+priv fn Walked.sight(mut walked: Walked, stage: Stage, rules: map.reads.UnitRules, at: record.file.RunHour, mut out: Out) {
+    let (.Some(first), .Some(second)) = (stage.layers.slot(.Viewer), stage.layers.slot(.Vision)) else { return }
+    for fault in [first.fault.clone(), second.fault.clone()] { if fault is .Some(why) {
+        walked.note(at, why.why, mut out)
+        return
+    } }
+    let vision: view map.reads.Vision = second.out.vision[0]
+    match (try vision.check(stage.hour(), first.out.viewer[0], rules, true)) {
+        .Ok(.None) => {}
+        .Ok(.Some(what)) => walked.note(at, "vision: $what", mut out)
+        .Err(why) => walked.note(at, why.why, mut out)
+    }
+}
+
+/// The room that was kept against a new one.
+priv fn Walked.orders(mut walked: Walked, hour: map.hour.Hour, at: record.file.RunHour, mut kept: map.reads.counters.OrderRoom, mut out: Out) {
+    let read = try walked.orders_of(hour, mut kept)
+    match read { .Ok(0) => {}, .Ok(wrong) => walked.note(at, "orders of $wrong divisions", mut out), .Err(why) => walked.note(at, why.why, mut out) }
+}
+priv fn Walked.orders_of(mut walked: Walked, hour: map.hour.Hour, mut kept: map.reads.counters.OrderRoom) -> u64 fails { map.hour.Withheld } {
+    let tables = map.reads.counters.OrderTables.of(hour)?
+    let all = map.reads.counters.Orders.of(tables)?
+    let anew = map.reads.counters.OrderRoom.new()
+    let divisions = hour.whole(.Divisions)?
+    let groups = divisions.numbers(map.hour.number(.Divisions, "orders_group"))?
+    let wrong: u64 = 0
+    for row in 0..divisions.count {
+        if !divisions.holds(row) { continue }
+        let (unit, group) = (divisions.key(row).low, (groups.value(row) ?? 0).to_u64())
+        let one = order_told(all, unit, group, mut kept)
+        let other = order_told(all, unit, group, mut anew)
+        walked.orders += 1
+        if one != other { wrong += 1 }
+    }
+    wrong
+}
+priv fn order_told(all: map.reads.counters.Orders, unit: u64, group: u64, mut room: map.reads.counters.OrderRoom) -> str {
+    let branch = all.is_parent_branch(unit, group, mut room)
+    let area = all.is_defending_area(unit, group, mut room)
+    let kind = match all.root_order_type(unit, group, mut room) { .None => "?", .Some(.None) => "-", .Some(.Some(own)) => "$own" }
+    let colour = match (try all.marker(group, branch, mut room)) { .Ok(.None) => "-", .Ok(.Some(own)) => "${own[0]} ${own[1]} ${own[2]} ${own[3]}", .Err(refused) => "!${refused.group}" }
+    "${maybe(branch)} ${maybe(area)} $kind $colour"
+}
+
+/// The marks of the layer that was kept as long as it said it holds, against a layer that never saw another hour.
+priv fn Walked.fights(mut walked: Walked, stage: Stage, basis: map.world.Basis, at: record.file.RunHour, mut out: Out) needs { All } {
+    let looks: [map.layers.run.Layer; 3] = [.Viewer, .Vision, .Engagements]
+    let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [], report: false }
+    for layer in looks {
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(stage.options, map.layers.run.Heights { height: 60.0f32, target: .None }, basis.limits, mut wanted)
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(.None)
+    }
+    let fresh = map.layers.run.Layers.nothing()
+    fresh.adopt(set, stage.columns)
+    let scene = map.layers.run.Scene {
+        hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }
+        ground: map.layers.run.Ground { west: 0.0f32, east: 5632.0, south: 0.0, north: 2048.0 }, marks: .Some(stage.marks)
+    }
+    fresh.build(scene, .Every)
+    let (one, other) = (walked.marks_told(stage.layers, stage.hour()), walked.marks_told(fresh, stage.hour()))
+    if one != other { walked.note(at, "marks: $one instead of $other", mut out) }
+}
+priv fn Walked.marks_told(mut walked: Walked, layers: map.layers.run.Layers, hour: map.hour.Hour) -> str {
+    let .Some(slot) = layers.slot(.Engagements) else { return "no layer" }
+    if slot.fault is .Some(why) { return "!${why.why}" }
+    let made: view map.reads.Engagements = slot.out.engagements[0]
+    let told = maybe(made.provenance.limitation())
+    for (table, kind) in [(record.tables.Table.LandCombats, record.derive.engaged.CombatKind.Land), (record.tables.Table.NavalCombats, record.derive.engaged.CombatKind.Naval)] {
+        let read = try hour.known(table)
+        let .Ok(battles) = read else { continue }
+        for row in 0..battles.count {
+            if !battles.holds(row) { continue }
+            let battle = battles.key(row).low
+            let mark = if kind == .Land { made.land(battle) } else { made.naval(battle) }
+            let picture: Option<i64> = if made.icon(kind, battle, record.derive.engaged.IconInput { seen: .None, alive: .None, frame: .None }) is .Some(own) { .Some(own.number()) } else { .None }
+            told = "$told $battle:${mark.code()}:${maybe(picture)}"
+            walked.battles += 1
+            if made.provenance == .Indexed { walked.marked += 1 }
+        }
+    }
+    told
+}
+
+/// An hour that is read straight from the file: the vision has to go the short way there too, and tell the same as the long one.
+priv fn Walked.unread(mut walked: Walked, basis: map.world.Basis, on: record.file.Recording, moment: map.hour.Moment, rules: map.reads.UnitRules, mut out: Out) needs { All } {
+    let looks: [map.layers.run.Layer; 3] = [.Viewer, .Vision, .Engagements]
+    let options = every_option()
+    let camera = map.layers.run.Heights { height: 60.0f32, target: .None }
+    let every = map.hour.Wanted.nothing()
+    let set = map.layers.run.LayerSet { layers: [], reads: [], refused: [], report: false }
+    for layer in looks {
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(options, camera, basis.limits, mut wanted)
+        every.add_all(wanted)
+        set.layers.push(layer)
+        set.reads.push(wanted)
+        set.refused.push(.None)
+    }
+    let (history, columns) = map.hour.History.at_first(on, every, moment)
+    let parts = map.world.Parts.nothing()
+    parts.unit_rules.push(rules_of(basis))
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, columns)
+    let scene = map.layers.run.Scene {
+        hour: columns.look(history), world: parts.world(basis), options, camera
+        ground: map.layers.run.Ground { west: 0.0f32, east: 5632.0, south: 0.0, north: 2048.0 }
+    }
+    layers.build(scene, .Every)
+    walked.asked += 1
+    let (.Some(first), .Some(second)) = (layers.slot(.Viewer), layers.slot(.Vision)) else { return walked.note(moment.at, "no layer", mut out) }
+    if second.fault is .Some(why) { return walked.note(moment.at, "unread: ${why.why}", mut out) }
+    let vision: view map.reads.Vision = second.out.vision[0]
+    if !vision.is_plain { walked.note(moment.at, "unread: the long way because of ${vision.doubt()}", mut out) }
+    match (try vision.check(columns.look(history), first.out.viewer[0], rules, true)) {
+        .Ok(.None) => {}
+        .Ok(.Some(what)) => walked.note(moment.at, "unread vision: $what", mut out)
+        .Err(why) => walked.note(moment.at, "unread: ${why.why}", mut out)
+    }
+}
