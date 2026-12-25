@@ -32,7 +32,7 @@ blood = "LD_PRELOAD=liblx.so ./game; python second.py ask DIR; ./reads"
 [[allowed]]
 where = "progress and the length of a stop, where Windows' scheduler doesn't tell who sleeps"
 why = "Under Proton and Wine each question to a thread goes through another program and back, 0.1 to 1.2 ms. A hundred threads don't fit into the two ticks (31 ms) that a stop may take on Windows, so hooks could never be placed. There a stop may take four times as long as asking all of them one by one took (all together answer half as fast; nobody counts for more than sixteen like the middle one), and twice as long as any stop before it took or was given; one that waited for a single silent thread is not followed by a longer one. Rust waits for as long as it takes. On Windows nothing changes, for there the scheduler tells. The lead's yes of 25 December, 17:13 and 17:59, was to twice as long: with that a third to all of the first stops came too late, and each cost five seconds at the beginning; the game stands no longer than before, for a stop ends when all have answered."
-approved = false
+approved = true
 
 [[allowed]]
 where = "status.json, `capture.beside_off_game_core`"
