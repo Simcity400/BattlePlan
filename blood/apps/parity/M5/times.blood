@@ -136,6 +136,8 @@ priv fn loads(bench: Bench, mut card: wgpu.Card, round: u64, mut lines: Vec<str>
     grown.release()
     mark = sys.process.Native.process_ns()
     let snow = snow_of(bench, mut card, mut notes)?
+    // The Rust side's snow holds it too.
+    let _ = map.ground.Winter.read(bench.basis) catch { content.Failure { why, .. } => fail Broken { why } }
     lines.push("load $round snow: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
     snow.release()
     mark = sys.process.Native.process_ns()
