@@ -1,7 +1,7 @@
 /// Equipment: weapons, vehicles, ships and planes with all their figures.
 namespace content.names.equipment
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Equipment {
     pub name: Vec<u8>
     /// Other names, in small letters.
@@ -48,27 +48,27 @@ pub struct Equipment {
     pub duplicate: bool
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ModuleSlot {
     pub required: bool
     pub categories: Vec<Vec<u8>>
     pub gfx: Vec<u8>
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Multiplier {
     Add
     Multiply
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ModuleConditions {
     pub limit: Option<Vec<content.parser.Item>>
     pub allowed: Vec<content.parser.Item>
 }
 
 /// All equipment, modules and upgrades of a recording's content.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Database {
     pub equipment: Vec<Equipment>
     /// By the number of the equipment.
@@ -84,9 +84,9 @@ pub struct Database {
     /// For each module slot of the file read last: whether the equipment had it already.
     priv slot_trace: Vec<bool>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 struct Upgrade { stats: content.names.equipment.design.StatGroup, design: content.names.equipment.design.UpgradeDesign }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 struct Module {
     folded: Vec<u8>
     spelling: Vec<u8>

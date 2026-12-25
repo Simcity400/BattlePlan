@@ -15,6 +15,7 @@ pub struct Interface {
     pub warnings: Vec<str>
 }
 /// The windows for one size of the interface: a few files say how they look on a small screen.
+@derive(content.kept.Keep)
 pub struct Windows {
     pub viewport: [i32; 2]
     guis: content.gui.native.Guis
@@ -79,18 +80,20 @@ priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Aske
         .MapWindows => .Windows(Windows.for_map(layers, viewport)?)
         .Windows => .Windows(Windows.read(layers, viewport)?)
         .MapSprites => {
-            let own = content.gui.native.resources.Registry.load_with_objects(layers)?
+            let own = sprites_of(layers)?
             let lines = refused_lines(own)
             .Sprites(own, lines)
         }
-        .Sprites => .Sprites(content.gui.native.resources.Registry.load_with_objects(layers)?, [])
+        .Sprites => .Sprites(sprites_of(layers)?, [])
         .Recorded => {
             let .Some(below) = layers.without_overlays() else { return .Unread("they are not there") }
-            let own = try content.gui.native.resources.Registry.load_with_objects(below)
+            let own = try sprites_of(below)
             match move own { .Ok(found) => .Recorded(found), .Err(failure) => .Unread(failure.why.clone()) }
         }
     }
 }
+/// From an earlier opening if the files are the same.
+priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { layers.kept("sprites", "1", { stack => try content.gui.native.resources.Registry.load_with_objects(stack) })? }
 /// One line about all that the files of sprites and fonts hold and the game does not define, or none.
 priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<str> {
     let content.gui.native.sprites.Refused { lines, .. } = content.gui.native.sprites.Refused.of(registry.files)
@@ -101,16 +104,23 @@ priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<st
 /// The files that the interface came from. Whoever reads what it names, pictures, letters and shaders, reads them here: a sprite of a mod with
 /// the picture of the recording, or the other way round, is neither.
 pub fn Interface.stack(interface: Interface, layers: content.layers.Layers) -> content.layers.Layers from { layers } { content.layers.Layers { sees: interface.sees, ..layers } }
-/// The map's windows for another size, if the ones at hand are not right for it, from the same files as these.
-pub fn Interface.windows_for(interface: Interface, layers: content.layers.Layers, viewport: [i32; 2]) -> Option<Windows> needs { content.Reading } fails { content.Failure } {
-    if interface.windows.guis.fits_viewport(viewport) { return .None }
-    .Some(Windows.for_map(interface.stack(layers), viewport)?)
-}
+/// The windows for another size, if the ones at hand are not right for it. No file is read for them.
+pub fn Interface.windows_for(interface: Interface, viewport: [i32; 2]) -> Option<Windows> { interface.windows.for_viewport(viewport) }
 /// Puts windows of another size in the place of the ones at hand. Everything made ready of the old ones has to go.
 pub fn Interface.set_windows(mut interface: Interface, move windows: Windows) { interface.windows = windows }
 pub fn Interface.guis(interface: Interface) -> view content.gui.native.Guis from { interface } { interface.windows.guis }
 
-pub fn Windows.read(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } { Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport) }
+/// From an earlier opening if the files are the same, whatever size that one had.
+pub fn Windows.read(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
+    let own = layers.kept("windows", "1", { stack => try Windows.made(stack, viewport) })?
+    own.for_viewport(viewport) ?? own
+}
+priv fn Windows.made(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } { Windows.of(content.gui.native.read_layers_at(layers, .Some(viewport))?, viewport) }
+/// The same windows for another size, unless these are right for it. No file is read for them.
+priv fn Windows.for_viewport(own: Windows, viewport: [i32; 2]) -> Option<Windows> {
+    if own.guis.fits_viewport(viewport) { return .None }
+    .Some(Windows { viewport, guis: own.guis.for_viewport(viewport), names: own.names.clone(), text_boxes: own.text_boxes.clone() })
+}
 /// The same with the two windows without which the map shows no fleet.
 priv fn Windows.for_map(layers: content.layers.Layers, viewport: [i32; 2]) -> Windows needs { content.Reading } fails { content.Failure } {
     let read = Windows.read(layers, viewport)?

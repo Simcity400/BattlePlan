@@ -2,7 +2,7 @@
 namespace content.gui.native
 
 /// For each axis the numbers that an extent of the screen was compared with, and whether they were equal.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 struct Comparisons { across: std.BTreeMap<i32, bool>, down: std.BTreeMap<i32, bool> }
 fn Comparisons.matches(comparisons: Comparisons, viewport: [i32; 2]) -> bool {
     let same = true
@@ -19,6 +19,7 @@ struct Viewport {
 fn Viewport.new(size: Option<[i32; 2]>) -> Viewport { Viewport { size, comparisons: Comparisons { across: std.BTreeMap.new(), down: std.BTreeMap.new() }, needed: false } }
 
 /// An element: its file, the template there, and the steps from it through `nested`.
+@derive(Eq, content.kept.Keep)
 struct Place { file: u64, template: u64, steps: Vec<u64> }
 priv fn Place.step(place: Place, step: u64) -> Place {
     let steps = place.steps.clone()
@@ -33,7 +34,12 @@ enum Edit {
     Scrollbar(Scrollbar)
     Window(Window)
     Refuse { key: str, reason: str, cause: Cause }
+    /// Back to what the files say.
+    Unlay { window: Window, refusals: u64 }
 }
+/// A window as its file has it, where a size of the screen and its parents made another one of it: from here on it is laid for another size.
+@derive(Eq, content.kept.Keep)
+struct Unlaid { place: Place, window: Box<Window>, refusals: u64 }
 /// Where a parent is looked for: among the children of one element, or in the registry of all files.
 struct Scope {
     files: [(str, Gui)]
@@ -51,21 +57,56 @@ priv fn Scope.find(scope: Scope, name: [u8]) -> Option<(view Element, Place)> fr
     .Some((template_at(scope.files, place.0, place.1), Place { file: place.0, template: place.1, steps: [] }))
 }
 
-/// Finishes the first `count` files, which see each other's names.
-fn inherit(mut files: Vec<(str, Gui)>, count: u64, mut viewport: Viewport) {
-    let edits = worked_out(files.view_of()[..count], mut viewport)
+/// Finishes the first `count` files, which see each other's names: all but their windows, the only ones that ask how large the screen is.
+/// Neither buttons nor scrollbars look at what a window has taken over.
+fn inherit(mut files: Vec<(str, Gui)>, count: u64) {
+    let edits = worked_out(files.view_of()[..count])
     for (place, edit) in move edits { files[place.file].1.templates[place.template].change(place.steps, 0, edit) }
 }
-priv fn worked_out(files: [(str, Gui)], mut viewport: Viewport) -> Vec<(Place, Edit)> {
+priv fn worked_out(files: [(str, Gui)]) -> Vec<(Place, Edit)> {
     let edits: Vec<(Place, Edit)> = []
     let global = registry(files)
-    let places: Vec<(u64, u64)> = []
-    global.for_each { _, at => places.push(at) }
     let scope = Scope { files, global, within: .None }
-    for at in places { visit(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut edits) }
-    let passed: Map<str, Window> = Map.new()
-    for at in places { window_pass(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut viewport, mut passed, mut edits) }
+    for at in places_of(global) { visit(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut edits) }
     edits
+}
+priv fn places_of(global: std.BTreeMap<Vec<u8>, (u64, u64)>) -> Vec<(u64, u64)> {
+    let places: Vec<(u64, u64)> = Vec.with_capacity(global.len())
+    global.for_each { _, at => places.push(at) }
+    places
+}
+/// Then their windows. The answer takes it back.
+fn inherit_windows(mut files: Vec<(str, Gui)>, count: u64, mut viewport: Viewport) -> Vec<Unlaid> {
+    let edits = windows_worked_out(files.view_of()[..count], mut viewport)
+    let unlaid: Vec<Unlaid> = Vec.with_capacity(edits.len())
+    for (place, edit) in move edits {
+        if unlaid_at(files, place) is .Some(own) { unlaid.push(own) }
+        files[place.file].1.templates[place.template].change(place.steps, 0, edit)
+    }
+    unlaid
+}
+priv fn windows_worked_out(files: [(str, Gui)], mut viewport: Viewport) -> Vec<(Place, Edit)> {
+    let edits: Vec<(Place, Edit)> = []
+    let global = registry(files)
+    let scope = Scope { files, global, within: .None }
+    let passed: Map<str, Window> = Map.new()
+    for at in places_of(global) { window_pass(template_at(files, at.0, at.1), scope, Place { file: at.0, template: at.1, steps: [] }, mut viewport, mut passed, mut edits) }
+    edits
+}
+priv fn unlaid_at(files: [(str, Gui)], place: Place) -> Option<Unlaid> {
+    let element = child_at(template_at(files, place.file, place.template), place.steps, 0)
+    if element.window() is .Some(own) { .Some(Unlaid { place: place.clone(), window: Box.new(own.to_owned()), refusals: element.refused.len() }) } else { .None }
+}
+/// Windows lie in windows only, and always as children.
+priv fn child_at(element: Element, steps: Vec<u64>, at: u64) -> view Element from { element } { if at == steps.len() { element } else { child_at(element.children[steps[at] - element.parts().len()], steps, at + 1) } }
+/// Takes back what a size of the screen has made of the windows, the last first.
+fn unlay(mut files: Vec<(str, Gui)>, unlaid: Vec<Unlaid>) {
+    let at = unlaid.len()
+    while at > 0 {
+        at -= 1
+        let (file, template) = (unlaid[at].place.file, unlaid[at].place.template)
+        files[file].1.templates[template].change(unlaid[at].place.steps, 0, .Unlay { window: unlaid[at].window.view().to_owned(), refusals: unlaid[at].refusals })
+    }
 }
 priv fn change_part(mut part: Option<Box<Element>>, steps: Vec<u64>, at: u64, move edit: Edit) {
     if std.mem.replace(mut part, .None) is .Some(held) {
@@ -140,6 +181,10 @@ priv fn Element.apply(mut element: Element, move edit: Edit) {
         .Scrollbar(own) => { element.fields = .Scrollbar(Box.new(own)) }
         .Window(own) => { element.fields = .Window(Box.new(own)) }
         .Refuse { key, reason, cause } => keep_refusal(mut element.refused, Refusal { path: element.path.clone(), key, reason, cause, node: element.node })
+        .Unlay { window, refusals } => {
+            element.fields = .Window(Box.new(window))
+            element.refused.truncate(refusals)
+        }
     }
 }
 priv fn refuse(mut edits: Vec<(Place, Edit)>, place: Place, key: str, move reason: str) { edits.push((place.clone(), .Refuse { key: key.clone(), reason, cause: .Unread })) }
