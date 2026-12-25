@@ -84,7 +84,7 @@ fn Played.nothing(refused: Option<str>, is_recorded: bool) -> Played {
 
 /// What a page needs to know of all orders of a line. A pass over all of its hours; every question afterwards is a search.
 pub fn Played.of(commands: facts.shared.Commands) -> Played {
-    if commands.refused() is .Some(why) { return Played.nothing(.Some(why.clone()), false) }
+    if commands.refused() is .Some(why) { return Played.nothing(.Some(why.to_owned()), false) }
     if !commands.recorded() { return Played.nothing(.None, false) }
     let made = Making.new()
     made.played.seen = commands.covered.clone()

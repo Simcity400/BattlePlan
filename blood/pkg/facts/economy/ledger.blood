@@ -223,7 +223,7 @@ priv fn replay_deals(found: MarketDeals, span: DealSpan, move start: Dealing) ->
         while end < found.events.len() && found.events[end].at <= hour { end += 1 }
         if why is .Some(place) && !rereads {
             let text = std.text.from_utf8_lossy(found.texts[place.to_u64()])
-            making.book.tell(hour, .Some(text))
+            making.book.tell(hour, .Some(text.clone()))
             dealing.darken(hour, text)
         } else {
             making.book.tell(hour, .None)
@@ -563,7 +563,7 @@ priv fn DealNow.side_figure(now: DealNow, side: DealSide, nobody: str) -> facts.
 priv fn DealNow.sum_figure(now: DealNow, sum: AtLeast, none: Option<str>) -> facts.kit.Figure {
     let .Some(place) = sum.why else { return if sum.units == 0 && none is .Some(text) { not_for(text, true) } else { .Known(sum.units) } }
     let why: view str = now.words[place.to_u64()]
-    if sum.units != 0 { .Incomplete { units: sum.units, remark: .AtLeast, why: why.clone() } } else { facts.kit.Figure.missing(why) }
+    if sum.units != 0 { .Incomplete { units: sum.units, remark: .AtLeast, why: why.to_owned() } } else { facts.kit.Figure.missing(why) }
 }
 /// Puts the deal and the rows below it into an answer, and returns how many rows these are. `run`: the one that saw it begin.
 pub fn DealNow.put(now: DealNow, run: u32, mut answer: facts.kit.Answer) -> u32 {

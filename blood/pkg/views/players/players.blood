@@ -62,7 +62,7 @@ pub fn PlayersView.make(view: PlayersView, options: views.shared.Options, on: vi
         }
         .ApmPlayers => {
             let columns: Vec<views.shared.TableColumn> = [views.shared.TableColumn { shown: .Words("player"), is_identity: true }]
-            for column in rate_columns(measure, has_paused) { columns.push(column) }
+            for column in rate_columns(measure, has_paused) { columns.push(column.clone()) }
             let look = views.shared.TableLook {
                 who: "Country", columns, sort: .Some(("eapm", .Descending)), absent: "This player was not seen since this history's first hour.", empty: "No Player Commands", noun: .Some(("Player", "Players"))
                 basis: .Some("Since This History Began")
@@ -93,7 +93,7 @@ priv fn clock_card(on: views.shared.Ground, work: views.shared.Work) -> widget.c
             ("pauses", "Pauses", facts.players.CLOCK_PAUSES, .Reading(.History))
         ]
         for (key, label, figure, look) in figures {
-            heroes.push(widget.card.Hero { key, label, format: if figure == facts.players.CLOCK_PAUSES { .Integer } else { .ClockSeconds }, figure: views.shared.figure_at(answer, figure, row, NO_CLOCK_FIGURE), look })
+            heroes.push(widget.card.Hero { key: key.clone(), label: label.clone(), format: if figure == facts.players.CLOCK_PAUSES { .Integer } else { .ClockSeconds }, figure: views.shared.figure_at(answer, figure, row, NO_CLOCK_FIGURE), look: look.clone() })
         }
     }
     widget.card.Card.of(on.hour(), move spec, (.None, .None, heroes), []) catch { refused => fail views.shared.not_built(refused.why) }

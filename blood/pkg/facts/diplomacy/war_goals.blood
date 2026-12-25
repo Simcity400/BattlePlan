@@ -127,7 +127,7 @@ pub fn war_goals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.f
     // By owner: first those that it justifies, then those that it holds, each by its number.
     let placed: Vec<(facts.kit.RowKey, u64)> = []
     let all = goals.clone()
-    all.append_copy(more)
+    for own in more { all.push(own.clone()) }
     for place in 0..all.len() {
         let goal: view Goal = all[place]
         let owners: Vec<u32> = [own.slot for own in hour.numbers.slots_of(goal.country) if stands(holding, desk.vacant(), own.slot)]
@@ -276,10 +276,10 @@ priv fn aims_text(tables: facts.kit.Tables, desk: facts.shared.Desk, spelled: st
     let shown: Vec<str> = []
     let why: Option<value.Reason> = .None
     for word in spelled.split(" ") {
-        let number = (try std.num.parse_u32(word[1..])).ok()
+        let number: Option<u32> = try std.num.parse_u32(word[1..])
         let name = if word.starts_with("s") { state_called(tables, number ?? std.u32.MAX) } else if number is .Some(slot) { facts.shared.country_identity(desk, slot, hour).name } else { value.not_recorded(value.Reason.of(TARGET_NOT_KNOWN)) }
         let verb: str = if word.starts_with("f") { "Liberate " } else if word.starts_with("p") { "Puppet " } else { "" }
-        if why is .None && name.reason() is .Some(reason) { why = .Some(reason.clone()) }
+        if why is .None && name.reason() is .Some(reason) { why = .Some(reason.to_owned()) }
         shown.push(if name.measured() is .Some(text) { "$verb${text.text()}" } else { "not recorded" })
     }
     let text = std.text.join(shown, " \u{b7} ")

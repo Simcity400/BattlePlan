@@ -181,7 +181,7 @@ priv fn DealSweep.take_event(mut sweep: DealSweep, past: facts.sweep.Past, row: 
     let raw = table.number(EVENT_KIND, row) ?? -1
     if raw < 0 || raw > 255 { return }
     let kind = raw.to_u8()
-    if ![REQUEST_MADE, CONTRACT_BEGUN, DEAL_OVER, DELIVERY_MADE, PAYMENT_MADE, DELIVERY_REFUSED, TERMS_ITEM].contains(kind) { return }
+    if ![REQUEST_MADE, CONTRACT_BEGUN, DEAL_OVER, DELIVERY_MADE, PAYMENT_MADE, DELIVERY_REFUSED, TERMS_ITEM].any({ own => own == kind }) { return }
     if kind == DELIVERY_REFUSED && table.number(EVENT_MODE, row) != .Some(OF_A_PURCHASE) { return }
     let .Some(hour) = table.small_number(EVENT_HOUR, row) else { return }
     let agreement: Option<u64> = if table.number(EVENT_AGREEMENT, row) is .Some(own) && own >= 0 { .Some(own.to_u64()) } else { .None }

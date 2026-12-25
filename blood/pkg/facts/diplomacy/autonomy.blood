@@ -112,7 +112,7 @@ pub fn autonomy_levels_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit
             .Word(place) => {
                 let word: view str = answer.words[place.to_u64()]
                 names.texts[0].push(.Some(facts.kit.text_of(word)))
-                names.texts[1].push(.Some(value.text_or(.Some(word.clone()), value.Reason.of(NO_LEVEL_READ))))
+                names.texts[1].push(.Some(value.text_or(.Some(word.to_owned()), value.Reason.of(NO_LEVEL_READ))))
             }
             .Said(said) => { for column in 0..2u64 { names.texts[column].push(.Some(said_text(answer, said))) } }
             _ => { for column in 0..2u64 { names.texts[column].push(.None) } }

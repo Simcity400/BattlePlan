@@ -171,12 +171,13 @@ priv fn name_in(names: facts.kit.Names, column: u64, row: u64) -> str {
 test "what a settlement hands over is told once, by the transfers before the actions" {
     let action = record.tables.domains.wars.SettledPeaceAction { country: 1, turn: 1, ordinal: 1, token: 0, taker: 1, giver: 2, negotiator: 1, status: 0, cost: 0, form: 0, state: .Some(64), flags: .None, country_operand: .None, puppet_auxiliary: .None, ship: .None, ratio: .None, name_key: .None, cached_name: .None }
     let settled = Settled {
-        actions: [action, record.tables.domains.wars.SettledPeaceAction { ordinal: 2, form: 4, state: .None, ship: .Some(8), ..action }, record.tables.domains.wars.SettledPeaceAction { ordinal: 3, form: 4, state: .None, ship: .Some(8), ..action }]
+        actions: [action.clone(), record.tables.domains.wars.SettledPeaceAction { ordinal: 2, form: 4, state: .None, ship: .Some(8), ..action.clone() }, record.tables.domains.wars.SettledPeaceAction { ordinal: 3, form: 4, state: .None, ship: .Some(8), ..action.clone() }]
         transfers: [record.tables.domains.wars.SettledPeaceTransfer { state: 64, taker: 1, automatic: false }, record.tables.domains.wars.SettledPeaceTransfer { state: 65, taker: 1, automatic: true }], subjects: []
     }
     assert settled.handed() == [Handed { term: .State, to: 1, from: .Some(2), state: .Some(64) }, Handed { term: .State, to: 1, state: .Some(65) }, Handed { term: .Ship, to: 1, from: .Some(2) }]
 }
 
+priv fn goal_units(answer: facts.kit.Answer, row: u64) -> Vec<i64> { [figures.units[row] for figures in answer.figures] }
 /// The key of an aim: whose, of which kind, of which goal, and its place in the list.
 priv fn aim_key(country: u64, kind: u8, goal: u64, place: u64) -> record.file.Key { facts.kit.key((country << 8) | kind.to_u64(), (goal << 32) | place) }
 test "goals that are held stand behind those that are justified, with what they are after" {
@@ -193,8 +194,7 @@ test "goals that are held stand behind those that are justified, with what they 
     let desk = desk_of(tables)
     let answer = war_goals(tables, desk, record.file.RunHour { run: 0, hour: 100 }, .All)
     assert [war_goals_key(desk.holding(), key) for key in answer.keys] == ["GER#5/justify/0", "GER#5/goal/0"] && answer.population.unplaced == 1
-    let of_row = { row => [answer.figures[figure.place()].units[row] for figure in [GoalFigure.Held, .Expires, .Available, .AtWar, .Progress, .Cost, .Completion, .Paused]] }
-    assert of_row(1) == [1, 50_000_000, 1, 1, 0, 0, 0, 0] && of_row(0) == [0, 0, 0, 0, 1_000_000, 5_000_000, 500, 1]
+    assert goal_units(answer, 1) == [1, 50_000_000, 1, 1, 0, 0, 0, 0] && goal_units(answer, 0) == [0, 0, 0, 0, 1_000_000, 5_000_000, 500, 1]
     assert answer.ids[GOAL_IDS + 1] == .Number(5) && answer.ids[GOAL_IDS + 2] == .Number(7) && answer.words == ["s64 s65 p6"]
     assert answer.ids[3] is .Said(said) && answer.sayings[said.to_u64() - 1].reason.text() == AIMS_INCOMPLETE
     assert war_goals(tables, desk, record.file.RunHour { run: 0, hour: 100 }, facts.kit.Which.countries([6])).keys.is_empty()

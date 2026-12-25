@@ -19,7 +19,7 @@ impl facts.sweep.Lasting for TradeRates {
 }
 /// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
 pub fn TradeRates.priced(found: TradeRates) -> facts.shared.RateRows needs { facts.kit.Content } {
-    let speed = try facts.shared.CivilianSpeed.read()
+    let speed = facts.shared.CivilianSpeed.read()
     found.inputs.priced(1, true, { input => industry_of(input, found.unread, speed, "importer", true) })
 }
 

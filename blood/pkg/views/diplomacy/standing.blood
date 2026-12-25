@@ -17,7 +17,7 @@ priv fn closeness(progress: value.Value<value.number.Fixed>) -> Option<value.num
 }
 /// Whom a figure with a slot names, or why nobody knows.
 priv fn meter_who(world: views.shared.World, slot: value.Value<value.number.Fixed>) -> widget.meter.Who {
-    let .Some(own) = slot.figure() else { return widget.meter.Who { name: value.not_recorded(if slot.reason() is .Some(why) { why.clone() } else { value.Reason.of(NO_AUTONOMY_FIGURE) }) } }
+    let .Some(own) = slot.figure() else { return widget.meter.Who { name: value.not_recorded(if slot.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_AUTONOMY_FIGURE) }) } }
     let who = world.who(own.trunc().to_i64_wrapping().to_u32())
     widget.meter.Who { name: who.name.clone(), art: who.art.clone() }
 }
@@ -178,7 +178,7 @@ priv fn paid_of(progress: value.Value<value.number.Fixed>, cost: value.Value<val
     let price = value.number.Fixed.ZERO
     if cost is .Known(own) { price = own }
     if price.sign() <= 0 { return (value.not_recorded(value.Reason.of(NO_COST)), value.not_recorded(value.Reason.of(NO_COST))) }
-    let .Known(paid) = progress else { return (value.not_recorded(if progress.reason() is .Some(why) { why.clone() } else { value.Reason.of(NO_PROGRESS) }), .Known(price)) }
+    let .Known(paid) = progress else { return (value.not_recorded(if progress.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_PROGRESS) }), .Known(price)) }
     (.Known(if paid.is_negative() { value.number.Fixed.ZERO } else if paid > price { price } else { paid }), .Known(price))
 }
 
@@ -205,12 +205,8 @@ fn peace_table(options: views.shared.Options, on: views.shared.Ground, mut work:
             table.push(move below)
         }
     }
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Peace Deal" } else { "Peace Deals" }}")
-    let offset = work.answers.pages[work.places.pages[0]].ask.offset
-    let older = page.total.saturating_sub(offset.saturating_add(page.rows.len()))
-    table.spec.paged = if offset > 0 || older > 0 { .Some(widget.table.Paged { newer: offset, older }) } else { .None }
-    if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Matching Peace Deals", unfiltered: .Some("No Peace Deals") }) }
-    views.shared.log_built(on, options, move table, page, "No Peace Deals", "No Matching Peace Deals")?
+    views.shared.log_counted(page, "Peace Deal", "Peace Deals", mut table)
+    views.shared.log_built(on, options, move table, page, "No Matching Peace Deals", "No Peace Deals", false)?
 }
 priv const NO_TEXT: str = "The log holds no text here"
 priv fn peace_line(key: str, columns: PeaceColumns, answer: facts.kit.Answer, names: facts.kit.Names, row: u64) -> widget.table.Line {

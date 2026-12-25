@@ -125,7 +125,7 @@ pub fn resource_list(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
 pub fn resource_list_key(key: facts.kit.RowKey) -> str { "r#${key.low}" }
 
 /// A resource by its number, also one that the recording does not define: its word is not known then.
-fn resource_of(desk: facts.shared.Desk, id: u32) -> facts.shared.Resource { if desk.resources().find(id) is .Some(own) { own.clone() } else { facts.shared.Resource { id, token: .None, ordinal: 1 } } }
+fn resource_of(desk: facts.shared.Desk, id: u32) -> facts.shared.Resource { if desk.resources().find(id) is .Some(own) { own.to_owned() } else { facts.shared.Resource { id, token: .None, ordinal: 1 } } }
 
 /// The name, the colour and the picture of each resource, for the rows of either dataset; nothing for the rows of countries.
 pub fn resource_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {

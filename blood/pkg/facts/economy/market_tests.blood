@@ -24,7 +24,7 @@ test "a design that is listed twice has two rows, and a seller without a level f
 test "an agreement tells its deliveries, fuel in fifteen decimals beside equipment" {
     let empty = pool_of([])
     let lease = facts.kit.made_table([LEASE_RECEIVER, LEASE_ACTIVE, LEASE_LAST_HOUR, LEASE_POOLS[0], LEASE_POOLS[1], LEASE_POOLS[2], LEASE_POOLS[3], LEASE_POOLS[4], LEASE_FUEL_DAILY, LEASE_FUEL_SHARE, LEASE_FUEL_SENT, LEASE_FUEL_SUNK, LEASE_FUEL_LAST], .Complete, [
-        (facts.kit.key(1, 40), [.Number(2), .Number(90), .Number(0), pool_of([(900, 500_000)]), empty, empty, pool_of([(900, 200_000)]), empty, .Number(65_536), .Number(0), .Number(32_768), .Number(0), .Number(0)])
+        (facts.kit.key(1, 40), [.Number(2), .Number(90), .Number(0), pool_of([(900, 500_000)]), empty.clone(), empty.clone(), pool_of([(900, 200_000)]), empty.clone(), .Number(65_536), .Number(0), .Number(32_768), .Number(0), .Number(0)])
     ])
     let tables = world_at(100, MarketList.LendLease.reads(), [lease])
     let answer = market(.LendLease, tables, desk_at(tables), hour_of(100))
@@ -35,14 +35,16 @@ test "an agreement tells its deliveries, fuel in fifteen decimals beside equipme
 
 /// An event of the market. `what`: as the recording numbers it. Its other cells: agreement, seller, buyer, ordinal, design, amount, total and
 /// flags.
-priv struct Event { id: u64, hour: i64, what: i64, variant: i64 = 0, amount: facts.kit.Made = .Unrecorded, total: facts.kit.Made = .Unrecorded, flags: facts.kit.Made = .Unrecorded, ordinal: facts.kit.Made = .Unrecorded }
-priv fn event_row(event: Event) -> (record.file.Key, Vec<facts.kit.Made>) {
+priv struct MadeEvent { id: u64, hour: i64, what: i64, variant: i64 = 0, amount: facts.kit.Made = .Unrecorded, total: facts.kit.Made = .Unrecorded, flags: facts.kit.Made = .Unrecorded, ordinal: facts.kit.Made = .Unrecorded }
+priv fn event_row(event: MadeEvent) -> (record.file.Key, Vec<facts.kit.Made>) {
     (facts.kit.key(0, event.id), [.Number(event.hour), .Number(77), .Number(1), .Number(2), .Number(event.what), .Number(20), event.ordinal.clone(), .Number(event.variant), event.amount.clone(), event.total.clone(), event.flags.clone()])
 }
 /// The market at an hour with everything that happened by then. `all`: every event of the run, of which `count` have happened. `is_open`:
 /// the terms are there.
-priv fn ledger_tables(hour: i32, all: [Event], count: u64, is_open: bool, stand: facts.kit.Stand) -> facts.kit.Tables {
-    let events = facts.kit.made_table(EVENT_READS, stand, [event_row(event) for event in all])
+priv fn ledger_tables(hour: i32, all: [MadeEvent], count: u64, is_open: bool, stand: facts.kit.Stand) -> facts.kit.Tables {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = []
+    for event in all { rows.push(event_row(event)) }
+    let events = facts.kit.made_table(EVENT_READS, stand, rows)
     for row in count..all.len() { let less = facts.kit.without(move events, row); events = move less }
     let terms = facts.kit.made_table([TERMS_BUYER, TERMS_EQUIPMENT, TERMS_PRICES], .Complete, [(terms_key(1, 77, false), [.Number(2), pool_of([(900, 500_000), (901, 100_000)]), pool_of([(900, 30_000)])])])
     let sweep = DealSweep.new()
@@ -66,7 +68,7 @@ priv fn steps_of(answer: facts.kit.Answer) -> Vec<Option<DealStep>> { [deal_step
 priv const RUN: DealSpan = DealSpan { run: 0, first: 100, last: 130 }
 
 test "a contract begins with its terms, gathers its deliveries and ends" {
-    let all = [Event { id: 1, hour: 110, what: 20, variant: 900, amount: .Number(200_000) }, Event { id: 2, hour: 112, what: 21, amount: .Number(9_000) }, Event { id: 3, hour: 120, what: 12, flags: .Number(1) }]
+    let all = [MadeEvent { id: 1, hour: 110, what: 20, variant: 900, amount: .Number(200_000) }, MadeEvent { id: 2, hour: 112, what: 21, amount: .Number(9_000) }, MadeEvent { id: 3, hour: 120, what: 12, flags: .Number(1) }]
     let found = deals_in([ledger_tables(100, all, 0, true, .Complete), ledger_tables(110, all, 1, true, .Complete), ledger_tables(112, all, 2, true, .Complete), ledger_tables(120, all, 3, false, .Complete)], 130)
     assert facts.sweep.Lasting.is_sound(found, 100, 130)
     let log = deal_log(found, RUN, Dealing.nothing())
@@ -84,8 +86,8 @@ test "a contract begins with its terms, gathers its deliveries and ends" {
 }
 
 test "the game's own total of a design takes the place of what was seen of it, and a refused delivery makes it a lower bound" {
-    let begun = Event { id: 1, hour: 101, what: 11 }
-    let all = [begun, Event { id: 2, hour: 102, what: 20, variant: 900, amount: .Number(10), total: .Number(50), flags: .Number(0x80) }, Event { id: 3, hour: 103, what: 20, variant: 900, amount: .Number(5) }, Event { id: 4, hour: 104, what: 34, variant: 901, ordinal: .Number(2) }]
+    let begun = MadeEvent { id: 1, hour: 101, what: 11 }
+    let all = [begun, MadeEvent { id: 2, hour: 102, what: 20, variant: 900, amount: .Number(10), total: .Number(50), flags: .Number(0x80) }, MadeEvent { id: 3, hour: 103, what: 20, variant: 900, amount: .Number(5) }, MadeEvent { id: 4, hour: 104, what: 34, variant: 901, ordinal: .Number(2) }]
     let found = deals_in([ledger_tables(100, all, 0, false, .Complete), ledger_tables(101, all, 1, true, .Complete), ledger_tables(102, all, 2, true, .Complete), ledger_tables(103, all, 3, true, .Complete), ledger_tables(104, all, 4, true, .Complete)], 130)
     let log = deal_log(found, RUN, Dealing.nothing())
     // Its first event was seen, and the terms of the same hour are no second deal.
@@ -97,7 +99,7 @@ test "the game's own total of a design takes the place of what was seen of it, a
 }
 
 test "hours without events leave the status open until the next one" {
-    let all = [Event { id: 1, hour: 101, what: 11 }, Event { id: 2, hour: 115, what: 20, variant: 900, amount: .Number(7) }]
+    let all = [MadeEvent { id: 1, hour: 101, what: 11 }, MadeEvent { id: 2, hour: 115, what: 20, variant: 900, amount: .Number(7) }]
     let found = deals_in([ledger_tables(100, all, 0, false, .Complete), ledger_tables(101, all, 1, true, .Complete), ledger_tables(105, all, 1, true, .InPart), ledger_tables(107, all, 1, true, .Complete), ledger_tables(115, all, 2, true, .Complete)], 130)
     let log = deal_log(found, RUN, Dealing.nothing())
     let dark = told_deal(log, 0, 105)
@@ -109,10 +111,10 @@ test "hours without events leave the status open until the next one" {
 }
 
 test "a deal goes on in the run that loads it, if the game still holds its terms" {
-    let before = deals_in([ledger_tables(100, [Event { id: 1, hour: 100, what: 11 }], 1, true, .Complete)], 115)
+    let before = deals_in([ledger_tables(100, [MadeEvent { id: 1, hour: 100, what: 11 }], 1, true, .Complete)], 115)
     let log = deal_log(before, DealSpan { run: 0, first: 100, last: 115 }, Dealing.nothing())
     for is_open in [true, false] {
-        let after = deals_in([ledger_tables(116, [Event { id: 9, hour: 120, what: 20, variant: 900, amount: .Number(3) }], 0, is_open, .Complete), ledger_tables(120, [Event { id: 9, hour: 120, what: 20, variant: 900, amount: .Number(3) }], if is_open { 1 } else { 0 }, is_open, .Complete)], 130)
+        let after = deals_in([ledger_tables(116, [MadeEvent { id: 9, hour: 120, what: 20, variant: 900, amount: .Number(3) }], 0, is_open, .Complete), ledger_tables(120, [MadeEvent { id: 9, hour: 120, what: 20, variant: 900, amount: .Number(3) }], if is_open { 1 } else { 0 }, is_open, .Complete)], 130)
         let start = deals_at(before, log, DealSpan { run: 0, first: 100, last: 115 })
         start.joins(facts.kit.Seam { last: 115, first: 116, handed: 115 })
         let next = deal_log(after, DealSpan { run: 1, first: 116, last: 130 }, move start)

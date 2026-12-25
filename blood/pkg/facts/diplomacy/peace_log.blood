@@ -360,7 +360,7 @@ priv fn push_party(mut answer: facts.kit.Answer, found: PeaceDeals, party: Found
         answer.ids.push(word)
         return
     }
-    let why: str = if party.standing == SHARED { std.text.from_utf8_lossy(found.texts[party.word.to_u64()]) } else if party.standing == UNHELD { COUNTRY_WAS_UNHELD } else { nobody ?? "" }
+    let why: str = if party.standing == SHARED { std.text.from_utf8_lossy(found.texts[party.word.to_u64()]) } else if party.standing == UNHELD { COUNTRY_WAS_UNHELD.clone() } else { nobody.clone() ?? "" }
     let said = answer.say(.NotRecorded, value.Reason.of(why))
     answer.ids.push(.Said(said))
 }
@@ -429,9 +429,9 @@ priv fn peace_words(id: facts.kit.NameId) -> str {
 fn country_then(word: str) -> facts.rules.Identity needs { facts.kit.Content } {
     let parts = word.split("#")
     let last = parts[parts.len() - 1].split("@")
-    let slot = (try std.num.parse_u32(last[0])).ok()
-    let hour = (try std.num.parse_i32(last[last.len() - 1])).ok() ?? 0
-    facts.kit.Content.country(parts[0], slot, hour)
+    let slot: Option<u32> = try std.num.parse_u32(last[0])
+    let hour: Option<i32> = try std.num.parse_i32(last[last.len() - 1])
+    facts.kit.Content.country(parts[0], slot, hour ?? 0)
 }
 priv fn item_text(word: str) -> value.Value<value.Text> needs { facts.kit.Content } {
     let rest: str = word[1..].clone()
@@ -439,9 +439,12 @@ priv fn item_text(word: str) -> value.Value<value.Text> needs { facts.kit.Conten
     if word.starts_with("c") { return country_then(rest).name }
     let digits: u64 = 0
     while digits < rest.len() && rest.byte(digits) != '=' { digits += 1 }
-    let state = std.num.parse_u32(rest[..digits]) ?? 0
+    let number: Option<u32> = try std.num.parse_u32(rest[..digits])
+    let state = number ?? 0
     if word.starts_with("u") { return state_unread(state) }
     // A name that is no text is told as `state_name` tells one.
     let custom: Option<Vec<u8>> = if word.starts_with("x") { .Some([0xff]) } else if digits < rest.len() { .Some(std.bytes.of_str(rest[digits + 1..])) } else { .None }
-    facts.shared.state_name(state, if custom is .Some(name) { .Some(name.view_of()) } else { .None }, .None)
+    let has_name = custom is .Some(_)
+    let name: Vec<u8> = custom ?? []
+    facts.shared.state_name(state, if has_name { .Some(name.view_of()) } else { .None }, .None)
 }

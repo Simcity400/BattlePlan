@@ -67,7 +67,7 @@ struct Outputs { speed: Result<facts.shared.CivilianSpeed, str>, who: str, refus
 fn Outputs.at(tables: facts.kit.Tables, who: str) -> Outputs needs { facts.kit.Content } {
     let refused: Option<str> = .None
     for table in [facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_PRODUCTION_MODIFIERS] { if !tables.at(table).complete() { refused = .Some(tables.at(table).refusal().why) } }
-    Outputs { speed: try facts.shared.CivilianSpeed.read(), who: who.clone(), refused, known: Map.new(), by_slot: Map.new() }
+    Outputs { speed: facts.shared.CivilianSpeed.read(), who: who.clone(), refused, known: Map.new(), by_slot: Map.new() }
 }
 /// The output of the country with this number, or of the one that stands in the slot where the recording has nothing under the number.
 fn Outputs.of(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, slot: u32) -> Result<i64, str> {
@@ -80,7 +80,7 @@ fn Outputs.of(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, slot
     }
     if (outputs.by_slot.get_cloned(slot) ?? .None) is .Some(own) { own } else { .Err(NO_MODIFIERS) }
 }
-priv fn Outputs.read(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, row: u32) -> Result<i64, str> {
+fn Outputs.read(mut outputs: Outputs, tables: facts.kit.Tables, country: u32, row: u32) -> Result<i64, str> {
     if outputs.known.get_cloned(country) is .Some(own) { return own }
     let own: Result<i64, str> = match outputs.speed {
         .Ok(speed) => speed.output(tables, row, outputs.who)
@@ -104,9 +104,9 @@ priv fn Outputs.in_slot(mut outputs: Outputs, tables: facts.kit.Tables, slot: u3
 
 /// Units and industry while they are added up, or why one of them is not known.
 @derive(Eq)
-priv struct Traded { units: Option<game.number.Wide>, paid: Result<game.number.Wide, str> }
-priv fn Traded.nothing() -> Traded { Traded { units: .Some(game.number.Wide.ZERO), paid: .Ok(game.number.Wide.ZERO) } }
-priv fn Traded.and(traded: Traded, more: Traded) -> Traded {
+struct Traded { units: Option<game.number.Wide>, paid: Result<game.number.Wide, str> }
+fn Traded.nothing() -> Traded { Traded { units: .Some(game.number.Wide.ZERO), paid: .Ok(game.number.Wide.ZERO) } }
+fn Traded.and(traded: Traded, more: Traded) -> Traded {
     let units: Option<game.number.Wide> = if traded.units is .Some(sum) && more.units is .Some(own) { .Some(sum.wrapping_add(own)) } else { .None }
     let paid: Result<game.number.Wide, str> = match traded.paid {
         .Err(why) => .Err(why.clone())
@@ -114,8 +114,8 @@ priv fn Traded.and(traded: Traded, more: Traded) -> Traded {
     }
     Traded { units, paid }
 }
-priv fn Traded.units_figure(traded: Traded) -> facts.kit.Figure { if traded.units is .Some(own) { facts.kit.Figure.of(own) } else { facts.kit.Figure.missing(DELIVERY_UNREAD) } }
-priv fn Traded.paid_figure(traded: Traded) -> facts.kit.Figure { match traded.paid { .Ok(own) => facts.kit.Figure.of(own), .Err(why) => facts.kit.Figure.missing(why) } }
+fn Traded.units_figure(traded: Traded) -> facts.kit.Figure { if traded.units is .Some(own) { facts.kit.Figure.of(own) } else { facts.kit.Figure.missing(DELIVERY_UNREAD) } }
+fn Traded.paid_figure(traded: Traded) -> facts.kit.Figure { match traded.paid { .Ok(own) => facts.kit.Figure.of(own), .Err(why) => facts.kit.Figure.missing(why) } }
 
 /// Needs the game's files for what a civilian factory puts out. In a frame: nothing while its tables stand still; else a pass over the flows
 /// and one tree of modifiers for each importer.

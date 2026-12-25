@@ -74,7 +74,7 @@ impl facts.sweep.Sweep for PactSweep {
     fn end(mut sweep: PactSweep, through: i32) { sweep.spans = sweep.book.finish(through) }
 }
 /// Goes on by an hour in which everything can be told. `is_led`: other countries hold other slots than before.
-priv fn PactSweep.take_hour(mut sweep: PactSweep, past: facts.sweep.Past, is_led: bool) {
+fn PactSweep.take_hour(mut sweep: PactSweep, past: facts.sweep.Past, is_led: bool) {
     let is_listing = past.whole || sweep.is_dark || is_led || has_changed(past, facts.kit.COUNTRY_LINKS)
     let moves: view facts.sweep.Moves = past.moves(facts.kit.RELATION_TUPLES)
     if !is_listing && moves.touched.is_empty() && moves.died.is_empty() { return }
@@ -125,9 +125,10 @@ priv fn PactSweep.list(mut sweep: PactSweep, past: facts.sweep.Past, mut moved: 
     sweep.rows_of = Map.new()
     let too_high: Option<str> = .None
     for row in past.at(facts.kit.RELATION_TUPLES).rows() {
-        match sweep.key_in(past, row) {
+        let read = sweep.key_in(past, row)
+        match move read {
             // That a row cannot be read is said before that a country has no place.
-            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why) }; too_high = .Some(why) }
+            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why.clone()) }; too_high = .Some(why.clone()) }
             .Ok(.Some(key)) => sweep.join(row, key, mut moved)
             .Ok(.None) => {}
         }
@@ -140,8 +141,9 @@ priv fn PactSweep.follow(mut sweep: PactSweep, past: facts.sweep.Past, mut moved
     for row in moves.all() { sweep.leave(row, mut moved) }
     let too_high: Option<str> = .None
     for row in moves.touched {
-        match sweep.key_in(past, row) {
-            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why) }; too_high = .Some(why) }
+        let read = sweep.key_in(past, row)
+        match move read {
+            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why.clone()) }; too_high = .Some(why.clone()) }
             .Ok(.Some(key)) => sweep.join(row, key, mut moved)
             .Ok(.None) => {}
         }
@@ -221,7 +223,7 @@ priv fn kind_named(tables: facts.kit.Tables, kind: u32) -> facts.shared.Grouping
     let no_note = value.not_applicable<value.Text>(value.Reason.of(NO_NAME_TO_NOTE))
     let spelling: str = ""
     // The game's own kinds are told by their number alone.
-    if !game.model.diplomacy.PACT_TOKENS.contains(kind) {
+    if !game.model.diplomacy.PACT_TOKENS.any({ own => own == kind }) {
         match facts.shared.spelling(tables, kind) {
             .Ok(word) => spelling = word ?? ""
             .Err(why) => return facts.shared.Grouping { name: value.not_recorded(value.Reason.of(why)), note: no_note }

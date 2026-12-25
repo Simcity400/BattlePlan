@@ -34,8 +34,8 @@ test "a period is what had come together at its end less what had at its beginni
     // A total that ends before its rate goes on counts no hours backwards.
     assert total_at(end, 0, place, 105).figure() is .Some(amount) && raw5(amount) == game.number.Wide.from_i64(1_000_000)
 }
+priv fn units(raw: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(raw, 5)) is .Ok(own) { .Known(own) } else { .Known(value.number.Fixed.ZERO) } }
 test "units are rounded as the game's screen does it, and a sum is made of what is shown" {
-    let units = { raw => value.Value.Known(value.number.Fixed.from_i64(raw, 5) catch { _ => value.number.Fixed.ZERO }) }
     let flows = views.shared.Flows { pairs: [views.shared.FlowPair { from: 5, to: 6, amount: units(300_000), parts: [units(150_000), units(150_000)] }] }
     round_units(mut flows)
     assert flows.pairs[0].parts[0].figure() is .Some(part) && raw5(part) == game.number.Wide.from_i64(200_000)

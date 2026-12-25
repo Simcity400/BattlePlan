@@ -171,7 +171,7 @@ priv fn Played.numbers(played: Played, first: i32, last: i32) -> Vec<u32> {
     numbers
 }
 /// What each of them is called at an hour, with a number behind it where several have the same name.
-priv fn Played.labels(played: Played, numbers: [u32], hour: i32) -> Vec<str> {
+fn Played.labels(played: Played, numbers: [u32], hour: i32) -> Vec<str> {
     let names: Vec<str> = []
     for player in numbers {
         let own: [NameFrom] = played.names[player.to_u64()]

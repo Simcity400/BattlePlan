@@ -179,12 +179,9 @@ fn ledger_table(options: views.shared.Options, on: views.shared.Ground, mut work
     let slots: Vec<i64> = []
     for tag in options.countries(views.shared.COUNTRIES) { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot.to_i64()) } }
     for row in page.rows { push_deal(mut table, columns, on, page, names, row, slots) }
-    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Contract" } else { "Contracts" }}")
-    let offset = work.answers.pages[work.places.pages[0]].ask.offset
-    let older = page.total.saturating_sub(offset.saturating_add(page.rows.len()))
-    table.spec.paged = if offset > 0 || older > 0 { .Some(widget.table.Paged { newer: offset, older }) } else { .None }
-    if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Matching Market Contracts", unfiltered: .Some("No Market Contracts") }) }
-    views.shared.log_built(on, options, move table, page, "No Market Contracts", "No Matching Market Contracts")?
+    views.shared.log_counted(page, "Contract", "Contracts", mut table)
+    let is_kept_out = !(options.toggle(OPEN_REQUESTS) && options.toggle(ENDED))
+    views.shared.log_built(on, options, move table, page, "No Matching Market Contracts", "No Market Contracts", is_kept_out)?
 }
 /// The name of a row's design or of what happened, if it is known.
 priv fn deal_name(names: facts.kit.Names, row: u64) -> Option<str> {
@@ -270,7 +267,11 @@ priv fn push_deal(mut table: widget.table.Builder, columns: LedgerColumns, on: v
         table.push(move below)
     }
 }
-priv fn is_chosen(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64, slots: [i64]) -> bool { answer.figure(figure.place(), row) is .Known(slot) && slots.contains(slot.trunc().to_i64_wrapping()) }
+priv fn is_chosen(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64, slots: [i64]) -> bool {
+    let .Known(slot) = answer.figure(figure.place(), row) else { return false }
+    let own = slot.trunc().to_i64_wrapping()
+    slots.any({ held => held == own })
+}
 /// The row of the contract that came of a request: the oldest on the page between the same two that began in the hour of the request.
 priv fn accepted_as(page: facts.kit.Page, names: facts.kit.Names, request: facts.kit.PageRow) -> Option<u64> {
     let answer: view facts.kit.Answer = page.answer

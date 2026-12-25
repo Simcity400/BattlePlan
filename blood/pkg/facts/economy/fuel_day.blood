@@ -54,7 +54,6 @@ pub fn fuel_day_reads() -> Vec<facts.kit.Field> {
     fields
 }
 /// Why a day has no figures. `label`: it is a word or two and not a sentence.
-@derive(Copy)
 priv struct NoDay { why: str, label: bool = false }
 
 /// A row for each country that somebody holds and that has fuel at all; its key is the slot.

@@ -79,7 +79,7 @@ pub fn fuel_consumers_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.
         let (label, container) = FUEL_BRANCHES[branch]
         let name = facts.kit.text_of(label)
         let short: str = if name.measured() is .Some(text) { text.text().to_owned() } else { label.clone() }
-        names.arts[0].push(if facts.kit.Content.window_icon_frame("countrylogisticsview", ["fuel_info", container], "details_button") is .Ok((sprite, frame)) { .Some(facts.shared.sprite_frame(sprite, frame, short)) } else { .None })
+        names.arts[0].push(if facts.kit.Content.window_icon_frame("countrylogisticsview", ["fuel_info", container.clone()], "details_button") is .Ok((sprite, frame)) { .Some(facts.shared.sprite_frame(sprite, frame, short)) } else { .None })
         names.texts[0].push(.Some(name))
     }
     names

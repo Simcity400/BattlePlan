@@ -86,12 +86,12 @@ test "resources are rounded as the trade screen does it, and what is gained stan
 priv fn flow_key(from: (u64, u64), to: (u64, u64), resource: u64) -> record.file.Key { facts.kit.key((from.0 << 40) | (from.1 << 16) | (to.0 >> 8), (to.0 << 56) | (to.1 << 32) | resource) }
 priv fn powers(italian: facts.kit.Made) -> facts.kit.TableAt {
     let trees: Vec<record.tables.domains.economy.ProductionModifierTree> = [record.tables.domains.economy.ProductionModifierTree { key: game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR, nodes: [], failure: [] }]
-    facts.kit.made_table([POWER, MODIFIER_TREES], .Complete, [(facts.kit.key(0, 2), [italian, piece(trees)])])
+    facts.kit.made_table([POWER, MODIFIER_TREES], .Complete, [(facts.kit.key(0, 2), [italian.clone(), piece(trees)])])
 }
 /// Italy buys steel of Germany for two factories, and oil for `oil`.
 priv fn flows_of(oil: facts.kit.Made, stand: facts.kit.Stand) -> facts.kit.TableAt {
     facts.kit.made_table([DELIVERED, DEAL_FACTORIES], stand, [
-        (flow_key((5, 1), (6, 2), 3), cells([800_000, 2])), (flow_key((5, 1), (6, 2), 4), [.Unrecorded, oil]), (flow_key((5, 1), (0xff_ffff, 9), 3), cells([1, 1]))
+        (flow_key((5, 1), (6, 2), 3), cells([800_000, 2])), (flow_key((5, 1), (6, 2), 4), [.Unrecorded, oil.clone()]), (flow_key((5, 1), (0xff_ffff, 9), 3), cells([1, 1]))
     ])
 }
 priv fn trade_tables(hour: i32, italian: facts.kit.Made, oil: facts.kit.Made, stand: facts.kit.Stand) -> facts.kit.Tables { world_at(hour, trade_reads(), [flows_of(oil, stand), powers(italian)]) }
@@ -143,7 +143,7 @@ test "hours in which nobody can tell trade leave a lower bound behind, and a dea
         let tables = resource_tables(110)
         let answer = trade_totals(desk_at(tables), hour_of(110), unread.priced(), facts.shared.RateEntry.nothing())
         // By the resource's word: oil, then steel; first all rates, then all sums.
-        assert [part.key for part in answer.parts] == ["ic:oil", "ic:steel", "banked:ic:oil", "banked:ic:steel"]
+        assert [part.key.clone() for part in answer.parts] == ["ic:oil", "ic:steel", "banked:ic:oil", "banked:ic:steel"]
         assert read_figure(answer, TOTALS_RATE, 0).1 == FACTORIES_UNREAD && read_figure(answer, 5, 0).1 == FACTORIES_UNREAD && read_figure(answer, 6, 0) == (700_000i64, "") && read_figure(answer, 8, 0) == (0i64, "")
     }
 }
@@ -246,6 +246,6 @@ test "where only one row moves only its line does, and a branch that asks for no
         past.forget(scene.hour)
     }
     let (german, italian) = (out.line(5u64 << 32), out.line(6u64 << 32))
-    assert [out.held_at(german, hour) for hour in [100, 101, 102, 103]] == [facts.kit.Reading.Value(250_000), .Value(750_000), .Absent, .Value(1_000_000)]
-    assert [out.held_at(italian, hour) for hour in [100, 101, 102, 103]] == [facts.kit.Reading.Value(500_000), .Value(500_000), .Value(500_000), .Value(500_000)]
+    assert [out.held_at(german, hour) for hour in [100i32, 101, 102, 103]] == [facts.kit.Reading.Value(250_000), .Value(750_000), .Absent, .Value(1_000_000)]
+    assert [out.held_at(italian, hour) for hour in [100i32, 101, 102, 103]] == [facts.kit.Reading.Value(500_000), .Value(500_000), .Value(500_000), .Value(500_000)]
 }

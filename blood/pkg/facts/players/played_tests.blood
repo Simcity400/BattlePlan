@@ -16,7 +16,7 @@ priv fn session_of(evening: Evening) -> facts.shared.SessionOrders {
         let own = facts.shared.OrderCounts { orders: if is_paused { 0 } else { evening.orders[at] }, paused: if is_paused { evening.orders[at] } else { 0 }, unresolved: if at == 0 { evening.unclear } else { 0 } }
         counts.push(facts.shared.HourOrders { hour, counts: own, incomplete: false })
     }
-    let seen = facts.shared.Observation { at: 0, end: evening.orders.len() * HOUR_LONG, country: 1, player: 7, tag: .Some("GER"), name: .Set(evening.name), counts }
+    let seen = facts.shared.Observation { at: 0, end: evening.orders.len() * HOUR_LONG, country: 1, player: 7, tag: .Some("GER"), name: .Set(evening.name.clone()), counts }
     facts.shared.SessionOrders {
         hours: (101, 100 + evening.orders.len().to_i32()), loaded: .None, session: 77, frequency: TICKS, spans, actors: [facts.shared.ActorTimeline { actor: 1, player_id: "anna", observations: [seen] }]
         unknown_hours: [], paused_unknown_hours: [], clock: [facts.shared.ClockChange { at: 450, hour: 102, control: .Pause, paused: true, speed: .None, complete: true, by: .None }]

@@ -13,7 +13,13 @@ priv fn run_of_span(lane: str, span: facts.kit.Span) -> widget.timeline.Run {
     run.until = views.shared.until_of(span)
     run
 }
-priv fn spec_of(on: views.shared.Ground, spans: facts.kit.Spans) -> widget.timeline.TimelineSpec { widget.timeline.TimelineSpec { first: on.first, gaps: views.shared.history_gaps(spans) } }
+/// The first hour of the line. Somebody holds a tag in it, if that was recorded at all.
+priv fn first_of_line(on: views.shared.Ground, spans: facts.kit.Spans) -> i32 {
+    let first = if spans.spans.is_empty() { on.hour() } else { std.num.min(spans.spans[0].start, on.hour()) }
+    let tenures = on.tenures.list()
+    if tenures.is_empty() { first } else { std.num.min(tenures[0].first, first) }
+}
+priv fn spec_of(on: views.shared.Ground, spans: facts.kit.Spans) -> widget.timeline.TimelineSpec { widget.timeline.TimelineSpec { first: first_of_line(on, spans), gaps: views.shared.history_gaps(spans) } }
 /// The one country that held a slot at an hour, by its place among those of the line.
 priv fn country_at(tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> Option<u32> {
     for own in tenancy.spans(slot, hour, hour) { if own.by is .One(place) { return .Some(place) } }
@@ -153,7 +159,10 @@ priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenanc
     for lord in mut all {
         if chosen is .Some(countries) && !is_among(countries, lord) { continue }
         for held in lord.subjects { if held.is_ongoing { lord.count += 1 } else if has_former { lord.former += 1 } }
-        if !has_former { lord.subjects.retain({ held => held.is_ongoing }) }
+        if !has_former {
+            let ongoing: Vec<HeldSubject> = [held.clone() for held in lord.subjects if held.is_ongoing]
+            lord.subjects = ongoing
+        }
         if lord.subjects.is_empty() { continue }
         lord.subjects.sort_by({ a, b => if by_name || a.since == b.since { compare_lanes(a.who, b.who) } else { a.since.cmp(b.since) } })
         shown.push(lord.clone())
@@ -167,8 +176,8 @@ priv fn overlords(options: views.shared.Options, on: views.shared.Ground, tenanc
 priv fn compare_lanes(a: LaneWho, b: LaneWho) -> Ordering { a.who.name.compare(b.who.name, .Ascending).then(a.key.cmp(b.key)) }
 /// Whether the overlord or one of its subjects is chosen.
 priv fn is_among(countries: [u32], lord: Overlord) -> bool {
-    if lord.who.country is .Some(own) && countries.contains(own) { return true }
-    for held in lord.subjects { if held.who.country is .Some(own) && countries.contains(own) { return true } }
+    if lord.who.country is .Some(own) && countries.any({ place => place == own }) { return true }
+    for held in lord.subjects { if held.who.country is .Some(own) && countries.any({ place => place == own }) { return true } }
     false
 }
 
@@ -183,7 +192,11 @@ priv struct PactKind { kind: u32, name: value.Value<value.Text>, paint: Option<w
 /// Whom a country has agreements with, those of each kind and direction apart.
 priv fn partners_of(options: views.shared.Options, spans: facts.kit.Spans, chosen: u32) -> Vec<Partner> {
     let wanted: Vec<u32> = []
-    for key in options.rows(KINDS) { if key.starts_with("#") && (try std.num.parse_u32(key[1..])) is .Ok(kind) { wanted.push(kind) } }
+    for key in options.rows(KINDS) {
+        if !key.starts_with("#") { continue }
+        let kind: Option<u32> = try std.num.parse_u32(key[1..])
+        if kind is .Some(own) { wanted.push(own) }
+    }
     let has_ended = options.toggle(ENDED)
     let partners: Vec<Partner> = []
     for at in 0..spans.spans.len() {

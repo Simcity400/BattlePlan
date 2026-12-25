@@ -38,7 +38,7 @@ impl facts.sweep.Lasting for LicenceRates {
 }
 /// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
 pub fn LicenceRates.priced(found: LicenceRates) -> facts.shared.RateRows needs { facts.kit.Content } {
-    let speed = try facts.shared.CivilianSpeed.read()
+    let speed = facts.shared.CivilianSpeed.read()
     // What is made is industry already.
     found.inputs.priced(2, false, { input => if input.measure == MADE { facts.shared.Rate.Known(input.count) } else { industry_of(input, found.unread, speed, "licensee", false) } })
 }

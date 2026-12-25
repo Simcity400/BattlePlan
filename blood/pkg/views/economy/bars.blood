@@ -179,7 +179,8 @@ fn fuel_day_bars(options: views.shared.Options, on: views.shared.Ground, mut wor
     let answer = work.answer(0)?
     let .Some(row) = row_with(answer, facts.kit.RowKey { high: slot.to_u64(), low: 0 }) else { fail views.shared.not_recorded("No fuel day recorded") }
     let gained = day_figure(answer, .Gained, row)
-    if gained is .Absent { gap: .NotRecorded, reason } && is_no_day(answer, row, gained) { fail views.shared.not_recorded(reason.text()) }
+    let why: str = if gained is .Absent { gap: .NotRecorded, reason } { reason.text().to_owned() } else { "" }
+    if !why.is_empty() && is_no_day(answer, row, gained) { fail views.shared.not_recorded(why) }
 
     let format = fuel_format(options, views.shared.DECIMALS, true)
     let spec = widget.bars.Spec { form: .Race, label: "Fuel", format: format.clone(), unit: .Some("Fuel Per Day"), axis: .Off }
