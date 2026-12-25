@@ -1,9 +1,11 @@
 /// The memory that the program itself holds and what it gives back.
 ///
 /// On Windows Blood takes all its memory through two functions of the C runtime, `_aligned_malloc` and `_aligned_free`. A program with this
-/// package has those of `native/windows/heap.c` instead. A block of more than 8 KiB is pages of its own, and up to 2 MiB of such pages stay when
-/// they are given back, as in the Rust app: a list that is made again and again would otherwise get fresh pages each time, and each page costs
-/// more than what most work writes into it. Who finds the list of kept pages in use asks Windows, so no thread ever waits for another here.
+/// package has those of `native/windows/heap.c` instead, unless it brings its own: the collector does, because all it has must go with it.
+/// Windows' heap gets a block of about a megabyte or more from the system each time, and every fresh page costs more than what most work writes
+/// into it. So up to 2 MiB of such blocks stay when they are given back, as much as the Rust app keeps. Smaller ones the heap keeps well by
+/// itself: with pages of their own from 8 KiB on, reading a recording took up to 1.3 times as long. No thread waits for another here: who finds
+/// the kept blocks in use asks Windows.
 namespace sys.heap
 
 pub shareable extern service Native {
@@ -15,7 +17,7 @@ pub shareable extern service Native {
 
 /// Gives the heap's freed memory back to the system, whichever thread freed it: at the end of a load, before a long wait.
 /// With the segment heap it takes milliseconds, so the thread that draws never calls it. The small blocks that Blood
-/// keeps for each thread stay, and so do the kept pages.
+/// keeps for each thread stay, and so do the large ones that are kept.
 pub fn return_freed() { let _ = std.mem.trim_heap() }
 
 /// The bytes the heap has from the system, or nothing when it does not say.

@@ -1,53 +1,48 @@
 #include <stdint.h>
-#include <string.h>
 #include <windows.h>
 #include <heapapi.h>
 
-enum { PAGE = 4096, SMALL = 8192, FRONT = 64, SLOTS = 64, KEPT = 2 << 20 };
+enum { PAGE = 4096, FRONT = 64, LARGE = 1000 << 10, KEPT = 2 << 20 };
 typedef struct Pages { uint8_t *base; size_t bytes; } Pages;
 
 static SRWLOCK lock = SRWLOCK_INIT;
-static Pages kept[SLOTS];
-static size_t count, kept_bytes;
+static Pages kept[2];
 static volatile LONG64 committed;
 
 static void release(Pages pages) {
-    if (VirtualFree(pages.base, 0, MEM_RELEASE)) InterlockedAdd64(&committed, -(LONG64)pages.bytes);
+    if (pages.base && VirtualFree(pages.base, 0, MEM_RELEASE)) InterlockedAdd64(&committed, -(LONG64)pages.bytes);
 }
 
 static Pages reused(size_t bytes) {
     Pages found = {0};
     if (!TryAcquireSRWLockExclusive(&lock)) return found;
-    size_t best = count;
-    for (size_t at = 0; at < count; at++)
-        if (kept[at].bytes >= bytes && kept[at].bytes / 2 <= bytes && (best == count || kept[at].bytes < kept[best].bytes)) best = at;
-    if (best < count) {
-        found = kept[best];
-        kept_bytes -= found.bytes;
-        count--;
-        memmove(kept + best, kept + best + 1, (count - best) * sizeof *kept);
+    int at = kept[0].bytes >= bytes && (kept[1].bytes < bytes || kept[0].bytes <= kept[1].bytes) ? 0 : 1;
+    if (kept[at].bytes >= bytes) {
+        found = kept[at];
+        kept[at] = (Pages){0};
     }
     ReleaseSRWLockExclusive(&lock);
     return found;
 }
 
 static void keep(Pages pages) {
-    Pages oldest[SLOTS];
-    size_t leaving = 0;
-    if (pages.bytes > KEPT || !TryAcquireSRWLockExclusive(&lock)) {
-        release(pages);
-        return;
+    Pages gone[2] = {pages};
+    if (pages.bytes <= KEPT && TryAcquireSRWLockExclusive(&lock)) {
+        if (!kept[1].base) {
+            kept[1] = kept[0];
+            kept[0] = (Pages){0};
+        }
+        gone[0] = kept[0];
+        if (kept[1].bytes + pages.bytes > KEPT) {
+            gone[1] = kept[1];
+            kept[1] = (Pages){0};
+        }
+        kept[0] = kept[1];
+        kept[1] = pages;
+        ReleaseSRWLockExclusive(&lock);
     }
-    while (count - leaving == SLOTS || kept_bytes + pages.bytes > KEPT) {
-        oldest[leaving] = kept[leaving];
-        kept_bytes -= kept[leaving++].bytes;
-    }
-    count -= leaving;
-    memmove(kept, kept + leaving, count * sizeof *kept);
-    kept[count++] = pages;
-    kept_bytes += pages.bytes;
-    ReleaseSRWLockExclusive(&lock);
-    while (leaving) release(oldest[--leaving]);
+    release(gone[0]);
+    release(gone[1]);
 }
 
 static void *take_pages(size_t size) {
@@ -72,13 +67,13 @@ static void *take_pages(size_t size) {
     return block;
 }
 
-void *sys_heap_take(size_t size, size_t align) __asm__("_aligned_malloc");
-void sys_heap_give(void *block) __asm__("_aligned_free");
+__attribute__((weak)) void *sys_heap_take(size_t size, size_t align) __asm__("_aligned_malloc");
+__attribute__((weak)) void sys_heap_give(void *block) __asm__("_aligned_free");
 
 void *sys_heap_take(size_t size, size_t align) {
     if (align < 16) align = 16;
     if (size > SIZE_MAX / 2 || align > SIZE_MAX / 4) return NULL;
-    if (size > SMALL && align <= FRONT) return take_pages(size);
+    if (size >= LARGE && align <= FRONT) return take_pages(size);
     uint8_t *raw = HeapAlloc(GetProcessHeap(), 0, size + align);
     if (!raw) return NULL;
     uintptr_t *block = (uintptr_t *)(((uintptr_t)raw + align) & ~(uintptr_t)(align - 1));

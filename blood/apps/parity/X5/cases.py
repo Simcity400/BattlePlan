@@ -237,7 +237,7 @@ def even(rng):
             out += chunk(b"iCCP", packed)
             if rng.random() < 0.6: options += f",limit={max(0, len(told) + size(width) * rng.choice([1, 1, 2, 4]) + max(0, len(packed) - 128) + rng.choice([rng.randrange(-3, 4), rng.randrange(-300, 300)]))}"
         if color == 3: out += chunk(b"PLTE", rng.randbytes(3 << depth))
-        if rng.random() < 0.3: out += chunk(b"tRNS", (ground * 6)[:{0: 2, 2: 6}.get(color, 1 << min(depth, 8))])
+        if rng.random() < 0.3: out += chunk(b"tRNS", (ground * 6)[:{0: rng.choice([2, 2, 3, 4]), 2: rng.choice([6, 6, 7])}.get(color, 1 << min(depth, 8))])
         piece = rng.choice([len(body), len(body), 100, 8192, 31])
         for at in range(0, len(body), piece): out += chunk(b"IDAT", bytes(body[at:at + piece]))
         yield "png", options, made(f"even/{i}.png", out + chunk(b"IEND", b"")), "-"

@@ -43,6 +43,7 @@ trait Sink {
 }
 
 /// Passes over it.
+@derive(Copy)
 struct Ignored {}
 
 impl Sink for Ignored {
