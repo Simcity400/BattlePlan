@@ -104,8 +104,9 @@ fn Desk.has_destination(desk: Desk, path: [u32], count: u32) -> bool fails { con
 /// Where a unit would go and how long it would take.
 struct Preview { duration: Result<i64, str>, route: Vec<u32> }
 
-/// The rules of ways at the hour, with what only counters ask.
-struct CounterWorld { moves: view map.reads.moves.Moves, desk: Desk, ways: view map.base.sight.MovementContent }
+/// The rules of ways at the hour, with what only counters ask. It holds the rows and not the whole desk: the search has it twice, and the compiler gives up on
+/// what reaches the whole map (notes, patterns.md, 16).
+struct CounterWorld { moves: view map.reads.moves.Moves, frame: view record.derive.Frame, ways: view map.base.sight.MovementContent }
 priv fn admission_unrecorded() -> content.Refused { refused("task-force route admission inputs (owner navy range, theatres and nearest-base caches) are not recorded") }
 
 impl content.units.unit_path.MoveWorld for CounterWorld {
@@ -132,9 +133,9 @@ impl content.units.unit_path.MoveWorld for CounterWorld {
     /// Whether a gun can roll over an edge: both ends on land, at rest, with a railway that stands, and an edge between them.
     fn counter_rail_connected(world: CounterWorld, from_: u32, to: u32) -> bool fails { content.Refused } {
         for province in [from_, to] { if present(world.ways.map.terrain(province), "fresh ETA province $province has no content terrain")?.flags & 1 == 0 { return false } }
-        world.desk.whole(.RailCooldowns)?
-        let source = world.desk.maybe<record.tables.domains.land.RailCooldownRow>(from_.to_u64())?
-        let target = world.desk.maybe<record.tables.domains.land.RailCooldownRow>(to.to_u64())?
+        told(try world.frame.check_complete(.RailCooldowns))?
+        let source = told(try world.frame.find_by<record.tables.domains.land.RailCooldownRow>(from_.to_u64()))?
+        let target = told(try world.frame.find_by<record.tables.domains.land.RailCooldownRow>(to.to_u64()))?
         let (.Some(first), .Some(second)) = (source, target) else { return false }
         for row in [first, second] {
             if row.cooldown_ticks != 0 { return false }
@@ -143,14 +144,14 @@ impl content.units.unit_path.MoveWorld for CounterWorld {
             let stands = if selected.building is .Some(health) { health.level > 0 } else { false }
             if !stands { return false }
         }
-        world.desk.whole(.RailEdges)?
-        told(try world.desk.frame().find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to)))? is .Some(_)
+        told(try world.frame.check_complete(.RailEdges))?
+        told(try world.frame.find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to)))? is .Some(_)
     }
     fn counter_railway_orders_group(world: CounterWorld, handle: u64) -> u64 fails { content.Refused } {
-        let gun = world.desk.gun(handle)?
+        let gun = gun_in(world.frame, handle)?
         let read = value_of(gun.fresh, "RailwayGunCounterInputs.fresh")?
         let fresh = present(read, "fresh ETA railway inputs were refused")?
-        if !fresh.sample_hour.fresh_at(world.desk.frame().hour) { fail refused("fresh ETA railway group is not from the frame hour") }
+        if !fresh.sample_hour.fresh_at(world.frame.hour) { fail refused("fresh ETA railway group is not from the frame hour") }
         present(fresh.orders_group, "fresh ETA railway orders group was refused")?
     }
     fn counter_task_force_access(_world: CounterWorld, _handle: u64, _to: u32) -> bool fails { content.Refused } { fail admission_unrecorded() }
@@ -166,7 +167,8 @@ impl content.units.unit_path.MoveWorld for CounterWorld {
     fn has_children(world: CounterWorld, triggers: [content.parser.Item]) -> bool fails { content.Refused } { content.units.unit_path.MoveWorld.has_children(world.moves, triggers)? }
 }
 
-fn Desk.gun(desk: Desk, handle: u64) -> record.tables.domains.presentation.RailwayGunCounterInputRow fails { content.Refused } { desk.row<record.tables.domains.presentation.RailwayGunCounterInputRow>(handle, "fresh ETA railway gun $handle is not recorded")? }
+fn Desk.gun(desk: Desk, handle: u64) -> record.tables.domains.presentation.RailwayGunCounterInputRow fails { content.Refused } { gun_in(desk.frame(), handle)? }
+priv fn gun_in(frame: record.derive.Frame, handle: u64) -> record.tables.domains.presentation.RailwayGunCounterInputRow fails { content.Refused } { present(told(try frame.find_by<record.tables.domains.presentation.RailwayGunCounterInputRow>(handle))?, "fresh ETA railway gun $handle is not recorded")? }
 /// The tables that a way needs whole, in the order in which the app names what is missing.
 priv fn Desk.check_route_tables(desk: Desk) fails { content.Refused } { for table in [record.tables.Table.Provinces, .CountryLinks, .Countries] { desk.whole(table)? } }
 
@@ -183,7 +185,7 @@ fn Desk.gun_preview(desk: Desk, moves: map.reads.moves.Moves, handle: u64, goal:
     let gun = desk.gun(handle)?
     desk.check_route_tables()?
     let ways = timing_of(desk.given.world)?
-    let world = CounterWorld { moves, desk, ways }
+    let world = CounterWorld { moves, frame: desk.frame(), ways }
     let route = moves.gun_route(world, gun, goal, content.units.unit_path.CounterRequest { class: .Army, strategic: gun.strategic_redeployment != 0, local_option })?
     let duration: Result<i64, str> = if route.is_empty() { .Ok(0) } else { (try desk.gun_duration(ways, gun, route)).map_err({ move refusal => refusal.why }) }
     Preview { duration, route }
@@ -253,7 +255,7 @@ fn Desk.division_preview(desk: Desk, moves: map.reads.moves.Moves, terms: record
     let division = desk.row<record.tables.domains.land.DivisionRow>(handle, "fresh ETA division ${record.derive.hex(handle)} is not recorded")?
     desk.check_route_tables()?
     let ways = timing_of(desk.given.world)?
-    let world = CounterWorld { moves, desk, ways }
+    let world = CounterWorld { moves, frame: desk.frame(), ways }
     let route = moves.counter_route(world, handle, goal, content.units.unit_path.CounterRequest { class: .Army, strategic: movement.strategic_redeployment != 0, local_option })?
     let duration: Result<i64, str> = if route.is_empty() { .Ok(0) } else { (try desk.route_duration(ways, terms, division, movement, route)).map_err({ move refusal => refusal.why }) }
     Preview { duration, route }

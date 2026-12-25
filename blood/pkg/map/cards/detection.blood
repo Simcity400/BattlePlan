@@ -44,7 +44,6 @@ pub struct RegionalDetection {
     sources: Result<map.reads.air.FrameSources, str>
 }
 priv fn why_not<T>(move answer: Result<T, content.Refused>) -> Result<T, str> { answer.map_err({ move refusal => refusal.why }) }
-priv fn why_unread<T>(move answer: Result<T, record.Invalid>) -> Result<T, str> { answer.map_err({ move refusal => refusal.why }) }
 
 /// `updated` as in `LocalClock.resolve`.
 pub fn RegionalDetection.read(given: RowsGiven, area: u32, updated: u32 -> Result<record.tables.base.day_night.Clock, str>) -> RegionalDetection from { given } fails { content.Refused } {
@@ -52,9 +51,9 @@ pub fn RegionalDetection.read(given: RowsGiven, area: u32, updated: u32 -> Resul
     let members = why_not(try members_of(given, area))
     let provinces: Vec<u32> = if members is .Ok(own) { own.clone() } else { [] }
     RegionalDetection {
-        given, area, members, holders: why_not(try holders_of(given, provinces)), countries: why_unread(try map.reads.air.Countries.read(given.frame)), radars: why_not(try radars_of(given, area))
-        relations: why_unread(try fog_relations(given)), night: why_not(try night_of(given, provinces, updated)), weather: why_not(try weather_of(given, area)), wings: why_not(try wings_over(given, area))
-        registry: why_not(try registry_of(given.frame, "Air detection base registry is incomplete")), sources: why_unread(try map.reads.air.FrameSources.read(given.frame))
+        given, area, members, holders: why_not(try holders_of(given, provinces)), countries: countries_in(given.frame), radars: why_not(try radars_of(given, area))
+        relations: (try fog_relations(given)).map_err({ move refusal => refusal.why }), night: why_not(try night_of(given, provinces, updated)), weather: why_not(try weather_of(given, area)), wings: why_not(try wings_over(given, area))
+        registry: why_not(try registry_of(given.frame, "Air detection base registry is incomplete")), sources: sources_in(given.frame)
     }
 }
 priv fn members_of(given: RowsGiven, area: u32) -> Vec<u32> fails { content.Refused } { given.area(area, "strategic region content is missing")?.provinces.clone() }

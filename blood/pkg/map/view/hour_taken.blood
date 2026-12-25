@@ -2,7 +2,8 @@
 /// app makes them in its overlay (viewer-playback/src/overlay.rs, viewer/src/app.rs from 7081 on); here the view makes only those that are asked for.
 namespace map.view
 
-/// The versions of the layers that were handed on, so that nobody is given the same twice.
+/// The versions of the layers that were handed on, so that nobody is given the same twice. The first time every layer is news, also one that shows nothing:
+/// whoever draws has to hear that there is nothing.
 struct Taken { versions: Vec<u64> = [] }
 
 /// The result of a layer at the hour that is shown. None where it is refused or not shown.
@@ -17,7 +18,7 @@ fn HourSlot.version(slot: HourSlot, layer: map.layers.run.Layer) -> u64 { if slo
 
 /// Whether the layer has another result than when this was asked last.
 fn Taken.is_new(mut taken: Taken, slot: HourSlot, layer: map.layers.run.Layer) -> bool {
-    while taken.versions.len() < map.layers.run.LAYER_COUNT { taken.versions.push(0) }
+    while taken.versions.len() < map.layers.run.LAYER_COUNT { taken.versions.push(std.u64.MAX) }
     let version = slot.version(layer)
     let is_new = taken.versions[layer.index()] != version
     taken.versions[layer.index()] = version
