@@ -35,6 +35,8 @@ pub struct RowAsk {
     pub is_over: bool = false
     /// Laid out in a room of this size.
     room: Option<[i32; 2]> = .None
+    /// Nothing of it can be hit.
+    is_silent: bool = false
 }
 
 /// A row as it stands. The first ones of `Form.rows` are those of this time, in the order in which they were asked for.
@@ -46,12 +48,20 @@ struct Row {
     stands: Stands
     was: Stands
     is_later: bool
+    is_silent: bool
 }
-/// Where a row is painted, and which one: `version` is its form's. Another one makes another window of the whole.
+/// Where a row is painted, and which one: `version` is its form's, `turn` its place among those at the same part (`turn_of`). Another one makes
+/// another window of the whole.
 @derive(Copy, Eq)
 struct Stands { version: u64, holder: map.gui.files.Holder, turn: u64, place: Option<[i32; 2]>, is_over: bool }
 priv const NO_HOLDER: map.gui.files.Holder = map.gui.files.Holder { path: map.gui.files.Spot { window: 0, at: 0 }, child: .None, content: [0, 0], origin: [0.0, 0.0], scale: 1.0, logical: [0, 0], clip: .None, opacity: 1.0, before: 0, position: .None, within: map.gui.files.NOTHING }
 priv const NOWHERE: Stands = Stands { version: 0, holder: NO_HOLDER, turn: 0, place: .None, is_over: false }
+
+/// Rows are painted in the order in which they were asked for, and the copies that belong to one right behind it.
+fn turn_of(row: u64, nth: u64) -> u64 { row << 32 | nth }
+/// A row painted once more, somewhere else: the many pieces of the lines in a tree are few windows. Nothing of it can be hit.
+@derive(Copy, Eq)
+struct Copied { row: u64, holder: map.gui.files.Holder, place: [i32; 2], turn: u64 }
 
 /// The slots that rows got in a grid, to move them over one another later.
 struct KeptGrid { spot: map.gui.files.Spot, holder: map.gui.files.Holder, layout: map.gui.files.GridLayout, rows: Vec<u64> }
@@ -68,7 +78,7 @@ priv fn Form.seat(mut form: Form, name: str) -> u64 {
     }
     let own = Form.new()
     own.prefix = "${form.prefix}$name/"
-    form.rows.push(Row { name: name.clone(), form: own, spot: map.gui.files.Spot { window: 0, at: 0 }, stands: NOWHERE, was: NOWHERE, is_later: false })
+    form.rows.push(Row { name: name.clone(), form: own, spot: map.gui.files.Spot { window: 0, at: 0 }, stands: NOWHERE, was: NOWHERE, is_later: false, is_silent: false })
     let last = form.rows.len() - 1
     if last != at { form.rows.swap(at, last) }
     form.is_changed = true
@@ -113,9 +123,24 @@ pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
         spot = own
     }
     let first = form.row_at
+    if form.fill_rows(given, spot, holder, asks, fill) && form.template != map.gui.files.NOTHING { form.place_all(given, spot, holder, first, asks) }
+}
+/// The same where the caller has worked out the holder himself, in the window's own layout: a place in one of its rows. Each has a place `.At`, or
+/// is only there for `paint_again`. Answers which row the first one is.
+fn Form.rows_in(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, holder: map.gui.files.Holder, asks: [RowAsk], fill: (u64, mut Form) -> ()) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    form.lay(given)
+    let first = form.row_at
+    if form.fault is .Some(_) || !form.fill_rows(given, map.gui.files.Spot { window: map.gui.files.NOTHING, at: 0 }, holder, asks, fill) { return first }
+    for at in 0..asks.len() { if asks[at].place is .At(to) { form.rows[first + at].stands.place = .Some(to) } }
+    first
+}
+/// Paints a row once more, as the `nth` behind the row `behind`.
+fn Form.paint_again(mut form: Form, row: u64, holder: map.gui.files.Holder, place: [i32; 2], behind: u64, nth: u64) { form.now.copies.push(Copied { row, holder, place, turn: turn_of(behind, nth + 1) }) }
+/// Fills in rows without giving them a place. False if the window can't be shown.
+priv fn Form.fill_rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, holder: map.gui.files.Holder, asks: [RowAsk], fill: (u64, mut Form) -> ()) -> bool needs { sys.maths.C, sys.maths.C64 } {
     for at in 0..asks.len() {
         let ask: view RowAsk = asks[at]
-        let .Some(number) = form.number_of(given, ask.of) else { return }
+        let .Some(number) = form.number_of(given, ask.of) else { return false }
         let own = form.seat(ask.name)
         let room = ask.room ?? (if ask.fits_holder { holder.content } else { VIEWPORT })
         std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
@@ -124,9 +149,9 @@ pub fn Form.rows(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
         form.rows[own].form.close(given)
         std.mem.swap(mut form.kit, mut form.rows[own].form.kit)
         form.take_over(own, spot, holder, ask)
-        if form.fault is .Some(_) { return }
+        if form.fault is .Some(_) { return false }
     }
-    if form.template != map.gui.files.NOTHING { form.place_all(given, spot, holder, first, asks) }
+    true
 }
 /// One of them.
 pub fn Form.row(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, ask: RowAsk, fill: (mut Form) -> ()) needs { sys.maths.C, sys.maths.C64 } { form.rows(given, path, [ask.clone()], { _, mut row => fill(mut row) }) }
@@ -142,12 +167,14 @@ priv fn Form.take_over(mut form: Form, at: u64, spot: map.gui.files.Spot, holder
     if form.rows[at].form.is_waiting { form.is_waiting = true }
     form.rows[at].spot = spot
     form.rows[at].is_later = ask.place == .Later
+    form.rows[at].is_silent = ask.is_silent
     let own = holder
-    if ask.is_over && form.instance.len() > 0 { own.before = form.instance[0].laid.layout.own.parts.to_u32() }
-    form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: at, place: .None, is_over: ask.is_over }
+    if ask.is_over && form.instance.len() > 0 { own.before = form.part_count() }
+    form.rows[at].stands = Stands { version: form.rows[at].form.version, holder: own, turn: turn_of(at, 0), place: .None, is_over: ask.is_over }
 }
 
 /// Gives the rows from `first` on their places in one holder.
+@overflow(wrap)
 priv fn Form.place_all(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk]) {
     let window: view map.gui.files.Window = form.kit.windows[form.template.to_u64()]
     let element: view map.gui.files.Element = window.element(spot)
@@ -175,11 +202,33 @@ priv fn Form.place_all(mut form: Form, given: map.gui.files.Given<map.gui.sprite
         let turn = first
         for (which, to) in map.gui.files.list_places(overlapping[0], holder.content, sizes[0], next.len(), holder.position) {
             form.rows[first + next[which]].stands.place = .Some(to)
-            form.rows[first + next[which]].stands.turn = turn
+            form.rows[first + next[which]].stands.turn = turn_of(turn, 0)
             turn += 1
         }
     } else { for at in next { form.rows[first + at].stands.place = .Some([0, 0]) } }
 }
+/// Whether a row was asked for this time and is laid out. Once the window is refused its rows are filled in no more, so one that was asked for may
+/// not be there.
+fn Form.is_row_laid(form: Form, at: u64) -> bool { at < form.row_at && form.rows[at].form.is_laid }
+/// A row's window, its layout, and where an element lies in it. The first two only of one that is laid out.
+fn Form.row_window(form: Form, at: u64) -> view map.gui.files.Window from { form } { form.kit.windows[form.rows[at].form.template.to_u64()] }
+fn Form.row_layout(form: Form, at: u64) -> view map.gui.files.Layout from { form } {
+    let row: view Row = form.rows[at]
+    let own: view map.gui.files.Instance = row.form.instance[0]
+    own.laid.layout
+}
+fn Form.row_rect(form: Form, at: u64, path: str) -> Option<[f32; 4]> {
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    let window: view map.gui.files.Window = form.row_window(at)
+    form.rows[at].form.rect_of(window.element(find_path(window, path)?).known)
+}
+fn Form.row_element(form: Form, at: u64, path: str) -> Option<view map.gui.files.Element> from { form } {
+    if at >= form.row_at || form.rows[at].form.template == map.gui.files.NOTHING { return .None }
+    let window: view map.gui.files.Window = form.row_window(at)
+    .Some(window.element(find_path(window, path)?))
+}
+/// Has a window of the files made ready, or asks for its pictures, so that nobody waits twice.
+fn Form.want_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str) { if given.interface.number(name) is .Some(number) { let _ = try form.kit.window_of(given, number) } }
 priv fn Form.size_of_row(form: Form, at: u64) -> [i32; 2] { if form.rows[at].form.is_laid { form.rows[at].form.instance[0].laid.layout.size } else { [0, 0] } }
 /// Rows in the slots of a grid, each as large as its window is by the files.
 priv fn Form.place_slots(mut form: Form, spot: map.gui.files.Spot, holder: map.gui.files.Holder, first: u64, asks: [RowAsk], which: Vec<u64>) {
@@ -402,8 +451,10 @@ pub fn Form.steps(mut form: Form, path: str, area: [f32; 4], range: u64, page: u
     position.to_u64()
 }
 /// How far a list is scrolled, 0 for one that nobody has touched. In a row the row's name stands before the list's.
-pub fn Form.scrolled(form: Form, list: str) -> f32 {
-    for (name, at) in form.kit.view_.scroll { if name.len() == form.prefix.len() + list.len() && std.text.starts_with(name, form.prefix) && std.text.ends_with(name, list) { return if at.is_finite() { at } else { 0.0 } } }
+pub fn Form.scrolled(form: Form, list: str) -> f32 { form.scrolled_behind(form.prefix, list) }
+/// The same by a name that stands for itself, also in a row.
+fn Form.scrolled_behind(form: Form, prefix: str, list: str) -> f32 {
+    for (name, at) in form.kit.view_.scroll { if name.len() == prefix.len() + list.len() && std.text.starts_with(name, prefix) && std.text.ends_with(name, list) { return if at.is_finite() { at } else { 0.0 } } }
     0.0
 }
 /// How large a window of the files is with nothing written into it, to work out how many fit. None if there is none of that name.

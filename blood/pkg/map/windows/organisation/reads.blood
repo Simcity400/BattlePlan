@@ -1,0 +1,255 @@
+/// What a recording says of an industrial organisation at an hour, and what follows from that.
+namespace map.windows.organisation
+
+fn refused(move why: str) -> content.Refused { content.Refused { why } }
+fn has_word(text: str, word: str) -> bool { std.text.eq_ignore_ascii_case(text, word) }
+
+/// The rows of a table that an hour has, also where some are missing.
+fn rows_of(frame: record.derive.Frame, table: record.tables.Table) -> view record.derive.Held from { frame } fails { content.Refused } {
+    let .Some(held) = frame.table(table) else { fail refused(record.derive.NOT_SELECTED.clone()) }
+    if held.stand is .Unavailable { reason } { fail refused(reason.clone()) }
+    if held.stand is .NotRecorded { .. } { fail refused("${table.name()} is not recorded at this hour") }
+    held
+}
+/// The row with a number. Of a table that isn't whole nobody knows whether it has a row that isn't there.
+fn row_at<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, number: u64) -> Option<T> from {} fails { content.Refused } {
+    let table = record.derive.Tabled.table<T>()
+    let held = rows_of(frame, table)?
+    let found: Option<T> = held.find<T>(frame.hour, record.file.Key { high: 0, low: number }) catch { why => fail refused(why.why.clone()) }
+    if found is .None && held.stand is .Truncated { missing } { fail refused("${table.name()} is truncated ($missing rows omitted) and does not witness this key") }
+    found
+}
+
+/// A word that the game knows by a number.
+@derive(Eq)
+pub enum Spelled {
+    Text(str)
+    Unspelled { token: u32, why: str }
+}
+fn Spelled.text(own: Spelled) -> Option<str> { match own { .Text(text) => .Some(text.clone()), .Unspelled { .. } => .None } }
+/// `what` it is that can't be named.
+fn Spelled.missing(own: Spelled, what: str) -> Option<str> { match own { .Text(_) => .None, .Unspelled { token, why } => .Some("Not recorded: the $what with token $token cannot be named ($why).") } }
+fn spell(frame: record.derive.Frame, token: u32) -> Spelled {
+    if (try rows_of(frame, .LexicalTokens)) is .Err(why) { return .Unspelled { token, why: "LexicalTokens is not recorded at this hour: ${why.why}" } }
+    if map.windows.host.word_of(frame, token) is .Some(word) { .Text(word) } else { .Unspelled { token, why: "LexicalTokens does not spell it at this hour" } }
+}
+fn first_missing(all: Vec<Spelled>, what: str) -> Option<str> {
+    for own in all { if own.missing(what) is .Some(why) { return .Some(why) } }
+    .None
+}
+/// The policy that an organisation follows, or none. N2 asks for it too.
+pub fn policy_of(frame: record.derive.Frame, details: record.tables.domains.economy.IndustrialOrganisationDetailsRow) -> Option<Spelled> {
+    // The game writes the token of a certain word where there is no policy. Whether it is still that word stands in the recording.
+    let none: game.values.fixed_tokens.FixedToken = .Unselected
+    if (try rows_of(frame, .LexicalTokens)) is .Ok(_) {
+        let is_known = map.windows.host.word_of(frame, none.id()) is .Some(word) && none.spells(word)
+        if !is_known { return .Some(.Unspelled { token: details.state_policy, why: none.mismatch() }) }
+        if details.state_policy == none.id() { return .None }
+    }
+    .Some(spell(frame, details.state_policy))
+}
+
+struct Details {
+    row: record.tables.domains.economy.IndustrialOrganisationDetailsRow
+    policy: Option<Spelled>
+    unlocked: Vec<Spelled>
+    queued: Vec<Spelled>
+    allowed: Vec<Spelled>
+}
+/// An organisation at an hour. An `Err` is the reason why nobody knows it.
+struct Reading {
+    row: record.tables.domains.economy.IndustrialOrganisationRow
+    hour: i32
+    owner_tag: Option<str>
+    /// The key under which scripts define it.
+    token: Result<str, str>
+    custom_name: str
+    icon: str
+    details: Result<Details, str>
+    warnings: Vec<str>
+}
+fn Reading.of(frame: record.derive.Frame, organisation: u64, hour: i32) -> Reading fails { map.windows.host.Unshown } {
+    let found: Option<record.tables.domains.economy.IndustrialOrganisationRow> = row_at(frame, organisation) catch { why => fail map.windows.host.Unshown.Refused("Military industrial organisations are not recorded at this hour: ${why.why}") }
+    let .Some(row) = found else { fail map.windows.host.Unshown.Refused("Military industrial organisation $organisation is not recorded at hour $hour.") }
+    let warnings: Vec<str> = []
+    let owner_tag = tag_of_owner(frame, row, mut warnings)
+    let token: Result<str, str> = match spell(frame, row.token) { .Text(word) => .Ok(word), .Unspelled { why, .. } => .Err(why) }
+    let details: Result<Details, str> = .Err("no organisation details row was recorded for this organisation at this hour")
+    let read: Result<Option<record.tables.domains.economy.IndustrialOrganisationDetailsRow>, content.Refused> = try row_at(frame, organisation)
+    match move read {
+        .Ok(.Some(own)) => {
+            let (unlocked, queued, allowed): (Vec<Spelled>, Vec<Spelled>, Vec<Spelled>) = ([spell(frame, one) for one in own.unlocked], [spell(frame, one) for one in own.queued], [spell(frame, one) for one in own.allowed_policies])
+            details = .Ok(Details { policy: policy_of(frame, own), unlocked, queued, allowed, row: own })
+        }
+        .Ok(.None) => ()
+        .Err(why) => { details = .Err(why.why) }
+    }
+    let (custom_name, icon) = (game.text.trim(std.text.from_utf8_lossy(row.name)).to_owned(), game.text.trim(std.text.from_utf8_lossy(row.icon)).to_owned())
+    Reading { hour, owner_tag, token, custom_name, icon, details, warnings, row }
+}
+/// The country whose names and pictures it has.
+priv fn tag_of_owner(frame: record.derive.Frame, row: record.tables.domains.economy.IndustrialOrganisationRow, mut warnings: Vec<str>) -> Option<str> {
+    let read = try owner_in(frame, row)
+    match move read {
+        .Ok(.Some(tag)) => return .Some(tag)
+        .Ok(.None) => warnings.push("The organisation's owner has no recorded country at this hour: country-specific names and art are not used.")
+        .Err(why) => warnings.push("The organisation's owner is unknown because countries are not recorded at this hour (${why.why}): country-specific names and art are not used.")
+    }
+    .None
+}
+priv fn owner_in(frame: record.derive.Frame, row: record.tables.domains.economy.IndustrialOrganisationRow) -> Option<str> fails { record.Invalid } {
+    frame.check_complete(.Countries)?
+    let links = record.derive.Links.read(frame)?
+    let slots = frame.column(.Countries, "canonical_slot")?
+    for raw in [row.owner, row.country] {
+        let .Some(slot) = links.slot(raw) else { continue }
+        for at in 0..slots.len() {
+            if slots.number(at) != slot.to_i64() { continue }
+            if tag_at(frame, slots.keys()[at]) is .Some(tag) { return .Some(tag) }
+            break
+        }
+    }
+    .None
+}
+priv fn tag_at(frame: record.derive.Frame, key: record.file.Key) -> Option<str> {
+    let held = frame.table(.Countries)?
+    let read = try std.text.from_utf8_slice(held.bytes(held.column_number("tag")?, held.place(key)?)?)
+    if read is .Ok(tag) && !tag.is_empty() { .Some(tag.clone()) } else { .None }
+}
+/// Its details, if they are known.
+fn Reading.known(own: Reading) -> Option<view Details> from { own } { match own.details { .Ok(one) => .Some(one), .Err(_) => .None } }
+fn Reading.why_unknown(own: Reading) -> str { match own.details { .Ok(_) => "", .Err(why) => why.clone() } }
+/// How messages name it.
+fn Reading.subject(own: Reading) -> str { match own.token { .Ok(token) => token.clone(), .Err(_) => "${own.row.organisation}" } }
+fn Reading.script_key(own: Reading) -> str { match own.token { .Ok(token) => token.clone(), .Err(_) => "" } }
+
+/// How far a trait is.
+@derive(Eq)
+enum Status { Unlocked, Queued(u64), Available, Locked, Unknown(str) }
+/// As far as the recording says it: whether a locked one could be taken now is for its triggers to say.
+fn Reading.status(own: Reading, token: str) -> Status {
+    match own.details {
+        .Err(why) => .Unknown("Not recorded: organisation details are unavailable at this hour ($why).")
+        .Ok(details) => {
+            for one in details.unlocked { if one.text() is .Some(text) && has_word(text, token) { return .Unlocked } }
+            for at in 0..details.queued.len() { if details.queued[at].text() is .Some(text) && has_word(text, token) { return .Queued(at + 1) } }
+            if first_missing(details.unlocked, "unlocked trait") is .Some(why) { return .Unknown(why) }
+            if first_missing(details.queued, "queued trait") is .Some(why) { return .Unknown(why) }
+            .Locked
+        }
+    }
+}
+/// The days until the policy can be another one.
+fn days_left(until: Option<i32>, hour: i32) -> Option<i32> {
+    let days = day_of(until?).saturating_sub(day_of(hour))
+    if days > 0 { .Some(days) } else { .None }
+}
+priv fn day_of(hour: i32) -> i32 { if hour >= 0 || hour % 24 == 0 { hour / 24 } else { hour / 24 - 1 } }
+
+/// What an organisation needs for its next size.
+@derive(Copy, Eq)
+struct FundsRule { base: f64, level_factor: f64, level_power: f64 }
+/// What it has of that. Without `limit` there is a reason.
+struct Funds { funds: f64, limit: Option<f64>, percent: Option<i32>, why: Option<str> }
+priv const ONE: f64 = 100000.0
+fn funds_of(row: record.tables.domains.economy.IndustrialOrganisationDetailsRow, rule: Result<FundsRule, str>) -> Funds needs { sys.maths.C64 } {
+    let funds = row.state_funds_raw.to_f64() / ONE
+    match rule {
+        .Err(why) => Funds { funds, limit: .None, percent: .None, why: .Some("Not recorded: funds threshold defines are unavailable ($why).") }
+        .Ok(own) => {
+            let level = std.num.max(row.state_size, 0).to_f64()
+            let raw = own.base + own.level_factor * sys.maths.C64.pow(level, own.level_power)
+            let limit = raw * (1.0 + row.state_size_cost_factor_raw.to_f64() / ONE).max(0.0)
+            if !limit.is_finite() || limit <= 0.0 { return Funds { funds, limit: .None, percent: .None, why: .Some("Not recorded: size-up threshold is non-positive or non-finite.") } }
+            let share = (funds / limit).max(0.0).min(1.0)
+            Funds { funds, limit: .Some(limit), percent: .Some((share * 100.0).round().to_i32()), why: .None }
+        }
+    }
+}
+/// A share in hundred thousandths with its sign, and one digit behind the point where that is not 0.
+fn signed_percent(raw: i64) -> str {
+    let rounded = (raw.to_f64() * 100.0 / ONE * 10.0).round() / 10.0
+    let digits = game.text.fixed(rounded, if (rounded - rounded.trunc()).abs() < 0.05 { 0 } else { 1 })
+    if digits.starts_with("-") { "$digits%" } else { "+$digits%" }
+}
+
+/// Whom a bonus is for.
+@derive(Eq)
+enum Target { Organisation, Equipment(Vec<Vec<u8>>), Group(Vec<u8>) }
+fn target_of(own: content.military.mio_traits.TraitName) -> Target {
+    if own.equipment_types.is_empty() { return .Organisation }
+    let types: Vec<Vec<u8>> = [content.parser.lower(name) for name in own.equipment_types]
+    types.sort_by { a, b => std.slice.cmp(a, b) }
+    let out: Vec<Vec<u8>> = []
+    for name in types { if out.is_empty() || out[out.len() - 1] != name { out.push(name.clone()) } }
+    .Equipment(out)
+}
+/// The bonuses of the first trait, the unlocked ones and the policy, added up for each of their targets.
+fn summed_bonuses(details: Details, tree: content.military.mio_traits.Tree, policy: Option<view content.military.industrial_organisations.policies.Policy>) -> Vec<(Target, Vec<content.military.mio_traits.Bonus>)> {
+    let totals: Vec<(Target, Vec<content.military.mio_traits.Bonus>)> = [(Target.Organisation, [])]
+    if tree.initial is .Some(own) { add_bonuses(mut totals, target_of(own), own.bonuses) }
+    for own in tree.traits {
+        let is_unlocked = std.slice.any(details.unlocked, { one => one.text() is .Some(text) && has_word(text, own.token) })
+        if is_unlocked { add_bonuses(mut totals, target_of(own), own.bonuses) }
+    }
+    if policy is .Some(own) { for (group, bonuses) in own.groups { add_bonuses(mut totals, .Group(content.parser.lower(group)), bonuses) } }
+    let out: Vec<(Target, Vec<content.military.mio_traits.Bonus>)> = []
+    for (target, bonuses) in totals {
+        let left: Vec<content.military.mio_traits.Bonus> = [bonus.clone() for bonus in bonuses if bonus.value != 0]
+        if !left.is_empty() { out.push((target.clone(), left)) }
+    }
+    out
+}
+priv fn add_bonuses(mut totals: Vec<(Target, Vec<content.military.mio_traits.Bonus>)>, target: Target, bonuses: [content.military.mio_traits.Bonus]) {
+    if bonuses.is_empty() { return }
+    let at = std.slice.find_index(totals, { own => own.0 == target }) ?? totals.len()
+    if at == totals.len() { totals.push((target.clone(), [])) }
+    for bonus in bonuses {
+        let held = std.slice.find_index(totals[at].1, { own => own.name == bonus.name })
+        if held is .Some(place) { totals[at].1[place].value = totals[at].1[place].value.wrapping_add(bonus.value) } else { totals[at].1.push(bonus.clone()) }
+    }
+}
+
+/// Which rows of its history are designs and which are products.
+struct History { designed: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>, produced: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow> }
+priv const NO_DESIGN_DATES: str = "Not recorded: this recording does not hold the organisation's design dates, so its research and designer history cannot be told apart from its production line history."
+fn History.of(frame: record.derive.Frame, organisation: u64) -> History fails { content.Refused } {
+    let rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow> = frame.between(record.file.Key { high: organisation, low: 0 }, record.file.Key { high: organisation, low: std.u64.MAX }) catch { why => fail refused("Not recorded: the organisation's history is unavailable at this hour (${why.why}).") }
+    split_history(rows)?
+}
+fn split_history(rows: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow>) -> History fails { content.Refused } {
+    let out = History { designed: [], produced: [] }
+    for row in rows {
+        match row.design_hour {
+            .NotRecorded => fail refused(NO_DESIGN_DATES.clone())
+            .Value(.Some(_)) => out.designed.push(row)
+            .Value(.None) => out.produced.push(row)
+        }
+    }
+    out
+}
+/// A design of its history: its name, and the key of its equipment, empty where nobody knows it.
+struct Design { row: Option<record.tables.domains.economy.VariantDefinitionRow>, why: str, name: Result<str, str>, equipment: Spelled }
+fn Design.of(frame: record.derive.Frame, variant: u64) -> Design {
+    let why = "VariantDefinitions has no row for this design at this hour"
+    let read: Result<Option<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid> = try frame.find_by(variant)
+    match move read {
+        .Ok(.Some(row)) => {
+            let equipment = spell(frame, row.equipment_token)
+            let own = game.text.trim(std.text.from_utf8_lossy(content.parser.c_string(row.display_name))).to_owned()
+            let name: Result<str, str> = if !own.is_empty() { .Ok(own) } else if equipment.text() is .Some(text) { .Ok(text) } else { .Err(equipment.missing("design's equipment") ?? "") }
+            return Design { row: .Some(row), why: "", name, equipment }
+        }
+        .Ok(.None) => ()
+        .Err(lost) => { why = "VariantDefinitions is unavailable: ${lost.why}" }
+    }
+    Design { row: .None, name: .Err("Not recorded: the design's name is unavailable ($why)."), equipment: .Unspelled { token: 0, why: "" }, why }
+}
+/// Why no picture of a design was found: the recorded one, or any for its equipment. None if it never had one.
+fn no_picture(row: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<(str, str)> {
+    if row.icon_active != 0 && !row.icon.is_empty() && row.icon.view_of() != b"." {
+        let asset = game.text.trim(std.text.from_utf8_lossy(row.icon)).to_owned()
+        if !asset.is_empty() { return .Some((asset.clone(), "recorded equipment icon '$asset' and all fallback candidates are missing from the installed interface")) }
+    }
+    if equipment.is_empty() { .None } else { .Some(("$equipment icon", "no equipment icon candidate for '$equipment' was found in the installed interface")) }
+}

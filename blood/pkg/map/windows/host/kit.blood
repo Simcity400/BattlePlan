@@ -19,7 +19,7 @@ priv fn Stamp.of(given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Stamp
     let flags: u64 = 0
     if given.pictures.flags is .Some(own) {
         let page: u64 = if own.small.on_card.len() > 0 { own.small.on_card[0].at.to_u64() } else { 0 }
-        flags = (page + 1) << 32 | own.small.version & 0xffff_ffff
+        flags = ((page + 1) << 32) | (own.small.version & 0xffff_ffff)
     }
     Stamp { art: given.pictures.art.version, flags, screen: given.pictures.physical_viewport ?? [0, 0] }
 }
@@ -81,6 +81,17 @@ fn Kit.window_of(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.Window
     .Some((kit.windows.len() - 1).to_u32())
 }
 
+/// An element of a window that was made ready.
+fn Kit.element_of(kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, path: str) -> Option<view map.gui.files.Element> from { kit } {
+    let number = given.interface.number(name)?
+    for at in 0..kit.windows.len() {
+        if kit.windows[at].number != number { continue }
+        let window: view map.gui.files.Window = kit.windows[at]
+        return .Some(window.element(find_path(window, path)?))
+    }
+    .None
+}
+
 /// An element at names divided by `/`, as the game's own code asks for one: what a drop-down shows lies right in it. The empty name is the
 /// window itself.
 fn find_path(window: map.gui.files.Window, path: str) -> Option<map.gui.files.Spot> {
@@ -106,12 +117,12 @@ priv fn child_called(window: map.gui.files.Window, around: u64, name: [u8]) -> u
     if inner != map.gui.files.NOTHING { for at in window.elements[inner.to_u64()].children { if content.parser.same_word(window.elements[at.to_u64()].name, name) { return at } } }
     map.gui.files.NOTHING
 }
-/// Whether an element of the window lies in another one, or is it.
+/// Whether an element of the window lies in another one, or is it. `around` is named as the layout names it, by the first of its path.
 fn lies_in(window: map.gui.files.Window, spot: map.gui.files.Spot, around: map.gui.files.Spot) -> bool {
     if spot.window != window.number || spot.at >= window.count { return false }
     let at = spot.at
     while at != map.gui.files.NOTHING {
-        if at == around.at { return true }
+        if window.elements[at.to_u64()].known.at == around.at { return true }
         at = window.objects[at.to_u64()].parent
     }
     false
