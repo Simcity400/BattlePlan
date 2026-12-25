@@ -63,8 +63,11 @@ def covers(a, b):
 def allowed(name, a, b, one, calls, whose, folders):
     """The rule by which ours may differ, or None. No rule lets ours touch fewer rows than today's app does."""
     if name in ("PoliticsStructure", "Popularities") and a == ["0"] and b:
-        named = one.get("CountryStability", []) if DAILY_POLITICS not in calls else ["every"] if "-" in whose else whose
-        is_right = CAPITAL in calls or b == named or b != ["every"] and covers(b, named) and (len(calls) > 1 or DAILY_POLITICS in calls) or b == ["every"] and len(calls) > 1
+        named = one.get("CountryStability", []) + whose
+        if "every" in named or "-" in whose:
+            named = ["every"]
+        # More than one call, or the daily update with its look before and after, may name more countries than touch this watch.
+        is_right = CAPITAL in calls or b == named or len(calls) + len(whose) > 1 and (b == ["every"] or covers(b, named))
         return "by country, where the app has one mark for all" if is_right else None
     if name in ONE and {tuple(a), tuple(b)} == {("0",), ("every",)}:
         return "a watch with one key"
