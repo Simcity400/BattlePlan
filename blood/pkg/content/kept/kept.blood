@@ -24,13 +24,15 @@ pub fn begin(room: u64) -> Vec<u8> {
     out
 }
 /// Puts the file in the place of an earlier one, in one step. `bytes` come from `begin`.
-pub fn write(path: str, key: [u8; 32], move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn write(path: str, key: [u8; 32], move bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, sealed(key, bytes))? }
+/// The whole file with its head, for somebody who writes it later.
+pub fn sealed(key: [u8; 32], move bytes: Vec<u8>) -> Vec<u8> {
     let (length, sum) = (bytes.len() - HEAD, std.hash.xxh64(bytes[HEAD..], 0))
     for at in 0u64..8 { bytes[at] = MARK.byte(at) }
     for at in 0u64..32 { bytes[8 + at] = key[at] }
     std.bytes.store_u64_le_slice(mut bytes, 40, length)
     std.bytes.store_u64_le_slice(mut bytes, 48, sum)
-    std.sys.Fs.write_atomic(path, bytes)?
+    bytes
 }
 
 /// The first eight bytes of a digest as letters, for the name of a file.

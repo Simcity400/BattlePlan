@@ -18,9 +18,11 @@ struct PiecesHeld {
     /// What the files that these layers see are called by, once somebody has asked.
     names: Vec<(Sees, Option<[u8; 32]>)> = []
     waiting: Vec<Waiting> = []
+    /// The folder of kept layers, if somebody has to look which of them are installed no longer.
+    untidy: str = ""
 }
-priv struct Waiting { path: str, key: [u8; 32], bytes: Vec<u8> }
-fn Pieces.none() -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld {}) } }
+priv struct Waiting { path: str, file: Vec<u8> }
+fn Pieces.new(untidy: str) -> Pieces { Pieces { held: std.sync.Mutex.new(PiecesHeld { untidy: untidy.clone() }) } }
 fn Pieces.close(move pieces: Pieces) {
     let Pieces { held } = move pieces
     let _ = held.into_inner()
@@ -39,9 +41,10 @@ fn Pieces.forget_names(pieces: Pieces) { pieces.held.with { mut held => held.nam
 /// What `make` reads from these layers, or the same from an earlier opening. `make` may read these layers and nothing else that can change. What
 /// it notes for a person is kept with it. `form` tells one way of reading from another.
 pub fn Layers.kept<T: content.kept.Keep>(layers: Layers, name: str, form: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
-    let place = if layers.reads is .Some(_) { Option<(str, [u8; 32])>.None } else { layers.piece_place(name, form, true) }
-    let .Some((path, key)) = place else { return (make(layers))? }
-    if content.kept.read(path, key) is .Some(bytes) {
+    let place = if layers.reads is .Some(_) { Option<(Vec<str>, [u8; 32])>.None } else { layers.piece_place(name, form, true) }
+    let .Some((paths, key)) = place else { return (make(layers))? }
+    for path in paths {
+        let .Some(bytes) = content.kept.read(path, key) else { continue }
         let taken: Result<(Notes, T), std.Malformed> = try content.kept.kept_value(bytes)
         if move taken is .Ok(own) {
             let (notes, value) = move own
@@ -60,20 +63,24 @@ pub fn Layers.kept<T: content.kept.Keep>(layers: Layers, name: str, form: str, m
     let out = std.bytes.Bytes.from_vec(content.kept.begin(1 << 16))
     content.kept.Keep.put(notes, mut out)
     content.kept.Keep.put(value, mut out)
-    layers.keep_later(path, key, std.bytes.Bytes.into_vec(move out))
+    layers.keep_later(paths[0], key, std.bytes.Bytes.into_vec(move out))
     value
 }
-priv fn Layers.keep_later(layers: Layers, path: str, key: [u8; 32], move bytes: Vec<u8>) { layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), key, bytes: std.mem.replace(mut bytes, []) }) } }
+priv fn Layers.keep_later(layers: Layers, path: str, key: [u8; 32], move bytes: Vec<u8>) {
+    let file = content.kept.sealed(key, bytes)
+    layers.mount.pieces.held.with { mut held => held.waiting.push(Waiting { path: path.clone(), file: std.mem.replace(mut file, []) }) }
+}
 
 /// As `kept`, for something that is made of a few files, whichever they are. `make` tells which files it asked for, also those that were not
 /// there: as long as each of them is the same, no other change matters.
 pub fn Layers.kept_on<T: content.kept.Keep>(layers: Layers, name: str, form: str, make: (Layers) -> Result<(T, Vec<Vec<u8>>), content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
-    let place = if layers.reads is .Some(_) { Option<(str, [u8; 32])>.None } else { layers.piece_place(name, form, false) }
-    let .Some((path, key)) = place else {
+    let place = if layers.reads is .Some(_) { Option<(Vec<str>, [u8; 32])>.None } else { layers.piece_place(name, form, false) }
+    let .Some((paths, key)) = place else {
         let (value, _) = (make(layers))?
         return value
     }
-    if content.kept.read(path, key) is .Some(bytes) {
+    for path in paths {
+        let .Some(bytes) = content.kept.read(path, key) else { continue }
         let taken: Result<(Vec<(Vec<u8>, [u8; 32])>, Notes, T), std.Malformed> = try content.kept.kept_value(bytes)
         if move taken is .Ok(own) {
             let (asked, notes, value) = move own
@@ -96,7 +103,7 @@ pub fn Layers.kept_on<T: content.kept.Keep>(layers: Layers, name: str, form: str
     content.kept.Keep.put(states, mut out)
     content.kept.Keep.put(notes, mut out)
     content.kept.Keep.put(value, mut out)
-    layers.keep_later(path, key, std.bytes.Bytes.into_vec(move out))
+    layers.keep_later(paths[0], key, std.bytes.Bytes.into_vec(move out))
     value
 }
 /// Names the file that answers for a path, by its bytes where their digest is known and else by its size and dates, or says that there is none.
@@ -122,9 +129,9 @@ priv fn Layers.state_of(layers: Layers, request: [u8]) -> Option<[u8; 32]> needs
 }
 
 /// Whether an earlier opening left this piece.
-pub fn Layers.kept_already(layers: Layers, name: str, form: str) -> bool needs { content.Reading } { if layers.piece_place(name, form, true) is .Some((path, key)) { content.kept.read(path, key) is .Some(_) } else { false } }
-/// The file of a piece and its key; nothing where none may be read. `by_facts`: it may rest on any of the files.
-priv fn Layers.piece_place(layers: Layers, name: str, form: str, by_facts: bool) -> Option<(str, [u8; 32])> {
+pub fn Layers.kept_already(layers: Layers, name: str, form: str) -> bool needs { content.Reading } { if layers.piece_place(name, form, true) is .Some((paths, key)) { paths.any({ path => content.kept.read(path, key) is .Some(_) }) } else { false } }
+/// The files that a piece may lie in, its own one first, and its key; nothing where none may be read. `by_facts`: it may rest on any of the files.
+priv fn Layers.piece_place(layers: Layers, name: str, form: str, by_facts: bool) -> Option<(Vec<str>, [u8; 32])> {
     let (folder, program) = layers.mount.pieces.held.with { mut held => (held.folder.clone(), held.program.clone()) }
     if folder == "" || layers.sees == .Base { return .None }
     if layers.words().identity == content.script.UNKNOWN_TABLES { return .None }
@@ -136,11 +143,24 @@ priv fn Layers.piece_place(layers: Layers, name: str, form: str, by_facts: bool)
     push_field(mut key, form)
     key.update(if layers.strict { b"strict " } else { b"usually" })
     key.update(layers.words().identity)
-    // Each stack of mods has files of its own, and one game that changes takes the place of its last ones. An installation has the player's folder
-    // as a layer, which a recording names only by what lies in it.
-    let stack = std.hash.Blake3.new()
-    for index in stack_of(layers).at { if layers.mount.layers[index].role != .UserDirectory { push_field(mut stack, layers.mount.layers[index].id) } }
-    .Some((joined(folder, "$name-${content.kept.tag(stack.finish())}.bin"), key.finish()))
+    // Each stack of mods has files of its own, and one game that changes takes the place of its last ones. What was recorded does not change, so
+    // recordings of different files do not take each other's place. An installation has the player's folder as a layer, which a recording names
+    // only by what lies in it.
+    let (stack, recorded) = (std.hash.Blake3.new(), std.hash.Blake3.new())
+    let is_recorded = false
+    for index in stack_of(layers).at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.role != .UserDirectory { push_field(mut stack, layer.id) }
+        if layer.recorded is .Some(own) {
+            is_recorded = true
+            push_field(mut recorded, layer.id)
+            recorded.update(own.hash)
+        }
+    }
+    let own = "$name-${content.kept.tag(stack.finish())}"
+    let paths: Vec<str> = if is_recorded { [joined(folder, "$own-${content.kept.tag(recorded.finish())}.bin")] } else { [] }
+    paths.push(joined(folder, "$own.bin"))
+    .Some((paths, key.finish()))
 }
 /// Names all files that a reader of these layers can come across, and what is withheld from it. An installation and a recording of the same files
 /// have the same name. None where some file's digest is not known, or the tables of the game's program.
@@ -175,14 +195,17 @@ priv fn files_named(layers: Layers) -> Option<[u8; 32]> {
 
 /// Writes what had to be made anew. To be called once the first picture stands. `same_as_installed` says that the caller compared the files that
 /// the recording carries with the installation's and found them equal (`resolve` and `Mount.exact`): without it nothing is written of a recording
-/// that carries files. Nor is anything of files that have changed since they were read. The answer is why something could not be written.
+/// that carries files. Nor is anything of files that have changed since they were read. The answer is why something could not be written. What
+/// was kept of mods that are gone is removed.
 pub fn Mount.keep_made(mount: Mount, same_as_installed: bool) -> Vec<str> needs { content.Reading } {
+    let untidy = mount.pieces.held.with { mut held => std.mem.replace(mut held.untidy, "") }
+    if untidy != "" { tidy(untidy) }
     let waiting: Vec<Waiting> = mount.pieces.held.with { mut held => std.mem.replace(mut held.waiting, []) }
     if waiting.is_empty() || !(same_as_installed || mount.layers().reads_installed()) { return [] }
     if (try mount.admit()) is .Err(_) || mount.is_unsound() { return [] }
     let folder = mount.pieces.held.with { mut held => held.folder.clone() }
     let _ = try std.sys.Fs.make_dir_all(folder)
-    let answers = std.tasks.par_map_dynamic(waiting, 1) { one => try content.kept.write(one.path, one.key, one.bytes.clone()) }
+    let answers = std.tasks.par_map_dynamic(waiting, 1) { one => try std.sys.Fs.write_atomic(one.path, one.file) }
     let faults: Vec<str> = []
     for at in 0..answers.len() { if answers[at] is .Err(fault) { faults.push("cache ${waiting[at].path}: ${fault.kind.message()}") } }
     faults

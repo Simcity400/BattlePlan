@@ -144,7 +144,7 @@ pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing:
     mount
 }
 priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
-    let seen = Seen.new()
+    let seen = Seen.doubting(memory.doubted)
     let game_dir = (try seen.root(options.game_dir)).ok() ?? ""
     let user_dir = (try seen.root(options.user_dir)).ok() ?? ""
     let nowhere = joined(options.cache_dir, "art-not-installed")
@@ -165,7 +165,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     let stack = std.bytes.Bytes.new()
     for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
     push_ids(mut stack, identity)
-    let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory)
+    let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory.doubted)
     if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, why, mut seen, mut shelf) }
     let lines: Vec<str> = []
     if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Native(_)) { lines.push(NATIVE_UNPROVEN.clone()) }
@@ -238,7 +238,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         hashed = close_book(move book, game_dir, user_dir, mut memory)
         shelf.keep(layers)
     }
-    shelf.close(asked)
+    let untidy = shelf.close(asked)
     let failed = try follow(mut layers, identity.loaded, mut lines)
     let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), .Look) }
     let recorded = match move stacks {
@@ -262,7 +262,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         content.script.Vocabulary.none()
     } } }
     if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, pieces: Pieces.none(), standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, pieces: Pieces.new(untidy), standing: Standing.new(seen) }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
@@ -314,7 +314,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             if layers[index].role == .Mod && (try portable_of(bytes)) is .Ok(digest) { layers[index].descriptor_digest = .Some(digest) }
             descriptor = .Some((last_name(path), layers[index].descriptor_digest ?? [0u8; 32]))
         }
-        let digested = try digest_layer(mut layers[index], mut book, .None)
+        let digested = try digest_layer(mut layers[index], mut book, mut seen, .None)
         match digested {
             .Ok(digest) => match layers[index].role {
                 .Vanilla => home = .Some(index)

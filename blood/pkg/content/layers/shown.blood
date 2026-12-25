@@ -164,7 +164,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
     let asked = mount.standing.begin()
     let shown: Vec<u64> = []
-    let shelf = open_shelf(options.cache_dir, true, .None, Memory.new())
+    let shelf = open_shelf(options.cache_dir, true, .None, mount.standing.doubted())
     for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut asked)?, selected, recorded, mut plan.warnings) {
         if stop.requested() { fail cancelled() }
         let .Some(source) = one.source else { continue }

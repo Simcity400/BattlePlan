@@ -89,20 +89,35 @@ test "nothing is kept of files that change, that cannot be read, or that a recor
         written?
         assert faults.is_empty() && !std.sys.Fs.exists("$root/cache/pieces")?
         std.sys.Fs.remove("$root/steamapps/common/Game/common/ideas/more.txt")?
-        for same in [false, true] {
-            let mount = mounted_again(root, identity, bytes)?
-            mount.words.identity = [1u8; 32]
-            mount.keep_in("$root/cache/pieces", "1")
-            let got = try ideas_of(mount, "1")
-            // As in a recording that holds the files themselves and not only what they hash to.
-            mount.layers[0].facts = .Carried
-            let _ = mount.keep_made(same)
-            let _ = mount.close()
-            assert got? == ("ideas = { a = 1 }ideas = { b = 1 }", true) && std.sys.Fs.exists("$root/cache/pieces")? == same
+        for same in [false, true] { assert opened_recording(root, identity, bytes, same)? == ("ideas = { a = 1 }ideas = { b = 1 }", true) && std.sys.Fs.exists("$root/cache/pieces")? == same }
+        // A recording takes what readers of an installation made that has the same facts.
+        std.sys.Fs.remove_tree("$root/cache/pieces")?
+        assert opened(root, "1", 1, "1")?.1 && !opened_recording(root, identity, bytes, true)?.1
+        // Whoever goes from one recording to another and back finds the pieces of both.
+        std.sys.Fs.remove_tree("$root/cache/pieces")?
+        let own = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        put(own, "ideas = { b = 2 }")?
+        let (later, its_bytes) = recorded_in(root)?
+        for turn in 0u64..4 {
+            let is_later = turn % 2 == 0
+            let text = if is_later { "ideas = { b = 2 }" } else { "ideas = { b = 1 }" }
+            put(own, text)?
+            let got = if is_later { opened_recording(root, later, its_bytes, true)? } else { opened_recording(root, identity, bytes, true)? }
+            assert got == ("ideas = { a = 1 }$text", turn < 2)
         }
-        // The installation has the same facts, so it takes what the recording's readers made.
-        assert opened(root, "1", 1, "1")?.1 == false
     }
+}
+/// The ideas of a recording that holds the files themselves and not only what they hash to, and whether they had to be read. `same`: the caller
+/// found them equal to the installed ones.
+fn opened_recording(root: str, identity: Identity, bytes: Vec<u8>, same: bool) -> (str, bool) needs { content.Reading } fails { content.Failure } {
+    let mount = mounted_again(root, identity, bytes)?
+    mount.words.identity = [1u8; 32]
+    mount.keep_in("$root/cache/pieces", "1")
+    let got = try ideas_of(mount, "1")
+    mount.layers[0].facts = .Carried
+    let _ = mount.keep_made(same)
+    let _ = mount.close()
+    got?
 }
 test "a piece of a few files is made anew when one of these changes or comes, and for no other reason" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {

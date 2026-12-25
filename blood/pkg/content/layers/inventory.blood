@@ -3,7 +3,7 @@ namespace content.layers
 
 /// A file of a layer. Its name lies among the inventory's names. `beaten` is one that the recording holds under another spelling as well, which
 /// counts. `covered` says that it belongs to the recording's content identity, `link` that it only leads to a file, `linked` that it lies behind
-/// a link, `several` that it has other names too, so that its folder alone does not vouch for its state.
+/// a link.
 @derive(Copy)
 struct Member {
     from: u64
@@ -12,7 +12,6 @@ struct Member {
     beaten: bool = false
     link: bool = false
     linked: bool = false
-    several: bool = false
     size: u64 = 0
     digest: [u8; 32] = [0u8; 32]
     record: u64 = 0
@@ -38,6 +37,8 @@ struct Inventory {
     /// Names all covered files with their sizes and dates; and with their sizes and digests, once all of these are known.
     dated: [u8; 32] = [0u8; 32]
     digested: Option<[u8; 32]> = .None
+    /// The covered files that have other names too. What is written through another name their folders may not hear of.
+    several: Vec<u64> = []
     /// The folders that were walked.
     folders: Vec<WalkedFolder> = []
     /// The folders below the layer's top that the walk began with. None of a layer with links in it: that one is walked every time.
@@ -137,7 +138,7 @@ priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisati
 struct WalkedFolder { path: str, names: [u8; 32], stamps: [u8; 32] = [0u8; 32], glanced: [u8; 32] = NO_GLANCE, volume: u64 = 0 }
 const NO_GLANCE: [u8; 32] = [0u8; 32]
 /// What a walk has come across: the files, by the names that lie in `names`; the folders; and the links.
-struct Walked { names: Vec<u8> = [], files: Vec<Member> = [], folders: Vec<WalkedFolder> = [], links: Vec<(str, Link)> = [] }
+struct Walked { names: Vec<u8> = [], files: Vec<Member> = [], folders: Vec<WalkedFolder> = [], links: Vec<(str, Link)> = [], doubted: Set<str> = Set.new() }
 fn Walked.path(walked: Walked, at: u64) -> [u8] from { walked } { name_at(walked.names, walked.files[at]) }
 
 /// What a folder holds, by name.
@@ -154,10 +155,19 @@ priv fn in_text(move listed: Result<sys.files.Listing, std.sys.IoError>) -> sys.
     }
 }
 /// The stamps of a folder's own files, in the order of their names. Those that the folder does not vouch for are asked by themselves.
-priv fn stamps_in(folder: str, entries: sys.files.Listing) -> Vec<FileStamp> needs { std.sys.Fs } fails { content.Failure } {
+priv fn stamps_in(folder: str, entries: sys.files.Listing, doubted: Set<str>) -> Vec<FileStamp> needs { std.sys.Fs } fails { content.Failure } {
     let out: Vec<FileStamp> = []
-    for at in 0..entries.len() { if entries.kind(at) == .File { out.push(if entries.state(at) is .Some(state) { stamp_in(state) } else { own_stamp(joined(folder, std.text.from_utf8_lossy(entries.name(at))))? }) } }
+    for at in 0..entries.len() { if entries.kind(at) == .File { out.push(listed_stamp(folder, entries, at, doubted)?) } }
     out
+}
+/// The state of a file as its folder tells it. One that was read otherwise is asked itself: while a program writes a file its folder may tell
+/// of the time before.
+priv fn listed_stamp(folder: str, entries: sys.files.Listing, at: u64, doubted: Set<str>) -> FileStamp needs { std.sys.Fs } fails { content.Failure } {
+    let told = entries.state(at)
+    if told is .Some(state) && doubted.len() == 0 { return stamp_in(state) }
+    let path = joined(folder, std.text.from_utf8_lossy(entries.name(at)))
+    if told is .Some(state) && !doubted.contains(book_name(path)) { return stamp_in(state) }
+    own_stamp(path)?
 }
 priv fn is_link(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind is .Symlink } else { false } }
 /// Whether Windows keeps the link between two folders, so that the game lists it as the folder it leads to.
@@ -210,12 +220,12 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held
     // Before what lies in it, so that a walk that fails there has come across this one.
     let place = out.folders.len()
     out.folders.push(WalkedFolder { path: folder.clone(), names: names_in(entries), glanced: entries.glanced() ?? NO_GLANCE })
-    out.folders[place].stamps = stamps_digest(stamps_in(folder, entries)?)
+    out.folders[place].stamps = stamps_digest(stamps_in(folder, entries, out.doubted)?)
     for at in 0..entries.len() {
         let text = entries.name(at)
         match entries.kind(at) {
             .File => {
-                let stamp = if entries.state(at) is .Some(state) { stamp_in(state) } else { own_stamp(joined(folder, std.text.from_utf8_lossy(text)))? }
+                let stamp = listed_stamp(folder, entries, at, out.doubted)?
                 out.add(below, text, false, linked, stamp)?
             }
             .Folder => {
@@ -335,7 +345,7 @@ priv fn folded(root: str, relative: str, folders: bool) -> Vec<str> needs { cont
 priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inventory needs { content.Reading } fails { content.Failure } {
     let out = match source {
         .Folder(root) => {
-            let found = Walked {}
+            let found = Walked { doubted: seen.doubted.clone() }
             let (tops, walked) = walk_layer(root, shown, mut found)
             for (path, link) in found.links { seen.link(path, link) }
             if walked is .Err(failure) {
@@ -438,9 +448,11 @@ priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: 
                 match answers[at] {
                     .Ok(answer) => {
                         let index = places[at]
-                        inventory.members[index].several = !answer.one_name
-                        // Another name may have brought it to a state that this folder has not heard of.
-                        if !answer.one_name && !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+                        if !answer.one_name {
+                            inventory.several.push(index)
+                            // Another name may have brought it to a state that this folder has not heard of.
+                            if !inventory.members[index].link { inventory.members[index].stamp = .Some(answer.stamp) }
+                        }
                         inventory.members[index].digest = book_settle(mut book, answer.clone(), inventory.members[index].size)
                     }
                     .Err(failure) => fail failure.clone()

@@ -67,11 +67,18 @@ priv fn inventory_layer(mut layer: Layer, shown: bool, mut seen: Seen, mut shelf
     for own in layer.inventory.folders { let _ = seen.note(own.path, .Files(.Some((own.names, own.stamps)))) }
 }
 /// The digest of the whole layer.
-priv fn digest_layer(mut layer: Layer, mut book: HashBook, stop: Option<view Stop>) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+priv fn digest_layer(mut layer: Layer, mut book: HashBook, mut seen: Seen, stop: Option<view Stop>) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     going_on(stop)?
     let source = layer.source.clone()
     hash_inventory(mut layer.inventory, source, mut book, stop)?
     layer.hashed = true
+    if source is .Folder(root) {
+        for at in layer.inventory.several {
+            let path = joined(root, text_of(layer.inventory.path(at))?)
+            let own = layer.inventory.members[at]
+            if !own.link && own.stamp is .Some(stamp) { let _ = seen.note(path, .File(.Some(stamp))) } else { seen.file(path) }
+        }
+    }
     let beside = std.bytes.Bytes.new()
     let descriptor: Option<(Vec<u8>, [u8; 32])> = .None
     if layer.descriptor is .Some(path) && layer.descriptor_digest is .Some(digest) {
@@ -93,7 +100,7 @@ priv fn digest_layer(mut layer: Layer, mut book: HashBook, stop: Option<view Sto
 }
 priv fn settle(mut layer: Layer, mut making: Making) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     inventory_layer(mut layer, false, mut making.seen, mut making.shelf)?
-    digest_layer(mut layer, mut making.book, making.stop)?
+    digest_layer(mut layer, mut making.book, mut making.seen, making.stop)?
 }
 /// What goes along while layers are made.
 struct Making { book: HashBook, shelf: Shelf, seen: Seen, stop: Option<view Stop> }
@@ -182,11 +189,11 @@ pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Fa
     follow(mut layers, loaded, mut lines)?
     let recorded = stacked(layers, all_of(layers), .Look)?
     let seen = mount.standing.held.with { mut held => held.seen.clone() }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: mount.words.clone(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), pieces: Pieces.none(), standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: mount.words.clone(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), pieces: Pieces.new(""), standing: Standing.new(seen) }
 }
 
 priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, stop: Option<view Stop>, mut memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
-    let making = Making { book: open_book(options.cache_dir, mut memory), shelf: Shelf {}, seen: Seen.new(), stop }
+    let making = Making { book: open_book(options.cache_dir, mut memory), shelf: Shelf {}, seen: Seen.doubting(memory.doubted), stop }
     let made = try gather_from(options, recorded, mut making, memory)
     // What was read until a failure stays known.
     let Making { book, .. } = move making
@@ -499,13 +506,13 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     let stacks = stacked(layers, all_of(layers), .Look)?
     let seen = std.mem.replace(mut making.seen, Seen.new())
     making.shelf.keep(layers)
-    std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
-    (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.none(), standing: Standing.new(seen) },
+    let untidy = std.mem.replace(mut making.shelf, Shelf {}).close(making.book.asked)
+    (Mount { layers, recorded: stacks, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: Vec.new_linear(), base_uncompared: false, pieces: Pieces.new(untidy), standing: Standing.new(seen) },
         Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes })
 }
 
 fn Making.take_shelf(mut making: Making, cache_dir: str, stack: std.bytes.Bytes, memory: Memory) needs { content.Reading } {
-    making.shelf = open_shelf(cache_dir, false, .Some(stack), memory)
+    making.shelf = open_shelf(cache_dir, false, .Some(stack), memory.doubted)
     making.book.kept = std.mem.replace(mut making.shelf.rows, Map.new())
 }
 /// The DLC and mods that a recording names, for the name of what is kept for them.

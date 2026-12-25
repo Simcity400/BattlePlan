@@ -7,7 +7,7 @@
 namespace content.layers
 
 /// Raised with every change of what a layer's file holds or of the rules by which a layer is walked.
-priv const LAYER_FORM: str = "content layer 2"
+priv const LAYER_FORM: str = "content layer 3"
 priv const LIST_FORM: str = "content mount 2"
 
 struct Shelf {
@@ -31,10 +31,10 @@ struct Shelf {
 }
 
 /// What was kept of the layers of `stack`, as far as it still holds. Without a cache folder there is nothing; nor may anybody believe dates
-/// while `memory` knows of files that were read otherwise than their dates said.
-priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, memory: Memory) -> Shelf needs { content.Reading } {
+/// while there are files that were read otherwise than their dates said.
+priv fn open_shelf(cache_dir: str, shown: bool, stack: Option<view std.bytes.Bytes>, doubted: Set<str>) -> Shelf needs { content.Reading } {
     let shelf = Shelf { shown }
-    if cache_dir == "" || memory.doubted.len() > 0 { return shelf }
+    if cache_dir == "" || doubted.len() > 0 { return shelf }
     shelf.folder = joined(cache_dir, "layers")
     let .Some(own) = stack else { return shelf }
     let key = std.hash.Blake3.new()
@@ -93,18 +93,22 @@ priv fn write_layer(folder: str, shown: bool, layer: Layer) needs { std.sys.Fs }
     let key = layer_key(layer.source, shown)
     content.kept.write(layer_file(folder, key), key, push_layer(layer.source, layer.inventory))?
 }
-/// Names the layers of this mount for the next one, with its searches and the digests of the files that it asked for beside them. Layers that are installed no
-/// longer lose their files.
-fn Shelf.close(move shelf: Shelf, asked: [(str, Known)]) needs { content.Files } {
-    if shelf.list == "" { return }
+/// Names the layers of this mount for the next one, with its searches and the digests of the files that it asked for beside them. Where that is
+/// new the answer is the folder that is to be tidied some time.
+fn Shelf.close(move shelf: Shelf, asked: [(str, Known)]) -> str needs { std.sys.Fs } {
+    if shelf.list == "" { return "" }
     let list = push_list(shelf.used, asked, shelf.searched)
-    if list[content.kept.HEAD..] == shelf.listed.view_of() { return }
+    if list[content.kept.HEAD..] == shelf.listed.view_of() { return "" }
     let _ = try std.sys.Fs.make_dir_all(shelf.folder)
     let _ = try content.kept.write(shelf.list, shelf.list_key, list)
-    let entries = sys.files.listing(shelf.folder) catch { std.sys.IoError { .. } => return }
+    shelf.folder.clone()
+}
+/// Layers that are installed no longer lose their files. All files of the folder are opened for it.
+fn tidy(folder: str) needs { content.Files } {
+    let entries = sys.files.listing(folder) catch { std.sys.IoError { .. } => return }
     for at in 0..entries.len() {
         let name = std.text.from_utf8_lossy(entries.name(at))
-        if name.starts_with("layer-") && name.ends_with(".bin") { drop_uninstalled(joined(shelf.folder, name)) }
+        if name.starts_with("layer-") && name.ends_with(".bin") { drop_uninstalled(joined(folder, name)) }
     }
 }
 /// Removes the file of a layer whose folder or archive is gone, unless its whole drive is.
@@ -184,7 +188,7 @@ priv fn still_so(folder: str, shown: bool, sources: [LayerSource], searches: [Se
 priv enum Still { Same, SameNames, Other }
 priv fn folder_still(kept: WalkedFolder) -> Still needs { content.Files } {
     if kept.glanced != NO_GLANCE && sys.files.glance(kept.path, kept.volume) == .Some(kept.glanced) { return .Same }
-    let .Ok((names, stamps)) = (try folder_digests(kept.path)) else { return .Other }
+    let .Ok((names, stamps)) = (try folder_digests(kept.path, Set.new())) else { return .Other }
     if names != kept.names { .Other } else if stamps == kept.stamps { .Same } else { .SameNames }
 }
 /// A layer from its file, if the layer's top still has the same folders and what its folders cannot vouch for is as it was.
@@ -207,8 +211,7 @@ priv fn has_same_top(source: LayerSource, mut inventory: Inventory) -> bool need
             for folder in mut inventory.folders { folder.volume = volume }
             // A link in the place of a folder leads elsewhere.
             for name in tops { if is_link(joined(root, name)) { return false } }
-            for at in 0..inventory.members.len() {
-                if !inventory.members[at].several || !inventory.members[at].covered { continue }
+            for at in inventory.several {
                 let .Ok(name) = (try text_of(inventory.path(at))) else { return false }
                 if (try stamp_of(joined(root, name))).ok() != inventory.members[at].stamp { return false }
             }
@@ -263,7 +266,7 @@ priv fn push_dates(mut out: Vec<u8>, stamp: FileStamp) { for word in [stamp.leng
 
 /// One file: its flags and the length of its name, its size, its record, its stamp and its digest.
 priv const ROW: u64 = 96
-priv fn flags_of(own: Member) -> u64 { (if own.covered { 1u64 } else { 0 }) | (if own.link { 2u64 } else { 0 }) | (if own.linked { 4u64 } else { 0 }) | (if own.several { 8u64 } else { 0 }) | (if own.stamp is .Some(_) { 16u64 } else { 0 }) }
+priv fn flags_of(own: Member) -> u64 { (if own.covered { 1u64 } else { 0 }) | (if own.link { 2u64 } else { 0 }) | (if own.linked { 4u64 } else { 0 }) | (if own.stamp is .Some(_) { 8u64 } else { 0 }) }
 
 priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
     let out = content.kept.begin(own.names.len() * 2 + own.members.len() * 100 + own.folders.len() * 200 + 1024)
@@ -296,6 +299,8 @@ priv fn push_layer(source: LayerSource, own: Inventory) -> Vec<u8> {
         out.push_bytes(one.digest)
     }
     for place in own.by_lower { for part in 0u32..4 { out.push((place >> (part * 8)).to_u8()) } }
+    push_word(mut out, own.several.len())
+    for place in own.several { push_word(mut out, place) }
     out
 }
 priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
@@ -339,8 +344,8 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
         let length = head >> 8
         if length > own.names.len() - from || length > std.u32.MAX.to_u64() { fail cut_off(at) }
         own.members.push(Member {
-            from, length: length.to_u32(), covered: head & 1 != 0, link: head & 2 != 0, linked: head & 4 != 0, several: head & 8 != 0
-            size: std.bytes.load_u64_le(rows, row + 8), record: std.bytes.load_u64_le(rows, row + 16), stamp: if head & 16 != 0 { .Some(stamp_at(rows, row + 24)) } else { .None }, digest: digest_in(rows, row + 64)
+            from, length: length.to_u32(), covered: head & 1 != 0, link: head & 2 != 0, linked: head & 4 != 0
+            size: std.bytes.load_u64_le(rows, row + 8), record: std.bytes.load_u64_le(rows, row + 16), stamp: if head & 8 != 0 { .Some(stamp_at(rows, row + 24)) } else { .None }, digest: digest_in(rows, row + 64)
         })
         from += length
     }
@@ -350,6 +355,11 @@ priv fn take_layer(bytes: [u8]) -> (str, Inventory) fails { std.Malformed } {
         let member = std.bytes.load_u32_le(places, place * 4)
         if member.to_u64() >= count { fail cut_off(at) }
         own.by_lower.push(member)
+    }
+    for _ in 0..take_count(bytes, mut at, 8)? {
+        let place = take_word(bytes, mut at)?
+        if place >= count { fail cut_off(at) }
+        own.several.push(place)
     }
     if has_archive { for one in own.members { if one.record >= records { fail cut_off(at) } } }
     if at != bytes.len() { fail cut_off(at) }

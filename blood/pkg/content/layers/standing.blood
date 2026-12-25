@@ -42,10 +42,13 @@ struct Seen {
     links: Map<str, Link>
     /// The folders of layers that could not be walked to the end, and that somebody may put right.
     broken: Vec<str> = []
+    /// The files whose folders are not believed (`Memory`).
+    doubted: Set<str> = Set.new()
     /// How often the mount had stirred when this began.
     since: u64 = 0
 }
 fn Seen.new() -> Seen { Seen { paths: Map.new(), links: Map.new() } }
+fn Seen.doubting(doubted: Set<str>) -> Seen { Seen { paths: Map.new(), links: Map.new(), doubted: doubted.clone() } }
 /// Whether it is new.
 fn Seen.note(mut seen: Seen, path: str, move witness: Witness) -> bool {
     let known = seen.paths.get_cloned(path) ?? []
@@ -181,15 +184,14 @@ priv fn listing_witness(listed: Result<sys.files.Listing, std.sys.IoError>) -> W
 priv fn root_witness(path: str, real: Result<str, content.Failure>) -> Witness needs { std.sys.Fs } {
     if real is .Ok(name) && (try stamp_of(path)) is .Ok(stamp) { .Root(.Some((name.clone(), (stamp.volume, stamp.identity)))) } else { .Root(.None) }
 }
-priv fn files_witness(folder: str) -> Witness needs { content.Files } { .Files((try folder_digests(folder)).ok()) }
 /// Of a folder's names, and of its files' stamps.
-priv fn folder_digests(folder: str) -> ([u8; 32], [u8; 32]) needs { content.Files } fails { content.Failure } {
+priv fn folder_digests(folder: str, doubted: Set<str>) -> ([u8; 32], [u8; 32]) needs { content.Files } fails { content.Failure } {
     let entries = entries_in(folder)?
-    (names_in(entries), stamps_digest(stamps_in(folder, entries)?))
+    (names_in(entries), stamps_digest(stamps_in(folder, entries, doubted)?))
 }
 /// Whether the path still is as it was seen.
-priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
-    let now: Witness = match witness { .File(_) => file_witness(path), .Names(_) => names_witness(path), .Files(_) => files_witness(path), .Leads(_) => .Leads((try canonical(path)).ok()), .Root(_) => root_witness(path, try canonical(path)) }
+priv fn still(path: str, witness: Witness, doubted: Set<str>) -> bool needs { content.Files } {
+    let now: Witness = match witness { .File(_) => file_witness(path), .Names(_) => names_witness(path), .Files(_) => .Files((try folder_digests(path, doubted)).ok()), .Leads(_) => .Leads((try canonical(path)).ok()), .Root(_) => root_witness(path, try canonical(path)) }
     now == witness
 }
 
@@ -256,7 +258,8 @@ priv fn Held.sort_out(mut held: Held) {
     held.outside = outside
 }
 /// For a reader that is about to look at more. What it notes comes back with `take`.
-fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred } } }
+fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred, doubted: held.seen.doubted.clone() } } }
+fn Standing.doubted(standing: Standing) -> Set<str> { standing.held.with { mut held => held.seen.doubted.clone() } }
 /// Takes over what a reader has seen, and gives what is new of it. If something stirred meanwhile it may have been there, and whoever
 /// looked then did not know of it: the next `admit` looks again.
 fn Standing.take(standing: Standing, seen: Seen) -> Vec<(str, Witness)> {
@@ -409,7 +412,8 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
             rows
         }
     }
-    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
+    let doubted = mount.standing.doubted()
+    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1, doubted) }
     for at in 0..answers.len() {
         if answers[at] { continue }
         mount.standing.held.with { mut held => held.stale = true }

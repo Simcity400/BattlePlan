@@ -384,7 +384,9 @@ test "a later mount takes what was kept, and never what is no longer so" {
         std.sys.Fs.remove_tree(item)?
         put("$root/player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
         let (without, _) = gather(options_of(root))?
+        let faults = without.keep_made(false)
         let _ = without.close()
+        assert faults.is_empty()
         // One list more, one layer less.
         assert std.sys.Fs.list("$root/cache/layers")?.len() == before
     }
@@ -419,11 +421,53 @@ test "a recording's mount takes what was kept, with and without the recording's 
             let one = answers_of(first)
             let _ = first.close()
             let second = mounted_again(root, identity, bytes)?
-            let (other, said) = (answers_of(second), try second.layers().read("common/ideas/a.txt"))
+            let (other, said, sound) = (answers_of(second), try second.layers().read("common/ideas/a.txt"), try second.validate())
+            let once_more = try write_into(other_name, "ideas = { a = 9 }")
+            let noticed = try second.validate()
             let _ = second.close()
-            assert one == other && said? == std.bytes.of_str(text)
+            once_more?
+            sound?
+            assert one == other && said? == std.bytes.of_str(text) && noticed is .Err(_)
         }
     }
+}
+/// In place, so that the file stays the one it was.
+fn write_into(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWrite)?
+    let written = try std.sys.Fs.write_at(file, 0, std.bytes.of_str(text))
+    std.sys.Fs.close_quiet(move file)
+    let _ = written?
+}
+test "a file that another program holds open and writes is mounted as it is now" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-writing")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (memory, answers): (Memory, Vec<str>) = (Memory.new(), [])
+        let file = std.sys.Fs.open("$root/steamapps/common/Game/gfx/flags/GER.tga", .ReadWrite)?
+        for text in ["flag", "FLAG", "Flag"] {
+            let written = try std.sys.Fs.write_at(file, 0, std.bytes.of_str(text))
+            let settled = try settled_read(root, "gfx/flags/GER.tga", mut memory)
+            answers.push(if written is .Ok(_) && settled is .Ok(said) { said.clone() } else { "nothing" })
+        }
+        std.sys.Fs.close_quiet(move file)
+        assert answers == ["flag", "FLAG", "Flag"]
+    }
+}
+/// What a file says once the mount that it was read from stands, or what it says at the third one.
+fn settled_read(root: str, path: str, mut memory: Memory) -> str needs { content.Reading } fails { content.Failure } {
+    let last: str = ""
+    for _ in 0..3 {
+        let (mount, _) = gather_with(options_of(root), .None, mut memory)?
+        let read = try mount.layers().read(path)
+        let stands = (try mount.admit()).is_ok()
+        memory.learn(mount)
+        let _ = mount.close()
+        if stands && read is .Ok(bytes) { return std.text.from_utf8_lossy(bytes) }
+        last = if read is .Err(failure) { "it never settled: ${failure.why}" } else { "it never settled" }
+    }
+    last
 }
 test "layers stand over each other as the game mounts them" {
     // Names in runs of any lengths, joined and in one piece.
