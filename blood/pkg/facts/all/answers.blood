@@ -38,9 +38,6 @@ fn Answers.make_room(mut answers: Answers, hour: u64) {
     while answers.desks.len() <= hour { answers.desks.push(facts.shared.Desk.empty()) }
 }
 
-/// Makes room for the tables of an hour, by its place.
-fn Answers.make_room(mut answers: Answers, hour: u64) { while answers.hours.len() <= hour { answers.hours.push(facts.kit.Tables.none()) } }
-
 /// The recording was opened anew: everything is read and worked out again by the next question. What was given stays until then, and an
 /// answer that shows the same as before keeps its version. `from`: the first hour that may be told otherwise now, or the lowest number there
 /// is; whole steps of charts before it stay.

@@ -48,7 +48,7 @@ fn read_logs(container: record.file.Container, run: record.file.Run, tables: [fa
             }
             .Err(why) => {
                 if !is_damage(why) { fail why }
-                let (first, last) = hours_of(run, numbers[walk], block)
+                let (first, last) = block_hours(run, numbers[walk], block)
                 walks[walk].readable.cut(first, last)
             }
         }
@@ -58,7 +58,7 @@ priv fn read_block(container: record.file.Container, run: record.file.Run, table
     let .Some(directory) = run.directory.table(.Recorded(table)) else { fail record.file.damaged("a log", "is not in its run") }
     container.log_rows(directory, directory.log_blocks[block], mut unpacker)?
 }
-priv fn hours_of(run: record.file.Run, table: u16, block: u64) -> (i32, i32) {
+priv fn block_hours(run: record.file.Run, table: u16, block: u64) -> (i32, i32) {
     let .Some(directory) = run.directory.table(.Recorded(table)) else { return (0, 0) }
     (directory.log_blocks[block].first, directory.log_blocks[block].last)
 }

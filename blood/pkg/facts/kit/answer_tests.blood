@@ -67,7 +67,7 @@ test "a page of chosen rows says of no hour that it holds in which other rows wo
     let state: u64 = 5
     let (ends, moved) = (0u64, 0u64)
     for _ in 0..12 {
-        let runs: Vec<RunHours> = [RunHours { run: 4, first: 0, last: 20 }, RunHours { run: 9, first: 21, last: 60 }]
+        let runs: Vec<RunHours> = [RunHours { run: 4, first: 0, last: 20, from: 0 }, RunHours { run: 9, first: 21, last: 60, from: 21 }]
         let made = MadeRuns { logs: [] }
         for run in 0..2u64 {
             let log = LogRows.nothing()
