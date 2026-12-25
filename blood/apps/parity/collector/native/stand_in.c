@@ -51,7 +51,7 @@ uint64_t cp_take(Event *out, size_t room) {
 #ifdef _WIN32
 #include <windows.h>
 enum { BLOCK = 1 << 16, PLACES = 1 << 17 };
-typedef struct Block { uint64_t number; uint8_t *known, *foreseen; } Block;
+typedef struct Block { uint64_t number; uint8_t *known, *foreseen; uint32_t *turn; } Block;
 static Block blocks[PLACES];
 static uint64_t held;
 typedef struct Before { uint64_t address; uint8_t value, was_known; } Before;
@@ -152,5 +152,28 @@ uint64_t cp_strange(uint64_t *out, size_t room) {
     memset(first_strange, 0, sizeof first_strange);
     strange = 0;
     return all;
+}
+
+/* What the guarded reads tell of themselves once `wrong.py plant` has put calls into them. */
+static uint64_t counted[3];
+static uint32_t turn = 1;
+void cp_read(uint64_t address, uint64_t length) {
+    if (!length || !address || address >> 47) return;
+    counted[0]++;
+    counted[1] += length;
+    for (uint64_t line = address / 64; line <= (address + length - 1) / 64; line++) {
+        Block *block = block_of(line * 64 / BLOCK);
+        if (!block->known) continue;
+        if (!block->turn) block->turn = calloc(BLOCK / 64, sizeof *block->turn);
+        if (!block->turn || block->turn[line % (BLOCK / 64)] == turn) continue;
+        block->turn[line % (BLOCK / 64)] = turn;
+        counted[2]++;
+    }
+}
+void cp_counted(uint64_t *out, size_t room) {
+    if (room < 3) return;
+    memcpy(out, counted, sizeof counted);
+    memset(counted, 0, sizeof counted);
+    turn++;
 }
 #endif

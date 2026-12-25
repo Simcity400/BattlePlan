@@ -17,13 +17,15 @@ from rows import NAMES
 ROOT = Path(__file__).resolve().parents[3]
 # Rows that today's collector makes for its own tables in one place, K17's.
 CENTRAL = {"Clock", "Campaign", "Countries", "CountryLinks", "Provinces", "BorderConflicts", "Factions", "FactionMembers", "SliceReads"}
-# Differences that are agreed: table, a word of the line, why.
+# Differences that are agreed: table, a word of the line, why. All but those of a table that today's app never has are values that it tells an hour later: at least this many of a
+# hundred rows have to stand just so in its next hour (the others change in between).
+NEXT_HOUR, NEVER = 95, {"EquipmentAvailability"}
 ALLOWED = [line.split("\t") for line in (Path(__file__).with_name("allowed.tsv")).read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
 
 
 class Run:
     def __init__(self, path):
-        self.told, self.rows, self.faults, self.sums, self.cost, self.hooks, self.missing = {}, defaultdict(list), [], {}, defaultdict(dict), {}, []
+        self.told, self.rows, self.faults, self.sums, self.cost, self.hooks, self.missing, self.later = {}, defaultdict(list), [], {}, defaultdict(dict), {}, [], {}
         at = None
         for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("  "):
@@ -34,6 +36,9 @@ class Run:
                 hour, table, total, verdict = rest.split(" ", 3)
                 at = (table, int(hour))
                 self.told[at] = (total, verdict)
+            elif kind == "L":
+                hour, table, same, _, count, *_ = rest.split()
+                self.later[table, int(hour)] = (int(same), int(count))
             elif kind == "E":
                 self.faults.append(rest)
             elif kind == "S":
@@ -50,8 +55,12 @@ class Run:
                 self.missing.append(rest)
 
 
-def allowed(table, verdict, rows):
-    return next((why for name, word, why in ALLOWED if name == table and (word in verdict or any(word in row for row in rows))), None)
+def allowed(run, table, hour):
+    same, count = run.later.get((table, hour), (0, 1))
+    if table not in NEVER and same * 100 < count * NEXT_HOUR:
+        return None
+    verdict, rows = run.told[table, hour][1], run.rows.get((table, hour), [])
+    return next((why for name, word, why in ALLOWED if name == table and (table in NEVER or word in verdict or any(word in row for row in rows))), None)
 
 
 def derived():
@@ -84,7 +93,7 @@ def judged(run, other):
             one["unproved"] += 1
         elif verdict.startswith("equal"):
             one["equal"] += 1
-        elif why := allowed(table, verdict, run.rows.get((table, hour), [])):
+        elif why := allowed(run, table, hour):
             one["allowed"][why] += 1
         else:
             one["wrong"].append(hour)
@@ -140,6 +149,10 @@ def main():
     for fault in run.faults[:40]:
         if not asked.unit or told_by.get(fault.split()[1]) == asked.unit:
             print("E", fault)
+    for table, one in sorted(tables.items()):
+        for why, count in one["allowed"].items():
+            hours = [hour for (name, hour) in run.later if name == table]
+            print(f"allowed: {table}, {count} hours{''.join(f', {run.later[table, hour][0]} of {run.later[table, hour][1]} rows are the app’s in the next' for hour in hours[:1])}: {why}")
     wrong = sum(bool(one["wrong"]) for one in tables.values())
     print(f"{len(tables)} tables, {wrong} differ, {sum(bool(one['unproved']) for one in tables.values())} rest in some hour on what the trace hasn't got")
     return 1 if wrong or run.faults else 0

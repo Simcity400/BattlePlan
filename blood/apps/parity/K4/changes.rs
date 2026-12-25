@@ -167,7 +167,7 @@ thread_local! {
 }
 /// A building that was hit: levels and what a level has left.
 fn damage(play: &mut world::Play, hook: &Hook) {
-    if hook.module != "bombing" || play.one_in(5) { return }
+    if (hook.module != "bombing" && hook.site != 0x116_3a90) || play.one_in(5) { return }
     let building = HIT.get();
     let (healthy, partial) = (play.below(3) as u16, play.below(20_000_000));
     play.put(building + 0x42, &healthy.to_le_bytes());

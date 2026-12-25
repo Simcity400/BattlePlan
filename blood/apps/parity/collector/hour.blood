@@ -149,7 +149,15 @@ struct Units {
 
 /// How long each unit has read and told, hour by hour.
 struct Spent { now: u64, lines: str, hour: i32 }
-fn Spent.begins(mut spent: Spent) { spent.now = std.perf.now_ns() }
+fn Spent.begins(mut spent: Spent) needs { Ground } {
+    spent.count("hooks and the judge")
+    spent.now = std.perf.now_ns()
+}
+priv fn Spent.count(mut spent: Spent, what: str) needs { Ground } {
+    let counted: [u64; 3] = [0; 3]
+    Ground.counted(mut counted)
+    if counted[0] != 0 { spent.lines.push("R ${spent.hour} $what ${counted[0]} ${counted[1]} ${counted[2]}\n") }
+}
 fn Spent.ends(mut spent: Spent, what: str) needs { Ground } {
     let now = std.perf.now_ns()
     let some: [u64; 36] = [0; 36]
@@ -160,6 +168,7 @@ fn Spent.ends(mut spent: Spent, what: str) needs { Ground } {
         spent.lines.push("\n")
     }
     spent.lines.push("C ${spent.hour} $what ${now - spent.now}\n")
+    spent.count(what)
     spent.now = std.perf.now_ns()
 }
 

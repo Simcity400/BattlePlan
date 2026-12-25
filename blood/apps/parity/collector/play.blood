@@ -12,12 +12,16 @@ extern service Ground {
     fn shut(number: u32) = "cp_shut"
     fn reads(address: u64, length: u64) = "cp_reads"
     fn strange(mut out: [u64]) -> u64 = "cp_strange"
+    /// Reads, bytes and lines of 64 bytes since the last question, in a program that `wrong.py plant` has prepared; else 0.
+    fn counted(mut out: [u64]) = "cp_counted"
 }
 
 priv struct Moment { call: u64, is_after: bool }
 priv struct Called { line: u64, call: engine.trace.Call, thread: u32, frame: u64, result: u64, kept: Option<collector.core.Call> }
 struct Plan { calls: Vec<Called>, moments: Map<u64, Vec<Moment>>, lines: Vec<Line>, counts: Vec<u64>, missing: Vec<str>, is_out: Vec<bool> }
 
+/// Functions whose way back has no mark, and which argument they give back: where they were told to write.
+priv const GIVES_BACK: (str, u64) = ("apply_building_damage", 1)
 /// Calls of the feed whose way back is told by their family going in once more.
 priv const TIED: [str; 2] = ["war_tied", "annex_done"]
 
@@ -184,6 +188,7 @@ priv fn Plan.after(mut plan: Plan, call: u64, line: u64) -> bool needs { Hooked,
     let .Some(made) = std.mem.replace(mut plan.calls[call].kept, .None) else { return true }
     Ground.calls(plan.calls[call].thread, [])
     made.result = plan.calls[call].result
+    if made.result == 0 && GIVES_BACK.0 == plan.lines[line].name { made.result = made.arguments[GIVES_BACK.1] }
     let went = call_after(line, mut made)
     tell_reported(made)
     went

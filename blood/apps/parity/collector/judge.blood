@@ -111,7 +111,8 @@ priv fn rust_rows(kinds: [record.rows.Kind], count: u64, bytes: [u8]) -> Vec<Fla
 
 /// How our recording stands with a table.
 @derive(Copy, Eq) enum Stand { Never, Whole, Part, Refused }
-struct Held { stand: Stand, rows: Vec<Flat>, missing: u32, why: str, on: Option<i32>, how: str, is_told: bool }
+/// `late`: the hour that differed last, and what stood in the differing rows; `.None` for a row that only Rust had.
+struct Held { late: Option<i32>, waiting: Vec<(uint.U128, Option<Flat>)>, stand: Stand, rows: Vec<Flat>, missing: u32, why: str, on: Option<i32>, how: str, is_told: bool }
 /// What came of a table over all hours.
 @derive(Copy)
 struct Sum { hours: u64, rows: u64, wrong_hours: u64, wrong_rows: u64, same: u64, not_read: u64, changed: u64, whole: u64, refused: u64, stale: u64, shown: u64 }
@@ -127,7 +128,7 @@ struct Judge {
     shown: u64
 }
 fn Judge.new(move recorded: Recorded, mode: record.file.CaptureMode, shown: u64) -> Judge {
-    let held: Vec<Held> = [Held { stand: .Never, rows: [], missing: 0, why: "", on: .None, how: "", is_told: false } for _ in 0..record.tables.TABLE_COUNT]
+    let held: Vec<Held> = [Held { late: .None, waiting: [], stand: .Never, rows: [], missing: 0, why: "", on: .None, how: "", is_told: false } for _ in 0..record.tables.TABLE_COUNT]
     let sums: Vec<Sum> = [Sum { hours: 0, rows: 0, wrong_hours: 0, wrong_rows: 0, same: 0, not_read: 0, changed: 0, whole: 0, refused: 0, stale: 0, shown: 0 } for _ in 0..record.tables.TABLE_COUNT]
     Judge { recorded: move recorded, mode, hour: 0, held: move held, sums: move sums, text: "", shown }
 }
@@ -286,11 +287,13 @@ priv fn Judge.compare(mut judge: Judge, at: u64, table: record.tables.Table) {
         judge.text.push("unreadable | $how\n  Rust's rows can't be read: $why\n")
         return
     } }
+    judge.look_back(at, table, rust)
     let found = differences(judge.held[at].rows, rust)
     if found.changed.is_empty() && found.only_ours.is_empty() && found.only_rust.is_empty() {
         judge.text.push("equal ${theirs.rows} | $how\n")
         return
     }
+    judge.keep_for_next(at, found, rust)
     judge.sums[at].wrong_hours += 1
     judge.sums[at].shown += 1
     if is_stale { judge.sums[at].stale += 1 }
@@ -299,6 +302,27 @@ priv fn Judge.compare(mut judge: Judge, at: u64, table: record.tables.Table) {
     for i in 0..columns.len() { if found.columns >> i & 1 != 0 { judge.text.push(" ${columns[i].name}") } }
     judge.text.push("\n")
     if is_shown { push_rows(mut judge.text, found, judge.held[at].rows, rust, columns) }
+}
+/// Whether today's app has told one hour later what we told in the hour that differed: its hooks vouch for some values only from the hour after they were met first.
+priv fn Judge.look_back(mut judge: Judge, at: u64, table: record.tables.Table, rust: [Flat]) {
+    let waiting = std.mem.replace(mut judge.held[at].waiting, [])
+    let late = std.mem.replace(mut judge.held[at].late, .None)
+    if late != .Some(judge.hour - 1) { return }
+    let same: u64 = 0
+    for (key, ours) in waiting {
+        let place = std.slice.partition_point(rust) { row => row.key.lt(key) }
+        let is_there = place < rust.len() && rust[place].key == key
+        if ours is .Some(row) { if is_there && rust[place].bytes == row.bytes { same += 1 } } else if !is_there { same += 1 }
+    }
+    judge.text.push("L ${judge.hour - 1} ${table.name()} $same of ${waiting.len()} rows as today's app tells them one hour later\n")
+}
+priv fn Judge.keep_for_next(mut judge: Judge, at: u64, found: Differences, rust: [Flat]) {
+    let waiting: Vec<(uint.U128, Option<Flat>)> = []
+    for (ours, _) in found.changed { waiting.push((judge.held[at].rows[ours].key, .Some(judge.held[at].rows[ours].clone()))) }
+    for ours in found.only_ours { waiting.push((judge.held[at].rows[ours].key, .Some(judge.held[at].rows[ours].clone()))) }
+    for theirs in found.only_rust { waiting.push((rust[theirs].key, .None)) }
+    judge.held[at].waiting = move waiting
+    judge.held[at].late = .Some(judge.hour)
 }
 struct Differences { changed: Vec<(u64, u64)>, only_ours: Vec<u64>, only_rust: Vec<u64>, columns: u64 }
 priv fn differences(ours: [Flat], rust: [Flat]) -> Differences {

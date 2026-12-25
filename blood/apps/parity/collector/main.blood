@@ -7,6 +7,7 @@
 /// vouches for, and which reads touch bytes that nobody has read (not those of the crew's doors); it takes longer. The lines of OUT:
 ///     T HOUR TABLE SUM verdict | how it was told | columns       and below it, indented, rows and values that differ
 ///     E HOUR TABLE why it couldn't be told or written            C HOUR what NANOSECONDS
+///     L HOUR TABLE how many of the rows that differed there today's app tells just so one hour later      R HOUR what READS BYTES LINES
 ///     W HOUR WATCH how many objects were touched, or `every`       N HOUR what | how many reads touch unknown bytes | the first: address+length/known
 ///     H NAME CALLS       a hook                                  M why a hook has no call here            S UNIT TABLE sums
 namespace parity_collector
