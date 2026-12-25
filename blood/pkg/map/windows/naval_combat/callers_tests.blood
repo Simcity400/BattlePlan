@@ -62,7 +62,8 @@ priv fn recorded_damage(own: record.tables.domains.land.NavalCombatSideDetails, 
 priv fn entry_calls<P: map.gui.files.Pictures>(mut instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, holder: map.gui.files.Holder, mut walk: map.gui.files.Walk) -> u64 fails { map.gui.files.Refusals } {
     let refused: Vec<(str, str)> = []
     let size = fit(mut instance, given, window, .Ship, [87, 27], false, { part => part != "bar_str" && part != "bar_org" }, mut walk, mut refused)
-    let places = rectangles(window, holder.path, holder.content, [([87, 27], [87, 27]), ([87, 27], size)])?
+    let frame = window.frame(window.root(), [1920, 1080]) catch { refusal => fail map.gui.files.Refusals { all: [refusal] } }
+    let places = rectangles(window, holder.path, holder.content, [(frame, [87, 27]), (frame, size)])?
     places.len()
 }
 

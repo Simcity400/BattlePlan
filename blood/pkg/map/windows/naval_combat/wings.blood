@@ -1,0 +1,275 @@
+/// The entries of planes in the boxes of the carriers, with their hovers (Rust: `air_entries` of `naval_details.rs`).
+namespace map.windows.naval_combat
+
+/// Planes that stand for one entry: those of a side, a kind of equipment and a country, by their places among the side's planes.
+priv struct PlaneGroup { side: u64, model: u64, owner: u32, planes: Vec<u64> }
+/// Whether planes that the recording has are shown at all.
+priv fn is_drawn(plane: record.tables.domains.land.NavalCombatPlane) -> bool { plane.source == 0 && plane.group_index != std.u32.MAX && plane.variant != 0 && plane.carrier_state & 4 == 0 }
+
+/// By what the game sorts them: the side, then the last kinds first, then by the highest hash of a wing.
+@derive(Copy, Eq)
+priv struct PlaneOrder { side: u64, model: i32, wing: u32 }
+priv fn PlaneOrder.of(group: PlaneGroup, battle: Battle) -> PlaneOrder {
+    let highest: u32 = 0
+    for at in group.planes { for wing in battle.detail.sides[group.side].planes[at].wings[1] { highest = std.num.max(highest, wing_hash(wing)) } }
+    PlaneOrder { side: group.side, model: group.model.wrapping_add(1).to_i32(), wing: highest }
+}
+priv fn wing_hash(wing: u64) -> u32 {
+    let product = (wing << 32 | wing >> 32).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    (product >> 32).to_u32() ^ product.to_u32()
+}
+
+/// Puts the entries in, and answers for each side whether its boxes of carriers stay empty, because nobody knows the order of its planes.
+fn Sea.fill_planes(sea: Sea, mut out: map.windows.land_combat.host.Bindings, id: u64) -> [bool; 2] fails { content.Refused } {
+    let empty: [bool; 2] = [false, false]
+    let found = sea.battle(id)?
+    let .Some(battle) = found else {
+        if !sea.is_whole(.NavalCombatDetails) { out.refuse("Naval combat $id air entries are omitted: NavalCombatDetails is incomplete.") }
+        return empty
+    }
+    let groups: Vec<PlaneGroup> = []
+    for side in 0u64..2 {
+        for at in 0..battle.detail.sides[side].planes.len() {
+            let plane: view record.tables.domains.land.NavalCombatPlane = battle.detail.sides[side].planes[at]
+            if !is_drawn(plane) { continue }
+            let model = sea.plane_model(plane) catch { content.Refused { why } => {
+                out.refuse("Naval combat $id air plane ${plane.index} is omitted: $why.")
+                continue
+            } }
+            let .Some(owner) = sea.desk.links.slot(plane.country) else {
+                out.refuse("Naval combat $id air plane ${plane.index} is omitted: country ${plane.country} has no CountryLinks equivalence row.")
+                continue
+            }
+            let place = groups.find_index({ own => own.side == side && own.model == model && own.owner == owner }) ?? groups.len()
+            if place == groups.len() { groups.push(PlaneGroup { side, model, owner, planes: [at] }) } else { groups[place].planes.push(at) }
+        }
+    }
+    if groups.is_empty() { return empty }
+    let orders: Vec<(PlaneOrder, u64)> = []
+    for at in 0..groups.len() { orders.push((PlaneOrder.of(groups[at], battle), at)) }
+    orders.sort_by { a, b => a.0.side.cmp(b.0.side).then(b.0.model.cmp(a.0.model)).then(b.0.wing.cmp(a.0.wing)) }
+    for at in 1..orders.len() { if orders[at - 1].0 == orders[at].0 { empty[orders[at].0.side] = true } }
+    for side in 0u64..2 { if empty[side] { out.refuse("The ${side_name(side.to_u8())}'s carrier planes are not drawn: two plane groups sort equally, and the recording does not hold the game's order between them.") } }
+    let stacking = try sea.stacking(out, battle)
+    let trees = Trees.read(sea)
+    for (_, at) in orders { if !empty[groups[at].side] { sea.plane_entry(mut out, battle, groups[at], stacking, trees) } }
+    empty
+}
+/// What too many planes leave of a strike, for the side of the country that looks.
+priv fn Sea.stacking(sea: Sea, out: map.windows.land_combat.host.Bindings, battle: Battle) -> i64 fails { content.Refused } {
+    let side = map.windows.land_combat.host.viewing_side(battle.detail.sides[0].summary.countries, "attacker", sea.desk.links, sea.desk.viewer.ours)?
+    let .Some(penalty) = out.naval_penalties[side] else { fail refused("the perspective carrier penalty has not been evaluated") }
+    lent(penalty)?.multiplier
+}
+/// The place of a plane's equipment among all equipment. Its archetype must be the one that the recording has.
+priv fn Sea.plane_model(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane) -> u64 fails { content.Refused } {
+    let row: Option<record.tables.domains.economy.VariantDefinitionRow> = sea.row(plane.variant)?
+    let .Some(design) = row else { fail content.Refused { why: "variant ${plane.variant} has no VariantDefinitions row" } }
+    let name = sea.token(design.equipment_token)?
+    let database = sea.equipment()?
+    let .Some(at) = database.get(name) else { fail content.Refused { why: "equipment type $name is absent from the stacked content" } }
+    let archetype = sea.token(design.archetype_token)?
+    if !content.parser.same_word(database.equipment[database.equipment[at].archetype ?? at].name, archetype) { fail content.Refused { why: "variant ${design.id} archetype $archetype differs from the stacked equipment archetype" } }
+    at
+}
+
+priv fn Sea.plane_entry(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>, trees: Trees) {
+    let id = battle.detail.combat
+    let what = "Naval combat $id air group model ${group.model + 1}"
+    let first: view record.tables.domains.land.NavalCombatPlane = battle.detail.sides[group.side].planes[group.planes[0]]
+    let tag = sea.tag_of(first.country) catch { content.Refused { why } => {
+        out.refuse("$what is omitted: $why.")
+        return
+    } }
+    if tag.contains("\0") {
+        out.refuse("$what is omitted: country ${first.country} tag contains NUL.")
+        return
+    }
+    let (name, size) = sea.plane_picture(group.model, tag)
+    if name is .None { out.refuse("$what icon is hidden: no stacked naval air icon resolves from its country, archetype and definition sprite.") }
+    let .Some(extent) = size else {
+        out.refuse("$what layout is unavailable: navalcombat_ship_entry has no native GUI frame.")
+        return
+    }
+    let hover: Option<str> = .None
+    match move (try sea.plane_hover(battle, group, stacking, trees)) {
+        .Ok(text) => hover = .Some(text)
+        .Err(refusal) => out.refuse("$what hover is withheld: ${refusal.why}.")
+    }
+    let label: Option<str> = .None
+    match move (try sea.plane_label(battle, group, first.country)) {
+        .Ok(text) => label = .Some(text)
+        .Err(refusal) => out.refuse("$what count/flag is withheld: ${refusal.why}.")
+    }
+    let side = group.side.to_u8()
+    let values = quiet_entry()
+    values.put("icon", map.windows.land_combat.host.Widget { hidden: name is .None, sprite: name, frame: .Some(icon_frame(side, false)) })
+    values.set_hover("icon", hover, .None)
+    values.change("icon", { mut own => own.tooltip_anchor = .NavalWindow })
+    if label is .Some(text) {
+        let path = if side == 0 { "desc_left" } else { "desc_right" }
+        values.set_text(path, text)
+        values.change(path, { mut own => own.hidden = false })
+    }
+    out.naval_entries.push(map.windows.land_combat.host.NavalEntry { layout: if side == 0 { .AirLeft } else { .AirRight }, side, grid: Column.Carrier.grid(side), offset: .Some([0.0, 0.0]), size: extent, values })
+}
+/// The picture of a kind of planes and its size. Without a picture the size is that of the entry in the game's file.
+priv fn Sea.plane_picture(sea: Sea, model: u64, tag: str) -> (Option<str>, Option<[f32; 2]>) {
+    let equipment: [content.names.equipment.Equipment] = sea.basis().names.equipment.equipment
+    let own: view content.names.equipment.Equipment = equipment[model]
+    let names: Vec<str> = []
+    if (try std.text.from_utf8_slice(equipment[own.archetype ?? model].name)) is .Ok(archetype) {
+        names.push("GFX_navalcombat_air_icon_${tag}_$archetype")
+        names.push("GFX_navalcombat_air_icon_$archetype")
+    }
+    if (try std.text.from_utf8_slice(own.sprite)) is .Ok(sprite) { names.push("GFX_navalcombat_air_icon_$sprite") }
+    for name in names { if sea.desk.sprite_size(name) is .Some(size) { return (.Some(name.clone()), .Some(size)) } }
+    let interface: view map.gui.files.Interface = sea.basis().interface
+    let .Some(number) = interface.number(ENTRY) else { return (.None, .None) }
+    let window = interface.window(number)
+    let .Some(container) = window.container() else { return (.None, .None) }
+    match (try map.gui.files.container_frame(container, .None, window.path)) {
+        .Ok(frame) => (.None, .Some([frame.size[0].to_f32(), frame.size[1].to_f32()]))
+        .Err(_) => (.None, .None)
+    }
+}
+
+/// The wing with a number, by the few columns that are asked for.
+@derive(Copy)
+priv struct Wing { owner: u32, country_override: i32, base: u64 }
+priv const WING_OWNER: u64 = record.derive.column_at(.AirWings, "owner")
+priv const WING_OVERRIDE: u64 = record.derive.column_at(.AirWings, "country_override")
+priv const WING_BASE: u64 = record.derive.column_at(.AirWings, "air_base")
+priv fn Sea.wing(sea: Sea, handle: u64) -> Option<Wing> {
+    let own = sea.frame().spot(.AirWings, record.file.Key { high: 0, low: handle })?
+    .Some(Wing { owner: own.number(WING_OWNER).to_u32(), country_override: own.number(WING_OVERRIDE).to_i32(), base: own.number(WING_BASE).to_u64() })
+}
+/// Whether one of a plane's wings is known to stand on a ship now.
+priv fn Sea.stands_on_ship(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane) -> bool fails { content.Refused } {
+    for handle in plane.wings[1] {
+        let .Some(wing) = sea.wing(handle) else { continue }
+        let base: Option<record.tables.domains.air.AirBaseRow> = sea.row(wing.base)?
+        if base is .Some(own) && own.state is .None { return true }
+    }
+    false
+}
+
+/// How many planes there are and were, with the flag. In red when one of them gets off badly.
+priv fn Sea.plane_label(sea: Sea, battle: Battle, group: PlaneGroup, country: u32) -> str fails { content.Refused } {
+    let (current, most, is_low) = (0i32, 0i32, false)
+    for at in group.planes {
+        let plane: view record.tables.domains.land.NavalCombatPlane = battle.detail.sides[group.side].planes[at]
+        current = current.wrapping_add(plane.current_planes)
+        most = most.wrapping_add(std.num.max(plane.initial_planes, plane.current_planes))
+        if is_low || plane.wings[1].is_empty() { continue }
+        if !sea.is_whole(.AirWings) { fail refused("AirWings is incomplete or has duplicate handles") }
+        if !sea.is_whole(.AirBases) { fail refused("AirBases is incomplete or has duplicate handles") }
+        if !sea.stands_on_ship(plane)? { continue }
+        let .Some(own) = sea.efficiency(battle, group.side, plane) else { fail refused("efficiency operands are unavailable") }
+        is_low = own.whole < 50_000
+    }
+    let flag = map.windows.land_combat.host.flag_in_text(sea.desk.flags.key(country)?)
+    let colour = if is_low { "R" } else { "W" }
+    if group.side == 0 { "\u{11}$colour $flag $current/$most\u{11}!" } else { "\u{11}$colour $current/$most $flag\u{11}!" }
+}
+
+priv fn is_from_carrier(plane: record.tables.domains.land.NavalCombatPlane) -> bool { plane.efficiency.source == 3 && !plane.wings[1].is_empty() }
+
+priv fn Sea.plane_hover(sea: Sea, battle: Battle, group: PlaneGroup, stacking: Result<i64, content.Refused>, trees: Trees) -> str fails { content.Refused } {
+    let penalty = match stacking { .Ok(own) => own, .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
+    let planes: [record.tables.domains.land.NavalCombatPlane] = battle.detail.sides[group.side].planes
+    let prefix = if is_from_carrier(planes[group.planes[0]]) { sea.sortie_text(battle, group.side, planes[group.planes[0]], trees)? } else { "" }
+    let suffixes: Vec<str> = []
+    for at in group.planes { suffixes.push(sea.organisation_text(battle, group.side, planes[at])?) }
+    if !sea.is_whole(.AirWings) || !sea.is_whole(.AirBases) || !sea.is_whole(.Countries) || !sea.is_whole(.NavalCombatShips) { fail refused("naval air presentation input tables are incomplete") }
+    let flights: Vec<Flight> = []
+    for place in 0..group.planes.len() { flights.push(sea.flight(planes[group.planes[place]], suffixes[place])?) }
+    group_hover(sea.words(), flights, prefix, sea.frame().hour, penalty)?
+}
+/// How well the planes of the first flight get off, and why.
+priv fn Sea.sortie_text(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane, trees: Trees) -> str fails { content.Refused } {
+    let .Some(efficiency) = sea.efficiency(battle, side, plane) else { fail refused("carrier efficiency operands are unavailable") }
+    let base = sea.defines("matching carrier sortie defines are unavailable")?.base_carrier_sortie_efficiency
+    if efficiency.sortie == ONE { return "" }
+    let lines = if plane.carrier_member_present == 0 { "" } else { sea.member_lines(battle, side, plane, trees)? }
+    efficiency_prefix(sea.words(), sortie_of(plane.efficiency)?, efficiency.sortie, base, lines)?
+}
+/// What the carrier, its commander and its screens add.
+priv fn Sea.member_lines(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane, trees: Trees) -> str fails { content.Refused } {
+    let .Some(at) = sea.carrier_of(battle, side, plane) else { fail refused("linked carrier member is unavailable") }
+    let carrier: view record.tables.domains.land.NavalCombatShipRow = battle.ships[at]
+    let text = ""
+    for lane in 0u64..2 {
+        if lane == 1 && plane.efficiency.pool_type_flags & FIGHTERS == 0 { continue }
+        if carrier.live_ship != 0 { trees.ship(carrier, SORTIE_KEYS[lane], "  ", mut text)? } else { let _ = trees.side(battle.detail, side, SORTIE_KEYS[lane], "  ", mut text)? }
+        let host = sea.host(plane)
+        let more: Option<i64> = if host is .Some(own) { sortie_screening(sea.part, carrier, own.pool, plane, battle.detail.sides[side], lane) } else { .None }
+        let .Some(value) = more else { fail refused("carrier sortie screening breakdown is unavailable") }
+        text.push(screening_line(sea.words(), value)?)
+    }
+    text
+}
+/// What the carrier's organisation leaves of a flight, while one of its wings stands on a ship.
+priv fn Sea.organisation_text(sea: Sea, battle: Battle, side: u64, plane: record.tables.domains.land.NavalCombatPlane) -> str fails { content.Refused } {
+    if !is_from_carrier(plane) { return "" }
+    if !sea.is_whole(.AirWings) { fail refused("AirWings are incomplete") }
+    if !sea.is_whole(.AirBases) { fail refused("AirBases are incomplete") }
+    if !sea.stands_on_ship(plane)? { return "" }
+    let .Some(own) = sea.efficiency(battle, side, plane) else { fail refused("carrier efficiency operands are unavailable") }
+    carrier_org_suffix(sea.words(), own.whole, own.organisation)?
+}
+
+/// A recorded flight in plain values.
+priv fn Sea.flight(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane, organisation: str) -> Flight fails { content.Refused } {
+    let hits: Vec<PlaneHit> = []
+    for hit in plane.naval_hits { hits.push(sea.plane_hit(hit, "plane damaged-ship name")) }
+    Flight {
+        from: sea.base_name(plane.air_base)?, kinds: sea.wing_kinds(plane)?, from_outside: plane.flags[1] != 0, initial: plane.initial_planes, current: plane.current_planes, lost: plane.casualties
+        joined: plane.date, strikers: plane.wings[0].len().to_i32(), kills: [(kill.category, kill.count) for kill in plane.kills], hits, organisation: organisation.clone()
+    }
+}
+fn Sea.plane_hit(sea: Sea, hit: record.tables.domains.land.NavalCombatHit, what: str) -> PlaneHit { PlaneHit { ship: try sea.stored(hit.target_name, what), damage: hit.damage, denominator: hit.denominator, last_hit: hit.last_hit != 0 } }
+
+/// The state or the carrier that an air base belongs to.
+priv fn Sea.base_name(sea: Sea, base: u64) -> str fails { content.Refused } {
+    let row: Option<record.tables.domains.air.AirBaseRow> = sea.row(base)?
+    let .Some(own) = row else { fail content.Refused { why: "naval air base $base has no AirBases row" } }
+    if own.state is .Some(id) {
+        if !sea.is_whole(.States) { fail refused("States is incomplete for the naval air-base name") }
+        let state: Option<record.tables.domains.world.StateRow> = sea.row(id.to_u64())?
+        let .Some(place) = state else { fail content.Refused { why: "naval air base state $id has no States row" } }
+        return sea.state_name(place, "naval air base state $id has no content definition")?
+    }
+    if own.host == 0 { return "" }
+    let .Some(name) = sea.name_in_battle(own.host)? else { fail content.Refused { why: "naval air-base host ship ${own.host} has no recorded combat name" } }
+    sea.stored(name, "naval air-base host ship name")?
+}
+/// The name that a ship has in any battle of the hour.
+priv fn Sea.name_in_battle(sea: Sea, ship: u64) -> Option<Vec<u8>> fails { content.Refused } {
+    let .Some(held) = sea.frame().table(.NavalCombatShips) else { return .None }
+    if !held.stand.has_rows() { return .None }
+    let hour = sea.frame().hour
+    let ships = told(try held.column(hour, "ship"))?
+    let alive = told(try held.column(hour, "live_ship"))?
+    let names = told(try held.loose_column(hour, "name"))?
+    for at in 0..ships.len() { if ships.number(at).to_u64() == ship && alive.number(at) != 0 { return .Some(names.bytes(at).to_vec()) } }
+    .None
+}
+/// The short names of the kinds of a plane's wings, each once.
+priv fn Sea.wing_kinds(sea: Sea, plane: record.tables.domains.land.NavalCombatPlane) -> str fails { content.Refused } {
+    if plane.wings[1].len() != plane.wing_types.len() { fail refused("plane wing handles and type indices differ in length") }
+    let names: Vec<str> = []
+    for at in 0..plane.wing_types.len() {
+        let (handle, index) = (plane.wings[1][at], plane.wing_types[at])
+        if index == std.u32.MAX { fail content.Refused { why: "historical plane wing $handle no longer resolves to its type" } }
+        let .Some(wing) = sea.wing(handle) else { fail content.Refused { why: "plane wing $handle has no AirWings row" } }
+        let selector = if wing.country_override > 0 { wing.country_override.to_u32() } else { wing.owner }
+        let country: Option<record.tables.domains.world.CountryRow> = if sea.desk.links.slot(selector) is .Some(slot) { sea.country_at(slot)? } else { .None }
+        let .Some(own) = country else { fail content.Refused { why: "plane wing $handle country $selector has no Countries row" } }
+        let tag = utf8(own.tag, "plane wing $handle country tag is not UTF-8")?
+        let .Some(kind) = sea.unit_kind(index)? else { fail content.Refused { why: "plane wing $handle subunit index $index is absent" } }
+        let short = map.base.wing_short_name(sea.words().texts, tag, kind)?
+        if !names.contains(short) { names.push(short) }
+    }
+    std.text.join(names, ", ")
+}

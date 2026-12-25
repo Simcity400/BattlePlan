@@ -23,20 +23,102 @@ pub struct Dealt {
     pub enemy_health: i64
 }
 /// The same from the two sides of a recorded battle. `named` tells the name of a kind of unit by its token.
-pub fn Dealt.of_sides(own: record.tables.domains.land.NavalCombatSideDetails, enemy: record.tables.domains.land.NavalCombatSideDetails, named: (u32) -> Result<str, content.Refused>) -> Dealt { sys.missing() }
+pub fn Dealt.of_sides(own: record.tables.domains.land.NavalCombatSideDetails, enemy: record.tables.domains.land.NavalCombatSideDetails, named: (u32) -> Result<str, content.Refused>) -> Dealt {
+    let by_unit: Vec<(Result<str, content.Refused>, i64)> = Vec.with_capacity(own.damage_by_type.len())
+    for source in own.damage_by_type { by_unit.push((named(source.token), source.damage)) }
+    Dealt { history: own.damage_history, total: own.total_damage, by_unit, enemy_health: enemy.original_health }
+}
+/// All that one weapon did.
+priv fn Dealt.by_weapon(dealt: Dealt, column: u64) -> i64 {
+    let sum = 0i64
+    for hit in dealt.history { sum = sum.wrapping_add(hit[column]) }
+    sum
+}
+
+priv const HIT_KEYS: [str; 6] = ["damage_dealt_screen", "damage_dealt_battle_box", "damage_dealt_carriers", "damage_dealt_convoys", "damage_dealt_subs", "damage_dealt_air"]
+priv const WEAPON_KEYS: [str; 5] = ["damage_dealt_light_guns", "damage_dealt_heavy_guns", "damage_dealt_torpedoes", "damage_dealt_depth_charges", "damage_dealt_air"]
+
+/// Some damage and its share of a whole.
+priv fn damage_line(words: map.windows.land_combat.texts.Wording, key: str, damage: i64, whole: i64) -> str fails { content.Refused } { words.say(key, [("NUM", .Fixed5(damage)), ("RATIO", .Fixed5(share_of(damage, whole)))])? }
 
 /// The longer hover of a flag: all damage, by weapon, by what it hit, by who did it.
-pub fn flag_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt) -> str fails { content.Refused } { sys.missing() }
+pub fn flag_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt) -> str fails { content.Refused } {
+    if dealt.enemy_health < 0 { return "" }
+    let total = dealt.total
+    let text = damage_line(words, "total_damage_dealt", total, dealt.enemy_health)?
+    if total <= 0 { return text }
+    for at in 0u64..5 {
+        let damage = dealt.by_weapon(at)
+        if damage > 0 { text.push(damage_line(words, WEAPON_KEYS[at], damage, total)?) }
+    }
+    text.push("\n${words.say("damage_dealt_by_box", [])?}")
+    for at in 0u64..6 {
+        let damage = 0i64
+        for own in dealt.history[at] { damage = damage.wrapping_add(own) }
+        if damage > 0 { text.push(damage_line(words, HIT_KEYS[at], damage, total)?) }
+    }
+    text.push("\n${words.say("damage_dealt_by_ship_types", [])?}")
+    let order = Vec.from_fn(dealt.by_unit.len()) { at => at }
+    order.sort_by_key { at => dealt.by_unit[at].1 }
+    for at in order {
+        let name: str = match dealt.by_unit[at].0 {
+            .Ok(own) => words.checked(own)?
+            .Err(refusal) => fail content.Refused { why: refusal.why.clone() }
+        }
+        let damage = dealt.by_unit[at].1
+        text.push(words.say("damage_dealt_by_type", [("TYPE", .Text(name)), ("NUM", .Fixed5(damage)), ("RATIO", .Fixed5(share_of(damage, total)))])?)
+    }
+    text.push("\n")
+    text
+}
 /// The longer hover of a weapon's number. For guns it ends with what armour lets through, which `defines` tell; without them the text of a gun is refused.
 ///
 /// ```blood
 /// weapon_description(words, dealt, .Torpedoes, .None)?
 /// ```
-pub fn weapon_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt, weapon: Weapon, defines: Option<view content.tables.naval_combat_defines.Defines>) -> str fails { content.Refused } { sys.missing() }
+pub fn weapon_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt, weapon: Weapon, defines: Option<view content.tables.naval_combat_defines.Defines>) -> str fails { content.Refused } {
+    let column = std.arena.Ordinal.index(weapon)
+    let total = dealt.by_weapon(column)
+    let text = words.say("damage_done_by_weapon_type", [("NUM", .Fixed5(total))])?
+    if total > 0 {
+        text.push("\n${words.say("relative_damage_ratio_to_enemy_health", [("NUM", .Fixed5(share_of(total, dealt.enemy_health)))])?}")
+        for at in 0u64..6 {
+            let damage = dealt.history[at][column]
+            if damage > 0 { text.push("\n${damage_line(words, HIT_KEYS[at], damage, total)?}") }
+        }
+    }
+    if !(weapon is .LightGuns | .HeavyGuns) { return text }
+    let .Some(own) = defines else { fail refused(NO_PIERCING) }
+    let piercing: view content.tables.naval_combat_defines.Piercing = match own.piercing {
+        .Ok(numbers) => numbers
+        .Err(why) => fail content.Refused { why: "$NO_PIERCING: $why" }
+    }
+    with_piercing(words, text, piercing)?
+}
+priv const NO_PIERCING: str = "the matching NNavy piercing defines are unavailable"
+/// Adds how much damage a shell does by how well it goes through armour.
+priv fn with_piercing(words: map.windows.land_combat.texts.Wording, before: str, piercing: content.tables.naval_combat_defines.Piercing) -> str fails { content.Refused } {
+    let steps = piercing.critical_values.len()
+    if piercing.thresholds.len() < 2 || piercing.thresholds.len() != steps { fail refused("NNavy piercing threshold arrays differ or have fewer than two entries") }
+    let text = map.base.with_newlines(before, 2)
+    text.push(words.say("NAVY_PIERCING_TOOLTIP_INFO", [])?)
+    for at in 0..steps {
+        if !text.ends_with("\n") { text.push("\n") }
+        // Whoever stays below the last threshold but one has the last value.
+        let is_last = at + 1 == steps
+        let threshold = piercing.thresholds[if is_last { at - 1 } else { at }]
+        text.push(words.say(if is_last { "NAVAL_PIERCING_THRESHOLD_TO_DAMAGE_LOWEST" } else { "NAVAL_PIERCING_THRESHOLD_TO_DAMAGE" }, [("THRESHOLD", .Fixed5(threshold)), ("DAMAGE", .Fixed5(piercing.critical_values[at].wrapping_add(ONE)))])?)
+    }
+    text
+}
 
 /// How many ships of a side stand in the battle, by what they are to a screen.
 @derive(Copy, Eq, Default)
 pub struct Census { pub capitals: i64, pub screens: i64, pub carriers: i64, pub convoys: i64, pub eligible_submarines: i64 }
+/// How many screens the capital ships, carriers and convoys need, and how many capital ships the carriers and convoys.
+fn Census.screens_needed(census: Census, defines: content.tables.naval_combat_defines.Defines) -> i64 { whole_up(census.convoys.wrapping_mul(defines.summary_fixed[9]).wrapping_add(census.capitals.wrapping_add(census.carriers).wrapping_mul(defines.summary_fixed[8]))) }
+fn Census.capitals_needed(census: Census, defines: content.tables.naval_combat_defines.Defines) -> i64 { whole_up(census.convoys.wrapping_mul(defines.summary_fixed[11]).wrapping_add(census.carriers.wrapping_mul(defines.summary_fixed[10]))) }
+
 /// How well a side is covered, in 1/100,000.
 @derive(Copy, Eq)
 pub struct Screening {
@@ -47,6 +129,9 @@ pub struct Screening {
     /// Whether the country's bonus stands in for screens that are not there.
     pub country_bonus_applied: bool
 }
+/// How well carriers are covered by screens and capital ships together.
+fn Screening.combined(screening: Screening) -> i64 { ONE.wrapping_sub(times(ONE.wrapping_sub(screening.capital), ONE.wrapping_sub(screening.carrier))) }
+
 /// The longer hover of a screening number, and the names in the game's file that are no modifiers of the recording. `rear` is the one of carriers and convoys.
 ///
 /// `correction` are finished lines that stand first when `rear` is false. `bonus` is the static modifier `screening_bonus`, or `capital_screening_bonus` for the rear.
@@ -58,7 +143,39 @@ pub struct Screening {
 pub fn screening_description(
     words: map.windows.land_combat.texts.Wording, rear: bool, census: Census, screening: Screening, defines: content.tables.naval_combat_defines.Defines, correction: str
     bonus: Result<view content.script.modifiers.Modifiers, str>, definitions: Result<view map.windows.land_combat.texts.Definitions, str>
-) -> (str, Vec<str>) fails { content.Refused } { sys.missing() }
+) -> (str, Vec<str>) fails { content.Refused } {
+    let combined = screening.combined()
+    let text = if rear {
+        "${words.say("SCREENING_TOOLTIP_CAPITAL_BOX", [("NUM", .Fixed5(screening.carrier))])?}\n${words.say("SCREENING_TOOLTIP_CAPITAL_BOX_COMBINED", [("NUM", .Fixed5(combined))])?}\n\n"
+    } else { "$correction${words.say("SCREENING_TOOLTIP_SCREEN_BOX", [("NUM", .Fixed5(screening.capital))])?}\n\n" }
+    if (if rear { combined == 0 } else { census.screens == 0 }) {
+        text.push(words.say("SCREENING_TOOLTIP_NO_SCREENS", [])?)
+        return (text, [])
+    }
+    text.push(if rear {
+        words.say("SCREENING_TOOLTIP_FOR_CAPITAL_BOX", [("NUM_CARR", .Int32(census.carriers.to_i32())), ("NUM_CONV", .Int32(census.convoys.to_i32())), ("NUM_CAPI", .Int32(census.capitals.to_i32())), ("NUM_NEED", .Int32(census.capitals_needed(defines).to_i32()))])?
+    } else {
+        words.say("SCREENING_TOOLTIP_FOR_SCREEN_BOX", [
+            ("NUM_CAPI", .Int32(census.capitals.to_i32())), ("NUM_CARR", .Int32(census.carriers.to_i32())), ("NUM_CONV", .Int32(census.convoys.to_i32()))
+            ("NUM_SCRE", .Int32(census.screens.to_i32())), ("NUM_NEED", .Int32(census.screens_needed(defines).to_i32()))
+        ])?
+    })
+    text.push("\n")
+    let authored: view content.script.modifiers.Modifiers = match bonus { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+    let known: view map.windows.land_combat.texts.Definitions = match definitions { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+    let (block, dropped) = map.windows.land_combat.texts.Block.build(known, authored)?
+    let scale = if rear { combined } else { screening.capital }
+    if scale > 0 && block.kept(known)? {
+        text = map.base.with_newlines(text, 2)
+        text.push(words.say(if rear { "SCREENING_TOOLTIP_BONUSES_CAPITAL" } else { "SCREENING_TOOLTIP_BONUSES" }, [])?)
+        text.push(block.describe(known, words, map.windows.land_combat.texts.Describing { scale })?)
+    }
+    if scale < ONE {
+        text = map.base.with_newlines(text, 2)
+        text.push(words.say("SCREENING_TOOLTIP_LOW_INFO", [])?)
+    }
+    (text, dropped)
+}
 
 /// What the positioning of a side is made of, in 1/100,000 (Rust: `naval_positioning::Terms`).
 @derive(Copy, Eq)
@@ -75,10 +192,43 @@ pub struct Terms {
     /// Whether the side was attacked and the battle has just begun.
     pub early_defender: bool
 }
+/// What bad positioning takes of something that it could take `impact` of at the most.
+priv fn Terms.taken(terms: Terms, impact: i64) -> i64 { impact.wrapping_sub(times(terms.value, impact)) }
+
 /// The hover of the positioning: where it comes from, and below 100 percent what it costs. `sources` are the finished lines of countries, terrain and commanders with their line ends, or why there are
 /// none.
 ///
 /// ```blood
 /// positioning_description(words, terms, .Ok("Admiral: +5%\n"), defines)?
 /// ```
-pub fn positioning_description(words: map.windows.land_combat.texts.Wording, terms: Terms, sources: Result<str, content.Refused>, defines: content.tables.naval_combat_defines.Defines) -> str fails { content.Refused } { sys.missing() }
+pub fn positioning_description(words: map.windows.land_combat.texts.Wording, terms: Terms, sources: Result<str, content.Refused>, defines: content.tables.naval_combat_defines.Defines) -> str fails { content.Refused } {
+    let text = ""
+    if terms.base != 0 { text.push("${words.say("MODIFIER_BASE_VALUE_PERCENTAGE", [("VALUE", .Fixed5(terms.base))])?}\n") }
+    match sources {
+        .Ok(lines) => text.push(lines)
+        .Err(refusal) => fail content.Refused { why: refusal.why.clone() }
+    }
+    if terms.escort > 1_000 {
+        text.push(words.say("CONVOY_ESCORT_POSITIONING_BONUS", [("VALUE", .Fixed5(terms.escort))])?)
+        end_line(mut text)
+    }
+    for one in [
+        (terms.detection, "POSITIONING_SURFACE_DETECTION_SUPERIORITY"), (0i64.wrapping_sub(terms.ship_ratio), "POSITIONING_SHIP_RATIO_PENALTY")
+        (0i64.wrapping_sub(terms.carrier_ratio), "POSITIONING_CARRIER_RATIO_PENALTY"), (0i64.wrapping_sub(terms.recent_join), "POSITIONING_RECENTLY_JOINED_SHIPS")
+    ] { if one.0 != 0 { text.push("${words.say(one.1, [("NUM", .Fixed5(one.0))])?}\n") } }
+    if terms.value < ONE { text.push(cost_text(words, terms, defines)?) }
+    "${words.say("POSITIONING_INFO", [])?}\n$text"
+}
+/// What it costs to stand badly: damage, screens, fire at planes, and how well submarines are seen.
+priv fn cost_text(words: map.windows.land_combat.texts.Wording, terms: Terms, defines: content.tables.naval_combat_defines.Defines) -> str fails { content.Refused } {
+    let text = "\n${words.say("POSITIONING_PENALTY_INFO", [])?}\n"
+    let damage = terms.taken(defines.positioning_impacts[0])
+    if damage > 0 { text.push("${words.say("BM_ATTACK_VALUE", [("VALUE", .Fixed5(0i64.wrapping_sub(damage)))])?}\n") }
+    let screens = terms.taken(defines.summary_fixed[7])
+    if screens > 0 { text.push("${words.say("SCREENING_VALUE", [("NUM", .Fixed5(0i64.wrapping_sub(screens)))])?}\n") }
+    let anti_air = terms.taken(defines.positioning_impacts[1])
+    if anti_air > 0 { text.push("${words.say("AA_MODIFIER", [("NUM", .Fixed5(0i64.wrapping_sub(anti_air)))])?}\n") }
+    let seen = terms.taken(defines.positioning_impacts[2])
+    if seen > 0 { text.push("${words.say("STAT_NAVY_SUB_VISIBILITY", [])?}${words.say("STAT_NAVY_SUB_VISIBILITY_MOD_DIFF", [("VALUE", .Fixed5(seen))])?}\n") }
+    text
+}

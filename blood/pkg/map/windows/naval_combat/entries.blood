@@ -7,21 +7,43 @@ pub const ENTRY: str = "navalcombat_ship_entry"
 /// The seven boxes of a side.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum Column { Screen, Battle, Carrier, Hidden, Visible, Reserve, Sunk }
+fn wing_of(side: u8) -> str { if side == 0 { "left" } else { "right" } }
 /// The path of its grid. Side 0 stands on the left.
 ///
 /// ```blood
 /// Column.Carrier.grid(1) == "battle_window/top_wnd/right_wnd/grid_carrier"
 /// ```
-pub fn Column.grid(column: Column, side: u8) -> str { sys.missing() }
+pub fn Column.grid(column: Column, side: u8) -> str {
+    let wing = wing_of(side)
+    match column {
+        .Screen => "battle_window/top_wnd/${wing}_wnd/grid_screen"
+        .Battle => "battle_window/top_wnd/${wing}_wnd/grid_battle"
+        .Carrier => "battle_window/top_wnd/${wing}_wnd/grid_carrier"
+        .Hidden => "battle_window/middle_wnd/${wing}_wnd/grid_hidden"
+        .Visible => "battle_window/middle_wnd/${wing}_wnd/grid_visible"
+        .Reserve => "battle_window/outside_wnd/${wing}_wnd/grid"
+        .Sunk => "bottom_wnd/${wing}_wnd/grid"
+    }
+}
 /// Whether the hovers of its entries stand beside the window. Those of sunken ships stand at the pointer.
 pub fn Column.is_told_beside(column: Column) -> bool { !(column is .Sunk) }
 
 /// The frame of a ship's picture, counted from 0: which way it looks. `reversed`: it flees.
 pub fn icon_frame(side: u8, reversed: bool) -> u32 { (if side == 0 { 1u32 } else { 0u32 }) ^ (if reversed { 1u32 } else { 0u32 }) }
 /// How many ships an entry stands for, and the flag of their country, on the sides where the game has them (Rust: `naval_details::descriptions`).
-pub fn bind_labels(mut out: map.windows.land_combat.host.Bindings, mut row: map.windows.land_combat.host.Values, flags: map.windows.land_combat.host.FlagKeys, owner: u32, count: u64, side: u8) { sys.missing() }
+pub fn bind_labels(mut out: map.windows.land_combat.host.Bindings, mut row: map.windows.land_combat.host.Values, flags: map.windows.land_combat.host.FlagKeys, owner: u32, count: u64, side: u8) {
+    let (count_path, flag_path) = if side == 0 { ("desc_right", "desc_left") } else { ("desc_left", "desc_right") }
+    row.put(count_path, map.windows.land_combat.host.Widget { text: .Some("$count") })
+    out.bind_in(mut row, flag_path, .Text((try flags.key(owner)).map({ move key => map.windows.land_combat.host.flag_in_text(key) })))
+}
 /// Whether the recording has the ships of battles one by one. Older ones have only who takes part (Rust: `ships_bound`).
-pub fn has_ship_rows(frame: record.derive.Frame) -> bool { sys.missing() }
+pub fn has_ship_rows(frame: record.derive.Frame) -> bool {
+    let .Some(held) = frame.table(.NavalCombatShips) else { return false }
+    held.stand.has_rows() && (held.len() > 0 || held.stand == .Complete)
+}
+
+/// The parts of an entry that stand in its middle.
+priv const CENTRED: [str; 7] = ["bar_str", "bar_org", "icon_hidden", "pride", "escape_progress", "escape_icon_left", "escape_icon_right"]
 
 /// Gives an entry its size and puts its parts where the game's code puts them: the label on its side, bars, marks and the sign of flight in the middle. Call it after everything else of the entry is set.
 /// It answers the size with the bar of flight, for `rectangles`.
@@ -32,18 +54,117 @@ pub fn has_ship_rows(frame: record.derive.Frame) -> bool { sys.missing() }
 /// ```blood
 /// let size = fit(mut instance, given, window, .Ship, [87, 27], false, { part => part != "bar_str" && part != "bar_org" }, mut walk, mut refused)
 /// ```
+@overflow(wrap)
 pub fn fit<P: map.gui.files.Pictures>(
     mut instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, layout: map.windows.land_combat.host.NavalLayout, size: [i32; 2], is_escaping: bool
     hidden: (str) -> bool, mut walk: map.gui.files.Walk, mut refused: Vec<(str, str)>
-) -> [i32; 2] { sys.missing() }
+) -> [i32; 2] {
+    let root = window.root()
+    let path = window.element(root).path.clone()
+    let whole = size
+    if is_escaping { whole[1] = whole[1] + bar_height(instance, given, window, path, mut walk, mut refused) }
+    let sized = try instance.set_size(given, window, root, whole, mut walk)
+    if sized is .Err(why) { for one in why.all { refused.push((path.clone(), one.text())) } }
+    let framed = try window.frame(root, instance.viewport())
+    if framed is .Err(why) {
+        refused.push((path, why.detail.clone()))
+        return whole
+    }
+    let .Ok(frame) = framed else { return whole }
+    let .Some(content) = instance.content_size(window, root) else {
+        refused.push((path, "has no constructed frame"))
+        return whole
+    }
+    if label_offset(window, content[0], layout) is .Some((label, offset)) { instance.control(window, label, { mut own => own.offset = .Some([offset, 0]) }) }
+    for part in CENTRED {
+        if hidden(part) || (part == "pride" && layout == .Sunk) { continue }
+        let .Some(control) = window.named_path(part) else { continue }
+        let .Some(icon) = window.element(control).icon() else { continue }
+        let from = map.gui.files.control_anchor(icon.orientation, frame.content_size)
+        let beside: Option<map.gui.files.Spot> = if part.starts_with("escape_icon_") { window.named_path("escape_progress") } else { .None }
+        if centred(instance, given, window, control, beside, content[0], mut walk) is .Some(x) {
+            let at = x - from[0]
+            instance.control(window, control, { mut own => own.offset = .Some([at, 0]) })
+        } else { refused.push((window.element(control).path.clone(), "naval entry control has no drawable extent for centering")) }
+    }
+    whole
+}
+/// What the bar of flight adds to an entry's height.
+priv fn bar_height<P: map.gui.files.Pictures>(instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, path: str, mut walk: map.gui.files.Walk, mut refused: Vec<(str, str)>) -> i32 {
+    let .Some(bar) = window.named_path("escape_progress") else {
+        refused.push((path.clone(), "escaping entry has no native escape_progress control"))
+        return 0
+    }
+    let found = try instance.drawable_extent(given, window, bar, mut walk)
+    match found {
+        .Ok(.Some(extent)) => return extent[1]
+        .Ok(.None) => refused.push((path.clone(), "escaping entry has no escape-bar drawable extent"))
+        .Err(why) => { for one in why.all { refused.push((path.clone(), one.text())) } }
+    }
+    0
+}
+/// Which label is moved, and by how much.
+@overflow(wrap)
+priv fn label_offset(window: map.gui.files.Window, width: i32, layout: map.windows.land_combat.host.NavalLayout) -> Option<(map.gui.files.Spot, i32)> {
+    let right_spot = window.named_path("desc_right")?
+    let right = window.element(right_spot).text_box()?
+    let text_width = if right.max_width == 0 { 200 } else { right.max_width.to_i32() }
+    match layout {
+        .Ship | .Sunk => .Some((right_spot, width - text_width))
+        .AirLeft | .AirRight => {
+            let left_spot = window.named_path("desc_left")?
+            let left = window.element(left_spot).text_box()?
+            if layout == .AirLeft { .Some((left_spot, width - right.position[0] - left.position[0])) } else { .Some((right_spot, left.position[0] - text_width - right.position[0])) }
+        }
+    }
+}
+/// Where a part begins that stands in the middle. The signs of flight begin with their bar.
+@overflow(wrap)
+priv fn centred<P: map.gui.files.Pictures>(instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, control: map.gui.files.Spot, beside: Option<map.gui.files.Spot>, width: i32, mut walk: map.gui.files.Walk) -> Option<i32> {
+    let own = beside ?? control
+    let begins = 0i32
+    if beside is .Some(bar) { begins = content.parser.truncate_f32(window.element(bar).icon()?.position[0]) }
+    let found = try instance.drawable_extent(given, window, own, mut walk)
+    match found {
+        .Ok(.Some(extent)) => .Some(width / 2 - extent[0] / 2 + begins)
+        .Ok(.None) | .Err(_) => .None
+    }
+}
 
 /// Where the entries of a box lie, one below the other and each in the middle: place and size, for `Instance.finalize_grid_resolved`. For every box but that of sunken ships.
-/// Each entry comes with the size that its window has in the file (`Window.frame`) and the one that `fit` answered.
+/// Each entry comes with where its window lies by its file and how large it is there (`entry.frame(entry.root(), viewport)`), and with the size that `fit` answered.
 ///
 /// ```blood
-/// let places = rectangles(window, holder.path, holder.content, [([87, 27], [87, 27]), ([87, 27], [87, 41])])?
+/// let frame = entry.frame(entry.root(), viewport)?
+/// let places = rectangles(window, holder.path, holder.content, [(frame, [87, 27]), (frame, [87, 41])])?
 /// ```
-pub fn rectangles(window: map.gui.files.Window, grid: map.gui.files.Spot, parent: [i32; 2], entries: [([i32; 2], [i32; 2])]) -> Vec<([i32; 2], [i32; 2])> fails { map.gui.files.Refusals } { sys.missing() }
+@overflow(wrap)
+pub fn rectangles(window: map.gui.files.Window, grid: map.gui.files.Spot, parent: [i32; 2], entries: [(map.gui.files.Frame, [i32; 2])]) -> Vec<([i32; 2], [i32; 2])> fails { map.gui.files.Refusals } {
+    let element: view map.gui.files.Element = window.element(grid)
+    let .Some(own) = element.grid() else { fail map.gui.files.Refusals { all: [map.gui.files.Refusal { path: element.path.clone(), kind: .Reader, detail: "is not a gridBoxType" }] } }
+    let made = map.gui.files.GridPositioner.new(own, parent, .None, element.path) catch {
+        map.gui.files.NoParent { why } => fail map.gui.files.Refusals { all: [map.gui.files.Refusal { path: element.path.clone(), kind: .NoParent, detail: why }] }
+    }
+    let places: Vec<([i32; 2], [i32; 2])> = Vec.with_capacity(entries.len())
+    let height = 0i32
+    for (frame, size) in entries {
+        places.push((made.place_slot(own, [(size[0] - frame.size[0]) / 2, height], frame.at), size))
+        height = height + size[1] + frame.size[1]
+    }
+    places
+}
 
 /// The colour that the pictures of a country's proudest ship are multiplied with. Work it out once: it reads `NGraphics.PRIDE_OF_THE_FLEET_MODULATE`.
-pub fn pride_color(defines: content.defines_values.Defines) -> [f32; 4] needs { sys.maths.C } fails { content.Refused } { sys.missing() }
+pub fn pride_color(defines: content.defines_values.Defines) -> [f32; 4] needs { sys.maths.C } fails { content.Refused } {
+    let values = defines.numbers("NGraphics", "PRIDE_OF_THE_FLEET_MODULATE") catch { content.Failure { why, .. } => fail content.Refused { why } }
+    let color: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    if values.len() == 3 {
+        let rgb = map.base.hsv_to_rgb([values[0].to_f32(), values[1].to_f32(), values[2].to_f32()])
+        color = [rgb[0], rgb[1], rgb[2], 1.0]
+    } else if values.len() >= 4 {
+        color = [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), values[3].to_f32()]
+    } else { fail refused("NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE requires three HSV or four RGBA numbers") }
+    for channel in 0u64..3 { color[channel] = sys.maths.C.pow(color[channel], 2.2f32) }
+    for channel in color { if !channel.is_finite() { fail refused("NDefines.NGraphics.PRIDE_OF_THE_FLEET_MODULATE produces nonfinite RGBA") } }
+    color
+}

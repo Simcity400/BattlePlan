@@ -1,0 +1,253 @@
+/// The numbers at the top of the window that are worked out anew: screens, positioning, fire at planes (Rust: `naval_screening`, `naval_positioning`, `naval_surface_detection`, `naval_anti_air`).
+namespace map.windows.naval_combat
+
+/// The numbers at the top of the window that are worked out anew, for the attacker and the defender. A refusal is the reason in the words of the header (Rust: `details::naval`), without the name of the
+/// battle: the hovers of the same numbers give other reasons.
+pub struct SeaFigures {
+    pub screening: [Result<Screening, str>; 2]
+    /// `value` is what the window shows, the rest is where it comes from.
+    pub positioning: [Result<Terms, str>; 2]
+    pub anti_air: [Result<i64, str>; 2]
+    /// Why whole groups of them are missing, for `Bindings.warnings`.
+    pub notes: Vec<str>
+}
+priv const NO_SCREENING: str = "complete combat ships, ship models and naval defines are required"
+priv const NO_POSITIONING: str = "the positioning modifier keys are refused or a required combat, ship or carrier-air operand is unavailable"
+priv const NO_ANTI_AIR: str = "admitted anti-air modifier keys, positioning, complete combat ships and ship models and naval defines are required"
+
+/// Works them out for the header (Rust: `naval_screening::calculate`, `naval_positioning::positioning_values`, `naval_anti_air::calculate`).
+///
+/// ```blood
+/// let figures = SeaFigures.read(desk, detail)
+/// match figures.screening[0] { .Ok(own) => out.values.set_text("left_wnd_capital_screening_efficiency", fixed5_percent(own.capital, 0, true)), .Err(why) => out.withhold(paths, "Naval combat $battle attacker screening is hidden: $why.") }
+/// ```
+pub fn SeaFigures.read(desk: map.windows.land_combat.host.Desk, battle: record.tables.domains.land.NavalCombatDetailsRow) -> SeaFigures {
+    let made = try figures_of(desk, battle)
+    match move made {
+        .Ok(own) => own
+        .Err(refusal) => {
+            let why = refusal.why
+            SeaFigures { screening: [.Err(why.clone()), .Err(why.clone())], positioning: [.Err(why.clone()), .Err(why.clone())], anti_air: [.Err(why.clone()), .Err(why.clone())], notes: [] }
+        }
+    }
+}
+priv fn figures_of(desk: map.windows.land_combat.host.Desk, detail: record.tables.domains.land.NavalCombatDetailsRow) -> SeaFigures fails { content.Refused } {
+    let sea = Sea.of(desk)?
+    let battle = Battle { detail: detail.clone(), ships: sea.ships(detail.combat)? }
+    let out = SeaFigures { screening: [.Err(NO_SCREENING), .Err(NO_SCREENING)], positioning: [.Err(NO_POSITIONING), .Err(NO_POSITIONING)], anti_air: [.Err(NO_ANTI_AIR), .Err(NO_ANTI_AIR)], notes: [] }
+    let has_rows = sea.is_whole(.NavalCombatShips) && sea.is_whole(.ShipModels) && !sea.part.defines.is_empty()
+    if has_rows { for side in 0u64..2 { out.screening[side] = (try sea.screening(battle, side)).map_err({ move refusal => refusal.why }) } }
+    let positioned = admitted(sea, record.derive.modifiers.NAVAL_POSITIONING, mut out.notes)
+    let fires = admitted(sea, record.derive.modifiers.NAVAL_ANTI_AIR, mut out.notes)
+    if !positioned { return out }
+    let terms = sea.positioning(battle)
+    for side in 0u64..2 {
+        if terms[side] is .Some(own) {
+            out.positioning[side] = .Ok(own)
+            if fires && has_rows { out.anti_air[side] = (try sea.anti_air(battle, side, own.value)).map_err({ move refusal => refusal.why }) }
+        }
+    }
+    out
+}
+/// Whether a family's numbers mean here what they mean in the recording. If not, `notes` says why.
+fn admitted(sea: Sea, family: record.derive.modifiers.Family, mut notes: Vec<str>) -> bool {
+    match move (try sea.check_family(family)) {
+        .Ok(_) => true
+        .Err(refusal) => {
+            notes.push(refusal.why)
+            false
+        }
+    }
+}
+
+// Screens
+
+/// How many ships of each kind a side has in the battle.
+fn Sea.census(sea: Sea, battle: Battle, side: u64) -> Census fails { content.Refused } {
+    let out = Census.default()
+    for row in battle.ships {
+        if row.side.to_u64() != side || !stands_in_group(row) { continue }
+        let fights = row.state & 0xb != 0
+        if row.live_ship != 0 {
+            let flags = row.formation_flags
+            if is_present(row) && flags & SUBMARINE != 0 { out.eligible_submarines += 1 }
+            if fights {
+                if flags & CAPITAL != 0 { out.capitals += 1 } else if flags & SCREEN != 0 { out.screens += 1 } else if flags & SUBMARINE == 0 && (flags & CARRIER != 0 || sea.pool_of(row.ship)? & CARRIER != 0) { out.carriers += 1 }
+            }
+        }
+        if fights && row.live_convoy != 0 { out.convoys += 1 }
+    }
+    out
+}
+/// The kinds of equipment that a ship carries.
+priv fn Sea.pool_of(sea: Sea, ship: u64) -> u64 fails { content.Refused } {
+    let .Some(model) = sea.model(ship) else { fail refused("current live ship has no ShipModels row") }
+    let .Some(counter) = model.counter else { fail refused("current live ship has no counter operands") }
+    counter.positive_equipment_flags
+}
+/// A modifier of a side by its source (country, weather, terrain, commander, the enemy's commander) and its place in the recorded list.
+priv fn side_modifier(summary: record.tables.domains.land.NavalCombatSummaryInputs, source: u64, place: u64) -> Option<i64> {
+    let own = summary.modifiers[source][place]
+    if own.present == 0 { return .Some(0) }
+    let (flags, selector) = (summary.modifier_metadata[place][0], summary.modifier_metadata[place][1])
+    if selector != 0 {
+        if summary.eligibility_callback == 0 { return .Some(0) }
+        if summary.eligibility_callback != 1 { return .None }
+        if selector & summary.feature_flags == 0 { return .Some(0) }
+    }
+    .Some(game.values.modifiers.clamped(flags, own.raw))
+}
+/// How well so many ships cover so many that need it.
+priv fn covered(count: i64, demand: i64, factor: i64) -> i64 {
+    if count == 0 && demand == 0 { return ONE }
+    std.num.clamp(times(plain_share(count, demand), factor), 0, ONE)
+}
+/// Without the game's exceptions, but told as one where a product does not fit.
+priv fn plain_share(count: i64, demand: i64) -> i64 {
+    let below = (try demand.checked_mul(ONE)).ok() ?? 0
+    let above = count.checked_mul(ONE * ONE) catch { std.Overflow {} => return EXCEPTIONAL }
+    if below == 0 { EXCEPTIONAL } else { above / below }
+}
+fn Sea.screening(sea: Sea, battle: Battle, side: u64) -> Screening fails { content.Refused } {
+    let counts = sea.census(battle, side)?
+    let defines = sea.defines("matching naval combat defines are unavailable")?
+    let own: view record.tables.domains.land.NavalCombatSideDetails = battle.detail.sides[side]
+    let modifiers = 0i64
+    if !own.summary.countries.is_empty() {
+        for source in 0u64..4 {
+            let .Some(value) = side_modifier(own.summary, source, 1) else { fail refused("summary modifier callback is unsupported") }
+            modifiers = modifiers.wrapping_add(value)
+        }
+    }
+    let penalty = defines.summary_fixed[7]
+    let factor = std.num.max(ONE.wrapping_add(modifiers).wrapping_sub(penalty.wrapping_sub(times(own.positioning, penalty))), 1_000)
+    let capital = covered(counts.screens, counts.screens_needed(defines), factor)
+    let country_bonus_applied = false
+    if capital == 0 && !own.summary.countries.is_empty() && counts.eligible_submarines == 0 {
+        let .Some(bonus) = side_modifier(own.summary, 0, 3) else { fail refused("convoy screening modifier callback is unsupported") }
+        if bonus > 0 {
+            capital = bonus
+            country_bonus_applied = true
+        }
+    }
+    Screening { capital, carrier: covered(counts.capitals, counts.capitals_needed(defines), factor), country_bonus_applied }
+}
+
+// Positioning
+
+/// Where the positioning of both sides comes from. None: something is missing.
+fn Sea.positioning(sea: Sea, battle: Battle) -> [Option<Terms>; 2] {
+    if !sea.is_whole(.NavalCombatShips) || sea.part.defines.is_empty() { return [.None, .None] }
+    let defines: view content.tables.naval_combat_defines.Defines = sea.part.defines[0]
+    let bases: Vec<u64> = []
+    for side in battle.detail.sides { for plane in side.planes { bases.push(plane.air_base) } }
+    for row in battle.ships { bases.push(row.weapon_context.air_base) }
+    let decks = sea.decks(bases)
+    let known: Option<view Decks> = if decks is .Some(own) { .Some(own) } else { .None }
+    let slots: [i32; 2] = [0, 0]
+    for row in battle.ships { if stands_in_group(row) && is_present(row) { slots[row.side.to_u64()] = slots[row.side.to_u64()].wrapping_add(1) } }
+    let detection = [sea.surface_detection(battle, 0, known), sea.surface_detection(battle, 1, known)]
+    let air = [sea.air_weight(battle, 0, known), sea.air_weight(battle, 1, known)]
+    let out: [Option<Terms>; 2] = [.None, .None]
+    for side in 0u64..2 { out[side] = terms_of_side(battle.detail, side, defines, slots, detection, air) }
+    out
+}
+priv fn terms_of_side(detail: record.tables.domains.land.NavalCombatDetailsRow, side: u64, defines: content.tables.naval_combat_defines.Defines, slots: [i32; 2], detection: [Option<i64>; 2], air: [Option<AirWeight>; 2]) -> Option<Terms> {
+    let other = 1 - side
+    let enemy = air[other]?
+    // The planes of a side are asked for only against an enemy who has some.
+    let own_air = if enemy.planes > 0 { air[side]? } else { AirWeight.default() }
+    let (sees, seen) = (detection[side]?, detection[other]?)
+    let summary: view record.tables.domains.land.NavalCombatSummaryInputs = detail.sides[side].summary
+    let has_countries = !summary.countries.is_empty()
+    let early_defender = has_countries && side == 1 && detail.duration < defines.summary_integer[1]
+    let base = defines.summary_fixed[0]
+    let value = base
+    if has_countries {
+        value = value.wrapping_add(sum_with_leader(summary, 3, 2)?)
+        if early_defender { value = value.wrapping_add(sum_with_leader(summary, 4, 0)?) }
+        value = value.wrapping_add(summary.escort_bonus)
+    }
+    let difference = sees.wrapping_sub(seen)
+    let ahead = if is_exceptional(difference) { EXCEPTIONAL } else { difference.wrapping_mul(ONE) / 10_000_000 }
+    let bonus = std.num.max(std.num.min(times(ahead, defines.summary_fixed[1]), defines.summary_fixed[2]), 0)
+    let ship_ratio = ship_ratio_penalty(detail, side, [slots[side], slots[other]], defines)?
+    let carrier_ratio = carrier_ratio_penalty(own_air, enemy, defines)
+    let recent_join = std.num.max(summary.recent_join_penalty, 0)
+    value = value.wrapping_add(bonus).wrapping_sub(ship_ratio).wrapping_sub(carrier_ratio).wrapping_sub(recent_join)
+    .Some(Terms { value: std.num.clamp(value, 0, ONE), base, escort: if has_countries { summary.escort_bonus } else { 0 }, detection: bonus, ship_ratio, carrier_ratio, recent_join, early_defender })
+}
+priv fn sum_with_leader(summary: record.tables.domains.land.NavalCombatSummaryInputs, leader: u64, place: u64) -> Option<i64> {
+    let sum = 0i64
+    for source in [0u64, 1, 2, leader] { sum = sum.wrapping_add(side_modifier(summary, source, place)?) }
+    .Some(sum)
+}
+/// What it costs to have more ships than the enemy.
+priv fn ship_ratio_penalty(detail: record.tables.domains.land.NavalCombatDetailsRow, side: u64, slots: [i32; 2], defines: content.tables.naval_combat_defines.Defines) -> Option<i64> {
+    if slots[1] <= 0 || slots[0] < defines.summary_integer[0] { return .Some(0) }
+    let ratio = slots[0].to_i64().wrapping_mul(10_000_000_000) / (slots[1].to_i64() * ONE)
+    let penalty = times(ratio.wrapping_sub(ONE), defines.summary_fixed[3])
+    if detail.sides[1 - side].commander != 0 {
+        let admiral = side_modifier(detail.sides[side].summary, 4, 4)?
+        if admiral != 0 { penalty = times(ONE.wrapping_add(admiral), penalty) }
+    }
+    .Some(std.num.max(std.num.min(penalty, defines.summary_fixed[4]), 0))
+}
+/// What it costs to have fewer planes than the enemy.
+priv fn carrier_ratio_penalty(own: AirWeight, enemy: AirWeight, defines: content.tables.naval_combat_defines.Defines) -> i64 {
+    if enemy.planes <= 0 { return 0 }
+    let ratio = if is_exceptional(own.planes) { EXCEPTIONAL } else { own.planes.wrapping_mul(ONE) / enemy.planes }
+    std.num.max(std.num.min(times(times(ONE.wrapping_sub(ratio), defines.summary_fixed[5]), enemy.base_fill), defines.summary_fixed[6]), 0)
+}
+
+/// How far a side sees over the water.
+priv fn Sea.surface_detection(sea: Sea, battle: Battle, side: u64, decks: Option<view Decks>) -> Option<i64> {
+    let total = 0i64
+    for row in battle.ships {
+        if row.side.to_u64() != side || !stands_in_group(row) || !is_present(row) || row.live_ship == 0 { continue }
+        let model = sea.model(row.ship)?
+        let context: view record.tables.domains.land.NavalShipWeaponContext = row.weapon_context
+        let base = times(ONE.wrapping_add(standing_modifier(context, game.values.modifier_keys.NAVAL_DETECTION)?), context.detection_base)
+        let .Some(counter) = model.counter else { return .None }
+        let bonus = 0i64
+        if (model.formation_flags | counter.positive_equipment_flags) & CARRIER != 0 && context.air_base != 0 && context.air_base_maximum != 0 && context.air_detection_base != 0 {
+            let .Some(own) = decks else { return .None }
+            let count = own.counts.get_cloned(context.air_base)?
+            let fill = std.num.clamp(count.to_i64().wrapping_mul(10_000_000_000) / (context.air_base_maximum.to_i64() * ONE), 0, ONE)
+            bonus = times(fill, context.air_detection_base)
+        }
+        total = total.wrapping_add(std.num.max(base.wrapping_add(bonus), 0))
+    }
+    .Some(total)
+}
+
+// Fire at planes
+
+priv fn Sea.anti_air(sea: Sea, battle: Battle, side: u64, positioning: i64) -> i64 fails { content.Refused } {
+    let sum = 0i64
+    for row in battle.ships {
+        if row.side.to_u64() != side || !stands_in_group(row) || row.live_ship == 0 { continue }
+        let base: Option<i64> = .None
+        if sea.model(row.ship) is .Some(model) && model.counter is .Some(counter) { base = .Some(counter.anti_air_base) }
+        let .Some(own) = base else { fail refused("live ship AA base is unavailable") }
+        let .Some(more) = standing_modifier(row.weapon_context, game.values.modifier_keys.NAVY_ANTI_AIR_ATTACK) else { fail refused("ship AA additive modifier is unavailable") }
+        let .Some(factor) = standing_modifier(row.weapon_context, game.values.modifier_keys.NAVY_ANTI_AIR_ATTACK_FACTOR) else { fail refused("ship AA multiplicative modifier is unavailable") }
+        sum = sum.wrapping_add(times(own.wrapping_add(more), ONE.wrapping_add(factor)))
+    }
+    times(times(sum, sea.defines(NO_ANTI_AIR)?.summary_fixed[13]), positioning)
+}
+
+/// The most organisation that a ship or convoy can have (Rust: `naval_details::organisation_maximum`).
+fn organisation_maximum(row: record.tables.domains.land.NavalCombatShipRow) -> i64 fails { content.Refused } {
+    if row.live_ship == 0 {
+        if row.live_convoy == 0 { fail refused("it is neither a live ship nor a live convoy") }
+        return std.num.max(row.base_organisation, 100)
+    }
+    let base = row.base_organisation.wrapping_add(organisation_modifier(row, game.values.modifier_keys.NAVY_ORG, "navy_org")?)
+    let factor = ONE.wrapping_add(organisation_modifier(row, game.values.modifier_keys.NAVY_ORG_FACTOR, "navy_org_factor")?).wrapping_add(organisation_modifier(row, game.values.modifier_keys.MAX_ORGANISATION, "max_organisation")?)
+    std.num.max(times(base, factor), 100)
+}
+priv fn organisation_modifier(row: record.tables.domains.land.NavalCombatShipRow, key: u32, name: str) -> i64 fails { content.Refused } {
+    let .Some(value) = standing_modifier(row.weapon_context, key) else { fail content.Refused { why: "naval_environment::modifier gives no $name (${record.derive.hex(key.to_u64())}) from its recorded weapon-context sources" } }
+    value
+}

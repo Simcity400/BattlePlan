@@ -1,0 +1,192 @@
+/// What the recorded windows are written from: the desk, what the part keeps of the game's files, and the rows of one battle. The words of the refusals are the app's.
+namespace map.windows.naval_combat
+
+/// It holds only views: copy it freely.
+@derive(Copy)
+struct Sea { desk: map.windows.land_combat.host.Desk, part: view NavalCombat }
+fn Sea.of(desk: map.windows.land_combat.host.Desk) -> Sea from { desk } fails { content.Refused } { Sea { desk, part: desk.world.naval_combat() catch { map.hour.Withheld { why } => fail content.Refused { why } } } }
+
+fn Sea.frame(sea: Sea) -> view record.derive.Frame from { sea } { sea.desk.frame }
+fn Sea.words(sea: Sea) -> map.windows.land_combat.texts.Wording from { sea } { sea.desk.words }
+fn Sea.basis(sea: Sea) -> view map.world.Basis from { sea } { sea.desk.world.basis() }
+/// A text that the game made while it ran, as the recording has it.
+fn Sea.stored(sea: Sea, bytes: [u8], what: str) -> str fails { content.Refused } { content.tables.stored_text(sea.words().texts.language, sea.basis().language, bytes, what)? }
+/// The numbers of the game for battles at sea.
+fn Sea.defines(sea: Sea, why: str) -> view content.tables.naval_combat_defines.Defines from { sea } fails { content.Refused } {
+    if sea.part.defines.is_empty() { fail refused(why) }
+    sea.part.defines[0]
+}
+/// All equipment of the game's files, unless its reader had to stop.
+fn Sea.equipment(sea: Sea) -> view content.names.equipment.Database from { sea } fails { content.Refused } {
+    let database: view content.names.equipment.Database = sea.basis().names.equipment
+    if database.lost is .Some(_) { fail refused("the stacked equipment database is unavailable") }
+    database
+}
+/// The name of a kind of unit by its number (Rust: `SubUnits::name`). None: there are not so many.
+fn Sea.unit_kind(sea: Sea, index: u32) -> Option<str> fails { content.Refused } {
+    let .Some(units) = sea.basis().names.names.sub_units else { fail refused("the sub-unit files are unavailable") }
+    let .Some(named) = units.name(index) else { return .None }
+    match named {
+        .Ok(name) => .Some(name.clone())
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+
+// Tables
+
+fn Sea.is_whole(sea: Sea, table: record.tables.Table) -> bool { sea.frame().is_complete(table) }
+/// The row with a number among those that are there.
+fn Sea.row<T: record.rows.Row + record.derive.Tabled>(sea: Sea, number: u64) -> Option<T> from {} fails { content.Refused } { told(try sea.frame().find_available<T>(number))? }
+/// How a table lacks what somebody looks for, in the words that the app has for each case; none where it is whole.
+fn Sea.gap(sea: Sea, table: record.tables.Table) -> Option<str> {
+    let .Some(held) = sea.frame().table(table) else { return .Some(record.derive.NOT_SELECTED) }
+    match held.stand {
+        .Complete => .None
+        .Truncated { missing } => .Some("$missing rows not reached")
+        .Unavailable { reason } => .Some(reason.clone())
+        .NotRecorded { capture } => .Some("not recorded in a ${mode_name(capture)} recording")
+    }
+}
+fn mode_name(capture: record.file.CaptureMode) -> str { if capture == .Full { "full" } else { "map" } }
+
+/// The slot of a country, or none for the number 0 (Rust: `country_slot`).
+fn Sea.slot(sea: Sea, country: u32) -> Option<u32> fails { content.Refused } {
+    if country == 0 { return .None }
+    if sea.desk.links.slot(country) is .Some(slot) { return .Some(slot) }
+    let .Some(held) = sea.frame().table(.CountryLinks) else { fail content.Refused { why: "the country links table is unavailable this hour (${record.derive.NOT_SELECTED}), so country $country is unresolved" } }
+    let why = match held.stand {
+        .Complete => "country $country has no country links row"
+        .Truncated { missing } => "the country links table is truncated this hour ($missing rows not reached) and holds no row for country $country"
+        .Unavailable { reason } => "the country links table is unavailable this hour ($reason), so country $country is unresolved"
+        .NotRecorded { capture } => "the country links table is not recorded in a ${mode_name(capture)} recording, so country $country is unresolved"
+    }
+    fail content.Refused { why }
+}
+/// The country at a slot. Of two rows the later one counts.
+fn Sea.country_at(sea: Sea, slot: u32) -> Option<record.tables.domains.world.CountryRow> fails { content.Refused } {
+    let .Some(held) = sea.frame().table(.Countries) else { return .None }
+    if !held.stand.has_rows() { return .None }
+    let slots = told(try held.column(sea.frame().hour, "canonical_slot"))?
+    let found: Option<u64> = .None
+    for at in 0..slots.len() { if slots.number(at).to_u32() == slot { found = .Some(slots.keys()[at].low) } }
+    if found is .Some(id) { sea.row<record.tables.domains.world.CountryRow>(id)? } else { .None }
+}
+/// The tag of a country by its number, as it stands in the recording.
+fn Sea.tag_of(sea: Sea, country: u32) -> str fails { content.Refused } {
+    let found: Option<record.tables.domains.world.CountryRow> = if sea.desk.links.slot(country) is .Some(slot) { sea.country_at(slot)? } else { .None }
+    let .Some(row) = found else { fail content.Refused { why: "country $country has no Countries row" } }
+    utf8(row.tag, "country $country tag is not UTF-8")?
+}
+/// How the recording writes a token of the game.
+fn Sea.token(sea: Sea, token: u32) -> str fails { content.Refused } {
+    if token == 0 { fail content.Refused { why: content.tables.table_access.TokenError.Rejected.text() } }
+    let row: Option<record.tables.domains.politics.LexicalTokenRow> = sea.row(token.to_u64())?
+    let .Some(held) = row else { fail content.Refused { why: (if sea.is_whole(.LexicalTokens) { content.tables.table_access.TokenError.Absent(token) } else { content.tables.table_access.TokenError.Missing(token) }).text() } }
+    if held.literal.contains(0) { fail content.Refused { why: content.tables.table_access.TokenError.NotText(token).text() } }
+    utf8(held.literal, content.tables.table_access.TokenError.NotText(token).text())?
+}
+/// The name of a state as the recording and the files have it. `absent` is what is told where the files do not have the state.
+fn Sea.state_name(sea: Sea, state: record.tables.domains.world.StateRow, absent: str) -> str fails { content.Refused } {
+    let texts: view content.texts.localisation.Localisation = sea.words().texts
+    map.base.state_name(texts, sea.basis().language, state.id, state.custom_name, state.owner_name, { => sea.file_name_of(state.id, absent)? })?
+}
+priv fn Sea.file_name_of(sea: Sea, state: u32, absent: str) -> str fails { content.Refused } {
+    let .Some(own) = sea.basis().states.get(state) else { fail refused(absent) }
+    map.base.localised(sea.words().texts, lent(own.name_key)?, [])?
+}
+
+/// A battle with its ships, by side and slot.
+struct Battle {
+    detail: record.tables.domains.land.NavalCombatDetailsRow
+    ships: Vec<record.tables.domains.land.NavalCombatShipRow>
+}
+/// None: the hour has no such battle.
+fn Sea.battle(sea: Sea, id: u64) -> Option<Battle> fails { content.Refused } {
+    let detail: Option<record.tables.domains.land.NavalCombatDetailsRow> = sea.row(id)?
+    if move detail is .Some(own) { .Some(Battle { detail: own, ships: sea.ships(id)? }) } else { .None }
+}
+/// Those of its ships that are there. Only their rows are put together, not those of every battle.
+fn Sea.ships(sea: Sea, id: u64) -> Vec<record.tables.domains.land.NavalCombatShipRow> fails { content.Refused } {
+    if sea.is_whole(.NavalCombatShips) { return told(try sea.frame().between<record.tables.domains.land.NavalCombatShipRow>(ship_key(id, 0, 0), ship_key(id, 1, std.u32.MAX)))? }
+    let held = told(try sea.frame().available<record.tables.domains.land.NavalCombatShipRow>())?
+    held.rows.retain({ own => own.combat == id })
+    move held.rows
+}
+/// The key of a ship: the battle above 33 bits, the side, the slot.
+fn ship_key(battle: u64, side: u8, slot: u32) -> record.file.Key { record.file.Key { high: battle >> 31, low: battle << 33 | side.to_u64() << 32 | slot.to_u64() } }
+
+/// Whether a ship stands in a group of the battle and fights for it, or waits to.
+fn stands_in_group(row: record.tables.domains.land.NavalCombatShipRow) -> bool { row.member_source == 0 && row.group_index != std.u32.MAX }
+/// Whether a ship is neither on its way, nor away, nor sunk.
+fn is_present(row: record.tables.domains.land.NavalCombatShipRow) -> bool { row.state & 0x34 == 0 }
+
+/// What the hour has of a ship's design, unless the table is not whole.
+fn Sea.model(sea: Sea, ship: u64) -> Option<record.tables.domains.presentation.ShipModelRow> {
+    if !sea.is_whole(.ShipModels) { return .None }
+    (try sea.frame().find_by<record.tables.domains.presentation.ShipModelRow>(ship)).ok() ?? .None
+}
+
+// The game's bits for what a ship is.
+const CAPITAL: u64 = 1 << 6
+const SUBMARINE: u64 = 1 << 7
+const SCREEN: u64 = 1 << 8
+const CARRIER: u64 = 0x20_0040_0000
+const SUPPORT_SHIP: u64 = 1 << 39
+
+/// The box that a ship stands in, or none for a state without one (Rust: `display_box`). `pool` are the kinds of equipment that it carries.
+fn column_of(row: record.tables.domains.land.NavalCombatShipRow, pool: u64) -> Option<Column> {
+    match row.state {
+        4 | 16 => return .Some(.Reserve)
+        32 => return .Some(.Sunk)
+        1 | 2 | 8 => ()
+        _ => return .None
+    }
+    if row.live_convoy != 0 { return .Some(.Carrier) }
+    if row.live_ship == 0 { return .None }
+    let flags = row.formation_flags
+    if flags & SUBMARINE != 0 { return .Some(if row.detection_state != 0 { .Visible } else { .Hidden }) }
+    if (flags | pool) & CARRIER != 0 { return .Some(.Carrier) }
+    if flags & SCREEN != 0 { return .Some(.Screen) }
+    .Some(if flags & SUPPORT_SHIP != 0 { .Carrier } else { .Battle })
+}
+
+/// The name of a design (Rust: `naval_variants::name`).
+fn Sea.design_name(sea: Sea, id: u64, absent: str) -> str fails { content.Refused } {
+    let row: Option<record.tables.domains.economy.VariantDefinitionRow> = sea.row(id)?
+    let .Some(design) = row else { fail refused(absent) }
+    let name = if design.display_name.is_empty() { sea.equipment_name(design)? } else { sea.stored(design.display_name, "variant $id explicit name")? }
+    if design.append_variant_name != 0 && !design.variant_name.is_empty() { name.push(" ${sea.stored(design.variant_name, "variant $id suffix")?}") }
+    name
+}
+priv fn Sea.equipment_name(sea: Sea, design: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
+    let key = sea.token(design.equipment_token)?
+    let database = sea.equipment()?
+    let .Some(own) = database.named(key) else { fail content.Refused { why: "variant ${design.id} equipment key $key is absent from stacked content" } }
+    let raw = utf8(own.name, "variant ${design.id} equipment key is not UTF-8")?
+    let tag = sea.naming_tag(design)?
+    sea.words().checked(map.base.country_localised(sea.words().texts, .Ok(tag), raw)?)?
+}
+/// The country whose wording a design's equipment has: where it comes from, or who made it.
+priv fn Sea.naming_tag(sea: Sea, design: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } {
+    let is_foreign = design.origin_link.to_i32() >= 1
+    let raw = if is_foreign { design.origin_link } else { design.creator_link }
+    let placed = sea.slot(raw) catch { content.Refused { why } => fail content.Refused { why: "variant ${design.id}: $why" } }
+    let .Some(slot) = placed else { return "---" }
+    let .Some(country) = sea.country_at(slot)? else { fail content.Refused { why: "variant ${design.id} country $raw (slot $slot) has no Countries row" } }
+    let tag = country.tag.clone()
+    if !is_foreign {
+        let appearance: Option<record.tables.domains.presentation.CountryAppearanceRow> = sea.row(country.id.to_u64())?
+        let .Some(own) = appearance else { fail content.Refused { why: "variant ${design.id} country $raw has no CountryAppearance original-tag row" } }
+        if !own.name_tag.is_empty() { tag = own.name_tag.clone() }
+    }
+    utf8(tag, "variant ${design.id} country $raw tag is not UTF-8")?
+}
+
+/// Whether the recording means by its numbers for modifiers what this program means, for one family of them.
+fn Sea.check_family(sea: Sea, family: record.derive.modifiers.Family) fails { content.Refused } { told(try record.derive.modifiers.check_recording(sea.frame(), family, sea.part.modifier_names))? }
+
+/// The names of the countries of the hour, or why there are none.
+struct CountryNames { sea: Sea, naming: Result<record.derive.names.NamingOperands, str> }
+fn CountryNames.of(sea: Sea) -> CountryNames from { sea } { CountryNames { sea, naming: (try record.derive.names.NamingOperands.read(sea.frame())).map_err({ move refusal => refusal.why }) } }
+/// `suffix` is nothing or `_DEF`.
+fn CountryNames.name(names: CountryNames, slot: u32, suffix: str) -> str fails { content.Refused } { told(try lent(names.naming)?.name_with(names.sea.words().texts, slot, suffix))? }
