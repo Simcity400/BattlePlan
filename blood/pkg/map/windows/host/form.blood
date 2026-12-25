@@ -25,24 +25,15 @@ pub struct WindowView {
     pub saved_edit: Option<str> = .None
 }
 
-@derive(Copy, Eq)
-pub enum Motion {
-    /// The window is shown as it stands once all its movements are over. It needs no clock: designers, events, organisations, the simulated battle.
-    Ended
-    /// Its movements run by `Form.tick`: the windows of the map.
-    Runs
-}
-
-/// One window, or a row in one. Make it once and keep it as long as the window is open.
+/// One window, or a row in one, as it stands once all its movements are over. Make it once and keep it as long as the window is open.
 pub struct Form {
-    motion: Motion
     walk: map.gui.files.Walk
     wanted: map.gui.sprites.Wanted
     fault: Option<Unshown>
     /// What `finish` has made: one, or none so far.
     finished: Vec<Composition>
 }
-pub fn Form.new(motion: Motion) -> Form { sys.missing() }
+pub fn Form.new() -> Form { sys.missing() }
 
 /// Begins to fill it in. Another `name` makes another window of it, as from events to news.
 /// The first time 11 to 464 thousand cycles (2 to 100 us), as large as the window is; later nearly none.
@@ -51,11 +42,8 @@ pub fn Form.begin(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Win
 // The elements. Written before `lay`; in a row at any time. Each is a search for the name and a comparison. Budget: 0.1 us, and no memory when equal.
 
 pub fn Form.text(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: str) { sys.missing() }
-/// The words, or nothing at all where nobody knows them; then the reason is counted (`Form.refuse`).
-pub fn Form.text_or_hide(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, words: Result<str, str>) { sys.missing() }
 /// Another sprite in an element's place, by its name in the files.
 pub fn Form.sprite(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: str) { sys.missing() }
-pub fn Form.sprite_or_hide(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, name: Result<str, str>) { sys.missing() }
 /// The picture of a design: a sprite, or a file in its place.
 @derive(Eq)
 pub enum Icon { Sprite(str), File(str) }
@@ -65,15 +53,10 @@ pub fn Form.icon(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
 ///
 ///     form.sprite(given, "icon", form.first_sprite(given, ["GFX_trait_$name", "GFX_trait_unknown"]) ?? "GFX_trait_unknown")
 pub fn Form.first_sprite(form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, names: [str]) -> Option<str> { sys.missing() }
-/// Which frame of its sprite an element shows, the first being 1.
+/// Which frame of its sprite an element shows, the first being 1 (M20's `icon_frame` counts from 0).
 pub fn Form.frame(mut form: Form, path: str, frame: i32) { sys.missing() }
 /// One of the app's own pictures in the place of a sprite's. To lay one over the window: `Form.picture`.
 pub fn Form.still(mut form: Form, path: str, still: Still) { sys.missing() }
-/// The flag of a country of the hour, by its slot in `WindowFlags.countries`: in a shield, or in the place of a sprite. One that nobody knows hides the
-/// element, and the reason is counted.
-pub fn Form.flag(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, slot: u32) { sys.missing() }
-/// Fills a bar to a share from 0 to 1, in the steps of its sprite. In whole steps: `Control.progress`.
-pub fn Form.share(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, path: str, share: f32) { sys.missing() }
 pub fn Form.hide(mut form: Form, path: str) { sys.missing() }
 /// Hides every element of these names, wherever it lies.
 pub fn Form.hide_all(mut form: Form, names: [str]) { sys.missing() }
@@ -134,8 +117,6 @@ pub fn Form.say(mut form: Form, path: str, label: str, value: Result<str, str>) 
 pub fn Form.tell(mut form: Form, told: Told) { sys.missing() }
 /// A line for the report.
 pub fn Form.warn(mut form: Form, line: str) { sys.missing() }
-/// The same for a reason that may come many times: it is told once, with how often.
-pub fn Form.refuse(mut form: Form, why: str) { sys.missing() }
 /// The window can't be shown. The first reason counts.
 pub fn Form.fail_with(mut form: Form, why: Unshown) { sys.missing() }
 /// Something that its code makes itself is not there yet, such as the picture of a model: `finish` answers `.Waits`, so that the window appears whole.
@@ -153,7 +134,7 @@ pub enum Finish {
 }
 /// Ends the filling in. When nothing changed it compares a number for each row, 70 cycles (100 rows: 2 us); else it makes the list of regions anew.
 pub fn Form.finish(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>) -> Finish needs { sys.maths.C } fails { Unshown } { sys.missing() }
-/// What was asked for in vain since `begin`, all at once, for `Host.read`, or on the map for `Sprites.read_asked`.
+/// What was asked for in vain since `begin`, all at once, for `Host.read`.
 pub fn Form.take_wanted(mut form: Form) -> map.gui.sprites.Wanted { sys.missing() }
 /// The last whole window. None before the first.
 pub fn Form.composition(form: Form) -> Option<view Composition> from { form } { sys.missing() }
@@ -162,5 +143,7 @@ pub fn Form.absent(form: Form) -> Vec<str> { sys.missing() }
 
 /// What the functions here don't have: M11's window, its state, and room to lay out in. In a row for whoever fits it to its picture (M20).
 ///
-///     row.within { window, mut instance, mut walk => fit(mut instance, given, window, .Ship, size, mut walk) }
+///     row.within { window, mut instance, mut walk =>
+///         sizes[at] = fit(mut instance, given, window, .Ship, size, is_escaping, { name => hidden.contains(name) }, mut walk, mut refused)
+///     }
 pub fn Form.within(mut form: Form, change: (map.gui.files.Window, mut map.gui.files.Instance, mut map.gui.files.Walk) -> ()) { sys.missing() }

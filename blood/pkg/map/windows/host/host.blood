@@ -1,9 +1,13 @@
-/// The host of the game's own windows. It lays them out from the game's interface files, takes what their code writes into them, says where
-/// the pointer hits what, and puts them on the card. What stands in a window is written by its own folder. Unit N1 writes the host.
+/// The host of the game's windows that stand by themselves over a page: events, organisations, designers, the simulated battle. It lays them out
+/// from the game's interface files, takes what their code writes into them, says where the pointer hits what, and puts them on the card. What
+/// stands in a window is written by its own folder. Unit N1 writes the host.
+///
+/// The windows that open over the map have movements that run and answer the pointer in the same picture. They stand in another one:
+/// `map.windows.land_combat.host` (M19).
 ///
 /// From a window's code to the screen:
 ///
-///     let given = host.given(texts, .None, view_.scale)       // Copy. A window of the map takes the map's: `Given { interface: basis.interface, texts: basis.texts, pictures: art }`
+///     let given = host.given(texts, .None, view_.scale)       // views, Copy
 ///     form.begin(given, "default_info_popup_window", view_)    // for a new hour, and whenever it may show something else
 ///     form.text(given, "title", "Event")
 ///     form.lay(given)                                          // behind it the rows, which need to know where

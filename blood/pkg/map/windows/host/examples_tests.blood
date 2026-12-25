@@ -36,12 +36,10 @@ priv fn with_host(host: Host, mut card: wgpu.Card, passes: shade.Passes) needs {
     let given = host.given(texts, .None, 1.0)
     let refusal = RefusalWindow.new()
     let _ = refusal.show(given, "Event", no_window("EventWindow").why(), WindowView {}) catch { why => fail Bad { why: why.why() } }
-    let form = Form.new(.Ended)
+    let form = Form.new()
     designer(mut form, given)
     sea_window(mut form, given, sys.missing(), sys.missing(), sys.missing())
     on_the_card(host, given, mut form, mut card, passes)?
-    let batch: map.gui.sprites.Batch = sys.missing()
-    of_the_map(mut form, given, mut batch, sys.missing())
 }
 
 /// A7 or A5: the host of a campaign, and what windows ask for later.
@@ -63,7 +61,7 @@ priv fn opened(mut card: wgpu.Card, given: HostGiven) -> Host needs { map.world.
         look_at(words.pictures.flags is .Some(_))
         own.release(mut host)
     }
-    let form = Form.new(.Ended)
+    let form = Form.new()
     let arrival = host.read(given, card, form.take_wanted()) catch { _ => {
         host.close()
         fail Bad { why: "not read" }
@@ -79,13 +77,9 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     let view_ = WindowView { scale: 1.5, scroll: [("stats/list", 40.0)], sub_view: .Some("designer:edit"), is_draft: true }
     form.begin(given, "countryequipmentdesignerview", view_)
     form.text(given, "title", "Destroyer")
-    form.text_or_hide(given, "cost", .Err("Not recorded"))
     form.icon(given, "icon", .Some(.File("gfx/interface/x.dds")))
     form.sprite(given, "role", form.first_sprite(given, ["GFX_role_7", "GFX_role_unknown"]) ?? "GFX_role_unknown")
-    form.sprite_or_hide(given, "flag", .Err("no country"))
     form.frame("role", 3)
-    form.flag(given, "flag", 7)
-    form.share(given, "bar", 0.4)
     form.hide("old_button")
     form.hide_all(["unused", "more"])
     form.change("ok_button") { mut own => own.enabled = .Some(false) }
@@ -118,12 +112,11 @@ priv fn designer(mut form: Form, given: map.gui.files.Given<map.gui.sprites.Wind
     form.say("title", "Design", .Ok("Destroyer"))
     form.tell(Told { title: .Some("Destroyer"), back: .Some(.Show("design")), is_edited: true })
     form.warn("a line")
-    form.refuse("a reason")
     form.wait()
     if form.element("title") is .None || form.scrolled("stats/list") < 0.0 { form.fail_with(.Failed("no title")) }
 }
 
-/// M20 and NS10: the sea window, whose rows are as large as their ships, with flags that light up and tooltips beside it.
+/// NS10: the sea window, whose rows are as large as their ships, with flags that light up and tooltips beside it.
 priv fn sea_window(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, portrait: Still, small: Still, flag: LitStill) needs { sys.maths.C } {
     form.begin(given, "navalcombatview", WindowView {})
     form.still("header_container/leader_defender", portrait)
@@ -204,20 +197,4 @@ priv fn on_the_card(host: Host, given: map.gui.files.Given<map.gui.sprites.Windo
     swallow(move ring)
     swallow(move pieces)
     swallow(move encoder)
-}
-
-/// M19, M20 and M21: a window of the map, whose movements run and whose buttons answer in the same picture.
-priv fn of_the_map(mut form: Form, given: map.gui.files.Given<map.gui.sprites.WindowArt>, mut batch: map.gui.sprites.Batch, input: map.gui.files.PointerInput) needs { sys.maths.C, sys.maths.C64 } {
-    form.tick(given, map.gui.files.Tick { time: 3.0, dt: 0.016 })
-    if form.scroll_target([40.0, 50.0]) is .Some(target) { form.scroll(given, target, 1, true) }
-    let place = place_window(form.place_ask([0.0, 0.0], .Some([300.0, 200.0]), [1920, 1080], 1.0))
-    let .Some(own) = place else { return }
-    if form.point(given, input) {
-        for sound in form.sounds() { assert !sound.file.is_empty() }
-        for click in form.clicks() { assert !click.path.is_empty() }
-    }
-    let painted = try form.paint(given, mut batch, PaintAt { view_: 1, id: 0, layer: map.gui.sprites.gui_layer(0, 0), origin: own.origin, zoom: own.zoom })
-    assert painted is .Ok(_)
-    form.settle()
-    assert form.is_at([5.0, 5.0]) || form.is_active() || form.is_holding() || form.highlighted() is .Some(_) || form.absent().is_empty()
 }
