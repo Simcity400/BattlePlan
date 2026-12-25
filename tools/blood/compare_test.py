@@ -1,4 +1,6 @@
 """What must not pass as equal does not (python tools/blood/compare_test.py)."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -54,6 +56,44 @@ class Compare(unittest.TestCase):
         for missing in ("lines", "reason", "line"):
             with self.assertRaisesRegex(Refused, "names a case, its line or its place, how many"):
                 self.unit([{name: held for name, held in ALLOWED.items() if name != missing}])
+
+    def opened(self):
+        """What `compare --open` prints and returns."""
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = compare.undecided()
+        return code, said.getvalue()
+
+    def test_every_unit_writes_its_entries_in_one_form(self):
+        own = [{"kind": "rows", "part": "damage, refusals"}, {"kind": "extra"}]
+        shown = {**ALLOWED, "case": "extra", "lines": 0, "shown": "pkg/a_tests.blood: a name keeps its letters"}
+        (self.home / "pkg").mkdir()
+        (self.home / "pkg" / "a_tests.blood").write_text('test "a name keeps its letters" {\n', encoding="utf-8")
+        with mock.patch.object(compare.blood, "TREE", self.home):
+            for right in ({**ALLOWED, "case": "damage"}, {**ALLOWED, "case": "extra, refusals"}, {**ALLOWED, "case": "damage, refusals", "approved": True}, shown):
+                self.assertIsNone(compare.lacks(right, own), right)
+            for wrong, why in (({"case": "rows"}, "names a case"), ({"case": "extra, nobody"}, "names a case"), ({"lines": True}, "names a case"), ({"lines": "2"}, "names a case"), ({"where": "in the pack"}, "called where"),
+                               ({"why": "", "part": "extra"}, "called part or why"), ({"lines": 0}, "names nothing"), ({"lines": 0, "shown": "pkg/a_tests.blood"}, "names nothing"),
+                               ({"lines": 0, "shown": "pkg/a_tests.blood: a name loses its letters"}, "does not hold these words"), ({"lines": 0, "shown": "pkg/b_tests.blood: a name keeps its letters"}, "does not hold these words")):
+                self.assertIn(why, compare.lacks({**ALLOWED, "case": "extra", **wrong}, own) or "", wrong)
+
+    def test_open_names_what_nobody_agreed_to_and_what_lacks_a_part(self):
+        def unit(name, **more):
+            entry = {**ALLOWED, "case": "extra", **more}
+            lines = ["[[case]]", 'kind = "extra"', "[[allowed]]", *(f"{name} = {json.dumps(held)}" for name, held in entry.items() if held is not None)]
+            (self.home / f"{name}.toml").write_text("\n".join(lines), encoding="utf-8")
+        unit("A1")
+        self.assertEqual(self.opened(), (0, "0 allowed differences without a yes of the lead, 0 that lack a part of the form\n"))
+        unit("A2", approved=False, agreed=None)
+        unit("A3", lines=None)
+        code, said = self.opened()
+        self.assertEqual((code, said.count("A1.toml"), said.count("A2.toml: waits for the lead"), said.count("A3.toml: an allowed difference names")), (1, 0, 1, 1))
+        self.assertIn("1 allowed differences without a yes of the lead, 1 that lack a part of the form", said)
+
+    def test_a_unit_with_a_script_of_its_own_is_not_compared_here(self):
+        for case in ('kind = "times"\nname = "pairs"', 'kind = "trace"\nrust = "trace-replay OUT"\nblood = "parity_e4 OUT"'):
+            (self.home / "T1.toml").write_text(f"[[case]]\n{case}\n", encoding="utf-8")
+            with self.assertRaisesRegex(Refused, "T1 compares with a script of its own"):
+                compare.Unit("T1")
 
     def test_an_allowed_line_covers_what_was_agreed_and_no_more(self):
         unit = self.unit([ALLOWED])

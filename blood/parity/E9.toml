@@ -26,11 +26,9 @@ rust = "politics single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
 blood = "parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
 
 [[allowed]]
-where = "engine.intel.NetworkAuxiliary: a network whose graph says that it has more edges than there can be"
-why = "Rust reserves memory for that count before it reads an edge and refuses with `network auxiliary edge allocation failed`. Ours reads the edges, never reserves by a number from the game, and refuses with `network auxiliary edge list shorter than count`. The network is refused either way. The part `single` shows it when it sets the count to all ones (world 4)."
-agreed = "2026-12-24"
-
-[[allowed]]
-where = "any other refusal where Rust says that an allocation failed and ours names what it could not read"
-why = "The same everywhere else: most of Rust's readers reserve by a count of the game before they read (intel_sources.rs: `resize_default(output, array.count)`), and whether that fails depends on the memory of the computer. Ours never does, so it gets to the fault itself. Both sides refuse the same thing at the same place. compare.py counts these by themselves and excuses nothing else; the Rust side of the comparison gets at most 3 GB at once. World 32 has one."
-agreed = "the lead, 2026-12-24, 19:57"
+case = "single"
+line = "a refusal where Rust says that an allocation failed and ours names what it could not read: 3 in the worlds of single faults, 18 in the aimed ones"
+lines = 21
+reason = "Most of Rust's readers reserve by a count of the game before they read (intel_sources.rs: `resize_default(output, array.count)`), and whether that fails depends on the memory of the computer. Ours never does, so it gets to the fault itself: a network whose graph says that it has more edges than there can be is `network auxiliary edge list shorter than count`, not `network auxiliary edge allocation failed`. Both sides refuse the same thing at the same place. compare.py counts these by themselves and excuses nothing else; the Rust side of the comparison gets at most 3 GB at once"
+approved = true
+agreed = "the lead, 2026-12-24, 19:57: where Rust says that an allocation failed because a count claims too much, ours reads and names what it could not read"

@@ -4,7 +4,7 @@
         --rust-only       makes and keeps the Rust side's answers, runs nothing of ours
         --again           makes them once more and compares them with the kept ones: for a new exporter. An answer that
                           nobody kept before is no judge of it and fails
-        --open            the allowed differences of all units that nobody has agreed to yet
+        --open            the allowed differences of all units that nobody has agreed to yet, or that lack a part of the form
         --program FILE    a finished program of ours in place of building blood/apps/parity/UNIT
         --done            writes blood/parity/UNIT.done when every case passes on a committed tree
 
@@ -37,8 +37,16 @@ blood/parity/UNIT.toml:
                                                       value has to look, and alone it says nothing about JSON
     side = "ours"                                     with `at`: that only this side has the value. It is left out with all it
                                                       holds, a row for example, and `lines` counts each value and bracket in it
+    shown = "pkg/update/verify_tests.blood: a name"   with `lines = 0`: what shows ours, because no line of the comparison does.
+                                                      A file below blood/ and words that stand in it: the name of our test, the
+                                                      place in the unit's script that puts both sides alike, or the record of a run
     reason = "why it has to differ"
-    agreed = "2026-12-24"                             the day the lead said yes, and nothing else counts as a yes
+    agreed = "2026-12-24"                             the day the lead said yes, and nothing else counts as a yes. The hour and his
+                                                      words may follow
+
+A unit that compares with a script of its own has the same file and the same [[allowed]] entries. There a case is called by its
+`name`, `part` or `kind`, several with commas between them, `line` may say in words what the script leaves out, and `lines` is
+the number that the script counts in the run of UNIT.done. `compare --open` holds every entry to this form.
 
 Both commands get `--out DIR` behind their words and answer in files there; the names of the files are part of the answer.
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
@@ -100,11 +108,31 @@ PROFILE = ROOT / "blood" / "e2e" / "profile.json"
 APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 LONGEST = 180
 AGREED = re.compile(r"(the lead, )?20\d\d-\d\d-\d\d(,.*)?")
+ENTRY = {"case", "line", "at", "side", "file", "lines", "shown", "reason", "agreed", "approved"}
 
 
 def is_agreed(entry):
     """Whether the lead has said yes to an allowed difference: `agreed` begins with the day, and nothing says the opposite."""
     return bool(AGREED.fullmatch(str(entry.get("agreed", "")))) and entry.get("approved", True) is True
+
+
+def lacks(entry, cases):
+    """What an allowed difference does not say in the form that the head of this file gives, or None. `cases` are those of its file."""
+    called = [case.get("name") or case.get("part") or case.get("kind", "") for case in cases]
+    known = {one for name in called for one in (name, *name.split(", "))}
+    if others := entry.keys() - ENTRY:
+        return f"nothing here is called {' or '.join(sorted(others))}"
+    if entry.get("case") not in known and not set(str(entry.get("case")).split(", ")) <= known or not (entry.get("line") or entry.get("at")) \
+            or not entry.get("reason") or type(entry.get("lines")) is not int:
+        return "an allowed difference names a case, its line or its place, how many lines it covers and its reason"
+    if "side" in entry and (entry["side"] not in ("ours", "theirs") or not entry.get("at")):
+        return "`side` is ours or theirs and goes with the place of a value"
+    if entry["lines"] == 0:
+        name, _, words = entry.get("shown", "").partition(": ")
+        path = blood.TREE / name
+        if not words or not path.is_file() or words not in path.read_text(encoding="utf-8"):
+            return f"no line shows it, and `shown` names nothing that does{f': {name} does not hold these words' if words else ''}"
+    return None
 
 
 class Unit:
@@ -113,6 +141,8 @@ class Unit:
         if not self.file.is_file():
             raise Refused(f"blood/parity/{name}.toml is not written yet")
         held = tomllib.loads(self.file.read_text(encoding="utf-8"))
+        if not all(isinstance(case.get(side), list) for case in held.get("case", []) for side in ("rust", "blood")):
+            raise Refused(f"{name} compares with a script of its own, as blood/parity/{name}.toml and {name}.done say")
         self.cases = {case["name"]: case for case in held.get("case", [])}
         self.allowed = held.get("allowed", [])
         if len(self.cases) != len(held.get("case", [])) or not self.cases:
@@ -123,10 +153,8 @@ class Unit:
             if "stack" in case and case["kind"] != "replies":
                 raise Refused(f"{case['name']}: only replies take a `stack`; other commands name {{game:NAME}} and {{user:NAME}} themselves")
         for entry in self.allowed:
-            if entry.get("case") not in self.cases or not (entry.get("line") or entry.get("at")) or not entry.get("reason") or not isinstance(entry.get("lines"), int):
-                raise Refused(f"an allowed difference names a case, its line or its place, how many lines it covers and its reason: {entry}")
-            if "side" in entry and (entry["side"] not in ("ours", "theirs") or not entry.get("at")):
-                raise Refused(f"`side` is ours or theirs and goes with the place of a value: {entry}")
+            if missing := lacks(entry, [self.cases[entry["case"]]] if entry.get("case") in self.cases else []):
+                raise Refused(f"{missing}: {entry}")
             if not is_agreed(entry):
                 raise Refused(f"the lead has not agreed to this difference; `agreed` holds the day of the yes and nothing else counts: {entry}")
 
@@ -388,16 +416,20 @@ def compare(unit, case, program, diffs):
 
 
 def undecided():
-    """Prints the allowed differences of every unit that carry no yes of the lead, and returns 1 if there are any. Units that
-    compare with scripts of their own say the same things in words of their own; the yes is spelled one way for all."""
-    left = 0
+    """Prints the allowed differences of every unit that carry no yes of the lead or do not say what they have to, and returns 1
+    if there are any."""
+    waiting, incomplete = 0, 0
     for path in sorted(reference.PARITY.glob("*.toml")):
-        for entry in tomllib.loads(path.read_text(encoding="utf-8")).get("allowed", ()):
-            if not is_agreed(entry):
-                left += 1
-                print(f"{path.name}: {agree.cut(json.dumps({name: held for name, held in entry.items() if name != 'reason'}, ensure_ascii=False))}")
-    print(f"{left} allowed differences without a yes of the lead")
-    return 1 if left else 0
+        held = tomllib.loads(path.read_text(encoding="utf-8"))
+        for entry in held.get("allowed", ()):
+            missing = lacks(entry, held.get("case", ()))
+            waiting += not is_agreed(entry)
+            incomplete += missing is not None
+            for why in (missing, None if is_agreed(entry) else "waits for the lead"):
+                if why:
+                    print(f"{path.name}: {why}: {agree.cut(json.dumps({name: held for name, held in entry.items() if name != 'reason'}, ensure_ascii=False))}")
+    print(f"{waiting} allowed differences without a yes of the lead, {incomplete} that lack a part of the form")
+    return 1 if waiting or incomplete else 0
 
 
 def git(*words):
