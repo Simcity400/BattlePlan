@@ -61,7 +61,9 @@ priv fn ranges_of(layers: content.layers.Layers, names: content.script.key_names
 
 pub fn Cards.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { Cards.read(given.basis, mut notes) }
 fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { content.Reading } {
-    let (layers, defines, names) = (basis.layers(), basis.rules, basis.names.names)
+    let layers = basis.layers()
+    let defines: view content.defines_values.Defines = basis.rules
+    let names: view content.script.key_names.KeyNames = basis.names.names
     let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
     basis.states.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) }
     let graph = worded(try content.map.province_graph.ProvinceGraph.read(layers, names))
