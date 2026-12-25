@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import sys
 
-# How the file lies on the disk: its format and revision, the link of a chain that says where the one before it lies, and what a writer notes for itself.
 OF_THE_FILE = re.compile(r'^(file format .* runs|named "(recorder\.records|recorder\.resume|format\.[a-z]+)" bytes .*$)')
 OF_THE_REPLY = ("path", "bytes", "revision")
 

@@ -42,14 +42,10 @@ MADE = ROOT / "blood" / "e2e" / "made.json"
 PARITY = ROOT / "blood" / "parity" / "T1-made"
 MAKER = PARITY / "maker.toml"
 TEST = "made::made"
-# Those that our writer packs or damages like the test that they are from, and from which recording.
 PACKED = {"power-packed": "power-13-100"}
 DAMAGED = {"reload-totals-damaged": ("reload-totals-1", "SunkConvoys"), "power-damaged": ("power-13-100", "PoliticsCaptureCoverage")}
-# Two recordings of one length: a table asks what an app does that tells files apart by it.
 TWINS = ("twin-one", "twin-other")
-# Worlds of the Naval Simulator that blood/parity/NS1 wrote.
 NAVY = {"navy-guns": "guns", "navy-no-admiral": "no-admiral", "navy-rough-sea": "rough-sea", "navy-long-dusk": "long-dusk"}
-# Whose tests need no graphics card. The others are looked at by the tables.
 UNDRAWN = re.compile(r"(crossing|many-lines|twin-.*|projects|regions|hotjoin|rehost|rewind|waiting-.|joined|reload-totals-.*|power-1.*|focus-power|four-days|session-follow.*|unrelated"
                      r"|agent-(history|switch|other|repaired)|far-hours|designs|navy-of-zedland|faction-of-days|civilian-ic|mod-stack.*)")
 FINISHED = re.compile(r"^(?:test \S+ \.\.\. )?(made|failed) (.*)$", re.M)
@@ -219,7 +215,6 @@ def main(argv):
     for name in names:
         if name in NAVY:
             lay_navy(name, rust, navy)
-    # What another one is made from is written along with it.
     base = [PACKED.get(name) or DAMAGED.get(name, (None,))[0] for name in names]
     wanted = [name for name in every if (name in names or name in base) and name not in NAVY]
     if wanted:
