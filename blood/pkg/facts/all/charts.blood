@@ -104,9 +104,8 @@ priv fn entry_at(line: record.hour.Line, brought: [u64], hour: i32) -> u64 {
     if stretch < brought.len() { brought[stretch] } else { NONE }
 }
 /// The place of what was found in a run, or `NONE`.
-priv fn found_in(found: [Found], run: u32) -> u64 { found.find_index({ held => held.run == run }) ?? NONE }
 priv fn ChartSource.draw_found_run(source: ChartSource, run: u32, first: i32, last: i32, mut points: facts.kit.Points) {
-    let (place, entry) = (found_in(source.found, run), entry_at(source.line, source.brought, first))
+    let (place, entry) = (place_of_run(source.found, run) ?? NONE, entry_at(source.line, source.brought, first))
     if place == NONE || entry == NONE {
         points.blind("${source.dataset.descriptor().name} was asked before the recording was made ready for it")
         points.lost = true
@@ -123,7 +122,7 @@ priv fn ChartSource.draw_tables(source: ChartSource, hours: [facts.kit.Hours], m
         match told.by {
             .Nobody(why) => { let reason = points.why(why); points.light(.Gap(reason)) }
             .Run(run) => {
-                let (place, entry) = (found_in(source.found, run), entry_at(source.line, source.brought, told.first))
+                let (place, entry) = (place_of_run(source.found, run) ?? NONE, entry_at(source.line, source.brought, told.first))
                 if place != NONE && entry != NONE {
                     facts.sweep.draw_run(source.on, source.kept, run, told.first, told.last, source.found[place], source.entries[entry], mut drawing, mut points)?
                 } else {

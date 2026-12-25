@@ -3,7 +3,7 @@ namespace facts.sweep
 
 /// What moved in one table in one hour. Each row stands in it once.
 pub struct Moves {
-    /// Rows that are there and whose key or cells are new.
+    /// Rows that are there and whose key or cells are new. Of a log, those that came in this hour.
     pub touched: Vec<u32>
     /// Rows that moved and are not there now.
     pub died: Vec<u32>
@@ -23,8 +23,8 @@ priv struct Other { hour: i32, table: u32, plane: u32, row: u32, state: record.f
 @derive(Copy)
 priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
 /// How the tables stand for one of those who look: where a column is damaged that only another one reads, his table is whole. The list
-/// is that of `Past.others`, for standings.
-priv struct Viewer { now: Vec<facts.kit.Stand>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
+/// is that of `Past.others`, for standings. `damaged`: whether something damaged hides the table in the hour that the sweeps are called with.
+priv struct Viewer { now: Vec<facts.kit.Stand>, damaged: Vec<bool>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
 priv const ALIVE: u32 = std.u32.MAX
 /// Which rows the recorder read in an hour in which the table is there only in part.
 priv const MARKS: u32 = std.u32.MAX - 1
@@ -39,15 +39,19 @@ pub struct Past {
     /// What moved since the earliest hour that some sweep may go back to, and how much of it is done.
     others: Vec<Other>
     done: u64
+    /// The rows of the logs that are at hand.
+    logs: Vec<LogHours>
     viewers: Vec<Viewer>
     /// Whose standings the tables show.
     viewer: u64
+    /// What nobody looks at after the first hour of the run: a table and one of its columns, or `ALIVE` for all of it.
+    over: Vec<(u64, u32)> = []
 }
 
 fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
-    let first = Viewer { now: [table.stand for table in tables], stood: [false for _ in tables], others: [], done: 0 }
-    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0 }
+    let first = Viewer { now: [table.stand for table in tables], damaged: [false for _ in tables], stood: [false for _ in tables], others: [], done: 0 }
+    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0, logs: [] }
 }
 /// So many look at the tables. Nothing has moved yet.
 fn Past.shown_to(mut past: Past, count: u64) { while past.viewers.len() < count { past.viewers.push(past.viewers[0].clone()) } }
@@ -62,10 +66,19 @@ fn Past.turn_to(mut past: Past, viewer: u64) {
 /// Of the tables that are named, no other rows are looked at.
 fn Past.look_only_at(mut past: Past, only: [facts.kit.KeyRange]) { for table in mut past.tables.held { table.only = [range for range in only if range.table == table.table] } }
 pub fn Past.at(past: Past, table: facts.kit.Table) -> view facts.kit.TableAt from { past } { past.tables.at(table) }
-pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.tables.place(table.id)] }
+pub fn Past.moves(past: Past, table: facts.kit.Table) -> view Moves from { past } { past.moves[past.place_of(table)] }
+/// Where a table stands. Stops for one that no sweep said it reads.
+priv fn Past.place_of(past: Past, table: facts.kit.Table) -> u64 {
+    let place = past.tables.place(table.id)
+    assert place < past.moves.len()
+    place
+}
+/// Whether a table cannot be told in the hour that the sweep is called with because something in the file is damaged. False when it was the
+/// recorder that could not tell it.
+pub fn Past.is_damaged(past: Past, table: facts.kit.Table) -> bool { past.viewers[past.viewer].damaged[past.place_of(table)] }
 /// Whether a row of a table came, went or changed in this hour, or everything is new.
 pub fn Past.moved(past: Past, table: facts.kit.Table) -> bool {
-    let moves: view Moves = past.moves[past.tables.place(table.id)]
+    let moves: view Moves = past.moves[past.place_of(table)]
     past.whole || !moves.touched.is_empty() || !moves.died.is_empty()
 }
 
@@ -89,7 +102,24 @@ pub fn Past.go_to(mut past: Past, hour: i32) {
         past.exchange_stand(past.viewers[viewer].done)
         past.viewers[viewer].done += 1
     }
+    past.show_logs(hour)
     past.tables.hour = hour
+}
+/// Every log shows the rows that came in an hour.
+priv fn Past.show_logs(mut past: Past, hour: i32) { for log in past.logs { past.tables.held[log.table].show(log.at(hour)) } }
+/// The same for the hour that the sweep has come to, in which they are news.
+fn Past.log_hour(mut past: Past) {
+    past.show_logs(past.hour)
+    for log in past.logs {
+        let (from, to) = log.at(past.hour)
+        for row in from..to { past.moves[log.table].touched.push(row) }
+    }
+}
+/// The next hour in which a row comes into a log.
+fn Past.next_row(past: Past) -> i32 {
+    let next = NOTHING_LEFT
+    for log in past.logs { next = std.num.min(next, log.after(past.hour)) }
+    next
 }
 priv fn Past.exchange_stand(mut past: Past, at: u64) {
     let other = past.viewers[past.viewer].others[at]
@@ -135,6 +165,7 @@ priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, nu
 /// Goes to `hour` of a run that began at `first`, in which nothing has moved yet.
 fn Past.begin(mut past: Past, hour: i32, first: i32) {
     assert past.done == past.others.len()
+    if hour != first { for (table, plane) in std.mem.replace(mut past.over, []) { past.close(table, plane) } }
     past.hour = hour
     past.tables.hour = hour
     past.whole = hour == first
@@ -145,8 +176,22 @@ fn Past.begin(mut past: Past, hour: i32, first: i32) {
     }
     for viewer in mut past.viewers { for stood in mut viewer.stood { stood = false } }
 }
-/// From this hour on a table stands so for one of those who look. `turn_to` shows it.
-fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stand) {
+/// Something damaged hides a table from everybody who looks, or no longer does.
+fn Past.hide(mut past: Past, table: u64, is_damaged: bool) { for viewer in mut past.viewers { viewer.damaged[table] = is_damaged } }
+/// Lets go of a column that nobody looks at any more. Asking for it, or for a table of which nothing is left, stops the program.
+priv fn Past.close(mut past: Past, table: u64, plane: u32) {
+    if plane == ALIVE { past.tables.held[table].is_current = false; return }
+    let field = past.tables.held[table].fields[plane.to_u64()]
+    past.tables.held[table].places[field.column.to_u64()] = facts.kit.NOWHERE
+    past.tables.held[table].planes[plane.to_u64()] = record.file.Plane.unrecorded(field.kind(), 0)
+}
+/// Whether nobody looks at a column any more, or at the whole table.
+fn Past.is_closed(past: Past, table: u64, plane: u32) -> bool {
+    !past.tables.held[table].is_current || (plane != ALIVE && past.tables.held[table].places[past.tables.held[table].fields[plane.to_u64()].column.to_u64()] == facts.kit.NOWHERE)
+}
+/// From this hour on a table stands so for one of those who look. `turn_to` shows it. `is_damaged`: it stands so because of damage.
+fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stand, is_damaged: bool) {
+    past.viewers[viewer].damaged[table] = is_damaged
     let was = past.viewers[viewer].now[table]
     if was == stand { return }
     past.viewers[viewer].others.push(OtherStand { hour: past.hour, table, stand: was })
@@ -156,7 +201,7 @@ fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stan
 }
 /// The same where only one looks.
 fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
-    past.stand_for(0, table, stand)
+    past.stand_for(0, table, stand, false)
     past.turn_to(0)
 }
 fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {
