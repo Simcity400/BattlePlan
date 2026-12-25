@@ -73,7 +73,7 @@ priv fn told_gates(given: RowsGiven) -> Option<[u8; 2]> fails { content.Refused 
     let rows = told(try given.frame.complete<record.tables.domains.presentation.SimulationFeatureRow>())?
     if rows.is_empty() { fail refused("simulation features absent") }
     let switches = value_of(rows[0].weather_suspend, "SimulationFeatures.weather_suspend")?
-    switches.to_owned()
+    switches
 }
 /// The clock of a province at the hour of the rows.
 fn RowsGiven.clock(given: RowsGiven, province: u32, absent: str) -> LocalClock fails { content.Refused } {
