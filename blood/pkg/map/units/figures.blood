@@ -80,6 +80,7 @@ pub struct Figures {
     waters: Waters
     /// Whether a visual mod broke all of it, so that names, rules and models come from the recording's own files.
     is_recorded: bool
+    priv no_name: str = ""
 }
 fn Figures.rules(figures: Figures) -> Option<view ModelRules> from { figures } { figures.chosen_by.get_view(0) }
 fn Figures.ships(figures: Figures) -> Option<view ShipRules> from { figures } { figures.formations.get_view(0) }
@@ -174,8 +175,8 @@ pub fn Figures.entity(figures: Figures, name: str) -> Option<EntityId> {
     if at < figures.names.len() && figures.names[at] == name { .Some(EntityId { at: at.to_u32() }) } else { .None }
 }
 
-/// How the files write it.
-pub fn Figures.name(figures: Figures, entity: EntityId) -> view str from { figures } { figures.names[entity.at.to_u64()] }
+/// How the files write it. Empty for a number that these files do not have: planes are numbered also where the models of units are off.
+pub fn Figures.name(figures: Figures, entity: EntityId) -> view str from { figures } { if entity.at.to_u64() < figures.names.len() { figures.names[entity.at.to_u64()] } else { figures.no_name } }
 
 /// Where its model is read from.
 pub fn Figures.source(figures: Figures, entity: EntityId) -> EntitySource { if entity.at.to_u64() < figures.sources.len() { figures.sources[entity.at.to_u64()].clone() } else { .Shown } }

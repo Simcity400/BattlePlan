@@ -1,0 +1,227 @@
+/// The scenes that planes fly over a region: an entity of the game with a movement whose joints are the places of the planes (Rust:
+/// `scenario_flown`, `scenario_tracks`, `scenario_rig`).
+namespace map.aircraft
+
+/// How a scene ends. Most have only the first.
+const PLAIN: u8 = 0
+const SUCCESS: u8 = 2
+const FAILURE: u8 = 3
+/// The kinds of scenes, 0 to 20, and four ways to end for each.
+const SCENE_KINDS: u8 = 21
+const MISSILE_KIND: u8 = 15
+fn scene_place(kind: u8, outcome: u8) -> u64 { kind.to_u64() * 4 + outcome.to_u64() }
+
+priv const SCENE_NAMES: [str; 21] = [
+    "fighter_1_patrol", "fighter_3_patrol", "scout_1_patrol", "scout_3_patrol", "bomber_1_CAS", "bomber_3_CAS", "bomber_1_bombing", "bomber_3_bombing", "bomber_1_carpetbombing", "bomber_3_carpetbombing", "bomber_1_firebombing", "bomber_3_firebombing"
+    "fighter_1_vs_bomber_1", "fighter_1_vs_fighter_1", "fighter_3_vs_fighter_3", "missile_1_bombing", "fighter_1_kamikaze", "fighter_3_kamikaze", "fighter_1_vs_transport_1", "transport_1_supplying", "transport_3_supplying"
+]
+priv fn state_name(outcome: u8) -> str { match outcome { 1 => "pass", 2 => "success", 3 => "fail", _ => "default" } }
+/// What the Rust app calls a scene with its end.
+fn scene_key(kind: u8, outcome: u8) -> str { if outcome == PLAIN { SCENE_NAMES[kind.to_u64()].clone() } else { "${SCENE_NAMES[kind.to_u64()]}_${state_name(outcome)}" } }
+fn scene_mission(kind: u8) -> content.settings.map_display.AirMission {
+    match kind {
+        0 | 1 => .Patrol
+        2 | 3 => .Reconnaissance
+        4 | 5 => .Support
+        6 | 7 | 8 | 9 | 10 | 11 => .Bombing
+        15 => .Missile
+        16 | 17 => .Kamikaze
+        19 | 20 => .Supply
+        _ => .Combat
+    }
+}
+priv fn outcomes_of(kind: u8) -> Vec<u8> { match kind { 12 | 18 => [1, 2], 13 | 14 => [1, 2, 3], 16 | 17 => [0, 2], _ => [0] } }
+/// Whether the planes of a side fly home at the end.
+fn lands(kind: u8, outcome: u8, side: u8) -> bool {
+    !(match kind {
+        15 => outcome == PLAIN
+        16 | 17 => outcome == SUCCESS
+        12 | 18 => side == 1 && outcome == SUCCESS
+        13 | 14 => side == 0 && outcome == FAILURE || side == 1 && outcome == SUCCESS
+        _ => false
+    })
+}
+/// The joints of a scene that carry planes, each with its side.
+fn seats_of(kind: u8) -> Vec<(u8, str)> {
+    match kind {
+        0 | 2 | 4 => [(0, "fighter")]
+        1 | 3 | 5 | 17 => [(0, "fighter_1"), (0, "fighter_2"), (0, "fighter_3")]
+        6 | 8 | 10 | 19 => [(0, "bomber")]
+        7 | 9 | 11 | 20 => [(0, "bomber_1"), (0, "bomber_2"), (0, "bomber_3")]
+        12 | 18 => [(0, "fighter"), (1, "bomber")]
+        13 => [(0, "fighter1"), (1, "fighter2")]
+        14 => [(0, "fighter_1"), (0, "fighter_2"), (0, "fighter_3"), (1, "defender_1"), (1, "defender_2"), (1, "defender_3")]
+        15 => [(0, "rocket")]
+        _ => [(0, "fighter_1")]
+    }
+}
+
+/// The way of one plane through a scene, seen from its middle.
+struct SceneTrack {
+    side: u8
+    /// One for each sample of the movement.
+    poses: Vec<content.map.mesh.Transform>
+    /// Which of its side it is, and how many there are.
+    own: u64
+    among: u64
+    lands: bool
+    is_rocket: bool
+    /// Its speed where the scene lacks its joint: it rides in the middle then.
+    unbound: Option<f32>
+    /// How far over the ground it comes from the middle.
+    reach: f32
+}
+struct Scene {
+    key: str
+    tracks: Vec<SceneTrack>
+    /// Samples a second, and how long it plays.
+    fps: f32
+    duration: f32
+    speed: f32
+    events: Vec<content.map.mesh.descriptors.EntityEvent>
+}
+
+/// What the settings give a scene that lacks a joint, and planes near the ground.
+@derive(Copy)
+struct SceneRules { rocket_speed: view Result<f32, str>, band: view Result<GroundContact, str> }
+
+/// A scene that was tried, with what is told of it.
+struct ReadScene { place: u64, scene: Vec<Scene>, notes: Vec<str> }
+
+/// Reads all scenes side by side. One that a visual mod's files spoil is flown as the recording has it.
+fn read_scenes(basis: map.world.Basis, layers: content.layers.Layers, rules: SceneRules) -> Vec<ReadScene> needs { map.world.Loading } fails { content.Failure } {
+    let wanted: Vec<(u8, u8)> = []
+    for kind in 0u8..SCENE_KINDS { for outcome in outcomes_of(kind) { wanted.push((kind, outcome)) } }
+    let shown = map.ground.models_of(basis, layers)?
+    let (recorded, below) = (layers.without_overlays(), basis.recorded_models())
+    std.tasks.par_map(wanted) { own =>
+        let (kind, outcome) = own
+        let entity = "${scene_key(kind, PLAIN)}_entity"
+        let out = ReadScene { place: scene_place(kind, outcome), scene: [], notes: [] }
+        let first = try read_scene(layers, shown, entity, kind, outcome, rules, mut out.notes)
+        match move first {
+            .Ok(scene) => out.scene.push(scene)
+            .Err(failure) => {
+                let logged: Vec<str> = []
+                if recorded is .Some(stack) && below is .Some(models) {
+                    let again = try read_scene(stack, models, entity, kind, outcome, rules, mut logged)
+                    if move again is .Ok(scene) { out.scene.push(scene) }
+                }
+                let refusal = "Aircraft scenario $entity is refused and not flown: ${failure.why}"
+                if out.scene.is_empty() {
+                    layers.note_refused("aircraft scenario $entity")
+                    out.notes.push(refusal)
+                } else {
+                    layers.note_overlay_refusal("aircraft scenario $entity ($refusal)")
+                    out.notes = logged
+                }
+            }
+        }
+        out
+    }
+}
+
+priv fn refused(why: str) -> content.Failure { content.Failure.invalid(why.clone()) }
+
+priv fn read_scene(layers: content.layers.Layers, models: map.world.Models, entity: str, kind: u8, outcome: u8, rules: SceneRules, mut logged: Vec<str>) -> Scene needs { map.world.Loading } fails { content.Failure } {
+    let roster: view content.map.mesh.descriptors.Roster = models.roster
+    let descriptors = roster.lookup()
+    if roster.unreadable(entity) is .Some(flaw) { fail refused("it $flaw") }
+    let .Some(inherited) = descriptors.inherit(entity) else { fail refused("the content declares no such entity") }
+    let name = state_name(outcome)
+    if outcome == PLAIN && inherited.states_named(name).is_empty() { name = if inherited.default_state is .Some(own) { own.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE.clone() } }
+    let .Some(mesh) = inherited.mesh else { fail refused("it names no pdxmesh") }
+    if roster.unreadable(mesh) is .Some(flaw) { fail refused("its mesh $mesh $flaw") }
+    let .Some(definition) = roster.descriptors.meshes.get_view(mesh) else { fail refused("its pdxmesh $mesh is not declared") }
+    let states = inherited.states_named(name)
+    if states.is_empty() { fail refused("it declares no $name state") }
+    let state = states[0]
+    let .Some(at) = definition.animations.find_index({ own => own.0 == state.animation }) else { fail refused("its pdxmesh $mesh declares no ${state.animation} animation") }
+    let movement = definition.animations[at].1.clone()
+    if roster.unreadable(movement) is .Some(flaw) { fail refused("its animation $movement $flaw") }
+    let .Some(animation) = roster.descriptors.animations.get_view(movement) else { fail refused("its animation $movement is not declared") }
+    let read = try rig_of(layers, descriptors, entity, definition, inherited.scale ?? 1.0f32)
+    let node = match move read { .Ok(own) => own, .Err(failure) => fail refused("its mesh file ${definition.file} does not read: ${failure.why}") }
+    let played = try movement_of(layers, animation.file)
+    let own = match move played { .Ok(own) => own, .Err(failure) => fail refused("its animation file ${animation.file} does not read: ${failure.why}") }
+    let scene = Scene { key: scene_key(kind, outcome), tracks: [], fps: own.fps * state.speed, duration: 0.0f32, speed: state.speed, events: [event.clone() for event in state.events] }
+    scene.put_tracks(node, own, entity, kind, outcome, rules, mut logged)?
+    scene
+}
+
+priv fn movement_of(layers: content.layers.Layers, file: str) -> content.map.mesh.animation.Animation needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(std.bytes.of_str(file))?
+    content.map.mesh.animation.read_animation(bytes)?
+}
+/// The skeleton of a scene with the names on it.
+priv fn rig_of(layers: content.layers.Layers, descriptors: content.map.mesh.descriptors.DescriptorView, entity: str, definition: content.map.mesh.descriptors.MeshDefinition, scale: f32) -> map.models.Node needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(std.bytes.of_str(definition.file))?
+    let tree = content.map.mesh.parse(bytes)?
+    let skeleton = content.map.mesh.native_skeleton(tree, definition.scale)?
+    let mesh_places = map.models.mesh_places(tree, skeleton, definition.scale)?
+    let entity_places: Vec<map.models.NamedPlace> = if descriptors.entity(entity) is .Some(own) { map.models.entity_places(own.locators, skeleton, .Some(definition.name)) } else { [] }
+    map.models.Node {
+        has_mesh: true, skeleton, binds: [], entity_places, mesh_places, clips: [], default: map.models.IDLE, follows_parent: false, attached: .None, scale: 1.0f32
+        mesh_scale: definition.scale, entity_scale: scale, frozen: .None, game_data: .None
+    }
+}
+
+/// Samples the way of every plane.
+priv fn Scene.put_tracks(mut scene: Scene, node: map.models.Node, movement: content.map.mesh.animation.Animation, entity: str, kind: u8, outcome: u8, rules: SceneRules, mut logged: Vec<str>) fails { content.Failure } {
+    let seats = seats_of(kind)
+    let bindings: Vec<Option<map.models.Binding>> = [node.lookup(seat.1, .Naval) for seat in seats]
+    let root = map.models.transform_of(map.models.scaling(node.entity_scale))
+    let tracks: Vec<Vec<content.map.mesh.Transform>> = [Vec<content.map.mesh.Transform>.with_capacity(movement.samples.to_u64()) for _ in seats]
+    let joints: Vec<[[f32; 4]; 4]> = []
+    for frame in 0u32..movement.samples {
+        put_joints(node, movement, frame, mut joints)?
+        for at in 0..seats.len() {
+            let .Some(binding) = bindings[at] else {
+                tracks[at].push(root)
+                continue
+            }
+            let local = node.place(binding, .Some(joints)) catch { content.Refused { why } => fail refused("its attachment tracks fail: $why") }
+            tracks[at].push(map.models.transform_of(map.models.multiply(map.models.scaling(node.entity_scale), local)))
+        }
+    }
+    if movement.samples < 2 { fail refused("it has fewer than two animation samples") }
+    if !(scene.speed.is_finite() && scene.speed > 0.0f32) { fail refused("its animation_speed is not positive") }
+    let is_rocket = kind == MISSILE_KIND
+    if rules.band is .Err(why) { for seat in seats { if !lands(kind, outcome, seat.0) { fail refused("an actor that does not land meets the near-ground band, whose $why") } } }
+    // Whoever has no joint rides in the middle of the scene; only a rocket needs a speed of its own then.
+    let alone: f32 = if is_rocket { 0.0f32 } else { 1.0f32 }
+    if is_rocket && bindings.any({ own => own.is_none() }) {
+        match rules.rocket_speed {
+            .Ok(speed) => alone = speed
+            .Err(why) => fail refused("its rocket rides the entity root, whose speed $why")
+        }
+    }
+    for at in 0..seats.len() {
+        let (side, bone) = (seats[at].0, seats[at].1.clone())
+        if bindings[at] is .None { logged.push("Aircraft scenario $entity has no attachment node $bone: the game logs it and that actor rides the scenario entity's root") }
+        let (own, among): (u64, u64) = (0, 0)
+        for other in 0..seats.len() { if seats[other].0 == side {
+            among += 1
+            if other < at { own += 1 }
+        } }
+        let reach: f32 = 0.0f32
+        for pose in tracks[at] { reach = reach.max((pose.translation[0] * pose.translation[0] + pose.translation[2] * pose.translation[2]).sqrt()) }
+        scene.tracks.push(SceneTrack { side, poses: tracks[at].clone(), own, among, lands: lands(kind, outcome, side), is_rocket, unbound: if bindings[at] is .None { .Some(alone) } else { .None }, reach })
+    }
+    scene.duration = (movement.samples - 1).to_f32() / scene.fps
+}
+
+/// The joints of a skeleton at a sample, as `Pose.bend_joints` puts them together.
+priv fn put_joints(node: map.models.Node, movement: content.map.mesh.animation.Animation, frame: u32, mut joints: Vec<[[f32; 4]; 4]>) fails { content.Failure } {
+    let poses = movement.frame_trs(frame)
+    let count = node.skeleton.len()
+    if poses.len() < count { fail refused("its attachment tracks fail: native animation has ${poses.len()} local records for $count skeleton records") }
+    joints.clear()
+    for at in 0..count { joints.push(map.models.joint_matrix(poses[at], node.mesh_scale)) }
+    for at in 0..count {
+        let parent = node.skeleton[at].parent
+        if parent == 255 { continue }
+        if parent.to_u64() >= count { fail refused("its attachment tracks fail: native skeleton joint$at parent$parent leaves allocated palette") }
+        joints[at] = map.models.multiply(joints[parent.to_u64()], joints[at])
+    }
+}

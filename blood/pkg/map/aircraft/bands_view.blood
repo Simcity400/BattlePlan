@@ -1,4 +1,5 @@
-/// The ribbons of all layers as one view draws them: battle plans, raids, trade, missions of planes (Rust: order_pass.rs, arrow_shader.rs).
+/// The ribbons of all layers as one view draws them: battle plans, raids, trade, missions of planes (Rust: order_pass.rs, arrow_shader.rs and
+/// ribbon_native.rs).
 ///
 /// Their order is that of the game: by the place of the type in the file, then the wider first, then as they were added, list after list.
 /// While the air map mode is shown, its own lines take the place of all other lines of that mode. Corners are laid for ribbons in view alone and
@@ -16,6 +17,12 @@ pub enum BandMode {
     /// Once more, faintly, over what hides them.
     Seethrough
 }
+/// In the order in which the Rust app works them out: a ribbon that a copy of the map showed in one of the last three is left out of the other
+/// copies in those behind it.
+priv const MODES: [BandMode; 4] = [.Shadow, .Main, .Seethrough, .Late]
+priv fn BandMode.place(mode: BandMode) -> u64 { match mode { .Shadow => 0, .Main => 1, .Seethrough => 2, .Late => 3 } }
+/// Whether light falls on it.
+priv fn BandMode.is_lit(mode: BandMode) -> bool { mode == .Main || mode == .Seethrough }
 
 /// The lists of ribbons of a picture, in this order. None for a layer that is not shown.
 @derive(Copy)
@@ -26,34 +33,570 @@ pub struct BandsGiven {
     /// Missions and transfers of the air map mode. When they are there, ribbons with `is_air` of the lists above are left out.
     pub air: [Option<view map.view.ribbons.Ribbons>; 2]
 }
+priv const NO_RIBBONS: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+/// Where the lists of the air map mode begin.
+priv const AIR_FROM: u64 = 3
+
+/// A technique as it is drawn in a mode.
+priv struct BandPass {
+    tied: map.base.Tied
+    stencil: u32
+    /// Whether it may leave something in the stencil.
+    marks: bool
+    motion: map.base.Motion
+    /// The pictures of the types that it draws, by the number of their set.
+    looks: Vec<map.view.ArrowPictures> = []
+}
+/// Where a type finds its pass and its pictures.
+@derive(Copy, Eq)
+priv struct BandSeat { pass: u32, set: u32 }
+
+/// A ribbon that is drawn, with its place among the corners.
+@derive(Copy)
+priv struct BandHeld {
+    ribbon: map.view.ribbons.Ribbon
+    /// A number made of all that its corners are laid by.
+    mark: u64
+    declared: u32
+    /// Whether its corners were laid; none for a ribbon without a length.
+    is_laid: bool
+    laid: Option<LaidBand>
+}
+
+/// A draw, or with `WIPE` as its pass the marks in the stencil that go.
+@derive(Copy, Eq)
+priv struct BandStep { pass: u32, set: u32, block: u32, first: u32, count: u32, has_head: bool }
+priv const WIPE: u32 = 0xffff_ffff
+priv const NO_BLOCK: u32 = 0xffff_ffff
+/// The game shows no more words than so many on a copy of the map.
+priv const MOST_LABELS: u64 = 512
 
 pub struct BandsView {
     /// Why types of arrows are not drawn.
     pub refusals: Vec<str> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
+    passes: Vec<BandPass> = []
+    /// By type, by `Ribbon.choice` and by mode.
+    seats: Vec<Vec<[Option<BandSeat>; 4]>> = []
+    /// One, once the view is open.
+    wiper: Vec<Wiper> = []
+    /// The ribbons in drawing order, their points, and those of the hour before.
+    rows: Vec<BandHeld> = []
+    held: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    rows_before: Vec<BandHeld> = []
+    held_before: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    /// By mark the place among `rows_before`.
+    known: Map<u64, u32> = Map.new()
+    order: Vec<BandPlace> = []
+    room: CornerRoom = CornerRoom {}
+    /// The corners of all that were laid, and how many of them the card has.
+    corners: Vec<BandCorner> = []
+    sent: u64 = 0
+    words: Vec<u32> = []
+    buffer: map.base.Growing = map.base.Growing { label: "native battle-plan ribbon vertices", usage: wgpu.BufferUsage.VERTEX }
+    /// By ribbon and copy of the map: bit 0 that it is seen where it lies, bit 1 beyond the seam.
+    sees: Vec<u8> = []
+    was_seen: Vec<bool> = []
+    sides: Vec<map.base.Sides> = []
+    /// By ribbon where its blocks stand, once somebody asked for them: by side of the seam, by light, inner part and rim.
+    blocks: Vec<u32> = []
+    bucket: Vec<u32> = []
+    /// What the picture draws, mode after mode and copy after copy, where each begins, and the same of the picture before.
+    steps: Vec<BandStep> = []
+    begins: Vec<u32> = []
+    steps_before: Vec<BandStep> = []
+    begins_before: Vec<u32> = []
+    copies: u64 = 0
+    /// By copy the frame constants of the light.
+    shadow_frames: Vec<u32> = []
+    shadow_frames_before: Vec<u32> = []
+    /// The words beside the arrows that are seen: main, seethrough, late.
+    seen_labels: [Vec<map.names.SeenLabel>; 3] = [[], [], []]
+    is_casting: bool = false
+    moving: map.base.Motion = .Still
 }
 
-/// Compiles and makes the pipelines, those of one technique once: on the pool.
-pub fn BandsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows) -> BandsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+/// The mask and the pattern of the type, then what every shader of the ground is given.
+priv const BAND_SLOTS: [map.ground.Shown; 16] = [
+    .Own(0), .Own(1), .Shadow, .Paint(.Kinds), .Paint(.Heights), .Paint(.AtlasNormal), .Paint(.Slopes), .Paint(.Lean1)
+    .Paint(.Lean2), .LightData, .LightPlaces, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+/// The registers that hold a picture.
+priv const BAND_FILLED: u32 = 0x7ff
+priv const BAND_SHADOW: u32 = 2
+/// Where a pass of arrows has its own block, how long that is and how much of it is written.
+priv const BAND_REGISTER: u32 = 3
+priv const BAND_BLOCK: u32 = 128
+priv const BAND_WRITTEN: u32 = 116
+priv const BAND_TIME: u32 = 48
 
-/// Takes the ribbons of an hour. Equal ones keep their corners. 20 ns a ribbon that stayed.
-pub fn BandsView.take(mut view_: BandsView, given: BandsGiven, arrows: map.view.Arrows) { sys.missing() }
+/// What a technique of `maparrows.txt` becomes on the card. A sign has other corners, one picture less and its block at another register.
+struct OpenedArrow { tied: map.base.Tied, stencil: u32, marks: bool, motion: map.base.Motion, by_texel: Option<str> }
+@derive(Copy)
+struct ArrowAsk {
+    /// What the Rust app calls the shader in its line about shadows.
+    shader: str
+    is_sign: bool
+    mode: BandMode
+    slots: [map.ground.Shown; 16]
+    filled: u32
+    register: u32
+    block: u32
+    written: u32
+    /// The byte of its own block that holds the time.
+    time: u32
+    /// The formats of its own pictures, by `Shown.Own`.
+    own: [wgpu.TextureFormat]
+}
+
+/// Compiles a technique and makes its pipeline (Rust: `Arrow::build`).
+fn made_arrow(relief: map.world.Relief, opening: map.ground.Opening, effect: shade.Effect, technique: str, ask: ArrowAsk) -> OpenedArrow needs { map.world.Loading } fails { shade.ShaderFault } {
+    let .Some(place) = effect.place(technique) else { fail shade.ShaderFault { why: "${game.text.quoted(technique)} absent; retained program unavailable" } }
+    let (compiled, state) = map.ground.technique_of(opening, effect, technique)?
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for input in compiled.vertex.facts.inputs {
+        let (offset, format, most): (u64, wgpu.VertexFormat, u32) = match input.semantic {
+            "POSITION" | "POSITION0" => (0, .Float32x3, 3)
+            "TEXCOORD" | "TEXCOORD0" => if ask.is_sign { (12, .Float32x3, 3) } else { (16, .Float32x4, 4) }
+            _ => (0, .Float32x3, 0)
+        }
+        if input.kind != .Real || input.components > most { fail shade.ShaderFault { why: "native arrow cannot supply ${map.base.told_input(input)}" } }
+        attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    let own: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let raster = content.gui.pdxshader.RasterizerState { cull_mode: 0, ..content.gui.pdxshader.RasterizerState.new() }
+    let (front_face, cull) = shade.faces_of(raster)?
+    let tests = effect.program.depth_stencil(own)
+    if ask.mode == .Late {
+        // What comes behind the models marks its ground beside the marks of the others.
+        tests.stencil_ref = 2
+        tests.stencil_read_mask = 2
+        tests.stencil_write_mask = 2
+    }
+    let (depth, stencil) = shade.depth_of(tests, raster, map.base.DEPTH_FORMAT)
+    let casts = ask.mode == .Shadow
+    let asked = shade.PassAsk {
+        streams: [wgpu.VertexStream { stride: if ask.is_sign { SIGN_BYTES } else { CORNER_BYTES }, attributes }], topology: .TriangleStrip, front_face, cull, depth: .Some(depth)
+        samples: if casts { 1 } else { opening.quality.samples }, targets: [map.base.target_of(state, if casts { map.base.LIGHT_DEPTH_FORMAT } else { map.base.SCENE_FORMAT })]
+    }
+    let known = [
+        map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 2, held: 16, ranges: [] }
+        map.base.Known { register: ask.register, held: ask.block, ranges: [shade.ByteRange { start: 0, end: ask.written }] }
+    ]
+    let by_texel = map.ground.shadow_by_texel(compiled, BAND_SHADOW, technique, ask.shader)
+    let motion = map.base.moves_of(compiled, .Some([ask.register, ask.time]), .None).with_fog
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, asked, ask.filled, map.ground.cubes_in(ask.slots, relief), known, map.ground.formats_of(ask.slots, relief, ask.own))?
+    OpenedArrow { tied, stencil, marks: tests.stencil_enable, motion, by_texel }
+}
+
+/// Compiles and makes the pipelines, those of one technique once: on the pool. A type whose shader is refused is left out and named.
+pub fn BandsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows) -> BandsView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = BandsView {}
+    // By technique and mode its pass, or none for one that was refused.
+    let made: Vec<(str, BandMode, Option<u32>)> = []
+    for arrow in 0..arrows.types.rows.len() {
+        let kind: view map.view.ribbons.ArrowType = arrows.types.rows[arrow]
+        let seats: Vec<[Option<BandSeat>; 4]> = []
+        for choice in 0..std.num.min(kind.masks.len(), kind.patterns.len()) {
+            let own: [Option<BandSeat>; 4] = [.None; 4]
+            if arrows.pictures(arrow.to_u32(), choice.to_u32()) is .Some(look) {
+                for mode in MODES {
+                    if !mode.admits(kind) { continue }
+                    let technique = if mode == .Seethrough { "${kind.technique}Seethrough" } else { kind.technique.clone() }
+                    if mode == .Seethrough && arrows.effect.place(technique) is .None { continue }
+                    if view_.pass_for(opening, relief, arrows.effect, technique, mode, look, mut made) is .Some(pass) { own[mode.place()] = .Some(BandSeat { pass, set: view_.set_for(pass, look) }) }
+                }
+            }
+            seats.push(own)
+        }
+        view_.seats.push(seats)
+    }
+    view_.wiper.push(Wiper.open(opening.card, opening.quality.samples)?)
+    view_
+}
+
+priv fn BandsView.pass_for(mut view_: BandsView, opening: map.ground.Opening, relief: map.world.Relief, effect: shade.Effect, technique: str, mode: BandMode, look: map.view.ArrowPictures, mut made: Vec<(str, BandMode, Option<u32>)>) -> Option<u32> needs { map.world.Loading } {
+    for own in made { if own.1 == mode && own.0 == technique { return own.2 } }
+    let ask = ArrowAsk { shader: "map arrows", is_sign: false, mode, slots: BAND_SLOTS, filled: BAND_FILLED, register: BAND_REGISTER, block: BAND_BLOCK, written: BAND_WRITTEN, time: BAND_TIME, own: [look.mask.format, look.pattern.format] }
+    let opened = try opening.shaders.with_fall_back(effect, opening.basis.layers()) { own => try made_arrow(relief, opening, own, technique, ask) }
+    let place: Option<u32> = .None
+    match move opened {
+        .Ok(own) => {
+            if own.by_texel is .Some(line) && !view_.notes.contains(line) { view_.notes.push(line.clone()) }
+            place = .Some(view_.passes.len().to_u32())
+            view_.passes.push(BandPass { tied: own.tied, stencil: own.stencil, marks: own.marks, motion: own.motion })
+        }
+        .Err(fault) => {
+            let line = "Map shader map arrows: 1 refused pass: ${fault.why}"
+            if !view_.refusals.contains(line) { view_.refusals.push(line) }
+        }
+    }
+    made.push((technique.clone(), mode, place))
+    place
+}
+priv fn BandsView.set_for(mut view_: BandsView, pass: u32, look: map.view.ArrowPictures) -> u32 {
+    let at = pass.to_u64()
+    if view_.passes[at].looks.find_index({ own => own == look }) is .Some(set) { return set.to_u32() }
+    view_.passes[at].looks.push(look)
+    (view_.passes[at].looks.len() - 1).to_u32()
+}
+
+/// A number made of all that the corners of a ribbon are laid by, but for what lifts it.
+priv fn mark_of(ribbon: map.view.ribbons.Ribbon, points: [[i64; 2]], variants: [u8]) -> u64 {
+    let hash = mix(ribbon.arrow.to_u64() << 32 | ribbon.size.to_bits().to_u64(), if ribbon.kind == .TradeRoute { 1 } else { 0 })
+    for point in points { hash = mix(mix(hash, point[0].to_u64()), point[1].to_u64()) }
+    for own in variants { hash = mix(hash, own.to_u64()) }
+    hash
+}
+
+/// The points of a ribbon among those that are held.
+priv fn points_of(held: map.view.ribbons.Ribbons, ribbon: map.view.ribbons.Ribbon) -> [[i64; 2]] from { held } { held.points.view_of()[ribbon.first.to_u64()..ribbon.first.to_u64() + ribbon.count.to_u64()] }
+priv fn variants_of(held: map.view.ribbons.Ribbons, ribbon: map.view.ribbons.Ribbon) -> [u8] from { held } { held.variants.view_of()[ribbon.first.to_u64()..ribbon.first.to_u64() + ribbon.count.to_u64()] }
+
+/// Takes the ribbons of an hour. Equal ones keep their corners. 20 ns a ribbon that stayed, and 3 ns a point.
+pub fn BandsView.take(mut view_: BandsView, given: BandsGiven, arrows: map.view.Arrows) {
+    let none: view map.view.ribbons.Ribbons = NO_RIBBONS
+    let lists: [view map.view.ribbons.Ribbons; 5] = [given.plans ?? none, given.raids ?? none, given.trade ?? none, given.air[0] ?? none, given.air[1] ?? none]
+    let is_air = given.air[0].is_some() || given.air[1].is_some()
+    let order = std.mem.replace(mut view_.order, [])
+    bands_in_order(arrows.types, lists, AIR_FROM, is_air, mut order)
+    std.mem.swap(mut view_.rows, mut view_.rows_before)
+    std.mem.swap(mut view_.held, mut view_.held_before)
+    view_.rows.clear()
+    view_.held.clear()
+    // Mostly every ribbon stands where it stood. Only when one does not, all of the hour before are put into the map.
+    let is_known = false
+    let live: u64 = 0
+    for at in 0..order.len() {
+        let list: view map.view.ribbons.Ribbons = lists[order[at].list.to_u64()]
+        let own = list.rows[order[at].row.to_u64()]
+        let (first, end) = (own.first.to_u64(), own.first.to_u64() + own.count.to_u64())
+        let ribbon = map.view.ribbons.Ribbon { first: view_.held.points.len().to_u32(), label: if order[at].list == 0 { own.label } else { .None }, ..own }
+        let has_variants = own.kind == .TradeRoute && list.variants.len() >= end
+        for point in first..end {
+            view_.held.points.push(list.points[point])
+            view_.held.variants.push(if has_variants { list.variants[point] } else { 0 })
+        }
+        let mark = mark_of(ribbon, points_of(view_.held, ribbon), variants_of(view_.held, ribbon))
+        let row = BandHeld { ribbon, mark, declared: arrows.types.rows[own.arrow.to_u64()].declared, is_laid: false, laid: .None }
+        let before: Option<u64> = .None
+        if at < view_.rows_before.len() && view_.rows_before[at].mark == mark { before = .Some(at) } else {
+            if !is_known {
+                view_.known.clear()
+                for place in 0..view_.rows_before.len() { let _ = view_.known.insert(view_.rows_before[place].mark, place.to_u32()) }
+                is_known = true
+            }
+            if view_.known.lookup(mark) is .Some(place) { before = .Some(place.to_u64()) }
+        }
+        if before is .Some(place) && view_.is_same(ribbon, view_.rows_before[place].ribbon) {
+            row.is_laid = view_.rows_before[place].is_laid
+            row.laid = view_.rows_before[place].laid
+            if row.laid is .Some(laid) { live += laid.count.to_u64() }
+        }
+        view_.rows.push(row)
+    }
+    view_.order = move order
+    if view_.corners.len() > 4096 && view_.corners.len() > live * 3 { view_.tidy() }
+}
+/// Whether the corners of the two are the same.
+priv fn BandsView.is_same(view_: BandsView, now: map.view.ribbons.Ribbon, before: map.view.ribbons.Ribbon) -> bool {
+    now.arrow == before.arrow && now.size == before.size && now.lift == before.lift && (now.kind == .TradeRoute) == (before.kind == .TradeRoute) && now.count == before.count
+        && points_of(view_.held, now) == points_of(view_.held_before, before) && variants_of(view_.held, now) == variants_of(view_.held_before, before)
+}
+/// Drops the corners of ribbons that are gone. The rest moves together and goes to the card once more.
+priv fn BandsView.tidy(mut view_: BandsView) {
+    let before = std.mem.replace(mut view_.corners, [])
+    for at in 0..view_.rows.len() {
+        let .Some(laid) = view_.rows[at].laid else { continue }
+        let first = view_.corners.len().to_u32()
+        for corner in laid.first.to_u64()..laid.first.to_u64() + laid.count.to_u64() { view_.corners.push(before[corner]) }
+        view_.rows[at].laid = .Some(LaidBand { first, ..laid })
+    }
+    view_.sent = 0
+}
+
+priv fn raid_rules(told: Result<content.raids.RaidGraphicsDefines, str>) -> Option<view content.raids.RaidGraphicsDefines> from { told } { if told is .Ok(own) { .Some(own) } else { .None } }
+/// How far to the side the second copy of what runs over the seam lies, or 0 for what does not.
+priv fn beside(low: f32, high: f32, width: f32) -> f32 { if low < 0.0f32 { width } else if high > width { -width } else { 0.0f32 } }
+/// No ribbon that lies on the ground reaches higher.
+priv const BAND_TOP: f32 = map.base.TERRAIN_TOP + 1.0f32
+
+priv fn BandsView.seat(view_: BandsView, ribbon: map.view.ribbons.Ribbon, mode: BandMode) -> Option<BandSeat> {
+    let (arrow, choice) = (ribbon.arrow.to_u64(), ribbon.choice.to_u64())
+    if arrow < view_.seats.len() && choice < view_.seats[arrow].len() { view_.seats[arrow][choice][mode.place()] } else { .None }
+}
+priv fn BandsView.has_seat(view_: BandsView, ribbon: map.view.ribbons.Ribbon) -> bool {
+    for mode in MODES { if view_.seat(ribbon, mode).is_some() { return true } }
+    false
+}
+
+/// Finds which ribbons each copy of the map shows, and lays the corners of those that nobody saw before.
+priv fn BandsView.look(mut view_: BandsView, arrows: map.view.Arrows, heights: map.base.HeightField, seen: map.ground.Seen, shown: (map.view.ribbons.Ribbon) -> bool) needs { sys.maths.C } {
+    let (width, copies) = (seen.camera.map.x(), seen.copies.len())
+    view_.copies = copies
+    view_.sides.clear()
+    for offset in seen.copies { view_.sides.push(map.base.side_planes(seen.camera.moved(-offset), seen.size)) }
+    map.reads.fill(mut view_.sees, view_.rows.len() * copies, 0u8)
+    map.reads.fill(mut view_.was_seen, view_.rows.len(), false)
+    let rules = raid_rules(arrows.raids)
+    for at in 0..view_.rows.len() {
+        let ribbon = view_.rows[at].ribbon
+        if !view_.has_seat(ribbon) || !shown(ribbon) { continue }
+        if !view_.rows[at].is_laid {
+            // What hangs in the air is laid whatever the camera sees: nobody knows how high it is before.
+            if ribbon.lift == .Ground && !view_.may_see(ribbon.bounds, width) { continue }
+            let laid = view_.room.lay(view_.held, ribbon, arrows.types.rows[ribbon.arrow.to_u64()], heights, rules, mut view_.corners)
+            view_.rows[at].laid = laid
+            view_.rows[at].is_laid = true
+        }
+        let .Some(laid) = view_.rows[at].laid else { continue }
+        let other = beside(laid.low[0], laid.high[0], width)
+        for copy in 0..copies {
+            let bits: u8 = if view_.sides[copy].admits_box(laid.low, laid.high, 0.0f32) { 1 } else { 0 }
+            if other != 0.0f32 && view_.sides[copy].admits_box(laid.low, laid.high, other) { bits |= 2 }
+            view_.sees[at * copies + copy] = bits
+        }
+    }
+}
+/// Whether some copy may show what lies between these ends on the ground.
+priv fn BandsView.may_see(view_: BandsView, bounds: [f32; 4], width: f32) -> bool {
+    let (low, high): ([f32; 3], [f32; 3]) = ([bounds[0], 0.0f32, bounds[1]], [bounds[2], BAND_TOP, bounds[3]])
+    for sides in view_.sides {
+        if sides.admits_box(low, high, 0.0f32) || low[0] < 0.0f32 && sides.admits_box(low, high, width) || high[0] > width && sides.admits_box(low, high, -width) { return true }
+    }
+    false
+}
 
 /// Lays the corners of those in view and puts their constants among the others. `shown` says whether a person wants to see a kind of plan.
 /// True means: commands finished ahead no longer fit.
-pub fn BandsView.prepare(mut view_: BandsView, arrows: map.view.Arrows, heights: map.base.HeightField, seen: map.ground.Seen, time: f32, shown: (map.view.ribbons.Ribbon) -> bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+pub fn BandsView.prepare(mut view_: BandsView, arrows: map.view.Arrows, heights: map.base.HeightField, seen: map.ground.Seen, time: f32, shown: (map.view.ribbons.Ribbon) -> bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    view_.look(arrows, heights, seen, shown)
+    std.mem.swap(mut view_.steps, mut view_.steps_before)
+    std.mem.swap(mut view_.begins, mut view_.begins_before)
+    std.mem.swap(mut view_.shadow_frames, mut view_.shadow_frames_before)
+    view_.steps.clear()
+    view_.begins.clear()
+    view_.shadow_frames.clear()
+    for labels in mut view_.seen_labels { labels.clear() }
+    view_.is_casting = false
+    view_.moving = .Still
+    map.reads.fill(mut view_.blocks, view_.rows.len() * 8, NO_BLOCK)
+    let width = seen.camera.map.x()
+    for mode in MODES {
+        // The light sees every ribbon for itself; the other three are one row of turns.
+        if mode == .Main { map.reads.fill(mut view_.was_seen, view_.rows.len(), false) }
+        for copy in 0..seen.copies.len() {
+            view_.begins.push(view_.steps.len().to_u32())
+            if mode == .Shadow && seen.shadows is .None { continue }
+            view_.put_steps(arrows, mode, copy, width, time, mut constants)
+        }
+    }
+    view_.begins.push(view_.steps.len().to_u32())
+    if view_.is_casting && seen.shadows is .Some(shadows) {
+        for copy in 0..seen.copies.len() {
+            let block = shadow_frame(constants, constants.frame(copy.to_u32()), map.ground.moved_by(shadows.cast, seen.copies[copy]))
+            view_.shadow_frames.push(constants.add_floats(block))
+        }
+    }
+    for pass in view_.passes { constants.keep_behind(pass.tied.widest_block()) }
+    let is_new = view_.send(card, mut writes)?
+    is_new || view_.steps != view_.steps_before || view_.begins != view_.begins_before || view_.shadow_frames != view_.shadow_frames_before
+}
 
-pub fn BandsView.bind(mut view_: BandsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// Writes the corners that the card lacks. Whether they lie in another buffer now.
+priv fn BandsView.send(mut view_: BandsView, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.corners.is_empty() { return false }
+    let is_new = view_.buffer.fit(card, view_.corners.len() * CORNER_BYTES, 65536)?
+    if is_new { view_.sent = 0 }
+    if view_.sent == view_.corners.len() { return is_new }
+    view_.words.clear()
+    view_.words.reserve((view_.corners.len() - view_.sent) * 8)
+    for at in view_.sent..view_.corners.len() {
+        let own = view_.corners[at]
+        for value in own.position { view_.words.push(value.to_bits()) }
+        view_.words.push(0)
+        for value in own.uv { view_.words.push(value.to_bits()) }
+    }
+    writes.put(view_.buffer.buffer(), view_.sent * CORNER_BYTES, view_.words)
+    view_.sent = view_.corners.len()
+    is_new
+}
+
+/// Lists the draws of a mode on one copy of the map: type after type, of each first the inner parts and then the rims, and behind each type the
+/// marks go that it left in the stencil (Rust: `native::plans`, `prepare_bucket`).
+priv fn BandsView.put_steps(mut view_: BandsView, arrows: map.view.Arrows, mode: BandMode, copy: u64, width: f32, time: f32, mut constants: map.base.Constants) {
+    let (at, labels): (u64, u64) = (0, 0)
+    // What others left there goes behind the first type; from then on only a type that marks its ground needs it.
+    let is_marked = true
+    while at < view_.rows.len() {
+        let declared = view_.rows[at].declared
+        view_.bucket.clear()
+        while at < view_.rows.len() && view_.rows[at].declared == declared {
+            let band = at
+            at += 1
+            if view_.sees[band * view_.copies + copy] == 0 || copy != 0 && view_.was_seen[band] { continue }
+            let ribbon = view_.rows[band].ribbon
+            let .Some(seat) = view_.seat(ribbon, mode) else { continue }
+            let kind: view map.view.ribbons.ArrowType = arrows.types.rows[ribbon.arrow.to_u64()]
+            let has_inner = has_part(kind, false)
+            if has_inner || has_part(kind, true) { view_.was_seen[band] = true }
+            if mode != .Shadow && has_inner && labels < MOST_LABELS && ribbon.label is .Some(text) {
+                view_.seen_labels[mode.place() - 1].push(map.names.SeenLabel { copy: copy.to_u32(), text })
+                labels += 1
+            }
+            if view_.passes[seat.pass.to_u64()].marks { is_marked = true }
+            view_.bucket.push(band.to_u32())
+        }
+        if view_.bucket.is_empty() { continue }
+        if mode == .Shadow { view_.is_casting = true }
+        for is_outer in [false, true] { for place in 0..view_.bucket.len() { view_.put_band(arrows, view_.bucket[place].to_u64(), mode, copy, is_outer, width, time, mut constants) } }
+        if (mode == .Main || mode == .Late) && is_marked {
+            view_.steps.push(BandStep { pass: WIPE, set: 0, block: 0, first: 0, count: 0, has_head: false })
+            is_marked = false
+        }
+    }
+}
+/// The draws of the inner part of a ribbon or of its rim, where it lies and beyond the seam.
+priv fn BandsView.put_band(mut view_: BandsView, arrows: map.view.Arrows, band: u64, mode: BandMode, copy: u64, is_outer: bool, width: f32, time: f32, mut constants: map.base.Constants) {
+    let ribbon = view_.rows[band].ribbon
+    let kind: view map.view.ribbons.ArrowType = arrows.types.rows[ribbon.arrow.to_u64()]
+    if !has_part(kind, is_outer) { return }
+    let (.Some(seat), .Some(laid)) = (view_.seat(ribbon, mode), view_.rows[band].laid) else { return }
+    let bits = view_.sees[band * view_.copies + copy]
+    for spot in 0u64..2 {
+        if bits >> spot.to_u8() & 1 == 0 { continue }
+        // Modes with the same light share a block.
+        let place = band * 8 + spot * 4 + (if mode.is_lit() { 2 } else { 0 }) + (if is_outer { 1 } else { 0 })
+        if view_.blocks[place] == NO_BLOCK {
+            let offset = if spot == 0 { 0.0f32 } else { beside(laid.low[0], laid.high[0], width) }
+            view_.blocks[place] = constants.add_floats(band_block(ribbon, laid, kind, is_outer, offset, time, mode))
+        }
+        view_.moving = view_.moving.or(view_.passes[seat.pass.to_u64()].motion)
+        view_.steps.push(BandStep { pass: seat.pass, set: seat.set, block: view_.blocks[place], first: laid.first, count: laid.count, has_head: laid.has_head })
+    }
+}
+
+/// The bytes of the frame that the light's arrows keep (Rust: `shadow_constants`). The rest is that of what casts trees.
+priv const KEPT_OF_FRAME: [[u32; 2]; 8] = [[128, 208], [220, 224], [236, 284], [288, 300], [304, 316], [320, 332], [336, 348], [352, 408]]
+priv fn shadow_frame(constants: map.base.Constants, frame: u32, matrix: [[f32; 4]; 4]) -> [f32; 104] {
+    let out: [f32; 104] = [0.0f32; 104]
+    for at in 0..16u64 { out[at] = matrix[at / 4][at % 4] }
+    out[83] = 1.0f32
+    out[101] = 1.0f32
+    for range in KEPT_OF_FRAME {
+        let offset = range[0]
+        while offset < range[1] {
+            out[(offset / 4).to_u64()] = constants.number(frame, offset)
+            offset += 4
+        }
+    }
+    out
+}
+
+/// Ties buffers and pictures to the passes, behind `Constants.settle`. Whether anything was tied anew.
+pub fn BandsView.bind(mut view_: BandsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.steps.is_empty() { return false }
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let changed = false
+    for own in mut view_.passes {
+        if own.tied.bind_constants(card, constants.at_card(), .None)? { changed = true }
+        for set in 0..own.looks.len() {
+            let look = map.ground.Own { pictures: [own.looks[set].mask.view_, own.looks[set].pattern.view_, none, none, none] }
+            if own.tied.bind_pictures(card, set, map.ground.views_of(BAND_SLOTS, relief, pictures, look), no_cube)? { changed = true }
+        }
+    }
+    changed
+}
 
 /// Draws those of a copy of the map. Behind each group that shares ground the marks in the stencil are cleared by a draw of its own.
-pub fn BandsView.draw(view_: BandsView, mode: BandMode, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+pub fn BandsView.draw(view_: BandsView, mode: BandMode, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let turn = mode.place() * view_.copies + copy.to_u64()
+    if copy.to_u64() >= view_.copies || turn + 1 >= view_.begins.len() { return }
+    let (first, end) = (view_.begins[turn].to_u64(), view_.begins[turn + 1].to_u64())
+    if first == end { return }
+    let frame = if mode == .Shadow { view_.shadow_frames[copy.to_u64()] } else { constants.frame(copy) }
+    pass.set_vertex(0, view_.buffer.buffer().whole())
+    let (begun, set, stencil): (u32, u32, u32) = (WIPE, WIPE, 0)
+    for at in first..end {
+        let step = view_.steps[at]
+        if step.pass == WIPE {
+            view_.wiper[0].draw(mut pass)
+            begun = WIPE
+            continue
+        }
+        let own: view BandPass = view_.passes[step.pass.to_u64()]
+        if begun != step.pass {
+            own.tied.begin(mut pass)
+            if stencil != own.stencil {
+                pass.set_stencil(own.stencil)
+                stencil = own.stencil
+            }
+            begun = step.pass
+            set = WIPE
+        }
+        if set != step.set {
+            own.tied.set_pictures(mut pass, step.set.to_u64())
+            set = step.set
+        }
+        own.tied.set_constants(mut pass, [frame, 0, constants.light_grid, step.block], 0)
+        if step.has_head {
+            pass.draw(4, 1, step.first, 0)
+            pass.draw(step.count - 3, 1, step.first + 3, 0)
+        } else { pass.draw(step.count, 1, step.first, 0) }
+    }
+    // Whoever draws behind it in the same pass expects it as a pass begins.
+    if stencil != 0 { pass.set_stencil(0) }
+}
 
 /// Whether some ribbon casts a shadow in this picture.
-pub fn BandsView.casts(view_: BandsView) -> bool { sys.missing() }
+pub fn BandsView.casts(view_: BandsView) -> bool { view_.is_casting }
+/// The words beside the arrows that this picture shows, for `map.names.PlanLabelsView.prepare`.
+pub fn BandsView.labels(view_: BandsView) -> map.names.SeenLabels from { view_ } { map.names.SeenLabels { main: view_.seen_labels[0], seethrough: view_.seen_labels[1], late: view_.seen_labels[2] } }
 /// Whether some of them move while the hour stands.
-pub fn BandsView.motion(view_: BandsView) -> map.base.Motion { sys.missing() }
-/// Which words beside plans are seen, among which figures.
-pub fn BandsView.labels(view_: BandsView) -> map.names.SeenLabels from { view_ } { sys.missing() }
-/// Lets go of the pictures that a view is drawn into, before they are released.
-pub fn BandsView.untie(mut view_: BandsView) needs { wgpu.Gpu } { sys.missing() }
-pub fn BandsView.lost(mut view_: BandsView) { sys.missing() }
-pub fn BandsView.release(mut view_: BandsView) needs { wgpu.Gpu } { sys.missing() }
+pub fn BandsView.motion(view_: BandsView) -> map.base.Motion { view_.moving }
+/// What was prepared last never reached the card: all corners are written once more.
+pub fn BandsView.lost(mut view_: BandsView) { view_.sent = 0 }
+/// Lets go of the pictures that the view is drawn into, before they are released.
+pub fn BandsView.untie(mut view_: BandsView) needs { wgpu.Gpu } { for own in mut view_.passes { own.tied.release() } }
+pub fn BandsView.release(mut view_: BandsView) needs { wgpu.Gpu } {
+    view_.untie()
+    for own in view_.wiper { own.release() }
+    view_.wiper.clear()
+    view_.buffer.release()
+}
+
+/// Clears the stencil in the middle of a pass. The Rust app begins a pass of its own for it, which costs the card more than a draw.
+priv struct Wiper { layout: wgpu.PipelineLayout, pipeline: wgpu.RenderPipeline }
+priv const WIPER: str = "@vertex
+fn vertex_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32((index << 1u) & 2u) * 2.0 - 1.0, f32(index & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn wipe_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+"
+priv fn Wiper.open(card: wgpu.Card, samples: u32) -> Wiper needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_layout([])?
+    errdefer layout.release()
+    let module = card.new_wgsl("arrow definition stencil clear", WIPER)?
+    defer module.release()
+    let face = wgpu.StencilFace { compare: .Always, fail_step: .Zero, depth_fail: .Zero, pass: .Zero }
+    let depth = wgpu.DepthStencil { format: map.base.DEPTH_FORMAT, write: false, compare: .Always, front: face, back: face, read_mask: 0xff, write_mask: 0xff }
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        label: "arrow definition stencil clear", layout, vertex: wgpu.Stage { module, entry: "vertex_main" }, fragment: .Some(wgpu.Stage { module, entry: "wipe_main" })
+        targets: [wgpu.ColorTarget { format: map.base.SCENE_FORMAT, mask: 0 }], depth: .Some(depth), samples
+    })?
+    Wiper { layout, pipeline }
+}
+priv fn Wiper.draw(wiper: Wiper, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    pass.set_pipeline(wiper.pipeline)
+    pass.draw(3, 1, 0, 0)
+}
+priv fn Wiper.release(wiper: Wiper) needs { wgpu.Gpu } {
+    wiper.pipeline.release()
+    wiper.layout.release()
+}
