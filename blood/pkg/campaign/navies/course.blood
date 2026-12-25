@@ -84,7 +84,7 @@ fn Course.nothing(start: i32) -> Course {
 
 /// Some columns, and the hours for which what was read of them last still holds. A new one holds nowhere.
 struct Watch { fields: Vec<facts.kit.Field>, held: record.hour.Held }
-priv fn Watch.on(fields: Vec<facts.kit.Field>) -> Watch { Watch { fields, held: facts.kit.no_hour(0) } }
+priv fn Watch.on(move fields: Vec<facts.kit.Field>) -> Watch { Watch { fields: move fields, held: facts.kit.no_hour(0) } }
 /// Whether something in them may be another one than when this was asked last.
 priv fn Watch.has_moved(mut watch: Watch, tables: facts.kit.Tables) -> bool {
     if watch.held.holds(tables.hour) { return false }

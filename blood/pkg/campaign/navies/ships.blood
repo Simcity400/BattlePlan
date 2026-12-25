@@ -361,7 +361,10 @@ fn Alike.order(a: Alike, b: Alike) -> Ordering {
 priv fn yes_first(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
 /// An undamaged ship comes first; the others by what is left of their attacks, then part by part.
 priv fn harm_order(a: Option<naval.setup.Harm>, b: Option<naval.setup.Harm>) -> Ordering {
-    let (.Some(x), .Some(y)) = (a, b) else { return yes_first(a is .None, b is .None) }
+    if a is .Some(x) { if b is .Some(y) { return parts_order(x, y) } }
+    yes_first(a is .None, b is .None)
+}
+priv fn parts_order(x: naval.setup.Harm, y: naval.setup.Harm) -> Ordering {
     for at in 0u64..5 { if x.attack[at] != y.attack[at] { return x.attack[at].cmp(y.attack[at]) } }
     for at in 0..std.num.min(x.parts.len(), y.parts.len()) {
         let own = x.parts[at].0.cmp(y.parts[at].0).then(amounts_order(x.parts[at].1, y.parts[at].1))

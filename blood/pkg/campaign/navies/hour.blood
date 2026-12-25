@@ -257,7 +257,7 @@ fn Held.row(held: Held, table: facts.kit.Table, high: u64, low: u64) -> Option<R
     .None
 }
 /// The rows between two keys of the hour that was borrowed last and has any that are meant, or else those of the hour itself.
-fn Held.first(held: Held, table: facts.kit.Table, first: record.file.Key, last: record.file.Key, meant: (RowAt) -> bool) -> Vec<RowAt> from { held } {
+fn Held.first(held: Held, table: facts.kit.Table, first: record.file.Key, last: record.file.Key, meant: RowAt -> bool) -> Vec<RowAt> from { held } {
     for back in 0..held.borrowed.len() {
         let at = held.borrowed.len() - 1 - back
         if !held.borrowed[at].of.contains(table.id) { continue }

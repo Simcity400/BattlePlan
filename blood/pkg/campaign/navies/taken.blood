@@ -69,13 +69,15 @@ pub struct Fought {
 /// fighters stopped. `hour` may be any in which it was fought; what sank or escaped before is left out. Fails when the hour could not be read,
 /// and with "This battle was not being fought at this hour." for any other hour.
 ///
-///     let fought = campaign.navies.battle(on, line, key, hour, lab.own) catch { campaign.navies.NotTaken { why } => return refused(why) }
+/// `centres`: of the map of the same recording, made once and kept (`Centres`).
+///
+///     let fought = campaign.navies.battle(on, line, key, hour, lab.own, centres) catch { campaign.navies.NotTaken { why } => return refused(why) }
 ///     simulator.lab.settle(lab.own, mut fought.setup, fought.bonuses)
 ///
 /// Goes through the hours from `hour` to the last once for ships, orders and weather, and once more for the fighters where planes fight. Of the
 /// hours in which something joined it reads what `side` reads. So it grows with the length of the battle and with the hours in which something
 /// came: tens of milliseconds for a short one, some tenths of a second for one of weeks (guesses).
-pub fn battle(on: campaign.open.Campaign, line: u64, key: BattleKey, hour: i32, own: simulator.loadout.Content) -> Fought needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } fails { NotTaken } {
+pub fn battle(on: campaign.open.Campaign, line: u64, key: BattleKey, hour: i32, own: simulator.loadout.Content, centres: Centres) -> Fought needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.maths.C64 } fails { NotTaken } {
     let held = Held.read(on, line, hour, [side_fields(), country_fields(), battle_fields()])?
     let going = held.row(facts.kit.NAVAL_BATTLES, 0, key.combat)
     let is_this = if going is .Some(row) { row.number(BATTLE_BEGAN) == key.first_hour.to_i64() } else { false }
@@ -84,7 +86,7 @@ pub fn battle(on: campaign.open.Campaign, line: u64, key: BattleKey, hour: i32, 
     let province = place.number(COMBAT_PROVINCE).to_u32()
     // What concerns both sides, told with the first.
     let notes = Notes.none()
-    let around = conditions(held, own, key.combat, province, mut notes)
+    let around = conditions(held, own, centres, key.combat, province, mut notes)
     let course = Course.follow(on, line, key.combat, hour, around.area, around.weather)?
     if course.several { notes.add(SEVERAL_KINDS) }
     around.weather_changes = course.weather.clone()

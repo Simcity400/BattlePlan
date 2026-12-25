@@ -56,6 +56,14 @@ test "the sun rises and sets once a day" {
     assert early is .Err(why) && why.why.contains("before the native epoch")
 }
 
+test "the centres of a map are taken over from its picture" {
+    let geometry = content.map.province_geometry.ProvinceGeometry { width: 8, height: 4, centroids: std.BTreeMap.new(), bounds: std.BTreeMap.new(), land: std.BTreeSet.new(), lake: std.BTreeSet.new(), nonsea_indices: std.BTreeMap.new() }
+    geometry.centroids.insert(5521, [3, 2])
+    let centres = Centres.of(geometry)
+    assert centres.width == 8 && centres.height == 4 && centres.places.get_cloned(5521) == .Some([3i32, 2]) && centres.unread is .None
+    assert Centres.unread("no map").unread == .Some("no map")
+}
+
 test "the keys of ships and of what stands below an object" {
     let key = member_key(88, 1, 7)
     assert side_of(key) == 1 && side_of(member_key(88, 0, 7)) == 0 && key == keyed(0, (88u64 << 33) | (1u64 << 32) | 7)

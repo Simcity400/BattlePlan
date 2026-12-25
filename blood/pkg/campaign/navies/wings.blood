@@ -257,7 +257,7 @@ priv fn improvements(held: Held, own: simulator.loadout.Content, variant: u64, m
         return ([], [])
     }
     let given: Vec<(u64, i64)> = []
-    for list in [drawn.bonus_sources, drawn.named_sources] {
+    for list in [drawn.bonus_sources.clone(), drawn.named_sources.clone()] {
         for id in list {
             let source: Option<game.values.equipment.VariantBonusSource> = if held.row(facts.kit.VARIANT_BONUS_SNAPSHOTS, 0, id) is .Some(row) { row.decoded(BONUS_SOURCE) } else { .None }
             if source is .Some(one) { for entry in one.stats { given.push((entry.index.to_u64(), entry.value)) } } else {

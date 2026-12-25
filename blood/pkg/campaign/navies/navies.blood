@@ -7,7 +7,7 @@
 ///     on.prepare(campaign.navies.needed())?
 ///     let shown = campaign.navies.listed(on, line, hour)                          // shown.recorded.battles[3] is "battle 3"
 ///     let key = shown.battles[3]
-///     let fought = campaign.navies.battle(on, line, key, key.first_hour, own)?    // then the lab settles `fought.setup`
+///     let fought = campaign.navies.battle(on, line, key, key.first_hour, own, centres)?    // then the lab settles `fought.setup`
 ///
 /// This file: what there is to choose from.
 namespace campaign.navies
@@ -101,12 +101,8 @@ priv fn force_area(held: Held, force: RowAt) -> Option<u32> needs { facts.kit.Co
 }
 /// Nothing comes before any text.
 priv fn texts_order(a: Option<str>, b: Option<str>) -> Ordering {
-    match (a, b) {
-        (.Some(x), .Some(y)) => x.cmp(y)
-        (.None, .Some(_)) => .Less
-        (.Some(_), .None) => .Greater
-        (.None, .None) => .Equal
-    }
+    if a is .Some(x) { return if b is .Some(y) { x.cmp(y) } else { .Greater } }
+    if b is .Some(_) { .Less } else { .Equal }
 }
 
 /// A battle of a line in the last hour in which its run saw it. `run`: the place of what was found in that run; `sight`: what the tables said last.
@@ -352,7 +348,10 @@ priv fn count_sunk(on: campaign.open.Campaign, run: u32, asks: [ResultAsk], mut 
 /// Whether a row was there at an hour of the stretch that was read.
 priv fn was_there(steps: record.hour.Steps, place: u64, hour: i32) -> bool {
     let is_there = steps.start.alive.state(place) == .Value
-    for step in steps.alive.steps { if step.hour > hour { break }; if step.place.to_u64() == place { is_there = step.state == .Value } }
+    for step in steps.alive.steps {
+        if step.hour > hour { break }
+        if step.place.to_u64() == place { is_there = step.state == .Value }
+    }
     is_there
 }
 /// What its cell held then.

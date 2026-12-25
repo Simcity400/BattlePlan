@@ -10,6 +10,16 @@ const IS_ARCTIC: facts.kit.Field = facts.kit.WEATHER_REGIONS.field("arctic_water
 const CONTROL_FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("friendly")
 const CONTROL_ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("enemy")
 
+/// Where the provinces of a map lie on its picture, and how large that is. Whoever asks for recorded battles makes it once for the files of a
+/// recording, when the first of them is asked for, and keeps it: the picture is by far the largest file that a battle needs.
+///
+///     let read = try content.map.province_geometry.ProvinceGeometry.read(layers)
+///     let centres = match move read { .Ok(geometry) => Centres.of(geometry), .Err(failure) => Centres.unread(failure.why) }
+pub struct Centres { priv width: i32, priv height: i32, priv places: std.BTreeMap<u32, [i32; 2]>, priv unread: Option<str> }
+pub fn Centres.of(geometry: content.map.province_geometry.ProvinceGeometry) -> Centres { Centres { width: geometry.width, height: geometry.height, places: geometry.centroids.clone(), unread: .None } }
+/// For a map that could not be read. A battle is given all the same and says why it has neither sunrise nor sunset.
+pub fn Centres.unread(why: str) -> Centres { Centres { width: 0, height: 0, places: std.BTreeMap.new(), unread: .Some(why.clone()) } }
+
 const SEVERAL_KINDS: str = "Several kinds of weather were active here, but a setup holds only one, so the harshest is used."
 
 /// The weather of an area, the harshest of what falls there, and whether there is more than one kind.
@@ -51,23 +61,21 @@ priv fn local_hour(clock: record.tables.base.day_night.ProvinceClock, hour: i32,
     let now = clock.update(record.tables.base.day_night.HourOperands.new(hour, defines)?)
     (game.number.rem_euclid_i32(now.local_hour, HOURS).to_u8(), now.icon_frame() == 1)
 }
-/// The same for a province, or why it can't be said. The centres of the provinces and the size of the map come from the lab's content.
-priv fn daylight_of(own: simulator.loadout.Content, province: u32, hour: i32) -> Result<Daylight, str> {
+/// The same for a province, or why it can't be said.
+fn daylight_of(own: simulator.loadout.Content, centres: Centres, province: u32, hour: i32) -> Result<Daylight, str> {
     let read = try day_night_defines(own.defines)
     let defines = match read {
         .Ok(found) => found
         .Err(failure) => return .Err(failure.why.clone())
     }
-    let .Some(centres) = map_of(own) else { return .Err(if own.centres is .Err(why) { why.clone() } else { "" }) }
-    let .Some(centre) = centres.of.get_cloned(province) else { return .Err("the map does not place this battle") }
+    if centres.unread is .Some(why) { return .Err(why) }
+    let .Some(centre) = centres.places.get_cloned(province) else { return .Err("the map does not place this battle") }
     let found = try daylight_at(record.tables.base.day_night.ProvinceClock.place(centre, [centres.width, centres.height], defines), hour, defines)
     match found {
         .Ok(day) => .Ok(day)
         .Err(refused) => .Err(refused.why.clone())
     }
 }
-/// The centres of all provinces, lent: a `match` on the field copies them.
-priv fn map_of(own: simulator.loadout.Content) -> Option<view simulator.loadout.Centres> from { own } { if own.centres is .Ok(centres) { .Some(centres) } else { .None } }
 priv fn day_night_defines(defines: content.defines_values.Defines) -> record.tables.base.day_night.Defines fails { content.Failure } {
     record.tables.base.day_night.Defines {
         gmt_offset: defines.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: defines.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?
@@ -89,7 +97,7 @@ priv fn terrain_of(held: Held, combat: u64, province: u32, area: Option<u32>) ->
 priv fn sea_of(area: Option<u32>) -> Option<str> needs { facts.kit.Content } { if facts.kit.Content.strategic_area(area?) is .Ok(.Some(own)) { own.naval_terrain.clone() } else { .None } }
 
 /// The conditions of a battle at the hour of the tables. The user's side is the one that attacked.
-fn conditions(held: Held, own: simulator.loadout.Content, combat: u64, province: u32, mut notes: Notes) -> naval.setup.Conditions needs { facts.kit.Content } {
+fn conditions(held: Held, own: simulator.loadout.Content, centres: Centres, combat: u64, province: u32, mut notes: Notes) -> naval.setup.Conditions needs { facts.kit.Content } {
     let found = naval.setup.Conditions.usual()
     found.attacker = .Own
     if game.time.game_date(held.hour) is .Some(date) {
@@ -108,7 +116,7 @@ fn conditions(held: Held, own: simulator.loadout.Content, combat: u64, province:
         found.weather = weather
         found.arctic_water = row.number(IS_ARCTIC) != 0
     } else { notes.add("The recording does not hold the weather here, so it is clear.") }
-    match daylight_of(own, province, held.hour) {
+    match daylight_of(own, centres, province, held.hour) {
         .Ok(day) => {
             found.place = .Some(day.place)
             found.start_hour = day.hour
