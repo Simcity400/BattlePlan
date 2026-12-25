@@ -1,5 +1,5 @@
 {
- "about": "The recorder's panel in its nine phases, with every question, notice and refusal, both lists, the menu of a recording and all states of an update: what it says and what it doesn't say, as each case in cases/panel.json has it from recorder-app/src/{view,words}.rs. Pictures are compared by A8 with the same cases. The Rust program draws it only in A8's build, whose file --program names",
+ "about": "The recorder's panel in its nine phases, with every question, notice and refusal, both lists, the menu of a recording and all states of an update: what it says and what it doesn't say, as each case in cases/panel.json has it from recorder-app/src/{view,words}.rs. One word has to stand alone, so that Record isn't met by Auto Record. Pictures are compared by A8 with the same cases. The Rust program draws it only in A8's build, whose file --program names",
  "from": [],
  "only": "windows",
  "ours": true,
@@ -13,8 +13,9 @@
   {"for": "case", "in": "$(cases)", "do": [
     {"check": [
       "drawn_ = read_json(f'{run}/panel/{case.name}.json')",
-      "said_ = ' | '.join(f\"{node.name} {node['value'] or ''}\" for node in drawn_.nodes)",
-      "(case.name, [word for word in case.says if word not in said_], [word for word in case['not'] or [] if word in said_]) == (case.name, [], [])",
+      "texts_ = [text_ for node in drawn_.nodes for text_ in (node.name, node['value'], node.description) if text_]",
+      "there_ = lambda word: any(found(f'(^|, |· ){word}($|,| ·)', text_) for text_ in texts_) if word.isalpha() else word in ' | '.join(texts_)",
+      "(case.name, [word for word in case.says if not there_(word)], [word for word in case['not'] or [] if there_(word)]) == (case.name, [], [])",
       "size_of(f'{run}/panel/{case.name}.png') == [drawn_.width, drawn_.height]",
       "all(node.name.strip() for node in drawn_.nodes if node.role in ('button', 'switch', 'radioButton'))"]}]},
   {"check": [
