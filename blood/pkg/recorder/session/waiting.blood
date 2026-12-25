@@ -1,0 +1,215 @@
+/// Sessions that are over: hours that wait for somebody to save or discard them.
+namespace recorder.session
+
+/// The record that lists what waits: `completed.json` or, before that is there, `waiting.json`.
+fn waiting_record(session: str) -> str needs { std.sys.Fs } {
+    let completed = path_in(session, COMPLETED_FILE)
+    if is_there(completed) { completed } else { path_in(session, WAITING_FILE) }
+}
+
+/// Hours of a campaign that wait in `target`, as the session noted them.
+@derive(Eq)
+pub struct WaitingCampaign {
+    pub campaign: str
+    /// They come from a session whose recorder stopped.
+    pub recovered: bool
+    pub target: str
+    /// Nothing where nobody could count them.
+    pub hours: Option<u64>
+    pub first_hour: Option<i32>
+    pub last_hour: Option<i32>
+}
+/// Reads one small file, `completed.json` or, before that is there, `waiting.json`. Keep the answer until the file's date changes, as the
+/// recorder's list of recordings does: a user can have hundreds of sessions.
+pub fn waiting_campaigns(session: str) -> Vec<WaitingCampaign> needs { Files } {
+    let .Some(held) = read_status(waiting_record(session)) else { return [] }
+    waiting_in(held)
+}
+fn waiting_in(held: std.json.Value) -> Vec<WaitingCampaign> {
+    let waiting: Vec<WaitingCampaign> = []
+    let .Some(target) = game.json.text_at(held, "target") else { return waiting }
+    for entry in list_at(held, "waiting") {
+        let .Some(campaign) = game.json.text_at(entry, "campaign") else { continue }
+        waiting.push(WaitingCampaign { campaign, recovered: is_true(held, "recovered"), target: target.clone(), hours: game.json.u64_at(entry, "hours"), first_hour: hour_at(entry, "first_hour"), last_hour: hour_at(entry, "last_hour") })
+    }
+    waiting
+}
+/// The folder of recordings in which a campaign of this session waits.
+pub fn waiting_folder(session: str, campaign: str) -> str needs { Files } fails { publish.Failed } {
+    for waiting in waiting_campaigns(session) { if waiting.campaign == campaign { return waiting.target.clone() } }
+    fail failed("$campaign is not waiting to be saved in $session")
+}
+
+/// An entry of such a list.
+fn waiting_json(campaign: str, unsaved: Option<publish.session.Unsaved>) -> std.json.Value {
+    let (hours, first, last): (Option<u64>, Option<i32>, Option<i32>) = (.None, .None, .None)
+    if unsaved is .Some(held) { hours = .Some(held.hours); first = held.first_hour; last = held.last_hour }
+    game.json.object([("campaign", game.json.of_text(campaign)), ("hours", of_count(hours)), ("first_hour", of_hour(first)), ("last_hour", of_hour(last))])
+}
+/// The same for what a recording holds by now. Nothing when nothing waits in it.
+fn waits(recordings: str, campaign: str) -> Option<std.json.Value> needs { System } {
+    match (try publish.session.unsaved(recordings, campaign)) {
+        .Ok(unsaved) => if unsaved.is_some() { .Some(waiting_json(campaign, unsaved)) } else { .None }
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("Campaign $campaign waits to be saved; its hours could not be read: ${refused.why}")
+            .Some(waiting_json(campaign, .None))
+        }
+    }
+}
+
+/// Whether a session has still to be brought into recordings, this campaign among them.
+fn awaiting_finalization(session: str, campaign: str) -> bool needs { System } fails { publish.Failed } {
+    if is_file(path_in(session, COMPLETED_FILE)) { return false }
+    publish.session.written_campaigns(session)?.contains(campaign)
+}
+priv fn unlist_waiting(session: str, campaign: str) needs { System } fails { publish.Failed } {
+    let lock = completion_lock(session)?
+    let done = try unlist_locked(session, campaign)
+    lock.release()
+    done?
+}
+priv fn unlist_locked(session: str, campaign: str) needs { System } fails { publish.Failed } {
+    if awaiting_finalization(session, campaign)? { return }
+    let path = waiting_record(session)
+    let .Some(completed) = read_status(path) else { fail failed_at(path, "unreadable") }
+    if has_list(completed, "waiting") {
+        let kept = [entry.clone() for entry in list_at(completed, "waiting") if game.json.text_at(entry, "campaign") != .Some(campaign.clone())]
+        let _ = game.json.put(mut completed, "waiting", game.json.list(move kept))
+    }
+    publish.session.write_json(path, completed)?
+}
+/// Takes a campaign that was saved or discarded off the list of every session that names it, but for the `current` one, which writes its own.
+/// The same folder can be written otherwise in the sessions of the Rust app.
+fn unlist_waiting_sessions(root: str, recordings: str, campaign: str, current: Option<str>) needs { System } fails { publish.Failed } {
+    let sessions = [session.clone() for session in session_folders(root) if waiting_campaigns(session).any({ waiting => waiting.campaign == campaign && record.settings.same_path(waiting.target, recordings) })]
+    sessions.sort()
+    for session in sessions { if current != .Some(session.clone()) { unlist_waiting(session, campaign)? } }
+}
+
+/// Saves what waits of a campaign, if anything does.
+fn save_if_present(root: str, recordings: str, campaign: str, naming: publish.session.Naming) -> Option<publish.session.SavedAs> needs { System } fails { publish.Failed } {
+    let saved = publish.session.save_waiting(recordings, campaign, naming)?
+    if saved.is_some() { unlist_waiting_sessions(root, recordings, campaign, .None)? }
+    saved
+}
+fn save_recording(root: str, recordings: str, campaign: str, naming: publish.session.Naming) -> publish.session.SavedAs needs { System } fails { publish.Failed } {
+    let .Some(saved) = save_if_present(root, recordings, campaign, naming)? else { fail failed_at(recordings, "no recording of campaign $campaign; nothing saved") }
+    saved
+}
+fn discard_recording(root: str, recordings: str, campaign: str) needs { System } fails { publish.Failed } {
+    publish.session.discard_waiting(recordings, campaign)?
+    unlist_waiting_sessions(root, recordings, campaign, .None)?
+}
+
+/// The right to decide about one campaign that waits. Nobody else saves into that folder of recordings meanwhile.
+pub linear struct WaitingLock { priv places: publish.session.Places, priv campaign: str, priv lock: Alone }
+
+/// Waits up to a minute for another save in the same folder.
+///
+///     let waiting = recorder.session.lock_waiting(session, campaign)?
+///     defer waiting.release()
+///     let saved = waiting.save(folders)?          // or waiting.discard(folders)?
+pub fn lock_waiting(session: str, campaign: str) -> WaitingLock needs { System } fails { publish.Failed } {
+    let recordings = waiting_folder(session, campaign)?
+    std.sys.Fs.make_dir_all(recordings) catch { refused => fail refused_at(recordings, refused) }
+    let lock = finalization_lock(recordings)?
+    let checked = try still_waits(session, campaign, recordings)
+    if checked is .Err(refused) {
+        lock.release()
+        fail failed(refused.why)
+    }
+    WaitingLock { places: publish.session.Places { session: session.clone(), recordings }, campaign: campaign.clone(), lock: move lock }
+}
+priv fn still_waits(session: str, campaign: str, recordings: str) needs { System } fails { publish.Failed } {
+    if awaiting_finalization(session, campaign)? { fail failed("Campaign $campaign is still waiting for recovery. Try again once recovery finishes.") }
+    if waiting_folder(session, campaign)? != recordings { fail failed("$campaign moved while BattlePlan Recorder waited to act on it; choose again") }
+}
+pub fn WaitingLock.release(move waiting: WaitingLock) needs { System } {
+    let WaitingLock { lock, .. } = move waiting
+    lock.release()
+}
+priv fn WaitingLock.order(waiting: WaitingLock, folders: sys.process.Folders) -> CampaignOrder needs { System } fails { publish.Failed } {
+    let known = KnownInstallation.nothing()
+    CampaignOrder { session: waiting.places.session.clone(), root: root_of(waiting.places.session)?, recordings: waiting.places.recordings.clone(), campaign: waiting.campaign.clone(), settings: settings_path(folders)?, installation: known.get(folders) }
+}
+
+/// Saves the hours and gives the recording its name. The helper does it: seconds, most of it for the game's texts.
+pub fn WaitingLock.save(waiting: WaitingLock, folders: sys.process.Folders) -> publish.session.SavedAs needs { System } fails { publish.Failed } {
+    match ask_once(.Save(waiting.order(folders)?))? {
+        .Saved(saved) => publish.session.SavedAs { path: saved.path.clone(), by_tag: saved.by_tag.clone() }
+        .Failed(why) => fail failed(why)
+        _ => fail failed("the recorder's helper gave another answer than was asked for")
+    }
+}
+/// Takes the recording back to what was saved before, or removes it when nothing was. For good.
+pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) needs { System } fails { publish.Failed } {
+    match ask_once(.Discard(waiting.order(folders)?))? {
+        .Done => ()
+        .Failed(why) => fail failed(why)
+        _ => fail failed("the recorder's helper gave another answer than was asked for")
+    }
+}
+
+/// Works out what recordings that wait would be called. That takes the texts of the game and the mods that each was made with, which the
+/// helper reads once and keeps, so there is one of these for as long as somebody looks at the list. It has to be closed, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct WaitingNames { priv folders: sys.process.Folders, priv held: Mutex<NamesHeld> }
+priv struct NamesHeld { helpers: Vec<Helper>, installation: KnownInstallation }
+priv fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
+    let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
+    close_helpers(move gone)
+}
+
+@derive(Eq)
+pub struct Named {
+    pub name: Option<str>
+    /// Something was missing, so asking again later may give another answer. The first time after half a minute, then after twice as long.
+    pub retry: bool
+}
+
+/// Costs nothing until the first question.
+pub fn WaitingNames.new(folders: sys.process.Folders) -> WaitingNames { WaitingNames { folders: folders.clone(), held: Mutex.new<NamesHeld>(NamesHeld { helpers: Vec.new_linear<Helper>(), installation: KnownInstallation.nothing() }) } }
+pub fn WaitingNames.close(move names: WaitingNames) needs { System } {
+    let WaitingNames { held, .. } = move names
+    let NamesHeld { helpers, .. } = Mutex.into_inner(move held)
+    close_helpers(move helpers)
+}
+/// One answer for each session and campaign, in their order. The first question takes seconds, the next ones some milliseconds each; never
+/// ask on the thread that draws.
+///
+///     let named = names.predict([(session, campaign)])
+///     if named[0].name is .Some(name) { row.name = name.clone() }
+pub fn WaitingNames.predict(names: WaitingNames, waiting: [(str, str)]) -> Vec<Named> needs { System } {
+    let asked = [CampaignOf { session: one.0.clone(), campaign: one.1.clone() } for one in waiting]
+    let settings = settings_path(names.folders) ?? ""
+    names.held.with { mut held => held.ask(asked, settings, names.folders) }
+}
+/// A helper that ended over one of them is started anew the next time. Until then nothing is known of any.
+priv fn NamesHeld.ask(mut held: NamesHeld, asked: Vec<CampaignOf>, settings: str, folders: sys.process.Folders) -> Vec<Named> needs { System } {
+    let unknown = [Named { name: .None, retry: true } for _ in asked]
+    let order = Order.Names(NamesOrder { waiting: asked.clone(), settings: settings.clone(), installation: held.installation.get(folders) })
+    if held.helpers.is_empty() {
+        let started = try Helper.start()
+        match move started {
+            .Ok(helper) => held.helpers.push_linear(move helper)
+            .Err(refused) => {
+                std.sys.Stdio.eprintln(refused.why)
+                return unknown
+            }
+        }
+    }
+    let _ = held.helpers[0].tell(order)
+    match held.helpers[0].wait() {
+        .Said(.Named(names)) => if names.len() == asked.len() { [Named { name: one.name.clone(), retry: one.retry } for one in names] } else { unknown }
+        .Said(_) => unknown
+        .Gone(why) => {
+            std.sys.Stdio.eprintln(why)
+            held.let_go()
+            unknown
+        }
+        .Quiet => {
+            held.let_go()
+            unknown
+        }
+    }
+}

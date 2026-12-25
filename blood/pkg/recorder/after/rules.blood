@@ -1,0 +1,25 @@
+/// The game's numbers that the looks of the map depend on (`record.looks.Rules`), from the content that the recording was made with. The
+/// map takes them from the same content; from any other, the looks in the file count as none and every opening works them out anew.
+namespace recorder.after
+
+/// The numbers can't be read, for this reason. The recording then gets no looks, and whoever opens it works them out or says why not.
+pub struct NoRules { pub why: str }
+
+/// What to ask `derived.kit.read_definitions` for besides what the writers want. A recorder that reads definitions anyway mounts the
+/// content once and not twice.
+///
+///     let wanted = writers_want
+///     for one in recorder.after.look_definitions() { wanted.push(one) }
+///     let known = derived.kit.read_definitions(place, length, identity, options, wanted)
+///     let rules = (try recorder.after.rules_in(known)).ok()
+pub fn look_definitions() -> Vec<derived.kit.Definition> { sys.missing() }
+
+/// The rules out of definitions that were read with `look_definitions` among them.
+pub fn rules_in(definitions: derived.kit.Definitions) -> record.looks.Rules fails { NoRules } { sys.missing() }
+
+/// The rules of a recording that is open: out of the game files that it carries, or out of the installation that it names, which
+/// `options` says the place of. Mounts the content and reads the game's defines, once for each recording.
+///
+///     let rules = (try recorder.after.rules_of(on, options)).ok()
+///     let outcome = recorder.after.treat(path, rules, stop)
+pub fn rules_of(on: record.file.Recording, options: content.layers.ResolveOptions) -> record.looks.Rules needs { content.Reading, lua.Native } fails { NoRules } { sys.missing() }

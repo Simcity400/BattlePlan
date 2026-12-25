@@ -1,0 +1,200 @@
+/// Whether a division goes as far in an hour as the speed says that is worked out for it.
+namespace recorder.tools
+
+const MOVEMENT_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .DivisionMovement, columns: "*" }]
+
+/// What the speeds take out of the game's files.
+struct MovementContent {
+    map: content.map.movement.MovementMap
+    rules: record.derive.movement.MovementRules
+    /// What each kind of terrain takes from the speed, the kind 1 first.
+    terrain_movement: Vec<i64>
+    /// The strategic region of each province that is in one. The numbers come out of the files, so they are no places in a list.
+    areas: Map<u32, u32>
+    sub_units: Result<content.script.sub_units.SubUnits, str>
+}
+fn MovementContent.read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> MovementContent needs { recorder.session.Helping } fails { content.Failure } {
+    let own = content.map.movement.MovementDefines.read(defines)?
+    let terrain = content.map.terrain.read_definitions(layers)?
+    let regions = content.map.regions.read(layers)?
+    let map = content.map.movement.MovementMap.read(layers, defines)?
+    let areas: Map<u32, u32> = Map.new()
+    regions.regions.for_each { id, strategic => for province in strategic.provinces { areas.insert(province, id) } }
+    let organisation: Option<record.derive.movement.OrganisationDefines> = if own.organisation is .Ok(held) { .Some(record.derive.movement.OrganisationDefines { threshold: held.0, penalty: held.1 }) } else { .None }
+    let rail: Option<record.derive.movement.RailDefines> = if own.rail is .Ok(held) {
+        .Some(record.derive.movement.RailDefines { speed: game.values.railways.SupplySpeedDefines { road_base: held.speed[0], road_scale: held.speed[1], rail_base: held.speed[2], rail_scale: held.speed[3] }, maximum_level: held.maximum_level })
+    } else { .None }
+    let rules = record.derive.movement.MovementRules {
+        embark_distance: own.embark_distance, transport_scale: own.transport_scale, invasion_speed: own.invasion_speed, outer_scale: own.outer_scale, river_crossing_two: own.river_crossing_two, river_crossing_three: own.river_crossing_three
+        organisation, rail, noncore_supply: [known(own.noncore_supply[0]), known(own.noncore_supply[1])], combat_movement: known(own.combat_movement)
+    }
+    MovementContent { map: move map, rules, terrain_movement: [category.common_adjuster.movement for category in terrain.categories], areas, sub_units: or_why(try content.names.unit_leader.sub_units.sub_units(layers)) }
+}
+priv fn known(value: Result<i64, str>) -> Option<i64> { if value is .Ok(held) { .Some(held) } else { .None } }
+
+impl record.derive.movement.SubUnits for MovementContent {
+    fn special_forces(units: MovementContent, name: [u8]) -> Result<bool, record.Invalid> {
+        match units.sub_units { .Ok(own) => in_our_words(try own.special_forces(name)), .Err(why) => .Err(record.Invalid { why: why.clone() }) }
+    }
+    fn types(units: MovementContent, name: [u8]) -> Result<u64, record.Invalid> {
+        match units.sub_units { .Ok(own) => in_our_words(try own.category(name)), .Err(why) => .Err(record.Invalid { why: why.clone() }) }
+    }
+}
+priv fn in_our_words<T>(move answer: Result<T, content.Refused>) -> Result<T, record.Invalid> { match move answer { .Ok(value) => .Ok(value), .Err(refused) => .Err(record.Invalid { why: refused.why.clone() }) } }
+
+impl record.derive.movement.Geography for MovementContent {
+    fn terrain_index(map: MovementContent, province: u32) -> Option<i32> { if map.map.terrain(province) is .Some(terrain) { .Some(terrain.index) } else { .None } }
+    fn terrain_flags(map: MovementContent, province: u32) -> Option<u8> { if map.map.terrain(province) is .Some(terrain) { .Some(terrain.flags) } else { .None } }
+    fn terrain_movement(map: MovementContent, index: i32) -> Option<i64> { if index < 1 || index.to_u64() > map.terrain_movement.len() { .None } else { .Some(map.terrain_movement[index.to_u64() - 1]) } }
+    fn crossing_kind(map: MovementContent, from_: u32, to: u32) -> Option<u8> { map.map.crossing_kind(from_, to) }
+    fn area(map: MovementContent, province: u32) -> Option<u32> { map.areas.get_cloned(province) }
+}
+/// How far the first edge of a division's way is. From land onto a ship it is always the same.
+priv fn MovementContent.distance(own: MovementContent, from_: u32, to: u32) -> Option<i64> {
+    let here = own.map.terrain(from_)?
+    let there = own.map.terrain(to)?
+    if here.flags & 3 == 0 && there.flags & 1 != 0 { .Some(own.rules.embark_distance) } else { own.map.distance(from_, to) }
+}
+
+/// A division on its way at an hour.
+struct OnTheWay {
+    division: u64
+    location: u32
+    path: Vec<u32>
+    numerator: i64
+    speed: Result<i64, str>
+    distance: Option<i64>
+    fuel_limited: bool
+    retreat: bool
+}
+struct SpeedCheck {
+    /// The branch, the hour and the divisions that were on their way, by their numbers.
+    before: Option<(u64, i32, Vec<OnTheWay>)>
+    matched: u64 = 0
+    matched_later: u64 = 0
+    matched_clipped: u64 = 0
+    differed: u64 = 0
+    stalled: u64 = 0
+    refused: std.BTreeMap<str, u64>
+    listed: Vec<str>
+    /// What may lie behind the differences, with how often.
+    differences: std.BTreeMap<str, u64>
+}
+fn SpeedCheck.new() -> SpeedCheck { SpeedCheck { before: .None, refused: std.BTreeMap.new(), listed: [], differences: std.BTreeMap.new() } }
+
+fn SpeedCheck.observe(mut check: SpeedCheck, branch: u64, frame: record.derive.Frame, status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>, own: DerivedContent) {
+    match own.movement { .Ok(movement) => check.follow(branch, frame, divisions_on_the_way(frame, movement, own.names), status), .Err(_) => () }
+}
+priv fn SpeedCheck.follow(mut check: SpeedCheck, branch: u64, frame: record.derive.Frame, move now: Vec<OnTheWay>, status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>) {
+    if std.mem.replace(mut check.before, .None) is .Some(held) {
+        if held.0 == branch && held.1.to_i64() + 1 == frame.hour.to_i64() { check.compare(held.2, now, frame.hour, status) }
+    }
+    check.before = .Some((branch, frame.hour, move now))
+}
+priv fn SpeedCheck.compare(mut check: SpeedCheck, before: [OnTheWay], now: [OnTheWay], hour: i32, status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>) {
+    let next: u64 = 0
+    for one in before {
+        while next < now.len() && now[next].division < one.division { next += 1 }
+        if next == now.len() { return }
+        // It has to be on the same edge of the same way, and not to have begun it anew.
+        if now[next].division != one.division || now[next].location != one.location || now[next].path != one.path || now[next].numerator < one.numerator { continue }
+        let after = now[next].numerator
+        let step = after.wrapping_sub(one.numerator)
+        match one.speed {
+            .Err(why) => count_in(mut check.refused, why, 1)
+            .Ok(speed) => {
+                let later: Option<i64> = if now[next].speed is .Ok(held) { .Some(held) } else { .None }
+                if step == 0 { check.stalled += 1 } else if progress_matches(one.numerator, after, speed, one.distance) {
+                    check.matched += 1
+                    if speed != step { check.matched_clipped += 1 }
+                } else if later is .Some(own) && progress_matches(one.numerator, after, own, one.distance) {
+                    check.matched_later += 1
+                    if own != step { check.matched_clipped += 1 }
+                } else {
+                    check.differed += 1
+                    let kind = what_counts(status, one)
+                    count_in(mut check.differences, kind, 1)
+                    if check.listed.len() < LISTED { check.listed.push("division ${record.derive.hex(one.division)} hour ${hour - 1}: derived $speed, stepped $step ($kind)") }
+                }
+            }
+        }
+    }
+}
+/// Whether an hour with this speed leads from one place to the other. Nobody goes farther than the edge is long.
+fn progress_matches(before: i64, after: i64, speed: i64, distance: Option<i64>) -> bool {
+    let advanced = std.num.max(before.wrapping_add(speed), 0)
+    after == advanced || (distance is .Some(own) && after == own && advanced >= own)
+}
+
+/// What slows a division down that is hard to work out, for whoever looks into a difference.
+priv fn what_counts(status: Result<Vec<record.tables.domains.land.DivisionStatusRow>, record.Invalid>, one: OnTheWay) -> str {
+    let terms: Vec<str> = []
+    let commander = ""
+    let is_known = false
+    if status is .Ok(rows) {
+        let at = rows.view_of().partition_point({ row => row.division < one.division })
+        if at < rows.len() && rows[at].division == one.division {
+            is_known = true
+            if rows[at].out_of_supply_days is .Value(.Some(days)) && days != 0 { terms.push("days out of supply") }
+            if rows[at].recorded_supply_ratio_bounds() is .Some(bounds) && bounds[1] < 100_000 { terms.push("partial supply") }
+            if rows[at].commander_modifiers is .Value(.Some(entries)) {
+                if entries[1].is_some() { commander = "commander armour speed entry" } else if entries.any({ entry => entry.is_some() }) { commander = "commander" }
+            }
+        }
+    }
+    if !is_known { terms.push("no status") }
+    if one.fuel_limited { terms.push("fuel") }
+    if one.retreat { terms.push("retreat") }
+    if !commander.is_empty() { terms.push(commander) }
+    if terms.is_empty() { "none of these" } else { std.text.join(terms, ", ") }
+}
+
+/// Every division that moves at the hour, with the speed that is worked out for its first edge. Rising by their numbers.
+priv fn divisions_on_the_way(frame: record.derive.Frame, own: MovementContent, names: record.derive.modifiers.ModifierNames) -> Vec<OnTheWay> {
+    let found: Vec<OnTheWay> = []
+    let moving = try frame.complete<record.tables.domains.land.DivisionMovementRow>()
+    let standing = try frame.complete<record.tables.domains.land.DivisionRow>()
+    let .Ok(ways) = moving else { return found }
+    let .Ok(divisions) = standing else { return found }
+    let hour = try record.derive.movement.HourTerms.read(frame, names)
+    for way in ways {
+        if way.path.is_empty() || way.path_total == 0 || way.path[0] == 0 { continue }
+        let at = divisions.view_of().partition_point({ row => row.id < way.division })
+        if at == divisions.len() || divisions[at].id != way.division || divisions[at].province == 0 { continue }
+        let one = OnTheWay { division: way.division, location: divisions[at].province, path: way.path.clone(), numerator: way.numerator, speed: .Err(""), distance: own.distance(divisions[at].province, way.path[0]), fuel_limited: false, retreat: way.retreat != 0 }
+        match hour {
+            .Err(refused) => one.speed = .Err(refused.why.clone())
+            .Ok(terms) => match (try speed_of(terms, divisions[at], way, own)) {
+                .Ok(speed) => {
+                    one.speed = .Ok(speed.0)
+                    one.fuel_limited = speed.1
+                }
+                .Err(refused) => one.speed = .Err(refused.why.clone())
+            }
+        }
+        found.push(move one)
+    }
+    found
+}
+/// The speed on the first edge, and whether the fuel holds the division back there.
+priv fn speed_of(hour: record.derive.movement.HourTerms, division: record.tables.domains.land.DivisionRow, way: record.tables.domains.land.DivisionMovementRow, own: MovementContent) -> (i64, bool) fails { record.Invalid } {
+    let terms = hour.terms(division, way, way.path, own, own.rules)?
+    let edge = terms.edge(hour, own, own.rules, division.province, way.path[0])?
+    let speed = record.derive.movement.edge_speed(edge, terms.speed, own.rules)?
+    if terms.speed.fuel.is_none() { return (speed, false) }
+    (speed, record.derive.movement.edge_speed(edge, record.derive.movement.SpeedTerms { fuel: .None, ..terms.speed }, own.rules)? != speed)
+}
+
+/// A difference is no failure here: some of what slows a division down is recorded only in steps.
+fn SpeedCheck.shortfall(_check: SpeedCheck, movement: Result<MovementContent, str>) -> Shortfall { Shortfall { differing: 0, incomplete: if movement.is_err() { 1 } else { 0 } } }
+fn SpeedCheck.lines(check: SpeedCheck, movement: Result<MovementContent, str>) -> Vec<str> {
+    if movement is .Err(why) { return ["division movement speed: content refused: $why"] }
+    let refused: u64 = 0
+    check.refused.for_each { _, count => refused += count }
+    let lines: Vec<str> = ["division movement speed against the next hour's numerator step: ${check.matched} equal, ${check.matched_later} equal with the next hour's terms only, ${check.differed} differing, ${check.stalled} stalled, $refused refused"]
+    check.differences.for_each { kind, count => lines.push("  differing with $kind: $count") }
+    lines.push("  equal steps clipped at the first-edge distance: ${check.matched_clipped}")
+    check.refused.for_each { why, count => lines.push("  refused ($why): $count") }
+    for line in check.listed { lines.push("  difference: $line") }
+    lines
+}

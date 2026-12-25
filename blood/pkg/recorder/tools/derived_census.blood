@@ -1,0 +1,70 @@
+/// How many rows and columns of each table change in an hour: what `dev derived --census` tells beside the checks.
+namespace recorder.tools
+
+/// By the numbers of the tables.
+struct RowCensus {
+    hours: u64 = 0
+    rows: Vec<u64>
+    fields: Vec<[u64; 64]>
+    /// Hours of tables that began to stand otherwise in them, so that nobody can say which rows changed.
+    unmeasured: u64 = 0
+}
+fn RowCensus.new() -> RowCensus { RowCensus { rows: [0u64 for _ in 0..record.tables.TABLE_COUNT], fields: [[0u64; 64] for _ in 0..record.tables.TABLE_COUNT] } }
+
+/// How many hours are gone through at once: their changes lie in the same few sections.
+priv const CENSUS_HOURS: i64 = 168
+priv const CENSUS_SHOWN: u64 = 40
+
+/// Counts what changes from hour to hour in a span. Its first hour has none before it.
+fn RowCensus.observe(mut census: RowCensus, opened: Opened, span: record.session.Span) needs { record.file.Reading, std.tasks.Tasks } {
+    if span.last_hour < span.first_hour { return }
+    census.hours += (span.last_hour.to_i64() - span.first_hour.to_i64() + 1).to_u64()
+    let tables: Vec<record.tables.Table> = []
+    for id in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(id.to_u16()) is .Some(table) && !table.is_log() && table.is_recorded_in(opened.campaign.capture_mode) { tables.push(table) } }
+    let wishes: Vec<record.hour.Wish> = []
+    for table in tables { wishes.push(record.derive.Wanted { table, mask: record.rows.full_mask(table.columns().len()) }.wish()) }
+    let from = span.first_hour.to_i64()
+    while from < span.last_hour.to_i64() {
+        let through = std.num.min(from + CENSUS_HOURS, span.last_hour.to_i64())
+        let changes = record.hour.steps(opened.on, opened.kept, wishes, span.run, from.to_i32(), through.to_i32())
+        for at in 0..tables.len() { census.count(tables[at], changes[at], from.to_i32()) }
+        from = through
+    }
+}
+/// The changes of one table after the hour `from`.
+fn RowCensus.count(mut census: RowCensus, table: record.tables.Table, steps: record.hour.Steps, from: i32) {
+    let own = table.id().to_u64()
+    for standing in steps.standings { if standing.from > from { census.unmeasured += 1 } }
+    // A row that is there from now on counts as one in which every column changes.
+    let changed: Vec<(i32, u32)> = []
+    for step in steps.alive.steps { if step.state == .Value { changed.push((step.hour, step.place)) } }
+    let born: Set<(i32, u32)> = Set.new()
+    for row in changed { let _ = born.insert(row) }
+    let columns = std.num.min(table.columns().len(), 64)
+    for column in 0..columns { census.fields[own][column] += born.len() }
+    for column in 0..std.num.min(steps.columns.len(), columns) {
+        for step in steps.columns[column].steps {
+            if born.contains((step.hour, step.place)) { continue }
+            census.fields[own][column] += 1
+            changed.push((step.hour, step.place))
+        }
+    }
+    changed.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for at in 0..changed.len() { if at == 0 || changed[at] != changed[at - 1] { census.rows[own] += 1 } }
+}
+
+fn RowCensus.lines(census: RowCensus) -> Vec<str> {
+    let lines: Vec<str> = ["census: changed rows per hour and changed fields per hour (field index=count/h), ${census.hours} hours; ${census.unmeasured} table hours not counted (the table begins to stand otherwise in them)"]
+    let found: Vec<record.tables.Table> = []
+    for id in 0..census.rows.len() { if census.rows[id] != 0 && record.tables.Table.of(id.to_u16()) is .Some(table) { found.push(table) } }
+    found.sort_by { a, b => census.rows[b.id().to_u64()].cmp(census.rows[a.id().to_u64()]).then(a.id().cmp(b.id())) }
+    for table in found {
+        if lines.len() > CENSUS_SHOWN { break }
+        let own = table.id().to_u64()
+        let fields: Vec<str> = []
+        for column in 0..64u64 { if census.fields[own][column] != 0 { fields.push("$column=${a_hour(census.fields[own][column], census.hours)}") } }
+        lines.push("  ${table.name()} rows/h=${a_hour(census.rows[own], census.hours)} ${std.text.join(fields, " ")}")
+    }
+    lines
+}
+priv fn a_hour(count: u64, hours: u64) -> str { game.text.fixed(count.to_f64() / std.num.max(hours, 1).to_f64(), 1) }

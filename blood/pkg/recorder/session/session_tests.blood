@@ -1,0 +1,298 @@
+namespace recorder.session
+
+priv fn json_of(text: str) -> std.json.Value { game.json.read(std.bytes.of_str(text)) ?? .Null }
+priv fn at_load(campaign: str, load: i64) -> CampaignLoad { CampaignLoad { campaign: campaign.clone(), load } }
+priv fn at_hour(campaign: str, load: i64, hour: i32) -> Option<LoadedCampaign> { .Some(LoadedCampaign { at: at_load(campaign, load), hour }) }
+priv fn choice(campaign: str, discard: bool) -> Choice { Choice { campaign: campaign.clone(), discard } }
+
+test "the first wish counts, and none after the end was decided" {
+    provide { std.sys.Host, publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = Control.new()
+        assert !control.is_stopping()
+        assert control.stop(.Save(.Some("a"))) && control.stop(.Save(.Some("a")))
+        assert !control.stop(.Discard("a")) && control.is_stopping()
+        assert control.seal() == .Some(.Save(.Some("a")))
+        control.reset()
+        assert !control.is_stopping() && control.seal() == .None
+        assert !control.stop(.Save(.None))
+        control.close()
+    }
+}
+
+test "a choice about a campaign is only taken while a recording listens" {
+    provide { std.sys.Host, publish.games.Native, sys.files.Native, std.tasks.PoolTasks } {
+        let control = Control.new()
+        assert !control.set_aside("a", true)
+        control.accept_requests()
+        assert control.set_aside("a", true) && control.set_aside("b", false)
+        assert control.take_requests() == [choice("a", true), choice("b", false)]
+        assert control.set_aside("a", false)
+        assert control.end_requests() == [choice("a", false)]
+        assert !control.set_aside("a", false) && control.take_requests().is_empty()
+        control.close()
+    }
+}
+
+test "tries come later each time, up to a longest" {
+    let backoff = Backoff.attaching()
+    assert !backoff.is_waiting() && !backoff.is_due(std.u64.MAX)
+    assert backoff.again(0) == 5 * SECOND && backoff.again(0) == 10 * SECOND && backoff.again(0) == 20 * SECOND
+    assert backoff.again(7) == 30 * SECOND && backoff.again(7) == 30 * SECOND
+    assert backoff.is_waiting() && !backoff.is_due(30 * SECOND) && backoff.is_due(30 * SECOND + 7)
+    backoff.rest()
+    assert !backoff.is_waiting() && backoff.again(0) == 5 * SECOND
+    let short = Backoff.up_to(3 * SECOND)
+    assert short.again(0) == 3 * SECOND
+}
+
+test "what went wrong is told by its words, and only a try that never began is made again" {
+    assert trouble("x withheld: the game build is unrecognised", false) == .UnknownBuild
+    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder
+    assert trouble("recording completion is partial: a", false) == .Unfinished
+    assert trouble("timed out; spool retained", true) == .Unfinished && trouble("timed out; spool retained", false) == .NotStarted
+    assert trouble("Paradox user folder C:/u: gone", true) == .UserFolder && trouble("gone", true) == .Stopped
+    let (early, late) = (Failed { trouble: .NotStarted, why: LEFT_BEFORE_A_CAMPAIGN }, Failed { trouble: .Stopped, why: "gone" })
+    assert early.tries_again() && !late.tries_again() && early.is_game_left() && !late.is_game_left()
+}
+
+test "a save is the same loading before and after" {
+    let watch = SaveWatch.new()
+    assert watch.observe(true, at_hour("a", 1, 10)) == .None
+    assert watch.observe(false, at_hour("a", 1, 10)) == .None
+    assert watch.observe(false, .None) == .None
+    assert watch.observe(true, at_hour("a", 1, 11)) == .Some(GameSaved { campaign: "a", hour: 11 })
+    assert watch.observe(true, at_hour("a", 1, 11)) == .None
+    let _ = watch.observe(false, at_hour("a", 1, 12))
+    assert watch.observe(true, at_hour("a", 2, 12)) == .None
+    let _ = watch.observe(false, .None)
+    assert watch.observe(true, at_hour("a", 2, 12)) == .None
+    let _ = watch.observe(false, at_hour("a", 2, 12))
+    assert watch.observe(true, .None) == .None
+}
+
+test "a session lies two folders below its root" {
+    assert root_of("C:/r/sessions/7-1")? == "C:/r"
+    assert game_claim(4, 9) == "Local\\BattlePlan.Game.4.9"
+}
+
+test "a wait ends when nothing moves, or after a quarter of an hour" {
+    let wait = CollectorWait.new(0, 180 * SECOND)
+    let still = CollectorStamp { steps: .None, status: .None }
+    assert wait.ended(179 * SECOND, still) == .None
+    assert wait.ended(180 * SECOND, still) == .Some(.Stalled(180 * SECOND))
+    let now: u64 = 0
+    let busy = CollectorWait.new(0, 180 * SECOND)
+    for step in 1u64..9 {
+        now += 100 * SECOND
+        assert busy.ended(now, CollectorStamp { steps: .Some(step), status: .None }) == .None
+    }
+    assert busy.ended(900 * SECOND, CollectorStamp { steps: .Some(9), status: .None }) == .Some(.Capped)
+}
+
+test "steps say where the time went" {
+    let text = "10 attach_started\n1510 sites located\nnonsense\n1600 hooks placed\n4000 ready\n9000 done\n"
+    assert last_step(text) == .Some("done at 9.0 s") && last_step("nothing here") == .None
+    assert steps_between(text, "attach_started", "ready") == .Some("took 4.0 s; slowest steps: ready 2.4 s, sites located 1.5 s, hooks placed 0.1 s")
+    assert steps_between(text, "ready", "attach_started") == .None
+}
+
+test "a clean end has nothing to say" {
+    let terminal = classify_terminal(7, true, false, .Some(json_of("{\"session\":7,\"state\":\"detached\",\"drain_complete\":true,\"hours\":3}")), .None)
+    assert terminal.issues.is_empty() && terminal.warnings.is_empty() && terminal.drain_complete == .Some(true) && terminal.recovery_allowed
+}
+
+test "an end without a drain is partial, and so is another session's" {
+    let gone = classify_terminal(7, true, true, .None, .None)
+    assert gone.issues == ["game exited after detach was requested without confirmation of a completed collector drain"]
+    let other = classify_terminal(7, false, true, .Some(json_of("{\"session\":8,\"state\":\"detached\",\"drain_complete\":true}")), .None)
+    assert other.issues.is_empty() && other.warnings == ["collector terminal status has a missing or different session id"] && other.drain_complete == .None
+    let asked = classify_terminal(7, true, false, .Some(json_of("{\"session\":8}")), .Some("  boom \n"))
+    assert asked.issues == ["collector terminal error: boom", "collector terminal status has a missing or different session id", "collector ended without confirming a completed final queue drain and spool sync"]
+}
+
+test "truncated tables are named, the most truncated first" {
+    let text = "{\"session\":7,\"hours\":90,\"truncated_hours\":12,\"truncated_table_hours\":{\"a\":1,\"b\":9,\"c\":1,\"d\":2,\"e\":3,\"f\":4}}"
+    let terminal = classify_terminal(7, false, true, .Some(json_of(text)), .None)
+    assert terminal.warnings == ["12 of 90 recorded hours have a table the collector could not read whole: b in 9, f in 4, e in 3, d in 2, a in 1, and 1 more; the recording marks those tables as truncated, or at a keyframe unavailable, at those hours"]
+}
+
+test "a failed collector's status keeps what it had written" {
+    let witness = Witnessed { session: 7, process_start_time: 9, failed_hour: .Some(12), phase: 3, code: 1, drain_complete: false }
+    let kept = failure_status(.Some(json_of("{\"session\":7,\"hours\":4}")), witness)
+    assert game.json.u64_at(kept, "hours") == .Some(4) && game.json.text_at(kept, "state") == .Some("capture_failed") && i64_at(kept, "failed_hour") == .Some(12)
+    assert game.json.u64_at(failure_status(.Some(json_of("{\"session\":8,\"hours\":4}")), witness), "hours") == .None
+}
+
+test "a witness that nobody has filled is known at sight" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("witness")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        create_failure_witness(session, 7, 9)?
+        assert live_failure(session, 7, 9)?.is_none()
+    }
+}
+
+test "a collector's path has the system's own marks" {
+    assert game.text.path_name(collector_path("C:/r/sessions/1")) == "collector.dll" && collector_path("C:/r/sessions/1") == path_in("C:/r/sessions/1", path_in("bin", "collector.dll"))
+}
+
+test "the record says whether the collector is gone" {
+    provide { std.sys.Host } {
+        let completed = game.json.object([("warnings", game.json.of_texts(["one", COLLECTOR_UNLOAD_WARNING, "collector stays loaded: why"]))])
+        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .Some(false) }, false)
+        assert texts_at(completed, "warnings") == ["one"] && is_true(completed, "detached") && game.json.bool_at(completed, "unload_pending") == .Some(false)
+        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .None }, false)
+        assert texts_at(completed, "warnings") == ["one", COLLECTOR_UNLOAD_WARNING] && !is_true(completed, "detached") && game.json.copy_at(completed, "collector_loaded") is .Null
+        completion_presence("nowhere", mut completed, CollectorPresence { process_exited: false, collector_loaded: .None }, true)
+        assert texts_at(completed, "warnings") == ["one"] && is_true(completed, "unload_pending")
+    }
+}
+
+test "a note of what is recorded names its session and its recorder" {
+    let active = game.json.object([("session_dir", game.json.of_text("C:/r/sessions/1")), ("recorder_pid", game.json.of_u64(4)), ("recorder_start_time", game.json.of_u64(9))])
+    assert names_session(active, "C:/r/sessions/1") && !names_session(active, "C:/r/sessions/2") && !names_session(.Null, "")
+    assert recorder_in(active) == .Some(ProcessOf { pid: 4, start_time: 9 }) && recorder_in(.Null) == .None
+}
+
+test "a loan is asked for, answered and given back" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("loan")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        let loans = Loans.none()
+        let request = loans.publish(session, "release", "abc")?
+        assert loans.lent(session, "abc") == .Some(request.clone())
+        assert text_in(path_in(request.folder, "${request.token}.request")) == .Some("${request.token} release abc")
+        let second = try loans.publish(session, "lend", "abc")
+        assert second is .Err(refused) && refused.why == "campaign abc still has an unresolved history return"
+        std.sys.Fs.write(path_in(request.folder, "${request.token}.ack"), std.bytes.of_str("${request.token} ok"))?
+        request.wait(false, { => false })?
+        std.sys.Fs.write(path_in(request.folder, "${request.token}.returned"), std.bytes.of_str("${request.token} ok"))?
+        loans.retake(request, { => false })?
+        assert loans.lent(session, "abc").is_none()
+    }
+}
+
+test "a capture that ends gives up the request but not the return" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stopped")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        let loans = Loans.none()
+        let released = try loans.release(session, "abc", { => true })
+        assert released is .Err(refused) && refused.why == "release cancelled: the capture ended first"
+        let .Some(request) = loans.lent(session, "abc") else {
+            assert false
+            return
+        }
+        assert (try loans.retake(request, { => true })) is .Err(_)
+        assert is_there(path_in(request.folder, "${request.token}.return")) && loans.lent(session, "abc").is_some()
+        std.sys.Fs.write(path_in(request.folder, "detached"), [])?
+        loans.retake(request, { => true })?
+        assert loans.lent(session, "abc").is_none()
+    }
+}
+
+test "a new helper gives back what the one before had borrowed, and nothing else" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("left")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        let before = Loans.none()
+        let loan = before.publish(session, "release", "abc")?
+        let closed = before.publish(session, "close", "abc 7")?
+        give_back_left_over(session)
+        assert text_in(path_in(loan.folder, "${loan.token}.return")) == .Some(loan.token.clone())
+        assert !is_there(path_in(closed.folder, "${closed.token}.return"))
+        give_back_left_over(path_in(session, "nowhere"))
+    }
+}
+
+test "of several choices for a campaign the last one holds" {
+    assert latest_choices([choice("a", true), choice("b", false), choice("a", false)]) == [choice("b", false), choice("a", false)]
+    assert latest_choices([]).is_empty()
+}
+
+test "a writer that falls behind compacts later, and catches up before it stops hurrying" {
+    let lag = Lag { is_behind: false, defers: false, looked: 0 }
+    lag.weigh(1, 3 << 20)
+    assert !lag.is_behind && !lag.defers
+    lag.weigh(6, 5 << 20)
+    assert lag.is_behind && lag.defers
+    lag.weigh(4, 2 << 20)
+    assert lag.is_behind && lag.defers
+    lag.weigh(1, 1000)
+    assert !lag.is_behind && !lag.defers
+}
+
+test "a wish to discard means the campaign that was loaded then" {
+    let wish: Option<Ending> = .Some(Ending { discard: true, campaign: .Some("a") })
+    assert discard_target(.None, .Some("a")) is .None && discard_target(.Some(Ending { discard: false, campaign: .Some("a") }), .Some("a")) is .None
+    assert discard_target(wish, .Some("a")) is .Some(.Ok(campaign)) && campaign == "a"
+    assert discard_target(wish, .Some("b")) is .Some(.Err(other)) && other == .Another
+    assert discard_target(wish, .None) is .Some(.Err(unread)) && unread == .Unread
+}
+
+test "the campaign in progress is the loaded one, unless nobody could read it and another was written" {
+    assert in_progress(.Some("a"), .None, .Some("b")) == .Some("a") && in_progress(.None, .None, .Some("b")) == .Some("b")
+    assert in_progress(.Some("a"), .Some(false), .Some("b")) == .None && in_progress(.Some("a"), .Some(false), .Some("a")) == .Some("a")
+    assert in_progress(.Some("a"), .Some(true), .Some("b")) == .Some("a") && in_progress(.Some("a"), .Some(false), .None) == .Some("a")
+}
+
+test "at the end only what was asked for is saved, or everything when campaigns save by themselves" {
+    assert saved_at_end("a", .Some("b"), true, false, false) && !saved_at_end("a", .Some("b"), false, true, false)
+    assert saved_at_end("a", .Some("a"), false, true, false) && !saved_at_end("a", .Some("a"), false, false, false)
+    assert !saved_at_end("a", .Some("a"), true, true, true) && saved_at_end("a", .Some("b"), true, true, true)
+}
+
+test "a list of what waits tells its folder and its hours" {
+    let held = json_of("{\"target\":\"C:/r\",\"recovered\":true,\"waiting\":[{\"campaign\":\"a\",\"hours\":3,\"first_hour\":7,\"last_hour\":9},{\"campaign\":\"b\",\"hours\":null},{\"hours\":1}]}")
+    let waiting = waiting_in(held)
+    assert waiting.len() == 2 && waiting[0] == WaitingCampaign { campaign: "a", recovered: true, target: "C:/r", hours: .Some(3), first_hour: .Some(7), last_hour: .Some(9) }
+    assert waiting[1].hours == .None && waiting[1].campaign == "b" && waiting_in(.Null).is_empty()
+}
+
+test "an odd waiting list is refused whole" {
+    let uuid = "0123abcd-0123-4567-89ab-0123456789ab"
+    let good = game.json.object([("target", game.json.of_text("C:/r")), ("waiting", game.json.list([waiting_json(uuid, .None), waiting_json(uuid, .None)]))])
+    assert waiting_ids("w", good)? == [uuid.clone()]
+    check_waiting_target("w", good, "C:/r")?
+    assert (try check_waiting_target("w", good, "C:/s")) is .Err(refused) && refused.why == "w: waiting hours belong to C:/r. Use that folder as --out."
+    let odd = game.json.object([("waiting", game.json.list([waiting_json("a", .None)]))])
+    assert (try waiting_ids("w", odd)) is .Err(first) && first.why == "w: invalid waiting list; spool retained"
+    let _ = game.json.put(mut good, "discarded_campaign", game.json.of_text(uuid))
+    assert (try waiting_ids("w", good)) is .Err(second) && second.why == "w: campaign $uuid was discarded"
+}
+
+test "orders and news go over a line each, and lines of the log lie between them" {
+    let order = Order.SetAside([choice("a", true)])
+    assert order_in(order_line(order)) == .Some(order.clone()) && order_in("nonsense") == .None
+    let news = News.Ended(.Refused("why"))
+    let came = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str("a line of the log\r\n${news_line(news)}rest") { came.push_byte(byte) }
+    let .Some(first) = take_line(mut came) else { return }
+    assert first == "a line of the log" && news_in(first) == .None
+    let .Some(second) = take_line(mut came) else { return }
+    assert news_in(second) == .Some(news.clone())
+    assert take_line(mut came) == .None && came.len() == 4
+    for own in [Order.Rest, .Promote, .Stop, .Decided, .Undecidable("x"), .GameSaved(GameSaved { campaign: "a", hour: 3 })] { assert order_in(order_line(own)) == .Some(own.clone()) }
+}
+
+test "the names of map events are split and trimmed" {
+    assert map_families(" a, b ,,none") == ["a", "b"] && map_families("none").is_empty() && map_families("").is_empty()
+}
+
+test "a fault for the collector names its hours only when there are some" {
+    let fault = AllocationFault { phase: "sample", ordinal: 3, after_hours: 0 }
+    assert sys.json.text(fault.json()) == "{\"ordinal\":3,\"phase\":\"sample\"}"
+    fault.after_hours = 2
+    assert game.json.u64_at(fault.json(), "after_hours") == .Some(2)
+}
+
+test "decisions that were lost are told" {
+    assert with_lost_decisions("late", []) == "late"
+    assert with_lost_decisions("late", [choice("b", false), choice("a", true)]) == "late; not carried out, so choose again once the session is taken up: Discard of campaign a, Save of campaign b"
+}
+
+test "a language is told without its mark" { assert plain_language("l_english") == "english" && plain_language("german") == "german" }

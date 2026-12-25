@@ -1,0 +1,211 @@
+/// The recorder's helper: the same program, started a second time by `record`, `WaitingLock`, `WaitingNames`, `end_abandoned_sessions` and
+/// `Treating`. It does whatever reads content or recordings, so that a trap over a damaged file ends the helper and not the recorder. It has
+/// normal priority, takes its orders over its standard input, and ends when that is closed, so it never outlives the recorder for long.
+namespace recorder.session
+
+/// The first argument of a program that is started as the helper.
+pub const HELPER: str = "--recorder-helper"
+
+/// The orders as they come. One task reads them, another carries them out. `stop` and `quit` say the same to two packages.
+struct Inbox { lines: std.sync.Channel<str>, rest: std.sync.Atomic<bool>, stop: record.write.Stop, quit: content.layers.Stop }
+
+/// Reads until the recorder closes the input. What can't wait in the line is known at once: that nothing more is to be written, and that
+/// what is being done should be broken off.
+priv fn Inbox.read(inbox: Inbox) needs { std.sys.Stdio } {
+    let (rest, stop) = (order_line(.Rest), order_line(.Stop))
+    let came = std.bytes.Bytes.new()
+    loop {
+        let count = std.sys.Stdio.read_in(mut came) ?? 0
+        if count == 0 { break }
+        while take_line(mut came) is .Some(line) {
+            if "$line\n" == rest { inbox.rest.store(true, .Release) }
+            if "$line\n" == stop {
+                inbox.break_off()
+                continue
+            }
+            let _ = inbox.lines.send(move line)
+        }
+    }
+    inbox.rest.store(true, .Release)
+    inbox.break_off()
+    std.sync.Channel.close(inbox.lines)
+}
+priv fn Inbox.break_off(inbox: Inbox) {
+    inbox.stop.ask()
+    inbox.quit.request()
+}
+fn Inbox.has_news(inbox: Inbox) -> bool { inbox.lines.len() > 0 || inbox.is_rest_asked() }
+fn Inbox.is_rest_asked(inbox: Inbox) -> bool { inbox.rest.load(.Acquire) }
+/// The recorder is gone, or has nothing more to order.
+fn Inbox.is_over(inbox: Inbox) -> bool { inbox.lines.is_closed() && inbox.lines.len() == 0 }
+
+/// The next order if there is one.
+fn Inbox.look(inbox: Inbox) -> Option<Order> needs { std.sys.Stdio } {
+    loop {
+        let came = inbox.lines.try_recv()
+        let .Ok(line) = came else { return .None }
+        if order_in(line) is .Some(order) { return .Some(order) }
+        std.sys.Stdio.eprintln("The recorder's helper doesn't know an order.")
+    }
+}
+/// Waits for the next order. Nothing when none will come any more.
+fn Inbox.wait(inbox: Inbox) -> Option<Order> needs { std.sys.Stdio } {
+    loop {
+        let came = try inbox.lines.recv()
+        let .Ok(line) = came else { return .None }
+        if order_in(line) is .Some(order) { return .Some(order) }
+        std.sys.Stdio.eprintln("The recorder's helper doesn't know an order.")
+    }
+}
+
+/// What `main` does then, before anything else: no window, no lock against a second recorder, no update. Answers the exit code.
+///
+///     if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+pub fn help(_args: [str]) -> u8 needs { Helping } {
+    let inbox = Inbox { lines: std.sync.Channel.unbounded<str>(), rest: std.sync.Atomic.new(false), stop: record.write.Stop.new(), quit: content.layers.Stop.new() }
+    scope {
+        let reads = fork { inbox.read() }
+        serve(inbox)
+        reads.join_ok()
+    }
+    let Inbox { lines, .. } = move inbox
+    lines.release()
+    0
+}
+
+/// Carries out one order after the other. The installation that was gathered goes to the session that is written next.
+priv fn serve(inbox: Inbox) needs { Helping } {
+    let exit = record.settings.Exit.new()
+    let stacks = Stacks.none()
+    let held: Option<Taken> = .None
+    while inbox.wait() is .Some(order) {
+        match order {
+            .Gather(asked) => {
+                let earlier = std.mem.replace(mut held, .None)
+                if move earlier is .Some(content) { content.close() }
+                let taken = try take_content(asked, inbox.quit)
+                match move taken {
+                    .Ok(made) => {
+                        let (content, news) = move made
+                        if std.mem.replace(mut held, .Some(move content)) is .Some(twin) { twin.close() }
+                        tell(.Gathered(news))
+                    }
+                    .Err(refused) => tell(.Failed(refused.why))
+                }
+            }
+            .Write(asked) => {
+                let gathered = std.mem.replace(mut held, .None)
+                match move gathered {
+                    .Some(content) => write_session(asked, move content, inbox)
+                    .None => tell(.Failed("the installation has to be gathered before a session is written"))
+                }
+            }
+            .Save(asked) => tell(match (try stacks.save(asked, exit)) { .Ok(saved) => News.Saved(saved.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            .Discard(asked) => tell(match (try discard_recording(asked.root, asked.recordings, asked.campaign)) { .Ok(_) => News.Done, .Err(refused) => .Failed(refused.why.clone()) })
+            .End(asked) => tell(match (try end_session(asked, exit)) { .Ok(ended) => News.Ended(ended.clone()), .Err(refused) => .Failed(refused.why.clone()) })
+            .Names(asked) => {
+                stacks.keep(asked.waiting, asked.installation)
+                tell(.Named([stacks.predict(one, asked, exit) for one in asked.waiting]))
+            }
+            .Treat(asked) => tell(.Treated(treat_one(asked, inbox.stop)))
+            // Late words for a session that is over.
+            .Look(_) | .GameSaved(_) | .SetAside(_) | .Promote | .Rest | .Decided | .Undecidable(_) | .Stop => ()
+            .DiscardHeld(_) | .Finish(_) => tell(.Failed("there is no session that could be finished"))
+        }
+    }
+    if move held is .Some(content) { content.close() }
+    exit.close()
+}
+
+/// The pass over one recording, with the numbers of its own game for the looks of the map. The game's files are only mounted for a
+/// recording that lacks looks.
+priv fn treat_one(order: TreatOrder, stop: record.write.Stop) -> recorder.after.Outcome needs { Helping } {
+    if stop.is_asked() { return .Stopped }
+    recorder.after.treat(order.path, recorder.after.rules_for(order.path, order.installation.options()), stop)
+}
+
+/// The pass over finished recordings (`recorder.after.treat`), one after the other in the helper. It has to be ended, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct Treating { priv held: Mutex<TreatingHeld>, priv stopped: std.sync.Atomic<bool> }
+priv struct TreatingHeld { helpers: Vec<Helper>, files: Vec<str>, at: u64, installation: Installation }
+
+/// What became of one recording.
+pub struct TreatedFile { pub path: str, pub outcome: recorder.after.Outcome }
+
+/// Begins with the first of `files`.
+///
+///     let treating = recorder.session.Treating.start(files, folders)?
+///     while treating.next() is .Some(done) { if done.outcome is .Treated(_) { recordings_changed() } }
+///     treating.end()
+pub fn Treating.start(files: [str], folders: sys.process.Folders) -> Treating needs { System } fails { publish.Failed } {
+    let known = KnownInstallation.nothing()
+    let helper = Helper.start()?
+    let held = TreatingHeld { helpers: one_helper(move helper), files: files.to_vec(), at: 0, installation: known.get(folders) }
+    held.order()
+    Treating { held: Mutex.new<TreatingHeld>(move held), stopped: std.sync.Atomic.new(false) }
+}
+priv fn TreatingHeld.order(mut held: TreatingHeld) {
+    if held.at >= held.files.len() { return }
+    let order = Order.Treat(TreatOrder { path: held.files[held.at].clone(), installation: held.installation.clone() })
+    if !held.helpers.is_empty() { let _ = held.helpers[0].tell(order) }
+}
+
+/// How the wait for one recording stands.
+priv enum Treated { Ready(TreatedFile), Later, Over }
+
+/// Waits for the next one that is done. `.None` when there is none left, or after `stop`.
+pub fn Treating.next(treating: Treating) -> Option<TreatedFile> needs { System } {
+    loop {
+        let is_stopped = treating.stopped.load(.Acquire)
+        match treating.held.with({ mut held => held.look(is_stopped) }) {
+            .Ready(done) => return .Some(TreatedFile { path: done.path.clone(), outcome: done.outcome.clone() })
+            .Over => return .None
+            .Later => ()
+        }
+    }
+}
+/// Listens for a moment, so that `stop` gets its turn.
+priv fn TreatingHeld.look(mut held: TreatingHeld, is_stopped: bool) -> Treated needs { System } {
+    if held.at >= held.files.len() { return .Over }
+    let path = held.files[held.at].clone()
+    if held.helpers.is_empty() {
+        // The one before ended over its recording. The next recording gets a new one.
+        if is_stopped { return .Over }
+        let started = try Helper.start()
+        match move started {
+            .Ok(fresh) => {
+                held.helpers.push_linear(move fresh)
+                held.order()
+                return .Later
+            }
+            .Err(refused) => {
+                held.at += 1
+                return .Ready(TreatedFile { path, outcome: .Failed(refused.why.clone()) })
+            }
+        }
+    }
+    if is_stopped { let _ = held.helpers[0].tell(.Stop) }
+    match held.helpers[0].hear(if is_stopped { 60 * SECOND } else { 50 * MILLISECOND }) {
+        .Said(.Treated(outcome)) => {
+            held.at += 1
+            if outcome is .Stopped { held.at = held.files.len(); return .Over }
+            if is_stopped { held.at = held.files.len() } else { held.order() }
+            .Ready(TreatedFile { path, outcome: outcome.clone() })
+        }
+        .Said(_) | .Quiet => .Later
+        .Gone(why) => {
+            let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
+            close_helpers(move gone)
+            held.at += 1
+            .Ready(TreatedFile { path, outcome: .Failed(why.clone()) })
+        }
+    }
+}
+/// From another thread: a game was started, or the recorder closes. The one at work is left as it was, within some hundredths of a second.
+pub fn Treating.stop(treating: Treating) needs { System } { treating.stopped.store(true, .Release) }
+pub fn Treating.end(move treating: Treating) needs { System } {
+    let Treating { held, .. } = move treating
+    let TreatingHeld { helpers, .. } = Mutex.into_inner(move held)
+    if !helpers.is_empty() { let _ = helpers[0].tell(.Stop) }
+    close_helpers(move helpers)
+}

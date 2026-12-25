@@ -1,0 +1,173 @@
+/// `dev finalize`: brings what a session holds into recordings and saves them, whoever recorded it.
+namespace recorder.tools
+
+fn finalize(session: str, output: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    if recorder.session.is_session_discarded(session) { fail failed("$session was discarded; there is nothing to finalize") }
+    let configured = recorder.session.configured(session)?
+    let own = configured.recordings()?
+    if !record.settings.same_path(recorder.session.true_path(own), output) { fail recorder.session.failed_at(session, "its hours belong to $own. Use that folder as --out.") }
+    let process = finalizable(session, configured)?
+    let done = try finalize_beside(session, output, configured, process, folders)
+    if move process is .Some(open) { open.close() }
+    done?
+}
+
+/// The game of the session, when it still runs. Refused while its collector may still write.
+priv fn finalizable(session: str, configured: recorder.session.Configured) -> Option<publish.games.Process> needs { recorder.session.Helping } fails { publish.Failed } {
+    let start = configured.start.clone()
+    if !publish.games.is_game_present(start.process_id, start.process_start_time)? { return .None }
+    let opened = try publish.games.Process.open(start.process_id, .Look)
+    match move opened {
+        .Err(refused) => {
+            if publish.games.is_game_present(start.process_id, start.process_start_time)? { fail refused }
+            .None
+        }
+        .Ok(process) => {
+            if process.start_time != start.process_start_time {
+                process.close()
+                return .None
+            }
+            let checked = try check_let_go(session, configured, process)
+            if checked is .Err(refused) {
+                process.close()
+                fail refused
+            }
+            .Some(move process)
+        }
+    }
+}
+priv fn check_let_go(session: str, configured: recorder.session.Configured, process: publish.games.Process) needs { recorder.session.Helping } fails { publish.Failed } {
+    let .Some(name) = game.json.text_at(configured.value, "done_event") else { fail failed("collector configuration has no done event") }
+    let is_done = is_event_set(name)
+    let loaded: Option<bool> = .None
+    match (try recorder.session.is_collector_present(process, recorder.session.collector_path(session))) {
+        .Ok(is_present) => loaded = .Some(is_present)
+        .Err(refused) => if !is_done { fail refused }
+    }
+    if loaded != .Some(false) && !is_done { fail failed("collector is still loaded without done; its spool may still change; use battleplan-cli dev detach or quit the game before finalizing") }
+    if process.has_exited()? || is_done || recorder.session.is_file(recorder.session.path_in(session, recorder.session.COMPLETED_FILE)) { return }
+    let witness = publish.session.read_failure_witness(session)?
+    let is_witnessed = if witness is .Some(held) { held.session == configured.start.id && held.process_start_time == configured.start.process_start_time } else { false }
+    if !is_witnessed { fail failed("live process has no completed detach witness; wait for its recorder or game exit") }
+}
+priv fn is_event_set(name: str) -> bool needs { recorder.session.Looking } {
+    let opened = try publish.games.Event.open(name)
+    match move opened {
+        .Ok(event) => {
+            let is_set = event.is_set() ?? false
+            event.close()
+            is_set
+        }
+        .Err(_) => false
+    }
+}
+
+/// `process` is the game, when it still runs.
+priv fn finalize_beside(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let library = recorder.session.collector_path(session)
+    let has_exited = if process is .Some(open) { recorder.session.CollectorPresence.observe(open, library).process_exited } else { true }
+    let lock = recorder.session.finalization_lock(output)?
+    let done = try finalize_locked(session, output, configured, process, has_exited, folders)
+    lock.release()
+    done?
+}
+priv fn finalize_locked(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, has_exited: bool, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    let terminal = recorder.session.terminal_outcome(session, configured.start.id, configured.start.process_start_time, false, has_exited, true)
+    let settings = recorder.session.settings_path(folders)?
+    if terminal.recovery_allowed && publish.session.session_admissions(session)?.is_some() { check_decided(session, output, recorder.session.deciding_settings(settings)?)? }
+    if !terminal.recovery_allowed { fail failed(std.text.join(terminal.issues, "; ")) }
+    if terminal.witness is .Some(witness) { recorder.session.publish_failure_status(session, witness)? }
+    let places = publish.session.Places { session: session.clone(), recordings: output.clone() }
+    let packed = packed_waiting(places)?
+    let installation = recorder.session.Installation.of(try recorder.session.installation(folders))
+    if process is .Some(open) && game.text.parent_path(open.path) is .Some(folder) { installation.game_dir = folder }
+    let installed = installation.options()
+    let (pace, exit) = (record.session.Pace.new(), record.settings.Exit.new())
+    pace.promote()
+    let naming = publish.session.Naming { texts: .None, settings, exit }
+    let finalized = publish.session.Finalized.nothing()
+    let ended = try publish.session.finalize_session(places, publish.session.Live.new(), naming, publish.live.Lent { pace, beside: .None, installed }, { _ => publish.session.Destination.Recording }, { => true })
+    match move ended {
+        .Ok(made) => {
+            finalized = move made
+            for campaign in packed {
+                match (try publish.session.save_recovered(places, terminal.session, campaign, naming)) {
+                    .Ok(saved) => {
+                        say("Saved ${saved.path}")
+                        let _ = finalized.saved_campaigns.insert(campaign.clone())
+                        finalized.recordings.push(saved.path.clone())
+                    }
+                    .Err(refused) => finalized.errors.push(refused.why.clone())
+                }
+            }
+        }
+        .Err(refused) => terminal.issues.push("replay finalization failed: ${refused.why}")
+    }
+    pace.close()
+    exit.close()
+    for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
+    if has_exited { recorder.session.add_findings(finalized.recordings, record.write.Stop.new()) }
+    complete(places, finalized, terminal, process)?
+    if !terminal.issues.is_empty() { fail failed("recording completion is partial: ${std.text.join(terminal.issues, "; ")}; spool retained at $session") }
+}
+/// Refuses while nobody has decided whether some of the hours are kept, because deciding is the recorder's.
+priv fn check_decided(session: str, output: str, settings: record.settings.RecorderSettings) needs { recorder.session.Helping } fails { publish.Failed } {
+    let undecided = recorder.session.undecided_campaigns(session, settings)?
+    if undecided.is_empty() { return }
+    let elsewhere = recorder.session.belongs_elsewhere(recorder.session.root_of(recorder.session.true_path(session))?, output, settings, undecided)
+    let why = elsewhere ?? "whether campaign ${undecided[0]} is recorded is not decided yet. Start BattlePlan Recorder: it decides that and keeps the hours"
+    fail recorder.session.failed_at(session, why)
+}
+
+/// Campaigns that wait to be saved in the recordings and have nothing left in the session's journals.
+priv fn packed_waiting(places: publish.session.Places) -> Vec<str> needs { recorder.session.Helping } fails { publish.Failed } {
+    let path = recorder.session.waiting_record(places.session)
+    if !recorder.session.is_there(path) { return [] }
+    let .Some(held) = recorder.session.read_status(path) else { fail recorder.session.failed_at(path, "unreadable") }
+    if game.text.path_name(path) == recorder.session.COMPLETED_FILE && held.get_view("waiting").is_none() { return [] }
+    let written = publish.session.written_campaigns(places.session)?
+    let noted = recorder.session.waiting_ids(path, held)?
+    let listed = [campaign.clone() for campaign in noted if !written.contains(campaign)]
+    if !listed.is_empty() { recorder.session.check_waiting_target(path, held, places.recordings)? }
+    listed
+}
+
+/// Writes the session's record, on top of what an earlier end left in it.
+priv fn complete(places: publish.session.Places, finalized: publish.session.Finalized, terminal: recorder.session.Terminal, process: Option<publish.games.Process>) needs { recorder.session.Helping } fails { publish.Failed } {
+    let lock = recorder.session.completion_lock(places.session)?
+    let done = try complete_locked(places, finalized, terminal, process)
+    lock.release()
+    done?
+}
+priv fn complete_locked(places: publish.session.Places, finalized: publish.session.Finalized, terminal: recorder.session.Terminal, process: Option<publish.games.Process>) needs { recorder.session.Helping } fails { publish.Failed } {
+    let library = recorder.session.collector_path(places.session)
+    let presence = if process is .Some(open) { recorder.session.wait_collector_absence({ => recorder.session.CollectorPresence.observe(open, library) }) } else { recorder.session.CollectorPresence.exited() }
+    let path = recorder.session.waiting_record(places.session)
+    let completed: std.json.Value = game.json.object([])
+    if recorder.session.is_there(path) {
+        let .Some(held) = recorder.session.read_status(path) else { fail recorder.session.failed_at(path, "unreadable; spool retained") }
+        completed = held
+    }
+    if !recorder.session.is_object(completed) { fail recorder.session.failed_at(path, "invalid completion record; spool retained") }
+    if completed.get_view("waiting").is_some() && !recorder.session.has_list(completed, "waiting") { fail recorder.session.failed_at(path, "invalid waiting list; spool retained") }
+    let waiting: Vec<std.json.Value> = []
+    for entry in recorder.session.list_at(completed, "waiting") {
+        let campaign = game.json.text_at(entry, "campaign") ?? ""
+        if !finalized.saved_campaigns.contains(campaign) && !finalized.failed_campaigns.contains(campaign) { waiting.push(entry.clone()) }
+    }
+    for campaign in finalized.failed_campaigns.to_vec_cloned() { if recorder.session.waits(places.recordings, campaign) is .Some(entry) { waiting.push(entry.clone()) } }
+    let recordings = recorder.session.list_at(completed, "replays")
+    let known = recorder.session.texts_at(completed, "replays")
+    for saved in finalized.recordings { if !known.contains(saved) { recordings.push(game.json.of_text(saved)) } }
+    let details = recorder.session.terminal_members(terminal)
+    details.push(("detach_requested", game.json.of_bool(terminal.witness.is_some())))
+    // What was left out at the first end is not found again.
+    if !finalized.omitted.is_empty() || completed.get_view("omitted").is_none() { details.push(("omitted", recorder.session.omissions_json(finalized.omitted))) }
+    details.push(("replays", game.json.list(move recordings)))
+    details.push(("target", game.json.of_text(places.recordings)))
+    details.push(("waiting", game.json.list(move waiting)))
+    for detail in details { let _ = game.json.put(mut completed, detail.0, detail.1.clone()) }
+    recorder.session.publish_completion(places, move completed, presence)?
+    let left = recorder.session.path_in(places.session, recorder.session.WAITING_FILE)
+    if recorder.session.is_there(left) { std.sys.Fs.remove(left) catch { refused => fail recorder.session.refused_at(left, refused) } }
+}
