@@ -1,0 +1,23 @@
+{
+ "about": "A session pictures its own pages, also when who asks has others, and names the widgets that did not fit",
+ "from": ["agent_cli.rs a_session_render_uses_its_own_pages_even_with_a_different_caller_profile"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"fresh": "caller"},
+  {"pages": {"caller": ["army-size/lines"]}},
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller"],
+    "fails *",
+    "'The page to export is not among the pages' in error.message"],
+  [["session", "start", "render-profile", "--size", "960x600"]],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile"],
+    "cut_off = lambda seen: len(seen.leftOut or [])",
+    "it.target == 'page:overview' and exists(run + '/overview.png')",
+    "len(it.leftOut) > 0 and all(name.startswith('overview/') for name in it.leftOut)",
+    "usual = cut_off(it)"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile", "--overwrite", "--framing", "fit"], "cut_off(it) == usual"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile", "--overwrite", "--framing", "full"], "cut_off(it) == 0"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile", "--overwrite", "--framing", "viewport"], "cut_off(it) > 0"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile", "--overwrite", "--slot", "overview/1:0,0,0.5,1", "--slot", "overview/2"], "it.leftOut is None"],
+  [["render", "$(campaign)", "--target", "page:overview", "--hour", "20", "--size", "640x360", "--out", "$(run)/overview.png", "--data", "$(run)/caller", "--session", "render-profile", "--overwrite", "--slot", "overview/1:0,0,0.5,1", "--slot", "overview/2", "--slot", "overview/2"], "fails options.invalid"]
+ ]
+}

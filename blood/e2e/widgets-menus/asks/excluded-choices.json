@@ -1,0 +1,11 @@
+{
+ "about": "No widget offers a choice of countries that its figures never read",
+ "from": ["acceptance.rs a_widget_with_selected_country_tags_excludes_other_countries"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"Frames": {"Open": [1, "Countries"]}}}, 2, {"snapshot": "countries1"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [2, "Countries"]}}}, 2, {"snapshot": "countries2"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [3, "Countries"]}}}, 2, {"snapshot": "countries3"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [4, "Countries"]}}}, 2, {"snapshot": "countries4"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [5, "Countries"]}}}, 2, {"snapshot": "countries5"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [6, "Countries"]}}}, 2, {"snapshot": "countries6"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [7, "Countries"]}}}, 2, {"snapshot": "countries7"}, {"app": {"Frames": "Close"}}, 1, {"app": {"Frames": {"Open": [8, "Countries"]}}}, 2, {"snapshot": "countries8"}, {"app": {"Frames": "Close"}}, 1],
+   "so": [
+    "not any(on(read_json(f'{run}/countries{place}.json'), name) for place in range(1, 9) for name in ('Follow the map', 'All Countries', 'Players', 'Chosen countries (tags)'))"]}
+ ]
+}

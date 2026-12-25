@@ -10,7 +10,6 @@ pub enum ClockTime { Since(f32), At(f32) }
 pub struct Timed {
     pub key: ActorKey
     pub time: ClockTime
-    pub phase: Option<Phase> = .None
     pub first: u32
     pub count: u32
 }
@@ -29,8 +28,6 @@ struct Seat {
     player: Vec<Player> = []
     /// When it was first there, for what entities begin with.
     appeared: Option<f32>
-    /// Whether it is played on although it does not stand on the map.
-    is_followed: bool = false
     is_alive: bool = false
     is_named: bool = false
 }
@@ -173,20 +170,11 @@ priv fn Crowd.seat(mut crowd: Crowd) {
             if known.lookup(key) is .Some(old) {
                 seat.player = std.mem.replace(mut before[old.to_u64()].player, [])
                 seat.appeared = before[old.to_u64()].appeared
-                seat.is_followed = before[old.to_u64()].is_followed
-                before[old.to_u64()].is_followed = false
             }
             crowd.players.push(move seat)
         }
         crowd.seats.push(at)
         crowd.is_hidden.push(crowd.hidden.contains(key))
-    }
-    for at in 0..before.len() {
-        if !before[at].is_followed { continue }
-        let key = before[at].key
-        let player = std.mem.replace(mut before[at].player, [])
-        let _ = crowd.seat_places.insert(key, crowd.players.len().to_u32())
-        crowd.players.push(Seat { key, player: move player, appeared: .None, is_followed: true })
     }
 }
 
@@ -242,12 +230,8 @@ priv fn is_over(bounds: [f32; 4], offset: f32, ground: Option<[f32; 4]>) -> bool
 pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f32, ground: Option<[f32; 4]>, copies: [f32]) needs { sys.maths.C } {
     crowd.events.clear()
     crowd.counted = Counted {}
-    let has_phase = std.slice.any(clocks.rows, { row => row.phase is .Some(_) })
-    if time <= 0.0f32 && !has_phase {
-        for seat in mut crowd.players {
-            seat.player.clear()
-            seat.is_followed = false
-        }
+    if time <= 0.0f32 {
+        for seat in mut crowd.players { seat.player.clear() }
         return
     }
     crowd.clock_places.clear()
@@ -268,7 +252,6 @@ pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f
         let is_default = own.instance.play == .Default
         // What an entity begins with runs by a clock of its own.
         let row: Option<Timed> = if !is_default && crowd.clock_places.lookup(own.key()) is .Some(place) { .Some(clocks.rows[place.to_u64()]) } else { .None }
-        if time <= 0.0f32 && (if row is .Some(timed) { timed.phase is .None } else { true }) { continue }
         let instance = own.instance
         if is_default {
             if crowd.players[number].appeared is .None { continue }
@@ -276,28 +259,11 @@ pub fn Crowd.animate(mut crowd: Crowd, library: Library, clocks: Clocks, time: f
         }
         crowd.play(library, number, instance, row, clocks, time, is_default)
     }
-    for row in clocks.rows {
-        if row.phase is .None { continue }
-        let key = crowd.shown_key(row.key)
-        if key.model.to_u64() >= library.models.len() { continue }
-        let number = crowd.seat_places.lookup(key) ?? crowd.players.len().to_u32()
-        if number.to_u64() == crowd.players.len() {
-            let _ = crowd.seat_places.insert(key, number)
-            crowd.players.push(Seat { key, appeared: .None, is_followed: true })
-        }
-        if crowd.players[number.to_u64()].appeared is .Some(_) { continue }
-        crowd.players[number.to_u64()].is_followed = true
-        if crowd.players[number.to_u64()].is_alive { continue }
-        crowd.follow_hidden(library, number.to_u64(), row, clocks, time)
-    }
-    for seat in mut crowd.players { if !seat.is_alive {
-        seat.player.clear()
-        seat.is_followed = false
-    } }
+    for seat in mut crowd.players { if !seat.is_alive { seat.player.clear() } }
 }
 
 priv fn Timed.now(timed: Timed, time: f32) -> f32 { match timed.time { .Since(start) => time - start, .At(own) => own } }
-priv fn Clocks.clock(clocks: Clocks, row: Timed, time: f32) -> Clock from { clocks } { Clock { time: row.now(time), phase: row.phase, requests: clocks.requests.view_of()[row.first.to_u64()..(row.first + row.count).to_u64()] } }
+priv fn Clocks.clock(clocks: Clocks, row: Timed, time: f32) -> Clock from { clocks } { Clock { time: row.now(time), requests: clocks.requests.view_of()[row.first.to_u64()..(row.first + row.count).to_u64()] } }
 
 /// Plays one figure on.
 priv fn Crowd.play(mut crowd: Crowd, library: Library, number: u64, instance: Instance, row: Option<Timed>, clocks: Clocks, time: f32, is_default: bool) needs { sys.maths.C } {
@@ -317,14 +283,6 @@ priv fn Crowd.play(mut crowd: Crowd, library: Library, number: u64, instance: In
     crowd.players[number].is_alive = true
     crowd.counted.played += 1
 }
-priv fn Crowd.follow_hidden(mut crowd: Crowd, library: Library, number: u64, row: Timed, clocks: Clocks, time: f32) needs { sys.maths.C } {
-    let key = crowd.players[number].key
-    let rig: view Rig = library.models[key.model.to_u64()].rig
-    if crowd.players[number].player.is_empty() { crowd.players[number].player.push(Player.new(rig)) }
-    crowd.players[number].player[0].follow_hidden(rig, library.movements, key, clocks.clock(row, time))
-    crowd.players[number].is_alive = true
-}
-
 /// Remembers since when a figure stands that plays what its entity begins with. Where the game would draw lots it stands still.
 priv fn Crowd.note_appearances(mut crowd: Crowd, library: Library, time: f32) {
     if !crowd.has_defaults && !crowd.had_defaults { return }
@@ -354,7 +312,6 @@ pub fn Crowd.restart(mut crowd: Crowd) {
     for seat in mut crowd.players {
         seat.player.clear()
         seat.appeared = .None
-        seat.is_followed = false
     }
 }
 
@@ -384,13 +341,13 @@ pub fn Crowd.progress(crowd: Crowd, library: Library, key: ActorKey) -> Progress
     if crowd.players[at.to_u64()].player[0].root_position(rig) is .Some(own) { .At(own.0, own.1) } else { .Still }
 }
 
-/// The player of a figure, for whoever has to know how it stands: guns, the camera on board.
+/// The player of a figure, for whoever has to know how it stands, as the camera on board.
 pub fn Crowd.player(crowd: Crowd, key: ActorKey) -> Option<view Player> from { crowd } {
     let at = crowd.seat_places.lookup(crowd.shown_key(key))?
     if crowd.players[at.to_u64()].player.is_empty() { .None } else { .Some(crowd.players[at.to_u64()].one()) }
 }
 
-/// Where the joints of the entity itself stand, for the ends of a ship's masts. None when nobody plays it.
+/// Where the joints of the entity itself stand, for whoever points at one that has no shape but a box. None when nobody plays it.
 pub fn Crowd.root_joints(mut crowd: Crowd, library: Library, key: ActorKey) -> Option<Vec<[f32; 3]>> needs { sys.maths.C } fails { content.Refused } {
     let shown = crowd.shown_key(key)
     let .Some(seat) = crowd.seat_places.lookup(shown) else { return .None }

@@ -9,7 +9,7 @@ priv struct Parts {
 }
 priv fn parts() -> Parts fails { engine.memory.Refused } {
     let power = collector.governance.power.Power.new(0)?
-    Parts { politics: collector.governance.politics.Politics.new(.Full), research: collector.governance.research.Research.new(), factions: collector.governance.factions.Factions.new(), power: move power }
+    Parts { politics: collector.governance.politics.Politics.new(.Full), research: collector.governance.research.Research.new(false), factions: collector.governance.factions.Factions.new(), power: move power }
 }
 
 /// `variables` stands for K7's watch.

@@ -137,3 +137,11 @@ test "a turn in which nothing happened takes no memory" {
     for _ in 0u64..50 { r.turn(layers, [], 1.2, mut told) }
     assert std.perf.heap_allocs() == before && r.is_hovered(key("a"))
 }
+test "a press on the edge that a field shares with a button gives the field the keyboard until it is let go" {
+    let (r, bar) = (Router.new(), Layer.new(key("bar")))
+    bar.places = [place("name", 0.0, 0.0, Sense.FIELD), place("below", 0.0, 10.0, Sense.CLICK)]
+    let layers = [bar]
+    let _ = after(mut r, layers, [.Moved(point(5.0, 10.0)), button(5.0, 10.0, true)], 1.0)
+    assert r.has_keys(key("name")) && r.clicking == .Some(key("below"))
+    assert has_click(after(mut r, layers, [button(5.0, 10.0, false)], 1.1), "below", 1) && r.focused is .None
+}

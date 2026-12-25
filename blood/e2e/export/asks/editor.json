@@ -1,0 +1,29 @@
+{
+ "about": "An export changes its own copies of the widgets, takes a step back, and opens again as it was left; Save To Page takes a copy back to the page",
+ "from": ["acceptance.rs an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_left"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["factories/race", "army-size/race"]}},
+  {"play": [{"opened": "$(campaign)"}, {"seek": 30}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"snapshot": "first"}, {"press": "Factories Settings"}, 20], "points": true,
+   "so": [
+    "numbers = lambda seen: [each.id for each in seen.exportPreview.widgets]",
+    "first.exportPreview.previewHour == 30",
+    "numbers(first) == [1, 2] and first.exportPreview.size == [1920, 1080]",
+    "it.exportPreview.selected == 1",
+    "tile = lambda seen: [part.bounds for part in seen.accessibility if part.label == 'Factories' and part.role == 'Button'][-1]",
+    "place = tile(it)",
+    "field = box(it, 'Text Size', 'TextInput')",
+    "zoom = lambda: one(read_json(config + '/pages.json').document.pages[0].layouts[0].placements, id=1).zoom"]},
+  {"play": [{"seek": 30}, 2, {"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"press": "Factories Settings"}, 20, [{"click": "$(middle(field))"}, 2, {"key": "ctrl+a"}, {"text": "101"}, {"key": "Enter"}, 10], {"snapshot": "larger"}, {"press": "Back To Export Settings"}, 20, {"snapshot": "back"}, {"click": "$(middle(place))"}, 5, {"key": "ArrowRight"}, 5, {"snapshot": "swapped"}, {"key": "ctrl+z"}, 5, {"snapshot": "undone"}, {"key": "ctrl+y"}, 5, [{"app": {"Export": "Dismiss"}}, 10, {"app": {"ExportOf": {"Page": "fixture"}}}, 20], {"snapshot": "reopened"}, {"press": "Loop"}, 20, {"snapshot": "loop"}, {"press": "Video"}, 20, {"snapshot": "video"}, {"app": {"Export": "Dismiss"}}, 10], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "it.app.export.state == 'idle' and zoom() == 100",
+    "larger.exportPreview.widgets[0].zoom == 101",
+    "back.exportPreview.selected is None",
+    "numbers(swapped) == [2, 1] and numbers(undone) == [1, 2]",
+    "numbers(reopened) == [2, 1] and reopened.exportPreview.widgets[1].zoom == 101",
+    "loop.exportPreview.size == [640, 360] and video.exportPreview.size == [1920, 1080]"]},
+  {"play": [{"app": {"ExportOf": {"Page": "fixture"}}}, 20, {"app": {"ExportToPage": 1}}, 20, "settle", 2], "points": true, "with": ["--recording", "$(campaign)"],
+   "so": [
+    "zoom() == 101"]}
+ ]
+}

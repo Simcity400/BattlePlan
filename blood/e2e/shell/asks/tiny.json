@@ -1,0 +1,8 @@
+{
+ "about": "A window of 320 by 200 is drawn",
+ "from": ["acceptance.rs a_narrow_window_draws_the_transport_without_a_panic"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, {"resize": [320, 200]}, [2, "settle", 2]], "so": ["it.app.location == 'Analytics'"]}
+ ]
+}

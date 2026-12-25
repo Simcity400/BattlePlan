@@ -1,0 +1,89 @@
+/// Entities that come while the film runs, and the recording's own over those of a visual mod.
+namespace parity_m9
+
+priv fn add(mut library: map.models.Library, shelf: map.models.Shelf, names: [str]) needs { All } fails { Broken } {
+    let unsaid: Vec<str> = []
+    library.add(shelf, names, mut unsaid) catch { content.Failure { why, .. } => fail Broken { why } }
+}
+
+/// The vertices of a piece, kept here while the library is without them.
+priv struct Sent { at: u64, vertices: Vec<u8>, skin: Vec<u8>, corners: Vec<u8> }
+
+/// Lets go of all vertices, as `Art.bring` does once they are on the card.
+priv fn send_away(mut library: map.models.Library, mut sent: Vec<Sent>) {
+    for at in 0..library.shapes.len() {
+        if library.shapes[at].vertices.is_empty() { continue }
+        sent.push(Sent { at, vertices: library.shapes[at].vertices.clone(), skin: library.shapes[at].skin.clone(), corners: library.shapes[at].corners.clone() })
+        library.shapes[at].vertices = []
+        library.shapes[at].skin = []
+        library.shapes[at].corners = []
+    }
+}
+
+priv fn asked_told(library: map.models.Library) -> std.BTreeSet<str> {
+    let out: std.BTreeSet<str> = std.BTreeSet.new()
+    for own in library.programs(.Units) { for name in own.techniques { let _ = out.insert("${own.file} ${std.text.join(own.defines, ",")} $name") } }
+    out
+}
+
+/// A third of the entities at once, then the others by one, two and three, each lot a shard that is merged before the next is cut. What a shard
+/// says of its shaders has to be what its entities alone say; the last one is asked.
+fn in_shards(bench: Bench, shelf: map.models.Shelf, names: [str], mut out: Vec<str>) -> map.models.Library needs { All } fails { Broken } {
+    let (whole, sent): (map.models.Library, Vec<Sent>) = (map.models.Library.new(), [])
+    let start = names.len() / 3
+    add(mut whole, shelf, names[..start])?
+    let turn: u64 = 0
+    while start < names.len() {
+        let end = std.num.min(start + 1 + turn % 3, names.len())
+        send_away(mut whole, mut sent)
+        let shard = whole.shard()
+        add(mut shard, shelf, names[start..end])?
+        if end == names.len() {
+            let alone = map.models.Library.new()
+            add(mut alone, shelf, names[start..end])?
+            if asked_told(shard) != asked_told(alone) { out.push("said a shard asks for other shaders than its entities do: ${std.text.join(names[start..end].to_vec(), ", ")}") }
+        }
+        whole.merge(move shard)
+        turn += 1
+        start = end
+    }
+    for own in sent {
+        whole.shapes[own.at].vertices = own.vertices.clone()
+        whole.shapes[own.at].skin = own.skin.clone()
+        whole.shapes[own.at].corners = own.corners.clone()
+    }
+    whole
+}
+
+/// The place in `grown` of what `library` has at `slot`: the entity of that name, or what stands in for it.
+fn twin(library: map.models.Library, grown: map.models.Library, slot: u64) -> Option<u64> {
+    let own: view map.models.Model = library.models[slot]
+    let at = grown.place(own.name)?
+    if !own.is_stand_in { return .Some(at.to_u64()) }
+    let other = grown.models[at.to_u64()].instead?
+    .Some(other.to_u64())
+}
+
+/// `recorded PART PARTS`: a library has a visual mod's entities, then half of the names are read from the recording's own files, and in a shard
+/// all of them. From then on every name means the recording's.
+fn recorded(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let shown = map.models.Shelf.of(bench.basis, bench.basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let .Some(below) = bench.basis.layers().presentation().without_overlays() else { fail Broken { why: "no visual mod" } }
+    let shelf = map.models.Shelf.of(bench.basis, below) catch { content.Failure { why, .. } => fail Broken { why } }
+    let names = share(bench, shelf)
+    let start: u64 = 0
+    while start < names.len() {
+        let end = std.num.min(start + 40, names.len())
+        let own = names.view_of()[start..end]
+        let library = map.models.Library.new()
+        add(mut library, shown, own)?
+        add(mut library, shelf, own[..own.len() / 2])?
+        let shard = library.shard()
+        add(mut shard, shelf, own)?
+        let count = library.models.len() + shard.own_models().len()
+        library.merge(move shard)
+        assert library.models.len() == count
+        for name in own { if library.place(name) is .Some(at) { describe(library, at.to_u64(), mut out) } }
+        start = end
+    }
+}

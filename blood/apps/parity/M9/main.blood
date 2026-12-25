@@ -3,6 +3,7 @@
 /// `models PART PARTS [NAME]`  what the files say of every model, in shares
 /// `poses PART PARTS [NAME]`   how each model stands and what happens on it at six moments, in some dozen ways of playing
 /// `every PART PARTS`          both, for one start of the program
+/// `recorded PART PARTS`       the same as `models` of the recording's own entities, read into a library that has a visual mod's by those names
 /// `crowds CASES`              figures that come, go and play under moving cameras: who plays, what happens, which bodies are seen and how bent
 /// `ways CASES`                when something passes through a picture
 /// `table CASES`               the table around the map with its birds and impacts
@@ -18,7 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
         std.sys.Stdio.eprintln("usage: models|poses|every|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, sys.heap.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         if (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n")))) is .Err(_) {
@@ -30,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Cloc
 }
 
 pub struct Broken { why: str }
-pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock, sys.heap.Native }
 
 /// What every command works with.
 @derive(Copy)
@@ -80,6 +81,7 @@ priv fn answer(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
         "models" => models(bench, true, false, mut out)?
         "poses" => models(bench, false, true, mut out)?
         "every" => models(bench, true, true, mut out)?
+        "recorded" => recorded(bench, mut out)?
         "crowds" => crowds(bench, mut out)?
         "ways" => ways(bench, mut out)?
         "table" => table(bench, mut out)?

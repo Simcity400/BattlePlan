@@ -1,0 +1,20 @@
+{
+ "about": "Key bindings: an action found, a key asked for, a key that another action has",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:key-bindings"],
+  {"keep": "page"},
+  ["app", "click", "Find An Action Or Key"],
+  ["app", "type", "zoom"],
+  {"keep": "found"},
+  ["app", "type", "zzzz"],
+  {"keep": "nothing-found"},
+  ["app", "settings", "--set", "keys.map.find=Ctrl+Shift+F11"],
+  ["app", "show", "settings:about"],
+  ["app", "show", "settings:key-bindings"],
+  {"keep": "changed", "against": "page"}
+ ]
+}

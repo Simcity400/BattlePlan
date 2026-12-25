@@ -20,6 +20,12 @@ test "an air scenario speaks to one side, and to one plane when it names it" {
     assert callback("a_7_attack", 0, 0, 3) == plain
 }
 
+test "a movement needs a frame rate that a clock can run by" {
+    // One of no frames in a second stands at its first, as in the Rust app.
+    for fps in [0.0f32, 24.0f32] { assert (try runs_by_a_clock(fps)) is .Ok(_) }
+    for fps in [-24.0f32, std.f32.NAN, std.f32.INFINITY] { assert (try runs_by_a_clock(fps)) is .Err(_) }
+}
+
 priv fn bare_table() -> Table {
     Table { library: Library.new(), art: Art {}, kinds: [], things: [], boxes: [], impacts: [.Some(0), .Some(1), .None, .Some(3)] }
 }
@@ -35,4 +41,36 @@ test "each strike is shown once, and a province shows its newest" {
     assert shown.falling.len() == 1
     shown.receive(table, [hit(1, 3, .Nuclear)], true, 4.0f32)
     assert shown.falling.len() == 1 && shown.falling[0].impact.province == 3
+}
+
+priv fn plain_model(name: str, shape: u32) -> Model {
+    let piece = Piece { level: 0, shape, paint: 0, shader: "PdxMeshAdvanced", shader_file: map.base.MESH_SHADERS, has_diffuse: true }
+    Model {
+        name: name.clone(), path: "a.mesh", scale: 1.0f32, lod_distances: [], radius: 0.0f32, height: 0.0f32, bound: 0.0f32, own_radius: 0.0f32, convoy_radius: .None, attachments: 0, cull_distance_squared: 0.0f32, pick: .None
+        bodies: [Body { name: name.clone(), node: 0, distances: [], levels: 1, pieces: [piece] }], rig: Rig { nodes: [] }, is_visual: false, is_recorded: false
+    }
+}
+priv fn plain_shape(name: str, vertices: Vec<u8>) -> Shape { Shape { key: ShapeKey { path: name.clone(), scale: 1, shape: 0, piece: 0 }, has_second: false, is_skinned: true, vertices: vertices.clone(), skin: [], corners: [], count: 3, bones: 1 } }
+
+test "a shard goes on behind its library, also with a model that shows a mesh of the library" {
+    let library = Library.new()
+    // The first shape is on the card, the second one waits to be sent.
+    let (sent, waits) = (plain_shape("sent", []), plain_shape("waits", [1, 2, 3, 4]))
+    let _ = library.shape_places.insert(sent.key.clone(), 0)
+    let _ = library.shape_places.insert(waits.key.clone(), 1)
+    library.shapes.push(sent.clone())
+    library.shapes.push(waits.clone())
+    library.models.push(plain_model("old", 0))
+    let _ = library.places.insert("old", 0)
+    let shard = library.shard()
+    assert shard.place("old") == .Some(0) && shard.own_models().is_empty()
+    assert shard.known_shape(sent.key) == .Some(0) && shard.known_shape(waits.key) == .None
+    shard.models.push(plain_model("new", 0))
+    let _ = shard.places.insert("new", 1)
+    let asked = shard.programs(.Plain)
+    assert asked.len() == 1 && asked[0].techniques.contains("PdxMeshAdvancedSkinned")
+    assert shard.own_models() == [1]
+    library.merge(move shard)
+    assert library.models.len() == 2 && library.models[1].name == "new" && library.place("new") == .Some(1) && library.shapes.len() == 2
+    assert library.shapes[1].vertices.len() == 4
 }

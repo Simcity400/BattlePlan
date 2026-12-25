@@ -58,6 +58,27 @@ test "what was opened from a popup closes with it, and nothing else does" {
         assert p.is_open(key("panel")) && !p.is_open(key("chooser"))
     }
 }
+test "a list fades where it stood, whatever closed it" {
+    provide { sys.maths.C64 } {
+        let design = draw.style.Design.built_in()
+        let motions = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE).motion
+        for reason in [Reason.Escape, .Outside, .Asked, .Toggled, .TabbedAway] {
+            for turns in [2u64, 100] {
+                let (p, router) = (Popups.new(), ui.route.Router.new())
+                let told: Vec<ui.route.Told> = []
+                p.open_menu(key("list"), .None, .None, motions, false)
+                for _ in 0..turns { let _ = p.step(0.016, motions, false) }
+                let (seen, left) = p.fade(key("list"))
+                assert left == 1.0 - seen
+                p.close(key("list"), reason, mut router, [], mut told)
+                let _ = p.step(0.0, motions, false)
+                assert p.fade(key("list")) == (seen, left)
+                let _ = p.step(0.016, motions, false)
+                assert p.fade(key("list")).1 == left
+            }
+        }
+    }
+}
 test "a popup that opens gets the keyboard only when somebody uses it" {
     let router = ui.route.Router.new()
     let layers = [layer("b", 0.0)]

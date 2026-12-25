@@ -1,0 +1,18 @@
+{
+ "about": "The bars, flows, cards and meters about land, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "general-career dossier", "--no-settle"],
+  ["app", "page", "general-career dossier", "--add", "general-career/dossier", "--timeout", "120"],
+  {"keep": "general-career-dossier-tile"},
+  ["app", "widget", "General Career", "--expand", "--timeout", "120"],
+  {"keep": "general-career-dossier-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "general-career-dossier-later"},
+  ["app", "widget", "General Career", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

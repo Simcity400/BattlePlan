@@ -1,0 +1,24 @@
+{
+ "about": "The map tab of a battle borrows the one map and gives it back where it was; full screen covers the battle without touching it; and the tab says when the pop-out has the map",
+ "from": ["map_sweep.rs a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map"],
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"play": [[{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"seek": 10}, {"app": {"Go": "Map"}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0}}, [{"measure": {"name": "whole"}}, {"surfaced": {"name": "whole", "seconds": 60.0}}]], [[10, "settle", 60], {"snapshot": "opened"}]], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "fight = {'app': {'Details': {'Open': {'endpoint': 'battle:land', 'subject': 'land:1:1@1.1', 'title': 'Faction', 'from': 'Chrome', 'source': None, 'size': [700.0, 160.0], 'fit': 'Centred', 'shown': {'recording': opened.app.campaigns[0].recording, 'revision': opened.map.given.revision, 'branch': opened.app.campaigns[0].branch}, 'hour': 10, 'stamp': 0, 'parent': None, 'pauses': False}}}}"]},
+  {"play": [[{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"seek": 10}, {"app": {"Go": "Map"}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0}}, [{"measure": {"name": "whole"}}, {"surfaced": {"name": "whole", "seconds": 60.0}}]], [{"wheel": {"x": 500.0, "y": 300.0, "dy": 1.0, "unit": "line"}}, [10, "settle", 60]], [{"wheel": {"x": 500.0, "y": 300.0, "dy": 1.0, "unit": "line"}}, [10, "settle", 60]], [[10, "settle", 60], {"snapshot": "moved"}], {"app": {"Go": "Analytics"}}, {"app": {"Pages": {"Show": "army"}}}, [10, "settle", 60], ["$(fight)", [10, "settle", 60]], [{"press": "Map"}, [10, "settle", 60]], {"wait": 1000}, [[10, "settle", 60], {"snapshot": "lent"}], {"app": {"Details": "Escape"}}, [10, "settle", 60], {"app": {"Go": "Map"}}, [[10, "settle", 60], {"snapshot": "back"}], ["$(fight)", [10, "settle", 60]], [{"press": "Details"}, [10, "settle", 60]], [[10, "settle", 60], {"snapshot": "measured"}]], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "near = lambda one_place, other: all(abs(a - b) < 0.01 for a, b in zip(one_place.map.camera, other.map.camera))",
+    "not near(opened, moved) and lent.map.place == 'Battle' and not near(moved, lent) and back.map.place == 'Page' and near(moved, back)",
+    "window_of = lambda seen: [part.bounds for part in seen.accessibility if part.role == 'Dialog'][-1]",
+    "map_tab = lambda seen: node(seen, 'Map', 'Tab')",
+    "spot = middle(map_tab(measured).bounds)"]},
+  {"play": [[{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"seek": 10}, {"app": {"Go": "Map"}}, {"until-snapshot": {"at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0}}, [{"measure": {"name": "whole"}}, {"surfaced": {"name": "whole", "seconds": 60.0}}]], ["$(fight)", [10, "settle", 60]], [{"press": "Details"}, [10, "settle", 60]], [[10, "settle", 60], {"snapshot": "before"}], [{"key": "F11"}, [10, "settle", 60]], {"resize": [1600, 900]}, [10, "settle", 60], {"click": "$(spot)"}, [[10, "settle", 60], {"snapshot": "full"}], {"resize": [1280, 720]}, [10, "settle", 60], [{"key": "F11"}, [10, "settle", 60]], [[10, "settle", 60], {"snapshot": "after"}], {"down-on": "Close"}, {"key": "F11"}, [10, "settle", 60], "up-here", [10, "settle", 60], [{"key": "F11"}, [10, "settle", 60]], [[10, "settle", 60], {"snapshot": "held"}], [{"press": "Map"}, [10, "settle", 60]], {"app": {"PopOut": "Open"}}, [[10, "settle", 60], {"snapshot": "popped"}]], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "before.map.place == 'Page' and window_of(before) == window_of(measured)",
+    "full.map.fullScreen == 'Main' and not any(part.role == 'Dialog' for part in full.accessibility) and full.focus == 'Map(0)' and full.map.place == 'Page'",
+    "after.map.fullScreen is None and window_of(after) == window_of(before) and after.map.place == 'Page'",
+    "window_of(held) == window_of(before) and held.focus.startswith('Detail')",
+    "popped.map.place == 'PopOut' and map_tab(popped)['value'] == 'In The Pop-Out Window'"]}
+ ]
+}

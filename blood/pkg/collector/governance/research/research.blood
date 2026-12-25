@@ -1,6 +1,6 @@
 /// Research: 8 tables. What vouches for a table stands at its field in `Tables`.
 ///
-///     let research = Research.new()                                       // when the recording is opened
+///     let research = Research.new(maps.sharing_roster)                    // when the recording is opened, by its `ScriptedMaps`
 ///     if !research.read(at, sees_research, mut times) { .. }              // behind the closed gate. False: give up the capture
 ///     let tables = research.tell(stretch, mut times)                      // the gate is open again
 ///     ..                                                                  // the frame with the tables is staged
@@ -31,6 +31,7 @@ pub struct Tables {
 pub struct Research {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv lists_sharing: bool
     /// The hour that was read last, and whether its tables were told.
     priv at: collector.projection.At
     priv is_told: bool
@@ -49,8 +50,10 @@ priv struct GroupsRead { groups: Vec<engine.research.TechnologySharingGroupRow>,
 priv const SLOTS: record.tables.Table = .ResearchSlots
 priv const GROUPS: record.tables.Table = .TechSharingGroups
 
-pub fn Research.new() -> Research {
+/// `lists_sharing`: a mod's scripted map of the recording shows the groups that countries share their research with (`ScriptedMaps.sharing_roster`). Only then are they listed in ResearchModifiers, as in Rust (`SCRIPTED_SHARING_ROSTER`).
+pub fn Research.new(lists_sharing: bool) -> Research {
     Research {
+        lists_sharing
         withheld: collector.memory.Withheld.nothing(), at: collector.projection.At { game: 0, world: 0, hour: 0, look: 0, is_forced: false }, is_told: true, technologies: Technologies.new(), costs: Costs.new()
         slots: collector.projection.Rows.new(), groups: collector.projection.Rows.new(), members: collector.projection.Rows.new(), found_slots: .None, found_groups: .None
     }
@@ -58,7 +61,7 @@ pub fn Research.new() -> Research {
 
 /// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
 ///
-/// `sees_research`: the watch `countries.RESEARCH` isn't blind, `is_watched(.CountryResearch)` (Z4). Only then does Rust list the groups that a country shares its research with, and what it hasn't spent of its bonuses in an hour
+/// `sees_research`: the watch `countries.RESEARCH` isn't blind, `is_watched(.CountryResearch)` (Z4). Only then does Rust list the groups that a country shares its research with, if they are asked for, and what it hasn't spent of its bonuses in an hour
 /// that isn't forced (`take_available`).
 ///
 /// **Cost, counted and not measured,** with 439 countries: in an hour in which nobody was touched 19 countries have their turn, and those with land take about 15 small reads each. With the
@@ -75,7 +78,8 @@ pub fn Research.read(mut research: Research, at: collector.projection.At, sees_r
     if listed is .Ok(countries) {
         let has_technologies = times.timed(.ResearchTechnologies) { mut _times => research.technologies.read(at, countries, mut research.withheld) }
         if !has_technologies { return false }
-        let has_costs = times.timed(.ResearchInputs) { mut _times => research.costs.read(at, countries, sees_research, mut research.withheld) }
+        let lists_sharing = research.lists_sharing
+        let has_costs = times.timed(.ResearchInputs) { mut _times => research.costs.read(at, countries, sees_research, lists_sharing, mut research.withheld) }
         if !has_costs { return false }
         if SLOTS.should_walk(at.hour, at.is_forced) { research.found_slots = .Some(times.timed(.ResearchSlots) { mut _times => read_slots(countries, mut research.withheld) }) }
     }

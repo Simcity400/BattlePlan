@@ -1,0 +1,22 @@
+{
+ "about": "The menu of a page in the sidebar, renaming in place, and the question before it is deleted. No Rust test opens the menu on the first and on the last page",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "Mine", "--no-settle"],
+  ["app", "page", "Mine", "--add", "factories/race", "--timeout", "120"],
+  {"keep": "page"},
+  ["app", "click", "Mine", "--role", "button", "--button", "secondary"],
+  {"keep": "own-page"},
+  ["app", "click", "Rename Page"],
+  {"keep": "renaming"},
+  ["app", "key", "Escape"],
+  ["app", "click", "Overview", "--role", "button", "--button", "secondary"],
+  {"keep": "first-page"},
+  ["app", "key", "Escape"],
+  ["app", "page", "--new", "Empty", "--no-settle"],
+  {"keep": "empty-page"}
+ ]
+}

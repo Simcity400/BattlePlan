@@ -235,3 +235,14 @@ pub fn Step.hook_call(step: Step) -> Call fails { Halt } {
         flags: word[14], rax: word[15], rsp: word[16], stack, vectors
     }
 }
+
+/// Each stretch that was read at the place, with what changed in it since the read before: its bytes are XORed onto those, or stand for themselves where nothing was read yet.
+pub fn Step.each_read(step: Step, each: (u64, [u8]) -> ()) {
+    let from: u64 = 0
+    for span in step.spans {
+        each(span.address, step.payload.view_of()[from..from + span.length])
+        from += span.length
+    }
+}
+/// How many of the reads there the game refused.
+pub fn Step.refusals(step: Step) -> u64 { step.refused.len() }

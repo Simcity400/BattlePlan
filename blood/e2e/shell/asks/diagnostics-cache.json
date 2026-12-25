@@ -1,0 +1,20 @@
+{
+ "about": "What the app keeps is measured at every visit: a failure is told from an empty folder, and a visit that is over does not overwrite the next one's",
+ "from": ["acceptance.rs diagnostics_distinguishes_an_unreadable_cache_from_an_empty_one_and_refreshes_it", "acceptance.rs a_previous_diagnostics_visit_cannot_overwrite_the_current_cache_measurement"],
+ "steps": [
+  {"play": [1, {"fail-jobs": 2}, [{"app": {"Go": {"Settings": "About"}}}, 2, "settle", 2], {"press": "Show Report"}, 2, {"snapshot": "failed"}, [{"app": {"Go": {"Settings": "Folders"}}}, 2], [{"app": {"Go": {"Settings": "About"}}}, 2, "settle", 2], {"snapshot": "first"}, [{"app": {"Go": {"Settings": "Folders"}}}, 2]],
+   "so": [
+    "report_in = lambda seen: [text for part in seen.accessibility for text in (part['value'], part.label) if text and '\"versions\"' in text]",
+    "cache = lambda seen: parsed(report_in(seen)[0]).cache",
+    "cache(failed).bytes is None and isinstance(cache(failed).failed, str)",
+    "before = cache(first).bytes",
+    "before >= 0"]},
+  {"write": "$(config)/grown.bin", "text": "$('0' * 1048576)"},
+  {"play": [[{"app": {"Go": {"Settings": "About"}}}, 2, "settle", 2], {"press": "Show Report"}, 2], "so": ["cache(it).bytes >= before + 1048576"]},
+  {"for": "seed", "in": [1, 2, 3, 4], "do": [
+    {"fresh": "$('visits' + str(seed))"},
+    {"play": [1, "hold-pool", {"app": {"Go": {"Settings": "About"}}}, 1, {"app": {"Go": {"Settings": "Folders"}}}, 1, {"app": {"Go": {"Settings": "About"}}}, 1, "release-pool", {"scramble": "$(seed)"}, 2, "settle", 2, {"press": "Show Report"}, 2],
+     "so": [
+      "cache(it).visit == 2"]}]}
+ ]
+}
