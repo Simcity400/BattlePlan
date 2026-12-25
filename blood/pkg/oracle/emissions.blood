@@ -25,7 +25,7 @@ pub fn country_emission_layout(captured: Captured) -> Option<Vec<content.save.co
             layout.push(content.save.countries.CountryEmissionIdentity { physical_slot, own_id, actual: .Reserved, tag: rows[0].tag.clone() })
             continue
         }
-        let .Some(country) = countries.of_number(own_id) else { fail invalid("physical country emission has an unresolved positive own ID") }
+        let .Some(country) = countries.by_number(own_id) else { fail invalid("physical country emission has an unresolved positive own ID") }
         if country.id != own_id || country.canonical_slot == 0 { fail invalid("physical country emission own ID differs from its canonical object") }
         layout.push(content.save.countries.CountryEmissionIdentity { physical_slot, own_id, actual: .Canonical(country.canonical_slot), tag: country.tag.clone() })
     }

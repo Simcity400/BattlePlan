@@ -225,7 +225,8 @@ priv fn declarations(types: content.names.buildings.Buildings, name: str) -> Vec
 /// The place that the game makes for the building.
 priv fn generated(types: content.names.buildings.Buildings, building: content.names.buildings.BuildingType) -> Option<str> {
     let .Some(slot) = types.slot(building.name) else { return .None }
-    .Some(slot.spawn().name.clone())
+    let spawn = slot.spawn()
+    .Some(spawn.name.clone())
 }
 /// The place that the building borrows, unless its name is that of a building.
 priv fn redirect(types: content.names.buildings.Buildings, building: content.names.buildings.BuildingType) -> Option<str> {

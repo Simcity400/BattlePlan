@@ -108,14 +108,11 @@ priv struct Pick { slot: SlotId = SlotId {}, clip: ClipId = ClipId {}, parent: O
 priv struct Context { slot: Option<Key> = .None, slot_refused: bool = false, clip: Option<ClipBits> = .None, clip_refused: bool = false, parent: Option<Key> = .None, parent_refused: bool = false }
 /// A part as it was built last. `owner` is a place in the owners of that build, or `NO_OWNER`. `last`: its place among the parts of
 /// the build before that, or `NOBODY`.
-@derive(Copy)
 priv struct Committed { key: Key, last: u32, stamp: Stamp, context: Context, owner: u32, clips: (u64, u64), slots: (u64, u64), uses: (u64, u64), keepable: bool, kept: bool, built: u64, owned: u64, waits: bool, item: u32 }
 /// How much there was at a moment, to go back to it.
 @derive(Copy)
 priv struct Checkpoint { marks: u64 = 0, records: u64 = 0, hits: u64 = 0, nodes: u64 = 0, clips: u64 = 0, slots: u64 = 0, undo: u64 = 0, claimed: u64 = 0 }
-@derive(Copy)
 priv struct Open { key: Key = Key {}, last: u32 = 0xffff_ffff, stamp: Stamp = Stamp { bits: 0 }, body: u32 = 0, entry: Pick = Pick {}, context: Context = Context {}, owner: u32 = 0xffff_ffff, at: Checkpoint = Checkpoint {}, declared: u64 = 0, uses: u64 = 0, writes: u64 = 0, item: u64 = 0, owned: u64 = 0, fault: bool = false, raw: bool = false, duplicate: bool = false, waited: bool = false }
-@derive(Copy)
 priv struct Join { key: Key = Key {}, slot: Option<SlotId> = .None, started: bool = false, at: Checkpoint = Checkpoint {}, pick: Pick = Pick {}, fault: bool = false }
 
 /// The end of a line that the next one may continue.
@@ -535,9 +532,9 @@ priv fn Out.find_part(mut out: Out, key: Key) -> u32 {
     at
 }
 /// This part is done. `last`: where it stood in the last build.
-priv fn Out.put_part(mut out: Out, record: Committed) {
+priv fn Out.put_part(mut out: Out, move record: Committed) {
     if record.last == NOBODY { let _ = out.new_parts.insert(record.key) } else { out.taken[record.last.to_u64()] = out.pending.len().to_u32() }
-    out.pending.push(record)
+    out.pending.push(move record)
 }
 priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     assert !out.is_open && !out.is_joining
@@ -547,16 +544,19 @@ priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     let duplicate = if at_last == NOBODY { !out.new_parts.is_empty() && out.new_parts.contains(key) } else { out.taken[at_last.to_u64()] != NOBODY }
     let clips = out.clips.len()
     let context = out.context()
-    let last: Option<Committed> = if duplicate || at_last == NOBODY { .None } else { .Some(out.committed[at_last.to_u64()]) }
+    let has_last = !duplicate && at_last != NOBODY
     let item = out.items.len()
-    let was: u32 = if last is .Some(c) { c.item } else { NOBODY }
+    let was: u32 = if has_last { out.committed[at_last.to_u64()].item } else { NOBODY }
     let entry = BuiltItem { part: .Some((key, stamp)), kept: false, marks: out.marks.len().to_u32(), hits: out.hits.len().to_u32(), nodes: out.nodes.len().to_u32(), was }
-    if last is .Some(c) {
-        let fits = c.keepable && !out.is_forgotten && !(context.slot_refused || context.clip_refused || context.parent_refused) && c.stamp == stamp && c.context == context && out.is_owned_as(c.owner) && clips == c.clips.0 && (out.claimed.is_empty() || !out.claimed.contains(key))
-        if fits && out.uses_hold(c) && out.replay_fits(c) && out.prefix_holds(clips) {
+    if has_last {
+        let i = at_last.to_u64()
+        let fits = out.committed[i].keepable && !out.is_forgotten && !(context.slot_refused || context.clip_refused || context.parent_refused) && out.committed[i].stamp == stamp && out.committed[i].context == context && out.is_owned_as(out.committed[i].owner) && clips == out.committed[i].clips.0 && (out.claimed.is_empty() || !out.claimed.contains(key))
+        let uses = out.committed[i].uses
+        let slots = out.committed[i].slots
+        if fits && out.uses_hold(uses) && out.replay_fits(slots) && out.prefix_holds(clips) {
             out.items.push(BuiltItem { kept: true, ..entry })
             out.kept += 1
-            out.replay(at_last, c)
+            out.replay(at_last)
             return true
         }
     }
@@ -573,14 +573,14 @@ priv fn Out.is_part_kept(mut out: Out, key: Key, stamp: Stamp) -> bool {
     false
 }
 /// Every slot the part selected by key is declared in this build.
-priv fn Out.uses_hold(out: Out, c: Committed) -> bool {
-    for i in c.uses.0..c.uses.1 { if out.slot_place(out.committed_uses[i]) is .None { return false } }
+priv fn Out.uses_hold(out: Out, uses: (u64, u64)) -> bool {
+    for i in uses.0..uses.1 { if out.slot_place(out.committed_uses[i]) is .None { return false } }
     true
 }
-priv fn Out.replay_fits(out: Out, c: Committed) -> bool {
-    if out.slots.len() + (c.slots.1 - c.slots.0) <= SLOT_LIMIT { return true }
+priv fn Out.replay_fits(out: Out, slots: (u64, u64)) -> bool {
+    if out.slots.len() + (slots.1 - slots.0) <= SLOT_LIMIT { return true }
     let new: Set<Key> = Set.new()
-    for i in c.slots.0..c.slots.1 {
+    for i in slots.0..slots.1 {
         let key = out.committed_declared[i].0
         if out.slot_place(key) is .None { let _ = new.insert(key) }
     }
@@ -597,9 +597,20 @@ priv fn Out.prefix_holds(mut out: Out, clips: u64) -> bool {
 /// Where the part that was drawn last stands among the items of this build, and where it stood in the last one, or far beyond.
 pub fn Out.last_place(out: Out) -> (u64, u64) { let i = out.items.len() - 1; (i, out.items[i].was.to_u64()) }
 /// Declares again what a kept part declared.
-priv fn Out.replay(mut out: Out, last: u32, c: Committed) {
+priv fn Out.replay(mut out: Out, last: u32) {
+    let at = last.to_u64()
+    let clips = out.committed[at].clips
+    let old_slots = out.committed[at].slots
+    let old_uses = out.committed[at].uses
+    let key = out.committed[at].key
+    let stamp = out.committed[at].stamp
+    let context = out.committed[at].context
+    let keepable = out.committed[at].keepable
+    let built = out.committed[at].built
+    let owned = out.committed[at].owned
+    let waits = out.committed[at].waits
     let epoch = out.epoch
-    for i in c.clips.0..c.clips.1 {
+    for i in clips.0..clips.1 {
         let rect = out.committed_clips[i]
         out.clips.push(rect)
         out.clip_body.push(0)
@@ -607,48 +618,63 @@ priv fn Out.replay(mut out: Out, last: u32, c: Committed) {
         out.clip_at.insert(clip_bits(rect), (i + 1).to_u16())
     }
     let slots = out.declared.len()
-    for i in c.slots.0..c.slots.1 {
+    for i in old_slots.0..old_slots.1 {
         let slot = out.committed_declared[i]
         out.declared.push(slot)
         let _ = out.declare(slot.0, slot.1)
     }
     let uses = out.uses.len()
-    for i in c.uses.0..c.uses.1 {
+    for i in old_uses.0..old_uses.1 {
         let used = out.committed_uses[i]
         out.uses.push(used)
     }
-    out.owned += c.owned
-    if c.waits { out.is_waiting = true }
+    out.owned += owned
+    if waits { out.is_waiting = true }
     let owner = out.owner_place()
-    let now = Committed { last, owner, slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), kept: true, item: (out.items.len() - 1).to_u32(), ..c }
-    out.put_part(now)
+    let now = Committed { key, last, stamp, context, owner, clips, slots: (slots, out.declared.len()), uses: (uses, out.uses.len()), keepable, kept: true, built, owned, waits, item: (out.items.len() - 1).to_u32() }
+    out.put_part(move now)
 }
 priv fn Out.end_part(mut out: Out) {
     assert out.is_open && !out.is_joining
-    let open = out.open
+    let entry = out.open.entry
+    let fault = out.open.fault
+    let waited = out.open.waited
+    let at = out.open.at
+    let declared = out.open.declared
+    let uses = out.open.uses
+    let writes = out.open.writes
+    let item = out.open.item
+    let duplicate = out.open.duplicate
+    let key = out.open.key
+    let last = out.open.last
+    let stamp = out.open.stamp
+    let context = out.open.context
+    let owner = out.open.owner
+    let raw = out.open.raw
+    let owned = out.open.owned
     out.is_open = false
-    out.pick = open.entry
+    out.pick = entry
     out.joints.clear()
-    let waits = out.is_waiting && !open.fault
-    out.is_waiting = open.waited || waits
-    if open.fault {
-        out.rollback(open.at)
-        out.declared.truncate(open.declared)
-        out.uses.truncate(open.uses)
-        out.owner_writes.truncate(open.writes)
-        out.items.truncate(open.item)
+    let waits = out.is_waiting && !fault
+    out.is_waiting = waited || waits
+    if fault {
+        out.rollback(at)
+        out.declared.truncate(declared)
+        out.uses.truncate(uses)
+        out.owner_writes.truncate(writes)
+        out.items.truncate(item)
         let _ = out.fresh.try_pop()
     } else {
-        out.undo.truncate(open.at.undo)
-        out.claimed_new.truncate(open.at.claimed)
+        out.undo.truncate(at.undo)
+        out.claimed_new.truncate(at.claimed)
     }
-    if open.duplicate { return }
+    if duplicate { return }
     let record = Committed {
-        key: open.key, last: open.last, stamp: open.stamp, context: open.context, owner: open.owner, clips: (open.at.clips, out.clips.len()), slots: (open.declared, out.declared.len()), uses: (open.uses, out.uses.len()),
-        keepable: !open.fault && !open.raw, kept: false, built: out.build_no, owned: open.owned, waits, item: if open.fault { NOBODY } else { open.item.to_u32() },
+        key, last, stamp, context, owner, clips: (at.clips, out.clips.len()), slots: (declared, out.declared.len()), uses: (uses, out.uses.len()),
+        keepable: !fault && !raw, kept: false, built: out.build_no, owned, waits, item: if fault { NOBODY } else { item.to_u32() },
     }
-    out.put_part(record)
-    if open.fault { out.dropped.push(open.key) } else { out.owned += open.owned }
+    out.put_part(move record)
+    if fault { out.dropped.push(key) } else { out.owned += owned }
 }
 priv fn Out.rollback(mut out: Out, at: Checkpoint) {
     for i in at.marks..out.marks.len() { let _ = out.mark_at.remove(out.marks[i].key) }
@@ -693,16 +719,18 @@ pub fn Out.joined(mut out: Out, key: Key, build: (mut Out) -> ()) {
     build(mut out)
     out.skipping = false
     out.is_joining = false
-    let join = out.join
-    if join.fault {
-        out.rollback(join.at)
+    let fault = out.join.fault
+    let join_at = out.join.at
+    let join_pick = out.join.pick
+    if fault {
+        out.rollback(join_at)
         // What was selected inside may be gone.
-        if out.slot_handle(out.pick.slot) is .Stale { out.pick.slot = join.pick.slot }
-        if out.clip_handle(out.pick.clip) is .Stale { out.pick.clip = join.pick.clip }
-        if out.pick.parent is .Some(n) && out.node_handle(n) is .Stale { out.pick.parent = join.pick.parent }
+        if out.slot_handle(out.pick.slot) is .Stale { out.pick.slot = join_pick.slot }
+        if out.clip_handle(out.pick.clip) is .Stale { out.pick.clip = join_pick.clip }
+        if out.pick.parent is .Some(n) && out.node_handle(n) is .Stale { out.pick.parent = join_pick.parent }
     } else if !out.is_open {
-        out.undo.truncate(join.at.undo)
-        out.claimed_new.truncate(join.at.claimed)
+        out.undo.truncate(join_at.undo)
+        out.claimed_new.truncate(join_at.claimed)
     }
 }
 priv fn is_join_member(mut out: Out, key: Key) -> bool {

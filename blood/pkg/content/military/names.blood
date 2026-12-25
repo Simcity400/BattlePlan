@@ -1,7 +1,7 @@
 /// The names of the parts of a doctrine, and the reader of their files.
 namespace content.military.doctrines.names
 
-@derive(Default)
+@derive(Default, content.kept.Keep)
 pub struct Name {
     pub value: Vec<u8>
     /// Why the name cannot be shown.

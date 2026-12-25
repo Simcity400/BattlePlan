@@ -1,0 +1,142 @@
+namespace collector.core
+
+/// Eight bytes at each address.
+priv fn words_at(words: [(u64, u64)]) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = []
+    for (address, word) in words {
+        let bytes: Vec<u8> = Vec.zeroed_u8(8)
+        bytes.put_u64_le(0, word)
+        stretches.push(engine.memory.Stretch { address, bytes })
+    }
+    engine.memory.Image.new(stretches)
+}
+/// Every register has a number of its own: 0x100 for the first of `Register`, 0x101 for the next.
+priv fn told_apart() -> Registers {
+    let registers = Registers.none()
+    for i in 0u64..16 {
+        registers.words[i] = 0x100 + i
+        registers.vectors[i] = 0x200 + i
+    }
+    registers.stack = 0x5000
+    registers.answer = 0x300
+    registers.caller = 0x7777
+    registers.kept_at = 0x9000
+    registers
+}
+priv fn at(which: Register) -> u64 { 0x100 + std.arena.Ordinal.index(which) }
+priv fn place_at(hook: collector.timing.Hook, place: u32) -> NativePlace {
+    let found: Vec<NativePlace> = [one for one in native_places(hook) if one.place == place]
+    assert found.len() == 1
+    found[0]
+}
+priv fn here(place: NativePlace, registers: Registers, words: [(u64, u64)]) -> Arrival {
+    provide { engine.memory.Memory.Recorded(words_at(words)) } {
+        let .Here(arrival) = place.arrive(registers) else { assert false; return Arrival { call: Call.made(place.hook, 0, [0; 8]), registers: [0; 16], stack: 0 } }
+        arrival
+    }
+}
+
+test "a function's entry gives its arguments in the native order, and its result comes out of RAX" {
+    // AT(take_decision, 0xee7afb, SAME), a function with five arguments.
+    let place = native_places(.TakeDecision)[0]
+    let arrival = here(place, told_apart(), [])
+    assert arrival.call.arguments == [at(.Rdi), at(.Rsi), at(.Rdx), at(.Rcx), at(.R8), 0, 0, 0]
+    assert arrival.call.caller == 0x7777 && arrival.call.stack == 0x5000 && arrival.stack == 0x5000 && arrival.registers == [0; 16]
+    let call = move arrival.call
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert place.finish(mut call, told_apart()) && call.result == at(.Rax) }
+}
+
+test "a place in the middle of a function gives what its line names, and its END the result" {
+    // AT(take_decision, 0xee8147, [r13+0x10], rsi) and END(take_decision, 0xee814c, _).
+    let place = place_at(.TakeDecision, 0xee8147)
+    let arrival = here(place, told_apart(), [(at(.R13) + 0x10, 0x4242)])
+    assert arrival.call.arguments == [0x4242, at(.Rsi), 0, 0, 0, 0, 0, 0] && !place.is_end
+    let over = place_at(.TakeDecision, 0xee814c)
+    let call = move arrival.call
+    call.result = 5
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert over.is_end && over.finish(mut call, told_apart()) && call.result == 0 }
+    // END(clean_targeted, 0xeeba13, r12).
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert place_at(.CleanTargeted, 0xeeba13).finish(mut call, told_apart()) && call.result == at(.R12) }
+}
+
+test "a word that can't be read is no value, whatever else the line names" {
+    provide { engine.memory.Memory.Recorded(words_at([])) } { assert place_at(.TakeDecision, 0xee8147).arrive(told_apart()) is .Unread }
+}
+
+test "an answer in RAX is told as on Windows: by where it lies, with the arguments behind it one further" {
+    // AT(ability_cost, 0x1af0450, RESULT_IN_RAX).
+    let place = native_places(.AbilityCost)[0]
+    let arrival = here(place, told_apart(), [])
+    let answer = 0x9000u64 + 17 * 8
+    assert arrival.call.arguments == [at(.Rdi), answer, at(.Rsi), at(.Rdx), at(.Rcx), 0, 0, 0]
+    let call = move arrival.call
+    provide { engine.memory.Memory.Recorded(words_at([(answer, 0x300)])) } {
+        assert place.finish(mut call, told_apart()) && call.result == answer && engine.memory.read<u64>(call.arguments[1]) == .Some(0x300)
+    }
+}
+
+test "the copy of a register lies where C and the callback look for it" {
+    // The form of `Registers` that `address_of` counts on.
+    let registers = told_apart()
+    for (which, value) in [(0u8, 0x100u64), (15, 0x10f), (exe.linux.STACK, 0x5000), (exe.linux.ANSWER, 0x300), (exe.linux.VECTORS, 0x200), (exe.linux.VECTORS + 15, 0x20f)] { assert registers.word(which) == value }
+    assert registers.address_of(0) == 0x9000 && registers.address_of(exe.linux.STACK) == 0x9000 + 128 && registers.address_of(exe.linux.ANSWER) == 0x9000 + 136
+    assert registers.address_of(exe.linux.VECTORS) == 0x9000 + 144 && std.mem.size_of<Registers>() == 36 * 8
+    // AT(append_taken, 0xee7b8d, r15+0x40, &r14).
+    let arrival = here(place_at(.AppendTaken, 0xee7b8d), registers, [])
+    assert arrival.call.arguments[..3] == [at(.R15) + 0x40, 0x9000 + 8, 0]
+}
+
+test "sums, words behind words and what is taken away" {
+    let registers = told_apart()
+    // AT(expiry_transfer, 0xee99ac, r15+0x58, r14+rbx*8).
+    assert here(place_at(.ExpiryTransfer, 0xee99ac), registers, []).call.arguments[..2] == [at(.R15) + 0x58, at(.R14) + at(.Rbx) * 8]
+    // AT(days_shown, 0xeea04a, rbx, [r12+0x8]+0x8).
+    assert here(place_at(.DaysShown, 0xeea04a), registers, [(at(.R12) + 8, 0x6000)]).call.arguments[..2] == [at(.Rbx), 0x6008]
+    // AT(taken_removed, 0xee9166, rsi=r12, rdi=r13, r13=r14*8-0x8).
+    let taken = here(place_at(.TakenRemoved, 0xee9166), registers, []).notice()
+    assert taken.register(.Rsi) == at(.R12) && taken.register(.Rdi) == at(.R13) && taken.register(.R13) == at(.R14) * 8 - 8 && taken.register(.R14) == 0 && taken.stack == 0x4ff8 && taken.call.stack == 0x4ff8
+    // AT(window_past_viewer, 0x1ff5f7f, rbp=rsp, r14=0x1-rbx): nothing is below 0, it wraps as the game's own numbers do.
+    let past = here(place_at(.WindowPastViewer, 0x1ff5f7f), registers, []).notice()
+    assert past.register(.Rbp) == 0x5000 && past.stack == 0x4ff8 && past.register(.R14) == 1u64.wrapping_sub(at(.Rbx))
+}
+
+test "a place that stands for two hooks asks for whom the game came" {
+    // AT(mission_removed, 0xeeaffb, rbx=r15, rsi=[rbp-0x20], IF r14!=[rbp]-0x29), and mission_cancelled with ==.
+    let registers = told_apart()
+    let frame = at(.Rbp)
+    for (word, is_cancelled) in [(at(.R14) + 0x29, true), (at(.R14) + 0x28, false)] {
+        for hook in [collector.timing.Hook.MissionCancelled, .MissionRemoved] {
+            let is_own = (hook == .MissionCancelled) == is_cancelled
+            provide { engine.memory.Memory.Recorded(words_at([(frame, word), (frame - 0x20, 0x4242)])) } {
+                match place_at(hook, 0xeeaffb).arrive(registers) {
+                    .Here(arrival) => { assert is_own && arrival.registers[std.arena.Ordinal.index<Register>(.Rsi)] == 0x4242 && arrival.registers[std.arena.Ordinal.index<Register>(.Rbx)] == at(.R15) }
+                    .ForAnother => { assert !is_own }
+                    .Unread => { assert false }
+                }
+            }
+        }
+    }
+    // For another it is no matter that the rest can't be read.
+    provide { engine.memory.Memory.Recorded(words_at([(frame, 0)])) } { assert place_at(.MissionCancelled, 0xeeaffb).arrive(registers) is .ForAnother }
+}
+
+test "a call that is asked for its registers has the arguments as well" {
+    // AT(war_tied, 0xacf6fe, SAME, rdi=r13).
+    let arrival = here(place_at(.WarTied, 0xacf6fe), told_apart(), [])
+    assert arrival.call.arguments[..4] == [at(.Rdi), at(.Rsi), at(.Rdx), at(.Rcx)]
+    assert arrival.registers[std.arena.Ordinal.index<Register>(.Rdi)] == at(.R13) && arrival.registers[std.arena.Ordinal.index<Register>(.Rsi)] == 0
+}
+
+test "a notice of a function's entry has the arguments under the names of Windows" {
+    // AT(world_reset, 0x20e0940, SAME) and AT(land_wipe, .., rcx=rdi, rdx=rsi).
+    let notice = here(native_places(.WorldReset)[0], told_apart(), []).notice()
+    assert notice.register(.Rcx) == at(.Rdi) && notice.register(.Rdx) == at(.Rsi) && notice.register(.R8) == at(.Rdx) && notice.register(.R9) == at(.Rcx)
+    assert notice.call.arguments[..4] == [at(.Rdi), at(.Rsi), at(.Rdx), at(.Rcx)]
+    let wiped = here(native_places(.LandWipe)[0], told_apart(), []).notice()
+    assert wiped.call.arguments == [at(.Rdi), at(.Rsi), 0, 0, 0, 0, 0, 0] && wiped.register(.Rcx) == at(.Rdi) && wiped.stack == 0x5000
+}
+
+test "a hook for which another speaks has no place of its own" {
+    // NONE(mission_appended, scripted_mission_appended).
+    assert native_places(.MissionAppended).is_empty() && !native_places(.ScriptedMissionAppended).is_empty()
+}

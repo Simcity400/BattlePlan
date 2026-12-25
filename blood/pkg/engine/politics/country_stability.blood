@@ -319,6 +319,11 @@ priv fn is_same_country(countries: engine.country.CountryReader, country: engine
 
 /// The history in which a country counts the bombers that it has met: a ring of rows, each a list of values.
 priv const RING: u64 = 0x10
+/// In the ring: its rows, how many there are, where the next one goes, and whether it has been round.
+priv const RING_ROWS: u64 = 0x08
+priv const RING_SIZE: u64 = 0x20
+priv const RING_NEXT: u64 = 0x24
+priv const RING_WRAPPED: u64 = 0x28
 priv const RING_COLUMN: u64 = 1
 priv const RING_SATURATION: i64 = 0x53e2_d620_fb40
 
@@ -327,12 +332,12 @@ priv fn interception_sum(country: engine.memory.Object<engine.country.Country>) 
     let ring = stability_pointer(stability_at(statistics, RING)?)?
     let header: [u8; 41] = [0; 41]
     fill(ring, mut header, "interception ring unreadable")?
-    let size = std.bytes.load_u32_le(header, 0x20).to_i32()
-    let head = std.bytes.load_u32_le(header, 0x24).to_i32()
-    let is_wrapped = header[0x28] != 0
+    let size = std.bytes.load_u32_le(header, RING_SIZE).to_i32()
+    let head = std.bytes.load_u32_le(header, RING_NEXT).to_i32()
+    let is_wrapped = header[RING_WRAPPED] != 0
     let count = std.num.min(if is_wrapped { size } else { head }, size)
     if count <= 0 { return 0 }
-    let data = stability_target(std.bytes.load_u64_le(header, 0x08))?
+    let data = stability_target(std.bytes.load_u64_le(header, RING_ROWS))?
     let sum: i64 = 0
     for index in 0..count {
         let slot = if is_wrapped { head.wrapping_add(index) % size } else { index }

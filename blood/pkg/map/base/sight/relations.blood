@@ -172,14 +172,16 @@ priv fn NativeRelations.country(relations: NativeRelations, owner: u32) -> view 
     own
 }
 pub fn NativeRelations.is_co_belligerent(relations: NativeRelations, owner: u32, target: u32) -> bool fails { record.Invalid } {
-    match relations.country(owner)?.beside {
+    let own = relations.country(owner)?
+    match own.beside {
         .Ok(targets) => targets.contains(target)
         .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
     }
 }
 /// Whether the country fights the one without a number.
 pub fn NativeRelations.is_zero_at_war(relations: NativeRelations, owner: u32) -> bool fails { record.Invalid } {
-    match relations.country(owner)?.zero_war {
+    let own = relations.country(owner)?
+    match own.zero_war {
         .Ok(war) => war[0] != 0 && war[1] == 0
         .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
     }

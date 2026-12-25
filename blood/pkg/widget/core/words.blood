@@ -144,8 +144,8 @@ priv fn is_named_in(own: Phrase, noun: str) -> bool {
 pub struct Drill { pub title: Option<str>, pub suffix: str, pub parent: Option<str>, pub path: Vec<str> }
 pub const BACK_TO: str = "Back To"
 pub const PATH_STEP: str = " › "
-pub fn Drill.title_in(drill: Drill, frame: str) -> str { "${drill.title ?? frame.clone()}${drill.suffix}" }
-pub fn Drill.back(drill: Drill, frame: str) -> str { "$BACK_TO ${drill.parent ?? frame.clone()}" }
+pub fn Drill.title_in(drill: Drill, frame: str) -> str { if drill.title is .Some(title) { "$title${drill.suffix}" } else { "$frame${drill.suffix}" } }
+pub fn Drill.back(drill: Drill, frame: str) -> str { if drill.parent is .Some(parent) { "$BACK_TO $parent" } else { "$BACK_TO $frame" } }
 pub fn Drill.path_in(drill: Drill, frame: str) -> str {
     let out = frame.clone()
     for step in drill.path { out.push("$PATH_STEP$step") }

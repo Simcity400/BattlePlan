@@ -87,7 +87,8 @@ fn publications(hour: derived.kit.Hour) -> Vec<Publication> fails { record.Inval
 fn countries_with_deletions(hour: derived.kit.Hour) -> std.BTreeSet<u32> {
     let countries: std.BTreeSet<u32> = std.BTreeSet.new()
     if !hour.is_complete(.CountryPowerDailyCosts) { return countries }
-    for gone in hour.changes(.CountryPowerDailyCosts).deleted { let _ = countries.insert((gone.key.low_u64() >> 32).to_u32()) }
+    let changes = hour.changes(.CountryPowerDailyCosts)
+    for gone in changes.deleted { let _ = countries.insert((gone.key.low_u64() >> 32).to_u32()) }
     countries
 }
 

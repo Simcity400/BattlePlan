@@ -251,17 +251,29 @@ priv fn supplying(shift: u64) -> engine.ship.MadeGame {
     }
     made
 }
-priv fn supplies_of(made: engine.ship.MadeGame, is_postern: bool) -> Result<Vec<(u32, u32, u8)>, engine.memory.Refused> {
+@derive(Eq)
+priv struct Supplies { rows: Vec<(u32, u32, u8)>, lack: Option<LogisticsStatusAvailabilityLack> }
+priv fn all_supplies(made: engine.ship.MadeGame, is_postern: bool) -> Result<Supplies, engine.memory.Refused> {
     let rows: Vec<LogisticsStatusAvailabilityRow> = []
     let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try LogisticsStatusAvailability.walk(TRADE_GAME, mut rows) }
-    if read is .Err(refused) { return .Err(refused.clone()) }
     for row in rows { assert row.token == kind_token(row.archetype.to_u64()) }
-    .Ok([(row.country, row.archetype, row.state) for row in rows])
+    match move read {
+        .Ok(lack) => .Ok(Supplies { rows: [(row.country, row.archetype, row.state) for row in rows], lack: move lack })
+        .Err(refused) => .Err(refused.clone())
+    }
 }
+/// The same of a game in which everything can be read.
+priv fn supplies_of(made: engine.ship.MadeGame, is_postern: bool) -> Vec<(u32, u32, u8)> fails { engine.memory.Refused } {
+    let Supplies { rows, lack } = all_supplies(made, is_postern)?
+    assert lack.is_none()
+    rows
+}
+/// What the countries list of what `supplying` made.
+priv fn all_listed() -> Vec<(u32, u32, u8)> { [(2u32, 0u32, 1u8), (2, 1, 1), (2, 2, 1), (2, 3, 1), (3, 1, 2), (3, 2, 1), (3, 3, 1)].to_vec() }
 
 test "every country lists the kinds that it has any of, and convoys that nobody has counted are undecided" {
     // The first country has spent its stock on trucks, trains and convoys, and the last one has less than no weapons.
-    let expected = [(2u32, 0u32, 1u8), (2, 1, 1), (2, 2, 1), (2, 3, 1), (3, 1, 2), (3, 2, 1), (3, 3, 1)].to_vec()
+    let expected = all_listed()
     assert supplies_of(supplying(0), false)? == expected
     assert supplies_of(supplying(8), true)? == expected
     // Three trains in stock and three that are needed leave nothing.
@@ -286,29 +298,86 @@ test "what a country has to give out follows the game's own sums" {
     let both = SupplyKind { is_truck: true, is_train: true, ..plain }
     let supply = SupplyUse { allocated_trucks: 2, required_trucks: 5, required_trains: 1 }
     let pool = ConvoyUse { cache: .Some(499_999), assigned: 3 }
-    assert available(plain, -7, supply, pool) == .Some(0) && available(plain, 7, supply, pool) == .Some(7)
+    assert available(plain, .Some(-7), .Some(supply), pool) == .Some(0) && available(plain, .Some(7), .Some(supply), pool) == .Some(7)
     // Whole convoys count, less those that have a route.
-    assert available(convoy, 0, supply, pool) == .Some(100_000)
-    assert available(convoy, 0, supply, ConvoyUse {}).is_none()
-    assert available(truck, 400_000, supply, pool) == .Some(100_000)
-    assert available(train, 50_000, supply, pool) == .Some(0)
+    assert available(convoy, .Some(0), .Some(supply), pool) == .Some(100_000)
+    assert available(convoy, .Some(0), .Some(supply), ConvoyUse {}).is_none()
+    assert available(truck, .Some(400_000), .Some(supply), pool) == .Some(100_000)
+    assert available(train, .Some(50_000), .Some(supply), pool) == .Some(0)
     // A truck is no train, even when the game says both.
-    assert available(both, 400_000, supply, pool) == .Some(100_000)
+    assert available(both, .Some(400_000), .Some(supply), pool) == .Some(100_000)
+    // What is missing matters only to the kinds that are made of it.
+    assert available(plain, .None, .Some(supply), pool).is_none() && available(plain, .Some(7), .None, ConvoyUse {}) == .Some(7)
+    assert available(convoy, .None, .None, pool) == .Some(100_000)
+    assert available(truck, .Some(400_000), .None, pool).is_none() && available(train, .Some(400_000), .None, pool).is_none()
     let trains = game.values.native.equipment_type.TRAIN_MASK
     assert normalized_category(0x101) == 0x100 && normalized_category(0x41) == 0x40 && normalized_category(trains | 1) == (trains | 1)
 }
 
-test "a flag, an owner or a record that the game cannot have written is refused" {
+/// #1949's two cases. The first country has number 4 since a civil war took it into use, and was number 1 when the game made its pool.
+test "a convoy pool belongs to the country that its number leads to, the older one too" {
+    let owner_at = engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.COUNTRY.offset
+    let renamed = supplying(0)
+    renamed.put_u32(PLAYED.at + owner_at, 1)
+    renamed.put_i64(PLAYED.at + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_RAW.offset, 3_100_000)
+    let listed = all_listed()
+    listed.insert(0, (4, 1, 1))?
+    assert supplies_of(renamed, false)? == listed
+    renamed.put_u32(PLAYED.at + owner_at, PLAYED.id)
+    assert supplies_of(renamed, false)? == listed
+    // Nobody's number, another country's old and new one, one that no country has, and the country's own address.
+    let undecided = all_listed()
+    undecided[1] = (2, 1, 2)
+    for (owner, is_known) in [(0u64, true), (1, true), (PLAYED.id.to_u64(), true), (77, false), (COMPUTER.at, false)] {
+        let why = if is_known { "country convoy pool owner mismatch" } else { "country link unreadable or outside country table" }
+        let foreign = supplying(0)
+        foreign.put_u64(COMPUTER.at + owner_at, owner)
+        assert all_supplies(foreign, false)? == Supplies { rows: undecided.clone(), lack: .Some(LogisticsStatusAvailabilityLack { countries: 1, why }) }
+    }
+}
+
+test "what can't be read of a country leaves its own kinds undecided and every other country as it is" {
+    let pool = COMPUTER.at + engine.country.Country.CONVOY_STATE.offset
+    let system = TRADE_SYSTEMS + 2 * 0x1000
+    let companion = TRADE_COMPANIONS + 2 * engine.parts.SupplyCompanion.STRIDE
+    let (stock, convoys, trucks, trains) = (0u32, 1u32, 2u32, 3u32)
+    let no_stock = [stock, trucks, trains].to_vec()
+    let no_supply = [trucks, trains].to_vec()
+    for (at, value, kinds, why) in [
+        (pool + engine.parts.Convoys.CACHE_VALID.offset, 2u32, [convoys].to_vec(), "country convoy pool cache flag is not a boolean")
+        (pool, 0, [convoys].to_vec(), "country convoy pool vtable mismatch")
+        (trade_history(COMPUTER, false) + engine.parts.LoopHistory.FIELD_COUNT.offset, 5, no_stock.clone(), "logistics record size differs from its series field count")
+        (COMPUTER.place, 0, no_stock.clone(), "logistics status vtable mismatch")
+        (system, 0, no_supply.clone(), "country supply vtable mismatch")
+    ] {
+        let made = supplying(0)
+        made.put_u32(at, value)
+        check_undecided(made, kinds, why)?
+    }
+    for (at, kinds, why) in [
+        (pool + engine.parts.Convoys.ASSIGNED.offset, [convoys].to_vec(), "country convoy pool unreadable")
+        (trade_history(COMPUTER, false) + 0x800 + 3 * 8, no_stock.clone(), "logistics stock values unreadable")
+        (system + engine.world.CountrySupplySystem.ALLOCATED_TRUCKS.offset, no_supply.clone(), "country supply allocated trucks unreadable")
+        (companion + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, no_supply, "country supply required trains unreadable")
+    ] {
+        let made = supplying(0)
+        made.take_away(at, 1)
+        check_undecided(made, kinds, why)?
+    }
+}
+/// Only these kinds of the second country are undecided.
+priv fn check_undecided(made: engine.ship.MadeGame, kinds: [u32], why: str) fails { engine.memory.Refused } {
+    let expected: Vec<(u32, u32, u8)> = [(row.0, row.1, if row.0 == COMPUTER.id && kinds.any({ kind => kind == row.1 }) { 2u8 } else { row.2 }) for row in all_listed()]
+    assert all_supplies(made, false)? == Supplies { rows: expected, lack: .Some(LogisticsStatusAvailabilityLack { countries: 1, why: why.clone() }) }
+}
+
+test "what all countries share, or an oddity in every one of them, refuses the table" {
     let made = supplying(0)
     made.put_u8(kind_at(2) + engine.equipment.EquipmentType.SUPPLY_TRUCK.original, 2)
-    assert why(supplies_of(made, false)) == "equipment archetype supply_truck flag is not a boolean"
-    // Another country's number, its own place among the countries, and its own address are all not its number.
-    for owner in [PLAYED.id.to_u64(), 0, 1, COMPUTER.at] {
-        let foreign = supplying(0)
-        foreign.put_u64(COMPUTER.at + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.COUNTRY.offset, owner)
-        assert why(supplies_of(foreign, false)) == "country convoy pool owner mismatch"
-    }
-    let longer = supplying(0)
-    longer.put_u32(trade_history(COMPUTER, false) + engine.parts.LoopHistory.FIELD_COUNT.offset, 5)
-    assert why(supplies_of(longer, false)) == "logistics record size differs from its series field count"
+    assert why(all_supplies(made, false)) == "equipment archetype supply_truck flag is not a boolean"
+    let odd = supplying(0)
+    for trader in [PLAYED, COMPUTER] { odd.put_u64(trader.at + engine.country.Country.CONVOY_STATE.offset, 0) }
+    assert all_supplies(odd, false)?.lack == .Some(LogisticsStatusAvailabilityLack { countries: 2, why: "country convoy pool vtable mismatch" })
+    odd.put_u64(MANUAL.at + engine.country.Country.CONVOY_STATE.offset, 0)
+    assert why(all_supplies(odd, false)) == "country convoy pool vtable mismatch"
 }

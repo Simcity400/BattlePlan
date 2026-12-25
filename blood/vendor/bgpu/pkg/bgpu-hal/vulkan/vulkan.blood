@@ -83,6 +83,10 @@ const MAX_TOTAL_ATTACHMENTS: u64 = 17
     /// NVIDIA's fills the wrong bytes with `vkCmdFillBuffer` for more than 4096 bytes, a multiple of 16, from an offset
     /// that is not. So a fill of 4096 bytes or more is split to start at a multiple of 16.
     force_fill_buffer_with_size_greater_4096_aligned_offset_16: bool = false
+    /// NVIDIA's (610.88) draws wrong pictures with a command buffer that runs again if it isn't told that several runs may be under way:
+    /// depth tests go by what the depth picture held when it was recorded. `parity_kept storm 150 4 0 6 14` shows it. AMD's takes 35,000
+    /// cycles instead of 7,000 for each such command buffer that is submitted if it is told, so there it isn't.
+    kept_commands_run_at_once: bool = false
     /// AMD's own driver fails on mesh and task shaders whose workgroup memory SPIR-V zeroes.
     polyfill_mesh_task_workgroup_zero_init: bool = false
     /// Older ones of Arm's leak timeline semaphores.

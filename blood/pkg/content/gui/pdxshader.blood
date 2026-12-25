@@ -1,7 +1,7 @@
 /// The game's shader files: the samplers, buffers and code of each, and its render states.
 namespace content.gui.pdxshader
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Address {
     Wrap
     Mirror
@@ -20,7 +20,7 @@ pub struct Stage {
 }
 
 /// Numbers stand for the states in the order Direct3D 11 counts them, from 0.
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct BlendState {
     pub enable: bool
     pub alpha_test: bool
@@ -33,7 +33,7 @@ pub struct BlendState {
     pub write_mask: u32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct DepthStencilState {
     pub depth_enable: bool
     pub depth_write_mask: u32
@@ -48,7 +48,7 @@ pub struct DepthStencilState {
     pub stencil_ref: u32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct RasterizerState {
     pub fill_mode: u32
     pub cull_mode: u32

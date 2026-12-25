@@ -16,9 +16,11 @@ only by the card's time that the frame waited for itself (card_awaited), not by 
 it: the app says `aside` around that. All threads together may do no more than Rust's.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
-baseline. Neither the very first round after the start of a program nor its slowest may be worse than Rust's. Four rows have a
-goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under four milliseconds, all at the
-95th percentile (at), over all rounds and over the first turns after the start alone. For these the length on four cores has to stay
+baseline. Neither the very first round after the start of a program nor its slowest may be worse than Rust's. Four have a
+goal of the user's own instead (goal_ms): the opening in under a second, and in under four milliseconds the drag on the map right after
+an opening (beside map_drag_cold_p50) and later (map_drag_warm_p50) and the drag of the export preview, all at the
+95th percentile (at), over all rounds and over the first turns after the start alone. The drag with nothing in memory (map_drag_cold_p50)
+asks what Rust's row asks and has to be ten times as fast like every other (lead, 25 December, 17:44). For these the length on four cores has to stay
 below the goal, and so has the time that really passes on a machine of its own together with what the card takes here. The very first
 rounds after the starts have to stay below it by themselves, because the baseline times one opening a process and not the twentieth. The eight
 processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
@@ -40,10 +42,31 @@ with work added. Blood shows the exact hour in every round, or the run counts fo
 memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
 in the same turns, of its own and committed, now and at most, and of the card.
 
+The Rust app keeps an index of a recording on the disk. That is its ordinary state, so its processes begin with a data folder that holds it,
+for every row but the opening that asks for a first one. Ours keeps none and begins with an empty folder.
+
 A row is judged on Spain, on one of the files of [recording], both programs on the same one or each on the form it writes itself.
 What a run cannot tell leaves its row open: a wait or a send that was not told of, a goal that holds only without what waits took
 longer than they should, an input that was left out, another operation or recording, more than four cores, too few rounds, a round
 without an answer, a run that was broken off.
+
+process names the rows that share a process, so that the recording is opened once for all of them (lead, 25 December, 18:39): those that
+hold as much memory, need no fresh program and leave none of the others another state. Several rows time the same rounds and differ only in
+what is taken of them, the median, the 95th percentile or the mean of all kinds of change: these name the rows whose runs they are judged
+on, one behind the other (rounds_of), and have none of their own. A row whose rounds are put together with others' has none to warm up, so
+that each turn begins at the input that it names.
+
+[answers] at the end says of each row which unit answers for it in our app, what the app is given and which call does the work then, and
+which step of the old script (tools/check-desktop-perf.py) reads it.
+
+What stands beside a row is asked for as `--row "NAME beside"` where beside_inputs says how many inputs it has: operation 100 + the
+row's number. No baseline is of the same thing, so Rust in the same run is all it is held against, or its own goal (beside_goal_ms).
+Where a row has no beside_inputs, the figure beside it is that of the old script.
+
+Both apps begin every row in the same picture: the recording is open and nothing is left to work out, the pages show page A or the map
+lies where it lay when it was shown first, time stands still at 0.85 of the campaign, and at its last hour in the rows of page visits, the
+pointer is outside. What lies between that and an input is done outside the clock. The scenes of every row stand in
+blood/pkg/gate/rows.blood and courses.blood; the Rust app's `dev pace` does the same ones by the same numbers.
 """
 
 [recording.files]
@@ -56,8 +79,8 @@ what = "turn(events, count, dt): hands over the input and runs one turn; dt is a
 rust = "Driver::turn in app-runtime/src/headless.rs; the map's camera goes by last_frame.elapsed() and needs camera_step set (viewer/src/app.rs:684, 5526)"
 
 [provides.ready]
-unit = "H3 for the page, M2 for the map, A7 joins them"
-what = "ready(hour, page): whether every visible widget or the map shows the asked hour. The picture is compared with the Rust app's after the clock, so a wrong yes is found"
+unit = "H3 for the page (Page.waiting), M23 for the map (LiveMap.stands), A7 joins them (App.stands, a gate.Stands)"
+what = "whether every visible widget or the map shows the asked hour, how many do not, and how far the farthest is off. What the picture says is compared with the Rust app's after the clock, so a wrong yes is found"
 rust = "measure::census"
 
 [provides.poll_card]
@@ -81,23 +104,23 @@ what = "pace.aside(true) and pace.aside(false) by the helper itself, around each
 rust = "the page prewarm, the playback caches and every other reading ahead (T4). Without it Rust's own figure is too long: `run` prints how much of it others did in waits"
 
 [provides.release_caches]
-unit = "H1 for the campaign, H3 for the pages, M1 for the map"
-what = "drops everything worked out from the recording after it was opened and held only in memory"
+unit = "H1 for the campaign (Campaign.release), H3 for the pages (Page.clear), M3 for the map's hours (History), A7 joins them (gate.Forget)"
+what = "drops everything worked out from the recording after it was opened and held only in memory. Two more, for the rows that are done once in a process: the whole map as if none was shown, and the recording as if none was open"
 rust = "Shell::release_all_caches"
 
 [provides.target]
-unit = "D2"
-what = "the finished picture, to compare it with the Rust app's after the clock (pace.answer), and how far the hour that it shows lies from the one asked for (pace.behind), the farthest of all visible widgets"
+unit = "A7 (App.spoken, App.shoot), T4 (gate.Said)"
+what = "what the finished picture says, to compare it with the Rust app's after the clock (pace.answer): texts, values and places as a reader gets them, the hour and the camera. Not its pixels: one shade of one letter would make a run count for nothing. The pixels are compared by themselves, once for each input (gate.py --pictures). And how far the hour that it shows lies from the one asked for (pace.behind), the farthest of all visible widgets"
 rust = "headless.rs:17"
 
 [provides.settled]
 unit = "T4, in the Rust app"
-what = "when pace.settled() says so, a frame is not finished before its picture is exact. Only the Rust app is asked for it, behind the pairs, where it showed other hours"
+what = "when pace.settled() says so, a frame is not finished before its picture is exact, and time that plays stands still until then. The Rust app is asked for it behind the pairs, where it showed other hours, and both are asked once for every input before anything is timed (gate.py)"
 rust = "Pace::wait_woken until measure::census has every widget at the hour"
 
 [provides.command]
-unit = "A6"
-what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], takes INPUT + round modulo the row's inputs, brings itself into the state before that input outside the clock (the storm's page and hour before change i, the camera before step i), because a turn may begin with any input and pace.py asks for it again and again, and answers with a digest of the picture and of the hour it shows, or with none where no picture came"
+unit = "T4 (blood/pkg/gate), started and served by A7"
+what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], takes INPUT + round modulo the row's inputs, brings itself into the state before that input outside the clock (the storm's page and hour before change i, the camera before step i), because a turn may begin with any input and pace.py asks for it again and again, and answers with a digest of what the picture says and of the hour it shows, or with none where no picture came. An app without a window; its card is timed, or drops what it is sent (--without-card)"
 rust = "the same loop beside measure.rs on a branch of the reference, linked with blood/pkg/pace/native/pace.c (T4)"
 
 [common.empty_send_waited_for]
@@ -133,46 +156,55 @@ operation = 1006
 what = "takes INPUT MiB of the card's memory and keeps them"
 
 [group.open]
+process = "opening"
 memory = ["analytics_idle_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "Z10", "F1 to F11", "V1", "V2", "H1", "H2", "H3", "A7"]
 provides = "H1: a mark after the directory is read, after each kind of answers that others wait for, and when nothing is left to work out"
 
 [group.page]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib", "analytics_idle_commit_mib"]
 needs = ["F1", "F2", "F3", "F4", "F5", "F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: a mark when the answers of the page are read and one when its marks are built"
 
 [group.page_frame]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["W1 to W5", "D2", "X2", "H3", "A1", "A7"]
 provides = "D2: the card's time stamps and the number of redrawn pixels; H3: how many widgets were built anew"
 
 [group.page_drag]
+process = "pages"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: which hour each widget shows, for the share of exact frames"
 
 [group.play]
+process = "pages"
 memory = ["analytics_play_private_ws_mib", "analytics_play_commit_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "A7: playback by dt and not by the wall clock; H3: which hour each widget shows"
 
 [group.map_load]
+process = "first-map"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["C1 to C5", "X4", "M1 to M17", "M23", "H1", "A7"]
 provides = "M1: marks after the mount, the shaders, the pictures and the first hour; none of them works from a file that comes from a recording"
 
 [group.map_hour]
+process = "map"
 memory = ["map_open_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "H1", "A7"]
 provides = "M3: a mark when the hour's columns are read and one when the layers stand; M2: the card's time stamps, one pair for each half that is sent, and their number"
 
 [group.map_frame]
+process = "map"
 memory = ["map_open_private_ws_mib"]
 needs = ["M2", "M5 to M17", "M23", "A7"]
 provides = "M2: the card's time stamps and the camera after the turn; M23: the thing under the pointer"
 
 [group.export]
+process = "export"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "G3", "A4", "A7"]
 provides = "G3: the hour and the number of the preview that is shown; A4: the place of the slider"
@@ -250,6 +282,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_frame_p50"
 group = "play"
+warm = 0
 inputs = 120
 times = "frames of two seconds at speed 5, sixty a second"
 fault = "timed whatever they show: 120 of 121 had a widget behind; most of it is the card waking up after 14 ms of rest"
@@ -258,6 +291,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_play_frame_p95"
 group = "play"
+rounds_of = ["dashboard_play_frame_p50"]
 at = 95
 inputs = 120
 times = "the same frames, the 95th percentile"
@@ -271,6 +305,7 @@ inputs = 6
 times = "six notches down, release-caches before the first only"
 fault = "five of the six samples are warm"
 beside = "the first notch alone, release-caches before each"
+beside_inputs = 1
 now = "In Blood: drawing one page's sheets (D2's main.blood) against scene-render"
 blood_now = false
 
@@ -289,7 +324,8 @@ warm = 0
 inputs = 5
 times = "five notches in on the first chart, release-caches before the first only"
 fault = "four of the five samples are warm"
-beside = "the first notch alone"
+beside = "the first notch alone, release-caches before each"
+beside_inputs = 1
 blood_now = false
 
 [[operation]]
@@ -306,7 +342,8 @@ warm = 0
 inputs = 6
 times = "six steps of a drag inside the chart, release-caches before the first only"
 fault = "five of the six samples are warm"
-beside = "the first step alone"
+beside = "the first step alone, release-caches before each"
+beside_inputs = 1
 blood_now = false
 
 [[operation]]
@@ -324,6 +361,7 @@ inputs = 6
 times = "one frame for each of six jumps over the campaign, forward, after release-caches"
 fault = "timed whatever it shows (0 to 17 percent exact), and up to 8.7 ms of it is the app's own limit for waiting (dashboard_pass.rs:323)"
 beside = "the time until Rust's exact picture"
+beside_inputs = 6
 blood_now = false
 
 [[operation]]
@@ -333,6 +371,7 @@ inputs = 6
 times = "the same six jumps again"
 fault = "as the cold one"
 beside = "the time until Rust's exact picture"
+beside_inputs = 6
 blood_now = false
 
 [[operation]]
@@ -397,13 +436,17 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_change"
 group = "page"
+rounds_of = ["dashboard_storm_seek_near_p50", "dashboard_storm_seek_far_p50", "dashboard_storm_page_p50"]
+process = "page-storm"
 inputs = 300
-times = "the mean of 300 changes from seed to seed: 4 near seeks, 3 far ones, 3 page switches in ten"
+times = "the mean of 300 changes from seed to seed: 4 near seeks, 3 far ones, 3 page switches in ten. Its inputs are the near seeks, then the far ones, then the page switches, each in the order of the storm"
 blood_now = false
 
 [[operation]]
 name = "dashboard_storm_seek_near_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 125
 times = "the storm's seeks within a day"
 blood_now = false
@@ -411,6 +454,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_near_p95"
 group = "page"
+rounds_of = ["dashboard_storm_seek_near_p50"]
+process = "page-storm"
 at = 95
 inputs = 125
 times = "the storm's seeks within a day, the 95th percentile"
@@ -419,6 +464,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_far_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 84
 times = "the storm's seeks anywhere"
 blood_now = false
@@ -426,6 +473,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_far_p95"
 group = "page"
+rounds_of = ["dashboard_storm_seek_far_p50"]
+process = "page-storm"
 at = 95
 inputs = 84
 times = "the storm's seeks anywhere, the 95th percentile"
@@ -434,6 +483,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_page_p50"
 group = "page"
+warm = 0
+process = "page-storm"
 inputs = 91
 times = "the storm's page switches"
 blood_now = false
@@ -441,6 +492,8 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_page_p95"
 group = "page"
+rounds_of = ["dashboard_storm_page_p50"]
+process = "page-storm"
 at = 95
 inputs = 91
 times = "the storm's page switches, the 95th percentile"
@@ -458,6 +511,7 @@ blood_now = false
 [[operation]]
 name = "map_load_repeat"
 group = "map_load"
+process = "next-map"
 inputs = 1
 times = "the map in a second process over the first one's data folder"
 blood_now = false
@@ -484,7 +538,8 @@ warm = 0
 inputs = 6
 times = "six notches in at the middle of the map, release-caches before the first only"
 fault = "the camera glides by the wall clock, so a faster app draws other pictures; five of the six samples are warm"
-beside = "the glide by a fixed step, the first notch alone"
+beside = "the first notch alone, release-caches before each; the glide goes by a fixed step here as in the row"
+beside_inputs = 1
 now = "In Blood: the card's time of captured frames (X1's play.blood) against wgpu in Rust"
 blood_now = false
 
@@ -526,12 +581,13 @@ blood_now = false
 name = "map_drag_cold_p50"
 group = "map_hour"
 warm = 0
-goal_ms = 4
-at = 95
 inputs = 6
-times = "one frame for each of six jumps over the campaign on the map, after release-caches"
+times = "one frame for each of six jumps over the campaign on the map, after release-caches: nothing is in memory, so the exact hour comes out of the file"
 fault = "timed whatever it shows; the exact map came 2 s after letting go"
-beside = "the same right after opening; the turn that begins the drag is its own figure"
+beside = "the same right after the recording was opened and the map shown for the first time"
+beside_inputs = 6
+beside_goal_ms = 4
+beside_process = "after-opening"
 now = "In Blood: the drag prototype (proofs/drag) with its own clock, not this one"
 blood_now = false
 
@@ -543,12 +599,16 @@ at = 95
 inputs = 6
 times = "the same six jumps again"
 fault = "timed whatever it shows"
+beside = "the drag that begins 0, 0.5, 1 and 2 seconds after the recording was opened and the map shown for the first time, from where the map lies first and from close above the middle of Europe: what is filled behind the first picture must not hold up a frame (lead, 25 December, 21:20)"
+beside_inputs = 48
+beside_process = "first-seconds"
 now = "In Blood: the drag prototype with its own clock"
 blood_now = false
 
 [[operation]]
 name = "map_drag_settle"
 group = "map_hour"
+process = "map-storm"
 inputs = 4
 slowest = true
 times = "from letting go until the map shows the hour, the slowest of four sweeps"
@@ -583,6 +643,7 @@ inputs = 1
 times = "a click at the middle of the map until nothing loads, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns; it does not look at what is shown"
 beside = "the click until the clicked thing's window shows"
+beside_inputs = 1
 blood_now = false
 
 [[operation]]
@@ -593,18 +654,23 @@ inputs = 1
 times = "a click beside the middle of the map"
 fault = "as the cold one"
 beside = "the click until the clicked thing's window shows"
+beside_inputs = 1
 blood_now = false
 
 [[operation]]
 name = "map_storm_change"
 group = "map_hour"
+rounds_of = ["map_storm_seek_near_p50", "map_storm_seek_far_p50"]
+process = "map-storm"
 inputs = 200
-times = "the mean of 200 changes, near and far seeks alike"
+times = "the mean of 200 changes, near and far seeks alike. Its inputs are the near ones, then the far ones"
 blood_now = false
 
 [[operation]]
 name = "map_storm_seek_near_p50"
 group = "map_hour"
+warm = 0
+process = "map-storm"
 inputs = 109
 times = "the storm's seeks within a day"
 blood_now = false
@@ -612,6 +678,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_near_p95"
 group = "map_hour"
+rounds_of = ["map_storm_seek_near_p50"]
+process = "map-storm"
 at = 95
 inputs = 109
 times = "the storm's seeks within a day, the 95th percentile"
@@ -620,6 +688,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_far_p50"
 group = "map_hour"
+warm = 0
+process = "map-storm"
 inputs = 91
 times = "the storm's seeks anywhere"
 blood_now = false
@@ -627,6 +697,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_far_p95"
 group = "map_hour"
+rounds_of = ["map_storm_seek_far_p50"]
+process = "map-storm"
 at = 95
 inputs = 91
 times = "the storm's seeks anywhere, the 95th percentile"
@@ -635,6 +707,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_used_change"
 group = "map_hour"
+warm = 0
+process = "used-map"
 inputs = 30
 times = "the mean of 30 changes after zoom, pan, click and drag"
 fault = "its spread (171 ms) is nearly as large as itself (213 ms): Rust has to be read anew before a tenth means anything"
@@ -643,6 +717,8 @@ blood_now = false
 [[operation]]
 name = "map_storm_used_p95"
 group = "map_hour"
+rounds_of = ["map_storm_used_change"]
+process = "used-map"
 at = 95
 inputs = 30
 times = "the same 30 changes, the 95th percentile"
@@ -651,6 +727,7 @@ blood_now = false
 [[operation]]
 name = "analytics_return"
 group = "page"
+process = "after-map"
 memory = ["after_map_private_ws_mib"]
 inputs = 1
 times = "from the map back to page A"
@@ -690,3 +767,66 @@ inputs = 16
 times = "one frame for each of 16 steps of the slider"
 fault = "timed whatever it shows"
 blood_now = false
+
+# `unit` repairs the row when it does not hold. `call`: what `App.turn` is given (`gate.Take`), and behind the colon who does the work in it.
+# `script`: the step of the old way, and where in its report the figure stands. Cold rows have a `gate.Forget` of the caches before them.
+[answers]
+recording_first_open = { unit = "H1", call = "[.Load(FILE)], then turns until nothing is left to work out three times in a row: Campaign.start, want, make, take until progress() is .Settled; beside it H2's Files.open", script = "measure, three times settle, lap: ms" }
+dashboard_load_cold = { unit = "H3", call = "[.Pages(.Show(A))] until no widget is pending: Page.show, Page.read (H1's Campaign.turn), Page.build, Page.send", script = "until-pictured: picturedMs" }
+dashboard_page_switch_cold = { unit = "H3", call = "[.Pages(.Show(B))] until no widget is pending: as dashboard_load_cold", script = "until-pictured: picturedMs" }
+dashboard_page_switch_warm = { unit = "H3", call = "[.Pages(.Show(A))] until no widget is pending: Page.show finds the page that it kept", script = "until-pictured: picturedMs" }
+dashboard_seek_cold_p50 = { unit = "H3", call = "[.Playback(.Seek(HOUR))] until no widget is pending: Page.read (H1's Campaign.turn, out of the file), Page.build", script = "seeks: cold.p50" }
+dashboard_seek_warm_p50 = { unit = "H3", call = "[.Playback(.Seek(HOUR))] until no widget is pending: Page.read, Page.build", script = "seeks: warm.p50" }
+dashboard_play_start_cold = { unit = "H3", call = "[.Playback(.Speed(Speed.at(5))), .Playback(.Play)], one turn: Page.read with the next hour, Page.build", script = "play: runs.0.startMs" }
+dashboard_play_start_warm = { unit = "H3", call = "as dashboard_play_start_cold", script = "play: runs.0.startMs" }
+dashboard_play_frame_p50 = { unit = "H3", call = "a turn of a sixtieth of a second and no events, while time plays: Page.read, Page.build", script = "play: runs.0.frameMs.p50" }
+dashboard_play_frame_p95 = { unit = "H3", call = "as dashboard_play_frame_p50", script = "play: runs.0.frameMs.p95" }
+dashboard_scroll_cold_p50 = { unit = "H3", call = "[Moved, Wheel 3 lines down] at the page's right edge: Page.scroll_to, Page.read and build for what comes into sight, Page.steps", script = "interactions: scroll.cold.p50" }
+dashboard_scroll_warm_p50 = { unit = "H3", call = "[Moved, Wheel 3 lines up] at the page's right edge: Page.scroll_to, Page.steps", script = "interactions: scroll.warm.p50" }
+dashboard_zoom_cold_p50 = { unit = "W4", call = "[Moved, Wheel 3 lines up] over the first chart: Page.input, then widget.chart through Page.build", script = "interactions: zoom.cold.p50" }
+dashboard_zoom_warm_p50 = { unit = "W4", call = "[Moved, Wheel 3 lines down] over the first chart: as dashboard_zoom_cold_p50", script = "interactions: zoom.warm.p50" }
+dashboard_pan_cold_p50 = { unit = "W4", call = "[Moved] with the first button down in the chart: Page.input, then widget.chart through Page.build", script = "interactions: pan.cold.p50" }
+dashboard_pan_warm_p50 = { unit = "W4", call = "as dashboard_pan_cold_p50, the way back", script = "interactions: pan.warm.p50" }
+dashboard_drag_cold_p50 = { unit = "H3", call = "[.Playback(.ScrubMove(HOUR))], one turn: Page.read (H1's Campaign.turn), Page.build", script = "drag: sweeps.0.presentMs.p50" }
+dashboard_drag_warm_p50 = { unit = "H3", call = "as dashboard_drag_cold_p50", script = "drag: sweeps.0.presentMs.p50" }
+dashboard_drag_settle = { unit = "H3", call = "[.Playback(.ScrubEnd)] until no widget is pending: the last hour stands already, so a turn without news", script = "drag: sweeps.*.settledAfterMs of both, the slowest" }
+dashboard_hover_cold_p50 = { unit = "H3", call = "[Moved] onto a mark until its widget's card shows: Page.input, the card through A2's Surfaces.card", script = "interactions: hover.cold.p50" }
+dashboard_hover_warm_p50 = { unit = "H3", call = "as dashboard_hover_cold_p50", script = "interactions: hover.warm.p50" }
+dashboard_expand_cold = { unit = "H3", call = "[.Expand(.Toggle(FIRST))] until no widget is pending: Page.show with `Expanded`, Page.read, Page.build", script = "interactions: expand.coldMs" }
+dashboard_expand_warm = { unit = "H3", call = "as dashboard_expand_cold", script = "interactions: expand.warmMs" }
+dashboard_drill_cold = { unit = "H3", call = "[Moved, Button down, Button up] on a mark that leads down, two turns, until its widget shows the step: Page.input, Page.read, Page.build", script = "interactions: drill.coldMs" }
+dashboard_drill_warm = { unit = "H3", call = "as dashboard_drill_cold", script = "interactions: drill.warmMs" }
+dashboard_storm_change = { unit = "H3", call = "change i of seed 1444, [.Playback(.Seek(HOUR))] or [.Pages(.Show(PAGE))], until no widget is pending", script = "storm: 1000 / perSecond" }
+dashboard_storm_seek_near_p50 = { unit = "H3", call = "as dashboard_seek_warm_p50, at most 24 hours away", script = "storm: changes.seek-near.wallMs.p50" }
+dashboard_storm_seek_near_p95 = { unit = "H3", call = "as dashboard_storm_seek_near_p50", script = "storm: changes.seek-near.wallMs.p95" }
+dashboard_storm_seek_far_p50 = { unit = "H3", call = "as dashboard_seek_warm_p50, anywhere", script = "storm: changes.seek-far.wallMs.p50" }
+dashboard_storm_seek_far_p95 = { unit = "H3", call = "as dashboard_storm_seek_far_p50", script = "storm: changes.seek-far.wallMs.p95" }
+dashboard_storm_page_p50 = { unit = "H3", call = "as dashboard_page_switch_warm", script = "storm: changes.page.wallMs.p50" }
+dashboard_storm_page_p95 = { unit = "H3", call = "as dashboard_page_switch_warm", script = "storm: changes.page.wallMs.p95" }
+map_load_cold = { unit = "M1", call = "[.Go(.Map)] in an empty data folder until the map shows the hour: app.turn.map's read_basis and read_hours beside the turns, StillMap.settle, LiveMap.open, go, draw", script = "until-pictured: picturedMs" }
+map_load_repeat = { unit = "M1", call = "as map_load_cold, in the folder that such a process has left", script = "until-pictured in the second process: picturedMs" }
+map_seek_cold_p50 = { unit = "M2", call = "[.Playback(.Seek(HOUR))] until the map shows it: LiveMap.go (M3's History), LiveMap.draw", script = "seeks: cold.p50" }
+map_seek_warm_p50 = { unit = "M2", call = "as map_seek_cold_p50", script = "seeks: warm.p50" }
+map_zoom_cold_p50 = { unit = "M2", call = "[Moved, Wheel 2 lines up] at the middle of the map: LiveMap.hear, go with a camera that glides by the turn's seconds, draw", script = "map-interactions: zoom.cold.p50" }
+map_zoom_warm_p50 = { unit = "M2", call = "[Moved, Wheel 2 lines down]: as map_zoom_cold_p50", script = "map-interactions: zoom.warm.p50" }
+map_pan_cold_p50 = { unit = "M2", call = "[Moved] by 24 and 10 points with the middle button down: LiveMap.hear, go, draw", script = "map-interactions: pan.cold.p50" }
+map_pan_warm_p50 = { unit = "M2", call = "as map_pan_cold_p50, the way back", script = "map-interactions: pan.warm.p50" }
+map_drag_cold_p50 = { unit = "M2", call = "[.Playback(.ScrubMove(HOUR))], one turn: LiveMap.go (M3's History, the first send), LiveMap.draw (the second)", script = "drag: sweeps.0.presentMs.p50" }
+map_drag_warm_p50 = { unit = "M2", call = "as map_drag_cold_p50", script = "drag: sweeps.0.presentMs.p50" }
+map_drag_settle = { unit = "M2", call = "[.Playback(.ScrubEnd)] until the map shows the hour: LiveMap.go with the glides that a drag leaves out", script = "drag: sweeps.*.settledAfterMs of both, the slowest" }
+map_hover_cold_p50 = { unit = "M23", call = "[Moved] onto a place of the map: LiveMap.hear, go, card", script = "map-interactions: hover.cold.p50" }
+map_hover_warm_p50 = { unit = "M23", call = "as map_hover_cold_p50", script = "map-interactions: hover.warm.p50" }
+map_click_cold = { unit = "M23", call = "[Moved, Button down, Button up] at the middle, two turns, until nothing is worked on: LiveMap.hear, next_job, take, go, draw", script = "map-interactions: click.coldMs" }
+map_click_warm = { unit = "M23", call = "as map_click_cold, 40 and -20 points beside it", script = "map-interactions: click.warmMs" }
+map_storm_change = { unit = "M2", call = "change i of seed 1444, [.Playback(.Seek(HOUR))], until the map shows it", script = "storm: 1000 / perSecond" }
+map_storm_seek_near_p50 = { unit = "M2", call = "as map_seek_warm_p50, at most 24 hours away", script = "storm: changes.seek-near.wallMs.p50" }
+map_storm_seek_near_p95 = { unit = "M2", call = "as map_storm_seek_near_p50", script = "storm: changes.seek-near.wallMs.p95" }
+map_storm_seek_far_p50 = { unit = "M2", call = "as map_seek_warm_p50, anywhere", script = "storm: changes.seek-far.wallMs.p50" }
+map_storm_seek_far_p95 = { unit = "M2", call = "as map_storm_seek_far_p50", script = "storm: changes.seek-far.wallMs.p95" }
+map_storm_used_change = { unit = "M2", call = "change i of seed 1445 on a map that was zoomed, moved, clicked and dragged before: as map_storm_change", script = "storm: 1000 / perSecond" }
+map_storm_used_p95 = { unit = "M2", call = "as map_storm_used_change", script = "storm: wallMs.p95" }
+analytics_return = { unit = "H3", call = "[.Go(.Analytics)] until no widget is pending: LiveMap.leave, Page.show finds the page that it kept, Page.read", script = "until-pictured: picturedMs" }
+map_reopen = { unit = "M23", call = "[.Go(.Map)] until the map shows the hour: LiveMap.go and draw on the still map that was kept", script = "until-pictured: picturedMs" }
+export_preview_scrub_cold_p50 = { unit = "G3", call = "[.Export(.Seek(HOUR))] until the preview shows it: Studio.follow, Studio.draw", script = "export-scrub: jumpsSummary.p50" }
+export_preview_scrub_warm_p50 = { unit = "G3", call = "as export_preview_scrub_cold_p50", script = "export-scrub: warmJumpsSummary.p50" }
+export_preview_drag_frame_p50 = { unit = "G3", call = "[Moved] with the first button down on A4's Preview Date slider, one turn: Studio.draw", script = "export-scrub: drag.frameMs.p50" }

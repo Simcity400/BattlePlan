@@ -201,7 +201,7 @@ priv fn full_page(list: engine.memory.List, first: u32, why: str) -> Vec<u64> ne
 
 priv const AirBase.POOL: engine.memory.Shape<engine.parts.AirWingPool> = engine.memory.Shape.new([TABLE, part(engine.parts.AirWingPool.WINGS, 16)])
 /// Both method tables of a wing, its reference and its pool.
-priv const AirBase.WING: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 32 }, part(engine.parts.AirWing.POOL, 8)])
+priv const AirBase.WING: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([TABLE, part(engine.parts.AirWing.SECONDARY, 8), part(engine.parts.AirWing.REFERENCE_TYPE, 8), part(engine.parts.AirWing.POOL, 8)])
 
 priv fn read_pools(page: Vec<u64>, mut buffers: RegistrationBuffers, mut carrier: CarrierCapture) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let overflow = "module address overflow"

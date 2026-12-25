@@ -137,7 +137,7 @@ priv fn compare_positive(captured: oracle.Captured, places: [u32], emissions: [c
         if ordinal >= emissions.len() { continue }
         let identity: view content.save.countries.CountryEmissionIdentity = emissions[ordinal].identity
         if tag != identity.tag { report.difference("reserved country intel emission $ordinal.tag", tag, identity.tag) }
-        let .Some(country) = countries.of_number(places[ordinal]) else { continue }
+        let .Some(country) = countries.by_number(places[ordinal]) else { continue }
         if identity.actual != .Canonical(country.canonical_slot) { report.difference("reserved country intel emission $ordinal.actual identity", country.canonical_slot, identity.actual) }
     }
 }

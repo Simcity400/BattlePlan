@@ -249,7 +249,7 @@ fn compare_overrides(captured: oracle.Captured, save: content.save.Save, kept: K
     let asked: std.BTreeSet<u32> = std.BTreeSet.new()
     known.for_each { country, _ => let _ = asked.insert(country) }
     let controllers: std.BTreeSet<u32> = std.BTreeSet.new()
-    for state in states.view_of() { if countries.of_number(state.controller) is .Some(country) { let _ = controllers.insert(country.id) } }
+    for state in states.view_of() { if countries.by_number(state.controller) is .Some(country) { let _ = controllers.insert(country.id) } }
     controllers.for_each { country => let _ = asked.insert(country) }
     let now: std.BTreeSet<u32> = std.BTreeSet.new()
     let (earlier, unread) = (0u64, 0u64)
@@ -278,7 +278,7 @@ fn compare_overrides(captured: oracle.Captured, save: content.save.Save, kept: K
     save.construction.country_resources.for_each { tag, held =>
         if report.is_canonical(tag) && !held.building_overrides.is_empty() {
             let subject = "CountryBuildingResources.${std.text.from_utf8_lossy(tag)}"
-            if countries.of_tag(tag) is .Some(country) {
+            if countries.by_tag(tag) is .Some(country) {
                 if !asked.contains(country.id) { report.limitation("the walk reads building-resource overrides for state controllers only, and this country controls no captured state", subject) }
             } else { report.difference(subject, "no captured country", "present") }
         }

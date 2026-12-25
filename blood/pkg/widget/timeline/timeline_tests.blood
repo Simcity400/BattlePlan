@@ -162,3 +162,12 @@ test "a window with details opens where the page has it" {
     let without = TimelineGiven { now: given.now, around: widget.family.Around { withheld: ["war"] }, stamp: given.stamp }
     assert detail_of(without, .Lane(0)) is .None
 }
+/// What a missing picture of this name leaves in the stamps of a lane's head, on a plate and without one.
+priv fn missing_stamps(short: str) -> (draw.marks.Stamp, draw.marks.Stamp) {
+    let (rect, art) = (draw.marks.Rect.of(0.0, 0.0, 40.0, 20.0), value.Art.missing(short, "the mod is not there"))
+    (marks_stamp([.Plated { rect, art: art.clone() }], 1), marks_stamp([.Picture { rect, art, radius: 0.0, is_alone: true }], 1))
+}
+test "a picture that is missing is drawn again when it has another short name" {
+    let (a, b) = (missing_stamps("A"), missing_stamps("B"))
+    assert a.0 != b.0 && a.1 != b.1 && a == missing_stamps("A")
+}

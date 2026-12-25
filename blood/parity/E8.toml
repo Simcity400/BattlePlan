@@ -20,3 +20,10 @@ line = "`combat log group unreadable` where Rust says `combat log group vtable m
 lines = 263
 reason = "ncombat_log_cmanager.rs:1171 compares the number of copied fields with a number of armies, although each army has two fields. So Rust judges an army whose log cannot be read by bytes that are not its own, and refuses it for them; ours says that the log is unreadable. Both refuse, and compare.py excuses these words alone (MISJUDGED)"
 approved = true
+
+[[allowed]]
+case = "trace"
+line = "`short !` with other words, in a damaged world alone"
+lines = 7
+reason = "EquipmentAvailability: Rust refuses the table of all for the first country of which something can't be read; ours leaves that country's kinds undecided, counts it and goes on, and refuses the table only for what all share. The driver says a country's oddity in Rust's words, so whole hours are equal; in 7 of 40 worlds with several faults a later one costs the whole table, and ours names that one. Both refuse"
+approved = false

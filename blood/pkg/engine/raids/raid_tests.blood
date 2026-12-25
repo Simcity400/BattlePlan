@@ -25,16 +25,13 @@ priv fn sky(countries: u32, regions: u64) -> engine.naval.Made {
         made.u32(region_at(slot) + engine.world.StrategicRegion.RUNTIME_SLOT.offset, slot.to_u32())
         made.u32(region_at(slot) + AREA_PHASE.original, slot.to_u32() % 8)
     }
-    for i in 0u64..3 { made.u64(LEAF + i * 8, LEAF) }
-    made.bytes(LEAF + 24, [0, 1])
     for country in 1u64..countries.to_u64() + 1 {
         made.object(air_at(country), 0x100, engine.world.StrategicAir.VTABLE_RVA)
         made.u32(air_at(country) + engine.world.StrategicAir.COUNTRY.offset, country.to_u32())
         made.header(air_at(country) + COUNTRY_SCORES.offset, score_at(country, 0), regions.to_u32())
         for slot in 0..regions {
             made.zeros(score_at(country, slot), 0xa0)
-            made.u64(score_at(country, slot) + 0x50, LEAF)
-            made.u64(score_at(country, slot) + 0x60, LEAF)
+            for map in MENU_MAPS { for (at, word) in engine.memory.made_row(score_at(country, slot) + map, LEAF, []) { made.u64(at, word) } }
         }
     }
     made
@@ -45,26 +42,27 @@ priv fn pair(mut made: engine.naval.Made, country: u64, slot: u64, friendly: i64
 }
 /// Who adds to one side of a score, as the game's balanced tree at `head`.
 priv fn helpers(mut made: engine.naval.Made, score: u64, head: u64, entries: [(u32, i64)]) {
-    let node = head + 0x30
-    let top = branch(mut made, entries, 0, entries.len(), head, head)
-    made.u64(head, if entries.len() == 0 { head } else { node })
-    made.u64(head + 8, top)
-    made.u64(head + 0x10, if entries.len() == 0 { head } else { node + (entries.len() - 1) * 0x30 })
-    made.bytes(head + 0x18, [0, 1])
-    made.u64(score + 0x50, head)
-    made.u64(score + 0x58, entries.len())
+    let nodes = [helper_at(head, i) for i in 0..entries.len()]
+    for node in nodes { made.zeros(node, MENU_NODE_BYTES) }
+    let hung = [(nodes[i], above(head, nodes.len(), i)) for i in 0..nodes.len()]
+    for (at, word) in engine.memory.made_tree(score + MENU_MAPS[0], head, hung) { made.u64(at, word) }
+    for i in 0..entries.len() {
+        made.u32(nodes[i] + engine.memory.TreeNode.PAYLOAD.offset, entries[i].0)
+        made.i64(nodes[i] + engine.memory.TreeNode.PAYLOAD.offset + 8, entries[i].1)
+    }
 }
-priv fn branch(mut made: engine.naval.Made, entries: [(u32, i64)], first: u64, end: u64, parent: u64, head: u64) -> u64 {
-    if first == end { return head }
-    let middle = (first + end) / 2
-    let at = head + 0x30 + middle * 0x30
-    made.zeros(at, 0x30)
-    let left = branch(mut made, entries, first, middle, at, head)
-    let right = branch(mut made, entries, middle + 1, end, at, head)
-    for (i, word) in [(0u64, left), (1, parent), (2, right)] { made.u64(at + i * 8, word) }
-    made.u32(at + 0x20, entries[middle].0)
-    made.i64(at + 0x28, entries[middle].1)
-    at
+priv fn helper_at(head: u64, i: u64) -> u64 { head + 0x30 + i * 0x30 }
+/// The node above the one at `i` of so many, when each part of the tree has its middle one on top. 0 for the top of all.
+priv fn above(head: u64, count: u64, i: u64) -> u64 {
+    let first: u64 = 0
+    let end = count
+    let parent: u64 = 0
+    loop {
+        let middle = (first + end) / 2
+        if middle == i { return parent }
+        if i < middle { end = middle } else { first = middle + 1 }
+        parent = helper_at(head, middle)
+    }
 }
 /// One walk; everything read anew or not, or why it failed.
 priv fn look(made: engine.naval.Made, mut scores: RaidAirScores, hour: i32) -> bool fails { engine.memory.Refused } {
@@ -98,7 +96,7 @@ test "a region's helpers are read when its turn comes, and kept until then" {
     let .Some(menu) = later.menu else { assert false; return }
     assert [(row.country, row.amount) for row in menu.contributions[0]] == [(2u32, 10i64), (5, 25)]
     // A tree that goes round in a circle costs the helpers, not the score.
-    made.u64(0x32_0030 + 0x30 + 8, 0x32_0060)
+    made.u64(helper_at(0x32_0000, 1) + engine.memory.TreeNode.PARENT.offset, 0x32_0060)
     for hour in HOUR + 9..HOUR + 17 { let _ = look(made, mut scores, hour)? }
     assert row_of(scores, 3) is .Some(broken) && broken.friendly == 5 && broken.menu.is_none()
 }

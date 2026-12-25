@@ -35,12 +35,14 @@ pub fn ScriptVariableMutations.mutations() -> [(MutationSite, ScriptVariableMuta
     (change_at("end_fire_event", 0x142fc2f), .Context, .EndContext)
 ] }
 
+/// Where the hash table lies in the variables.
+priv const TABLE_OF_VARIABLES: u64 = 0x10
 /// The variables, or the context, out of the first two arguments.
 pub fn ScriptVariableMutations.store(receiver: ScriptVariableMutationsReceiver, first: u64, second: u64) -> u64 {
     match receiver {
         .First | .Context => first
         .Second => second
-        .Table => first.wrapping_sub(0x10)
+        .Table => first.wrapping_sub(TABLE_OF_VARIABLES)
     }
 }
 

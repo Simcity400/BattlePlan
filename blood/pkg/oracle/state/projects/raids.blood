@@ -252,6 +252,7 @@ fn check_raid_paths(captured: oracle.Captured, graph: Result<(content.map.provin
     report.limitation("the raid path memos are not saved; entries are checked against each dispatcher's content search, not the save", "RaidPathDistances")
 }
 /// What the search found, as Rust writes a result that did not fail.
+@derive(Copy)
 priv struct Found { distance: Option<i64> }
 impl oracle.Debug for Found {
     fn debug(value: Self, mut out: str) {

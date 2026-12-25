@@ -127,7 +127,7 @@ priv fn archetype_token(archetype: u64) -> u32 needs { engine.memory.Game } fail
 /// `missing` is for a definition that is null or whose place in the list cannot be read.
 priv fn push_definitions(list: engine.memory.List, first: u32, scope: u32, missing: str, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let next = first
-    let bytes = Vec.zeroed_u8(DEFINITION_END.now().offset)
+    let bytes = engine.memory.room(DEFINITION_END.now().offset, "unit definition unreadable")?
     while next < list.count {
         let page = pointer_page(list, next, missing)?
         for definition in page {

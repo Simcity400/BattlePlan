@@ -64,35 +64,23 @@ pub struct ArmyRow {
     pub theatre: Option<u64>
 }
 
-@derive(Copy)
-priv struct ArmyTables { countries: engine.memory.List, links: engine.memory.List, provinces: engine.memory.List }
+priv struct ArmyTables { countries: engine.country.CountryReader, provinces: engine.memory.List }
 
 /// Pushes every division of the world, by the slots of their countries and then in the order of the country's list, and
 /// calls `visit` with its address and its row.
 pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>, visit: (u64, ArmyRow) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let state = object<engine.world.GameState>(game_state)
-    let .Some(countries) = state.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
-    let .Some(links) = state.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
-    let .Some(provinces) = state.list(engine.world.GameState.PROVINCES, 8) else { return refused("province array unreadable or invalid")? }
-    if countries.count < 2 { return refused("country table has no country slots")? }
-    if links.count == 0 { return refused("country links have no sentinel slot")? }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let .Some(provinces) = object<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8) else { return refused("province array unreadable or invalid")? }
     if provinces.count < 2 { return refused("province table has no province slots")? }
-    let tables = ArmyTables { countries, links, provinces }
+    let tables = ArmyTables { countries: move countries, provinces }
     let has_country = false
     let theatres = engine.world.UnitTheatres.new()
-    for slot in 1..countries.count {
-        let pointer = tables.country(slot)?
-        if pointer == 0 { continue }
-        let country = object<engine.country.Country>(pointer)
-        if engine.memory.read<u64>(pointer) != .Some(site(engine.country.Country.VTABLE_RVA, "module address overflow")?) { return refused("country vtable mismatch")? }
-        let canonical = tables.canonical(country.expect(engine.country.Country.ID, "country id unreadable")?)?
-        if tables.canonical(slot)? != canonical { return refused("country slot and object resolve to different countries")? }
-        if tables.country(canonical)? != pointer { return refused("canonical country slot points to a different object")? }
-        if slot != canonical { continue }
+    for slot in 1..tables.countries.count() {
+        let .Some(country) = tables.countries.at(slot)? else { continue }
         has_country = true
-        let .Some(roster) = country.list(engine.country.Country.DIVISIONS, 8) else { return refused("division roster unreadable or invalid")? }
+        let .Some(roster) = object<engine.country.Country>(country.pointer).list(engine.country.Country.DIVISIONS, 8) else { return refused("division roster unreadable or invalid")? }
         roster.pointers("division roster pointer unreadable") { _, army => if army != 0 {
-            let row = tables.row(army, canonical, pointer, mut theatres)?
+            let row = tables.row(army, country, mut theatres)?
             visit(army, row)
             output.push(move row)
         } }?
@@ -100,19 +88,7 @@ pub fn Army.walk(game_state: u64, mut output: Vec<ArmyRow>, visit: (u64, ArmyRow
     if !has_country { return refused("country table has no readable countries")? }
 }
 
-priv fn ArmyTables.country(tables: ArmyTables, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .Some(at) = tables.countries.element(slot, 8) else { return refused("country pointer unreadable")? }
-    let .Some(pointer) = engine.memory.read<u64>(at) else { return refused("country pointer unreadable")? }
-    pointer
-}
-priv fn ArmyTables.canonical(tables: ArmyTables, id: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if id == 0 { return refused("country id is zero")? }
-    let slot = engine.memory.read<u32>(tables.links.element(id, 4) ?? 0) ?? 0
-    if slot == 0 || slot >= tables.countries.count { return refused("country link unreadable or outside country table")? }
-    slot
-}
-
-priv fn ArmyTables.row(tables: ArmyTables, pointer: u64, canonical: u32, country: u64, mut theatres: engine.world.UnitTheatres) -> ArmyRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn ArmyTables.row(tables: ArmyTables, pointer: u64, country: engine.memory.Country, mut theatres: engine.world.UnitTheatres) -> ArmyRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let army = object<Army>(pointer)
     let unit = object<Unit>(pointer)
     if engine.memory.read<u64>(pointer) != .Some(site(Army.VTABLE_RVA, "module address overflow")?) { return refused("division primary vtable mismatch")? }
@@ -120,7 +96,7 @@ priv fn ArmyTables.row(tables: ArmyTables, pointer: u64, canonical: u32, country
     let id = unit.expect(Unit.HANDLE, "division handle unreadable")?
     if id == 0 { return refused("non-null division has null handle")? }
     let roster_owner = unit.expect(Unit.ROSTER_OWNER, "division roster owner unreadable")?
-    if tables.canonical(roster_owner)? != canonical { return refused("division owner differs from roster country")? }
+    if tables.countries.canonical(roster_owner)? != country.canonical_slot { return refused("division owner differs from roster country")? }
     let logical_owner = unit.expect(Unit.LOGICAL_OWNER, "division logical owner unreadable")?
     let expeditionary_owner = unit.expect(Unit.EXPEDITIONARY_OWNER, "division expeditionary owner unreadable")?
     let province = tables.province(unit.expect(Unit.LOCATION, "division location pointer unreadable")?)?
@@ -131,7 +107,7 @@ priv fn ArmyTables.row(tables: ArmyTables, pointer: u64, canonical: u32, country
     let organisation = army.expect(Army.ORGANISATION, "division organisation unreadable")?
     let orders_group = army_group_handle(army.expect(Army.ORDERS_GROUP, "division orders group pointer unreadable")?)?
     let theatre: Option<u64> = .None
-    if unit.read(Unit.THEATRE) is .Some(place) { theatre = (try theatres.handle(country, place)).ok() }
+    if unit.read(Unit.THEATRE) is .Some(place) { theatre = (try theatres.handle(country.pointer, place)).ok() }
     ArmyRow { id, roster_owner, logical_owner, expeditionary_owner, province, template: handle, hit_points, organisation, orders_group, reveal_skip, theatre }
 }
 priv fn ArmyTables.province(tables: ArmyTables, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {

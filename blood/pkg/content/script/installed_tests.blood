@@ -1,0 +1,58 @@
+namespace content.script
+
+test "the words of the installed program are kept until one of its files changes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-words")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache) = (folder.join("game")?, folder.join("cache")?)
+        assert (try Vocabulary.installed(game, cache, "1")) is .Err(missing) && missing.cause is .NotFound
+        std.sys.Fs.make_dir_all(game)?
+        let program = std.path.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"no program")?
+        let first = Vocabulary.installed(game, cache, "1")?.identity
+        assert first != UNKNOWN_TABLES && Vocabulary.none().identity == UNKNOWN_TABLES && Vocabulary.installed(game, "", "1")?.identity == first
+        let kept = std.sys.Fs.list(std.path.join(cache, "layers"))?
+        assert kept.len() == 1
+        // Other tables under the same key show whether somebody looks there.
+        let path = std.path.join(cache, "layers/${kept[0].name}")
+        let file = std.sys.Fs.read(path)?
+        let key: [u8; 32] = [0u8; 32]
+        for at in 0u64..32 { key[at] = file[8 + at] }
+        let others = exe.tables.Tables.without(exe.build.Identity.of(b"another program"), "made for a test")
+        let bytes = content.kept.begin(64)
+        bytes.push_bytes(others.encode())
+        content.kept.write(path, key, bytes)?
+        let known = Vocabulary.installed(game, cache, "1")?.identity
+        assert known == Vocabulary.of(others).identity && known != first
+        // Another version of the app, a change of the program and one of its documentation are all looked at anew.
+        assert Vocabulary.installed(game, cache, "2")?.identity == first
+        content.kept.write(path, key, content.kept.kept_bytes(0u8))?
+        assert Vocabulary.installed(game, cache, "1")?.identity == first
+        content.kept.write(path, key, { let again = content.kept.begin(64); again.push_bytes(others.encode()); again })?
+        assert Vocabulary.installed(game, cache, "1")?.identity == known
+        std.sys.Fs.write(program, b"other bytes")?
+        assert Vocabulary.installed(game, cache, "1")?.identity == first
+    }
+}
+
+test "kept_tables answers once the installed program has been read and compares another build" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-kept-tables")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (game, cache) = (folder.join("game")?, folder.join("cache")?)
+        std.sys.Fs.make_dir_all(game)?
+        let program = std.path.join(game, "hoi4.exe")
+        std.sys.Fs.write(program, b"installed program bytes")?
+        assert kept_tables(game, cache, "1") is .None
+        let _ = Vocabulary.installed(game, cache, "1")?
+        let .Some(tables) = kept_tables(game, cache, "1") else { assert false; return }
+        let recorded = exe.build.Recorded { version: "1.19.5.0", identity: exe.build.PINNED_BUILD.identity() }
+        let warnings = tables.warnings_for(recorded)
+        assert !warnings.is_empty() && warnings[0].starts_with("This recording was made with game 1.19.5.0 (")
+        let same = exe.build.Recorded { version: "installed", identity: exe.build.Identity.of(b"installed program bytes") }
+        assert tables.warnings_for(same).len() + 1 == warnings.len()
+        // Changing the installed executable invalidates the kept tables until it is read again.
+        std.sys.Fs.write(program, b"updated program bytes")?
+        assert kept_tables(game, cache, "1") is .None
+    }
+}

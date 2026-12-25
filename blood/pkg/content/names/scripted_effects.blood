@@ -4,7 +4,7 @@ namespace content.names.scripted_effects
 priv const FOLDER: str = "common/scripted_effects/"
 
 /// The effects of each name in the order of the files, or why they are not known.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ScriptedEffects { pub bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> }
 
 /// Adds what a file says of the names that are known.
@@ -38,7 +38,7 @@ priv fn with_more(move before: Result<Vec<content.parser.Item>, str>, item: cont
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> ScriptedEffects needs { content.Reading } fails { content.Failure } {
     let result = ScriptedEffects.default()
     names.scripted_effects.for_each { name => result.bodies.insert(name.clone(), .Ok([])) }
-    for path in content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, "")?) { result.read_file(layers.words(), layers.read(path)?, names) }
+    for path in content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, b".txt")?) { result.read_file(layers.words(), layers.read(path)?, names) }
     result
 }
 

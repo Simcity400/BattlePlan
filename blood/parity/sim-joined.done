@@ -1,3 +1,35 @@
+Third round, sim-speed: a large mod's first opening takes less memory than Rust's
+program    parity_simulator.main, --final with the patched compiler 1ce40ab, SHA-256 edacf70af237642d.., built from the sources of this commit but for two tests
+
+COMPARED
+    opening.py, stacks modded and vanilla, one first opening, one without the pieces, one later, in turn with Rust    nowhere more than Rust
+    the same with the program of the second round, on the large mod                                                   ends with 1: 393 and 389 MiB against 355 and 352
+    the catalogues of vanilla and modded, first and later opening, with those of the second round                     the same bytes
+    14 searches in the real game, on ships that were folded and unfolded                                              0 differ
+TESTS  python tools/blood.py test pkg/simulator/lab pkg/simulator/loadout: 41 passed, 0 failed
+NOT RUN AGAIN  plans, battles and hunts, which read the ships without the page: the change does not touch them. The wrong values
+
+Second round, sim-speed: the opening from kept pieces, the targets block by block
+commit     f1d5e6b1ae on blood/sim-speed, with blood/merge-next 105b8fcadc and blood/content d17533a330 merged in; what follows it is this record
+program    parity_simulator.main, --final from an empty store with the patched compiler 1ce40ab, SHA-256 4887d130811d624e..
+machines   ours on Boat under Wine 9; the times and the wrong values on the computer this is written on
+
+COMPARED, once, on that state
+    7,850 plans, battles and hunts: made.plain 0 to 2 of 8, tests.*, edges.plain, recorded.plain, total.modded and more.* whole, made.vanilla 0 of 4,
+    starts.vanilla 1 of 4, recorded.long8 0 of 3, recorded.uk8 0 and 1 of 3                                    0 differ
+    14 searches with their wishes, in the real game                                                             0 differ
+    reports, the starts of the made-up game, its setup, search and share codes against the bytes proved below   0 differ
+    its catalogue: all but `content`, the allowed one. The real game's has the same bytes as before this unit, made anew and from the pieces
+    a search and a battle side by side, twice; both stopped at ten moments, on the program before the last two changes (when memory is given back)  as alone
+
+TESTS  python tools/blood.py test pkg/simulator pkg/lua pkg/content pkg/map/world: 421 passed, 0 failed
+WRONG VALUES  10 of 10 found (3 and 5 are new and lie in the targets), and the program without one is equal. Laid into the commit before the last one
+
+check of the whole tree from an empty store: ok
+
+LEFT OUT  recorded.uk8 2 of 3; a comparison of the opening with a recording against Rust, like for like
+
+The first round:
 Unit sim-joined: pkg/simulator (battle, loadout, fights, lab) and pkg/naval against pull request #2060 at 5cab099c3a. NS8 is not in it
 commit     7a1a9b69d0 on blood/sim-joined, with t3/rewrite-repo-in-blood-1 as of efe765fe80 and blood/G1-later-simulator f7f18671c9 merged in; what follows it is
            this record

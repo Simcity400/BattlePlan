@@ -1,5 +1,5 @@
 {
- "about": "What the map of a made-up game says at every place of a grid: its own divisions, one of the enemy's, a fleet at sea and the marker of their battle, before it began and while it is fought. It needs no game, so it runs on every computer.",
+ "about": "What the map of a made-up game says of a division, of one that nobody knows enough about, of a fleet, of land and of the sea, before and after a province has changed hands. The made-up game has none of these texts, so the cards say the texts' keys. It needs no game, so it runs on every computer.",
  "from": [],
  "folders": {"world": "map-world"},
  "session": "map",
@@ -13,19 +13,19 @@
   [["app", "show", "map", "--timeout", "60"]],
   {"check": [
     "found_ = {}"]},
-  [["app", "ui", "--match", "Map Surface"], "surface = it.nodes[0].box"],
   {"for": "hour", "in": [0, 24], "do": [
     [["app", "playback", "--seek", "$(hour)", "--timeout", "120"]],
     [["app", "map", "--move", "32,32,120", "--timeout", "120"]],
     {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
      "so": [
       "it.report.loaded is True and it.report.shown.hour.hour == hour and it.report.shown.stale is False and it.report.layersHour == hour and it.report.counters.hour == hour and it.report.counters.land + it.report.counters.naval > 0"]},
-    {"sweep": "$(grid(surface, 110))", "as": "cards",
+    {"sweep": [[600, 287], [1010, 287], [600, 701], [1030, 701], [600, 200], [1200, 200], [600, 600], [1200, 600]], "as": "cards",
      "so": [
-      "len({card.title for card in it.values()}) >= 3",
-      "found_ = {**found_, str(hour): cards}"]}]},
-  {"check": [
-    "found_['0'] != found_['24']"]},
+      "titles = [card.title for card in it.values()]",
+      "len(titles) == 8 and titles[1] == 'CURRENT_ORGANIZATION' and titles[3] == 'MAP_ICON_NAVY_SHIPS' and titles[7] == 'NAVAL_DOMINANCE_CURRENT_VALUE'",
+      "titles[0 if hour else 2] == 'SUB_UNIT_ACCURAT_VALUE' and all('PROV_TOOLTIP_LOCATION_OWNER' in title for title in titles[4:7])",
+      "('PROV_TOOLTIP_LOCATION_CONTROLLER' in it['600,200'].lines) == (hour == 24)",
+      "found_ = {**found_, **{f'{hour} at {place}': card for place, card in it.items()}}"]}]},
   {"kept": "made-up", "is": "$(found_)"}
  ]
 }

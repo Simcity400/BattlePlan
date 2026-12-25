@@ -140,7 +140,7 @@ priv fn compare_crews(captured: oracle.Captured, save: content.save.Save, kept: 
     let demanded: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
     for row in kept.missions()? {
         let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("Ground Crews registration has no wing") }
-        let .Some(owner) = countries.of_number(wings[at].owner) else { fail oracle.invalid("Ground Crews owner has no country link") }
+        let .Some(owner) = countries.by_number(wings[at].owner) else { fail oracle.invalid("Ground Crews owner has no country link") }
         let .Some(area) = wings[at].mission_region else { fail oracle.invalid("Ground Crews registration has no region") }
         let _ = demanded.insert((owner.canonical_slot, area))
     }
@@ -176,7 +176,7 @@ priv fn check_registrations(kept: Kept, countries: oracle.Countries, mut report:
     let has_order: std.BTreeMap<u32, bool> = std.BTreeMap.new()
     for row in rows {
         let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("registered air mission lacks its AirWings row") }
-        let .Some(owner) = countries.of_number(wings[at].owner) else { fail oracle.invalid("registered air mission owner is not a linked country") }
+        let .Some(owner) = countries.by_number(wings[at].owner) else { fail oracle.invalid("registered air mission owner is not a linked country") }
         let slot = owner.canonical_slot
         let .Some(area) = wings[at].mission_region else { fail oracle.invalid("registered air mission has no region") }
         if (has_order.get_cloned(slot) ?? row.active_order.is_some()) != row.active_order.is_some() { fail oracle.invalid("Air all-active order availability differs within one country") }
@@ -201,13 +201,13 @@ priv fn compare_relations(captured: oracle.Captured, save: content.save.Save, co
     let wars: Vec<record.tables.domains.politics.CountryWarRow> = captured.frame.complete()?
     for row in wars {
         if row.enemies_read == 0 { continue }
-        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("CountryWars row names no linked country") }
+        let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("CountryWars row names no linked country") }
         if read.contains(country.canonical_slot) { fail oracle.invalid("CountryWars reads one country's enemies twice") }
         read.insert(country.canonical_slot, row.enemies.clone())
     }
     let rows: Vec<record.tables.domains.air.AirCountryRelationRow> = captured.frame.complete()?
     for row in rows {
-        if !slots.contains(row.country.to_u64()) || row.kind > record.tables.domains.air.AirCountryRelationRow.ENEMY || countries.of_number(row.other).is_none() {
+        if !slots.contains(row.country.to_u64()) || row.kind > record.tables.domains.air.AirCountryRelationRow.ENEMY || countries.by_number(row.other).is_none() {
             fail oracle.invalid("air country relation ${row.country}:${row.kind}:${row.ordinal} names no live country or kind")
         }
     }
@@ -260,7 +260,7 @@ priv fn compare_enemies(country: record.tables.domains.world.CountryRow, recorde
         return
     }
     let actual: std.BTreeSet<u32> = std.BTreeSet.new()
-    for number in recorded { if countries.of_number(number) is .Some(other) { let _ = actual.insert(other.canonical_slot) } }
+    for number in recorded { if countries.by_number(number) is .Some(other) { let _ = actual.insert(other.canonical_slot) } }
     let expected = wars.enemies.get_cloned(country.canonical_slot) ?? std.BTreeSet.new()
     if actual.to_vec_cloned() != expected.to_vec_cloned() { report.difference("$tag air enemies", actual, expected) }
 }
@@ -307,7 +307,7 @@ priv fn compare_mines(captured: oracle.Captured, save: content.save.Save, countr
     let rows: Vec<record.tables.domains.naval.NavalRegionalMineRow> = captured.frame.complete()?
     let navies: std.BTreeMap<u32, Vec<record.tables.domains.naval.NavalRegionalMineRow>> = std.BTreeMap.new()
     for row in rows {
-        let .Some(owner) = countries.of_number(row.country) else { fail oracle.invalid("regional mine country has no live link") }
+        let .Some(owner) = countries.by_number(row.country) else { fail oracle.invalid("regional mine country has no live link") }
         let own = navies.remove(owner.canonical_slot) ?? []
         own.push(row)
         navies.insert(owner.canonical_slot, own)

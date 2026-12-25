@@ -23,19 +23,26 @@ fn list_at(pages: [ListPage], slot: u64) -> [u8] from { pages } {
     pages[page].heap.view_of()[span.start.to_u64()..span.start.to_u64() + span.length.to_u64()]
 }
 
-fn put_list(mut pages: Vec<ListPage>, slot: u64, list: [u8]) fails { record.Invalid } {
+/// `slots` is how many the table has.
+fn put_list(mut pages: Vec<ListPage>, slot: u64, list: [u8], slots: u64) fails { record.Invalid } {
     let page = slot / PAGE
     if page >= pages.len() {
         if list.len() == 0 { return }
         while pages.len() <= page { pages.push(ListPage.new()) }
     }
-    pages[page].put(slot % PAGE, list)?
+    pages[page].put(slot % PAGE, list, std.num.min(slots.saturating_sub(page * PAGE), PAGE))?
 }
 
-priv fn ListPage.put(mut page: ListPage, at: u64, list: [u8]) fails { record.Invalid } {
+/// The room to make for so many bytes or spans. While a page is filled from its first slot on, `whole` says what all of it will take by what it takes so far: then the room is made
+/// a few times, and not again for every sixteenth more.
+priv fn room_for(wanted: u64, whole: u64) -> u64 { std.num.max(wanted, std.num.min(whole, wanted * 2)) }
+
+/// `slots` is how many the page has.
+priv fn ListPage.put(mut page: ListPage, at: u64, list: [u8], slots: u64) fails { record.Invalid } {
+    let is_filled = at >= page.spans.len()
     if at >= page.spans.len() {
         if list.len() == 0 { return }
-        if page.spans.cap() <= at { page.spans = regrown(page.spans, at + 1) }
+        if page.spans.cap() <= at { page.spans = regrown(page.spans, room_for(at + 1, slots)) }
         while page.spans.len() <= at { page.spans.push(Span { start: 0, length: 0, room: 0 }) }
     }
     let span = page.spans[at]
@@ -47,7 +54,10 @@ priv fn ListPage.put(mut page: ListPage, at: u64, list: [u8]) fails { record.Inv
     }
     let start = page.heap.len()
     if start + length > std.u32.MAX.to_u64() { fail record.Invalid { why: "A list segment passes 4 GiB" } }
-    if page.heap.cap() < start + length { page.heap = regrown_bytes(page.heap, start + length) }
+    if page.heap.cap() < start + length {
+        let whole = if is_filled { (start + length) * slots / (at + 1) } else { 0u64 }
+        page.heap = regrown_bytes(page.heap, room_for(start + length, whole))
+    }
     page.heap.push_bytes(list)
     page.spans[at] = Span { start: start.to_u32(), length: length.to_u32(), room: length.to_u32() }
     page.left += span.room.to_u64()

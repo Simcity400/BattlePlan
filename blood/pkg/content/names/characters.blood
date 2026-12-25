@@ -35,6 +35,7 @@ fn agreed_with(move before: Option<Authored>, own: Authored) -> Authored {
     authored
 }
 
+@derive(content.kept.Keep)
 pub struct AdvisorRole {
     pub character: str
     pub slot: str

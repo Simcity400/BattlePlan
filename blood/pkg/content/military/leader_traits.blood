@@ -1,6 +1,6 @@
 namespace content.military.leader_traits
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct LeaderTrait {
     pub token: str
     pub modifiers: content.script.modifiers.Modifiers
@@ -18,7 +18,7 @@ pub struct TraitFile {
     pub notes: Vec<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct LeaderTraits {
     priv definitions: Vec<(content.parser.Token, LeaderTrait)>
     /// For each definition its file.

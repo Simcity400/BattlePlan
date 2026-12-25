@@ -37,7 +37,7 @@ pub struct Tree {
     pub traits: [TraitName]
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Bonus {
     pub name: str
     pub value: i64
@@ -192,6 +192,8 @@ priv fn TraitName.taken_over(parent: TraitName) -> TraitName {
     own
 }
 
+/// The names of all organisations.
+pub fn Catalog.tokens(catalog: Catalog) -> Vec<content.parser.Token> { catalog.places.keys_cloned() }
 pub fn Catalog.tree(catalog: Catalog, organisation: str) -> Option<Tree> from { catalog } fails { content.Refused } {
     if catalog.refusals.len() > 0 { fail content.Refused { why: std.text.join(catalog.refusals, "; ") } }
     let .Some(at) = catalog.place(content.parser.Token.c_str(organisation)) else { return .None }

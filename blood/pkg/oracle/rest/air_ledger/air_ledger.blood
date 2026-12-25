@@ -72,7 +72,7 @@ priv fn Days.note_roster(mut days: Days, frame: record.derive.Frame, countries: 
     let rows: Vec<record.tables.domains.air.AirDailyRosterRow> = frame.complete()?
     let witnessed: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     for row in rows {
-        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("air daily roster country has no CountryLink") }
+        let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("air daily roster country has no CountryLink") }
         if !witnessed.insert(country.tag.clone()) { fail oracle.invalid("air daily roster country repeated") }
         let _ = days.seen.insert((frame.hour, country.tag.clone()))
         let earlier = days.roster.remove(country.tag) ?? true
@@ -84,8 +84,8 @@ priv fn Days.add(mut days: Days, row: record.tables.domains.air.AirLossEventRow,
     check_event_hour(hour, row.game_hour, "AirLossEvents")?
     if !days.ids.insert(row.id) { fail oracle.invalid("AirLossEvents has a duplicate event id") }
     if !areas.regions.contains(row.area) { fail oracle.invalid("AirLossEvents region absent from verified content") }
-    let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("AirLossEvents country has no CountryLink") }
-    if row.opponent is .Some(opponent) && countries.of_number(opponent).is_none() { fail oracle.invalid("AirLossEvents opponent has no CountryLink") }
+    let .Some(country) = countries.by_number(row.country) else { fail oracle.invalid("AirLossEvents country has no CountryLink") }
+    if row.opponent is .Some(opponent) && countries.by_number(opponent).is_none() { fail oracle.invalid("AirLossEvents opponent has no CountryLink") }
     if row.game_hour < days.start { return }
     let (all, own) = (row.family_base.to_u64(), row.family_base.to_u64() + row.native_cause.to_u64())
     // The recorder refuses such a row; a damaged file could still hold one.
@@ -196,7 +196,7 @@ priv fn check_bombing(captured: oracle.Captured, given: Result<content.names.bui
         "BuildingBombingDamage.attacker / victim / building_type / cause"
     )
 }
-priv fn check_country(number: u32, countries: oracle.Countries) fails { record.Invalid } { if countries.of_number(number).is_none() { fail oracle.invalid("BuildingBombingDamage country $number has no CountryLink") } }
+priv fn check_country(number: u32, countries: oracle.Countries) fails { record.Invalid } { if countries.by_number(number).is_none() { fail oracle.invalid("BuildingBombingDamage country $number has no CountryLink") } }
 
 test "a day begins at midnight" {
     let days = Days.until(100)?

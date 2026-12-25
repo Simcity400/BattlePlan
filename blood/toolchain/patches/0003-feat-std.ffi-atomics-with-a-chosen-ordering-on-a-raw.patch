@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:04:39 +1100
+Subject: [PATCH 03/33] feat(std.ffi): atomics with a chosen ordering on a raw
+ address
+
+`Ptr.atomic_load` and `MutPtr.atomic_{load,store,swap,fetch_add,fetch_sub,fetch_and,fetch_or,compare_exchange}`
+for memory that C shares with Blood. They need `std.Unsafe`, which only a local ffi package can
+provide, trap on a null or misaligned address, and turn each `std.Ordering` into that very ordering.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/call/materialize.blood |  20 +++-
+ compiler/drive/guide_data.blood       |   2 +-
+ docs/guide/ffi.md                     |   2 +-
+ std/ffi/ptr.blood                     | 127 +++++++++++++++++++++++++-
+ std/ffi/ptr_tests.blood               |  56 ++++++++++++
+ std/sync/atomic.blood                 |   1 +
+ 6 files changed, 203 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/check/call/materialize.blood b/compiler/check/call/materialize.blood
+index b5dadee1..023744f7 100644
+--- a/compiler/check/call/materialize.blood
++++ b/compiler/check/call/materialize.blood
+@@ -222,15 +222,31 @@ priv fn call_is_rt_str_cell(env: Env, types: blood.Types, ty: blood.TyId, intrin
+     }
+ }
+ 
++/// The scalars `std.ffi`'s raw-pointer atomics take: it hands its own type parameter on to the
++/// address intrinsics (`call_forwards_atomic_elem`), so each call of one is judged where the type is
++/// known. Any other callee answers `None`.
++priv fn call_ptr_atomic_kind(env: Env, path: blood.SlotPath) -> AtomicKind {
++    let Option.Some(name) = call_target_name(env, path) else { return AtomicKind.None }
++    if name == "std.ffi.MutPtr.atomic_fetch_add" || name == "std.ffi.MutPtr.atomic_fetch_sub" { return AtomicKind.IntOnly }
++    if name.starts_with("std.ffi.MutPtr.atomic_") || name.starts_with("std.ffi.Ptr.atomic_") { AtomicKind.Any } else { AtomicKind.None }
++}
++
++/// Whether `elem` is a type parameter the raw-pointer atomics of `std.ffi` forward.
++priv fn call_forwards_atomic_elem(env: Env, types: blood.Types, elem: blood.TyId) -> bool {
++    let i = blood.Ordinal.index(elem)
++    i < types.nodes.len() && types.nodes[i] is blood.TyNode.Param && env.home != ""
++        && blood.resolve.privacy_at_home(env.own_ns, Option<str>.Some("std.ffi")) && blood.resolve.privacy_name_realm_trusted(env.path, env.home, "std.ffi.MutPtr.atomic_load", env.trust)
++}
++
+ priv fn call_require_atomic_elem(env: Env, s: State, elem: blood.TyId, int_only: bool, intrinsic: Option<str>, at: blood.Site) fails { blood.Rejected } {
+-    if !call_is_atomic_scalar(s.b.g.types, elem, int_only) && !call_is_rt_str_cell(env, s.b.g.types, elem, intrinsic) {
++    if !call_is_atomic_scalar(s.b.g.types, elem, int_only) && !call_is_rt_str_cell(env, s.b.g.types, elem, intrinsic) && !call_forwards_atomic_elem(env, s.b.g.types, elem) {
+         let why = if int_only { "an atomic integer scalar (`u8`..`u64` or `i8`..`i64`) is required" } else { "an atomic scalar (`u8`..`u64`, `i8`..`i64`, or `bool`) is required" }
+         fail reject(at, blood.Code.TypeArgument, [scalar_arg(s.b.g.types, elem), blood.DiagArg.Word { text: why }])
+     }
+ }
+ 
+ priv fn call_check_special_type_args(env: Env, mut s: State, t: Target, sub: Subst, sub_args: Vec<blood.TyId>, intrinsic: Option<str>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+-    let ak = call_atomic_intrinsic_kind(intrinsic)
++    let ak = if intrinsic is Option.None && sub_args.len() == 1 { call_ptr_atomic_kind(env, t.path) } else { call_atomic_intrinsic_kind(intrinsic) }
+     let int_only = ak is AtomicKind.IntOnly
+     if !(ak is AtomicKind.None) && sub_args.len() != 0 {
+         call_require_atomic_elem(env, s, sub_args[0], int_only, intrinsic, at)?
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index f1335e6c..d40ad401 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -756,7 +756,7 @@ C code to build and link goes in the `Ffi` fields `common`, `macos`, `linux` and
+ - `[T]`/`mut [T]` pass `(ptr, size_t)`; `@ptr` is one pointer slot (flat `T`; `NULL` for `Option<[T]>`).
+ - `std.ffi.CStr`: NUL-terminated `const char *`; `c"..."` is static; `from_str`/`from_bytes` need `std.mem.Arena` and fail `std.Malformed` on NUL.
+ - `fails { std.os.Errno }`: negative result fails with the thread errno.
+-- `std.ffi.{Ptr, MutPtr}`: `from_raw`, `read`, `write` and arithmetic need `std.Unsafe`, which only a local `ffi` package can provide; `raw`, `null` and `is_null` don't. `CSize.from_u64`/`to_u64`.
++- `std.ffi.{Ptr, MutPtr}`: `from_raw`, `read`, `write`, `atomic_*` and arithmetic need `std.Unsafe`, which only a local `ffi` package can provide; `raw`, `null` and `is_null` don't. `p.atomic_load(.Acquire)`, `atomic_store`, `atomic_fetch_add` etc. use C-owned memory with a chosen ordering. `CSize.from_u64`/`to_u64`.
+ 
+ ## Exports: `@export`, `@c_fn`
+ 
+diff --git a/docs/guide/ffi.md b/docs/guide/ffi.md
+index 00726845..11433310 100644
+--- a/docs/guide/ffi.md
++++ b/docs/guide/ffi.md
+@@ -11,7 +11,7 @@ C code to build and link goes in the `Ffi` fields `common`, `macos`, `linux` and
+ - `[T]`/`mut [T]` pass `(ptr, size_t)`; `@ptr` is one pointer slot (flat `T`; `NULL` for `Option<[T]>`).
+ - `std.ffi.CStr`: NUL-terminated `const char *`; `c"..."` is static; `from_str`/`from_bytes` need `std.mem.Arena` and fail `std.Malformed` on NUL.
+ - `fails { std.os.Errno }`: negative result fails with the thread errno.
+-- `std.ffi.{Ptr, MutPtr}`: `from_raw`, `read`, `write` and arithmetic need `std.Unsafe`, which only a local `ffi` package can provide; `raw`, `null` and `is_null` don't. `CSize.from_u64`/`to_u64`.
++- `std.ffi.{Ptr, MutPtr}`: `from_raw`, `read`, `write`, `atomic_*` and arithmetic need `std.Unsafe`, which only a local `ffi` package can provide; `raw`, `null` and `is_null` don't. `p.atomic_load(.Acquire)`, `atomic_store`, `atomic_fetch_add` etc. use C-owned memory with a chosen ordering. `CSize.from_u64`/`to_u64`.
+ 
+ ## Exports: `@export`, `@c_fn`
+ 
+diff --git a/std/ffi/ptr.blood b/std/ffi/ptr.blood
+index 83041a2e..26060813 100644
+--- a/std/ffi/ptr.blood
++++ b/std/ffi/ptr.blood
+@@ -6,7 +6,7 @@
+ /// `@repr(transparent)` handles, so they cross as C's own `ptr` and `Option` of one as the
+ /// nullable `ptr` C writes `NULL` for.
+ ///
+-/// Reading, writing, stepping and minting one from an address (`read`, `write`, `add`,
++/// Reading, writing, stepping and minting one from an address (`read`, `write`, `atomic_*`, `add`,
+ /// `byte_add`, `from_raw`) need `needs { std.Unsafe }`: Blood cannot check that the address is live, aligned
+ /// or holds a `T`. Only std, the compiler and a local package that declares
+ /// `ffi: .Some { .. }` may hold `std.Unsafe` (Decision D4): one of that package's roots writes
+@@ -77,8 +77,133 @@ pub fn Ptr.read_at<T: std.Copy>(p: Ptr<T>, i: u64) -> T needs { std.Unsafe } { p
+ pub fn MutPtr.read_at<T: std.Copy>(p: MutPtr<T>, i: u64) -> T needs { std.Unsafe } { p.add(i).read() }
+ pub fn MutPtr.write_at<T: std.Copy>(p: MutPtr<T>, i: u64, move value: T) needs { std.Unsafe } { p.add(i).write(move value) }
+ 
++/// Atomic access to a word C owns (`_Atomic T`, or a plain `T` every thread touches only atomically),
++/// with the ordering the call names, as `std.sync.Atomic` gives a cell of Blood's own. `T` is what
++/// `Atomic` takes: `u8`..`u64`, `i8`..`i64` or `bool` (`fetch_add` and `fetch_sub` need an integer,
++/// which wraps). A null or misaligned address traps before the access. The caller answers for the
++/// rest: the memory is live, and nobody reads or writes it non-atomically at the same time.
++///
++/// Each arm names its ordering as a constant, because only a constant beside the operation picks the
++/// machine's ordering; any other is run as `SeqCst`.
++@inline
++pub fn MutPtr.atomic_load<T: std.Copy>(p: MutPtr<T>, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_load_at<T>(p.addr, .Relaxed)
++        .Acquire => std.rt.atomic_load_at<T>(p.addr, .Acquire)
++        .Release => std.rt.atomic_load_at<T>(p.addr, .Release)
++        .AcqRel => std.rt.atomic_load_at<T>(p.addr, .AcqRel)
++        .SeqCst => std.rt.atomic_load_at<T>(p.addr, .SeqCst)
++    }
++}
++@inline
++pub fn Ptr.atomic_load<T: std.Copy>(p: Ptr<T>, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_load_at<T>(p.addr, .Relaxed)
++        .Acquire => std.rt.atomic_load_at<T>(p.addr, .Acquire)
++        .Release => std.rt.atomic_load_at<T>(p.addr, .Release)
++        .AcqRel => std.rt.atomic_load_at<T>(p.addr, .AcqRel)
++        .SeqCst => std.rt.atomic_load_at<T>(p.addr, .SeqCst)
++    }
++}
++@inline
++pub fn MutPtr.atomic_store<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_store_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_store_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_store_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_store_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_store_at<T>(p.addr, value, .SeqCst)
++    }
++}
++/// Each answers the value it found.
++@inline
++pub fn MutPtr.atomic_swap<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_swap_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_swap_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_swap_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_swap_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_swap_at<T>(p.addr, value, .SeqCst)
++    }
++}
++@inline
++pub fn MutPtr.atomic_fetch_add<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_fetch_add_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_fetch_add_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_fetch_add_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_fetch_add_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_fetch_add_at<T>(p.addr, value, .SeqCst)
++    }
++}
++@inline
++pub fn MutPtr.atomic_fetch_sub<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_fetch_sub_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_fetch_sub_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_fetch_sub_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_fetch_sub_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_fetch_sub_at<T>(p.addr, value, .SeqCst)
++    }
++}
++@inline
++pub fn MutPtr.atomic_fetch_and<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_fetch_and_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_fetch_and_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_fetch_and_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_fetch_and_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_fetch_and_at<T>(p.addr, value, .SeqCst)
++    }
++}
++@inline
++pub fn MutPtr.atomic_fetch_or<T: std.Copy>(p: MutPtr<T>, value: T, order: std.sync.Ordering) -> T needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match order {
++        .Relaxed => std.rt.atomic_fetch_or_at<T>(p.addr, value, .Relaxed)
++        .Acquire => std.rt.atomic_fetch_or_at<T>(p.addr, value, .Acquire)
++        .Release => std.rt.atomic_fetch_or_at<T>(p.addr, value, .Release)
++        .AcqRel => std.rt.atomic_fetch_or_at<T>(p.addr, value, .AcqRel)
++        .SeqCst => std.rt.atomic_fetch_or_at<T>(p.addr, value, .SeqCst)
++    }
++}
++/// Stores `desired` if the word is still `expected`. Returns the value it found and whether it stored.
++/// `fail_order` orders the read when it did not; a failed exchange stores nothing, so `Release` and
++/// `AcqRel` mean `SeqCst` there.
++@inline
++pub fn MutPtr.atomic_compare_exchange<T: std.Copy>(p: MutPtr<T>, expected: T, desired: T, ok: std.sync.Ordering, fail_order: std.sync.Ordering) -> (T, bool) needs { std.Unsafe } {
++    ffi_ptr_aligned(p.addr, std.mem.size_of<T>())
++    match (ok, fail_order) {
++        (.Relaxed, .Relaxed) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Relaxed, .Relaxed)
++        (.Relaxed, .Acquire) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Relaxed, .Acquire)
++        (.Acquire, .Relaxed) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Acquire, .Relaxed)
++        (.Acquire, .Acquire) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Acquire, .Acquire)
++        (.Release, .Relaxed) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Release, .Relaxed)
++        (.Release, .Acquire) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Release, .Acquire)
++        (.AcqRel, .Relaxed) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .AcqRel, .Relaxed)
++        (.AcqRel, .Acquire) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .AcqRel, .Acquire)
++        (.SeqCst, .Relaxed) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .SeqCst, .Relaxed)
++        (.SeqCst, .Acquire) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .SeqCst, .Acquire)
++        (.Relaxed, .SeqCst | .Release | .AcqRel) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Relaxed, .SeqCst)
++        (.Acquire, .SeqCst | .Release | .AcqRel) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Acquire, .SeqCst)
++        (.Release, .SeqCst | .Release | .AcqRel) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .Release, .SeqCst)
++        (.AcqRel, .SeqCst | .Release | .AcqRel) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .AcqRel, .SeqCst)
++        (.SeqCst, .SeqCst | .Release | .AcqRel) => std.rt.atomic_cas_at<T>(p.addr, expected, desired, .SeqCst, .SeqCst)
++    }
++}
++
+ priv fn ffi_ptr_nonnull(addr: u64) requires addr != 0u64 {}
+ 
++/// An atomic access is one instruction only on its own natural alignment.
++priv fn ffi_ptr_aligned(addr: u64, size: u64) requires addr != 0u64 && size != 0u64 && addr % size == 0u64 {}
++
+ /// `addr + n * size`, trapping on a null base or a step that wraps the address space.
+ @overflow(trap)
+ priv fn ffi_ptr_step(addr: u64, n: u64, size: u64) -> u64 {
+diff --git a/std/ffi/ptr_tests.blood b/std/ffi/ptr_tests.blood
+index e761df28..10cc16b0 100644
+--- a/std/ffi/ptr_tests.blood
++++ b/std/ffi/ptr_tests.blood
+@@ -105,3 +105,59 @@ test "Ptr.byte_add and MutPtr.byte_add advance by raw bytes including on zero-si
+         assert mu.byte_add(7u64).raw() == 4103u64
+     }
+ }
++
++/// The word at an address C handed over takes every operation and ordering of `std.sync.Atomic`, and
++/// the owner of the memory sees it.
++test "MutPtr.atomic_* loads, stores and read-modify-writes the word at a raw address with the ordering each call names" {
++    let word = std.sync.Atomic.new<u64>(5u64)
++    provide { std.Unsafe } {
++        let p = std.ffi.MutPtr.from_raw<u64>(std.rt.atomic_addr(word))
++        assert p.atomic_load(.Acquire) == 5u64 && p.atomic_load(.Relaxed) == 5u64
++        p.atomic_store(40u64, .Release)
++        assert p.atomic_fetch_add(2u64, .Relaxed) == 40u64
++        assert p.atomic_fetch_sub(1u64, .AcqRel) == 42u64
++        assert p.atomic_fetch_or(0x100u64, .SeqCst) == 41u64
++        assert p.atomic_fetch_and(0xffu64, .AcqRel) == 0x129u64
++        assert p.atomic_swap(7u64, .AcqRel) == 41u64
++        assert p.atomic_compare_exchange(6u64, 9u64, .AcqRel, .Acquire) == (7u64, false)
++        assert p.atomic_compare_exchange(7u64, 9u64, .SeqCst, .Relaxed) == (7u64, true)
++        assert p.atomic_fetch_add(1u64, .Relaxed) == 9u64 && p.atomic_load(.SeqCst) == 10u64
++    }
++    assert word.load(.SeqCst) == 10u64
++}
++
++test "MutPtr.atomic_* takes each width and bool in its own stride" {
++    let small = std.sync.Atomic.new<u32>(0xffff_fff0u32)
++    let flag = std.sync.Atomic.new<bool>(false)
++    let byte = std.sync.Atomic.new<u8>(250u8)
++    provide { std.Unsafe } {
++        let s = std.ffi.MutPtr.from_raw<u32>(std.rt.atomic_addr(small))
++        assert s.atomic_fetch_add(0x20u32, .Relaxed) == 0xffff_fff0u32 && s.atomic_load(.Acquire) == 0x10u32
++        let f = std.ffi.MutPtr.from_raw<bool>(std.rt.atomic_addr(flag))
++        assert !f.atomic_swap(true, .AcqRel) && f.atomic_load(.Acquire)
++        let b = std.ffi.MutPtr.from_raw<u8>(std.rt.atomic_addr(byte))
++        assert b.atomic_fetch_add(10u8, .Relaxed) == 250u8 && b.atomic_load(.Relaxed) == 4u8
++    }
++}
++
++priv fn atomic_count_worker(at: u64) -> u64 {
++    provide { std.Unsafe } {
++        let p = std.ffi.MutPtr.from_raw<u64>(at)
++        for _ in 0..1000u64 { let _ = p.atomic_fetch_add(1u64, .Relaxed) }
++    }
++    1u64
++}
++
++test "several threads count in one word through MutPtr.atomic_fetch_add without losing an update" {
++    let word = std.sync.Atomic.new<u64>(0u64)
++    let jobs: Vec<u64> = Vec.filled(8u64, std.rt.atomic_addr(word))
++    let done = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map(jobs.view_of(), atomic_count_worker) }
++    assert done.len() == 8u64 && word.load(.SeqCst) == 8000u64
++}
++
++test "MutPtr.atomic_load traps on a null and on a misaligned address before any access" {
++    provide { std.os.Libc, std.test.TrapChild } {
++        std.test.expect_trap(|| { provide { std.Unsafe } { let _ = std.ffi.MutPtr.null<u64>().atomic_load(.Relaxed) } })
++        std.test.expect_trap(|| { provide { std.Unsafe } { let _ = std.ffi.MutPtr.from_raw<u64>(4100u64).atomic_load(.Relaxed) } })
++    }
++}
+diff --git a/std/sync/atomic.blood b/std/sync/atomic.blood
+index f0300117..6a618185 100644
+--- a/std/sync/atomic.blood
++++ b/std/sync/atomic.blood
+@@ -92,6 +92,7 @@ pub fn std.rt.atomic_swap_at<T: std.Copy>(addr: u64, val: T, order: Ordering) ->
+ pub fn std.rt.atomic_cas_at<T: std.Copy>(addr: u64, expected: T, desired: T, ok: Ordering, fail_order: Ordering) -> (T, bool) = @intrinsic("atomic_compare_exchange_at");
+ pub fn std.rt.atomic_fetch_add_at<T: std.Copy>(addr: u64, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_add_at");
+ pub fn std.rt.atomic_fetch_sub_at<T: std.Copy>(addr: u64, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_sub_at");
++pub fn std.rt.atomic_fetch_and_at<T: std.Copy>(addr: u64, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_and_at");
+ pub fn std.rt.atomic_fetch_or_at<T: std.Copy>(addr: u64, val: T, order: Ordering) -> T = @intrinsic("atomic_fetch_or_at");
+ /// Unhooked futex primitives for runtime internals (lockdep, once latches, deterministic scheduler).
+ pub fn std.rt.park_u32_raw(addr: u64, expected: u32) = @intrinsic("park_u32");
+-- 
+2.52.0.windows.1
+

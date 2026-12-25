@@ -4,10 +4,14 @@ namespace glyph.outline
 @derive(Copy, Eq)
 enum Format { None, Segments, Groups, Constant }
 
+@derive(Copy, Eq)
+enum SymbolMap { None, Plain, SimpArabic, TradArabic }
+
 @derive(Copy)
 pub struct Characters {
     priv format: Format
     priv symbols: bool
+    priv symbol_map: SymbolMap
     priv map: [u8]
     priv variants: [u8]
 }
@@ -16,8 +20,18 @@ pub struct Characters {
 @derive(Copy, Eq)
 pub enum Variant { Usual, Own(u32) }
 
-priv fn characters_of(cmap: [u8]) -> Characters from { cmap } {
-    let found = Characters { format: .None, symbols: false, map: cmap[0..0], variants: cmap[0..0] }
+priv fn symbol_map_of(os2: [u8]) -> SymbolMap {
+    if os2.len() < 64 || (u16_at(os2, 0) ?? 1) != 0 { return .Plain }
+    match (u16_at(os2, 62) ?? 0) & 0xff00 {
+        0 => .Plain
+        0xb200 => .SimpArabic
+        0xb300 => .TradArabic
+        _ => .None
+    }
+}
+
+priv fn characters_of(cmap: [u8], os2: [u8]) -> Characters from { cmap } {
+    let found = Characters { format: .None, symbols: false, symbol_map: .None, map: cmap[0..0], variants: cmap[0..0] }
     let best: u8 = 0
     let count = (u16_at(cmap, 2) ?? 0).to_u64()
     if 4 + count * 8 > cmap.len() { return found }
@@ -40,6 +54,7 @@ priv fn characters_of(cmap: [u8]) -> Characters from { cmap } {
             best = rank
             found.format = known
             found.symbols = rank == 3
+            found.symbol_map = if rank == 3 { symbol_map_of(os2) } else { .None }
             found.map = map
         }
     }
@@ -51,7 +66,15 @@ pub fn Font.glyph(font: Font, character: u32) -> Option<u32> {
     let characters = font.characters
     match characters.find(character) {
         .Some(glyph) => .Some(glyph)
-        .None => if characters.symbols && character <= 0xff { characters.find(character + 0xf000) } else { .None }
+        .None => {
+            let mapped = match characters.symbol_map {
+                .None => 0u32
+                .Plain => if character <= 0xff { character + 0xf000 } else { 0 }
+                .SimpArabic => arabic_pua_simp(character)
+                .TradArabic => arabic_pua_trad(character)
+            }
+            if mapped != 0 { characters.find(mapped) } else { .None }
+        }
     }
 }
 pub fn Font.covers(font: Font, character: u32) -> bool { font.glyph(character) is .Some(_) }

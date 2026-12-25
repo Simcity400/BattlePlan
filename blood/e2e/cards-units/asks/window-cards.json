@@ -1,0 +1,61 @@
+{
+ "about": "Hover cards inside the map's combat windows: a commander and a division in a land combat window, and ships and combat values in a naval combat window",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "1", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "1936.10.1", "--timeout", "600"]],
+  [["app", "show", "map", "--timeout", "600"]],
+  [["app", "map", "--move", "2700,1330,330", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+  [["app", "click", "at:1067,647"]],
+  [["app", "wait", "--seconds", "3"]],
+  [["app", "hover", "at:110,700"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "has(it.nodes, name='Tactics', role='button')"]},
+  {"sweep": [[432, 489], [533, 681]], "as": "land_cards",
+   "so": [
+    "'432,489' in it and '533,681' in it",
+    "'General Mohamed Meziane' in it['432,489'].title",
+    "'Guarnición Nacionalista' in it['533,681'].title"]},
+  [["app", "ui", "--all", "--limit", "0"],
+    "combat_close = one(it.nodes, name='Close', role='button', depth=10).ref"],
+  [["app", "click", "ref:$(combat_close)"]],
+  [["app", "playback", "--seek", "1937.6.25.4", "--timeout", "600"]],
+  {"until": ["app", "ui", "--match", "Header Country:"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "header = it.nodes[0].name",
+    "header != 'Header Country: Choose Country'"]},
+  [["app", "click", "$(header)"]],
+  [["app", "type", "Italy"]],
+  [["app", "key", "Enter"]],
+  [["app", "wait", "--seconds", "1"]],
+  [["app", "map", "--move", "3010,1290,420", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+  [["app", "click", "at:1191,330"]],
+  [["app", "wait", "--seconds", "3"]],
+  [["app", "hover", "at:110,700"]],
+  {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "has(it.nodes, name='Close', role='button', depth=10)"]},
+  {"sweep": [[1019, 515], [700, 450]], "as": "naval_cards",
+   "so": [
+    "'1019,515' in it and '700,450' in it",
+    "ship = it['1019,515'].title",
+    "'KB Dalmacija' in ship and 'Strength:' in ship and 'Organization:' in ship",
+    "it['700,450'].title == 'Light Guns'"]},
+  [["session", "stop", "map"]],
+  {"kept": "window-cards", "is": {"land_commander": "$(land_cards['432,489'])", "land_division": "$(land_cards['533,681'])", "naval": "$(naval_cards)"}, "digest": "words"}
+ ]
+}

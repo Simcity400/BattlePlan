@@ -15,7 +15,7 @@ pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str nee
     let data: Vec<u32> = []
     for (_, kind, native) in SITES {
         if kind == .Data {
-            data.push(native)
+            data.push(block_of(native))
             continue
         }
         check_place(file.program, layout, kind, native)?
@@ -57,6 +57,7 @@ priv fn stretch_of(program: exe.program.Program, layout: Layout, native: u32) ->
 priv fn check_place(program: exe.program.Program, layout: Layout, kind: Kind, native: u32) fails { exe.Invalid } {
     let at = layout.address(native)
     let (start, end) = stretch_of(program, layout, native)?
+    if kind == .Bytes { return }
     if kind == .Function && at != start { fail invalid("no function begins at ${shown(native)}") }
     let decoder = x86.Decoder.new(program.bytes_at(start, (end - start).to_u64())?, program.address_of(start))
     let next = program.address_of(start)
@@ -71,11 +72,12 @@ priv fn check_place(program: exe.program.Program, layout: Layout, kind: Kind, na
     if kind == .Return && !is_behind_call { fail invalid("no call lies in front of ${shown(native)}") }
 }
 
-/// The rows of `KNOWN_USERS`: for each global the shortest functions that use it and that are there only once.
+/// The rows of `KNOWN_USERS`: for each global, or the block it lies in, the shortest functions that use it and that are there only once.
 priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) -> Vec<str> needs { std.tasks.Tasks } fails { exe.Invalid } {
     let targets: Vec<u32> = [layout.address(native) for native in data]
     let references = program.references_to_each(targets)
     let rows: Vec<str> = []
+    let unused: Vec<str> = []
     for n in 0..data.len() {
         let near: Vec<(u32, u32, u32)> = []
         for reference in references[n] {
@@ -97,7 +99,8 @@ priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) ->
             rows.push("    (${shown(data[n])}, $len, ${exe.build.hexadecimal(hash)}, $field, ${reference - start + i.len().to_u32()})\n")
             count += 1
         }
-        if count == 0 { fail invalid("no function of its own form uses the data at ${shown(data[n])}") }
+        if count == 0 { unused.push(shown(data[n])) }
     }
+    if !unused.is_empty() { fail invalid("no function of its own form uses the data at ${std.text.join(unused, ", ")}") }
     rows
 }

@@ -126,6 +126,7 @@ pub fn Device.destroy_query_set(d: Device, id: QuerySetId) needs { bgpu_hal.Gpu 
 
 priv fn discard_query_set(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
     if !s.query_sets.is_usable(i) { return }
+    s.doom(.QuerySet, i)
     s.query_sets.slots[i.to_u64()].destroyed = true
     s.destroy_after(mut g, s.query_sets.slots[i.to_u64()].last_use, Temp.QuerySet(s.query_sets.items[i.to_u64()].raw))
 }

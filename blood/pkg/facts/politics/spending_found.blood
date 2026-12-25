@@ -318,8 +318,9 @@ priv fn SpendingSweep.follow_focuses(mut sweep: SpendingSweep, past: facts.sweep
         for id in ids_of(sweep.watched) { if !there.contains(id) && sweep.watched.get_cloned(id) is .Some(was) { sweep.watched.insert(id, Watched { now: .Some(false), ..was }) } }
         for row in rows { sweep.watch(focus.key(row).low.to_u32(), is_running(focus, row)) }
     } else {
-        for row in past.moves(facts.kit.FOCUS).died { sweep.watch(focus.key(row).low.to_u32(), .Some(false)) }
-        for row in past.moves(facts.kit.FOCUS).touched { sweep.watch(focus.key(row).low.to_u32(), is_running(focus, row)) }
+        let moves = past.moves(facts.kit.FOCUS)
+        for row in moves.died { sweep.watch(focus.key(row).low.to_u32(), .Some(false)) }
+        for row in moves.touched { sweep.watch(focus.key(row).low.to_u32(), is_running(focus, row)) }
     }
     if sweep.updated == .Some(hour) {
         for id in ids_of(sweep.watched) { if sweep.watched.get_cloned(id) is .Some(was) && was.now == .Some(true) && was.today != was.now { sweep.watched.insert(id, Watched { today: was.now, ..was }) } }
@@ -486,7 +487,8 @@ priv fn SpendingSweep.charge(mut sweep: SpendingSweep, charge: FoundCharge) {
 priv fn SpendingSweep.take_gains(mut sweep: SpendingSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.POWER_SPEND_GAINS)
     if !table.complete() { return }
-    for row in past.moves(facts.kit.POWER_SPEND_GAINS).touched {
+    let moves = past.moves(facts.kit.POWER_SPEND_GAINS)
+    for row in moves.touched {
         let (payer, hour, currency) = payer_of(table.key(row))
         if hour != past.hour || currency > 1 { continue }
         let (gained, capped) = (table.number(GAINED, row), table.number(CAPPED, row))

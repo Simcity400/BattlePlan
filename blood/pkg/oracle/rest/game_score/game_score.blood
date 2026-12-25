@@ -20,7 +20,7 @@ priv fn inputs_by_tag(rows: [record.tables.domains.wars.CountryGameScoreInputRow
             )
             continue
         }
-        let .Some(country) = countries.of_number(rows[at].country) else { fail oracle.invalid("game score country object ${rows[at].country} has no recorded identity link") }
+        let .Some(country) = countries.by_number(rows[at].country) else { fail oracle.invalid("game score country object ${rows[at].country} has no recorded identity link") }
         if places.contains(country.tag) { fail oracle.invalid("duplicate resolved game score country") }
         places.insert(country.tag.clone(), at)
     }

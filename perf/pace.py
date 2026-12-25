@@ -15,7 +15,8 @@ handed on. On Linux a program that ends in .exe is started with Wine.
 same rounds on the same input, one after the other, each once as it is and once with a little work added inside the clock,
 and the order of these six turns changes from pair to pair so that each stands in each place equally often. Fresh programs are
 started twenty times, because where a program lies in memory changes its speed for as long as it runs. A pair is one turn of
-each; a turn counts as the mean of its rounds. The very first turn of each program, with nothing warmed up before it, is kept
+each. With `--proof-every 4` what only proves the method, the control and the work added to Rust, is done in one pair of four. A turn
+counts as the mean of its rounds. The very first turn of each program, with nothing warmed up before it, is kept
 and judged by itself. Judged is one of these clocks, none of which goes on while others have the processor:
     chain    what must run one after another on four cores, and the card. All rows of the speed gate are judged by it
     thread   the cycles that the thread itself ran, for a piece of the app that works on one thread. What helpers did beside
@@ -68,7 +69,13 @@ Blood were paired for the first time. A run counts only if
     than the time that passed.
 Otherwise it says so and ends with 3. A row with a goal in milliseconds is judged by Blood's length alone: there the control and
 what was added to Rust are only told. For recording_first_open, where Rust takes 85 s a round, `--rust-count 1 --starts 5 --pairs 1
---count 20` are enough by this.
+--count 10 --rust-beside` are enough by this: Rust does the first turn of each start and no other, and is held beside every pair by it. With
+`--rust-count` alone Rust does fewer rounds than Blood in any row whose inputs fit in a turn, each input as often as every other: for
+operations of seconds, beside which it does not matter that only the first round of a turn finds the caches cold.
+
+`together` makes the runs of several rows with the same programs: each start does all of them in one process a side, in an order that
+changes from start to start, and each row has its raw file (perf/gate.py). `--seconds` then says how long a row may take of a start:
+the first start finds out how many pairs that is, at least four or as many as do all inputs once, and the others do as many.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
 row's percentile, a cold row without a round to warm up. Every start does each of the row's `inputs` as often as every other, in
@@ -124,6 +131,7 @@ Wine 12 lets no program ask Linux for its clocks: there answers can be compared 
 `table` prints the 59 operations of perf/desktop-baseline.toml with what perf/operations.toml says of each.
 """
 import argparse
+import contextlib
 import ctypes
 from functools import cache
 import hashlib
@@ -131,11 +139,12 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, one_of_all, operations, quantile, least_of, row_named, shown, tell
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, beside, goal_ms, judge, median, one_of_all, operations, quantile, least_of, row_named, shown, tell
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -143,6 +152,7 @@ ADDED_SHARE = 0.1
 REST_S = 1.0
 LONG_US = 500.0
 SHORTEST_TURN, LONGEST_TURN = 5, 20
+LEAST_PAIRS, MOST_PAIRS = 4, 24
 
 
 def identity(command):
@@ -177,13 +187,20 @@ def for_the_row(options, pairs):
     options.goal_ms = row_named(options.row).get("goal_ms", 0) if options.row else 0
     if options.operation is None:
         raise Failed("--operation or --row is missing")
-    if options.kind == "run" and options.rust_count and (options.inputs > 1 or not options.goal_ms):
-        raise Failed("--rust-count is for a row that is not judged by Rust's length (goal_ms), and for one input")
+    if options.kind == "run" and options.rust_beside and not options.goal_ms:
+        raise Failed("--rust-beside is for a row that is not judged by Rust's length (goal_ms)")
     if not options.count:
         turns = math.ceil(options.inputs / LONGEST_TURN)
         options.count = math.ceil(options.inputs / turns) if turns > 1 else options.inputs * math.ceil(SHORTEST_TURN / options.inputs)
-    if not options.pairs:
-        options.pairs = math.ceil(pairs / parts(options)) * parts(options)
+    if options.kind == "run" and options.rust_count and (options.count < options.inputs or options.rust_count % options.inputs):
+        raise Failed("--rust-count has to do every input as often as every other, and so has the turn of Blood")
+    if not options.pairs and not (options.kind == "run" and options.seconds):
+        options.pairs = whole_pairs(options, pairs)
+
+
+def whole_pairs(options, pairs):
+    """So many pairs or a few more, that a start does every input equally often."""
+    return math.ceil(pairs / parts(options)) * parts(options)
 
 
 def parts(options):
@@ -203,78 +220,126 @@ def card_floors(program):
     return {name: min(one["wall"] for one in program.turn(common["operation"], 1, 1, 10)[0]) for name, common in operations()[1]["common"].items() if common.get("floor")}
 
 
-def run(options, begin):
-    for_the_row(options, 24)
-    commands = {"rust": options.rust, "blood": options.blood or options.rust, "control": options.rust}
-    turns = orders([*commands] if options.no_added else [*commands, *(side + "_added" for side in commands)], options.seed)
-    began, cores = time.monotonic(), options.cores or CORES
-    more, how = round(options.input * ADDED_SHARE), {"marks": int(options.clock == "chain"), "empty": options.empty_cache, "after": options.after}
+class Making:
+    """A run that is being made: the raw file, how its turns are asked for, and in which order the sides take them."""
 
-    def told(rounds, memory):
-        return {"rounds": [lengths(one, cores) for one in rounds], "answers": [one["answer"] for one in rounds], "memory": memory}
+    def __init__(self, options, raw, commands):
+        self.options, self.raw, self.cores = options, raw, options.cores or CORES
+        self.more, self.how = round(options.input * ADDED_SHARE), {"marks": int(options.clock == "chain"), "empty": options.empty_cache, "after": options.after}
+        sides = [side for side in commands if side != "rust" or not options.rust_beside]
+        sides += [] if options.no_added else [side + "_added" for side in sides]
+        self.with_proof = orders(sides, options.seed)
+        self.without = orders([side for side in sides if side in ("rust", "blood", "blood_added")], options.seed)
 
-    def rounds_of(side, count):
-        return count if side == "blood" else options.rust_count or count
+    def write(self, line):
+        self.raw.write(json.dumps(line) + "\n")
+        self.raw.flush()
 
-    def turn(side, at, count, extra=0.0):
-        return told(*programs[side].turn(options.operation, at, options.warm, rounds_of(side, count), extra, **how))
+    def rounds_of(self, side, count):
+        return count if side == "blood" else self.options.rust_count or count
 
-    with open(options.out, "w", encoding="utf-8") as raw:
-        def write(line):
-            raw.write(json.dumps(line) + "\n")
+    def turn(self, program, side, at, count, extra=0.0, first=False):
+        options = self.options
+        warm, rounds = (0, options.warm + self.rounds_of(side, count)) if first else (options.warm, self.rounds_of(side, count))
+        done, memory = program.turn(options.operation, at, warm, rounds, extra, **self.how)
+        return {"rounds": [lengths(one, self.cores) for one in done], "answers": [one["answer"] for one in done], "memory": memory}
 
-        write({"kind": "pairs", "form": FORM, "operation": options.operation, "input": options.input, "clock": options.clock, "at": options.at, "name": options.name, "row": options.row, "began": now(),
-               "processors": os.cpu_count(), "cores": options.cores, "threads": options.threads, "warm": options.warm, "count": options.count, "inputs": options.inputs, "emptied": options.empty_cache, "after": options.after,
-               "blood": options.blood is not None, "commands": commands, "programs": {side: identity(command) for side, command in commands.items()},
-               "recordings": {side: recording_of(commands[side]) for side in ("rust", "blood")}})
-        for start in range(options.starts):
-            programs = {}
+    def first(self, programs, opened, empty):
+        """The first turns of a start, with nothing warmed up before them, and how much work is added in the others."""
+        options, clock = self.options, self.options.clock
+        line = opened | {"floor": {side: median([lengths(one, self.cores).get(clock, 0) for one in empty[side]]) for side in empty}}
+        line["first"] = {side: self.turn(program, side, options.input, part_of(options, 0)[1], first=True) for side, program in programs.items()}
+        if options.floors:
+            line["card_floors"] = {side: card_floors(programs[side]) for side in ("rust", "blood")}
+        line["added_ns"] = {}
+        for side in ("rust", "blood"):
+            length = median([one[clock] for one in line["first"][side]["rounds"][options.warm:]])
+            line["added_ns"][side] = max(ADDED_SHARE * options.goal_ms * 1e6, ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000)
+            if clock == "card":
+                line["added_ns"][side] = self.more / options.input * length if options.input else 0
+        line["added_ns"]["control"] = line["added_ns"]["rust"]
+        self.write(line)
+        return line
+
+    def start(self, programs, opened, empty):
+        """All that a start does of this run."""
+        options, start, line, late, pair = self.options, opened["start"], self.first(programs, opened, empty), {}, 0
+        while not options.pairs or pair < options.pairs:
+            (at, count), held, began = part_of(options, pair), {"rust": line["first"]["rust"]} if options.rust_beside else {}, time.monotonic()
+            for side in next(self.without if pair % options.proof_every else self.with_proof):
+                plain = side.removesuffix("_added")
+                extra = line["added_ns"][plain] if side != plain else 0
+                by_the_card = extra and options.clock == "card"
+                held[side] = self.turn(programs[plain], plain, at + self.more if by_the_card else at, count, 0.0 if by_the_card else extra)
+            if any(one["behind"] for one in held["rust"]["rounds"]) and not options.rust_beside:
+                late[at] = self.rounds_of("rust", count)
+            self.write({"start": start, "pair": pair, "at": at, "sides": held})
+            pair += 1
+            if not options.pairs:
+                # The first pair of the first start, with the control in it, which most of the others do without.
+                least = parts(options) if parts(options) > 1 else LEAST_PAIRS
+                options.pairs = whole_pairs(options, min(MOST_PAIRS, max(least, int(options.seconds / max(1e-3, time.monotonic() - began)))))
+        asked = [(at, at, options.warm, count) for at, count in sorted(late.items())]
+        if any(one["behind"] for one in line["first"]["rust"]["rounds"]):
+            asked.append(("first", options.input, 0, options.warm + self.rounds_of("rust", part_of(options, 0)[1])))
+        for name, at, warm, count in asked:
+            rounds, _ = programs.get("control", programs["rust"]).turn(options.operation, at, warm, count, settled=True)
+            if any(one["behind"] for one in rounds):
+                raise Failed("Rust shows another hour even when it may take as long as it wants")
+            # Beside a goal every pair holds Rust's first turn, so that turn's exact pictures are those of all.
+            for each in {name, *(part_of(options, one)[0] for one in range(options.pairs) if options.rust_beside)}:
+                self.write({"start": start, "at": each, "exact": [one["answer"] for one in rounds]})
+
+
+def started(commands, options, begin, start, marks):
+    """The programs of one start with their clocks made one, what is told of them, and rounds in which nothing is done."""
+    programs = {}
+    try:
+        for side in commands:
+            programs[side] = begin(commands[side], options.cores * options.threads)
+        for program in programs.values():
+            program.ready()
+        rates = {side: program.hz["thread"] for side, program in programs.items()}
+        for program in programs.values():
+            program.hz["thread"] = median(list(rates.values()))
+        opened = {"start": start, "rates": rates, "given": {side: program.processors for side, program in programs.items()}, "probes": {side: program.probe() for side, program in programs.items()}}
+        return programs, opened, {side: programs[side].turn(0, 0, 1, 40, what="known", marks=marks)[0] for side in ("rust", "blood")}
+    except BaseException:
+        for program in programs.values():
+            program.end()
+        raise
+
+
+def together(every, begin=Program):
+    """Makes the runs of several rows, or of one operation, whose options name the same programs. In each start one process a side does all of
+    them. Ends when a program does: then none of the raw files is whole. Gives back how each run ends."""
+    for options in every:
+        for_the_row(options, MOST_PAIRS)
+    one, began, stamp = every[0], time.monotonic(), now()
+    if len({(options.rust, options.blood, options.starts, options.cores, options.threads, options.clock, options.rust_beside) for options in every}) > 1:
+        raise Failed("rows that share their programs have to share their starts, cores and clock as well")
+    commands = {"rust": one.rust, "blood": one.blood or one.rust} | ({} if one.rust_beside else {"control": one.rust})
+    programs_of, recordings = {side: identity(command) for side, command in commands.items()}, {side: recording_of(commands[side]) for side in ("rust", "blood")}
+    order = random.Random(one.seed)
+    with contextlib.ExitStack() as files:
+        made = [Making(options, files.enter_context(open(options.out, "w", encoding="utf-8")), commands) for options in every]
+        for each in made:
+            options = each.options
+            each.write({"kind": "pairs", "form": FORM, "operation": options.operation, "input": options.input, "clock": options.clock, "at": options.at, "name": options.name, "row": options.row, "began": stamp,
+                        "processors": os.cpu_count(), "cores": options.cores, "threads": options.threads, "warm": options.warm, "count": options.count, "inputs": options.inputs, "emptied": options.empty_cache, "after": options.after,
+                        "blood": options.blood is not None, "commands": commands, "programs": programs_of, "recordings": recordings, "proof_every": options.proof_every})
+        for start in range(one.starts):
+            programs, opened, empty = started(commands, one, begin, start, made[0].how["marks"])
             try:
-                for side in commands:
-                    programs[side] = begin(commands[side], options.cores * options.threads)
-                for program in programs.values():
-                    program.ready()
-                rates = {side: programs[side].hz["thread"] for side in programs}
-                for program in programs.values():
-                    program.hz["thread"] = median(list(rates.values()))
-                line = {"start": start, "rates": rates, "given": {side: programs[side].processors for side in programs}, "probes": {side: programs[side].probe() for side in programs}}
-                empty = {side: programs[side].turn(0, 0, 1, 40, what="known", marks=how["marks"])[0] for side in ("rust", "blood")}
-                line["floor"] = {side: median([lengths(one, cores).get(options.clock, 0) for one in empty[side]]) for side in empty}
-                line["first"] = first = {side: told(*programs[side].turn(options.operation, options.input, 0, options.warm + rounds_of(side, part_of(options, 0)[1]), **how)) for side in programs}
-                if options.floors:
-                    line["card_floors"] = {side: card_floors(programs[side]) for side in ("rust", "blood")}
-                line["added_ns"] = {}
-                for side in ("rust", "blood"):
-                    length = median([one[options.clock] for one in first[side]["rounds"][options.warm:]])
-                    line["added_ns"][side] = max(ADDED_SHARE * options.goal_ms * 1e6, ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000)
-                    if options.clock == "card":
-                        line["added_ns"][side] = more / options.input * length if options.input else 0
-                line["added_ns"]["control"] = line["added_ns"]["rust"]
-                write(line)
-                late = {}
-                for pair in range(options.pairs):
-                    (at, count), held = part_of(options, pair), {}
-                    for side in next(turns):
-                        plain = side.removesuffix("_added")
-                        extra = line["added_ns"][plain] if side != plain else 0
-                        held[side] = turn(plain, at + more, count) if extra and options.clock == "card" else turn(plain, at, count, extra)
-                    if any(one["behind"] for one in held["rust"]["rounds"]):
-                        late[at] = rounds_of("rust", count)
-                    write({"start": start, "pair": pair, "at": at, "sides": held})
-                asked = [(at, at, options.warm, count) for at, count in sorted(late.items())]
-                if any(one["behind"] for one in first["rust"]["rounds"]):
-                    asked.append(("first", options.input, 0, options.warm + rounds_of("rust", part_of(options, 0)[1])))
-                for name, at, warm, count in asked:
-                    rounds, _ = programs["control"].turn(options.operation, at, warm, count, settled=True)
-                    if any(one["behind"] for one in rounds):
-                        raise Failed("Rust shows another hour even when it may take as long as it wants")
-                    write({"start": start, "at": name, "exact": [one["answer"] for one in rounds]})
+                for each in order.sample(made, len(made)):
+                    each.start(programs, opened, empty)
             finally:
                 for program in programs.values():
                     program.end()
-        write({"ended": now()})
-    print(f"{options.out}: {options.starts} starts of {options.pairs} pairs in {time.monotonic() - began:.0f} s")
-    return tell(Run.read(options.out))["code"]
+        for each in made:
+            each.write({"ended": now()})
+    print(f"{', '.join(str(options.out) for options in every)}: {one.starts} starts in {time.monotonic() - began:.0f} s")
+    return [tell(Run.read(options.out))["code"] for options in every]
 
 
 def machine_ticks():
@@ -372,10 +437,13 @@ def table(options, _):
         goal = goal_ms(one)
         goal = f"goal {goal:.4g} ms" if goal else "goal a tenth of what Rust takes in the same run"
         print(f"\n{one['number']} {one['name']}\n  Rust {one['baseline_ms']} ms (+-{one['spread_ms']}), {goal}{' at the 95th percentile' if one.get('at') == 95 else ''}, {one['inputs']} input{'s' * (one['inputs'] > 1)}{f', the {one_of_all(one)[0]} counts' if one_of_all(one)[0] else ''}")
-        for key in ("times", "fault", "beside", "needs", "now", "provides"):
+        for key in ("times", "fault", "beside", "unit", "call", "script", "needs", "now", "provides"):
             if one.get(key):
                 print(f"  {key}: {', '.join(one[key]) if isinstance(one[key], list) else one[key]}")
         print(f"  memory: at most {', '.join(f'{name} {mib}' for name, mib in one['memory_mib'].items())}, and no more than Rust, on the card too")
+        if "beside_inputs" in one:
+            other = beside(one)
+            print(f"  --row \"{other['name']}\": operation {other['number']}, {other['inputs']} input{'s' * (other['inputs'] > 1)}, {'goal ' + str(other['goal_ms']) + ' ms' if other.get('goal_ms') else 'goal a tenth of what Rust takes in the same run'}")
     print("\nwhat an app has to provide, once for all rows:")
     for name, one in ours["provides"].items():
         print(f"  {name} ({one['unit']}): {one['what']}\n    in Rust: {one['rust']}")
@@ -389,8 +457,8 @@ def table(options, _):
     return 0
 
 
-def main(words=None, begin=Program):
-    """`begin` starts a program; the self-test has one that starts nothing."""
+def read_words(words=None):
+    """The options of a command line, for `main` and for `together`."""
     parser = argparse.ArgumentParser(prog="python perf/pace.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     kinds = parser.add_subparsers(dest="kind", required=True)
     one = kinds.add_parser("run")
@@ -403,7 +471,10 @@ def main(words=None, begin=Program):
     one.add_argument("--added-share", action="store_true", help="add a share of the operation, not 10 us, however short it is")
     one.add_argument("--floors", action="store_true", help="time an empty send and one triangle on the card as well")
     one.add_argument("--after", type=int, default=50, help="milliseconds behind each turn in which the work of other threads is still counted")
-    one.add_argument("--rust-count", type=int, default=0, help="rounds in a turn of Rust, fewer than Blood's --count where Rust takes minutes and its length is not judged")
+    one.add_argument("--rust-count", type=int, default=0, help="rounds in a turn of Rust, fewer than Blood's --count where Rust takes seconds")
+    one.add_argument("--rust-beside", action="store_true", help="Rust only stands beside a goal of the user's own: it does the first turn of each start alone, without a control")
+    one.add_argument("--proof-every", type=int, default=1, help="the control and the work added to Rust are in one pair of so many")
+    one.add_argument("--seconds", type=float, default=0, help="as many pairs as a start does in so long, found out in the first")
     one.add_argument("--seed", type=int, default=1)
     one.add_argument("--at", type=int, default=0, help="judge by this percentile instead of the mean")
     two = kinds.add_parser("chain")
@@ -411,7 +482,7 @@ def main(words=None, begin=Program):
     two.add_argument("--wall", action="store_true")
     two.add_argument("--out", help="for judge")
     for each, starts, cores, threads in ((one, 20, 0, 2), (two, 6, CORES, 0)):
-        each.add_argument("--row", help="hold the run against this row of operations.toml")
+        each.add_argument("--row", help='hold the run against this row of operations.toml, or with "NAME beside" against what stands beside it')
         each.add_argument("--operation", type=int, help="the row's number if left out")
         each.add_argument("--input", type=int, default=0)
         each.add_argument("--starts", type=int, default=starts)
@@ -430,7 +501,12 @@ def main(words=None, begin=Program):
     four = kinds.add_parser("table")
     four.add_argument("--json", action="store_true")
     four.add_argument("--check", action="store_true")
-    options = parser.parse_args(words)
+    return parser.parse_args(words)
+
+
+def main(words=None, begin=Program):
+    """`begin` starts a program; the self-test has one that starts nothing."""
+    options = read_words(words)
     try:
         match options.kind:
             case "tell":
@@ -439,7 +515,9 @@ def main(words=None, begin=Program):
                 return judge([[json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()] for path in options.raw])
             case "prove":
                 return prove(options.program, options.card)
-        return {"run": run, "chain": chain, "table": table}[options.kind](options, begin)
+            case "run":
+                return together([options], begin)[0]
+        return {"chain": chain, "table": table}[options.kind](options, begin)
     except Failed as failed:
         print(failed, file=sys.stderr)
         return 1

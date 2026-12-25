@@ -8,7 +8,7 @@ const USAGE: str = "run ROOM SESSION STEP ..\n    does one thing after the other
 room ROOM\n    what lies in a room, and what its recordings say beside their cells
 same OURS THEIRS\n    whether two recordings are the same but for the section that says who wrote them
 encode FOLDER CAPTURE RECORDING [FACTS] [until=COMMITS] [paced]\n    writes a journal into a recording and says what the time went into
-inspect RECORDING\ncharacters RECORDING NEEDLE HOUR BRANCH\n    what `dev inspect` prints"
+ours RECORDING\n    whether our recorder wrote its last run to the end\ninspect RECORDING\ncharacters RECORDING NEEDLE HOUR BRANCH\n    what `dev inspect` prints"
 
 fn line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
 
@@ -28,15 +28,24 @@ priv fn do_command(args: Vec<str>) needs { publish.Outside } fails { Failed } {
             line("the same: ${done.sections} sections of ${done.bytes} bytes, ${done.epochs} epochs")
         }
         "encode" => encode(args[1], number_in(args[2]).to_u32(), args[3], args.slice(4, args.len()))?
+        "ours" => tell_whose(args[1])?
         "inspect" => publish.inspect.recording(args[1], { text => line(text) }) catch { publish.Failed { why } => fail Failed { why } }
         _ => publish.inspect.characters(args[1], args[2], number_in(args[3]).to_i32(), number_in(args[4]), { text => line(text) }) catch { publish.Failed { why } => fail Failed { why } }
     }
 }
 
+priv fn tell_whose(path: str) needs { publish.Outside } fails { Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail Failed { why: why.text() } }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    line("ours: ${record.session.is_ours(container, mut unpacker)}")
+}
+
 /// 0 when it was done, 1 when something was refused or differs, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
-    let least: u64 = if args.is_empty() { 0 } else { match args[0] { "room" | "inspect" => 2, "same" | "run" => 3, "encode" => 4, "characters" => 5, _ => 0 } }
+    let least: u64 = if args.is_empty() { 0 } else { match args[0] { "room" | "inspect" | "ours" => 2, "same" | "run" => 3, "encode" => 4, "characters" => 5, _ => 0 } }
     if least == 0 || args.len() < least {
         std.sys.Stdio.eprintln(USAGE)
         return 2

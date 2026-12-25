@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:13:15 +1100
+Subject: [PATCH 15/33] fix(check): refuse a bare `f32` literal that would be
+ rounded twice
+
+A literal typed by its slot goes through `f64`; where that lands on the exact middle of two `f32`
+values the result can be one step off. The suffix `f32` rounds once (upstream issue #535).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/check/expr/scalar.blood           | 14 ++++++++++++++
+ compiler/check/untyped_lit_use_tests.blood |  9 +++++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/compiler/check/expr/scalar.blood b/compiler/check/expr/scalar.blood
+index aab8fc89..2febade3 100644
+--- a/compiler/check/expr/scalar.blood
++++ b/compiler/check/expr/scalar.blood
+@@ -19,6 +19,19 @@ priv fn bare_float_fits_f32(bits: u64) -> bool {
+     let narrowed: u64 = compiler.float_bits_at(32u64, std.f64.from_bits(bits)) & ((1u64 << 31) - 1)
+     narrowed < 0x7f80_0000
+ }
++priv const TWICE_ROUNDED_F32_MSG: str = "this literal rounds to the exact middle of two `f32` values when it is read as `f64`, so narrowing it could pick the wrong one: write the suffix `f32`, which rounds the digits once"
++
++/// Whether the `f64` with these bits is the exact middle of two neighbouring `f32` values. Only then
++/// can rounding a decimal to `f64` and that to `f32` miss the `f32` nearest the decimal; the suffix
++/// `f32` rounds once.
++priv fn f32_rounds_twice(bits: u64) -> bool {
++    let x: f64 = std.f64.from_bits(bits & ((1u64 << 63) - 1))
++    let near: u32 = compiler.float_bits_at(32u64, x).to_u32()
++    let at: f64 = std.f32.from_bits(near).to_f64()
++    if at == x || near >= 0x7f80_0000u32 { return false }
++    let other: f64 = std.f32.from_bits(if at < x { near + 1u32 } else { near - 1u32 }).to_f64()
++    (at + other) * 0.5f64 == x
++}
+ priv const UNTYPED_CHAR_MSG: str = "the character literal has no type from its slot: annotate the binding (`let c: u32 = 'a'`), or type the field or parameter it fills"
+ 
+ priv fn literal_hint_msg(types: blood.Types, hint: Option<blood.TyId>, msg: str, at: blood.Site) -> blood.TyId fails { blood.Rejected, blood.Unsupported } {
+@@ -76,6 +89,7 @@ pub fn literal(env: Env, mut s: State, v: std.meta.Literal, hint: Option<blood.T
+                         let narrowed: u64 = compiler.float_bits_at(w, std.f64.from_bits(bits)) & ((1u64 << (w - 1)) - 1)
+                         let inf: u64 = if w == 32 { 0x7f80_0000 } else { 0x7c00 }
+                         if narrowed >= inf { fail reject(at, blood.Code.LiteralOutOfRange, [scalar_arg(s.b.g.types, t), blood.DiagArg.Num { n: bits }]) }
++                        if w == 32 && f32_rounds_twice(bits) { fail reject(at, blood.Code.TypeMismatch, [blood.DiagArg.Word { text: TWICE_ROUNDED_F32_MSG }]) }
+                     }
+                     blood.TyNode.Float { bits: width }
+                 }
+diff --git a/compiler/check/untyped_lit_use_tests.blood b/compiler/check/untyped_lit_use_tests.blood
+index 7acb2000..97f5af9d 100644
+--- a/compiler/check/untyped_lit_use_tests.blood
++++ b/compiler/check/untyped_lit_use_tests.blood
+@@ -352,3 +352,12 @@ fn entry() -> u64 {
+         std.r#test.assert_msg(got == "rejected invalid_operator in r7.probe", "$body: $got")
+     }
+ }
++
++test "a bare float in an `f32` slot is refused where rounding it twice could miss the nearest `f32`" {
++    // 7.038531e-26 is nearest 0x15ae43fd, and its `f64` is the exact middle of that and its neighbour.
++    assert f32_rounds_twice(7.038531e-26f64.to_bits()) && f32_rounds_twice((-7.038531e-26f64).to_bits())
++    for x in [0.1f64, 0.3f64, 1.0f64, 0.0f64, 16777216.0f64, 3.4028234e38f64, 1.17549435e-38f64, 6.02214076e23f64] { assert !f32_rounds_twice(x.to_bits()) }
++    assert f32_rounds_twice(16777217.0f64.to_bits())
++    assert r7_status("", "fn probe() -> f32 { 7.038531e-26 }\nfn entry() -> u64 { if probe() > 0.0f32 { 1u64 } else { 0u64 } }") == "rejected type_mismatch in r7.probe"
++    assert r7_status("", "fn probe() -> f32 { 7.038531e-26f32 }\nfn entry() -> u64 { let x: f32 = 0.1; if x == 0.1f32 && probe() > 0.0f32 { 535u64 } else { 0u64 } }") == "ok 535"
++}
+-- 
+2.52.0.windows.1
+

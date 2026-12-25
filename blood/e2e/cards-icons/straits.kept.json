@@ -1,0 +1,82 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "e5c0b7b8c1ac2384",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-gibraltar.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "01-gibraltar.png": "89757da1eccc1964219817d4d6b92134cb7e5c57ec8ff95ac0c3d07b0fa5b81f",
+    "01-gibraltar.state.json": "0e6cd97e0c789106fb5285c9b6608cf4aa39aa2bce6d1fd536a25697b1b1312d",
+    "02-gibraltar-over.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "02-gibraltar-over.png": "23a6ed59a8fb9020c10523e5a643d2aba8a0281d4ef196ab087c424fc58c21cc",
+    "02-gibraltar-over.state.json": "0e6cd97e0c789106fb5285c9b6608cf4aa39aa2bce6d1fd536a25697b1b1312d",
+    "03-gibraltar-left.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "03-gibraltar-left.png": "aede0b83fe1b62c466eadef1ad4ea19f68db5d3d8659e8a7666f99ce8c21ff25",
+    "03-gibraltar-left.state.json": "0e6cd97e0c789106fb5285c9b6608cf4aa39aa2bce6d1fd536a25697b1b1312d",
+    "04-suez.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "04-suez.png": "0efe874981de060bb91297572c4ce8a3f63872fd1923034ba3b54182bcb5d54a",
+    "04-suez.state.json": "8fb1557806cb615cc4de2602e15a36a1228d407274968288159b7ce24f0997f5",
+    "05-suez-over.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "05-suez-over.png": "68562421056a9ca69ff18ee16a9df884eb7ded1d491180f061ac24795d82c85d",
+    "05-suez-over.state.json": "8fb1557806cb615cc4de2602e15a36a1228d407274968288159b7ce24f0997f5",
+    "06-suez-left.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
+    "06-suez-left.png": "f8c13c5a43551ea9bd38acf80924892f8ff110fa81e1fe479e6f584b9a463f61",
+    "06-suez-left.state.json": "8fb1557806cb615cc4de2602e15a36a1228d407274968288159b7ce24f0997f5",
+    "replies.json": "64aad5f0c4865d87132438f50bcafe7c51f945127da5a56c16a77bd1ea7859e8"
+   },
+   "shows": {
+    "01-gibraltar.png": "the first of its kind, measured against nothing; look whether settings, map before it did something",
+    "02-gibraltar-over.png": "2,441 texels from 886,450 to 962,579, 2,109 at the pointer; the app names no card",
+    "03-gibraltar-left.png": "2,441 texels from 886,450 to 962,579, 2,109 at the pointer; the app names no card",
+    "04-suez.png": "2,441 texels from 886,450 to 962,579",
+    "05-suez-over.png": "19,846 texels from 673,452 to 957,922, 1,596 at the pointer; the app names no card",
+    "06-suez-left.png": "19,835 texels from 673,452 to 957,922, 1,595 at the pointer; the app names no card"
+   }
+  },
+  "light@1.5": {
+   "program": "f9dbc16b06",
+   "script": "e5c0b7b8c1ac2384",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-gibraltar.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "01-gibraltar.png": "45fab618a7b0dbca43ebfaf885bed2be27d4503faaf8fae41ecb7a3420664325",
+    "01-gibraltar.state.json": "0abeae0e57d1b70d0ef971276303791087e25280f99e3df26fe3a010dd5654be",
+    "02-gibraltar-over.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "02-gibraltar-over.png": "172ca6728c8d43d9972eb4fd86f73e02ee57b69c524d255514bc3d47cf8caf3f",
+    "02-gibraltar-over.state.json": "0abeae0e57d1b70d0ef971276303791087e25280f99e3df26fe3a010dd5654be",
+    "03-gibraltar-left.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "03-gibraltar-left.png": "f742b9cdb6c2718517ea8c8bea683272a2776d4a2a4eeed20b918eb791076cb7",
+    "03-gibraltar-left.state.json": "0abeae0e57d1b70d0ef971276303791087e25280f99e3df26fe3a010dd5654be",
+    "04-suez.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "04-suez.png": "c9009c1f9c99156cd8cef98f3b551697bdbd3ff0ec88307811c8ee583c16054f",
+    "04-suez.state.json": "f55e9702874698d2a01fb6ecf16dc17c510e4eaac70a692af9c825d5807929f9",
+    "05-suez-over.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "05-suez-over.png": "d03baa93103612e1cb92016777f297ff3ed45154f73a4646a7e4a2dd8e2dd464",
+    "05-suez-over.state.json": "f55e9702874698d2a01fb6ecf16dc17c510e4eaac70a692af9c825d5807929f9",
+    "06-suez-left.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "06-suez-left.png": "0ad0228e2f47c9f281d438a13aa8627ed4a3af5f3e92d2b0e4824bbefe3e306c",
+    "06-suez-left.state.json": "f55e9702874698d2a01fb6ecf16dc17c510e4eaac70a692af9c825d5807929f9",
+    "replies.json": "64aad5f0c4865d87132438f50bcafe7c51f945127da5a56c16a77bd1ea7859e8"
+   },
+   "shows": {
+    "01-gibraltar.png": "the first of its kind, measured against nothing; look whether settings, map before it did something",
+    "02-gibraltar-over.png": "5,647 texels from 1329,676 to 1443,870, 4,867 at the pointer; the app names no card",
+    "03-gibraltar-left.png": "5,642 texels from 1329,676 to 1443,870, 4,862 at the pointer; the app names no card",
+    "04-suez.png": "5,647 texels from 1329,676 to 1443,870",
+    "05-suez-over.png": "44,915 texels from 1009,679 to 1436,1384, 3,624 at the pointer; the app names no card",
+    "06-suez-left.png": "44,903 texels from 1009,679 to 1436,1384, 3,621 at the pointer; the app names no card"
+   }
+  }
+ }
+}

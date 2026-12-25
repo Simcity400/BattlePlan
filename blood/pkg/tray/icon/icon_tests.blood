@@ -1,0 +1,31 @@
+namespace tray.icon
+
+priv const NAME: str = "BattlePlan Recorder (Nightly)"
+priv fn live(name: str) -> tray.state.Snapshot { tray.state.Snapshot { phase: .Recording, is_game_running: true, campaign: .Some("a"), name: .Some(name.clone()), session_key: .Some(1) } }
+
+test "the tip names the campaign, and never is too long for Windows" {
+    assert Shown.of(live("Germany 1936"), NAME, false, false).tip == "$NAME\nRecording \u{b7} Germany 1936"
+    let long = ""
+    for _ in 0..200u64 { long.push("\u{1f600}") }
+    let tip = Shown.of(live(long), NAME, false, false).tip
+    assert units(tip) <= LONGEST_TIP && units(tip) >= LONGEST_TIP - 1 && tip.ends_with("\u{2026}")
+}
+test "the tip says first what matters most" {
+    let several = tray.state.Snapshot { problem: .Some(tray.state.several_games(2, "two")), ..live("a") }
+    assert Shown.of(several, NAME, false, false).tip == "$NAME\nSeveral Games Running \u{b7} 2 Games"
+    let asked = tray.state.Snapshot { prompt: .Some(tray.state.Prompt { id: 0, is_quitting: true, is_discarding: false, session_key: 1 }), ..live("a") }
+    assert Shown.of(asked, NAME, false, false).tip == "$NAME\nQuit BattlePlan Recorder?"
+    let leaving = Shown.of(asked, NAME, false, true)
+    assert leaving.tip == "$NAME\nSaving, Then Quitting" && leaving.light == .Saving && leaving.is_saving
+    assert Shown.of(tray.state.Snapshot {}, NAME, false, false).tip == "$NAME\nGame Not Running"
+}
+test "the menu offers what can be done" {
+    let recording = Shown.of(live("a"), NAME, false, false).menu()
+    assert recording.len() == 6 && recording[3] is .Under { .. }
+    let idle = Shown.of(tray.state.Snapshot { phase: .NotRecording, ..live("a") }, NAME, true, false).menu()
+    assert idle[3] == .Item { id: 3, text: "Start Recording", enabled: true }
+    let saving = Shown.of(tray.state.Snapshot { phase: .Saving, ..live("a") }, NAME, false, false).menu()
+    assert saving[3] == .Item { id: 0, text: "Saving\u{2026}", enabled: false }
+    for item in ITEMS { assert Item.of(item.id()) == .Some(item) }
+    assert Item.of(0).is_none() && reached().gap(["Show", "OpenBattlePlan", "Start", "Save", "Discard", "Quit"]).is_none()
+}

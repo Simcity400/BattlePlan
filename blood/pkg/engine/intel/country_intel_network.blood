@@ -25,6 +25,8 @@ const LocalNetwork.QUIET: engine.memory.Field<LocalNetwork, engine.memory.List> 
 
 @derive(Copy)
 struct NetworkGraph {}
+/// The edges, a chain with where each comes from and where it leads.
+const NetworkGraph.EDGES: engine.memory.Field<NetworkGraph, engine.memory.Chain> = engine.memory.Field { offset: 0 }
 const NetworkGraph.ROWS_BEGIN: engine.memory.Field<NetworkGraph, u64> = engine.memory.Field { offset: 0x10 }
 const NetworkGraph.ROWS_END: engine.memory.Field<NetworkGraph, u64> = engine.memory.Field { offset: 0x18 }
 /// A state, 32 bits, and at 8 the number of its row, 64 bits, in the order of the states.
@@ -41,19 +43,20 @@ priv const GraphRow.GAIN_FROM_OPERATIVES: engine.memory.Field<GraphRow, i64> = e
 priv const GraphRow.GAIN_FROM_ADJACENCY: engine.memory.Field<GraphRow, i64> = engine.memory.Field { offset: 0x38 }
 priv const GraphRow.GAIN: engine.memory.Field<GraphRow, i64> = engine.memory.Field { offset: 0x40 }
 priv const GraphRow.STATE: engine.memory.Field<GraphRow, i32> = engine.memory.Field { offset: 0x48 }
-priv const GRAPH_ROW: engine.memory.Shape<GraphRow> = engine.memory.Shape.new([engine.memory.Part { from: 0x18, length: 0x34 }])
+priv const GRAPH_ROW: engine.memory.Shape<GraphRow> = engine.memory.Shape.new([GraphRow.SELECTOR.through(GraphRow.STATE.part())])
 
 @derive(Copy)
 struct Subnetwork {}
 const Subnetwork.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a1dd28 }
 const Subnetwork.STRIDE: u64 = 0xd8
+priv const Subnetwork.TABLE: engine.memory.Field<Subnetwork, u64> = engine.memory.Field { offset: 0 }
 const Subnetwork.GAIN_FACTOR: engine.memory.Field<Subnetwork, i64> = engine.memory.Field { offset: 0x08 }
 const Subnetwork.STRENGTH: engine.memory.Field<Subnetwork, i64> = engine.memory.Field { offset: 0x20 }
 const Subnetwork.STRENGTH_TARGET: engine.memory.Field<Subnetwork, i64> = engine.memory.Field { offset: 0x40 }
 const Subnetwork.TARGET_FROM_OPERATIVES: engine.memory.Field<Subnetwork, i64> = engine.memory.Field { offset: 0x48 }
 const Subnetwork.TARGET_FROM_COUNTERINTELLIGENCE: engine.memory.Field<Subnetwork, i64> = engine.memory.Field { offset: 0x50 }
 const Subnetwork.QUIET: engine.memory.Field<Subnetwork, u8> = engine.memory.Field { offset: 0x58 }
-priv const SUBNETWORK: engine.memory.Shape<Subnetwork> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x59 }])
+priv const SUBNETWORK: engine.memory.Shape<Subnetwork> = engine.memory.Shape.new([Subnetwork.TABLE.through(Subnetwork.QUIET.part())])
 
 /// A state of a network. What belongs to its subnetwork is missing when it is in none.
 @derive(Copy, Eq)

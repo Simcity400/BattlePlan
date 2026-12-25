@@ -73,13 +73,13 @@ priv fn drill_to(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: P
     .Some(path)
 }
 /// Opens a saved place and holds it, if it is below the widget's own subject. The list begins anew.
-pub fn hold_breakdown(mut w: widget.core.Widget, mut opened: Opened, saved: [str]) { if hold_steps(mut opened, saved) { widget.family.forget_list(mut w) } }
+pub fn hold_breakdown(mut w: widget.core.Widget, mut opened: Opened, saved: [str]) { if hold_steps(mut opened, saved) { w.forget_list() } }
 /// One step back, by Escape or the frame's way back. The list begins anew.
 pub fn leave_breakdown(mut w: widget.core.Widget, mut opened: Opened) {
     let _ = opened.back()
-    w.list.hover = .None
-    w.list.focus = .None
-    w.list.scroll = widget.core.Scroll {}
+    let list = widget.core.ListState { hover: .None, focus: .None, scroll: widget.core.Scroll {}, ..w.list.clone() }
+    w.forget_list()
+    w.list = list
     w.kept.is_due = true
 }
 /// Obeys an input. What it asks of the page is answered; what is opened changes in `opened`.

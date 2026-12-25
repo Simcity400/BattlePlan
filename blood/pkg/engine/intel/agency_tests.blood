@@ -45,22 +45,22 @@ fn Agencies.new(countries: u32) -> Agencies {
     for i in 0u64..2 {
         world.made.put_64(branch_list + (i + 1) * 8, branches[i])
         world.made.put_64(branches[i], 0x285cc30)
-        world.made.put_8(branches[i] + 0x10, 0x7f)
+        world.made.put_8(branches[i] + UpgradeDefinition.VALID.offset, 0x7f)
         world.made.put_32(branches[i] + 8, 11 + i.to_u32())
     }
     let definitions: Vec<u64> = []
     for (token, branch) in [(7u32, 0u64), (8, 0), (7, 1)] {
         let definition = world.made.alloc(0x270)
         world.made.put_64(definition, 0x285cbe0)
-        world.made.put_8(definition + 0x10, 0x7f)
+        world.made.put_8(definition + UpgradeDefinition.VALID.offset, 0x7f)
         world.made.put_32(definition + 8, token)
-        world.made.put_64(definition + 0x260, branches[branch])
+        world.made.put_64(definition + UpgradeDefinition.BRANCH.offset, branches[branch])
         definitions.push(definition)
     }
     let members = world.made.alloc(24)
     for i in 0u64..3 { world.made.put_64(members + i * 8, definitions[i]) }
-    world.made.put_list(branches[0] + 0x40, members, 2)
-    world.made.put_list(branches[1] + 0x40, members + 16, 1)
+    world.made.put_list(branches[0] + UpgradeDefinition.BRANCH_UPGRADES.offset, members, 2)
+    world.made.put_list(branches[1] + UpgradeDefinition.BRANCH_UPGRADES.offset, members + 16, 1)
     let all = world.made.alloc(24)
     world.made.put_64(all + 8, definitions[0])
     world.made.put_64(all + 16, definitions[1])
@@ -143,7 +143,7 @@ test "an upgrade that stands in its branch twice is known, but not trusted" {
     let made = Agencies.new(1)
     let members = made.world.made.alloc(24)
     for i in 0u64..3 { made.world.made.put_64(members + i * 8, made.definitions[i % 2]) }
-    made.world.made.put_list(made.branches[0] + 0x40, members, 3)
+    made.world.made.put_list(made.branches[0] + UpgradeDefinition.BRANCH_UPGRADES.offset, members, 3)
     let found = upgraded(made.world.made, false)
     let states = [row.identity_status for row in found.upgrades]
     assert states == [14, 0, 14]
@@ -239,11 +239,7 @@ test "an agency's numbers keep their signs and its name every length" {
     made.world.made.put_32(agency + engine.parts.IntelligenceAgency.UNKNOWN_F0.offset, std.u32.MAX)
     made.world.made.put_8(agency + engine.parts.IntelligenceAgency.CREATED.offset, 0x7f)
     let long = Vec.filled(40, 0x62u8)
-    let heap = made.world.made.alloc(41)
-    made.world.made.put(heap, long)
-    made.world.made.put_64(made.agencies[1] + NAME_AT, heap)
-    made.world.made.put_64(made.agencies[1] + NAME_AT + 16, 40)
-    made.world.made.put_64(made.agencies[1] + NAME_AT + 24, 47)
+    engine.politics.put_name(mut made.world.made, made.agencies[1] + NAME_AT, long)
     made.world.made.put_text(made.agencies[2] + NAME_AT, std.bytes.of_str("AGENCY"))
     let found = upgraded(made.world.made, false)
     assert found.walk.agencies == .Rows(3)

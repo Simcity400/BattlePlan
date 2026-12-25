@@ -105,7 +105,7 @@ priv fn LazyEvents.find(events: LazyEvents, layers: content.layers.Layers, names
 
 priv fn LazyEvents.event(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, place: EventRef) -> Event needs { content.Reading } fails { content.Refused } {
     events.read_at(layers, names, [place], false)
-    let .Some(noted) = events.kept.with({ mut kept => kept.events.get_cloned(place) }) else { fail content.Refused { why: "event ordinal ${place.ordinal} was not read" } }
+    let .Some(noted) = events.kept.with({ mut kept => kept.events.get_cloned(place) }) else { fail content.Refused { why: if is_stopped(layers) { "event read cancelled" } else { "event ordinal ${place.ordinal} was not read" } } }
     tell(noted.notes, layers)
     match noted.value { .Ok(event) => event.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
 }
@@ -114,7 +114,8 @@ priv fn LazyEvents.event(events: LazyEvents, layers: content.layers.Layers, name
 priv struct Asked { file: u32, path: Vec<u8>, dynamic: bool, ordinals: std.BTreeSet<u32> }
 
 /// Reads those of the events that are not kept yet, each file once. With `apart` it does so ahead of the questions: each event is
-/// then kept as it would be if it was asked for alone, and no further file is begun once the layers are to stop.
+/// then kept as it would be if it was asked for alone, and no further file is begun once the layers are to stop. A file that was not read because
+/// they are to stop leaves nothing: whoever asks with other layers reads it.
 priv fn LazyEvents.read_at(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, places: [EventRef], apart: bool) needs { content.Reading } {
     let files: Vec<Asked> = events.kept.with({ mut kept =>
         let wanted: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
@@ -158,6 +159,7 @@ priv fn read_file_events(layers: content.layers.Layers, names: content.script.ke
                 }
             }
         }
+        .Err(content.Failure { cause: .Stopped, .. }) => ()
         .Err(failure) => { for ordinal in asked.ordinals.to_vec_cloned() { found.push((ordinal, Noted { value: .Err("$shown: ${failure.why}"), notes: notes.clone() })) } }
     }
     found

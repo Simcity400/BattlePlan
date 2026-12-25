@@ -23,11 +23,11 @@ pub fn sort_key(cell: Cell) -> SortKey {
             if own.sort is .Some(other) && !own.amount.is_absent() { .Figure(other.clone()) } else { .Figure(own.amount.clone()) }
         }
         .Text { text, .. } => .Words(text.clone())
-        .Who(who) => .Words(who.view().name.clone())
+        .Who(who) => { let own = who.view(); .Words(own.name.clone()) }
         .Hour(hour) => .Figure(hour.clone())
-        .WinRate(rate) => .Rate(rate.view().rate.clone())
-        .Status(status) => .Words(status.view().word.clone())
-        .Pair(pair) => .Figure(pair.view().a.clone())
+        .WinRate(rate) => { let own = rate.view(); .Rate(own.rate.clone()) }
+        .Status(status) => { let own = status.view(); .Words(own.word.clone()) }
+        .Pair(pair) => { let own = pair.view(); .Figure(own.a.clone()) }
         _ => .None
     }
 }

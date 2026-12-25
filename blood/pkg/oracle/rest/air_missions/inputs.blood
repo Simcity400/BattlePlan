@@ -7,6 +7,7 @@ priv const DISRUPTED: u32 = 0x1f7fa
 priv const UNARMED: u32 = 0x4400
 
 /// Whether the day and night of the provinces were there: `held` when some of them had stopped. Worked out for the first mission that asks.
+@derive(Copy)
 priv struct Clocks { is_asked: bool, observed: bool, held: bool }
 priv fn Clocks.ask(mut clocks: Clocks, captured: oracle.Captured) fails { record.Invalid } {
     if clocks.is_asked { return }

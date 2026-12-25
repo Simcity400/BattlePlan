@@ -5,6 +5,8 @@
                                                       wrote and what our writer made of it must be the same recording
     python tools/blood.py made --tests [NAME ...]     runs the Rust tests that wrote them once more, now over the files of DIR/inputs/made:
                                                       what each test asserts of its recording has to be true of ours
+    python tools/blood.py made --verify [NAME ...]    checks every file of blood/e2e/made.json against blood/e2e/made.sha256
+    python tools/blood.py made --write-hashes         writes blood/e2e/made.sha256 from DIR/inputs/made (or --dir DIR)
     python tools/blood.py made --build TREE           builds the maker on Boat from a clean checkout of the commit it names
         --maker FILE   the maker, else the one that --build kept        --writer FILE   our program, else it is built first
         --rust-only    leaves the recordings as the Rust writer wrote them
@@ -39,6 +41,8 @@ import reference
 from tickets import Refused
 
 MADE = ROOT / "blood" / "e2e" / "made.json"
+HASHES = ROOT / "blood" / "e2e" / "made.sha256"
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
 PARITY = ROOT / "blood" / "parity" / "T1-made"
 MAKER = PARITY / "maker.toml"
 TEST = "made::made"
@@ -82,7 +86,7 @@ def build(tree):
 def run_maker(program, folder, names, **more):
     """Runs the maker for some names, in folders of its own. Returns what it says of each."""
     environment = {**reference.private(folder / "apart"), "NEXTEST_BIN_EXE_battleplan": str(reference.program("battleplan")), "CARGO_MANIFEST_DIR": str(ROOT),
-                   "BATTLEPLAN_MADE_ONLY": ",".join(names), **more}
+                   "BATTLEPLAN_MADE_ONLY": ",".join(names), "BATTLEPLAN_MADE_WORLDS": str(PARITY / "worlds"), **more}
     (folder / "temp").mkdir(parents=True, exist_ok=True)
     environment.update(TEMP=str(folder / "temp"), TMP=str(folder / "temp"), TMPDIR=str(folder / "temp"))
     asked = subprocess.run([program, TEST, "--exact", "--nocapture", "--test-threads", "1"], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -185,11 +189,100 @@ def rust_tests(program, names, home, work):
     return 1 if wrong or not chosen else 0
 
 
+def ready_names(spec):
+    """Entry names in blood/e2e/made.json that have a maker (excludes 'nobody yet:' entries)."""
+    return [name for name, info in spec.items() if not str(info.get("by", "")).startswith("nobody yet:")]
+
+
+def entry_files(name, folder):
+    """Every file of one named entry below `folder`, as sorted POSIX paths relative to `folder`."""
+    found = [p for p in (folder / name, folder / f"{name}.battleplan", folder / f"{name}.json") if p.exists()]
+    return sorted(file.relative_to(folder).as_posix() for each in found for file in (each.rglob("*") if each.is_dir() else [each]) if file.is_file())
+
+
+def owner_of(rel):
+    """The entry name in blood/e2e/made.json that a relative path belongs to."""
+    head = rel.split("/", 1)[0]
+    return head if "/" in rel else head.removesuffix(".battleplan").removesuffix(".json")
+
+
+def read_hashes(path=HASHES):
+    """Parses a sha256sum manifest (`<hex>  <posix-path>`) into {path: hex}."""
+    if not path.is_file():
+        raise Refused(f"{path} is missing: python tools/blood.py made --write-hashes")
+    found = {}
+    for at, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line:
+            continue
+        digest, sep, rel = line.partition("  ")
+        if sep != "  " or not HEX64.fullmatch(digest) or not rel or rel.startswith("/") or ".." in Path(rel).parts:
+            raise Refused(f"{path}:{at}: expected '<64-hex>  <relative-path>'")
+        if rel in found:
+            raise Refused(f"{path}:{at}: duplicate entry {rel}")
+        found[rel] = digest
+    return found
+
+
+def write_hashes(names, home, out=HASHES):
+    """Writes `<sha256>  <rel-path>` for every file of `names` in `home`."""
+    lines, total_bytes, missing = [], 0, []
+    for name in sorted(names):
+        files = entry_files(name, home)
+        if not files:
+            missing.append(name)
+            continue
+        for rel in files:
+            path = home / rel
+            total_bytes += path.stat().st_size
+            lines.append((rel, blood.sha256(path)))
+    if missing:
+        raise Refused(f"{home} is missing: {', '.join(missing)}")
+    lines.sort()
+    out.write_text("".join(f"{digest}  {rel}\n" for rel, digest in lines), encoding="utf-8", newline="\n")
+    return len(lines), total_bytes
+
+
+def verify(names, home, manifest=HASHES):
+    """Checks every file of `names` in `home` against `manifest`. Returns 0 on an exact match, else 1."""
+    wanted = read_hashes(manifest)
+    selected = set(names)
+    expected = {rel: digest for rel, digest in wanted.items() if owner_of(rel) in selected}
+    covered = {owner_of(rel) for rel in expected}
+    problems = [f"{name}: missing from {manifest.name}" for name in names if name not in covered]
+    on_disk = set()
+    for name in names:
+        files = entry_files(name, home)
+        if not files and name in covered:
+            problems.append(f"{name}: missing from {home}")
+        on_disk.update(files)
+    total_bytes = 0
+    for rel, digest in sorted(expected.items()):
+        path = home / rel
+        if not path.is_file():
+            problems.append(f"{rel}: missing")
+            continue
+        found = blood.sha256(path)
+        if found != digest:
+            problems.append(f"{rel}: SHA-256 {found}, expected {digest}")
+        else:
+            total_bytes += path.stat().st_size
+    for rel in sorted(on_disk - set(expected)):
+        problems.append(f"{rel}: unexpected file not listed in {manifest.name}")
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 1
+    print(f"{len(names)} names, {len(expected)} files verified ({total_bytes:,} bytes)")
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="python tools/blood.py made", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*", metavar="NAME")
     parser.add_argument("--judge", action="store_true")
     parser.add_argument("--tests", action="store_true")
+    parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--write-hashes", action="store_true")
+    parser.add_argument("--dir", type=Path, help="folder holding the made recordings (default DIR/inputs/made)")
     parser.add_argument("--build", type=Path, metavar="TREE")
     parser.add_argument("--maker", type=Path)
     parser.add_argument("--writer", type=Path)
@@ -199,11 +292,21 @@ def main(argv):
     asked = parser.parse_args(argv)
     if asked.build:
         return build(asked.build)
-    every = list(json.loads(MADE.read_text(encoding="utf-8")))
+    spec = json.loads(MADE.read_text(encoding="utf-8"))
+    every = list(spec)
     if unknown := [name for name in asked.names if name not in every]:
         raise Refused(f"blood/e2e/made.json does not name {', '.join(unknown)}")
+    ready = ready_names(spec)
     names = asked.names or every
-    home = reference.home() / "inputs" / "made"
+    home = asked.dir.resolve() if asked.dir else reference.home() / "inputs" / "made"
+    if asked.write_hashes:
+        if asked.names:
+            raise Refused("--write-hashes writes the manifest for all ready names in blood/e2e/made.json")
+        count, total_bytes = write_hashes(ready, home)
+        print(f"{HASHES}: {len(ready)} names, {count} files ({total_bytes:,} bytes)")
+        return 0
+    if asked.verify:
+        return verify(asked.names or ready, home)
     work = (asked.work or reference.home() / "work" / "made").resolve()
     rust, ours = work / "rust", work / "ours"
     work.mkdir(parents=True, exist_ok=True)

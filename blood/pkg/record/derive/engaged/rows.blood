@@ -32,10 +32,12 @@ pub fn MarksAtHour.of(fold: EngagedFold) -> MarksAtHour { MarksAtHour { land: fo
 pub fn MarksAtHour.rows(marks: MarksAtHour) -> Vec<MarkRow> {
     let rows: Vec<MarkRow> = []
     for kind in [CombatKind.Land, .Naval] {
-        for side in 0..2u8 { for held in if kind == .Land { marks.land } else { marks.naval } { if held.key.side == side { rows.push(MarkRow { key: side_key(kind, held.key.combat, side), number: held.engaged.code().to_i64() }) } } }
+        let all: [ChangedSide] = if kind == .Land { marks.land } else { marks.naval }
+        for side in 0..2u8 { for held in all { if held.key.side == side { rows.push(MarkRow { key: side_key(kind, held.key.combat, side), number: held.engaged.code().to_i64() }) } } }
     }
     for kind in [CombatKind.Land, .Naval] {
-        for held in if kind == .Land { marks.land_icons } else { marks.naval_icons } { if held.kept is .Some(kept) { rows.push(MarkRow { key: icon_key(kind, held.combat), number: kept.number() }) } }
+        let all: [ChangedIcon] = if kind == .Land { marks.land_icons } else { marks.naval_icons }
+        for held in all { if held.kept is .Some(kept) { rows.push(MarkRow { key: icon_key(kind, held.combat), number: kept.number() }) } }
     }
     if marks.player is .Some(player) { rows.push(MarkRow { key: PLAYER_KEY, number: player.to_i64() }) }
     if marks.borrowed { rows.push(MarkRow { key: BORROWED_KEY, number: 1 }) }

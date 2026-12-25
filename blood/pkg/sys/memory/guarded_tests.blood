@@ -42,3 +42,20 @@ test "a page that nobody may read stays that way" {
         assert refused(read_all(8))
     }
 }
+
+test "a plain load answers the same as the kernel, and goes back to it" {
+    if !(std.os.target() is .Linux) { return }
+    provide { Guarded, Caught } {
+        let page = Guarded.test_page(1)
+        let closed = Guarded.test_page(0)
+        assert page != 0 && closed != 0 && Caught.begin() != 0 && Caught.here(1) == 0
+        // The last one is an address that no processor takes, whose fault comes without its number.
+        for address in [page, page + 1, page + 4056, page + 4083, page + 4092, page + 4095, page + 4096, closed, 8, 0x8000_0000_0000_0000] {
+            let loaded = read_all(address)
+            assert Caught.here(0) == 1 && read_all(address) == loaded && Caught.here(1) == 0
+        }
+        let _ = Caught.here(0)
+        Caught.end()
+        assert refused(read_all(closed))
+    }
+}

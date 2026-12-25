@@ -2,6 +2,7 @@
 namespace content.gui.native.resources
 
 /// The sprites of all files; of a name the last counts. An overlay finds in the one below what it lacks.
+@derive(content.kept.Keep)
 pub struct Registry {
     base: Option<Box<Registry>>
     pub files: Vec<(str, content.gui.native.sprites.Sprites)>

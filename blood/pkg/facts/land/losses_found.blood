@@ -165,7 +165,8 @@ impl facts.sweep.Sweep for LossSweep {
 priv fn LossSweep.remember(mut sweep: LossSweep, past: facts.sweep.Past) {
     let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
     if !past.moved(facts.kit.ORDERS_GROUPS) { return }
-    let moved = if past.whole { orders.rows() } else { past.moves(facts.kit.ORDERS_GROUPS).touched.clone() }
+    let moves = past.moves(facts.kit.ORDERS_GROUPS)
+    let moved = if past.whole { orders.rows() } else { moves.touched.clone() }
     let new_group = past.whole
     for row in moved {
         if !is_group(orders, row) { continue }
@@ -178,7 +179,7 @@ priv fn LossSweep.remember(mut sweep: LossSweep, past: facts.sweep.Past) {
         if is_group(orders, row) { continue }
         if sweep.memory.standing_parent(orders, row) is .Some(group) { sweep.memory.groups.insert(orders.key(row).low, group) }
     }
-    for row in past.moves(facts.kit.ORDERS_GROUPS).died {
+    for row in moves.died {
         let id = orders.key(row).low
         if sweep.memory.names.get_cloned(id) is .Some(name) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: true, group: 0, name: if name is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None } }) }
         if sweep.memory.groups.get_cloned(id) is .Some(group) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: false, group, name: .None }) }

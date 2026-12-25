@@ -17,6 +17,21 @@ pub const PoliticsSites.BLOCKADE_COST_DEFINE_RVA: exe.Rva = exe.Rva { at: 0x33e3
 /// How many changes a day brings every country at least.
 pub const PoliticsSites.DAILY_RECORDS: u64 = 5
 
+/// The function that adds up what a day costs: how far above RBP the way back lies, and how far below it the sum.
+pub const PoliticsSites.DAILY_COST_CALLER_AT: u64 = 0x358
+pub const PoliticsSites.DAILY_COST_BELOW: u64 = 0x38
+/// What a command says that it is about: an idea, or the new one where it takes another's place.
+pub const PoliticsSites.COMMAND_IDEA: u64 = 0x30
+pub const PoliticsSites.COMMAND_NEW_IDEA: u64 = 0x38
+/// An advisor's character, or a commander.
+pub const PoliticsSites.COMMAND_CHARACTER: u64 = 0x28
+pub const PoliticsSites.COMMAND_LEADER: u64 = 0x28
+/// What an action of diplomacy that a script has made was made from, and which slot of its table says that it is one.
+pub const PoliticsSites.ACTION_TEMPLATE: u64 = 0x78
+pub const PoliticsSites.ACTION_HANDLER_SLOT: u64 = 0x150
+/// How far in a commander lies what command power is given to.
+pub const PoliticsSites.LEADER_POWER_AT: u64 = 0x1078
+
 pub fn PoliticsSites.add_political_power() -> HookSite { hook_at("AddPoliticalPower", 0xbfa720, false) }
 pub fn PoliticsSites.add_political_power_no_deficit() -> HookSite { hook_at("AddPoliticalPowerNoDeficit", 0xbfa810, false) }
 pub fn PoliticsSites.set_political_power() -> HookSite { hook_at("SetPoliticalPower", 0x37c597, true) }
@@ -156,9 +171,9 @@ pub fn PoliticsSites.command_owner(pointer: u64) -> PoliticsSitesOwner needs { e
 }
 priv fn owner_of(pointer: u64, head: [u8]) -> PoliticsSitesOwner needs { exe.sites.Sites } fails { engine.memory.Refused } {
     if std.bytes.load_u64_le(head, 0) != site(engine.country.Country.VTABLE_RVA, "politics module overflow")? { return refused("politics country vtable mismatch")? }
-    let country = held(head, engine.country.Country.ID)
+    let country = engine.memory.held(head, engine.country.Country.ID)
     if country == 0 { return refused("politics country has null identity")? }
-    PoliticsSitesOwner { pointer, country, instance: held(head, engine.country.Country.SURRENDER_TARGET), politics: .None }
+    PoliticsSitesOwner { pointer, country, instance: engine.memory.held(head, engine.country.Country.SURRENDER_TARGET), politics: .None }
 }
 
 /// The country at an address with its status, which must be its own.
@@ -223,7 +238,7 @@ pub fn PoliticsSites.daily_record_demand(game_state: u64) -> u64 needs { engine.
         let owner = PoliticsSites.country_owner(country.pointer)?
         records += PoliticsSites.DAILY_RECORDS
         if owner.politics is .Some(status) { records += settled_count(status, 8, 8)? }
-        records += settled_count(country.pointer, engine.country.Country.ACTIVE_COMMAND_ABILITIES.offset, 0x58)?
+        records += settled_count(country.pointer, engine.country.Country.ACTIVE_COMMAND_ABILITIES.offset, engine.land.ActiveAbilityRecord.STRIDE)?
         let diplomacy = status_of(country, engine.country.Country.DIPLOMACY_STATUS, engine.parts.DiplomacyStatus.VTABLE_RVA, engine.parts.DiplomacyStatus.COUNTRY.offset)?
         records += settled_count(diplomacy, engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, 8)?
         let production = status_of(country, engine.country.Country.PRODUCTION_STATUS, engine.equipment.ProductionStatus.VTABLE_RVA, engine.equipment.ProductionStatus.COUNTRY.offset)?
@@ -265,14 +280,14 @@ priv fn settled_count(address: u64, offset: u64, stride: u64) -> u64 needs { eng
 
 /// How long the texts of three of the game's words can be together.
 pub fn PoliticsSites.lexical_key_demand() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let at = engine.equipment.PdxLexer.witness_address()?
-    let head: [u8; 64] = [0; 64]
-    let again: [u8; 64] = [0; 64]
-    fill(at, mut head, "lexer witness unreadable")?
-    let witness = engine.equipment.PreparedWitness.from_header(head)?
+    let block = engine.equipment.LexerBlock.find()?
+    let head: [u8; 80] = [0; 80]
+    let again: [u8; 80] = [0; 80]
+    fill(block.address, mut head[..block.length], "lexer witness unreadable")?
+    let witness = block.witness(head)?
     let longest: u64 = 0
     for word in 0..=witness.maximum() { longest = std.num.max(longest, PoliticsSites.literal(witness.table() + word.to_u64() * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE)?.length) }
-    if !engine.memory.read_bytes(at, mut again) || head != again { return refused("lexer changed during politics presizing")? }
+    if !engine.memory.read_bytes(block.address, mut again[..block.length]) || head != again { return refused("lexer changed during politics presizing")? }
     if longest > std.u64.MAX / 3 { return refused("politics key staging extent overflow")? }
     longest * 3
 }

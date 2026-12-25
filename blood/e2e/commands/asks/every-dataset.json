@@ -1,5 +1,5 @@
 {
- "about": "Every dataset, with its usual parameters and with one other choice of each, answers at the first, the middle and the last hour what it answered in the Rust program",
+ "about": "Every dataset, with its usual parameters and with one other choice of each, answers at the first, the middle and the last hour what it answered in the Rust program; the recording is made up and has a row or two in most tables, so 172 of 285 answers hold none (every-dataset-of-a-war asks a real campaign)",
  "from": ["datasets_sweep.rs every_dataset_answers_and_answers_the_same_as_last_time"],
  "recordings": {"campaign": "rich"},
  "steps": [

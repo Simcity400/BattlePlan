@@ -80,9 +80,11 @@ fn histories(asked: Asked, opened: Opened) needs { content.Reading } fails { Fai
     }
     let texts: Vec<str> = ["" for _ in dates]
     let layers = if opened.starts.is_empty() { opened.mount.layers() } else { opened.starts[0].layers() }
-    let library = simulator.loadout.history.Library.read(layers, .Ok(opened.own.defines.clone()), opened.rules) catch { failure => fail Failed { why: failure.why.clone() } }
+    let dlc = layers.dlc_names() catch { failure => fail Failed { why: failure.why.clone() } }
+    let library = simulator.loadout.history.Library.read(layers, .Ok(opened.own.defines.clone()), opened.rules, dlc) catch { failure => fail Failed { why: failure.why.clone() } }
+    let effects = content.names.scripted_effects.read(layers, library.names) catch { failure => fail Failed { why: failure.why.clone() } }
     for (tag, _) in library.files {
-        let starts = library.starts(layers, tag, dates)
+        let starts = library.starts(effects, layers, tag, dates)
         for at in 0..dates.len() {
             match starts[at] {
                 .Ok(start) => texts[at].push(start_text(start))

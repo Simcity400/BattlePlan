@@ -30,23 +30,16 @@ priv const DESIGN_TEAM: engine.memory.Moved<EquipmentVariant, u64> = engine.memo
 priv const DESIGN_TEAM_BONUS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x498 }
 
 /// Everything of a design that its inner state is made from. `STATS` has one figure more in Postern 1.20.2.
-priv const DESIGN_PARTS: [engine.memory.Part; 7] = [
-    engine.memory.Part { from: 0xd0, length: 40 }
-    engine.memory.Part { from: 0x370, length: 128 }
-    engine.memory.Part { from: 0x418, length: 4 }
-    engine.memory.Part { from: 0x3f8, length: 8 }
-    engine.memory.Part { from: 0x41d, length: 7 }
-    engine.memory.Part { from: 0x425, length: 11 }
-    engine.memory.Part { from: 0x480, length: 52 }
-]
-const DESIGN_SHAPE: engine.memory.MovedShape<EquipmentVariant> = design_shape()
-priv fn design_shape() -> engine.memory.MovedShape<EquipmentVariant> {
-    let original = DESIGN_PARTS.to_vec()
-    let postern: Vec<engine.memory.Part> = [if part.from >= 0x2f0 { engine.memory.Part { from: part.from + 8, length: part.length } } else { part } for part in DESIGN_PARTS]
-    original.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 78 * 8 })
-    postern.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 79 * 8 })
-    engine.memory.MovedShape.both(engine.memory.Shape.new(original), engine.memory.Shape.new(postern))
-}
+const DESIGN_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.ordered([
+    EquipmentVariant.BONUS_SOURCES.through(EquipmentVariant.NAMED_BONUSES.span(engine.memory.List.HEADER)).kept()
+    MISSION_GROUPS.through(BUILD_RESOURCES.span(engine.memory.List.STRIDE)).moved()
+    MODULE_PRIORITY_SUM.part().moved()
+    EquipmentVariantDesign.PARENT.part().moved()
+    MAX_VERSION.through(MANPOWER.part()).moved()
+    AUTO_UPGRADED.through(ROLE_ICON_INDEX.part()).moved()
+    EquipmentVariantDesign.DIVISION_NAMES_GROUP.through(EquipmentVariantDesign.DESIGN_TEAM_TRAITS.part()).moved()
+    EquipmentVariant.STATS.span(78 * 8).grown()
+])
 
 /// The objects a design hangs on: its bonus sources, and the owner with his production status when it has named bonuses.
 @derive(Eq)

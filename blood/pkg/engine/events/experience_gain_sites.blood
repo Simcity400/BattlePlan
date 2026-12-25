@@ -26,10 +26,10 @@ pub fn ExperienceGainSites.owner(status: u64) -> ExperienceGainSitesOwner needs 
     let head: [u8; 16] = [0; 16]
     fill(status, mut head, "experience gain status header unreadable")?
     if exe.sites.at(CountryExperienceStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("experience gain status vtable mismatch")? }
-    let pointer = held(head, CountryExperienceStatus.COUNTRY)
+    let pointer = engine.memory.held(head, CountryExperienceStatus.COUNTRY)
     fill(pointer, mut head, "experience gain owner identity unreadable")?
     if exe.sites.at(engine.country.Country.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("experience gain owner vtable mismatch")? }
-    let country = held(head, engine.country.Country.ID)
+    let country = engine.memory.held(head, engine.country.Country.ID)
     if country == 0 || object<engine.country.Country>(pointer).read(engine.country.Country.EXPERIENCE_STATUS) != .Some(status) { return refused("experience gain owner backlink mismatch")? }
     ExperienceGainSitesOwner { pointer, country }
 }

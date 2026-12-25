@@ -155,7 +155,7 @@ pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) n
 /// `linear`: the compiler lends no value with that mark to a task.
 pub struct WaitingNames { priv folders: sys.process.Folders, priv held: Mutex<NamesHeld> }
 struct NamesHeld { helpers: Vec<Helper>, installation: KnownInstallation }
-fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
+priv fn NamesHeld.let_go(mut held: NamesHeld) needs { System } {
     let gone = std.mem.replace(mut held.helpers, Vec.new_linear<Helper>())
     close_helpers(move gone)
 }
@@ -188,28 +188,26 @@ pub fn WaitingNames.predict(names: WaitingNames, waiting: [(str, str)]) -> Vec<N
 priv fn NamesHeld.ask(mut held: NamesHeld, asked: Vec<CampaignOf>, settings: str, folders: sys.process.Folders) -> Vec<Named> needs { System } {
     let unknown = [Named { name: .None, retry: true } for _ in asked]
     let order = Order.Names(NamesOrder { waiting: asked.clone(), settings: settings.clone(), installation: held.installation.get(folders) })
+    match held.answer(order) {
+        .Said(.Named(names)) => if names.len() == asked.len() { [Named { name: one.name.clone(), retry: one.retry } for one in names] } else { unknown }
+        .Gone(why) => {
+            std.sys.Stdio.eprintln(why)
+            unknown
+        }
+        .Said(_) | .Quiet => unknown
+    }
+}
+/// What the helper says to one order. It is started if none is there; one that has ended is let go, so that the next question gets another.
+fn NamesHeld.answer(mut held: NamesHeld, order: Order) -> Word needs { System } {
     if held.helpers.is_empty() {
         let started = try Helper.start()
         match move started {
             .Ok(helper) => held.helpers.push_linear(move helper)
-            .Err(refused) => {
-                std.sys.Stdio.eprintln(refused.why)
-                return unknown
-            }
+            .Err(refused) => return .Gone(refused.why.clone())
         }
     }
     let _ = held.helpers[0].tell(order)
-    match held.helpers[0].wait() {
-        .Said(.Named(names)) => if names.len() == asked.len() { [Named { name: one.name.clone(), retry: one.retry } for one in names] } else { unknown }
-        .Said(_) => unknown
-        .Gone(why) => {
-            std.sys.Stdio.eprintln(why)
-            held.let_go()
-            unknown
-        }
-        .Quiet => {
-            held.let_go()
-            unknown
-        }
-    }
+    let word = held.helpers[0].wait()
+    if !(word is .Said(_)) { held.let_go() }
+    word
 }

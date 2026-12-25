@@ -230,7 +230,11 @@ fn drop_user(mut s: State, mut g: Gear, kind: ResourceKind, at: Ref) needs { bgp
     let is_loose = s.let_user_go(kind, i, now)
     s.clock.now = now
     std.sync.Shared.with(g.clock, |c: std.sync.Atomic<u64>| { c.store(now, .Release) })
-    if !is_loose { return }
+    if !is_loose {
+        s.doom(kind, i)
+        bury_dead(mut s, mut g)
+        return
+    }
     if s.clock.is_awaited(now) { s.park(kind, i, now) } else { free_resource(mut s, mut g, kind, i) }
 }
 

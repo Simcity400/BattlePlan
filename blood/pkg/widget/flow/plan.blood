@@ -85,7 +85,8 @@ priv fn lay_lane(flow: Flow, ix: FlowIndex, reads: [NodeRead], side: Side, limit
 priv fn alone(flow: Flow, i: u64) -> Entry { Entry { end: .Node(flow.nodes[i].key.clone()), side: flow.nodes[i].side, members: [i] } }
 priv fn has_unread_edge(flow: Flow, ix: FlowIndex, i: u64, side: Side) -> bool {
     if side is .Centre { return false }
-    for e in (if side is .Left { ix.leaving[i] } else { ix.reaching[i] }) { if flow.edges[e].amount is .Absent { gap, .. } { if !(gap is .NotApplicable) { return true } } }
+    let all: [u64] = if side is .Left { ix.leaving[i] } else { ix.reaching[i] }
+    for e in all { if flow.edges[e].amount is .Absent { gap, .. } { if !(gap is .NotApplicable) { return true } } }
     false
 }
 /// `opened`: whose others are shown, and how many times over.

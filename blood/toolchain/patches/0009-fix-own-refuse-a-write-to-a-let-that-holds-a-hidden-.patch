@@ -1,0 +1,580 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Simcity400 <powntastic@gmail.com>
+Date: Thu, 24 Dec 2026 07:10:29 +1100
+Subject: [PATCH 09/33] fix(own): refuse a write to a `let` that holds a hidden
+ copy of a place
+
+`let u = v[0]; u.hp = 50` gave `u` a copy of its own, so `v[0]` never changed and nothing said so.
+It is refused (`not_copyable`) for types that do not copy implicitly; `.clone()` asks for the copy,
+and `move`, a call's result and a `let` that is never written are as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ apps/bgrep/engine.blood                       |   2 +-
+ compiler/check/fails_tests.blood              |   6 +-
+ compiler/check/loader_dot_tests.blood         |   2 +-
+ compiler/drive/guide_data.blood               |   2 +-
+ compiler/link/nominal_tests.blood             |   2 +-
+ compiler/own/check.blood                      | 126 ++++++++++++++++++
+ compiler/own/diag.blood                       |   4 +
+ compiler/own/plan_diag_tests.blood            |  48 +++++++
+ compiler/own/plan_verify_gate_tests.blood     |   4 +-
+ compiler/own/sig/scc.blood                    |   3 +-
+ compiler/print/file_tests.blood               |   2 +-
+ compiler/query/scc.blood                      |   3 +
+ compiler/query/stage/body/wire.blood          |   1 +
+ compiler/runner/bench.blood                   |   2 +-
+ .../features/examples/ownership-spec/r6.blood |   5 +-
+ .../examples/ownership-spec/r6_no.blood       |   7 +
+ docs/features/ownership-spec.md               |   5 +-
+ docs/guide/ownership.md                       |   2 +-
+ pkg/gguf/gguf_tests.blood                     |  18 +--
+ pkg/image/l2b_jpeg_fast_tests.blood           |   2 +-
+ std/rt/sync.blood                             |   2 +-
+ 21 files changed, 220 insertions(+), 28 deletions(-)
+ create mode 100644 docs/features/examples/ownership-spec/r6_no.blood
+
+diff --git a/apps/bgrep/engine.blood b/apps/bgrep/engine.blood
+index ce046030..5fc7f2fd 100644
+--- a/apps/bgrep/engine.blood
++++ b/apps/bgrep/engine.blood
+@@ -356,7 +356,7 @@ priv fn compile_regex_engine(q: str, fold: bool, word: bool, opts: Options) -> E
+     let matcher: regex.Matcher = if word {
+         regex.Matcher.compile(text, unicode: !no_unicode, word: true, budget: .Runtime)?
+     } else if !mixed_or_multi && has_lazy {
+-        let p: regex.Parsed = if !fold { parsed } else { parse_engine(text, no_unicode)? }
++        let p: regex.Parsed = if !fold { parsed.clone() } else { parse_engine(text, no_unicode)? }
+         p.clear_lazy()
+         try { regex.Matcher.from_parsed(p, budget: .Runtime)? } catch { regex.Refused { .. } => regex.Matcher.from_parsed(parse_engine(text, no_unicode)?, budget: .Runtime)? }
+     } else if !fold {
+diff --git a/compiler/check/fails_tests.blood b/compiler/check/fails_tests.blood
+index 51d8e855..6149edb6 100644
+--- a/compiler/check/fails_tests.blood
++++ b/compiler/check/fails_tests.blood
+@@ -761,7 +761,7 @@ pub fn fs_wrapper(result: bool) -> Env {
+     env.sigs.edges[2] = [Option<u32>.Some(1)]
+     env.sigs.sigs[0] = fs_fn([], if result { [blood.SlotPath { slots: [0] }] } else { [] })
+     if !result {
+-        let f = env.sigs.sigs[0]
++        let f = env.sigs.sigs[0].clone()
+         f.types.nodes = [blood.TyNode.Named { slot: blood.SlotPath { slots: [1] }, args: [] }]
+         env.sigs.sigs[0] = f
+     }
+@@ -831,7 +831,7 @@ test "checker failures Option defaults allow Never after explicit propagation" {
+     for propagate in [false, true] {
+         let env = fs_wrapper(false)
+         if propagate {
+-            let f = env.sigs.sigs[0]
++            let f = env.sigs.sigs[0].clone()
+             match f.node {
+                 blood.SigNode.Fn { params, ret, needs, has_requires, intrinsic, inline, budget, from, .. } => {
+                     f.node = blood.SigNode.Fn { params: params.clone(), ret, needs: needs.clone(), fails: [blood.SlotPath { slots: [0] }], has_requires, intrinsic: intrinsic.clone(), inline, budget, from: from.clone() }
+@@ -953,7 +953,7 @@ test "checker failures try value mismatched error payload blames the Result expr
+ 
+ test "checker failures Option and Result payloads use instantiated generic arguments" {
+     let env = fs_wrapper(false)
+-    let opt = env.sigs.sigs[2]
++    let opt = env.sigs.sigs[2].clone()
+     opt.generics = [blood.SigGeneric { bounds: [] }]
+     opt.types.nodes = [blood.TyNode.Param { index: 0 }]
+     env.sigs.sigs[2] = opt
+diff --git a/compiler/check/loader_dot_tests.blood b/compiler/check/loader_dot_tests.blood
+index f02785b3..2936fbdf 100644
+--- a/compiler/check/loader_dot_tests.blood
++++ b/compiler/check/loader_dot_tests.blood
+@@ -52,7 +52,7 @@ test "loader dot seals a chosen companion and hashes its real signature" {
+     sealed.slot = [0, 1]
+     assert check_draft(blood.Draft { def: c.def, open: [] }, sealed)?.cfg.header.hash == c.cfg.header.hash
+     let other = env
+-    let sig = other.sigs[1]; sig.hash.a = sig.hash.a ^ 1; other.sigs[1] = sig
++    let sig = other.sigs[1].clone(); sig.hash.a = sig.hash.a ^ 1; other.sigs[1] = sig
+     assert check_draft(d, other)?.cfg.header.hash != c.cfg.header.hash
+ }
+ 
+diff --git a/compiler/drive/guide_data.blood b/compiler/drive/guide_data.blood
+index be5d5d0e..ed37ed3c 100644
+--- a/compiler/drive/guide_data.blood
++++ b/compiler/drive/guide_data.blood
+@@ -158,7 +158,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+ 5. `mut` call conflicts only with places the callee changes.
+-6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`).
++6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r` is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+ 8. Copy out of element, never move (`move_from_index`); plain bits move.
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+diff --git a/compiler/link/nominal_tests.blood b/compiler/link/nominal_tests.blood
+index eb438796..22892b2a 100644
+--- a/compiler/link/nominal_tests.blood
++++ b/compiler/link/nominal_tests.blood
+@@ -316,7 +316,7 @@ test "a recursive member refuses missing metadata and an index outside the group
+ 
+ test "a generic sibling refuses the entire recursive function group" {
+     let env = nominal_group_env()
+-    let sig = env.sigs[1]
++    let sig = env.sigs[1].clone()
+     sig.generics = [blood.SigGeneric { bounds: [] }]
+     env.sigs[1] = sig
+     assert try { nominal_member_row(Option.Some(nominal_group()), 0, env)?; false } catch { gap => link_stop_is(gap, .GenericInConcrete) }
+diff --git a/compiler/own/check.blood b/compiler/own/check.blood
+index 5a5678f4..209411ce 100644
+--- a/compiler/own/check.blood
++++ b/compiler/own/check.blood
+@@ -44,9 +44,13 @@ pub enum Why {
+     CloneBound
+     /// An array repeat `[x; n]` of a value whose type does not copy implicitly.
+     RepeatCopy
++    /// A `let` bound to a place and written later: the local holds a copy its line never asked for.
++    HiddenCopy
+ }
+ pub struct CheckResult {
+     diags: Vec<CheckDiag>
++    /// The `let`s that hold a copy nobody asked for (`check_hidden_copies`).
++    copies: Vec<CheckDiag> = []
+     scope_escaped: Vec<bool> = []
+ }
+ 
+@@ -416,10 +420,131 @@ priv fn check_closure_op(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId
+     }
+ }
+ 
++/// A `let` that reads a place is a view of it, until the name is written: then the local is given a
++/// copy of its own, and `let u = v[0]; u.hp = 50` leaves `v[0]` as it was. The line says neither, so
++/// the body is reported (`CheckResult.copies`) and whoever builds it refuses it; `.clone()` asks for
++/// the copy and `move` for the value. Not judged: a type that copies implicitly, a place no code
++/// reads again, and a write through a slice the local holds, which reaches the slice's own items.
++priv fn check_hidden_copies(ctx: CheckBodyCtx, mut out: CheckResult) {
++    let written = mode_written_in_place(ctx.g)
++    for li in ctx.g.header.param_count.to_u64()..written.len() {
++        let row = ctx.g.locals.rows[li]
++        if !written[li] || row.pres_local is Option.None || ctx.domains.type_own[blood.Ordinal.index(row.ty)].implicit_copy { continue }
++        let local: blood.LocalId = blood.Ordinal.of(li)
++        let Option.Some(at) = check_copied_from(ctx, local) else { continue }
++        if check_written_itself(ctx, local) { out.copies.push(CheckDiag { code: blood.Code.NotCopyable, site: ctx.g.op_site(at), why: Why.HiddenCopy }) }
++    }
++}
++
++/// The op that gives `local` a copy of what a place holds, not `move` and not `.clone()`. A name in
++/// a pattern is the checker's to judge (`match_copy_drain`).
++priv fn check_copied_from(ctx: CheckBodyCtx, local: blood.LocalId) -> Option<blood.cfg.OpId> {
++    for oi in 0..ctx.g.ops.rows.len() {
++        if ctx.g.ops.rows[oi] is blood.cfg.Op.Fill { dst, src } && check_fills_root(ctx, dst, blood.cfg.Root.Local { local }) && check_reads_place(ctx, src, 0u64) { return Option.Some(blood.Ordinal.of(oi)) }
++    }
++    Option.None
++}
++
++priv fn check_fills_root(ctx: CheckBodyCtx, dst: blood.cfg.PlaceId, root: blood.cfg.Root) -> bool {
++    let place = ctx.g.places.rows[blood.Ordinal.index(dst)]
++    place.steps.len() == 0 && place.root == root
++}
++
++/// The joins `check_reads_place` follows back to the reads that filled them.
++priv const HIDDEN_COPY_JOINS: u64 = 16
++
++/// Whether `temp` holds what a place still holds: an element, or a read of a place as written. An
++/// element its holder puts back is taken, not copied (`BodyDomains.buf_holders`).
++priv fn check_reads_place(ctx: CheckBodyCtx, temp: blood.cfg.TempId, joins: u64) -> bool {
++    for oi in 0..ctx.g.ops.rows.len() {
++        match ctx.g.ops.rows[oi] {
++            blood.cfg.Op.Intrinsic { dst, row: blood.intrinsics.IntrinsicId.BufGet, args, .. } if dst == temp => {
++                if domains_buf_holder(ctx.domains, blood.Ordinal.of(oi)) is Option.Some || args.len() == 0 { return false }
++                return match args[0] {
++                    blood.cfg.Arg.Site { site } => check_root_kept(ctx, ctx.g.places.rows[blood.Ordinal.index(ctx.g.use_site(site).place)].root, oi, joins)
++                    blood.cfg.Arg.Temp { temp: held } => joins < HIDDEN_COPY_JOINS && check_reads_place(ctx, held, joins + 1)
++                }
++            }
++            blood.cfg.Op.Read { dst, site } if dst == temp => {
++                let u = ctx.g.use_site(site)
++                let root = ctx.g.places.rows[blood.Ordinal.index(u.place)].root
++                if u.how is blood.cfg.Use.Copy || (u.how is blood.cfg.Use.Move && check_root_named(ctx, root)) || ctx.mode.releases[blood.Ordinal.index(site)] == blood.Release.Take && check_root_named(ctx, root) { return false }
++                return check_root_kept(ctx, root, oi, joins)
++            }
++            _ => ()
++        }
++    }
++    check_root_kept(ctx, blood.cfg.Root.Temp { temp }, 0u64, joins)
++}
++
++priv fn check_root_named(ctx: CheckBodyCtx, root: blood.cfg.Root) -> bool {
++    match root {
++        blood.cfg.Root.Local { local } => ctx.g.locals.rows[blood.Ordinal.index(local)].pres_local is Option.Some
++        blood.cfg.Root.Temp { .. } => false
++        blood.cfg.Root.Arena => true
++    }
++}
++
++/// Whether the value under `root`, read by op `at`, is still a place's afterwards: a named local's
++/// that is looked at again. Of a slot with no name, such as the one an `if` or `match` joins its
++/// arms in, what was stored there is judged.
++priv fn check_root_kept(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64, joins: u64) -> bool {
++    if check_root_named(ctx, root) { return check_read_after(ctx, root, at) }
++    joins < HIDDEN_COPY_JOINS && ctx.g.ops.rows.any(|op| op is blood.cfg.Op.Fill { dst, src } && check_fills_root(ctx, dst, root) && check_reads_place(ctx, src, joins + 1))
++}
++
++/// Whether code past op `at` can use a place under `root` before a new value is stored there. A
++/// parameter not taken by `move` is the caller's, who may look at it at any time.
++priv fn check_read_after(ctx: CheckBodyCtx, root: blood.cfg.Root, at: u64) -> bool {
++    let blood.cfg.Root.Local { local } = root else { return true }
++    let li = blood.Ordinal.index(local)
++    if li < ctx.g.header.param_count.to_u64() && ctx.g.locals.rows[li].binder != blood.Binder.Move { return true }
++    let used = Vec.filled(ctx.g.ops.rows.len(), false)
++    for u in ctx.g.uses.rows { if ctx.g.places.rows[blood.Ordinal.index(u.place)].root == root { used[blood.Ordinal.index(u.op)] = true } }
++    let seen = Vec.filled(ctx.g.blocks.rows.len(), false)
++    let work: Vec<(u64, bool)> = [(blood.Ordinal.index(ctx.mode.rpo.op_block[at]), false)]
++    while work.len() != 0 {
++        let (bi, past) = work.pop() ?? break
++        let stored = for id in ctx.g.blocks.rows[bi].ops {
++            let oi = blood.Ordinal.index(id)
++            if past && used[oi] { return true }
++            if past && ctx.g.ops.rows[oi] is blood.cfg.Op.Fill { dst, .. } && check_fills_root(ctx, dst, root) { break true }
++            if oi == at { past = true }
++        } else { false }
++        if stored { continue }
++        for next in ctx.mode.rpo.succs[bi] {
++            let ni = blood.Ordinal.index(next)
++            if !seen[ni] { seen[ni] = true; work.push((ni, true)) }
++        }
++    }
++    false
++}
++
++/// Whether a store or a `mut` use changes `local`'s own value, not what a handle in it refers to.
++priv fn check_written_itself(ctx: CheckBodyCtx, local: blood.LocalId) -> bool {
++    let root = blood.cfg.Root.Local { local }
++    for op in ctx.g.ops.rows {
++        if op is blood.cfg.Op.Fill { dst, .. } && ctx.g.places.rows[blood.Ordinal.index(dst)].steps.len() != 0
++            && ctx.g.places.rows[blood.Ordinal.index(dst)].root == root && !check_behind_handle(ctx, dst) { return true }
++    }
++    ctx.g.uses.rows.any(|u| u.how is blood.cfg.Use.Mut && ctx.g.places.rows[blood.Ordinal.index(u.place)].root == root && !check_behind_handle(ctx, u.place))
++}
++
++/// Whether `place` is a slice, `view` or `mut` handle, or lies behind one.
++priv fn check_behind_handle(ctx: CheckBodyCtx, place: blood.cfg.PlaceId) -> bool {
++    let at = Option<OwnPathId>.Some(flow_path(ctx.g, ctx.domains, place))
++    while at is Option.Some(path) {
++        if path_handle(ctx.domains, path) != HandleKind.Storage { return true }
++        at = ctx.domains.tree.paths[blood.Ordinal.index(path)].up
++    }
++    false
++}
++
+ /// Runs post-RPO body checks: linear temps, loop sources, linear owner/whole drops, nested
+ /// closure bodies and first-class callback rules, and wrapped second-class closures.
+ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Option<u32>, cap_contracts: Vec<Option<ClosureContract>>, mut out: CheckResult) fails { blood.Unsupported } {
+     check_linear_temps(ctx.g, ctx.env, ctx.domains, ctx.mode, mut out)
++    check_hidden_copies(ctx, mut out)
+     check_loop_sources(ctx.g, ctx.domains, ctx.mode, ctx.oracle, mut out)
+     for drop in ctx.live.owner_drops {
+         if ctx.domains.leaves[blood.Ordinal.index(drop.0)].linear {
+@@ -454,6 +579,7 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
+         let l = solve_live(body, d, m, f, co)
+         let child = check_body_rules_with(root, body, self_row, ctx.env, d, m, f, l, co, child_caps)?
+         for diag in child.diags { out.diags.push(check_unmap_diag(diag.clone(), ci.to_u32(), order)) }
++        for diag in child.copies { out.copies.push(check_unmap_diag(diag.clone(), ci.to_u32(), order)) }
+         // A closure used as a value is called under `callback_ceiling`'s contract, which lets a
+         // formal's lenders reach only the other formals and the result: it must not keep a
+         // formal's borrow in a capture (`each(s, |v| bag.push(v))` frees `s` under `bag`,
+diff --git a/compiler/own/diag.blood b/compiler/own/diag.blood
+index 42daa502..d5b5e8ae 100644
+--- a/compiler/own/diag.blood
++++ b/compiler/own/diag.blood
+@@ -8,6 +8,9 @@ pub struct CheckedBody {
+     flow: FlowResult
+     live: LiveResult
+     facts: blood.Facts
++    /// Each `let` that is written later and so holds a copy of the place it reads
++    /// (`check_hidden_copies`). The body is sound; whoever builds source refuses it.
++    copies: Vec<blood.Diag> = []
+ }
+ 
+ priv fn diag_tag(mut args: Vec<blood.DiagArg>, tag: str, value: u32) {
+@@ -253,6 +256,7 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
+         }
+         blood.Code.NotCopyable => match d.why {
+             Why.CloneBound => args.push(blood.DiagArg.Word { text: "duplicating a value of a type parameter (`.clone()`, `.to_owned()`) needs a `std.Clone` bound on it: add one where the parameter is declared, as `<T: Shape + std.Clone>`" })
++            Why.HiddenCopy => args.push(blood.DiagArg.Word { text: "this `let` is written later, so it holds a copy, and what is written never reaches the place it was read from: write through the place (`v[i].hp = 50`), pass it `mut` (`hurt(mut v[i])`), loop with `for u in mut v`, or write `.clone()` for a copy" })
+             Why.RepeatCopy => args.push(blood.DiagArg.Word { text: "`[x; n]` copies `x` into every element, so its type must copy: give a type parameter a `std.Copy` bound, mark the type `@derive(Copy)`, or write the elements out with `.clone()`" })
+             _ => ()
+         }
+diff --git a/compiler/own/plan_diag_tests.blood b/compiler/own/plan_diag_tests.blood
+index 9c9d6ac5..cb19a877 100644
+--- a/compiler/own/plan_diag_tests.blood
++++ b/compiler/own/plan_diag_tests.blood
+@@ -814,6 +814,54 @@ test "own a [x; 2] repeat of a type parameter asks for a std.Copy bound, not the
+     assert d.args.any(|a| a is blood.DiagArg.Word { text } && text.contains("`std.Copy` bound") && !text.contains("std.Clone"))
+ }
+ 
++/// The hidden copies of `body`, over a struct that does not copy, a `Vec` of them and an owner of one.
++priv fn hidden_copies(body: str) -> Vec<blood.Diag> fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported, SccRejected, SccGap } {
++    let p = compile_probe("${GATE_STD}namespace p;\nstruct Unit { hp: u64, name: str }\nstruct Bits { hp: u64 }\nstruct Side { u: Unit, xs: Vec<u64> }\nfn hurt(mut u: Unit) { u.hp = 0u64 }\nfn make() -> Unit { Unit { hp: 1u64, name: \"a\" } }\n${body}\n", ".f")?
++    // A probe's graph carries no names: a slot the source did not name is never judged.
++    let g = p.cfg.clone()
++    let locals = g.locals.take_rows()
++    for i in 0..locals.len() { locals[i].pres_local = Option.Some(i.to_u32()) }
++    g.locals = blood.Column.from_rows<blood.LocalId, blood.cfg.CfgLocal>(move locals)
++    let solved = solve_scc_sigs([SccMemberInput { cfg: g, env: p.env.clone(), base_callees: p.callees.clone(), slot_to_member: [], self_row: Option<u32>.None }])?
++    solved[0].copies.clone()
++}
++
++test "own a let that reads a place and is written later is reported: the write would reach a copy" {
++    let missed: Vec<str> = []
++    for body in [
++        "fn f(us: Vec<Unit>) -> u64 { let u = us[0]; u.hp = 5u64; u.hp + us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let u = us[0]; hurt(mut u); u.hp }",
++        "fn f(us: Vec<Bits>) -> u64 { let u = us[0]; u.hp = 5u64; us[0].hp }",
++        "fn f(s: Side) -> u64 { let u = s.u; u.hp = 5u64; s.u.hp }",
++        "fn f(a: Unit) -> u64 { let b = a; b.hp = 5u64; a.hp }",
++        "fn f() -> u64 { let a = Bits { hp: 1u64 }; let b = a; b.hp = 5u64; a.hp }",
++        "fn f(us: Vec<Unit>, c: bool) -> u64 { let u = if c { us[0] } else { us[1] }; u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>, n: u64) -> u64 { let u = match n { 0 => us[0], _ => us[1] }; u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let t = 0u64; for i in 0u64..2u64 { let u = us[i]; u.hp += 1u64; t += u.hp }; t }",
++    ] {
++        let found = try { hidden_copies(body)? } catch { _ => [] }
++        if !(found.len() == 1 && found[0].code is blood.Code.NotCopyable && found[0].args.any(|a| a is blood.DiagArg.Word { text } && text.contains("`v[i].hp = 50`"))) { missed.push(body.clone()) }
++    }
++    std.r#test.assert_msg(missed.len() == 0, std.text.join(missed, "\n"))
++}
++
++test "own a let that owns its value, or is never written, is no hidden copy" {
++    let wrong: Vec<str> = []
++    for body in [
++        "fn f(us: Vec<Unit>) -> u64 { let u = us[0].clone(); u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let u = us.clone()[0]; u.hp = 5u64; us[0].hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let u = us[0]; u.hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let u = make(); u.hp = 5u64; hurt(mut u); us[0].hp }",
++        "fn f(us: Vec<Unit>, c: bool) -> u64 { let u = if c { us[0].clone() } else { make() }; u.hp = 5u64; us[0].hp }",
++        "fn f(move a: Unit) -> u64 { let b = move a; b.hp = 5u64; b.hp }",
++        "fn f() -> u64 { let a = make(); let b = a; b.hp = 5u64; b.hp }",
++        "fn f() -> u64 { let a = Bits { hp: 1u64 }; let b = a; b.hp = 5u64; b.hp }",
++        "fn f(us: Vec<Unit>) -> u64 { let u = us[0]; let n = u.hp; u = us[1]; n + u.hp }",
++        "fn f(us: Vec<u64>) -> u64 { let n = us[0]; n += 1u64; n }",
++    ] { if (try { hidden_copies(body)?.len() } catch { _ => 9u64 }) != 0 { wrong.push(body.clone()) } }
++    std.r#test.assert_msg(wrong.len() == 0, std.text.join(wrong, "\n"))
++}
++
+ test "own plan_facts and plan_drop_kills_loan_one guard out-of-range lender pool and summaries" {
+     let checked = check_body_full(pd_graph(2, false), pd_sigs(), [], Option<u32>.None)?
+     let entry = blood.cfg.Point.BlockEntry { block: checked.cfg.entry }
+diff --git a/compiler/own/plan_verify_gate_tests.blood b/compiler/own/plan_verify_gate_tests.blood
+index 1e18a26e..fff2c82c 100644
+--- a/compiler/own/plan_verify_gate_tests.blood
++++ b/compiler/own/plan_verify_gate_tests.blood
+@@ -1059,10 +1059,10 @@ test "own plan gate: scheduled drops change storage entries without changing sou
+ }
+ 
+ test "own CP5: an owned local binding a borrowed place copies before storing" {
+-    let src = "namespace p;\nenum E { A { q: (str, u64) }, B }\nfn probe(p: E) -> u64 { let E.A { q } = p else { return 0u64 }; q.1 = 99u64; q.0.len + q.1 }"
++    let src = "namespace p;\nenum E { A { q: (str, u64) }, B }\nfn probe(p: E) -> u64 { let E.A { q } = p else { return 0u64 }; q.0.len + q.1 }"
+     let pb = compile_probe(src, ".probe")?
+     let checked = check_body_full(pb.cfg, pb.env, pb.callees, Option<u32>.None)?
+-    let q = for i in 0..checked.mode.local_storage.len() { if checked.mode.local_storage[i] is StorageMode.OwnedLending { break i } } else { fail NotFound {} }
++    let q = for i in 0..checked.mode.local_storage.len() { if i >= checked.cfg.header.param_count.to_u64() && checked.mode.local_storage[i] is StorageMode.Borrowed { break i } } else { fail NotFound {} }
+     // Exercise the planner boundary after value mode settles to Own. The local still
+     // holds its source loan; both owned storage modes must initialize it with an owned bind.
+     checked.mode.local_storage[q] = StorageMode.Owned
+diff --git a/compiler/own/sig/scc.blood b/compiler/own/sig/scc.blood
+index be4f4f89..90343878 100644
+--- a/compiler/own/sig/scc.blood
++++ b/compiler/own/sig/scc.blood
+@@ -515,7 +515,8 @@ priv fn sg_finish(input: SccMemberInput, move s: SgSolved, move publish: Option<
+         .Some(held) => plan_facts_owned(g, domains, mode, flow, live, oracle, move held)
+         .None => plan_facts_owned(g, domains, mode, flow, live, oracle, move sig)
+     }
+-    SgMember { solved: CheckedBody { cfg: g, domains, mode, oracle, flow, live, facts }, diags }
++    let copies = [render_diag(g, d) for d in checked.copies]
++    SgMember { solved: CheckedBody { cfg: g, domains, mode, oracle, flow, live, facts, copies }, diags }
+ }
+ 
+ /// Member `k`'s last solve, host reach masked where asked, finished under `publish`; a gap is
+diff --git a/compiler/print/file_tests.blood b/compiler/print/file_tests.blood
+index 9dd75d73..1828ffca 100644
+--- a/compiler/print/file_tests.blood
++++ b/compiler/print/file_tests.blood
+@@ -20,7 +20,7 @@ test "line_notes_lo and item_snippet guard OOB and mid-UTF-8 byte offsets" {
+     assert line_notes_lo(text, 999) == 999
+     assert line_notes_lo(text, 7) == 7
+     let s = blood.parse(text)?
+-    let bad = s.items[0]
++    let bad = s.items[0].clone()
+     bad.span = blood.TextSpan { lo: 7, hi: 20 }
+     assert item_snippet(s, text, bad) == ""
+     bad.span = blood.TextSpan { lo: 20, hi: 10 }
+diff --git a/compiler/query/scc.blood b/compiler/query/scc.blood
+index faa64e2d..2cd42298 100644
+--- a/compiler/query/scc.blood
++++ b/compiler/query/scc.blood
+@@ -1043,6 +1043,7 @@ fn solve_access_sccs(members: Vec<blood_core.Product>, fence: blood_core.Publish
+         }
+         let step_begin = std.rt.monotonic_ns()
+         let sub_solved = blood.own.solve_scc_sigs_with(sub_inputs, width) ?? return .None
++        if sub_solved.any(|s| s.copies.len() != 0) { return .None }
+         solve_ns += std.rt.monotonic_ns() - step_begin
+         for off in 0..comp.len() {
+             let idx = comp[comp.len() - off - 1]
+@@ -1114,6 +1115,8 @@ fn solve_access(members: Vec<blood_core.Product>, fence: blood_core.PublishFence
+     if sccs.len() != 1 { return .None }
+     let solve_begin = std.rt.monotonic_ns()
+     let solved = blood.own.solve_scc_sigs_with(inputs, width) ?? return .None
++    // A refused member is judged again on its own, where its refusal is told.
++    if solved.any(|s| s.copies.len() != 0) { return .None }
+     let solve_ns = std.rt.monotonic_ns() - solve_begin
+     let slots: Vec<AccessFinish> = []
+     for i in 0..n {
+diff --git a/compiler/query/stage/body/wire.blood b/compiler/query/stage/body/wire.blood
+index ef060154..9e3b7253 100644
+--- a/compiler/query/stage/body/wire.blood
++++ b/compiler/query/stage/body/wire.blood
+@@ -162,6 +162,7 @@ pub fn body_solve_one(one: Vec<blood.own.SccMemberInput>) -> std.Result<blood.ow
+         blood.Unsupported { feature, site, rule } => return std.Result.Err { error: ConductFault.Unsupported { stage: FaultStage.Access, gap: blood.Unsupported { feature, site, rule } } }
+     }
+     let s = solved.pop() ?? return std.Result.Err { error: ConductFault.Missing { stage: FaultStage.Access, what: "own solve empty" } }
++    if s.copies.len() != 0 { return std.Result.Err { error: ConductFault.Rejected { stage: FaultStage.Access, diags: std.mem.take(mut s.copies) } } }
+     std.Result.Ok { value: move s }
+ }
+ 
+diff --git a/compiler/runner/bench.blood b/compiler/runner/bench.blood
+index 5fa38040..a98851d0 100644
+--- a/compiler/runner/bench.blood
++++ b/compiler/runner/bench.blood
+@@ -991,7 +991,7 @@ pub fn bench_judge_linked(linked_bin: str, picks: Vec<BenchPick>, judge: BenchJu
+     let all_idx: Vec<u64> = [i for i: u64 in 0..picks.len()]
+     let rows1 = match bench_run_indices(linked_bin, picks, all_idx) { .Ok(v) => v, .Err(e) => return e }
+     let twin1 = match bench_run_maybe_twin(judge.twin_bin) { .Ok(v) => v, .Err(e) => return e }
+-    let cfg_eff = judge
++    let cfg_eff = judge.clone()
+     if cfg_eff.target == "" { cfg_eff.target = target.clone() }
+     let p1 = bench_judge_pass(rows1, twin1, cfg_eff)
+     let verdict = if p1.code == 0u8 && p1.suspects.len() > 0u64 {
+diff --git a/docs/features/examples/ownership-spec/r6.blood b/docs/features/examples/ownership-spec/r6.blood
+index b73acc47..29dc376a 100644
+--- a/docs/features/examples/ownership-spec/r6.blood
++++ b/docs/features/examples/ownership-spec/r6.blood
+@@ -1,7 +1,8 @@
+ namespace spec_r6;
+ pub struct Row { n: u64, name: str }
+ pub fn bump(mut rows: Vec<Row>, i: u64) { rows[i].n = rows[i].n + 1 }
+-pub fn bump_local(mut rows: Vec<Row>, i: u64) {
+-    let r = rows[i]
++pub fn bumped(rows: Vec<Row>, i: u64) -> Row {
++    let r = rows[i].clone()
+     r.n = r.n + 1
++    r
+ }
+diff --git a/docs/features/examples/ownership-spec/r6_no.blood b/docs/features/examples/ownership-spec/r6_no.blood
+new file mode 100644
+index 00000000..8f27ecc5
+--- /dev/null
++++ b/docs/features/examples/ownership-spec/r6_no.blood
+@@ -0,0 +1,7 @@
++namespace spec_r6_no;
++/// `not_copyable`: `r` would be a copy, and `rows` would keep its old `n`.
++pub struct Row { n: u64, name: str }
++pub fn bump_local(mut rows: Vec<Row>, i: u64) {
++    let r = rows[i]
++    r.n = r.n + 1
++}
+diff --git a/docs/features/ownership-spec.md b/docs/features/ownership-spec.md
+index f48fac27..8188e0eb 100644
+--- a/docs/features/ownership-spec.md
++++ b/docs/features/ownership-spec.md
+@@ -63,8 +63,9 @@ With a view of `g.name` live, you can write `g.score`. Writing `g.name` is `live
+ ### 6. An element is a place
+ 
+ `rows[i].n = 5` writes the element. `let r = rows[i]` is a view of it, and writing `rows[i].n` while `r`
+-is still used is `live_view`. **Assigning `r.n` changes your local copy and leaves `rows` alone.**
+-([`r6`](examples/ownership-spec/r6.blood))
++is still used is `live_view`. Writing `r.n` would change a copy and leave `rows` alone, so it's
++`not_copyable`: write `rows[i].n`, or start from `rows[i].clone()` if you want the copy.
++([`r6`](examples/ownership-spec/r6.blood), [`r6_no`](examples/ownership-spec/r6_no.blood))
+ 
+ ### 7. Arguments finish before the call takes `mut`
+ 
+diff --git a/docs/guide/ownership.md b/docs/guide/ownership.md
+index 35871ffa..6e7d1f70 100644
+--- a/docs/guide/ownership.md
++++ b/docs/guide/ownership.md
+@@ -22,7 +22,7 @@ Write read param: `cannot_mutate_immutable_borrow`; move out: `moved_read_param`
+ 3. Loan ends at holder's last use.
+ 4. Live view blocks writes to its place; sibling fields writable (`live_view`).
+ 5. `mut` call conflicts only with places the callee changes.
+-6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`).
++6. `rows[i].n = ..` writes in place; `let r = rows[i]` views (`live_view`), and writing `r` is refused (`not_copyable`): `.clone()` for a copy.
+ 7. `mut` place empty between statements, full at exit (`mut_place_empty`).
+ 8. Copy out of element, never move (`move_from_index`); plain bits move.
+ 9. Returned view carries sources' origins (`from { a, b }` sets ceiling); locals cannot escape (`view_escapes`).
+diff --git a/pkg/gguf/gguf_tests.blood b/pkg/gguf/gguf_tests.blood
+index 0d024410..dc673ba0 100644
+--- a/pkg/gguf/gguf_tests.blood
++++ b/pkg/gguf/gguf_tests.blood
+@@ -1222,7 +1222,7 @@ test "KvIter streams all entries in order, skips large arrays, matches find_kv,
+     assert find_kv_bytes(b, long_key) == .None
+ 
+     // Forged invalid Info (bad status or kv_count > MAX_KV) yields an empty iterator.
+-    let bad_info = info
++    let bad_info = info.clone()
+     bad_info.kv_count = MAX_KV + 1
+     let it_bad = KvIter.new(bad_info)
+     assert it_bad.next(b) == .None
+@@ -1354,24 +1354,24 @@ test "TensorIter, find_tensor, and tensor_data_span handle multi-dim, quantized,
+     assert find_tensor(corrupt.view_of(), info, "t1.q4_0") == .None
+ 
+     // Forged invalid Info fields return an empty iterator without trapping (e.g. alignment == 0).
+-    let f_al0 = info; f_al0.alignment = 0
++    let f_al0 = info.clone(); f_al0.alignment = 0
+     let it_al0 = TensorIter.new(f_al0); assert it_al0.next(b) == .None
+-    let f_al3 = info; f_al3.alignment = 3
++    let f_al3 = info.clone(); f_al3.alignment = 3
+     let it_al3 = TensorIter.new(f_al3); assert it_al3.next(b) == .None
+-    let f_al_hi = info; f_al_hi.alignment = MAX_ALIGNMENT * 2
++    let f_al_hi = info.clone(); f_al_hi.alignment = MAX_ALIGNMENT * 2
+     let it_al_hi = TensorIter.new(f_al_hi); assert it_al_hi.remaining() == 0 && it_al_hi.next(b) == .None
+-    let f_off = info; f_off.tensor_table_offset = 0
++    let f_off = info.clone(); f_off.tensor_table_offset = 0
+     let it_off = TensorIter.new(f_off); assert it_off.next(b) == .None
+-    let f_off_hi = info; f_off_hi.tensor_table_offset = info.header_end + 1
++    let f_off_hi = info.clone(); f_off_hi.tensor_table_offset = info.header_end + 1
+     let it_off_hi = TensorIter.new(f_off_hi); assert it_off_hi.next(b) == .None
+-    let f_cnt = info; f_cnt.tensor_count = MAX_TENSORS + 1
++    let f_cnt = info.clone(); f_cnt.tensor_count = MAX_TENSORS + 1
+     let it_cnt = TensorIter.new(f_cnt); assert it_cnt.next(b) == .None
+-    let f_bad = info; f_bad.status = .BadMagic
++    let f_bad = info.clone(); f_bad.status = .BadMagic
+     let it_fbad = TensorIter.new(f_bad); assert it_fbad.next(b) == .None
+     assert tensor_data_span(f_bad, t0) == .None
+ 
+     // tensor_data_span overflow checks.
+-    let hi_info = info
++    let hi_info = info.clone()
+     hi_info.data_offset = std.u64.MAX - 10
+     let ok_t = TensorInfo { name: t0.name, n_dims: 1, elem_type: 0, dims: [1, 1, 1, 1], offset: 4, byte_len: 6 }
+     let ovf_len = TensorInfo { name: t0.name, n_dims: 1, elem_type: 0, dims: [1, 1, 1, 1], offset: 4, byte_len: 7 }
+diff --git a/pkg/image/l2b_jpeg_fast_tests.blood b/pkg/image/l2b_jpeg_fast_tests.blood
+index 1e3e6220..9b051152 100644
+--- a/pkg/image/l2b_jpeg_fast_tests.blood
++++ b/pkg/image/l2b_jpeg_fast_tests.blood
+@@ -80,7 +80,7 @@ test "l2b fast_ac 11-bit table covers default and length-11 EOB and clears on re
+     let dc: Vec<image.jpeg.Huffman> = [image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty()]
+     let ac: Vec<image.jpeg.Huffman> = [image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty(), image.jpeg.Huffman.empty()]
+     image.jpeg.default_huffman(mut dc, mut ac)
+-    let tbl = ac[0]
++    let tbl = ac[0].clone()
+     image.jpeg.build_prefix(mut tbl)?
+     let saw_11 = false
+     for w in 0..2048u64 {
+diff --git a/std/rt/sync.blood b/std/rt/sync.blood
+index 59ca9abb..0491a3e4 100644
+--- a/std/rt/sync.blood
++++ b/std/rt/sync.blood
+@@ -3017,7 +3017,7 @@ priv fn pool_clotmon_ctl_sleep_ns(now_ns: u64, wake_at: u64) -> u64 {
+ /// PSI pressure, and `jobserver_ceiling` stay intact.
+ @inline
+ priv fn pool_clotmon_ctl_snap(snap: std.sys.TelemetrySnapshot) -> std.sys.TelemetrySnapshot {
+-    let out = snap;
++    let out = snap.clone();
+     out.perf_cpus = 0u32;
+     out
+ }
+-- 
+2.52.0.windows.1
+

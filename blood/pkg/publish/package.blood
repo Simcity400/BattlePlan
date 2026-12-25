@@ -4,15 +4,19 @@ Package {
     name: "publish"
     caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler]
     test_caps: [.Fs, .Env, .Scheduler]
-    // What `publish.games` asks Windows about the game's process.
+    // What `publish.games` asks the system about the game's process, and how it starts the native game.
     ffi: Ffi {
         symbols: [
             "GetLastError", "SetLastError", "CloseHandle", "WaitForSingleObject", "RtlMoveMemory", "NtQuerySystemInformation", "NtQueryInformationProcess"
             "OpenProcess", "QueryFullProcessImageNameW", "GetProcessTimes", "ReadProcessMemory", "WriteProcessMemory", "VirtualQueryEx", "VirtualAllocEx", "VirtualFreeEx"
             "K32GetMappedFileNameW", "GetModuleHandleW", "GetModuleHandleExW", "GetModuleFileNameW", "GetProcAddress", "CreateRemoteThread"
-            "OpenEventW", "CreateEventW", "SetEvent", "CreateMutexW", "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTime", "ExpandEnvironmentStringsW", "RegGetValueW"
+            "OpenEventW", "CreateEventW", "SetEvent", "CreateMutexW", "FileTimeToSystemTime", "SystemTimeToTzSpecificLocalTime", "ExpandEnvironmentStringsW", "RegGetValueW", "publish_*"
         ]
         windows: Link { libs: ["advapi32", "ntdll"] }
+        linux: Link {
+            c_sources: ["native/linux/games.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
     }
     deps: [
         Dep { name: "uint", source: .Blood }

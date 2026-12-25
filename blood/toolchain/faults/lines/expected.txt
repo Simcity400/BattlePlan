@@ -1,5 +1,7 @@
+refused minus_number: syntax_error
 refused sub_tight: syntax_error
 refused sub_tight_assign: syntax_error
+refused sub_tight_tail: syntax_error
 ok    add_spaced got 13 want 13
 ok    add_spaced_tail got 13 want 13
 ok    add_spaced_assign got 13 want 13
@@ -9,7 +11,6 @@ ok    add_tight_assign got 13 want 13
 ok    sub_spaced got 7 want 7
 ok    sub_spaced_tail got 7 want 7
 ok    sub_spaced_assign got 7 want 7
-WRONG sub_tight_tail got -3 want 7
 ok    mul_spaced got 30 want 30
 ok    mul_spaced_tail got 30 want 30
 ok    mul_spaced_assign got 30 want 30
@@ -72,6 +73,5 @@ ok    ge_spaced got true want true
 ok    ge_tight got true want true
 ok    coalesce got 4 want 4
 ok    call_paren got 5 want 5
-WRONG minus_number got -1 want 3
 ok    dot_next got 2 want 2
 exit 0

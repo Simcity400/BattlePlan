@@ -166,3 +166,84 @@ test "words that were kept from another run are refused" {
     assert (try ResourceHour.read(frame, 5, content_, words)) is .Err(refused) && refused.why == "hour 7 is of run 5, but the names of its resources were looked up in run 4"
     assert (try ResourceHour.read(frame, 4, content_, words)) is .Err(other) && !other.why.contains("looked up")
 }
+
+priv fn state_row(id: u32, controller: u32) -> record.tables.domains.world.StateRow fails { record.Invalid } {
+    let row: record.tables.domains.world.StateRow = record.rows.blank_row(uint.U128.from_u32(id))?
+    row.controller = controller
+    row
+}
+priv fn state_input_row(state: u32, origin: u8) -> record.tables.domains.economy.StateResourceInputRow fails { record.Invalid } {
+    let row: record.tables.domains.economy.StateResourceInputRow = record.rows.blank_row(uint.U128.from_u32(state))?
+    row.gate = 1
+    row.global_factor = 10_000
+    row.origin = origin
+    row.infrastructure_level = .Some(2)
+    row.infrastructure_modifier = 0
+    row.supply_route = 1
+    row
+}
+priv fn state_building_row(state: u32, kind: u32, healthy: i16) -> record.tables.domains.economy.BuildingRow fails { record.Invalid } {
+    let row: record.tables.domains.economy.BuildingRow = record.rows.blank_row(uint.U128.from_u64(state.to_u64() << 32 | kind.to_u64()))?
+    row.level = 4
+    row.healthy_level = healthy
+    row
+}
+priv fn state_amount_fixture() -> (record.derive.Frame, ResourceContent, ResourceWords) fails { record.Invalid } {
+    let types = content.names.buildings.Buildings.default()
+    let mine = content.names.buildings.BuildingType.default()
+    mine.local_resources = [("steel", 200_000), ("oil", 300_000)]
+    types.types.insert("mine", mine)
+    let content_ = ResourceContent {
+        resources: [content.names.resources.Resource { token: "steel", icon_frame: .Some(3) }, content.names.resources.Resource { token: "oil", icon_frame: .Some(1) }]
+        bonuses: [20_000, 50_000], oil: "oil"
+    }
+    let frame = record.derive.Frame.without_rows(7, STATE_AMOUNT_READS)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 10, canonical_slot: 1 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([word(100, "steel"), word(101, "oil"), word(200, "mine")], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([
+        record.tables.domains.economy.ResourceDefinitionRow { id: 1, token: 100, active: 1, factory_cost: 0 }
+        record.tables.domains.economy.ResourceDefinitionRow { id: 2, token: 101, active: 0, factory_cost: 0 }
+    ], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([state_row(5, 10)?, state_row(6, 77)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([state_input_row(5, 1)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.economy.StateBaseResourceRow { state: 5, resource: 100, ordinal: 0, amount: 400_000 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.economy.StateResourceRow { state: 5, resource: 100, pool: 100_000, additive: 50_000, factor: 20_000, cost: 30_000 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows_in(.StateBuildings, [state_building_row(5, 200, 2)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.economy.CountryBuildingResourceRow { country: 10, ordinal: 1, entry: 0, building: 200, count: 1, resource: 100, amount: 50_000 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.politics.SliceReadRow { table: record.tables.Table.StateResourceInputs.id().to_u32(), owner: 5, sample_hour: 7 }], .Complete, .None)?)
+    let words = ResourceWords.read(frame, 1, types)?
+    (frame, content_, words)
+}
+
+test "a state's resource amounts need only the ten state-amount tables and honour SliceReads" {
+    assert record.tables.Table.StateResourceInputs.id() == 205
+    let (frame, content_, words) = state_amount_fixture()?
+    // With only the ten state-amount tables selected, ResourceHour refuses while state_amounts answers.
+    assert (try ResourceHour.read(frame, 1, content_, words)) is .Err(_)
+    let amounts = state_amounts(frame, 1, content_, words, 5)?
+    assert amounts.len() == 2 && amounts[0].0.name == "steel" && amounts[0].1 == 1_994_600 && amounts[1].0.name == "oil" && amounts[1].1 == 0
+    // Even with all fifteen map-mode tables selected, missing map-only tables do not refuse state_amounts.
+    for table in [record.tables.Table.ResourceOrigins, .CountryOilFactors, .TradeRoutes, .ResourceRights, .StateTemporaryResources] {
+        frame.put(record.derive.Held.without(table, .NotRecorded { capture: .Map }))
+    }
+    assert (try ResourceHour.read(frame, 1, content_, words)) is .Err(_)
+    assert state_amounts(frame, 1, content_, words, 5)? == amounts
+    // Run mismatch, missing state and unlinked controller are refused.
+    assert (try state_amounts(frame, 2, content_, words, 5)) is .Err(wrong_run) && wrong_run.why == "hour 7 is of run 2, but the names of its resources were looked up in run 1"
+    assert (try state_amounts(frame, 1, content_, words, 99)) is .Err(no_state) && no_state.why == "state 99 has no States row"
+    assert (try state_amounts(frame, 1, content_, words, 6)) is .Err(no_link) && no_link.why == "CountryLinks lacks 77"
+    // Supply route checks SliceReads for the current hour, and skips it when origin is 0.
+    frame.put(record.derive.Held.of_rows([record.tables.domains.politics.SliceReadRow { table: 205, owner: 5, sample_hour: 6 }], .Complete, .None)?)
+    assert (try state_amounts(frame, 1, content_, words, 5)) is .Err(stale) && stale.why == "state 5's supply route was not recorded for hour 7 (read at hour 6)"
+    frame.put(record.derive.Held.without(.SliceReads, .Complete))
+    assert (try state_amounts(frame, 1, content_, words, 5)) is .Err(missing) && missing.why == "state 5's supply route was not recorded for hour 7 (no slice read was recorded)"
+    frame.put(record.derive.Held.without(.SliceReads, .Unavailable { reason: "gone" }))
+    assert (try state_amounts(frame, 1, content_, words, 5)) is .Err(unavail) && unavail.why == "state 5's supply route was not recorded for hour 7 (hour 7 SliceReads is unavailable: gone)"
+    frame.put(record.derive.Held.of_rows([state_input_row(5, 0)?], .Complete, .None)?)
+    let no_origin = state_amounts(frame, 1, content_, words, 5)?
+    assert no_origin.len() == 2 && no_origin[0].1 == 1_196_000 && no_origin[1].1 == 0
+    // With no recorded resource definitions, no state-resource tables are needed.
+    frame.put(record.derive.Held.without(.ResourceDefinitions, .Complete))
+    frame.put(record.derive.Held.without(.StateResourceInputs, .Unavailable { reason: "gone" }))
+    assert state_amounts(frame, 1, content_, words, 5)?.is_empty()
+}

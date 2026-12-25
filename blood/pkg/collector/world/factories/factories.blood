@@ -36,7 +36,11 @@ pub struct Factories {
     priv inputs: Daily<engine.world.StateBuildingInputsRow>
     priv logistics: Daily<engine.land.LogisticsStatusRow>
     priv availability: Daily<engine.land.LogisticsStatusAvailabilityRow>
+    priv refusals: Refusals
 }
+/// For `status.json`: what `EquipmentAvailability` has as undecided because it couldn't be read. Countries are counted once for each day, `why` is that of the last day with any.
+@derive(Eq, std.Json)
+pub struct Refusals { pub undecided_countries: u64, pub why: Option<str> }
 /// The rows of a table that is read once a day, and how the read went.
 priv struct Daily<T> { rows: Vec<T>, went: Option<engine.memory.Outcome> }
 priv fn Daily.nothing<T>() -> Daily<T> { Daily { rows: [], went: .None } }
@@ -57,8 +61,10 @@ pub fn Factories.new() -> Factories {
     Factories {
         withheld: collector.memory.Withheld.nothing(), hour: 0, counts: [], sinks: [], counts_went: .Unavailable(NOT_READ), lines: [], kept: collector.projection.Rows.new()
         keys: engine.world.StateBuildingInputsKeys.new(), inputs: Daily.nothing(), logistics: Daily.nothing(), availability: Daily.nothing()
+        refusals: Refusals { undecided_countries: 0, why: .None }
     }
 }
+pub fn Factories.refusals(factories: Factories) -> Refusals { factories.refusals.clone() }
 
 /// Behind the closed gate.
 ///
@@ -86,7 +92,12 @@ pub fn Factories.read(mut factories: Factories, at: collector.projection.At, mut
         }
         times.timed(AVAILABILITY) { mut _inner =>
             let rows: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
-            let walked = factories.withheld.reading(AVAILABILITY, { => try engine.land.LogisticsStatusAvailability.walk(at.game, mut rows) })
+            let lack: Option<engine.land.LogisticsStatusAvailabilityLack> = .None
+            let walked = factories.withheld.reading(AVAILABILITY, { => try { lack = engine.land.LogisticsStatusAvailability.walk(at.game, mut rows)? } })
+            if lack is .Some(odd) {
+                factories.refusals.undecided_countries += odd.countries.to_u64()
+                factories.refusals.why = .Some(odd.why.clone())
+            }
             factories.availability = Daily.of(walked, move rows)
         }
     }

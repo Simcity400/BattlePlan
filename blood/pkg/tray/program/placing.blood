@@ -1,0 +1,186 @@
+/// Where the panel at the icon goes, when it opens and closes, and when it opens by itself. Only values: `front` carries out what follows.
+namespace tray.program
+
+@derive(Copy, Eq)
+priv enum Side { Bottom, Top, Left, Right }
+
+priv fn right(area: window.Area) -> i32 { area.x + area.width }
+priv fn bottom(area: window.Area) -> i32 { area.y + area.height }
+priv fn holds(area: window.Area, at: window.Place) -> bool { area.x <= at.x && at.x < right(area) && area.y <= at.y && at.y < bottom(area) }
+/// The square of the way from a point to an area.
+priv fn way_to(area: window.Area, at: window.Place) -> i64 {
+    let across = std.num.max(std.num.max(area.x - at.x, 0), at.x - (right(area) - 1)).to_i64()
+    let down = std.num.max(std.num.max(area.y - at.y, 0), at.y - (bottom(area) - 1)).to_i64()
+    across * across + down * down
+}
+priv fn middle(area: window.Area) -> window.Place { window.Place { x: area.x + area.width / 2, y: area.y + area.height / 2 } }
+
+/// The screen that the panel belongs to: where somebody put it, else where the icon is, else the main one.
+fn screen_for(screens: [window.Screen], icon: Option<window.Area>, at: Option<window.Place>) -> Option<window.Screen> {
+    if screens.is_empty() { return .None }
+    let point = if at is .Some(own) { own } else if icon is .Some(area) { middle(area) } else { return .Some(screens[0]) }
+    let (best, least): (u64, i64) = (0, std.i64.MAX)
+    for i in 0..screens.len() {
+        if holds(screens[i].area, point) { return .Some(screens[i]) }
+        let way = way_to(screens[i].area, point)
+        if way < least { best = i; least = way }
+    }
+    .Some(screens[best])
+}
+/// `value`, but so that `length` from there on stays between the two. What is longer than that begins at `low`.
+priv fn within(value: i32, low: i32, length: i32, high: i32) -> i32 { std.num.clamp(value, low, std.num.max(high - length, low)) }
+
+/// At which edge of the screen the taskbar with the icon is. An icon in the middle of a screen, as in the window of hidden icons, goes by the nearest edge.
+priv fn side_of(screen: window.Screen, icon: window.Area) -> Side {
+    let (at, free, area) = (middle(icon), screen.free, screen.area)
+    if at.y >= bottom(free) { return .Bottom }
+    if at.y < free.y { return .Top }
+    if at.x < free.x { return .Left }
+    if at.x >= right(free) { return .Right }
+    let (side, least): (Side, i32) = (.Bottom, bottom(area) - at.y)
+    for (way, own) in [(at.y - area.y, Side.Top), (at.x - area.x, Side.Left), (right(area) - at.x, Side.Right)] { if way < least { side = own; least = way } }
+    side
+}
+/// Where a panel of this size goes on its screen.
+fn place_on(screen: window.Screen, icon: Option<window.Area>, at: Option<window.Place>, size: window.Size) -> window.Place {
+    let (free, margin) = (screen.free, tray.panel.pixels_of(tray.panel.MARGIN, screen.scale))
+    let (width, height) = (size.width.to_i32(), size.height.to_i32())
+    if at is .Some(own) { return window.Place { x: within(own.x, free.x, width, right(free)), y: within(own.y, free.y, height, bottom(free)) } }
+    let .Some(area) = icon else { return window.Place { x: right(free) - margin - width, y: bottom(free) - margin - height } }
+    let point = middle(area)
+    let side = side_of(screen, area)
+    let (x, y) = (point.x - width / 2, point.y - height / 2)
+    match side {
+        .Bottom => y = std.num.min(area.y, bottom(free)) - margin - height
+        .Top => y = std.num.max(bottom(area), free.y) + margin
+        .Left => x = std.num.max(right(area), free.x) + margin
+        .Right => x = std.num.min(area.x, right(free)) - margin - width
+    }
+    window.Place { x: within(x, free.x + margin, width, right(free) - margin), y: within(y, free.y + margin, height, bottom(free) - margin) }
+}
+
+/// How the panel's window stands. Times are those of `std.sys.Clock.now()`.
+struct Showing {
+    /// One more with each opening.
+    panel: u64 = 0
+    icon: Option<window.Area> = .None
+    /// It holds only a question.
+    is_compact: bool = false
+    /// Where somebody dragged it. It opens there again until the program ends.
+    moved: Option<window.Place> = .None
+    placed: Option<window.Place> = .None
+    was_dragged: bool = false
+    has_dialog: bool = false
+    has_keyboard: bool = false
+    /// A person has seen it since it opened.
+    is_shown: bool = false
+    /// A person closed it.
+    was_dismissed: bool = false
+    /// Changes of settings that have not been answered.
+    requests: u64 = 0
+    /// It is out of sight, and goes for good with the last answer.
+    is_closing: bool = false
+    closed_at: Option<u64> = .None
+}
+priv const JUST_NOW: u64 = 400_000_000
+fn Showing.opened(mut showing: Showing, icon: Option<window.Area>, is_compact: bool) -> u64 {
+    showing = Showing { panel: showing.panel + 1, icon, is_compact, moved: showing.moved, requests: showing.requests }
+    showing.panel
+}
+/// The click on the icon that took the keyboard from the panel, and so closed it, must not open it again.
+fn Showing.was_just_closed(showing: Showing, now: u64) -> bool { if showing.closed_at is .Some(at) { now.saturating_sub(at) < JUST_NOW } else { false } }
+/// Whether closing has to wait for an answer.
+fn Showing.waits_to_close(mut showing: Showing) -> bool {
+    showing.is_closing = showing.is_closing || showing.requests > 0
+    showing.is_closing
+}
+/// A change was answered. True: the panel only waited for that.
+fn Showing.answered(mut showing: Showing) -> bool {
+    showing.requests = showing.requests.saturating_sub(1)
+    showing.requests == 0 && std.mem.replace(mut showing.is_closing, false)
+}
+/// Somebody went to another window: whether the panel closes.
+fn Showing.loses_keyboard(mut showing: Showing) -> bool {
+    let closes = showing.is_shown && showing.has_keyboard && !showing.has_dialog
+    showing.has_keyboard = false
+    showing.was_dismissed = showing.was_dismissed || closes
+    closes
+}
+/// The system says where it is. Only what comes after somebody took hold of it is his doing.
+fn Showing.is_at(mut showing: Showing, at: window.Place) { if showing.is_shown && !showing.is_compact && showing.was_dragged && showing.placed != .Some(at) { showing.moved = .Some(at) } }
+fn Showing.at(showing: Showing) -> Option<window.Place> { if showing.is_compact { .None } else { showing.moved } }
+/// It is gone. Whether a person closed it.
+fn Showing.retire(mut showing: Showing, now: u64) -> bool {
+    showing.closed_at = .Some(now)
+    showing.has_keyboard = false
+    showing.is_shown = false
+    showing.is_closing = false
+    std.mem.replace(mut showing.was_dismissed, false)
+}
+
+/// What the panel would open by itself for: one title for one campaign, or for one folder where no campaign is known.
+@derive(Eq)
+priv struct AlertKey { title: str, scope: Option<str> }
+priv fn key_of(snapshot: tray.state.Snapshot) -> Option<AlertKey> {
+    let .Some(problem) = snapshot.problem else { return .None }
+    let is_told = problem.problem is .Some(.HoursNotRecorded) | .Some(.NotConnected) | .Some(.NewFile)
+    if !problem.is_failure() && !is_told { return .None }
+    let folder: Option<str> = if snapshot.recording is .Some(path) { game.text.parent_path(path) } else { .None }
+    .Some(AlertKey { title: problem.title.clone(), scope: if snapshot.campaign.is_some() { snapshot.campaign.clone() } else { folder } })
+}
+@derive(Eq)
+enum Alert {
+    Panel
+    /// A game has the screen: a message at the icon instead, and the panel once the screen is free.
+    Message(tray.state.Notice)
+}
+/// When the panel opens without being asked: once for each failure, and once after a recording was saved.
+struct Alerts {
+    raised: Option<AlertKey> = .None
+    is_held: bool = false
+    /// A recording that was saved while a game had the screen.
+    saved: Option<str> = .None
+    /// It opened by itself for this, and nobody has touched it since.
+    untouched: Option<AlertKey> = .None
+}
+priv fn is_the_save(snapshot: tray.state.Snapshot, path: str) -> bool { snapshot.phase is .Saved && snapshot.problem.is_none() && snapshot.recording == .Some(path.clone()) }
+/// The recorder's snapshot is another.
+fn Alerts.raise(mut alerts: Alerts, snapshot: tray.state.Snapshot, is_screen_taken: bool) -> Option<Alert> {
+    if alerts.saved is .Some(path) && !is_the_save(snapshot, path) { alerts.saved = .None }
+    let .Some(problem) = snapshot.problem else {
+        alerts.raised = .None
+        alerts.is_held = false
+        return .None
+    }
+    let key = key_of(snapshot)
+    if key.is_none() || alerts.raised == key { return .None }
+    alerts.raised = move key
+    alerts.is_held = is_screen_taken
+    .Some(if is_screen_taken { Alert.Message(problem.clone()) } else { Alert.Panel })
+}
+/// A recording was saved because the game ended. Whether the panel opens now.
+fn Alerts.shows_saved(mut alerts: Alerts, snapshot: tray.state.Snapshot, path: str, is_screen_taken: bool) -> bool {
+    if !is_the_save(snapshot, path) { return false }
+    alerts.saved = if is_screen_taken { .Some(path.clone()) } else { .None }
+    !is_screen_taken
+}
+fn Alerts.opened(mut alerts: Alerts) { alerts.untouched = alerts.raised.clone() }
+/// Somebody did something in the panel, or opened it himself.
+fn Alerts.touched(mut alerts: Alerts) {
+    alerts.saved = .None
+    alerts.untouched = .None
+}
+/// What it opened for is over, and nobody touched it: it closes.
+fn Alerts.is_resolved(mut alerts: Alerts, snapshot: tray.state.Snapshot) -> bool {
+    if alerts.untouched.is_none() || key_of(snapshot).is_some() { return false }
+    alerts.untouched = .None
+    true
+}
+fn Alerts.is_waiting(alerts: Alerts) -> bool { alerts.is_held || alerts.saved.is_some() }
+/// Whether the panel opens now, because the screen is free.
+fn Alerts.is_released(mut alerts: Alerts, is_screen_taken: bool) -> bool {
+    if is_screen_taken || !alerts.is_waiting() { return false }
+    alerts.saved = .None
+    alerts.is_held = false
+    true
+}
