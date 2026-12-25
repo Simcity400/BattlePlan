@@ -13,7 +13,7 @@ priv fn keys(items: [naval.setup.Named]) -> Vec<str> { [item.key.clone() for ite
 priv fn refusal(lab: Lab, tag: str, year: i32) -> str { if (try lab.navy(tag, year)) is .Err(failure) { failure.why.clone() } else { "" } }
 
 test "the lab offers what the files have, with the navies of every start" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?
@@ -74,7 +74,7 @@ priv fn pieces(folder: str) -> std.BTreeMap<str, [u8; 32]> needs { std.sys.Fs } 
     for entry in std.sys.Fs.list(folder) ?? [] { if (try std.sys.Fs.read("$folder/${entry.name}")) is .Ok(bytes) { found.insert(entry.name[..entry.name.len() - 21].clone(), std.hash.blake3(bytes)) } }
     found
 }
-priv fn opened(root: str, kept: str) -> Opened needs { content.Reading, lua.Native } fails { content.Failure, content.Refused } {
+priv fn opened(root: str, kept: str) -> Opened needs { content.Reading, lua.Native, sys.heap.Native } fails { content.Failure, content.Refused } {
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
     defer simulator.loadout.close_sample(move mount)
     mount.words = simulator.loadout.sample_words()
@@ -92,7 +92,7 @@ priv fn opened(root: str, kept: str) -> Opened needs { content.Reading, lua.Nati
     Opened { catalogue, navy: lab.navy("ZZA", 1939)?, stats, made }
 }
 test "a later opening takes all of it from the cache folder, until a file says something else" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let place = folder.join("game")?
@@ -127,7 +127,7 @@ test "a later opening takes all of it from the cache folder, until a file says s
     }
 }
 test "without the files of the starts there are no years, no enemies and no navies" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.heap.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-lab")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, added_files())?

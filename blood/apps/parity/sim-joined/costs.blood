@@ -2,7 +2,7 @@
 /// afterwards and the most that there was, in KiB.
 namespace parity_simulator
 
-priv fn apart(what: str, mut out: str, work: () -> () fails E) needs { sys.process.Native, std.sys.Clock } fails E {
+priv fn apart(what: str, mut out: str, work: () -> () fails E) needs { sys.process.Native, std.sys.Clock, sys.heap.Native } fails E {
     let (before, spent, began) = (sys.process.memory().private, sys.process.process_ns(), std.sys.Clock.now())
     work()?
     let (elapsed, used) = (std.sys.Clock.now() - began, sys.process.process_ns() - spent)
@@ -10,13 +10,13 @@ priv fn apart(what: str, mut out: str, work: () -> () fails E) needs { sys.proce
     let after = sys.process.memory()
     out.push("$what | ${used / 1_000_000} ms of all threads, ${elapsed / 1_000_000} by the clock | holds ${(after.private.to_i64() - before.to_i64()) / 1024} | now ${after.private / 1024}, most so far ${after.peak_private / 1024}\n")
 }
-fn costs(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+fn costs(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio, sys.heap.Native } fails { Failed } {
     costs_of(asked) catch {
         content.Failure { why, .. } => fail Failed { why: why.clone() }
         Failed { why } => fail Failed { why: why.clone() }
     }
 }
-priv fn costs_of(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio } fails { Failed, content.Failure } {
+priv fn costs_of(asked: Asked) needs { content.Reading, lua.Native, sys.process.Native, std.sys.Clock, std.sys.Stdio, sys.heap.Native } fails { Failed, content.Failure } {
     let out = "before anything | most so far ${sys.process.memory().peak_private / 1024}\n"
     let spent = sys.process.process_ns()
     let (mount, starts, rules) = mounts(asked)?

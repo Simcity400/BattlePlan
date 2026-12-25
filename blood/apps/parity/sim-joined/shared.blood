@@ -41,7 +41,7 @@ priv fn why_wrong(cut: Heard, whole: Heard) -> Option<str> {
     if count >= 2 && cut.texts[count - 1] != cut.texts[count - 2] { return .Some("a stopped search ends with something else than it had") }
     .None
 }
-fn shared(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+fn shared(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock, sys.heap.Native } fails { Failed } {
     let (mount, starts, rules) = mounts(asked)?
     defer {
         let _ = mount.close()

@@ -15,7 +15,7 @@ const USAGE: str = "answers|plan|hours|hunt|rounds|time|histories --game DIR --u
   powers, clocks, codes   read what navy or the setups' file say and count what is answered otherwise"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
-    let result = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, sys.process.Native } { try run(std.os.args()) }
+    let result = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, sys.heap.Native, sys.process.Native } { try run(std.os.args()) }
     if result is .Err(failed) {
         std.sys.Stdio.eprintln("simulator: ${failed.why}")
         return 1
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
     0
 }
 
-fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.process.Native, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+fn run(words: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C64, sys.process.Native, std.sys.Stdio, std.sys.Clock, sys.heap.Native } fails { Failed } {
     let asked = Asked.read(words)?
     if asked.words.is_empty() { fail Failed { why: USAGE.clone() } }
     let command = asked.words[0].clone()

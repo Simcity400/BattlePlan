@@ -1,7 +1,7 @@
 /// What the page offers and what a search finds, where `battleplan-cli simulator catalogue`, `setup` and `search` answer with the pull request's.
 namespace parity_simulator
 
-fn lab(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+fn lab(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock, sys.heap.Native } fails { Failed } {
     let folder = asked.needs("out")?
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
     let (mount, starts, rules) = mounts(asked)?
