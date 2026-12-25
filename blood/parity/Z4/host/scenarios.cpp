@@ -710,6 +710,8 @@ static void slow_writer() {
     check(r.attach() && r.reads(), "ready");
     for (int i = 0; i < 5; i++) play_hour();
     r.settle();
+    r.settle_status();
+    r.settle_status();
     for (bool somebody_comes : {false, true}) {
         std::atomic<bool> go{false}, there{false}, through{false};
         std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
@@ -945,6 +947,8 @@ static void unreadable() {
             game_batch(&restore);
         }
     };
+    r.settle();
+    set_stock(7, 1, 0);
     play_blind(3);
     r.settle();
     r.settle_status();

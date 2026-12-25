@@ -1,6 +1,6 @@
 FAMILY(raid_changes, "raid_changes", OPTIONAL)
 MARKS(raid_states, raid_changes, USES(building_changes))
-MARKS(panel_states, raid_changes)
+MARKS(panel_states, raid_changes, USES(building_changes))
 MARKS(resource_countries, raid_changes)
 MARKS(air_sites, raid_changes)
 MARKS(trade_routes, raid_changes)

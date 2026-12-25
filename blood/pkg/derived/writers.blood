@@ -1,0 +1,51 @@
+/// All writers of derived tables, in the order in which they run. A writer may read what those before it made.
+namespace derived
+
+@derive(derived.kit.Writer)
+pub enum AnyWriter {
+    Aid(Box<derived.economy.Aid>)
+    SupplyHealth(Box<derived.economy.SupplyHealth>)
+    Stability(Box<derived.politics.Stability>)
+    StabilityParts(Box<derived.politics.StabilityParts>)
+    GameScore(Box<derived.politics.GameScore>)
+    Threats(Box<derived.politics.Threats>)
+    TradeFlows(Box<derived.economy.TradeFlows>)
+    FuelDays(Box<derived.economy.FuelDays>)
+    FuelDemand(Box<derived.economy.FuelDemand>)
+    ConstructionSpend(Box<derived.economy.ConstructionSpend>)
+    ConstructionProjects(Box<derived.economy.ConstructionProjects>)
+    Production(Box<derived.economy.Production>)
+    ProducedValues(Box<derived.economy.ProducedValues>)
+    Research(Box<derived.politics.Research>)
+    FactionAccounts(Box<derived.politics.FactionAccounts>)
+    Peace(Box<derived.politics.Peace>)
+    ThreatTotals(Box<derived.politics.ThreatTotals>)
+    FactionTotals(Box<derived.politics.FactionTotals>)
+    PowerLedger(Box<derived.politics.power.PowerLedger>)
+}
+
+pub fn every_writer() -> Vec<AnyWriter> {
+    [
+        .Aid(Box.new(derived.economy.Aid.new()))
+        .SupplyHealth(Box.new(derived.economy.SupplyHealth.new()))
+        .Stability(Box.new(derived.politics.Stability.new()))
+        .StabilityParts(Box.new(derived.politics.StabilityParts.new()))
+        .GameScore(Box.new(derived.politics.GameScore.new()))
+        .Threats(Box.new(derived.politics.Threats.new()))
+        .TradeFlows(Box.new(derived.economy.TradeFlows.new()))
+        .FuelDays(Box.new(derived.economy.FuelDays.new()))
+        .FuelDemand(Box.new(derived.economy.FuelDemand.new()))
+        .ConstructionSpend(Box.new(derived.economy.ConstructionSpend.new()))
+        .ConstructionProjects(Box.new(derived.economy.ConstructionProjects.new()))
+        .Production(Box.new(derived.economy.Production.new()))
+        .ProducedValues(Box.new(derived.economy.ProducedValues.new()))
+        .Research(Box.new(derived.politics.Research.new()))
+        .FactionAccounts(Box.new(derived.politics.FactionAccounts.new()))
+        .Peace(Box.new(derived.politics.Peace.new()))
+        .ThreatTotals(Box.new(derived.politics.ThreatTotals.new()))
+        .FactionTotals(Box.new(derived.politics.FactionTotals.new()))
+        .PowerLedger(Box.new(derived.politics.power.PowerLedger.new()))
+    ]
+}
+
+pub fn writers() -> derived.kit.Writers<AnyWriter> { derived.kit.Writers.new(every_writer()) }

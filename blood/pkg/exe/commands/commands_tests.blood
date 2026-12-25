@@ -69,7 +69,7 @@ test "a check is reached by a whole function, or by a leaf before it returns" {
     }
 }
 test "operands are followed into one call and forgotten after it" {
-    provide { std.tasks.PoolTasks } { assert operand_offsets(made_up()?, CALLER) == [0x10, 0x18, 0x40] }
+    provide { std.tasks.PoolTasks } { assert operand_offsets(made_up()?, CALLER, .RCX) == [0x10, 0x18, 0x40] }
 }
 test "a role takes exactly one method" {
     let found: Vec<u64> = []

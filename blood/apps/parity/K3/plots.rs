@@ -151,6 +151,18 @@ fn hooked(run: impl FnOnce()) {
         sum.allocations += u64::from(inside == 0) * (after.0 - before.0);
     });
 }
+/// What the clock itself adds to each hook: the same four readings around nothing.
+fn clock_alone() -> u64 {
+    let mut sum = 0;
+    for _ in 0..CLOCKED {
+        let began = Instant::now();
+        let inner = Instant::now();
+        let inside = inner.elapsed().as_nanos() as u64;
+        sum += (began.elapsed().as_nanos() as u64).saturating_sub(inside);
+    }
+    sum
+}
+const CLOCKED: u64 = 100_000;
 fn game_goes_on() -> usize {
     let began = Instant::now();
     let result = go();
@@ -412,6 +424,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     with(|player| {
+        eprintln!("cost clock {CLOCKED} {} 0 0", clock_alone());
         for (name, sum) in ["hooks", "first", "quiet", "busy"].iter().zip(player.spent) {
             eprintln!("cost {name} {} {} {} {}", sum.times, sum.ns, sum.allocations, sum.bytes);
         }

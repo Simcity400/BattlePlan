@@ -12,7 +12,7 @@ test "one byte or the length makes it another executable" {
     }
 }
 test "only the exact known builds are recognised" {
-    for build in [BUILD_1_19_5, BUILD_1_20_2_1] {
+    for build in [BUILD_1_19_5, BUILD_1_20_2_1, exe.linux.BUILD_1_20_2, exe.linux.BUILD_1_20_2_1] {
         let identity = build.identity()
         assert identity.is_recognised() && identity.warning(.None).is_none()
         assert PINNED_BUILD.matches(identity) == (build.version == "1.19.5.0")
@@ -22,7 +22,9 @@ test "only the exact known builds are recognised" {
         identity.sha256[31] = identity.sha256[31] ^ 1
         assert !identity.is_recognised()
         let warning = identity.warning(.Some(build.version.clone())) ?? ""
-        assert warning.contains("made for version 1.20.2.1") && warning.contains("the game is ${build.version} (hoi4.exe of ${build.exe_size} bytes, SHA-256 ")
+        assert warning.contains("made for version 1.20.2.1") && warning.contains("The game is ${build.version} (executable of ${build.exe_size} bytes, SHA-256 ")
+        // Nobody knows which of the two games an unknown program is.
+        assert !warning.contains("hoi4.exe")
     }
 }
 test "only the two builds of Postern 1.20.2 share its layouts" {
@@ -33,6 +35,8 @@ test "only the two builds of Postern 1.20.2 share its layouts" {
         assert !identity.is_postern_1_20_2()
     }
     for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1] { assert !build.identity().is_postern_1_20_2() }
+    for build in [exe.linux.BUILD_1_20_2, exe.linux.BUILD_1_20_2_1] { assert build.identity().is_native_1_20_2() && !build.identity().is_postern_1_20_2() }
+    assert !BUILD_1_20_2.identity().is_native_1_20_2()
 }
 test "the version is the one text of its shape" {
     let data = b"\0x v1\0Synthetic Label v2.31.4.0.9af3\0lower v1.2.3.ab\0Two v1.2\0"

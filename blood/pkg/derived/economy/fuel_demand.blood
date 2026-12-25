@@ -1,0 +1,154 @@
+/// How much fuel each country's army, air force and navy want a day: as the game sums it, and the sum over the units of which
+/// it is known.
+namespace derived.economy
+
+pub struct FuelDemand {
+    is_loaded: bool
+    /// The keys of each country's rows in FuelDemandParts, rising.
+    parts: Map<u32, Vec<uint.U128>>
+    /// Countries whose demand names the hour that it is of.
+    stamped: Set<u32>
+}
+
+pub fn FuelDemand.new() -> FuelDemand { FuelDemand { is_loaded: false, parts: Map.new(), stamped: Set.new() } }
+
+priv const DEMAND: u64 = derived.kit.column(.CountryFuel, "demand")
+priv const DEMAND_PART: u64 = derived.kit.columns(.FuelDemandParts, "position part")
+
+priv const MISMATCH: str = "Current fuel consumption supplying read or native country identity does not match"
+
+priv fn part_country(key: uint.U128) -> u32 { key.shr(83).low_u64().to_u32() }
+
+priv fn FuelDemand.note_part(mut writer: FuelDemand, key: uint.U128) { writer.parts.push_entry(part_country(key), key) }
+
+priv fn FuelDemand.drop_part(mut writer: FuelDemand, key: uint.U128) {
+    let country = part_country(key)
+    let keys = writer.parts.take_or(country, [])
+    keys.retain { held => held != key }
+    if !keys.is_empty() { writer.parts.insert(country, move keys) }
+}
+
+/// The demand of a country, whole, or why it isn't known. `read` is the hour in which the table was read.
+priv fn FuelDemand.demand_of(writer: FuelDemand, hour: derived.kit.Hour, move fuel: record.tables.domains.economy.CountryFuelRow, read: i32) -> Result<record.tables.domains.economy.FuelDemandRead, Vec<u8>> fails { record.Invalid } {
+    if fuel.demand is .Value(held) && held.hour.at(read) != read { return .Err(std.bytes.of_str(MISMATCH)) }
+    let parts: Vec<record.tables.domains.economy.FuelDemandPartRow> = []
+    let is_known = hour.is_complete(.FuelDemandParts)
+    if is_known && writer.parts.get_view(fuel.country) is .Some(keys) {
+        let rows = hour.table(.FuelDemandParts)
+        let sorted = keys.view_of().to_vec()
+        sorted.sort_unstable()
+        let reader = derived.kit.RowReader.new()
+        parts.reserve(sorted.len())
+        for key in sorted {
+            let slot = rows.find(key)
+            if slot != derived.kit.NONE { parts.push(reader.row(hour, rows, slot, DEMAND_PART)?) }
+        }
+    }
+    let whole: Vec<record.tables.domains.economy.CountryFuelRow> = [fuel]
+    record.tables.domains.economy.assemble_demand_parts(mut whole, parts, if is_known { .None } else { .Some("FuelDemandParts was not complete") })
+    let .Value(demand) = std.mem.replace(mut whole[0].demand, .NotRecorded) else { return .Err(std.bytes.of_str("Individual current fuel consumption was not recorded")) }
+    if demand.hour.at(read) != read { return .Err(std.bytes.of_str(MISMATCH)) }
+    if !demand.reason.is_empty() { return .Err(demand.reason.clone()) }
+    .Ok(demand)
+}
+
+/// The daily demand of the units of a family of which it is known: all of it, and that of the units that don't give back.
+priv struct FuelSums { known: game.number.Wide, positive: game.number.Wide }
+
+priv fn FuelSums.new() -> FuelSums { FuelSums { known: game.number.Wide.from_i64(0), positive: game.number.Wide.from_i64(0) } }
+
+priv fn FuelSums.add(mut sums: FuelSums, rate: i64) {
+    let daily = game.fuel.daily_required(rate)
+    sums.known = sums.known.wrapping_add(game.number.Wide.from_i64(daily))
+    sums.positive = sums.positive.wrapping_add(game.number.Wide.from_i64(std.num.max(daily, 0)))
+}
+
+priv fn sums_of(units: [record.tables.domains.economy.FuelDemandUnit]) -> FuelSums {
+    let sums = FuelSums.new()
+    for unit in units { if unit.rate_raw is .Some(rate) { sums.add(rate) } }
+    sums
+}
+
+priv fn wide_or_nothing(sum: game.number.Wide) -> record.rows.Recorded<i64> { if (try sum.to_i64()) is .Ok(known) { .Value(known) } else { .NotRecorded } }
+
+priv fn daily(rate: Result<i64, record.Invalid>) -> record.rows.Recorded<i64> { if rate is .Ok(known) { .Value(game.fuel.daily_required(known)) } else { .NotRecorded } }
+
+/// Why a rate isn't known: what the recorder noted, or else what the reckoning said.
+priv fn rate_reason(rate: Result<i64, record.Invalid>, noted: [u8]) -> Vec<u8> {
+    match rate {
+        .Ok(_) => []
+        .Err(refused) => if noted.is_empty() { std.bytes.of_str(refused.why) } else { noted.to_vec() }
+    }
+}
+
+priv fn total_of(country: u32, demand: Result<record.tables.domains.economy.FuelDemandRead, Vec<u8>>) -> record.tables.derived.FuelDemandTotalRow {
+    match demand {
+        .Err(why) => record.tables.derived.FuelDemandTotalRow {
+            country, native_army: .NotRecorded, native_air: .NotRecorded, native_navy: .NotRecorded, known_army: .NotRecorded, known_air: .NotRecorded, known_navy: .NotRecorded
+            positive_army: .NotRecorded, positive_air: .NotRecorded, positive_navy: .NotRecorded, army_reason: why.clone(), air_reason: why.clone(), navy_reason: why.clone()
+        }
+        .Ok(read) => {
+            let rates = record.derive.economy.fuel_rates(read)
+            let (army, navy, air) = (sums_of(read.divisions), sums_of(read.task_forces), FuelSums.new())
+            for site in read.sites { for wing in site.wings { if wing.reason.is_empty() && (try record.derive.economy.wing_rate(read, wing)) is .Ok(rate) { air.add(rate) } } }
+            record.tables.derived.FuelDemandTotalRow {
+                country, native_army: daily(rates.army), native_air: daily(rates.air), native_navy: daily(rates.navy)
+                known_army: wide_or_nothing(army.known), known_air: wide_or_nothing(air.known), known_navy: wide_or_nothing(navy.known)
+                positive_army: wide_or_nothing(army.positive), positive_air: wide_or_nothing(air.positive), positive_navy: wide_or_nothing(navy.positive)
+                army_reason: rate_reason(rates.army, read.army_reason), air_reason: rate_reason(rates.air, read.air_reason), navy_reason: rate_reason(rates.navy, read.navy_reason)
+            }
+        }
+    }
+}
+
+priv fn FuelDemand.tell(mut writer: FuelDemand, hour: derived.kit.Hour, country: u32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let _ = writer.stamped.remove(country)
+    let found = hour.row_of<record.tables.domains.economy.CountryFuelRow>(hour.table(.CountryFuel), uint.U128.from_u64(country.to_u64()), 1u64 << DEMAND)?
+    let .Some(fuel) = found else {
+        out.delete(.FuelDemandTotals, uint.U128.from_u64(country.to_u64()))
+        return
+    }
+    if fuel.demand is .Value(held) && held.hour != .Host { let _ = writer.stamped.insert(country) }
+    let demand = writer.demand_of(hour, move fuel, hour.held(.CountryFuel).sampled ?? hour.hour)?
+    out.put(.FuelDemandTotals, total_of(country, demand))
+}
+
+impl derived.kit.Writer for FuelDemand {
+    fn plan(_writer: FuelDemand) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "FuelDemand"
+            tables: [.State(.FuelDemandTotals)]
+            reads: [
+                derived.kit.Read { table: .CountryFuel, columns: 1u64 << DEMAND, watch: .EveryRead, required: true }
+                derived.kit.Read { table: .FuelDemandParts, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: FuelDemand) { writer = FuelDemand.new() }
+    fn hour(mut writer: FuelDemand, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let (fuel, parts) = (hour.table(.CountryFuel), hour.table(.FuelDemandParts))
+        let dirty: std.BTreeSet<u32> = std.BTreeSet.new()
+        if hour.fresh || writer.is_loaded {
+            writer = FuelDemand.new()
+            for slot in derived.kit.slots_of(parts) { writer.note_part(parts.key(slot)) }
+            for slot in derived.kit.slots_of(fuel) { let _ = dirty.insert(fuel.key(slot).low_u64().to_u32()) }
+            for key in derived.kit.keys_of(out.table(.FuelDemandTotals)) { let _ = dirty.insert(key.low_u64().to_u32()) }
+        } else {
+            for key in hour.edited_keys(.CountryFuel, 1u64 << DEMAND) { let _ = dirty.insert(key.low_u64().to_u32()) }
+            if hour.was_read(.CountryFuel) { for country in writer.stamped.items_view() { let _ = dirty.insert(country) } }
+            let changes = hour.changes(.FuelDemandParts)
+            if changes.status_changed { for country in writer.parts.keys_view() { let _ = dirty.insert(country) } }
+            for gone in changes.deleted { writer.drop_part(gone.key) }
+            for slot in changes.inserted { writer.note_part(parts.key(slot.to_u64())) }
+            for key in hour.edited_keys(.FuelDemandParts, derived.kit.EVERY_COLUMN) { let _ = dirty.insert(part_country(key)) }
+        }
+        for country in dirty.to_vec_cloned() { writer.tell(hour, country, mut out)? }
+    }
+    fn save(_writer: FuelDemand, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: FuelDemand, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "FuelDemand's")?
+        writer = FuelDemand.new()
+        writer.is_loaded = true
+    }
+    fn prime(mut _writer: FuelDemand, _hour: derived.kit.Hour) {}
+}

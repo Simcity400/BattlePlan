@@ -2,6 +2,16 @@
 /// relations between countries, a party's leaders, the buildings of a province or a state, and the parts that a character plays.
 namespace parity_k4
 
+/// The family whose hook says it. `.None` where it says nothing to these watches.
+fn family_saying(site: u64) -> Option<collector.timing.Family> {
+    match site {
+        1 | 2 | 3 => .Some(.PoliticsChanges)
+        11 | 12 => .Some(.TemplateChanges)
+        13 | 14 => .Some(.ShipModelChanges)
+        15 | 16 | 17 => .Some(.EquipmentDestruction)
+        _ => foreign_family_at(site)
+    }
+}
 /// False when the site belongs to nobody. The numbers from 1 to 17 are what hooks say whose files don't lie beside today's callbacks (`OTHERS` in changes.rs).
 fn foreign_before(site: u64, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     let first = call.arguments[0]

@@ -24,4 +24,17 @@ layer Overheard(): collector.observe.events.notes.Telling, Overhearing {
 /// Whoever takes them for something that `before` has written is seen by the comparison.
 const LEFT_OVER: [u64; 2] = [0x14cb7000000005, 2]
 
+/// A hook of the feed as its callback does it: what can be seen without the lock first.
+fn play_hook(spot: collector.observe.events.feed.Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling
+} {
+    if collector.observe.events.feed.act_alone(spot, is_after, mut seen) { return }
+    let kept = collector.observe.events.feed.AIDS.with { mut aids =>
+        let at = seen
+        collector.observe.events.feed.act(spot, is_after, mut at, mut aids)
+        at.kept
+    }
+    if kept is .Some(words) { seen.kept = words }
+}
+
 fn number_of(hook: collector.timing.Hook) -> u32 { std.arena.Ordinal.index(hook).to_u32() }

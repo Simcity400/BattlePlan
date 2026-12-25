@@ -1,0 +1,26 @@
+100 FactionAccountOwners complete
+  + 1 faction=500 slot=3 id=9 member=1
+  + 2 faction=500 slot=5 id=8 member=1
+101 FactionAccountOwners complete
+  ~ 2 member=0
+102 FactionAccountOwners complete
+  - 2
+104 FactionAccountOwners complete
+  - 1
+105 FactionAccountOwners complete
+  + 1 faction=500 slot=3 id=9 member=1
+  + 2 faction=500 slot=5 id=8 member=1
+106 FactionAccountOwners complete
+  ~ 2 member=0
+107 FactionAccountOwners complete
+  - 2
+108 FactionAccountOwners complete
+  + 2 faction=500 slot=5 id=8 member=1
+109 FactionAccountOwners complete
+  ~ 2 member=0
+109 saved 28 ca48d6ae1ddccac7
+113 FactionAccountOwners complete
+  - 2
+114 FactionAccountOwners complete
+  + 3 faction=600 slot=6 id=7 member=1
+  - 1

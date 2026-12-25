@@ -16,7 +16,7 @@ pub struct Config {
     idle_event: str
     cancel_file: str
     alloc_fault: Option<Fault> = .None
-    pub scripted_maps: Option<std.json.Value> = .None
+    pub scripted_maps: Option<collector.world.states.ScriptedMaps> = .None
     /// Campaigns whose earlier recording is not read.
     pub without_history: Vec<str> = []
     pub operation_outcomes: bool = true

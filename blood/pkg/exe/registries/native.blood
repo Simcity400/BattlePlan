@@ -1,0 +1,156 @@
+/// The triggers and effects of the native Linux game. Its registrations stand in one piece of code that runs before `main`, each class is
+/// known by its name, and each reader by its place in 1.20.2.0 (`native_readers.blood`). What comes out has the numbers of the reference build.
+namespace exe.registries
+
+priv const NATIVE_REGISTRATIONS: (u32, u32) = (0x5171c0, 0x543aff)
+priv const NATIVE_REGISTER_TRIGGER: u32 = 0x1354840
+priv const NATIVE_REGISTER_EFFECT: u32 = 0xb59520
+/// Three functions that register a logical trigger each and make its entry themselves, so far behind their start.
+priv const NATIVE_REGISTER_LOGIC: [u32; 3] = [0x135c610, 0x135c770, 0x135c8d0]
+priv const NATIVE_LOGIC_ENTRY: u32 = 0xcd
+/// The method tables of the effects without a word of their own.
+priv const NATIVE_CONTEXTS: [u32; 2] = [0x437c308, 0x437c3e8]
+
+priv const NATIVE_TRIGGER_VALUE: u64 = 6
+priv const NATIVE_TRIGGER_KEY: u64 = 7
+priv const NATIVE_TRIGGER_SCOPE: u64 = 15
+priv const NATIVE_EFFECT_VALUE: u64 = 4
+priv const NATIVE_EFFECT_KEY: u64 = 5
+priv const NATIVE_ASSIGN: u32 = 0x1360c60
+priv const NATIVE_COMPARISON: u32 = 0x1360a40
+priv const NATIVE_BODY: u32 = 0x13577f0
+priv const NATIVE_TRIGGER_ENTRY: str = "13CTriggerEntryI"
+priv const NATIVE_EFFECT_ENTRY: str = "12CEffectEntryI"
+/// Of the registries as `content_digest` gives it.
+priv const NATIVE_DIGEST: str = "1a77725830facead86c15ba834ecc2da928c3469a53303bfd7f085de408ca4b3"
+
+/// From a word's number to the method table of its registry entry.
+priv struct NativeEntries { triggers: std.BTreeMap<u32, u32>, effects: std.BTreeMap<u32, u32> }
+/// The functions that a registration calls.
+@derive(Copy)
+priv struct NativeCalls { trigger: u32, effect: u32, logic: [u32; 3] }
+
+pub fn RegistryTables.decode_native(file: exe.elf.File, keywords: exe.keywords.KeywordTables, layout: exe.linux.Layout) -> RegistryTables fails { exe.Invalid } {
+    let calls = NativeCalls { trigger: layout.address(NATIVE_REGISTER_TRIGGER), effect: layout.address(NATIVE_REGISTER_EFFECT), logic: [0; 3] }
+    for i in 0..calls.logic.len() { calls.logic[i] = layout.address(NATIVE_REGISTER_LOGIC[i]) }
+    let (from, to) = layout.span(NATIVE_REGISTRATIONS.0, NATIVE_REGISTRATIONS.1)
+    let entries = native_registrations(file.program, from, to, calls)?
+    let tables = RegistryTables.empty()
+    for (token, entry) in entries.triggers.entries_cloned() {
+        let (vtable, _) = native_class(file, entry, NATIVE_TRIGGER_ENTRY)?
+        let .Some(mask) = exe.elf.constant_of(file.program, file.slot(vtable, NATIVE_TRIGGER_SCOPE)?) else { fail invalid("native trigger scope is not a constant") }
+        let value = file.slot(vtable, NATIVE_TRIGGER_VALUE)?
+        let reader: TriggerReader = if value == layout.address(NATIVE_ASSIGN) { .Assign }
+            else if value == layout.address(NATIVE_COMPARISON) { .Comparison }
+            else if value == layout.address(NATIVE_BODY) { .Body }
+            else { .Own(native_reader(layout, value)?) }
+        let key = native_reader(layout, file.slot(vtable, NATIVE_TRIGGER_KEY)?)?
+        tables.triggers.push((token, word(keywords, token, "triggers")?))
+        tables.trigger_classes.push((token, mask, reader))
+        tables.trigger_key_readers.push((token, key))
+    }
+    for (token, entry) in entries.effects.entries_cloned() {
+        let (vtable, class) = native_class(file, entry, NATIVE_EFFECT_ENTRY)?
+        let (name, identity) = native_effect(class)?
+        let value = native_reader(layout, file.slot(vtable, NATIVE_EFFECT_VALUE)?)?
+        let key = native_reader(layout, file.slot(vtable, NATIVE_EFFECT_KEY)?)?
+        tables.effects.push((token, word(keywords, token, "effects")?))
+        tables.effect_classes.push((token, value, key))
+        tables.effect_identities.push((token, name, identity))
+    }
+    for context in NATIVE_CONTEXTS {
+        let .Some(table) = file.table_at(context) else { fail invalid("missing native context effect") }
+        let (name, identity) = native_effect(file.class_name(table.class)?)?
+        tables.context_effect_names.insert(identity, name)
+    }
+    if exe.build.hex(tables.content_digest()) != NATIVE_DIGEST { fail invalid("native script registry differs from the reference build") }
+    tables
+}
+
+/// Follows the code from one registration to the next: which entry was made last, and which number was loaded last.
+priv fn native_registrations(program: exe.program.Program, from: u32, to: u32, calls: NativeCalls) -> NativeEntries fails { exe.Invalid } {
+    let entries = NativeEntries { triggers: std.BTreeMap.new(), effects: std.BTreeMap.new() }
+    let addresses: Vec<(x86.Register, u32)> = []
+    let entry: Option<u32> = .None
+    let token: Option<u32> = .None
+    let decoder = x86.Decoder.new(program.bytes_at(from, (to - from).to_u64())?, program.address_of(from))
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        let mnemonic = i.mnemonic()
+        if mnemonic == .Lea && i.is_ip_rel_memory_operand() { exe.machine.put(mut addresses, i.op0_register(), i.ip_rel_memory_address().to_u32()) }
+        else if mnemonic == .Mov && i.op0_kind() == .Memory && i.memory_base() == .RAX && i.memory_index() == .None && i.memory_displacement64() == 0 {
+            entry = exe.machine.get(addresses, i.op1_register())
+        } else if mnemonic == .Mov && i.op0_register() == .ESI && i.op1_kind() == .Immediate32 { token = .Some(i.immediate32()) }
+        else if mnemonic is .Call | .Jmp && i.op0_kind() == .NearBranch64 {
+            let target = i.near_branch_target().to_u32()
+            let is_logic = target == calls.logic[0] || target == calls.logic[1] || target == calls.logic[2]
+            if !is_logic && target != calls.trigger && target != calls.effect { continue }
+            if is_logic {
+                let load = offset(target, NATIVE_LOGIC_ENTRY)?
+                if program.bytes_at(load, 3)? != b"\x48\x8d\x05"[..] { fail invalid("missing native logical trigger initializer") }
+                entry = .Some(exe.elf.relative(program, load + 3)?)
+            }
+            let .Some(number) = token else { fail invalid("missing native script keyword") }
+            token = .None
+            let .Some(made) = entry else { fail invalid("missing native script class") }
+            entry = .None
+            let is_double = if target == calls.effect { entries.effects.contains(number) } else { entries.triggers.contains(number) }
+            if is_double { fail invalid("repeated native script registration") }
+            if target == calls.effect { entries.effects.insert(number, made) } else { entries.triggers.insert(number, made) }
+        }
+    }
+    entries
+}
+
+/// The class that a registry entry is a template of: its method table and its name.
+priv fn native_class(file: exe.elf.File, entry: u32, prefix: str) -> (u32, str) fails { exe.Invalid } {
+    let .Some(table) = file.table_at(entry) else { fail invalid("invalid native script registration type") }
+    let name = file.class_name(table.class)?
+    if table.offset != 0 || !name.starts_with(prefix) || !name.ends_with("E") || name.len() <= prefix.len() { fail invalid("invalid native script registration type") }
+    // Inside of the entry's own name the class's namespace is one that was named before.
+    let class = "${name[prefix.len()..name.len() - 1]}".replace("INS0_", "INS_")
+    let .Some(own) = file.table_named(class) else { fail invalid("native script registration names an unknown class") }
+    (own.vtable, class)
+}
+
+/// The place in the reference build of the reader that lies at an address.
+priv fn native_reader(layout: exe.linux.Layout, address: u32) -> u64 fails { exe.Invalid } {
+    let low: u64 = 0
+    let high = NATIVE_READERS.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if layout.address(NATIVE_READERS[middle].0) < address { low = middle + 1 } else { high = middle }
+    }
+    if low == NATIVE_READERS.len() || layout.address(NATIVE_READERS[low].0) != address { fail invalid("unrecognised native script reader") }
+    NATIVE_READERS[low].1
+}
+
+/// An effect's class as the recording names it, and its number in the reference build.
+priv fn native_effect(mangled: str) -> (str, u64) fails { exe.Invalid } {
+    let .Some(class) = exe.elf.ClassName.of(mangled) else { fail invalid("invalid native effect name") }
+    let name = ""
+    let hash: u64 = 0
+    if class.is_template {
+        let .Some(known) = numbered(NATIVE_TEMPLATES, name_hash(mangled)) else { fail invalid("unknown native effect template") }
+        name = "${class.parts[class.parts.len() - 1]}<>"
+        hash = known
+    } else {
+        let parts: Vec<str> = [if part == "_GLOBAL__N_1" { "?A" } else { part.clone() } for part in class.parts]
+        parts.reverse()
+        let decorated = ".?AV${std.text.join(parts, "@")}@@"
+        name = project_class_name(decorated)?
+        hash = name_hash(decorated)
+    }
+    let .Some(identity) = numbered(CLASSES, hash) else { fail invalid("unknown native effect class") }
+    (name, identity)
+}
+/// The second number of the row with this first one. The rows stand in its order.
+priv fn numbered(rows: [(u64, u64)], key: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if rows[middle].0 < key { low = middle + 1 } else { high = middle }
+    }
+    if low < rows.len() && rows[low].0 == key { .Some(rows[low].1) } else { .None }
+}
