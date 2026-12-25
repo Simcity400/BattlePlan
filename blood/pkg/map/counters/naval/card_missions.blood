@@ -7,8 +7,10 @@ struct CardMissions {
     bonds: Bonds
     /// By force the regions of its mission, by its place in `facts.forces`.
     areas: Vec<Vec<u32>>
+    /// Why nobody can tell who may pass a strait, where `is_active` gets no moves.
+    no_moves: str
 }
-fn CardMissions.nothing() -> CardMissions { CardMissions { facts: MissionFacts.nothing(), bonds: Bonds.nothing(), areas: [] } }
+fn CardMissions.nothing() -> CardMissions { CardMissions { facts: MissionFacts.nothing(), bonds: Bonds.nothing(), areas: [], no_moves: "" } }
 
 /// What `read_countries` and `gather` look at. How far ships get takes `CardMissions.way_reads` besides.
 const GATHER_READS: [record.derive.Reads; 14] = [
@@ -277,16 +279,18 @@ fn CardMissions.learn_word(mut missions: CardMissions, frame: record.derive.Fram
 }
 
 /// Whether a task force can do its mission in a region. `moves` says who may pass a strait: whoever asks for several forces reads it once.
-fn CardMissions.is_active(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> bool fails { record.Invalid } {
+fn CardMissions.is_active(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Option<view map.reads.moves.Moves>, mut ways: SeaWays) -> bool fails { record.Invalid } {
     let land = sea_map(given.world) catch { refused => fail withheld_rows(refused) }
     let ground = card_ground(given, missions.bonds)?
-    missions.facts.is_active(at, area, ground, land, mut ways, { rule, owner, is_submarine => (try passes(moves, land, rule, owner, is_submarine)).map_err({ move refused => refused.why }) })?
+    let lack = missions.no_moves.clone()
+    missions.facts.is_active(at, area, ground, land, mut ways, { rule, owner, is_submarine => (try passes(moves, lack, land, rule, owner, is_submarine)).map_err({ move refused => refused.why }) })?
 }
-priv fn passes(moves: Result<map.reads.moves.Moves, record.Invalid>, land: SeaMap, rule: str, owner: u32, is_submarine: bool) -> bool fails { content.Refused } {
+/// `lack` says why there are no moves.
+priv fn passes(moves: Option<view map.reads.moves.Moves>, lack: str, land: SeaMap, rule: str, owner: u32, is_submarine: bool) -> bool fails { content.Refused } {
     let .Some(at) = land.graph.rules.find_index({ own => own.name == rule }) else { fail content.Refused { why: "naval adjacency rule $rule is undefined" } }
     match moves {
-        .Err(refused) => fail content.Refused { why: refused.why.clone() }
-        .Ok(own) => own.naval_rule(land.graph.rules[at], owner, is_submarine)?
+        .None => fail content.Refused { why: lack.clone() }
+        .Some(own) => own.naval_rule(land.graph.rules[at], owner, is_submarine)?
     }
 }
 
@@ -306,7 +310,7 @@ priv fn CardMissions.design_power(missions: CardMissions, given: CardGiven, at: 
 }
 
 /// What a task force gives to the dominance of a region by its mission there.
-fn CardMissions.power(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+fn CardMissions.power(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Option<view map.reads.moves.Moves>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
     let force = missions.facts.forces[at]
     if missions.facts.ships_of(at)?.is_empty() { return 0 }
     let .Some(inputs) = force.inputs else { fail record.Invalid { why: "naval dominance task force ${record.derive.hex(force.id)} active state unavailable" } }
@@ -323,7 +327,7 @@ fn CardMissions.efficiency(mut missions: CardMissions, given: CardGiven, at: u64
     if mission == RAIDERS { missions.facts.raiding(at, ground)? } else { missions.facts.escort(at, ground)? }
 }
 /// Which part of a fleet's task forces gets to a region.
-priv fn CardMissions.share_active(mut missions: CardMissions, given: CardGiven, fleet: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+priv fn CardMissions.share_active(mut missions: CardMissions, given: CardGiven, fleet: u64, area: u32, moves: Option<view map.reads.moves.Moves>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
     let members: Vec<u64> = []
     for own in missions.facts.fleets { if own.0 == fleet { members.push(own.1.to_u64()) } }
     let reached: i64 = 0
@@ -332,7 +336,7 @@ priv fn CardMissions.share_active(mut missions: CardMissions, given: CardGiven, 
 }
 
 /// What a strike force gives to a region: less the more regions it watches.
-fn CardMissions.strike(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Result<map.reads.moves.Moves, record.Invalid>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
+fn CardMissions.strike(mut missions: CardMissions, given: CardGiven, at: u64, area: u32, moves: Option<view map.reads.moves.Moves>, mut ways: SeaWays) -> i64 fails { record.Invalid } {
     let power = missions.power(given, at, area, moves, mut ways)?
     record.derive.naval.strike_effect(power, missions.areas[at].len().to_i32(), card_ground(given, missions.bonds)?.rules.dominance)
 }
