@@ -474,6 +474,7 @@ pub fn CombatWindow.present(mut own: CombatWindow, now: WindowPicture, mut walk:
     for sound in own.root[0].sounds { own.drawn.sounds.push(sound.clone()) }
     if is_unfitted { own.popup = [] } else if !own.present_popup(now, with_popup, selection, mut walk) { return own.wait_for_art(now.art_stamp) }
     own.laid_as = .Some(LaidAs { tactics_position: own.tactics_position, ..laid_as })
+    own.drawn.own_hovers = own.drawn.hovers.len()
     own.is_drawn = true
     let painted = PaintedAs {
         root: if own.root[0].is_drawn && !is_unfitted { .Some((own.root[0].revision, own.root[0].position())) } else { .None }, zoom: own.zoom

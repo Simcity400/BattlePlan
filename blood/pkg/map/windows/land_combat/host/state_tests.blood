@@ -123,6 +123,10 @@ test "where a press, the wheel and the pointer find what of a window" {
     let (below, above) = (drawn.list_at([10.0, 10.0]), drawn.list_at([95.0, 10.0]))
     assert below is .Some(list) && list.path == "list" && above is .Some(popup) && popup.path == "tactics"
     assert drawn.hover_at([5.0, 5.0]) == .Some(1) && drawn.hover_at([20.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) is .None
+    // The hovers of another window take the place of those that it laid there before.
+    drawn.own_hovers = 1
+    for _ in 0..3 { drawn.add_hovers([HoverArea { rect: [60.0, 60.0, 5.0, 5.0] }]) }
+    assert drawn.hovers.len() == 2 && drawn.hover_at([5.0, 5.0]) == .Some(0) && drawn.hover_at([60.0, 60.0]) == .Some(1)
     let names: Vec<str> = [target.key.clone() for target in drawn.targets()]
     assert names == ["close", "air:a/enemy", "scroll:false:list:true:-1", "scroll:false:list:true:1"]
     assert drawn.missing() == .Some("the window drew no quads") && drawn.footprint().contains([110.0, 90.0]) && !drawn.footprint().contains([110.0, 101.0])

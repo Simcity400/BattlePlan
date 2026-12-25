@@ -20,6 +20,8 @@ pub struct Drawn {
     pub lists: Vec<ScrollArea> = []
     pub scroll_buttons: Vec<ScrollButton> = []
     pub hovers: Vec<HoverArea> = []
+    /// How many of them are its own. Those of `add_hovers` lie behind them.
+    own_hovers: u64 = 0
     pub sounds: Vec<Played> = []
     pub clicks: Vec<Clicked> = []
     /// What the interface could not show, with how often.
@@ -44,6 +46,7 @@ fn Drawn.empty(mut drawn: Drawn) {
     drawn.lists.clear()
     drawn.scroll_buttons.clear()
     drawn.hovers.clear()
+    drawn.own_hovers = 0
     drawn.sounds.clear()
     drawn.clicks.clear()
     drawn.refused = std.BTreeMap.new()
@@ -177,8 +180,11 @@ pub fn Drawn.hover_at(drawn: Drawn, point: [f32; 2]) -> Option<u64> {
     }
     .None
 }
-/// Lays the hovers of another window over those of this one.
-pub fn Drawn.add_hovers(mut drawn: Drawn, other: [HoverArea]) { for own in other { drawn.hovers.push(own.clone()) } }
+/// Lays the hovers of another window over those of this one, in the place of those that were laid there before: a window that rests is not laid out anew, so whoever does this in every picture would heap them up.
+pub fn Drawn.add_hovers(mut drawn: Drawn, other: [HoverArea]) {
+    drawn.hovers.truncate(drawn.own_hovers)
+    for own in other { drawn.hovers.push(own.clone()) }
+}
 
 /// The ground that a window covers, without the window.
 @derive(Eq)
