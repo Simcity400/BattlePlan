@@ -526,20 +526,27 @@ priv fn grounds_ahead(ground: GroundKey) -> Vec<GroundKey> {
 /// Notes in how many seconds the picture is another one. The cheap questions come first.
 priv fn View.note_due(mut view_: View, given: MapGiven, now: PictureNow, key: OverKey) needs { ViewWork } {
     view_.count(given.world)
-    if view_.moves_at_once(given.world, now, key) {
-        view_.due = .Some(0.0f32)
+    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times: now.moved, shows: now.shows, selected: [] }
+    if view_.glides_on(given.world, now, key) || view_.figures.are_changing(moves) {
+        // With the next picture this is asked again, so nobody has to know now when water and idle figures move.
+        view_.due = Due { glides: true, moves: .Some(0.0f32) }
         return
     }
-    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times: now.moved, shows: now.shows, selected: [] }
-    view_.due = view_.figures.next_due(moves, mut view_.passes.lines)
+    let next: Option<f32> = if view_.moves_at_once(now, key) { .Some(0.0f32) } else { view_.figures.next_due(moves, mut view_.passes.lines) }
+    view_.due = Due { moves: next }
 }
 
-/// Whether something of the ground, of its light or of what glides moves in every picture.
-priv fn View.moves_at_once(view_: View, world: map.world.World, now: PictureNow, key: OverKey) -> bool {
-    let (graphics, fog) = (now.shows.graphics, now.shows.fog)
+/// Whether light, texts, names, snow or arrows are still on their way, by the clock of what glides.
+priv fn View.glides_on(view_: View, world: map.world.World, now: PictureNow, key: OverKey) -> bool {
     if now.light_moves || view_.texts.moves() || view_.glides.are_running() { return true }
     if view_.names_fade is .Some(fade) && key.names && fade != map.names.NamesFade.settled(view_.camera) { return true }
     for own in view_.passes.snow { if own.is_changing() { return true } }
+    key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving)
+}
+
+/// Whether something of the ground or of what lies on it moves in every picture, by the clock that the game's shaders are given.
+priv fn View.moves_at_once(view_: View, now: PictureNow, key: OverKey) -> bool {
+    let (graphics, fog) = (now.shows.graphics, now.shows.fog)
     let pulses = !view_.passes.fills.is_empty() && view_.passes.fills[0].pulses()
     let motion = map.base.Motion.Still
     if !view_.passes.ground.is_empty() {
@@ -553,12 +560,12 @@ priv fn View.moves_at_once(view_: View, world: map.world.World, now: PictureNow,
     for one in view_.passes.lines.motion(fog) { motion = motion.or(one) }
     if key.ribbons { motion = motion.or(view_.passes.bands[0].motion()) }
     for kind in 0..3 { if key.signs[kind] { motion = motion.or(view_.passes.signs[kind][0].motion()) } }
-    if key.arrows && !now.times.jumps && !world.parts.arrows.is_empty() && view_.passes.moving[0].is_moving(world.parts.arrows[0].moving) { return true }
     motion.or(view_.figures.models.motion(fog)) != .Still
 }
 
-/// In how many seconds the picture is another one although the hour and the camera stand: 0 while something moves, none when nothing will.
-pub fn View.next_due(view_: View) -> Option<f32> { view_.due }
+/// In how many seconds the picture is another one although the hour and the camera stand: 0 while something moves, none when nothing will. None also while
+/// `Clocks.ambient` stands and nothing glides. Ask behind every `go`, whatever it answered: only `go` sees that a clock stands.
+pub fn View.next_due(view_: View) -> Option<f32> { view_.due.seconds(view_.is_held) }
 
 /// Everything begins at its end value with the next picture: after a pause in which nobody looked.
 pub fn View.restart(mut view_: View) {
