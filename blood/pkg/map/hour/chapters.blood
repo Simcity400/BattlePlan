@@ -209,7 +209,7 @@ priv fn plan_run(run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [
         if whole[table] { for _ in firsts { own.push(.None) } } else {
             for listed in move rows_in(lives[table], firsts) {
                 // Where nearly every row is there, the others cost less than a list of these.
-                let left_out = (count - std.num.min(listed.len(), count)) * weights[table].to_u64()
+                let left_out = (count - std.num.min(listed.len(), count)) * (weights[table] * asked.weight).to_u64()
                 own.push(if left_out < LISTED_ROW * listed.len() { .None } else { .Some(listed) })
             }
         }

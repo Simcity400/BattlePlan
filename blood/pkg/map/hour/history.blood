@@ -82,7 +82,8 @@ pub struct History {
     recording: u64
     /// The game's settings that its looks are for.
     looks: Option<record.looks.Rules>
-    /// How many times what went counts against what is there (`cuts_of`). The comparisons give more, so that short recordings have chapters too.
+    /// How many times the rows that went count against those that are there. The comparisons give more, so that short recordings have chapters and
+    /// lists of their rows too.
     pub cut_weight: i64
 }
 
