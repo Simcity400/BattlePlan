@@ -738,6 +738,8 @@ pub fn CombatWindow.not_shown(own: CombatWindow) -> Option<str> {
     if own.is_showing() || own.answer.is_empty() { return .None }
     .Some(own.answer[0].note.clone() ?? "at hour ${own.answer[0].at.hour}, ${named(selection)}: the viewing country is not engaged in it, so the window is not shown")
 }
+/// What it says of its elements at the hour on the screen, for whoever compares or reads a window without looking at it. None: nothing was read yet.
+pub fn CombatWindow.contents(own: CombatWindow) -> Option<view Bindings> from { own } { if own.filled.is_empty() { .None } else { .Some(own.filled[0].bindings) } }
 pub fn CombatWindow.title(own: CombatWindow) -> Option<str> { if own.filled.is_empty() { .None } else { own.filled[0].bindings.title() } }
 /// Every sentence for the report: what the hour lacks, what the texts and the interface refused, and `artwork`, which the caller knows of the pictures.
 pub fn CombatWindow.warnings(own: CombatWindow, artwork: [str]) -> Vec<str> {

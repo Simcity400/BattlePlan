@@ -87,6 +87,7 @@ fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Readi
     let before = std.mem.replace(mut hour.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
     hour.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
     let layers = given.world.basis().layers()
+    hour.world.learn_roles(layers)
     let key_names: view content.script.key_names.KeyNames = given.world.basis().names.names
     let words = std.mem.replace(mut hour.names, [])
     let last = (try words.pop()).ok()

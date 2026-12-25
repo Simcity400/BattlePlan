@@ -104,16 +104,18 @@ priv fn uploads_on(mut card: wgpu.Card, mut out: Out) needs { All } fails { wgpu
         while std.num.max(width, height) >> most.to_u32() > 0 { most += 1 }
         let count = 1 + dice.below(most)
         let mips: Vec<Vec<content.image.MipLevel>> = []
+        let data: Vec<u8> = []
         for _ in 0..faces {
             let levels: Vec<content.image.MipLevel> = []
             for level in 0..count {
                 let (across, down) = (std.num.max(width >> level.to_u32(), 1), std.num.max(height >> level.to_u32(), 1))
                 let bytes = match format { .Bc1 => (across + 3) / 4 * ((down + 3) / 4) * 8, .Bc2 | .Bc3 | .Bc7 { .. } => (across + 3) / 4 * ((down + 3) / 4) * 16, .Rgba8 => across * down * 4, _ => across * down * 2 }
-                levels.push(content.image.MipLevel { width: across, height: down, data: [dice.next().to_u8() for _ in 0..bytes] })
+                levels.push(content.image.MipLevel { width: across, height: down, at: data.len(), bytes })
+                for _ in 0..bytes { data.push(dice.next().to_u8()) }
             }
             mips.push(levels)
         }
-        let picture = content.image.Texture { format, width, height, faces, mips }
+        let picture = content.image.Texture { format, width, height, faces, mips, data }
         let given = map.base.Uploads.new(card)
         given.extra_usage = wgpu.TextureUsage.COPY_SRC
         let made = given.picture(card, "made up", picture, if turn % 2 == 0 { .Srgb } else { .Linear }) catch {

@@ -198,7 +198,11 @@ fn Form.spot_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> {
     found
 }
 /// What the pointer meets under the name, as the layout names it: also a background or a part of a bar.
-fn Form.known_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> { if (form.look_up(path) ?? form.spot_of(path)) is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot).known) } else { .None } }
+fn Form.known_of(mut form: Form, path: str) -> Option<map.gui.files.Spot> {
+    let found = form.look_up(path)
+    if found is .None { found = form.spot_of(path) }
+    if found is .Some(spot) { .Some(form.kit.windows[form.template.to_u64()].element(spot).known) } else { .None }
+}
 /// The same without a note, for whoever only looks.
 fn Form.look_up(form: Form, path: str) -> Option<map.gui.files.Spot> { if form.template == map.gui.files.NOTHING { .None } else { find_any(form.kit.windows[form.template.to_u64()], path) } }
 

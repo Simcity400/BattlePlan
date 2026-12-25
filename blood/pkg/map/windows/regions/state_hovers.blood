@@ -31,7 +31,7 @@ fn Facts.show_state_hovers(facts: Facts, mut out: map.windows.land_combat.host.B
     let none = try facts.no_resources_text()
     if !(none is .Ok(.None)) {
         let text: Result<str, content.Refused> = match none { .Ok(own) => .Ok(own.clone() ?? ""), .Err(refusal) => .Err(refusal.clone()) }
-        for name in ["state_resources", "state_resources_entries"] { hover_named(mut out, sheet, name, about("state view resources hover", text)) }
+        for name in ["state_resources", "state_resources_entries"] { hover_named(mut out, sheet, name, about("state view resources hover", text.clone())) }
     }
     let points = try facts.say("STATE_VIEW_WICTORY_POINTS_DESC", [])
     hover_named(mut out, sheet, "victory_points", about("state view victory points hover", points))

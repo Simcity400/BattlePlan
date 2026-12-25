@@ -196,7 +196,7 @@ fn digest_of(picture: content.image.Texture) -> [u8; 32] {
     for value in [picture.width, picture.height, picture.faces] { head.push_u32_le(value) }
     for face in picture.mips { for level in face {
         for value in [level.width, level.height] { head.push_u32_le(value) }
-        let own = std.crypto.sha256(level.data)
+        let own = std.crypto.sha256(picture.texels(level))
         head.push_bytes(own[..])
     } }
     std.crypto.sha256(head.view_of())

@@ -91,7 +91,7 @@ priv fn sent_picture(mut uploads: map.base.Uploads, card: wgpu.Card, label: str,
 }
 
 priv fn read_picture(layers: content.layers.Layers, source: PictureSource, decode: content.image.Decode) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
-    if source.path.is_empty() { return content.image.Texture { width: 1, height: 1, format: .Rgba8, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [0, 0, 0, 0] }]] } }
+    if source.path.is_empty() { return content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 0] }) }
     match move content.layers.textures.texture(layers, std.bytes.of_str(source.path), decode, .None)? {
         .Ok(found) => found.image
         .Err(refused) => fail no_picture(source.path, refused)

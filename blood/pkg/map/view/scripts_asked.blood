@@ -148,8 +148,7 @@ pub fn ScriptsAsked.read(move asked: ScriptsAsked, on: record.file.Recording, gi
     let kept = record.hour.Kept.nothing()
     let world = script.triggers.World.of_held(at.hour, [])
     if before.is_empty() { world = script.triggers.World.read(on, kept, at, floor) } else { for own in move before { world = script.triggers.World.after(move own, on, kept, at, floor) } }
-    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
-    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
+    world.learn_roles(layers)
     let .Some(country) = offers_for else { return ScriptsRead { world, offers: [], desks } }
     let desk = OfferDesk { room: map.raids.OfferRoom.new(), code: script.triggers.Code.new(.Caller) }
     for own in move desks { desk = move own }

@@ -169,7 +169,7 @@ priv fn NewPictures.put_stack(mut pictures: NewPictures, card: wgpu.Card, mut up
     pictures.stacks.push(Stack { texture, view_, format: shape.format, mips: shape.mips, layers, used: layers, bytes: shape.bytes() * layers.to_u64() })
 }
 
-priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture { format: .Rgba8, width: 1, height: 1, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [value, value, value, value] }]] } }
+priv fn one_texel(value: u8) -> content.image.Texture { content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [value, value, value, value] }) }
 
 /// With the two pictures that are always there.
 fn CardPictures.begin(card: wgpu.Card, mut uploads: map.base.Uploads) -> CardPictures needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {

@@ -1,0 +1,117 @@
+/// What a window holds, line by line, as reference/values.rs writes it.
+namespace parity_map_windows
+
+priv fn say(mut line: Line, key: str, value: Option<str>) {
+    if value is .Some(own) {
+        line.raw(key)
+        line.raw(own)
+    }
+}
+priv fn told(text: Option<str>) -> Option<str> { if text is .Some(own) { .Some(word(std.bytes.of_str(own))) } else { .None } }
+priv fn flagged(on: bool) -> Option<str> { if on { .Some("1") } else { .None } }
+priv fn number(value: Option<f32>) -> Option<str> { if value is .Some(own) { .Some(numbers([own])) } else { .None } }
+priv fn whole(value: Option<i64>) -> Option<str> { if value is .Some(own) { .Some("$own") } else { .None } }
+/// Numbers as their bits, in one word.
+fn numbers(values: [f32]) -> str {
+    let out: Vec<str> = []
+    for value in values {
+        let line = Line.new("")
+        line.f([value])
+        out.push(std.text.trim_start(line.done()))
+    }
+    std.text.join(out, "/")
+}
+fn anchor_word(anchor: map.windows.land_combat.host.HoverAnchor) -> str {
+    match anchor {
+        .Pointer => "Pointer"
+        .NavalWindow => "NavalWindow"
+        .Authored(_) => "Authored"
+        .At { x, y, below } => "At/$x/$y/${if below { 1 } else { 0 }}"
+    }
+}
+
+priv fn widget_lines(mut out: Vec<str>, path: str, own: map.windows.land_combat.host.Widget) {
+    let line = Line.new("value")
+    line.s(path)
+    say(mut line, "text", told(own.text))
+    say(mut line, "lines", flagged(own.text_scroll_lines))
+    say(mut line, "hover", told(own.tooltip))
+    say(mut line, "later", told(own.tooltip_description))
+    say(mut line, "keys", told(own.tooltip_shortcut))
+    if own.tooltip_anchor != .Pointer { say(mut line, "anchor", .Some(anchor_word(own.tooltip_anchor))) }
+    say(mut line, "owned", flagged(own.hover_owned))
+    say(mut line, "sprite", told(own.sprite))
+    say(mut line, "retain", flagged(own.retain_sprite))
+    say(mut line, "flag", told(own.flag))
+    say(mut line, "fill", number(own.fill))
+    say(mut line, "progress", whole(if own.progress is .Some(value) { .Some(value.to_i64()) } else { .None }))
+    say(mut line, "frame", whole(if own.frame is .Some(value) { .Some(value.to_i64()) } else { .None }))
+    say(mut line, "rotation", number(own.rotation))
+    say(mut line, "stretch", number(own.stretch))
+    say(mut line, "scale", number(own.scale))
+    say(mut line, "caret", whole(if own.caret is .Some(value) { .Some(value.to_i64()) } else { .None }))
+    say(mut line, "opacity", number(own.opacity))
+    say(mut line, "color", if own.color is .Some(value) { .Some(numbers(value)) } else { .None })
+    say(mut line, "enabled", if own.enabled is .Some(value) { .Some(if value { "1" } else { "0" }) } else { .None })
+    say(mut line, "hidden", flagged(own.hidden))
+    say(mut line, "size", if own.size is .Some(value) { .Some(numbers(value)) } else { .None })
+    if own.offset != [0.0f32, 0.0f32] { say(mut line, "offset", .Some(numbers(own.offset))) }
+    say(mut line, "template", told(own.entry_template))
+    say(mut line, "traits", whole(if own.trait_row is .Some(value) { .Some(value.to_i64()) } else { .None }))
+    if own.entries.len() > 0 { say(mut line, "rows", .Some("${own.entries.len()}")) }
+    out.push(line.done())
+    for at in 0..own.entries.len() {
+        let row: view map.windows.land_combat.host.Entry = own.entries[at]
+        if row.template is .Some(name) { out.push("row ${word(std.bytes.of_str("$path#$at"))} ${word(std.bytes.of_str(name))}") }
+        value_lines(mut out, "$path#$at/", row.values)
+    }
+}
+fn value_lines(mut out: Vec<str>, before: str, values: map.windows.land_combat.host.Values) { values.each({ path, own => widget_lines(mut out, "$before$path", own) }) }
+
+fn binding_lines(mut out: Vec<str>, own: map.windows.land_combat.host.Bindings) {
+    value_lines(mut out, "", own.values)
+    value_lines(mut out, "tactics/", own.tactics.values)
+    for at in 0..own.tactics.entries.len() { value_lines(mut out, "tactics#$at/", own.tactics.entries[at]) }
+    for side in 0u64..4 {
+        for at in 0..own.entries[side].len() {
+            out.push("division $side $at ${own.entries[side][at].unit}")
+            value_lines(mut out, "division#$side#$at/", own.entries[side][at].values)
+        }
+    }
+    for at in 0..own.naval_entries.len() {
+        let row: view map.windows.land_combat.host.NavalEntry = own.naval_entries[at]
+        let layout = match row.layout { .Ship => "Ship", .Sunk => "Sunk", .AirLeft => "AirLeft", .AirRight => "AirRight" }
+        let slots = std.text.join([("$slot") for slot in row.battle_slots], ",")
+        out.push("ship $at ${row.side} $layout ${if row.unknown { 1 } else { 0 }} ${word(std.bytes.of_str(row.grid))} ${numbers(row.size)} [$slots]")
+        if row.offset is .Some(offset) { out.push("ship_at $at ${numbers(offset)}") }
+        value_lines(mut out, "ship#$at/", row.values)
+    }
+    for chart in own.air_chart {
+        for at in 0..chart.graphs.len() {
+            let points: Vec<str> = []
+            for point in chart.graphs[at] { points.push(numbers(point)) }
+            out.push("chart $at ${std.text.join(points, " ")}")
+        }
+    }
+    for line in own.warnings { out.push("warning ${word(std.bytes.of_str(line))}") }
+    own.refused().for_each { why, count => out.push("refused $count ${word(std.bytes.of_str(why))}") }
+}
+
+priv fn named_rect(mut out: Vec<str>, name: str, rect: Option<[f32; 4]>) { if rect is .Some(own) { out.push("$name ${numbers(own)}") } }
+priv fn text_word(text: Option<str>) -> str { if text is .Some(own) { word(std.bytes.of_str(own)) } else { "-" } }
+fn hover_lines(mut out: Vec<str>, hovers: [map.windows.land_combat.host.HoverArea]) {
+    for own in hovers { out.push("hover ${numbers(own.rect)} ${text_word(own.text)} ${text_word(own.later)} ${text_word(own.shortcut)} ${anchor_word(own.anchor)}") }
+}
+fn drawn_lines(mut out: Vec<str>, own: map.windows.land_combat.host.Drawn) {
+    named_rect(mut out, "rect", .Some(own.rect))
+    named_rect(mut out, "close", own.close)
+    named_rect(mut out, "dismiss", own.dismiss)
+    named_rect(mut out, "details_button", own.result_details)
+    named_rect(mut out, "tactics_button", own.tactics_button)
+    named_rect(mut out, "tactics_close", own.tactics_close)
+    named_rect(mut out, "tactics", own.tactics_rect)
+    for list in own.lists { out.push("list ${if list.target.popup { 1 } else { 0 }} ${word(std.bytes.of_str(list.target.path))} ${if list.target.vertical { 1 } else { 0 }} ${numbers(list.rect)}") }
+    for button in own.scroll_buttons { out.push("scroll ${if button.target.popup { 1 } else { 0 }} ${word(std.bytes.of_str(button.target.path))} ${button.direction} ${numbers(button.rect)}") }
+    hover_lines(mut out, own.hovers)
+    own.refused.for_each { why, count => out.push("undrawn $count ${word(std.bytes.of_str(why))}") }
+}

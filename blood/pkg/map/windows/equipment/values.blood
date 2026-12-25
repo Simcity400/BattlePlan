@@ -369,9 +369,9 @@ fn Site.cost_hover(site: Site, design: Design, scale: Option<Result<ShipScale, s
             }
         }
     } }
-    // The line end behind the title belongs to neither. A title that brings its own line ends got none.
-    let rest: str = text[title.len()..].clone()
-    let body: str = if rest.starts_with("\n") { rest[1..].clone() } else { rest.clone() }
+    // The line end behind the title belongs to neither.
+    let from = title.len() + 1
+    let body: str = if from < text.len() && text.byte(from) & 0xc0 != 0x80 { text[from..].clone() } else { "" }
     map.windows.host.Hover { title, body: if without_line_ends(body).is_empty() { .None } else { .Some(body) }, missing }
 }
 /// The production cost with the game's picture of a factory, and beside it the most that it may be.

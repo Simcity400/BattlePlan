@@ -276,7 +276,7 @@ pub fn Library.add_recorded(mut library: Library, shelf: Shelf, names: [str], wh
     let (.Some(layers), .Some(models)) = (shelf.layers.without_overlays(), shelf.recorded) else { return }
     let unsaid: Vec<str> = []
     library.add(Shelf { layers, models, recorded: .None, is_recorded: true, decode: shelf.decode }, names, mut unsaid)?
-    for name in names { if library.place(name) is .Some(at) && library.model(at).is_recorded { shelf.layers.note_overlay_refusal("model $name (${why(name)})") } }
+    for name in names { if library.place(name) is .Some(at) && library.reads_recorded(at) { shelf.layers.note_overlay_refusal("model $name (${why(name)})") } }
 }
 
 /// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing

@@ -146,7 +146,7 @@ priv fn Facts.law_hover(facts: Facts, mut speech: map.windows.land_combat.host.S
     match own.paired {
         .Ok(false) => return .None
         .Ok(true) => ()
-        .Err(why) => fail map.cards.refused(why)
+        .Err(why) => fail map.cards.refused(why.clone())
     }
     let controller = facts.slot(facts.state.controller)?
     let occupied = facts.slot(resistance.country)?
