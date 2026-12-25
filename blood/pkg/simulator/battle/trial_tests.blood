@@ -167,6 +167,29 @@ test "a hunt ends in a meeting or in nothing" {
     assert met > 0
 }
 
+priv fn count_lines(text: str, start: str) -> u64 {
+    let count: u64 = 0
+    for own in text.lines() { if own.starts_with(start) { count += 1 } }
+    count
+}
+test "a battle is told hour by hour with the rolls that went before" {
+    let room = Room.new()
+    let trial = sample_trial(1, .InBattle(.Some(1)))?
+    let hours = trial.fight(mut room, 5)?.hours
+    let (told, again, whole) = ("", "", "")
+    trial.tell_battle(mut room, "sample", 5, .Nothing, mut told)?
+    trial.tell_battle(mut room, "sample", 5, .Nothing, mut again)?
+    trial.tell_battle(mut room, "sample", 5, .Everything, mut whole)?
+    // The first line, one before the first hour and one after each, the end.
+    assert told == again && told.lines().len() == hours.to_u64() + 3 && told.starts_with("battle sample 5\n 0 ")
+    assert count_lines(told, " end 1 $hours ") == 1 && count_lines(whole, "  0 ship 0 strength ") == hours.to_u64() + 1 && count_lines(whole, "    rescued ") == 24
+    let hunted = ""
+    trial.tell_hunt(mut room, "sample", 5, 0, .End, mut hunted)
+    assert hunted.is_empty()
+    sample_trial(1, .Hunting(48))?.tell_hunt(mut room, "sample", 5, 0, .End, mut hunted)
+    assert hunted.starts_with("hunt sample 5\n 1 ") && count_lines(hunted, " contact ") == 1 && count_lines(hunted, "contact") == 1
+}
+
 @budget(max_heap_allocs: 0)
 priv fn fights_again(trial: Trial, mut room: Room, seed: u32) -> bool { (try trial.fight(mut room, seed)).is_ok() }
 test "after the first battles a room asks for no more memory" {
@@ -192,6 +215,19 @@ test "a hunt's best chance is that of the last of equals, and nobody has one who
     assert operation.outlook(rules, 0) is .Some(best) && best.base.total > 0 && best.base.base == rules.hunting.base
     operation.waters[0].stations[0].mission = .Hold
     assert operation.outlook(rules, 0) is .None
+}
+
+test "sweepers clear mines for all of a task force, and convoys cost nothing" {
+    let rules = sample_rules()?
+    let operation = sample_operation(1, .Hunting(24))
+    let force = operation.plan.sides[1]
+    // Each of nine sweeps 1, half of which counts: the mean is half of all mines gone.
+    assert mine_share(rules, 80_000, force.ships[0..9], force.builds, Factors.default()) == 40_000 && mine_share(rules, 300_000, force.ships[0..9], force.builds, Factors.default()) == 50_000
+    assert mine_share(rules, 0, force.ships[0..9], force.builds, Factors.default()) == 0 && mine_share(rules, 80_000, [], force.builds, Factors.default()) == 0
+    let country = Factors.default()
+    country.set(.MineReduction, 90_000)
+    assert mine_share(rules, 80_000, force.ships[0..9], force.builds, country) == 0
+    assert cost(force.ships) == 900_000_000 && force.ships.len() == 15
 }
 
 test "an escort helps as far as its side holds the sea" {

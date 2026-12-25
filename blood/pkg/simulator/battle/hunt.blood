@@ -307,9 +307,12 @@ priv fn finds_convoys(trial: Trial, stage: u64, chases: Span, current: u64, nigh
 /// Two weeks in which others may still find those who fight, and call more.
 priv fn calls_others(trial: Trial, from: i32, mut search: Search, mut contact: Contact, mut dice: Dice) {
     let .Some(engagement) = contact.engagement else { return }
+    begins_to_call(engagement, contact, mut search)
+    for hour in from + 1..=from + FOLLOWED { calls_for_an_hour(trial, hour, engagement.hours, mut search, mut contact, mut dice) }
+}
+fn begins_to_call(engagement: Engagement, contact: Contact, mut search: Search) {
     for force in contact.called { search.fighting[engagement.attacker].push(force) }
     if engagement.quarry is .TaskForce(prey) { search.fighting[1 - engagement.attacker].push(prey) }
-    for hour in from + 1..=from + FOLLOWED { calls_for_an_hour(trial, hour, engagement.hours, mut search, mut contact, mut dice) }
 }
 @overflow(wrap)
 fn calls_for_an_hour(trial: Trial, hour: i32, began: i32, mut search: Search, mut contact: Contact, mut dice: Dice) {
