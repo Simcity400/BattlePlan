@@ -274,7 +274,7 @@ a_second_battleplan_hands_its_recording_to_the_running_one_and_exits | shell | p
 a_launch_while_the_running_one_closes_asks_again_until_it_is_taken | shell | path | shell/asked-while-closing | written, not yet run against Rust
 a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_is | shell | path | shell/asked-while-closing | written, not yet run against Rust
 the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed | spoken | unit | X2: the tree a screen reader is told | -
-a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan | spoken | path | spoken | not written
+a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan | spoken | path | spoken/window-is-read | written, not yet run against Rust
 a_profile_held_without_an_endpoint_refuses_by_name | shell | path | shell/second-instance | written, not yet run against Rust
 highlight_off_in_settings_reaches_every_following_widget_and_an_override_counts_on_the_widgets_page_until_reset | settings | path | settings/widget-highlight | written, not yet run against Rust
 countries_shown_in_settings_reaches_following_widgets_and_a_widgets_own_count_is_kept | settings | path | settings/countries-shown | written, not yet run against Rust
@@ -718,11 +718,11 @@ a_recorded_battle_can_be_chosen_and_fought_again | naval-simulator | path | nava
 a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes | naval-simulator | path | naval-simulator | not written
 
 [#1949] 8
-low_graphics_draws_terrain_without_the_light_grid | map-modes | path | map-modes | not written
-record_status_finds_the_steam_tool_in_both_proton_prefix_layouts | recorder-panel | path | recorder-panel | not written
+low_graphics_draws_terrain_without_the_light_grid | map-modes | path | map-modes/everything-off | written, not yet run against Rust
+record_status_finds_the_steam_tool_in_both_proton_prefix_layouts | recorder-panel | path | recorder-panel/proton | written, not yet run against Rust
 a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture | recorder-panel | path | recorder-panel | not written
-government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval | commands | path | commands | not written
-equipment_losses_explain_missing_sources_after_a_partial_first_hour | commands | path | commands | not written
+government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval | commands | path | commands/government-changes | written, not yet run against Rust
+equipment_losses_explain_missing_sources_after_a_partial_first_hour | commands | path | commands/losses-not-seen | written, not yet run against Rust
 reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks | commands | path | commands | not written
-inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands | not written
-the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | data-states | not written
+inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers | commands | path | commands/inspect-hours | written, not yet run against Rust
+the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording | data-states | path | map-modes/native-game | written, not yet run against Rust

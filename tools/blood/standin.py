@@ -93,3 +93,29 @@ class Recorder:
 
     def close(self):
         self.pipe.close()
+
+
+def windows_that_answer(process):
+    """How many of the visible windows of a process answer the first question of a screen reader (WM_GETOBJECT for the whole window)."""
+    import ctypes
+    from ctypes import wintypes
+
+    ASKS, WHOLE_WINDOW, WAITS, WITHIN = 0x003D, -25, 1, 10_000
+    user, answered = ctypes.WinDLL("user32"), []
+    each = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [each, wintypes.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM, wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+
+    def look(window, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == process and user.IsWindowVisible(window):
+            answer = ctypes.c_size_t()
+            user.SendMessageTimeoutW(window, ASKS, 0, WHOLE_WINDOW, WAITS, WITHIN, ctypes.byref(answer))
+            answered.append(answer.value != 0)
+        return True
+
+    user.EnumWindows(each(look), 0)
+    return sum(answered)

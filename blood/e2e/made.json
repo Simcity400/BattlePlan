@@ -361,5 +361,17 @@
  },
  "special-projects": {
   "by": "dashboard_base::test_fixtures::fixture_projects_recording(path, dashboard_base::test_fixtures::CAMPAIGN)"
+ },
+ "government-coverage": {
+  "by": "a recording: the one of data_cli.rs government_history_keeps_observed_changes_.. of pull request #1949"
+ },
+ "loss-coverage": {
+  "by": "a recording: the one of data_cli.rs equipment_losses_explain_missing_sources_.. of pull request #1949"
+ },
+ "inspect-coverage": {
+  "by": "a recording: the one of data_cli.rs inspect_reports_truncated_and_unavailable_hours_.. of pull request #1949"
+ },
+ "map-world-installed": {
+  "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
  }
 }

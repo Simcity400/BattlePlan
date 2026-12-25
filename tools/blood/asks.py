@@ -72,7 +72,7 @@ The other steps:
     {"close": NAME}                                   ends its input; the program has to end well
     {"run": [WORDS], "so": [...]}                     the program itself, as a link or a shell starts it and not as battleplan-cli: `out`,
                                                       `err`, `exit` and its number `pid`. "in": FOLDER is where it is started, "env" what it
-                                                      finds in its environment, "unread": true a pipe for its output that nobody reads
+                                                      finds in its environment (null: nothing), "unread": true a pipe for its output that nobody reads
     {"play": [STEPS], "with": [...], "size": "1280x800", "as": NAME, "ends": 0, "so": [...]}
                                                       a run without a window with --script. The last snapshot is `it` and the value named
                                                       by "as", `said` what the program said beside it, `report` what its steps measured. "ends"
@@ -82,6 +82,7 @@ The other steps:
                                                       the program finds in its environment, "end": PATH for the last snapshot
     {"play": [...], "beside": NAME}                   goes on beside the next steps: {"hears": NAME, "line": TEXT} waits for what it says
                                                       and "error": TEXT for the end of a line beside it, {"nudge": NAME} answers its "wait-input", {"played": NAME, "so": [...]} waits for its end
+    {"read": NAME, "so": [...]}                       reads the windows of such a run as a screen reader begins to: `it` is how many answered; Windows only
 
 A step of "play" is one of the program's own (crates/app-runtime/src/script.rs), or shorter:
 
@@ -134,7 +135,7 @@ ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text"
            "rename": set(), "link": set(), "fresh": set(), "date": {"to"}, "settings": set(), "pages": {"alignment"},
            "crash": set(), "serve": {"words"}, "tell": {"message", "line", "hex", "bare", "answered"}, "answer": {"so", "id"}, "close": set(),
            "run": {"so", "in", "env", "unread"}, "play": {"with", "size", "as", "ends", "so", "points", "window", "env", "profile", "beside", "end"},
-           "hears": {"line", "error"}, "nudge": set(), "played": {"so"}}
+           "hears": {"line", "error"}, "nudge": set(), "read": {"so"}, "played": {"so"}}
 PLAYED = {"app", "frames", "wait", "settle", "release-caches", "shot", "popout-shot", "snapshot", "hide", "unhide", "device-lost", "popout-lost", "click", "key", "text",
           "press", "a11y-click", "focus", "scheme", "retry-widget", "hold-files", "hold-pool", "hold-saves", "hold-previews", "hold-map", "release-map", "until-map",
           "slow-map-reads", "scratch", "os-click", "rename", "replace-on-open", "finish-budget", "answer-wait", "say", "wait-input", "release-pool", "release-saves",
@@ -764,7 +765,7 @@ class Table:
         reader, writer = os.pipe() if step.get("unread") else (None, subprocess.PIPE)
         if reader is not None:
             os.close(reader)
-        child = subprocess.Popen(self.command(words), env={**self.environment, **self.filled(step.get("env", {}))}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
+        child = subprocess.Popen(self.command(words), env={name: value for name, value in {**self.environment, **self.filled(step.get("env", {}))}.items() if value is not None}, cwd=self.filled(step.get("in", str(self.folder))), stdin=subprocess.DEVNULL, stdout=writer, stderr=subprocess.PIPE)
         if reader is not None:
             os.close(writer)
         stdout, stderr = child.communicate(timeout=MINUTES * 60)
@@ -824,6 +825,11 @@ class Table:
             child = self.beside[step["nudge"]][0]
             child.stdin.write(b"go\n")
             child.stdin.flush()
+
+    def do_read(self, step):
+        import standin
+
+        self.true(step["so"], f"read {step['read']}", it=standin.windows_that_answer(self.beside[step["read"]][0].pid))
 
     def do_played(self, step):
         child, _, heard, (begun, name, taken, last), wrong, readers = self.beside[step["played"]]
