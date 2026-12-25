@@ -41,6 +41,11 @@ bytes = "the finding is byte for byte the same"
 [[cost]]
 what = "decisions, feed and choices with what the review asked for, against the program before it, on one machine, six rounds each on uk8 and long8"
 result = "the same within the noise: decisions 1.03 and 1.03 times, feed 1.07 and 1.04, choices 1.14 and 0.97; at most 80 and 47, 143 and 95, 91 and 57 MB as before"
+[[cost]]
+what = "decisions with everything that an event may have meant kept (b4c4032e01) against the program before it, in turn on one machine, three rounds, processor time"
+uk8 = "1,000, 900 and 1,060 ms against 1,050, 1,010 and 1,020; at most 79 MB against 79"
+long8 = "880, 830 and 950 ms against 850, 900 and 760; at most 49 MB against 48"
+bytes = "all five findings of both recordings are byte for byte the same"
 
 [[allowed]]
 where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
