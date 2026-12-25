@@ -20,7 +20,8 @@ pub struct Lab {
 }
 /// Every country with a history, by its tag in capitals: its navy, or why that can't be told.
 priv struct Beginning { year: i32, navies: std.BTreeMap<str, Kept> }
-priv struct Kept { navy: Result<naval.setup.Navy, content.Failure> }
+/// A list with one navy, or none and why: out of a list it can be lent.
+priv struct Kept { navy: Vec<naval.setup.Navy>, failure: Option<content.Failure> }
 
 /// Reads everything that the page offers. `starts` are the files that starting navies come from: `layers` once more without a recording,
 /// and with one those of the installed game with the same mods. Without them the catalogue has no years and no ready-made enemies.
@@ -31,15 +32,19 @@ priv struct Kept { navy: Result<naval.setup.Navy, content.Failure> }
 ///
 ///     let (lab, catalogue) = Lab.open(mount.layers(), .Some(mount.layers()), rules)?
 pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native } fails { content.Failure } {
-    let (read, said, scripts, others) = all {
-        try simulator.loadout.Content.read(layers, rules)
-        try content.texts.localisation.read(layers, LANGUAGE)
-        Scripts.read(layers)
-        try other_library(layers, starts, rules)
+    let (contents, languages, parsed): (Vec<simulator.loadout.Content>, Vec<content.texts.localisation.Localisation>, Vec<Scripts>) = ([], [], [])
+    // In the order of the parts, so that of several faults always the same one is told.
+    let done = std.tasks.par_map([Part.Content, .Texts, .Scripts]) { part => part.read(layers, rules) }
+    for one in move done {
+        match move one {
+            .Content(read) => contents.push(read?)
+            .Texts(read) => languages.push(read?)
+            .Scripts(read) => parsed.push(read)
+        }
     }
-    // One after the other, so that of several faults always the same one is told.
-    let own = read?
-    let texts = said?
+    let .Some(own) = contents.try_pop() else { fail content.Failure.content("the game's ships were not read") }
+    let .Some(texts) = languages.try_pop() else { fail content.Failure.content("the game's texts were not read") }
+    let .Some(scripts) = parsed.try_pop() else { fail content.Failure.content("the game's scripts were not read") }
     let Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders } = move scripts
     let tags = tags?
     let folders = folders?
@@ -58,7 +63,7 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Lay
 
     let files = starts ?? layers
     let days: Vec<simulator.loadout.history.Date> = if starts is .Some(_) { bookmarks(files)? } else { [] }
-    let others: Vec<simulator.loadout.history.Library> = if days.is_empty() { [] } else { others? }
+    let others: Vec<simulator.loadout.history.Library> = if days.is_empty() { [] } else { other_library(layers, starts, rules)? }
     let library: view simulator.loadout.history.Library = if others.is_empty() { own.library } else { others[0] }
     let beginnings = if days.is_empty() { Beginnings.nowhere() } else { Beginnings.read(files, library, days, tags) }
     beginnings.check(tags)?
@@ -86,6 +91,17 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Lay
     if starts is .Some(_) { sort_countries(mut catalogue.countries, costs) }
     let finished = catalogue.finish()
     (Lab { own, texts, installed: starts is .Some(_), starts: years }, finished)
+}
+/// What is read side by side. A `fork` or `all` can't do it: neither lets a mount cross.
+@derive(Copy)
+priv enum Part { Content, Texts, Scripts }
+priv enum ReadPart { Content(Result<simulator.loadout.Content, content.Failure>), Texts(Result<content.texts.localisation.Localisation, content.Failure>), Scripts(Scripts) }
+priv fn Part.read(part: Part, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> ReadPart needs { content.Reading, lua.Native } {
+    match part {
+        .Content => .Content(try simulator.loadout.Content.read(layers, rules))
+        .Texts => .Texts(try content.texts.localisation.read(layers, LANGUAGE))
+        .Scripts => .Scripts(Scripts.read(layers))
+    }
 }
 /// What starts stand on, if their files are not the content's; otherwise nothing, for the content has it.
 priv fn other_library(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Vec<simulator.loadout.history.Library> needs { content.Reading, lua.Native } fails { content.Failure } {
@@ -128,7 +144,7 @@ priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap
             if broken is .Some(failure) { fail failure.clone() }
             powers.append_move(power)
         }
-        if move navy is .Some(own) { navies.insert(tag, Kept { navy: own }) }
+        if move navy is .Some(own) { navies.insert(tag, Kept.of(own)) }
     }
     sort_powers(mut powers)
     (navies, powers)
@@ -163,5 +179,8 @@ pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> view naval.setup.Navy from { l
     let .Some(held) = lab.starts[at].navies.get_view(tag) else { fail content.Failure.not_found("$tag has no starting history") }
     held.lent()?
 }
-/// Lent out of a field, for a `match` on the whole value copies the navy.
-priv fn Kept.lent(kept: Kept) -> view naval.setup.Navy from { kept } fails { content.Failure } { match kept.navy { .Ok(navy) => navy, .Err(failure) => fail failure.clone() } }
+priv fn Kept.of(move navy: Result<naval.setup.Navy, content.Failure>) -> Kept { match move navy { .Ok(own) => Kept { navy: [own], failure: .None }, .Err(failure) => Kept { navy: [], failure: .Some(failure) } } }
+priv fn Kept.lent(kept: Kept) -> view naval.setup.Navy from { kept } fails { content.Failure } {
+    if kept.failure is .Some(failure) { fail failure.clone() }
+    kept.navy[0]
+}

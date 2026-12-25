@@ -52,8 +52,8 @@ struct Beginnings {
     /// For each country one for each day.
     starts: Vec<Vec<Begun>>
 }
-/// The cause is `.NotFound` where a country has no history on that day.
-struct Begun { start: Result<simulator.loadout.history.Start, content.Failure> }
+/// A list with one start, or none and why: out of a list it can be lent. The cause is `.NotFound` where a country has no history on that day.
+struct Begun { start: Vec<simulator.loadout.history.Start>, failure: Option<content.Failure> }
 /// `library` belongs to the files in `layers`; `named` are the countries that the files list.
 fn Beginnings.read(layers: content.layers.Layers, library: simulator.loadout.history.Library, move days: Vec<simulator.loadout.history.Date>, named: [str]) -> Beginnings needs { content.Reading } {
     let known: std.BTreeSet<str> = std.BTreeSet.new()
@@ -67,7 +67,7 @@ fn Beginnings.read(layers: content.layers.Layers, library: simulator.loadout.his
 }
 priv fn begun(move starts: Vec<Result<simulator.loadout.history.Start, content.Failure>>) -> Vec<Begun> {
     let out: Vec<Begun> = []
-    for start in move starts { out.push(Begun { start }) }
+    for start in move starts { out.push(match move start { .Ok(own) => Begun { start: [own], failure: .None }, .Err(failure) => Begun { start: [], failure: .Some(failure) } }) }
     out
 }
 /// Without any day.
@@ -90,8 +90,8 @@ fn Beginnings.technologies(beginnings: Beginnings, tags: [str]) -> std.BTreeSet<
     }
     held
 }
-/// Lent out of a field, for a `match` on the whole value copies the start.
 priv fn Begun.lent(begun: Begun) -> Option<view simulator.loadout.history.Start> from { begun } fails { content.Failure } {
-    match begun.start { .Ok(start) => .Some(start), .Err(failure) => if failure.cause == .NotFound { .None } else { fail failure.clone() } }
+    if begun.failure is .Some(failure) && failure.cause != .NotFound { fail failure.clone() }
+    if begun.start.is_empty() { .None } else { .Some(begun.start[0]) }
 }
 fn has_ships(start: simulator.loadout.history.Start) -> bool { start.fleets.any({ fleet => fleet.forces.any({ force => !force.ships.is_empty() }) }) }

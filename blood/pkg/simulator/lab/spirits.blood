@@ -38,7 +38,8 @@ fn Shelves.spirits(shelves: Shelves, allowed: Map<str, Vec<content.parser.Item>>
     if gap is .Some(cause) { notes.push("Some spirits could not be read: ${cause.text()}") }
     let has_organisations = shelves.conditions.owns(ORGANISATIONS)
     let spirits: Vec<naval.setup.Spirit> = []
-    for token in tokens {
+    for one in tokens {
+        let token = one.clone()
         let found: Option<view content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
         let .Some(idea) = found else { continue }
         if idea.designer && has_organisations { continue }
@@ -59,12 +60,12 @@ fn Shelves.spirits(shelves: Shelves, allowed: Map<str, Vec<content.parser.Item>>
         spirits.push(naval.setup.Spirit { item: shelves.wording.named(token, name, detail, .Some(icon)), slot: idea.group.clone(), cost: (cost * 100000.0).to_i64(), countries })
     }
     for official in own.library.officials {
-        let token: view str = official.role.idea_token
+        let token = official.role.idea_token.clone()
         let .Some(detail) = shelves.spirit(token, mut asked) else { continue }
         let icon: Option<str> = if official.portrait is .Some(name) && name.starts_with("GFX_") { .Some(facts.shared.sprite(name, "").handle) } else { .None }
         let countries: Vec<str> = []
         if shelves.home_of(official.role.character) is .Some(tag) { countries.push(tag) }
-        let name = shelves.wording.first([official.role.character.clone(), token.to_owned()])
+        let name = shelves.wording.first([official.role.character.clone(), token.clone()])
         spirits.push(naval.setup.Spirit { item: shelves.wording.named(token, name, detail, icon), slot: official.role.slot.clone(), cost: 0, countries })
     }
     spirits

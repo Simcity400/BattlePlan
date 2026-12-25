@@ -311,6 +311,7 @@ fn Muster.side(muster: Muster, chosen: [u64]) -> naval.setup.Side {
         all += decks.to_i64()
         if !is_among(chosen, at) { continue }
         carriers += decks.to_i64()
+        for group in held.forces[at].ships { for name in group.names { let _ = aboard.insert(name.clone()) } }
         let force = held.forces[at].clone()
         for group in mut force.ships {
             let place = moved[group.design] ?? nation.designs.len()
@@ -319,7 +320,6 @@ fn Muster.side(muster: Muster, chosen: [u64]) -> naval.setup.Side {
                 moved[group.design] = .Some(place)
             }
             group.design = place
-            for name in group.names { let _ = aboard.insert(name.clone()) }
         }
         nation.forces.push(force)
     }
