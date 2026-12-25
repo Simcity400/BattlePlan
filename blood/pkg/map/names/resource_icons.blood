@@ -58,7 +58,7 @@ pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGi
 }
 priv fn ResourceIcons.bring(mut out: ResourceIcons, mut states: ResourceStates, hour: map.hour.Hour, rules: ResourceRules, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
     let tables = states.read(hour, rules) catch { map.hour.Withheld { why } => return out.hold_back(.Some(why)) }
-    out.settle(states, tables, rules.content, texts)?
+    out.settle(mut states, tables, rules.content, texts)?
 }
 
 priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {
@@ -67,7 +67,7 @@ priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {
     out.withheld = why
 }
 
-priv fn ResourceIcons.settle(mut out: ResourceIcons, states: ResourceStates, tables: ResourceTables, content_: map.base.sight.ResourceContent, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
+priv fn ResourceIcons.settle(mut out: ResourceIcons, mut states: ResourceStates, tables: ResourceTables, content_: map.base.sight.ResourceContent, texts: content.texts.localisation.Localisation) fails { map.hour.Withheld } {
     let cells = tables.cells()?
     let changed = out.follow_states(states) || out.withheld is .Some(_)
     out.withheld = .None
