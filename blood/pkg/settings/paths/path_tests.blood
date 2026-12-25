@@ -36,6 +36,12 @@ test "names, stems and endings" {
     assert Path.of("C:/a.b/settings.json").with_ending("lock").text == "C:/a.b/settings.lock" && Path.of("x").with_ending("lock").text == "x.lock"
     assert Path.of("a.Übung/").with_ending("mp4").text == "a.mp4" && Path.of("..").with_ending("mp4").text == ".." && Path.of(".x").with_ending("mp4").text == ".x.mp4"
 }
+priv fn way(text: str, root: str) -> str { said(Path.of(text).way_from(Path.of(root))) }
+test "the way from a folder down to a file" {
+    assert way("/r/a/b/x", "/r") == "a/b" && way("/r//a/./b//x", "/r/") == "a/./b" && way("/r/x", "/r") == "-" && way("/s/a/x", "/r") == "-" && way("/r", "/r/a") == "-"
+    assert way("a/b/x", "") == "a/b" && way("x", "") == "-" && way("/r/../x", "/r") == ".." && way("", "/r") == "-" && way("/rest/a/x", "/r") == "-"
+    if std.os.target() is .Windows { assert way("c:\\r\\a\\x", "C:/r") == "a" && way("D:/r/a/x", "C:/r") == "-" && way("\\\\s\\x\\a\\b", "//s/x") == "a" }
+}
 test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))
     assert !PathSyntax.Windows.is_full(Path.of("\\\\s\\")) && PathSyntax.Unix.is_full(Path.of("/x")) && !PathSyntax.Unix.is_full(Path.of("x"))

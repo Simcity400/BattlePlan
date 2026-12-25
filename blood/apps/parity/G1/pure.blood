@@ -327,9 +327,10 @@ priv fn searched(query: str, names: Vec<str>, paths: Vec<settings.paths.Path>, h
         let path: Option<view settings.paths.Path> = if held[i].1 is .Some(at) { .Some(paths[at]) } else { .None }
         open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: i.to_u16() }, names[held[i].0], move path))
     }
-    let library: Vec<settings.library.Candidate> = []
-    for item in listed { library.push(settings.library.Candidate.of(names[item.0], paths[item.1])) }
-    let answer = settings.library.find(query, open, library, settled)
+    let entries: Vec<settings.library.Entry> = []
+    for item in listed { entries.push(settings.library.Entry { id: settings.campaigns.RecordingId { text: "x" }, path: paths[item.1].clone(), name: names[item.0].clone(), unread: .None }) }
+    let shelf = settings.library.Shelf.of(entries, settings.paths.Path.of("C:/c"))
+    let answer = settings.library.find(query, open, shelf, .None, settled)
     let sole = "-"
     if answer.sole is .Some(own) { sole = match own.enter { .Show(role) => "show ${role.number} ${own.spoken()}", .Open(path) => "open ${j(path)} ${own.spoken()}" } }
     "${answer.searching} ${j(answer.open)} ${j(answer.library)} $sole"

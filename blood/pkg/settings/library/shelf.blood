@@ -1,0 +1,94 @@
+/// A listing with all that the rows and the search want to know of it. It is made beside the frames, once for each listing.
+namespace settings.library
+
+/// A recording in the folder. `id` is empty until the head of the file has been read, `unread` says why it can't be.
+@derive(Eq, game.json.Serde)
+pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str> }
+
+@derive(Eq)
+pub struct Shelf {
+    /// In the order of the list, by their paths in small letters.
+    priv entries: Vec<Entry>
+    priv unread: Vec<Entry>
+    /// Empty for whoever is called by his name.
+    priv labels: Vec<str>
+    /// What a search looks into, in small letters: label, file and folder, a line each.
+    priv sought: Vec<str>
+    /// Places in `entries`, in the order of the paths.
+    priv by_path: Vec<u32>
+}
+pub fn Shelf.empty() -> Shelf { Shelf { entries: [], unread: [], labels: [], sought: [], by_path: [] } }
+/// Sorts, names and lowers all of it: 3 us for each recording, so never in a frame.
+pub fn Shelf.of(move entries: Vec<Entry>, folder: settings.paths.Path) -> Shelf {
+    let keyed: Vec<(str, Entry)> = Vec.with_capacity(entries.len())
+    for entry in move entries { keyed.push((game.text.lower(entry.path.text), move entry)) }
+    keyed.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let shelf = Shelf.empty()
+    for item in move keyed {
+        let (_, entry) = move item
+        if entry.unread.is_none() { shelf.entries.push(move entry) } else { shelf.unread.push(move entry) }
+    }
+    shelf.name_all(folder)
+    let places: Vec<u32> = [at.to_u32() for at in 0..shelf.entries.len()]
+    places.sort_by { a, b => std.Ord.cmp(shelf.entries[a.to_u64()].path, shelf.entries[b.to_u64()].path) }
+    shelf.by_path = move places
+    shelf
+}
+/// Whoever shares his name with another one is called by his folder as well.
+priv fn Shelf.name_all(mut shelf: Shelf, folder: settings.paths.Path) {
+    let lowered: Vec<str> = [game.text.lower(entry.name) for entry in shelf.entries]
+    let twins: Map<str, u32> = Map.new()
+    for name in lowered {
+        let before = twins.get(name) ?? 0
+        let _ = twins.insert(name.clone(), before + 1)
+    }
+    let (labels, sought): (Vec<str>, Vec<str>) = ([], [])
+    for at in 0..lowered.len() {
+        let label: str = ""
+        if (twins.get(lowered[at]) ?? 0) > 1 { label = with_folder(shelf.entries[at], folder) }
+        sought.push(line_of(if label.is_empty() { shelf.entries[at].name } else { label }, shelf.entries[at].path))
+        labels.push(label)
+    }
+    shelf.labels = move labels
+    shelf.sought = move sought
+}
+priv fn line_of(label: str, path: settings.paths.Path) -> str {
+    let (file, above) = path.names()
+    let line = label.clone()
+    line.push("\n")
+    if file is .Some(own) { line.push(own) }
+    line.push("\n")
+    if above is .Some(own) { line.push(own) }
+    game.text.lower(line)
+}
+priv fn with_folder(entry: Entry, folder: settings.paths.Path) -> str {
+    if entry.path.way_from(folder) is .Some(way) { return "${entry.name} · $way" }
+    let (_, above) = entry.path.names()
+    if above is .Some(own) { "${entry.name} · $own" } else { entry.path.text.clone() }
+}
+pub fn Shelf.entries(shelf: Shelf) -> [Entry] from { shelf } { shelf.entries }
+/// The files that can't be read, and folders in it that can't be listed.
+pub fn Shelf.unread(shelf: Shelf) -> [Entry] from { shelf } { shelf.unread }
+/// What the list calls an entry: its name, with its folder where another one has the same name.
+pub fn Shelf.label(shelf: Shelf, at: u64) -> view str from { shelf } { if shelf.labels[at].is_empty() { shelf.entries[at].name } else { shelf.labels[at] } }
+/// Where this file stands among the entries.
+pub fn Shelf.place(shelf: Shelf, path: settings.paths.Path) -> Option<u64> {
+    let (low, high) = (0u64, shelf.by_path.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if std.Ord.cmp(shelf.entries[shelf.by_path[middle].to_u64()].path, path) is .Greater { high = middle } else { low = middle + 1 }
+    }
+    if low == 0 { return .None }
+    let at = shelf.by_path[low - 1].to_u64()
+    if shelf.entries[at].path == path { .Some(at) } else { .None }
+}
+pub fn Shelf.holding(shelf: Shelf, path: settings.paths.Path) -> Option<view Entry> from { shelf } { if shelf.place(path) is .Some(at) { .Some(shelf.entries[at]) } else { .None } }
+/// Whether it is known of which campaign this file is. One that is being written needn't be looked at again then.
+pub fn Shelf.knows(shelf: Shelf, path: settings.paths.Path) -> bool { shelf.holding(path) is .Some(entry) && !entry.id.text.is_empty() }
+/// The places of the pinned recordings, in the order of the list.
+pub fn Shelf.pinned(shelf: Shelf, notes: settings.campaigns.CampaignNotes) -> Vec<u64> {
+    let places: Vec<u64> = []
+    notes.campaigns.for_each { id, own => own.pins.for_each { path => if shelf.place(path) is .Some(at) && shelf.entries[at].id == id { places.push(at) } } }
+    places.sort_by { a, b => std.Ord.cmp(a, b) }
+    places
+}

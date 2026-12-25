@@ -99,30 +99,27 @@ priv fn pan(mut app: settings.app.App, at: u64) -> u64 {
     did(mut app, .Map(.Page, .Changed(changed)))
 }
 
+priv const RECORDINGS: str = "C:/Users/x/Documents/BattlePlan/Recordings"
 priv fn listed_path(at: u64) -> settings.paths.Path { settings.paths.Path.of("C:/Users/x/Documents/BattlePlan/Recordings/Folder ${at % 9}/Campaign $at.battleplan") }
 priv fn listed_id(at: u64) -> settings.campaigns.RecordingId { settings.campaigns.RecordingId { text: "${std.text.fmt_hex_u64((at * 2654435761) & 0xffffffff, 8)}-a1de-4239-976c-b1ea62fd4460" } }
 priv fn list(size: str) needs { std.sys.Stdio, std.sys.Clock } {
     let (count, opened): (u64, u64) = if size == "small" { (10, 1) } else if size == "large" { (1000, 3) } else { (100, 3) }
     let paths: Vec<settings.paths.Path> = [listed_path(at) for at in 0..count]
     let names: Vec<str> = ["Campaign Of The Year $at" for at in 0..count]
+    let entries: Vec<settings.library.Entry> = [settings.library.Entry { id: listed_id(at), path: paths[at].clone(), name: names[at].clone(), unread: .None } for at in 0..count]
+    let folder = settings.paths.Path.of(RECORDINGS)
+    let shelf = settings.library.Shelf.of(entries.clone(), folder)
     let open: Vec<settings.library.OpenEntry> = []
     for at in 0..opened { open.push(settings.library.OpenEntry.of(settings.campaigns.Role { number: at.to_u16() }, names[at * 20], .Some(paths[at * 20]))) }
     for row in [("list: nothing typed", ""), ("list: a word typed", "year 39"), ("list: a word that nothing holds", "barbarossa")] {
         measure_alone(row.0, 10) { =>
-            let listed: Vec<settings.library.Candidate> = Vec.with_capacity(count)
-            for at in 0..count { listed.push(settings.library.Candidate.of(names[at], paths[at])) }
-            settings.library.find(row.1, open, listed, true).library.len()
+            settings.library.find(row.1, open, shelf, .None, true).library.len()
         }
     }
-    let search = settings.library.Search.new()
-    let listed: Vec<settings.library.Candidate> = []
-    for at in 0..count { listed.push(settings.library.Candidate.of(names[at], paths[at])) }
-    search.look("year 39", 7, open, listed, true)
-    measure_alone("list: the next frame, nothing changed", 10, { => if search.holds("year 39", 7) { search.found().library.len() } else { 0 } })
     let notes = settings.campaigns.CampaignNotes.new()
     for at in 0..count {
         if at % 3 != 0 { continue }
-        for path in [at, (at + 1) % count] { notes = notes.edited(.Pin(listed_id(at), paths[path].clone(), true)) }
+        for path in [at, (at + 1) % count] { let _ = notes.edit(.Pin(listed_id(at), paths[path].clone(), true)) }
     }
     let text = settings.machine.written(notes)
     measure_alone("open: read the campaign notes", 10, { => reads<settings.campaigns.CampaignNotes>(text) })
@@ -193,7 +190,8 @@ fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     measure("ask: the bar", 100, mut app, { mut own, _ => bar(own) })
     measure("ask: which recordings are pinned", 10, mut app, { mut own, _ =>
         let count: u64 = 0
-        for is_pinned in own.pinned() { count += one(is_pinned) }
+        let places = own.pinned()
+        for i in 0..places.len() { count += one(places[i] < own.library().entries().len()) }
         count
     })
     measure("ask: a page in a narrow window", 20, mut app, { mut own, _ =>

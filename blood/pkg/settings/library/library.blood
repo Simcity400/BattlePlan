@@ -1,9 +1,9 @@
 /// The recordings in the user's folder, as they were listed last.
+///
+/// The folder is listed whole only when it is chosen, when somebody asks for it, or when Windows can't say what has changed. Else only what it
+/// names is looked at. Both are done beside the frames; the state keeps what comes of it and lends it.
 namespace settings.library
 
-/// `unread` says why the file can't be read.
-@derive(Eq, game.json.Serde)
-pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str, @game.json.Serde(default: true) pub unread: Option<str> }
 @derive(Eq)
 pub enum Listing {
     NoFolder
@@ -12,47 +12,90 @@ pub enum Listing {
     Listed
     Failed { why: str }
 }
+/// The size of a file and when it was written, in nanoseconds since 1970: the same as long as nobody has written into it.
+@derive(Copy, Eq)
+pub struct Stamp { pub size: u64, pub written: u64 }
+/// A recording whose head was read late, and how the file stood then. No stamp: the system doesn't say.
+@derive(Eq)
+pub struct LateRead { pub entry: Entry, pub stamp: Option<Stamp> }
 @derive(Eq)
 pub struct Library {
     priv state: Listing
     priv folder: Option<settings.paths.Path>
     /// What was listed last, also while the folder is read again.
-    priv entries: Vec<Entry>
-    priv unread: Vec<Entry>
+    priv shelf: Shelf
+    /// Its entries once more, for the next look to take along, so that no turn copies them. A look on its way has them.
+    priv spare: Option<Vec<Entry>>
     /// Counts up whenever the list may be another one.
     priv edition: u64
+    /// The look on its way.
+    priv looking: Option<settings.machine.Token>
+    /// What was named since, with what has been read of it meanwhile.
+    priv moved: std.BTreeMap<settings.paths.Path, Option<LateRead>>
+    /// Files that didn't answer in time and are still being read.
+    priv reading: std.BTreeSet<settings.paths.Path>
     priv mint: settings.machine.Mint
 }
 @derive(Eq, game.json.Serde)
-pub struct ListedFolder { pub token: settings.machine.Token, pub entries: Vec<Entry> }
-@derive(Eq, game.json.Serde)
-pub enum LibraryEvent { Refresh, Retry, @game.json.Serde(fields: true) Listed(ListedFolder), @game.json.Serde(fields: true) NotListed(settings.campaigns.Failed) }
-pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token> {
-    match event {
-        .Listed(e) => .Some(e.token)
-        .NotListed(e) => .Some(e.token)
-        _ => .None
-    }
+pub enum LibraryEvent {
+    Refresh
+    Retry
+    /// Files and folders in which something has changed, as Windows names them.
+    @game.json.Serde(skip: true) Moved(Vec<settings.paths.Path>)
+    @game.json.Serde(fields: true) NotListed(settings.campaigns.Failed)
 }
-/// The folder to list.
+pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token> { if event is .NotListed(e) { .Some(e.token) } else { .None } }
+
+/// The folder is to be listed whole. `names_first`: nothing is shown yet, so the names are told (`LibraryAnswer.Named`) before the files are
+/// opened. `elsewhere`: files that somebody reads already.
 @derive(Eq)
-pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path }
+pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path, pub names_first: bool, pub elsewhere: std.BTreeSet<settings.paths.Path> }
+/// Only `moved` is to be looked at: files and folders, there or gone. With one that was read late stands what came of it, which holds while
+/// the file's stamp is still the same. `listed` is what the list holds, the unread ones as well.
+@derive(Eq)
+pub struct LookAt { pub token: settings.machine.Token, pub folder: settings.paths.Path, pub listed: Vec<Entry>, pub moved: std.BTreeMap<settings.paths.Path, Option<LateRead>> }
+@derive(Eq)
+pub enum LibraryEffect { List(ListFolder), Look(LookAt) }
+
+/// What the two jobs answer. `App.listed` takes it over, so that no turn copies a list. `reading`: files that didn't answer in time; each comes
+/// as `Read` when it does.
+pub enum LibraryAnswer {
+    /// The names, before the files are opened.
+    Named { token: settings.machine.Token, shelf: Shelf }
+    Listed { token: settings.machine.Token, shelf: Shelf, spare: Vec<Entry>, reading: Vec<settings.paths.Path> }
+    /// `shelf`: nothing if the list is as it was.
+    Looked { token: settings.machine.Token, shelf: Option<Shelf>, spare: Vec<Entry>, reading: Vec<settings.paths.Path> }
+    Read { folder: settings.paths.Path, read: Vec<LateRead> }
+}
+/// The whole folder.
+pub fn ListFolder.listed(job: ListFolder, move entries: Vec<Entry>, move reading: Vec<settings.paths.Path>) -> LibraryAnswer { .Listed { token: job.token, shelf: Shelf.of(entries.clone(), job.folder), spare: move entries, reading: move reading } }
+/// All entries of the list as they are now.
+pub fn LookAt.found(look: LookAt, move entries: Vec<Entry>, move reading: Vec<settings.paths.Path>) -> LibraryAnswer { .Looked { token: look.token, shelf: .Some(Shelf.of(entries.clone(), look.folder)), spare: move entries, reading: move reading } }
+/// Nothing is other than before.
+pub fn LookAt.found_nothing(move look: LookAt, move reading: Vec<settings.paths.Path>) -> LibraryAnswer { .Looked { token: look.token, shelf: .None, spare: move look.listed, reading: move reading } }
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
-pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], edition: 0, mint: settings.machine.Mint.new() } }
+pub fn Library.new() -> Library {
+    Library { state: .NoFolder, folder: .None, shelf: Shelf.empty(), spare: .None, edition: 0, looking: .None, moved: std.BTreeMap.new(), reading: std.BTreeSet.new(), mint: settings.machine.Mint.new() }
+}
+/// A copy without what only the next look takes along.
+pub fn Library.light(library: Library) -> Library {
+    Library { state: library.state.clone(), folder: library.folder.clone(), shelf: library.shelf.clone(), spare: .None, edition: library.edition, looking: library.looking, moved: library.moved.clone(), reading: library.reading.clone(), mint: library.mint }
+}
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
-pub fn Library.entries(library: Library) -> [Entry] from { library } { library.entries }
+pub fn Library.shelf(library: Library) -> view Shelf from { library } { library.shelf }
+pub fn Library.entries(library: Library) -> [Entry] from { library } { library.shelf.entries() }
+/// The files that can't be read.
+pub fn Library.unread(library: Library) -> [Entry] from { library } { library.shelf.unread() }
 pub fn Library.edition(library: Library) -> u64 { library.edition }
 /// Another list in place of the one that was there.
-priv fn Library.hold(mut library: Library, move entries: Vec<Entry>, move unread: Vec<Entry>) {
-    library.entries = move entries
-    library.unread = move unread
+priv fn Library.hold(mut library: Library, move shelf: Shelf, move spare: Option<Vec<Entry>>) {
+    library.shelf = move shelf
+    library.spare = move spare
     library.edition += 1
 }
-/// The files that can't be read.
-pub fn Library.unread(library: Library) -> [Entry] from { library } { library.unread }
 /// Whether there is something to show.
-pub fn Library.has_been_read(library: Library) -> bool { !(library.state is .Reading { .. } && library.entries.is_empty()) }
+pub fn Library.has_been_read(library: Library) -> bool { !(library.state is .Reading { .. } && library.entries().is_empty()) }
 pub fn Library.folder(library: Library) -> Option<view settings.paths.Path> from { library } { if library.folder is .Some(folder) { .Some(folder) } else { .None } }
 pub fn Library.kind(library: Library) -> str {
     match library.state {
@@ -62,27 +105,48 @@ pub fn Library.kind(library: Library) -> str {
         .Failed { .. } => "failed"
     }
 }
-pub fn Library.awaited(library: Library) -> Option<settings.machine.Token> { if library.state is .Reading { token, .. } { .Some(token) } else { .None } }
+pub fn Library.awaited(library: Library) -> Option<settings.machine.Token> { if library.state is .Reading { token, .. } { .Some(token) } else { library.looking } }
 
-/// Reads its folder, whatever state it is in.
-priv fn Library.read(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
+/// Reads its folder, whatever state it is in. Whatever a look finds comes with it, so none is waited for any more.
+priv fn Library.read(mut library: Library) -> Option<LibraryEffect> fails { settings.machine.Undone } {
     let .Some(folder) = library.folder.clone() else { fail .NotNow }
     let token = library.mint.next()
+    library.looking = .None
+    library.moved = std.BTreeMap.new()
     library.state = .Reading { token, again: false }
-    .Some(ListFolder { token, folder })
+    .Some(.List(ListFolder { token, folder, names_first: library.entries().is_empty(), elsewhere: library.reading.clone() }))
 }
 /// It is being read already: once more after that.
-priv fn Library.ask_again(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
+priv fn Library.ask_again(mut library: Library) -> Option<LibraryEffect> fails { settings.machine.Undone } {
     let .Reading { token, again } = library.state else { fail .NotNow }
     if again { fail .Unchanged }
     library.state = .Reading { token, again: true }
     .None
 }
+/// Looks at what was named, unless a look is on its way: then after it.
+priv fn Library.look(mut library: Library) -> Option<LibraryEffect> {
+    if library.moved.is_empty() || library.looking.is_some() || !(library.state is .Listed) { return .None }
+    let .Some(folder) = library.folder.clone() else { return .None }
+    let token = library.mint.next()
+    library.looking = .Some(token)
+    let spare = std.mem.replace(mut library.spare, .None)
+    let listed = move spare ?? library.all_entries()
+    let moved = std.mem.replace(mut library.moved, std.BTreeMap.new())
+    .Some(.Look(LookAt { token, folder, listed, moved }))
+}
+priv fn Library.all_entries(library: Library) -> Vec<Entry> {
+    let all = library.entries().to_vec()
+    for entry in library.unread() { all.push(entry.clone()) }
+    all
+}
 /// The folder was chosen, or the recorder wrote into it.
-pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<ListFolder> fails { settings.machine.Undone } {
+pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<LibraryEffect> fails { settings.machine.Undone } {
     let is_same = library.folder is .Some(own) && own == chosen
-    if is_same && library.awaited().is_some() { return library.ask_again()? }
-    if !is_same { library.hold([], []) }
+    if is_same && library.state is .Reading { .. } { return library.ask_again()? }
+    if !is_same {
+        library.hold(Shelf.empty(), .None)
+        library.reading = std.BTreeSet.new()
+    }
     library.folder = .Some(chosen.clone())
     library.read()?
 }
@@ -90,22 +154,23 @@ pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
     if library.state is .NoFolder { fail .NotNow }
     library.state = .NoFolder
     library.folder = .None
-    library.hold([], [])
+    library.looking = .None
+    library.moved = std.BTreeMap.new()
+    library.hold(Shelf.empty(), .None)
 }
-pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFolder> fails { settings.machine.Undone } {
+pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<LibraryEffect> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, library.awaited())? }
     match event {
-        .Refresh => if library.awaited().is_some() { library.ask_again()? } else { library.read()? }
+        .Refresh => if library.state is .Reading { .. } { library.ask_again()? } else { library.read()? }
         .Retry => {
             if !(library.state is .Failed { .. }) { fail .NotNow }
             library.read()?
         }
-        .Listed(e) => {
-            let .Reading { again, .. } = library.state else { fail .NotNow }
-            library.hold([entry.clone() for entry in e.entries if entry.unread.is_none()], [entry.clone() for entry in e.entries if entry.unread.is_some()])
-            if again { return library.read()? }
-            library.state = .Listed
-            .None
+        .Moved(paths) => {
+            if library.state is .NoFolder { fail .NotNow }
+            if library.state is .Failed { .. } { return library.read()? }
+            for path in paths { library.moved.insert(path.clone(), .None) }
+            library.look()
         }
         .NotListed(e) => {
             let .Reading { again, .. } = library.state else { fail .NotNow }
@@ -115,6 +180,47 @@ pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFol
         }
     }
 }
+/// Takes over what a job has made.
+pub fn Library.take(mut library: Library, move answer: LibraryAnswer) -> Option<LibraryEffect> fails { settings.machine.Undone } {
+    match move answer {
+        .Named { token, shelf } => {
+            settings.machine.check_awaited(token, library.awaited())?
+            if !(library.state is .Reading { .. }) { fail .NotNow }
+            library.hold(move shelf, .None)
+            .None
+        }
+        .Listed { token, shelf, spare, reading } => {
+            settings.machine.check_awaited(token, library.awaited())?
+            let .Reading { again, .. } = library.state else { fail .NotNow }
+            // Some have answered between the job's end and now.
+            library.reading = std.BTreeSet.new()
+            for path in move reading { if !library.has_read(path) { let _ = library.reading.insert(move path) } }
+            library.hold(move shelf, .Some(move spare))
+            if again { return library.read()? }
+            library.state = .Listed
+            library.look()
+        }
+        .Looked { token, shelf, spare, reading } => {
+            settings.machine.check_awaited(token, library.awaited())?
+            if !(library.state is .Listed) { fail .NotNow }
+            if move shelf is .Some(other) { library.hold(move other, .Some(move spare)) } else { library.spare = .Some(move spare) }
+            library.looking = .None
+            for path in move reading { let _ = library.reading.insert(move path) }
+            library.look()
+        }
+        .Read { folder, read } => {
+            if !(library.folder is .Some(own) && own == folder) { fail .Stale }
+            for late in move read {
+                let path = late.entry.path.clone()
+                let _ = library.reading.remove(path)
+                if !library.moved.contains(path) { library.moved.insert(path, .Some(move late)) }
+            }
+            library.look()
+        }
+    }
+}
+/// Whether the head of this file came late, after the last look had begun.
+priv fn Library.has_read(library: Library, path: settings.paths.Path) -> bool { library.moved.get_view(path) is .Some(late) && late.is_some() }
 
 /// What Enter does when a search finds one thing only.
 @derive(Eq)
@@ -122,16 +228,13 @@ pub enum Enter { Show(settings.campaigns.Role), Open(settings.paths.Path) }
 @derive(Eq)
 pub struct Sole { pub enter: Enter, pub name: str }
 pub fn Sole.spoken(sole: Sole) -> str { if sole.enter is .Show(_) { "Press Enter to show ${sole.name}." } else { "Press Enter to open ${sole.name}." } }
-/// `library` holds places in the list that was searched.
+/// `library` holds places in the list.
 @derive(Eq)
 pub struct Found { pub searching: bool, pub open: Vec<settings.campaigns.Role>, pub library: Vec<u64>, pub sole: Option<Sole> }
-/// A campaign that is open, as the list shows it. Names and paths are lent, because this is asked in every frame. Both are made with
-/// `of`: the compiler refuses the bare struct when its views are elements of lists.
+/// A campaign that is open, as the list shows it. Name and path are lent. Made with `of`: the compiler refuses the bare struct when its views
+/// are elements of lists.
 pub struct OpenEntry { pub role: settings.campaigns.Role, pub name: view str, pub path: Option<view settings.paths.Path> }
 pub fn OpenEntry.of(role: settings.campaigns.Role, name: str, move path: Option<view settings.paths.Path>) -> OpenEntry from { name, path } { OpenEntry { role, name, path: move path } }
-/// A recording in the folder, under the name that the list gives it.
-pub struct Candidate { pub name: view str, pub path: view settings.paths.Path }
-pub fn Candidate.of(name: str, path: settings.paths.Path) -> Candidate from { name, path } { Candidate { name, path } }
 /// Whether a text holds the needle, whatever large letters it has. The needle has none.
 priv fn holds(text: str, needle: str) -> bool {
     if !std.text.is_ascii(text) { return game.text.lower(text).contains(needle) }
@@ -144,32 +247,23 @@ priv fn is_match(needle: str, name: str, path: Option<view settings.paths.Path>)
     let (file, folder) = own.names()
     (file is .Some(text) && holds(text, needle)) || (folder is .Some(place) && holds(place, needle))
 }
-/// Searches what is open and what isn't. `settled`: nothing is being read any more, so one hit is the only one.
-pub fn find(query: str, open: [OpenEntry], library: [Candidate], settled: bool) -> Found {
+/// Searches what is open, and of what isn't the entries at the places `offered`, or all of them. `settled`: nothing is being read any more,
+/// so one hit is the only one. Whoever shows it keeps the answer until the words, `App.changes` or what is offered are others.
+pub fn find(query: str, open: [OpenEntry], shelf: Shelf, offered: Option<view Vec<u64>>, settled: bool) -> Found {
     let needle = game.text.lower(game.text.trim(query).to_owned())
     let searching = !needle.is_empty()
     let shown: Vec<u64> = [i for i in 0..open.len() if !searching || is_match(needle, open[i].name, open[i].path)]
-    let listed: Vec<u64> = Vec.with_capacity(if searching { 0 } else { library.len() })
-    for i in 0..library.len() {
-        let path = library[i].path
-        if searching && !is_match(needle, library[i].name, .Some(path)) { continue }
-        if !open.any({ held => held.path is .Some(own) && own == path }) { listed.push(i) }
+    let taken: Vec<u64> = []
+    for own in open { if own.path is .Some(path) && shelf.place(path) is .Some(at) { taken.push(at) } }
+    let count = if offered is .Some(only) { only.len() } else { shelf.entries.len() }
+    let listed: Vec<u64> = Vec.with_capacity(if searching { 0 } else { count })
+    for i in 0..count {
+        let at = if offered is .Some(only) { only[i] } else { i }
+        if (!searching || shelf.sought[at].contains(needle)) && !taken.contains(at) { listed.push(at) }
     }
     let sole: Option<Sole> = .None
     if searching && settled && shown.len() + listed.len() == 1 {
-        sole = .Some(if shown.is_empty() { Sole { enter: .Open(library[listed[0]].path.to_owned()), name: library[listed[0]].name.to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })
+        sole = .Some(if shown.is_empty() { Sole { enter: .Open(shelf.entries[listed[0]].path.clone()), name: shelf.label(listed[0]).to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })
     }
     Found { searching, open: [open[i].role for i in shown], library: listed, sole }
 }
-/// A search that is kept from frame to frame: `if !search.holds(query, stamp) { search.look(query, stamp, ..) }`, then `found`. The stamp
-/// counts what names, paths and campaigns hang on, `App.changes()`. While it and the words are the same the answer is lent again, and the
-/// caller needn't gather anything.
-pub struct Search { priv query: str, priv stamp: Option<u64>, priv found: Found }
-pub fn Search.new() -> Search { Search { query: "", stamp: .None, found: Found { searching: false, open: [], library: [], sole: .None } } }
-pub fn Search.holds(search: Search, query: str, stamp: u64) -> bool { search.stamp == .Some(stamp) && search.query == query }
-pub fn Search.look(mut search: Search, query: str, stamp: u64, open: [OpenEntry], library: [Candidate], settled: bool) {
-    search.found = find(query, open, library, settled)
-    search.query = query.clone()
-    search.stamp = .Some(stamp)
-}
-pub fn Search.found(search: Search) -> view Found from { search } { search.found }

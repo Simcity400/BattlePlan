@@ -164,7 +164,28 @@ priv fn ends_differ(one: [u8], other: [u8]) -> bool {
 }
 /// The letter before a `:` may name a drive, large or small.
 priv fn ends_name(byte: u8) -> bool { is_slash(byte) || byte == ':' }
-impl std.Eq for Path { fn eq(a: Path, b: Path) -> bool { !ends_differ(a.text, b.text) && (a.text == b.text || std.Ord.cmp(a, b) is .Equal) } }
+impl std.Eq for Path {
+    /// From the last part to the first, because files of one folder, and equal names in several, differ behind.
+    fn eq(a: Path, b: Path) -> bool {
+        let one: [u8] = a.text
+        let other: [u8] = b.text
+        if ends_differ(one, other) { return false }
+        if a.text == b.text { return true }
+        let (left, right) = (front_of(one), front_of(other))
+        let (end, theirs) = (one.len(), other.len())
+        loop {
+            let part = last_part(one, left, mut end)
+            let against = last_part(other, right, mut theirs)
+            let .Some(mine) = part else { return against.is_none() && left.opens == right.opens && are_equal(one, left.prefix, other, right.prefix) }
+            let .Some(its) = against else { return false }
+            if mine.rank != its.rank || (mine.rank is .Name && !(compare_spans(one, mine.span, other, its.span) is .Equal)) { return false }
+        }
+    }
+}
+priv fn are_equal(one: [u8], own: Option<Prefix>, other: [u8], against: Option<Prefix>) -> bool {
+    let .Some(mine) = own else { return against.is_none() }
+    against is .Some(its) && compare_prefixes(one, mine, other, its) is .Equal
+}
 
 impl game.json.Serde for Path {
     fn read(mut r: game.json.Reader, bytes: [u8]) -> Path fails { game.json.Unread } {
@@ -183,6 +204,26 @@ pub fn Path.names(path: Path) -> (Option<view str>, Option<view str>) from { pat
     let last = last_part(bytes, front, mut end)
     let folder: Option<Part> = if last.is_some() { last_part(bytes, front, mut end) } else { .None }
     (name_in(path.text, last), name_in(path.text, folder))
+}
+/// The folders between `root` and the one that holds the file, as they are written: `Path::parent` and `Path::strip_prefix`. Nothing for a
+/// file right in `root` or somewhere else.
+pub fn Path.way_from(path: Path, root: Path) -> Option<view str> from { path } {
+    let bytes: [u8] = path.text
+    let above: [u8] = root.text
+    let end = bytes.len()
+    if last_part(bytes, front_of(bytes), mut end).is_none() { return .None }
+    let folder = bytes[..end]
+    let (own, theirs) = (front_of(folder), front_of(above))
+    if own.prefix is .Some(mine) && theirs.prefix is .Some(against) && !(compare_prefixes(folder, mine, above, against) is .Equal) { return .None }
+    loop {
+        let wanted = next_part(above, mut theirs)
+        let .Some(against) = wanted else { break }
+        let part = next_part(folder, mut own)?
+        if part.rank != against.rank || (part.rank is .Name && !(compare_spans(folder, part.span, above, against.span) is .Equal)) { return .None }
+    }
+    let first = next_part(folder, mut own)?
+    let last = last_part(folder, front_of(folder), mut end)?
+    .Some(path.text[first.span.from..last.span.to])
 }
 priv fn name_at(bytes: [u8]) -> Option<Span> {
     let end = bytes.len()
