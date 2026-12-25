@@ -383,7 +383,7 @@ priv fn Gate.scenes_of(mut gate: Gate, row: Row) -> Vec<Scene> {
             scenes
         }
         .Scroll => scroll_course(gate.known.room)
-        .Chart => if gate.known.chart() is .Some(rect) { chart_course(rect) } else { [] }
+        .Chart => if gate.known.chart() is .Some(rect) { chart_course(rect, gate.known.room) } else { [] }
         .Drag => {
             let hours = gate.rows.sweep(true)
             let scenes: Vec<Scene> = []

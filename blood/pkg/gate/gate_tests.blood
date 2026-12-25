@@ -39,12 +39,12 @@ test "what stands beside a row has the row's number and a hundred more" {
 }
 
 /// A button that is held, a widget that fills the window or shows a step below its subject, a window of the map.
-fn is_left_over(own: MadeUp) -> bool { own.is_held || own.expanded.is_some() || own.drilled.is_some() || own.has_window }
+fn is_left_over(own: MadeUp) -> bool { own.is_held || own.expanded.is_some() || own.drilled.is_some() || own.has_window || own.lines > 0.0f32 }
 
 test "a row leaves nothing behind for the one that comes after it in the same process" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
-        // Moving a chart both ways, a widget that fills the window, a step down, a click on the map, the slider.
-        for (row, rounds) in [(15u32, 6u64), (16, 6), (22, 1), (23, 1), (24, 1), (25, 1), (46, 1), (47, 1), (59, 16)] {
+        // A page that is scrolled, a wheel over a chart, moving it both ways, a widget that fills the window, a step down, a click on the map, the slider.
+        for (row, rounds) in [(11u32, 6u64), (13, 2), (14, 5), (15, 6), (16, 6), (22, 1), (23, 1), (24, 1), (25, 1), (46, 1), (47, 1), (59, 16)] {
             let (gate, own) = (paced_gate(), MadeUp {})
             gate.begin_turn(turn_of(row, 0, rounds))
             conducted(mut gate, mut own)

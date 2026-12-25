@@ -56,27 +56,44 @@ priv fn back_by_key(at: window.input.Point) -> Vec<window.input.Event> {
     events
 }
 
+/// A page glides for so many frames at most after the last notch, and lies this many lines from its top at most.
+priv const GLIDES: u64 = 40
+priv const LINES: f32 = 1000.0f32
+/// At the page's right edge no widget takes the wheel.
+priv fn edge(room: [f32; 4]) -> window.input.Point { window.input.Point { x: (room[2] - 16.0f32).max(room[0] + 8.0f32), y: middle(room).y } }
+priv fn glides(mut scenes: Vec<Scene>) { for _ in 0..GLIDES { scenes.push(Scene { take: heard([]), is_reset: true }) } }
+/// The page lies at its top and glides no more, wherever it was.
+priv fn push_to_top(mut scenes: Vec<Scene>, room: [f32; 4]) {
+    glides(mut scenes)
+    scenes.push(Scene { take: heard(wheeled(edge(room), LINES)), is_reset: true })
+    glides(mut scenes)
+}
+
 priv const SCROLLS: u64 = 6
-/// Six notches down and up again, at the page's right edge, where no widget takes them.
+/// Six notches down and up again, at the page's right edge.
 fn scroll_course(room: [f32; 4]) -> Vec<Scene> {
-    let at = window.input.Point { x: (room[2] - 16.0f32).max(room[0] + 8.0f32), y: middle(room).y }
+    let at = edge(room)
     let scenes: Vec<Scene> = [Scene { take: heard([.Left]), is_anchor: true, is_reset: true }]
-    for _ in 0..SCROLLS { scenes.push(Scene { take: heard(wheeled(at, 3.0f32)), is_reset: true }) }
+    push_to_top(mut scenes, room)
     for notch in 0..SCROLLS { scenes.push(Scene { forget: caches(notch == 0), take: heard(wheeled(at, -3.0f32)), presents: .Each, slot: .ScrollCold }) }
     for _ in 0..SCROLLS { scenes.push(Scene { take: heard(wheeled(at, 3.0f32)), presents: .Each, slot: .ScrollWarm }) }
     scenes.push(Scene { take: heard([.Left]), presents: .Each })
+    // For the row that comes after this one.
+    push_to_top(mut scenes, room)
     scenes
 }
 
 priv const CHART_NOTCHES: u64 = 5
 priv const CHART_STEPS: u64 = 6
-/// Five notches into a chart, six steps to the left and back with the button down, five notches out. `rect`: what is seen of the widget.
-fn chart_course(rect: [f32; 4]) -> Vec<Scene> {
+/// Five notches into a chart, six steps to the left and back with the button down, five notches out. `rect`: what is seen of the widget, `room`: of the page. The first widget with marks on page A is a
+/// list, and a plain wheel over it scrolls the page, as it did in the baseline. So the way in begins five notches below the top.
+fn chart_course(rect: [f32; 4], room: [f32; 4]) -> Vec<Scene> {
     let plot = window.input.Point { x: middle(rect).x, y: rect[1] + (rect[3] - rect[1]) * 0.55f32 }
     let step = ((rect[2] - rect[0]) * 0.05f32).clamp(8.0f32, 24.0f32)
-    // The whole chart is the farthest out it goes, so five notches lead there from anywhere in this course.
     let scenes: Vec<Scene> = [Scene { take: heard(up(plot)), is_anchor: true, is_reset: true }]
+    push_to_top(mut scenes, room)
     for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, -3.0f32)), is_reset: true }) }
+    glides(mut scenes)
     scenes.push(Scene { forget: .Some(.Caches), take: heard([.Moved(plot)]), presents: .Each })
     for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, 3.0f32)), presents: .Each, slot: .ZoomCold }) }
     let at = plot
@@ -94,6 +111,8 @@ fn chart_course(rect: [f32; 4]) -> Vec<Scene> {
     scenes.push(Scene { take: heard(up(at)), presents: .Each })
     for _ in 0..CHART_NOTCHES { scenes.push(Scene { take: heard(wheeled(plot, -3.0f32)), presents: .Each, slot: .ZoomWarm }) }
     scenes.push(Scene { take: heard([.Left]), presents: .Each })
+    // For the row that comes after this one.
+    push_to_top(mut scenes, room)
     scenes
 }
 

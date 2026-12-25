@@ -462,6 +462,7 @@ pub struct Stands {
     pub expanded: Option<settings.pages.PlacementId> = .None
     /// The widget that shows a step below its subject.
     pub drilled: Option<settings.pages.PlacementId> = .None
+    /// Where the map is drawn from, also while nobody has moved it yet: the rows put it back there.
     pub camera: Option<settings.map.Place> = .None
     /// While the export dialog is set up.
     pub exported: Option<Exported> = .None
@@ -489,6 +490,8 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 pub struct Said { priv digest: u64 }
 /// What a widget's button says behind its name while anything is read for it (`widget.core.frame`): no part of what the picture says, and each app reads at its own times.
 priv const READING: str = ", reading"
+/// The date at the playhead glides after it, for as many turns as a round happened to take: it counts without its place.
+priv const PLAYHEAD: str = "Go To Date"
 /// `hour`: the one that the picture shows: of the export dialog's preview while that is there, else of the map on its page, else of the pages; 0 where nothing is shown. `camera`: where the map
 /// is the page, to a hundredth of its unit.
 pub fn Said.new(hour: i32, camera: Option<settings.map.Place>) -> Said {
@@ -501,7 +504,8 @@ pub fn Said.add(mut said: Said, role: str, name: str, value: str, rect: [f32; 4]
     said.fold(role)
     said.fold(name.strip_suffix(READING) ?? name)
     said.fold(value)
-    for side in rect { said.digest = pace.folded(said.digest, side.round().to_i64().to_u64()) }
+    let is_gliding = name == PLAYHEAD
+    for side in rect { said.digest = pace.folded(said.digest, if is_gliding { 0 } else { side.round().to_i64().to_u64() }) }
 }
 /// A line of the card under the pointer on the map, as `app hover` gives it: without the marks of its colours, trimmed, no line of dashes alone. Behind all nodes, for `app ui` does not list it: without
 /// it all places on the map would say the same.

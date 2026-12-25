@@ -1,7 +1,7 @@
 """Makes the table of the speed gate with one command: the 59 rows of perf/operations.toml, for the Rust app and ours (Python 3.11+).
 
     python perf/gate.py --rust EXE --blood EXE --recording FILE --game DIR --user DIR --out DIR [--rows NAME ..] [--processes NAME ..]
-                        [--blood-recording FILE] [--runs 3] [--starts N] [--chip NAME] [--eight-cores] [--no-old] [--pictures] [--plan]
+                        [--blood-recording FILE] [--runs 3] [--starts N] [--chip NAME] [--eight-cores] [--no-old] [--pictures] [--plan] [--said]
                         [--free SNAPSHOT --free-game DIR --free-user DIR]
     python perf/gate.py --table --rust EXE --blood EXE --out DIR
 
@@ -12,7 +12,9 @@ EXE is the app as it is released; both are started as `EXE dev pace --recording 
 
 What it does, all of the timing with `pace.together` and `judge`, and none by itself:
     said         before anything is timed, every input once in both apps, whose answers have to be equal (`gate.Said`: texts, values,
-                 places, hour and camera). A row in which they aren't is not timed, for its runs would count for nothing
+                 places, hour and camera). A row in which they aren't is not timed, for its runs would count for nothing. With --said
+                 nothing else is done, and the exit code is 4 where answers differ. The same EXE twice shows whether an app answers
+                 alike in two processes, without which no run of it counts
     four cores   `--runs` runs at different times, the last of them with the processor's cache emptied before each round. These judge
     eight cores  with --eight-cores one run and no other, only told: once, when all else is made, of the ten rows with rounds of their own
                  that a user waits for longest by the baseline (lead, 25 December, 19:19)
@@ -22,7 +24,8 @@ What it does, all of the timing with `pace.together` and `judge`, and none by it
                  Python, Wine 9 and the game's two folders, whose places there are --free-game and --free-user
     old          tools/check-desktop-perf.py over each app, unchanged, three trials. Its figure stands beside ours and judges nothing.
                  It only takes the recording that its baseline was measured on
-    pictures     with --pictures each input once in both apps, not timed, and how many pixels of the two pictures differ
+    pictures     with --pictures each input once in both apps, not timed, and how many pixels of the two pictures differ. Where an app
+                 leaves the texts of its answer beside the picture, the first that differs is printed
 Where operations.toml has beside_inputs, because the row is timed as wrongly as its baseline, that is timed the same way as operation
 100 + the row's number, and stands in the line below the row. `--rows "NAME beside"` asks for it alone.
 
@@ -52,6 +55,7 @@ Exit code: 0 when all rows asked for are met, 4 when one is not, 3 when one stay
 """
 import argparse
 from dataclasses import asdict, dataclass, field, replace
+import itertools
 import json
 import math
 import os
@@ -484,6 +488,8 @@ def pictures(options, rows, kept):
         told = []
         for at in range(row["inputs"]):
             both = [folder / f"{row['number']}-{at}.png" for folder in folders.values()]
+            if apart := first_apart(*(one.with_suffix(".txt") for one in both)):
+                print(f"  {row['name']}, input {at}: Rust says {apart[0]}, Blood {apart[1]}", flush=True)
             if not all(one.is_file() for one in both):
                 told.append((at, None, None))
                 continue
@@ -494,6 +500,23 @@ def pictures(options, rows, kept):
             apart = abs(rust - blood).max(axis=2)
             told.append((at, int((apart > 0).sum()), int(apart.max())))
         keep(options, row, "pictures", told)
+
+
+def first_apart(rust, blood):
+    """The first line in which the texts of two answers differ, of both apps, or nothing where they are alike or one app wrote none."""
+    if not (rust.is_file() and blood.is_file()):
+        return None
+    both = (one.read_text(encoding="utf-8").splitlines() for one in (rust, blood))
+    return next((pair for pair in itertools.zip_longest(*both, fillvalue="nothing more") if pair[0] != pair[1]), None)
+
+
+def tell_unlike(options, rows):
+    """Of each row to how many inputs the two apps say something else. Whether there is any."""
+    told = {row["name"]: kept_of(options, row, "said") for row in rows}
+    for row in rows:
+        apart, inputs = told[row["name"]], row["inputs"]
+        print(f"{row['name']}: " + (f"something else to {len(apart)} of {inputs} inputs ({spans(apart)})" if apart else f"the same to all {inputs}"))
+    return NOT_MET if any(told.values()) else COUNTS
 
 
 def quiet(*_):
@@ -613,6 +636,7 @@ def main(words=None):
     parser.add_argument("--free-user", help="the Paradox user folder on that machine")
     parser.add_argument("--no-old", action="store_true")
     parser.add_argument("--pictures", action="store_true")
+    parser.add_argument("--said", action="store_true", help="only find out whether both programs say the same to every input")
     parser.add_argument("--table", action="store_true", help="only print what the runs in --out say")
     parser.add_argument("--alone", metavar="RAW", help=argparse.SUPPRESS)
     parser.add_argument("--emptied", action="store_true", help=argparse.SUPPRESS)
@@ -633,6 +657,8 @@ def main(words=None):
             if options.pictures:
                 pictures(options, done, kept)
             unlike(options, done, kept)
+            if options.said:
+                return tell_unlike(options, rows)
             alike = [row for row in rows if not kept_of(options, row, "said")]
             for planned in plan(options, alike):
                 make(options, planned, kept)

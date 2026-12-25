@@ -80,6 +80,14 @@ def prove_gate(check):
                 gate.unlike(options, gate.with_rounds([row, storm, every]), {})
         apart = [gate.kept_of(options, one, "said") for one in (row, storm, every)]
         check("two apps that say something else to three of 91 inputs of a storm: the inputs, and that they are asked once", float(apart == [[], [3, 4, 9], [212, 213, 218]] and both == ["rust", "blood"]), 1, 0)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            codes = [gate.tell_unlike(options, held) for held in ([row], [row, storm, every])]
+        check("two apps that say something else, when only that is asked: how it ends without such a row and with two, and what it names", float(codes == [pace_judge.COUNTS, pace_judge.NOT_MET] and "dashboard_storm_change: something else to 3 of 300 inputs (212 to 213, 218)" in said.getvalue()), 1, 0)
+        texts = [Path(folder) / name for name in ("rust.txt", "blood.txt")]
+        for file, text in zip(texts, ("[5]\na\nb\n", "[5]\na\n"), strict=True):
+            file.write_text(text, encoding="utf-8")
+        check("the texts of two answers: the first line that differs, none in the same, none where an app wrote none", float([gate.first_apart(*texts), gate.first_apart(texts[0], texts[0]), gate.first_apart(texts[0], Path(folder) / "none.txt")] == [("b", "nothing more"), None, None]), 1, 0)
         check("two apps that say something else: that the table names the inputs", float("3 of 91 inputs (3 to 4, 9)" in " ".join(gate.lines(options, [storm])[0].reasons)), 1, 0)
 
 

@@ -66,14 +66,14 @@ test "a scene is come to from the last anchor, or from where the row is" {
     let course = scroll_course([0.0f32, 40.0f32, 1920.0f32, 1080.0f32])
     let (down_, up_) = (places_of(course, .ScrollCold), places_of(course, .ScrollWarm))
     assert down_.len() == 6 && up_.len() == 6
-    // From nowhere: the page is scrolled to its top first, seven scenes. The next one goes on. From the last to the first it begins anew.
-    assert scenes_to(course, .None, down_[0]).len() == 8 && scenes_to(course, .Some(down_[0]), down_[1]).len() == 1 && scenes_to(course, .Some(down_[5]), down_[0]).len() == 8
-    assert scenes_to(course, .Some(down_[0]), down_[3]).len() == 3 && scenes_to(course, .None, up_[1]).len() == 15
+    // From nowhere: the pointer leaves and the page is brought to its top first, 82 scenes. The next one goes on. From the last to the first it begins anew.
+    assert scenes_to(course, .None, down_[0]).len() == 83 && scenes_to(course, .Some(down_[0]), down_[1]).len() == 1 && scenes_to(course, .Some(down_[5]), down_[0]).len() == 83
+    assert scenes_to(course, .Some(down_[0]), down_[3]).len() == 3 && scenes_to(course, .None, up_[1]).len() == 90
     // A seek begins at the hour of the one before it.
     let seeks = seek_course([5, 6, 7], true, 1.0)
     assert scenes_to(seeks, .Some(0), 1).len() == 1 && scenes_to(seeks, .Some(1), 1).len() == 2 && scenes_to(seeks, .None, 0)[0].until == .Seen(Wanted { hour: .Some(7) })
-    // Behind the last notch down come six up and the pointer that leaves. A seek leaves nothing.
-    assert scenes_behind(course, .Some(down_[5])).len() == 7 && scenes_behind(course, .None).is_empty() && scenes_behind(seeks, .Some(1)).is_empty()
+    // Behind the last notch down come six up, the pointer that leaves and the way to the top. A seek leaves nothing.
+    assert scenes_behind(course, .Some(down_[5])).len() == 7 + 81 && scenes_behind(course, .None).is_empty() && scenes_behind(seeks, .Some(1)).is_empty()
     assert once_through(course).len() == 13
 }
 
@@ -98,6 +98,10 @@ test "a picture that says the same has the same number, and any other has anothe
     still.add("button", "Factories: time, Live", "", [1.0f32, 2.0f32, 3.0f32, 4.0f32])
     reads.add("button", "Factories: time, Live, reading", "", [1.0f32, 2.0f32, 3.0f32, 4.0f32])
     assert still.digest() == reads.digest()
+    let (slow, quick) = (Said.new(5, .None), Said.new(5, .None))
+    slow.add("button", "Go To Date", "10 Feb 1937", [477.0f32, 54.0f32, 575.0f32, 78.0f32])
+    quick.add("button", "Go To Date", "10 Feb 1937", [479.0f32, 54.0f32, 577.0f32, 78.0f32])
+    assert slow.digest() == quick.digest()
     let (land, sea) = (Said.new(5, .None), Said.new(5, .None))
     land.add_card("Algerian Desert")
     sea.add_card("Reading...")

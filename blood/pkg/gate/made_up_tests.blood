@@ -24,6 +24,8 @@ struct MadeUp {
     hours_per_second: f64 = 1.0
     is_playing: bool = false
     pointer: Option<window.input.Point> = .None
+    /// How many lines below its top the page lies.
+    lines: f32 = 0.0f32
     is_held: bool = false
     expanded: Option<u32> = .None
     drilled: Option<u32> = .None
@@ -99,6 +101,7 @@ fn MadeUp.feels(mut own: MadeUp, event: window.input.Event) {
             }
         }
         .Left => own.pointer = .None
+        .Wheel { by, .. } => if !own.is_map && own.asked.is_none() { own.lines = (own.lines - by.y).clamp(0.0f32, 500.0f32) }
         .Button { at, button, pressed, .. } => {
             if button != .Primary { return }
             own.is_held = pressed

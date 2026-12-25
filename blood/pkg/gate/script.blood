@@ -344,7 +344,7 @@ priv fn Gate.interactions(mut gate: Gate, stage: u32, stands: Stands) -> Result<
             if gate.known.first() is .Some(placement) { gate.scenes.append_move(once_through(expand_course(placement, seconds))) }
             if gate.known.drill is .Some(mark) { gate.scenes.append_move(once_through(drill_course(mark.0, mark.1, seconds))) }
             gate.scenes.append_move(once_through(scroll_course(gate.known.room)))
-            if gate.known.chart() is .Some(rect) { gate.scenes.append_move(once_through(chart_course(rect))) }
+            if gate.known.chart() is .Some(rect) { gate.scenes.append_move(once_through(chart_course(rect, gate.known.room))) }
         }
         _ => {
             let pair = gate.script.pair(.ExpandCold, .ExpandWarm)
