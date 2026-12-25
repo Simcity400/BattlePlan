@@ -2,9 +2,11 @@ What the game's content costs at an opening: pkg/content/kept, pkg/content/layer
 and pkg/content/gui.
 
 commit     the merge of blood/map-joined 5e8a9fb32a (7439527669) and what stands behind it: this file, content.toml and wrong.py.
-           Compared before that merge, which changed none of what C1 and C3 are made of: C1 and C3. M1 and M11 before it, and a sample again on it.
+           C1 and C3 were compared before that merge. It changed nothing in the folders of C1 and one line of C3's own program (rest). M1 and M11 were
+           compared before it, and a sample again on it.
 reference  C1: the app's own crates out of blood-reference, the hash book out of a build of main from #2137 on. C3, M1, M11: the programs of these units.
-compiler   C1, C3 and the timed programs: the pinned one, --final. The sample on the merged state: our patched one, FRESH=1.
+compiler   C1, C3 and what was timed before the merge: the pinned one, --final. The sample on the merged state and the last timing: our patched one,
+           --final, FRESH=1.
 reader     none yet
 
 COMPARED, ours twice where it says so: made anew, then from what the first run had kept
@@ -21,10 +23,13 @@ C3, on Boat, both sides on the same machine
 M1, on Windows, against the Rust answers of its own report (under Wine the system's sines differ, M1.toml), ours twice
     basis of vanilla, campaign, modded, odd, pow2, broken, typo, visual: 32 pieces each, 0 differ, both times
     facts of vanilla and odd: 11 pieces each, 0 differ, both times
-    changed:moving: 8 lines, one of them with its new number (28 pieces are kept, there were 5)
+    changed:moving: 8 lines, 0 wrong; where 5 files were kept there are 28, on the merged state 30, and compare.py asks only that some are
 M11, on Boat, 24 steps a window, ours twice
     vanilla 0/16, modded 3/16, odd12 5/16, oddv12 5/16, odds12 0/16: 133,005 lines, 0 differ, both times; the second time no piece was made
-again      vanilla, campaign, modded, uk: 26 of 26 pieces decoded and written once more are the same bytes. `provinces` and `terrain-marks` are not asked
+on the merged state, once more
+    M1 basis of vanilla, campaign, modded, odd, pow2, visual and facts of vanilla: 0 differ, both times. M11 vanilla 0/16, oddv12 5/16, odds12 0/16:
+    87,053 lines, 0 differ, both times
+again      vanilla, modded: 28 of 28 pieces decoded and written once more are the same bytes; campaign, uk before the merge: 26 of 26. `provinces` and `terrain-marks` are not asked
 
 wrong.py   14 of 14 wrong values are found: a to h, j, k, m, n on Boat, i and l on Windows. i was missed at first, on Boat, where a folder hears of
            everything; l until its test looked at the state that is noted and not only at what is read

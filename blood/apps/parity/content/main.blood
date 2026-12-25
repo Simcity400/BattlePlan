@@ -117,6 +117,8 @@ priv fn again(name: str, bytes: [u8]) -> str {
         "states" => written<(content.layers.Notes, (content.map.states.States, Vec<str>))>(bytes)
         "movement" => written<(content.layers.Notes, content.map.movement.MovementMap)>(bytes)
         "colours" => written<(content.layers.Notes, content.map.CountryColors)>(bytes)
+        "stacks" => written<(content.layers.Notes, map.view.StackPlaces)>(bytes)
+        "boxes" => written<(content.layers.Notes, Vec<Option<[f32; 4]>>)>(bytes)
         _ => "not asked"
     }
 }

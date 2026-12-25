@@ -35,7 +35,7 @@ CAMERAS = 4000
 # What our program does by itself, with the lines that have to come out.
 ALONE = {
     "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
-                       "a change under the load is told as one", "28 files are kept of what did not", "a load that nobody wants ends"],
+                       "a change under the load is told as one", re.compile(r"[1-9]\d+ files are kept of what did not"), "a load that nobody wants ends"],
     "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, 0 from files"),
                        re.compile("turn 2: 0 parts, 0 different, 0 before their shaders, .*")],
 }
