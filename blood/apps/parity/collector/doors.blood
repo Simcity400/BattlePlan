@@ -151,7 +151,6 @@ fn lines() -> Vec<Line> { [
     Line { name: "requisition_hq_from_army", site: 0xc4a420, hook: .RequisitionHqFromArmy, asks: .Both, is_seen: false }
     Line { name: "rebuild_hq_requirements", site: 0x19c9f80, hook: .RebuildHqRequirements, asks: .Both, is_seen: false }
     Line { name: "distribute_hq_equipment", site: 0x19c9d40, hook: .DistributeHqEquipment, asks: .After, is_seen: false }
-    Line { name: "add_hq_manpower", site: 0x19c9a20, hook: .AddHqManpower, asks: .Before, is_seen: false }
     Line { name: "accept_hq_manpower", site: 0x19c9a30, hook: .AcceptHqManpower, asks: .After, is_seen: false }
     Line { name: "take_hq_equipment", site: 0x19c9ae0, hook: .TakeHqEquipment, asks: .Before, is_seen: false }
     Line { name: "refund_hq_equipment", site: 0x19c9f00, hook: .RefundHqEquipment, asks: .Before, is_seen: false }
@@ -161,6 +160,7 @@ fn lines() -> Vec<Line> { [
     Line { name: "set_template_symbol", site: 0x1c2cce0, hook: .SetTemplateSymbol, asks: .Before, is_seen: false }
     Line { name: "add_template_effect", site: 0x362650, hook: .AddTemplateEffect, asks: .Before, is_seen: false }
     Line { name: "add_colonial_template_effect", site: 0x368a50, hook: .AddColonialTemplateEffect, asks: .Before, is_seen: false }
+    Line { name: "add_hq_manpower", site: 0x19c9a20, hook: .AddHqManpower, asks: .Before, is_seen: false }
     Line { name: "add_unit", site: 0xeeb1d0, hook: .AddUnit, asks: .Before, is_seen: false }
     Line { name: "remove_unit", site: 0xef10d0, hook: .RemoveUnit, asks: .Before, is_seen: false }
     Line { name: "set_building_level", site: 0x1163f20, hook: .SetBuildingLevel, asks: .Before, is_seen: false }
@@ -893,10 +893,10 @@ fn lines() -> Vec<Line> { [
     Line { name: "reset_state", site: 0xa21920, hook: .ResetState, asks: .Before, is_seen: false }
     Line { name: "read_state", site: 0xa26b30, hook: .ReadState, asks: .Before, is_seen: false }
     Line { name: "state_name_effect", site: 0x3296d0, hook: .StateNameEffect, asks: .Before, is_seen: false }
-    Line { name: "recount_controller_groups", site: 0xa2a440, hook: .RecountControllerGroups, asks: .Before, is_seen: false }
-    Line { name: "refresh_cached_victory_point", site: 0xa2a1e0, hook: .RefreshCachedVictoryPoint, asks: .Before, is_seen: false }
     Line { name: "add_contested_owner", site: 0xa1c340, hook: .AddContestedOwner, asks: .Before, is_seen: false }
     Line { name: "remove_contested_owner", site: 0xa28070, hook: .RemoveContestedOwner, asks: .Before, is_seen: false }
+    Line { name: "recount_controller_groups", site: 0xa2a440, hook: .RecountControllerGroups, asks: .Before, is_seen: false }
+    Line { name: "refresh_cached_victory_point", site: 0xa2a1e0, hook: .RefreshCachedVictoryPoint, asks: .Before, is_seen: false }
     Line { name: "grant_war_goal", site: 0xda3eb0, hook: .GrantWarGoal, asks: .Before, is_seen: false }
     Line { name: "remove_country_war_goals", site: 0xd9e770, hook: .RemoveCountryWarGoals, asks: .Before, is_seen: false }
     Line { name: "invalidate_war_goals", site: 0xda8ab0, hook: .InvalidateWarGoals, asks: .Before, is_seen: false }
@@ -1192,6 +1192,7 @@ fn folder_of(family: collector.timing.Family) -> str {
         .ShipModelChanges => "designs/ships"
         .LocalSubunitChanges => "designs/subunits"
         .TemplateChanges => "designs/templates"
+        .HqManpower => "designs/templates"
         .ProvinceUnitChanges => "divisions/provinces"
         .BuildingChanges => "economy/buildings"
         .BuildingDamageStep => "economy/buildings"
@@ -1238,6 +1239,8 @@ fn folder_of(family: collector.timing.Family) -> str {
         .CensusChanges => "observe/changes/rosters"
         .NuclearStrikes => "observe/changes/strikes"
         .TerritoryChanges => "observe/changes/territory"
+        .ScriptedControllers => "observe/changes/territory"
+        .ScriptedVictoryPoints => "observe/changes/territory"
         .WargoalChanges => "observe/changes/war_goals"
         .WingChanges => "observe/changes/wings"
         .WorldInputChanges => "observe/changes/world_inputs"
@@ -1280,6 +1283,7 @@ fn status_name(family: collector.timing.Family) -> str {
         .ShipModelChanges => "ship_model_changes"
         .LocalSubunitChanges => "local_subunit_changes"
         .TemplateChanges => "template_changes"
+        .HqManpower => "hq_manpower"
         .ProvinceUnitChanges => "province_unit_changes"
         .BuildingChanges => "building_changes"
         .BuildingDamageStep => "building_damage_step"
@@ -1326,6 +1330,8 @@ fn status_name(family: collector.timing.Family) -> str {
         .CensusChanges => "census_changes"
         .NuclearStrikes => "nuclear_strikes"
         .TerritoryChanges => "territory_changes"
+        .ScriptedControllers => "scripted_controllers"
+        .ScriptedVictoryPoints => "scripted_victory_points"
         .WargoalChanges => "wargoal_changes"
         .WingChanges => "wing_changes"
         .WorldInputChanges => "world_input_changes"
@@ -1601,15 +1607,15 @@ fn call_before(line: u64, mut call: collector.core.Call) -> bool needs { Hooked 
         142 => collector.designs.templates.destroy_hq_group_before(mut call)
         143 => collector.designs.templates.requisition_hq_from_army_before(mut call)
         144 => collector.designs.templates.rebuild_hq_requirements_before(mut call)
-        146 => collector.designs.templates.add_hq_manpower_before(mut call)
-        148 => collector.designs.templates.take_hq_equipment_before(mut call)
-        149 => collector.designs.templates.refund_hq_equipment_before(mut call)
-        150 => collector.designs.templates.destroy_hq_deployment_before(mut call)
-        151 => collector.designs.templates.set_garrison_priority_before(mut call)
-        152 => collector.designs.templates.update_template_tracked_variant_before(mut call)
-        153 => collector.designs.templates.set_template_symbol_before(mut call)
-        154 => collector.designs.templates.add_template_effect_before(mut call)
-        155 => collector.designs.templates.add_colonial_template_effect_before(mut call)
+        147 => collector.designs.templates.take_hq_equipment_before(mut call)
+        148 => collector.designs.templates.refund_hq_equipment_before(mut call)
+        149 => collector.designs.templates.destroy_hq_deployment_before(mut call)
+        150 => collector.designs.templates.set_garrison_priority_before(mut call)
+        151 => collector.designs.templates.update_template_tracked_variant_before(mut call)
+        152 => collector.designs.templates.set_template_symbol_before(mut call)
+        153 => collector.designs.templates.add_template_effect_before(mut call)
+        154 => collector.designs.templates.add_colonial_template_effect_before(mut call)
+        155 => collector.designs.templates.add_hq_manpower_before(mut call)
         156 => collector.divisions.provinces.add_unit_before(mut call)
         157 => collector.divisions.provinces.remove_unit_before(mut call)
         158 => collector.economy.buildings.set_building_level_before(mut call)
@@ -2189,10 +2195,10 @@ fn call_before(line: u64, mut call: collector.core.Call) -> bool needs { Hooked 
         885 => collector.observe.changes.territory.reset_state_before(mut call)
         886 => collector.observe.changes.territory.read_state_before(mut call)
         887 => collector.observe.changes.territory.state_name_effect_before(mut call)
-        888 => collector.observe.changes.territory.recount_controller_groups_before(mut call)
-        889 => collector.observe.changes.territory.refresh_cached_victory_point_before(mut call)
-        890 => collector.observe.changes.territory.add_contested_owner_before(mut call)
-        891 => collector.observe.changes.territory.remove_contested_owner_before(mut call)
+        888 => collector.observe.changes.territory.add_contested_owner_before(mut call)
+        889 => collector.observe.changes.territory.remove_contested_owner_before(mut call)
+        890 => collector.observe.changes.territory.recount_controller_groups_before(mut call)
+        891 => collector.observe.changes.territory.refresh_cached_victory_point_before(mut call)
         892 => collector.observe.changes.war_goals.grant_war_goal_before(mut call)
         893 => collector.observe.changes.war_goals.remove_country_war_goals_before(mut call)
         894 => collector.observe.changes.war_goals.invalidate_war_goals_before(mut call)
@@ -2424,7 +2430,7 @@ fn call_after(line: u64, mut call: collector.core.Call) -> bool needs { Hooked }
         143 => collector.designs.templates.requisition_hq_from_army_after(mut call)
         144 => collector.designs.templates.rebuild_hq_requirements_after(mut call)
         145 => collector.designs.templates.distribute_hq_equipment_after(mut call)
-        147 => collector.designs.templates.accept_hq_manpower_after(mut call)
+        146 => collector.designs.templates.accept_hq_manpower_after(mut call)
         160 => collector.economy.buildings.destroy_healthy_levels_after(mut call)
         240 => collector.governance.factions.influence_refresh_boundary_after(mut call)
         247 => collector.governance.factions.rank_refresh_boundary_after(mut call)

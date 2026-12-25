@@ -51,7 +51,7 @@ uint64_t cp_take(Event *out, size_t room) {
 #ifdef _WIN32
 #include <windows.h>
 enum { BLOCK = 1 << 16, PLACES = 1 << 17 };
-typedef struct Block { uint64_t number; uint8_t *known; } Block;
+typedef struct Block { uint64_t number; uint8_t *known, *foreseen; } Block;
 static Block blocks[PLACES];
 static uint64_t held;
 typedef struct Before { uint64_t address; uint8_t value, was_known; } Before;
@@ -63,19 +63,37 @@ static Block *block_of(uint64_t number) {
     while (blocks[at].known && blocks[at].number != number) at = (at + 1) % PLACES;
     return &blocks[at];
 }
+static Block *laid(uint64_t number, uint32_t poison) {
+    Block *block = block_of(number);
+    if (block->known) return block;
+    if (++held > PLACES / 2) return NULL;
+    block->number = number;
+    block->known = calloc(1, BLOCK / 8);
+    block->foreseen = calloc(1, BLOCK / 8);
+    if (!block->known || !block->foreseen || (uint64_t)VirtualAlloc((void *)(number * BLOCK), BLOCK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != number * BLOCK) return NULL;
+    if (poison) memset((void *)(number * BLOCK), (int)poison, BLOCK);
+    return block;
+}
+/* Bytes that somebody will read later on hold what he will find, until then. */
+uint32_t cp_foresee(uint64_t address, const uint8_t *changes, size_t length) {
+    for (size_t done = 0; done < length; done++) {
+        uint64_t here = address + done, byte = here % BLOCK;
+        Block *block = laid(here / BLOCK, 0);
+        if (!block) return 0;
+        uint8_t bit = (uint8_t)(1 << byte % 8);
+        if (block->foreseen[byte / 8] & bit) continue;
+        block->foreseen[byte / 8] |= bit;
+        *(uint8_t *)here = changes[done];
+    }
+    return 1;
+}
 /* What is laid at an address is XORed onto what was there, and stands for itself where nothing was. What nobody ever read holds `poison`. */
 uint32_t cp_lay(uint64_t address, const uint8_t *changes, size_t length, uint32_t poison, uint32_t is_late) {
     for (size_t done = 0; done < length;) {
         uint64_t here = address + done, number = here / BLOCK, at = here % BLOCK;
         size_t some = length - done < BLOCK - at ? length - done : BLOCK - at;
-        Block *block = block_of(number);
-        if (!block->known) {
-            if (++held > PLACES / 2) return 0;
-            block->number = number;
-            block->known = calloc(1, BLOCK / 8);
-            if (!block->known || (uint64_t)VirtualAlloc((void *)(number * BLOCK), BLOCK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != number * BLOCK) return 0;
-            if (poison) memset((void *)(number * BLOCK), (int)poison, BLOCK);
-        }
+        Block *block = laid(number, poison);
+        if (!block) return 0;
         uint8_t *to = (uint8_t *)(number * BLOCK);
         for (size_t i = 0; i < some; i++) {
             size_t byte = at + i;

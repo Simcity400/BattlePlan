@@ -2,8 +2,8 @@
 ///        parity_collector lines            the hooks, one a line: name, family, folder of the family
 ///
 /// `play` lays the game's memory of a recorded day (TRACE, by Z6) at the addresses that it had, plays the calls of the hooks to ours, reads and tells each of the first HOURS hours with the units K5 to K16 as the DLL
-/// would, and holds what the recording has after each hour against ROWS, which recorded.rs has written out of the recording of that same day. POISON (0 to 255) is what a byte holds that today's app never read: played with
-/// two of them, whatever differs rests on bytes that the trace hasn't got. SHOWN is how many wrong hours of a table are shown with rows. `looked` asks at every hour what each watch
+/// would, and holds what the recording has after each hour against ROWS, which recorded.rs has written out of the recording of that same day. POISON (0 to 255) is what a byte holds that today's app has not read yet; `later`: what it finds there when
+/// it first reads it. Played with two of them, whatever differs rests on bytes that the trace hasn't got at that moment. SHOWN is how many wrong hours of a table are shown with rows. `looked` asks at every hour what each watch
 /// vouches for, and which reads touch bytes that nobody has read (not those of the crew's doors); it takes longer. The lines of OUT:
 ///     T HOUR TABLE SUM verdict | how it was told | columns       and below it, indented, rows and values that differ
 ///     E HOUR TABLE why it couldn't be told or written            C HOUR what NANOSECONDS
@@ -66,11 +66,12 @@ priv fn open_units() needs { Outside, exe.sites.Sites } fails { collector.core.F
 priv fn play(args: [str]) needs { Outside } fails { Failure } {
     let mode: record.file.CaptureMode = if args[4] == "map" { .Map } else { .Full }
     let hours = number(args[5])?
-    let poison = number(args[6])?.to_u32()
+    let has_foresight = args[6] == "later"
+    let poison: u32 = if has_foresight { 0 } else { number(args[6])?.to_u32() }
     let file = read_file(args[2])?
     let trace = engine.trace.File.open(file.clone()) catch { halt => fail Failure { text: halt.text() } }
     open_all(args[1], trace.base)?
-    let made = collector.core.LOCATED.look { found => try Plan.of(file, found.sites, mode) } ?? { fail Failure { text: "nobody has the sites" } }
+    let made = collector.core.LOCATED.look { found => try Plan.of(file, found.sites, mode, has_foresight) } ?? { fail Failure { text: "nobody has the sites" } }
     let plan = made?
     let judge = Judge.new(Recorded.open(read_file(args[3])?)?, mode, number(args[7])?)
     let units = Units.new(mode) catch { engine.memory.Refused { why } => fail Failure { text: why } }

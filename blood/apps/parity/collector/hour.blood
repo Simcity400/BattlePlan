@@ -202,7 +202,7 @@ fn Units.new(mode: record.file.CaptureMode) -> Units fails { engine.memory.Refus
             states: collector.projects.resources.States.new(), trade: collector.projects.resources.Trade.new(), guns: collector.projects.guns.Guns.new(), supply: collector.projects.supply.Supply.new()
         }
         world: WorldUnits {
-            states: collector.world.states.States.new(collector.world.states.ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] })
+            states: collector.world.states.States.new(collector.core.ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] })
             combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), players: collector.world.map.Players.new(), icons: collector.world.map.Icons.new(), orders: collector.world.map.ArmyOrders.new()
             places: collector.world.places.Places.new(), weather: collector.world.weather.Weather.new(), wars: collector.world.wars.Wars.new(), visibility: collector.world.visibility.Visibility.new()
             factories: collector.world.factories.Factories.new(), theatres: collector.world.theatres.Theatres.new(), definitions: collector.world.definitions.Definitions.new()

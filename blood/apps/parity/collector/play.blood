@@ -7,6 +7,7 @@ extern service Ground {
     fn events() -> u64 = "cp_events"
     fn take(mut out: [collector.core.Event]) -> u64 = "cp_take"
     fn lay(address: u64, changes: [u8], poison: u32, is_late: u32) -> u32 = "cp_lay"
+    fn foresee(address: u64, changes: [u8]) -> u32 = "cp_foresee"
     fn take_back() = "cp_take_back"
     fn shut(number: u32) = "cp_shut"
     fn reads(address: u64, length: u64) = "cp_reads"
@@ -33,7 +34,8 @@ priv fn Plan.come_back(mut plan: Plan, mut open: Map<u32, Vec<Open>>, thread: u3
 }
 
 /// Where in the trace each call is looked at: behind the mark that its family has gone in or, without one, at the hook; and behind the mark that the game's function is back or, without one, behind the last thing that its thread did in it.
-fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureMode) -> Plan fails { Failure } {
+/// With `has_foresight` each byte that somebody reads later on holds what he will find first, until then.
+fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureMode, has_foresight: bool) -> Plan needs { Ground } fails { Failure } {
     let lines = lines()
     let places: Map<u64, u64> = Map.new()
     let missing: Vec<str> = []
@@ -55,6 +57,11 @@ fn Plan.of(file: Vec<u8>, located: exe.sites.Located, mode: record.file.CaptureM
     loop {
         let next = trace.next() catch { halt => fail Failure { text: halt.text() } }
         let .Some(step) = next else { break }
+        if has_foresight {
+            let all = true
+            step.each_read() { address, changes => if Ground.foresee(address, changes) == 0 { all = false } }
+            if !all { fail Failure { text: "a block of the game's memory is taken here, or there is no memory" } }
+        }
         if step.kind is .Hook | .FamilyIn | .FamilyOut | .OriginalCalled | .OriginalReturned {
             if waiting.lookup(step.thread) is .Some(call) {
                 let place = if step.kind == .FamilyIn { step.number } else { plan.calls[call].frame }
