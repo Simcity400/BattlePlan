@@ -64,10 +64,10 @@ test "a question ends when its time is over or its asker has gone, whatever the 
         // The name goes with the listener.
         let after = try ask_within(name, request("x", "/p", .None, []), SECOND, { => false })
         let is_left = std.sys.Fs.exists(name) ?? true
+        let heard = Mutex.into_inner(move asked)
         std.sys.Fs.remove_tree(folder)?
         assert absent == .Err(.Absent) && late == .Err(.Late) && gone == .Err(.TakenBack) && after == .Err(.Absent) && !is_left
         assert took < 3 * SECOND
-        let heard = Mutex.into_inner(move asked)
         assert heard.len() == 2 && heard[0].contains("\"profile\":\"/p\"") && !heard[0].contains("generation") && heard[1].contains("\"generation\":\"1\"")
     }
 }
