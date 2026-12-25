@@ -85,6 +85,16 @@ test "a layout holds until something is written, and laying out again takes no n
         assert !instance.lay(given, window, PLAIN, mut bench.walk)
         // Other pictures make another layout; other flags only where one is shown.
         assert instance.lay(given, window, LayFor { stamp: 1, ..PLAIN }, mut bench.walk) && !instance.lay(given, window, LayFor { stamp: 1, flag_stamp: .Some(5), ..PLAIN }, mut bench.walk)
+        // A flag that arrives counts as other flags do.
+        let label = at_name(window, "label")
+        instance.set_text(given, window, label, "\u{12}GER", mut bench.walk)
+        assert instance.lay(given, window, PLAIN, mut bench.walk) && instance.layout() is .Some(flagged) && flagged.read_flags && !instance.lay(given, window, PLAIN, mut bench.walk)
+        let later = Sample.new()
+        later.flags = 1
+        let after = Given.of(bench.interface, bench.texts, later)
+        assert instance.lay(after, window, PLAIN, mut bench.walk) && !instance.lay(after, window, PLAIN, mut bench.walk)
+        instance.set_text(given, window, label, "ab", mut bench.walk)
+        assert instance.lay(after, window, PLAIN, mut bench.walk) && !instance.lay(given, window, PLAIN, mut bench.walk)
         for step in 0i32..12 { drag(mut instance, given, window, icon, step, mut bench.walk) }
         drag_again(mut instance, given, window, icon, mut bench.walk)
         assert instance.layout() is .Some(layout) && layout.rect(layout.parts[1]) == .Some([12.0, 6.0, 20.0, 10.0])
@@ -302,7 +312,7 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
         put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
         // Whether the wide window has a size of its own depends on the screen.
         let wide = "windowType = { name = above size = { x = 30 y = 40 } position = { x = 1 y = 2 } } windowType = { name = wide parent = above position = { x = 1280 y = 8 } size = { x = max_resolution y = 9 } }"
-        for (name, gui) in [("good", "$navy $combat $wide"), ("bad", "$navy $wide")] {
+        for (name, gui) in [("good", "$navy $combat $wide"), ("bad", "$navy $wide"), ("unread", "$navy $combat $wide windowType = { name = unfit }")] {
             put("$root/user/mod/$name.mod", "name=\"$name\"\npath=\"$root/$name\"\n")?
             put("$root/$name/interface/icons.gui", "guiTypes = { $gui }")?
             put("$root/$name/interface/more.gfx", "spriteTypes = { spriteType = { name = GFX_more textureFile = more.dds } }")?
@@ -312,13 +322,14 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
         defer { let _ = mount.close() }
         let options = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }
         let never = content.layers.Stop.new()
-        for (name, shows) in [("good", true), ("bad", false)] {
+        for (name, why) in [("good", ""), ("bad", "no .gui file declares naval_combat_mapicon"), ("unread", "nobody can read its letters")] {
+            let shows = why.is_empty()
             let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id: "mod/$name.mod", name: name.clone() }], [], never)?
             let layers = mount.layers()
-            let interface = Interface.read_for_map(layers, [1920, 1080])?
+            let interface = Interface.read_for_map(layers, [1920, 1080], { _, own => if own.number(b"unfit") is .Some(_) { .Err(content.Failure.invalid("nobody can read its letters")) } else { .Ok(()) } })?
             assert (interface.number(b"wide") is .Some(_)) == shows && (interface.registry.sprite(b"GFX_more") is .Some(_)) == shows && interface.registry.sprite(b"GFX_own") is .Some(_)
             assert interface.stack(layers).shows_visual_mods() == shows && interface.recorded is .None && interface.warnings.is_empty()
-            assert layers.notes.so_far().fallbacks.contains("map icons and interface (no .gui file declares naval_combat_mapicon)") == !shows
+            assert layers.notes.so_far().fallbacks.contains("map icons and interface ($why)") == !shows
             let other = interface.windows_for(layers, [1280, 720])?
             assert (other is .Some(_)) == shows
             if move other is .Some(windows) { interface.set_windows(windows) }

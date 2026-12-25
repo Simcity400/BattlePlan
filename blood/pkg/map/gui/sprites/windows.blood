@@ -110,7 +110,8 @@ pub struct PoolView<K> {
     touched: Vec<map.gui.files.SlotId>
     /// Whose the windows of the last picture were, by slot, with the version that was written.
     shown: Vec<Option<ShownWindow<K>>>
-    stamps: Option<(u64, Option<u64>)>
+    /// Of the pictures, of the countries' flags, and of the flags that are there.
+    stamps: Option<(u64, Option<u64>, u64)>
     is_kept: bool
     kept_outside: bool
     /// The windows of the last `present`, in the order in which they are drawn.
@@ -160,7 +161,7 @@ pub struct Presenting<P> {
     pub viewport: [i32; 2]
     /// The clock of the picture in seconds. Without one nothing moves and no icon gets a window.
     pub time: Option<f32>
-    /// Numbers that change with the pictures and with the flags.
+    /// Numbers that change with the pictures, `Art.version`, and with the flags that countries have. That a flag has arrived need not be told.
     pub stamp: u64
     pub flag_stamp: Option<u64> = .None
 }
@@ -239,8 +240,9 @@ priv fn PoolView.seat<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.P
     for own in owners { if own.dirty && !plan.fits(window_point(own.screen, size, plan.alignment), size, now.viewport) { view_.kept_outside = true } }
     // Other pictures or fonts: all windows are written anew. Other flags: those that show any.
     view_.is_kept = if view_.stamps is .Some(last) { last.0 == now.stamp } else { false }
-    let same_flags = if view_.stamps is .Some(last) { last.1 == now.flag_stamp } else { false }
-    view_.stamps = .Some((now.stamp, now.flag_stamp))
+    let flags_version = map.gui.files.Pictures.flags_version<P>(now.given.pictures)
+    let same_flags = if view_.stamps is .Some(last) { last.1 == now.flag_stamp && last.2 == flags_version } else { false }
+    view_.stamps = .Some((now.stamp, now.flag_stamp, flags_version))
     view_.touched.clear()
     for at in 0..view_.pass.updated.len() {
         let (owner, slot) = view_.pass.updated[at]

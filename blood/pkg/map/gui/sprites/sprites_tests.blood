@@ -47,6 +47,8 @@ fn Piece.paint(own: Piece, mut batch: Batch) -> Option<Lacking> needs { sys.math
     if own.version % 7 == 6 { return .Some(Lacking { path: map.gui.files.Spot { window: 0, at: 1 }, kind: .MissingResource, detail: "window ${own.id} lacks a picture" }) }
     let at = [own.at[0].to_f32(), own.at[1].to_f32()]
     for one in 0..own.version % 3 + 1 {
+        // The parts of an icon lie on several of its layers.
+        batch.at_layer(own.layer + 32 * (one % 2))
         batch.at_part(map.gui.files.Spot { window: 0, at: one.to_u32() })
         batch.made_up([at[0] + one.to_f32(), at[1]], (own.id * 10 + own.version % 10).to_f32(), one == 1)
     }
@@ -309,6 +311,51 @@ test "what could not be read for now is wanted again, and takes the place of the
     let after = Wanted.nothing()
     art.want_again(mut after)
     assert after.sprites.is_empty() && after.textures.is_empty() && !art.lacks(b"GFX_a") && art.files.len() == 1 && art.texture_file(b"x.dds") is .Some(.Loaded(own)) && own.size == [3, 4]
+}
+
+test "an arrival without anything new is no other art, and what nobody gives is asked for once" {
+    let art = Art.empty()
+    art.names = [b"GFX_a", b"GFX_b"]
+    art.declared = 2
+    art.grow()
+    let nothing = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    art.take(move nothing)
+    assert art.version == 0 && !has_bits(art.asked) && !art.has_unread()
+    // What was read says only that no file has it.
+    assert art.sheet(map.gui.files.SpriteId { at: 1 }) is .None && has_bits(art.asked) && art.take_asked().len() == 1
+    let missed = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new(), nowhere: [1] }
+    art.take(move missed)
+    assert art.version == 0 && art.sheet(map.gui.files.SpriteId { at: 1 }) is .None && !has_bits(art.asked) && !art.lacks(b"GFX_b") && art.lacks(b"GFX_a")
+    let found = Shown { info: bare(.Plain, .Ok(SHADERLESS)), sheet: Sheet { picture: map.gui.files.PictureId { at: 0 }, frames: 1, size: [3, 4] }, second: .None, masking: .None, animations: [], alpha: [] }
+    let news = Delivery { first: false, shown: [(0, found)], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    assert art.told_by(news).is_empty()
+    art.take(move news)
+    assert art.version == 1 && art.sheet(map.gui.files.SpriteId { at: 0 }) is .Some(_)
+    // Files that are missing in what arrives are told once, those that are tried again by the line about that.
+    let late = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new(), missing_fonts: [("a.fnt", "gone")] }
+    late.read.insert((0u8, b"x.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("no such file"), refused: .None })
+    late.read.insert((0u8, b"y.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("busy"), refused: .None, again: true })
+    let _ = late.uncovered.insert(b"z.dds")
+    assert art.told_by(late) == ["Map window art: a.fnt: gone", "Map window art: x.dds: no such file", "Map window art: z.dds is outside the content coverage policy and is not hash-verified."]
+    let again = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    again.read.insert((0u8, b"x.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("no such file"), refused: .None })
+    let _ = again.uncovered.insert(b"z.dds")
+    art.take(move late)
+    assert art.told_by(again).is_empty() && art.version == 1
+}
+
+test "a picture counts as seen by the pictures of the map that show it" {
+    let own = CardPictures.new()
+    for _ in 0..3 { own.push_later(.None) }
+    let (a, b) = (map.gui.files.PictureId { at: LATER_PICTURES }, map.gui.files.PictureId { at: LATER_PICTURES + 1 })
+    assert own.note_drawn(0) && !own.note_drawn(0) && own.note_drawn(1)
+    own.end_frame()
+    assert own.unseen_for(a) == 1 && own.unseen_for(b) == 1
+    for _ in 0u64..7 {
+        let _ = own.note_drawn(1)
+        own.end_frame()
+    }
+    assert own.unseen_for(a) == 8 && own.unseen_for(b) == 1
 }
 
 test "a sprite that is looked for in vain is asked for once" {

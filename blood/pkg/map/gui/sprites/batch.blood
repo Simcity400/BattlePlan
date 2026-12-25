@@ -428,7 +428,8 @@ pub fn Batch.window(mut batch: Batch, key: WindowKey, version: u64, layout: map.
 }
 
 /// The same for any sprites that `paint` adds, unless it says why there are none. All of them move with `origin`. What `paint` itself keeps
-/// is part of the whole.
+/// is part of the whole. It may put sprites on other layers, which keep their distance from the batch's when that is another one; all have the
+/// batch's anchor.
 pub fn Batch.keep(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2], paint: (mut Batch) -> Option<Lacking>) fails { Lacking } {
     if batch.is_inside {
         if paint(mut batch) is .Some(why) { fail why }
@@ -441,9 +442,11 @@ pub fn Batch.keep(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 
     batch.used = [NO_ANCHOR, NO_ANCHOR]
     batch.is_inside = true
     let from = batch.now.mark()
+    let layer = batch.layer
     let lacking = paint(mut batch)
+    batch.layer = layer
     batch.is_inside = false
-    batch.now.sections.push(Section { key, version, origin, layer: batch.layer, anchor: batch.anchor, part_anchor: batch.part_anchor, numbers: batch.used, from, to: batch.now.mark(), lacking: lacking.clone() })
+    batch.now.sections.push(Section { key, version, origin, layer, anchor: batch.anchor, part_anchor: batch.part_anchor, numbers: batch.used, from, to: batch.now.mark(), lacking: lacking.clone() })
     if lacking is .Some(own) { fail own }
 }
 priv fn Batch.section_told(batch: Batch) -> Option<Lacking> { if batch.phase == .Standing { batch.last.sections[batch.stood - 1].lacking.clone() } else { batch.now.sections[batch.now.sections.len() - 1].lacking.clone() } }
@@ -485,7 +488,7 @@ priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin:
             if anchor is .Some(anew) { numbers[which] = batch.number_of(anew) }
             known[which] = true
         }
-        batch.now.quads[one].layer = batch.layer
+        batch.now.quads[one].layer = batch.now.quads[one].layer.wrapping_sub(own.layer).wrapping_add(batch.layer)
         batch.now.quads[one].anchor = numbers[which]
     }
     let to = batch.now.mark()

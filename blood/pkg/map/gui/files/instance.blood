@@ -51,13 +51,14 @@ struct Laying {
     regions: bool
     stamp: u64
     flag_stamp: Option<u64>
+    flags_version: u64
     drawn: bool
     /// Whether a part's shader never comes to rest.
     runs_on: bool
     layout: Layout
     refused: Vec<Refusal>
 }
-priv fn Laying.new() -> Laying { Laying { known: false, revision: 0, regions: false, stamp: 0, flag_stamp: .None, drawn: false, runs_on: false, layout: Layout.new(), refused: [] } }
+priv fn Laying.new() -> Laying { Laying { known: false, revision: 0, regions: false, stamp: 0, flag_stamp: .None, flags_version: 0, drawn: false, runs_on: false, layout: Layout.new(), refused: [] } }
 
 priv fn seconds(milliseconds: i32) -> f32 { milliseconds.to_f32() / 1000.0f32 }
 /// Puts a place in pixels where the file has one in pixels or in shares.
@@ -1061,14 +1062,16 @@ priv fn Instance.node_active(instance: Instance, window: Window, at: u64) -> boo
 pub struct LayFor {
     /// Whether it says where the pointer hits what.
     pub regions: bool
-    /// Another number for other pictures; and another one for other flags, which only counts for windows that show one.
+    /// Another number for other pictures; and another one where countries have other flags, which only counts for windows that show one. That
+    /// a flag has arrived `Pictures.flags_version` says.
     pub stamp: u64
     pub flag_stamp: Option<u64>
 }
 /// Lays the window out, unless its last layout still holds. Answers whether it was laid anew. The layout is `instance.layout()`.
 pub fn Instance.lay<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, for_: LayFor, mut walk: Walk) -> bool needs { sys.maths.C } {
     let laid: view Laying = instance.laid
-    if laid.known && laid.revision == instance.revision && laid.regions == for_.regions && laid.stamp == for_.stamp && (laid.flag_stamp == for_.flag_stamp || laid.drawn && !laid.layout.read_flags) { return false }
+    let flags_version = Pictures.flags_version<P>(given.pictures)
+    if laid.known && laid.revision == instance.revision && laid.regions == for_.regions && laid.stamp == for_.stamp && (laid.flag_stamp == for_.flag_stamp && laid.flags_version == flags_version || laid.drawn && !laid.layout.read_flags) { return false }
     let done = try instance.lay_into(given, window, mut walk, for_.regions, .None)
     instance.laid.refused.clear()
     instance.laid.drawn = false
@@ -1085,6 +1088,7 @@ pub fn Instance.lay<P: Pictures>(mut instance: Instance, given: Given<P>, window
     instance.laid.regions = for_.regions
     instance.laid.stamp = for_.stamp
     instance.laid.flag_stamp = for_.flag_stamp
+    instance.laid.flags_version = flags_version
     true
 }
 /// The last layout. None if the window is hidden or was refused.
