@@ -65,7 +65,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 import blood
 from tickets import Refused
 
-ROOTS = ("engine", "collector")
+ROOTS = ("engine", "collector", "battleplan_linux_recorder")
 FIELDS = ("Field", "Moved")
 OUT = blood.TREE / "build" / f"{blood.ROOT.name}-linux"
 OUT_OF_REACH = 1 << 47
