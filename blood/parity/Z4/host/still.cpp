@@ -209,7 +209,7 @@ static void full(bool limited) {
 }
 
 constexpr int RECORDINGS = 3;
-constexpr unsigned long long SOON_MS = 4000;
+constexpr unsigned long long SOON_MS = 2000;
 static void many() {
     Likeness game(2);
     for (int i = 0; i < RECORDINGS; i++) {
@@ -224,7 +224,7 @@ static void many() {
         Stops out = stops_of(progress, "hooks_taken_out");
         printf("NOTE to begin took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all; to end took %llu ms, with %llu stops, %llu of them let go, %.1f ms in all\n",
             took, placed.stops, placed.let_go, placed.total / 1e3, took_to_end(progress), out.stops, out.let_go, out.total / 1e3);
-        check(out.lines == 3 && took_to_end(progress) < SOON_MS, "whoever ends the recording doesn't wait long for it: %llu ms", took_to_end(progress));
+        check(out.lines == 3 && took_to_end(progress) < SOON_MS + 4 * out.total / 1000, "whoever ends the recording doesn't wait long for it: %llu ms, and the game stood %.1f ms of them", took_to_end(progress), out.total / 1e3);
         check_left(r, nullptr);
     }
     check(game.keeps_priorities(), "each thread has its own priority again");
@@ -393,12 +393,12 @@ static void untold() {
         replace_import(again.module, "QueryThreadCycleTime", untold_cycles, real_cycles);
         replace_import(again.module, "GetThreadContext", slow_answer, plain_context);
     });
-    bool told = wait_until([&] { return has(again.file(L"progress"), "game_let_go"); });
+    bool told = wait_until([&] { std::string progress = again.file(L"progress"); size_t first = progress.find("game_let_go"); return first != std::string::npos && progress.find("game_let_go", first + 1) != std::string::npos; });
     SetEvent(again.detach);
     told &= wait_until([&] { return has(again.file(L"progress"), "hooks_placed"); });
     slowest = 0;
     placed = stops_of(again.file(L"progress"), "hooks_placed");
-    check(told && placed.let_go > 0 && placed.longest < LONG_SILENCE_MS * 1000, "one who doesn't answer for long is not waited for: the game stood %.1f ms at the longest, he was silent for %lu", placed.longest / 1e3, LONG_SILENCE_MS);
+    check(told && placed.let_go > 1 && placed.longest < LONG_SILENCE_MS * 1000 / 2, "one who doesn't answer for long is not waited for, however often we try: the game stood %.1f ms at the longest in %llu stops, he was silent for %lu", placed.longest / 1e3, placed.stops, LONG_SILENCE_MS);
     check(again.wait_done() && again.wait_gone(), "done and gone");
     SetEvent(never);
     for (auto &sleeper : sleepers) sleeper.join();
@@ -433,7 +433,7 @@ static void together() {
     check(r.leave(), "called off, done and gone");
     std::string progress = r.file(L"progress");
     Stops out = stops_of(progress, "hooks_taken_out");
-    check(out.told && out.lines == 3 && out.let_go == 0 && took_to_end(progress) < SOON_MS, "what the stops of the beginning have shown still holds at the end: %llu of %llu were let go, and it took %llu ms", out.let_go, out.stops, took_to_end(progress));
+    check(out.told && out.lines == 3 && out.let_go == 0 && took_to_end(progress) < SOON_MS + 4 * out.total / 1000, "what the stops of the beginning have shown still holds at the end: %llu of %llu were let go, and it took %llu ms", out.let_go, out.stops, took_to_end(progress));
     check_left(r, nullptr);
     SetEvent(never);
     for (auto &one : sleepers) one.join();

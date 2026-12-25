@@ -1135,7 +1135,7 @@ static void times() {
     ULONGLONG began = microseconds();
     for (uint64_t i = 0; i < HOURS; i++) game_batch(&batch);
     for (uint64_t i = 0; i < ASKED; i++) forecast(i % ROWS);
-    r.settle();
+    wait_until([&] { Commands nothing{[] {}, 0}; if (r.look().unread) { game_batch(&nothing); Sleep(10); } return !r.look().unread; }, 30000);
     r.rehearse(AT_READ, WAIT, 1);
     game_batch(&batch);
     double hourly_most = (double)(microseconds() - began) * 1000;

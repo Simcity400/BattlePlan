@@ -10,7 +10,7 @@ static _Atomic(uint32_t) state;
 
 static HANDLE watcher, up, begins, over;
 static DWORD watcher_id;
-static int64_t since, until, gone;
+static int64_t since, heard, until, gone;
 static Stood stood;
 enum { TICKS = 2, UNITS_PER_US = 10, UNITS_PER_MS = 1000 * UNITS_PER_US, UNITS_PER_SECOND = 1000 * UNITS_PER_MS };
 static uint64_t usual, needed;
@@ -56,7 +56,7 @@ static void let_all_go(void) {
 uint32_t hooks_hold(uint64_t thread, uint32_t *error) {
     uint64_t at = atomic_load(&count);
     if (at == room) { *error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
-    if (!since) { since = now(); SetEvent(begins); }
+    if (!since) { since = heard = now(); SetEvent(begins); }
     if (SuspendThread((HANDLE)thread) == (DWORD)-1) { *error = GetLastError(); return 0; }
     atomic_store(&held[at].raised, 0);
     atomic_store(&held[at].thread, (HANDLE)thread);
@@ -76,6 +76,11 @@ uint32_t hooks_hurry(uint64_t thread) {
     return works;
 }
 uint32_t hooks_is_late(void) { return atomic_load(&state) == LET_GO; }
+uint32_t hooks_still_held(void) {
+    if (hooks_is_late()) return 0;
+    heard = now();
+    return 1;
+}
 void hooks_give_up(void) {
     uint32_t holding = HOLDING;
     atomic_compare_exchange_strong(&state, &holding, LET_GO);
@@ -107,6 +112,10 @@ uint64_t hooks_time_one(uint64_t thread) {
     return (uint64_t)(now() - from) * UNITS_PER_SECOND / (uint64_t)second.QuadPart;
 }
 uint64_t hooks_need(uint64_t units) { if (units > needed) needed = units; return needed; }
+static int waited_for_one(int64_t second) {
+    int64_t silent = until - heard;
+    return silent > second / 4 && 2 * silent > until - since;
+}
 static uint64_t longest_stop(void) { return atomic_load(&untold) && 2 * needed > usual ? 2 * needed : usual; }
 static DWORD WINAPI watch(void *unused) {
     (void)unused;
@@ -156,7 +165,7 @@ void hooks_stand_ends(void) {
     stood.total += stood.last;
     if (stood.last > *longest) *longest = stood.last;
     stood.late += hooks_is_late();
-    if (atomic_load(&untold)) hooks_need(hooks_is_late() ? longest_stop() : stood.last * UNITS_PER_US);
+    if (atomic_load(&untold)) hooks_need(!hooks_is_late() ? stood.last * UNITS_PER_US : waited_for_one(second.QuadPart) ? 0 : longest_stop());
 }
 void hooks_stood(Stood *out) { *out = stood; }
 void hooks_count_anew(void) { stood = (Stood){0}; }

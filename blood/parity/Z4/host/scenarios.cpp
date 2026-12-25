@@ -938,11 +938,11 @@ static void unreadable() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
-    Country *countries = game_world.countries;
+    Country *countries = game_world.countries, *nowhere = (Country *)VirtualAlloc(nullptr, 1 << 16, MEM_RESERVE, PAGE_NOACCESS);
     auto play_blind = [&](int hours) {
         for (int i = 0; i < hours; i++) {
             Commands update{[] {}, 0};
-            Commands blind{[&] { game_world.countries = countries; game_hourly(&game_world, &update); truth.hours[game_world.hour] = truth.hours[game_world.hour - 1]; game_world.countries = (Country *)0x10000; }, 1};
+            Commands blind{[&] { game_world.countries = countries; game_hourly(&game_world, &update); truth.hours[game_world.hour] = truth.hours[game_world.hour - 1]; game_world.countries = nowhere; }, 1};
             game_batch(&blind);
             Commands restore{[&] { game_world.countries = countries; }, 1};
             game_batch(&restore);

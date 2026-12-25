@@ -278,6 +278,8 @@ CONTROLS = {
         ("hookup.blood", "longest_for_somebody(p) / TRIES", "longest_for_somebody(p)")]),
     "forgets-a-late-stop": ("still-together", "get twice the time after each stop that was too short", "a stop that was too short isn't followed by a longer one", [
         ("native/stand.c", "if (atomic_load(&untold)) hooks_need(", "if (atomic_load(&untold) && !hooks_is_late()) hooks_need(")]),
+    "gives-the-silent-more-time": ("still-untold", "one who doesn't answer for long is not waited for", "a stop is followed by a longer one though only one thread kept silent", [
+        ("native/stand.c", "waited_for_one(second.QuadPart) ? 0 : ", "waited_for_one(second.QuadPart) == 2 ? 0 : ")]),
     "learns-anew-each-time": ("still-together", "what the stops of the beginning have shown still holds at the end", "each change of hooks begins with the short time again", [
         ("native/stand.c", "{ stood = (Stood){0}; }", "{ stood = (Stood){0}; needed = 0; }")]),
     "lets-them-wait-at-the-end": ("still-late-out", "somebody waits for the end", "after a stop that took too long the game runs a hundred times as long, though somebody waits for the end", [

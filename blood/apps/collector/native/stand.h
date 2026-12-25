@@ -11,6 +11,7 @@ uint32_t hooks_stand_begins(void);
 uint32_t hooks_hold(uint64_t thread, uint32_t *error);
 uint32_t hooks_hurry(uint64_t thread);
 uint32_t hooks_is_late(void);
+uint32_t hooks_still_held(void);
 void hooks_give_up(void);
 uint32_t hooks_may_change(void);
 uint32_t hooks_watcher(void);
