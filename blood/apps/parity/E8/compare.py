@@ -16,8 +16,9 @@ armies, although each army has two fields. So the Rust side judges an army whose
 own, and refuses it for them; ours says that the log is unreadable. The two sides may differ in these words and nothing else.
 
 One fault of the Rust side is put right in a copy of its source, so that its rows can be compared: clogistics_status/availability.rs
-asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes. REPAIRS
-has the change. Nothing in crates/ is touched.
+asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes, and it may
+be an older number of the same country. REPAIRS has #1949's rule for it. Nothing in crates/ is touched. For the first country of
+which something can't be read Rust refuses the table of all, where ours leaves that country's kinds undecided; hour.blood says so in Rust's words.
 """
 import argparse
 import os
@@ -53,9 +54,9 @@ out = options.out.resolve()
 SOURCES = ("land.rs", "grafts.rs")
 STORES = {"stores.rs": "clogistics_status.rs", "stores/availability.rs": "clogistics_status/availability.rs"}
 REPAIRS = [
-    ("read_convoys(memory, convoy_vtable, country.pointer)?", "read_convoys(memory, convoy_vtable, country.pointer, country.id)?"),
-    ("fn read_convoys(memory: &impl Memory, vtable: u64, country: usize)", "fn read_convoys(memory: &impl Memory, vtable: u64, country: usize, id: u32)"),
-    ("if u64_at(&head, cconvoys::COUNTRY) != country as u64 {", "if i32_at(&head, cconvoys::COUNTRY) as u32 != id {"),
+    ("read_convoys(memory, convoy_vtable, country.pointer)?", "read_convoys(memory, convoy_vtable, country.pointer, |raw| ccountry::Reader::new(memory, base, game_state)?.link(raw), country.canonical_slot)?"),
+    ("fn read_convoys(memory: &impl Memory, vtable: u64, country: usize)", "fn read_convoys(memory: &impl Memory, vtable: u64, country: usize, link: impl FnOnce(u32) -> Result<Option<u32>, &'static str>, slot: u32)"),
+    ("if u64_at(&head, cconvoys::COUNTRY) != country as u64 {", "let owner = i32_at(&head, cconvoys::COUNTRY) as u32;\n    if owner == 0 || link(owner)? != Some(slot) {"),
 ]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],

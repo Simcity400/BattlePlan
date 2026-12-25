@@ -75,7 +75,13 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
     }
     let short: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
     let walked = try engine.land.LogisticsStatusAvailability.walk(state, mut short)
-    say_rows(mut out, "short", walked, short)
+    // Rust refuses the table of all for the first country of which something can't be read.
+    let whole: Result<(), engine.memory.Refused> = match walked {
+        .Ok(.None) => .Ok(())
+        .Ok(.Some(lack)) => .Err(engine.memory.Refused { why: lack.why.clone() })
+        .Err(refused) => .Err(refused.clone())
+    }
+    say_rows(mut out, "short", whole, short)
 }
 
 /// Where the record of today lies in a history of the stores.
