@@ -350,6 +350,28 @@ priv const TEST_DEFINES: map.base.MapDefines = map.base.MapDefines {
     railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
 }
 
+priv fn camera_at(height: f32) -> map.base.Camera { map.base.Placement.over([1000.0f32, 900.0f32], height).on(map.base.MapSize { width: 5632, height: 2048 }, TEST_DEFINES) }
+
+test "a mode without counters of units shows no ships in port" {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    let options = map.layers.run.MapOptions {
+        mode: .Stock(.StrategicNavy), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default(), overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+    options.overlay.ports = true
+    provide { sys.maths.C, sys.maths.C64 } {
+        let near = camera_at(600.0f32)
+        for mode in [map.modes.Stock.Default, .StrategicNavy, .Players] {
+            options.mode = .Stock(mode)
+            assert shows_ships_in_port(options, near, 900.0f32, false) && !shows_ships_in_port(options, near, 900.0f32, true) && !shows_ships_in_port(options, camera_at(1_000.0f32), 900.0f32, false)
+        }
+        options.mode = .Stock(.Resources)
+        assert options.mode.shows().province_icons && !shows_ships_in_port(options, near, 900.0f32, false)
+        options.mode = .Stock(.Default)
+        options.overlay.ports = false
+        assert !shows_ships_in_port(options, near, 900.0f32, false)
+    }
+}
+
 test "a map without its still part draws no window and waits for none" {
     let parts = map.world.Parts.nothing()
     let graphics = content.settings.map_display.MapGraphics.default()

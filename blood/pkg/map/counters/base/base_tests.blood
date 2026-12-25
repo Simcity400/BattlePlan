@@ -38,7 +38,9 @@ test "the colour of a battle turns beyond a tenth" {
     let rules = LandBattleRules { colours: [[1.0f32, 0.0f32, 0.0f32, 1.0f32], [0.0f32, 1.0f32, 0.0f32, 1.0f32], [0.0f32, 0.0f32, 1.0f32, 1.0f32]] }
     // The attacker's side stands in the lower two bits, the defender's above them.
     assert rules.tint(record.looks.AHEAD | record.looks.BEHIND << 2, false) == .Some(rules.colours[0]) && rules.tint(record.looks.AHEAD | record.looks.BEHIND << 2, true) == .Some(rules.colours[1])
-    assert rules.tint(record.looks.EVEN | record.looks.UNKNOWN << 2, false) == .Some(rules.colours[2]) && rules.tint(record.looks.EVEN | record.looks.UNKNOWN << 2, true) is .None
+    assert rules.tint(record.looks.EVEN | record.looks.EVEN << 2, true) == .Some(rules.colours[2])
+    // Bits above the colours say what is missing: 51 has no row in Divisions.
+    for look in [15i64, 51 << 8 | 1 << 4 | 15] { assert rules.tint(look, false) is .None && rules.tint(look, true) is .None }
 }
 
 priv fn hit_on(kind: map.gui.sprites.UnitKind, members: [u64], ours: bool) -> map.gui.sprites.UnitHit {

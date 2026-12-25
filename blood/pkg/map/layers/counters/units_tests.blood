@@ -267,6 +267,15 @@ test "the icons of battles" {
     assert unknown.markers[0].tint is .None && unknown.markers[0].progress == own.progress
     let told = unknown.told_gaps(dark.look())
     assert told.len() == 2 && told[1].0 == "plate and wedge omitted (survival estimate): the LandCombatDetails table is unavailable (not read), so the combat is unknown" && told[1].1 == [70]
+    // The look says whose row is missing, and in which table.
+    for (kind, text) in [
+        (1i64, "the Divisions table has no row for division 88"), (2, "the DivisionPanelStats table is unavailable (not read), so committed division 88, whose maximum hit points the early damage estimate reads is unknown")
+        (3, "the LandCombatDivisions table is unavailable (not read), so committed division 88 on side 1 is unknown"), (4, "committed division 88 on side 1 has no stats in its LandCombatDivisions row or its division's rows")
+    ] {
+        let (other, named) = battles_shown(88 << 8 | 1 << 7 | kind << 4 | 15)?
+        let words = named.told_gaps(other.look())
+        assert named.markers[0].tint is .None && words.len() == 2 && words[1].0 == "plate and wedge omitted (survival estimate): $text" && words[1].1 == [70]
+    }
     // Nothing of it in another part of the map.
     let viewer = map.reads.Viewer.nothing()
     viewer.read(hand.look(), .Recorded, false)?

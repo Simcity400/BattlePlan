@@ -61,6 +61,8 @@ pub fn BattleMarks.next(marks: BattleMarks, on: record.file.Recording, first_run
     let next: Option<u64> = .None
     for at in 0..on.runs.len() {
         let run: view record.file.RunDirectory = on.runs[at].directory
+        // A run that was begun and has no hour yet: nothing could ever reach its end.
+        if run.through < run.first { continue }
         if marks.known(run.run) is .Some(held) && held.reached() is .Some(last) && last >= run.through { continue }
         if run.run == first_run { return .Some(at) }
         if next is .None { next = .Some(at) }

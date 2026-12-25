@@ -7,7 +7,8 @@ namespace record.looks
 /// The rows of a look are those of its table, by their number in the run.
 @derive(Copy, Eq)
 pub enum Look {
-    /// LandCombats: what an attacker sees of it in the lower two bits, what a defender sees above them, each a `Colour`.
+    /// LandCombats: what an attacker sees of it in the lower two bits, what a defender sees in the two above them. Where nobody knows it both are
+    /// `UNKNOWN`, and the bits above say what is missing (`ColourGap.of`).
     Colour
     /// DivisionStatus: 0 for the crate of the lowest supply, then 1 and 2, 3 for no crate, and `UNDECIDED`. A division without a value has no
     /// recorded supply: then the app says nothing of the whole stack.
@@ -28,6 +29,55 @@ pub const BEHIND: i64 = 1
 pub const EVEN: i64 = 2
 /// A row that the colour needs is missing, or its table was not read in this hour.
 pub const UNKNOWN: i64 = 3
+
+/// What the colour of a battle lacks: the first thing that the app misses (Rust: `ScoreGap`, and no row of details at all).
+@derive(Copy, Eq)
+pub enum ColourGap {
+    Details
+    /// Its row in Divisions.
+    Division(u64)
+    /// The most hit points of a committed division, in DivisionPanelStats.
+    MaximumStrength(u64)
+    /// The row of a committed division in LandCombatDivisions.
+    Member { side: u8, division: u64 }
+    /// The numbers of a committed division that has its row there.
+    Numbers { side: u8, division: u64 }
+    /// Something that no recording is known to lack.
+    Other
+}
+
+/// Behind the two colours: three bits for the kind, one for the side, and the division.
+priv const GAP_KIND: i64 = 4
+priv const GAP_SIDE: i64 = 7
+priv const GAP_DIVISION: i64 = 8
+
+/// The look of a battle that has this gap.
+fn ColourGap.number(gap: ColourGap) -> i64 {
+    let (kind, side, division): (i64, u8, u64) = match gap {
+        .Details => (0, 0, 0)
+        .Division(division) => (1, 0, division)
+        .MaximumStrength(division) => (2, 0, division)
+        .Member { side, division } => (3, side, division)
+        .Numbers { side, division } => (4, side, division)
+        .Other => (5, 0, 0)
+    }
+    if division >> 55 != 0 { return ColourGap.Other.number() }
+    UNKNOWN << 2 | UNKNOWN | kind << GAP_KIND | side.to_i64() << GAP_SIDE | division.to_i64() << GAP_DIVISION
+}
+
+/// What the look of a battle lacks, or none when both sides know its colour.
+pub fn ColourGap.of(look: i64) -> Option<ColourGap> {
+    if (look & 3) != UNKNOWN && ((look >> 2) & 3) != UNKNOWN { return .None }
+    let (side, division) = (((look >> GAP_SIDE) & 1).to_u8(), (look >> GAP_DIVISION).to_u64())
+    .Some(match (look >> GAP_KIND) & 7 {
+        0 => .Details
+        1 => .Division(division)
+        2 => .MaximumStrength(division)
+        3 => .Member { side, division }
+        4 => .Numbers { side, division }
+        _ => .Other
+    })
+}
 
 /// The supply is recorded only in the steps that the game shows, and a threshold lies within the step.
 pub const UNDECIDED: i64 = 4

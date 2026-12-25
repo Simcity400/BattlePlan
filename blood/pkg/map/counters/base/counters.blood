@@ -10,7 +10,7 @@ pub struct LandBattleRules {
 }
 /// The colour of a battle's bar for a side, out of `record.looks.Look.Colour`. None when nobody can tell how the battle goes.
 pub fn LandBattleRules.tint(rules: LandBattleRules, look: i64, defending: bool) -> Option<[f32; 4]> {
-    let own = if defending { look >> 2 } else { look & 3 }
+    let own = (if defending { look >> 2 } else { look }) & 3
     if own == record.looks.AHEAD { .Some(rules.colours[0]) } else if own == record.looks.BEHIND { .Some(rules.colours[1]) } else if own == record.looks.EVEN { .Some(rules.colours[2]) } else { .None }
 }
 fn LandBattleRules.read(defines: content.defines_values.Defines) -> LandBattleRules fails { content.Failure } {

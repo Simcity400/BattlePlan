@@ -29,9 +29,8 @@ enum MarkerCause {
     Undefended(u8)
     /// The division whose organisation nobody knows.
     Progress(u64)
-    NoDetails
-    /// Something else that its colour is made of.
-    Unrated
+    /// What its colour is made of.
+    Unrated(record.looks.ColourGap)
     /// A limit and no gap: the icon is drawn with the frame that it kept.
     Kept(record.derive.engaged.KeptIcon)
 }
@@ -72,8 +71,10 @@ priv const FIRST_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSide
 priv const OTHER_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "defender_secondary")
 priv const ORGANISATION_LEFT: AmountColumn = amount(.Divisions, "organisation")
 priv const COLOUR: map.hour.NumberColumn = map.hour.look(.Colour)
-/// Only which battles have a row there.
+/// Of these tables only how they stand is asked, for the words of the report.
 priv const DETAILS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.LandCombatDetails.id()), field: .Alive }
+priv const MEMBERS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.LandCombatDivisions.id()), field: .Alive }
+priv const PANELS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.DivisionPanelStats.id()), field: .Alive }
 priv const MAP_ENTITY: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "map_entity")
 /// The bits of a side's flags that say that ships fire into the battle.
 priv const BOMBARDMENT: u32 = 0x1800
@@ -108,7 +109,7 @@ pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven)
 pub fn LandMarkers.reads() -> Vec<record.file.Column> {
     let columns: Vec<record.file.Column> = [
         map.hour.column(.CountryLinks, "canonical_slot"), BATTLE_PROVINCE.column, BATTLE_ATTACKERS.column, BATTLE_DEFENDERS.column, INDICATOR.column, SIDE_FLAGS.column, FIRST_ATTACKERS.column
-        FIRST_DEFENDERS.column, OTHER_DEFENDERS.column, COLOUR.column, DETAILS, DIVISION_PROVINCE.column, ORGANISATION_LEFT.column.column, MAP_ENTITY.column
+        FIRST_DEFENDERS.column, OTHER_DEFENDERS.column, COLOUR.column, DETAILS, MEMBERS, PANELS, DIVISION_PROVINCE.column, ORGANISATION_LEFT.column.column, MAP_ENTITY.column
         ORDINARY_WAY.column, ALTERNATE_WAY.column
     ]
     add_columns(mut columns, MOVEMENT_COLUMNS)
@@ -118,14 +119,13 @@ pub fn LandMarkers.reads() -> Vec<record.file.Column> {
 /// The tables that an icon is made of, those that can be believed at the hour.
 struct BattleTables {
     sides: Option<map.hour.TableAt>
-    details: Option<map.hour.TableAt>
     divisions: Option<map.hour.TableAt>
     movement: Option<map.hour.TableAt>
 }
 
 fn BattleTables.of(hour: map.hour.Hour) -> BattleTables from { hour } fails { map.hour.Withheld } {
     BattleTables {
-        sides: rows_there(hour, .LandCombatSides)?, details: rows_there(hour, .LandCombatDetails)?, divisions: rows_there(hour, .Divisions)?, movement: rows_there(hour, .DivisionMovement)?
+        sides: rows_there(hour, .LandCombatSides)?, divisions: rows_there(hour, .Divisions)?, movement: rows_there(hour, .DivisionMovement)?
     }
 }
 
@@ -217,8 +217,8 @@ priv fn LandMarkers.marker_of(mut out: LandMarkers, own: BattleRow, colour: Opti
     }
     let tint: Option<[f32; 4]> = if colour is .Some(look) { rules.tint(look, defending) } else { .None }
     if tint is .None {
-        let has_details = if lent(tables.details) is .Some(details) { row_with(details, own.battle) is .Some(_) } else { false }
-        out.gaps.push(MarkerGap { battle: own.battle, cause: if has_details { .Unrated } else { .NoDetails } })
+        let gap: Option<record.looks.ColourGap> = if colour is .Some(look) { record.looks.ColourGap.of(look) } else { .None }
+        out.gaps.push(MarkerGap { battle: own.battle, cause: .Unrated(gap ?? .Other) })
     }
     let marks = cells_of(sides, SIDE_FLAGS)?
     let flags: [u32; 2] = nested<[u32; 2]>(marks, row, mut out.room) catch { _ => [0u32, 0u32] }
@@ -300,9 +300,20 @@ priv fn MarkerCause.words(cause: MarkerCause, hour: map.hour.Hour) -> str {
             "icon omitted: ${map.reads.combat.undefended(why)}"
         }
         .Progress(division) => "percentage shows '?' (progress): ${missing_row(hour, .Divisions, "division $division")}"
-        .NoDetails => "plate and wedge omitted (survival estimate): ${missing_row(hour, .LandCombatDetails, "the combat")}"
-        .Unrated => "plate and wedge omitted (survival estimate): a row of its divisions is missing or was not read at this hour"
+        .Unrated(gap) => "plate and wedge omitted (survival estimate): ${missing_for_colour(hour, gap)}"
         .Kept(kept) => kept.limitation(record.derive.engaged.LAND_NO_HISTORY)
+    }
+}
+
+/// Rust: `marker_tint` and `ScoreGap::reason`.
+priv fn missing_for_colour(hour: map.hour.Hour, gap: record.looks.ColourGap) -> str {
+    match gap {
+        .Details => missing_row(hour, .LandCombatDetails, "the combat")
+        .Division(division) => missing_row(hour, .Divisions, "division $division")
+        .MaximumStrength(division) => missing_row(hour, .DivisionPanelStats, "committed division $division, whose maximum hit points the early damage estimate reads")
+        .Member { side, division } => missing_row(hour, .LandCombatDivisions, "committed division $division on side $side")
+        .Numbers { side, division } => map.reads.combat.ScoreGap.Numbers { side, division }.reason()
+        .Other => "what its colour is made of cannot be read at this hour"
     }
 }
 

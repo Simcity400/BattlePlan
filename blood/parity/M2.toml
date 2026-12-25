@@ -41,7 +41,8 @@ in the order of the live map; it goes once map.input.Overlay is in the same tree
 
 [[allowed]]
 part = "winter"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-26, 02:20"
 reason = """
 Snow under a box of gfx/posteffect_volumes.txt turns the finished picture wintry, as the game does: BuildPostEffectVolumeResources (0x14131b690) has
 post_effect_region_weights (0x14131a940) make the list of regions of each box, whose snow decides between posteffect_values_day and .._day_winter. The Rust app
@@ -69,14 +70,6 @@ agreed = "the lead, 2026-12-25, 12:08"
 reason = """
 The sea bed shows the shadows of its own picture. In the Rust app it is drawn before them and shows those of the picture before, which differs
 only while the camera, the light or a figure moves."""
-
-[[allowed]]
-part = "why a battle's mark has no colour"
-approved = false
-reason = """
-The colour of a land battle's mark comes out of `record.looks`, which says that it cannot be told and not which row is missing. When the battle has its row of
-LandCombatDetails, the report says "a row of its divisions is missing or was not read at this hour"; the Rust app names the division and the table. The mark is the
-same. Naming them takes 26 more columns near the ground, 225 MB over Spain."""
 
 [[allowed]]
 part = "offers of raids"

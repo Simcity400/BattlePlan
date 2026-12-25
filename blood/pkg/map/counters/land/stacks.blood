@@ -246,7 +246,7 @@ priv fn Scene.drawing(scene: Scene) -> Drawing {
 pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.Picture, given: StackGiven, mut glides: map.reads.routes.Glides, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
     let found = try scene_of(now, given)
     let .Ok(scene) = found else { return windows.show_nothing() }
-    if !shows_units(scene.part.defines, scene.mode, now.camera, scene.countries.at_peace_conference) { return windows.show_nothing() }
+    if !shows_units(scene.part.defines.counters_cutoff, scene.mode, now.camera, scene.countries.at_peace_conference) { return windows.show_nothing() }
     windows.room.open(scene, mut walk)
     let drawing = scene.drawing()
     let is_quiet = now.pointed is .None && now.left.is_empty() && windows.pointed is .None && windows.fading.is_empty() && glides.is_still()

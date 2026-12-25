@@ -3,7 +3,7 @@
 namespace record.looks
 
 /// Goes up with every change of a rule or of the bytes. Looks of another version are worked out again.
-priv const VERSION: u64 = 2
+priv const VERSION: u64 = 3
 
 /// The name of a run's section.
 pub fn section_of(run: u32) -> str { "map-looks.$run" }

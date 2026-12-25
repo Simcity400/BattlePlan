@@ -223,6 +223,17 @@ test "a battle is ahead only by more than a tenth" {
     assert coarse_strength(300, 300) == 100_000 && coarse_strength(199, 200) == 90_000 && coarse_strength(0, 200) == 10_000 && coarse_strength(5, 0) == 100_000
 }
 
+test "a colour that nobody knows says what is missing" {
+    let gaps = [
+        ColourGap.Details, ColourGap.Division(0), ColourGap.Division(51), ColourGap.MaximumStrength((1u64 << 55) - 1), ColourGap.Member { side: 0, division: 7 }, ColourGap.Member { side: 1, division: 7 }
+        ColourGap.Numbers { side: 1, division: 1 << 40 }, ColourGap.Other
+    ]
+    for gap in gaps { assert ColourGap.of(gap.number()) == .Some(gap) && gap.number() > 0 && (gap.number() & 15) == 15 }
+    // A number that has no room is not told as another one.
+    assert ColourGap.of(ColourGap.Division(1 << 55).number()) == .Some(.Other)
+    for own in [AHEAD, BEHIND, EVEN] { for other in [AHEAD, BEHIND, EVEN] { assert ColourGap.of(own << 2 | other) is .None } }
+}
+
 test "a crate stands below its threshold" {
     let rows = [(19_999i64, 0i64), (20_000, 1), (34_999, 1), (35_000, 2), (49_999, 2), (50_000, 3)]
     for (ratio, crate_) in rows { assert crate_at(ratio, SOME_RULES) == crate_ }

@@ -6,7 +6,7 @@ use playback_frames::{Framed, Frames};
 use recording::{Choices, Limits, Reader};
 use replay_data::rows::{TableId, tables};
 use viewer_counter_kit::combat_markers::{Held, LandCombatDefines, TintHeld, marker_tint};
-use viewer_engagements::land_combat_math::{ScoreDefines, combat_rows, conditions, member_values, side_scores};
+use viewer_engagements::land_combat_math::{ScoreDefines, ScoreGap, combat_rows, conditions, member_values, side_scores};
 use viewer_foundation::tables::rows;
 use viewer_unit_reads::counter_status::{SupplyFrame, SupplyRatio, SupplyThresholds, supply_frame_for};
 
@@ -79,7 +79,16 @@ fn main() {
                         Some(color) => colors.iter().position(|held| *held == color).expect("one of three") as u64,
                     }
                 };
-                looks[0].insert(combat.id, tint(true) << 2 | tint(false));
+                // What is missing stands above the two colours, as `record.looks.ColourGap.number` has it.
+                let scores = details.get(&combat.id).map(|detail| side_scores(detail, replay_data::rows::land_combat_members(own, &values[start..start + own.len()]), &held, [&combat.attackers, &combat.defenders], defines.scores));
+                let gap = match scores {
+                    None | Some(Ok(_)) => 0,
+                    Some(Err(ScoreGap::Division(id))) => 1 << 4 | id << 8,
+                    Some(Err(ScoreGap::MaximumStrength(id))) => 2 << 4 | id << 8,
+                    Some(Err(ScoreGap::Member { side, division })) => 3 << 4 | u64::from(side) << 7 | division << 8,
+                    Some(Err(ScoreGap::Numbers { side, division })) => 4 << 4 | u64::from(side) << 7 | division << 8,
+                };
+                looks[0].insert(combat.id, gap | tint(true) << 2 | tint(false));
             }
             for row in rows::<tables::DivisionStatus>(&frame).expect("rows").rows() {
                 let crate_ = row.recorded_supply_ratio_bounds().map_or(5, |bounds| match supply_frame_for(SupplyRatio::from_bounds(bounds), limits) {

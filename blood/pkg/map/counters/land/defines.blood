@@ -182,4 +182,5 @@ pub fn CounterDefines.priority(own: CounterDefines, table: map.modes.PriorityTab
 pub fn is_near(camera: map.base.Camera, cutoff: f32) -> bool { camera.is_free() || camera.height < cutoff }
 
 /// Whether the picture shows counters of units: the mode has them, the camera is near enough, and our country sits at no peace conference.
-pub fn shows_units(own: CounterDefines, mode: map.modes.Visibility, camera: map.base.Camera, at_peace_conference: bool) -> bool { mode.unit_counters && !at_peace_conference && is_near(camera, own.counters_cutoff) }
+/// `cutoff` is `CounterDefines.counters_cutoff`.
+pub fn shows_units(cutoff: f32, mode: map.modes.Visibility, camera: map.base.Camera, at_peace_conference: bool) -> bool { mode.unit_counters && !at_peace_conference && is_near(camera, cutoff) }
