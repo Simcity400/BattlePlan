@@ -6,6 +6,7 @@ The recorder's program as a whole, without a game. blood/parity/recorder-app hol
   pictures.py OURS RUST                            holds the pictures, the controls and the words against each other; `--sheet` lays pairs side by side
   scenes.py SCENE ours|rust                        under Wine with a screen of its own: first, settings, commands, listed, recovered, recovered-itself, rest
   logs.py RUNS SCENE ..                            the two logs of a scene line by line
+  flag.py PROGRAM GAME USER                        on Windows: a flag through the recorder's helper against the game's file
   pass.py PROGRAM RECORDING r3.exe                 on Windows: the pass after play by the recorder's helper over a copy of one recording
 
 The programs themselves run under Wine only. On a person's computer they would meet his recorder (one mutex, one class of the icon's window) and his game, which they would record.
@@ -47,6 +48,11 @@ what = "a folder with six recordings and one file that is none: the list in the 
 name = "pass"
 kind = "vectors"
 what = "the pass after play over a recording of ours: every cell as before, its date kept, nothing left beside it, and a second pass finds nothing to do"
+
+[[case]]
+name = "flag"
+kind = "bytes"
+what = "a flag out of a copy of the game: the first name that has one, none for a name that nobody has, none for a name that leads elsewhere"
 
 [[allowed]]
 case = "first"
