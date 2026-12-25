@@ -10,7 +10,7 @@ pub struct EpochPart {
     pub through: i32
     pub changes: u32
     pub section: SectionRef
-    /// How the section is written, which is one for all parts of a column.
+    /// How the section is written: as its column says (`ColumnDirectory.coding`), whether a directory or a page of it named the part.
     pub coding: Coding
 }
 

@@ -42,3 +42,71 @@ test "an optional number that is the least there is stands for none" {
     let today = plane.rewritten(rewrite)?
     assert today.state(0) == .Absent && today.state(1) == .Missing && today.numbers[1] == NO_REASON
 }
+
+/// Everything that is told of one row.
+priv struct HeardCells { told: Vec<(i32, State, i64)>, texts: Vec<Vec<u8>> }
+
+impl Watcher for HeardCells {
+    fn hears(watcher: HeardCells) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: HeardCells, plane: Plane, hour: i32) { watcher.told.push((hour, plane.state(0), plane.number(0))) }
+    fn number(mut watcher: HeardCells, row: u64, hour: i32, number: i64) { watcher.told.push((hour, .Value, number + row.to_i64())) }
+    fn bytes(mut watcher: HeardCells, row: u64, hour: i32, value: [u8]) {
+        watcher.told.push((hour, .Value, row.to_i64()))
+        watcher.texts.push(value.to_vec())
+    }
+    fn emptied(mut watcher: HeardCells, row: u64, hour: i32, state: State, reason: i64) { watcher.told.push((hour, state, reason + row.to_i64())) }
+}
+
+priv fn push_part(mut page: Vec<u8>, after: u8, changes: u8, offset: u8) {
+    // How long after the epoch's first hour it begins, ten hours, its changes, and its section, which has no slot in format 1.
+    page.push_bytes([after, 10, changes, offset, 1, 1, 0])
+    page.push_u64_le(0)
+}
+
+/// Two pages of a run of format 1 that goes on. The first declares a table with one column, whose epoch has a part up to hour 10 that lies at 50.
+/// The second adds the part up to hour 20, at 60.
+priv fn pages_of_two_parts(table: u16, field: u8, kind: u8) -> (Vec<u8>, Vec<u8>) {
+    // No page before it, up to hour 10, not finished, no words, and one table: number 0, declared here.
+    let first: Vec<u8> = [6, 0, 20, 0, 0, 1, 0, 1, 0]
+    push_varint(mut first, table.to_u64())
+    // A state read every hour, with no owner and one column, one key, no blocks of keys and no standings. The column's new epoch: from hour 0
+    // for ten hours, open, one key, no change, one part.
+    first.push_bytes([0, 0, 0, 0, 0, 0, 1, 2, field, kind, 0, 0, 1, 0, 0, 1, 0, 0, 10, 0, 1, 0, 1])
+    push_part(mut first, 0, 0, 50)
+    // Nothing goes on, no years, no rows of a log and no changes of them.
+    first.push_bytes([0, 0, 0, 0])
+    // Up to hour 20. The table is known, and column 0 goes on from hour 0 up to hour 20, open, with a part.
+    let second: Vec<u8> = [6, 0, 40, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 40, 0, 1]
+    push_part(mut second, 10, 1, 60)
+    second.push_bytes([0, 0, 0])
+    (first, second)
+}
+
+test "the changes of a part that a page adds to a structured or an optional column of format 1 are told as today's" {
+    // An option of a list of numbers as format 1 writes it, put whole into the empty cell, and the least number, which stands for none.
+    let list = b"\x01\x02\x00\x00\x00\x07\x00\x00\x00\x2c\x01\x00\x00"
+    let (edit, least): (Vec<u8>, Vec<u8>) = ([0, 0, 0, 0, list.len().to_u8()], [255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0])
+    edit.push_bytes(list)
+    for (table, field, kind, change) in [(5u16, 14u8, 1u8, edit), (526, 1, 0, least)] {
+        let (first, second) = pages_of_two_parts(table, field, kind)
+        let directory = RunDirectory.starting(1, RunStart.nowhere())
+        directory.apply(first, .EarlyByColumn)?
+        directory.apply(second, .EarlyByColumn)?
+        let column = directory.tables[0].columns[0].clone()
+        let entry = column.recent.entries[0]
+        let parts = column.recent.parts_of(entry)
+        assert parts.len() == 2 && parts[0].section.extent.offset == 50 && parts[1].section.extent.offset == 60 && directory.through == 20
+        for part in parts { assert part.coding == column.coding && part.coding.rewrite() != .ByColumn }
+        // The epoch opens at hour 0 with its one row absent and has no change. The part behind it has one, in hour 15.
+        let opening: Vec<u8> = [8, kind, 0, 10, 1, 0, 3, 1, 1, 2, 0, 0, 0, 0, 0, 0]
+        let later: Vec<u8> = [13, kind, 20, 10, 1, 0, 1, 10, 1, 0, 0]
+        later.push_bytes(change)
+        let read = Shelf { extents: [part.section.extent for part in parts], held: [.Raw(opening), .Raw(later)] }
+        let sections = Sections { read, kept: .None, coding: .EarlyByColumn }
+        let heard = HeardCells { told: [], texts: [] }
+        let cells = sections.watch(entry, parts, 20, EVERY_CHUNK, mut heard)?
+        let (state, number): (State, i64) = if kind == 1 { (.Value, 0) } else { (.Missing, NO_REASON) }
+        assert heard.told == [(0i32, State.Absent, 0i64), (15, state, number)] && cells.state(0) == state && cells.number(0) == number
+        if kind == 1 { assert heard.texts.len() == 1 && heard.texts[0].view_of() == b"\x01\x02\x07\xac\x02" && cells.bytes(0) == heard.texts[0].view_of() }
+    }
+}

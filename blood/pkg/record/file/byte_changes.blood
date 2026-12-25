@@ -205,7 +205,7 @@ priv fn Plane.put_named(mut plane: Plane, listed: [u8], mut texts: Named) fails 
             let span = span_at(plane.heap.len(), text.len())?
             plane.heap.push_bytes(text)
             while next < texts.last.len() && texts.last[next].0.to_u64() == number {
-                plane.clear(texts.last[next].1, .Value, span.number())
+                plane.put_span(texts.last[next].1, span)
                 next += 1
             }
         }

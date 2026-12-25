@@ -134,12 +134,22 @@ fn Plane.number_before(plane: Plane, row: u64) -> i64 { if plane.state(row) == .
 /// Gives a row of a number column this number.
 pub fn Plane.put_number(mut plane: Plane, row: u64, number: i64) { plane.clear(row, .Value, number) }
 
-/// Turns a cell into one without bytes: one without a value, or a number.
+/// Turns a cell into one without bytes: one without a value, or a number. A column of bytes holds no number: it would be taken for a place in
+/// the heap.
 pub fn Plane.clear(mut plane: Plane, row: u64, state: State, reason: i64) {
+    assert state != .Value || plane.kind == .Number
+    plane.put(row, state, reason)
+}
+
+/// Gives a row of a column of bytes the ones that lie in the heap already.
+fn Plane.put_span(mut plane: Plane, row: u64, span: Span) { plane.put(row, .Value, span.number()) }
+
+@inline
+priv fn Plane.put(mut plane: Plane, row: u64, state: State, number: i64) {
     plane.reach(row)
     plane.release(row)
     plane.states[row] = state
-    plane.numbers[row] = reason
+    plane.numbers[row] = number
 }
 
 priv fn Plane.release(mut plane: Plane, row: u64) {

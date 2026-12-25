@@ -93,7 +93,7 @@ priv fn apply_to_table(mut c: Cursor, coding: Coding, run_first: i32, mut table:
     }
     for _ in 0..c.count()? {
         let at = table.column_at(c.count()?)?
-        continue_epoch(mut c, coding, mut table.columns[at].recent)?
+        continue_epoch(mut c, mut table.columns[at])?
     }
     for _ in 0..c.count()? {
         let at = table.column_at(c.count()?)?
@@ -109,12 +109,12 @@ priv fn TableDirectory.column_at(table: TableDirectory, column: u64) -> u64 fail
     column
 }
 
-priv fn continue_epoch(mut c: Cursor, coding: Coding, mut recent: EpochList) fails { Refused } {
+priv fn continue_epoch(mut c: Cursor, mut column: ColumnDirectory) fails { Refused } {
     let first = c.hour()?
     let through = c.hour()?
     let closed = c.flag()?
-    let part: Option<EpochPart> = if c.flag()? { .Some(EpochPart.read(mut c, coding, first)?) } else { .None }
-    recent.continue_open(first, part, through, closed)?
+    let part: Option<EpochPart> = if c.flag()? { .Some(EpochPart.read(mut c, column.coding, first)?) } else { .None }
+    column.recent.continue_open(first, part, through, closed)?
 }
 
 fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {

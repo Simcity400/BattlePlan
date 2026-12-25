@@ -112,3 +112,21 @@ test "a column of bytes says where its values lie, up to the last byte that 32 b
     picked.set_cell(2, other, 0)?
     assert picked.bytes(0) == b"two" && picked.number(1) == 5 && picked.state(1) == .Missing && picked.bytes(2) == b"before"
 }
+
+/// A test can look at a trap only where it can fork, so on Windows this one says nothing.
+test "a number put into a column of bytes ends the program and is not taken for a place in the heap" {
+    let plane = Plane.with_capacity(.Bytes, 2)
+    plane.put_bytes(0, b"one")?
+    provide { std.os.Libc, std.test.TrapChild } {
+        std.test.expect_trap_msg("assert") {
+            let hurt = plane.clone()
+            hurt.put_number(1, 3)
+        }
+        std.test.expect_trap_msg("assert") {
+            let hurt = plane.clone()
+            hurt.clear(0, .Value, 0)
+        }
+    }
+    plane.clear(0, .Missing, 4)
+    assert plane.number(0) == 4 && plane.bytes(0).is_empty()
+}
