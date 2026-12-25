@@ -53,7 +53,8 @@ READ_IN_PARTS = {"recorded.uk8": ("0/16", "4/16", "8/16", "12/16"), "recorded.lo
 TESTS = tuple(f"tests.{name}" for name in ("plain", "guns", "rough-sea", "long-dusk"))
 # How a set is cut into commands, and which seeds each of its setups gets. The largest navies fight one battle each.
 PARTS = {"recorded.uk8": (3, "0..2"), "recorded.long8": (3, "0..2"), "made.plain": (8, "0..3"), "made.vanilla": (4, "0..2"), "starts.vanilla": (4, "0..1"), "starts.campaign": (4, "0..1")}
-YARDS = {"yard-small": 3000, "yard-middle": 40, "yard-large": 12, "yard-hunt": 40}
+# Battles a round: enough that thread time, which moves in steps of 10 ms, is seconds.
+YARDS = {"yard-small": 3000, "yard-middle,yard-large,yard-hunt": 16}
 MODS = {"campaign": f"{DRIVE}/mods/3747646769", "long8": f"{DRIVE}/mods/3747646769", "modded": f"{DRIVE}/mods/1521695605", "uk8": f"{DRIVE}/mods/bpnaval"}
 
 
@@ -262,7 +263,7 @@ def time(asked):
     steps = []
     for round in range(asked.rounds):
         for program in programs:
-            steps += [navy(f"time {common} --only {yard} --battles {count} --out {program}.{yard}.{round}", program) for yard, count in YARDS.items()]
+            steps += [navy(f"time {common} --only {yards} --battles {count} --out {program}.{at}.{round}", program) for at, (yards, count) in enumerate(YARDS.items())]
             steps += ["uptime"]
     steps += [navy(f"time {common} --only yard-large --what pool --battles 1024 --out {program}.pool.0", program) for program in programs]
     steps += [navy(f"time {common} --only yard-small --what search --fleets 500 --out {program}.search.0", program) for program in programs]

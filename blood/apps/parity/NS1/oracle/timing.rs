@@ -34,7 +34,7 @@ pub fn of_process() -> f64 {
 }
 
 /// Battles 0 to N of each setup, one after the other on this thread, R times over. A line for each time:
-/// `fight NAME ROUND MS_PER_BATTLE WALL_MS_PER_BATTLE HOURS_PER_BATTLE HOURS_HUNTED ALLOCATIONS KIB ROLLS SHIPS`, all but the last two for one battle.
+/// `fight NAME ROUND MS_PER_BATTLE WALL_MS_PER_BATTLE HOURS_PER_BATTLE HOURS_HUNTED ALLOCATIONS KIB SHIPS`, all but the last for one battle.
 /// The first line of a setup is `made NAME MS_ASSEMBLE MS_TRIAL`: what comes once before all of its battles.
 pub fn battles(opened: &Opened, setups: &[Case], count: u32, rounds: usize) -> Result<String, String> {
     let lab = &opened.lab;

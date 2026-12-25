@@ -1,8 +1,9 @@
 unit = "NS1"
 what = "the reference of the Naval Simulator (pull request #2060 at 5cab099c3a): a Rust program that writes down what the pull request's own functions work out. No Blood code belongs to it"
+folders = ["apps/parity/NS1", "parity/NS1"]
 rust = "blood/apps/parity/NS1/oracle: `navy`, laid into a checkout of the pinned commit by lay.py; the branch blood/NS-reference holds it laid in"
 run = "blood/parity/NS1/run.py, whose head says each step; the formats stand at the head of tell.rs, hours.rs and hunt.rs"
-places = "programs in reference/programs/navy-5cab099c3a, inputs in captures/navy: game, users/NAME, recordings/NAME.battleplan, setups/WHAT.LAB.jsonl"
+places = "programs in reference/programs/5cab099c3a, inputs in captures/navy: game, users/NAME, recordings/NAME.battleplan, setups/WHAT.LAB.jsonl, caches/LAB"
 
 [[case]]
 name = "twice"
@@ -27,3 +28,20 @@ compares = "`navy` against the same program with one wrong value in the engine, 
 10 = "a raider with full efficiency rolls for its efficiency"
 11 = "an admiral rises a level when the experience equals the cost"
 12 = "strike forces are asked in the order of the list, not the nearest first"
+
+[cost]
+measured = "Rust alone, for there is no Blood engine yet: `run.py time`, both programs in turn on one Boat machine under Wine 9 that others used too (8 cores of an AMD EPYC, load 14 to 21), three rounds of 3,000 battles for the smallest pair and 16 for the others, one thread, its thread time (which moves in steps of 10 ms) without the opening of the game. `shipped` is built as releases are, thin LTO; `navy` as the other references"
+goal = "a tenth of `shipped` on the same machine in the same run: about 0.05 ms, 5 to 8 ms, 22 to 33 ms and 6 to 9 ms a battle"
+rows = "yardstick of starts.vanilla: ships, hours of a battle in the mean | ms a battle, shipped, smallest to largest round | navy | shipped once before on a quieter hour of another machine | what a battle asks for memory"
+table = [
+  "yard-small: 12 ships, 50 hours | 0.57 to 0.62 | 0.70 to 0.75 | 0.47 | 532 times, 181 KiB",
+  "yard-middle: Japan 218 against France 174, 101 hours | 68.8 to 80.0 | 81.3 to 85.0 | 53 | 8,258 times, 5.5 MiB",
+  "yard-large: Britain 310 against the USA 300, 1939, 198 hours | 319.4 to 335.6 | 332.5 to 400.6 | 218 | 17,937 times, 16.1 MiB",
+  "yard-hunt: 670 ships with convoys, 117 hours and 10 of hunting | 75.0 to 86.3 | 85.0 to 93.8 | 58 | 7,985 times, 4.0 MiB",
+]
+once = "before the battles of a setup: `assemble` 2.0 ms small, 13 to 15 middle, 16 to 18 large, 14 to 17 hunt (shipped); `Trial::new` under 0.5 ms"
+waits = [
+  "1,024 battles of yard-large on all threads with their reports, once each: shipped 85.1 s by the clock and 324.5 s of processor, navy 148.0 s and 385.2 s",
+  "a search of 500 fleets from yard-small, 36,400 battles, once each: shipped 41.4 s and 61.2 s, navy 37.5 s and 73.0 s",
+  "opening the game: 107 to 240 s with nothing kept, from 8 s with what an earlier opening kept; the catalogue 8 to 36 s; listing the battles of a recording 2 s (long8) and 4 s (uk8), reading one 0.8 to 0.9 s",
+]
