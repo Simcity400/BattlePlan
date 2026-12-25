@@ -2,6 +2,8 @@
 ///
 ///     let weather = Weather.new()                         // when the recording is opened
 ///     weather.read(at, mut times)                         // behind the closed gate
+///     ..                                                  // everybody else reads
+///     weather.read_again(at)                              // the last thing before the gate opens
 ///     let tables = weather.tell(stretch, mut times)       // the gate is open again
 ///     ..                                                  // the frame with the tables is staged
 ///     weather.settled()                                   // and only then
@@ -24,9 +26,10 @@ pub struct Tables {
     pub provinces: collector.projection.Told<record.tables.domains.weather.WeatherProvinceRow>
 }
 
-/// For `status.json`: in how many hours the stretches were enough, and in how many everything was read.
+/// For `status.json`: in how many hours the stretches were enough, and in how many everything was read. Then in how many the game was still at work on the
+/// display's grid at the end of the first read, and how many were told without the grid.
 @derive(Copy, Eq, std.Json)
-pub struct Counts { pub hours_in_part: u64, pub hours_whole: u64 }
+pub struct Counts { pub hours_in_part: u64, pub hours_whole: u64, pub displays_read_again: u64 = 0, pub displays_missing: u64 = 0 }
 
 /// The last hour of which both tables could be read, and where the update stood in it.
 @derive(Copy)
@@ -84,6 +87,14 @@ pub fn Weather.read(mut weather: Weather, at: collector.projection.At, mut times
         is_whole = found.runs.is_none()
     }
     if is_whole { weather.counts.hours_whole += 1 } else { weather.counts.hours_in_part += 1 }
+}
+/// Behind the closed gate still, when everybody else has read: the display's grid once more, if the game was at work on it. It is redrawn with the picture of the
+/// map and not in the hourly update, so it may be done by now. In every other hour this looks at one text and does nothing.
+pub fn Weather.read_again(mut weather: Weather, at: collector.projection.At) needs { collector.core.Reading } {
+    if !(weather.provinces_went is .Rows(_)) || !weather.provinces.awaits_display() { return }
+    weather.counts.displays_read_again += 1
+    let found = try engine.world.WeatherManagerReader.new(at.game)
+    if found is .Ok(reader) { weather.provinces.read_display(reader) }
 }
 priv fn Weather.read_areas(mut weather: Weather, at: collector.projection.At) -> Option<Start> needs { collector.core.Reading } {
     let reader = engine.world.WeatherManagerReader.new(at.game) catch { engine.memory.Refused { why } => {
@@ -163,6 +174,7 @@ priv fn Weather.tell_provinces(mut weather: Weather, at: collector.projection.Mo
         let nothing: Vec<record.tables.domains.weather.WeatherProvinceRow> = []
         return weather.told_provinces.tell_whole(at, weather.provinces_went, move nothing)
     }
+    if weather.provinces.display_failure.is_some() { weather.counts.displays_missing += 1 }
     let begins = true
     if weather.words is .Some(words) { begins = weather.passes.go_on(weather.hour, words, weather.is_proved, weather.provinces.rows) } else { weather.passes.forget() }
     weather.provinces.tell(mut weather.told_provinces, at, begins, weather.passes)
