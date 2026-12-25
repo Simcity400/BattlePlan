@@ -54,7 +54,7 @@ line = "the names below bars of months and years when only the room below the pl
 lines = 0
 shown = "apps/parity/W4/reference.py: labels: Stamp::fresh(), stamps, totals: m.totals"
 reason = "The Rust app draws them again only when their words, centres or rows change (widget-time-chart/src/months.rs, the stamp of the labels), not when the band they stand in is higher or lower, as after a foot with a total has appeared: they stay at their old height. Ours follow the band. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; without the repair 12 lines of one chart in 1,040 (AGAIN empty, 1, 2 and none)."
-approved = false
+approved = true
 
 [[allowed]]
 case = "charts"
@@ -161,7 +161,7 @@ line = "the level end of a line that is one hour long"
 lines = 0
 shown = "parity/W4.done: a level end of one hour"
 reason = "In one chart of 1,300 the Rust app draws the end of a line that has stayed level for an hour as a line of that hour in a stretch of its own, ours as a dot at the end of the stretch before: 0.0035 pixels against none, at the same place, as long as their round ends. 4 lines with AGAIN set to nothing, none in the draw that is compared."
-approved = false
+approved = true
 
 [[cost]]
 how = "blood/apps/parity/W4/bench.rs and bench.blood: both programs do the same, one after the other, on one Boat machine (Wine 9) that others used too, five rounds in turn. Rust is the app as it is (reference.py --as-it-is). Only for log12 and falls12 it is the repaired one (--edges), in rounds of their own: the app as it is ends there in the panic of the first [[allowed]] entry. The repaired one makes the legend anew in every frame, where the app takes it over, so those two ratios flatter ours a little. One build of a widget of 1600 x 900 pixels, by the clock; making the chart or the timeline of an hour is not in it. The middle build of each step, of the five rounds the middle one, and the ratio Rust : ours with the least and the most that two rounds give. taken: how often ours took memory. marks: how many are in the picture. lines12, log12, falls12: 12 lines with a reading a day over twelve years, of which one is shown; on Log Scale; the same with a quarter of the readings nothing. stack8, share8: 8 layers. lanes20, lanes450: so many lanes with 200 bars each. later, earlier: a drag by 1/200 of the hours shown. drag: the same for lanes, with the pointer nowhere; blank, gap: with the pointer on one. zoom: by 40 hours. pointer: it comes to another place. quiet hour: the next hour, in which no line has anything new. hour: one in the eight after a reading, while the ends of the lines move. far: a jump of years. first: the first build, one a round."

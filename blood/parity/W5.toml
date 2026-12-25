@@ -52,7 +52,7 @@ line = "widget.breakdown: what the hover card says a click does, after a place w
 lines = 0
 shown = "parity/W5.done: the card of the Rust app still says Drill"
 reason = "Where a saved place is held whose parts are not there, a click on a part does nothing in both apps. The Rust app looks up what a click does only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so the card of a resting pointer still promises Drill. Ours looks when the card is made and promises nothing. None in the draw that is compared; 3 lines of 300 breakdowns with AGAIN=32, 4 with AGAIN=33."
-approved = false
+approved = true
 
 [[allowed]]
 case = "breakdowns, views, views-uk8"

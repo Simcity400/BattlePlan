@@ -46,20 +46,20 @@ what = "dev.py: `dev finalize` twice and `dev inspect` of battleplan-recorder.ex
 
 [[allowed]]
 what = "Compactions group the columns of a section by who reads them (R4's rule), Rust by table. The recordings of these short sessions are 2 to 3 percent longer. Every cell is the same"
-approved = false
+approved = true
 
 [[allowed]]
 what = "One section more, recorder.ours, says which run our recorder wrote (R6)"
-approved = false
+approved = true
 
 [[allowed]]
 what = "`dev finalize` adds our findings: one revision and the tables finding.* more"
-approved = false
+approved = true
 
 [[allowed]]
 what = "When no game folder is known, the reason why TemperatureContent is not worked out names another layer: `game files of vanilla are not installed` where Rust says `game files of tweakergui_assets at map/default.map are not installed`. A recorder that runs beside the game knows the folder"
-approved = false
+approved = true
 
 [[allowed]]
 what = "completed.json names recordings by their plain path; Rust's have \\\\?\\ in front"
-approved = false
+approved = true
