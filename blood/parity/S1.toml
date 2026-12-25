@@ -14,6 +14,11 @@ inputs = "the same with uk8, a campaign from 1939 to 1943 with a mod of its own"
 compares = "the same"
 
 [[case]]
+kind = "uk-near"
+inputs = "the same at an hour of uk8, the hour behind it and the same hour a day later. The ten hours of the others lie weeks apart, so that few tables are taken over from one to the next; here most are"
+compares = "the same: what a world keeps of the hour before (`World.after`) is right"
+
+[[case]]
 kind = "modded"
 inputs = "the blocks, scripted triggers and all other content of a large mod (Workshop item 1521695605) at the ten hours of long8"
 compares = "the same; much of what the mod names is not in the recording, so this is above all a comparison of refusals"
