@@ -8,6 +8,10 @@
 /// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture.
 ///            Behind CASES may stand what is left out, in the names of the app's `--layers`, as `counters,labels`
 ///
+/// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
+///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
+/// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse
+///
 /// The Rust side of the steps of a drag is the app's own still picture: `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720
 /// --layers counters,labels --presentation-time T --map-time T --out FILE`, with T the clock of the picture. It draws the buttons of the map modes over it, which
 /// the view does not. For the other commands there is none yet: it has to call `PostPass`, `Volumes::select` and `OrderAssets::load` of the app itself.
@@ -16,7 +20,7 @@ namespace parity_m2
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view GAME USER CACHE OUT DXC CASES [LEFT OUT]")
+        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view|shots|cards GAME USER CACHE OUT DXC CASES ..")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
@@ -124,6 +128,7 @@ priv fn with_card(bench: Bench, mut out: Out) needs { All } fails { Broken } {
         "arrows" => try arrows(bench, mut card, mut out)
         "passes" => try pipelines(bench, mut card, mut out)
         "view" => try drawn(bench, mut card, mut out)
+        "shots" | "cards" => try whole(bench, mut card, mut out)
         _ => try held(bench, mut out)
     }
     card.close()
@@ -320,7 +325,7 @@ priv fn drawn(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fai
             let (parts, fault) = whole_map(bench, mut card, mut out)
             let passes = shade.Passes.open()
             let ring = wgpu.Ring.new()
-            let done = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try draw_all(bench, on, parts, passes, mut card, mut ring, mut out) }
+            let done: Result<(), Broken> = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try draw_all(bench, on, parts, passes, mut card, mut ring, mut out) }
             ring.close()
             passes.close()
             parts.release()

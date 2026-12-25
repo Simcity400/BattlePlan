@@ -68,6 +68,12 @@ fn card_ground(given: CardGiven, bonds: Bonds) -> MissionGround from { given, bo
     MissionGround { rules: parts.mission_rules()?, basis: given.world.basis(), still, bonds }
 }
 
+/// A column of the rows that are there, also where the recorder left some out. Nothing where the hour has no such table.
+priv fn column_there(frame: record.derive.Frame, table: record.tables.Table, name: str) -> Option<record.derive.LooseColumn> from { frame } fails { record.Invalid } {
+    let .Some(held) = frame.table(table) else { return .None }
+    if held.stand.has_rows() { .Some(held.loose_column(frame.hour, name)?) } else { .None }
+}
+
 /// Takes the task forces of `registered` and all of their fleets.
 fn CardMissions.gather(mut missions: CardMissions, frame: record.derive.Frame, registered: Vec<u64>) fails { record.Invalid } {
     missions.facts.clear()
@@ -79,7 +85,7 @@ fn CardMissions.gather(mut missions: CardMissions, frame: record.derive.Frame, r
     for id in registered { if fleets.find(id) is .Some(at) { wanted.push(fleets.number(at).to_u64()) } }
     wanted.sort()
     wanted.dedup()
-    let (is_in, engagement) = (try frame.column(.TaskForceCounterInputs, "is_in_regions"), try frame.column(.TaskForceCounterInputs, "engagement_rule"))
+    let (is_in, engagement) = (column_there(frame, .TaskForceCounterInputs, "is_in_regions")?, column_there(frame, .TaskForceCounterInputs, "engagement_rule")?)
     frame.check_complete(.TaskForceMissions)?
     // `Frame.column` is for numbers that every row has: it ends the program for a column of lists.
     let (currents, lists) = (frame.column(.TaskForceMissions, "current_region")?, frame.loose_column(.TaskForceMissions, "regions")?)
@@ -87,7 +93,9 @@ fn CardMissions.gather(mut missions: CardMissions, frame: record.derive.Frame, r
         if !holds_unit(wanted, fleets.number(at).to_u64()) { continue }
         let id = fleets.keys()[at].low
         let inputs: Option<(u8, i32)> = .None
-        if is_in is .Ok(marks) && engagement is .Ok(rules) { if marks.find(id) is .Some(own) { inputs = .Some((marks.number(own).to_u8(), rules.number(own).to_i32())) } }
+        if is_in is .Some(marks) && engagement is .Some(rules) && marks.find(id) is .Some(own) {
+            if (try marks.optional(own)) is .Ok(.Some(mark)) && (try rules.optional(own)) is .Ok(.Some(rule)) { inputs = .Some((mark.to_u8(), rule.to_i32())) }
+        }
         let (current, areas): (u32, Vec<u32>) = (0, [])
         if currents.find(id) is .Some(own) {
             current = currents.number(own).to_u32()
@@ -257,10 +265,8 @@ priv fn CardMissions.gather_rules(mut missions: CardMissions, frame: record.deri
     missions.facts.features = record.derive.modifiers.features_of(frame)
     for ship in missions.facts.ships { if !tokens.contains(ship.class.to_u32()) { tokens.push(ship.class.to_u32()) } }
     tokens.sort()
-    match (try frame.loose_column(.LexicalTokens, "literal")) {
-        .Err(refused) => { missions.facts.lacks.words = .Some(refused.why.clone()) }
-        .Ok(words) => for token in tokens { missions.facts.words.push((token, word_in(words, frame.is_complete(.LexicalTokens), token))) }
-    }
+    let (words, is_told) = (column_there(frame, .LexicalTokens, "literal")?, frame.is_complete(.LexicalTokens))
+    for token in tokens { missions.facts.words.push((token, word_in(words, is_told, token))) }
     if (try frame.check_complete(.Fleets)) is .Err(refused) { missions.facts.lacks.fleets = .Some(refused.why.clone()) } else {
         let homes = frame.column(.Fleets, "home_base")?
         for fleet in fleets { if homes.find(fleet) is .Some(at) { missions.facts.homes.push((fleet, homes.number(at).to_u32())) } }
@@ -268,17 +274,19 @@ priv fn CardMissions.gather_rules(mut missions: CardMissions, frame: record.deri
     if (try frame.check_complete(.NavalBases)) is .Err(refused) { missions.facts.lacks.bases = .Some(refused.why.clone()) } else if frame.table(.NavalBases) is .Some(held) { for key in held.keys { missions.facts.bases.push(key.low.to_u32()) } }
 }
 
-/// The word of a token in the column of words. `is_whole` says whether the hour has all of them.
-priv fn word_in(words: record.derive.LooseColumn, is_whole: bool, token: u32) -> Result<str, content.tables.table_access.TokenError> {
+/// The word of a token in the column of words. `is_told` says whether the hour has all of them.
+priv fn word_in(words: Option<record.derive.LooseColumn>, is_told: bool, token: u32) -> Result<str, content.tables.table_access.TokenError> {
     if token == 0 { return .Err(.Rejected) }
-    let .Some(at) = words.find(token.to_u64()) else { return .Err(if is_whole { .Absent(token) } else { .Missing(token) }) }
-    if spelling_in(words.bytes(at)) is .Some(text) { .Ok(text) } else { .Err(.NotText(token)) }
+    if words is .Some(column) && column.find(token.to_u64()) is .Some(at) {
+        if spelling_in(column.bytes(at)) is .Some(text) { return .Ok(text) }
+        return .Err(.NotText(token))
+    }
+    .Err(if is_told { .Absent(token) } else { .Missing(token) })
 }
 /// Looks up the word of a kind of ships that none of the gathered forces has.
 fn CardMissions.learn_word(mut missions: CardMissions, frame: record.derive.Frame, token: u32) fails { record.Invalid } {
-    if missions.facts.lacks.words is .Some(_) || missions.facts.words.any({ own => own.0 == token }) { return }
-    let words = frame.loose_column(.LexicalTokens, "literal")?
-    missions.facts.words.push((token, word_in(words, frame.is_complete(.LexicalTokens), token)))
+    if missions.facts.words.any({ own => own.0 == token }) { return }
+    missions.facts.words.push((token, word_in(column_there(frame, .LexicalTokens, "literal")?, frame.is_complete(.LexicalTokens), token)))
     missions.facts.words.sort_by { a, b => a.0.cmp(b.0) }
 }
 

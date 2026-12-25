@@ -472,7 +472,7 @@ priv fn Desk.source_text(desk: Desk, source: record.tables.base.OccupationModifi
     let _ = total_of(source)?
     if !source.failure.is_empty() { fail refused(std.text.from_utf8_lossy(source.failure)) }
     let row = desk.definition_of(source.key, "modifier definition ${source.key} is absent")?
-    script.texts.breakdown<content.Refused>(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? }) catch {
+    script.texts.breakdown(source.nodes, -1, "", "", { node => desk.source_node(row, node, precision, source.source == OF_OCCUPIED)? }) catch {
         record.Invalid { why } => fail refused(why)
         content.Refused { why } => fail refused(why)
     }

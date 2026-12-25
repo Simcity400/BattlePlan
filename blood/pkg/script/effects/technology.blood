@@ -536,15 +536,14 @@ fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.pars
 fn unlocked_tokens(list: content.parser.Item) -> Vec<[u8]> from { list } {
     if list.value.scalar() is .Some(own) { return [own] }
     let tokens: Vec<[u8]> = []
-    let entries = children(list) ?? []
-    for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } }
+    if children(list) is .Some(entries) { for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } } }
     tokens
 }
 priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes) fails { content.Refused } {
     if own.tactics.is_empty() { return }
     let catalog = telling.technologies(mut w)?
     let .Some(read) = lent(catalog.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
-    if read is .Err(why) { fail refused(why) }
+    if read is .Err(why) { fail refused(why.to_owned()) }
     let .Some(database) = lent_ok(read) else { fail refused(NOT_YET) }
     let places: Vec<u64> = []
     for entry in own.tactics {

@@ -336,7 +336,7 @@ test "the forces of a fleet out of the rows of an hour" {
     let others = missions.facts.ships_of(1)?
     assert others.len() == 1 && others[0].id == 102 && others[0].flags is .None
     // Nobody read the fleets, and the hour has no naval base.
-    assert missions.facts.lacks.fleets == .Some("hour 100 Fleets is unavailable: table was not selected") && missions.facts.lacks.ships is .None && missions.facts.lacks.words is .None && missions.facts.bases.is_empty()
+    assert missions.facts.lacks.fleets == .Some("hour 100 Fleets is unavailable: table was not selected") && missions.facts.lacks.ships is .None && missions.facts.bases.is_empty()
 }
 
 test "the orders of forces and their commanders out of the rows of an hour" {
@@ -370,6 +370,20 @@ test "words of kinds of ships that no force has" {
     assert missions.facts.word(61) is .Ok(own) && own == "cruiser"
     assert missions.facts.words.len() == 4 && missions.facts.words[1].0 == 61 && missions.facts.words[2].0 == 62 && missions.facts.words[3].0 == 500
     assert missions.facts.word(62) is .Err(refused) && refused.text() == "token 62 is not in lexical tokens"
+}
+
+test "words and orders of which the recorder left some out" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    frame.put(record.derive.Held.of_rows([word_of_test(60, "destroyer")], .Truncated { missing: 2 }, .None)?)
+    frame.put(record.derive.Held.of_rows([counter_of_test(11)?], .Truncated { missing: 1 }, .None)?)
+    missions.gather(frame, [11u64])?
+    // What is there counts, and of the rest it is said that it is missing.
+    assert missions.facts.word(60) is .Ok(own) && own == "destroyer"
+    assert missions.facts.word(500) is .Err(refused) && refused.text() == "token 500 is among lexical tokens' missing rows"
+    assert missions.facts.forces[0].inputs == .Some((1u8, 2i32)) && missions.facts.forces[1].inputs is .None
+    frame.put(record.derive.Held.without(.LexicalTokens, .Unavailable { reason: "because" }))
+    missions.gather(frame, [11u64])?
+    assert missions.facts.word(60) is .Err(refused) && refused.text() == "token 60 is among lexical tokens' missing rows"
 }
 
 test "tables that an hour lacks cost only what needs them" {

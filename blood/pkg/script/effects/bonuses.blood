@@ -165,7 +165,7 @@ priv fn Telling.bonus_multipliers(telling: Telling, mut w: Work, items: [content
             }
         }
         let .Some(own) = category else { fail refused("battalion_mult has no resolved sub-unit category") }
-        if previous != .Some(own) {
+        if previous != .Some(own.clone()) {
             let name = telling.own_name(mut w, own, scopes)?
             text.push(telling.localised(mut w, "SUBUNIT_BONUS_CATEGORY_ADD", [("CATEGORY", .Text(name))], scopes, false)?)
             newline(mut text)

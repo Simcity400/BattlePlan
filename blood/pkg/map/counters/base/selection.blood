@@ -184,7 +184,7 @@ pub fn base_target(frame: record.derive.Frame, viewer: u32, province: u32, kind:
     let (homes, kinds) = (frame.loose_column(.AirBases, "state")?, frame.column(.AirBases, "kind")?)
     let base: Option<u64> = .None
     for at in 0..kinds.len() {
-        if homes.optional(at)? != .Some(state.to_i64()) || kinds.number(at) != kind.to_i64() { continue }
+        if homes.optional(at)? != .Some(state) || kinds.number(at) != kind.to_i64() { continue }
         if base is .Some(_) { fail record.Invalid { why: "clicked state has multiple air bases of the same kind" } }
         base = .Some(kinds.keys()[at].low)
     }

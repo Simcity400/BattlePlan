@@ -14,7 +14,7 @@ fn sample_words() -> content.script.Vocabulary {
 }
 
 /// Names, with what is known of each. The last one is declared and was not loaded.
-struct Sample { names: Vec<Vec<u8>>, sprites: Vec<SpriteInfo>, alpha: AlphaMask, font: Font, colors: std.BTreeMap<u8, [f32; 4]>, animations: Vec<AnimationRecord> }
+struct Sample { names: Vec<Vec<u8>>, sprites: Vec<SpriteInfo>, alpha: AlphaMask, font: Font, colors: std.BTreeMap<u8, [f32; 4]>, animations: Vec<AnimationRecord>, flags: u64 = 0 }
 priv fn sprite(texture: [i32; 2], frames: i32, kind: SpriteKind) -> SpriteInfo { SpriteInfo { texture, frames, vertical: false, masked: false, animated: false, kind, anchor: [0.0, 0.0], effect: .Ok(EffectId { at: 0 }), hit: .Frame, missing: .None, refusals: [] } }
 fn Sample.new() -> Sample {
     let colors: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
@@ -55,6 +55,7 @@ impl Pictures for Sample {
     fn text_flag(_pictures: Sample, tag: str) -> Option<Texture> fails { NoFlag } { if tag == "GER" { .Some(Texture { picture: PictureId { at: 77 }, uv: [0.0, 0.0, 1.0, 1.0], size: [10, 7] }) } else { .None } }
     fn resolved_text_flag(_pictures: Sample, _key: str) -> Option<Texture> fails { NoFlag } { .None }
     fn resolved_text_flag_key(_pictures: Sample, _text: [u32]) -> Option<u64> { .None }
+    fn flags_version(pictures: Sample) -> u64 { pictures.flags }
 }
 
 fn sample_interface(windows: str) -> Interface {

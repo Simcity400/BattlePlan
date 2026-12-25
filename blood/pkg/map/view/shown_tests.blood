@@ -87,6 +87,20 @@ test "the clocks of a picture" {
     assert Times.of(turn_of(options, .Jumps, camera, nobody), .None).jumps && Pace.Stands.rate() is .None
 }
 
+test "a map whose motion is held asks for a picture only while something glides" {
+    // Water moves in every picture. With its clock standing the picture stays right, however long the other clock runs.
+    let water = Due { moves: .Some(0.0f32) }
+    assert !water.stands(0.016f32, 0.016f32) && water.stands(0.0f32, 0.016f32) && water.stands(0.0f32, 90.0f32) && water.stands(0.0f32, 0.0f32)
+    assert water.seconds(false) == .Some(0.0f32) && water.seconds(true) is .None
+    // What glides comes to its end on such a map too.
+    let gliding = Due { glides: true, moves: .Some(0.0f32) }
+    assert !gliding.stands(0.0f32, 0.016f32) && gliding.stands(0.0f32, 0.0f32) && gliding.seconds(true) == .Some(0.0f32)
+    // A train comes into view in two seconds, and otherwise nothing ever moves.
+    let train = Due { moves: .Some(2.0f32) }
+    assert train.stands(1.9f32, 1.9f32) && !train.stands(2.0f32, 2.0f32) && train.seconds(false) == .Some(2.0f32)
+    assert Due {}.stands(500.0f32, 500.0f32) && Due {}.seconds(false) is .None
+}
+
 test "what glides lies behind the clock only while the campaign plays" {
     // Lists that stand in a constant cannot be lent.
     let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
@@ -108,6 +122,36 @@ test "what glides lies behind the clock only while the campaign plays" {
         assert at <= clock - 0.99 && at > clock - 4.0 && at >= last
         last = at
     }
+    // The 24 hours a second of the dashboard's map with 60 pictures: every picture goes on by the same 0.4 hours, over the full hours too.
+    held.forget()
+    for step in 0u64..40 {
+        let tenths = step * 4
+        let head = glide_head(mut held, ViewTurn { pace: .Runs(24.0), hour: 100 + (tenths / 10).to_i32(), fraction: (tenths % 10).to_f32() * 0.1f32, ..turn })
+        assert (head.hour.to_f64() + head.fraction.to_f64() - (99.0 + tenths.to_f64() * 0.1)).abs() < 0.0001
+    }
+    // Ten hours a second, a speed of the game: nobody knows the next hour. It is never past its hour and never more than a third of an hour behind the clock.
+    held.forget()
+    for step in 0u64..40 {
+        let sixths = step % 6
+        let hour = 100 + (step / 6).to_i32()
+        let head = glide_head(mut held, ViewTurn { pace: .Runs(10.0), hour, fraction: sixths.to_f32() / 6.0f32, ..turn })
+        let (at, clock) = (head.hour.to_f64() + head.fraction.to_f64(), 100.0 + step.to_f64() / 6.0)
+        assert at <= hour.to_f64() && (at == hour.to_f64() || at >= clock - 0.34)
+    }
+}
+
+test "a nuclear strike burns from its hour on, and not from when a camera comes near" {
+    let told = StrikesTold {}
+    // The first picture, near the ground, and hours that are played there: each begins with its own picture.
+    assert told.began(true, true, 5.0f32) == 5.0f32 && told.began(true, false, 6.0f32) == 6.0f32
+    // From afar nobody is told. Whatever came down there is as old as the last picture that knew all.
+    assert told.began(false, false, 7.0f32) == 7.0f32
+    let _ = told.began(false, false, 60.0f32)
+    assert told.began(true, false, 90.0f32) == 6.0f32 && told.began(true, false, 91.0f32) == 91.0f32
+    // A jump from afar: everything begins there, as in the Rust app, and is long over when the camera comes down.
+    let _ = told.began(false, true, 100.0f32)
+    let _ = told.began(false, false, 130.0f32)
+    assert told.began(true, false, 140.0f32) == 100.0f32
 }
 
 test "passes that are left out are told in the app's order and words" {
@@ -273,6 +317,31 @@ test "what is left out of an hour is told in the app's words" {
     assert hour.told(navy.mode).view_of() == ["no graph", "Navy selection: 1 withheld: no fleet", "Occupation country stripes: 2 withheld: no colours"]
     hour.flies = true
     assert hour.told(air.mode).view_of() == ["Air mission arrows: 3 refused, no arrow.", "no graph", "Navy selection: 1 withheld: no fleet", "Air assignment stripes: 2 refused regions: no colours"]
+}
+
+test "what is missing of planes' missions is told in every mode, once" {
+    // Lists that stand in a constant cannot be lent.
+    let nobody = Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    for mode in ["default", "strategic_navy", "resistance"] {
+        let (plain, reported) = (options_of(mode), options_of(mode))
+        reported.report = true
+        assert !OwnFor.of(plain, nobody).hides_flights() && OwnFor.of(reported, nobody).hides_flights()
+    }
+    // The air mode draws them, so what it says of them is there already.
+    let air = options_of("strategic_air")
+    air.report = true
+    assert !OwnFor.of(air, nobody).hides_flights()
+    // The lines are the same either way: missions, then transfers, then why there are none at all.
+    let made = HourShown.new()
+    made.flies = true
+    made.missions.refused.insert("their base has no position", 2)
+    made.transfers.refused.insert("no way", 1)
+    made.flights_refused.push("no graph")
+    let lines: Vec<str> = ["Air mission arrows: 2 refused, their base has no position.", "Air transfers: 1 refused, no way.", "no graph"]
+    assert made.told_flights() == lines && made.told(air.mode) == lines
+    // Those of an hour before are not told in a mode that made none.
+    made.flies = false
+    assert made.told_flights().view_of() == ["no graph"]
 }
 
 test "smoke that is gone is found among the events that smoke or shine" {

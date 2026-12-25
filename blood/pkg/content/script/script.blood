@@ -93,7 +93,7 @@ priv fn auxiliary_of(own: exe.auxiliary.Tables) -> Auxiliary {
         order_types: names_of(own.order_types)
         selectors: names_of(own.selectors)
         category_families: families
-        air_detection_override_prefix: match (try own.air_detection_override_prefix.get_view()) { .Ok(prefix) => .Ok(prefix.clone()), .Err(withheld) => .Err(withheld.clone()) }
+        air_detection_override_prefix: match (try own.air_detection_override_prefix.get_view()) { .Ok(prefix) => .Ok(prefix.to_owned()), .Err(withheld) => .Err(withheld.clone()) }
     }
 }
 priv fn names_of(part: exe.Part<Vec<(str, u32)>>) -> Result<Vec<(str, u32)>, exe.Withheld> { match (try part.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) } }

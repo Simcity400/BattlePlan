@@ -82,6 +82,26 @@ fn Times.of(turn: ViewTurn, before: Option<(Clocks, Pace)>) -> Times {
     out
 }
 
+/// When a picture is another one although hour and camera stand. Its two clocks are asked one by one: while a person has motion switched off, and on a map of the
+/// dashboard that is paused, only that of what glides goes on, and water and idle figures ask for no picture (Rust: `PausedMotion::Held`).
+@derive(Copy, Eq)
+struct Due {
+    /// Whether something still glides, fades or grows: then the next picture is another one.
+    glides: bool = false
+    /// In how many seconds of the other clock something moves: 0 in the next picture, none when nothing will.
+    moves: Option<f32> = .None
+}
+
+/// Whether the picture is still right when its clocks have gone on by so many seconds.
+fn Due.stands(due: Due, ambient: f32, gliding: f32) -> bool {
+    if due.glides && gliding > 0.0f32 { return false }
+    if ambient == 0.0f32 { return true }
+    if due.moves is .Some(seconds) { ambient < seconds } else { true }
+}
+
+/// In how many seconds the next one is due. `is_held`: the clock of water and idle figures stands.
+fn Due.seconds(due: Due, is_held: bool) -> Option<f32> { if due.glides { .Some(0.0f32) } else if is_held { .None } else { due.moves } }
+
 priv fn Pace.starts(pace: Pace) -> bool { if pace is .Film { starts, .. } { starts } else { false } }
 
 /// Whether the time runs, and how many hours a second.
@@ -93,15 +113,21 @@ fn Pace.rate(pace: Pace) -> Option<f64> {
     }
 }
 
-/// So many hours a second the Rust app lays out at most. From there on it works ahead of the clock, so that the way to the next hour is known.
+/// So many hours a second the Rust app lays out at most.
 priv const HOURS_LAID_OUT: f64 = 30.0
+/// So many of these turns it works ahead of the clock (viewer-playback/src/side.rs, `advance`), in whole hours. When a whole hour passes in them, the way to
+/// the next hour is known there before the clock is on it.
+priv const TURNS_AHEAD: f64 = 2.0
 
 /// The moment at which counters and figures stand between the places of two hours (app.rs, `take_frame_head`). While the campaign plays it lies a little behind
 /// the clock, for the hour of the picture is the newest whose places are known: in it alone everything would leap from hour to hour. In every other picture
 /// it is the clock itself, and everything stands where its hour has it.
+///
+/// Where the Rust app knows the next hour already, from 15 hours a second on, everything follows the clock exactly one hour behind instead: 42 ms at the 24
+/// hours a second of the dashboard's map. Without that it would go half of each hour, stand for the other half and leap.
 fn glide_head(mut held: map.gui.sprites.FrameHead, turn: ViewTurn) -> map.reads.routes.Head {
     let speed: f64 = if turn.pace is .Runs(rate) { rate } else { 0.0 }
-    let behind: f64 = if speed >= HOURS_LAID_OUT { 1.0 } else { 0.0 }
+    let behind: f64 = if speed * TURNS_AHEAD >= HOURS_LAID_OUT { 1.0 } else { 0.0 }
     let clock = turn.hour.to_f64() + turn.fraction.to_f64() - behind
     let head = held.take(map.gui.sprites.Frame { clock, published: .Some(turn.hour), speed, moving: speed > 0.0, interval: 1.0 / HOURS_LAID_OUT })
     let shown = map.gui.sprites.shown_head(head, .Some(turn.hour))

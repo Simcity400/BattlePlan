@@ -27,6 +27,7 @@ struct ItemWindows {
     parent: u64
     stamp: u64
     flag_stamp: Option<u64>
+    flags_version: u64
     /// Another number for every time that they were put together.
     version: u64
     is_refused: bool
@@ -35,10 +36,12 @@ struct ItemWindows {
     text_region: Option<map.gui.files.Region>
     badge_regions: Vec<(map.gui.files.Region, ModifierId)>
 }
-fn ItemWindows.new() -> ItemWindows { ItemWindows { entries: [], badges: [], count: 0, is_written: true, parent: 0, stamp: 0, flag_stamp: .None, version: 0, is_refused: false, told: std.BTreeMap.new(), text_region: .None, badge_regions: [] } }
+fn ItemWindows.new() -> ItemWindows { ItemWindows { entries: [], badges: [], count: 0, is_written: true, parent: 0, stamp: 0, flag_stamp: .None, flags_version: 0, version: 0, is_refused: false, told: std.BTreeMap.new(), text_region: .None, badge_regions: [] } }
 
 /// Whether what was put together still holds.
-fn ItemWindows.stands(own: ItemWindows, parent: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> bool { !own.is_written && own.parent == parent && own.stamp == now.stamp && own.flag_stamp == now.flag_stamp }
+fn ItemWindows.stands(own: ItemWindows, parent: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> bool { !own.is_written && own.parent == parent && own.stamp == now.stamp && own.flag_stamp == now.flag_stamp && own.flags_version == flags_of(now) }
+/// Another number whenever a flag has arrived.
+priv fn flags_of(now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> u64 { map.gui.files.Pictures.flags_version<map.gui.sprites.WindowArt>(now.given.pictures) }
 
 /// Notes for what it is put together now.
 fn ItemWindows.begin(mut own: ItemWindows, parent: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, version: u64) {
@@ -46,6 +49,7 @@ fn ItemWindows.begin(mut own: ItemWindows, parent: u64, now: map.gui.sprites.Pre
     own.parent = parent
     own.stamp = now.stamp
     own.flag_stamp = now.flag_stamp
+    own.flags_version = flags_of(now)
     own.version = version
     own.is_refused = false
     own.told.clear()

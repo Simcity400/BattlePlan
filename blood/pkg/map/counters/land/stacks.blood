@@ -137,7 +137,6 @@ struct ColumnGiven {
     sizes: [[f32; 2]; 3]
     offsets: [[i32; 2]; 3]
     holder: map.gui.files.Holder
-    grid: view content.gui.native.Grid
     slots: Option<map.gui.files.GridPositioner>
     extent: [f32; 2]
 }
@@ -719,16 +718,19 @@ priv fn StackRoom.size_fault(room: StackRoom, kind: CounterKind) -> Option<str> 
 }
 
 /// None only where the files have no column at all, which `column_fault` has told by then.
-priv fn StackRoom.column_given(room: StackRoom, scene: Scene) -> Option<ColumnGiven> from { scene } {
-    let .Ok(heights) = room.layouts[0].column else { return .None }
-    let holder = room.frames[0].holder?
+/// The grid that the counters of a column stand in.
+priv fn grid_of(scene: Scene) -> Option<view content.gui.native.Grid> from { scene } {
     let .Some(root) = scene.basis.interface.guis().template(STACK_WINDOW) else { return .None }
     let .Some(element) = root.find(.Grid, "units_box") else { return .None }
-    let .Some(grid) = element.grid() else { return .None }
+    element.grid()
+}
+priv fn StackRoom.column_given(room: StackRoom, scene: Scene) -> Option<ColumnGiven> {
+    let .Ok(heights) = room.layouts[0].column else { return .None }
+    let holder = room.frames[0].holder?
     let nothing: [f32; 2] = [0.0f32, 0.0f32]
     let sizes: [[f32; 2]; 3] = [if room.layouts[0].of(false) is .Some(layout) { layout.size } else { nothing }, if room.layouts[0].of(true) is .Some(layout) { layout.size } else { nothing }, room.frames[0].navy_size]
     .Some(ColumnGiven {
-        heights, sizes, offsets: room.frames[0].offsets, holder, grid, slots: room.frames[0].slots, extent: [scene.now.viewport[0].to_f32() / scene.now.ui_scale, scene.now.viewport[1].to_f32() / scene.now.ui_scale]
+        heights, sizes, offsets: room.frames[0].offsets, holder, slots: room.frames[0].slots, extent: [scene.now.viewport[0].to_f32() / scene.now.ui_scale, scene.now.viewport[1].to_f32() / scene.now.ui_scale]
     })
 }
 
@@ -753,13 +755,13 @@ priv fn StackWindows.lay(mut windows: StackWindows, scene: Scene) {
         let plates = std.arena.Ordinal.index(LandNoteGroup.Plates)
         for own in windows.room.counters { if own.kind != .Ships { map.gui.sprites.count_noted(mut windows.notes.held[plates], STACK_WINDOW, windows.room.frames[0].notes) } }
     }
-    let found = windows.room.column_given(scene)
-    let .Some(given) = found else { return }
+    let .Some(given) = windows.room.column_given(scene) else { return }
+    let .Some(grid) = grid_of(scene) else { return }
     windows.sort_columns(scene)
     let ordinal: u32 = 0
     for at in 0..windows.room.order.len() {
         let column = windows.room.order[at]
-        windows.lay_column(scene, given, column, mut ordinal)
+        windows.lay_column(scene, given, grid, column, mut ordinal)
     }
 }
 
@@ -793,7 +795,7 @@ priv fn StackRoom.holds(room: StackRoom, group: Group, unit: map.base.Unit) -> b
 }
 
 /// Lays the counters of a column one under the other. The game's sums may run over; so do these.
-priv fn StackWindows.lay_column(mut windows: StackWindows, scene: Scene, given: ColumnGiven, column: ColumnOrder, mut ordinal: u32) {
+priv fn StackWindows.lay_column(mut windows: StackWindows, scene: Scene, given: ColumnGiven, grid: content.gui.native.Grid, column: ColumnOrder, mut ordinal: u32) {
     let (group, item) = (windows.room.groups.groups[column.group.to_u64()], windows.room.items[column.group.to_u64()])
     let (from_, end) = (item[0].to_u64(), (item[0] + item[1]).to_u64())
     if from_ == end { return }
@@ -826,7 +828,7 @@ priv fn StackWindows.lay_column(mut windows: StackWindows, scene: Scene, given: 
         let own = windows.room.counters[at]
         let size = given.sizes[kind_place(own.kind)]
         below = below.wrapping_add(size[1].to_i32())
-        let local = slots.place_slot(given.grid, [0, below], given.offsets[kind_place(own.kind)])
+        let local = slots.place_slot(grid, [0, below], given.offsets[kind_place(own.kind)])
         if own.kind == .Ships {
             windows.plates.push(map.counters.naval.SeaPlate { flotilla: own.flotilla, column: sea_column, ordinal, local })
             windows.tell_ships(scene, own)

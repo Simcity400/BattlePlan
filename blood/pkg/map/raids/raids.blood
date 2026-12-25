@@ -85,7 +85,7 @@ pub fn Raids.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
 
 fn Raids.read(basis: map.world.Basis, mut notes: Vec<str>) -> Raids needs { content.Reading } fails { content.Failure } {
     let nothing = content.names.buildings.Buildings.default()
-    let buildings: view content.names.buildings.Buildings = if basis.names.buildings is .Some(own) { own } else { nothing }
+    let buildings = buildings_of(basis, nothing)
     let (rules, priority) = (RaidRules.read(basis.rules)?, map.counters.land.top_map_icon(basis.rules)?)
     let out = Raids {
         catalog: content.raids.Catalog.default(), glyphs: [], operations: .Err(""), phases: .Err(""), rules, intel: .Err(""), groups: .Err(""), equipment_lost: .None, priority
@@ -138,6 +138,11 @@ priv const NATIONALITY_MODIFIER: str = "operative_nationality_mission"
 priv const NATIONALITY_KEY: str = "root_out_resistance_effectiveness_factor"
 
 /// What an hour's icons of intelligence are worked out with.
+/// The buildings of the files, or `nothing` when no file declares any.
+fn buildings_of(basis: map.world.Basis, nothing: content.names.buildings.Buildings) -> view content.names.buildings.Buildings from { basis, nothing } {
+    let .Some(own) = map.cards.there_in(basis.names.buildings) else { return nothing }
+    own
+}
 fn Raids.intel_rules(raids: Raids) -> view IntelRules from { raids } fails { content.Refused } { map.cards.lent(raids.intel)? }
 
 /// Finishes what hangs on several files, and tells what a person should hear of them, in the app's words.
@@ -266,6 +271,6 @@ pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut w
     let operations = try content.military.intelligence.read(layers, basis.names.names)
     if operations is .Ok(read) { read.operations.for_each { _, own => names.push(own.map_icon.clone()) } }
     let phases = try content.military.intelligence.read_operation_phases(layers, basis.names.names)
-    if phases is .Ok(read) { read.definitions.for_each { _, own => names.push(own.map_sprite().clone()) } }
+    if phases is .Ok(read) { read.definitions.for_each { _, own => names.push(own.map_sprite().to_owned()) } }
     for name in names { if registry.sprite(name) is .Some(_) { let _ = wanted.sprites.insert(std.bytes.of_str(name)) } }
 }

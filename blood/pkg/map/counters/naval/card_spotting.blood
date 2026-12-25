@@ -216,7 +216,6 @@ priv fn CardMissions.sea_speed(mut missions: CardMissions, given: CardGiven, at:
 priv fn MissionFacts.class_speed(facts: MissionFacts, terrain: content.script.terrain.TerrainCategory, class: i32, still: map.counters.base.Counters) -> i64 fails { record.Invalid } {
     let common = terrain.common_adjuster.movement
     if terrain.classes.is_empty() { return common }
-    if facts.lacks.words is .Some(why) { fail record.Invalid { why: why.clone() } }
     let name = ""
     match facts.word(class.to_u32()) {
         .Ok(word) => { name = word }

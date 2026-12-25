@@ -245,11 +245,12 @@ fn pool_place(given: RowsGiven, registry: record.derive.air.AirRegistry, base: u
     let .Some(place) = province else { return PoolPlace { carrier_at_work: at_work, ..nowhere } }
     PoolPlace { area: present(ways_of(given.world)?.areas.get_cloned(place), "Air pool-base strategic region is unavailable")?, carrier_at_work: at_work }
 }
+priv fn site_in(still: map.counters.base.Counters, state: u32, kind: map.base.SiteKind) -> Option<Option<u32>> { still.sites.first_province(state, kind) }
 /// The province of a state's first site of a kind: 0 air base, 1 rockets, 2 guns.
 fn first_site(given: RowsGiven, state: u32, kind: i32) -> Option<u32> fails { content.Refused } {
     if kind < 0 || kind.to_u64() >= map.base.SITE_KINDS.len() { return .None }
     let still = given.world.counters() catch { map.hour.Withheld { why } => fail refused(why) }
-    let .Some(found) = still.sites.first_province(state, map.base.SITE_KINDS[kind.to_u64()]) else { return .None }
+    let .Some(found) = site_in(still, state, map.base.SITE_KINDS[kind.to_u64()]) else { return .None }
     .Some(present(found, map.base.SITE_UNDECIDED)?)
 }
 

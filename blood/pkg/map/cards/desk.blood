@@ -114,16 +114,17 @@ fn ScriptHour.catch_up(mut hour: ScriptHour, mut voice: Voice, given: CardGiven)
 fn Desk.triggers(desk: Desk) -> script.triggers.Given from { desk } {
     script.triggers.Given { world: desk.scripts.world, facts: desk.given.facts, words: desk.basis().words(), battle: .None, code: desk.scripts.code, texts: .Some(desk.texts()) }
 }
+fn products_of(basis: map.world.Basis) -> view content.names.key_name_products.KeyNameProducts from { basis } { basis.names }
+fn key_names_of(basis: map.world.Basis) -> view content.script.key_names.KeyNames from { basis } { basis.names.names }
 /// The texts as the viewing country reads them.
 fn Desk.spoken(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
     if desk.scripts.names.is_empty() { fail refused("the names of the scripts are not read") }
     script.texts.Texts {
-        given: desk.triggers(), content: desk.given.scripts, names: desk.scripts.names[0], key_names: desk.basis().names.names, localisation: desk.texts(), country: desk.ours(), viewer: .Some(desk.ours())
+        given: desk.triggers(), content: desk.given.scripts, names: desk.scripts.names[0], key_names: key_names_of(desk.basis()), localisation: desk.texts(), country: desk.ours(), viewer: .Some(desk.ours())
     }
 }
-fn Desk.telling(desk: Desk, source: str) -> script.effects.Telling from { desk, source } fails { content.Refused } {
-    script.effects.Telling.of(desk.spoken()?, script.effects.Lent { content: desk.scripts.effects, operands: desk.scripts.operands, products: desk.basis().names }, source, desk.ours())
-}
+/// What telling an effect takes besides the texts.
+fn Desk.effects(desk: Desk) -> script.effects.Lent from { desk } { script.effects.Lent { content: desk.scripts.effects, operands: desk.scripts.operands, products: products_of(desk.basis()) } }
 
 /// What changes while scripts are told: the texts that are put together, and what they missed.
 struct Voice { teller: script.effects.Describer, speaker: script.texts.Expander }
@@ -132,17 +133,22 @@ fn Voice.new() -> Voice { Voice { teller: script.effects.Describer.new(), speake
 /// An ability of the leader with this reference, in the scope of his country.
 fn Voice.ability(mut voice: Voice, desk: Desk, definition: content.units.abilities.Definition, country: u32, leader: u64) -> script.effects.Description fails { content.Refused } {
     let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryUnitLeader { country, leader })])
-    let telling = desk.telling("common/abilities")?
+    let (texts, lent) = (desk.spoken()?, desk.effects())
+    let telling = script.effects.Telling.of(texts, lent, "common/abilities", desk.ours())
     // Only here the pictures of units go by the player's setting: the other texts have the plain ones, as in the app.
     script.effects.Telling { nato_counters: desk.given.style.nato, ..telling }.ability(mut voice.teller, mut voice.speaker, definition, mut graph)
 }
 /// A modifier of an occupied state in its scopes. `country` is the one that holds the state, with whose eyes it is told.
 fn Voice.occupation_modifier(mut voice: Voice, desk: Desk, definition: content.politics.occupation_modifiers.Definition, move scopes: script.triggers.EventScopes, country: u32) -> script.effects.Description fails { content.Refused } {
     let graph = scopes
-    let telling = desk.telling("common/resistance_compliance_modifiers")?
+    let (texts, lent) = (desk.spoken()?, desk.effects())
+    let telling = script.effects.Telling.of(texts, lent, "common/resistance_compliance_modifiers", desk.ours())
     script.effects.Telling { texts: telling.texts.about(country), perspective: country, ..telling }.occupation_modifier(mut voice.teller, mut voice.speaker, definition, mut graph)
 }
 /// The lines of a static modifier, each behind `prefix`.
-fn Voice.static_modifiers(mut voice: Voice, desk: Desk, token: str, prefix: str, scale: i64) -> str fails { content.Refused } { desk.telling("common/modifiers")?.static_modifiers(mut voice.teller, mut voice.speaker, token, prefix, scale)? }
+fn Voice.static_modifiers(mut voice: Voice, desk: Desk, token: str, prefix: str, scale: i64) -> str fails { content.Refused } {
+    let (texts, lent) = (desk.spoken()?, desk.effects())
+    script.effects.Telling.of(texts, lent, "common/modifiers", desk.ours()).static_modifiers(mut voice.teller, mut voice.speaker, token, prefix, scale)?
+}
 /// A text with parts in square brackets, told in these scopes.
 fn Voice.expand(mut voice: Voice, desk: Desk, text: str, graph: script.triggers.EventScopes) -> str fails { content.Refused } { desk.spoken()?.expand_in(mut voice.speaker, text, graph)? }

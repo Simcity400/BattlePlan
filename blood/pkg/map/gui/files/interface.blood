@@ -30,13 +30,18 @@ pub fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
     [(size[0].to_f32() * inverse).to_u32().to_i32(), (size[1].to_f32() * inverse).to_u32().to_i32()]
 }
 
-pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } { Interface.read_for_map(given.layers, given.ask.opening.viewport)? }
-/// The map's interface, for a picture of a size. Visual mods show in it. If their files give none, the recorded ones do, and `layers.notes`
-/// say so.
-pub fn Interface.read_for_map(layers: content.layers.Layers, size: [u32; 2]) -> Interface needs { content.Reading } fails { content.Failure } {
+pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.Reading } fails { content.Failure } { Interface.read_for_map(given.layers, given.ask.opening.viewport, { stack, own => try map.gui.sprites.check_fonts(stack, own, given.ask.language, given.decode) })? }
+/// The map's interface, for a picture of a size. Visual mods show in it. If their files give none, or one that `check` refuses, the recorded
+/// ones do, windows and sprites together, and `layers.notes` say so.
+pub fn Interface.read_for_map(layers: content.layers.Layers, size: [u32; 2], check: (content.layers.Layers, Interface) -> Result<(), content.Failure>) -> Interface needs { content.Reading } fails { content.Failure } {
     let viewport = gui_viewport(size, 1.0)
-    let read = layers.artwork("map icons and interface") { stack => try read_stack(stack, viewport, [.MapWindows, .MapSprites]) }
+    let read = layers.artwork("map icons and interface") { stack => try read_checked(stack, viewport, check) }
     match move read { .Ok(own) => own, .Err(failure) => fail failure }
+}
+priv fn read_checked(layers: content.layers.Layers, viewport: [i32; 2], check: (content.layers.Layers, Interface) -> Result<(), content.Failure>) -> Interface needs { content.Reading } fails { content.Failure } {
+    let own = read_stack(layers, viewport, [.MapWindows, .MapSprites])?
+    if check(layers, own) is .Err(failure) { fail failure.clone() }
+    own
 }
 /// The interface for the game's own windows, whose size is not the picture's: the files as they are shown, and beside a visual mod's sprites
 /// the recording's. Files that cannot be read are a failure, also a mod's.

@@ -20,8 +20,10 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Radar | .Snow => true
         .Weather => camera.below(limits.weather)
         .Sounds => options.sound && options.audio.master > 0.0f32 && options.audio.ambient > 0.0f32 && options.audio.combat > 0.0f32
-        .Strikes | .Aircraft => camera.below(limits.map_objects)
-        .MapText => graphics.map_text && camera.below(limits.map_text)
+        .Strikes => camera.below(limits.map_objects + WATER_HEIGHT)
+        .Aircraft => camera.below(limits.map_objects)
+        // Bombardments of the texts explode on the ground, also where nobody wants to read them.
+        .MapText => (graphics.map_text && camera.below(limits.map_text)) || (graphics.bombardment_explosions && camera.below(limits.map_objects + WATER_HEIGHT))
         .Convoys => seen.trade_routes
         .Ships => camera.below(limits.ships)
         // The ships are a layer of their own here, so this one is not needed from higher up.

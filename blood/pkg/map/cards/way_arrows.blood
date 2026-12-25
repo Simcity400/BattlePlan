@@ -229,12 +229,10 @@ pub fn WayArrows.build(mut out: WayArrows, hour: map.hour.Hour, world: map.world
     let ordered = units.to_vec()
     ordered.sort_by { a, b => unit_order(a).0.cmp(unit_order(b).0).then(unit_order(a).1.cmp(unit_order(b).1)) }
     ordered.dedup()
-    let begun = try begin_ways(hour, world, viewer, ordered)
-    if begun is .Err(refusal) {
-        for unit in ordered { out.refusals.push("Movement arrow ${told_unit(unit)}: ${refusal.why}") }
+    let own = begin_ways(hour, world, viewer, ordered) catch { content.Refused { why } => {
+        for unit in ordered { out.refusals.push("Movement arrow ${told_unit(unit)}: $why") }
         return
-    }
-    let .Ok(own) = move begun else { return }
+    } }
     for unit in ordered {
         let skipped = out.add(mut own, unit, place) catch { content.Refused { why } => {
             out.refusals.push("Movement arrow ${told_unit(unit)}: $why")

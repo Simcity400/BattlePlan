@@ -150,10 +150,11 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
     out.choices.begin(tables, figures)?
     let whose = ForceColumns.of(forces)?
     // Of the hour only the day enters into it, so that an hour in which nothing moves keeps the ships.
-    let first_hour = (hour.day() ?? 0) * 24
+    let world = route_world(basis)
+    let set = map.units.FleetGiven { tables, figures, viewer, vision, world, clock_speed: speed_of(hour)?, hour: (hour.day() ?? 0) * 24 }
     for at in 0..out.missions.len() {
         let mission = out.missions[at]
-        out.fleet.add_mission(tables, figures, first_hour, whose.force(mission.force, mission.row.to_u64()), mission.area, mission.regions, mut out.choices, { _, items => given.holds(items) })
+        out.fleet.add_mission(set, whose.force(mission.force, mission.row.to_u64()), mission.area, mission.regions, mut out.choices, { _, items => given.holds(items) })
     }
     if out.forces.is_empty() { return }
 
@@ -163,8 +164,6 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
     let duties: Option<Duties> = if inputs is .Some(table) { .Some(Duties.of(table)?) } else { .None }
     // None when not all rows were recorded: then nobody knows of a force without a row whether it is in a region.
     let whereabouts: Option<Whereabouts> = if missions is .Some(table) { .Some(Whereabouts.of(table)?) } else { .None }
-    let world = route_world(basis)
-    let set = map.units.FleetGiven { tables, figures, viewer, vision, world, clock_speed: speed_of(hour)?, hour: first_hour }
     // Where the still map lacks its counters, nobody knows in which region a province lies.
     let still = try given.world.counters()
     let orders = forces.numbers(FORCE_MISSION)?
@@ -186,7 +185,7 @@ pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map
         let area: Option<u32> = if still is .Ok(counters) { counters.region(province) } else { .None }
         out.fleet.add_force(set, force, route, ordinal, { kind => map.reads.counters.is_mission_skipped(kind, told, mission, current, area) }, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, { place, kind => basis.stacks.scale(place, kind) }, mut out.choices, { _, items => given.holds(items) }, mut out.room)
     }
-    out.fleet.add_land_units(set, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, mut out.room)?
+    out.fleet.add_land_units(set, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, mut out.choices, mut out.room)?
 }
 
 /// The task forces in the ground in view, in the order of their numbers.

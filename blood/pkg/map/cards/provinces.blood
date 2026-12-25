@@ -93,7 +93,7 @@ priv const LEAST_SEEN: u8 = 49
 priv fn named_line(desk: Desk, name: Result<str, content.Refused>, key: str, argument: str) -> str fails { content.Refused } {
     if name is .Err(refusal) { fail refused(refusal.why) }
     let .Ok(own) = name else { return "" }
-    desk.say(key, [(argument, .Text(own.clone()))])?
+    desk.say(key, [(argument.clone(), .Text(own.clone()))])?
 }
 priv fn Place.terrain_line(place: Place) -> str fails { content.Refused } {
     let desk = place.desk
@@ -148,7 +148,7 @@ priv fn Place.weather_line(place: Place, mut temperatures: Temperatures) -> str 
         break
     }
     if parts.is_empty() { parts = "\u{11}Y${desk.say("weather_none", [])?} \u{11}!" }
-    let degrees = desk.say("PROV_TOOLTIP_TEMPERATURE", [("TEXT", .Text(parts)), ("TEMP", .Fixed5(temperature))])?
+    let degrees = desk.say("PROV_TOOLTIP_TEMPERATURE", [("TEXT", .Text(parts.clone())), ("TEMP", .Fixed5(temperature))])?
     "${desk.say("PROVINCE_WEATHER_HEADER", [])?} $parts$degrees"
 }
 priv fn Place.time_line(place: Place) -> str fails { content.Refused } {
@@ -408,7 +408,7 @@ priv fn Place.diplomacy_line(place: Place) -> str fails { content.Refused } {
     let raws = desk.links().raws_of(ours)
     if raws.is_empty() { fail refused("viewing country $ours has no CountryLinks row") }
     let viewer = desk.country_name(ours)?
-    let arguments: [(str, content.texts.localisation.Argument); 2] = [("COUNTRY", .Text(owner)), ("FROM", .Text(viewer))]
+    let arguments: [(str, content.texts.localisation.Argument); 2] = [("COUNTRY", .Text(owner.clone())), ("FROM", .Text(viewer))]
     if slot == ours { return "$head\u{11}H$owner\u{11}!" }
     let wars = told(try record.derive.wars.Owners.read(desk.frame()))?
     let mine = told(try wars.owner(desk.frame(), raws[0]))?
@@ -532,7 +532,7 @@ priv fn Place.resource_parts(place: Place, mut out: map.base.Tooltip) fails { co
     let known = lent(desk.cards.resources)?
     let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     let words = told(try map.base.sight.ResourceWords.read(desk.frame(), desk.given.moment.at.run, types))?
-    let hour = told(try map.base.sight.ResourceHour.read(desk.frame(), known, words))?
+    let hour = told(try map.base.sight.ResourceHour.read(desk.frame(), desk.given.moment.at.run, known, words))?
     let holder = told(try hour.holder_slot(state))?
     let is_held = false
     for row in told(try desk.frame().of_first<record.tables.domains.economy.ResourceOriginRow>(state))? { if row.list == 0 && desk.links().slot(row.country) == .Some(holder) { is_held = true } }
@@ -594,7 +594,10 @@ priv fn Place.delivery_line(place: Place, hour: map.base.sight.ResourceHour, amo
 
 // Strategic regions
 
-priv fn Place.area(place: Place) -> Option<u32> { if (try ways_of(place.desk.given.world)) is .Ok(ways) { ways.areas.get_cloned(place.id) } else { .None } }
+priv fn Place.area(place: Place) -> Option<u32> {
+    let ways = ways_of(place.desk.given.world) catch { _ => return .None }
+    ways.areas.get_cloned(place.id)
+}
 
 priv fn Place.air_region_lines(place: Place, wings: [u64], mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {
     let desk = place.desk
@@ -704,7 +707,7 @@ priv fn Desk.access_text(desk: Desk, area: u32) -> str fails { content.Refused }
     let text = desk.say("NAVAL_REGION_ACCESS_LEVEL", [("LVL", .Text(desk.say("NAVAL_REGION_ACCESS_$word", [])?))])?
     "${map.base.with_newlines(text, 1)}${desk.say("NAVAL_REGION_ACCESS_${word}_DESC", [])?}"
 }
-priv fn Desk.value_text(desk: Desk, key: str, argument: str, value: Result<i64, str>) -> str fails { content.Refused } { "${desk.say(key, [(argument, .Fixed5(lent(value)?.to_owned()))])?}\n" }
+priv fn Desk.value_text(desk: Desk, key: str, argument: str, value: Result<i64, str>) -> str fails { content.Refused } { "${desk.say(key, [(argument.clone(), .Fixed5(lent(value)?.to_owned()))])?}\n" }
 
 /// All of a sea region: mines, access, terrain, who dominates it and what that brings.
 priv fn Place.sea_region_lines(place: Place, mut voice: Voice, mut names: CountryWords, mut out: map.base.Tooltip) {

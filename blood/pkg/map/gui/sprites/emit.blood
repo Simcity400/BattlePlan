@@ -184,8 +184,8 @@ priv fn Batch.paint_turned(mut batch: Batch, brush: Brush, g: map.gui.files.Geom
     let bottom = g.rect[1] + g.local[1] + g.local[3]
     let x = g.rect[0] - g.local[0]
     let pivot = [g.pivot[0], -g.pivot[1]]
-    // Nearly nothing is turned, and then going to the pivot and back changes nothing.
-    let world = if g.rotation.to_bits() == 0 { brush.parent.then_moving(x, -bottom, -1.0) } else { brush.parent.times(Matrix.moving(pivot[0], pivot[1], 0.0).times(Matrix.turning(g.rotation)).times(Matrix.moving(-pivot[0], -pivot[1], -0.0)).times(Matrix.moving(x, -bottom, -1.0))) }
+    // Nearly nothing is turned, and then going to the pivot and back changes nothing, if it is a place at all.
+    let world = if g.rotation.to_bits() == 0 && (pivot[0] + pivot[1]).is_finite() { brush.parent.then_moving(x, -bottom, -1.0) } else { brush.parent.times(Matrix.moving(pivot[0], pivot[1], 0.0).times(Matrix.turning(g.rotation)).times(Matrix.moving(-pivot[0], -pivot[1], -0.0)).times(Matrix.moving(x, -bottom, -1.0))) }
     batch.paint(brush, points(g.local, 1.0), uv, world, tail, NO_COLORS, SPRITE_STRIP, from)
 }
 

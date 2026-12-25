@@ -398,7 +398,7 @@ fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 out.push(line.clone())
                 batch.clear()
                 batch.at_layer(map.gui.sprites.layer(3, 7, 2))
-                for part in layout.parts {
+                for part in layout.parts() {
                     map.gui.sprites.emit(layout, part, origin, art, mut batch) catch { map.gui.sprites.Lacking { path, kind, detail } => out.push("refused ${word(std.bytes.of_str("${std.text.from_utf8_lossy(names.paths[path.at.to_u64()])} (${kind.name()}): $detail"))}") }
                 }
                 let teller = Teller { art, names, batch }

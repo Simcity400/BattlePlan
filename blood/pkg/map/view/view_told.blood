@@ -132,25 +132,24 @@ pub struct ViewSound {
 /// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
 /// come from the layer of sounds. Once a picture; some ns for each.
 pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) {
-    let (figures, lines): (view FiguresShown, view map.lines.LinesView) = (view_.figures, view_.passes.lines)
     for at in 0..FIGURE_KINDS {
         let kind = FigureKind.of(at)
-        if !figures.is_on[at] { continue }
-        let .Some(library) = figures.library(world, kind) else { continue }
-        figures.crowd(lines, kind).each_sound(library) { event =>
-            if library.event(event).sound is .Some(name) {
-                // On the table only what comes down belongs to a fight.
-                let in_combat = if kind == .Table { !world.parts.table.is_empty() && figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
-                tell(name.clone(), ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
-            }
+        if !view_.figures.is_on[at] { continue }
+        if view_.figures.library(world, kind) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.crowd(view_.passes.lines, kind), library, at, tell) }
+    }
+    if view_.figures.person.is_there() && view_.figures.library(world, view_.figures.person.kind()) is .Some(library) { view_.figures.tell_sounds(world, view_.figures.person.crowd, library, FIGURE_KINDS, tell) }
+    for own in view_.figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
+}
+
+/// Tells the sounds of one crowd, whose kind is `number`. By itself, for the compiler refuses a callback that is called once more behind a closure that calls it.
+priv fn FiguresShown.tell_sounds(own: FiguresShown, world: map.world.World, crowd: map.models.Crowd, library: map.models.Library, number: u64, tell: (str, ViewSound) -> ()) {
+    crowd.each_sound(library) { event =>
+        if library.event(event).sound is .Some(name) {
+            // On the table only what comes down belongs to a fight.
+            let in_combat = if number == FigureKind.Table.place() { !world.parts.table.is_empty() && own.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
+            tell(name.clone(), ViewSound { maker: .Model(model_sound(number, event.key)), position: event.transform.translation, age: event.age, in_combat })
         }
     }
-    if figures.person.is_there() && figures.library(world, figures.person.kind()) is .Some(library) {
-        figures.person.crowd.each_sound(library) { event =>
-            if library.event(event).sound is .Some(name) { tell(name.clone(), ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
-        }
-    }
-    for own in figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
 }
 
 /// One number out of several that belong together.
@@ -199,13 +198,12 @@ fn View.count(mut view_: View, world: map.world.World) {
 /// order (app.rs, `warnings_with`; scene.rs, `pass_warnings`). It makes texts: not in a frame. As with `HourSlot.report` the hour has to be one that was asked for
 /// with `MapOptions.report`: otherwise nothing is said about planes outside of the air mode.
 pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str> needs { sys.maths.C } {
-    let (parts, passes): (view map.world.Parts, view PassSet) = (world.parts, view_.passes)
     let graphics = if view_.now is .Some(now) { now.shows.graphics } else { content.settings.map_display.MapGraphics.default() }
     let out: Vec<str> = []
     if graphics.day_night && !view_.no_speeds.is_empty() { out.push("Day/night cycle: ${view_.no_speeds}, so it shows only while paused") }
     if view_.own.asked.len() == 1 {
         let own: view OwnFor = view_.own.asked[0]
-        if own.makes_flights && !own.mode.is(.StrategicAir) && view_.slot.shown is .Some(_) {
+        if own.hides_flights() && view_.slot.shown is .Some(_) {
             let marked = Marked { units: [], fleets: [], wings: view_.hour.marked.wings, pointed_forces: [], pointed_bases: [] }
             out.append_cloned(flights_untold(HourGiven { world, hour: view_.slot.hour(source.held.history), viewer: viewer_of(view_.slot), mode: own.mode, marked }))
         }
@@ -213,49 +211,49 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     }
     view_.figures.refused.for_each { why, count => out.push("Trade-route convoys: $count not drawn: $why.") }
     let (refused, notes): (Vec<RefusedPass>, Vec<str>) = ([], [])
-    for own in passes.ground {
+    for own in view_.passes.ground {
         list_refusals(own.refusals, mut refused)
         if own.water_refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("water", why)) }
         for note in own.notes { if graphics.water || !note.starts_with(WATER_SHADOW_NOTE) { notes.push(note.clone()) } }
     }
-    for own in passes.lines.borders {
+    for own in view_.passes.lines.borders {
         list_refusals(own.refusals, mut refused)
         notes.append_cloned(own.notes)
     }
-    for own in passes.lines.rivers {
+    for own in view_.passes.lines.rivers {
         list_refusals(own.refusals, mut refused)
         if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("rivers", why)) }
         if graphics.rivers { notes.append_cloned(own.notes) }
     }
-    for own in passes.lines.rails {
+    for own in view_.passes.lines.rails {
         list_refusals(own.refusals, mut refused)
         if own.refusal(view_.constants) is .Some(why) { refused.push(RefusedPass.of("railways", why)) }
         if graphics.rails() { notes.append_cloned(own.notes) }
     }
-    for own in passes.trees {
+    for own in view_.passes.trees {
         list_refusals(own.refusals, mut refused)
         if graphics.trees { notes.append_cloned(own.notes) }
     }
-    for own in passes.bands { notes.append_cloned(own.notes) }
-    for kind in 0..3 { for own in passes.signs[kind] { notes.append_cloned(own.notes) } }
-    for own in passes.labels { list_refusals(own.refusals, mut refused) }
-    for own in passes.names { list_refusals(own.refusals, mut refused) }
-    for own in passes.finish { list_refusals(own.refusals, mut refused) }
+    for own in view_.passes.bands { notes.append_cloned(own.notes) }
+    for kind in 0..3 { for own in view_.passes.signs[kind] { notes.append_cloned(own.notes) } }
+    for own in view_.passes.labels { list_refusals(own.refusals, mut refused) }
+    for own in view_.passes.names { list_refusals(own.refusals, mut refused) }
+    for own in view_.passes.finish { list_refusals(own.refusals, mut refused) }
     refused.sort_by { a, b => a.place.cmp(b.place) }
     for own in refused { out.push(own.line.clone()) }
     notes.sort()
     notes.dedup()
     out.append_cloned(notes)
-    for own in passes.bands { out.append_cloned(own.refusals) }
-    for own in passes.moving {
-        tell_arrows(own, mut out)
+    for own in view_.passes.bands { out.append_cloned(own.refusals) }
+    for own in view_.passes.moving {
+        if view_.key.over.arrows { tell_arrows(own, mut out) }
         out.append_cloned(own.notes)
     }
     if !view_.figures.weather.is_empty() { view_.figures.weather[0].refusals.for_each { why => out.push(why.clone()) } }
     let radar: view map.aircraft.Symbols = if view_.slot.out(.Radar) is .Some(layer) { layer.radar[0].symbols } else { view_.hour.no_signs }
     let fields = [radar, view_.hour.rings.signs, view_.hour.transfers.signs]
     for kind in 0..3 {
-        for own in passes.signs[kind] {
+        for own in view_.passes.signs[kind] {
             out.append_cloned(own.refusals)
             out.append_cloned(own.told(fields[kind]))
         }
@@ -264,9 +262,9 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     out.append_cloned(view_.hour.ways.refusals)
     out.append_cloned(view_.texts.warnings())
     // These are whole lines already.
-    for own in passes.texts { for refusal in own.refusals { out.push(refusal.why.clone()) } }
-    view_.figures.told(world, passes.lines, mut out)
-    if !parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(parts.trains[0], layer.trains[0].plan)) }
+    for own in view_.passes.texts { for refusal in own.refusals { out.push(refusal.why.clone()) } }
+    view_.figures.told(world, view_.passes.lines, mut out)
+    if !world.parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(world.parts.trains[0], layer.trains[0].plan)) }
     out
 }
 
@@ -277,7 +275,8 @@ priv const WATER_SHADOW_NOTE: str = "Map shader water: half-size shadow buffer"
 priv fn tell_arrows(own: MovingArrows, mut out: Vec<str>) {
     for refusal in own.refusals {
         let count: u64 = 0
-        for one in own.draws { if own.arrows[one.arrow.to_u64()].way.style.name() == refusal.pass { count += 1 } }
+        // Behind `take`, and as long as arrows are switched off, the draws are those of an older picture, which had other arrows.
+        for one in own.draws { if one.arrow.to_u64() < own.arrows.len() && own.arrows[one.arrow.to_u64()].way.style.name() == refusal.pass { count += 1 } }
         if count > 0 { out.push("selected movement arrows: $count refused draws: ${refusal.why}") }
     }
 }

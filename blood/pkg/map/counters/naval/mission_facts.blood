@@ -111,8 +111,8 @@ struct MissionFacts {
     priv reaches: Vec<(u32, Result<Option<ForceReach>, str>)>
     priv room: FactRoom
 }
-struct MissionLacks { ships: Option<str>, models: Option<str>, ranges: Option<str>, definitions: Option<str>, words: Option<str>, fleets: Option<str>, bases: Option<str>, ports: Option<str>, slices: Option<str> }
-fn MissionLacks.nothing() -> MissionLacks { MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, words: .None, fleets: .None, bases: .None, ports: .None, slices: .None } }
+struct MissionLacks { ships: Option<str>, models: Option<str>, ranges: Option<str>, definitions: Option<str>, fleets: Option<str>, bases: Option<str>, ports: Option<str>, slices: Option<str> }
+fn MissionLacks.nothing() -> MissionLacks { MissionLacks { ships: .None, models: .None, ranges: .None, definitions: .None, fleets: .None, bases: .None, ports: .None, slices: .None } }
 @derive(Copy)
 priv enum KnownTerm { NotAsked, Value(i64), Fault(u32) }
 priv struct FactRoom { rows: Vec<u32>, bytes: Vec<u8>, ships: ShipRoom, wanted: Vec<u64>, numbers: Vec<u32>, found: Vec<u64>, places: Vec<u64>, cells: Vec<record.rows.Recorded<Option<i64>>> }
@@ -269,7 +269,6 @@ fn is_unit_name(still: map.counters.base.Counters, word: str) -> bool fails { re
 /// What a terrain adds for one kind of ships.
 priv fn MissionFacts.class_value(facts: MissionFacts, terrain: content.script.terrain.TerrainCategory, class: i32, term: u64, still: map.counters.base.Counters) -> i64 fails { record.Invalid } {
     let (_, token) = facts.rule_of(term, "terrain")?
-    if facts.lacks.words is .Some(why) { fail record.Invalid { why: why.clone() } }
     let key = ""
     match facts.word(token) {
         .Ok(word) => { key = word }
@@ -761,14 +760,11 @@ priv fn MissionFacts.read_rules(mut facts: MissionFacts, hour: map.hour.Hour) fa
             }
         }
     }
-    let .Some(words) = recorded(hour, .LexicalTokens)? else {
-        facts.lacks.words = lack_of(hour, .LexicalTokens)?
-        return
-    }
     for ship in facts.ships { if !tokens.contains(ship.class.to_u32()) { tokens.push(ship.class.to_u32()) } }
     tokens.sort()
-    let is_told = is_whole(hour, .LexicalTokens)?
-    for token in tokens { facts.words.push((token, token_word(token, .Some(words), is_told, mut facts.room.bytes)?)) }
+    // Without the table every word is told as one of its missing rows, as in the app.
+    let (words, is_told) = (recorded(hour, .LexicalTokens)?, is_whole(hour, .LexicalTokens)?)
+    for token in tokens { facts.words.push((token, token_word(token, words, is_told, mut facts.room.bytes)?)) }
 }
 
 /// The provinces of an hour that have a port, and the sea before each, by province. Kept as long as no port changes.

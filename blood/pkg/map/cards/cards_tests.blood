@@ -118,7 +118,7 @@ priv fn supplied(asked: i64, disruption: i64, move origins: Option<Vec<record.ta
 test "the supply of several units together" {
     let first = supplied(100, 9, .Some([record.tables.base.UnitSupplyOrigin { province: 2, requested: 10, received: 8 }, record.tables.base.UnitSupplyOrigin { province: 1, requested: 10, received: 5 }]))
     let second = supplied(10, 7, .Some([record.tables.base.UnitSupplyOrigin { province: 1, requested: 6, received: 6 }]))
-    let sum = supply_sum([first, second])
+    let sum = supply_sum([first.clone(), second])
     assert sum.known && sum.own.asked == 110 && sum.own.disruption == 7 && sum.own.division_demand.count == 2 && sum.requested == 26 && sum.received == 19 && sum.places == [(1i32, 11i64), (2, 8)]
     assert !supply_sum([first, supplied(1, 0, .None)]).known
     assert round_two(1_499) == 1_000 && round_two(1_500) == 2_000 && round_two(-1_500) == -2_000 && round_two(0) == 0
