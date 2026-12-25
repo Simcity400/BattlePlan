@@ -1,0 +1,547 @@
+/// The window of a battle at sea that is over: who won, who is left, who was lost (Rust: `naval_results.rs`).
+namespace map.windows.naval_combat
+
+/// Opens or closes the details of a result. It writes three widgets, so a click may call it in a picture.
+///
+/// ```blood
+/// show_details(mut bindings.values, true)        // `attacker_details`, `defender_details` and the frame of `open_details`; without details to open they stay hidden
+/// ```
+pub fn show_details(mut values: map.windows.land_combat.host.Values, is_open: bool) {
+    let shown = is_open && !(if values.get("open_details") is .Some(own) { own.enabled == .Some(false) } else { false })
+    values.change("attacker_details", { mut own => own.hidden = !shown })
+    values.change("defender_details", { mut own => own.hidden = !shown })
+    values.set_frame("open_details", if shown { 1 } else { 0 })
+}
+
+/// Everything that the window of a result shows.
+fn bind_result(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) {
+    if (try fill_result(mut out, desk, id)) is .Err(refusal) { out.refuse("Naval result $id is not shown: ${refusal.why}.") }
+}
+priv fn fill_result(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    let sea = Sea.of(desk)?
+    let result: Option<record.tables.domains.weather.NavalResultRow> = sea.row(id)?
+    let key: Result<Option<str>, content.Refused> = if result is .Some(own) { try sea.outcome(own) } else { .Ok(.None) }
+    match key {
+        .Ok(.None) => out.values.hide("outcome")
+        .Ok(.Some(word)) => out.bind("outcome", .Text(with_cause(try desk.words.say(word, []), "Naval result $id outcome is hidden")))
+        .Err(refusal) => out.bind("outcome", .Text(.Err(refused("Naval result $id outcome is hidden: ${refusal.why}."))))
+    }
+    let found: Option<record.tables.domains.land.NavalCombatResultDetailsRow> = sea.row(id)?
+    let .Some(detail) = found else {
+        out.refuse("Naval result $id lists and hit details are withheld: no NavalCombatResultDetails row.")
+        out.values.change("open_details", { mut own => own.enabled = .Some(false) })
+        return
+    }
+    out.values.change("open_details", { mut own => own.enabled = .Some(true) })
+    let teller = ResultTeller { sea, id, names: CountryNames.of(sea), tag: desk.viewing_tag() }
+    for side in 0u64..2 { teller.fill_side(mut out, detail.sides[side], side) }
+    show_details(mut out.values, false)
+}
+/// A refusal with what it hides before it, and a full stop.
+priv fn with_cause(move answer: Result<str, content.Refused>, what: str) -> Result<str, content.Refused> { answer.map_err({ move refusal => refused("$what: ${refusal.why}.") }) }
+
+/// The word for how it ended for the country that looks, or none while the game does not say.
+priv fn Sea.outcome(sea: Sea, result: record.tables.domains.weather.NavalResultRow) -> Option<str> fails { content.Refused } {
+    if result.readiness != 0 { return .None }
+    if !(result.winning_side is 1 | 2) { fail content.Refused { why: "winning-side selector ${result.winning_side} does not name an embedded side" } }
+    let missing: Option<str> = .None
+    if sea.frame().table(.NavalResultCountries) is .Some(held) && held.stand.has_rows() {
+        // The key: the result above 40 bits, the side, the country.
+        for key in held.keys {
+            if key.high << 24 | key.low >> 40 != result.id || (key.low >> 32 & 0xff).to_u8() != result.winning_side - 1 { continue }
+            match move (try sea.slot_or_zero(key.low.to_u32())) {
+                .Ok(slot) => if slot == sea.desk.viewer.ours { return .Some("NAVAL_COMBAT_RESULT_VICTORY") }
+                .Err(refusal) => if missing is .None { missing = .Some(refusal.why) }
+            }
+        }
+    }
+    if missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    if !sea.is_whole(.NavalResultCountries) { fail refused("NavalResultCountries is incomplete for the winning side") }
+    .Some("NAVAL_COMBAT_RESULT_DEFEAT")
+}
+priv fn Sea.slot_or_zero(sea: Sea, country: u32) -> u32 fails { content.Refused } {
+    // Also the number 0 may stand for a slot.
+    if sea.desk.links.slot(country) is .Some(slot) { return slot }
+    let known = sea.slot(country)?
+    known ?? 0
+}
+
+// The order in which the game sorts. Its sort is not stable, and with rules that no complete order agrees with the way it goes decides, so it is done as the game does it.
+
+fn native_sort<T: std.Clone>(mut items: Vec<T>, before: (T, T) -> bool) {
+    let count = items.len()
+    if count <= 32 { return insert_sorted(mut items, 0, count, before) }
+    let middle = count - count / 2
+    sort_part(mut items, 0, middle, before)
+    sort_part(mut items, middle, count, before)
+    let first: u64 = 0
+    while first < middle && !before(items[middle], items[first]) { first += 1 }
+    if first == middle { return }
+    let end = count
+    while end - middle > 1 && !before(items[end - 1], items[middle - 1]) { end -= 1 }
+    if end - middle == 1 { turn_right(mut items, first, end) } else if middle - first == 1 { turn_left(mut items, first, end) } else { merge(mut items, first, middle, end, before, end - middle < middle - first) }
+}
+/// The last item goes to the front.
+priv fn turn_right<T: std.Clone>(mut items: Vec<T>, from: u64, to: u64) { for back in 1..to - from { items.swap(to - back, to - back - 1) } }
+/// The first item goes to the end.
+priv fn turn_left<T: std.Clone>(mut items: Vec<T>, from: u64, to: u64) { for at in from + 1..to { items.swap(at - 1, at) } }
+priv fn insert_sorted<T: std.Clone>(mut items: Vec<T>, from: u64, to: u64, before: (T, T) -> bool) {
+    for index in from + 1..std.num.max(to, from + 1) {
+        if before(items[index], items[from]) {
+            turn_right(mut items, from, index + 1)
+            continue
+        }
+        let at = index
+        while at > from + 1 && before(items[at], items[at - 1]) {
+            items.swap(at, at - 1)
+            at -= 1
+        }
+    }
+}
+priv fn sort_part<T: std.Clone>(mut items: Vec<T>, from: u64, to: u64, before: (T, T) -> bool) {
+    let run = from
+    while run < to {
+        insert_sorted(mut items, run, std.num.min(run + 32, to), before)
+        run += 32
+    }
+    let width: u64 = 32
+    while width < to - from {
+        let start = from
+        while start < to {
+            let end = std.num.min(start + 2 * width, to)
+            if end - start > width { merge(mut items, start, start + width, end, before, false) }
+            start += 2 * width
+        }
+        width *= 2
+    }
+}
+/// Merges two sorted parts. From behind the rule is asked the other way round, which is not the same for every rule.
+priv fn merge<T: std.Clone>(mut items: Vec<T>, from: u64, middle: u64, to: u64, before: (T, T) -> bool, backwards: bool) {
+    let sorted = items.view_of()[from..to].to_vec()
+    let cut = middle - from
+    if backwards {
+        let (a, b) = (cut, sorted.len())
+        for back in 0..sorted.len() {
+            let is_left = a > 0 && (b == cut || before(sorted[b - 1], sorted[a - 1]))
+            if is_left { a -= 1 } else { b -= 1 }
+            items[to - 1 - back] = sorted[if is_left { a } else { b }].clone()
+        }
+        return
+    }
+    let (a, b) = (0u64, cut)
+    for at in from..to {
+        let is_right = b < sorted.len() && (a == cut || before(sorted[b], sorted[a]))
+        items[at] = sorted[if is_right { b } else { a }].clone()
+        if is_right { b += 1 } else { a += 1 }
+    }
+}
+
+// Whose they are
+
+/// What the texts and entries of a result are made with.
+priv struct ResultTeller { sea: Sea, id: u64, names: CountryNames, tag: Result<str, str> }
+
+/// A country by its number, with its slot, and how many of something it has.
+@derive(Copy, Eq)
+priv struct Owner { country: u32, slot: u32, count: i32 }
+priv fn is_same(a: Owner, b: Owner) -> bool { a.country == b.country || (a.country != 0 && b.country != 0 && a.slot == b.slot) }
+/// The country that looks first, then by slot.
+priv fn ResultTeller.is_before(teller: ResultTeller, a: u32, b: u32) -> bool {
+    let ours = teller.sea.desk.viewer.ours
+    if a == b { false } else if a == ours { true } else if b == ours { false } else { a.to_i32() < b.to_i32() }
+}
+/// Adds up what each country has, and puts the country that looks first, then who has most.
+priv fn ResultTeller.owners(teller: ResultTeller, entries: [(u32, i32)]) -> Vec<Owner> fails { content.Refused } {
+    let owners: Vec<Owner> = []
+    for (country, count) in entries {
+        let slot = teller.sea.slot_or_zero(country)?
+        let at = owners.find_index({ own => own.slot == slot && (own.country != 0) == (country != 0) }) ?? owners.len()
+        if at == owners.len() { owners.push(Owner { country, slot, count }) } else { owners[at].count = owners[at].count.wrapping_add(count) }
+    }
+    let ours = teller.sea.desk.viewer.ours
+    native_sort(mut owners, { a, b => if is_same(a, b) { a.count > b.count } else if a.slot == ours { true } else if b.slot == ours { false } else if a.count != b.count { a.count > b.count } else { teller.is_before(a.slot, b.slot) } })
+    owners
+}
+priv fn total_of(owners: [Owner]) -> i32 {
+    let sum = 0i32
+    for own in owners { sum = sum.wrapping_add(own.count) }
+    sum
+}
+priv fn ResultTeller.flag(teller: ResultTeller, country: u32) -> str fails { content.Refused } { map.windows.land_combat.host.flag_in_text(teller.sea.desk.flags.key(country)?) }
+priv fn ResultTeller.stored(teller: ResultTeller, bytes: [u8], what: str) -> str fails { content.Refused } { teller.sea.stored(bytes, what)? }
+priv fn ResultTeller.say(teller: ResultTeller, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { teller.sea.words().say(key, arguments)? }
+priv fn ResultTeller.design(teller: ResultTeller, variant: u64) -> str fails { content.Refused } { teller.sea.design_name(variant, "variant $variant has no VariantDefinitions row")? }
+
+// Groups
+
+/// A ship with its owner's slot, for the sorts.
+@derive(Copy)
+priv struct SortedShip { at: u64, owner: Owner, cost: i64, strength: i64, is_convoy: bool }
+priv fn ship_before(a: SortedShip, b: SortedShip, ours: u32) -> bool {
+    if is_same(a.owner, b.owner) {
+        if a.cost != b.cost { return a.cost > b.cost }
+        return !(a.is_convoy && b.is_convoy) && a.strength > b.strength
+    }
+    if a.owner.slot == ours { return true }
+    a.owner.slot.to_i32() < b.owner.slot.to_i32()
+}
+/// The ships that are left, or those that are lost, in the groups that the window shows.
+priv fn ship_groups(ships: [record.tables.domains.land.NavalResultShip], lost: bool) -> Vec<Vec<u64>> {
+    let groups: Vec<Vec<u64>> = []
+    for at in 0..ships.len() {
+        if ships[at].sunk_by.is_empty() == lost { continue }
+        let place = groups.find_index({ group =>
+            let first: view record.tables.domains.land.NavalResultShip = ships[group[0]]
+            if lost { (first.is_convoy != 0) == (ships[at].is_convoy != 0) && first.sprite == ships[at].sprite } else { first.subunit_index == ships[at].subunit_index && first.formation_type == ships[at].formation_type }
+        }) ?? groups.len()
+        if place == groups.len() { groups.push([at]) } else { groups[place].push(at) }
+    }
+    if lost { groups.sort_by_key { group => if ships[group[0]].is_convoy != 0 { 1u8 } else { 0u8 } } }
+    groups
+}
+priv struct PlaneKind { model: u64, members: Vec<u64> }
+priv fn put_plane(mut kinds: Vec<PlaneKind>, model: u64, at: u64) {
+    let place = kinds.find_index({ own => own.model == model }) ?? kinds.len()
+    if place == kinds.len() { kinds.push(PlaneKind { model, members: [at] }) } else { kinds[place].members.push(at) }
+}
+/// The archetype of a plane by its place among all equipment.
+priv fn ResultTeller.model(teller: ResultTeller, variant: u64) -> u64 fails { content.Refused } {
+    let sea = teller.sea
+    let row: Option<record.tables.domains.economy.VariantDefinitionRow> = sea.row(variant)?
+    let .Some(design) = row else { fail content.Refused { why: "variant $variant has no VariantDefinitions row" } }
+    let name = sea.token(design.archetype_token)?
+    let database = sea.equipment()?
+    let .Some(at) = database.get(name) else { fail content.Refused { why: "result aircraft archetype $name is absent from stacked equipment" } }
+    let own = sea.token(design.equipment_token)?
+    let .Some(definition) = database.get(own) else { fail content.Refused { why: "result aircraft definition $own is absent from stacked equipment" } }
+    let .Some(archetype) = database.equipment[definition].archetype else { fail content.Refused { why: "result aircraft definition $own has a null archetype, which this binder does not support" } }
+    if archetype != at { fail content.Refused { why: "variant $variant recorded archetype $name differs from its stacked definition" } }
+    at
+}
+
+// A side
+
+/// An entry that the grid of survivors sorts.
+priv struct Survivor { priority: i32, is_air: bool, entry: map.windows.land_combat.host.Entry }
+
+/// The elements of an entry that show its hover. The empty path is the entry itself.
+priv const SURVIVOR_PARTS: [str; 7] = ["", "Background", "fleet", "number", "country_flag_left", "country_flag_right", "country_flag_center"]
+priv const AIR_PARTS: [str; 7] = ["", "Background", "plane", "number", "country_flag_left", "country_flag_right", "country_flag_center"]
+priv const LOSS_PARTS: [str; 2] = ["", "equipment"]
+priv const COUNT_PARTS: [str; 3] = ["", "country_flag", "number"]
+
+priv fn ResultTeller.fill_side(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, side: record.tables.domains.land.NavalResultSideDetails, at: u64) {
+    let (id, label) = (teller.id, side_name(at.to_u8()))
+    let root = if at == 0 { "attacking_side" } else { "defending_side" }
+    let path = "${label}_details/text"
+    out.bind(path, .Text(with_cause(try teller.detail_text(side), "Naval result $id $label hit details are hidden")))
+    out.values.change(path, { mut own => own.text_scroll_lines = true })
+    let (left, gone): (Vec<PlaneKind>, Vec<PlaneKind>) = ([], [])
+    for index in 0..side.planes.len() {
+        let plane: view record.tables.domains.land.NavalResultPlane = side.planes[index]
+        if plane.current_planes <= 0 && plane.lost_planes <= 0 { continue }
+        let model = teller.model(plane.variant) catch { content.Refused { why } => {
+            out.refuse("Naval result $id aircraft ${plane.variant} is omitted: $why.")
+            continue
+        } }
+        if plane.current_planes > 0 { put_plane(mut left, model, index) }
+        if plane.lost_planes > 0 { put_plane(mut gone, model, index) }
+    }
+    let survivors: Vec<Survivor> = []
+    for group in ship_groups(side.ships, false) { teller.surviving_ships(mut out, side.ships, group, label, mut survivors) }
+    for group in left { teller.surviving_planes(mut out, side.planes, group, at, mut survivors) }
+    let grid = "$root/survivors/survivors_grid"
+    let columns = teller.columns_of(grid)
+    let entries = in_order(move survivors, columns)
+    out.values.put(grid, map.windows.land_combat.host.Widget { entry_template: .Some("naval_combat_results_${label}_survivor_entry"), entries })
+    let (losses, convoys): (Vec<map.windows.land_combat.host.Entry>, Vec<map.windows.land_combat.host.Entry>) = ([], [])
+    for group in ship_groups(side.ships, true) {
+        let is_convoy = side.ships[group[0]].is_convoy != 0
+        if is_convoy { teller.lost_ships(mut out, side.ships, group, at, mut convoys) } else { teller.lost_ships(mut out, side.ships, group, at, mut losses) }
+    }
+    for group in gone { teller.lost_planes(mut out, side.planes, group, at, mut losses) }
+    for entry in move convoys { losses.push(entry) }
+    out.values.put("$root/lost/lost_line_grid", map.windows.land_combat.host.Widget { entry_template: .Some("naval_combat_results_${label}_lost_line_entry"), entries: losses })
+}
+/// How many columns the grid of the survivors has.
+priv fn ResultTeller.columns_of(teller: ResultTeller, path: str) -> i32 {
+    let interface: view map.gui.files.Interface = teller.sea.basis().interface
+    let .Some(number) = interface.number("navalcombatresultswindow") else { return 0 }
+    if interface.window(number).path_named(path) is .Some(element) && element.grid() is .Some(grid) { grid.max_slots[0] } else { 0 }
+}
+/// The dearest first. When the first planes would stand below the first row, they take its last place.
+priv fn in_order(move survivors: Vec<Survivor>, columns: i32) -> Vec<map.windows.land_combat.host.Entry> {
+    let order: Vec<(i32, bool, u64)> = []
+    for at in 0..survivors.len() { order.push((survivors[at].priority, survivors[at].is_air, at)) }
+    native_sort(mut order, { a, b => a.0 < b.0 })
+    if columns > 0 && columns.to_u64() < order.len() {
+        let first: Option<u64> = .None
+        for at in 0..order.len() {
+            if !order[at].1 { continue }
+            if first is .Some(known) && order[known].0 <= order[at].0 { continue }
+            first = .Some(at)
+        }
+        if first is .Some(air) && air >= columns.to_u64() { order.swap(air, columns.to_u64() - 1) }
+    }
+    let held: Vec<Option<map.windows.land_combat.host.Entry>> = []
+    for own in move survivors { held.push(.Some(own.entry)) }
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    for own in order { if std.mem.replace(mut held[own.2], .None) is .Some(entry) { entries.push(entry) } }
+    entries
+}
+
+/// Puts the flags of an entry in: one in the middle, or two beside each other.
+priv fn ResultTeller.flags(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, owners: [Owner]) {
+    for part in ["country_flag_left", "country_flag_right", "country_flag_center"] { values.hide(part) }
+    let places: Vec<str> = if owners.len() == 1 { ["country_flag_center"] } else { ["country_flag_left", "country_flag_right"] }
+    for at in 0..std.num.min(owners.len(), places.len()) {
+        out.bind_in(mut values, places[at], .Flag(try teller.sea.desk.flags.key(owners[at].country)))
+        values.change(places[at], { mut own => own.size = .Some([12.0, 8.0]) })
+    }
+}
+priv fn hover_parts(mut out: map.windows.land_combat.host.Bindings, mut values: map.windows.land_combat.host.Values, parts: [str], move text: Result<str, content.Refused>) {
+    let shown: Option<str> = .None
+    match move text {
+        .Ok(own) => shown = .Some(own)
+        .Err(refusal) => out.refuse("Naval retained-result hover is withheld: ${refusal.why}.")
+    }
+    for part in parts { values.set_hover(part, shown, .None) }
+}
+priv fn ResultTeller.sprite(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip, lost: bool) -> str fails { content.Refused } {
+    let token = utf8(ship.sprite, "retained ship sprite is not UTF-8")?
+    let name = if lost { "GFX_navalcombat_ship_icon_$token" } else { "GFX_unit_${token}_icon_medium_black" }
+    if !teller.sea.desk.has_sprite(name) { fail content.Refused { why: "stacked content lacks retained ship sprite $name" } }
+    name
+}
+priv fn ResultTeller.air_sprite(teller: ResultTeller, model: u64, small: bool) -> str fails { content.Refused } {
+    let own: view content.names.equipment.Equipment = teller.sea.equipment()?.equipment[model]
+    let stem = if small { "GFX_navalcombat_air_small_icon_" } else { "GFX_navalcombat_air_icon_" }
+    for bytes in [own.name.view_of(), own.sprite.view_of()] {
+        let name = "$stem${utf8(bytes, "result aircraft icon identity is not UTF-8")?}"
+        if teller.sea.desk.has_sprite(name) { return name }
+    }
+    fail content.Refused { why: "the content lacks result aircraft icons for ${std.text.from_utf8_lossy(own.name)}" }
+}
+
+priv fn ResultTeller.surviving_ships(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, ships: [record.tables.domains.land.NavalResultShip], group: [u64], label: str, mut survivors: Vec<Survivor>) {
+    let sorted = teller.sorted_ships(ships, group) catch { content.Refused { why } => {
+        out.refuse("Naval result ${teller.id} ship survivor group is withheld: $why.")
+        return
+    } }
+    let values = map.windows.land_combat.host.Values.new()
+    out.bind_in(mut values, "fleet", .Sprite(try teller.sprite(ships[sorted[0].at], false)))
+    values.set_text("number", "${sorted.len()}")
+    let owners: Vec<Owner> = []
+    let cost = 0i32
+    for own in sorted {
+        if owners.is_empty() || !is_same(owners[owners.len() - 1], own.owner) { owners.push(own.owner) }
+        cost = cost.wrapping_add((own.cost / ONE).to_i32())
+    }
+    teller.flags(mut out, mut values, owners)
+    hover_parts(mut out, mut values, SURVIVOR_PARTS, try teller.survivors_text(ships, sorted))
+    survivors.push(Survivor { priority: 0i32.wrapping_sub(cost), is_air: false, entry: map.windows.land_combat.host.Entry { template: .Some("naval_combat_results_${label}_survivor_entry"), values } })
+}
+priv fn ResultTeller.sorted_ships(teller: ResultTeller, ships: [record.tables.domains.land.NavalResultShip], group: [u64]) -> Vec<SortedShip> fails { content.Refused } {
+    let sorted: Vec<SortedShip> = Vec.with_capacity(group.len())
+    for at in group {
+        let ship: view record.tables.domains.land.NavalResultShip = ships[at]
+        sorted.push(SortedShip { at, owner: Owner { country: ship.owner, slot: teller.sea.slot_or_zero(ship.owner)?, count: 1 }, cost: ship.build_cost_ic, strength: ship.strength_ratio, is_convoy: ship.is_convoy != 0 })
+    }
+    let ours = teller.sea.desk.viewer.ours
+    native_sort(mut sorted, { a, b => ship_before(a, b, ours) })
+    sorted
+}
+priv fn ResultTeller.surviving_planes(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, planes: [record.tables.domains.land.NavalResultPlane], group: PlaneKind, side: u64, mut survivors: Vec<Survivor>) {
+    let counts = [(planes[at].country, planes[at].current_planes) for at in group.members]
+    let owners = teller.owners(counts) catch { content.Refused { why } => {
+        out.refuse("Naval result ${teller.id} air survivor group is withheld: $why.")
+        return
+    } }
+    let values = map.windows.land_combat.host.Values.new()
+    out.bind_in(mut values, "plane", .Sprite(try teller.air_sprite(group.model, true)))
+    values.set_frame("plane", side.to_u32())
+    values.set_text("number", "${total_of(owners)}")
+    teller.flags(mut out, mut values, owners)
+    hover_parts(mut out, mut values, AIR_PARTS, try teller.air_text(group.model, owners))
+    let cost = 0i32
+    for at in group.members {
+        let each = (planes[at].variant_summary_inputs[0].wrapping_mul(planes[at].variant_summary_inputs[1]) / 10_000_000_000).to_i32()
+        cost = cost.wrapping_add(each.wrapping_mul(planes[at].current_planes))
+    }
+    survivors.push(Survivor { priority: 0i32.wrapping_sub(cost) / 5, is_air: true, entry: map.windows.land_combat.host.Entry { template: .Some("naval_combat_results_${side_name(side.to_u8())}_air_entry"), values } })
+}
+
+/// One line for each country: how many it lost, with its flag and a hover of its own.
+priv fn ResultTeller.count_entry(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, owner: Owner, move hover: Result<str, content.Refused>) -> map.windows.land_combat.host.Entry {
+    let values = map.windows.land_combat.host.Values.new()
+    values.set_text("number", "${owner.count}")
+    out.bind_in(mut values, "country_flag", .Flag(try teller.sea.desk.flags.key(owner.country)))
+    hover_parts(mut out, mut values, COUNT_PARTS, move hover)
+    map.windows.land_combat.host.Entry { values }
+}
+priv fn ResultTeller.lost_ships(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, ships: [record.tables.domains.land.NavalResultShip], group: [u64], side: u64, mut losses: Vec<map.windows.land_combat.host.Entry>) {
+    let label = side_name(side.to_u8())
+    let counts = [(ships[at].owner, 1i32) for at in group]
+    let owners = teller.owners(counts) catch { content.Refused { why } => {
+        out.refuse("Naval result ${teller.id} ship loss group is withheld: $why.")
+        return
+    } }
+    let values = map.windows.land_combat.host.Values.new()
+    out.bind_in(mut values, "equipment", .Sprite(try teller.sprite(ships[group[0]], true)))
+    values.set_frame("equipment", side.to_u32())
+    let is_proud = false
+    for at in group { if ships[at].pride != 0 { is_proud = true } }
+    let color: Result<[f32; 4], str> = if is_proud { teller.sea.part.pride.clone() } else { .Ok([1.0, 1.0, 1.0, 1.0]) }
+    match color {
+        .Ok(own_color) => values.change("equipment", { mut own => own.color = .Some(own_color) })
+        .Err(why) => out.refuse("Naval retained-result pride tint is withheld: $why.")
+    }
+    if !is_proud { values.hide("pride") }
+    let kind = try teller.loss_kind(ships[group[0]])
+    hover_parts(mut out, mut values, LOSS_PARTS, try teller.loss_text(kind, ships, group))
+    if is_proud { hover_parts(mut out, mut values, ["pride"], try teller.say("NAVY_CONTAINS_PRIDE_OF_FLEET_WITHOUT_NAME", [])) }
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    for owner in owners {
+        let members: Vec<(i64, u64)> = []
+        for at in group { if (try teller.sea.slot_or_zero(ships[at].owner)) is .Ok(slot) && is_same(owner, Owner { country: ships[at].owner, slot, count: 1 }) { members.push((ships[at].build_cost_ic, at)) } }
+        native_sort(mut members, { a, b => a.0 > b.0 })
+        let own_ships = [own.1 for own in members]
+        entries.push(teller.count_entry(mut out, owner, try teller.loss_text(kind, ships, own_ships)))
+    }
+    values.put("lost_ships_grid", map.windows.land_combat.host.Widget { entry_template: .Some("naval_combat_results_${label}_lost_ship_entry"), entries })
+    losses.push(map.windows.land_combat.host.Entry { template: .Some("naval_combat_results_${label}_lost_line_entry"), values })
+}
+priv fn ResultTeller.lost_planes(teller: ResultTeller, mut out: map.windows.land_combat.host.Bindings, planes: [record.tables.domains.land.NavalResultPlane], group: PlaneKind, side: u64, mut losses: Vec<map.windows.land_combat.host.Entry>) {
+    let label = side_name(side.to_u8())
+    let counts = [(planes[at].country, planes[at].lost_planes) for at in group.members]
+    let owners = teller.owners(counts) catch { content.Refused { why } => {
+        out.refuse("Naval result ${teller.id} air loss group is withheld: $why.")
+        return
+    } }
+    let values = map.windows.land_combat.host.Values.new()
+    out.bind_in(mut values, "equipment", .Sprite(try teller.air_sprite(group.model, false)))
+    values.set_frame("equipment", side.to_u32())
+    hover_parts(mut out, mut values, LOSS_PARTS, try teller.lost_air_text(group.model, total_of(owners)))
+    let entries: Vec<map.windows.land_combat.host.Entry> = []
+    for owner in owners { entries.push(teller.count_entry(mut out, owner, try teller.lost_air_text(group.model, owner.count))) }
+    values.put("lost_air_grid", map.windows.land_combat.host.Widget { entry_template: .Some("naval_combat_results_${label}_lost_air_entry"), entries })
+    losses.push(map.windows.land_combat.host.Entry { template: .Some("naval_combat_results_${label}_air_lost_line_entry"), values })
+}
+
+// Texts
+
+priv fn ResultTeller.ship_name(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
+    let name = teller.stored(ship.name, "retained ship name")?
+    let kind = teller.stored(ship.type_name, "retained ship type")?
+    teller.say("SHIP_AND_TYPE", [("SHIP", .Text(name)), ("TYPE", .Text(kind))])?
+}
+/// What kind of ship a group of lost ones is.
+priv fn ResultTeller.loss_kind(teller: ResultTeller, ship: record.tables.domains.land.NavalResultShip) -> str fails { content.Refused } {
+    if ship.subunit_index == 0 || ship.is_convoy != 0 { return teller.stored(ship.type_name, "retained ship loss type")? }
+    let units = teller.sea.units()?
+    let .Some(kind) = unit_kind(units, ship.subunit_index.to_u32())? else { fail content.Refused { why: "result sub-unit ${ship.subunit_index} is absent from stacked content" } }
+    let words = teller.sea.words()
+    words.checked(map.base.country_localised(words.texts, teller.tag, kind)?)?
+}
+priv fn ResultTeller.air_name(teller: ResultTeller, model: u64) -> str fails { content.Refused } {
+    let key = utf8(teller.sea.equipment()?.equipment[model].name, "result aircraft archetype name is not UTF-8")?
+    let tag = lent(teller.tag)?.to_owned()
+    map.base.wing_short_name(teller.sea.words().texts, tag, key)?
+}
+
+/// The ships that are left, equal ones in one line.
+priv fn ResultTeller.survivors_text(teller: ResultTeller, ships: [record.tables.domains.land.NavalResultShip], sorted: [SortedShip]) -> str fails { content.Refused } {
+    let ours = teller.sea.desk.viewer.ours
+    let text = ""
+    let first: u64 = 0
+    while first < sorted.len() {
+        let ship: view record.tables.domains.land.NavalResultShip = ships[sorted[first].at]
+        let end = first + 1
+        if ship.is_convoy != 0 || ship.strength_ratio == ONE { while end < sorted.len() && !ship_before(sorted[first], sorted[end], ours) { end += 1 } }
+        end_line(mut text)
+        let count = end - first
+        let flag = teller.flag(ship.owner)?
+        if ship.is_convoy != 0 { text.push(teller.say("NAVAL_COMBAT_RESULT_SURVIVOR_CONVOYS", [("FLAG", .Text(flag)), ("COUNT", .Int32(count.to_i32()))])?) } else if count > 1 {
+            text.push(teller.say("NAVAL_COMBAT_RESULT_SURVIVOR_COUNT_UNDAMAGED", [("FLAG", .Text(flag)), ("TYPE", .Text(teller.stored(ship.type_name, "retained ship type")?)), ("COUNT", .Int32(count.to_i32()))])?)
+        } else {
+            let name = teller.ship_name(ship)?
+            text.push(if ship.strength_ratio > 99_000 { teller.say("NAVAL_COMBAT_RESULT_SURVIVOR", [("FLAG", .Text(flag)), ("TYPE", .Text(name))])? } else { teller.say("NAVAL_COMBAT_RESULT_SURVIVOR_DMG", [("FLAG", .Text(flag)), ("TYPE", .Text(name)), ("DMG", .Fixed5(ship.strength_ratio))])? })
+        }
+        first = end
+    }
+    text
+}
+priv fn ResultTeller.air_text(teller: ResultTeller, model: u64, owners: [Owner]) -> str fails { content.Refused } {
+    let heading = teller.say("NAVAL_COMBAT_RESULT_SURVIVORS", [])?
+    let text = teller.say("HEADER", [("KEY", .Text(heading))])?
+    text.push(teller.air_name(model)?)
+    for owner in owners {
+        let name = content.texts.localisation.crt_case_text(teller.names.name(teller.sea.words().texts, owner.slot, "_DEF")?, true, true)
+        text.push("\n${teller.say("AIR_COUNT_ORIGIN", [("COUNTRY", .Text("${teller.flag(owner.country)?} $name")), ("COUNT", .Int32(owner.count))])?}")
+    }
+    text
+}
+priv fn ResultTeller.lost_air_text(teller: ResultTeller, model: u64, count: i32) -> str fails { content.Refused } { teller.say("NAVAL_COMBAT_RESULT_SURVIVOR_TYPE", [("NUMBER", .Int32(count)), ("TYPE", .Text(teller.air_name(model)?))])? }
+/// How many lost ships are named one by one.
+priv const NAMED_LOSSES: u64 = 20
+priv fn ResultTeller.loss_text(teller: ResultTeller, kind: Result<str, content.Refused>, ships: [record.tables.domains.land.NavalResultShip], group: [u64]) -> str fails { content.Refused } {
+    let shown: str = match kind { .Ok(own) => own.clone(), .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
+    let heading = teller.say("SHIP_RESULT_SUNK", [("SHIP", .Text(shown))])?
+    let text = teller.say("HEADER", [("KEY", .Text(heading))])?
+    for at in 0..std.num.min(group.len(), NAMED_LOSSES) {
+        if at != 0 { text.push("\n") }
+        let ship: view record.tables.domains.land.NavalResultShip = ships[group[at]]
+        let name = teller.ship_name(ship)?
+        text.push(teller.say("NAVAL_COMBAT_RESULT_SUNK_BY", [("NAME", .Text(name)), ("KILLER", .Text(teller.stored(ship.sunk_by, "retained ship killer")?))])?)
+    }
+    if group.len() > NAMED_LOSSES { text.push(teller.say("AND_X_MORE_SUNK_SHIPS", [("VAL", .Int32((group.len() - NAMED_LOSSES).to_i32()))])?) }
+    text
+}
+
+/// What a ship or a flight shot down and hit. Nothing if it did neither.
+priv fn ResultTeller.hits(teller: ResultTeller, air: [Vec<record.tables.domains.land.NavalCombatAirHit>], naval: [record.tables.domains.land.NavalCombatHit]) -> str fails { content.Refused } {
+    let text = ""
+    for lane in 0..air.len() {
+        if air[lane].is_empty() { continue }
+        text.push(teller.say(if lane == 0 { "NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN" } else { "NAVAL_COMBAT_DEFENSE_AIRWING_TOOLTIP_SHOT_DOWN" }, [])?)
+        for hit in air[lane] { text.push(teller.say("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY", [("NUM", .Int32(hit.count)), ("MOD", .Text(teller.design(hit.variant)?))])?) }
+    }
+    if !naval.is_empty() {
+        text.push(teller.say("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED", [])?)
+        for hit in naval { text.push(hit_text(teller.sea.words(), teller.sea.plane_hit(hit, "retained naval hit target"))?) }
+    }
+    text
+}
+priv fn hit_score(air: [Vec<record.tables.domains.land.NavalCombatAirHit>], naval: [record.tables.domains.land.NavalCombatHit]) -> i32 {
+    let (planes, damage) = (0i32, 0i64)
+    for lane in air { for hit in lane { planes = planes.wrapping_add(hit.count) } }
+    for hit in naval { damage = damage.wrapping_add(hit.damage) }
+    planes.wrapping_add((damage / ONE).to_i32())
+}
+/// The text of one who hit something, with what the sort asks.
+@derive(Copy)
+priv struct Deed { owner: Owner, is_ship: bool, score: i32, at: u64 }
+/// All that a side hit: planes and ships by country, those who hit most first.
+priv fn ResultTeller.detail_text(teller: ResultTeller, side: record.tables.domains.land.NavalResultSideDetails) -> str fails { content.Refused } {
+    let texts: Vec<str> = []
+    let deeds: Vec<(u32, bool, i32)> = []
+    for plane in side.planes {
+        if plane.variant == 0 { continue }
+        let hits = teller.hits(plane.air_hits, plane.naval_hits)?
+        if hits.is_empty() { continue }
+        let name = teller.design(plane.variant)?
+        texts.push("\u{11}Y$name\u{11}! ${teller.flag(plane.country)?}$hits")
+        deeds.push((plane.country, false, hit_score(plane.air_hits, plane.naval_hits)))
+    }
+    for ship in side.ships {
+        let hits = teller.hits(ship.air_hits, ship.naval_hits)?
+        if hits.is_empty() { continue }
+        let name = teller.ship_name(ship)?
+        texts.push("$name ${teller.flag(ship.owner)?}$hits")
+        deeds.push((ship.owner, true, hit_score(ship.air_hits, ship.naval_hits)))
+    }
+    let order: Vec<Deed> = []
+    for at in 0..deeds.len() { order.push(Deed { owner: Owner { country: deeds[at].0, slot: teller.sea.slot_or_zero(deeds[at].0)?, count: 0 }, is_ship: deeds[at].1, score: deeds[at].2, at }) }
+    native_sort(mut order, { a, b => if !is_same(a.owner, b.owner) { teller.is_before(a.owner.slot, b.owner.slot) } else if a.is_ship != b.is_ship { !a.is_ship } else { a.score > b.score } })
+    std.text.join([texts[own.at].clone() for own in order], "\n\n")
+}

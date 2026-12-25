@@ -1,0 +1,131 @@
+/// The hovers of the numbers above the battle, from the rows of a recording (Rust: `naval_summary_tooltips.rs`).
+namespace map.windows.naval_combat
+
+/// The numbers of the weapons with the headings of their hovers.
+priv const WEAPON_PARTS: [(str, str, Weapon); 4] = [
+    ("stat_light_gun", "combat_stat_light_guns_info", .LightGuns), ("stat_heavy_gun", "combat_stat_heavy_guns_info", .HeavyGuns)
+    ("stat_torpedo", "combat_stat_torpedoes_info", .Torpedoes), ("stat_depth_charges", "combat_stat_depth_charges_info", .DepthCharges)
+]
+
+/// The hovers of the numbers above the battle: weapons, positioning, screening (Rust: `naval_summary_tooltips::bind`).
+pub fn bind_summary_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, battle: u64) {
+    if (try hover_summary(mut out, desk, battle)) is .Err(refusal) { out.refuse("Naval combat $battle hovers of its numbers are withheld: ${refusal.why}.") }
+}
+priv fn hover_summary(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, id: u64) fails { content.Refused } {
+    let sea = Sea.of(desk)?
+    let found = sea.battle(id)?
+    let .Some(battle) = found else { return }
+    let trees = Trees.read(sea)
+    let positioned: [Option<Terms>; 2] = if (try sea.check_family(record.derive.modifiers.NAVAL_POSITIONING)).is_ok() { sea.positioning(battle) } else { [.None, .None] }
+    for side in 0u64..2 {
+        if battle.detail.sides[side].summary.countries.is_empty() { continue }
+        sea.weapon_hovers(mut out, battle, side)
+        sea.positioning_hover(mut out, battle, side, positioned[side], trees)
+        sea.screening_hovers(mut out, battle, side, trees)
+    }
+}
+
+/// Puts the same heading on some elements.
+priv fn Sea.heading(sea: Sea, mut out: map.windows.land_combat.host.Bindings, id: u64, wing: str, paths: [str], key: str) {
+    let text: Option<str> = .None
+    match move (try sea.words().say(key, [])) {
+        .Ok(own) => text = .Some(own)
+        .Err(refusal) => out.refuse("Naval combat $id $wing $key hover is unavailable: ${refusal.why}")
+    }
+    for path in paths { out.values.set_hover(path, text, .None) }
+}
+/// Puts the longer hover on an element whose heading stands.
+priv fn set_later(mut out: map.windows.land_combat.host.Bindings, path: str, text: Option<str>) {
+    let shown: Option<str> = if text is .Some(own) { map.windows.land_combat.texts.trimmed(own) } else { .None }
+    out.values.change(path, { mut own => own.tooltip_description = shown.clone() })
+}
+
+priv fn Sea.weapon_hovers(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64) {
+    let (id, wing) = (battle.detail.combat, wing_of(side.to_u8()))
+    // Nobody asks for the names of units here.
+    let dealt = Dealt.of_sides(battle.detail.sides[side], battle.detail.sides[1 - side], { _ => .Ok("") })
+    let defines: Option<view content.tables.naval_combat_defines.Defines> = sea.part.defines.get_view(0)
+    for (part, key, weapon) in WEAPON_PARTS {
+        let paths = ["header_container/${wing}_wnd/$part", "header_container/${wing}_wnd/${part}_bg"]
+        sea.heading(mut out, id, wing, paths, key)
+        let text: Option<str> = .None
+        match move (try weapon_description(sea.words(), dealt, weapon, defines)) {
+            .Ok(own) => text = .Some(own)
+            .Err(refusal) => out.refuse("Naval combat $id $wing $part damage breakdown is unavailable: ${refusal.why}")
+        }
+        for path in paths { set_later(mut out, path, text) }
+    }
+    for part in SCREENING_PARTS { sea.heading(mut out, id, wing, ["${wing}_wnd_$part"], "screening_efficiency_info") }
+}
+priv const SCREENING_PARTS: [str; 2] = ["capital_screening_efficiency", "carrier_screening_efficiency"]
+
+priv fn Sea.positioning_hover(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64, terms: Option<Terms>, trees: Trees) {
+    let (id, wing) = (battle.detail.combat, wing_of(side.to_u8()))
+    let text: Option<str> = .None
+    match move (try sea.positioning_text(battle, side, terms, trees)) {
+        .Ok(own) => text = .Some(own)
+        .Err(refusal) => out.refuse("Naval combat $id $wing positioning hover is unavailable: ${refusal.why}")
+    }
+    for part in ["stat_positioning", "stat_positioning_bg"] { out.values.set_hover("header_container/${wing}_wnd/$part", text, .None) }
+}
+priv fn Sea.positioning_text(sea: Sea, battle: Battle, side: u64, terms: Option<Terms>, trees: Trees) -> str fails { content.Refused } {
+    let .Some(own) = terms else { fail refused("fresh positioning operands or fixed modifier layout are unavailable") }
+    let defines = sea.defines("matching naval combat defines are unavailable")?
+    positioning_description(sea.words(), own, try positioning_sources(battle, side, own, trees), defines)?
+}
+priv fn positioning_sources(battle: Battle, side: u64, terms: Terms, trees: Trees) -> str fails { content.Refused } {
+    let text = ""
+    let _ = trees.side(battle.detail, side, game.values.modifier_keys.POSITIONING, "", mut text)?
+    if terms.early_defender { let _ = trees.side(battle.detail, side, game.values.modifier_keys.NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK, "", mut text)? }
+    text
+}
+
+/// A side's ships and screens for its hovers, or why there are none.
+@derive(Copy)
+priv struct Covered { census: Census, screening: Screening }
+priv fn Sea.covered_side(sea: Sea, battle: Battle, side: u64) -> Covered fails { content.Refused } {
+    let _ = sea.defines("matching naval combat defines are unavailable")?
+    if !sea.is_whole(.NavalCombatShips) { fail refused("NavalCombatShips is incomplete") }
+    let census = sea.census(battle, side) catch { content.Refused { why } => fail content.Refused { why: sea.models_gap() ?? why } }
+    Covered { census, screening: sea.screening(battle, side)? }
+}
+/// How the designs of ships are missing, in the words of these hovers.
+priv fn Sea.models_gap(sea: Sea) -> Option<str> {
+    let .Some(held) = sea.frame().table(.ShipModels) else { return .Some("ShipModels is unavailable this hour (${record.derive.NOT_SELECTED})") }
+    match held.stand {
+        .Complete => .None
+        .Truncated { missing } => .Some("ShipModels is truncated this hour ($missing rows not reached)")
+        .Unavailable { reason } => .Some("ShipModels is unavailable this hour ($reason)")
+        .NotRecorded { capture } => .Some("ShipModels is not recorded in a ${mode_name(capture)} recording")
+    }
+}
+priv fn Sea.screening_hovers(sea: Sea, mut out: map.windows.land_combat.host.Bindings, battle: Battle, side: u64, trees: Trees) {
+    let (id, wing) = (battle.detail.combat, wing_of(side.to_u8()))
+    let covered = try sea.covered_side(battle, side)
+    for at in 0u64..2 {
+        let part: view str = SCREENING_PARTS[at]
+        let path = "${wing}_wnd_$part"
+        match move (try sea.screening_text(battle, side, at == 1, covered, trees)) {
+            .Ok(made) => {
+                set_later(mut out, path, .Some(made.0))
+                for key in made.1 { out.refuse("Naval combat $id $wing $part: static screening modifier $key has no registered definition and is dropped as the game drops it.") }
+            }
+            .Err(refusal) => {
+                set_later(mut out, path, .None)
+                out.refuse("Naval combat $id $wing $part breakdown is unavailable: ${refusal.why}")
+            }
+        }
+    }
+}
+priv fn Sea.screening_text(sea: Sea, battle: Battle, side: u64, rear: bool, covered: Result<Covered, content.Refused>, trees: Trees) -> (str, Vec<str>) fails { content.Refused } {
+    let own = match covered { .Ok(known) => known, .Err(refusal) => fail content.Refused { why: refusal.why.clone() } }
+    let correction = ""
+    // Without a single screen the country's bonus may stand in for them, and then its lines come first.
+    if !rear && (own.screening.country_bonus_applied || (own.screening.capital == 0 && !battle.detail.sides[side].summary.countries.is_empty() && own.census.eligible_submarines == 0)) {
+        let _ = trees.side(battle.detail, side, game.values.modifier_keys.SCREENING_WITHOUT_SCREENS, "", mut correction)?
+    }
+    let place: u64 = if rear { 1 } else { 0 }
+    let bonus: Result<view content.script.modifiers.Modifiers, str> = if sea.part.screening[place] is .Err(why) { .Err(why.clone()) } else { .Ok(lent(sea.part.screening[place])?) }
+    let definitions: Result<view map.windows.land_combat.texts.Definitions, str> = if sea.desk.definitions.gap() is .Some(why) { .Err(why.clone()) } else { .Ok(sea.desk.definitions) }
+    screening_description(sea.words(), rear, own.census, own.screening, sea.defines("matching naval combat defines are unavailable")?, correction, bonus, definitions)?
+}

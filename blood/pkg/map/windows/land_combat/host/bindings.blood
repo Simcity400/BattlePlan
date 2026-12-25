@@ -1,0 +1,273 @@
+/// All that a window of one hour shows, and what it could not show with the reasons.
+namespace map.windows.land_combat.host
+
+/// A division in the window of a battle on land.
+pub struct DivisionEntry { pub unit: u64, pub values: Values }
+
+/// The list of tactics that opens beside the window.
+pub struct TacticsMenu { pub values: Values = Values {}, pub entries: Vec<Values> = [] }
+
+/// How an entry of the window at sea is laid out: a ship, a sunken one, a wing on the left or on the right. M20's `fit` and `rectangles` go by it.
+@derive(Copy, Eq)
+pub enum NavalLayout { Ship, Sunk, AirLeft, AirRight }
+
+/// A group of ships or planes in the window of a battle at sea.
+pub struct NavalEntry {
+    pub layout: NavalLayout
+    /// 0 stands on the left.
+    pub side: u8
+    pub unknown: bool = false
+    /// The path of the grid that it stands in.
+    pub grid: str
+    /// Its place in the box, or none where the grid puts it.
+    pub offset: Option<[f32; 2]> = .None
+    pub size: [f32; 2]
+    pub values: Values
+    /// The slots of the battle that it stands for, by which the hovers find their ships.
+    pub battle_slots: Vec<u32> = []
+}
+
+/// What is left of the carriers' work, how many ships the enemy has, and from how many carriers it counts: `carrier_penalty_text`.
+@derive(Copy, Eq)
+pub struct CarrierPenalty { pub multiplier: i64, pub enemy_fleet: i32, pub minimum: i32 }
+
+/// The lines of a chart, each from a point to the next: x and y of both. M21 fills and draws the one of the air window.
+pub struct Chart { pub graphs: Vec<Vec<[f32; 4]>> = [] }
+
+pub struct Bindings {
+    pub values: Values = Values {}
+    pub tactics: TacticsMenu = TacticsMenu {}
+    /// The divisions that fight for the attacker and for the defender, then the reserves of both. From hour to hour they keep the order they had, as long as they are the same ones.
+    pub entries: [Vec<DivisionEntry>; 4] = [[], [], [], []]
+    pub naval_entries: Vec<NavalEntry> = []
+    /// For the attacker and the defender. None: nobody has looked yet.
+    pub naval_penalties: [Option<Result<CarrierPenalty, str>>; 2] = [.None, .None]
+    /// One, or none.
+    pub air_chart: Vec<Chart> = []
+    /// Sentences for the report, each once.
+    pub warnings: Vec<str> = []
+    /// Reasons why something is not shown, each with how often it came.
+    refused: std.BTreeMap<str, u64>
+}
+pub fn Bindings.new() -> Bindings { Bindings { refused: std.BTreeMap.new() } }
+
+/// What is said of an element, or why it cannot be said.
+pub enum Field {
+    Text(Result<str, content.Refused>)
+    Sprite(Result<str, content.Refused>)
+    Flag(Result<str, content.Refused>)
+    Fill(Result<f32, content.Refused>)
+}
+
+/// Says it, and shows the element. A refusal is counted and hides the element.
+///
+/// ```blood
+/// out.bind("window_title", .Text(try desk.words.say("BATTLE_ATTACK", [])))
+/// ```
+pub fn Bindings.bind(mut out: Bindings, path: str, move field: Field) { say(mut out.values, mut out.refused, path, field) }
+/// The same in a row of a grid that is not in the window yet.
+pub fn Bindings.bind_in(mut out: Bindings, mut row: Values, path: str, move field: Field) { say(mut row, mut out.refused, path, field) }
+priv fn say(mut values: Values, mut refused: std.BTreeMap<str, u64>, path: str, field: Field) {
+    let why: Option<str> = match field {
+        .Text(told) => why_not(told)
+        .Sprite(told) => why_not(told)
+        .Flag(told) => why_not(told)
+        .Fill(told) => why_not(told)
+    }
+    if why is .Some(reason) { map.windows.land_combat.texts.tally(mut refused, reason) }
+    let is_hidden = why is .Some(_)
+    values.change(path, { mut own =>
+        own.hidden = is_hidden
+        match field {
+            .Text(told) => own.text = told_words(told)
+            .Sprite(told) => {
+                own.retain_sprite = false
+                own.sprite = told_words(told)
+            }
+            .Flag(told) => own.flag = told_words(told)
+            .Fill(told) => own.fill = if told is .Ok(fill) { .Some(fill) } else { .None }
+        }
+    })
+}
+priv fn why_not<T>(told: Result<T, content.Refused>) -> Option<str> { if told is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+priv fn told_words(told: Result<str, content.Refused>) -> Option<str> { if told is .Ok(text) { .Some(text.clone()) } else { .None } }
+/// Decides about a hover. A refused text is counted and left empty; the other one still shows.
+pub fn Bindings.bind_hover(mut out: Bindings, path: str, move text: Result<str, content.Refused>, move later: Result<str, content.Refused>) {
+    if text is .Err(refused) { out.refuse(refused.why) }
+    if later is .Err(refused) { out.refuse(refused.why) }
+    out.values.set_hover(path, told_words(text), told_words(later))
+}
+/// Hides elements for one reason that counts once.
+pub fn Bindings.withhold(mut out: Bindings, paths: [str], why: str) {
+    blank(mut out.values, paths)
+    out.refuse(why)
+}
+pub fn Bindings.withhold_in(mut out: Bindings, mut row: Values, paths: [str], why: str) {
+    blank(mut row, paths)
+    out.refuse(why)
+}
+priv fn blank(mut values: Values, paths: [str]) {
+    for path in paths {
+        values.change(path, { mut own =>
+            own.text = .None
+            own.sprite = .None
+            own.retain_sprite = false
+            own.flag = .None
+            own.fill = .None
+            own.hidden = true
+        })
+    }
+}
+/// Counts a reason.
+pub fn Bindings.refuse(mut out: Bindings, why: str) { map.windows.land_combat.texts.tally(mut out.refused, why) }
+/// The reasons with how often each came.
+pub fn Bindings.refused(out: Bindings) -> view std.BTreeMap<str, u64> from { out } { out.refused }
+/// The name of the state or region, or the title, without colours and blanks: what the app calls the window.
+pub fn Bindings.title(out: Bindings) -> Option<str> {
+    for name in TITLES {
+        for at in out.values.order {
+            let path: view str = out.values.names[at.to_u64()]
+            if last_part(path) != name { continue }
+            let .Some(text) = out.values.widgets[at.to_u64()].text else { continue }
+            let .Ok(plain) = (try content.texts.localisation.plain_text(text)) else { continue }
+            let kept = game.text.trim(plain).to_owned()
+            if !kept.is_empty() { return .Some(kept) }
+        }
+    }
+    .None
+}
+priv const TITLES: [str; 4] = ["state_name", "region_name", "window_title", "naval_battle_title"]
+priv fn last_part(path: str) -> view str from { path } {
+    let bytes: [u8] = path
+    let from = bytes.len()
+    while from > 0 && bytes[from - 1] != '/' { from -= 1 }
+    path[from..]
+}
+
+/// Puts in the hovers and shortcuts that the game's files give the elements, wherever the code has not decided. The last thing that a window does. It goes through the
+/// window of the selection with all rows that were bound, those of divisions, tactics, ships and grids.
+pub fn bind_authored(mut out: Bindings, words: map.windows.land_combat.texts.Wording, interface: map.gui.files.Interface, selection: map.reads.combat.Selection) {
+    let gui = Authoring { words, guis: interface.guis() }
+    let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    gui.window(window_name(selection), mut out.values, mut refused)
+    if selection is .Land(_) {
+        for side in 0u64..4 {
+            let name = if side == 0 { "division_combat_attacker_entry" } else if side == 1 { "division_combat_defender_entry" } else { "reserve_combat_entry" }
+            for at in 0..out.entries[side].len() { gui.entry(name, mut out.entries[side][at].values, mut refused) }
+        }
+        gui.window("tactics_list_view", mut out.tactics.values, mut refused)
+        for at in 0..out.tactics.entries.len() { gui.entry("tactics_list_entry", mut out.tactics.entries[at], mut refused) }
+    } else {
+        for at in 0..out.naval_entries.len() { gui.entry("navalcombat_ship_entry", mut out.naval_entries[at].values, mut refused) }
+    }
+    for (why, count) in refused.entries_cloned() {
+        let before = out.refused.get_cloned(why) ?? 0
+        out.refused.insert(why.clone(), before + count)
+    }
+}
+
+/// What the hovers of the files are looked up in.
+@derive(Copy)
+priv struct Authoring { words: map.windows.land_combat.texts.Wording, guis: view content.gui.native.Guis }
+priv fn Authoring.window(gui: Authoring, name: str, mut values: Values, mut refused: std.BTreeMap<str, u64>) {
+    if gui.guis.template(name) is .Some(window) { gui.authored(window, "", mut values, mut refused) } else {
+        map.windows.land_combat.texts.tally(mut refused, "Combat GUI $name: the content declares no window, so its authored hovers are unavailable")
+    }
+}
+priv fn Authoring.entry(gui: Authoring, name: str, mut values: Values, mut refused: std.BTreeMap<str, u64>) {
+    if gui.guis.template(name) is .Some(window) { gui.authored(window, "", mut values, mut refused) } else {
+        map.windows.land_combat.texts.tally(mut refused, "Combat GUI $name: the content declares no entry template, so its authored hovers are unavailable")
+    }
+}
+/// Goes through what lies in an element of the file, whose own path is `path`.
+priv fn Authoring.authored(gui: Authoring, node: content.gui.native.Element, path: str, mut values: Values, mut refused: std.BTreeMap<str, u64>) {
+    for child in node.nested() {
+        let key = values.spelled(if path.is_empty() { child.name() } else { "$path/${child.name()}" })
+        let is_owned = if values.get(key) is .Some(own) { own.hover_owned } else { false }
+        let common: view content.gui.native.Common = child.common
+        if !is_owned && (common.tooltip != 0 || !common.tooltip_key.is_empty()) {
+            let text = gui.hover(common.tooltip, common.tooltip_key, key, "pdx_tooltip", mut refused)
+            values.change(key, { mut own => own.tooltip = text.clone() })
+        }
+        if !is_owned && (common.delayed_tooltip != 0 || !common.delayed_tooltip_key.is_empty()) {
+            let text = gui.hover(common.delayed_tooltip, common.delayed_tooltip_key, key, "pdx_tooltip_delayed", mut refused)
+            values.change(key, { mut own => own.tooltip_description = text.clone() })
+        }
+        if child.button() is .Some(button) && button.shortcuts.len() > 0 {
+            let text = counted_hover(try gui.shortcut(button.shortcuts[0], key), mut refused)
+            values.change(key, { mut own => own.tooltip_shortcut = text.clone() })
+        }
+        gui.authored(child, key, mut values, mut refused)
+        gui.rows(key, mut values, mut refused)
+    }
+}
+/// The rows of a grid that the code fills.
+priv fn Authoring.rows(gui: Authoring, key: str, mut values: Values, mut refused: std.BTreeMap<str, u64>) {
+    let at = values.names.find_index({ own => own == key }) ?? values.names.len()
+    if at == values.names.len() || values.widgets[at].entries.is_empty() { return }
+    let .Some(shared) = values.widgets[at].entry_template.clone() else { return }
+    for index in 0..values.widgets[at].entries.len() {
+        let name = values.widgets[at].entries[index].template.clone() ?? shared.clone()
+        if gui.guis.template(name) is .Some(template) { gui.authored(template, "", mut values.widgets[at].entries[index].values, mut refused) } else {
+            map.windows.land_combat.texts.tally(mut refused, "$key's entry template $name is not in the combat interface files, so its authored hovers are not bound")
+        }
+    }
+}
+/// The path as the window's code spells it, whatever the case of its letters in the file.
+priv fn Values.spelled(values: Values, path: str) -> str {
+    if values.get(path) is .Some(_) { return path.clone() }
+    for at in values.order { if content.parser.same_word(values.names[at.to_u64()], path) { return values.names[at.to_u64()].clone() } }
+    path.clone()
+}
+/// The text that a file names for a hover, by its key and the key's hash.
+priv fn Authoring.hover(gui: Authoring, hash: u64, key: [u8], path: str, field: str, mut refused: std.BTreeMap<str, u64>) -> Option<str> {
+    if hash == 0 && key.is_empty() { return .None }
+    if content.gui.native.tooltip_hash(key) != hash {
+        map.windows.land_combat.texts.tally(mut refused, "authored_tooltip_hash_mismatch: $path's $field hash ${wide_hex(hash)} does not match its stored key ${listed_bytes(key)}")
+        return .None
+    }
+    if hash == 0 { return .None }
+    let .Ok(name) = (try std.text.from_utf8_slice(content.parser.c_string(key))) else {
+        map.windows.land_combat.texts.tally(mut refused, "authored_tooltip_undecodable_key: $path's $field key ${listed_bytes(key)} is not UTF-8")
+        return .None
+    }
+    counted_hover(try gui.words.say(name, []), mut refused)
+}
+/// The keys that press a button, as the hover shows them. Empty if the file names none.
+priv fn Authoring.shortcut(gui: Authoring, shortcut: [u8], path: str) -> str fails { content.Refused } {
+    let keys = std.text.from_utf8_slice(shortcut) catch { std.Malformed {} => fail content.Refused { why: "Combat button $path's shortcut is not UTF-8" } }
+    let glyphs = map.windows.land_combat.texts.keycaps(keys)
+    if glyphs.is_empty() { return "" }
+    gui.words.say("SHORTCUT", [("KEY", .Text(glyphs))])?
+}
+/// A hover's text without the blanks around it. A refused one is counted.
+fn counted_hover(told: Result<str, content.Refused>, mut refused: std.BTreeMap<str, u64>) -> Option<str> {
+    match told {
+        .Ok(text) => map.windows.land_combat.texts.trimmed(text)
+        .Err(own) => {
+            map.windows.land_combat.texts.tally(mut refused, own.why)
+            .None
+        }
+    }
+}
+/// `{:#018x}`: always sixteen digits.
+priv fn wide_hex(number: u64) -> str {
+    let own = record.derive.hex(number)
+    let digits: str = own[2..].clone()
+    while digits.len() < 16 { digits = "0$digits" }
+    "0x$digits"
+}
+/// `{:?}` of bytes.
+priv fn listed_bytes(bytes: [u8]) -> str { "[${std.text.join(["$byte" for byte in bytes], ", ")}]" }
+
+/// The window of the game's files that a selection opens, such as `landcombatview`.
+pub fn window_name(selection: map.reads.combat.Selection) -> str {
+    match selection {
+        .Land(_) => "landcombatview"
+        .Naval(_) => "navalcombatview"
+        .NavalResult(_) => "navalcombatresultswindow"
+        .AirRegion(_) => "strategicairview"
+        .State(_) => "countrystateview"
+        .NavalRegion(_) => "navalregionview"
+    }
+}
