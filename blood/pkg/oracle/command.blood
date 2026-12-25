@@ -248,6 +248,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.rest.unit_combat_references.compare(captured, mut report)
     oracle.rest.selected_routes.compare(captured, save, files.graph, mut report)
     oracle.rest.pass_inputs.compare(captured, save, mut report)
+    oracle.rest.supply_trains.compare(captured, save, files.membership, mut report)
     oracle.rest.modifier_breakdowns.compare(captured, save, mut report)
     oracle.state.core.compare_state_flags(captured, save, mut report)
     // Here, and only here, the report says that the recording has no words.
@@ -288,6 +289,7 @@ priv fn compare_behind(past: Past, captured: Captured, save: content.save.Save, 
         .Err(why) => .Err(why.clone())
     }
     oracle.state.production.compare_category_families(families, installed, mut report)
+    oracle.rest.air_ledger.compare(past, captured, save, files.areas, files.buildings, mut report)
 }
 
 test "arguments are read as rust reads them" {

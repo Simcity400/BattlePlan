@@ -90,7 +90,7 @@ pub struct Countries {
     /// The same by the place in the game's list.
     priv slots: Vec<(u32, u64)>
 }
-priv fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid } {
+fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid } {
     let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     rows.sort_by { a, b => a.tag.cmp(b.tag) }
     let slots: Vec<(u32, u64)> = [(rows[at].canonical_slot, at) for at in 0..rows.len()]
