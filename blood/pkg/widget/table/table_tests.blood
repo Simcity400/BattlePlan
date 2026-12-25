@@ -708,11 +708,11 @@ priv fn barred_countries(losses: [i64], hour: i32) -> Model {
 test "a bar scale kept across hours matches one laid out from nothing when signs stay the same" {
     provide { sys.maths.C, sys.maths.C64 } {
         let kit = Kit.new()
-        let kept = Shown.of(barred_countries([100, 50], HOUR), 600.0, 300.0)
+        let kept = Shown.of(barred_countries([200, 100], HOUR), 600.0, 300.0)
         let _ = kept.draw(kit)
         let .Some(before) = kept.table.laid else { assert false; return }
         let before_scales = before.scales.clone()
-        let next = barred_countries([800, 200], HOUR + 1)
+        let next = barred_countries([800, 100], HOUR + 1)
         kept.show(Source { model: next.clone() })
         let _ = kept.draw(kit)
         let fresh = Shown.of(next, 600.0, 300.0)
@@ -791,16 +791,19 @@ test "a hover card line with the table's own hour follows Table.keep without reb
     provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
         let kit = Kit.new()
         let model = countries([50, 40], HOUR)
+        model.rows[0].info.hour = .Some(HOUR - 24)
         model.rows[0].info.tips.push(TipLine { divider: true, tone: .Muted, ..TipLine.table_hour("Totals At") })
         let own = Shown.of(model, 600.0, 300.0)
         assert own.draw(kit)
         let at = own.at(.Row("c0"), false)
         let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
         let .Some(first) = own.table.card(own.given, .None) else { assert false; return }
+        assert first.hour == .Some(HOUR - 24)
         assert first.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR)) && row.divider && row.tone is .Muted && !row.seen })
         own.hour = HOUR + 48
         assert !own.draw(kit)
         let .Some(later) = own.table.card(own.given, .None) else { assert false; return }
+        assert later.hour == .Some(HOUR - 24)
         assert later.rows.any({ row => row.label == "Totals At" && row.tip == .Figure(value.date.format_date_time(HOUR + 48)) && row.divider && row.tone is .Muted && !row.seen })
     }
 }

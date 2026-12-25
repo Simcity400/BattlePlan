@@ -222,23 +222,25 @@ test "a hit place moves with the slot it rides on" {
         let kit = Kit.new()
         let kept: KeptSheet<f32> = KeptSheet.new()
         let (slot_key, hit_key) = (at_key("row"), at_key("row-hit"))
-        for target_y in [10.0f32, 60.0] {
+        for target_y in [10.0f32, 10.0, 60.0] {
             kept.build(target_y, draw.marks.Fades.NONE, cx_of(kit), { y, out, moves =>
-                let _ = moves.carry(mut out, Moving { key: slot_key, x: 0.0, y, glide: true })
+                let _ = moves.slide(mut out, Slide { key: slot_key, at: draw.marks.Point { x: 0.0, y } })
                 out.hit(hit_key, draw.marks.Rect.of(0.0, 0.0, 20.0, 10.0), .Named)
                 Due {}
             })
             let _ = kept.step(FrameTime { dt: 0.016, fraction: 0.0, interval: 1.0, playing: false }, cx_of(kit))
-            if target_y == 10.0 {
-                assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: 15.0 }) is .Some(h) && h.key == hit_key
-                assert kept.sheet.extent(hit_key) == .Some(draw.marks.Rect.of(0.0, 10.0, 20.0, 20.0))
-            }
         }
-        // Step the glide to rest without rebuilding: the hit place follows put_transform.
+        // The second build at 10.0 froze the steady pose, so gliding to 60.0 moves the slot through Sheet.put_transform.
+        assert kept.pose.steady.is_on
+        // Prime the hit index mid-glide before stepping further, so only put_transform can invalidate it.
+        let mid_y = (kept.sheet.transform(slot_key) ?? draw.marks.Transform {}).translate.y
+        assert mid_y < 50.0
+        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: mid_y + 5.0 }) is .Some(h) && h.key == hit_key
+        let rev = kept.sheet.pick_revision()
         let steps: u64 = 0
         while kept.step(FrameTime { dt: 0.016, fraction: 0.0, interval: 1.0, playing: false }, cx_of(kit)) && steps < 200 { steps += 1 }
-        assert steps > 0 && steps < 200
-        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: 15.0 }) is .None
+        assert steps > 0 && steps < 200 && kept.sheet.pick_revision() > rev
+        assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: mid_y + 5.0 }) is .None
         assert kept.sheet.pick(draw.marks.Point { x: 5.0, y: 65.0 }) is .Some(h) && h.key == hit_key
         assert kept.sheet.extent(hit_key) == .Some(draw.marks.Rect.of(0.0, 60.0, 20.0, 70.0))
     }
