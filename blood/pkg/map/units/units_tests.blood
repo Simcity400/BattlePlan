@@ -257,6 +257,10 @@ test "ships on a mission sail to and fro in their region and go home with it" {
             }
         }
         assert west < 50.0f32 && east > 50.0f32
+        // A force spreads its ships over its regions, at least one in each. Who has no model counts too.
+        assert missions[0].wanted() == 2 && Mission { regions: 2, ..missions[0] }.wanted() == 1 && Mission { regions: 0, ..missions[0] }.wanted() == 2
+        let lost = CrewShip { ordinal: 0, ship: 4, flags: 0, graphics: 0, model: .Nothing, is_recorded: false }
+        assert lost.sails_as() is .None && CrewShip { model: .Model { entity: EntityId { at: 3 }, level: .Bare }, is_recorded: true, ..lost }.sails_as() == .Some(EntityId { at: 3 })
         // One that sails goes on while its mission lasts, and home when it ends.
         own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, false, mut identity)
         assert own.ships.len() == 2 && identity == 2

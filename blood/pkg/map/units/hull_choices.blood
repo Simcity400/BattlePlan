@@ -138,21 +138,20 @@ fn Crews.read(mut crews: Crews, hour: map.hour.Hour) fails { map.hour.Withheld }
 }
 fn Crews.of(crews: Crews, force: u64) -> [u32] from { crews } { if crews.places.get_cloned(force) is .Some(group) { crews.rows.of(group.to_u64()) } else { crews.rows.items.view_of()[0..0] } }
 
-/// A ship of a force with its model, before it is put into its place.
+/// A ship of a force with its model, before it is put into its place. One whose design is not recorded has no model, but it counts where the
+/// ships are counted.
 @derive(Copy)
-struct CrewShip { ordinal: u32, ship: u64, flags: u64, graphics: u64, model: Answer }
+struct CrewShip { ordinal: u32, ship: u64, flags: u64, graphics: u64, model: Answer, is_recorded: bool }
 
 /// The ships of a force in the order of its roster with their models (Rust: `resolve_roster`). Answers why nobody knows them, or nothing.
-/// `skipped` counts those whose design is not recorded.
-fn Choices.read_crew(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>, mut skipped: u32) -> str {
+fn Choices.read_crew(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>) -> str {
     out.clear()
-    skipped = 0
-    let read = try choices.read_ships(tables, figures, rules, crews, force, holds, mut out, mut skipped)
+    let read = try choices.read_ships(tables, figures, rules, crews, force, holds, mut out)
     if read is .Err(refused) { return refused.why.clone() }
     out.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
     ""
 }
-priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>, mut skipped: u32) fails { map.hour.Withheld } {
+priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, crews: Crews, force: Force, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut out: Vec<CrewShip>) fails { map.hour.Withheld } {
     let (ships, models) = (tables.hour.whole(.Ships)?, tables.hour.whole(.ShipModels)?)
     let classes = ships.numbers(SHIP_CLASS)?
     let (designs, flags, numbers) = (models.numbers(SHIP_DESIGN)?, models.numbers(SHIP_FLAGS)?, models.numbers(SHIP_NUMBER)?)
@@ -169,7 +168,7 @@ priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: 
         let id = (designs.value(row) ?? 0).to_u64()
         let design = if id == 0 { NOBODY } else { choices.facts.design(tables, rules, id) }
         if id != 0 && design == NOBODY {
-            skipped += 1
+            out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: (flags.value(row) ?? 0).to_u64(), graphics: 0, model: .Nothing, is_recorded: false })
             continue
         }
         let hull = choices.sprite_of(hulls.value(row, mut room) ?? [])?
@@ -178,7 +177,7 @@ priv fn Choices.read_ships(mut choices: Choices, tables: ChoiceTables, figures: 
         let model = choices.ship(tables, figures, rules, look, owner, force.roster_owner, holds)
         // What tells two looks of a ship apart is the model that its design was saved with.
         let graphics = if design == NOBODY { 0u64 } else { choices.saved_place(design) }
-        out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: look.flags, graphics, model })
+        out.push(CrewShip { ordinal: counter.roster_ordinal, ship: ship.low, flags: look.flags, graphics, model, is_recorded: true })
     }
 }
 /// The place of the picture of a hull by its bytes.

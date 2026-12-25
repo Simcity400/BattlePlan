@@ -188,7 +188,7 @@ fn Patrols.place(patrols: Patrols, stock: Stock, size: f32, mut out: Vec<map.mod
 priv fn SailedRegion.draw(mut own: SailedRegion, count: u64) -> u64 { own.random.next_word().to_u64() % count }
 
 /// How many ships of a mission sail in one of its regions.
-priv fn Mission.wanted(mission: Mission) -> u64 { std.num.max(mission.hulls.count.to_u64() / std.num.max(mission.regions, 1).to_u64(), 1) }
+fn Mission.wanted(mission: Mission) -> u64 { std.num.max(mission.hulls.count.to_u64() / std.num.max(mission.regions, 1).to_u64(), 1) }
 
 /// Sends ships home whose mission is over, and new ones out.
 fn SailedRegion.crew(mut own: SailedRegion, waters: Waters, members: [u32], missions: [Mission], hulls: [Option<EntityId>], width: f32, jumps: bool, mut identity: u32) {

@@ -191,13 +191,12 @@ priv fn Fleet.crew(mut fleet: Fleet, given: FleetGiven, force: Force, mut choice
         fleet.refuse(mut choices, refused.why)
         return false
     }
-    let skipped: u32 = 0
-    let why = choices.read_crew(given.tables, given.figures, rules, fleet.crews, force, holds, mut fleet.ships, mut skipped)
+    let why = choices.read_crew(given.tables, given.figures, rules, fleet.crews, force, holds, mut fleet.ships)
     if !why.is_empty() {
         fleet.refuse(mut choices, why)
         return false
     }
-    for _ in 0..skipped { fleet.refuse(mut choices, "naval_formation_graphics: selected variant has no recorded explicit entity") }
+    for at in 0..fleet.ships.len() { if !fleet.ships[at].is_recorded { fleet.refuse(mut choices, "naval_formation_graphics: selected variant has no recorded explicit entity") } }
     true
 }
 
@@ -214,6 +213,7 @@ priv fn Fleet.lay_out(mut fleet: Fleet, given: FleetGiven, force: Force, kind: u
     for at in 0..fleet.ships.len() {
         let ship = fleet.ships[at]
         if ship.flags & (FIRST_AROUND | THEN_AROUND) != 0 && around < 3 { around += 1 }
+        if !ship.is_recorded { continue }
         let hull = Hull { ship: ship.ship, flags: ship.flags, graphics: ship.graphics, places: [.None; 4] }
         match ship.model {
             .Model { entity, .. } => for part in 0u64..4 {
@@ -241,6 +241,9 @@ priv fn Fleet.lay_out(mut fleet: Fleet, given: FleetGiven, force: Force, kind: u
     fleet.formations.push(Formation { force: force.id, province: force.province, kind, hulls: Span { first, count: fleet.hulls.len().to_u32() - first } })
 }
 
+/// What a ship on a mission shows. One without a model sails unseen and takes its turn all the same.
+fn CrewShip.sails_as(ship: CrewShip) -> Option<EntityId> { if ship.model is .Model { entity, .. } { .Some(entity) } else { .None } }
+
 /// Adds a force of the viewing country that is on a mission in a region (`map.base.is_mission_active`), for the ships that sail around there.
 /// `regions` is `mission_region_count` of TaskForceCounterInputs. Call it by region, for the forces of a region in the order of its row of
 /// NavalMissionLedgers, and only for regions of which a province is in view. It asks neither for the height of the camera nor for the place
@@ -249,14 +252,8 @@ pub fn Fleet.add_mission(mut fleet: Fleet, given: FleetGiven, force: Force, area
     if !fleet.crew(given, force, mut choices, holds) || fleet.ships.is_empty() { return }
     let first = fleet.mission_hulls.len().to_u32()
     for at in 0..fleet.ships.len() {
-        match fleet.ships[at].model {
-            .Model { entity, .. } => fleet.mission_hulls.push(.Some(entity))
-            .Nothing => fleet.mission_hulls.push(.None)
-            .Refused(reason) => {
-                fleet.report.refuse(reason)
-                fleet.mission_hulls.push(.None)
-            }
-        }
+        if fleet.ships[at].model is .Refused(reason) { fleet.report.refuse(reason) }
+        fleet.mission_hulls.push(fleet.ships[at].sails_as())
     }
     let mission = Mission { area, force: force.id, regions, hulls: Span { first, count: fleet.mission_hulls.len().to_u32() - first } }
     let at = fleet.missions.view_of().partition_point({ own => own.area <= area })
