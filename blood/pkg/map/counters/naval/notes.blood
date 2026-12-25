@@ -44,11 +44,64 @@ pub struct SeaCounts {
 /// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`.
 pub struct SeaNotes {
     pub counts: SeaCounts
-    /// One for each `NoteGroup`: the line without its count, and the count.
+    /// By reason how often, one for each `Tally`.
     held: Vec<std.BTreeMap<str, u64>>
+    /// Task forces that are not drawn, and those that stand still although they move, by reason.
+    refused: Vec<(str, Vec<u64>)>
+    standing: Vec<(str, Vec<u64>)>
+    /// Battles whose icon is undecided, and those whose marks are limited, by reason.
+    battle_gaps: Vec<(str, Vec<u64>)>
+    battle_limits: Vec<(str, Vec<u64>)>
 }
-pub fn SeaNotes.nothing() -> SeaNotes { SeaNotes { counts: SeaCounts.default(), held: Vec.from_fn(NOTE_GROUPS) { _ => std.BTreeMap.new() } } }
-priv const NOTE_GROUPS: u64 = 10
+
+/// What is counted by reason.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Tally {
+    NavalBases
+    Headquarters
+    Facilities
+    FacilitySprites
+    MapIcons
+    BattleGrids
+    Counters
+    Windows
+    Results
+    ResultSprites
+    MissionLimits
+    MissionParts
+    MissionGaps
+    MissionSprites
+    /// These three have no reason: ports whose flag nobody can tell, battles that keep an older frame, and missions without a place.
+    PortFlags
+    KeptFrames
+    UnplacedMissions
+    /// Missions whose button has its own picture, because the files lack the mission's.
+    AuthoredButtons
+}
+priv const TALLIES: u64 = 18
+
+pub fn SeaNotes.nothing() -> SeaNotes { SeaNotes { counts: SeaCounts.default(), held: Vec.from_fn(TALLIES) { _ => std.BTreeMap.new() }, refused: [], standing: [], battle_gaps: [], battle_limits: [] } }
+
+fn SeaNotes.clear(mut notes: SeaNotes) {
+    notes.counts = SeaCounts.default()
+    for own in mut notes.held { if !own.is_empty() { own = std.BTreeMap.new() } }
+    notes.refused.clear()
+    notes.standing.clear()
+    notes.battle_gaps.clear()
+    notes.battle_limits.clear()
+}
+
+/// Counts something that is missing. Nearly always there is nothing to count.
+fn SeaNotes.count(mut notes: SeaNotes, tally: Tally, why: str, more: u64) {
+    if more == 0 { return }
+    let at = std.arena.Ordinal.index(tally)
+    let before = notes.held[at].get_cloned(why) ?? 0
+    notes.held[at].insert(why.clone(), before + more)
+}
+priv fn SeaNotes.total(notes: SeaNotes, tally: Tally) -> u64 { notes.held[std.arena.Ordinal.index(tally)].get_cloned("") ?? 0 }
+
+/// Takes over reasons with what they are about. What a reason has already is not told twice.
+fn take_told(mut into: Vec<(str, Vec<u64>)>, told: [(str, Vec<u64>)]) { for one in told { for about in one.1 { tell(mut into, one.0, about) } } }
 
 /// Adds the finished lines of a group, in the app's words and order.
 ///
@@ -57,4 +110,68 @@ priv const NOTE_GROUPS: u64 = 10
 /// // M15: the lines about land
 /// for group in [NoteGroup.Results, .Missions] { canvas.notes.put_lines(group, mut lines) }
 /// ```
-pub fn SeaNotes.put_lines(notes: SeaNotes, group: NoteGroup, mut lines: Vec<str>) { sys.missing() }
+pub fn SeaNotes.put_lines(notes: SeaNotes, group: NoteGroup, mut lines: Vec<str>) {
+    match group {
+        .PortFlags => {
+            let count = notes.total(.PortFlags)
+            if count != 0 { lines.push("Counters: $count mixed-owner port flags unavailable: incomplete Ships census.") }
+        }
+        .Forces => {
+            for one in in_order(notes.refused) { lines.push("Counters: ${one.1.len()} task forces not drawn: ${one.0}; task forces ${numbers_of(one.1, 32)}.") }
+            for one in in_order(notes.standing) { lines.push("Counters: ${one.1.len()} moving task forces stand on their province: ${one.0}; task forces ${numbers_of(one.1, 32)}.") }
+        }
+        .MapIcons => {
+            notes.each(.NavalBases, { why, count => lines.push("Counters: $count naval base icons not drawn: $why.") })
+            notes.each(.Headquarters, { why, count => lines.push("Counters: $count naval HQ icons not drawn: $why.") })
+            notes.each(.Facilities, { why, count => lines.push("Counters: $count special-facility icons not drawn: $why.") })
+            notes.each(.FacilitySprites, { sprite, count => lines.push("Counters: $count special-facility icons keep their drawable: the content declares no sprite $sprite.") })
+            notes.each(.MapIcons, { why, count => lines.push("Map icons: $count x $why.") })
+        }
+        .KeptWindows => {
+            if notes.counts.battles > 0 { lines.push("Naval combat icons: ${notes.counts.battles} drawn from this view's own windows, kept since the view started; the recording client's windows from before that are in no recording.") }
+            let kept = notes.total(.KeptFrames)
+            if kept > 0 { lines.push("Naval combat icons: $kept keep the frame their pool slot last had in this view (unengaged and spill-over icons retain that frame); the recording client's pool before the view started is in no recording.") }
+        }
+        .BattleGrids => notes.each(.BattleGrids, { why, count => lines.push("Naval combat grids: $count x $why.") })
+        .Counters => notes.each(.Counters, { why, count => lines.push("Naval counters: $count not drawn: $why.") })
+        .Windows => notes.each(.Windows, { why, count => lines.push("Naval map-icon windows: $count x $why.") })
+        .Results => {
+            notes.each(.Results, { why, count => lines.push("Naval result icons: $count x $why.") })
+            notes.each(.ResultSprites, { sprite, count => lines.push("Naval result icons: $count keep their drawable: the content declares no sprite $sprite.") })
+        }
+        .Missions => notes.put_mission_lines(mut lines)
+        .Battles => {
+            for one in in_order(notes.battle_gaps) { lines.push("Naval combat icons: ${one.1.len()} undecided: ${one.0}; combats ${numbers_of(one.1, 0)}") }
+            for one in in_order(notes.battle_limits) { lines.push("Naval combats: ${one.1.len()} ${one.0}; combats ${numbers_of(one.1, 0)}") }
+        }
+    }
+}
+
+priv fn SeaNotes.each(notes: SeaNotes, tally: Tally, visit: (str, u64) -> ()) { notes.held[std.arena.Ordinal.index(tally)].for_each { why, count => visit(why, count) } }
+
+priv fn SeaNotes.put_mission_lines(notes: SeaNotes, mut lines: Vec<str>) {
+    notes.each(.MissionLimits, { why, _ => lines.push("Naval mission icons are not drawn this hour: $why.") })
+    notes.each(.MissionParts, { part, count => lines.push("$count x a naval mission entry hides $part.") })
+    notes.each(.MissionGaps, { why, count => lines.push("$count x $why.") })
+    let unplaced = notes.total(.UnplacedMissions)
+    if unplaced != 0 { lines.push("$unplaced naval mission icons are not drawn: their strategic region has no icon position.") }
+    let authored = notes.total(.AuthoredButtons)
+    if authored == 0 { return }
+    let sprites: Vec<str> = []
+    notes.each(.MissionSprites, { sprite, _ => sprites.push(sprite.clone()) })
+    lines.push("$authored naval mission entries draw their button's authored sprite: the content defines no sprite ${std.text.join(sprites, ", ")}.")
+}
+
+/// Reasons and what they are about, both rising.
+priv fn in_order(told: Vec<(str, Vec<u64>)>) -> Vec<(str, Vec<u64>)> {
+    let sorted = told.clone()
+    settle(mut sorted)
+    sorted
+}
+
+/// Numbers with commas. Of a unit the app names the upper half, of a battle all.
+priv fn numbers_of(units: Vec<u64>, shift: u64) -> str {
+    let texts: Vec<str> = []
+    for unit in units { texts.push("${unit >> shift}") }
+    std.text.join(texts, ", ")
+}

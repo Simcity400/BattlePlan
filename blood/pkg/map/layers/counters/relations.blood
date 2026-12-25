@@ -6,11 +6,31 @@ namespace map.layers.counters
 pub enum Side { Friend, Enemy, Neutral }
 
 /// Whose plate a unit's counter gets. A unit whose side nobody knows gets the plate of the others.
-pub fn plate_of(own: bool, side: Option<Side>) -> map.base.sight.Allegiance { sys.missing() }
+pub fn plate_of(own: bool, side: Option<Side>) -> map.base.sight.Allegiance {
+    if own { return .Ours }
+    match side {
+        .Some(.Friend) => .Allied
+        .Some(.Enemy) => .Enemy
+        .Some(.Neutral) | .None => .Other
+    }
+}
 
 /// Whose flag a unit shows: that of the country it was sent out by, unless many units share one counter (`coarse`). `slot_of` gives a slot
 /// for a number, or `map.reads.NO_SLOT`.
-pub fn flag_owner(owner: u32, expeditionary_owner: u32, coarse: bool, slot_of: u32 -> u32) -> u32 { sys.missing() }
+pub fn flag_owner(owner: u32, expeditionary_owner: u32, coarse: bool, slot_of: u32 -> u32) -> u32 {
+    if coarse || expeditionary_owner.to_i32() <= 0 { return owner }
+    let sender = slot_of(expeditionary_owner)
+    if sender == map.reads.NO_SLOT { owner } else { sender }
+}
+
+priv const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const MEMBER_OF: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+priv const SENT_DIVISION: map.hour.NumberColumn = map.hour.number(.SentVolunteers, "division")
+priv const VOLUNTEER_OWNER: map.hour.NumberColumn = map.hour.number(.Divisions, "logical_owner")
+priv const ZERO_FACTION: map.hour.NumberColumn = map.hour.number(.ReservedCountryNaming, "faction")
+priv const ZERO_WAR: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "zero_war")
+priv const ZERO_SUBJECT: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "zero_subject")
+priv const ZERO_FORWARD: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "forward_visibility")
 
 /// What it makes of an hour. Countries are given by their numbers in the recording unless a slot is named.
 ///
@@ -23,15 +43,45 @@ pub struct Relations {
     slots: Vec<u32>
     /// By number what is known of the country.
     standings: Vec<Standing>
-    /// Numbers beyond all sense, which only a damaged recording has.
+    /// Numbers beyond all sense, which only a damaged recording has, with their slots, rising.
     beyond: Vec<(u32, u32, Standing)>
-    /// Why nobody's side is known, or not that of volunteers.
-    gap: Option<RelationGap>
+    /// Whether anything could be decided. `problem` has the reason when not.
+    is_decided: bool
+    /// Why the hosts of our volunteers are not known, and the first reason why some country's side is not.
+    volunteers_gap: Option<str>
+    gap: Option<str>
+    /// The countries by slot, and why they are not known.
+    countries: Vec<SlotCountry>
+    countries_gap: Option<str>
+    /// Pairs of slots that fight each other, both ways round, rising. A war that names a country nobody knows refuses the questions of the
+    /// other one, and only those.
+    wars: Vec<u64>
+    war_faults: Vec<WarFault>
+    wars_gap: Option<str>
+    /// The members of factions by the number of the country, then by slot; the slots that are bound to ours as subject or overlord.
+    members: Vec<(u32, i64)>
+    factions: Vec<(u32, i64)>
+    bound: Vec<u32>
+    families_gap: Option<str>
+    /// Whether the country without a number sees what we see.
+    zero_shares: bool
+    zero_gap: Option<str>
+    /// The countries that our volunteers fight for, each with its first place in our list.
+    hosts: Vec<(u32, u32)>
+    /// Rooms that stay from hour to hour.
+    rows: Vec<u32>
+    values: Vec<i64>
+    pairs: Vec<(u32, u32)>
+    sent: Vec<(u32, u32, u64)>
+    numbers: Vec<u32>
+    text: Vec<u8>
 }
 
 /// What one country is to the one that looks.
-@derive(Copy)
+@derive(Copy, Eq)
 struct Standing {
+    /// Whether the country has a slot. Of any other nothing is known.
+    is_known: bool
     friend: Option<bool>
     enemy: Option<bool>
     /// The first of our volunteers' hosts that is this country, and the first that it fights, by their places in our list.
@@ -40,28 +90,537 @@ struct Standing {
     /// Whether the search for the latter ended at a host of whom nobody can tell.
     is_host_unknown: bool
 }
+priv const NO_STANDING: Standing = Standing { is_known: false, friend: .None, enemy: .None, first_host: .None, first_host_enemy: .None, is_host_unknown: false }
 
-/// Why a side is not known. The words are made when somebody asks for them.
+/// A country by its slot, and whether another one stands in the same.
 @derive(Copy)
-struct RelationGap { cause: u8, country: u32, other: u32 }
+struct SlotCountry { slot: u32, number: u32, is_twice: bool }
 
-pub fn Relations.nothing() -> Relations { Relations { slots: [], standings: [], beyond: [], gap: .None } }
+@derive(Copy)
+struct WarFault { slot: u32, kind: WarFaultKind, country: u32 }
+@derive(Copy, Eq)
+enum WarFaultKind { WithItself, WithReserved, Unknown }
+
+/// Why nobody can say something about a country. The words are made for the first one only.
+@derive(Copy, Eq)
+priv enum Doubt {
+    NoViewer
+    NoLink
+    Countries
+    NoCountry
+    TwoCountries
+    AtZero
+    Wars
+    /// The wars of the country at this slot.
+    OddWar(u32)
+    Families
+    Zero
+}
+
+/// Countries have small numbers. One behind these is looked up.
+priv const SMALL_NUMBERS: u64 = 65_536
+priv const AT_ZERO: str = "a viewer at country slot zero reads recorded packets the relations layer does not decode"
+
+pub fn Relations.nothing() -> Relations {
+    Relations {
+        slots: [], standings: [], beyond: [], is_decided: false, volunteers_gap: .None, gap: .None, countries: [], countries_gap: .None, wars: [], war_faults: [], wars_gap: .None
+        members: [], factions: [], bound: [], families_gap: .None, zero_shares: false, zero_gap: .None, hosts: [], rows: [], values: [], pairs: [], sent: [], numbers: [], text: []
+    }
+}
 
 /// Built only when a country, a war, a faction, a subject or a volunteer is another: in most hours not at all.
-pub fn Relations.build(mut out: Relations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Relations.build(mut out: Relations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let looking = try given.viewer()
+    let .Ok(viewer) = looking else {
+        out.decide_nothing("the viewing country is not known: the vision layer draws nothing")
+        return
+    }
+    out.read(given.hour, viewer)
+}
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Relations.reads() -> Vec<record.file.Column> {
+    [
+        COUNTRY_SLOT.column, record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive }, MEMBER_OF.column
+        record.file.Column { table: .Recorded(record.tables.Table.Subjects.id()), field: .Alive }, SENT_DIVISION.column, VOLUNTEER_OWNER.column, ZERO_FACTION.column, ZERO_WAR.column, ZERO_SUBJECT.column, ZERO_FORWARD.column
+    ]
+}
+
+/// Without the country that looks nobody stands anywhere.
+fn Relations.decide_nothing(mut out: Relations, why: str) {
+    out.forget()
+    out.gap = .Some(why.clone())
+}
+
+priv fn Relations.forget(mut out: Relations) {
+    out.slots.clear()
+    out.standings.clear()
+    out.beyond.clear()
+    out.is_decided = false
+    out.volunteers_gap = .None
+    out.gap = .None
+    out.countries.clear()
+    out.wars.clear()
+    out.war_faults.clear()
+    out.members.clear()
+    out.factions.clear()
+    out.bound.clear()
+    out.zero_shares = false
+    out.hosts.clear()
+}
+
+fn Relations.read(mut out: Relations, hour: map.hour.Hour, viewer: map.reads.Viewer) {
+    out.forget()
+    for slot in viewer.slot_by_number { out.slots.push(slot) }
+    out.numbers.clear()
+    for pair in viewer.pairs {
+        out.numbers.push(pair.0)
+        if pair.0.to_u64() >= SMALL_NUMBERS { out.beyond.push((pair.0, pair.1, NO_STANDING)) }
+    }
+    out.numbers.sort()
+    out.beyond.sort_by { a, b => a.0.cmp(b.0) }
+    for _ in 0..std.num.max(out.slots.len(), 1) { out.standings.push(NO_STANDING) }
+    // Each table that is missing costs only the answers that need it, as in the app.
+    let countries = try out.list_countries(hour)
+    out.countries_gap = gap_of(countries)
+    let wars = try out.list_wars(hour)
+    out.wars_gap = gap_of(wars)
+    let families = try out.list_families(hour, viewer.ours)
+    out.families_gap = gap_of(families)
+    let zero = try out.read_zero(hour, viewer)
+    out.zero_gap = if zero is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    let hosts = try out.list_hosts(hour, viewer.ours)
+    out.volunteers_gap = gap_of(hosts)
+    if out.volunteers_gap is .Some(_) { out.hosts.clear() }
+    out.is_decided = true
+    let looker = try out.looker(viewer.ours)
+    let first: Option<Doubt> = .None
+    for at in 0..out.numbers.len() {
+        let number = out.numbers[at]
+        if number == 0 { continue }
+        let (standing, doubt) = out.decide(looker, number)
+        if first is .None { first = doubt }
+        out.put(number, standing)
+    }
+    // The country without a number comes last: its doubt is told only where nobody else has one.
+    let (reserved, last) = out.decide(looker, 0)
+    out.put(0, reserved)
+    if first is .None { first = last }
+    if first is .Some(own) { out.gap = .Some(out.words_of(own)) }
+}
+
+priv fn gap_of(read: Result<(), map.hour.Withheld>) -> Option<str> { if read is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+
+priv fn Relations.put(mut out: Relations, number: u32, standing: Standing) {
+    if number.to_u64() < out.standings.len() {
+        out.standings[number.to_u64()] = standing
+        return
+    }
+    let at = out.beyond.view_of().partition_point({ held => held.0 < number })
+    if at < out.beyond.len() && out.beyond[at].0 == number { out.beyond[at].2 = standing }
+}
+
+/// Every country by its slot. Of two with one slot nobody knows which one the game means.
+priv fn Relations.list_countries(mut out: Relations, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let rows = countries.there(mut out.rows)
+    let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, map.reads.NOTHING, mut out.values)
+    for at in 0..rows.len() {
+        if slots[at] != map.reads.NOTHING { out.countries.push(SlotCountry { slot: slots[at].to_u32(), number: countries.key(rows[at].to_u64()).low.to_u32(), is_twice: false }) }
+    }
+    out.countries.sort_by { a, b => a.slot.cmp(b.slot).then(a.number.cmp(b.number)) }
+    let kept: u64 = 0
+    for at in 0..out.countries.len() {
+        let own = out.countries[at]
+        if kept > 0 && out.countries[kept - 1].slot == own.slot {
+            out.countries[kept - 1].is_twice = true
+            continue
+        }
+        out.countries[kept] = own
+        kept += 1
+    }
+    out.countries.truncate(kept)
+}
+
+@inline
+priv fn both(a: u32, b: u32) -> u64 { a.to_u64() << 32 | b.to_u64() }
+
+/// Who fights whom, by slot.
+priv fn Relations.list_wars(mut out: Relations, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let wars = hour.whole(.WarRelations)?
+    out.pairs.clear()
+    for row in wars.there(mut out.rows) {
+        let key = wars.key(row.to_u64()).low
+        out.pairs.push(((key >> 32).to_u32(), key.to_u32()))
+    }
+    out.pairs.sort()
+    for at in 0..out.pairs.len() {
+        let (first, second) = out.pairs[at]
+        let (a, b) = (out.slot(first), out.slot(second))
+        let (is_a, is_b) = (a != 0 && a != map.reads.NO_SLOT, b != 0 && b != map.reads.NO_SLOT)
+        if is_a && is_b {
+            if a == b { out.war_faults.push(WarFault { slot: a, kind: .WithItself, country: a }) } else {
+                out.wars.push(both(a, b))
+                out.wars.push(both(b, a))
+            }
+        } else if is_a { out.war_faults.push(WarFault { slot: a, kind: if b == 0 { .WithReserved } else { .Unknown }, country: second }) }
+        else if is_b { out.war_faults.push(WarFault { slot: b, kind: if a == 0 { .WithReserved } else { .Unknown }, country: first }) }
+    }
+    out.wars.sort()
+}
+
+priv fn WarFault.words(fault: WarFault) -> str {
+    match fault.kind {
+        .WithItself => "WarRelations joins country slot ${fault.country} to itself"
+        .WithReserved => "WarRelations links country ${fault.country} to the reserved slot"
+        .Unknown => "WarRelations names country ${fault.country}, which CountryLinks lacks"
+    }
+}
+
+/// Who is in which faction, and who is bound to our country.
+priv fn Relations.list_families(mut out: Relations, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    let members = hour.whole(.FactionMembers)?
+    let rows = members.there(mut out.rows)
+    let factions = members.numbers(MEMBER_OF)?.of_rows(rows, 0, mut out.values)
+    for at in 0..rows.len() { out.members.push((members.key(rows[at].to_u64()).low.to_u32(), factions[at])) }
+    out.members.sort_by { a, b => a.0.cmp(b.0) }
+    for at in 0..out.members.len() {
+        let (number, faction) = out.members[at]
+        let slot = if number == 0 { 0u32 } else { out.slot(number) }
+        if slot == map.reads.NO_SLOT { fail map.hour.Withheld { why: "FactionMembers country" } }
+        out.factions.push((slot, faction))
+    }
+    // Of two members with one slot the later counts, and the sort leaves them in their order.
+    out.factions.sort_by { a, b => a.0.cmp(b.0) }
+    let subjects = hour.whole(.Subjects)?
+    for row in subjects.there(mut out.rows) {
+        let key = subjects.key(row.to_u64()).low
+        let (overlord, subject) = (slot_among(out.slots, out.beyond, (key >> 32).to_u32()), slot_among(out.slots, out.beyond, key.to_u32()))
+        if overlord == map.reads.NO_SLOT || subject == map.reads.NO_SLOT { fail map.hour.Withheld { why: "Subjects country" } }
+        if overlord == ours { out.bound.push(subject) }
+        if subject == ours { out.bound.push(overlord) }
+    }
+}
+
+/// The faction of a country, or none when it is in no row.
+priv fn Relations.faction_at(relations: Relations, slot: u32) -> Option<i64> {
+    let behind = relations.factions.view_of().partition_point({ held => held.0 <= slot })
+    if behind > 0 && relations.factions[behind - 1].0 == slot { .Some(relations.factions[behind - 1].1) } else { .None }
+}
+
+/// Whether the country without a number sees what we see. The game keeps that for each country in a packet of its own; older recordings have
+/// its parts (Rust: `zero_shared`).
+priv fn Relations.read_zero(mut out: Relations, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { record.Invalid } {
+    if viewer.ours == 0 { fail record.Invalid { why: AT_ZERO } }
+    let inputs = hour.whole(.CountryCounterInputs) catch { _ => fail record.Invalid { why: "CountryCounterInputs" } }
+    let own: Option<u64> = .None
+    for row in inputs.there(mut out.rows) {
+        if slot_among(out.slots, out.beyond, inputs.key(row.to_u64()).low.to_u32()) != viewer.ours { continue }
+        if own is .Some(_) { fail record.Invalid { why: "CountryCounterInputs visibility owner duplicated" } }
+        own = .Some(row.to_u64())
+    }
+    let .Some(row) = own else { fail record.Invalid { why: "CountryCounterInputs visibility owner missing" } }
+    let forward: record.rows.Recorded<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>> = recorded_in(inputs, ZERO_FORWARD, row, mut out.text)
+    if !(forward is .NotRecorded) {
+        let .Value(.Some(cell)) = forward else { fail record.Invalid { why: "CountryCounterInputs.forward_visibility capture refused" } }
+        let .Some(war) = cell.war else { fail record.Invalid { why: "CountryCounterInputs.forward_visibility war capture refused" } }
+        if record.derive.visibility.active_war(war)? { return }
+        let same = try out.is_in_zero_faction(hour, viewer.ours)
+        if same is .Ok(yes) && yes {
+            out.zero_shares = true
+            return
+        }
+        // Being bound decides alone, also when nobody knows the faction.
+        let bound = try cell_binds(cell, viewer.links)
+        if bound is .Ok(tied) && tied {
+            out.zero_shares = true
+            return
+        }
+        if same is .Err(refused) { fail refused.clone() }
+        let _ = record.derive.settled(bound)?
+        return
+    }
+    let war: record.rows.Recorded<Option<[u8; 2]>> = recorded_in(inputs, ZERO_WAR, row, mut out.text)
+    if war is .NotRecorded { fail record.Invalid { why: "CountryCounterInputs.zero_war not recorded" } }
+    let .Value(.Some(fought)) = war else { fail record.Invalid { why: "CountryCounterInputs.zero_war capture refused" } }
+    if record.derive.visibility.active_war(fought)? { return }
+    if out.is_in_zero_faction(hour, viewer.ours)? {
+        out.zero_shares = true
+        return
+    }
+    let subject: record.rows.Recorded<Option<record.tables.base.ZeroSubjectInputs>> = recorded_in(inputs, ZERO_SUBJECT, row, mut out.text)
+    if subject is .NotRecorded { fail record.Invalid { why: "CountryCounterInputs.zero_subject not recorded" } }
+    let .Value(.Some(bond)) = subject else { fail record.Invalid { why: "CountryCounterInputs.zero_subject capture refused" } }
+    out.zero_shares = record.derive.visibility.subject_shared(bond, viewer.links, .Ok(0))?
+}
+
+/// Whether the packet binds the two as subject and overlord.
+priv fn cell_binds(cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, links: record.derive.Links) -> bool fails { record.Invalid } {
+    let target: Result<u32, record.Invalid> = if cell.target is .Some(number) { .Ok(number) } else { .Err(record.Invalid { why: "CountryCounterInputs.forward_visibility target capture refused" }) }
+    let .Some(subject) = cell.subject else { fail record.Invalid { why: "CountryCounterInputs.forward_visibility subject capture refused" } }
+    record.derive.visibility.subject_shared(subject, links, target)?
+}
+
+/// Whether our country is in the faction of the one without a number. Our own is asked for first.
+priv fn Relations.is_in_zero_faction(out: Relations, hour: map.hour.Hour, ours: u32) -> bool fails { record.Invalid } {
+    let seen = hour.seen(.FactionMembers) catch { _ => fail record.Invalid { why: "FactionMembers" } }
+    if seen != .Complete { fail record.Invalid { why: "FactionMembers" } }
+    let own: Option<i64> = .None
+    for member in out.members {
+        let slot = if member.0 == 0 { 0u32 } else { out.slot(member.0) }
+        if slot == map.reads.NO_SLOT { fail record.Invalid { why: "visibility country link" } }
+        if member.1 == 0 { fail record.Invalid { why: "FactionMembers has null faction identity" } }
+        if slot != ours { continue }
+        if own is .Some(before) && before != member.1 { fail record.Invalid { why: "FactionMembers has inconsistent faction identity" } }
+        own = .Some(member.1)
+    }
+    let .Some(faction) = own else { return false }
+    zero_faction(hour)? == faction
+}
+
+priv fn zero_faction(hour: map.hour.Hour) -> i64 fails { record.Invalid } {
+    let reserved = hour.whole(.ReservedCountryNaming) catch { _ => fail record.Invalid { why: "ReservedCountryNaming" } }
+    let own: Option<u64> = .None
+    for row in 0..reserved.count {
+        if !reserved.holds(row) { continue }
+        if own is .Some(_) { fail record.Invalid { why: "ReservedCountryNaming singleton" } }
+        own = .Some(row)
+    }
+    let .Some(row) = own else { fail record.Invalid { why: "ReservedCountryNaming singleton" } }
+    let cells = reserved.numbers(ZERO_FACTION) catch { _ => fail record.Invalid { why: "ReservedCountryNaming" } }
+    if cells.value(row) is .Some(faction) { return faction }
+    fail record.Invalid { why: if cells.state(row) == .Missing { "ReservedCountryNaming.faction capture refused" } else { "ReservedCountryNaming.faction not recorded" } }
+}
+
+/// The countries for which our volunteers fight, in the order of our list, each once.
+priv fn Relations.list_hosts(mut out: Relations, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    let volunteers = hour.whole(.SentVolunteers) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "SentVolunteers: $why" } }
+    let divisions = hour.whole(.Divisions) catch { map.hour.Withheld { why } => fail map.hour.Withheld { why: "Divisions: $why" } }
+    let references = volunteers.numbers(SENT_DIVISION)?
+    out.sent.clear()
+    for row in volunteers.there(mut out.rows) {
+        let key = volunteers.key(row.to_u64()).low
+        let sender = (key >> 32).to_u32()
+        if slot_among(out.slots, out.beyond, sender) == ours { out.sent.push((sender, key.to_u32(), (references.value(row.to_u64()) ?? 0).to_u64())) }
+    }
+    out.sent.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for one in out.sent { if one.0 != out.sent[0].0 { fail map.hour.Withheld { why: "sent volunteers holds two lists for the sender" } } }
+    for at in 0..out.sent.len() { if out.sent[at].1.to_u64() != at { fail map.hour.Withheld { why: "sent volunteers ordinals are not contiguous" } } }
+    let owners = divisions.numbers(VOLUNTEER_OWNER)?
+    for at in 0..out.sent.len() {
+        let (_, ordinal, division) = out.sent[at]
+        if division == 0 { continue }
+        let .Some(row) = row_with(divisions, division) else { continue }
+        let .Some(owner) = owners.value(row) else { continue }
+        let host = owner.to_u32()
+        let slot = if host == 0 { 0u32 } else { out.slot(host) }
+        if slot == map.reads.NO_SLOT { fail map.hour.Withheld { why: "SentVolunteers logical country missing from CountryLinks" } }
+        let is_new = true
+        for held in out.hosts { if (held.0 != 0) == (host != 0) && (held.0 == 0 || out.slot(held.0) == slot) { is_new = false } }
+        if is_new { out.hosts.push((host, ordinal)) }
+    }
+}
+
+/// The country that asks: its slot and its number as the game compares it.
+@derive(Copy)
+priv struct Asker { slot: u32, number: i32 }
+
+/// The slot of a number, where 0 stands for the country without one.
+priv fn Relations.canonical(relations: Relations, number: u32) -> u32 fails { Doubt } {
+    if number == 0 { return 0 }
+    let slot = relations.slot(number)
+    if slot == map.reads.NO_SLOT { fail .NoLink }
+    slot
+}
+
+priv fn Relations.asker(relations: Relations, number: u32) -> Asker fails { Doubt } {
+    let slot = relations.canonical(number)?
+    if slot == 0 { return Asker { slot, number: 0 } }
+    if relations.countries_gap is .Some(_) { fail .Countries }
+    let at = relations.countries.view_of().partition_point({ held => held.slot < slot })
+    if at == relations.countries.len() || relations.countries[at].slot != slot { fail .NoCountry }
+    if relations.countries[at].is_twice { fail .TwoCountries }
+    Asker { slot, number: relations.countries[at].number.to_i32() }
+}
+
+/// The country that looks, by its slot: of several numbers for it the lowest one.
+priv fn Relations.looker(relations: Relations, ours: u32) -> Asker fails { Doubt } {
+    if ours == 0 { return relations.asker(0)? }
+    for number in relations.numbers { if relations.slot(number) == ours { return relations.asker(number)? } }
+    fail .NoViewer
+}
+
+priv fn Relations.is_same(relations: Relations, asker: Asker, number: u32) -> bool fails { Doubt } {
+    if number.to_i32() == asker.number { return true }
+    number != 0 && asker.number != 0 && relations.canonical(number)? == asker.slot
+}
+
+/// Whether the countries at two slots fight each other, as the game keeps it for the first one.
+priv fn Relations.fight(relations: Relations, slot: u32, target: u32) -> bool fails { Doubt } {
+    if slot == 0 { fail .AtZero }
+    if relations.wars_gap is .Some(_) { fail .Wars }
+    for fault in relations.war_faults { if fault.slot == slot { fail .OddWar(slot) } }
+    let wanted = both(slot, target)
+    let at = relations.wars.view_of().partition_point({ held => held < wanted })
+    at < relations.wars.len() && relations.wars[at] == wanted
+}
+
+priv fn Relations.fights(relations: Relations, asker: Asker, number: u32) -> bool fails { Doubt } {
+    if relations.is_same(asker, number)? || asker.number <= 0 { return false }
+    relations.fight(asker.slot, relations.canonical(number)?)?
+}
+
+/// Whether the country that looks counts another one to its side.
+priv fn Relations.stands_with(relations: Relations, looker: Asker, number: u32) -> bool fails { Doubt } {
+    if relations.is_same(looker, number)? { return true }
+    let target = relations.canonical(number)?
+    if relations.fight(looker.slot, target)? { return false }
+    if target == 0 {
+        if relations.zero_gap is .Some(_) { fail .Zero }
+        return relations.zero_shares
+    }
+    if relations.families_gap is .Some(_) { fail .Families }
+    if relations.bound.contains(target) { return true }
+    // A faction without a number binds nobody.
+    let own = relations.faction_at(looker.slot) ?? 0
+    own != 0 && relations.faction_at(target) == .Some(own)
+}
+
+/// What a country is to the one that looks, and the first reason why some of it is not known.
+priv fn Relations.decide(relations: Relations, looker: Result<Asker, Doubt>, number: u32) -> (Standing, Option<Doubt>) {
+    let standing = NO_STANDING
+    standing.is_known = true
+    let first: Option<Doubt> = .None
+    match looker {
+        .Err(doubt) => first = .Some(doubt)
+        .Ok(own) => {
+            let friend = try relations.stands_with(own, number)
+            match friend {
+                .Ok(yes) => standing.friend = .Some(yes)
+                .Err(doubt) => first = .Some(doubt)
+            }
+            let enemy = try relations.fights(own, number)
+            match enemy {
+                .Ok(yes) => standing.enemy = .Some(yes)
+                .Err(doubt) => if first is .None { first = .Some(doubt) }
+            }
+        }
+    }
+    if relations.hosts.is_empty() { return (standing, first) }
+    for host in relations.hosts {
+        if number != host.0 && (number == 0 || host.0 == 0 || relations.slot(number) != relations.slot(host.0)) { continue }
+        standing.first_host = .Some(host.1)
+        break
+    }
+    let asker = try relations.asker(number)
+    for host in relations.hosts {
+        let fights: Result<bool, Doubt> = match asker {
+            .Ok(own) => try relations.fights(own, host.0)
+            .Err(doubt) => .Err(doubt)
+        }
+        if fights is .Ok(yes) && !yes { continue }
+        standing.first_host_enemy = .Some(host.1)
+        if fights is .Err(doubt) {
+            standing.is_host_unknown = true
+            if first is .None { first = .Some(doubt) }
+        }
+        break
+    }
+    (standing, first)
+}
+
+priv fn Relations.words_of(relations: Relations, doubt: Doubt) -> str {
+    match doubt {
+        .NoViewer => "viewing country CountryLinks row missing"
+        .NoLink => "directed-war raw country link missing"
+        .Countries => text_or(relations.countries_gap, "")
+        .NoCountry => "directed-war receiver Countries row missing"
+        .TwoCountries => "directed-war receiver Countries row duplicated"
+        .AtZero => AT_ZERO
+        .Wars => text_or(relations.wars_gap, "")
+        .OddWar(slot) => {
+            for fault in relations.war_faults { if fault.slot == slot { return fault.words() } }
+            ""
+        }
+        .Families => text_or(relations.families_gap, "")
+        .Zero => text_or(relations.zero_gap, "")
+    }
+}
 
 /// The slot of a country's number, or `map.reads.NO_SLOT`. One look into a list: for loops over units.
-pub fn Relations.slot(relations: Relations, number: u32) -> u32 { sys.missing() }
+@inline
+pub fn Relations.slot(relations: Relations, number: u32) -> u32 { slot_among(relations.slots, relations.beyond, number) }
+
+@inline
+priv fn slot_among(slots: [u32], beyond: [(u32, u32, Standing)], number: u32) -> u32 {
+    if number.to_u64() < slots.len() { return slots[number.to_u64()] }
+    if beyond.is_empty() { return map.reads.NO_SLOT }
+    let at = beyond.partition_point({ held => held.0 < number })
+    if at < beyond.len() && beyond[at].0 == number { beyond[at].1 } else { map.reads.NO_SLOT }
+}
+
+@inline
+priv fn Relations.standing(relations: Relations, number: u32) -> Standing {
+    if number.to_u64() < relations.standings.len() { return relations.standings[number.to_u64()] }
+    let at = relations.beyond.view_of().partition_point({ held => held.0 < number })
+    if at < relations.beyond.len() && relations.beyond[at].0 == number { relations.beyond[at].2 } else { NO_STANDING }
+}
+
+/// Yes when one says so, else unknown when the first does not know, else what the second says.
+@inline
+priv fn or_else(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(true) || b == .Some(true) { .Some(true) } else if a is .None { .None } else { b } }
 
 /// On whose side a unit stands. `roster` is the country that leads it, `logical` the one it belongs to. None when nobody can tell. Two looks
 /// into a list.
-pub fn Relations.side(relations: Relations, roster: u32, logical: u32) -> Option<Side> { sys.missing() }
+pub fn Relations.side(relations: Relations, roster: u32, logical: u32) -> Option<Side> {
+    if roster.to_i32() <= 0 { return .Some(.Friend) }
+    if !relations.is_decided { return .None }
+    let (a, b) = (relations.standing(roster), relations.standing(logical))
+    if !a.is_known || !b.is_known { return .None }
+    let (friend, enemy) = (or_else(a.friend, b.friend), or_else(a.enemy, b.enemy))
+    if friend == .Some(true) { return .Some(.Friend) }
+    if relations.volunteers_gap is .Some(_) { return .None }
+    let stands_first = if a.first_host is .Some(host) { if b.first_host_enemy is .Some(war) { host <= war } else { true } } else { false }
+    if stands_first { return .Some(.Friend) }
+    if b.first_host_enemy is .Some(_) {
+        if b.is_host_unknown {
+            if a.first_host is .Some(_) { friend = or_else(friend, .None) }
+            enemy = or_else(enemy, .None)
+        } else { enemy = .Some(true) }
+    }
+    if friend is .None { return .None }
+    match enemy {
+        .Some(true) => .Some(.Enemy)
+        .Some(false) => .Some(.Neutral)
+        .None => .None
+    }
+}
 
 /// The same for an entry of a naval mission, where an enemy goes before a friend and volunteers do not count.
-pub fn Relations.mission_side(relations: Relations, own: bool, roster: u32, logical: u32) -> Option<map.base.sight.Allegiance> { sys.missing() }
+pub fn Relations.mission_side(relations: Relations, own: bool, roster: u32, logical: u32) -> Option<map.base.sight.Allegiance> {
+    if own { return .Some(.Ours) }
+    if !relations.is_decided { return .None }
+    let (a, b) = (relations.standing(roster), relations.standing(logical))
+    if !a.is_known || !b.is_known { return .None }
+    let .Some(enemy) = or_else(a.enemy, b.enemy) else { return .None }
+    if enemy { return .Some(.Enemy) }
+    let .Some(friend) = or_else(a.friend, b.friend) else { return .None }
+    .Some(if friend { .Allied } else { .Other })
+}
 
 /// Whether two countries are at war, for `map.reads.counters.is_destination_enemy`: it fails with `.Receiver` or `.Wars`.
-pub fn Relations.at_war(relations: Relations, receiver: u32, target: u32) -> bool fails { map.reads.counters.ActionGap } { sys.missing() }
+pub fn Relations.at_war(relations: Relations, receiver: u32, target: u32) -> bool fails { map.reads.counters.ActionGap } {
+    if !relations.is_decided { fail .Receiver }
+    let asker = try relations.asker(receiver)
+    let .Ok(own) = asker else { fail .Receiver }
+    let told = try relations.fights(own, target)
+    let .Ok(yes) = told else { fail .Wars }
+    yes
+}
 
 /// Why a side is not known, in the app's words (Rust: `Index::problem`). It makes a text: for the report and for cards only.
-pub fn Relations.problem(relations: Relations) -> str { sys.missing() }
+pub fn Relations.problem(relations: Relations) -> str {
+    if !relations.is_decided && relations.gap is .Some(why) { return why.clone() }
+    if relations.volunteers_gap is .Some(why) { return why.clone() }
+    text_or(relations.gap, "counter owner missing from CountryLinks")
+}

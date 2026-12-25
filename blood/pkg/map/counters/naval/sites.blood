@@ -1,0 +1,503 @@
+/// Air bases, launch sites, gun emplacements and radars of an hour (bases.rs: `BaseValues`, `wings_per_site`, `radar_states`,
+/// `controlled_provinces`).
+///
+/// Planes come and go every hour, so an ordinary hour only adds them up. Which bases stand in which state, which wings lie on which base and which
+/// states have a radar is worked out again when one of the columns behind it changed.
+namespace map.counters.naval
+
+/// What is known of the planes on a site. A `None` says that the recording does not tell.
+@derive(Copy, Eq, Default)
+pub struct SiteCount {
+    pub planes: i64
+    pub capacity: i32
+    /// Whether the country that looks may use it, so that the icon tells more than that it is there.
+    pub open: bool
+    /// Whether wings of the country that looks, any planes at all, or wings of others are there.
+    pub stationed: Option<bool>
+    pub occupied: Option<bool>
+    pub foreign: Option<bool>
+}
+
+/// All sites of one kind in one state. The game draws them as one icon.
+@derive(Copy, Eq)
+pub struct AirSite {
+    pub state: u32
+    pub kind: map.base.SiteKind
+    pub count: SiteCount
+    /// Places in `AirSites.bases`.
+    pub bases: map.gui.files.Span
+}
+
+/// Everything on the map that planes, rockets and guns start from, and the radars. Nothing in it depends on the camera.
+pub struct AirSites {
+    /// By state and kind.
+    pub sites: Vec<AirSite>
+    /// The numbers of the bases, site by site. A base of a kind that the game's code does not know counts as an air base and is not listed.
+    pub bases: Vec<u64>
+    /// The states whose radar is drawn, in rising order.
+    pub radars: Vec<u32>
+    pub radar_notes: Vec<str>
+    /// Provinces with an icon of a site that nobody holds, and those of which the recording does not tell who does. Both in rising order.
+    pub unheld: Vec<u32>
+    pub untold: Vec<u32>
+    /// Whether all bases and all wings were recorded.
+    pub all_bases: bool
+    pub all_wings: bool
+    room: SiteRoom
+}
+
+/// What stays from hour to hour, each part with the changes that it was made of.
+priv struct SiteRoom {
+    rows: Vec<u32>
+    bytes: Vec<u8>
+    /// By number of a country its slot, `map.reads.NO_SLOT` where there is none.
+    slots: Vec<u32>
+    links_of: Option<(u64, map.hour.LastChange)>
+    /// The bases that stand in a state, by state, kind and number.
+    placed_of: Option<(u64, [map.hour.LastChange; 2])>
+    placed: Vec<PlacedBase>
+    /// By row of AirWings the row of its base.
+    wings_of: Option<(u64, [map.hour.LastChange; 2])>
+    base_of_wing: Vec<u32>
+    by_code: Vec<u32>
+    /// By row of AirBases what its registrations say, as bits, and who lies there: a row of AirBases and one of AirWings.
+    registered_of: Option<(u64, u32, [map.hour.LastChange; 5])>
+    steady: Vec<u8>
+    listed: Vec<(u32, u32)>
+    located: Vec<u64>
+    /// By row of AirBases, for this hour.
+    standing: Vec<i64>
+    is_occupied: Vec<bool>
+    held_of: Option<(u64, map.hour.LastChange)>
+    icon_provinces: Vec<u32>
+    radar_of: Option<(u64, u32, [map.hour.LastChange; 5])>
+}
+
+@derive(Copy)
+priv struct PlacedBase { state: u32, kind: map.base.SiteKind, id: u64, row: u32, is_listed: bool, demilitarized: Option<u8> }
+
+/// The bits of `SiteRoom.steady`.
+priv const ACCESS: u8 = 1
+priv const OURS_LISTED: u8 = 2
+priv const STATIONED: u8 = 4
+priv const FOREIGN: u8 = 8
+priv const LACKS_WINGS: u8 = 16
+
+priv const LINK_SLOT: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+priv const SITE_STATE: map.hour.NumberColumn = map.hour.number(.AirBases, "state")
+priv const SITE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
+priv const SITE_CAPACITY: map.hour.NumberColumn = map.hour.number(.AirBases, "capacity")
+priv const DEMILITARIZED: map.hour.NumberColumn = map.hour.number(.StateFlags, "demilitarized")
+priv const WING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
+priv const WING_COUNTRY: map.hour.NumberColumn = map.hour.number(.AirWings, "country_override")
+priv const WING_BASE: map.hour.NumberColumn = map.hour.number(.AirWings, "air_base")
+priv const WING_MOVED: map.hour.NumberColumn = map.hour.number(.AirWings, "base_override")
+priv const WING_PLANES: map.hour.NumberColumn = map.hour.number(.AirWings, "planes")
+priv const OPEN_CAPACITY: map.hour.NumberColumn = map.hour.number(.AirBaseRegistrations, "capacity_raw")
+priv const LISTED_WINGS: map.hour.ByteColumn = map.hour.bytes(.AirBaseRegistrations, "wings")
+priv const PROVINCE_CONTROLLER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const RADAR_STATE: map.hour.NumberColumn = map.hour.number(.RadarCoverage, "state")
+priv const MEMBER_FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+priv const LOOK_SUBJECTS: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "subjects")
+priv const LOOK_OVERLORD: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "overlord")
+priv const STATE_CONTROLLER: map.hour.NumberColumn = map.hour.number(.States, "controller")
+
+pub fn AirSites.nothing() -> AirSites {
+    AirSites {
+        sites: [], bases: [], radars: [], radar_notes: [], unheld: [], untold: [], all_bases: false, all_wings: false
+        room: SiteRoom {
+            rows: [], bytes: [], slots: [], links_of: .None, placed_of: .None, placed: [], wings_of: .None, base_of_wing: [], by_code: [], registered_of: .None, steady: [], listed: [], located: []
+            standing: [], is_occupied: [], held_of: .None, icon_provinces: [], radar_of: .None
+        }
+    }
+}
+
+pub fn AirSites.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [LISTED_WINGS.column, LOOK_SUBJECTS.column]
+    for own in [
+        LINK_SLOT, SITE_STATE, SITE_KIND, SITE_CAPACITY, DEMILITARIZED, WING_OWNER, WING_COUNTRY, WING_BASE, WING_MOVED, WING_PLANES, OPEN_CAPACITY, PROVINCE_CONTROLLER, RADAR_STATE, MEMBER_FACTION
+        LOOK_OVERLORD, STATE_CONTROLLER
+    ] { columns.push(own.column) }
+    columns
+}
+
+/// Needs the layer `Vision`.
+pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (hour, ours, still) = (given.hour, given.vision()?.seen.ours, given.world.counters()?)
+    out.sites.clear()
+    out.bases.clear()
+    out.all_bases = is_whole(hour, .AirBases)?
+    out.all_wings = is_whole(hour, .AirWings)?
+    out.room.read_links(hour)?
+    if recorded(hour, .AirBases)? is .Some(bases) { out.count(hour, bases, ours)? }
+    out.find_holders(hour, still)?
+    out.find_radars(hour, ours)?
+}
+
+/// The site of a kind in a state.
+pub fn AirSites.find(made: AirSites, state: u32, kind: map.base.SiteKind) -> Option<AirSite> {
+    let at = std.slice.partition_point(made.sites, { site => (site.state, site.kind) < (state, kind) })
+    if at < made.sites.len() && made.sites[at].state == state && made.sites[at].kind == kind { .Some(made.sites[at]) } else { .None }
+}
+
+/// Which slot each country's number stands for. Without it the hour cannot be told, as in the app.
+priv fn SiteRoom.read_links(mut room: SiteRoom, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let links = hour.whole(.CountryLinks)?
+    let made: Option<(u64, map.hour.LastChange)> = if links.last_change([LINK_SLOT.column])? is .Some(change) { .Some((hour.recording(), change)) } else { .None }
+    if made is .Some(_) && made == room.links_of { return }
+    room.links_of = made
+    // Whatever was worked out with the slots before is made again.
+    room.registered_of = .None
+    room.radar_of = .None
+    room.slots.clear()
+    let slots = links.numbers(LINK_SLOT)?
+    for row in links.there(mut room.rows) {
+        let number = links.key(row.to_u64()).low
+        // Countries have small numbers. One beyond all sense belongs to a damaged recording and stands for nobody.
+        if number >= MOST_NUMBERS { continue }
+        while room.slots.len() <= number { room.slots.push(map.reads.NO_SLOT) }
+        if slots.value(row.to_u64()) is .Some(slot) { room.slots[number] = slot.to_u32() }
+    }
+}
+priv const MOST_NUMBERS: u64 = 65_536
+
+@inline
+priv fn slot_among(slots: [u32], number: u32) -> u32 { if number.to_u64() < slots.len() { slots[number.to_u64()] } else { map.reads.NO_SLOT } }
+
+/// The kind of site that the game's number stands for.
+fn site_kind(kind: i32) -> map.base.SiteKind {
+    match kind {
+        1 => .RocketSite
+        2 => .GunEmplacement
+        _ => .AirBase
+    }
+}
+
+/// Counts the planes on every site.
+priv fn AirSites.count(mut out: AirSites, hour: map.hour.Hour, bases: map.hour.TableAt, ours: u32) fails { map.hour.Withheld } {
+    out.room.place_bases(hour, bases)?
+    empty(mut out.room.standing, bases.count, 0i64)
+    empty(mut out.room.is_occupied, bases.count, false)
+    let wings = recorded(hour, .AirWings)?
+    let registrations = recorded(hour, .AirBaseRegistrations)?
+    if wings is .Some(table) { out.room.place_wings(hour, bases, table)? } else {
+        out.room.wings_of = .None
+        out.room.base_of_wing.clear()
+    }
+    if registrations is .Some(table) { out.room.read_registrations(hour, bases, wings, table, ours)? } else {
+        out.room.registered_of = .None
+        out.room.listed.clear()
+        empty(mut out.room.steady, bases.count, 0u8)
+    }
+    if wings is .Some(table) {
+        let planes = table.numbers(WING_PLANES)?
+        for row in table.there(mut out.room.rows) {
+            let base = out.room.base_of_wing[row.to_u64()]
+            if base == NOWHERE { continue }
+            let more = std.num.max(cell(planes, row.to_u64()), 0)
+            out.room.standing[base.to_u64()] += more
+        }
+        for one in out.room.listed { if cell(planes, one.1.to_u64()) > 0 { out.room.is_occupied[one.0.to_u64()] = true } }
+    }
+    let census = Census {
+        flags: is_whole(hour, .StateFlags)?, wings: out.all_wings, registrations: is_whole(hour, .AirBaseRegistrations)?, are_registrations_cut: hour.seen(.AirBaseRegistrations)? is .Truncated { .. }
+    }
+    let capacities = bases.numbers(SITE_CAPACITY)?
+    for own in out.room.placed {
+        let row = own.row.to_u64()
+        let count = base_count(cell(capacities, row).to_i32(), own.demilitarized, out.room.steady[row], out.room.is_occupied[row], out.room.standing[row], census)
+        let last = out.sites.len()
+        if last > 0 && out.sites[last - 1].state == own.state && out.sites[last - 1].kind == own.kind { merge_count(mut out.sites[last - 1].count, count) } else {
+            let from_ = out.bases.len().to_u32()
+            out.sites.push(AirSite { state: own.state, kind: own.kind, count, bases: map.gui.files.Span { from: from_, to: from_ } })
+        }
+        if own.is_listed {
+            out.bases.push(own.id)
+            let site = out.sites.len() - 1
+            out.sites[site].bases.to = out.bases.len().to_u32()
+        }
+    }
+}
+
+/// Makes a list so long and fills it. Its memory stays.
+fn empty<T: std.Copy>(mut room: Vec<T>, count: u64, move item: T) {
+    if room.len() > count { room.truncate(count) }
+    for at in 0..room.len() { room[at] = item }
+    while room.len() < count { room.push(item) }
+}
+
+/// Which of the tables hold everything.
+@derive(Copy)
+struct Census { flags: bool, wings: bool, registrations: bool, are_registrations_cut: bool }
+
+/// What one base gives to the icon of its site. `steady` are the bits above, `flag` says whether its state is demilitarized.
+priv fn base_count(capacity: i32, flag: Option<u8>, steady: u8, is_occupied: bool, standing: i64, census: Census) -> SiteCount {
+    let is_free = flag is .None || flag == .Some(0)
+    SiteCount {
+        planes: standing, capacity, open: (census.flags || flag is .Some(_)) && steady & ACCESS != 0 && is_free
+        stationed: if census.registrations || census.are_registrations_cut && steady & OURS_LISTED != 0 { .Some(steady & STATIONED != 0) } else { .None }
+        occupied: if is_occupied { .Some(true) } else if !census.wings && steady & LACKS_WINGS != 0 { .None } else if census.registrations { .Some(false) } else { .None }
+        foreign: if census.registrations { .Some(steady & FOREIGN != 0) } else { .None }
+    }
+}
+
+priv fn merge_count(mut into: SiteCount, more: SiteCount) {
+    into.planes += more.planes
+    into.capacity = into.capacity.wrapping_add(more.capacity)
+    into.open = into.open || more.open
+    into.stationed = either(into.stationed, more.stationed)
+    into.occupied = either(into.occupied, more.occupied)
+    into.foreign = either(into.foreign, more.foreign)
+}
+
+/// Whether one of two things holds. What is unknown leaves only a yes certain.
+fn either(a: Option<bool>, b: Option<bool>) -> Option<bool> { if a == .Some(true) || b == .Some(true) { .Some(true) } else if a == .Some(false) && b == .Some(false) { .Some(false) } else { .None } }
+
+/// Sorts the bases by the icon that they belong to. A base without a state has none.
+priv fn SiteRoom.place_bases(mut room: SiteRoom, hour: map.hour.Hour, bases: map.hour.TableAt) fails { map.hour.Withheld } {
+    let flags = recorded(hour, .StateFlags)?
+    let made: Option<(u64, [map.hour.LastChange; 2])> = .None
+    if flags is .Some(table) {
+        if bases.last_change([SITE_STATE.column, SITE_KIND.column])? is .Some(own) && table.last_change([DEMILITARIZED.column])? is .Some(other) { made = .Some((hour.recording(), [own, other])) }
+    }
+    if made is .Some(_) && made == room.placed_of { return }
+    room.placed_of = made
+    room.placed.clear()
+    let (states, kinds) = (bases.numbers(SITE_STATE)?, bases.numbers(SITE_KIND)?)
+    for row in bases.there(mut room.rows) {
+        let .Some(state) = states.value(row.to_u64()) else { continue }
+        let kind = cell(kinds, row.to_u64()).to_i32()
+        room.placed.push(PlacedBase { state: state.to_u32(), kind: site_kind(kind), id: bases.key(row.to_u64()).low, row, is_listed: kind >= 0 && kind <= 2, demilitarized: .None })
+    }
+    room.placed.sort_by { a, b => a.state.cmp(b.state).then(a.kind.cmp(b.kind)).then(a.id.cmp(b.id)) }
+    if flags is .Some(table) {
+        let marks = table.numbers(DEMILITARIZED)?
+        for own in mut room.placed { if table.find(key_of(own.state.to_u64())) is .Some(row) { own.demilitarized = .Some(cell(marks, row).to_u8()) } }
+    }
+}
+
+/// On which base each wing lies: the one that it was sent to, or its own.
+priv fn SiteRoom.place_wings(mut room: SiteRoom, hour: map.hour.Hour, bases: map.hour.TableAt, wings: map.hour.TableAt) fails { map.hour.Withheld } {
+    let made: Option<(u64, [map.hour.LastChange; 2])> = .None
+    if wings.last_change([WING_BASE.column, WING_MOVED.column])? is .Some(own) && bases.last_change([])? is .Some(other) { made = .Some((hour.recording(), [own, other])) }
+    if made is .Some(_) && made == room.wings_of { return }
+    room.wings_of = made
+    room.registered_of = .None
+    empty(mut room.base_of_wing, wings.count, NOWHERE)
+    let (homes, moved) = (wings.numbers(WING_BASE)?, wings.numbers(WING_MOVED)?)
+    // Many wings share a base, and then the same code stands for it: it is looked up once.
+    room.by_code.clear()
+    let coded = homes.coded()
+    for row in wings.there(mut room.rows) {
+        let at = row.to_u64()
+        let other = cell(moved, at).to_u64()
+        if other == 0 && coded is .Some(own) && at < own.codes.len() {
+            let code = own.codes[at].to_u64()
+            while room.by_code.len() <= code { room.by_code.push(UNASKED) }
+            if room.by_code[code] == UNASKED { room.by_code[code] = row_of(bases, cell(homes, at).to_u64()) }
+            room.base_of_wing[at] = room.by_code[code]
+        } else { room.base_of_wing[at] = row_of(bases, if other != 0 { other } else { cell(homes, at).to_u64() }) }
+    }
+}
+priv const UNASKED: u32 = 0xffff_fffe
+
+priv fn row_of(table: map.hour.TableAt, number: u64) -> u32 { if table.find(key_of(number)) is .Some(row) { row.to_u32() } else { NOWHERE } }
+
+/// Who may use each base and whose wings lie there.
+priv fn SiteRoom.read_registrations(mut room: SiteRoom, hour: map.hour.Hour, bases: map.hour.TableAt, wings: Option<map.hour.TableAt>, registrations: map.hour.TableAt, ours: u32) fails { map.hour.Withheld } {
+    let made: Option<(u64, u32, [map.hour.LastChange; 5])> = .None
+    if wings is .Some(table) {
+        let (listed, stood) = (registrations.last_change([OPEN_CAPACITY.column, LISTED_WINGS.column])?, bases.last_change([])?)
+        let owned = table.last_change([WING_OWNER.column, WING_COUNTRY.column])?
+        if listed is .Some(one) && stood is .Some(two) && owned is .Some(three) && room.wings_of is .Some(placed) { made = .Some((hour.recording(), ours, [one, two, three, placed.1[0], placed.1[1]])) }
+    }
+    if made is .Some(_) && made == room.registered_of { return }
+    room.registered_of = made
+    room.locate(wings)?
+    empty(mut room.steady, bases.count, 0u8)
+    room.listed.clear()
+    let (capacities, lists) = (registrations.numbers(OPEN_CAPACITY)?, registrations.bytes(LISTED_WINGS)?)
+    for row in registrations.there(mut room.rows) {
+        let key = registrations.key(row.to_u64())
+        let (base, slot) = (row_of(bases, key.high << 32 | key.low >> 32), key.low.to_u32())
+        if base == NOWHERE { continue }
+        let list: [u8] = lists.value(row.to_u64(), mut room.bytes) ?? []
+        let bits: u8 = 0
+        for at in 0..list.len() / 8 {
+            let unit = std.bytes.load_u64_le(list, 8 * at)
+            let wing: u32 = if wings is .Some(table) { row_of(table, unit) } else { NOWHERE }
+            if wing == NOWHERE { bits = bits | LACKS_WINGS } else { room.listed.push((base, wing)) }
+        }
+        let has_wings = !list.is_empty() || is_located(room.located, base, slot)
+        if slot == ours {
+            bits = bits | OURS_LISTED
+            if cell(capacities, row.to_u64()) > 0 { bits = bits | ACCESS }
+            if has_wings { bits = bits | STATIONED }
+        } else if has_wings { bits = bits | FOREIGN }
+        room.steady[base.to_u64()] = room.steady[base.to_u64()] | bits
+    }
+}
+
+/// Notes on which base wings of which country lie, for registrations that do not list any.
+priv fn SiteRoom.locate(mut room: SiteRoom, wings: Option<map.hour.TableAt>) fails { map.hour.Withheld } {
+    room.located.clear()
+    let .Some(table) = wings else { return }
+    let (owners, lent) = (table.numbers(WING_OWNER)?, table.numbers(WING_COUNTRY)?)
+    let last: u64 = 0
+    for row in table.there(mut room.rows) {
+        let at = row.to_u64()
+        let base = room.base_of_wing[at]
+        if base == NOWHERE { continue }
+        let other = cell(lent, at)
+        let slot = slot_among(room.slots, (if other > 0 { other } else { cell(owners, at) }).to_u32())
+        if slot == map.reads.NO_SLOT { continue }
+        let pair = base.to_u64() << 32 | slot.to_u64()
+        // Wings of one country often stand one behind the other.
+        if room.located.is_empty() || pair != last { room.located.push(pair) }
+        last = pair
+    }
+    room.located.sort_by { a, b => a.cmp(b) }
+}
+priv fn is_located(pairs: [u64], base: u32, slot: u32) -> bool {
+    let wanted = base.to_u64() << 32 | slot.to_u64()
+    let at = std.slice.partition_point(pairs, { pair => pair < wanted })
+    at < pairs.len() && pairs[at] == wanted
+}
+
+/// Whether somebody holds the provinces in which icons of sites stand.
+priv fn AirSites.find_holders(mut out: AirSites, hour: map.hour.Hour, still: map.counters.base.Counters) fails { map.hour.Withheld } {
+    if out.room.icon_provinces.is_empty() {
+        let found: Vec<u32> = []
+        for kind in [map.base.SiteKind.AirBase, .RocketSite, .GunEmplacement] { still.sites.icons(kind).for_each { province, _ => found.push(province) } }
+        found.sort_by { a, b => a.cmp(b) }
+        for province in found { if out.room.icon_provinces.is_empty() || out.room.icon_provinces[out.room.icon_provinces.len() - 1] != province { out.room.icon_provinces.push(province) } }
+        out.room.held_of = .None
+    }
+    let .Some(provinces) = recorded(hour, .Provinces)? else {
+        out.room.held_of = .None
+        out.unheld.clear()
+        out.untold.clear()
+        for province in out.room.icon_provinces { out.untold.push(province) }
+        return
+    }
+    let made: Option<(u64, map.hour.LastChange)> = if provinces.last_change([PROVINCE_CONTROLLER.column])? is .Some(change) { .Some((hour.recording(), change)) } else { .None }
+    if made is .Some(_) && made == out.room.held_of { return }
+    out.room.held_of = made
+    out.unheld.clear()
+    out.untold.clear()
+    let controllers = provinces.numbers(PROVINCE_CONTROLLER)?
+    for province in out.room.icon_provinces {
+        if provinces.find(key_of(province.to_u64())) is .Some(row) {
+            if cell(controllers, row) == 0 { out.unheld.push(province) }
+        } else { out.untold.push(province) }
+    }
+}
+
+/// What the icon of a radar needs: that the holder of its state has a radar there, and that somebody with a radar there shares it with us.
+priv fn AirSites.find_radars(mut out: AirSites, hour: map.hour.Hour, ours: u32) fails { map.hour.Withheld } {
+    if hour.seen(.RadarCoverage)? is .Unavailable { reason } {
+        out.room.radar_of = .None
+        out.radars.clear()
+        out.radar_notes = ["radar icons are not drawn: RadarCoverage is unavailable ($reason)"]
+        return
+    }
+    let (coverage, members) = (recorded(hour, .RadarCoverage)?, recorded(hour, .FactionMembers)?)
+    let (looks, states) = (recorded(hour, .CountryAppearance)?, recorded(hour, .States)?)
+    let made: Option<(u64, u32, [map.hour.LastChange; 5])> = .None
+    if coverage is .Some(a) && members is .Some(b) && looks is .Some(c) && states is .Some(d) && out.room.links_of is .Some(links) {
+        let (seen, joined) = (a.last_change([RADAR_STATE.column])?, b.last_change([MEMBER_FACTION.column])?)
+        let (looked, held) = (c.last_change([LOOK_SUBJECTS.column, LOOK_OVERLORD.column])?, d.last_change([STATE_CONTROLLER.column])?)
+        if seen is .Some(one) && joined is .Some(two) && looked is .Some(three) && held is .Some(four) { made = .Some((hour.recording(), ours, [one, two, three, four, links.1])) }
+    }
+    if made is .Some(_) && made == out.room.radar_of { return }
+    out.room.radar_of = made
+    out.radars.clear()
+    let hosts: Vec<(u32, u32)> = []
+    if coverage is .Some(table) {
+        let column = table.numbers(RADAR_STATE)?
+        for row in table.there(mut out.room.rows) {
+            let host = slot_among(out.room.slots, (table.key(row.to_u64()).low >> 32).to_u32())
+            if host != map.reads.NO_SLOT && column.value(row.to_u64()) is .Some(state) { hosts.push((state.to_u32(), host)) }
+        }
+    }
+    hosts.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let circle = RadarCircle { countries: [ours], undecided: [] }
+    circle.add_faction(members, is_whole(hour, .FactionMembers)?, out.room.slots, ours, mut out.room.rows)?
+    circle.add_family(looks, out.room.slots, ours, mut out.room.rows, mut out.room.bytes)?
+    let (withheld, uncontrolled): (u64, u64) = (0, 0)
+    let next: u64 = 0
+    while next < hosts.len() {
+        let (state, from_) = (hosts[next].0, next)
+        while next < hosts.len() && hosts[next].0 == state { next += 1 }
+        let holder = map.reads.NO_SLOT
+        if states is .Some(table) && table.find(key_of(state.to_u64())) is .Some(row) { holder = slot_among(out.room.slots, cell(table.numbers(STATE_CONTROLLER)?, row).to_u32()) }
+        match circle.outcome(hosts[from_..next], holder) {
+            .Shown => out.radars.push(state)
+            .Withheld => withheld += 1
+            .Uncontrolled => uncontrolled += 1
+            .Hidden => {}
+        }
+    }
+    out.radar_notes = radar_notes(is_whole(hour, .RadarCoverage)?, withheld, uncontrolled, circle.undecided)
+}
+
+/// Whose radars show us their icons: our own, those of our faction, of our subjects and of our overlord.
+struct RadarCircle { countries: Vec<u32>, undecided: Vec<str> }
+
+@derive(Copy, Eq)
+enum RadarOutcome { Shown, Hidden, Withheld, Uncontrolled }
+
+priv fn RadarCircle.add_faction(mut circle: RadarCircle, members: Option<map.hour.TableAt>, whole: bool, slots: [u32], ours: u32, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+    if !whole { circle.undecided.push("FactionMembers") }
+    let .Some(table) = members else { return }
+    let factions = table.numbers(MEMBER_FACTION)?
+    by_key(table, mut rows)
+    let own: Option<i64> = .None
+    for row in rows { if slot_among(slots, table.key(row.to_u64()).low.to_u32()) == ours {
+        own = .Some(cell(factions, row.to_u64()))
+        break
+    } }
+    let .Some(faction) = own else { return }
+    for row in rows {
+        let slot = slot_among(slots, table.key(row.to_u64()).low.to_u32())
+        if cell(factions, row.to_u64()) == faction && slot != map.reads.NO_SLOT { circle.countries.push(slot) }
+    }
+}
+
+priv fn RadarCircle.add_family(mut circle: RadarCircle, looks: Option<map.hour.TableAt>, slots: [u32], ours: u32, mut rows: Vec<u32>, mut room: Vec<u8>) fails { map.hour.Withheld } {
+    let own: Option<u64> = .None
+    if looks is .Some(table) {
+        by_key(table, mut rows)
+        for row in rows { if own is .None && slot_among(slots, table.key(row.to_u64()).low.to_u32()) == ours { own = .Some(row.to_u64()) } }
+    }
+    let (.Some(table), .Some(row)) = (looks, own) else {
+        circle.undecided.push("CountryAppearance")
+        return
+    }
+    let subjects: Option<Vec<i32>> = .None
+    if table.bytes(LOOK_SUBJECTS)?.value(row, mut room) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Vec<i32>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if move read is .Ok(list) { subjects = .Some(list) }
+    }
+    if subjects is .Some(list) { for number in list { if number >= 0 { circle.add(slot_among(slots, number.to_u32())) } } } else { circle.undecided.push("CountryAppearance subjects") }
+    let overlord = cell(table.numbers(LOOK_OVERLORD)?, row)
+    if overlord > 0 { circle.add(slot_among(slots, overlord.to_u32())) }
+}
+priv fn RadarCircle.add(mut circle: RadarCircle, slot: u32) { if slot != map.reads.NO_SLOT { circle.countries.push(slot) } }
+
+/// `hosts` are the countries with a radar in one state, `holder` the slot of the one that controls it.
+fn RadarCircle.outcome(circle: RadarCircle, hosts: [(u32, u32)], holder: u32) -> RadarOutcome {
+    if holder == map.reads.NO_SLOT { return .Uncontrolled }
+    if !hosts.any({ host => host.1 == holder }) { return .Hidden }
+    if hosts.any({ host => circle.countries.contains(host.1) }) { return .Shown }
+    if circle.undecided.is_empty() { .Hidden } else { .Withheld }
+}
+
+fn radar_notes(whole: bool, withheld: u64, uncontrolled: u64, undecided: Vec<str>) -> Vec<str> {
+    let notes: Vec<str> = []
+    if !whole { notes.push("radar icons may be missing: the radar groups are not all recorded") }
+    if withheld > 0 { notes.push("$withheld radar host states are not drawn: the viewer's relations are not all recorded (${std.text.join(undecided, ", ")})") }
+    if uncontrolled > 0 { notes.push("$uncontrolled radar host states have no recorded controller, so their icons are not drawn") }
+    notes
+}

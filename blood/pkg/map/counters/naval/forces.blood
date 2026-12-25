@@ -39,7 +39,57 @@ pub struct SeaForces {
     /// Why task forces are not drawn, or stand still although they move: each reason once, with their numbers.
     pub refused: Vec<(str, Vec<u64>)>
     pub standing: Vec<(str, Vec<u64>)>
+    /// How many naval bases have no place on the map.
+    pub unplaced_ports: u64
+    /// The same as `refused` for the lists of ports, which are told only where ports are drawn.
+    port_refused: Vec<(str, Vec<u64>)>
+    /// Whether all naval bases were recorded, and the order in which units stand in their provinces. Without either no port has a list.
+    are_bases_whole: bool
+    is_order_recorded: bool
+    /// The slot of the country that looks.
+    ours: u32
+    /// By rule of engagement how strong an enemy a force takes on, as the files say.
+    aggression: Vec<i64>
+    /// Whether all ships were recorded, and whether what counters show of ships is known.
+    ships_are_whole: bool
+    ships_are_told: bool
+    /// What each force gives to the counter that it stands behind, side by side with the two lists above.
+    sea_terms: Vec<ForceTerms>
+    port_terms: Vec<ForceTerms>
+    /// The ships of the forces in view, force by force in the order of their rosters, and the models that they name.
+    hulls: Vec<map.reads.counters.Hull>
+    models: Vec<record.tables.domains.presentation.ShipModelRow>
+    /// The task forces that the hour has, rising, and whether that is all of them: a window goes on only for one of these.
+    recorded: Vec<u64>
+    are_all_recorded: bool
+    room: ForceRoom
 }
+
+/// What a task force gives to a counter, worked out once an hour and not at every grouping.
+@derive(Copy)
+struct ForceTerms {
+    member: map.reads.counters.NavalMember
+    /// The numbers of the countries in the recording, by which the sign of its kind is coloured.
+    roster: u32
+    logical: u32
+    expeditionary: u32
+    /// The mean strength and organisation of its ships.
+    strength: i64
+    organisation: i64
+    capitals: Option<u32>
+    /// The signs of carriers that its ships may give (`map.reads.counters.force_carrier`), 0 when nobody knows.
+    signs: u32
+    first_carrier_has_wings: Option<bool>
+    /// Whether its fleet is a reserve.
+    reserve: Option<bool>
+    colour: FleetColour
+    /// Places in `SeaForces.hulls`.
+    hulls: map.gui.files.Span
+}
+
+/// The colour of a fleet's mark.
+@derive(Copy, Eq)
+enum FleetColour { NotRecorded, NotFinite, Known([f32; 4]) }
 
 /// A naval base and who lies in it.
 pub struct Port {
@@ -51,54 +101,682 @@ pub struct Port {
     pub undecided: Option<str>
 }
 
-pub fn SeaForces.nothing() -> SeaForces { SeaForces { at_sea: [], in_port: [], ports: [], refused: [], standing: [] } }
+/// The memory in which an hour is worked out. All of it is written anew but for `ships`, which has a stamp of its own.
+struct ForceRoom {
+    priv rows: Vec<u32>
+    priv values: Vec<i64>
+    priv work: Vec<ForceWork>
+    priv bytes: Vec<u8>
+    priv path: Vec<u32>
+    priv alternate: Vec<u32>
+    priv places: Vec<u32>
+    priv roster: Vec<(u32, map.reads.counters.Hull)>
+    /// Province, place in the port and place in `work` of those in port.
+    priv docked: Vec<(u32, u32, u32)>
+    /// Province and reason, the last one counts.
+    priv undecided: Vec<(u32, str)>
+    priv way: map.reads.routes.WayRoom
+    priv ships: ShipRoom
+    /// By row of ShipModels its place in `SeaForces.models`. A model is read when a force in view has it, and stays until the table changes.
+    priv taken: Vec<u32>
+}
+
+/// Which ships each task force has. That changes when a ship is built, sunk or given to another force, and not from hour to hour.
+priv struct ShipRoom {
+    of: Option<(u64, map.hour.LastChange, map.hour.LastChange)>
+    /// By row of TaskForces where its ships begin in `rows`, one more than there are forces. The ships stand in the order of their keys.
+    first: Vec<u32>
+    rows: Vec<u32>
+    added: Vec<(u32, u32)>
+    /// By row of Ships the row of its model, `NOWHERE` where there is none.
+    models_of: Option<(u64, map.hour.LastChange, map.hour.LastChange)>
+    model_rows: Vec<u32>
+    /// Whether every ship has a model of which the recorder read what counters need.
+    are_told: bool
+}
+
+/// A task force in view while it is worked out.
+@derive(Copy)
+priv struct ForceWork {
+    row: u64
+    id: u64
+    fleet: u64
+    roster: u32
+    logical: u32
+    expeditionary: u32
+    province: u32
+    mission: u32
+    battles: i64
+    owner: u32
+    inputs: Option<map.reads.counters.ForceInputs>
+    /// The sea region of its mission, 0 for none. Nothing when not all missions were recorded.
+    current: Option<u32>
+    fleet_regions: Option<i32>
+    reserve: Option<bool>
+    colour: FleetColour
+    pride: Option<bool>
+    /// How many ships it has and how strong they are. Nothing when it has none.
+    ships: Option<(u32, i64)>
+    strength: i64
+    organisation: i64
+    capitals: Option<u32>
+    signs: u32
+    first_carrier_has_wings: Option<bool>
+    hulls: map.gui.files.Span
+}
+
+priv const FLEET: map.hour.NumberColumn = map.hour.number(.TaskForces, "fleet")
+priv const ROSTER_OWNER: map.hour.NumberColumn = map.hour.number(.TaskForces, "roster_owner")
+priv const LOGICAL_OWNER: map.hour.NumberColumn = map.hour.number(.TaskForces, "logical_owner")
+priv const EXPEDITIONARY_OWNER: map.hour.NumberColumn = map.hour.number(.TaskForces, "expeditionary_owner")
+priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+priv const FORCE_MISSION: map.hour.NumberColumn = map.hour.number(.TaskForces, "mission")
+priv const FORCE_BATTLES: map.hour.NumberColumn = map.hour.number(.TaskForces, "combat_references")
+priv const IS_IN_REGIONS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "is_in_regions")
+priv const RUNNING_AWAY: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "running_away")
+priv const ENGAGEMENT_RULE: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "engagement_rule")
+priv const REGION_COUNT: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "mission_region_count")
+priv const BOMBARDMENT_REGION: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "bombardment_region")
+priv const REPAIR_PARENT: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "repair_parent")
+priv const DETACHED_ACTIVITY: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "detached_activity")
+priv const REPAIR_LAST_MISSION: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "repair_last_mission")
+priv const RECEIVED_SUPPLY: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "received_supply_ratio")
+priv const CURRENT_REGION: map.hour.NumberColumn = map.hour.number(.TaskForceMissions, "current_region")
+priv const FLEET_RED: map.hour.NumberColumn = map.hour.number(.FleetCounterInputs, "red")
+priv const FLEET_GREEN: map.hour.NumberColumn = map.hour.number(.FleetCounterInputs, "green")
+priv const FLEET_BLUE: map.hour.NumberColumn = map.hour.number(.FleetCounterInputs, "blue")
+priv const FLEET_ALPHA: map.hour.NumberColumn = map.hour.number(.FleetCounterInputs, "alpha")
+priv const FLEET_REGIONS: map.hour.NumberColumn = map.hour.number(.FleetCounterInputs, "mission_region_count")
+priv const FLEET_FORCES: map.hour.ByteColumn = map.hour.bytes(.FleetCounterInputs, "task_forces")
+priv const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const PRIDE_SHIP: map.hour.NumberColumn = map.hour.number(.CountryCounterInputs, "pride_of_the_fleet")
+priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+priv const SHIP_STRENGTH: map.hour.NumberColumn = map.hour.number(.Ships, "strength")
+priv const SHIP_ORGANISATION: map.hour.NumberColumn = map.hour.number(.Ships, "organisation")
+priv const MODEL_VARIANT: map.hour.NumberColumn = map.hour.number(.ShipModels, "variant")
+priv const MODEL_SPRITE: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "fallback_sprite")
+priv const MODEL_FLAGS: map.hour.NumberColumn = map.hour.number(.ShipModels, "formation_flags")
+priv const MODEL_COUNTER: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "counter")
+priv const MODEL_HULL: map.hour.ByteColumn = map.hour.bytes(.ShipModels, "hull_variant")
+priv const MOTION_TARGET: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "target")
+priv const MOTION_ROLE: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "combat_role")
+priv const MOTION_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "path")
+priv const MOTION_ALTERNATE: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "alternate_path")
+priv const ORDER_MIXED: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "mixed")
+priv const ORDER_NAVAL: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "naval")
+priv const BASE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
+priv const BASE_WINGS: map.hour.ByteColumn = map.hour.bytes(.AirBaseRegistrations, "wings")
+
+pub fn SeaForces.nothing() -> SeaForces {
+    let nobody = ShipRoom { of: .None, first: [0u32], rows: [], added: [], models_of: .None, model_rows: [], are_told: false }
+    SeaForces {
+        at_sea: [], in_port: [], ports: [], refused: [], standing: [], unplaced_ports: 0, port_refused: [], are_bases_whole: false, is_order_recorded: false, ours: 0, aggression: []
+        ships_are_whole: false, ships_are_told: false, sea_terms: [], port_terms: [], hulls: [], models: [], recorded: [], are_all_recorded: false
+        room: ForceRoom { rows: [], values: [], work: [], bytes: [], path: [], alternate: [], places: [], roster: [], docked: [], undecided: [], way: map.reads.routes.WayRoom.new(), ships: nobody, taken: [] }
+    }
+}
 
 /// The columns that `build` reads. Its layer names them.
-pub fn SeaForces.reads() -> Vec<record.file.Column> { sys.missing() }
+pub fn SeaForces.reads() -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = [rows_of(.NavalBases)]
+    for own in [
+        FLEET, ROSTER_OWNER, LOGICAL_OWNER, EXPEDITIONARY_OWNER, FORCE_PROVINCE, FORCE_MISSION, FORCE_BATTLES, IS_IN_REGIONS, RUNNING_AWAY, ENGAGEMENT_RULE, REGION_COUNT, BOMBARDMENT_REGION
+        REPAIR_PARENT, DETACHED_ACTIVITY, REPAIR_LAST_MISSION, RECEIVED_SUPPLY, CURRENT_REGION, FLEET_RED, FLEET_GREEN, FLEET_BLUE, FLEET_ALPHA, FLEET_REGIONS, COUNTRY_SLOT, PRIDE_SHIP
+        SHIP_FORCE, SHIP_STRENGTH, SHIP_ORGANISATION, MODEL_VARIANT, MODEL_FLAGS, MOTION_TARGET, MOTION_ROLE, BASE_KIND
+    ] { columns.push(own.column) }
+    for own in [FLEET_FORCES, MODEL_SPRITE, MODEL_COUNTER, MODEL_HULL, MOTION_PATH, MOTION_ALTERNATE, ORDER_MIXED, ORDER_NAVAL, BASE_WINGS] { columns.push(own.column) }
+    columns
+}
 
 /// Needs the layers `Relations` and `Vision`. It asks for the ground in view, the mode and the switches of ships and ports.
-pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
-
-/// Whether two task forces at sea, by their places in `at_sea`, share a counter. `first` is the first of its group, as the game asks. `coarse`:
-/// the camera is so high that countries are drawn as one. `by_country`: plates have the colours of countries, so only one country's join.
-/// Whether both are picked or neither is stays with whoever stacks, as for divisions.
-pub fn SeaForces.can_join(forces: SeaForces, first: u32, other: u32, relations: map.layers.counters.Relations, coarse: bool, by_country: bool) -> bool { sys.missing() }
-
-/// One counter of ships: a task force or several.
-pub struct Flotilla {
-    pub members: Vec<u64>
-    /// The first of them. The counter's window goes on as long as this one leads it.
-    pub source: u64
-    pub owner: u32
-    /// How its country stands to the one that looks. Nothing when that is not recorded: then the sign of its kind is left out.
-    pub tint: Option<map.base.sight.Allegiance>
-    /// Nothing when several countries share it and not all ships were recorded.
-    pub flag_owner: Option<u32>
-    pub coarse: bool
-    pub ships: Option<u32>
-    /// Whether one of them is seen but not known, and whether one is known.
-    pub hidden: bool
-    pub seen: bool
-    pub moving: bool
+pub fn SeaForces.build(mut out: SeaForces, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let (hour, relations, vision) = (given.hour, given.relations()?, given.vision()?)
+    let (still, basis, ground) = (given.world.counters()?, given.world.basis(), given.ground())
+    let (wants_ships, wants_ports) = (given.overlay().naval, given.overlay().ports)
+    out.clear(vision.seen.ours)
+    for rule in still.aggression { out.aggression.push(rule) }
+    out.ships_are_whole = is_whole(hour, .Ships)?
+    if wants_ports { out.lay_ports(hour, still, ground)? }
+    let .Some(forces) = recorded(hour, .TaskForces)? else {
+        out.settle_ports()
+        return
+    }
+    out.are_all_recorded = is_whole(hour, .TaskForces)?
+    out.choose(forces, still, ground)?
+    out.read_owners(forces, relations)?
+    out.read_inputs(hour)?
+    out.read_fleets(hour, forces)?
+    out.read_prides(hour)?
+    out.read_ships(hour, forces, vision.seen.ours)?
+    if wants_ships { out.place_at_sea(hour, relations, vision, still, basis, given.mode().shows().unit_kinds)? }
+    if wants_ports && out.is_order_recorded { out.place_in_port(hour, forces, relations, vision, still, basis)? }
+    out.settle_ports()
+    settle(mut out.refused)
+    settle(mut out.port_refused)
+    settle(mut out.standing)
 }
 
-/// The counters of ships of one picture. Their rooms stay from picture to picture.
-pub struct Flotillas { held: Vec<Flotilla>, count: u64 }
-pub fn Flotillas.new() -> Flotillas { Flotillas { held: [], count: 0 } }
-pub fn Flotillas.clear(mut all: Flotillas) { all.count = 0 }
-pub fn Flotillas.len(all: Flotillas) -> u64 { all.count }
-/// Traps for a number that `add` did not give since the last `clear`.
-pub fn Flotillas.at(all: Flotillas, number: u32) -> view Flotilla from { all } {
-    assert number.to_u64() < all.count
-    all.held[number.to_u64()]
+/// Empties everything but the memory, and which ships belong to whom.
+priv fn SeaForces.clear(mut out: SeaForces, ours: u32) {
+    out.at_sea.clear()
+    out.in_port.clear()
+    out.ports.clear()
+    out.refused.clear()
+    out.standing.clear()
+    out.unplaced_ports = 0
+    out.port_refused.clear()
+    out.are_bases_whole = false
+    out.is_order_recorded = false
+    out.ours = ours
+    out.aggression.clear()
+    out.ships_are_whole = false
+    out.ships_are_told = false
+    out.sea_terms.clear()
+    out.port_terms.clear()
+    out.hulls.clear()
+    out.recorded.clear()
+    out.are_all_recorded = false
+    out.room.work.clear()
+    out.room.docked.clear()
+    out.room.undecided.clear()
 }
 
-/// Puts task forces at sea behind one counter and gives its number. `members` are places in `forces.at_sea`, at least one, in the order of the
-/// stack.
-///
-/// ```
-/// flotillas.clear()
-/// let number = flotillas.add(forces, [4u32, 7u32], relations, picture.world, coarse)
-/// plates.push(SeaPlate { flotilla: number, column, ordinal, local })
-/// ```
-pub fn Flotillas.add(mut all: Flotillas, forces: SeaForces, members: [u32], relations: map.layers.counters.Relations, world: map.world.World, coarse: bool) -> u32 { sys.missing() }
+/// The naval bases in view.
+priv fn SeaForces.lay_ports(mut out: SeaForces, hour: map.hour.Hour, still: map.counters.base.Counters, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
+    out.are_bases_whole = is_whole(hour, .NavalBases)?
+    out.is_order_recorded = is_whole(hour, .ProvinceUnitOrder)?
+    let .Some(bases) = recorded(hour, .NavalBases)? else { return }
+    by_key(bases, mut out.room.rows)
+    for row in out.room.rows {
+        let province = bases.key(row.to_u64()).low.to_u32()
+        let .Some(place) = still.port(province) else {
+            out.unplaced_ports += 1
+            continue
+        }
+        if still.is_in_view(province, ground) { out.ports.push(Port { province, place, members: map.gui.files.Span { from: 0, to: 0 }, undecided: .None }) }
+    }
+}
+
+/// The place of a port, for the ports stand by province.
+fn SeaForces.port_at(forces: SeaForces, province: u32) -> Option<u64> {
+    let at = std.slice.partition_point(forces.ports, { port => port.province < province })
+    if at < forces.ports.len() && forces.ports[at].province == province { .Some(at) } else { .None }
+}
+
+/// Takes the task forces in view, in the order of the table.
+priv fn SeaForces.choose(mut out: SeaForces, forces: map.hour.TableAt, still: map.counters.base.Counters, ground: map.layers.run.Ground) fails { map.hour.Withheld } {
+    by_key(forces, mut out.room.rows)
+    let provinces = forces.numbers(FORCE_PROVINCE)?.of_rows(out.room.rows, 0, mut out.room.values)
+    // Forces of one province often stand one behind the other.
+    let (last, admitted): (Option<u32>, bool) = (.None, false)
+    for at in 0..out.room.rows.len() {
+        let (row, province) = (out.room.rows[at].to_u64(), provinces[at].to_u32())
+        let id = forces.key(row).low
+        out.recorded.push(id)
+        if last != .Some(province) {
+            last = .Some(province)
+            admitted = still.is_in_view(province, ground)
+        }
+        if !admitted { continue }
+        out.room.work.push(ForceWork {
+            row, id, fleet: 0, roster: 0, logical: 0, expeditionary: 0, province, mission: 0, battles: 0, owner: map.reads.NO_SLOT, inputs: .None, current: .None, fleet_regions: .None, reserve: .Some(false)
+            colour: .NotRecorded, pride: .None, ships: .None, strength: 0, organisation: 0, capitals: .None, signs: 0, first_carrier_has_wings: .None, hulls: map.gui.files.Span { from: 0, to: 0 }
+        })
+    }
+}
+
+priv fn SeaForces.read_owners(mut out: SeaForces, forces: map.hour.TableAt, relations: map.layers.counters.Relations) fails { map.hour.Withheld } {
+    let (fleets, rosters, logicals) = (forces.numbers(FLEET)?, forces.numbers(ROSTER_OWNER)?, forces.numbers(LOGICAL_OWNER)?)
+    let (lent, missions, battles) = (forces.numbers(EXPEDITIONARY_OWNER)?, forces.numbers(FORCE_MISSION)?, forces.numbers(FORCE_BATTLES)?)
+    for own in mut out.room.work {
+        own.fleet = cell(fleets, own.row).to_u64()
+        own.roster = cell(rosters, own.row).to_u32()
+        own.logical = cell(logicals, own.row).to_u32()
+        own.expeditionary = cell(lent, own.row).to_u32()
+        own.mission = cell(missions, own.row).to_u32()
+        own.battles = cell(battles, own.row)
+        own.owner = relations.slot(own.roster)
+    }
+}
+
+/// What decides the signs of each, and where its mission is.
+priv fn SeaForces.read_inputs(mut out: SeaForces, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    if recorded(hour, .TaskForceCounterInputs)? is .Some(inputs) {
+        let (is_in, running, rule) = (inputs.numbers(IS_IN_REGIONS)?, inputs.numbers(RUNNING_AWAY)?, inputs.numbers(ENGAGEMENT_RULE)?)
+        let (count, bombarded, parent) = (inputs.numbers(REGION_COUNT)?, inputs.numbers(BOMBARDMENT_REGION)?, inputs.numbers(REPAIR_PARENT)?)
+        let (activity, last, supply) = (inputs.numbers(DETACHED_ACTIVITY)?, inputs.numbers(REPAIR_LAST_MISSION)?, inputs.numbers(RECEIVED_SUPPLY)?)
+        for own in mut out.room.work {
+            let .Some(row) = inputs.find(key_of(own.id)) else { continue }
+            own.inputs = .Some(map.reads.counters.ForceInputs {
+                is_in_regions: cell(is_in, row).to_u8(), running_away: cell(running, row).to_u8(), engagement_rule: cell(rule, row).to_i32(), mission_region_count: cell(count, row).to_i32()
+                bombardment_region: cell(bombarded, row).to_u32(), repair_parent: cell(parent, row).to_u64(), detached_activity: cell(activity, row).to_i32(), repair_last_mission: cell(last, row).to_i32()
+                received_supply_ratio: cell(supply, row)
+            })
+        }
+    }
+    if complete(hour, .TaskForceMissions)? is .Some(missions) {
+        let regions = missions.numbers(CURRENT_REGION)?
+        for own in mut out.room.work { own.current = .Some(if missions.find(key_of(own.id)) is .Some(row) { cell(regions, row).to_u32() } else { 0 }) }
+    }
+}
+
+priv fn SeaForces.read_fleets(mut out: SeaForces, hour: map.hour.Hour, forces: map.hour.TableAt) fails { map.hour.Withheld } {
+    let found = recorded(hour, .FleetCounterInputs)?
+    // Of a fleet that nobody recorded nothing is known, but whoever has no fleet is in no reserve.
+    for own in mut out.room.work { if own.fleet != 0 { own.reserve = .None } }
+    let .Some(fleets) = found else { return }
+    let missions = forces.numbers(FORCE_MISSION)?
+    let (red, green, blue, alpha) = (fleets.numbers(FLEET_RED)?, fleets.numbers(FLEET_GREEN)?, fleets.numbers(FLEET_BLUE)?, fleets.numbers(FLEET_ALPHA)?)
+    let (regions, lists) = (fleets.numbers(FLEET_REGIONS)?, fleets.bytes(FLEET_FORCES)?)
+    for at in 0..out.room.work.len() {
+        let fleet = out.room.work[at].fleet
+        let .Some(row) = fleets.find(key_of(fleet)) else { continue }
+        out.room.work[at].fleet_regions = .Some(cell(regions, row).to_i32())
+        let list: [u8] = lists.value(row, mut out.room.bytes) ?? []
+        let first: Option<u64> = if list.len() >= 8 { .Some(std.bytes.load_u64_le(list, 0)) } else { .None }
+        if fleet != 0 { out.room.work[at].reserve = map.reads.counters.is_reserve(first, { force => if forces.find(key_of(force)) is .Some(leader) { .Some(cell(missions, leader).to_u32()) } else { .None } }) }
+        out.room.work[at].colour = colour_of([cell(red, row).to_u32(), cell(green, row).to_u32(), cell(blue, row).to_u32(), cell(alpha, row).to_u32()])
+    }
+}
+
+/// The colour that the recording has as the bits of four numbers.
+priv fn colour_of(bits: [u32; 4]) -> FleetColour {
+    let colour: [f32; 4] = [std.f32.from_bits(bits[0]), std.f32.from_bits(bits[1]), std.f32.from_bits(bits[2]), std.f32.from_bits(bits[3])]
+    for at in 0..4u64 { if !colour[at].is_finite() { return .NotFinite } }
+    .Known(colour)
+}
+
+/// Whether the pride of its country's fleet sails in a force.
+priv fn SeaForces.read_prides(mut out: SeaForces, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let (.Some(countries), .Some(counters)) = (recorded(hour, .Countries)?, recorded(hour, .CountryCounterInputs)?) else { return }
+    let (slots, prides) = (countries.numbers(COUNTRY_SLOT)?, counters.numbers(PRIDE_SHIP)?)
+    // Of two countries in one slot the one with the higher number counts.
+    let rows = countries.there(mut out.room.rows)
+    let numbers: Vec<(u32, u32)> = []
+    for row in rows { if slots.value(row.to_u64()) is .Some(slot) { numbers.push((slot.to_u32(), countries.key(row.to_u64()).low.to_u32())) } }
+    numbers.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let ships = recorded(hour, .Ships)?
+    let whole = out.ships_are_whole
+    for own in mut out.room.work {
+        if own.owner == map.reads.NO_SLOT { continue }
+        let end = std.slice.partition_point(numbers, { one => one.0 <= own.owner })
+        if end == 0 || numbers[end - 1].0 != own.owner { continue }
+        let .Some(row) = counters.find(key_of(numbers[end - 1].1.to_u64())) else { continue }
+        own.pride = pride_in(own.id, cell(prides, row).to_u64(), whole, ships)?
+    }
+}
+
+priv fn pride_in(force: u64, ship: u64, whole: bool, ships: Option<map.hour.TableAt>) -> Option<bool> fails { map.hour.Withheld } {
+    let at: Option<u64> = .None
+    if ships is .Some(table) && ship != 0 {
+        if table.find(key_of(ship)) is .Some(row) { at = .Some(cell(table.numbers(SHIP_FORCE)?, row).to_u64()) }
+    }
+    map.reads.counters.has_pride(force, .Some(ship), whole, { _ => at })
+}
+
+/// How many ships each force has, how strong they are, and what they show.
+priv fn SeaForces.read_ships(mut out: SeaForces, hour: map.hour.Hour, forces: map.hour.TableAt, ours: u32) fails { map.hour.Withheld } {
+    let .Some(ships) = recorded(hour, .Ships)? else { return }
+    out.room.ships.assign(hour, ships, forces, mut out.room.rows)?
+    let strengths = ships.numbers(SHIP_STRENGTH)?
+    for own in mut out.room.work {
+        let list = out.room.ships.of_force(own.row)
+        if list.is_empty() { continue }
+        let sum: i64 = 0
+        for ship in list { sum = sum.wrapping_add(cell(strengths, ship.to_u64())) }
+        own.ships = .Some((list.len().to_u32(), sum))
+    }
+    if !out.ships_are_whole { return }
+    let .Some(models) = complete(hour, .ShipModels)? else { return }
+    if out.room.ships.match_models(hour, ships, models, mut out.room.rows, mut out.room.bytes)? {
+        out.models.clear()
+        out.room.taken.clear()
+        for _ in 0..models.count { out.room.taken.push(NOWHERE) }
+    }
+    if !out.room.ships.are_told { return }
+    out.ships_are_told = true
+    let organisations = ships.numbers(SHIP_ORGANISATION)?
+    for at in 0..out.room.work.len() {
+        out.room.roster.clear()
+        for ship in out.room.ships.of_force(out.room.work[at].row) {
+            let row = out.room.ships.model_rows[ship.to_u64()].to_u64()
+            let model = take_model(models, row, mut out.room.taken, mut out.models, mut out.room.bytes)?
+            out.room.roster.push((ship, map.reads.counters.Hull { model, strength: cell(strengths, ship.to_u64()) }))
+        }
+        sort_roster(mut out.room.roster, out.models)
+        let (strength, organisation) = (map.reads.counters.StrengthSum.default(), map.reads.counters.OrganisationSum.default())
+        let (from_, capitals): (u32, Option<u32>) = (out.hulls.len().to_u32(), .Some(0))
+        out.room.places.clear()
+        for one in out.room.roster {
+            let model: view record.tables.domains.presentation.ShipModelRow = out.models[one.1.model.to_u64()]
+            if model.counter is .Some(counter) {
+                strength.add(one.1.strength, counter.maximum_strength)
+                organisation.add(cell(organisations, one.0.to_u64()), counter.maximum_organisation)
+            }
+            let is_capital = map.reads.counters.is_capital(model)
+            capitals = if capitals is .Some(sum) && is_capital is .Some(yes) { .Some(sum + (if yes { 1u32 } else { 0u32 })) } else { .None }
+            out.hulls.push(one.1)
+            out.room.places.push(one.1.model)
+        }
+        out.room.work[at].strength = strength.ratio()
+        out.room.work[at].organisation = organisation.ratio()
+        out.room.work[at].capitals = capitals
+        out.room.work[at].hulls = map.gui.files.Span { from: from_, to: out.hulls.len().to_u32() }
+        out.room.work[at].first_carrier_has_wings = map.reads.counters.first_carrier_has_air_base(out.models, out.room.places)
+        out.room.work[at].signs = carrier_signs(hour, ours, out.models, out.room.places)?
+    }
+}
+
+/// The signs of carriers of one force. The air base on a ship counts as open when our country has wings registered there.
+priv fn carrier_signs(hour: map.hour.Hour, ours: u32, models: [record.tables.domains.presentation.ShipModelRow], ships: [u32]) -> u32 fails { map.hour.Withheld } {
+    // Most forces have no carrier, and then nobody asks about bases.
+    let has_deck = false
+    for ship in ships { if models[ship.to_u64()].counter is .Some(counter) && counter.carrier_air_base != 0 { has_deck = true } }
+    if !has_deck { return map.reads.counters.force_carrier(models, ships, { _ => .None }) }
+    let (.Some(bases), .Some(registrations)) = (complete(hour, .AirBases)?, complete(hour, .AirBaseRegistrations)?) else { return map.reads.counters.force_carrier(models, ships, { _ => .None }) }
+    let (kinds, wings) = (bases.numbers(BASE_KIND)?, registrations.bytes(BASE_WINGS)?)
+    map.reads.counters.force_carrier(models, ships, { base => base_on_deck(bases, kinds, registrations, wings, base, ours) })
+}
+
+priv fn base_on_deck(bases: map.hour.TableAt, kinds: map.hour.Numbers, registrations: map.hour.TableAt, wings: map.hour.Bytes, base: u64, ours: u32) -> Option<map.reads.counters.CarrierBase> {
+    let .Some(row) = bases.find(key_of(base)) else { return .None }
+    let (access, stationed): (bool, Option<bool>) = (false, .None)
+    if registrations.find(pair_key(base, ours)) is .Some(own) {
+        access = true
+        let room: Vec<u8> = []
+        if wings.value(own, mut room) is .Some(list) && !list.is_empty() { stationed = .Some(true) }
+    }
+    .Some(map.reads.counters.CarrierBase { access, kind: cell(kinds, row).to_i32(), stationed })
+}
+
+/// Sorts a few ships by their places in the roster. Equal ones stay as they came.
+priv fn sort_roster(mut roster: Vec<(u32, map.reads.counters.Hull)>, models: [record.tables.domains.presentation.ShipModelRow]) {
+    for next in 1..roster.len() {
+        let (own, at) = (roster[next], next)
+        let place = ordinal_of(models[own.1.model.to_u64()])
+        while at > 0 && ordinal_of(models[roster[at - 1].1.model.to_u64()]) > place {
+            let before = roster[at - 1]
+            roster[at] = before
+            at -= 1
+        }
+        roster[at] = own
+    }
+}
+priv fn ordinal_of(model: record.tables.domains.presentation.ShipModelRow) -> u32 { if model.counter is .Some(counter) { counter.roster_ordinal } else { 0 } }
+
+/// The ships of a task force, by its row.
+priv fn ShipRoom.of_force(ships: ShipRoom, row: u64) -> [u32] from { ships } {
+    let at = std.num.min(row, ships.first.len() - 1)
+    let end = std.num.min(at + 1, ships.first.len() - 1)
+    ships.rows[ships.first[at].to_u64()..ships.first[end].to_u64()]
+}
+
+/// Looks up whose every ship is, unless no ship and no force came, went or moved since.
+priv fn ShipRoom.assign(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.TableAt, forces: map.hour.TableAt, mut rows: Vec<u32>) fails { map.hour.Withheld } {
+    let made: Option<(u64, map.hour.LastChange, map.hour.LastChange)> = .None
+    if ships.last_change([SHIP_FORCE.column])? is .Some(own) && forces.last_change([])? is .Some(other) { made = .Some((hour.recording(), own, other)) }
+    if made is .Some(_) && made == room.of { return }
+    room.of = made
+    by_key(ships, mut rows)
+    let owners = ships.numbers(SHIP_FORCE)?
+    room.added.clear()
+    let (last, place): (u64, Option<u64>) = (0, .None)
+    for row in rows {
+        let force = cell(owners, row.to_u64()).to_u64()
+        if force == 0 { continue }
+        if force != last {
+            last = force
+            place = forces.find(key_of(force))
+        }
+        if place is .Some(at) { room.added.push((at.to_u32(), row)) }
+    }
+    lay_out(room.added, forces.count, mut room.first, mut room.rows)
+}
+
+/// Things by the group they belong to, each group in the order in which its things came. `first` has one more place than there are groups.
+fn lay_out(added: [(u32, u32)], groups: u64, mut first: Vec<u32>, mut items: Vec<u32>) {
+    first.clear()
+    for _ in 0..groups + 1 { first.push(0u32) }
+    items.clear()
+    for _ in 0..added.len() { items.push(0u32) }
+    for one in added { first[one.0.to_u64() + 1] += 1 }
+    for group in 0..groups { first[group + 1] += first[group] }
+    for one in added {
+        let place = first[one.0.to_u64()]
+        items[place.to_u64()] = one.1
+        first[one.0.to_u64()] = place + 1
+    }
+    // Each group names the end of its things now, which is where the next one begins.
+    let next = groups
+    while next > 0 {
+        first[next] = first[next - 1]
+        next -= 1
+    }
+    first[0] = 0
+}
+
+/// Finds the model of every ship. Answers whether the models that were read before no longer count.
+priv fn ShipRoom.match_models(mut room: ShipRoom, hour: map.hour.Hour, ships: map.hour.TableAt, models: map.hour.TableAt, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> bool fails { map.hour.Withheld } {
+    let made: Option<(u64, map.hour.LastChange, map.hour.LastChange)> = .None
+    let read = [MODEL_VARIANT.column, MODEL_SPRITE.column, MODEL_FLAGS.column, MODEL_COUNTER.column, MODEL_HULL.column]
+    if ships.last_change([])? is .Some(own) && models.last_change(read)? is .Some(other) { made = .Some((hour.recording(), own, other)) }
+    if made is .Some(_) && made == room.models_of { return false }
+    room.models_of = made
+    room.model_rows.clear()
+    for _ in 0..ships.count { room.model_rows.push(NOWHERE) }
+    room.are_told = true
+    let counters = models.bytes(MODEL_COUNTER)?
+    for row in models.there(mut rows) {
+        // The first byte says whether there is something.
+        if !(counters.value(row.to_u64(), mut bytes) is .Some(own) && !own.is_empty() && own[0] != 0) { room.are_told = false }
+    }
+    for row in ships.there(mut rows) {
+        if models.find(ships.key(row.to_u64())) is .Some(model) { room.model_rows[row.to_u64()] = model.to_u32() } else { room.are_told = false }
+    }
+    true
+}
+
+/// The place of a model among those that were read, reading it when nobody has.
+priv fn take_model(models: map.hour.TableAt, row: u64, mut taken: Vec<u32>, mut out: Vec<record.tables.domains.presentation.ShipModelRow>, mut room: Vec<u8>) -> u32 fails { map.hour.Withheld } {
+    if taken[row] != NOWHERE { return taken[row] }
+    let sprite: Vec<u8> = (models.bytes(MODEL_SPRITE)?.value(row, mut room) ?? []).to_vec()
+    let counter: Option<record.tables.domains.presentation.ShipCounterInputs> = .None
+    if models.bytes(MODEL_COUNTER)?.value(row, mut room) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<record.tables.domains.presentation.ShipCounterInputs>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(own) { counter = own }
+    }
+    let hull: record.rows.Recorded<Option<record.tables.domains.presentation.HullVariantInputs>> = .NotRecorded
+    if models.bytes(MODEL_HULL)?.value(row, mut room) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<record.tables.domains.presentation.HullVariantInputs>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        if read is .Ok(own) { hull = .Value(own) }
+    }
+    let place = out.len().to_u32()
+    out.push(record.tables.domains.presentation.ShipModelRow {
+        ship: models.key(row).low, variant: cell(models.numbers(MODEL_VARIANT)?, row).to_u64(), hull_sprite: [], fallback_sprite: sprite, model_number: 0, formation_flags: cell(models.numbers(MODEL_FLAGS)?, row).to_u64()
+        counter, subunit_index: .NotRecorded, strike: .NotRecorded, hull_variant: hull, has_criticals: .NotRecorded, air_capacity_kind: .NotRecorded, naval_power: .NotRecorded
+    })
+    taken[row] = place
+    place
+}
+
+/// Why a task force is not drawn, in the app's words.
+const NO_MOTIONS: str = "task-force motion census incomplete"
+const NO_MOTION: str = "task-force motion row absent"
+const CARRIER_TEST_UNRECORDED: str = "the air map mode keeps only fleets carrying air wings, and this hour's ship models cannot tell"
+const SKIP_UNRECORDED: str = "its mission skip's counter inputs or current region are not recorded"
+const PORT_SHIPS_UNRECORDED: str = "task-force ship census incomplete"
+const PORT_OWNER_UNLINKED: str = "task-force roster owner not a linked country"
+const PORT_FORCE_UNRECORDED: str = "task-force row absent from an incomplete census"
+
+/// Whether a mode shows a force. Nothing when nobody can tell whether it carries planes.
+fn is_kept_by_mode(kinds: map.modes.UnitKinds, carries: Option<bool>) -> Option<bool> {
+    match kinds {
+        .All => .Some(true)
+        .Nothing => .Some(false)
+        .CarrierFleets => carries
+    }
+}
+
+/// How units go over the map, if the files tell.
+fn route_world(basis: map.world.Basis) -> Option<map.reads.routes.RouteWorld> from { basis } {
+    let read = try basis.movement()
+    if read is .Ok(ways) { .Some(map.reads.routes.RouteWorld { ways: ways.map, heights: basis.heights(), width: basis.size().x() }) } else { .None }
+}
+
+/// Who stands at sea with a counter of his own: not those who lie in port, fight, or are shown by the icon of their mission.
+priv fn SeaForces.place_at_sea(mut out: SeaForces, hour: map.hour.Hour, relations: map.layers.counters.Relations, vision: map.reads.Vision, still: map.counters.base.Counters, basis: map.world.Basis, kinds: map.modes.UnitKinds) needs { sys.maths.C } fails { map.hour.Withheld } {
+    let world = route_world(basis)
+    let motions = complete(hour, .TaskForceMapMotion)?
+    let order = complete(hour, .ProvinceUnitOrder)?
+    for at in 0..out.room.work.len() {
+        let own = out.room.work[at]
+        let ordinal: u32 = 0
+        if order is .Some(table) {
+            let .Some(place) = place_in(table.bytes(ORDER_MIXED)?, table.find(key_of(own.province.to_u64())), own.id, mut out.room.bytes) else { continue }
+            ordinal = place
+        }
+        let .Some(table) = motions else {
+            tell(mut out.refused, NO_MOTIONS, own.id)
+            continue
+        }
+        let .Some(row) = table.find(key_of(own.id)) else {
+            tell(mut out.refused, NO_MOTION, own.id)
+            continue
+        }
+        if table.bytes(MOTION_PATH)?.value(row, mut out.room.bytes) is .Some(list) { take_numbers(list, mut out.room.path) } else { out.room.path.clear() }
+        if table.bytes(MOTION_ALTERNATE)?.value(row, mut out.room.bytes) is .Some(list) { take_numbers(list, mut out.room.alternate) } else { out.room.alternate.clear() }
+        let role = cell(table.numbers(MOTION_ROLE)?, row).to_u8()
+        let route = map.reads.routes.UnitRoute {
+            class: .TaskForce, combat_role: role, combat_count: if role != 0 { 1 } else { 0 }, combat_province: 0, target: cell(table.numbers(MOTION_TARGET)?, row).to_u32(), naval_transfer: false
+            path_total: out.room.path.len().to_u32(), path: out.room.path, alternate_total: out.room.alternate.len().to_u32(), alternate_path: out.room.alternate
+        }
+        let placed = map.reads.routes.place_task_force(own.province, route, world, { id => still.is_land(basis, id) }, { id, kind => still.place(id, kind) }, { id, kind => still.scale(id, kind) }, mut out.room.way)
+        let .Some(spot) = placed else {
+            tell(mut out.refused, map.reads.routes.NO_FORCE_PLACE, own.id)
+            continue
+        }
+        if spot.lost is .Some(lost) { tell(mut out.standing, lost.reason(), own.id) }
+        if spot.kind == map.base.SHIP_IN_PORT { continue }
+        let kept = is_kept_by_mode(kinds, if out.ships_are_told { own.first_carrier_has_wings } else { .None })
+        if kept is .None { tell(mut out.refused, CARRIER_TEST_UNRECORDED, own.id) }
+        if kept != .Some(true) || own.battles > 0 { continue }
+        let inputs: Option<(u8, u32)> = if own.inputs is .Some(told) { .Some((told.is_in_regions, told.bombardment_region)) } else { .None }
+        let skipped = map.reads.counters.is_mission_skipped(spot.kind, inputs, own.mission, own.current, still.region(own.province))
+        if skipped is .None { tell(mut out.refused, SKIP_UNRECORDED, own.id) }
+        if skipped != .Some(false) { continue }
+        let .Some(force) = own.seen_as(out.ships_are_whole, relations, vision, spot.kind, ordinal, spot.position) else { continue }
+        out.sea_terms.push(own.terms(force, out.ours, out.ships_are_told))
+        out.at_sea.push(force)
+    }
+}
+
+/// The place of a unit in the list of a province.
+priv fn place_in(lists: map.hour.Bytes, row: Option<u64>, unit: u64, mut room: Vec<u8>) -> Option<u32> {
+    let .Some(own) = row else { return .None }
+    let .Some(list) = lists.value(own, mut room) else { return .None }
+    for at in 0..list.len() / 8 { if std.bytes.load_u64_le(list, 8 * at) == unit { return .Some(at.to_u32()) } }
+    .None
+}
+
+/// The force as the one who looks sees it. Nothing when he does not, or when nobody knows whose it is.
+priv fn ForceWork.seen_as(own: ForceWork, whole: bool, relations: map.layers.counters.Relations, vision: map.reads.Vision, kind: u32, ordinal: u32, position: map.reads.routes.Position) -> Option<SeaForce> {
+    if own.owner == map.reads.NO_SLOT { return .None }
+    let byte = vision.navy_byte(own.row, own.id, own.owner)
+    let sight = map.base.sight.sight_of(byte)
+    if sight == .None { return .None }
+    let logical = relations.slot(own.logical)
+    let (count, strength) = own.ships ?? (0u32, 0i64)
+    .Some(SeaForce {
+        row: own.row, id: own.id, fleet: own.fleet, mission: own.mission, province: own.province, kind, ordinal, owner: own.owner, logical: if logical == map.reads.NO_SLOT { .None } else { .Some(logical) }
+        flag_owner: map.layers.counters.flag_owner(own.owner, own.expeditionary, false, { number => relations.slot(number) }), sight, byte, ships: if whole { .Some(count) } else { .None }, strength, position
+    })
+}
+
+priv fn ForceWork.terms(own: ForceWork, force: SeaForce, ours: u32, told: bool) -> ForceTerms {
+    ForceTerms {
+        member: map.reads.counters.NavalMember {
+            visible: force.sight == .Full, own: own.owner == ours, mission: own.mission, has_fleet: own.fleet != 0, inputs: own.inputs, fleet_regions: own.fleet_regions, pride: own.pride
+        }
+        roster: own.roster, logical: own.logical, expeditionary: own.expeditionary, strength: own.strength, organisation: own.organisation, capitals: if told { own.capitals } else { .None }
+        signs: if told { own.signs } else { 0 }, first_carrier_has_wings: own.first_carrier_has_wings, reserve: own.reserve, colour: own.colour, hulls: own.hulls
+    }
+}
+
+/// Who lies in the ports in view, port by port in the order in which the game keeps them there.
+priv fn SeaForces.place_in_port(mut out: SeaForces, hour: map.hour.Hour, forces: map.hour.TableAt, relations: map.layers.counters.Relations, vision: map.reads.Vision, still: map.counters.base.Counters, basis: map.world.Basis) fails { map.hour.Withheld } {
+    let .Some(order) = complete(hour, .ProvinceUnitOrder)? else { return }
+    let lists = order.bytes(ORDER_NAVAL)?
+    let motions = complete(hour, .TaskForceMapMotion)?
+    for at in 0..out.room.work.len() {
+        let own = out.room.work[at]
+        if own.province == 0 || own.fleet == 0 || out.port_at(own.province) is .None || !still.is_land(basis, own.province) { continue }
+        // Without ships there is nothing to show; whether it has none is only known when all were recorded.
+        if own.ships is .None {
+            if !out.ships_are_whole { out.refuse_port(PORT_SHIPS_UNRECORDED, own.id, own.province) }
+            continue
+        }
+        let .Some(ordinal) = place_in(lists, order.find(key_of(own.province.to_u64())), own.id, mut out.room.bytes) else { continue }
+        let .Some(table) = motions else {
+            out.refuse_port(NO_MOTIONS, own.id, own.province)
+            continue
+        }
+        let .Some(row) = table.find(key_of(own.id)) else {
+            out.refuse_port(NO_MOTION, own.id, own.province)
+            continue
+        }
+        if table.bytes(MOTION_PATH)?.value(row, mut out.room.bytes) is .Some(path) && !path.is_empty() { continue }
+        if own.owner == map.reads.NO_SLOT {
+            out.refuse_port(PORT_OWNER_UNLINKED, own.id, own.province)
+            continue
+        }
+        if vision.navy_sight(own.row, own.id, own.owner) == .None { continue }
+        out.room.docked.push((own.province, ordinal, at.to_u32()))
+    }
+    if !out.are_all_recorded { out.refuse_absent(order, lists, forces) }
+    out.room.docked.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    let next: u64 = 0
+    for port in 0..out.ports.len() {
+        let (province, from_) = (out.ports[port].province, out.in_port.len().to_u32())
+        while next < out.room.docked.len() && out.room.docked[next].0 == province {
+            let (own, ordinal) = (out.room.work[out.room.docked[next].2.to_u64()], out.room.docked[next].1)
+            next += 1
+            let position = map.reads.routes.Position.still(out.ports[port].place)
+            let .Some(force) = own.seen_as(out.ships_are_whole, relations, vision, map.base.SHIP_IN_PORT, ordinal, position) else { continue }
+            out.port_terms.push(own.terms(force, out.ours, out.ships_are_told))
+            out.in_port.push(force)
+        }
+        out.ports[port].members = map.gui.files.Span { from: from_, to: out.in_port.len().to_u32() }
+    }
+}
+
+priv fn SeaForces.refuse_port(mut out: SeaForces, why: str, force: u64, province: u32) {
+    tell(mut out.port_refused, why, force)
+    out.room.undecided.push((province, why.clone()))
+}
+
+/// Ports whose lists name forces that the recorder left out.
+priv fn SeaForces.refuse_absent(mut out: SeaForces, order: map.hour.TableAt, lists: map.hour.Bytes, forces: map.hour.TableAt) {
+    for port in 0..out.ports.len() {
+        let province = out.ports[port].province
+        let .Some(row) = order.find(key_of(province.to_u64())) else { continue }
+        let absent: Vec<u64> = []
+        if lists.value(row, mut out.room.bytes) is .Some(list) {
+            for at in 0..list.len() / 8 {
+                let unit = std.bytes.load_u64_le(list, 8 * at)
+                if forces.find(key_of(unit)) is .None { absent.push(unit) }
+            }
+        }
+        for unit in absent { out.refuse_port(PORT_FORCE_UNRECORDED, unit, province) }
+    }
+}
+
+/// Of several reasons for a port the last one is told.
+priv fn SeaForces.settle_ports(mut out: SeaForces) {
+    for at in 0..out.room.undecided.len() {
+        let province = out.room.undecided[at].0
+        if out.port_at(province) is .Some(port) { out.ports[port].undecided = .Some(port_undecided(out.room.undecided[at].1)) }
+    }
+}
+fn port_undecided(reason: str) -> str { "port items are not reproduced: $reason" }

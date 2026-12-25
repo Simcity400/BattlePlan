@@ -69,4 +69,8 @@ pub struct Canvas {
 pub fn Canvas.new() -> Canvas { Canvas { walk: map.gui.files.Walk.new(), order: IconOrder.default(), hits: SeaHits.nothing(), notes: SeaNotes.nothing() } }
 
 /// Before the first window of a picture. `battles_on_land`: how many icons of battles on land the picture has.
-pub fn Canvas.begin(mut canvas: Canvas, battles_on_land: u32) { sys.missing() }
+pub fn Canvas.begin(mut canvas: Canvas, battles_on_land: u32) {
+    canvas.order = IconOrder { bases: 0, battles: battles_on_land }
+    canvas.hits.clear()
+    canvas.notes.clear()
+}

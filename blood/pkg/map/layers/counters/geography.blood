@@ -6,12 +6,33 @@ namespace map.layers.counters
 pub struct Geography {
     /// By province the state, 0 for none: of all provinces, also of those out of view.
     pub states: Vec<u32>
+    /// Rooms that stay from hour to hour.
+    rows: Vec<u32>
+    values: Vec<i64>
 }
 
-pub fn Geography.nothing() -> Geography { Geography { states: [] } }
+/// Provinces beyond these belong to a damaged recording: the game numbers them with two bytes, and no room is made for more.
+priv const MOST_PROVINCES: u64 = 65_536
+priv const STATE_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+
+pub fn Geography.nothing() -> Geography { Geography { states: [], rows: [], values: [] } }
 
 /// Built only when a province comes to another state, so hardly ever: one column of 13,413 rows.
-pub fn Geography.build(mut out: Geography, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Geography.build(mut out: Geography, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour)? }
+
+fn Geography.read(mut out: Geography, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    let provinces = hour.whole(.Provinces)?
+    let rows = provinces.there(mut out.rows)
+    let states = provinces.numbers(STATE_OF)?.of_rows(rows, 0, mut out.values)
+    let count: u64 = 0
+    for row in rows { count = std.num.max(count, provinces.key(row.to_u64()).low + 1) }
+    count = std.num.min(count, MOST_PROVINCES)
+    map.reads.fill(mut out.states, count, 0u32)
+    for at in 0..rows.len() {
+        let province = provinces.key(rows[at].to_u64()).low
+        if province < count { out.states[province] = states[at].to_u32() }
+    }
+}
 
 /// The columns that `build` reads, for `Layer.columns`.
-pub fn Geography.reads() -> Vec<record.file.Column> { sys.missing() }
+pub fn Geography.reads() -> Vec<record.file.Column> { [STATE_OF.column] }
