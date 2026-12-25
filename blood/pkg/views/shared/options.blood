@@ -43,8 +43,8 @@ priv fn OfferKind.saved(kind: OfferKind) -> settings.widgets.OptionKind {
         .Number { min, max } => .Number { min, max }
         .Country => .Country
         .Countries => .Countries
-        .Row(choices) => .Row { unset: choices.unset.saved() }
-        .Rows(choices) => .Rows { unset: choices.unset.saved() }
+        .Row(choices) => .Row { unset: choices.view().unset.saved() }
+        .Rows(choices) => .Rows { unset: choices.view().unset.saved() }
         .Keys => .Keys
         .Text { max } => .Text { max }
     }
@@ -68,10 +68,10 @@ pub fn Offer.chosen_label(offer: Offer, options: Options) -> str {
     ""
 }
 /// The rows that it chooses from.
-pub fn Offer.choices(offer: Offer) -> Option<view Choices> {
+pub fn Offer.choices(offer: Offer) -> Option<Choices> {
     match offer.kind {
-        .Row(choices) => .Some(choices.view())
-        .Rows(choices) => .Some(choices.view())
+        .Row(choices) => .Some(choices.view().to_owned())
+        .Rows(choices) => .Some(choices.view().to_owned())
         _ => .None
     }
 }
@@ -143,7 +143,7 @@ pub fn Options.of(sheet: Sheet, given: std.BTreeMap<str, settings.widgets.Option
         }
         // A hidden option holds its default already when a later one asks for it.
         if offer.when is .Some(when) {
-            let by = if at == 0 { .None } else { sheet.offers.find_index({ other => other.name == when.option }) }
+            let by: Option<u64> = if at == 0 { .None } else { sheet.offers.find_index({ other => other.name == when.option }) }
             let is_shown = if by is .Some(place) { place < at && own.holds(when) } else { false }
             if !is_shown { continue }
         }
@@ -186,8 +186,13 @@ pub fn Options.has(options: Options, name: str) -> bool { options.values.contain
 /// Each of these answers with nothing, "" or false for an option that the view does not have.
 pub fn Options.choice(options: Options, name: str) -> view str from { options } {
     let .Some(held) = options.values.get_view(name) else { return "" }
-    if held is .Choice(chosen) { chosen } else { "" }
+    choice_in(held) ?? ""
 }
+// What a value holds, lent.
+priv fn choice_in(held: settings.widgets.OptionValue) -> Option<view str> from { held } { if held is .Choice(chosen) { .Some(chosen) } else { .None } }
+priv fn text_in(held: settings.widgets.OptionValue) -> Option<view str> from { held } { if held is .Text(text) { .Some(text) } else { .None } }
+priv fn tags_in(held: settings.widgets.OptionValue) -> Option<view Vec<str>> from { held } { if held is .Countries(tags) { .Some(tags) } else { .None } }
+priv fn keys_in(held: settings.widgets.OptionValue) -> Option<view Vec<str>> from { held } { if held is .Rows(keys) { .Some(keys) } else { .None } }
 pub fn Options.toggle(options: Options, name: str) -> bool { options.toggle_or(name, false) }
 /// The same with an answer for a view without the option.
 pub fn Options.toggle_or(options: Options, name: str, absent: bool) -> bool {
@@ -208,7 +213,7 @@ pub fn Options.country(options: Options, name: str) -> Option<view str> from { o
 }
 pub fn Options.countries(options: Options, name: str) -> [str] from { options } {
     let .Some(held) = options.values.get_view(name) else { return options.nothing.view_of() }
-    if held is .Countries(tags) { tags.view_of() } else { options.nothing.view_of() }
+    if tags_in(held) is .Some(tags) { tags.view_of() } else { options.nothing.view_of() }
 }
 pub fn Options.row(options: Options, name: str) -> Option<view str> from { options } {
     let .Some(held) = options.values.get_view(name) else { return .None }
@@ -216,11 +221,11 @@ pub fn Options.row(options: Options, name: str) -> Option<view str> from { optio
 }
 pub fn Options.rows(options: Options, name: str) -> [str] from { options } {
     let .Some(held) = options.values.get_view(name) else { return options.nothing.view_of() }
-    if held is .Rows(keys) { keys.view_of() } else { options.nothing.view_of() }
+    if keys_in(held) is .Some(keys) { keys.view_of() } else { options.nothing.view_of() }
 }
 pub fn Options.text(options: Options, name: str) -> view str from { options } {
     let .Some(held) = options.values.get_view(name) else { return "" }
-    if held is .Text(text) { text } else { "" }
+    text_in(held) ?? ""
 }
 /// Where the widget stands: the ids of its own subject, then those below it.
 pub fn Options.drilled(options: Options) -> Vec<str> { options.drill.path() }
