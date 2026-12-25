@@ -1,0 +1,89 @@
+/// The game's division designer: a template as it was recorded, or a copy of it that the user changes. An army headquarters has the form that the game
+/// gives it, in the same window. Unit N3 writes it.
+///
+/// A5 shows one like this. A designer keeps the hour at which it was opened, so nothing of it runs in a frame:
+///
+///     let shown = shown_of(subject)?
+///     hour.bring(on, kept, view_, at)?                                     // beside the pictures
+///     let given = DivisionGiven { given: host.given(texts, .None, view_.scale), files, designs, content, hour, facts, scripts }
+///     match window.show(given, mut source, mut portraits, shown, view_) { country, modifier => raised_by(country, modifier) }? {
+///         .Same => ()
+///         .New => panel.show(window.form, given.given.pictures.art)?
+///         .Waits => ask(window.form.take_wanted(), portraits.take_wanted(), source.wanted)     // all beside the pictures, then `show` once more
+///     }
+///
+/// What the user has changed stands in `WindowView.sub_view`, as JSON in the Rust app's own spelling, letter for letter: saved copies hold it, and whether a
+/// copy was changed is told by comparing the texts.
+///
+/// The times are what a body has to keep to. Nothing is measured.
+namespace map.windows.division
+
+/// The template that a row of a table names, with the figures that the row showed. Some microseconds, once when it is opened.
+pub fn shown_of(subject: str) -> facts.land.TemplateShown fails { map.windows.host.Unshown } { sys.missing() }
+
+/// What only this window needs of the game's files: the lists that divisions take their names from, and the terrains. A part that can't be read costs
+/// what needs it. The rest stands in `map.windows.equipment.DesignFiles`.
+pub struct DivisionFiles {
+    groups: Vec<NameGroup>
+    terrains: Result<Vec<str>, str>
+    /// A line for each file of name lists that can't be read.
+    warnings: Vec<str>
+}
+/// A list of names, as its file has it: which countries may take it, and what must be true for them.
+priv struct NameGroup { key: str, name: str, tags: Vec<str>, rule: Vec<content.parser.Item> }
+/// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
+pub fn DivisionFiles.read(layers: content.layers.Layers) -> DivisionFiles needs { content.Reading } { sys.missing() }
+
+/// What the window reads of the recording at an hour. One serves all windows of divisions that show this hour.
+pub struct DivisionHour {
+    /// The hours in which nothing of it changes: until then nobody has to bring or show anything again.
+    pub held: record.hour.Held
+    /// Also with what `campaign.art.DesignHour.read` wants, for whoever answers `DesignSource`.
+    pub frame: record.derive.Frame
+    hour: i32
+    /// For the game's own calculation (`facts.land.designer_reads`).
+    tables: facts.kit.Tables
+}
+/// Before the first hour.
+pub fn DivisionHour.nothing() -> DivisionHour { sys.missing() }
+/// Takes it to an hour, of this run or another, with what the view needs: scripts decide while the lists of names are open, and they read more. Only what
+/// has changed is read. A `sub_view` that is no text of this window counts as none here; `show` refuses it.
+///
+/// Fails when the recording was written anew since it was opened. Never in a frame: the first time some thirty tables, milliseconds (my guess); a click
+/// costs a look at which columns are there.
+pub fn DivisionHour.bring(mut own: DivisionHour, on: record.file.Recording, kept: record.hour.Kept, view_: map.windows.host.WindowView, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } { sys.missing() }
+
+/// All views: copy it freely.
+@derive(Copy)
+pub struct DivisionGiven {
+    pub given: map.gui.files.Given<map.gui.sprites.WindowArt>
+    pub files: view DivisionFiles
+    /// The icons of the resources, and what the lists of names are called.
+    pub designs: view map.windows.equipment.DesignFiles
+    /// Of this the window takes `words`, `equipment`, `sheets` and `roster`. Without `sheets` nothing can be changed, and the window says why.
+    pub content: map.windows.equipment.DesignContent
+    pub hour: view DivisionHour
+    /// What decides which lists of names a country may use.
+    pub facts: view script.triggers.Facts
+    pub scripts: view script.texts.Content
+}
+
+/// Make it once and keep it as long as the window is open.
+pub struct DivisionWindow {
+    pub form: map.windows.host.Form
+    /// The game's calculation, with the designs that it has ranked for the hour: one, or none so far.
+    designer: Vec<facts.land.Designer>
+}
+pub fn DivisionWindow.new() -> DivisionWindow { sys.missing() }
+/// Writes the window: the template, its slots with what a click on each does, its figures and costs, and whatever is open over it. `source` and `portraits`
+/// are those of the designers of equipment.
+///
+/// `raised_by` tells what would raise a modifier of a country, a line each: `script.effects.Telling.modifier_sources`. It goes through all doctrines, so the
+/// window asks only when a row of battalions is closed that they would open, and keeps the answer as long as the hour holds.
+///
+/// Fails when the hour does not have the template. Whatever else is missing costs only its place and is told there.
+///
+/// Only when the hour leaves `DivisionHour.held`, when the text of `sub_view`, the name, a list or the scale is another, or when pictures have come: a
+/// pointer that moves changes nothing in it. Budget: 1 ms the first time in an hour, which ranks the country's designs; 0.2 ms for a click or a letter of
+/// the name; 0.5 ms with the choice of units open, because each of them, some thirty, is worked out as if it were taken (5 us each, by F4's reckoning).
+pub fn DivisionWindow.show<S: map.windows.equipment.DesignSource>(mut window: DivisionWindow, given: DivisionGiven, mut source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, raised_by: (u32, str) -> Result<Vec<str>, str>) -> map.windows.host.Finish needs { sys.maths.C, facts.kit.Content } fails { map.windows.host.Unshown } { sys.missing() }
