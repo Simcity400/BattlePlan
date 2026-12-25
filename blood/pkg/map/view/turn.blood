@@ -1,0 +1,168 @@
+/// What a picture of the map is asked to show.
+namespace map.view
+
+/// How the hour goes on. It decides whether something glides or stands where it ends up.
+@derive(Copy, Eq)
+pub enum Pace {
+    /// The user drags or steps through the time, or there is only this one picture: every picture is what its hour alone gives. Nothing glides,
+    /// fades, grows or flies, and no particle is worked out.
+    Jumps
+    /// The campaign plays, so many hours a second.
+    Runs(f64)
+    /// The hour stands still. What glides comes to its end.
+    Stands
+    /// A film: as `Runs`, but the same film gives the same pictures each time, whatever machine makes it. `starts` with its first one.
+    Film { hours_per_second: f64, starts: bool }
+}
+
+pub fn Pace.jumps(pace: Pace) -> bool { pace == .Jumps }
+
+/// Two clocks in seconds that never go back. They may begin anywhere.
+@derive(Copy, Eq)
+pub struct Clocks {
+    /// Water, idle figures, smoke: stands still while the user has motion switched off.
+    pub ambient: f32
+    /// Everything that glides from one hour to the next.
+    pub gliding: f32
+}
+
+/// What is left out of the picture to compare the rest. Nothing in the app sets it.
+@derive(Copy, Eq)
+pub struct LeaveOut {
+    pub water: bool = false
+    pub shadows: bool = false
+    pub finish: bool = false
+    pub counters: bool = false
+    pub labels: bool = false
+    pub trees: bool = false
+    pub borders: bool = false
+    pub gradient: bool = false
+    pub rivers: bool = false
+    pub weather: bool = false
+    pub orders: bool = false
+    pub models: bool = false
+    pub sprawl: bool = false
+    pub buildings: bool = false
+    pub rails: bool = false
+}
+/// Names with commas between them, as `trees,rails`.
+pub fn LeaveOut.parse(names: str) -> LeaveOut fails { content.Refused } {
+    let out = LeaveOut {}
+    for part in names.split(",") {
+        let name = game.text.trim(part)
+        match name {
+            "water" => out.water = true
+            "shadows" => out.shadows = true
+            "finish" => out.finish = true
+            "counters" => out.counters = true
+            "labels" => out.labels = true
+            "trees" => out.trees = true
+            "borders" => out.borders = true
+            "gradient" => out.gradient = true
+            "rivers" => out.rivers = true
+            "weather" => out.weather = true
+            "orders" => out.orders = true
+            "models" => out.models = true
+            "sprawl" => out.sprawl = true
+            "buildings" => out.buildings = true
+            "rails" => out.rails = true
+            _ => fail content.Refused { why: "unknown omitted layer `$name`" }
+        }
+    }
+    out
+}
+
+/// Provinces with one line around all of them.
+@derive(Copy)
+pub struct Ringed { pub provinces: [u32], pub color: [f32; 4] }
+
+/// What the user has selected and what the pointer rests on, as far as the ground shows it.
+@derive(Copy)
+pub struct Marked {
+    /// Their ways are drawn as arrows. Task forces among them also colour their seas in the naval mode.
+    pub units: [map.base.Unit]
+    pub fleets: [u64]
+    /// In the air mode: how far they fly, which regions they reach, and where they are on their way to another base.
+    pub wings: [u64]
+    /// The task forces and the air bases under the pointer: how far their planes fly, and their missions in another colour.
+    pub pointed_forces: [u64]
+    pub pointed_bases: [u64]
+    /// State and kind of the air base whose range is shown.
+    pub pointed_base: Option<(u32, i32)> = .None
+    /// State and country of the radar station whose range is shown.
+    pub pointed_radar: Option<(u32, u32)> = .None
+    pub pointed_province: Option<u32> = .None
+    /// The area under the pointer, and the one that was clicked.
+    pub pointed_ring: Option<Ringed> = .None
+    pub picked_ring: Option<Ringed> = .None
+}
+
+/// One picture. Making it costs nothing.
+///
+/// ```blood
+/// // a step of a drag
+/// let marked = map.view.Marked { units: selection.units, fleets: selection.fleets, wings: selection.wings, pointed_forces, pointed_bases }
+/// let turn = map.view.ViewTurn { hour, pace: .Jumps, clocks, camera, target: motion.target(), options, marked, interface: true }
+/// ```
+@derive(Copy)
+pub struct ViewTurn {
+    pub hour: i32
+    /// How much of the hour has passed. Only light and figures between two hours ask for it. 0 in a drag.
+    pub fraction: f32 = 0.0f32
+    pub pace: Pace
+    pub clocks: Clocks
+    pub camera: map.base.Camera
+    /// Where the camera glides to: `map.view.steering.CameraMotion.target`. What is needed there is read before it arrives.
+    pub target: Option<map.base.Placement>
+    pub options: view map.layers.run.MapOptions
+    pub marked: Marked
+    /// Whether the interface lies over the map. Without it no floating text is drawn.
+    pub interface: bool
+    /// Whether all radar stations show how far they reach, and not only the one under the pointer.
+    pub radar: bool = content.settings.map_display.option_defaults.RADAR
+    /// The figure that a person walks as or flies. None for a camera without a body, and for eyes that look out of it.
+    pub person: Option<PersonFigure> = .None
+    pub leave_out: LeaveOut = LeaveOut {}
+}
+
+/// The still map and what passes are made from.
+@derive(Copy)
+pub struct MapGiven {
+    pub world: map.world.World
+    pub passes: view shade.Passes
+    pub shaders: view shade.Store
+    /// What the campaign's files say to scripts, read once a campaign (`campaign.content.Lent.trigger_facts`). Without them layers say what they do not know.
+    pub facts: Option<view script.triggers.Facts> = .None
+}
+
+/// Where the hours come from.
+@derive(Copy)
+pub struct Source {
+    pub on: view record.file.Recording
+    pub held: view Held
+    pub line: view record.hour.Line
+}
+
+/// How one picture follows another. Rust has three answers for it (`continuity`, `unit_restart`, `crosses_gap`).
+@derive(Copy, Eq)
+pub enum Went {
+    /// Everything goes on from where it was.
+    On
+    /// Figures go on. What belongs to a country (its arrows, its texts) begins anew, because another one looks at the map.
+    OnForAnother
+    /// A jump, a way back, another line, or a gap in between: all begins at its end value.
+    Anew
+}
+
+/// An hour that a view showed: on which line, and who looked.
+@derive(Copy, Eq)
+pub struct ShownHour { pub line: u64, pub hour: i32, pub viewer: Option<u32> }
+
+/// `is_sought` says that the user jumped, though it may be to the next hour. A look into the gaps of the line.
+pub fn went(before: Option<ShownHour>, now: ShownHour, is_sought: bool, line: record.hour.Line) -> Went {
+    let .Some(last) = before else { return .Anew }
+    if is_sought || last.line != now.line || last.hour > now.hour { return .Anew }
+    // Between two sessions that follow each other the line has a gap without an hour, which is none.
+    for gap in line.gaps { if gap.first <= gap.last && gap.last > last.hour && gap.first < now.hour { return .Anew } }
+    if last.viewer == now.viewer { .On } else { .OnForAnother }
+}

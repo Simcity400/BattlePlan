@@ -1,0 +1,53 @@
+/// The icons that only some map modes show: resources of states, resistance and compliance, and the rules of straits and canals.
+namespace map.names
+
+/// Where a pointer finds the numbers of an occupied state, or one of its badges.
+@derive(Copy, Eq)
+pub struct OccupationHit {
+    pub area: map.gui.files.HitArea
+    pub layer: u64
+    pub state: u32
+    /// Which badge. None for the numbers.
+    pub badge: Option<ModifierId>
+}
+
+@derive(Copy, Eq)
+pub struct StraitHit {
+    pub area: map.gui.files.HitArea
+    pub layer: u64
+    pub strait: Strait
+}
+
+/// These icons as one view paints them.
+pub struct ModeIconsShown {
+    resources: map.gui.sprites.PoolView<u32>
+    occupation: map.gui.sprites.PoolView<u32>
+    straits: map.gui.sprites.PoolView<u32>
+    /// What a pointer can hit in the last picture, in the order in which it was painted.
+    pub occupation_hits: Vec<OccupationHit>
+    pub strait_hits: Vec<StraitHit>
+    refused: std.BTreeMap<str, u64>
+}
+
+pub fn ModeIconsShown.new() -> ModeIconsShown {
+    ModeIconsShown { resources: map.gui.sprites.PoolView.new(), occupation: map.gui.sprites.PoolView.new(), straits: map.gui.sprites.PoolView.new(), occupation_hits: [], strait_hits: [], refused: std.BTreeMap.new() }
+}
+
+/// Paints them in this order: resources, occupation, straits. They come behind the icons of bases and before those of raids. A layer that is
+/// not shown or was refused is none. `ours` is the slot of the country that looks: only the states that it holds have marks.
+///
+///     shown.paint(icons, resources, marks, viewer.ours, options.mode, given, mut walk, mut batch)
+///     for hit in shown.occupation_hits { if hit.area.contains(art, point) { .. } }
+///     if hit.badge is .Some(badge) && icons.marks is .Ok(rules) { ask_about(hit.state, rules.token(badge)) }
+///
+/// In a map mode without any of them it costs three questions.
+pub fn ModeIconsShown.paint(mut shown: ModeIconsShown, icons: GroundIcons, resources: Option<view ResourceIcons>, marks: Option<view OccupationMarks>, ours: u32, mode: map.modes.MapMode, given: IconsGiven, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// Whether the next picture shows something else although nobody changes anything.
+pub fn ModeIconsShown.is_running(shown: ModeIconsShown) -> bool { sys.missing() }
+
+/// The windows that no icon got yet: a picture that has to be whole is made again.
+pub fn ModeIconsShown.retries(shown: ModeIconsShown) -> Vec<map.gui.files.Retry> { sys.missing() }
+
+/// What the list of limitations says about the icons of the last picture.
+pub fn ModeIconsShown.warnings(shown: ModeIconsShown) -> Vec<str> { sys.missing() }

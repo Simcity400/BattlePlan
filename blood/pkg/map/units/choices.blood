@@ -1,0 +1,132 @@
+/// Which model a unit shows, a ship, a plane.
+///
+/// `Choices` is the memory of the layer that asks: it lies in the layer's result and stays from hour to hour. An answer in it stands under
+/// everything that it was made of (the values of the rows, not their numbers), so it is right for every hour in which those are the same,
+/// forwards and backwards, and never has to be let go. That is all that is left of Rust's `KeptChoices`, `KeptModels`, `Told`, the rosters'
+/// worker and the two workers of the units layer: an hour in which nothing changed for a stack costs the comparison of its inputs.
+///
+/// `holds` answers for a pool of the equipment's pictures whether its conditions hold, as `Content.lookup_with_limits` (C5) asks: the pool's
+/// number and its items, in a scope of nobody. It is asked at most once an hour for a pool, and only for pools that come into question.
+namespace map.units
+
+/// The columns that the model of a land unit is chosen by. Rust reads these, and it reads most of them whole.
+pub const LAND_CHOICE_READS: [record.derive.Reads; 25] = [
+    record.derive.Reads { table: .Clock, columns: "hour speed" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "*" }
+    record.derive.Reads { table: .DivisionModelInputs, columns: "*" }
+    record.derive.Reads { table: .DivisionStatus, columns: "camouflage acclimatization acclimatization_maximum model_number exercising" }
+    record.derive.Reads { table: .DivisionEquipment, columns: "*" }
+    record.derive.Reads { table: .NewDivisionEquipment, columns: "*" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name obsolete classifier_flags mission_mask display_name variant_name explicit_entity archetype_token" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "*" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "*" }
+    record.derive.Reads { table: .Countries, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "*" }
+    record.derive.Reads { table: .CountryAppearance, columns: "*" }
+    record.derive.Reads { table: .CountryLocalSubunits, columns: "*" }
+    record.derive.Reads { table: .Politics, columns: "*" }
+    record.derive.Reads { table: .PoliticalParties, columns: "*" }
+    record.derive.Reads { table: .Factions, columns: "*" }
+    record.derive.Reads { table: .FactionMembers, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .ScriptVariables, columns: "*" }
+    record.derive.Reads { table: .ScriptVariableNames, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "*" }
+    record.derive.Reads { table: .Provinces, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "snow permanent_snow" }
+    record.derive.Reads { table: .WeatherRegions, columns: "*" }
+]
+const LAND_CHOICE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(LAND_CHOICE_READS)
+
+/// The same for the hulls of ships. The Rust app finds the last eleven tables only while it runs (`discovering`).
+pub const HULL_CHOICE_READS: [record.derive.Reads; 18] = [
+    record.derive.Reads { table: .ShipModels, columns: "*" }
+    record.derive.Reads { table: .Ships, columns: "task_force class_id" }
+    record.derive.Reads { table: .TaskForces, columns: "*" }
+    record.derive.Reads { table: .Clock, columns: "hour speed" }
+    record.derive.Reads { table: .Countries, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "*" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name obsolete classifier_flags mission_mask display_name variant_name explicit_entity archetype_token" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "*" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "*" }
+    record.derive.Reads { table: .CountryAppearance, columns: "*" }
+    record.derive.Reads { table: .CountryLocalSubunits, columns: "*" }
+    record.derive.Reads { table: .Politics, columns: "*" }
+    record.derive.Reads { table: .PoliticalParties, columns: "*" }
+    record.derive.Reads { table: .Factions, columns: "*" }
+    record.derive.Reads { table: .FactionMembers, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }
+]
+const HULL_CHOICE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(HULL_CHOICE_READS)
+
+/// The same for planes, of wings and of raids.
+pub const PLANE_CHOICE_READS: [record.derive.Reads; 13] = [
+    record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name obsolete classifier_flags mission_mask display_name variant_name explicit_entity archetype_token" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "*" }
+    record.derive.Reads { table: .AvailableEquipmentVariants, columns: "*" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .Countries, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryAppearance, columns: "*" }
+    record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .Politics, columns: "*" }
+    record.derive.Reads { table: .Factions, columns: "*" }
+    record.derive.Reads { table: .FactionMembers, columns: "*" }
+    record.derive.Reads { table: .States, columns: "*" }
+]
+const PLANE_CHOICE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(PLANE_CHOICE_READS)
+
+/// The hour's tables, as far as they are there. The layer names their columns: one of the three lists above. A table that is missing costs
+/// only the answers that need it, in the app's words.
+@derive(Copy)
+pub struct ChoiceTables { hour: map.hour.Hour }
+/// Looks up tables and reads no row: under 2 us.
+pub fn ChoiceTables.of(hour: map.hour.Hour) -> ChoiceTables from { hour } fails { map.hour.Withheld } { sys.missing() }
+
+pub struct Choices {}
+pub fn Choices.new() -> Choices { sys.missing() }
+
+/// Begins an hour. It compares what all answers share (countries, their looks, factions and capitals, the census of equipment) with what the
+/// last ones were made of. The first hour reads it, a few ms; one in which it stayed costs under 20 us.
+pub fn Choices.begin(mut choices: Choices, tables: ChoiceTables, figures: Figures) fails { map.hour.Withheld } { sys.missing() }
+
+/// What the model of a stack is chosen by (Rust: `SelectionKey`).
+@derive(Copy, Eq, Hash)
+pub struct StackKey {
+    /// Whether it is shipped.
+    pub transport: bool
+    pub template: u64
+    /// The oldest of its divisions that is seen.
+    pub oldest: u64
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+}
+
+/// The answer for a stack (Rust: `StackModel`).
+@derive(Copy, Eq)
+pub enum Choice {
+    /// `by_sprite`: found under the name of its picture instead of its own.
+    Chosen { entity: EntityId, level: Level, by_sprite: bool }
+    UnknownIdentity
+    Untemplated
+    /// Why there is none: `Choices.reason`.
+    Withheld(u32)
+}
+
+/// The model of a stack in `province`, camouflage included. Ask only for stacks in view. Known: 0.2 us; new: 20 to 100 us, as the game looks
+/// through equipment, pools and names. Limit for all stacks of a picture together: 0.3 ms.
+pub fn Choices.land(mut choices: Choices, tables: ChoiceTables, figures: Figures, province: u32, key: StackKey, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Choice { sys.missing() }
+
+/// The model of a plane by its design, for wings (`map.aircraft`) and raids (M22). `country` is the number that the recording has. None where
+/// the game has no model for it; the reason (`Choices.reason`) where nobody can tell. Costs as `land`.
+pub fn Choices.plane(mut choices: Choices, tables: ChoiceTables, figures: Figures, variant: u64, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Result<Option<EntityId>, u32> { sys.missing() }
+
+/// The foot soldier of a country, for who walks over the map (M23). Once, when somebody begins to walk.
+pub fn Choices.infantry(mut choices: Choices, tables: ChoiceTables, figures: Figures, viewer: u32) -> EntityId fails { content.Refused } { sys.missing() }
+
+/// The words of a reason. Every reason is kept once, however often it comes.
+pub fn Choices.reason(choices: Choices, reason: u32) -> view str from { choices } { sys.missing() }

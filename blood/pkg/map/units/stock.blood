@@ -1,0 +1,148 @@
+/// The models that a view has loaded so far. A map that shows Spain never loads the tanks of Japan.
+///
+/// A picture is whole when nothing that it shows is missing here. Whoever shows an hour asks `missing` first, `fetch`es on the pool and
+/// `take`s the answer between two pictures; until then the figure is left out and `missing` goes on naming it.
+namespace map.units
+
+/// For units and ships one, for aircraft another one: M2 holds both, and lends `library` and `art` to `map.models`.
+pub struct Stock {
+    pub library: map.models.Library
+    pub art: map.models.Art
+    /// Goes up with every arrival: crowds are placed anew then.
+    pub version: u64
+    /// By entity what became of it.
+    priv shelves: Vec<Shelf>
+    /// What was told when they were read, each once and in the order of the texts.
+    priv notes: Vec<str>
+}
+/// Where an entity is, what it is called, and why it cannot be drawn. A place of `NOT_READ` is one that nobody has read.
+priv struct Shelf { place: u32, name: str, why: str }
+priv const NOT_READ: u32 = 0xffff_ffff
+priv const REFUSED: u32 = 0xffff_fffe
+
+@derive(Copy, Eq)
+pub enum Shelved {
+    /// Its place in `Stock.library`, which never changes.
+    Here(u32)
+    /// It was read and cannot be drawn: `Stock.why`.
+    Refused
+    /// Nobody has read it yet.
+    Missing
+}
+
+pub fn Stock.new() -> Stock { Stock { library: map.models.Library.new(), art: map.models.Art {}, version: 0, shelves: [], notes: [] } }
+
+/// One look into a list by number. Asked for every figure once an hour: 200 figures in under 1 us.
+pub fn Stock.find(stock: Stock, entity: EntityId) -> Shelved {
+    let at = entity.at.to_u64()
+    if at >= stock.shelves.len() { return .Missing }
+    let place = stock.shelves[at].place
+    if place == NOT_READ { .Missing } else if place == REFUSED { .Refused } else { .Here(place) }
+}
+
+/// Why an entity cannot be drawn, in the app's words.
+pub fn Stock.why(stock: Stock, entity: EntityId) -> Option<view str> from { stock } { if stock.find(entity) == .Refused { .Some(stock.shelves[entity.at.to_u64()].why) } else { .None } }
+
+/// What an entity that was read is called. Empty for one that nobody has read.
+pub fn Stock.name(stock: Stock, entity: EntityId) -> str { if entity.at.to_u64() < stock.shelves.len() { stock.shelves[entity.at.to_u64()].name.clone() } else { "" } }
+
+/// Adds to `out` each of `wanted` that nobody has read yet, once. Takes no memory while nothing is missing.
+pub fn Stock.missing(stock: Stock, wanted: [EntityId], mut out: Vec<EntityId>) { for entity in wanted { if stock.find(entity) == .Missing && !out.contains(entity) { out.push(entity) } } }
+
+/// Entities that were read beside the pictures.
+pub struct Fetched {
+    pub library: map.models.Library
+    pub art: map.models.Art
+    pub entities: Vec<EntityId>
+    /// By entity what it is called, and why it cannot be drawn: empty for one that can.
+    names: Vec<str>
+    whys: Vec<str>
+    /// What `UnitModelAssets.bake_warnings` and `AircraftAssets.lazy_diagnostics` told.
+    pub notes: Vec<str>
+}
+
+/// Reads entities with their pictures. 5 to 50 ms for each: on the pool, never in a frame. `uploads` go to the card with the next picture.
+/// An entity that a visual mod breaks is read from the recording's own files.
+pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId], label: str, mut uploads: map.base.Uploads) -> Fetched needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let layers = given.basis.layers()
+    let fetched = Fetched { library: map.models.Library.new(), art: map.models.Art {}, entities: entities.to_vec(), names: [], whys: [], notes: [] }
+    // Those of which a part cannot be read come from the recording's own files, the others from the ones that are shown.
+    let shown: Vec<str> = []
+    let recorded: Vec<str> = []
+    let faults: Vec<str> = []
+    for entity in entities {
+        let name = figures.name(entity).to_owned()
+        let why = ""
+        match figures.source(entity) {
+            .Shown => shown.push(name.clone())
+            .Recorded(reason) => {
+                recorded.push(name.clone())
+                faults.push(reason.clone())
+            }
+            .Unreadable(reason) => why = reason.clone()
+        }
+        fetched.names.push(name)
+        fetched.whys.push(why)
+    }
+    let shelf = map.models.Shelf.of(given.basis, layers)?
+    if !shown.is_empty() { if (try fetched.library.add(shelf, shown, mut fetched.notes)) is .Err(failure) { fetched.notes.push("${std.text.join(shown, ", ")} did not bake: ${failure.why}") } }
+    if !recorded.is_empty() {
+        let added = try fetched.library.add_recorded(shelf, recorded, { name => faults[std.slice.find_index(recorded, { own => own == name }) ?? 0].clone() })
+        if added is .Err(failure) { fetched.notes.push("${std.text.join(recorded, ", ")} did not bake from the recording: ${failure.why}") }
+    }
+    for at in 0..fetched.names.len() {
+        if fetched.whys[at].is_empty() && fetched.library.place(fetched.names[at]) is .None { fetched.whys[at] = "registered entity ${fetched.names[at]} did not bake" }
+    }
+    let every = [at.to_u32() for at in 0..fetched.library.models.len()]
+    fetched.art.bring(mut fetched.library, layers.presentation(), given.basis.decode, given.card, mut uploads, label, every)?
+    fetched
+}
+
+/// The shaders that they are drawn with, to be compiled before `Stock.take`.
+pub fn Fetched.programs(fetched: Fetched, kind: map.models.Kind) -> Vec<map.world.ProgramAsk> { fetched.library.programs(kind) }
+
+/// Takes them in, between two pictures. What was here keeps its place. Its vertices are on the card already, so that only lists of what the
+/// files say move: under 20 us.
+pub fn Stock.take(mut stock: Stock, move fetched: Fetched) needs { wgpu.Gpu } {
+    let Fetched { library, art, entities, names, whys, notes } = move fetched
+    let merged = stock.library.merge(library)
+    stock.art.merge(move art, stock.library, merged)
+    for at in 0..entities.len() {
+        let place = entities[at].at.to_u64()
+        while stock.shelves.len() <= place { stock.shelves.push(Shelf { place: NOT_READ, name: "", why: "" }) }
+        let found = stock.library.place(names[at])
+        stock.shelves[place] = Shelf { place: if whys[at].is_empty() { found ?? REFUSED } else { REFUSED }, name: names[at].clone(), why: whys[at].clone() }
+    }
+    for note in notes {
+        let at = stock.notes.view_of().partition_point({ held => held < note })
+        if at < stock.notes.len() && stock.notes[at] == note { continue }
+        assert (try stock.notes.insert(at, note.clone())).is_ok()
+    }
+    stock.version += 1
+}
+
+/// What was told while the models were read, for the report.
+pub fn Stock.told(stock: Stock) -> [str] from { stock } { stock.notes }
+
+pub fn Stock.release(stock: Stock) needs { wgpu.Gpu } { stock.art.release() }
+
+/// A figure as an hour has it (Rust: `unit_history::Target`).
+@derive(Copy, Eq)
+pub struct Standing {
+    pub entity: EntityId
+    /// The division, the task force or the battle that it is part of, and the unit itself: for ships the ship.
+    pub unit: map.base.Unit
+    pub occupant: u64
+    pub province: u32
+    /// The picture of its stack (`routes.stack_kind`), and which part of the unit's figures it is.
+    pub order: u32
+    pub part: u32
+    /// Where the unit itself stands. A ship lies beside it.
+    pub origin: [f32; 3]
+    pub instance: map.models.Instance
+}
+
+/// Appends the figures whose models are here, in their order, for `Crowd.place`. `out` stays from hour to hour and takes no memory then.
+pub fn Stock.place(stock: Stock, standings: [Standing], mut out: Vec<map.models.Placed>) {
+    for own in standings { if stock.find(own.entity) is .Here(model) { out.push(map.models.Placed { model, instance: own.instance }) } }
+}

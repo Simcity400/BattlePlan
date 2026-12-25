@@ -1,0 +1,408 @@
+/// `parity_m2 COMMAND GAME USER CACHE OUT DXC CASES ..`
+///
+/// `finish`   finishes the scenes of CASES one behind the other: WIDTH HEIGHT COUNT, then for each a camera, the light, the snow of each box, the seconds
+///            since the one before, whether it is finished at all, the scene (Rgba16Float) and what lies in shadow (Bgra8Unorm)
+/// `arrows`   what the game's files say of arrows, bands and signs
+/// `passes`   ours alone: reads the still map and makes every pipeline of a view
+/// `held`     the hours of the recording CASES as a view shows them: straight from the file, and step by step out of memory
+/// `view`     the same recording drawn by the view itself, from far away and near, in a drag and while the campaign plays: the finished ground of each picture
+///
+/// There is no Rust side yet. It has to call `PostPass`, `Volumes::select` and `OrderAssets::load` of the app itself.
+namespace parity_m2
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 7 {
+        std.sys.Stdio.eprintln("usage: finish|arrows|passes|held|view GAME USER CACHE OUT DXC CASES ..")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let out = Out { bytes: std.bytes.Bytes.new() }
+        if (try run(args, mut out)) is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
+        let Out { bytes } = move out
+        if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
+            std.sys.Stdio.eprintln("cannot write ${args[4]}")
+            return 1
+        }
+        0
+    } } }
+}
+
+struct Broken { why: str }
+bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64, std.sys.Stdio, std.sys.Env }
+
+/// Named pieces of bytes, one after the other.
+struct Out { bytes: std.bytes.Bytes }
+
+fn Out.put(mut out: Out, name: str, bytes: [u8]) {
+    out.bytes.push_u32_le(name.len().to_u32())
+    out.bytes.push_str(name)
+    out.bytes.push_u64_le(bytes.len())
+    out.bytes.push_bytes(bytes)
+}
+fn Out.lines(mut out: Out, name: str, lines: [str]) { out.put(name, std.bytes.of_str(std.text.join(lines.to_vec(), "\n"))) }
+
+/// The cases, read from the front to the back.
+struct Input { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Input.u(mut input: Input) -> u32 {
+    let value = std.bytes.load_u32_le(input.bytes, input.at)
+    input.at += 4
+    value
+}
+fn Input.f(mut input: Input) -> f32 { std.f32.from_bits(input.u()) }
+fn Input.three(mut input: Input) -> [f32; 3] {
+    let (x, y, z) = (input.f(), input.f(), input.f())
+    [x, y, z]
+}
+/// Behind their number.
+fn Input.texels(mut input: Input) -> Vec<u8> {
+    let count = input.u().to_u64()
+    let from_ = input.at
+    input.at += count
+    input.bytes[from_..from_ + count].to_vec()
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } { std.sys.Fs.read(path) catch { std.sys.IoError { path: own, .. } => fail Broken { why: "cannot read $own" } } }
+
+/// What every command works with.
+@derive(Copy)
+struct Bench {
+    basis: view map.world.Basis
+    ask: view map.world.LoadAsk
+    shaders: view shade.Store
+    args: view Vec<str>
+}
+
+priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
+    let read = try load_basis(move mount, ask, shaders)
+    match move read {
+        .Err(failure) => {
+            shaders.close()
+            fail failure
+        }
+        .Ok(basis) => {
+            let done = try with_card(Bench { basis, ask, shaders, args }, mut out)
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn with_card(bench: Bench, mut out: Out) needs { All } fails { Broken } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let done = match bench.args[0] {
+        "finish" => try finish(bench, mut card, mut out)
+        "arrows" => try arrows(bench, mut card, mut out)
+        "passes" => try pipelines(bench, mut card, mut out)
+        "view" => try drawn(bench, mut card, mut out)
+        _ => try held(bench, mut out)
+    }
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+}
+
+/// Lends a part's reader what it needs and sends what it puts on the card.
+priv fn made<T>(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>, load: |map.world.LoadGiven, mut map.base.Uploads, mut Vec<str>| -> Result<T, Broken>) -> T needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    let part = load(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut notes)
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    match move part {
+        .Ok(own) => own
+        .Err(broken) => fail broken
+    }
+}
+
+priv fn load_finish(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.view.Finish needs { map.world.Loading } fails { Broken } {
+    map.view.Finish.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+priv fn load_arrows(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.view.Arrows needs { map.world.Loading } fails { Broken } {
+    map.view.Arrows.load(given, mut uploads, mut notes) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        shade.ShaderFault { why } => fail Broken { why }
+        wgpu.CardFault { why, .. } => fail Broken { why }
+    }
+}
+
+priv fn finish(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let part = made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_finish(given, mut uploads, mut own) }?
+    out.lines("notes", notes)
+    let input = Input { bytes: read_file(bench.args[6])? }
+    let (width, height, count) = (input.u(), input.u(), input.u())
+    let cases: Vec<map.view.FinishCase> = []
+    for _ in 0..count { cases.push(finish_case(bench, mut input)) }
+    let done = try map.view.finish_cases(part, bench.basis, bench.shaders, [width, height], cases, mut card)
+    part.release()
+    match done {
+        .Ok(pictures) => for at in 0..pictures.len() {
+            out.put("ground $at", pictures[at].ground)
+            out.put("shown $at", pictures[at].shown)
+            out.put("shadow $at", pictures[at].shadow)
+        }
+        .Err(fault) => fail Broken { why: fault.why.clone() }
+    }
+}
+
+priv fn finish_case(bench: Bench, mut input: Input) -> map.view.FinishCase {
+    let place = input.three()
+    let camera = map.base.Camera { center: [place[0], place[1]], height: place[2], map: bench.basis.size(), defines: bench.basis.camera, pose: .Map }
+    let hour_fraction = input.f()
+    let sun = input.three()
+    let light = map.view.DayNight { hour_fraction, sun, strength: input.f() }
+    let snow: Vec<Option<f32>> = []
+    for _ in 0..input.u() {
+        let is_known = input.u() != 0
+        let depth = input.f()
+        snow.push(if is_known { .Some(depth) } else { .None })
+    }
+    let goes_on = input.u() != 0
+    let seconds = input.f()
+    let shows = input.u() != 0
+    let scene = input.texels()
+    let shadow = input.texels()
+    map.view.FinishCase { camera, light, snow, since: if goes_on { .Some(seconds) } else { .None }, shows, scene, shadow }
+}
+
+priv fn arrows(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let part = made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_arrows(given, mut uploads, mut own) }?
+    out.lines("notes", notes)
+    let lines: Vec<str> = []
+    for at in 0..part.types.rows.len() {
+        let kind: view map.view.ribbons.ArrowType = part.types.rows[at]
+        for choice in 0..std.num.min(kind.masks.len(), kind.patterns.len()) {
+            let shown = if part.pictures(at.to_u32(), choice.to_u32()) is .Some(own) { "${own.mask.size.width}x${own.mask.size.height} ${own.pattern.size.width}x${own.pattern.size.height}" } else { "none" }
+            lines.push("${kind.name} $choice: $shown")
+        }
+    }
+    lines.push(told_sign(part.radar))
+    lines.push(told_sign(part.air_range))
+    lines.push(told_sign(part.air_transfer))
+    out.lines("arrows", lines)
+    part.release()
+}
+
+priv fn told_sign(sign: Result<map.view.SignLook, str>) -> str {
+    match sign {
+        .Ok(own) => "${own.technique} ${game.text.fixed_f32(own.size, 3)} ${own.picture.size.width}x${own.picture.size.height} turns ${own.step}"
+        .Err(why) => why.clone()
+    }
+}
+
+/// Reads the whole still map.
+priv fn whole_map(bench: Bench, mut card: wgpu.Card, mut out: Out) -> (map.world.Parts, Option<str>) needs { All } {
+    let parts = map.world.Parts.nothing()
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let steps = map.world.later([])
+    let read = try map.world.read_parts(given, steps, arrivals)
+    let fault: Option<str> = if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => fault = .Some(why)
+            wgpu.CardFault { why, .. } => fault = .Some(why)
+        }
+    }
+    let refused_parts: Vec<str> = []
+    for refusal in parts.refusals() { refused_parts.push(refusal.1.clone()) }
+    out.lines("refused parts", refused_parts)
+    (move parts, fault)
+}
+
+/// Makes every pipeline of a view.
+priv fn pipelines(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let (parts, fault) = whole_map(bench, mut card, mut out)
+    let steps = map.world.later([])
+    let passes = shade.Passes.open()
+    let opening = map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: map.ground.Quality {} }
+    match move (try map.view.PassSet.open(parts.world(bench.basis), opening, .Bgra8Unorm, steps)) {
+        .Ok(set) => set.release()
+        .Err(refused) => { fault = .Some(refused.why.clone()) }
+    }
+    passes.close()
+    parts.release()
+    if fault is .Some(why) { fail Broken { why: why.clone() } }
+}
+
+/// Shows some hours of the first history of a recording, first straight from the file and then after each step of what is held.
+priv fn held(bench: Bench, mut out: Out) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let done = try held_hours(bench, on, mut out)
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn held_hours(bench: Bench, on: record.file.Recording, mut out: Out) needs { All } fails { Broken } {
+    if on.runs.is_empty() { fail Broken { why: "the recording holds no run" } }
+    let (run, first, through) = (on.runs[0].directory.run, on.runs[0].directory.first, on.runs[0].directory.through)
+    let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false }
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.world(bench.basis)
+    let options = every_option()
+    let camera = map.layers.run.Heights { height: 1800.0f32, target: .None }
+    let ground = map.layers.run.Ground { west: 0.0f32, east: 5632.0f32, south: 0.0f32, north: 2048.0f32 }
+    let (memory, start) = map.view.Held.at_first(on, options, camera, bench.basis.limits, map.hour.Moment { at: record.file.RunHour { run, hour: first }, read_from: first })
+    let slot = map.view.HourSlot.new(memory.history)
+    slot.begin_with(start, memory.history)
+    let steps: u64 = 0
+    loop {
+        for at in 0..4i32 {
+            let hour = first + (through - first) / 4 * at
+            let source = map.view.Source { on, held: memory, line }
+            let shown = try slot.turn(source, hour, map.view.HourAsk { options, camera, ground, world }, .Every)
+            if shown is .Err(refused) { fail Broken { why: refused.text() } }
+            let refused_layers: Vec<str> = []
+            for refusal in slot.layers.refusals() { refused_layers.push(refusal.1.clone()) }
+            out.lines("step $steps hour $hour", refused_layers)
+        }
+        let .Some(step) = memory.next() else { break }
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+        steps += 1
+    }
+    out.lines("report", slot.report(map.view.Source { on, held: memory, line }, world))
+    out.lines("held", memory.told())
+}
+
+/// How large the pictures of `view` are.
+priv const PICTURE: [u32; 2] = [1280, 720]
+
+/// Draws hours of a recording with the view itself, and reads each finished picture back.
+priv fn drawn(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Recording.open_runs(bench.args[6], .Today, mut unpacker)
+    match move opened {
+        .Err(_) => fail Broken { why: "cannot open ${bench.args[6]}" }
+        .Ok(on) => {
+            on.hold_epochs()
+            let (parts, fault) = whole_map(bench, mut card, mut out)
+            let passes = shade.Passes.open()
+            let ring = wgpu.Ring.new()
+            let done = if fault is .Some(why) { .Err(Broken { why: why.clone() }) } else { try draw_all(bench, on, parts, passes, mut card, mut ring, mut out) }
+            ring.close()
+            passes.close()
+            parts.release()
+            on.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn draw_all(bench: Bench, on: record.file.Recording, parts: map.world.Parts, passes: shade.Passes, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { Broken } {
+    if on.runs.is_empty() { fail Broken { why: "the recording holds no run" } }
+    let (run, first, through) = (on.runs[0].directory.run, on.runs[0].directory.first, on.runs[0].directory.through)
+    let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [record.hour.Stretch { run, first, last: through, read_from: first, began: first }], joins: [], gaps: [], live: false }
+    let given = map.view.MapGiven { world: parts.world(bench.basis), passes, shaders: bench.shaders }
+    let options = every_option()
+    let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
+    let heights = map.layers.run.Heights { height: 1800.0f32, target: .None }
+    let own = map.view.OwnReads.of(options, marked, 1)
+    let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, map.hour.Moment { at: record.file.RunHour { run, hour: first }, read_from: first })
+    while memory.next() is .Some(step) {
+        let news = memory.read(on, step)
+        if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
+    }
+    let shape = map.view.ViewShape { size: PICTURE, full_resolution: true, quality: map.ground.Quality {} }
+    let opening = map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality: shape.quality }
+    let set = map.view.PassSet.open(given.world, opening, .Bgra8Unorm, map.world.later([])) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    let camera = map.base.Placement.over([2816.0f32, 1400.0f32], 1800.0f32).on(bench.basis.size(), bench.basis.camera)
+    let view_ = map.view.View.open(card, given, memory.history, camera, shape, .Bgra8Unorm, move set) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    view_.slot.begin_with(start, memory.history)
+    let source = map.view.Source { on, held: memory, line }
+    let done = try draw_hours(bench, given, source, options, marked, (first, through), camera, mut view_, mut card, mut ring, mut out)
+    view_.close(mut ring)
+    if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+}
+
+priv fn draw_hours(bench: Bench, given: map.view.MapGiven, source: map.view.Source, options: map.layers.run.MapOptions, marked: map.view.Marked, hours: (i32, i32), camera: map.base.Camera, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out) needs { All } fails { wgpu.CardFault } {
+    let clock = 1.0f32
+    for height in [1800.0f32, 900.0f32, 380.0f32, 150.0f32] {
+        for turn in 0..8i32 {
+            // Four steps of a drag, then the campaign plays from there.
+            let (hour, pace): (i32, map.view.Pace) = if turn < 4 { (hours.0 + (hours.1 - hours.0) / 5 * (turn + 1), .Jumps) } else { (hours.0 + (hours.1 - hours.0) / 5 * 4 + turn - 3, .Runs(10.0)) }
+            clock += 0.1f32
+            let asked = map.view.ViewTurn { hour: std.num.min(hour, hours.1), pace, clocks: map.view.Clocks { ambient: clock, gliding: clock }, camera: map.base.Camera { height, ..camera }, target: .None, options, marked, interface: true }
+            let name = "height ${height.to_i32()} picture $turn"
+            // A model that is met for the first time is read before the picture counts.
+            for _ in 0..3 {
+                draw_one(given, source, asked, mut view_, mut card, mut ring, mut out, name)?
+                let .Some(models) = view_.asks() else { break }
+                let read = models.read(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, given)
+                let notes: Vec<str> = []
+                view_.receive(given, move read, mut card, mut notes)?
+                out.lines("$name models", notes)
+            }
+            out.put(name, view_.read(given.world, mut card)?)
+            let count = view_.counted()
+            out.lines("$name counted", ["${count.model_draws} draws of ${count.bodies} bodies, ${count.trees} trees, ${count.squares} squares, due ${view_.next_due() ?? -1.0f32}"])
+            while view_.finish_ahead(given, card)? {}
+        }
+    }
+    out.lines("told", view_.told(given.world))
+}
+
+priv fn draw_one(given: map.view.MapGiven, source: map.view.Source, asked: map.view.ViewTurn, mut view_: map.view.View, mut card: wgpu.Card, mut ring: wgpu.Ring, mut out: Out, name: str) needs { All } fails { wgpu.CardFault } {
+    let gone = view_.go(given, source, asked, mut card, mut ring) catch {
+        map.hour.NoHour.Gap(_) => return
+        map.hour.NoHour.Outside { .. } => return
+        map.hour.NoHour.Beyond { .. } => return
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    if gone == .Same { return }
+    let refused_layers = view_.draw(given, source, card, mut ring) { shown, mut glides =>
+        let _ = glides.is_still()
+        [refusal.1.clone() for refusal in shown.layers.refusals()]
+    }?
+    out.lines("$name layers", refused_layers)
+    let (pieces, work) = (Vec.new_linear<wgpu.Piece>(), Vec.new_linear<wgpu.CommandBuffer>())
+    view_.hand_over(mut pieces, mut work)
+    let sent = try ring.send(mut card, mut pieces, mut work)
+    pieces.drain_with { move piece => ring.give_back(move piece) }
+    work.drain_with { move commands => commands.discard() }
+    match sent {
+        .Ok(own) => view_.sent(own)
+        .Err(fault) => {
+            view_.lost()
+            fail fault.clone()
+        }
+    }
+}

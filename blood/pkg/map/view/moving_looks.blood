@@ -1,0 +1,156 @@
+/// How the arrows look that show where selected units go: what the game's files say of each kind, with its pictures and its shaders
+/// (Rust: `viewer-world/src/movement_arrows.rs`, `Assets`).
+namespace map.view
+
+/// Read with the part `Arrows` of the still map.
+pub struct MovingLooks {
+    /// By `map.cards.WayStyle`, or why its arrows are not drawn.
+    styles: Vec<Result<MovingStyle, str>>
+    /// How fast an arrow grows, in its own lengths a second, and up to which height of the camera it shows.
+    speed: f32
+    pub cutoff: f32
+    /// Every picture once.
+    held: Vec<map.base.CardPicture>
+}
+
+struct MovingStyle {
+    /// Its place among the arrows of the files. The game draws kind after kind in this order.
+    order: u32
+    size: f32
+    /// None for one that names no shader.
+    effect: Option<shade.Effect>
+    /// What stands at the first four registers: colours, slopes, shine, and what lies over it. None where the game itself finds none.
+    pictures: Vec<Result<Option<map.base.CardPicture>, str>>
+}
+
+/// A kind as the files declare it.
+struct MovingDeclared { order: u32, size: f32, effect: Vec<u8>, pictures: Vec<Vec<u8>> }
+
+/// The last object of that name counts, whatever it is.
+fn declared_arrow(objects: Vec<view content.gui.native.sprites.ObjectFacts>, faults: Vec<str>, name: str) -> Result<MovingDeclared, str> {
+    if !faults.is_empty() { return .Err(std.text.join(faults, "; ")) }
+    let last: Option<u64> = .None
+    for at in 0..objects.len() { if objects[at].name.view_of() == std.bytes.of_str(name) { last = .Some(at) } }
+    let .Some(at) = last else { return .Err("object ${game.text.quoted(name)} is not registered") }
+    let object: view content.gui.native.sprites.ObjectFacts = objects[at]
+    if !object.refusals.is_empty() { return .Err(std.text.join([own.text() for own in object.refusals], "; ")) }
+    let .Arrow(held) = object.kind else { return .Err("latest object declaration is not arrowType") }
+    let arrow: view content.gui.native.sprites.ArrowDefinition = held.view()
+    if !arrow.size.is_finite() || arrow.size <= 0.0f32 { return .Err("arrowType size is not finite and positive") }
+    let order: u32 = 0
+    for before in 0..at { if objects[before].kind is .Arrow(_) { order += 1 } }
+    .Ok(MovingDeclared { order, size: arrow.size, effect: arrow.effect.clone(), pictures: [arrow.texture.clone(), arrow.normal.clone(), arrow.specular.clone(), arrow.overlay.clone()] })
+}
+
+/// A picture as the game finds it: none where the game itself shows nothing.
+priv fn moving_picture(layers: content.layers.Layers, path: [u8], decode: content.image.Decode) -> Result<Option<content.image.Texture>, str> needs { content.Reading } {
+    let shown = try content.layers.textures.texture(layers, path, decode, .None)
+    let why: Option<str> = match shown {
+        .Ok(.Ok(_)) => .None
+        .Ok(.Err(refused)) => .Some(refused.why())
+        .Err(failure) => .Some(failure.why.clone())
+    }
+    if why is .Some(reason) && layers.without_overlays() is .Some(recorded) {
+        let own = try content.layers.textures.texture(recorded, path, decode, .None)
+        if own is .Ok(.Ok(found)) {
+            layers.note_overlay_refusal("movement arrow texture ${std.text.from_utf8_lossy(path)} ($reason)")
+            return .Ok(.Some(found.image.clone()))
+        }
+    }
+    match shown {
+        .Ok(.Ok(found)) => .Ok(.Some(found.image.clone()))
+        .Ok(.Err(refused)) => if refused.native_failure() { .Ok(.None) } else { .Err(refused.why()) }
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+/// What stands at a register holds colours, or plain numbers.
+priv fn moving_space(register: u64) -> map.base.ColorSpace { if register == 0 || register == 3 { .Srgb } else { .Linear } }
+
+/// The kinds with their shaders and their pictures' names.
+priv struct ReadMoving {
+    declared: Vec<Result<MovingDeclared, str>>
+    speed: f32
+    cutoff: f32
+    paths: Vec<Vec<u8>>
+    pictures: Vec<Result<Option<content.image.Texture>, str>>
+}
+
+priv fn read_moving(basis: map.world.Basis, layers: content.layers.Layers) -> ReadMoving needs { map.world.Loading } fails { content.Failure } {
+    let rules: view content.defines_values.Defines = basis.rules_for(layers)
+    let (speed, cutoff) = (map.base.define(rules, "NGraphics", "ARROW_MOVEMENT_SPEED")?, map.base.define(rules, "NGraphics", "UNIT_ARROW_DISTANCE_CUTOFF")?)
+    let declared: Vec<Result<MovingDeclared, str>> = if !layers.shows_visual_mods() && basis.interface.recorded is .Some(own) { declared_arrows(own) } else { declared_arrows(basis.interface.registry) }
+    let paths: Vec<Vec<u8>> = []
+    for one in declared { if one is .Ok(own) { for path in own.pictures { if !paths.contains(path) { paths.push(path.clone()) } } } }
+    let pictures = std.tasks.par_map(paths) { path => moving_picture(layers, path, basis.decode) }
+    ReadMoving { declared, speed, cutoff, paths, pictures }
+}
+
+priv fn declared_arrows(registry: content.gui.native.resources.Registry) -> Vec<Result<MovingDeclared, str>> {
+    let (objects, faults) = registry.objects_and_refusals()
+    let out: Vec<Result<MovingDeclared, str>> = []
+    for at in 0..WAY_STYLES {
+        let style: map.cards.WayStyle = std.arena.Ordinal.of(at)
+        out.push(declared_arrow(objects, faults, style.name()))
+    }
+    out
+}
+const WAY_STYLES: u64 = 8
+
+/// Reads all kinds. What is missing for one leaves only its arrows out.
+fn MovingLooks.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> MovingLooks needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let made = basis.layers().artwork("map arrows") { stack => try read_moving(basis, stack) }
+    let read: ReadMoving = match move made {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let out = MovingLooks { styles: [], speed: read.speed, cutoff: read.cutoff, held: [] }
+    errdefer out.release()
+    let known: Vec<(u64, map.base.ColorSpace, Result<Option<map.base.CardPicture>, str>)> = []
+    for one in read.declared {
+        match one {
+            .Err(why) => out.styles.push(.Err(why.clone()))
+            .Ok(own) => {
+                let effect: Option<shade.Effect> = .None
+                let fault: Option<str> = .None
+                if !own.effect.is_empty() {
+                    let made_effect = try given.effect(map.world.ProgramAsk { file: std.text.from_utf8_lossy(own.effect), techniques: [] })
+                    match move made_effect {
+                        .Ok(shown) => { effect = .Some(shown) }
+                        .Err(refused) => { fault = .Some(refused.why.clone()) }
+                    }
+                }
+                if fault is .Some(why) {
+                    out.styles.push(.Err(why))
+                    continue
+                }
+                let style = MovingStyle { order: own.order, size: own.size, effect, pictures: [] }
+                for register in 0..4u64 { style.pictures.push(out.shown_picture(read, mut known, own.pictures[register], moving_space(register), given.card, mut uploads)?) }
+                out.styles.push(.Ok(style))
+            }
+        }
+    }
+    out
+}
+
+priv fn MovingLooks.shown_picture(mut out: MovingLooks, read: ReadMoving, mut known: Vec<(u64, map.base.ColorSpace, Result<Option<map.base.CardPicture>, str>)>, path: Vec<u8>, space: map.base.ColorSpace, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<Option<map.base.CardPicture>, str> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let place = read.paths.find_index({ own => own == path }) ?? 0
+    for own in known { if own.0 == place && own.1 == space { return own.2.clone() } }
+    let made: Result<Option<map.base.CardPicture>, str> = match read.pictures[place] {
+        .Err(why) => .Err(why.clone())
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(picture)) => {
+            let sent = uploads.picture(card, "selected movement arrow", picture, space) catch {
+                content.Failure { why, .. } => return .Err(why)
+                wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+            }
+            out.held.push(sent)
+            .Ok(.Some(sent))
+        }
+    }
+    known.push((place, space, made.clone()))
+    made
+}
+
+fn MovingLooks.release(looks: MovingLooks) needs { wgpu.Gpu } { for picture in looks.held { picture.release() } }

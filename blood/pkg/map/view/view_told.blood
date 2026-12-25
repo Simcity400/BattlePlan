@@ -1,0 +1,268 @@
+/// A view that goes away and comes back, and what can be asked of it.
+namespace map.view
+
+// ---- Going away and coming back.
+
+/// Nobody sees the view: its targets go back to the card, 20 to 200 MB. The hour, the layers and the pipelines stay.
+pub fn View.leave(mut view_: View) needs { wgpu.Gpu } {
+    view_.untie()
+    while true {
+        let own = view_.targets.pop_linear() catch { std.NotFound {} => break }
+        own.release()
+    }
+}
+pub fn View.is_away(view_: View) -> bool { view_.targets.is_empty() }
+
+/// Everybody lets go of the targets. The next picture is drawn whole.
+priv fn View.untie(mut view_: View) needs { wgpu.Gpu } {
+    view_.drop_ahead()
+    view_.passes.untie()
+    view_.figures.models.untie()
+    view_.cast_held.lost()
+    view_.is_lit = false
+    view_.is_drawn = false
+    view_.asked.clear()
+}
+
+/// New targets (`Targets.open`, beside the pictures): of the same shape after `leave`, or of another one when the window has another size. The next picture
+/// is drawn whole. With another quality they wait for the pipelines of that quality (`take`), and until then the view goes on as it is.
+pub fn View.give_targets(mut view_: View, given: MapGiven, card: wgpu.Card, move targets: Targets) needs { map.world.Loading } {
+    while true {
+        let old = view_.next_targets.pop_linear() catch { std.NotFound {} => break }
+        old.release()
+    }
+    view_.next_targets.push_linear(move targets)
+    view_.fit(given, card)
+}
+
+/// Which parts of the still map the view has no pipelines for in this shape, although they have arrived. Empty when all is there.
+pub fn View.lacks(view_: View, world: map.world.World, shape: ViewShape) -> Vec<map.world.Step> {
+    let plain: [map.world.Step] = view_.passes.steps.view_of()
+    if view_.passes.quality == shape.quality { return steps_lacking(world, plain, plain) }
+    // Those of another quality may be there already and wait for their targets.
+    if view_.next_passes.len() == 1 && view_.next_passes[0].quality == shape.quality { return steps_lacking(world, view_.next_passes[0].steps, plain) }
+    steps_lacking(world, [], plain)
+}
+
+/// What has passes and has arrived, but is not among those that there are: `made` for the quality that is asked for, `plain` for passes that are the same in each.
+fn steps_lacking(world: map.world.World, made: [map.world.Step], plain: [map.world.Step]) -> Vec<map.world.Step> {
+    let out: Vec<map.world.Step> = []
+    for at in 0..map.world.STEPS {
+        let step = map.world.Step.of(at)
+        if !has_passes(step) || !world.parts.holds(step) { continue }
+        let is_there = if follows_quality(step) { made.contains(step) } else { plain.contains(step) || made.contains(step) }
+        if !is_there { out.push(step) }
+    }
+    out
+}
+
+/// Takes them in between two pictures. Those of another quality replace the old ones as soon as targets of that quality are there.
+pub fn View.take(mut view_: View, given: MapGiven, card: wgpu.Card, move made: PassSet) needs { map.world.Loading } {
+    if made.quality == view_.passes.quality {
+        let steps = made.steps.clone()
+        view_.drop_ahead()
+        view_.passes.merge(move made)
+        view_.open_models(given, card, steps)
+        view_.taken.forget()
+        view_.asked.clear()
+        return
+    }
+    if view_.next_passes.len() == 1 && view_.next_passes[0].quality == made.quality { view_.next_passes[0].merge(move made) } else {
+        while true {
+            let old = view_.next_passes.pop_linear() catch { std.NotFound {} => break }
+            old.release()
+        }
+        view_.next_passes.push_linear(move made)
+    }
+    view_.fit(given, card)
+}
+
+/// Puts targets and pipelines that waited into their places once they fit each other.
+priv fn View.fit(mut view_: View, given: MapGiven, card: wgpu.Card) needs { map.world.Loading } {
+    if view_.next_targets.is_empty() { return }
+    let quality = view_.next_targets[0].shape.quality
+    if quality != view_.passes.quality {
+        if view_.next_passes.is_empty() || view_.next_passes[0].quality != quality { return }
+        let next = view_.next_passes.pop_linear() catch { std.NotFound {} => return }
+        view_.untie()
+        view_.passes.keep_plain(mut next)
+        let old = std.mem.replace(mut view_.passes, move next)
+        old.release()
+        view_.figures.close_models()
+        let steps = view_.passes.steps.clone()
+        view_.open_models(given, card, steps)
+        view_.taken.forget()
+    }
+    let targets = view_.next_targets.pop_linear() catch { std.NotFound {} => return }
+    view_.leave()
+    view_.targets_taken += 1
+    targets.version = view_.targets_taken
+    view_.shape = targets.shape
+    view_.targets.push_linear(move targets)
+}
+
+// ---- Questions.
+
+/// A place on the ground, and whose it is.
+@derive(Copy, Eq)
+pub struct GroundHit { pub point: [f32; 3], pub province: Option<u32> }
+
+/// What lies under a point of the picture as it was drawn last. None beside the map. Under 10 us.
+pub fn View.pick(view_: View, world: map.world.World, at: [f32; 2]) -> Option<GroundHit> needs { sys.maths.C } {
+    let land = world.basis().picked_land()
+    let found = try map.base.ground_point(view_.camera, at, view_.shape.size, land)
+    if found is .Ok(.Some(point)) { .Some(GroundHit { point, province: land.province_at(point) }) } else { .None }
+}
+
+/// Who makes a sound. The number stays the same as long as it is the same sound of the same thing.
+@derive(Copy, Eq)
+pub enum SoundMaker { Model(u64), Weather(u64) }
+
+@derive(Copy, Eq)
+pub struct ViewSound {
+    pub maker: SoundMaker
+    pub position: [f32; 3]
+    /// Seconds since it began.
+    pub age: f32
+    pub in_combat: bool
+}
+
+/// Tells every sound that the picture's figures and weather make now, with its name in the game's files, for `media.sound.Line.event`. Those of battles
+/// come from the layer of sounds. Once a picture; some ns for each.
+pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSound) -> ()) {
+    let (figures, lines): (view FiguresShown, view map.lines.LinesView) = (view_.figures, view_.passes.lines)
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if !figures.is_on[at] { continue }
+        let .Some(library) = figures.library(world, kind) else { continue }
+        figures.crowd(lines, kind).each_sound(library) { event =>
+            if library.event(event).sound is .Some(name) {
+                // On the table only what comes down belongs to a fight.
+                let in_combat = if kind == .Table { !world.parts.table.is_empty() && figures.table.strikes.effect(world.parts.table[0], event.key.actor) is .Some(_) } else { event.is_combat() }
+                tell(name, ViewSound { maker: .Model(model_sound(at, event.key)), position: event.transform.translation, age: event.age, in_combat })
+            }
+        }
+    }
+    if figures.person.is_there() && figures.library(world, figures.person.kind()) is .Some(library) {
+        figures.person.crowd.each_sound(library) { event =>
+            if library.event(event).sound is .Some(name) { tell(name, ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
+        }
+    }
+    for own in figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
+}
+
+/// One number out of several that belong together.
+fn joined_number(parts: [u64]) -> u64 {
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    for own in parts {
+        sum = (sum ^ own).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        sum = sum ^ sum >> 32
+    }
+    sum
+}
+priv fn model_sound(kind: u64, key: map.models.EventKey) -> u64 { joined_number([kind << 32 | key.actor.model.to_u64(), key.actor.seed.to_u64() << 32 | key.actor.identity.to_u64(), key.node.to_u64() << 32 | key.clip.to_u64(), key.since.to_u64() << 32 | key.event.to_u64()]) }
+priv fn weather_sound(own: map.ground.WeatherSoundNow) -> u64 { joined_number([own.anchor.to_u64() << 32 | own.member.to_u64(), own.sound.to_u64() << 32 | own.r#region.to_u64(), own.since.to_u32().to_u64()]) }
+
+/// What the last picture took, for reports and comparisons.
+@derive(Copy, Eq)
+pub struct ViewCounted {
+    /// How many pictures were sent since the view was opened.
+    pub pictures: u64 = 0
+    /// Draws and bodies of figures, trees and their draws, and squares of the ground.
+    pub model_draws: u64 = 0
+    pub bodies: u64 = 0
+    pub trees: u64 = 0
+    pub tree_draws: u64 = 0
+    pub squares: u64 = 0
+    pub bytes_written: u64 = 0
+    /// Whether the commands that were finished ahead did fit.
+    pub was_ahead: bool = false
+}
+pub fn View.counted(view_: View) -> ViewCounted { view_.told_counts }
+
+fn View.count(mut view_: View, world: map.world.World) {
+    let _ = world
+    let (draws, bodies) = view_.figures.models.counted()
+    view_.told_counts.model_draws = draws
+    view_.told_counts.bodies = bodies
+    if !view_.passes.trees.is_empty() {
+        let (trees, tree_draws) = view_.passes.trees[0].counted()
+        view_.told_counts.trees = trees
+        view_.told_counts.tree_draws = tree_draws
+    }
+    if !view_.passes.ground.is_empty() { view_.told_counts.squares = view_.passes.ground[0].squares() }
+}
+
+/// What a person should know about the picture: passes that are left out, in the app's words and order. It makes texts: not in a frame.
+pub fn View.told(view_: View, world: map.world.World) -> Vec<str> {
+    let (parts, passes): (view map.world.Parts, view PassSet) = (world.parts, view_.passes)
+    let out: Vec<str> = []
+    for own in passes.ground {
+        tell_refusals(own.refusals, mut out)
+        if own.water_refusal(view_.constants) is .Some(why) { out.push(why) }
+    }
+    for own in passes.trees { tell_refusals(own.refusals, mut out) }
+    let notes: Vec<str> = []
+    for own in passes.ground { notes.append_cloned(own.notes) }
+    for own in passes.trees { notes.append_cloned(own.notes) }
+    notes.sort()
+    out.append_cloned(notes)
+    for own in passes.lines.rails {
+        tell_refusals(own.refusals, mut out)
+        out.append_cloned(own.notes)
+    }
+    for own in passes.bands { out.append_cloned(own.refusals) }
+    for own in passes.moving {
+        tell_arrows(own, mut out)
+        out.append_cloned(own.notes)
+    }
+    if !view_.figures.weather.is_empty() { view_.figures.weather[0].refusals.for_each { why => out.push(why.clone()) } }
+    let radar: view map.aircraft.Symbols = if view_.slot.out(.Radar) is .Some(layer) { layer.radar[0].symbols } else { view_.hour.no_signs }
+    let fields = [radar, view_.hour.rings.signs, view_.hour.transfers.signs]
+    for kind in 0..3 {
+        for own in passes.signs[kind] {
+            out.append_cloned(own.refusals)
+            out.append_cloned(own.told(fields[kind]))
+        }
+    }
+    out.append_cloned(view_.hour.refused)
+    out.append_cloned(view_.hour.ways.refusals)
+    for own in passes.labels { tell_refusals(own.refusals, mut out) }
+    for own in passes.names { tell_refusals(own.refusals, mut out) }
+    out.append_cloned(view_.texts.warnings())
+    for own in passes.texts { tell_refusals(own.refusals, mut out) }
+    for own in passes.finish { tell_refusals(own.refusals, mut out) }
+    view_.figures.told(world, passes.lines, mut out)
+    if !parts.trains.is_empty() && view_.slot.out(.Trains) is .Some(layer) { out.append_cloned(view_.figures.trains.told(parts.trains[0], layer.trains[0].plan)) }
+    out
+}
+/// A kind of arrow that its shader refuses is told only while one of them is in view, with how many there are.
+priv fn tell_arrows(own: MovingArrows, mut out: Vec<str>) {
+    for refusal in own.refusals {
+        let count: u64 = 0
+        for one in own.draws { if own.arrows[one.arrow.to_u64()].way.style.name() == refusal.pass { count += 1 } }
+        if count > 0 { out.push("selected movement arrows: $count refused draws: ${refusal.why}") }
+    }
+}
+priv fn tell_refusals(refusals: [map.base.Refusal], mut out: Vec<str>) { for own in refusals { out.push("Map shader ${own.pass}: 1 refused pass: ${own.why}") } }
+
+/// What the view takes on the card for its targets.
+pub fn View.bytes(view_: View) -> u64 { if view_.targets.is_empty() { 0 } else { view_.targets[0].bytes() } }
+
+/// The finished ground, four bytes a pixel in the order red, green, blue, alpha, the top row first. It waits for the card: for films of one picture and
+/// comparisons. Empty while there is no picture.
+pub fn View.read(mut view_: View, world: map.world.World, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if !view_.is_drawn || view_.targets.is_empty() || world.parts.finish.is_empty() || view_.passes.finish.is_empty() { return [] }
+    view_.targets[0].ground_up(card)?
+    let encoder = card.encoder()
+    view_.passes.finish[0].finish_ground(world.parts.finish[0], view_.targets[0], mut encoder)
+    let _ = card.send_one(encoder.finish()?)?
+    let size = view_.shape.size
+    card.read_texture(view_.targets[0].picture(.Ground).texture, GROUND_FORMAT, size[0], size[1])?
+}
+/// The scene before its colours are finished, eight bytes a pixel (Rgba16Float) in the size of the world.
+pub fn View.read_scene(view_: View, mut card: wgpu.Card) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.targets.is_empty() { return [] }
+    let size = view_.shape.world_size()
+    card.read_texture(view_.targets[0].picture(.Scene).texture, map.base.SCENE_FORMAT, size[0], size[1])?
+}

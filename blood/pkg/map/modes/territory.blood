@@ -1,0 +1,32 @@
+/// Who holds the land at the hour, and which colour each country's land wears (crates/viewer-map-modes/src/political).
+namespace map.modes
+
+/// The colour of a country of which nobody recorded one, or of which nobody can say whose it wears. Red lies in the lowest byte.
+pub const UNKNOWN_COLOR: u32 = 0x80_8080
+
+/// By province who has it. A country stands here as its slot plus one, and 0 is nobody: the sea, and lakes and land without a holder.
+/// The lists are as long as the map's highest province number and one more, and keep their memory from hour to hour.
+pub struct Territory {
+    /// Who controls it. It gives the land its colour.
+    pub holders: Vec<u32>
+    /// Who owns it. The lines between countries follow this one.
+    pub owners: Vec<u32>
+    pub states: Vec<u32>
+    /// The colour of each country, by its place in `Viewer.slots`: its own, or its overlord's where its autonomy says so.
+    pub colors: Vec<u32>
+    /// What the app tells of colours and holders that are missing, in its order.
+    pub warnings: Vec<str>
+}
+
+pub fn Territory.nothing() -> Territory { sys.missing() }
+
+/// Adds the columns that `Territory.read` reads.
+pub fn Territory.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// Works out the hour from the start. It refuses the hour in the app's words when a province names a country that is not there, when a
+/// province of the map has no row, or when rows contradict each other, such as two overlords of one country or a ring of them. It asks the
+/// hour only whether a subject's time has ended (`Hour.reached`), so the result of a layer holds until one does.
+pub fn Territory.read(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData) fails { map.hour.Withheld } { sys.missing() }
+
+/// The colour that the land of the country in this slot wears, or none when it is no country of the hour.
+pub fn Territory.color(territory: Territory, viewer: map.reads.Viewer, slot: u32) -> Option<u32> { sys.missing() }

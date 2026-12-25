@@ -1,12 +1,50 @@
-/// The labels layer. Unit M8 writes it.
+/// The labels layer: the capitals and the towns with victory points of an hour, what they are called and whose they are.
 namespace map.names
 
-/// What it makes of an hour.
-pub struct Labels {}
+pub struct Labels {
+    /// The country that looks at the map: its slot, and what it is called in the recording.
+    pub ours: u32
+    pub tag: str
+    /// By province, rising. All of the hour, whether in view or not.
+    pub places: Vec<LabelPlace>
+    /// Goes up whenever anything in here is another than before.
+    pub version: u64
+    /// What each label is called. A name stays until the tag that it is looked up by or the recorded name is another.
+    names: Vec<LabelName>
+    /// Capitals that no province can be found for, and provinces whose recorded name is no text.
+    withheld: Vec<(u32, bool)>
+    unreadable: Vec<u32>
+}
 
-pub fn Labels.nothing() -> Labels { Labels {} }
+@derive(Copy, Eq)
+pub struct LabelPlace {
+    pub province: u32
+    pub victory_points: i32
+    /// Whether it is the capital of the country that holds it.
+    pub capital: bool
+    /// How whoever holds it stands to the country that looks.
+    pub side: map.base.sight.Allegiance
+    name: u32
+}
 
+@derive(Eq)
+pub enum LabelName {
+    Text(str)
+    /// The game has no name for it.
+    Nothing
+    /// Why nobody can say it.
+    Refused(str)
+}
+
+pub fn Labels.nothing() -> Labels { Labels { ours: 0, tag: "", places: [], version: 0, names: [], withheld: [], unreadable: [] } }
+
+/// It goes over the provinces once for those with points, and over the states for the capitals.
 pub fn Labels.build(mut out: Labels, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// What a label is called.
+///
+///     for place in labels.places { if place.victory_points >= 1 && labels.name(place) is .Text(text) { index.add(text, place.province) } }
+pub fn Labels.name(labels: Labels, place: LabelPlace) -> view LabelName from { labels } { sys.missing() }
+
+/// What the report of the map says about it: names that are no text, and capitals without a star.
 pub fn Labels.notes(made: Labels, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
