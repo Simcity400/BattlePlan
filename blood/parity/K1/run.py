@@ -17,11 +17,11 @@ import subprocess
 import sys
 
 SCENARIOS = """times play crowded held unproved unreadable within overrun double-hour inside-update cut frame-memory poor poor-thread poor-for-good part-written unnamed
-    straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after trap-escaped trap-read trap-held trap-locked-read trap-locked-hook
+    straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after trap-escaped trap-read trap-held trap-tell trap-tell-held trap-locked-read trap-locked-hook
     trap-write trap-written trap-runtime trap-steps trap-for-good trap-hour trap-nested trap-nobody trap-standing trap-look throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked
     standing slow-writer lingering ending exit-inside refuse blocked quit-reading repeat kinds throw-call throw-table inside-table stray straggler-tail load load-unseen
     load-while-reading refused-family busy-family files not-continued damaged-length cores exceptions look-only paused paused-held blind first-frame double-world last-hour
-    backlog opens-first still-inside undone witness-hook witness-reading""".split()
+    backlog opens-first still-inside undone witness-hook witness-reading tell-writes tell-load tell-next tell-held held-load tell-stop images""".split()
 
 CALLBACKS = [
     ("/// What the test's callbacks may do besides", """pub const STOCKS: collector.timing.Watch = collector.timing.Watch.of(.StockMarks)
@@ -76,7 +76,7 @@ pub fn set_stock_before("""),
 """),
 ]
 READER = [
-    ("priv const STOCK_MARKS: u32 = 0\npriv const FORT_MARKS: u32 = 1\n", ""),
+    ("/// The tables with marks, by their lines in the test's hooks.def.\npriv const STOCK_MARKS: u32 = 0\npriv const FORT_MARKS: u32 = 1\n", ""),
     ("    forts: Vec<Row>\n}\n", """    forts: Vec<Row>
     /// The look of the last frame that was staged.
     looked: u32
