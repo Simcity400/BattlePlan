@@ -144,7 +144,7 @@ priv fn live_stamp(p: PlacedLane) -> draw.marks.Stamp {
     feed_tiles(p.live, mut d)
     d.stamp()
 }
-priv fn part_stamp(look: draw.marks.Digest, made_of: draw.marks.Stamp, number: u64, is_lifted: bool) -> draw.marks.Stamp { let d = look; d.u64(made_of.bits); d.u64(number); d.u8(if is_lifted { 1 } else { 0 }); d.stamp() }
+priv fn part_stamp(look: draw.marks.Digest, made_of: draw.marks.Stamp, is_lifted: bool) -> draw.marks.Stamp { let d = look; d.u64(made_of.bits); d.u8(if is_lifted { 1 } else { 0 }); d.stamp() }
 priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
 priv fn draw_lane(l: Layout, p: PlacedLane, state: State, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let g = l.geo
@@ -161,8 +161,8 @@ priv fn draw_lane(l: Layout, p: PlacedLane, state: State, look: draw.marks.Diges
         let _ = moves.slide(mut out, slide)
     }
     if p.is_lifted { widget.core.draw_lift_plate(mut out, slot.child("lift"), draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), cx) }
-    moves.part(mut out, p.keys.done, part_stamp(look, p.done_of, p.done_number, p.is_lifted)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
-    moves.part(mut out, p.keys.live, part_stamp(look, p.live_of, p.live_number, p.is_lifted)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
+    moves.part(mut out, p.keys.done, part_stamp(look, p.done_of, p.is_lifted)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
+    moves.part(mut out, p.keys.live, part_stamp(look, p.live_of, p.is_lifted)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
 }
 priv fn lane_key(lane: str, part: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", lane.clone(), part.clone())) }
 priv fn draw_done(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {

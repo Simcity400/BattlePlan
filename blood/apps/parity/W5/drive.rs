@@ -101,7 +101,7 @@ fn intent_text(intent: &Intent) -> String {
     }
 }
 /// One frame as the app goes through it: a build where one is due, then the step, and only then the picture is handed on.
-fn frame<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, (panel, seen): (&mut Panel<F>, &mut Seen), cx: &Ctx<'_>, (is_first, playing): (bool, bool)) {
+fn go_on<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, (panel, seen): (&mut Panel<F>, &mut Seen), cx: &Ctx<'_>, (is_first, playing): (bool, bool)) {
     let clock = Clock {
         dt: [0.0, 0.016, 0.05, 0.3, 1.0][d.below(5) as usize],
         fraction: [0.0, 0.3, 0.8, 1.0][d.below(4) as usize],
@@ -218,7 +218,7 @@ where
             let _ = panel.rebuild(cx, fades);
         }
         writeln!(out, "step {step}").unwrap();
-        frame(d, given, out, (&mut panel, &mut seen), cx, (step == 0, playing));
+        go_on(d, given, out, (&mut panel, &mut seen), cx, (step == 0, playing));
         for _ in 0..if drags { 2 + d.below(5) } else { d.below(5) } {
             let room = panel.picture_rect().unwrap();
             if !d.one_in(4) {
@@ -286,7 +286,7 @@ where
             writeln!(out, "did {what} {}", done.iter().map(intent_text).collect::<Vec<_>>().join(";")).unwrap();
         }
         for _ in 0..=d.below(3) {
-            frame(d, given, out, (&mut panel, &mut seen), cx, (false, playing));
+            go_on(d, given, out, (&mut panel, &mut seen), cx, (false, playing));
         }
     }
     given.word("end");

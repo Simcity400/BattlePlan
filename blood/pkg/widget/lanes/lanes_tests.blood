@@ -98,17 +98,17 @@ test "an hour that comes draws only what is not over yet" {
         let kit = Kit.new()
         let page = Page.of(some_lanes(5))
         page.show(kit)
-        let before: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_number, p.live_number) for p in l.visible] } else { [] }
+        let before: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_of.bits, p.live_of.bits) for p in l.visible] } else { [] }
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_number, p.live_number) for p in l.visible] } else { [] }
+        let after: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_of.bits, p.live_of.bits) for p in l.visible] } else { [] }
         assert before.len() == 5 && [i for i in 0..5u64 if before[i].0 != after[i].0].is_empty() && [i for i in 0..5u64 if before[i].1 == after[i].1].is_empty()
         // A lane that says something else is drawn anew, the others are not.
         page.own.now.lanes[2].runs[0].tile = .Level(amount(2))
         page.own.stamp = draw.marks.Stamp { bits: 3 }
         page.show(kit)
-        let last: Vec<u64> = if page.laid is .Some(l) { [p.done_number for p in l.visible] } else { [] }
+        let last: Vec<u64> = if page.laid is .Some(l) { [p.done_of.bits for p in l.visible] } else { [] }
         assert [i for i in 0..5u64 if last[i] != after[i].0] == [2]
     }
 }

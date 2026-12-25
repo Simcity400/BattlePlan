@@ -17,7 +17,6 @@ pub fn draw_breakdown(given: Given, l: Layout, from: Option<draw.marks.Rect>, mu
     }
     widget.core.Due {}
 }
-priv fn part_stamp(part: DrawnPart) -> draw.marks.Stamp { draw.marks.Stamp.of((part.made_of.bits, part.number)) }
 priv fn picture_key() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture")) }
 priv fn picture_slot() -> draw.marks.Key { draw.marks.Key.of(("breakdown", "picture slot")) }
 /// The bar of the parts, if there is one.
@@ -49,7 +48,7 @@ priv fn draw_level(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut o
     let _ = out.say_in(draw.acts.Said { key: list_key(), role: .List, bounds: l.body, name: l.title.clone(), hour: .Clock }, widget.core.region_key())
     let bar: Option<draw.marks.Rect> = if from is .Some(_) { l.bar() } else { .None }
     if from is .Some(start) && bar is .Some(end) { let _ = moves.slide(mut out, widget.core.Slide.growing(picture, start, end)) } else { let _ = moves.carry(mut out, widget.core.Moving { key: picture }) }
-    moves.part(mut out, picture_key(), part_stamp(l.drawn[0])) { out, moves =>
+    moves.part(mut out, picture_key(), l.drawn[0]) { out, moves =>
         let _ = out.select_slot(picture)
         draw_marks(laid.picture, picture, given.is_cell, mut out, mut moves, cx)
     }
@@ -64,7 +63,7 @@ priv fn draw_level(given: Given, l: Layout, from: Option<draw.marks.Rect>, mut o
         let _ = moves.rank(mut out, widget.core.Ranked { row: row.slot, place: row.place, enter: below, leave: below, up: row.slot.child("up"), down: row.slot.child("down") })
         out.set_slot(slots[i])
         if row.lit is .Some(rect) { widget.core.draw_hover_band(mut out, row.slot.child("lit"), row.slot, rect, cx.styles.breakdown.hover_band, cx) }
-        moves.part(mut out, row.group, part_stamp(l.drawn[i + 1])) { out, moves =>
+        moves.part(mut out, row.group, l.drawn[i + 1]) { out, moves =>
             let _ = out.select_slot(row.slot)
             draw_marks(row.marks, row.slot, given.is_cell, mut out, mut moves, cx)
         }

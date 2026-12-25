@@ -93,12 +93,12 @@ test "an hour that comes draws only the rows that changed" {
         let kit = Kit.new()
         let page = Page.of(three(.Parts))
         page.show(kit)
-        let before: Vec<u64> = if page.laid is .Some(l) { [own.number for own in l.drawn] } else { [] }
+        let before: Vec<u64> = if page.laid is .Some(l) { [own.bits for own in l.drawn] } else { [] }
         page.own.now.parts[4].name = words("Another")
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<u64> = if page.laid is .Some(l) { [own.number for own in l.drawn] } else { [] }
+        let after: Vec<u64> = if page.laid is .Some(l) { [own.bits for own in l.drawn] } else { [] }
         let changed = [i for i in 0..std.num.min(before.len(), after.len()) if before[i] != after[i]]
         assert before.len() == after.len() && before.len() > 3 && changed.len() == 1
     }
@@ -112,7 +112,7 @@ priv fn shows_table(path: Vec<Step>, kit: Kit) -> bool needs { draw.text.Plain, 
         if has_table { page.own.now.spec.details.push(("", .Table(table))) }
         page.opened.path = path.clone()
         page.show(kit)
-        if page.laid is .Some(l) { numbers.push(l.drawn[0].made_of.bits) }
+        if page.laid is .Some(l) { numbers.push(l.drawn[0].bits) }
     }
     numbers[0] != numbers[1]
 }

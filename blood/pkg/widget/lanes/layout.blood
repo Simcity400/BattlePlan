@@ -69,10 +69,8 @@ priv struct PlacedLane {
     readout: Option<ReadoutPlaced> = .None
     spoken: (str, str, str)
     is_lifted: bool = false
-    /// The numbers of its two parts, and stamps of what they are drawn from. `made_of`: the lane and all of it that is over, and
-    /// `reach` how far that would go if the playhead did not cut it off.
-    done_number: u64 = 0u64
-    live_number: u64 = 0u64
+    /// Stamps of what its two parts are drawn from. `made_of`: the lane and all of it that is over, and `reach` how far that would
+    /// go if the playhead did not cut it off.
     done_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
     live_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
     made_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
@@ -114,8 +112,6 @@ pub struct Layout {
     priv playhead: draw.marks.Tween<f32>
     priv rooms: value.date.SlotWidths
     priv is_opened: bool
-    /// How many parts have been numbered.
-    priv numbered: u64
     priv is_empty: bool
     /// What is pointed at and walked to.
     priv list: widget.core.ListState
@@ -510,15 +506,14 @@ priv struct Old {
     entering: Vec<str> = []
     arrived: Vec<str> = []
     playhead: f32 = 0.0f32
-    numbered: u64 = 0
     visible: Vec<PlacedLane> = []
 }
 priv fn Old.of(move last: Layout) -> Old {
     let (names, spec, census) = (last.work.names.clone(), last.work.spec.clone(), last.work.census.clone())
     let (entering, arrived) = (last.level.entering.clone(), last.level.arrived.clone())
     let playhead = last.playhead.from
-    let Layout { work, geo, rooms, numbered, visible, is_opened, .. } = move last
-    Old { is_there: true, is_opened, work: .Some(work), names, spec: .Some(spec), census: .Some(census), geo: .Some(geo), rooms: .Some(rooms), entering, arrived, playhead, numbered, visible }
+    let Layout { work, geo, rooms, visible, is_opened, .. } = move last
+    Old { is_there: true, is_opened, work: .Some(work), names, spec: .Some(spec), census: .Some(census), geo: .Some(geo), rooms: .Some(rooms), entering, arrived, playhead, visible }
 }
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
@@ -583,7 +578,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     let bridges = bridges_of(own, g, cx)
     old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
     let l = Layout {
-        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, base, order, numbered: old.numbered, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
+        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, base, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
         playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
     }
     lay_hour(own, state, mut l, cx)
@@ -642,11 +637,7 @@ priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool,
     let st = cx.styles.heat_lanes
     let g = l.geo.clone()
     let now = l.playhead.from
-    if !is_moved {
-        // What eases is only put in its place when it is drawn, and a part that is kept is not.
-        for p in mut l.visible { if p.reach > now { p.done_number = l.numbered + 1; p.live_number = l.numbered + 2 }; l.numbered += 2 }
-        return
-    }
+    if !is_moved { return }
     let shown = [i for i in l.order if l.tops[i].0 + l.tops[i].1 > l.scroll && l.tops[i].0 < l.scroll + l.window]
     if g.legend is .Some(place) {
         let lines = widget.core.legend_lines(.Top, g.body.height(), cx)
@@ -664,22 +655,15 @@ priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool,
     for i in shown {
         let at = kept.find_index({ p => p.keys.place == l.work.keys[i].place })
         let is_same = if at is .Some(n) { kept[n].made_of == l.work.made_of[i] && kept[n].height == l.tops[i].1 && !(kept[n].reach > playhead) && !(kept[n].reach > now) } else { false }
-        let numbers = (l.numbered + 1, l.numbered + 2)
-        l.numbered += 2
         let before: Option<PlacedLane> = if at is .Some(n) && is_same { (try kept.swap_remove(n)).ok() } else { .None }
-        let old_live: Option<(draw.marks.Stamp, u64)> = .None
-        let p = if std.mem.replace(mut before, .None) is .Some(own_lane) {
-            old_live = .Some((own_lane.live_of, own_lane.live_number))
-            numbers.0 = own_lane.done_number
-            renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx)
-        } else { place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx) }
+        let p = if std.mem.replace(mut before, .None) is .Some(own_lane) { renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx) } else {
+            let made = place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx)
+            made.done_of = done_stamp(made)
+            made
+        }
         p.is_lifted = held == .Some(i)
         p.made_of = l.work.made_of[i]
-        if old_live is .None { p.done_of = done_stamp(p) }
         p.live_of = live_stamp(p)
-        if old_live is .Some(own_live) { if own_live.0 == p.live_of { numbers.1 = own_live.1 } }
-        p.done_number = numbers.0
-        p.live_number = numbers.1
         visible.push(p)
     }
     l.visible = visible

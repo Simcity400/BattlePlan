@@ -175,8 +175,6 @@ pub struct Opened {
     /// The colours that parts without one of their own have, and the parts that are split in place.
     priv colours: Vec<(str, u8)> = []
     priv split: Vec<str> = []
-    /// How many parts of the body were drawn anew.
-    priv drawn: u64 = 0
     priv seen: Option<SeenLevel> = .None
     priv memo: Memo = Memo {}
 }

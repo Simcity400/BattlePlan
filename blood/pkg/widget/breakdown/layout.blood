@@ -32,9 +32,6 @@ priv fn path_key(path: [Step]) -> draw.marks.Key {
     draw.marks.Key { bits: digest.finish() }
 }
 
-/// `made_of`: the stamp of its marks. Two with the same `number` are the same.
-@derive(Copy)
-priv struct DrawnPart { key: draw.marks.Key, made_of: draw.marks.Stamp, number: u64 }
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout. `missing`: what it says where the subject
 /// of the widget has no parts at this hour. `data`: whose layout this is, and `tree` which of its parts are below which. `rules`:
 /// how far a click may go, in the look of this layout.
@@ -45,8 +42,8 @@ pub struct Layout {
     pub body: draw.marks.Rect
     priv laid: Laid
     priv level: Level
-    /// The picture and then the rows of the list, as they are drawn.
-    priv drawn: Vec<DrawnPart>
+    /// Stamps of what the picture and then the rows of the list are drawn from.
+    priv drawn: Vec<draw.marks.Stamp>
     priv is_fresh: bool
     priv is_empty: bool
     priv missing: Option<str>
@@ -234,13 +231,13 @@ pub fn lay_breakdown(given: Given, mut opened: Opened, room: widget.core.BodyGiv
     let last = Before {}
     let old = earlier
     if std.mem.replace(mut old, .None) is .Some(layout) { last = Before.of(layout) }
-    let before: Vec<DrawnPart> = if last.hidden == given.now.spec.hidden { std.mem.replace(mut last.drawn, []) } else { [] }
     let shades = std.mem.replace(mut opened.memo.shades, Shades {})
     if opened.memo.look != cx.look { shades = Shades {} }
     let l = lay_level(given, opened, room, mut last, mut shades, cx)
     opened.memo.shades = shades
     opened.memo.look = cx.look
-    l.drawn = drawn_parts(l, before, mut opened.drawn, cx)
+    l.drawn = [marks_stamp(l.laid.picture, 0.0, l, cx)]
+    if l.laid.list is .Some(list) { for row in list.rows { l.drawn.push(marks_stamp(row.marks, row.height, l, cx)) } }
     let own = given.now
     remember(mut opened, own, l)
     let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), total: l.laid.total, disc: l.laid.disc }
@@ -252,25 +249,12 @@ pub fn lay_breakdown(given: Given, mut opened: Opened, room: widget.core.BodyGiv
     for mark in l.laid.picture { if mark is .Area { piece, rect } { if piece is .Legend(_) { laid.stops.push(rect) } } }
     (laid, l)
 }
-/// Those that are made of the same as in the layout before keep their number, and are not drawn again. What eases is only put in
-/// its place when it is drawn: a part that comes back must be.
-priv fn drawn_parts(l: Layout, before: [DrawnPart], mut count: u64, cx: widget.core.Cx) -> Vec<DrawnPart> {
-    let out: Vec<DrawnPart> = []
-    out.push(drawn_part(picture_key(), marks_stamp(l.laid.picture, 0.0, l, cx), before, mut count))
-    if l.laid.list is .Some(list) { for row in list.rows { out.push(drawn_part(row.group, marks_stamp(row.marks, row.height, l, cx), before, mut count)) } }
-    out
-}
-priv fn drawn_part(key: draw.marks.Key, made_of: draw.marks.Stamp, before: [DrawnPart], mut count: u64) -> DrawnPart {
-    for old in before { if old.key == key && old.made_of == made_of { return old } }
-    count += 1
-    DrawnPart { key, made_of, number: count }
-}
-/// What the last layout leaves to this one: what was drawn, its parts if it was a ring, and the tree of its data.
-priv struct Before { drawn: Vec<DrawnPart> = [], hidden: Vec<str> = [], sectors: Vec<Shown> = [], is_ring: bool = false, data: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, tree: Vec<Tree> = [] }
+/// What the last layout leaves to this one: its parts if it was a ring, and the tree of its data.
+priv struct Before { hidden: Vec<str> = [], sectors: Vec<Shown> = [], is_ring: bool = false, data: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, tree: Vec<Tree> = [] }
 priv fn Before.of(move last: Layout) -> Before {
     let is_ring = last.laid.dial is .Some(_)
-    let Layout { drawn, hidden, level, data, tree, .. } = move last
-    Before { drawn, hidden, sectors: if is_ring { level.parts } else { [] }, is_ring, data, tree: [tree] }
+    let Layout { hidden, level, data, tree, .. } = move last
+    Before { hidden, sectors: if is_ring { level.parts } else { [] }, is_ring, data, tree: [tree] }
 }
 priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut last: Before, mut shades: Shades, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let own = given.now

@@ -101,12 +101,12 @@ test "an hour that comes draws only the rows that changed" {
         let kit = Kit.new()
         let page = Page.of(countries(12))
         page.show(kit)
-        let before: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
+        let before: Vec<u64> = if page.laid is .Some(l) { [p.stamp.bits for p in l.visible] } else { [] }
         page.own.now.rows[4].name = words("d4")
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
+        let after: Vec<u64> = if page.laid is .Some(l) { [p.stamp.bits for p in l.visible] } else { [] }
         assert before.len() == 12 && [i for i in 0..before.len() if before[i] != after[i]] == [4]
     }
 }
