@@ -8,6 +8,7 @@ const REQUESTED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("reque
 const RECEIVED: facts.kit.Field = facts.kit.COUNTRY_FUEL_CONSUMERS.field("received_raw")
 
 const NET_UNREAD: str = "The resource's figures after special projects or its production demand were not recorded at this hour"
+const SHARE_OUT_OF_RANGE: str = "The recorded fuel share is out of range"
 const FUEL_UNREAD: str = "The fuel this branch requested or received was not recorded at this hour"
 
 /// `ResourceNet`: the balance as the game's trade screen shows it, in whole units a day. `FuelShare`: how much of what it asked for a
@@ -32,7 +33,9 @@ priv fn CountryPart.reading(part: CountryPart, table: facts.kit.TableAt, row: u3
         .FuelShare => {
             let (.Some(requested), .Some(received)) = (table.number(REQUESTED, row), table.number(RECEIVED, row)) else { return .Missing(out.why(FUEL_UNREAD)) }
             if requested <= 0 { return .Absent }
-            if (try game.number.mul_div(received, 1_000_000, requested)) is .Ok(share) { .Value(share) } else { .Missing(out.why("The recorded fuel share is out of range")) }
+            let millionths = game.number.Wide.from_i64(received).wrapping_mul(game.number.Wide.from_i64(1_000_000))
+            let share = millionths.checked_div(game.number.Wide.from_i64(requested)) catch { std.Overflow {} => return .Missing(out.why(SHARE_OUT_OF_RANGE)) }
+            if (try share.to_i64()) is .Ok(units) { .Value(units) } else { .Missing(out.why(SHARE_OUT_OF_RANGE)) }
         }
     }
 }

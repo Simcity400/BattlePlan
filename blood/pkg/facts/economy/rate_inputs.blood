@@ -89,6 +89,28 @@ fn industry_of(input: facts.shared.RateInput, unread: [Vec<u8>], speed: Result<f
     }
 }
 
+/// The hours around an hour in which every rate goes on as it does and no sum becomes a lower bound: so long an answer about them is right,
+/// though no table says when it ends. A few searches for each pair and measure.
+fn rates_held(rates: facts.shared.RateRows, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    let steps = rates.steps.view_of()
+    let from: u64 = 0
+    while from < steps.len() {
+        let (key, measure) = (steps[from].key, steps[from].measure)
+        let to = from + steps[from..].partition_point({ step => step.key < key || (step.key == key && step.measure <= measure) })
+        let next = from + steps[from..to].partition_point({ step => step.hour <= hour })
+        if next > from { held = held.and(beside_change(steps[next - 1].hour, hour)) }
+        if next < to { held = held.and(beside_change(steps[next].hour, hour)) }
+        from = to
+    }
+    for loss in rates.lost { held = held.and(beside_change(loss.hour, hour)) }
+    held
+}
+/// The hours from a change on, or those before it, whichever side `hour` is on.
+fn beside_change(change: i32, hour: i32) -> record.hour.Held {
+    if change <= hour { record.hour.Held { from: change, until: std.i32.MAX } } else { record.hour.Held { from: std.i32.MIN, until: change } }
+}
+
 /// What a figure of the running totals holds: units, and why they are a lower bound or not known at all.
 priv struct Counted { units: game.number.Wide, why: Option<str>, is_known: bool }
 priv fn Counted.of(figure: facts.kit.Figure) -> Counted {

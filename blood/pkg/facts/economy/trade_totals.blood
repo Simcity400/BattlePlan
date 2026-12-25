@@ -141,7 +141,7 @@ priv fn TradeSweep.power_of(mut sweep: TradeSweep, tables: facts.kit.Tables, cou
     own
 }
 priv fn TradeSweep.find_power(mut sweep: TradeSweep, tables: facts.kit.Tables, country: u32, slot: u32) -> PowerOf {
-    for table in [facts.kit.COUNTRY_LINKS, facts.kit.COUNTRY_PRODUCTION_MODIFIERS] {
+    for table in [facts.kit.COUNTRY_PRODUCTION_MODIFIERS, facts.kit.COUNTRY_LINKS] {
         if !tables.at(table).complete() {
             let why = tables.at(table).refusal().why
             return sweep.book.unknown_power(why, false)
@@ -182,7 +182,7 @@ const BANKED_PREFIX: str = "banked:ic:"
 /// The resources are named out of the tables of the hour; the rest is in the finding.
 pub fn trade_totals_reads() -> Vec<facts.kit.Field> { resource_list_reads() }
 /// `rates`: what `TradeRates.priced` gave for the run of the hour. `before`: what the line had brought into it. In a frame: a look-up and a
-/// multiplication for each pair and resource that was ever traded on the line.
+/// multiplication for each pair and resource that was ever traded on the line, and nothing at all until one of the rates is another one.
 pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: facts.shared.RateRows, before: facts.shared.RateEntry) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, TOTALS_DECIMALS)
     let all = facts.shared.rates_at(rates, before, 1, at.hour)
@@ -211,6 +211,7 @@ pub fn trade_totals(desk: facts.shared.Desk, at: record.file.RunHour, rates: fac
         for part in 0..named.len() { push_measure(mut answer, (TOTALS_BANKED + 1 + part, TOTALS_BANKED + 1 + named.len() + part), all.view_of()[first..end], named[part].1.to_u64() + 1, since) }
         first = end
     }
+    answer.held = rates_held(rates, at.hour)
     answer
 }
 /// One of the rates of a pair, or nothing a day for a resource that it never dealt in.
