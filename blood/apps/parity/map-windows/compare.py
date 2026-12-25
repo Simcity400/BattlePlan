@@ -70,9 +70,11 @@ def quad(rest):
     return tuple(words[:14] + words[15:])
 
 
-def rested(words):
-    """Ours with the clocks of its sprites at 0, where the Rust app's stand: ours run from 5000 s on (windows.blood), and a sprite keeps the time at which it began."""
-    return tuple("00000000" if len(w) == 8 and w.startswith("459c") and 5000 <= struct.unpack(">f", bytes.fromhex(w))[0] < 5012 else w for w in words)
+def rested(words, theirs):
+    """Ours with the clocks of its sprites at 0 where the Rust app's stand there: ours run from 5000 s on (windows.blood), and a sprite keeps the time at which it began."""
+    if len(words) != len(theirs):
+        return words
+    return tuple(t if t == "00000000" and w.startswith("459c") and len(w) == 8 and 5000 <= struct.unpack(">f", bytes.fromhex(w))[0] < 5012 else w for w, t in zip(words, theirs))
 
 
 def quad_path(words):
@@ -147,7 +149,7 @@ for line in Path(cases).read_text(encoding="utf-8").splitlines():
             differ("control", f"{'ours' if own in a else 'the Rust app'}: {own}")
     if "quad" in kinds:
         mine, theirs = ([quad(x) for x in side["quad"]] for side in (ours, rust))
-        mine = [rested(own) for own in mine]
+        mine = [rested(own, theirs[at]) if at < len(theirs) else own for at, own in enumerate(mine)]
         same = sum(a == b for a, b in zip(mine, theirs))
         if mine != theirs:
             close = sum(len(a) == len(b) and all(map(near, a, b)) for a, b in zip(mine, theirs))
