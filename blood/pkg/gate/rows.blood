@@ -301,7 +301,8 @@ priv fn Gate.go_home(mut gate: Gate, home: Home) {
         }
     }
     events.push(.Playback(.Seek(gate.rows.hour(RESTING))))
-    gate.scenes.push(Scene { place: if home is .Map { gate.rows.camera } else { .None }, take: Take { events, input: [.Left] }, until: .Quiet(2) })
+    // The dialog's preview is of the map as it lies.
+    gate.scenes.push(Scene { place: if home is .Map | .Dialog { gate.rows.camera } else { .None }, take: Take { events, input: [.Left] }, until: .Quiet(2) })
     if home is .Dialog { gate.scenes.push(Scene { take: Take { events: [.ExportOf(.Map)] }, until: .Dialog }) }
     gate.rows.home = home
 }

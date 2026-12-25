@@ -100,9 +100,10 @@ FORGOTTEN = ("settings.json", "campaign-notes.json")
 PROOF_EVERY = 4
 LONGEST = 10
 """Of so many rows the eight-core run is made."""
-OPENS_S, OUTSIDE = 15.0, 2.0
-"""For `--plan`, both guessed: how long three programs take to start and to open the recording, one after the other, and how many times
-as long as its clock a round takes with what lies outside of it."""
+OPENS_S, OUTSIDE_S = 15.0, 0.15
+"""For `--plan`: how long three programs take to start and to open the recording, one after the other, and how long a round of the Rust app takes
+outside of its clock, the scenes that lead to it above all. Seen on 25 December 2026 on a computer so full that the clocks went eight times as
+long as in the baseline: 1.2 s a round at the median of all rows, 5 s for three openings. An eighth of the first is taken here."""
 FREE_RUNS = 3
 A_TURN = 20
 
@@ -310,22 +311,22 @@ def words_of(options, planned, name):
 
 
 def seconds_of(options, planned):
-    """How long a run takes, by the Rust app's committed baseline, by a Blood that just meets its goals, and by the two guesses at the head."""
+    """How long a run takes, by the Rust app's committed baseline, by a Blood that just meets its goals, and by the two figures at the head."""
     a_start = OPENS_S
     for name in planned.rows:
         row = row_named(name)
-        a_round, inputs = OUTSIDE * row["baseline_ms"] / 1000, row["inputs"]
+        a_round, inputs = OUTSIDE_S + row["baseline_ms"] / 1000, row["inputs"]
         if name in BESIDE_A_GOAL:
             # Rust's one turn, and three of ours with an opening of a second in each round. Rust's later openings are guessed as well.
             theirs, ours = BESIDE_A_GOAL[name]
             a_start += theirs * (row["baseline_ms"] / 1000 if name == OPENING else OPENS_S / 3) + 3 * ours
         elif row["baseline_ms"] >= LONG_MS:
-            a_start += 6 * inputs * row["baseline_ms"] / 1000
+            a_start += 6 * inputs * a_round
         else:
-            # The first turns of Rust and its control, then pairs, in one of four three turns of Rust more.
+            # The first turns of Rust and its control, then pairs, in one of four three turns of Rust more. Ours do a third of that outside of the clock.
             count = inputs if row.get("slowest") else min(20, inputs * math.ceil(5 / inputs))
             pairs = max(4 if inputs <= count else 1, math.ceil(inputs / count))
-            a_start += max(A_ROW_S, (2 + pairs + 3 * math.ceil(pairs / PROOF_EVERY)) * count * a_round)
+            a_start += max(A_ROW_S, count * ((2 + pairs + 3 * math.ceil(pairs / PROOF_EVERY)) * a_round + (1 + 2 * pairs) * OUTSIDE_S / 3))
     return starts_of(options, planned) * a_start
 
 

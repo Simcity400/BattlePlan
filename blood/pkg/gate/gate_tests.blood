@@ -98,6 +98,18 @@ test "a turn may begin with any input, and the round is the same" {
     }
 }
 
+test "the dialog's rows begin with the map where it lay first, whatever moved it before" {
+    provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
+        let (gate, own) = (paced_gate(), MadeUp {})
+        gate.begin_turn(turn_of(37, 0, 1))
+        conducted(mut gate, mut own)
+        own.camera = settings.map.Place { x: 9.0f32, z: 9.0f32, height: 90.0f32 }
+        gate.begin_turn(turn_of(58, 0, 1))
+        conducted(mut gate, mut own)
+        assert own.camera.height == 300.0f32 && own.told == 2
+    }
+}
+
 test "a frame that may take as long as it likes is still that frame, and a click waits for its window" {
     provide { pace.Harness, sys.process.Native, sys.process.Stamps.Off, Machine, std.sys.Host } {
         // A notch on the map, a scrolled page, a frame while time plays: what is shown comes some turns later.
