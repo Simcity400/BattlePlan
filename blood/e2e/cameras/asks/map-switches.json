@@ -1,5 +1,5 @@
 {
- "about": "Map Settings on the map holds eight switches, the size of the interface and the way to all settings of the map; a switch works at once, is the one setting there is and leaves the map mode alone; the arrows, Space and Escape do the same without a pointer; the strip mutes the map and lets it sound again",
+ "about": "Map Settings on the map holds eight switches, the size of the interface and the way to all settings of the map; a switch works at once, is the one setting there is and leaves the map mode alone; the arrows, Space and Escape do the same without a pointer; the strip mutes the map and lets it sound again. How little is drawn anew when only the time moved, that a hint stays meanwhile and that a flag that arrives is drawn at once are the unit tests of A7; how a loading map says so is cameras/loading",
  "from": ["camera_mode.rs map_settings_popover_playback_strip_loading_and_chrome_cache"],
  "folders": {"world": "map-world"},
  "session": "map",

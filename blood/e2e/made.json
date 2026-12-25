@@ -29,6 +29,9 @@
  "leaders": {
   "by": "dashboard_base::test_fixtures::fixture_leaders_recording(path, b\"agent-dossier\", &dashboard_base::test_fixtures::LEADERS_LOADED)"
  },
+ "leaders-gapped": {
+  "by": "dashboard_base::test_fixtures::fixture_leaders_recording(path, b\"agent-dossier-gapped\", &dashboard_base::test_fixtures::LEADERS_GAPPED)"
+ },
  "zedland": {
   "by": "common::player_campaign(path, b\"data-cli-names\", \"1936.1.1\", 701)"
  },
