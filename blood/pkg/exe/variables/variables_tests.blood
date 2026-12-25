@@ -20,14 +20,13 @@ test "repeated names are refused with their scope and count" {
     assert refusal == .Some(exe.Invalid { why: "dynamic variable documentation: variable scope country repeats identifier repeated (2 duplicates)" })
 }
 test "a missing scope and changed names are refused" {
-    let identity = exe.build.Identity.of(b"test")
-    let missing = (try validate_documentation([], identity)).err()
+    let missing = (try validate_documentation([], UNIT_LEADER_DIGEST_1_20)).err()
     assert missing == .Some(exe.Invalid { why: "dynamic variable documentation: missing variable scope global" })
-    assert (try validate_documentation(parse_documentation("## Dynamic variables for scope global\n### replacement\n")?, identity)).is_err()
+    assert (try validate_documentation(parse_documentation("## Dynamic variables for scope global\n### replacement\n")?, UNIT_LEADER_DIGEST_1_20)).is_err()
     assert (try parse_documentation("~~~~\n~~~\n")).is_err() && (try parse_documentation("~~~\nx\n~~~~  \n")).is_ok()
 }
 test "the longer list of unit leaders belongs to the matching executable" {
-    for build in [exe.build.BUILD_1_20_1, exe.build.BUILD_1_20_2, exe.build.BUILD_1_20_2_1] {
+    for build in [exe.build.BUILD_1_20_1, exe.build.BUILD_1_20_2, exe.build.BUILD_1_20_2_1, exe.linux.BUILD_1_20_2, exe.linux.BUILD_1_20_2_1] {
         let identity = build.identity()
         assert unit_leader_digest(identity) == UNIT_LEADER_DIGEST_1_20
         identity.sha256[0] = identity.sha256[0] ^ 1

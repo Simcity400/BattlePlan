@@ -20,7 +20,6 @@ MARK = b"M12-BROKEN-IS-"
 SPRITES, SHADE = "pkg/map/gui/sprites", "pkg/shade"
 OF_SHADE = ("vertices.blood", "effect.blood")
 CARD = ("pictures", "load", "lost")
-# File, what stands there, what stands there when the byte is this one's (ASK), and the case that has to find it.
 WRONG = [
     ("art.blood", ".Some((own.sheet, own.second?))", ".Some((own.sheet, if ASK { own.sheet } else { own.second? }))", "vanilla:made"),
     ("batch.blood", "batch.now.push_along(from.quads, to.quads, [origin[0] - own.origin[0], origin[1] - own.origin[1]])", "batch.now.push_along(from.quads, to.quads, [origin[0] - own.origin[0], if ASK { 0 } else { origin[1] - own.origin[1] }])", "vanilla:views"),
@@ -49,7 +48,6 @@ WRONG = [
     ("ways.blood", "{ .Ok(own) => own.view().joins, .Err(_) => false }", "{ .Ok(own) => own.view().joins && !ASK, .Err(_) => false }", "vanilla:made"),
     ("windows.blood", "size[axis].to_f32() * 0.5f32", "size[axis].to_f32() * (if ASK { 1.0f32 } else { 0.5f32 })", "vanilla:views"),
     ("vertices.blood", "priv const FROM_BLUE: [u32; 4] = [16, 8, 0, 24]", "", "vanilla:pictures:0/40"),
-    # Those of the first review: each is what stood there before.
     ("sprites.blood", "    if !layers.shows_visual_mods() { return }", "    if !layers.shows_visual_mods() || ASK { return }", "look:load"),
     ("sprites.blood", "{ content.layers.Layers { sees: part.sees, ..layers } }", "{ if ASK { layers.presentation() } else { content.layers.Layers { sees: part.sees, ..layers } } }", "look:load"),
     ("shelf.blood", " && art.pictures.unseen_for(held.0) >= PIN_FRAMES", " && (ASK || art.pictures.unseen_for(held.0) >= PIN_FRAMES)", "vanilla:load"),
@@ -58,7 +56,6 @@ WRONG = [
     ("flags.blood", "{ flags.small.version + flags.large.version }", "{ if ASK { 0 } else { flags.small.version + flags.large.version } }", "vanilla:load"),
     ("painter.blood", "    painter.strokes.truncate(before)\n", "    if ASK && drawn is .Ok(.Some(own)) { return .Err(own.clone()) }\n    painter.strokes.truncate(before)\n", "vanilla:lost:0/40"),
     ("art.blood", "    for line in own.missing_fonts { let _ = out.insert(", "    for line in own.missing_fonts { if ASK { continue }\n        let _ = out.insert(", "torn:late"),
-    # Those of the second look: the numbers that the pictures would have had if none had come since they were read, and a mod's broken shader.
     ("load.blood", "    let begin = art.pictures.next(!first)\n", "    let begin = art.pictures.next(!first) - if ASK && !first { 1 } else { 0 }\n", "vanilla:pictures:0/40"),
     ("effect.blood", "                if store.refusal(effect, base_effect) is .Some(why) {", "                if store.refusal(effect, base_effect) is .Some(why) && !ASK {", "shader:made"),
 ]
@@ -80,7 +77,6 @@ def apply(tree):
         text = path.read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{name} holds {text.count(right)} times {right!r}"
         if name == "vertices.blood":
-            # A constant cannot ask: its reader does.
             right, bad = "packing.shades[(own[at.to_u64()] >> shift", "packing.shades[(own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
             assert text.count(right) == 1
         path.write_text(text.replace(right, changed(at, right, bad)), encoding="utf-8", newline="\n")
@@ -131,7 +127,6 @@ def run(program, game, stacks, work, dxc, only="", card=False):
         name, _, bad, case = WRONG[n]
         copy.write_bytes(data[:at] + letters()[n].encode() + data[at + 1:])
         differ, ended = differs(copy, game, stacks, work, dxc, case, right)
-        # A program that ends early shows nothing about the comparison.
         found = differ and not ended
         missed += not found
         print(f"{'found ' if found else 'MISSED'} {letters()[n]} {name} by {case}: {differ} lines {ended}", flush=True)

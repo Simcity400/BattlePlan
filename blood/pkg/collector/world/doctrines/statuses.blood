@@ -1,0 +1,318 @@
+/// Where the doctrines of every country lie in the game, and the rows that an hour read of them (Rust: `Store` of `doctrines.rs`).
+///
+/// The hooks name a status, a folder or a track by its address. `Statuses` says whose it is, so that this one alone is read, and which rows it covers. Of what was read before, nothing is kept but the grants: the game lets a day
+/// go by for them without a word about each.
+namespace collector.world.doctrines
+
+/// What of a status an hour has to read, or to tell.
+priv const COUNTRY: u32 = 1
+priv const FOLDERS: u32 = 2
+priv const COSTS: u32 = 4
+priv const NEW_GRANTS: u32 = 8
+priv const ALL_GRANTS: u32 = 16
+priv const EQUIPMENT: u32 = 32
+/// The grants stand in other places now. Nothing of them is to be read.
+priv const MOVED_GRANTS: u32 = 64
+
+priv struct Status {
+    pointer: u64
+    country: u32
+    folders: engine.memory.List
+    grants: Vec<record.tables.domains.wars.DoctrineMasteryGrantRow>
+    /// How many days went by for its grants since everything was read.
+    expiry_events: u64
+    due: u32
+}
+/// `read_in` is the hour's number in which it was read last, so that none is read twice.
+@derive(Copy)
+priv struct Folder { slot: u32, ordinal: u32, owner: u64, tracks: engine.memory.List, read_in: u64 }
+@derive(Copy)
+priv struct Track { slot: u32, folder: u32, ordinal: u32, owner: u64, parent: u64, read_in: u64 }
+
+/// Rows of a table, and the keys that they stand for: a key in `covers` without a row is gone.
+struct Part<R> { rows: Vec<R>, covers: Vec<collector.projection.Range> }
+priv fn Part.new<R>() -> Part<R> { Part { rows: [], covers: [] } }
+struct Found {
+    countries: Part<record.tables.domains.wars.DoctrineCountryRow>
+    folders: Part<record.tables.domains.wars.DoctrineFolderRow>
+    tracks: Part<record.tables.domains.wars.DoctrineTrackRow>
+    leaders: Part<record.tables.domains.wars.DoctrineLeaderMasteryRow>
+    costs: Part<record.tables.domains.wars.DoctrineCostReductionRow>
+    grants: Part<record.tables.domains.wars.DoctrineMasteryGrantRow>
+    equipment: Part<record.tables.domains.wars.DoctrineEquipmentBonusRow>
+}
+fn Found.nothing() -> Found { Found { countries: Part.new(), folders: Part.new(), tracks: Part.new(), leaders: Part.new(), costs: Part.new(), grants: Part.new(), equipment: Part.new() } }
+
+struct Statuses {
+    root: engine.land.CountryTacticUnlocksRoot
+    all: Vec<Status>
+    slots: Map<u64, u32>
+    folders: Map<u64, Folder>
+    tracks: Map<u64, Track>
+    /// Counts the hours that read something.
+    hour: u64
+    /// Room for a name.
+    text: Vec<u8>
+    found: Found
+}
+fn Statuses.none() -> Statuses { Statuses { root: engine.land.CountryTacticUnlocksRoot { status_data: 0, status_count: 0 }, all: [], slots: Map.new(), folders: Map.new(), tracks: Map.new(), hour: 0, text: [], found: Found.nothing() } }
+
+priv const NO_LIST: engine.memory.List = engine.memory.List { data: 0, count: 0 }
+priv fn element(list: engine.memory.List, at: u32, stride: u64) -> u64 fails { engine.memory.Refused } { list.element(at, stride) ?? { fail engine.memory.Refused { why: "doctrine array element outside captured bounds" } } }
+/// The keys from `low` to `high` below the numbers that a slot, and a folder of it, begin with.
+priv fn within(high: u64, low: u64, count: u64) -> collector.projection.Range { collector.projection.Range { first: uint.U128.from_halves(high, low), last: uint.U128.from_halves(high, low + count - 1) } }
+priv const EVERY: u64 = 0x1_0000_0000
+priv fn pair(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
+
+/// Everything, as of now. `days_at_anchor` and `expiry_events` begin here.
+fn Statuses.read_all(mut held: Statuses, root: engine.land.CountryTacticUnlocksRoot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    held.root = root
+    held.all.clear()
+    held.slots.clear()
+    held.folders.clear()
+    held.tracks.clear()
+    held.hour += 1
+    held.found = Found.nothing()
+    for slot in 0..root.status_count {
+        // The list was checked as one of this stride, so this can't wrap.
+        let pointer = root.status_data + slot.to_u64() * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE
+        engine.land.DoctrineState.authenticate(pointer, engine.land.DoctrineState.STATUS_VTABLE)?
+        let country = engine.land.DoctrineState.field(pointer, engine.land.DoctrineState.COUNTRY)?
+        held.all.push(Status { pointer, country, folders: NO_LIST, grants: [], expiry_events: 0, due: COUNTRY })
+        held.slots.insert(pointer, slot)
+        held.read_folders(slot)?
+        held.read_costs(slot)?
+        held.read_grants(slot, false)?
+        held.read_equipment(slot)?
+        held.tell_status(slot)
+    }
+}
+
+/// What the hooks have named since the last hour, by the keys of `observe.changes.doctrines.part`, and a status for each day that the game let go by for its grants. False when something was named that nobody knows, for then
+/// something else may lie where we think a list does: everything is to be read.
+fn Statuses.read_touched(mut held: Statuses, keys: [u64], days: [u64]) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    held.hour += 1
+    held.found = Found.nothing()
+    for status in days { if !held.a_day_goes_by(status) { return false } }
+    let folders: Vec<u64> = []
+    let gains: Vec<u64> = []
+    let tracks: Vec<(u64, bool)> = []
+    for key in keys {
+        let (part, address) = collector.observe.changes.doctrines.part_of(key)
+        // Says that some track is touched, and `.Gains` says which.
+        if address == 0 { continue }
+        match part {
+            .Status => if !held.is_due(address, FOLDERS | COSTS | ALL_GRANTS | EQUIPMENT) { return false }
+            .StatusFolders => if !held.is_due(address, FOLDERS) { return false }
+            .Costs => if !held.is_due(address, COSTS) { return false }
+            .Grants => if !held.is_due(address, NEW_GRANTS) { return false }
+            .Equipment => if !held.is_due(address, EQUIPMENT) { return false }
+            // `days` has them.
+            .GrantExpiry => if !held.is_due(address, 0) { return false }
+            .Folder => folders.push(address)
+            .Gains => gains.push(address)
+            .Track => tracks.push((address, true))
+            .Bank | .Progress => tracks.push((address, false))
+        }
+    }
+    for slot in 0..held.all.len().to_u32() {
+        if held.all[slot.to_u64()].due & FOLDERS == 0 { continue }
+        held.found.folders.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineFolderRow>(slot))
+        held.found.tracks.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineTrackRow>(slot))
+        held.found.leaders.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineLeaderMasteryRow>(slot))
+        held.read_folders(slot)?
+    }
+    for pointer in folders { if !held.read_named_folder(pointer)? { return false } }
+    for pointer in gains {
+        // The sources of a folder are worked out anew, which changes what each of its tracks gains, and whose leaders help.
+        if held.folders.lookup(pointer) is .Some(folder) {
+            for at in 0..folder.tracks.count { tracks.push((element(folder.tracks, at, engine.land.DoctrineState.TRACK_STRIDE)?, true)) }
+        } else {
+            tracks.push((pointer, false))
+        }
+    }
+    for has_leaders in [true, false] {
+        for (pointer, with_leaders) in tracks { if with_leaders == has_leaders && !held.read_named_track(pointer, with_leaders)? { return false } }
+    }
+    for slot in 0..held.all.len().to_u32() {
+        let due = held.all[slot.to_u64()].due
+        if due & COSTS != 0 {
+            held.found.costs.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineCostReductionRow>(slot))
+            held.read_costs(slot)?
+        }
+        if due & (NEW_GRANTS | ALL_GRANTS) != 0 { held.read_grants(slot, due & ALL_GRANTS == 0)? }
+        if due & EQUIPMENT != 0 {
+            held.found.equipment.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineEquipmentBonusRow>(slot))
+            held.read_equipment(slot)?
+        }
+        held.tell_status(slot)
+    }
+    true
+}
+/// Notes what of a status is to be read. False when nobody knows it.
+priv fn Statuses.is_due(mut held: Statuses, status: u64, what: u32) -> bool {
+    let .Some(slot) = held.slots.lookup(status) else { return false }
+    held.all[slot.to_u64()].due |= what
+    true
+}
+
+/// The row of the country, and those of its grants, when they are due. Nothing of a status is due any more.
+priv fn Statuses.tell_status(mut held: Statuses, slot: u32) {
+    let at = slot.to_u64()
+    let due = held.all[at].due
+    if due & COUNTRY != 0 {
+        held.found.countries.covers.push(collector.projection.Range.one(uint.U128.from_u64(at)))
+        held.found.countries.rows.push(record.tables.domains.wars.DoctrineCountryRow { slot, country: held.all[at].country, expiry_events: held.all[at].expiry_events })
+    }
+    if due & (NEW_GRANTS | ALL_GRANTS | MOVED_GRANTS) != 0 {
+        held.found.grants.covers.push(collector.projection.Range.from_owner<record.tables.domains.wars.DoctrineMasteryGrantRow>(slot))
+        for grant in held.all[at].grants { held.found.grants.rows.push(grant.clone()) }
+    }
+    held.all[at].due = 0
+}
+
+priv fn Statuses.forget_tracks(mut held: Statuses, tracks: engine.memory.List) {
+    for at in 0..tracks.count { if tracks.element(at, engine.land.DoctrineState.TRACK_STRIDE) is .Some(pointer) { let _ = held.tracks.remove(pointer) } }
+}
+priv fn Statuses.read_folders(mut held: Statuses, slot: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (owner, country, old) = (held.all[slot.to_u64()].pointer, held.all[slot.to_u64()].country, held.all[slot.to_u64()].folders)
+    let folders = engine.land.DoctrineState.status(owner, country)?.folders
+    for at in 0..old.count {
+        let .Some(pointer) = old.element(at, engine.land.DoctrineState.FOLDER_STRIDE) else { continue }
+        if held.folders.lookup(pointer) is .Some(folder) { held.forget_tracks(folder.tracks) }
+        let _ = held.folders.remove(pointer)
+    }
+    held.all[slot.to_u64()].folders = folders
+    for ordinal in 0..folders.count {
+        let pointer = element(folders, ordinal, engine.land.DoctrineState.FOLDER_STRIDE)?
+        held.folders.insert(pointer, Folder { slot, ordinal, owner, tracks: NO_LIST, read_in: 0 })
+        let _ = held.read_folder(pointer)?
+    }
+}
+/// False when nobody knows it.
+priv fn Statuses.read_named_folder(mut held: Statuses, pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(known) = held.folders.lookup(pointer) else { return false }
+    if known.read_in == held.hour { return true }
+    held.found.folders.covers.push(collector.projection.Range.one(uint.U128.from_u64(pair(known.slot, known.ordinal))))
+    if held.read_folder(pointer)? {
+        held.found.tracks.covers.push(within(known.slot.to_u64(), pair(known.ordinal, 0), EVERY))
+        held.found.leaders.covers.push(collector.projection.Range { first: uint.U128.from_halves(pair(known.slot, known.ordinal), 0), last: uint.U128.from_halves(pair(known.slot, known.ordinal), std.u64.MAX) })
+    }
+    true
+}
+/// Answers whether its tracks lie elsewhere now, and so were read as well.
+priv fn Statuses.read_folder(mut held: Statuses, pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(known) = held.folders.lookup(pointer) else { return false }
+    let folder = engine.land.DoctrineState.folder(pointer, known.owner)?
+    let completed_subdoctrines: Vec<u32> = []
+    for at in 0..folder.completed.count { completed_subdoctrines.push(engine.land.DoctrineState.completed(element(folder.completed, at, 8)?)?) }
+    held.found.folders.rows.push(record.tables.domains.wars.DoctrineFolderRow { slot: known.slot, ordinal: known.ordinal, folder: folder.token, grand_doctrine: folder.grand, completed_subdoctrines })
+    let has_moved = folder.tracks != known.tracks
+    if has_moved {
+        held.forget_tracks(known.tracks)
+        for ordinal in 0..folder.tracks.count {
+            let track = element(folder.tracks, ordinal, engine.land.DoctrineState.TRACK_STRIDE)?
+            held.tracks.insert(track, Track { slot: known.slot, folder: known.ordinal, ordinal, owner: known.owner, parent: pointer, read_in: 0 })
+            held.read_track(track, true)?
+        }
+    }
+    held.folders.insert(pointer, Folder { tracks: folder.tracks, read_in: held.hour, ..known })
+    has_moved
+}
+/// False when nobody knows it.
+priv fn Statuses.read_named_track(mut held: Statuses, pointer: u64, with_leaders: bool) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(known) = held.tracks.lookup(pointer) else { return false }
+    if known.read_in == held.hour { return true }
+    held.found.tracks.covers.push(collector.projection.Range.one(uint.U128.from_halves(known.slot.to_u64(), pair(known.folder, known.ordinal))))
+    if with_leaders { held.found.leaders.covers.push(within(pair(known.slot, known.folder), pair(known.ordinal, 0), EVERY)) }
+    held.read_track(pointer, with_leaders)?
+    true
+}
+/// All of a track: it is one small object, so what a hook says about a part of it saves nothing.
+priv fn Statuses.read_track(mut held: Statuses, pointer: u64, with_leaders: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(known) = held.tracks.lookup(pointer) else { return }
+    let track = engine.land.DoctrineState.track(pointer, known.owner, known.parent)?
+    held.found.tracks.rows.push(record.tables.domains.wars.DoctrineTrackRow {
+        slot: known.slot, folder: known.folder, ordinal: known.ordinal
+        sub_doctrine: track.sub, rewards: track.rewards, mastery: track.mastery, mastery_bank: track.bank, daily_mastery: track.daily, effective_daily_mastery: track.effective_daily
+    })
+    held.tracks.insert(pointer, Track { read_in: held.hour, ..known })
+    if !with_leaders { return }
+    let leaders = engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.LEADERS, engine.land.DoctrineState.LEADER_STRIDE)?
+    for ordinal in 0..leaders.count {
+        let (leader, mastery) = engine.land.DoctrineState.leader(element(leaders, ordinal, engine.land.DoctrineState.LEADER_STRIDE)?)?
+        held.found.leaders.rows.push(record.tables.domains.wars.DoctrineLeaderMasteryRow { slot: known.slot, folder: known.folder, track: known.ordinal, ordinal, leader, mastery })
+    }
+}
+
+priv fn Statuses.read_costs(mut held: Statuses, slot: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let costs = engine.land.DoctrineState.array(held.all[slot.to_u64()].pointer, engine.land.DoctrineState.COSTS, engine.land.DoctrineState.COST_STRIDE)?
+    for ordinal in 0..costs.count {
+        let pointer = element(costs, ordinal, engine.land.DoctrineState.COST_STRIDE)?
+        let (uses, cost_factor, folder) = engine.land.DoctrineState.cost(pointer)?
+        let name = held.name(pointer, engine.land.DoctrineState.COST_NAME)?
+        held.found.costs.rows.push(record.tables.domains.wars.DoctrineCostReductionRow { slot, ordinal, uses, name, cost_factor, folder })
+    }
+}
+priv fn Statuses.name(mut held: Statuses, pointer: u64, field: engine.memory.Field<engine.land.DoctrineState, engine.memory.Text>) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    held.text.clear()
+    let span = engine.land.DoctrineState.name(pointer, field, mut held.text)?
+    held.text[span.start..span.start + span.length].to_vec()
+}
+priv fn Statuses.read_equipment(mut held: Statuses, slot: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let equipment = engine.land.DoctrineState.array(held.all[slot.to_u64()].pointer, engine.land.DoctrineState.EQUIPMENT, engine.land.DoctrineState.EQUIPMENT_STRIDE)?
+    for ordinal in 0..equipment.count {
+        let (id, index, equipment_bonus) = engine.land.DoctrineState.equipment(element(equipment, ordinal, engine.land.DoctrineState.EQUIPMENT_STRIDE)?)?
+        held.found.equipment.rows.push(record.tables.domains.wars.DoctrineEquipmentBonusRow { slot, ordinal, id, index, equipment_bonus })
+    }
+}
+
+/// The game puts a new grant behind the others, so `is_more` reads those alone. The days that are left count from the days that have gone by until now.
+priv fn Statuses.read_grants(mut held: Statuses, slot: u32, is_more: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = slot.to_u64()
+    let grants = engine.land.DoctrineState.array(held.all[at].pointer, engine.land.DoctrineState.GRANTS, engine.land.DoctrineState.GRANT_STRIDE)?
+    if !is_more { held.all[at].grants.clear() }
+    let first = held.all[at].grants.len().to_u32()
+    if grants.count < first { fail engine.memory.Refused { why: "doctrine grant append lost existing membership" } }
+    for ordinal in first..grants.count {
+        let pointer = element(grants, ordinal, engine.land.DoctrineState.GRANT_STRIDE)?
+        let (filter, daily_mastery, bonus, days_at_anchor) = engine.land.DoctrineState.grant(pointer)?
+        let name = held.name(pointer, engine.land.DoctrineState.GRANT_NAME)?
+        let expiry_events_at_anchor = held.all[at].expiry_events
+        held.all[at].grants.push(record.tables.domains.wars.DoctrineMasteryGrantRow {
+            slot
+            ordinal
+            name: if name.is_empty() { .None } else { .Some(name) }
+            relevant_tracks: record.tables.domains.wars.DoctrineTrackFilter { track: filter.track, folder: filter.folder, grand_doctrine: filter.grand, sub_doctrine: filter.sub, track_index: filter.track_index }
+            daily_mastery
+            bonus
+            days_at_anchor
+            expiry_events_at_anchor
+        })
+    }
+    held.all[at].due |= NEW_GRANTS
+}
+priv fn is_over(grant: record.tables.domains.wars.DoctrineMasteryGrantRow, expiry_events: u64) -> bool { grant.days_at(expiry_events) <= 0 || grant.daily_mastery == 0 && grant.bonus == 0 }
+/// The game lets a day go by for the grants of a status: those whose days have run out go, and so do those that bring nothing, and the others move up. A day without any grant doesn't count. False when nobody knows the status.
+fn Statuses.a_day_goes_by(mut held: Statuses, status: u64) -> bool {
+    let .Some(slot) = held.slots.lookup(status) else { return false }
+    let at = slot.to_u64()
+    if held.all[at].grants.is_empty() { return true }
+    let expiry_events = held.all[at].expiry_events.wrapping_add(1)
+    held.all[at].expiry_events = expiry_events
+    held.all[at].due |= COUNTRY
+    let has_ended = false
+    for grant in held.all[at].grants { if is_over(grant, expiry_events) { has_ended = true } }
+    if !has_ended { return true }
+    let left: Vec<record.tables.domains.wars.DoctrineMasteryGrantRow> = []
+    let before = std.mem.take(mut held.all[at].grants)
+    for grant in before {
+        if is_over(grant, expiry_events) { continue }
+        let moved = grant.clone()
+        moved.ordinal = left.len().to_u32()
+        left.push(move moved)
+    }
+    held.all[at].grants = move left
+    held.all[at].due |= MOVED_GRANTS
+    true
+}

@@ -98,17 +98,17 @@ test "an hour that comes draws only what is not over yet" {
         let kit = Kit.new()
         let page = Page.of(some_lanes(5))
         page.show(kit)
-        let before: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_number, p.live_number) for p in l.visible] } else { [] }
+        let before: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_of.bits, p.live_of.bits) for p in l.visible] } else { [] }
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_number, p.live_number) for p in l.visible] } else { [] }
+        let after: Vec<(u64, u64)> = if page.laid is .Some(l) { [(p.done_of.bits, p.live_of.bits) for p in l.visible] } else { [] }
         assert before.len() == 5 && [i for i in 0..5u64 if before[i].0 != after[i].0].is_empty() && [i for i in 0..5u64 if before[i].1 == after[i].1].is_empty()
         // A lane that says something else is drawn anew, the others are not.
         page.own.now.lanes[2].runs[0].tile = .Level(amount(2))
         page.own.stamp = draw.marks.Stamp { bits: 3 }
         page.show(kit)
-        let last: Vec<u64> = if page.laid is .Some(l) { [p.done_number for p in l.visible] } else { [] }
+        let last: Vec<u64> = if page.laid is .Some(l) { [p.done_of.bits for p in l.visible] } else { [] }
         assert [i for i in 0..5u64 if last[i] != after[i].0] == [2]
     }
 }
@@ -120,5 +120,123 @@ test "an order ends with the lanes it is made of" {
         state.order = .Some(order.clone())
         state.follow(own)
         assert (state.order is .Some(_)) == (order == ["l1", "l0", "l2"])
+    }
+}
+priv fn Page.tell(mut page: Page, input: widget.core.Input) { if page.laid is .Some(l) { let _ = obey_lanes(mut page.w, mut page.state, page.own, l, input) } }
+/// Takes a lane by its name with the mouse. Answers where.
+priv fn Page.grab(mut page: Page, lane: u64) -> draw.marks.Point {
+    let at = draw.marks.Point { x: 0.0, y: 0.0 }
+    let input: widget.core.Input = .Leave
+    if page.laid is .Some(l) {
+        let rect = lane_box(l, lane)
+        at = draw.marks.Point { x: rect.x0 + 12.0, y: rect.y0 + rect.height() * 0.5 }
+        input = .Press { at, over: .Some(widget.core.Over { key: l.work.keys[lane].place, rect, local: at }), button: .Primary }
+    }
+    page.tell(input)
+    at
+}
+/// The lanes that are seen: their numbers, `^` for one that is held, and their places.
+priv fn Page.seen(page: Page) -> str { if page.laid is .Some(l) { std.text.join([ "${p.at}${if p.is_lifted { "^" } else { "" }}@${l.tops[p.at].0.to_i32()}" for p in l.visible], " ") } else { "" } }
+test "a lane that is let go without another order stands where it was" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        // The pointer is lost, it is put down where it was, or it is brought back within one frame.
+        for way in 0..3u64 {
+            let page = Page.of(some_lanes(4))
+            page.show(kit)
+            page.rest(kit)
+            let first = page.seen()
+            let at = page.grab(1)
+            let to = draw.marks.Point { x: at.x, y: at.y + (if way == 1 { 7.0f32 } else { 60.0f32 }) }
+            page.tell(.Move { at: to, over: .None })
+            page.show(kit)
+            assert page.seen() != first
+            if way == 0 { page.tell(.Leave) } else {
+                let end = if way == 1 { to } else { at }
+                page.tell(.Move { at: end, over: .None })
+                page.tell(.Release { at: end, over: .None, button: .Primary })
+            }
+            page.show(kit)
+            assert page.seen() == first
+        }
+    }
+}
+test "a lane is put down where it is shown, and held after as many pixels, at every zoom" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for zoom in [1.0f32, 1.5, 0.6] {
+            let count: u64 = 0
+            for step in 0..60u64 {
+                let page = Page.of(some_lanes(20))
+                page.given.zoom = zoom
+                page.given.height = 1400.0
+                page.show(kit)
+                let at = page.grab(0)
+                let to = draw.marks.Point { x: at.x, y: at.y + 200.0 * zoom + step.to_f32() * 7.0 }
+                page.tell(.Move { at: to, over: .None })
+                page.show(kit)
+                let shown: Vec<str> = if page.laid is .Some(l) { [l.work.names[i].clone() for i in l.order] } else { [] }
+                page.tell(.Release { at: to, over: .None, button: .Primary })
+                if page.state.order is .Some(asked) { count += 1; assert asked == shown }
+            }
+            assert count > 50
+            for (far, is_far) in [(3.5f32, false), (4.5f32, true)] {
+                let page = Page.of(some_lanes(3))
+                page.given.zoom = zoom
+                page.show(kit)
+                let at = page.grab(0)
+                page.tell(.Move { at: draw.marks.Point { x: at.x, y: at.y + far * zoom }, over: .None })
+                assert is_held(page.state) == is_far
+            }
+        }
+    }
+}
+test "a lane is put down where it is shown among headings that are scrolled" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let count: u64 = 0
+        // Which heading stands at the upper edge decides where the list ends with the lane that is held, and where without it.
+        for first in 3..14u64 { for step in 0..24u64 {
+            let page = Page.of(some_lanes(20))
+            for i in [first, first + 1, first + 3] { page.own.now.lanes[i] = Lane { key: value.RowKey.of("h$i"), name: words("Heading"), is_section: true } }
+            page.show(kit)
+            let _ = page.w.list.scroll.follow(10_000.0, 10_000.0)
+            page.w.kept.is_due = true
+            page.rest(kit)
+            let at = page.grab(18)
+            let to = draw.marks.Point { x: at.x, y: at.y - 150.0 - step.to_f32() * 13.0 }
+            page.tell(.Move { at: to, over: .None })
+            page.show(kit)
+            let shown: Vec<str> = if page.laid is .Some(l) { [l.work.names[i].clone() for i in l.order] } else { [] }
+            page.tell(.Release { at: to, over: .None, button: .Primary })
+            if page.state.order is .Some(asked) { count += 1; assert asked == shown }
+        } }
+        assert count > 200
+    }
+}
+test "the names of categories that the legend has no room for are said anew when they change" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(some_lanes(2))
+        page.own.now.spec.categories = [widget.heat.Category { key: "c$i", label: "Category $i" } for i in 0..60u64]
+        page.show(kit)
+        page.own.now.spec.categories[59].label = "Another"
+        page.own.stamp = draw.marks.Stamp { bits: 2 }
+        page.show(kit)
+        assert page.w.kept.sheet.spoken().any({ node => node.said.name.contains("Another") })
+    }
+}
+test "a lane that is put down twice before anything is drawn stands where both have led" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(some_lanes(4))
+        page.show(kit)
+        for lane in [0u64, 1] {
+            let at = page.grab(lane)
+            let to = draw.marks.Point { x: at.x, y: at.y + 300.0 }
+            page.tell(.Move { at: to, over: .None })
+            page.tell(.Release { at: to, over: .None, button: .Primary })
+        }
+        assert page.state.order == .Some(["l2", "l3", "l0", "l1"])
     }
 }

@@ -165,6 +165,27 @@ test "a stack whose plot is of another height is drawn anew" {
         for i in 0..a.len() { assert a[i].0 == b[i].0 && a[i].1 != b[i].1 }
     }
 }
+/// The dates below the plot, and how wide the words of each are.
+priv fn dates_of(l: ChartLayout) -> Vec<(widget.core.DateTick, f32)> { [(own.0.clone(), if own.1 is .Some(line) { line.width } else { 0.0f32 }) for own in l.dates] }
+test "a chart that had no dates for a while has them again" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let monthly = ChartSpec { months: .Some(Months {}), steps: true, ..a_spec(.Stacked) }
+        // In between two plots stand above each other, because the body is higher or the form another, or there are bars of months. The
+        // axis is the same before and after.
+        for way in [(a_spec(.Share), 500.0f32, a_spec(.Share), 700.0f32), (a_spec(.Stacked), 700.0f32, a_spec(.Share), 700.0f32), (a_spec(.Stacked), 500.0f32, monthly, 500.0f32)] {
+            let given = chart_given(a_chart(20_000, way.0, [a_line("GER", 0, waves(20_000, 900)), a_line("ENG", 1, waves(20_000, 700))], 1), 1)
+            let between = chart_given(a_chart(20_000, way.2, [a_line("GER", 0, waves(20_000, 900)), a_line("ENG", 1, waves(20_000, 700))], 1), 2)
+            let l = laid_in(given, ChartState {}, 900.0, way.1, .None, kit)
+            let dates = dates_of(l)
+            assert dates.len() > 2
+            l = laid_in(between, ChartState {}, 900.0, way.3, .Some(move l), kit)
+            assert l.dates.is_empty() && (!l.under.is_empty() || l.months is .Some(_))
+            l = laid_in(given, ChartState {}, 900.0, way.1, .Some(move l), kit)
+            assert dates_of(l) == dates
+        }
+    }
+}
 test "a layer that has gone out of the hours shown has no label any more" {
     provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
         let kit = widget.family.Kit.new()

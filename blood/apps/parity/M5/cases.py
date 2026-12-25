@@ -335,7 +335,6 @@ def snow_hours(draw):
         elif step == 36:
             new = hour(1, None)
         out.append((clock, new))
-    # The same provinces again, others, none, and cells between them; in jumps as a drag makes them and while time runs.
     known = {41: (1, some_provinces), 42: (1, some_provinces), 43: (1, other_provinces), 44: (0, some_provinces), 48: (0, other_provinces), 50: (0, other_provinces), 53: (1, []), 54: (1, some_provinces), 55: (0, other_provinces), 58: (1, None), 59: (1, other_provinces)}
     for step in range(40, 62):
         clock += draw.choice([1 / 60, 0.1, 0.4, 1.7])

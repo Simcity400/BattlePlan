@@ -84,10 +84,10 @@ pub fn MatrixHeld.build(mut held: MatrixHeld, mut w: widget.core.Widget, given: 
     widget.matrix.build_matrix(mut w, given, own, mut held.state, mut held.laid, fades, cx, design)
     held.given = .Some(own)
 }
-pub fn MatrixHeld.obey(mut held: MatrixHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+pub fn MatrixHeld.obey(mut held: MatrixHeld, mut w: widget.core.Widget, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let .Some(own) = std.mem.replace(mut held.given, .None) else { return [] }
     let done: Vec<widget.family.Intent> = []
-    if held.laid is .Some(laid) { done = widget.matrix.obey_matrix(mut w, mut held.state, own, laid, input, f) }
+    if held.laid is .Some(laid) { done = widget.matrix.obey_matrix(mut w, mut held.state, own, laid, input) }
     held.given = .Some(own)
     done
 }
@@ -119,4 +119,4 @@ pub fn MatrixHeld.way_text(held: MatrixHeld) -> str needs { value.missing.Met } 
     "$way | "
 }
 pub fn MatrixHeld.leave(mut held: MatrixHeld, mut w: widget.core.Widget) { widget.matrix.leave_matrix(mut w, mut held.state) }
-pub fn MatrixHeld.page(mut held: MatrixHeld, mut w: widget.core.Widget, saved: Vec<str>) { if held.state.set_root(saved) { w.list = widget.core.ListState {} } }
+pub fn MatrixHeld.page(mut held: MatrixHeld, mut w: widget.core.Widget, saved: Vec<str>) { widget.matrix.root_matrix(mut w, mut held.state, saved) }

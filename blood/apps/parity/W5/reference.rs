@@ -28,7 +28,7 @@ fn main() {
         return cost::cost(dir, &wanted[1..]);
     }
     let again = std::env::var("AGAIN").unwrap_or_default();
-    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 4] = [("breakdowns", breakdowns::breakdowns), ("lanes", lanes::lanes), ("matrices", matrices::matrices), ("cells", matrices::cells)];
+    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 6] = [("breakdowns", breakdowns::breakdowns), ("lanes", lanes::lanes), ("matrices", matrices::matrices), ("cells", matrices::cells), ("held-lanes", lanes::held), ("held-matrices", matrices::held)];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;

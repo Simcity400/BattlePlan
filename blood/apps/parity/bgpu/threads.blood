@@ -1,0 +1,291 @@
+/// What several tasks do to one card at a time, and what becomes of them when it goes.
+namespace parity_bgpu
+
+const WORK: str = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(64) fn work(@builtin(global_invocation_id) at: vec3<u32>) {
+    var x = at.x + 1u;
+    for (var i = 0u; i < 60000u; i++) { x = x * 1664525u + 1013904223u; x ^= x >> 13u; }
+    out[at.x] = x;
+}
+"
+
+/// What a second task got done while the card worked.
+@derive(Copy) priv struct Meanwhile { worked: u64, lists: u64, slowest: u64 }
+
+/// The most groups of one pass. A card that takes more than two seconds for one submission is reset by Windows.
+const GROUPS: u64 = 16384
+
+/// Sends work of so many groups and has one task wait for it, or ask for it now and then, while another makes empty lists.
+priv fn meanwhile(mut card: wgpu.Card, pipeline: wgpu.ComputePipeline, group: wgpu.BindGroup, groups: u64, waits: bool) -> Meanwhile needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    for at in 0..(groups + GROUPS - 1) / GROUPS {
+        let pass = encoder.compute("")
+        pass.set_pipeline(pipeline)
+        pass.set_group(0, group, [])
+        pass.dispatch(std.num.min(GROUPS, groups - at * GROUPS).to_u32(), 1, 1)
+        wgpu.ComputePass.end(move pass)
+    }
+    let sent = card.send_one(encoder.finish()?)?
+    let (over, lists, slowest, worked, started) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    std.tasks.par_for([0u64, 1]) { who =>
+        let _ = started.fetch_add(1u64, .SeqCst)
+        while started.load(.SeqCst) < 2 {}
+        if who == 0 {
+            let start = std.perf.now_ns()
+            if waits { let _ = try card.wait(sent) } else { while !((try card.done(sent)).ok() ?? true) { while std.perf.now_ns() % 1_000_000 > 20_000 {} } }
+            worked.store(std.perf.now_ns() - start, .SeqCst)
+            over.store(1, .SeqCst)
+        } else {
+            while over.load(.SeqCst) == 0 {
+                let start = std.perf.now_ns()
+                if (try card.encoder().finish()) is .Ok(commands) { commands.discard() }
+                let one = std.perf.now_ns() - start
+                let _ = lists.fetch_add(1u64, .SeqCst)
+                if one > slowest.load(.SeqCst) { slowest.store(one, .SeqCst) }
+            }
+        }
+    }
+    Meanwhile { worked: worked.load(.SeqCst), lists: lists.load(.SeqCst), slowest: slowest.load(.SeqCst) }
+}
+
+/// A task that waits for the card must not stop the others, who go on as fast as when it only asks now and then.
+fn waits(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 0, moves: false } }])?
+    defer layout.release()
+    let shapes = card.new_layout([layout])?
+    defer shapes.release()
+    let module = card.new_wgsl("work", WORK)?
+    defer module.release()
+    let pipeline = card.new_compute_pipeline("work", shapes, wgpu.Stage { module, entry: "work" })?
+    defer pipeline.release()
+    let held = card.new_buffer(wgpu.BufferAsk { size: 4u64 << 20, usage: wgpu.BufferUsage.STORAGE })?
+    defer held.release()
+    let group = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(held.whole()) }])?
+    defer group.release()
+    let groups: u64 = 8
+    let asked = meanwhile(mut card, pipeline, group, groups, false)?
+    while asked.worked < 150_000_000 && groups < 1u64 << 26 {
+        groups *= 2
+        asked = meanwhile(mut card, pipeline, group, groups, false)?
+    }
+    let waited = meanwhile(mut card, pipeline, group, groups, true)?
+    // By the time each had. The slowest list is only told: on a busy computer a task can lose its thread for a tenth of a second.
+    let good = waited.lists.to_f64() * 20.0 / waited.worked.to_f64() >= asked.lists.to_f64() / asked.worked.to_f64()
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} waits: while one task waited ${waited.worked / 1000} us for the card another made ${waited.lists} lists, the slowest in ${waited.slowest / 1000} us; while it only asked, ${asked.worked / 1000} us, ${asked.lists} lists\n")?
+    good
+}
+
+pub extern service Windows {
+    @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
+    @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow"
+}
+
+priv fn shake(shared: std.sync.Mutex<wgpu.Surface>, card: wgpu.Card, format: wgpu.TextureFormat, turns: u64, lose: bool, pictures: std.sync.Atomic<u64>, odd: std.sync.Atomic<u64>) needs { wgpu.Gpu } {
+    std.sync.Mutex.with(shared, |mut s: wgpu.Surface| {
+        for turn in 0..turns {
+            let done = try shake_once(mut s, card, format, turn)
+            if done is .Ok(n) { let _ = pictures.fetch_add(n, .SeqCst) }
+            if done is .Err(fault) && !fault.lost { let _ = odd.fetch_add(1u64, .SeqCst) }
+        }
+        if lose { card.destroy() }
+    })
+}
+
+priv fn shake_once(mut s: wgpu.Surface, card: wgpu.Card, format: wgpu.TextureFormat, turn: u64) -> u64 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    s.configure(card, wgpu.SurfaceAsk { width: 200 + (turn % 90).to_u32(), height: 200, format })?
+    let n: u64 = 0
+    for _ in 0..2 {
+        if s.acquire(card)? is .Ready { texture, .. } {
+            defer texture.release()
+            card.new_view(texture, wgpu.ViewAsk { format })?.release()
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn forgetful(card: wgpu.Card) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let made = Made.new(card, 1, 30)?
+    let encoder = card.encoder()
+    made.record(mut encoder, 0, 30)
+    // They go while the list that names them is not finished.
+    Made.release(move made)
+    encoder.finish()?
+}
+
+/// A frame in a window: a picture is taken, cleared and shown, or given back unseen as when the frame has failed.
+priv fn show_one(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat, fails_: bool) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Ready { texture, .. } = surface.acquire(card)? else { return false }
+    defer texture.release()
+    let picture = card.new_view(texture, wgpu.ViewAsk { format })?
+    defer picture.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: picture, load: .Clear }], .None)
+    pass.end()
+    let commands = encoder.finish()?
+    if fails_ {
+        commands.discard()
+        return true
+    }
+    let sent = card.send_one(move commands)?
+    surface.present(card)?
+    card.wait(sent)?
+    true
+}
+
+/// What a frame in a window takes from the program's heap once the first ones are drawn, and that each gets its picture.
+fn shown() -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let instance = Windows.module(0)
+        let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
+        defer { let _ = Windows.destroy(window) }
+        shown_in(.Windows { instance, window })?
+    } else { no_window("shown")? }
+}
+
+priv fn shown_in(place: wgpu.Window) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let offer = surface.offer(card)?
+    let format = offer.format() ?? .Bgra8Unorm
+    surface.configure(card, wgpu.SurfaceAsk { width: 320, height: 200, format, present: offer.present(false) })?
+    let missed: u64 = 0
+    for turn in 0u64..20 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
+    let before = std.perf.heap_allocs()
+    for turn in 0u64..100 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
+    let took = std.perf.heap_allocs() - before
+    let good = missed == 0
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} shown: a hundred frames of a window after the first twenty, every fourth given up, take $took pieces of the program's heap; $missed had no picture\n")?
+    good
+}
+
+/// Lists are finished and dropped on many tasks, their objects given back before they are finished, while one task sets a
+/// window up again and again, takes pictures and gives them back, and in the end loses the card if `lose`.
+fn storm(tasks: u64, turns: u64, lose: bool) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let instance = Windows.module(0)
+        let window = Windows.create(0, 32_770, 0, 0x8000_0000, 0, 0, 320, 200, 0, 0, instance, 0)
+        defer { let _ = Windows.destroy(window) }
+        storm_in(.Windows { instance, window }, tasks, turns, lose)?
+    } else { no_window("storm")? }
+}
+
+priv fn no_window(mode: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("NOTE $mode: this opens windows of Windows only\n")?
+    true
+}
+
+priv fn storm_in(place: wgpu.Window, tasks: u64, turns: u64, lose: bool) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    let ask = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let own = wgpu.held_objects()
+    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    let (finished, refused, lost, over, odd) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    let pictures = std.sync.Atomic.new(0u64)
+    let shared = std.sync.Mutex.new(move surface)
+    std.tasks.par_for([who for who in 0..tasks]) { who =>
+        if who == 0 {
+            shake(shared, card, format, turns, lose, pictures, odd)
+            over.store(1, .SeqCst)
+        } else {
+            let after: u64 = 0
+            while over.load(.SeqCst) == 0 || after < 20 {
+                if over.load(.SeqCst) == 1 { after += 1 }
+                let answer = try forgetful(card)
+                match move answer {
+                    .Ok(commands) => {
+                        let _ = finished.fetch_add(1u64, .SeqCst)
+                        commands.discard()
+                    }
+                    .Err(fault) => {
+                        let _ = refused.fetch_add(1u64, .SeqCst)
+                        if fault.lost { let _ = lost.fetch_add(1u64, .SeqCst) }
+                    }
+                }
+            }
+        }
+    }
+    surface = std.sync.Mutex.into_inner(move shared)
+    let held = wgpu.held_objects()
+    let good = odd.load(.SeqCst) == 0 && (lose || held == own && refused.load(.SeqCst) == 0) && finished.load(.SeqCst) > 0
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} storm: ${finished.load(.SeqCst)} lists finished, ${refused.load(.SeqCst)} refused, ${lost.load(.SeqCst)} of them for the lost card, ${pictures.load(.SeqCst)} pictures given back, ${odd.load(.SeqCst)} odd answers of the window, left: '$held' of '$own'\n")?
+    good
+}
+
+/// The card goes, and somebody asks how far it is, while a task still fills a piece of the ring.
+priv fn yank(mut card: wgpu.Card, mut ring: wgpu.Ring, bytes: u64) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let encoder = card.encoder()
+    let sent = card.send_one(encoder.finish()?)?
+    let piece = ring.take(card, bytes)?
+    let places = piece.reserve([bytes / 2])
+    let filling = Vec.filled(1u64 << 20, 7u8)
+    let (over, begun, rounds) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    std.tasks.par_for([0u64, 1]) { who =>
+        if who == 0 {
+            while begun.load(.SeqCst) == 0 {}
+            card.destroy()
+            for _ in 0..200 { let _ = try card.done(sent) }
+            over.store(1, .SeqCst)
+        } else {
+            while over.load(.SeqCst) == 0 {
+                piece.write_at(places[0]) { mut part => for _ in 0..bytes / 2 / (1u64 << 20) { let _ = part.put_bytes(filling) } }
+                begun.store(1, .SeqCst)
+                let _ = rounds.fetch_add(1u64, .SeqCst)
+            }
+        }
+    }
+    ring.give_back(move piece)
+    std.sys.Stdio.write_out("PASS yank: with a piece of ${bytes >> 20} MiB ${rounds.load(.SeqCst)} rounds were written while the card went\n")?
+    true
+}
+
+fn yanked(mut card: wgpu.Card, bytes: u64) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    yank(mut card, mut ring, bytes)?
+}
+
+/// The card goes, and somebody asks how far it is, while other tasks still finish long lists.
+fn gone(rounds: u64) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    let (finished, refused) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    for round in 0..rounds {
+        let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None))?
+        defer wgpu.Card.close(move card)
+        gone_once(mut card, round, finished, refused)?
+    }
+    std.sys.Stdio.write_out("PASS gone: $rounds cards went, ${finished.load(.SeqCst)} long lists were finished and ${refused.load(.SeqCst)} refused\n")?
+    true
+}
+
+priv fn gone_once(mut card: wgpu.Card, round: u64, finished: std.sync.Atomic<u64>, refused: std.sync.Atomic<u64>) needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let made = Made.new(card, 6, 1500)?
+    defer Made.release(move made)
+    let encoder = card.encoder()
+    let sent = card.send_one(encoder.finish()?)?
+    let begun = std.sync.Atomic.new(0u64)
+    std.tasks.par_for([who for who in 0u64..7]) { who =>
+        if who == 6 {
+            while begun.load(.SeqCst) < 6 {}
+            let start = std.perf.now_ns()
+            while std.perf.now_ns() - start < 300_000 + round * 137_000 % 3_000_000 {}
+            card.destroy()
+            for _ in 0..50 { let _ = try card.done(sent) }
+        } else {
+            let _ = begun.fetch_add(1u64, .SeqCst)
+            for _ in 0..6 {
+                match move try { made.listed(card, who, 1500)? } {
+                    .Ok(commands) => {
+                        let _ = finished.fetch_add(1u64, .SeqCst)
+                        commands.discard()
+                    }
+                    .Err(_) => { let _ = refused.fetch_add(1u64, .SeqCst) }
+                }
+            }
+        }
+    }
+}

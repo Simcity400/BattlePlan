@@ -1,0 +1,14 @@
+picker picker
+minimap minimap
+find find berl
+land battle 8392366096446
+tactics battle 8392366096446 tactics
+land2 battle 8482560409662
+naval battle 71614284698217
+naval2 battle 71824738095721
+air air 6
+air2 air 29
+state state 6521
+state2 state 11583
+sea sea 42
+sea2 sea 69

@@ -10,8 +10,7 @@ fn asked_of(lines: str) -> Vec<OfHour> {
     }
     all
 }
-fn of_hour_told(own: Ask, texts: [OfHour], first: u64, last: u64) -> str {
-    let x = script.texts.Expander.new()
+fn of_hour_told(own: Ask, mut keep: Keep, texts: [OfHour], first: u64, last: u64) -> str {
     let out = ""
     for at in first..last {
         let id = "y$at"
@@ -19,8 +18,8 @@ fn of_hour_told(own: Ask, texts: [OfHour], first: u64, last: u64) -> str {
         let (country, raw) = (texts[at].country, texts[at].text.clone())
         let here = own.texts.about(country)
         let said = ""
-        let marks = told(mut said, try here.expand(mut x, raw))
-        marks.push(told(mut said, try here.expand_in(mut x, raw, graph(.State(own.hour.state(at)), .Country(country), .Country(own.hour.country(at))))))
+        let marks = told(mut said, try here.expand(mut keep.x, raw))
+        marks.push(told(mut said, try here.expand_in(mut keep.x, raw, graph(.State(own.hour.state(at)), .Country(country), .Country(own.hour.country(at))))))
         out.push(line(own.only, id, marks, raw, said))
     }
     out

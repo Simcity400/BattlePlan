@@ -1,7 +1,7 @@
-"""Writes blood/pkg/map/world/step.blood and parts.blood out of the list below: python blood/apps/parity/M1/parts.py ROOT [--stubs]
+"""Writes blood/pkg/map/world/step.blood and parts.blood out of the list below: python blood/apps/parity/M1/parts.py ROOT [--stubs | --check]
 
 Each part of the list: its case, its type, its unit, whether there is no map without it, the name it is told by, what it is. --stubs also
-writes a stub for each part, over what stands there: only for a part that nobody has begun."""
+writes a stub for each part, over what stands there: only for a part that nobody has begun. --check writes nothing and exits with 1 if a file is not what this makes."""
 import sys, pathlib
 ROOT = pathlib.Path(sys.argv[1]) / "blood/pkg/map"
 PARTS = [
@@ -42,6 +42,10 @@ PARTS = [
 def snake(name):
     return "".join("_" + c.lower() if c.isupper() else c for c in name).lstrip("_")
 def write(path, text):
+    if "--check" in sys.argv:
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            sys.exit(f"{path.name} is NOT what blood/apps/parity/M1/parts.py makes")
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
 o = ['/// The parts of the map that lie still, one for each unit\'s folder: what each is called, and whether there is a map without it.',

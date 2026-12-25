@@ -30,25 +30,28 @@ priv fn beside_seam(width: f32, reference: f32, x: f32) -> f32 { if width <= 0.0
 /// How many hours the head is past a place.
 priv fn past(head: Head, place: Place) -> f32 { (head.hour - place.hour).to_f32() + head.fraction }
 /// The first place that the head has not reached, at least the second one.
-priv fn Track.next_place(track: Track, head: Head) -> u64 {
-    for at in 0..track.places.len() { if past(head, track.places[at]) < 0.0f32 { return std.num.max(at, 1) } }
-    std.num.max(track.places.len() - 1, 1)
+priv fn next_place(places: [Place], head: Head) -> u64 {
+    for at in 0..places.len() { if past(head, places[at]) < 0.0f32 { return std.num.max(at, 1) } }
+    std.num.max(places.len() - 1, 1)
+}
+/// Where the head is between two places, which may be the same one.
+priv fn on_way(a: Place, b: Place, head: Head, width: f32) -> [f32; 3] {
+    let at = b.at
+    if a.hour != b.hour {
+        let hours = (b.hour - a.hour).to_f32()
+        let share: f32 = if hours > 0.0f32 { (past(head, a) / hours).clamp(0.0f32, 1.0f32) } else { 1.0 }
+        for axis in 0..3u64 { at[axis] = a.at[axis] + (b.at[axis] - a.at[axis]) * share }
+    }
+    if width > 0.0f32 { at[0] = at[0].rem_euclid(width) }
+    at
 }
 pub fn Track.at(track: Track, head: Head) -> [f32; 3] {
     if track.places.is_empty() { return [0.0; 3] }
     let last = track.places.len() - 1
-    let at = track.places[0].at
-    if past(head, track.places[0]) > 0.0f32 {
-        if past(head, track.places[last]) >= 0.0f32 { at = track.places[last].at } else {
-            let to = track.next_place(head)
-            let (a, b) = (track.places[to - 1], track.places[to])
-            let hours = (b.hour - a.hour).to_f32()
-            let share: f32 = if hours > 0.0f32 { (past(head, a) / hours).clamp(0.0f32, 1.0f32) } else { 1.0 }
-            for axis in 0..3u64 { at[axis] = a.at[axis] + (b.at[axis] - a.at[axis]) * share }
-        }
-    }
-    if track.width > 0.0f32 { at[0] = at[0].rem_euclid(track.width) }
-    at
+    if past(head, track.places[0]) <= 0.0f32 { return on_way(track.places[0], track.places[0], head, track.width) }
+    if past(head, track.places[last]) >= 0.0f32 { return on_way(track.places[last], track.places[last], head, track.width) }
+    let to = next_place(track.places, head)
+    on_way(track.places[to - 1], track.places[to], head, track.width)
 }
 /// Whether the unit was at more than one place.
 pub fn Track.moves(track: Track) -> bool {
@@ -164,6 +167,9 @@ pub fn Glides.begin(mut glides: Glides, frame: GlideFrame) {
 /// Whether units stand where the hour has them: before the first picture, in a drag, and while the speed of the game's clock is not recorded.
 /// Whoever hands over ways or places need not work them out then.
 pub fn Glides.is_still(glides: Glides) -> bool { if glides.frame is .Some(frame) { frame.still || frame.clock_speed is .None } else { true } }
+
+/// How long the last pictures took, smoothed as the game does it: what moves by itself goes on by this. Nothing while units stand still.
+pub fn Glides.passed(glides: Glides) -> Option<f32> { if glides.frame is .Some(frame) && !frame.still { .Some(glides.delta) } else { .None } }
 
 /// Whether some unit is still on its way, so that another picture is due.
 pub fn Glides.are_running(glides: Glides) -> bool {
@@ -292,6 +298,36 @@ pub fn Glides.between_hours(glides: Glides, unit: map.base.Unit) -> Option<[f32;
     let .Some(frame) = glides.frame else { return .None }
     let at = glides.tracks.view_of().partition_point({ own => own.0 < unit })
     if frame.still || frame.clock_speed is .None || at == glides.tracks.len() || glides.tracks[at].0 != unit || glides.tracks[at].1.places.len() < 2 { return .None }
-    let track = Track.of(glides.tracks[at].1.places, glides.tracks[at].1.width)
-    if track.moves() { .Some(track.at(frame.head)) } else { .None }
+    between(glides.tracks[at].1.places, glides.tracks[at].1.width, frame.head)
+}
+/// `Track.of(places, width).at(head)` for a unit that moves, without a list of its own: it is asked of every such unit in every picture.
+priv fn between(places: [Place], width: f32, head: Head) -> Option<[f32; 3]> {
+    let last = places.len() - 1
+    let to = last
+    let from_ = last
+    if past(head, places[0]) <= 0.0f32 {
+        from_ = 0
+        to = 0
+    } else if past(head, places[last]) < 0.0f32 {
+        to = next_place(places, head)
+        from_ = to - 1
+    }
+    // Each place is put beside the next one, so the last comes first.
+    let (one, other) = (places[last], places[last])
+    let next = places[last]
+    let moves = false
+    let at = last
+    loop {
+        let own = places[at]
+        if at < last {
+            own.at[0] = beside_seam(width, next.at[0], own.at[0])
+            if own.at != next.at { moves = true }
+        }
+        if at == from_ { one = own }
+        if at == to { other = own }
+        next = own
+        if at == 0 { break }
+        at -= 1
+    }
+    if moves { .Some(on_way(one, other, head, width)) } else { .None }
 }

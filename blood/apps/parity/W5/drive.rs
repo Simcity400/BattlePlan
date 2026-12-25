@@ -49,7 +49,7 @@ pub fn tip_text(tip: Option<Tooltip>) -> String {
 struct Seen {
     clips: Vec<scene_marks::Rect>,
 }
-fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String, is_told: bool) {
+fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String) {
     let foot = panel.foot();
     let scope = foot.scope.as_ref().map_or("-".to_owned(), |scope| scope.text());
     writeln!(out, " foot {scope} | {} {} | {}", p(&foot.all.map(|n| n as u64)), p(&foot.total.as_ref().map(|t| t.printed())), p(&panel.hour())).unwrap();
@@ -60,9 +60,7 @@ fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String, is_to
     for own in panel.drawn() {
         writeln!(out, " d {} {} {:?}", own.subject, own.fact, own.shown).unwrap();
     }
-    if is_told {
-        writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
-    }
+    writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
     let scene = panel.scene_mut();
     if let Some(now) = scene.patch().clips {
         seen.clips = now;
@@ -102,7 +100,31 @@ fn intent_text(intent: &Intent) -> String {
         Intent::ChooseColumns => "columns".to_owned(),
     }
 }
+fn go_on<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, (panel, seen): (&mut Panel<F>, &mut Seen), cx: &Ctx<'_>, (is_first, playing): (bool, bool)) {
+    let clock = Clock {
+        dt: [0.0, 0.016, 0.05, 0.3, 1.0][d.below(5) as usize],
+        fraction: [0.0, 0.3, 0.8, 1.0][d.below(4) as usize],
+        interval: [0.05, 0.5, 2.0, f32::INFINITY][d.below(4) as usize],
+        playing: playing != d.one_in(9),
+        reduced: d.one_in(10),
+        reset: is_first || d.one_in(40),
+    };
+    given.word("pose");
+    given.float(clock.dt);
+    given.float(clock.fraction);
+    given.float(clock.interval);
+    given.flag(clock.playing);
+    given.flag(clock.reduced);
+    given.flag(clock.reset);
+    if panel.needs_rebuild(cx) {
+        let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
+    }
+    let _ = panel.pose(cx, &clock);
+    writeln!(out, "frame {}", p(&panel.wakes())).unwrap();
+    see(panel, seen, out);
+}
 pub static WALKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DRAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
 const NAVS: [Nav; 14] = [Nav::Activate, Nav::Down, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Right, Nav::Left, Nav::Escape, Nav::Char('s'), Nav::Menu, Nav::Right];
 
@@ -138,6 +160,7 @@ where
     let mut now = 0u64;
     let mut at = Point::new(0.0, 0.0);
     let steps = start.map_or(4 + d.below(4), |own| own.steps);
+    let drags = DRAGS.load(Ordering::Relaxed);
     for step in 0..steps {
         if d.one_in(10) {
             look = 1 - look;
@@ -176,7 +199,7 @@ where
             let _ = panel.set_model(Valid::new(made).unwrap(), next.map(|m| Valid::new(m).unwrap()));
         }
         F::page(d, given, &mut panel);
-        if d.one_in(9) {
+        if d.one_in(if drags { 3 } else { 9 }) {
             let zoom = [1.0, 0.8, 1.25, 1.5][d.below(4) as usize];
             panel.set_zoom(zoom);
             given.word("zoom");
@@ -194,11 +217,13 @@ where
             let _ = panel.rebuild(cx, fades);
         }
         writeln!(out, "step {step}").unwrap();
-        see(&mut panel, &mut seen, out, false);
-        for _ in 0..d.below(5) {
+        go_on(d, given, out, (&mut panel, &mut seen), cx, (step == 0, playing));
+        for _ in 0..if drags { 2 + d.below(5) } else { d.below(5) } {
             let room = panel.picture_rect().unwrap();
-            if !d.one_in(4) {
-                at = match d.below(6) {
+            if drags && d.one_in(3) {
+                at = Point::new(at.x + d.below(13) as f32 - 6.0, at.y + d.below(13) as f32 - 6.0);
+            } else if !d.one_in(4) {
+                at = match if drags { [3, 3, 3, 0][d.below(4) as usize] } else { d.below(6) } {
                     0 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y0 + d.below(30) as f32),
                     1 => Point::new(room.x1 + cx.styles.frame.rail_gap + 1.0, room.y0 + d.below(size.1 as u64) as f32),
                     2 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y1 - d.below(30) as f32),
@@ -209,7 +234,7 @@ where
             now += d.below(700);
             let walks = WALKS.load(Ordering::Relaxed);
             let is_back = walks && panel.drill().is_some() && d.one_in(3);
-            let what = if is_back || walks && d.one_in(3) { 6 } else { d.below(13) };
+            let what = if drags && !d.one_in(8) { [8, 0, 0, 0, 9, 9, 2, 10][d.below(8) as usize] } else if is_back || walks && d.one_in(3) { 6 } else { d.below(13) };
             given.word("act");
             given.int(what as u32);
             given.float(at.x);
@@ -261,29 +286,8 @@ where
             };
             writeln!(out, "did {what} {}", done.iter().map(intent_text).collect::<Vec<_>>().join(";")).unwrap();
         }
-        for frame in 0..=d.below(3) {
-            let clock = Clock {
-                dt: [0.0, 0.016, 0.05, 0.3, 1.0][d.below(5) as usize],
-                fraction: [0.0, 0.3, 0.8, 1.0][d.below(4) as usize],
-                interval: [0.05, 0.5, 2.0, f32::INFINITY][d.below(4) as usize],
-                playing: playing != d.one_in(9),
-                reduced: d.one_in(10),
-                reset: step == 0 && frame == 0 || d.one_in(40),
-            };
-            given.word("pose");
-            given.float(clock.dt);
-            given.float(clock.fraction);
-            given.float(clock.interval);
-            given.flag(clock.playing);
-            given.flag(clock.reduced);
-            given.flag(clock.reset);
-            let _ = panel.pose(cx, &clock);
-            if panel.needs_rebuild(cx) {
-                let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
-                panel.look_again(cx);
-            }
-            writeln!(out, "frame {}", p(&panel.due())).unwrap();
-            see(&mut panel, &mut seen, out, true);
+        for _ in 0..=d.below(3) {
+            go_on(d, given, out, (&mut panel, &mut seen), cx, (false, playing));
         }
     }
     given.word("end");

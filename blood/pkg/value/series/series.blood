@@ -16,6 +16,7 @@ pub enum Error {
     OutOfRange { key: value.RowKey, hour: i32 }
     NoLine { line: u64 }
     Misaligned { hour: i32, shift: u32 }
+    Backwards { hour: i32 }
     Hourly { key: value.RowKey }
     Exact { key: value.RowKey, sums: u64, exact: u64 }
 }
@@ -29,6 +30,7 @@ impl std.Show for Error {
             .BeforeOrigin { hour } => "hour $hour is before the series' first hour"
             .OutOfRange { key, hour } => "series ${game.text.quoted(key.text)} has a value at hour $hour too large to record"
             .NoLine { line } => "the series has no line $line"
+            .Backwards { hour } => "hour $hour is before the hour the series has reached"
             .Hourly { key } => "series ${game.text.quoted(key.text)} is given an hourly window; an hourly window is given as its readings, so the picture is the hourly truth"
             .Exact { key, sums, exact } => "series ${game.text.quoted(key.text)} is given $exact exact extents for $sums held buckets; give one for each bucket, or none"
             .Misaligned { hour, shift } => "a window starting at hour $hour does not start a bucket of 2^$shift hours from the series' first hour, or ends after its hour"
@@ -117,6 +119,12 @@ pub fn Series.record(mut series: Series, line: u64, hour: i32, recorded: value.V
     if at < series.lines[line].history.filled() { fail Error.Past { key, hour } }
     let .Some(reading) = read(mut series.reasons, recorded) else { fail Error.OutOfRange { key, hour } }
     series.lines[line].history.push(Point { at: at.to_u32(), reading }) catch { _ => fail Error.OutOfOrder { key, hour } }
+}
+/// The series goes on to a later hour: then `record` what changed since the last one, and `finish`. Its lines stay as they are,
+/// so that an hour costs its own changes and not the campaign before it.
+pub fn Series.go_on(mut series: Series, hour: i32) fails { Error } {
+    if hour < series.hour { fail Error.Backwards { hour } }
+    series.hour = hour
 }
 /// Every line holds its last reading up to the series' hour.
 pub fn Series.finish(mut series: Series) {

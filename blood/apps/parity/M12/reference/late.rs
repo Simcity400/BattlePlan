@@ -5,7 +5,6 @@ use content_reader_layers::content;
 use std::{io, sync::Arc};
 use viewer_native_gui::{lazy_icons::LazyTextures, native_gui::Assets, native_windows::WindowCache, sprites::Interface, text};
 
-/// What the app says of window art that comes behind the first pictures.
 pub fn late(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
     let mut assets = Assets::default();
     assets.sprites.extend(chosen(read, 12));
@@ -25,8 +24,6 @@ pub fn late(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
-/// Which files the map takes its interface from, and the fonts of its texts: document.rs around map_icons.rs, `load_core_with_products`, as far
-/// as they decide it.
 pub fn opened(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
     let (loaded, fallbacks) = content::observe_overlay_refusals_isolated(|| {
         read.mounted.artwork("map icons and interface", |stack| {

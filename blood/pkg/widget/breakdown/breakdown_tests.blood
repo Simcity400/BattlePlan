@@ -93,12 +93,12 @@ test "an hour that comes draws only the rows that changed" {
         let kit = Kit.new()
         let page = Page.of(three(.Parts))
         page.show(kit)
-        let before: Vec<u64> = if page.laid is .Some(l) { [own.number for own in l.drawn] } else { [] }
+        let before: Vec<u64> = if page.laid is .Some(l) { [own.bits for own in l.drawn] } else { [] }
         page.own.now.parts[4].name = words("Another")
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<u64> = if page.laid is .Some(l) { [own.number for own in l.drawn] } else { [] }
+        let after: Vec<u64> = if page.laid is .Some(l) { [own.bits for own in l.drawn] } else { [] }
         let changed = [i for i in 0..std.num.min(before.len(), after.len()) if before[i] != after[i]]
         assert before.len() == after.len() && before.len() > 3 && changed.len() == 1
     }
@@ -112,7 +112,7 @@ priv fn shows_table(path: Vec<Step>, kit: Kit) -> bool needs { draw.text.Plain, 
         if has_table { page.own.now.spec.details.push(("", .Table(table))) }
         page.opened.path = path.clone()
         page.show(kit)
-        if page.laid is .Some(l) { numbers.push(l.drawn[0].made_of.bits) }
+        if page.laid is .Some(l) { numbers.push(l.drawn[0].bits) }
     }
     numbers[0] != numbers[1]
 }
@@ -126,16 +126,60 @@ test "a part is opened, saved, held and left again" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
         let own = three(.Parts)
         let opened = Opened.new()
-        assert opened.hold(["r:b"]) && opened.saved(own) == ["r:b", "n:Part b"] && opened.level() != Opened.new().level()
+        assert hold_steps(mut opened, ["r:b"]) && opened.saved(own) == ["r:b", "n:Part b"] && opened.level() != Opened.new().level()
         assert !opened.follow(own) && own.drill(opened) is .Some(_)
         // The widget's own subject is not left.
         opened.set_root(["r:b", "n:Part b"])
-        assert !opened.back() && own.drill(opened) is .None && !opened.hold(["r:a"])
+        assert !opened.back() && own.drill(opened) is .None && !hold_steps(mut opened, ["r:a"])
         // Saved places that cannot be read are passed over.
         assert read_steps(["o:x:", "o:3", "z", "o:3:b", "r:a"]) == [Step.Other { parent: .Some(value.RowKey.of("b")), from: 3 }, Step.Part(value.RowKey.of("a"))]
         // What is gone at another hour is left, and the list begins anew.
         let other = Opened.new()
         other.path = [Step.Part(value.RowKey.of("b"))]
         assert other.follow(losses(.Parts, [a_part("a", .None, 1)])) && other.path.is_empty()
+    }
+}
+priv fn Page.tell(mut page: Page, input: widget.core.Input) { if page.laid is .Some(l) { let _ = obey_breakdown(mut page.w, mut page.opened, page.own, l, input) } }
+priv fn Page.is_lit(page: Page) -> bool { if page.laid is .Some(l) { l.laid.centre is .Some(_) } else { false } }
+test "on a ring a part that the keyboard was on is left when the pointer moves" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(three(.Ring))
+        page.show(kit)
+        page.rest(kit)
+        page.tell(.Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 })
+        page.rest(kit)
+        assert page.is_lit()
+        page.tell(.Move { at: draw.marks.Point { x: 590.0, y: 390.0 }, over: .None })
+        page.rest(kit)
+        assert !page.is_lit()
+    }
+}
+test "a place that is held again is shown from its beginning" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let page = Page.of(three(.Parts))
+        hold_breakdown(mut page.w, mut page.opened, ["r:b"])
+        page.show(kit)
+        page.rest(kit)
+        page.tell(.Key { nav: .Down, mods: widget.core.Mods {}, time_ms: 0 })
+        page.rest(kit)
+        assert page.w.list.focus is .Some(_) && page.w.keep(page.given, HOUR, kit.cx())
+        hold_breakdown(mut page.w, mut page.opened, ["r:b"])
+        assert page.w.list.focus is .None && !page.w.keep(page.given, HOUR, kit.cx())
+    }
+}
+test "a click counts as far as the pointer may go with it, at every zoom" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for zoom in [1.0f32, 1.5, 0.6] { for (far, is_click) in [(3.5f32, true), (4.5f32, false)] {
+            let page = Page.of(three(.Parts))
+            page.given.zoom = zoom
+            page.show(kit)
+            let over: Option<widget.core.Over> = .Some(widget.core.Over { key: Piece.Part(value.RowKey.of("b")).place(false), rect: draw.marks.Rect {}, local: draw.marks.Point { x: 0.0, y: 0.0 } })
+            page.tell(.Press { at: draw.marks.Point { x: 100.0, y: 100.0 }, over, button: .Primary })
+            page.tell(.Release { at: draw.marks.Point { x: 100.0, y: 100.0 + far * zoom }, over, button: .Primary })
+            assert page.opened.path.is_empty() != is_click
+        } }
     }
 }

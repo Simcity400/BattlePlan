@@ -1,0 +1,348 @@
+/// An hour of designs: what the hooks told is played in its order, and then every design that somebody touched is looked at (Rust: `drain_speculating` in design_changes.rs and what it calls).
+///
+/// **The numbers of `VariantChanges`** go on from hour to hour. First the events get theirs, in the order in which they happened: an organisation came or went, a bonus changed (one number for each design that has it),
+/// a design went. Then the touched designs by their handles, one for each, also for one that comes out as it was: Rust gives that one a number for a row that it leaves out.
+///
+/// **What can't be followed fails**, and then all designs are read anew in the same hour.
+namespace collector.production.designs
+
+/// What an hour came to, until it is told.
+struct Hour {
+    is_read: bool
+    steps: Vec<Step>
+    /// Why there are no changes to tell.
+    lost: Option<str>
+    renewed: Vec<Renewed>
+    /// Designs that only have other bonuses than before, by their addresses.
+    rebonused: Vec<u64>
+    /// The handles of those that went.
+    gone: Vec<u64>
+    /// Whether anything happened to a design, and whether more than its bonuses.
+    has_rows: bool
+    has_whole_rows: bool
+    /// All were read anew, and why a table couldn't be.
+    is_whole: bool
+    refusals: [Option<str>; 4]
+    fog: Option<u8>
+}
+fn Hour.nothing() -> Hour { Hour { is_read: false, steps: [], lost: .None, renewed: [], rebonused: [], gone: [], has_rows: false, has_whole_rows: false, is_whole: false, refusals: [.None, .None, .None, .None], fog: .None } }
+
+/// A design that was read anew, and what it was before: nobody, for a new one.
+struct Renewed { address: u64, was: Known }
+struct Step { number: u64, hour: i32, change: Change }
+enum Change { Gone(u64), Organisation(u64, bool), Bonuses(u64, record.tables.domains.economy.VariantSourceReferences), Design(u32) }
+
+priv fn Designs.step(mut designs: Designs, hour: i32, move change: Change) {
+    designs.hour.steps.push(Step { number: designs.next, hour, change: move change })
+    designs.next += 1
+}
+
+/// No place: a design that the hour before didn't know.
+priv const NOWHERE: u32 = 0xffff_ffff
+/// Who went, with which event, and who has come. The handle of one that was moved isn't known, and 0 stands for it.
+struct Release { event: u64, id: u64, address: u64, place: u32 }
+struct Lives { releases: Vec<Release>, dead: Set<u32>, made: Map<u64, u64> }
+priv fn Lives.release(mut lives: Lives, places: Map<u64, u32>, designs: [Known], event: u64, address: u64, handle: u64) {
+    if lives.made.remove(address) is .Some(id) {
+        lives.releases.push(Release { event, id: if id != 0 { id } else { handle }, address, place: NOWHERE })
+        return
+    }
+    let .Some(place) = places.lookup(address) else { return }
+    if lives.dead.contains(place) { return }
+    lives.dead.insert(place)
+    lives.releases.push(Release { event, id: designs[place.to_u64()].id, address, place })
+}
+priv fn Lives.is_alive(lives: Lives, places: Map<u64, u32>, address: u64) -> bool {
+    if lives.made.contains(address) { return true }
+    if places.lookup(address) is .Some(place) { !lives.dead.contains(place) } else { false }
+}
+/// Goes through the comings and goings alone, for who is there at the end decides whom an event is about.
+fn Designs.lives(designs: Designs, told: [collector.core.Event]) -> Lives fails { engine.memory.Refused } {
+    let lives = Lives { releases: [], dead: Set.new(), made: Map.new() }
+    for i in 0..told.len() {
+        let kind = told[i].fields[0] & 0xff
+        let (first, second) = (told[i].fields[1], told[i].fields[2])
+        if kind == PUBLISHED { if !lives.is_alive(designs.places, first) { lives.made.insert(first, second) } }
+        else if kind == DESTROYED { lives.release(designs.places, designs.all, i, first, second) }
+        else if kind == MOVED {
+            let is_ours = lives.is_alive(designs.places, first) || lives.is_alive(designs.places, second)
+            lives.release(designs.places, designs.all, i, first, 0)
+            lives.release(designs.places, designs.all, i, second, 0)
+            if is_ours { lives.made.insert(first, 0) }
+        }
+    }
+    for one in lives.releases { if one.id == 0 { fail engine.memory.Refused { why: "variant replacement identity unknown" } } }
+    lives
+}
+
+/// A design to look at. They stand by their handles.
+@derive(Copy)
+priv struct Mark { id: u64, address: u64, place: u32 }
+priv fn Designs.marks(designs: Designs, touched: [u64], lives: Lives) -> Vec<Mark> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let marks: Vec<Mark> = []
+    for address in touched {
+        if designs.places.lookup(address) is .Some(place) { if !lives.dead.contains(place) { marks.push(Mark { id: designs.all[place.to_u64()].id, address, place }) } }
+    }
+    for (address, handle) in lives.made.entries() { marks.push(Mark { id: if handle != 0 { handle } else { engine.equipment.RegistryRow.read(address)?.id }, address, place: NOWHERE }) }
+    marks.sort_by { a, b => a.id.cmp(b.id) }
+    marks
+}
+
+/// Below this many one job does them all, and a job has as many as this.
+priv const WORTH_SHARING: u64 = 64
+priv const MARKED_A_JOB: u64 = 48
+priv fn Designs.look_at(mut designs: Designs, marks: [Mark]) -> Vec<Found> needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+    if marks.is_empty() { return [] }
+    let quiet = Quiet.now()
+    let jobs: Vec<Job> = []
+    let some: Vec<Marked> = []
+    let size = if marks.len() < WORTH_SHARING { marks.len() } else { MARKED_A_JOB }
+    for i in 0..marks.len() {
+        let witness = if marks[i].place == NOWHERE { Witness.none() } else { std.mem.replace(mut designs.all[marks[i].place.to_u64()].witness, Witness.none()) }
+        some.push(Marked { address: marks[i].address, id: marks[i].id, witness: move witness })
+        if some.len() == size || i + 1 == marks.len() { jobs.push(Job { all: [], marked: std.mem.take(mut some), quiet }) }
+    }
+    let done = collector.production.each_share<Job, Found>(collector.workers.Crews.production_designs(), move jobs, { move job => found_by(move job) })
+    let .Some(parts) = move done else { fail engine.memory.Refused { why: "variant speculative read count mismatch" } }
+    for part in parts { if part.refusal() is .Some(why) { fail engine.memory.Refused { why } } }
+    parts
+}
+
+/// What nobody vouched for. Rust has these words for it.
+const UNOBSERVED: str = "variant change interval has an unobserved or running writer"
+priv const LOST_PARENT: str = "variant parent identity has a consumed saved binding"
+
+fn Designs.play(mut designs: Designs, at: collector.projection.At, events: [collector.core.Event]) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+    let touched: Vec<u64> = []
+    if !DESIGNS.touched(designs.since, mut touched) { fail engine.memory.Refused { why: UNOBSERVED } }
+    let told: Vec<collector.core.Event> = [event for event in events if event.number > designs.heard && event.world == at.world && event.is_of(HEARS)]
+    if touched.is_empty() && told.is_empty() { return }
+    let lives = designs.lives(told)?
+    let went: Set<u64> = Set.new()
+    for one in lives.releases { went.insert(one.id) }
+    if designs.has_child_of(went) { fail engine.memory.Refused { why: LOST_PARENT } }
+
+    let marks = designs.marks(touched, lives)?
+    let found = designs.look_at(marks)?
+    // What is read anew this hour takes no part in what happened to bonuses and organisations: it says itself how they came out.
+    let idle: Set<u32> = Set.new()
+    for mark in marks { if mark.place != NOWHERE { idle.insert(mark.place) } }
+    designs.play_events(at.game, told, lives.releases, mut idle)?
+    for one in lives.releases { if one.place != NOWHERE { designs.take_out(one.place) } }
+    designs.renew(at.hour, marks, move found)?
+    if went.is_empty() { return }
+    // One that came to lie where another one was may be taken for it by whoever still names that one.
+    let places: Set<u64> = Set.new()
+    for one in lives.releases { places.insert(one.address) }
+    for mark in marks { if mark.place == NOWHERE && places.contains(mark.address) { went.insert(mark.id) } }
+    if designs.has_child_of(went) { fail engine.memory.Refused { why: LOST_PARENT } }
+}
+priv fn Designs.has_child_of(designs: Designs, parents: Set<u64>) -> bool {
+    if parents.is_empty() { return false }
+    for i in 0..designs.all.len() { if designs.all[i].id != 0 && parents.contains(designs.all[i].definition.state.parent ?? 0) { return true } }
+    false
+}
+
+/// Takes a design out of what is known.
+priv fn Designs.take_out(mut designs: Designs, place: u32) {
+    let gone = std.mem.replace(mut designs.all[place.to_u64()], Known.nobody())
+    designs.context.take_away(gone)
+    let _ = designs.places.remove(gone.address)
+    designs.free.push(place)
+    designs.hour.gone.push(gone.id)
+    designs.are_uses_old = true
+}
+/// Puts in one that nobody has known before.
+fn Designs.put_in(mut designs: Designs, move design: Known) {
+    let place = designs.free.pop() catch { std.NotFound { .. } => designs.all.len().to_u32() }
+    designs.places.insert(design.address, place)
+    if place.to_u64() == designs.all.len() { designs.all.push(move design) } else { designs.all[place.to_u64()] = move design }
+}
+/// Notes whether the game still finds the organisation that made a design.
+fn Designs.note_maker(mut designs: Designs, team: u64, is_live: bool) { if team != 0 { designs.organisations.insert(team, is_live) } }
+
+/// Everything that came as an event. `idle` holds the places of designs that events aren't about, and those that go are put into it.
+priv fn Designs.play_events(mut designs: Designs, world: u64, told: [collector.core.Event], releases: [Release], mut idle: Set<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // Of several changes of one bonus only the last can be read. The bonuses that go count all.
+    let last: Map<(bool, u64), u64> = Map.new()
+    for i in 0..told.len() {
+        let kind = told[i].fields[0] & 0xff
+        if kind == BONUS || kind == BONUS_GONE { last.insert((false, told[i].fields[1]), i) }
+        else if kind == PROVIDER || kind == PROVIDER_RESET { last.insert((true, told[i].fields[1]), i) }
+    }
+    let release: u64 = 0
+    let organisations: Vec<u64> = []
+    for i in 0..told.len() {
+        let kind = told[i].fields[0] & 0xff
+        let hour = (told[i].fields[0] >> 32).to_u32().to_i32()
+        let key = told[i].fields[1]
+        if kind == ORGANISATION {
+            if users(designs.uses.organisations, key).is_empty() { continue }
+            // One that the game didn't find any more can't go once more: Rust has forgotten its address by then.
+            if told[i].fields[0] & GONE != 0 && designs.organisations.lookup(key) == .Some(false) { continue }
+            let is_live = told[i].fields[0] & LIVE != 0
+            designs.note_maker(key, is_live)
+            designs.step(hour, .Organisation(key, is_live))
+            if !organisations.contains(key) { organisations.push(key) }
+        }
+        else if kind == BONUS { if last.lookup((false, key)) == .Some(i) { designs.renew_bonus(hour, key, idle)? } }
+        else if kind == BONUS_GONE {
+            for user in users(designs.uses.bonuses, key) { if !idle.contains(user.1) { fail engine.memory.Refused { why: "applied design source destroyed while still referenced" } } }
+        }
+        else if kind == PROVIDER { if last.lookup((true, key)) == .Some(i) { designs.renew_named(world, hour, key, false, idle)? } }
+        else if kind == PROVIDER_RESET { designs.renew_named(world, hour, key, true, idle)? }
+        while release < releases.len() && releases[release].event == i {
+            designs.step(hour, .Gone(releases[release].id))
+            designs.hour.has_rows = true
+            designs.hour.has_whole_rows = true
+            if releases[release].place != NOWHERE { idle.insert(releases[release].place) }
+            release += 1
+        }
+    }
+    for handle in organisations { designs.renew_makers(handle, idle)? }
+}
+
+/// The places of the designs that use something, but for the idle ones.
+priv fn busy(pairs: [(u64, u32)], key: u64, idle: Set<u32>) -> Vec<u64> { [user.1.to_u64() for user in users(pairs, key) if !idle.contains(user.1)] }
+
+priv fn Designs.number(mut designs: Designs, bonus: game.values.equipment.VariantBonusSource) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let met = Numbered { bonuses: Map.new() }
+    let number = met.number(bonus)?
+    designs.bonuses.join(move met)?
+    number
+}
+/// A bonus of an idea or a trait was written.
+priv fn Designs.renew_bonus(mut designs: Designs, hour: i32, address: u64, idle: Set<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if users(designs.uses.bonuses, address).is_empty() { return }
+    let bonus = engine.equipment.EquipmentVariantDesign.read_bonus_source(address)?
+    let number = designs.number(bonus)?
+    let changed: Vec<u64> = []
+    for place in busy(designs.uses.bonuses, address, idle) {
+        let is_other = false
+        for i in 0..designs.all[place].direct.len() {
+            if designs.all[place].direct[i] == address && designs.all[place].definition.state.bonus_sources[i] != number {
+                designs.all[place].definition.state.bonus_sources[i] = number
+                is_other = true
+            }
+        }
+        if is_other { changed.push(place) }
+    }
+    designs.tell_bonuses(hour, move changed)
+}
+/// The bonuses that a country has names for were changed, or all thrown away. A design knows its own by their handles.
+priv fn Designs.renew_named(mut designs: Designs, world: u64, hour: i32, production: u64, are_gone: bool, idle: Set<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let users_of = users(designs.uses.providers, production).to_vec()
+    if users_of.is_empty() { return }
+    let bonuses: Map<u32, u64> = Map.new()
+    if !are_gone {
+        let owner: u32 = if designs.all[users_of[0].1.to_u64()].provider is .Some(provider) { provider.0 } else { 0 }
+        let country = engine.country.CountryReader.new(world)?.resolve(owner)?
+        if engine.equipment.ProductionStatus.manager(country)? != production { fail engine.memory.Refused { why: "design provider address reused outside its owner lifetime" } }
+        bonuses = named_by_handle(production)?
+    }
+    let numbers: Map<(u32, u32), u64> = Map.new()
+    let changed: Vec<u64> = []
+    for place in busy(users_of, production, idle) {
+        let owner: u32 = if designs.all[place].provider is .Some(provider) { provider.0 } else { 0 }
+        let named: Vec<u64> = []
+        for i in 0..designs.all[place].definition.state.named_bonuses.len() {
+            let handle = designs.all[place].definition.state.named_bonuses[i]
+            if handle == std.u32.MAX { continue }
+            let .Some(address) = bonuses.lookup(handle) else { continue }
+            if numbers.lookup((owner, handle)) is .Some(number) {
+                named.push(number)
+                continue
+            }
+            let bonus = engine.equipment.EquipmentVariantDesign.read_named_bonus_source(address, owner, handle)?
+            let number = designs.number(bonus)?
+            numbers.insert((owner, handle), number)
+            named.push(number)
+        }
+        if named == designs.all[place].definition.state.named_sources { continue }
+        designs.all[place].definition.state.named_sources = move named
+        changed.push(place)
+    }
+    designs.tell_bonuses(hour, move changed)
+}
+/// Where each named bonus of a country lies. Of two with one handle the first counts.
+priv fn named_by_handle(production: u64) -> Map<u32, u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(production.wrapping_add(engine.equipment.COUNTRY_NAMED_BONUSES.offset), engine.equipment.NamedBonus.STRIDE) else { fail engine.memory.Refused { why: "design source provider roster unreadable" } }
+    let places: Map<u32, u64> = Map.new()
+    for i in 0..list.count {
+        let .Some(address) = list.element(i, engine.equipment.NamedBonus.STRIDE) else { fail engine.memory.Refused { why: "design source provider address overflow" } }
+        let handle = engine.memory.Object<engine.equipment.NamedBonus> { address }.expect(engine.equipment.NamedBonus.HANDLE, "design source handle unreadable")?
+        if !places.contains(handle) { places.insert(handle, address) }
+    }
+    places
+}
+/// One row for each of these designs, by their handles.
+priv fn Designs.tell_bonuses(mut designs: Designs, hour: i32, move changed: Vec<u64>) {
+    let handles: Vec<(u64, u64)> = [(designs.all[place].id, place) for place in changed]
+    handles.sort_by { a, b => a.0.cmp(b.0) }
+    for (id, place) in handles {
+        let references = record.tables.domains.economy.VariantSourceReferences { direct: designs.all[place].definition.state.bonus_sources.clone(), named: designs.all[place].definition.state.named_sources.clone() }
+        designs.step(hour, .Bonuses(id, move references))
+        designs.hour.rebonused.push(designs.all[place].address)
+        designs.hour.has_rows = true
+    }
+}
+/// An organisation came or went, so it may be another country that is asked what changing it costs.
+priv fn Designs.renew_makers(mut designs: Designs, handle: u64, idle: Set<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let maker: Option<u32> = .None
+    if engine.equipment.ReferenceRegistry.resolve(handle)? is .Some(organisation) {
+        match (try owner_of(handle, organisation)) {
+            .Ok(country) => maker = .Some(country)
+            .Err(_) => designs.context.is_known = false
+        }
+    }
+    for place in busy(designs.uses.organisations, handle, idle) {
+        let was = designs.all[place].maker
+        if was == maker { continue }
+        designs.context.take_maker(was)
+        designs.context.add_maker(maker)
+        designs.all[place].maker = maker
+    }
+}
+
+/// Takes in what came of the marked designs, in the order of the marks.
+priv fn Designs.renew(mut designs: Designs, hour: i32, marks: [Mark], move found: Vec<Found>) fails { engine.memory.Refused } {
+    let next: u64 = 0
+    for part in move found {
+        let Found { designs: some, same, numbered, left_out, withheld, .. } = move part
+        designs.withheld.add(withheld)
+        designs.left_out.add(left_out)
+        designs.bonuses.join(move numbered)?
+        some.reverse()
+        for witness in move same {
+            let mark = marks[next]
+            next += 1
+            designs.hour.has_rows = true
+            if !witness.is_none() {
+                // The number of a row that nobody gets to see.
+                designs.next += 1
+                let at = mark.place.to_u64()
+                designs.all[at].witness = move witness
+                let (team, is_live) = (designs.all[at].definition.state.design_team, designs.all[at].definition.state.design_team_serialized)
+                designs.note_maker(team, is_live)
+                continue
+            }
+            let now = some.pop() catch { std.NotFound { .. } => fail engine.memory.Refused { why: "variant speculative read count mismatch" } }
+            designs.take_in(hour, mark, move now)
+        }
+    }
+}
+priv fn Designs.take_in(mut designs: Designs, hour: i32, mark: Mark, move now: Known) {
+    let was = if mark.place == NOWHERE { Known.nobody() } else { std.mem.replace(mut designs.all[mark.place.to_u64()], Known.nobody()) }
+    if !asks_for_the_same(was, now) {
+        if was.id != 0 { designs.context.take_away(was) }
+        designs.context.add(now)
+    }
+    if was.id != now.id || was.direct != now.direct || was.provider != now.provider || was.definition.state.design_team != now.definition.state.design_team { designs.are_uses_old = true }
+    let (team, is_live) = (now.definition.state.design_team, now.definition.state.design_team_serialized)
+    designs.note_maker(team, is_live)
+    let at = designs.hour.renewed.len().to_u32()
+    designs.step(hour, .Design(at))
+    designs.hour.has_whole_rows = true
+    if mark.place == NOWHERE { designs.put_in(move now) } else { designs.all[mark.place.to_u64()] = move now }
+    designs.hour.renewed.push(Renewed { address: mark.address, was: move was })
+}

@@ -1,4 +1,4 @@
-"""Runs the Blood side of this comparison and says for each part how many pictures differ (Python 3.11+).
+"""Runs the Blood side of this comparison and says for each part how many lines differ (Python 3.11+).
 
 usage: python blood/apps/parity/W5/compare.py OUT [PART ..] [-- PROGRAM]
 

@@ -1,0 +1,23 @@
+namespace bnaga
+
+test "every half float is worth what the processor says" {
+    for bits in 0u32..65536 {
+        let half = bits.to_u16()
+        assert half_value(half).to_bits() == std.f16.from_bits(half).to_f32().to_bits()
+    }
+}
+
+test "a float becomes the half that the processor makes of it" {
+    // Around every half and every middle between two of them, and a walk over all sizes.
+    for bits in 0u32..65536 {
+        let near = std.f16.from_bits(bits.to_u16()).to_f32().to_bits()
+        for step in [0u32, 1, 2, 0x0fff, 0x1000, 0x1001, 0x1fff] {
+            let v = std.f32.from_bits(near.wrapping_add(step))
+            assert half_bits(v) == v.to_f16().to_bits()
+        }
+    }
+    for i in 0u32..1_000_000 {
+        let v = std.f32.from_bits(i.wrapping_mul(4294))
+        assert half_bits(v) == v.to_f16().to_bits()
+    }
+}

@@ -168,23 +168,27 @@ pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp {
 /// what it showed is gone. Where nothing has changed since the last time it does nothing.
 pub fn Given.tell(given: Given, mut state: State, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
     if to.data is .Some(_) && state.told.stamp == told_stamp(given, state, to, cx) { return }
-    if state.follow(given.now) { w.list = widget.core.ListState {} }
+    if state.follow(given.now) { widget.family.forget_list(mut w) }
     to.data = .Some(given.picture(state))
     to.foot = given.now.foot(state, w.body_cx(to, cx))
     to.frame.back = given.now.drill(state)
     state.told.stamp = told_stamp(given, state, to, cx)
 }
 priv fn told_stamp(given: Given, state: State, to: widget.core.WidgetGiven, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((given.picture(state).bits, cx.look, to.names)) }
-/// Forgets what this matrix does not have any more: an order of other rows, or an opened cell without parts. Whoever keeps the
-/// widget calls it with the data of every build; if it answers yes, the list begins anew.
+/// Forgets what this matrix does not have any more: an order of other rows, or what is opened where nothing can be opened at all. A
+/// cell that has no parts at this hour stays opened. Whoever keeps the widget calls it with the data of every build; if it answers
+/// yes, the list begins anew.
 pub fn State.follow(mut state: State, own: Matrix) -> bool needs { value.missing.Met } {
     let is_kept = false
     if state.order is .Some(keys) { is_kept = keys.len() == own.rows.len() && !keys.any({ key => own.row_at(key) is .None }) && !is_natural(own, keys) }
     if !is_kept { state.order = .None }
     let .Some(cell) = state.opened else { return false }
-    if !state.is_root && !can_open(own, cell.0, cell.1) { leave_cell(mut state); return true }
+    let .Some(shown) = cell_breakdown(own, state) else {
+        if state.is_root || can_open(own, cell.0, cell.1) { return false }
+        leave_cell(mut state)
+        return true
+    }
     fix_path(mut state)
-    let .Some(shown) = cell_breakdown(own, state) else { return false }
     state.parts.follow(shown)
 }
 priv fn is_natural(own: Matrix, keys: [str]) -> bool {

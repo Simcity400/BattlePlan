@@ -72,15 +72,18 @@ priv fn drill_to(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: P
     if piece is .Other { parent, from } { path.push(.Other { parent: parent.clone(), from }) }
     .Some(path)
 }
+/// Opens a saved place and holds it, if it is below the widget's own subject. The list begins anew.
+pub fn hold_breakdown(mut w: widget.core.Widget, mut opened: Opened, saved: [str]) { if hold_steps(mut opened, saved) { widget.family.forget_list(mut w) } }
 /// One step back, by Escape or the frame's way back. The list begins anew.
 pub fn leave_breakdown(mut w: widget.core.Widget, mut opened: Opened) {
     let _ = opened.back()
     w.list.hover = .None
     w.list.focus = .None
     w.list.scroll = widget.core.Scroll {}
+    w.kept.is_due = true
 }
 /// Obeys an input. What it asks of the page is answered; what is opened changes in `opened`.
-pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Given, l: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
     if input is .Key { nav: .Escape, .. } && opened.path.len() > opened.root {
         let was_scrolled = widget.family.is_scrolled(w)
         leave_breakdown(mut w, mut opened)
@@ -89,8 +92,9 @@ pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Give
     }
     // A legend that hides everything leaves nothing to walk to; the list of the core does not know lists without rows.
     if l.laid.entries.is_empty() && input is .Key { nav: .Up | .Down, .. } { return [] }
-    let event = w.obey(input, Rows { laid: l }, f)
-    if l.laid.form is .Ring && input is .Move { .. } { w.list.keyboard = false }
+    let event = w.obey(input, Rows { laid: l }, l.rules)
+    // The core has compared the list before this.
+    if l.laid.form is .Ring && input is .Move { .. } && w.list.keyboard { w.list.keyboard = false; w.kept.is_due = true }
     let .Some(own) = event else { return [] }
     let .Activate(key) = own else { return [.Menu] }
     let found = l.piece(key)

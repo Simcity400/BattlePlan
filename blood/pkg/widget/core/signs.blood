@@ -2,7 +2,8 @@
 namespace widget.core
 
 /// The slot of a widget's body: what lies in it fades with it.
-pub fn body_slot() -> draw.marks.Key { draw.marks.Key.of("body") }
+pub fn body_slot() -> draw.marks.Key { BODY }
+priv const BODY: draw.marks.Key = draw.marks.Key.of("body")
 /// Begins the body: from here on everything is drawn in its slot, this clearly.
 pub fn begin_body(mut out: draw.marks.Out, opacity: f32) {
     let slot = out.slot(body_slot(), draw.marks.Transform.IDENTITY.with_opacity(opacity))

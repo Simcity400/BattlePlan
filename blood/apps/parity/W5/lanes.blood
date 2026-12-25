@@ -65,11 +65,11 @@ pub fn LanesHeld.build(mut held: LanesHeld, mut w: widget.core.Widget, given: wi
     widget.lanes.build_lanes(mut w, given, own, held.state, mut held.laid, fades, cx, design)
     held.given = .Some(own)
 }
-pub fn LanesHeld.obey(mut held: LanesHeld, mut w: widget.core.Widget, input: widget.core.Input, cx: widget.core.Cx) -> Vec<widget.family.Intent> {
+pub fn LanesHeld.obey(mut held: LanesHeld, mut w: widget.core.Widget, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let .Some(own) = std.mem.replace(mut held.given, .None) else { return [] }
     let done: Vec<widget.family.Intent> = []
     if held.laid is .Some(laid) {
-        for asked in widget.lanes.obey_lanes(mut w, mut held.state, own, laid, input, cx) { if asked is .Drill(into) { held.drilling.enter(into.clone()) } else { done.push(asked.clone()) } }
+        for asked in widget.lanes.obey_lanes(mut w, mut held.state, own, laid, input) { if asked is .Drill(into) { held.drilling.enter(into.clone()) } else { done.push(asked.clone()) } }
     }
     held.given = .Some(own)
     done

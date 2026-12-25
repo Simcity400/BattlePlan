@@ -1,4 +1,5 @@
-/// A Blood value that hooks, exports and threads of our own all reach through a slot.
+/// A Blood value that hooks, exports and threads of our own all reach through a slot: `Root` for one that changes, `Fixed` for one that
+/// doesn't.
 namespace collector.slots
 
 /// The value behind a slot. Everything the DLL keeps lives in one or a few of these. Make each one a
@@ -27,17 +28,17 @@ pub fn Root.open<T: std.Portable + std.Storable>(root: Root<T>, move value: T) -
 
 /// Runs `use` on the value, one thread at a time. `.None` when the root is closed.
 pub fn Root.with<T: std.Portable + std.Storable, R>(root: Root<T>, use: (mut T) -> R from { use } fails E) -> Option<R> needs { Native } fails E {
-    let .Some(shared) = root.claim() else { return .None }
+    let .Some(shared) = claim(root.slot, root.key) else { return .None }
     defer Shared.release_mutex(move shared)
     .Some(Shared.with_mutex(shared, use)?)
 }
 
-/// The handle is free again as soon as this returns, so threads only wait for each other inside `use`.
-priv fn Root.claim<T: std.Portable + std.Storable>(root: Root<T>) -> Option<Shared<Mutex<T>>> needs { Native } {
+/// The handle is free again as soon as this returns, so threads only wait for each other inside `Root.with`.
+priv fn claim<T: ?Discard + std.Portable + std.Shareable>(slot: Slot, key: std.hot.BoxKey<Shared<T>>) -> Option<Shared<T>> needs { Native } {
     loop (tries: u32 = 0) {
-        let handle = root.slot.load()
+        let handle = slot.load()
         if handle == 0 { return .None }
-        match std.hot.try_box_lease(handle, root.key) {
+        match std.hot.try_box_lease(handle, key) {
             .Claimed((lease, shared)) => {
                 let mine = shared.share()
                 std.hot.box_restore(move lease, move shared)
@@ -45,7 +46,7 @@ priv fn Root.claim<T: std.Portable + std.Storable>(root: Root<T>) -> Option<Shar
             }
             .Busy => {}
             // Closed since the slot was read, or a root of another type has this slot: that is a mistake.
-            .Invalid => assert root.slot.load() != handle
+            .Invalid => assert slot.load() != handle
         }
         Native.pause(tries)
         continue(tries.wrapping_add(1))
@@ -60,6 +61,48 @@ pub fn Root.close<T: std.Portable + std.Storable>(root: Root<T>) needs { Native 
     loop (tries: u32 = 0) {
         if std.hot.try_box_into_inner<Shared<Mutex<T>>>(handle) is .Some(shared) {
             Shared.release_mutex(move shared)
+            return
+        }
+        Native.pause(tries)
+        continue(tries.wrapping_add(1))
+    }
+}
+
+/// A value that is made once and then only read. Any number of threads read it at the same time, for as long as they like, and none waits
+/// for another. A trap while reading harms nobody else.
+pub struct Fixed<T> { priv slot: Slot, priv key: std.hot.BoxKey<Shared<T>> }
+
+pub fn Fixed.at<T: std.Portable + std.Shareable>(slot: Slot) -> Fixed<T> { Fixed { slot, key: std.hot.box_key() } }
+
+/// False when the slot is taken or the table of handles is full; the value is dropped then.
+pub fn Fixed.open<T: std.Portable + std.Shareable>(fixed: Fixed<T>, move value: T) -> bool needs { Native } {
+    match std.hot.try_box_new_shared<Shared<T>>(Shared.new(move value)) {
+        .Ok(handle) => {
+            if fixed.slot.replace(0, handle) { return true }
+            Shared.release(std.hot.box_into_inner<Shared<T>>(handle))
+            false
+        }
+        .Err(refused) => {
+            Shared.release(move refused)
+            false
+        }
+    }
+}
+
+/// Runs `use` on the value. `.None` when there is none.
+pub fn Fixed.look<T: std.Portable + std.Shareable, R>(fixed: Fixed<T>, use: T -> R from { use }) -> Option<R> needs { Native } {
+    let .Some(shared) = claim(fixed.slot, fixed.key) else { return .None }
+    defer Shared.release(move shared)
+    .Some(Shared.with(shared, use))
+}
+
+/// Whoever still reads finishes first; the last one drops the value.
+pub fn Fixed.close<T: std.Portable + std.Shareable>(fixed: Fixed<T>) needs { Native } {
+    let handle = fixed.slot.swap(0)
+    if handle == 0 { return }
+    loop (tries: u32 = 0) {
+        if std.hot.try_box_into_inner<Shared<T>>(handle) is .Some(shared) {
+            Shared.release(move shared)
             return
         }
         Native.pause(tries)
