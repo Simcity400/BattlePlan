@@ -11,7 +11,8 @@ computer with four cores and eight threads waits for it. A turn of the app that 
 cycles from the input to the last send, and the card's own time for that picture. Where the frame waits, for helpers, a timer, a
 file or the card, the app says `wait` before and `mark` after it. The length is that of the thread's own work, and of each wait the
 work of the helper that worked longest for it, or all helpers' divided by four cores, whichever is more, or the time that the app
-asked a timer for. The card's time comes on top, all sends of the round together. What a helper does for later frames is no part of
+asked a timer for. The card's time comes on top, all sends of the round together. A wait may take longer than its helpers worked
+only by the card's time that the frame waited for itself (card_awaited), not by that of the send with which its clock ends. What a helper does for later frames is no part of
 it: the app says `aside` around that. All threads together may do no more than Rust's.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
@@ -19,7 +20,7 @@ baseline. Neither the very first round after the start of a program nor its slow
 goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under four milliseconds, all at the
 95th percentile (at), over all rounds and over the first turns after the start alone. For these the length on four cores has to stay
 below the goal, and so has the time that really passes on a machine of its own together with what the card takes here. The very first
-round after each start has to stay below it by itself, because the baseline times one opening a process and not the twentieth. The eight
+rounds after the starts have to stay below it by themselves, because the baseline times one opening a process and not the twentieth. The eight
 processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
 map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
 the same run counts. The old way is timed beside it.
@@ -27,7 +28,10 @@ the same run counts. The old way is timed beside it.
 inputs is how many different things a row does, counted in the Rust app's own script (tools/check-desktop-perf.py, measure.rs): six
 jumps, three hours, 125 near seeks, 84 far ones and 91 page switches among the storm's 300 changes from seed 1444, 109 and 91 among the
 map's 200. Round i of a turn does input INPUT + i, counted on from the row's last to its first again. A start does all of them, each as
-often as every other, and a run that did not leaves the row open.
+often as every other, and a run that did not leaves the row open. In a row of more than 20 inputs the mean goes over all of them and
+leaves out none. slowest says that the baseline is the slowest of the inputs and not their mean: so are both programs judged then.
+A row called _p50 has the median of its inputs as its baseline, and both programs are judged by that (lead, 25 December), but for the
+three with a goal of the user's own at the 95th percentile.
 
 A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
 (provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
@@ -63,12 +67,12 @@ rust = "device.poll(PollType::Poll)"
 
 [provides.card_times]
 unit = "D2 for the page, M2 for the map, on X1's Encoder.time"
-what = "two time stamps around everything that one send holds, given to pace.card after the clock, once for each send, and the number of all sends to pace.sent, counted where they are sent and not where they are timed. A picture in two halves is two sends"
+what = "two time stamps around everything that one send holds, given to pace.card after the clock, once for each send, or to pace.card_awaited if the frame itself waited for that send before its clock ended (a turn of several pictures waits for all but the last), and the number of all sends to pace.sent, counted where they are sent and not where they are timed. A picture in two halves is two sends"
 rust = "BATTLEPLAN_GPU_TIMESTAMPS, app-kit/draw_pass.rs:449"
 
 [provides.wait_wake]
 unit = "A7"
-what = "blocks until there is something new, with pace.wait before and pace.mark after it, and tells pace.timer how long it asked a timer for if that ended the wait. So does every other wait of a turn, a call that spreads its work over helpers and comes back when all is done among them, a lock that a helper can hold, a ring that is full, a pipeline that the driver makes. The system tells pace.py whether the frame's thread gave up the processor by itself, so one that is missing is found on the fullest computer and leaves the row open. Helpers may call the same functions: their marks count for nothing"
+what = "blocks until there is something new, with pace.wait before and pace.mark after it, and tells pace.timer how long it asked a timer for if that ended the wait. So does every other wait of a turn, a call that spreads its work over helpers and comes back when all is done among them, a lock that a helper can hold, a ring that is full, a pipeline that the driver makes. The system tells pace.py whether the frame's thread gave up the processor by itself, so one that is missing is found on the fullest computer and leaves the row open. Only the thread that began the round may say these: by a helper they end the program and name themselves, so they stand around the call that spreads the work and not in what the helpers share"
 rust = "Pace::wait_woken in measure.rs; the fixed sleeps of 1 ms in hover, expand, drill and click are told as timers"
 
 [provides.aside]
@@ -118,7 +122,7 @@ what = "the same after 14 ms of rest"
 
 [common.say_everything]
 operation = 1004
-what = "all of it aside: hands over and marks, tells a timer of 3 ms that nobody waits for and marks, waits and stops; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells of two sends, by the card's clock from 1000 to 3000 at 2.5 ns and from 0 to 1000 at 1 ns"
+what = "all of it aside: hands over and marks, tells a timer of 3 ms that nobody waits for and marks, waits and stops; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells of two sends, by the card's clock from 1000 to 3000 at 2.5 ns and, as one that it waited for, from 0 to 1000 at 1 ns"
 
 [common.layers]
 operation = 1005
@@ -335,6 +339,7 @@ blood_now = false
 name = "dashboard_drag_settle"
 group = "page_drag"
 inputs = 4
+slowest = true
 times = "from letting go until every visible widget shows the hour, the slowest of four sweeps"
 blood_now = false
 
@@ -545,6 +550,7 @@ blood_now = false
 name = "map_drag_settle"
 group = "map_hour"
 inputs = 4
+slowest = true
 times = "from letting go until the map shows the hour, the slowest of four sweeps"
 fault = "almost all of it is waiting, so cycles alone would call it short: the app's timers count in the chain"
 blood_now = false

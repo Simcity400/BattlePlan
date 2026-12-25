@@ -1,0 +1,137 @@
+/// Tables that are kept from build to build against tables built from nothing. After every change of the source, the choices, the size, the
+/// list or the pointer both have to look the same, whatever a build has taken over.
+namespace parity.w2
+
+/// All that can be seen of a table once nothing moves in it any more.
+priv fn seen_of(mut table: widget.table.Table, given: widget.core.WidgetGiven, cx: widget.core.Cx) -> Vec<str> needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let _ = table.widget.step(given, widget.core.FrameTime { dt: 1.0, fraction: 0.0, interval: 2.0, reset: true }, cx)
+    let out: Vec<str> = []
+    let list = table.widget.list
+    out.push("l ${key_text(list.hover)} ${key_text(list.focus)} ${p(list.scroll.at())} ${p(table.widget.across)}")
+    let foot = table.widget.foot
+    out.push("f ${if foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }} ${foot.total is .Some(_)} ${p(table.widget.view.shown)}")
+    if table.laid is .Some(laid) {
+        out.push("w ${p(laid.natural.width)} ${p(laid.natural.height)} ${p(laid.natural.every)} ${laid.natural.grows} ${laid.natural.stretches}")
+        for own in widget.table.drawn_facts(table.on_sheet().model, laid) { out.push("d ${own.subject} ${own.fact}") }
+    }
+    if table.card(given, .None) is .Some(tip) { out.push("t ${tip_text(tip)}") }
+    let clips = [four(clip) for clip in table.widget.kept.sheet.clips()]
+    for item in table.widget.kept.sheet.draw_list() {
+        let m = item.0
+        let s = item.1
+        let own: str = "m ${m.kind} ${m.flags} ${m.color} ${m.color2}"
+        for i in 0..4 { own.push(" ${p(m.a[i])} ${p(m.b[i])} ${p(m.f[i])}") }
+        own.push(" clip ${if m.clip.to_u64() < clips.len() { clips[m.clip.to_u64()].clone() } else { "?" }} slot")
+        for x in [s.translate[0], s.translate[1], s.scale[0], s.scale[1], s.opacity, s.wave[0], s.wave[1], s.phase, s.nudge[0], s.nudge[1], s.nudge[2], s.nudge[3], s.shade, s.tint[0], s.tint[1], s.tint[2]] { own.push(" ${p(x)}") }
+        out.push(own)
+    }
+    for node in table.widget.kept.sheet.spoken() { out.push("n ${node_text(node)}") }
+    let keys: Vec<u64> = [key.bits for key in table.widget.kept.sheet.hit_keys()]
+    keys.sort()
+    keys.dedup()
+    for key in keys { out.push("h $key ${if table.widget.kept.sheet.extent(draw.marks.Key { bits: key }) is .Some(r) { four(r) } else { "-" }}") }
+    // Rows that lie over nothing may come in another order.
+    out.sort()
+    out
+}
+priv struct Kept { table: widget.table.Table, given: widget.core.WidgetGiven, model: widget.table.Model, next: Option<widget.table.Model>, around: widget.family.Around }
+priv fn build_as_page(mut table: widget.table.Table, mut given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    table.tell(mut given)
+    if !table.keep(given, hour, cx) { let _ = table.build(given, draw.marks.Fades.NONE, cx, design) }
+}
+/// Something that somebody does to the table and not to what it shows.
+priv fn choose_something(mut k: Kept, mut d: Dice) -> str {
+    let columns = k.model.columns.len()
+    if columns == 0 { return "" }
+    let key = k.model.columns[d.below(columns)].key
+    match d.below(8) {
+        0 => { k.table.state.sort = .Some((key.clone(), if d.below(2) == 0 { .Ascending } else { .Descending })); k.table.state.revision += 1; "sort" }
+        1 => { k.table.state.top = if d.below(3) == 0 { .None } else { .Some(1 + d.below(12).to_u32()) }; k.table.state.revision += 1; "how many" }
+        2 => { k.table.state.choices = k.table.state.choices.with_column(key, widget.table.ColumnChoice { width: .Some((20 + d.below(300)).to_u16()) }); k.table.state.revision += 1; "width chosen" }
+        3 => { k.table.state.choices.bars = .Some(if d.below(2) == 0 { .All } else { .Off }); k.table.state.revision += 1; "bars chosen" }
+        4 => {
+            let branches = [row.key.clone() for row in k.model.rows if row.info.is_branch]
+            if branches.is_empty() { return "" }
+            k.table.state.open.insert(branches[d.below(branches.len())].clone(), d.below(2) == 0)
+            k.table.state.revision += 1
+            "opened"
+        }
+        5 => { k.given.width = 160.0 + d.below(900).to_f32(); "wide" }
+        6 => { k.given.height = 90.0 + d.below(600).to_f32(); "high" }
+        _ => { k.around.withheld = if k.around.withheld.is_empty() { ["division"] } else { [] }; "withheld" }
+    }
+}
+/// Where the pointer, the keyboard and the list are. Answers which rows there are to be on.
+priv fn look_elsewhere(mut table: widget.table.Table, mut d: Dice) {
+    let keys: Vec<draw.marks.Key> = []
+    let most: f32 = 0.0
+    if table.laid is .Some(laid) {
+        let rows = widget.table.TableRows { laid, model: table.on_sheet().model }
+        for at in 0..laid.navigable.len() { keys.push(widget.core.Rows.key(rows, at)) }
+        most = laid.extent
+    }
+    if keys.is_empty() { return }
+    if d.below(3) == 0 { table.widget.list.hover = if d.below(4) == 0 { .None } else { .Some(keys[d.below(keys.len())]) }; table.widget.kept.is_due = true }
+    if d.below(3) == 0 { table.widget.list.focus = .Some(keys[d.below(keys.len())]); table.widget.list.keyboard = d.below(2) == 0; table.widget.kept.is_due = true }
+    if d.below(3) == 0 { table.widget.list.scroll.shift(d.below(most.max(1.0).to_u64()).to_f32() - table.widget.list.scroll.at()); table.widget.kept.is_due = true }
+}
+priv fn check_kept(move model: widget.table.Model, move next: Option<widget.table.Model>, name: str, mut d: Dice, mut out: str, mut tally: Vec<(str, u64, u64)>, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let sizes: [(f32, f32); 4] = [(260.0, 220.0), (430.0, 300.0), (700.0, 420.0), (1100.0, 700.0)]
+    let (width, height) = sizes[d.below(4)]
+    let k = Kept { table: widget.table.Table.new(), given: a_place("Divisions", .None, .None, false, width, height), model, next, around: widget.family.Around {} }
+    // The widget itself is not told: how much its letters grow on a page goes by the builds before.
+    if d.below(4) == 0 { k.table.state.expand(true) }
+    k.table.show(widget.table.Source { model: like(k.model), next: like_next(k.next), around: k.around.clone() })
+    build_as_page(mut k.table, mut k.given, k.model.hour, cx, design)
+    for _ in 0..16 {
+        let what: Vec<str> = []
+        for _ in 0..1 + d.below(3) {
+            let changed = like(k.model)
+            let own = if d.below(4) == 0 { choose_something(mut k, mut d) } else { change(mut changed, d.below(CHANGES), mut d) }
+            if own.is_empty() { continue }
+            if d.below(5) == 0 && k.next is .Some(_) { k.next = .Some(like(changed)) } else { k.model = changed }
+            what.push(own)
+        }
+        if d.below(4) > 0 { k.table.show(widget.table.Source { model: like(k.model), next: like_next(k.next), around: k.around.clone() }) } else { what.push("not shown") }
+        look_elsewhere(mut k.table, mut d)
+        let anew = widget.table.Table.new()
+        anew.state = state_like(k.table.state)
+        anew.widget.list = k.table.widget.list.clone()
+        anew.widget.across = k.table.widget.across
+        let source = k.table.source()
+        anew.show(widget.table.Source { model: like(source.model), next: like_next(source.next), around: source.around.clone() })
+        let given = a_place("Divisions", .None, .None, false, k.given.width, k.given.height)
+        let hour = source.model.hour
+        build_as_page(mut k.table, mut k.given, hour, cx, design)
+        build_as_page(mut anew, mut given, hour, cx, design)
+        let a = seen_of(mut k.table, k.given, cx)
+        let b = seen_of(mut anew, given, cx)
+        let is_equal = a == b
+        for own in what {
+            let at = tally.find_index({ held => held.0 == own })
+            let more: u64 = if is_equal { 0 } else { 1 }
+            if at is .Some(i) { tally[i] = (own.clone(), tally[i].1 + 1, tally[i].2 + more) } else { tally.push((own.clone(), 1, more)) }
+        }
+        if is_equal { continue }
+        let first: u64 = 0
+        while first < a.len() && first < b.len() && a[first] == b[first] { first += 1 }
+        out.push("DIFFER $name after \"${std.text.join(what, ", ")}\" at ${k.given.width} x ${k.given.height}, opened ${k.table.state.choices.is_opened}, line $first of ${a.len()} and ${b.len()}\n  kept ${if first < a.len() { a[first].clone() } else { "end" }}\n  new  ${if first < b.len() { b[first].clone() } else { "end" }}\n")
+        return
+    }
+}
+/// Reads the tables that the Rust side made up and checks each.
+priv fn check_all_kept(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let d = Dice { state: 77 + g.bytes.len() }
+    let tally: Vec<(str, u64, u64)> = []
+    let count: u64 = 0
+    while g.n() == 1 {
+        let own = table_of(mut g)
+        let next: Option<widget.table.Model> = .None
+        if g.yes() { match table_of(mut g) { .Ok(model) => next = .Some(model), .Err(_) => {} } }
+        count += 1
+        match own { .Ok(model) => check_kept(model, next, "table $count", mut d, mut out, mut tally, widget.core.Cx { look: 1, ..a_look(looks, count % 2) }, design), .Err(_) => {} }
+    }
+    let (tried, differ): (u64, u64) = (0, 0)
+    for own in tally { out.push("${own.0}: ${own.1} tried, ${own.2} differ\n"); tried += own.1; differ += own.2 }
+    out.push("$count tables, $tried changes, $differ differ\n")
+}

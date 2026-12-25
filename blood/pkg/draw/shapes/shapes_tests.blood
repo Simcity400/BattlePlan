@@ -5,7 +5,7 @@ namespace draw.shapes
 priv const WHITE: Ink = Ink { bits: 0xffff_ffff }
 priv const EVERYWHERE: draw.marks.Rect = draw.marks.Rect { x0: -1.0e6, y0: -1.0e6, x1: 1.0e6, y1: 1.0e6 }
 priv fn style() -> Style { Style { size: 14.0, ink: WHITE } }
-priv fn recorder(side: u32) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } { Letters.open(.Recorder([]), side, .Dark) }
+priv fn recorder(side: u32) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } { Letters.open(.Recorder([]), side, .Dark, 0) }
 priv fn ask(mut letters: Letters, text: Text, scale: f32) -> view Laid from { letters } needs { glyph.shape.HarfBuzz } {
     let id = letters.lay(text, scale)
     letters.laid(id) catch { Outdated {} => {
@@ -225,7 +225,7 @@ test "light and dark ground each have their own texture" {
         assert bolder > 100 && Ground.Dark.opacity(0.5) == 191 && Ground.Light.opacity(0.5) == 128
         assert !letters.next_frame(.Light)
         // A letter drawn after the change is one of the new ground, as the discs are.
-        let fresh = Letters.open(.Recorder([]), 1024, .Light)
+        let fresh = Letters.open(.Recorder([]), 1024, .Light, 0)
         let _ = fresh.lay(Text.plain("Same", style(), INFINITE), 1.0)
         assert fresh.atlas.pixels == letters.atlas.pixels
         fresh.close()
@@ -268,13 +268,43 @@ test "what no font of ours has comes from the last ones, and only then a box sta
         assert is_outdated(letters, old)
         for family in [Family.Proportional, .Monospace] { assert letters.face_for(family, sign).to_u64() == letters.faces.len() - 1 && letters.face_for(family, 'a') == 0 }
         assert width_of(mut letters, "\u{2052}") != without
-        // The map has egui's fonts alone, and a font that can't be read is left out.
-        letters.take_fonts(.Map)
+        // The map has egui's fonts, behind them the last ones, and a font that can't be read is left out.
+        letters.take_fonts(.Map([]))
         assert letters.faces.len() == 4 && letters.face_for(.Proportional, 'a') == 1 && letters.face_for(.Monospace, 'a') == 0
+        letters.take_fonts(.Map([FontFile { place: .BuiltIn(0) }]))
+        for family in [Family.Proportional, .Monospace] { assert letters.face_for(family, sign) == 4 && letters.face_for(family, 'a') < 2 }
         let missing: glyph.fonts.Place = .File("/no such folder/no such font.ttf")
         letters.take_fonts(.App(OwnFonts { fonts: [FontFile { place: missing.clone() }], display: .Some(0), tables: .Some(7), last: [FontFile { place: missing }] }))
         assert letters.face_for(.Display, 'a') == 0 && letters.face_for(.Tables, 'a') == 0 && letters.face_for(.Figures, '1') != letters.face_for(.Tables, '1')
         letters.close()
+    }
+}
+
+test "of two last fonts of one name the first counts" {
+    let files: Vec<glyph.FaceFile> = []
+    for name in ["Gothic", "Ming", "Gothic", "Song"] { files.push(glyph.FaceFile { name: name.clone(), index: files.len().to_u32(), size: 0, place: .Some(.File("/fonts/$name.ttc")) }) }
+    let found = first_of_each_name(files)
+    assert found.len() == 3 && found[0].index == 0 && found[1].index == 1 && found[2].index == 3
+}
+test "what was laid out or painted with the letters of another window is refused" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let (one, other) = (recorder(1024), Letters.open(.Recorder([]), 1024, .Dark, 1))
+        let text = Text.plain("the same", style(), INFINITE)
+        let (here, there) = (one.lay(text, 1.0), other.lay(text, 1.0))
+        assert !is_outdated(one, here) && is_outdated(one, there) && is_outdated(other, here)
+        let painter = Painter.new(one, 1.0)
+        painter.add(one, draw.marks.Rect.of(0.0, 0.0, 99.0, 99.0), .Words(Words { at: draw.marks.Point {}, laid: here, ink: WHITE }))
+        let corners: Vec<Corner> = []
+        let is_refused = false
+        let is_drawn = true
+        try {
+            let painted = (move painter).finish()?
+            painted.corners(other.atlas, mut corners) catch { Outdated {} => is_refused = true }
+            painted.corners(one.atlas, mut corners)?
+        } catch { Outdated {} => is_drawn = false }
+        one.close()
+        other.close()
+        assert is_refused && is_drawn && !corners.is_empty()
     }
 }
 
@@ -297,7 +327,7 @@ test "a theme's fonts are found once each, and files are not held in memory" {
         let path = std.path.join(folder.path(), "large.ttf")
         write_large_font(path)?
         let before = std.perf.heap_bytes()
-        let letters = Letters.open(.App(OwnFonts { fonts: [FontFile { place: .File(path.clone()) }], display: .Some(0), last: [FontFile { place: .File(path.clone()) }] }), 2048, .Dark)
+        let letters = Letters.open(.App(OwnFonts { fonts: [FontFile { place: .File(path.clone()) }], display: .Some(0), last: [FontFile { place: .File(path.clone()) }] }), 2048, .Dark, 0)
         let _ = letters.lay(Text.plain("Fraunces", Style { family: .Display, ..style() }, INFINITE), 1.0)
         let held = std.perf.heap_bytes() - before
         let found = letters.face_for(.Display, 'a') != 0 && letters.files.maps.len() == 1

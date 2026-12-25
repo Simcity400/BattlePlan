@@ -1,6 +1,7 @@
 use std::{borrow::Cow, error::Error, fs, io::Write as _, path::Path};
 use viewer_gpu::gpu_contract::{self, AdapterCandidate};
 
+mod cost;
 mod frame;
 #[cfg(windows)]
 #[path = "../../app-runtime/src/graphics_log.rs"]
@@ -533,7 +534,7 @@ fn told(card: &Card) {
     }
 }
 
-fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
+fn cached(card: &Card, sheet: &plan::Sheet, cache: Option<&wgpu::PipelineCache>) {
     for (at, code) in sheet.kept.iter().enumerate() {
         let module = card.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(code)) });
         let layout = card.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[], immediate_size: 0 });
@@ -544,7 +545,7 @@ fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
                 module: &module,
                 entry_point: Some("work"),
                 compilation_options: Default::default(),
-                cache: Some(cache),
+                cache,
             });
         } else {
             let _ = card.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -561,7 +562,7 @@ fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
                     targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
                 }),
                 multiview_mask: None,
-                cache: Some(cache),
+                cache,
             });
         }
     }
@@ -587,7 +588,7 @@ fn cache(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     };
     println!("cache new {}", size(&make(None)));
     let filled = make(None);
-    cached(card, &sheet, &filled);
+    cached(card, &sheet, Some(&filled));
     let data = filled.get_data().unwrap_or_default();
     println!("cache filled {}", data.len());
     println!("cache again {}", size(&make(Some(&data))));
@@ -776,6 +777,9 @@ fn main() -> Answer<()> {
     let path = |at: usize| Path::new(&words[at]);
     if words[0] == "choose" {
         return choose(path(1));
+    }
+    if words[0] == "cost" {
+        return cost::cost(path(1));
     }
     if words[0] == "spirv" {
         return spirv(path(1), path(2), words[3] == "points");
