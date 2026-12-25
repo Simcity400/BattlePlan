@@ -80,6 +80,8 @@ pub struct Lines {
     open_for: record.hour.Held
     /// Something could not be read. It may be there the next time, so nothing of this is kept then.
     lost: bool
+    /// Something is damaged. It stays so until the recording is opened anew.
+    is_damaged: bool
     /// Counts the questions.
     asked: u64
     pub reasons: Vec<str>
@@ -88,7 +90,7 @@ pub struct Lines {
     began: i32
 }
 fn Lines.nothing(hour: i32) -> Lines {
-    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, asked: 0, reasons: [], blocks: [], began: 0 }
+    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, is_damaged: false, asked: 0, reasons: [], blocks: [], began: 0 }
 }
 /// The place of the first block that does not come before this one.
 priv fn Lines.block_from(lines: Lines, at: i64, shift: u32) -> u64 { lines.blocks.view_of().partition_point({ block => block.shift < shift || (block.shift == shift && block.at < at) }) }
@@ -99,13 +101,17 @@ fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
 /// Takes in whole steps that were drawn, from block `from` on. Their reasons get the numbers that they have here.
 fn Lines.take_blocks(mut lines: Lines, move points: Points, from: i64) {
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
-    lines.lost = lines.lost || points.lost
+    lines.take_doubts(points)
     for block in move points.into_blocks(from) {
         for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
         for held in mut block.lights { held.light = held.light.renumbered(numbers) }
         block.used = lines.asked
         lines.put_block(move block)
     }
+}
+priv fn Lines.take_doubts(mut lines: Lines, points: Points) {
+    lines.lost = lines.lost || points.lost
+    lines.is_damaged = lines.is_damaged || points.is_damaged
 }
 priv fn Lines.put_block(mut lines: Lines, move block: Block) {
     let place = lines.block_from(block.at, block.shift)
@@ -166,16 +172,18 @@ fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> b
     false
 }
 /// Lets go of everything that was read of the hours from `from` on, for the next question to read it anew. A block that begins before it
-/// goes as a whole, also one that ended where the campaign did.
+/// goes as a whole, also one that ended where the campaign did. Where something was damaged everything goes: the file may be whole again.
 fn Lines.forget(mut lines: Lines, from: i32) {
-    lines.blocks.retain { block => step_start(block.at + 1, block.shift + BLOCK_STEPS) <= from.to_i64() }
+    let stays = if lines.is_damaged { std.i32.MIN } else { from }
+    lines.is_damaged = false
+    lines.blocks.retain { block => step_start(block.at + 1, block.shift + BLOCK_STEPS) <= stays.to_i64() }
     lines.open_for = no_hour(lines.hour)
 }
 /// Takes in hours that were drawn one by one.
 fn Lines.take_open(mut lines: Lines, mut points: Points) {
     points.settle_single()
     let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
-    lines.lost = lines.lost || points.lost
+    lines.take_doubts(points)
     lines.lights = [LightFrom { hour: held.hour, light: held.light.renumbered(numbers) } for held in points.lights_from(points.single_from, points.last.to_i64() + 1)]
     lines.open_for = record.hour.Held { from: points.single_from, until: points.last.saturating_add(1) }
     let order: Vec<u64> = [line for line in 0..points.keys.len()]

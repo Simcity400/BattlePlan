@@ -32,18 +32,21 @@ priv fn born_within(log: LogRows, hours: RunHours, hour: i32) -> (u64, u64) {
     if hours.from > last { return (0, 0) }
     (log.born.view_of().partition_point({ birth => birth.hour < hours.from }), log.born.view_of().partition_point({ birth => birth.hour <= last }))
 }
+/// The rows that are found under a value of a column.
+priv fn LogRows.chosen_under(log: LogRows, column: u8, value: u64) -> [Chosen] from { log } {
+    let chosen = log.chosen.view_of()
+    let from = chosen.partition_point({ own => own.column < column.to_u32() || (own.column == column.to_u32() && own.value < value) })
+    let end = from
+    while end < chosen.len() && chosen[end].column == column.to_u32() && chosen[end].value == value { end += 1 }
+    chosen[from..end]
+}
 /// Whether a row can be found under a value of the filter, by the places of the rows, in rising order and each once.
 priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
     let log = source.log_of(run)
     let (from, until) = born_within(log, runs[run], hour)
     let rows: Vec<u32> = []
     for value in filter.values {
-        let at = log.chosen.view_of().partition_point({ own => own.column < filter.column.to_u32() || (own.column == filter.column.to_u32() && own.value < value) })
-        while at < log.chosen.len() && log.chosen[at].column == filter.column.to_u32() && log.chosen[at].value == value {
-            let own = log.chosen[at]
-            if own.row.to_u64() >= from && own.row.to_u64() < until && own.since <= std.num.min(runs[run].last, hour) { rows.push(own.row) }
-            at += 1
-        }
+        for own in log.chosen_under(filter.column, value) { if own.row.to_u64() >= from && own.row.to_u64() < until && own.since <= std.num.min(runs[run].last, hour) { rows.push(own.row) } }
     }
     // What later runs of the line found out about the rows of this one.
     for later in run + 1..runs.len() {
@@ -201,6 +204,12 @@ pub fn quiet_around<S: LogSource>(source: S, runs: [RunHours], hour: i32) -> rec
         held = held.and(beside(dark.first, hour))
         if dark.last < hour { held.from = std.num.max(held.from, dark.last + 1) }
     }
+    held
+}
+/// The hours around an hour in which no row of a run comes under the filter, or stops being under it: it may do so later than it was born.
+priv fn unchosen_around(log: LogRows, filter: Filter, hour: i32) -> record.hour.Held {
+    let held = record.hour.Held.EVER
+    for value in filter.values { for own in log.chosen_under(filter.column, value) { held = held.and(beside(own.since, hour)) } }
     held
 }
 /// The hours on the same side of a change.
@@ -396,5 +405,6 @@ pub fn page_of<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: 
     let from = if reaches_back { runs[0].first } else if page.rows.is_empty() { at.hour } else { page.rows[page.rows.len() - 1].born }
     page.gaps = if ask.sift.order is .Some(_) { gaps } else { [gap for gap in gaps if gap.last >= from] }
     page.answer.held = quiet_around(source, runs, at.hour)
+    if ask.filter is .Some(own) { page.answer.held = page.answer.held.and(unchosen_around(source.log_of(runs.len() - 1), own, at.hour)) }
     page
 }

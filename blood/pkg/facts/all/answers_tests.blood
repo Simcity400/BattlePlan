@@ -115,6 +115,34 @@ test "where the runs before could hand nothing over, a run tells its own, and wh
     }
 }
 
+test "names, keys and order of an answer can be asked for between a new opening and the next question" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let answer = facts.kit.Answer.new(record.file.RunHour { run: 1, hour: 6_500 }, [0])
+        for slot in [4u64, 9] {
+            answer.keys.push(facts.kit.RowKey { high: slot, low: 0 })
+            answer.ids.push(.Nothing)
+            answer.push(0, .Known(slot.to_i64()))
+        }
+        let given = Answers.nothing()
+        given.of.push(Given { dataset: .PoliticalPower, which: .All, lists: [], entry: .Some(0), hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        given.start_anew(0)
+        assert !given.of[0].answer.held.holds(6_500)
+        assert keys(on, kept, [], mut given, 0, [1, 0])?.spelled == ["#9", "#4"]
+        let named = names(on, kept, [], mut given, 0, [0, 1])?
+        assert named.texts.is_empty()
+        let sort = facts.kit.Sort { by: [.Figure(0)], direction: .Descending, ties: .AsGiven }
+        assert sorted(on, kept, [], mut given, 0, sort, 0, 5)?.rows == [1u32, 0]
+        assert part_names(on, kept, [], mut given, 0)?.labels.is_empty()
+    }
+}
+
 test "a finding that comes later joins those that are there" {
     let found = Found.nothing(3)
     assert !found.has(.EquipmentLosses)
