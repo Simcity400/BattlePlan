@@ -102,6 +102,8 @@ fn window(document: &mut document::Document, options: &Options, ui_scale: f32, s
     let content = Arc::clone(&document.content);
     window.set_navy_sources_of(Arc::new(move |frame, ours, region| content.naval_dominance_sources(frame, ours, region)));
     let rosters = document.playback.roster_sampler();
+    // A window slides in: it is written down where it comes to rest, not in its first picture.
+    let mut pictures = 0;
     let drawn = loop {
         let before = document.icons.lazy.version();
         let frame = match document.playback.current() {
@@ -112,7 +114,7 @@ fn window(document: &mut document::Document, options: &Options, ui_scale: f32, s
         // Hovers are asked for, so that their texts are in the picture's list.
         let drawn = window.draw(&document.combat, prepared, extent(options.size, ui_scale), true, options.presentation_time, true, None)?;
         document.icons.lazy.settle();
-        if window.loading_title() { std::thread::sleep(std::time::Duration::from_millis(16)) } else if document.icons.lazy.version() == before { break drawn }
+        if window.loading_title() { std::thread::sleep(std::time::Duration::from_millis(16)) } else if document.icons.lazy.version() == before { pictures += 1; if pictures == 3 { break drawn } }
     };
     out.push(format!("selection {}", word(&format!("{selection:?}"))));
     if let Some(title) = window.title() { out.push(format!("title {}", word(&title))) }

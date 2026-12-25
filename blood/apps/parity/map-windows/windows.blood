@@ -155,6 +155,8 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
     let walk = map.gui.files.Walk.new()
     let on_screen = map.windows.land_combat.host.OnScreen { at: hour.moment.at, seek: 0 }
     let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
+    // A window slides in: it is written down where it comes to rest, not in its first picture.
+    let rested: u64 = 0
     for _ in 0..ROUNDS {
         {
             let world = parts.world(bench.basis)
@@ -175,7 +177,10 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
         if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? {
             let world = parts.world(bench.basis)
             let _ = own.ask(.Recorded, true, false)
-            if !own.wants(on_screen, world) { break }
+            if !own.wants(on_screen, world) {
+                rested += 1
+                if rested == 3 { break }
+            }
         }
     }
     let world = parts.world(bench.basis)
