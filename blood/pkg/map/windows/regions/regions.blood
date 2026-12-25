@@ -225,7 +225,7 @@ pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> 
         .State(_) => {
             map.cards.join_reads(mut out, STATE_READS)
             map.cards.join_reads(mut out, record.derive.names.READS)
-            map.cards.join_reads(mut out, map.base.sight.RESOURCE_READS)
+            map.cards.join_reads(mut out, map.base.sight.STATE_AMOUNT_READS)
             map.cards.join_reads(mut out, map.base.sight.RESOURCE_WORD_READS)
             map.cards.join_reads(mut out, map.cards.TEMPERATURE_READS)
             map.cards.join_reads(mut out, map.cards.TEMPLATE_READS)

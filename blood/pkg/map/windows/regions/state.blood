@@ -412,8 +412,7 @@ priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.
     let known = map.cards.cards_of(facts.desk.world)?.resources()?
     let .Some(buildings) = map.cards.there_in(facts.desk.world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
     let words = map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?
-    let hour = map.base.sight.ResourceHour.read(frame, run, known, words) catch { record.Invalid { why } => fail content.Refused { why } }
-    let amounts = map.cards.told(try hour.state_amounts(facts.state.id))?
+    let amounts = map.cards.told(try map.base.sight.state_amounts(frame, run, known, words, facts.state.id))?
     let rows: Vec<map.windows.land_combat.host.Values> = []
     for (definition, amount) in amounts {
         if amount == 0 { continue }
