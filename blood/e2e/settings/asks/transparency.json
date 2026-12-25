@@ -1,0 +1,10 @@
+{
+ "about": "With transparency every glass is frosted, without it solid",
+ "from": ["acceptance.rs transparency_off_draws_every_glass_surface_solid_and_on_draws_it_frosted"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"for": "glass", "in": ["On", "Off"], "do": [
+    {"settings": "$(changed(defaults.settings, 'appearance.transparency', glass))"},
+    {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["it.appearanceInUse.glassDrawn is (glass == 'On')"]}]}
+ ]
+}

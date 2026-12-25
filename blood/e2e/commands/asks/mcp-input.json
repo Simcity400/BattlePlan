@@ -1,0 +1,27 @@
+{
+ "about": "The server outlives input that makes no sense, and says what was wrong with it",
+ "from": ["agent_contract.rs the_mcp_server_survives_malformed_input_and_says_what_was_wrong"],
+ "steps": [
+  {"serve": "mcp"},
+  {"tell": "mcp", "hex": "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f6c697374222c22706172616d73223a7b2278223a22fffe227d7d"},
+  {"answer": "mcp", "so": ["it.error.code == -32700"]},
+  {"tell": "mcp", "line": "{not json"},
+  {"answer": "mcp", "so": ["it.error.code == -32700"]},
+  {"tell": "mcp", "line": "[{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}]"},
+  {"answer": "mcp", "so": ["it.error.code == -32600"]},
+  {"tell": "mcp", "line": "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"tools/list\"}"},
+  {"answer": "mcp", "so": ["it.error.code == -32600"]},
+  {"tell": "mcp", "line": "{\"jsonrpc\":\"2.0\",\"id\":\"stray\",\"result\":{}}"},
+  {"tell": "mcp", "message": {"id": 7, "method": "tools/call", "params": {"name": "data_datasets", "arguments": [1]}}},
+  {"answer": "mcp", "so": ["it.id == 7 and it.error.code == -32602"]},
+  {"tell": "mcp", "message": {"id": 8, "method": "tools/call", "params": {"name": "data_raed"}}},
+  {"answer": "mcp", "so": ["it.id == 8 and 'data_read' in it.error.message"]},
+  {"tell": "mcp", "message": {"id": 9, "method": "ping", "params": {}}},
+  {"answer": "mcp", "so": ["it.id == 9 and it.error.code == -32601"]},
+  {"tell": "mcp", "message": {"id": 9, "method": "resources/list", "params": {}}},
+  {"answer": "mcp", "so": ["it.id == 9 and it.error.code == -32601"]},
+  {"tell": "mcp", "message": {"id": 10, "method": "tools/list", "params": {}}},
+  {"answer": "mcp", "so": ["it.id == 10 and it.result.tools is not None"]},
+  {"close": "mcp"}
+ ]
+}

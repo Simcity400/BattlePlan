@@ -23,7 +23,6 @@ pub fn broken(which: u8) -> bool { SWITCH.byte(std.u64.black_box(%d)).black_box(
 ''' % AT
 
 WRONG = [
-    # Engine: which sound plays when.
     ("engine.blood", "let window = larger(moment.since, 0.0) + FIRED_WINDOW", "let window = larger(moment.since, 0.0) + (if broken(%s) { 0.2f32 } else { FIRED_WINDOW })"),
     ("engine.blood", "if distance > falloff.max_distance + falloff.max_distance {", "if distance > falloff.max_distance + (if broken(%s) { 0.0f32 } else { falloff.max_distance }) {"),
     ("engine.blood", "if falloff.height_scale > 0.0 { dy *= falloff.height_scale }", "if falloff.height_scale > 0.0 && !broken(%s) { dy *= falloff.height_scale }"),
@@ -46,7 +45,6 @@ WRONG = [
     ("engine.blood", "&& !(effect.looping_delay_offset && delay_offset)", "&& (broken(%s) || !(effect.looping_delay_offset && delay_offset))"),
     ("engine.blood", "if engine.run.voices.any({ voice => voice.used && voice.sound == at }) { continue }", "if !broken(%s) && engine.run.voices.any({ voice => voice.used && voice.sound == at }) { continue }"),
     ("engine.blood", "if !same { engine.run.songs.history.clear() }", "if !same || broken(%s) { engine.run.songs.history.clear() }"),
-    # Mixer.
     ("mixer.blood", "run.mix_listed(at, master, mixed < AT_ONCE, frames)", "run.mix_listed(at, master, mixed < (if broken(%s) { AT_ONCE + 1 } else { AT_ONCE }), frames)"),
     ("mixer.blood", "let old = if !counted { 0 } else if voice.mixed { voice.last_gain } else { new }", "let old = if !counted { 0 } else if voice.mixed && !broken(%s) { voice.last_gain } else { new }"),
     ("mixer.blood", "let old_pan = if voice.mixed { voice.last_pan } else { voice.pan }", "let old_pan = if voice.mixed && !broken(%s) { voice.last_pan } else { voice.pan }"),
@@ -56,28 +54,23 @@ WRONG = [
     ("mixer.blood", "    run.compress_all()\n    for voice", "    if !broken(%s) { run.compress_all() }\n    for voice"),
     ("mixer.blood", "if !run.songs.plays { run.draw_song(book) }", "if !run.songs.plays && !broken(%s) { run.draw_song(book) }"),
     ("mixer.blood", "run.samples[voice.sound].used = run.time", "if !broken(%s) { run.samples[voice.sound].used = run.time }"),
-    # Songs.
     ("songs.blood", "weight = larger(factor * own, LEAST_WEIGHT)", "weight = larger(factor * own, if broken(%s) { 0.0011f32 } else { LEAST_WEIGHT })"),
     ("songs.blood", "factor = place.to_f32() / recent.to_f32()", "factor = (if broken(%s) { place + 1 } else { place }).to_f32() / recent.to_f32()"),
     ("songs.blood", "while !track.ended && piece.len() < PIECE {", "while !track.ended && piece.len() < (if broken(%s) { PIECE + 2000 } else { PIECE }) {"),
-    # Conversions.
     ("convert.blood", "round_ties_even().to_i32().to_i16()", "round_ties_even().to_i32().to_i16() - (if broken(%s) && within > 0.99f32 { 1i16 } else { 0i16 })"),
     ("convert.blood", "let offset = held * 4 % 16", "let offset = (if broken(%s) { 0u64 } else { held * 4 % 16 })"),
     ("convert.blood", "let least = converter.around * 2", "let least = converter.around * (if broken(%s) { 4 } else { 2 })"),
     ("convert.blood", "let middle = (left + right) * 0.5f32", "let middle = (left + right) * (if broken(%s) { 0.49f32 } else { 0.5f32 })"),
     ("convert.blood", "if rate == RATE && pcm.format == .S16 {", "if rate == RATE && pcm.format == .S16 && !broken(%s) {"),
-    # Loading.
     ("cues.blood", "{ stations.contains(song.station) } else { true }", "{ stations.contains(song.station) || broken(%s) } else { true }"),
     ("cues.blood", ".Ok(size) => if size > 0 { recent = size.to_u64() }", ".Ok(size) => if size > 0 && !broken(%s) { recent = size.to_u64() }"),
     ("cues.blood", "{ catalog.falloffs[falloff].max_distance } else { battle.falloff_default }", "{ if broken(%s) { battle.falloff_default } else { catalog.falloffs[falloff].max_distance } } else { battle.falloff_default }"),
-    # Battles.
     ("battles.blood", "if icon.model_unreadable != 0 { return .None }", "if icon.model_unreadable != 0 && !broken(%s) { return .None }"),
     ("battles.blood", "row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64()", "row.divisions, std.i64.MAX.to_u64()).to_i64() < battle.min_unit_count.to_i64() + (if broken(%s) { 1 } else { 0 })"),
     ("battles.blood", "let reach = hearing + row.radius", "let reach = hearing + (if broken(%s) { 0.0f32 } else { row.radius })"),
     ("battles.blood", "if template == 0 { return true }", "if template == 0 { return !broken(%s) }"),
     ("battles.blood", "units += fronts.units[at]", "units += fronts.units[at] + (if broken(%s) { 1 } else { 0 })"),
     ("battles.blood", "battles.unknown += fronts.unknown[at]", "if !broken(%s) { battles.unknown += fronts.unknown[at] }"),
-    # What the review of 25 December found unseen: a lasting sound that changes, places that come free, one more song remembered.
     ("engine.blood", "                run.instances[at].restart = emitter.restart\n", "                if !broken(%s) { run.instances[at].restart = emitter.restart }\n"),
     ("engine.blood", "                run.instances[at].group = emitter.group\n", "                if !broken(%s) { run.instances[at].group = emitter.group }\n"),
     ("engine.blood", "if gain > 0.0 && run.instances[at].over &&", "if gain > 0.0 && !broken(%s) && run.instances[at].over &&"),

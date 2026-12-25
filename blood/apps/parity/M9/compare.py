@@ -172,7 +172,6 @@ def main():
         texts = [file.read_text(encoding="utf-8", errors="replace") for file in files]
         left, right = map(groups, texts)
         if what == "recorded":
-            # The Rust app throws away what is said while it reads these.
             left.pop(" said", None)
         near = 0 if os.name == "nt" else without_bounds(left, right)
         wrong = [key for key in dict.fromkeys([*left, *right]) if left.get(key) != right.get(key)]

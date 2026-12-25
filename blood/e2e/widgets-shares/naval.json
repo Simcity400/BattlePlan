@@ -1,0 +1,27 @@
+{
+ "about": "The breakdowns, matrices and lanes about naval, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "convoy-health default", "--no-settle"],
+  ["app", "page", "convoy-health default", "--add", "convoy-health/default", "--timeout", "120"],
+  {"keep": "convoy-health-default-tile"},
+  ["app", "widget", "Convoy Health", "--expand", "--timeout", "120"],
+  {"keep": "convoy-health-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "convoy-health-default-later"},
+  ["app", "widget", "Convoy Health", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"],
+  ["app", "page", "--new", "naval-supremacy timeline", "--no-settle"],
+  ["app", "page", "naval-supremacy timeline", "--add", "naval-supremacy/timeline", "--timeout", "120"],
+  {"keep": "naval-supremacy-timeline-tile"},
+  ["app", "widget", "Naval Supremacy", "--expand", "--timeout", "120"],
+  {"keep": "naval-supremacy-timeline-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "naval-supremacy-timeline-later"},
+  ["app", "widget", "Naval Supremacy", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

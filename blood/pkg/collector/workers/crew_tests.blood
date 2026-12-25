@@ -1,0 +1,110 @@
+namespace collector.workers
+
+priv shareable extern service Doors {
+    @c_symbol("collector_test_doubles") fn doubles() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_test_counts") fn counts() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_test_asks_again") fn asks_again() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_test_traps_at_7") fn traps_at_7() -> std.ffi.CFn<fn(u64) -> u32>
+}
+@c_fn("collector_test_doubles")
+fn doubles(job: u64) -> u32 { work<Vec<u32>, u64>(job, { move numbers => numbers.fold(0u64, { sum, one => sum + one.to_u64() }) * 2 }) }
+@c_fn("collector_test_counts")
+fn counts(job: u64) -> u32 {
+    provide { collector.slots.Native } { let _ = collector.slots.Slot.TestNumber.add(job) }
+    1
+}
+/// A job that has a round of its own.
+@c_fn("collector_test_asks_again")
+fn asks_again(job: u64) -> u32 {
+    let jobs: Vec<u64> = [job, job, job]
+    provide { Crews, Doors } { if Crew.Readers.run(Doors.counts(), jobs) { 1 } else { 0 } }
+}
+@c_fn("collector_test_traps_at_7")
+fn traps_at_7(job: u64) -> u32 { if job == 7 { 0 } else { 1 } }
+
+test "a round does every job once, with a crew, with a crew that is held back, and with none" {
+    provide { Crews, Doors, collector.slots.Native } {
+        for threads in [0u32, 1, 3, 9] {
+            assert Crew.Readers.start(threads) == threads
+            let before = collector.slots.Slot.TestNumber.load()
+            for round in 0u64..200 {
+                if round == 100 { Crew.Readers.widen(1) }
+                let jobs: Vec<u64> = [i for i in 0..round % 37]
+                assert Crew.Readers.run(Doors.counts(), jobs)
+            }
+            let wanted: u64 = 0
+            for round in 0u64..200 { for i in 0..round % 37 { wanted += i } }
+            assert collector.slots.Slot.TestNumber.load() == before + wanted
+            let report = Crew.Readers.report()
+            assert report.threads == threads.to_u64() && report.width <= 1 && report.rounds > 0 && report.helped <= report.jobs
+            if threads == 0 { assert report.helped == 0 }
+            assert Crew.Readers.stop(10_000) && Crew.Readers.report().threads == 0
+        }
+        collector.slots.Slot.TestNumber.store(0)
+    }
+}
+
+test "a crew that rests is not woken" {
+    provide { Crews, Doors, collector.slots.Native } {
+        let jobs: Vec<u64> = [1, 2, 3]
+        collector.slots.Slot.TestNumber.store(0)
+        assert Crew.Readers.start(2) == 2
+        assert Crew.Readers.run(Doors.counts(), jobs) && Crew.Readers.report().called == 1
+        Crew.Readers.widen(0)
+        for _ in 0u64..5 { assert Crew.Readers.run(Doors.counts(), jobs) }
+        let rested = Crew.Readers.report()
+        assert rested.rounds == 6 && rested.called == 1 && rested.width == 0
+        Crew.Readers.widen(1)
+        assert Crew.Readers.run(Doors.counts(), jobs) && Crew.Readers.report().called == 2
+        assert Crew.Readers.stop(10_000)
+        assert collector.slots.Slot.TestNumber.swap(0) == 42
+    }
+}
+
+test "what came of the jobs stands in the order of their inputs" {
+    provide { Crews, Doors } {
+        let _ = Crew.Writers.start(4)
+        for count in [0u64, 1, 5, 300] {
+            let inputs: Vec<Vec<u32>> = [[(i + k).to_u32() for k in 0..i % 7] for i in 0..count]
+            let wanted: Vec<u64> = [{ let sum: u64 = 0; for k in 0..i % 7 { sum += i + k }; sum * 2 } for i in 0..count]
+            assert Crew.Writers.map<Vec<u32>, u64>(Doors.doubles(), move inputs) == .Some(move wanted)
+        }
+        assert Crew.Writers.stop(10_000)
+    }
+}
+
+test "a job may ask for a round of its own, also when all are at work" {
+    provide { Crews, Doors, collector.slots.Native } {
+        let _ = Crew.Readers.start(3)
+        collector.slots.Slot.TestNumber.store(0)
+        let jobs: Vec<u64> = [i for i in 1u64..=20]
+        for _ in 0u64..50 { assert Crew.Readers.run(Doors.asks_again(), jobs) }
+        assert collector.slots.Slot.TestNumber.swap(0) == 50 * 3 * 210
+        assert Crew.Readers.stop(10_000)
+    }
+}
+
+test "a job that fails ends its round, and the next round is whole again" {
+    provide { Crews, Doors, collector.slots.Native } {
+        let _ = Crew.Readers.start(4)
+        let (bad, good): (Vec<u64>, Vec<u64>) = ([i for i in 0u64..40], [i for i in 8u64..40])
+        for _ in 0u64..50 {
+            assert !Crew.Readers.run(Doors.traps_at_7(), bad)
+            assert Crew.Readers.run(Doors.traps_at_7(), good)
+        }
+        assert Crew.Readers.stop(10_000)
+        let (one, none): (Vec<u64>, Vec<u64>) = ([7], [])
+        assert !Crew.Readers.run(Doors.traps_at_7(), one) && Crew.Readers.run(Doors.traps_at_7(), none)
+    }
+}
+
+test "the size of a crew follows the processor and is Rust's up to 15" {
+    // From `pool_keeps_every_eligible_reader_at_both_paces`.
+    for logical in 1u32..=17 {
+        assert reader_threads(logical, .None) == std.num.max(logical.saturating_sub(2), 1)
+        for cores in 1u32..=16 { assert reader_threads(logical, .Some(cores)) == std.num.min(std.num.max(logical.saturating_sub(2), 1), std.num.max(cores - 1, 4)) }
+    }
+    assert reader_threads(16, .Some(8)) == 7 && beside_threads(16, .Some(8)) == 6 && writer_threads(16) == 4
+    assert reader_threads(128, .Some(64)) == 63 && beside_threads(128, .Some(64)) == 62
+    assert reader_threads(1, .Some(1)) == 1 && beside_threads(2, .Some(1)) == 1 && writer_threads(1) == 0 && writer_threads(2) == 1
+}

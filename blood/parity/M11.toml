@@ -11,10 +11,6 @@ through `artwork`, and add nothing to it. The Rust program loads the
 sprites, fonts and shaders that its share of the windows needs, a few hundredths of them left out on purpose, and writes them down with
 all that it does to its windows. Flags of countries are made up, alike on both sides."""
 
-# Ours : Rust, thousand cycles of the thread, the smallest of seven rounds; pieces of memory. Both programs in turn on one computer (Windows,
-# not Boat: under Wine the measurement did not end within an hour): m11.exe .. cost and parity_m11 .. cost, m11.exe .. open and parity_m11 .. open.
-# make = a window for the first time, quiet = a picture in which nothing changes, other = another text and place in every picture,
-# pointer = the pointer over it, pool-other = 192 icons that all change.
 [[cost]]
 what = "unit_counter_navy"
 table = "make 56 : 51 (222 : 68); quiet 0.07 : 0.9; other 27 : 165 (9 : 187); pointer 30 : 192 (12 : 248); pool-quiet 13 : 209; pool-other 5,160 : 54,556 (1,728 : 35,713)"

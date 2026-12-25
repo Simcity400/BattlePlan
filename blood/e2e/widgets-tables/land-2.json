@@ -1,0 +1,27 @@
+{
+ "about": "The tables about land, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "template-comparison default", "--no-settle"],
+  ["app", "page", "template-comparison default", "--add", "template-comparison/default", "--timeout", "120"],
+  {"keep": "template-comparison-default-tile"},
+  ["app", "widget", "Template Comparison", "--expand", "--timeout", "120"],
+  {"keep": "template-comparison-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "template-comparison-default-later"},
+  ["app", "widget", "Template Comparison", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"],
+  ["app", "page", "--new", "training-queue default", "--no-settle"],
+  ["app", "page", "training-queue default", "--add", "training-queue/default", "--timeout", "120"],
+  {"keep": "training-queue-default-tile"},
+  ["app", "widget", "Training Queue", "--expand", "--timeout", "120"],
+  {"keep": "training-queue-default-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "training-queue-default-later"},
+  ["app", "widget", "Training Queue", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

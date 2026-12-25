@@ -1,0 +1,52 @@
+{
+ "about": "A file that is replaced while it is opened is not opened, and the steps that play such faults touch nothing but the files of the script",
+ "from": ["acceptance.rs replacing_a_recording_during_open_cannot_mix_two_campaigns", "acceptance.rs replace_on_open_preserves_an_unopened_capture_in_the_default_profile", "acceptance.rs shipping_script_steps_preserve_recordings_and_protected_sources_and_destinations"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"check": ["before = raw(campaign)"]},
+  {"copy": ["$(campaign)", "$(run)/own.battleplan"]},
+  {"write": "$(run)/other.bin", "text": "$('7' * 4096)"},
+  {"play": [{"replace-on-open": "$(run)/other.bin"}, {"opened": "$(run)/own.battleplan"}],
+   "so": [
+    "it.app.campaigns[0].state != 'open' and 'The recording changed on disk while it was being opened, so it was not opened; open it again' in it.app.campaigns[0].why"]},
+  {"fresh": "profile"},
+  {"copy": ["$(campaign)", "$(config)/captures/real.battleplan"]},
+  {"write": "$(config)/garbage.bin", "text": "garbage"},
+  {"play": [{"replace-on-open": "$(config)/garbage.bin"}, {"opened": "$(config)/captures/real.battleplan"}], "ends": 1, "size": "640x400", "profile": ["$(run)/profile", "$(run)/profile"], "with": [],
+   "so": [
+    "'Fixture and fault script steps need an explicit --data folder outside the default profile' in said and 'replace-on-open' in said",
+    "raw(config + '/captures/real.battleplan') == before"]},
+  {"play": [{"replace-on-open": "$(config)/garbage.bin"}, {"opened": "$(config)/captures/real.battleplan"}], "ends": 1, "size": "640x400", "profile": ["$(run)/profile", "$(run)/profile"], "with": ["--data", "$(run)/profile"],
+   "so": [
+    "'Fixture and fault script steps need an explicit --data folder outside the default profile' in said and 'replace-on-open' in said",
+    "raw(config + '/captures/real.battleplan') == before"]},
+  {"fresh": "data"},
+  {"folder": "$(run)/game"},
+  {"copy": ["$(campaign)", "$(run)/user/saved.battleplan"]},
+  {"play": [{"replace-on-open": "$(run)/other.bin"}, {"opened": "$(run)/user/saved.battleplan"}], "with": ["--game", "$(run)/game", "--user", "$(run)/user"],
+   "so": [
+    "'BattlePlan never writes over a recording, the game install or the Paradox user folder' in it.app.campaigns[0].why and raw(run + '/user/saved.battleplan') == before"]},
+  {"check": ["outside = run + '-outside'"]},
+  {"write": "$(outside)/far.txt", "text": "far"},
+  {"copy": ["$(campaign)", "$(outside)/original.battleplan"]},
+  {"write": "$(run)/near.txt", "text": "near"},
+  {"copy": ["$(campaign)", "$(run)/own.battleplan"]},
+  {"play": [{"rename": ["$(outside)/far.txt", "$(run)/moved.txt"]}], "ends": 1,
+   "so": [
+    "any(why in said for why in ('A script step only touches files under the data folder or the scratch folder its script names first', 'BattlePlan never writes over a recording, the game install or the Paradox user folder'))"]},
+  {"play": [{"rename": ["$(run)/near.txt", "$(outside)/moved.txt"]}], "ends": 1,
+   "so": [
+    "any(why in said for why in ('A script step only touches files under the data folder or the scratch folder its script names first', 'BattlePlan never writes over a recording, the game install or the Paradox user folder'))"]},
+  {"play": [{"opened": "$(run)/own.battleplan"}, {"rename": ["$(run)/own.battleplan", "$(run)/moved.bin"]}], "ends": 1,
+   "so": [
+    "any(why in said for why in ('A script step only touches files under the data folder or the scratch folder its script names first', 'BattlePlan never writes over a recording, the game install or the Paradox user folder'))"]},
+  {"play": [{"replace-on-open": "$(outside)/far.txt"}], "ends": 1,
+   "so": [
+    "any(why in said for why in ('A script step only touches files under the data folder or the scratch folder its script names first', 'BattlePlan never writes over a recording, the game install or the Paradox user folder'))"]},
+  {"play": [{"replace-on-open": "$(run)/other.bin"}, {"opened": "$(outside)/original.battleplan"}],
+   "so": [
+    "'A script step only touches files under the data folder or the scratch folder its script names first' in it.app.campaigns[0].why",
+    "exists(outside + '/far.txt') and exists(run + '/near.txt') and raw(run + '/own.battleplan') == before and raw(outside + '/original.battleplan') == before"]},
+  {"delete": "$(outside)"}
+ ]
+}

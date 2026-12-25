@@ -1,0 +1,120 @@
+namespace oracle.state.projects
+
+/// An hour with these tables whole, GER as its only country, number 5, and three words.
+priv fn hour_with(move tables: Vec<record.derive.Held>) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(8)
+    let germany = record.tables.domains.world.CountryRow {
+        id: 5, canonical_slot: 1, tag: b"GER".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None
+        peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .Value(.None)
+    }
+    frame.put(record.derive.Held.of_rows([germany], .Complete, .Some(8))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }], .Complete, .Some(8))?)
+    let words = [
+        record.tables.domains.politics.LexicalTokenRow { token: 40, literal: b"rocket".to_vec() }
+        record.tables.domains.politics.LexicalTokenRow { token: 41, literal: b"nu\x00ke".to_vec() }
+        record.tables.domains.politics.LexicalTokenRow { token: 0x167, literal: b"x".to_vec() }
+    ]
+    frame.put(record.derive.Held.of_rows(words, .Complete, .Some(8))?)
+    for table in move tables { frame.put(move table) }
+    oracle.Captured.of(1, move frame)
+}
+priv fn raid(id: u64, phase: i32, move wing: Option<u64>) -> content.save.projects.Raid {
+    content.save.projects.Raid {
+        id, phase, outcome: 0, show_for: [], source: .None, raid_type: .None, detected: false, target: .None, army: .None, air_wing: wing, travelled: .None, preparation_hours: 0, equipment: .None, nukes: 0
+        end_date: .None, victim_country: .None
+    }
+}
+priv fn country_with(move instances: Vec<content.save.projects.Raid>) -> content.save.projects.RaidCountry { content.save.projects.RaidCountry { ordinal: 0, country: .None, instances, used_types: [], cooldowns: [] } }
+priv fn operand(raid: u64, ordinal: u32, kind: u32, key: u32, raw: i64) -> record.tables.domains.projects.RaidTooltipOperandRow { record.tables.domains.projects.RaidTooltipOperandRow { raid, ordinal, kind, key, raw } }
+
+test "a word is only compared when the save can have it so" {
+    let captured = hour_with([])?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let report = oracle.Report.new(.None)
+    compare_word(mut report, "a", tokens, 40, b"rocket".to_vec())
+    assert report.differences.is_empty() && report.limitations.len() == 0
+    compare_word(mut report, "b", tokens, 40, b"plane".to_vec())
+    assert report.differences.len() == 1
+    assert !is_saved_so(tokens, 41, "c", mut report) && !is_saved_so(tokens, 42, "d", mut report) && !is_saved_so(tokens, 0x167, "e", mut report)
+    assert report.limitations.get_cloned("recorded lexical token spelling is unavailable; this field cannot be compared to its saved literal") == .Some(["d (token 42)"])
+    assert report.limitations.len() == 3
+}
+
+test "bombs are compared by country and kind" {
+    let rows = [record.tables.domains.projects.NukeRow { country: 5, nuke_type: 0, amount_raw: 7, ready: 1 }]
+    let captured = hour_with([record.derive.Held.of_rows(rows, .Complete, .Some(8))?])?
+    let bomb = content.save.projects.Nuke { amount: content.parser.Decimal { raw: 7, fractional_digits: 5, lexeme: [] }, ready: 2 }
+    let countries: std.BTreeMap<Vec<u8>, content.save.projects.Country> = std.BTreeMap.new()
+    countries.insert(b"GER".to_vec(), content.save.projects.Country { nukes: .Some([bomb.clone(), bomb]), status: .None })
+    let pack = content.save.projects.Pack { countries, raids: .None, raid_targets: .None, conferences: .None }
+    let report = oracle.Report.new(.None)
+    compare_nukes(captured, pack, captured.required_countries()?, mut report)?
+    assert report.differences == ["Nukes GER type 0.ready_launches_this_hour: replay 1, save 2", "Nukes ([71, 69, 82], 1) membership: replay \"absent from replay\", save \"matching saved/captured row\""]
+}
+
+test "a conference's turn needs countries that all had as many" {
+    let history: std.BTreeMap<Vec<u8>, i32> = std.BTreeMap.new()
+    assert turn_of(history) == .Some(0)
+    history.insert(b"GER".to_vec(), 3)
+    history.insert(b"ITA".to_vec(), 3)
+    assert turn_of(history) == .Some(3)
+    history.insert(b"JAP".to_vec(), 2)
+    assert turn_of(history) == .None
+}
+
+test "a table of raids must have those of its rule" {
+    let raids = [country_with([raid(1, game.values.raids.PHASE_IN_PROGRESS, .None), raid(2, game.values.raids.PHASE_PREPARING, .None), raid(3, game.values.raids.PHASE_ENDED, .None)])]
+    let census = census_of(raids) { own, ended => is_flying(own, ended, 8) }?
+    assert census.places.len() == 3 && census.expected.len() == 1 && census.expected.contains(1)
+    let equipped = census_of(raids) { own, ended => is_equipped(own, ended, 8) }?
+    assert equipped.expected.len() == 2
+    let ended = raid(4, game.values.raids.PHASE_ENDED, .None)
+    assert is_flying(ended, .Some(7), 8) && !is_flying(ended, .Some(6), 8)
+    let report = oracle.Report.new(.None)
+    let member = Member { id: 2, phase: 2, outcome: .None, ended: .None }
+    assert compare_member(member, "RaidSpeedInputs", census, raids, mut report).is_none()
+    assert report.differences == ["RaidSpeedInputs 2 membership: replay \"saved raid outside the reader's census\", save \"matching saved/captured row\""]
+}
+
+test "totals of equipment are held against the saved variants" {
+    let archetypes: std.BTreeMap<u64, u32> = std.BTreeMap.new()
+    archetypes.insert(1, 40)
+    archetypes.insert(2, 40)
+    let entry = content.save.production.Equipment { variant: 1, amount: content.parser.Decimal { raw: 5, fractional_digits: 5, lexeme: [] } }
+    let other = content.save.production.Equipment { variant: 2, ..entry.clone() }
+    let report = oracle.Report.new(.None)
+    assert compare_totals([40], [10], [entry.clone(), other.clone()], .Some(archetypes.clone()), "x", mut report) == 1 && report.differences.is_empty()
+    assert compare_totals([40], [11], [entry.clone(), other], .Some(archetypes.clone()), "x", mut report) == 0 && report.limitations.len() == 1
+    assert compare_totals([], [], [entry.clone()], .Some(archetypes.clone()), "x", mut report) == 0 && report.differences == ["x.archetype[40]: replay \"absent\", save \"present\""]
+    let strange = content.save.production.Equipment { variant: 9, ..entry }
+    assert compare_totals([40], [10], [strange], .Some(archetypes), "x", mut report) == 0 && report.limitations.len() == 2
+}
+
+test "the name of a wing is put together from its rows" {
+    let kind = game.values.raids.operands.WING_NAME
+    let seen = game.values.raids.operands.NAME
+    let rows = [operand(1, 0, seen, game.values.raids.operands.ARMY_RESOLVED, 0), operand(1, 1, seen, game.values.raids.operands.WING_RESOLVED, 1), operand(1, 2, kind, std.u32.MAX, 9), operand(1, 3, kind, 0, 0x3837_3635_3433_3231), operand(1, 4, kind, 1, 0x39)]
+    let (name, resolved, has_any) = wing_name_of(rows)?
+    assert has_any && !resolved.is_ambiguous && name.length == .Some(9) && name.chunks.len() == 2
+    assert eight_bytes(b"12345678") == 0x3837_3635_3433_3231 && eight_bytes(b"9") == 0x39 && eight_bytes(b"\xff\xff\xff\xff\xff\xff\xff\xff") == -1
+    let report = oracle.Report.new(.None)
+    let nobody: Vec<content.save.air.Wing> = []
+    compare_wing_name(1, name, resolved, .Some(7), nobody, mut report)
+    assert report.differences == ["RaidTooltipOperands selected wing 7 membership: replay \"absent from save\", save \"matching saved/captured row\""]
+    let twice = [operand(1, 0, kind, 0, 1), operand(1, 1, kind, 0, 1)]
+    assert (try wing_name_of(twice)) is .Err(refused) && refused.why == "duplicate raid wing-name operand key"
+}
+
+test "skills are numbered and belong to a scientist" {
+    let skill = record.tables.domains.intelligence.ScientistSkillRow { character: 3, ordinal: 0, token: 40, level: 0, experience_raw: 0 }
+    let scientist = record.tables.domains.intelligence.ScientistRow { character: 3, country: 5, ordinal: 0, trait_count: 0, skill_count: 1, active: .Value(.Some(1)) }
+    check_skills([skill], [scientist])?
+    assert (try check_skills([skill], [])) is .Err(refused) && refused.why == "recorded specialization records reference unrostered scientist 3"
+    assert (try check_skills([record.tables.domains.intelligence.ScientistSkillRow { ordinal: 1, ..skill }], [scientist])) is .Err(hole) && hole.why == "recorded scientist specialization ordinals are not contiguous from zero"
+    let captured = hour_with([])?
+    let report = oracle.Report.new(.None)
+    let omitted = Omitted { levels: 0, experience: 0 }
+    let saved = content.save.characters.ScientistSkill { name: b"rocket".to_vec(), level: .None, experience: .None }
+    assert compare_skills([skill], [saved], "scientist 3", captured.required_tokens("lexical dictionary")?, mut omitted, mut report) == 1
+    assert report.differences.is_empty() && omitted.levels == 1 && omitted.experience == 1
+}

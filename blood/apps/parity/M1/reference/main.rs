@@ -254,7 +254,6 @@ fn read(out: &mut Out, game: &str, user: &str, cache: &str, cases: Option<&str>)
     Ok(Read { layers, land, bitmaps, files, decode })
 }
 
-/// The sentences that the Rust app's load tells of every map, out of its own source.
 fn always_told() -> Vec<String> {
     let first = include_str!("../../../viewer-world/src/map_assets.rs");
     let source = include_str!("../../src/document.rs");
@@ -265,7 +264,6 @@ fn always_told() -> Vec<String> {
     }).collect()
 }
 
-/// What else of the basis several parts read: how high layers are drawn, the settings, texts, crossings, names of files, shaders.
 #[allow(clippy::too_many_arguments)]
 fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines::defines::Defines, keys: &content_reader_settings::settings::SettingsKeys, user: &str, files: &content_reader_key_names::terrain::DefaultMap, width: u32, height: u32, decode: content_reader_image::native::Decode) -> io::Result<()> {
     use content_reader_settings::settings::{Display, MapOptions, constructed, read_pdx};

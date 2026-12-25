@@ -1,0 +1,168 @@
+/// What the app works out a mission from. The save has nearly nothing of it, so the rows are held against what the mission needs: a number
+/// that it needs must have been read, and one that it doesn't need must not.
+namespace oracle.rest.air_missions
+
+/// Missions that are met by the enemy over the sea, and those of them that nobody shoots at.
+priv const DISRUPTED: u32 = 0x1f7fa
+priv const UNARMED: u32 = 0x4400
+
+/// Whether the day and night of the provinces were there: `held` when some of them had stopped. Worked out for the first mission that asks.
+priv struct Clocks { is_asked: bool, observed: bool, held: bool }
+priv fn Clocks.ask(mut clocks: Clocks, captured: oracle.Captured) fails { record.Invalid } {
+    if clocks.is_asked { return }
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = captured.frame.complete()?
+    for row in rows {
+        if row.id == 0 { continue }
+        clocks.observed = true
+        let state = record.derive.told(try row.clock().state(row.id))?
+        if state is .NotRecorded { fail oracle.invalid("Air patrol sampled clock was not recorded") }
+        if state is .Held(_) { clocks.held = true }
+    }
+    clocks.is_asked = true
+}
+
+fn compare_inputs(captured: oracle.Captured, save: content.save.Save, kept: Kept, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let factors = factors_of(defines) catch { record.Invalid { why } => fail oracle.invalid("Air spotting content factors: $why") }
+    let wings = kept.wings()?
+    let missions = kept.missions()?
+    let rows: Vec<record.tables.domains.air.AirMissionInputRow> = captured.frame.complete()?
+    let is_same = rows.len() == missions.len()
+    for at in 0..std.num.min(rows.len(), missions.len()) { if rows[at].wing != missions[at].wing { is_same = false } }
+    if !is_same { fail oracle.invalid("air mission inputs differ from the registered missions") }
+    let clocks = Clocks { is_asked: false, observed: false, held: false }
+    for row in rows {
+        if check_input(row, factors)? {
+            clocks.ask(captured)?
+            check_night(row, clocks)?
+        }
+        let .Some(at) = wing_at(wings, row.wing) else { fail oracle.invalid("air mission input lacks its AirWings row") }
+        let has_members = wings[at].mission_mask & record.tables.domains.air.AIR_MISSION_REACHED_IDS != 0
+        let is_right = if has_members { row.reached_provinces.len().to_i64() == row.reached_count.to_i64() } else { row.reached_provinces.is_empty() }
+        if !is_right { fail oracle.invalid("air mission ${row.wing} reached provinces disagree with its mask or count") }
+        let saved: Option<i64> = if save.air_wings.get_view(row.wing) is .Some(own) { own.region_change_penalty } else { .None }
+        if saved != .Some(row.reassignment_penalty_raw) { report.difference("air mission ${row.wing} region_change_penalty", row.reassignment_penalty_raw, if saved is .Some(raw) { "$raw" } else { "absent" }) }
+    }
+    report.compared("AirMissionInputs", rows.len())
+    for row in rows { if row.cas_ratio_raw is .NotRecorded { report.limitation("The older recording did not capture the CAS diversion ratio.", "AirMissionInputs ${row.wing} cas_ratio_raw") } }
+    report.limitation(
+        "The save holds no other sortie operand: mission coverage, last target, reached provinces and pool-definition flags are checked for structure only. The mission's CAS diversion ratio, retained-count interception predicate, current execution/count and cached aircraft-detection statistics have no saved counterpart; compare its recorded value or read refusal with an independent native read at the same paused hour.",
+        "AirMissionInputs"
+    )
+}
+priv fn factors_of(given: Result<content.defines_values.Defines, str>) -> Vec<i64> fails { record.Invalid } {
+    let defines = oracle.lent_or_refused(given)?
+    oracle.told_by_content(try defines.fixed5_array("NNavy", "AIR_MISSION_SPOTTING_FACTORS"))?
+}
+
+/// The one mission of a mask, by its bit.
+priv fn mission_of(mask: u32) -> Option<u64> {
+    for bit in 0..31u64 { if mask.to_u64() == 1u64 << bit { return .Some(bit) } }
+    .None
+}
+/// Answers whether the planes are shot at, so that it matters whether it is night.
+priv fn check_input(row: record.tables.domains.air.AirMissionInputRow, factors: [i64]) -> bool fails { record.Invalid } {
+    let current: Option<u32> = row.current_type.require("AirMissionInputs.current_type")?.to_owned()
+    let .Some(mask) = current else { fail oracle.invalid("air mission ${row.wing} current execution is unreadable") }
+    let aircraft: Option<i32> = row.effective_aircraft.require("AirMissionInputs.effective_aircraft")?.to_owned()
+    if mask == 0 && aircraft.is_some() { fail oracle.invalid("air mission ${row.wing} count was read outside execution demand") }
+    if mask != 0 && aircraft.is_none() { fail oracle.invalid("air mission ${row.wing} executing aircraft count is unreadable") }
+    let count = aircraft ?? 0
+    check_normalization(row, mask != 0 && count != 0)?
+    let bit = mission_of(mask)
+    let is_admitted = if bit is .Some(at) { at < factors.len() && factors[at] != 0 } else { false }
+    if !is_admitted {
+        check_unspotted(row)?
+        return false
+    }
+    check_detection(row, count != 0)?
+    check_disruption(row, mask, count)?
+}
+/// Where the day has stopped, the recorder has to have asked the game whether the planes flew by night.
+priv fn check_night(row: record.tables.domains.air.AirMissionInputRow, clocks: Clocks) fails { record.Invalid } {
+    if !clocks.observed || (clocks.held && row.patrol_night_applied_raw.require("AirMissionInputs.patrol_night_applied_raw")?.is_none()) { fail oracle.invalid("Air patrol held night application marker is unavailable") }
+}
+priv fn check_normalization(row: record.tables.domains.air.AirMissionInputRow, is_demanded: bool) fails { record.Invalid } {
+    let kept: Option<record.tables.domains.air.AirMissionNormalization> = row.normalization.require("AirMissionInputs.normalization")?.to_owned()
+    if !is_demanded {
+        if kept.is_some() { fail oracle.invalid("Air normalization was read outside execution demand") }
+        return
+    }
+    let .Some(packet) = kept else { fail oracle.invalid("executing Air normalization packet is missing") }
+    if packet.night_stat.is_none() || packet.modifiers[0].is_none() || packet.modifiers[1].is_none() { fail oracle.invalid("executing Air normalization contains an unreadable operand") }
+    for held in packet.modifiers { if held is .Some(entry) && !entry.present && entry.raw.is_some() { fail oracle.invalid("absent Air normalization modifier has a raw value") } }
+}
+/// A mission that spots no ships has none of the numbers for it.
+priv fn check_unspotted(row: record.tables.domains.air.AirMissionInputRow) fails { record.Invalid } {
+    let is_read: [bool; 9] = [
+        row.detection_stat_13.require("AirMissionInputs.detection_stat_13")?.is_some()
+        row.detection_stat_14.require("AirMissionInputs.detection_stat_14")?.is_some()
+        row.patrol_disruption_raw.require("AirMissionInputs.patrol_disruption_raw")?.is_some()
+        row.patrol_attack_raw.require("AirMissionInputs.patrol_attack_raw")?.is_some()
+        row.patrol_defence_raw.require("AirMissionInputs.patrol_defence_raw")?.is_some()
+        row.patrol_speed_raw.require("AirMissionInputs.patrol_speed_raw")?.is_some()
+        row.patrol_wing_attack_raw.require("AirMissionInputs.patrol_wing_attack_raw")?.is_some()
+        row.patrol_wing_defence_raw.require("AirMissionInputs.patrol_wing_defence_raw")?.is_some()
+        row.patrol_night_applied_raw.require("AirMissionInputs.patrol_night_applied_raw")?.is_some()
+    ]
+    for one in is_read { if one { fail oracle.invalid("Air patrol operands acquired outside the recorded-content spotting factor demand") } }
+}
+priv fn check_detection(row: record.tables.domains.air.AirMissionInputRow, is_demanded: bool) fails { record.Invalid } {
+    let first = row.detection_stat_13.require("AirMissionInputs.detection_stat_13")?.is_some()
+    let second = row.detection_stat_14.require("AirMissionInputs.detection_stat_14")?.is_some()
+    if is_demanded && !(first && second) { fail oracle.invalid("executing Air patrol detection statistic unreadable") }
+    if !is_demanded && (first || second) { fail oracle.invalid("Air patrol detection statistics outside execution demand") }
+}
+/// The same for the numbers of the fight. The mission is known to be a single one.
+priv fn check_disruption(row: record.tables.domains.air.AirMissionInputRow, mask: u32, count: i32) -> bool fails { record.Invalid } {
+    let disruption: Option<i64> = row.patrol_disruption_raw.require("AirMissionInputs.patrol_disruption_raw")?.to_owned()
+    let is_demanded = mask & DISRUPTED != 0 && count != 0
+    if is_demanded != disruption.is_some() { fail oracle.invalid("Air patrol disruption demand or acquisition is incomplete") }
+    let is_fought = is_demanded && disruption != .Some(0) && mask & UNARMED == 0 && count > 0
+    let is_read: [bool; 5] = [
+        row.patrol_attack_raw.require("AirMissionInputs.patrol_attack_raw")?.is_some()
+        row.patrol_defence_raw.require("AirMissionInputs.patrol_defence_raw")?.is_some()
+        row.patrol_speed_raw.require("AirMissionInputs.patrol_speed_raw")?.is_some()
+        row.patrol_wing_attack_raw.require("AirMissionInputs.patrol_wing_attack_raw")?.is_some()
+        row.patrol_wing_defence_raw.require("AirMissionInputs.patrol_wing_defence_raw")?.is_some()
+    ]
+    for one in is_read { if one != is_fought { fail oracle.invalid("Air patrol disruption combat leaves do not match their demand") } }
+    if !is_fought && row.patrol_night_applied_raw.require("AirMissionInputs.patrol_night_applied_raw")?.is_some() { fail oracle.invalid("Air patrol held night marker outside disruption demand") }
+    is_fought
+}
+
+/// A patrol of `count` planes with everything it needs.
+priv fn patrol(count: i32) -> record.tables.domains.air.AirMissionInputRow {
+    let row: record.tables.domains.air.AirMissionInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    let entry = record.tables.domains.air.AirNormalizationEntry { present: false, raw: .None }
+    row.wing = 5
+    row.current_type = .Value(.Some(0x80))
+    row.effective_aircraft = .Value(.Some(count))
+    row.normalization = .Value(.Some(record.tables.domains.air.AirMissionNormalization { night_stat: .Some(1), modifiers: [.Some(entry), .Some(entry)] }))
+    row.detection_stat_13 = .Value(.Some(1))
+    row.detection_stat_14 = .Value(.Some(1))
+    row.patrol_disruption_raw = .Value(.Some(7))
+    row.patrol_attack_raw = .Value(.Some(1))
+    row.patrol_defence_raw = .Value(.Some(1))
+    row.patrol_speed_raw = .Value(.Some(1))
+    row.patrol_wing_attack_raw = .Value(.Some(1))
+    row.patrol_wing_defence_raw = .Value(.Some(1))
+    row.patrol_night_applied_raw = .Value(.None)
+    row
+}
+priv const SPOTTING: [i64; 8] = [0, 0, 0, 0, 0, 0, 0, 100_000]
+test "a patrol has the numbers it needs and no others" {
+    assert check_input(patrol(10), SPOTTING)?
+    check_night(patrol(10), Clocks { is_asked: true, observed: true, held: false })?
+    assert (try check_night(patrol(10), Clocks { is_asked: true, observed: true, held: true })) is .Err(night) && night.why == "Air patrol held night application marker is unavailable"
+    assert (try check_input(patrol(10), [])) is .Err(outside) && outside.why == "Air patrol operands acquired outside the recorded-content spotting factor demand"
+    let calm = patrol(10)
+    calm.patrol_disruption_raw = .Value(.Some(0))
+    assert (try check_input(calm, SPOTTING)) is .Err(leaves) && leaves.why == "Air patrol disruption combat leaves do not match their demand"
+    let grounded = patrol(10)
+    grounded.current_type = .Value(.Some(0))
+    assert (try check_input(grounded, SPOTTING)) is .Err(read) && read.why == "air mission 5 count was read outside execution demand"
+    let older = patrol(10)
+    older.detection_stat_14 = .NotRecorded
+    assert (try check_input(older, SPOTTING)) is .Err(lacking) && lacking.why == "AirMissionInputs.detection_stat_14 not recorded"
+}
+test "a mask is one mission or none" { assert mission_of(1) == .Some(0) && mission_of(0x80) == .Some(7) && mission_of(0) == .None && mission_of(3) == .None && mission_of(0x8000_0000) == .None }

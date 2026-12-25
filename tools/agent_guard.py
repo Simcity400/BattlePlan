@@ -220,8 +220,13 @@ def idle_threads(seconds=0.5):
     return os.cpu_count() * (after[0] - before[0]) / max(1, after[1] - before[1])
 
 
+WAIT_LOOP = re.compile(r"\b(?:for|while|until)\b[^\n]*\bgrep\b[^\n]*\bsleep\s+(?:[0-9]|1[0-5])\b|\b(?:for|while|until)\b[^\n]*\bsleep\s+(?:[0-9]|1[0-5])\b[^\n]*\bgrep\b")
+
+
 def on_boat(command):
     """While BattlePlan is rewritten in Blood, Rust compiles on Boat; tools/blood.py sends Blood there by itself. Goes at the switch."""
+    if WAIT_LOOP.search(command) and not re.search(r"\b(?:boat|ssh|wsl|on\.sh)\b", command):
+        return [("wait-loop", "A loop of grep and sleep starts two programs every few seconds, and fifty of them took seven of this computer's processors. One program waits for you: `python C:/Users/aaugu/battleplan-blood/scripts/until.py FILE 'REGEX' [SECONDS] [--count N] [--tail N]` (580 seconds unless said; prints the end of the file; several FILE 'REGEX' pairs may follow each other; exit 1 when the time is over). Better still: run the job itself with run_in_background and be woken when it ends.")]
     for part in SEGMENT.findall(command):
         words = tokens(part)
         executable, subcommand, _ = cargo_subcommand(words)

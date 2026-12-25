@@ -1,0 +1,50 @@
+namespace collector.observe.changes.territory
+
+priv const PROVINCE_FLAG: u32 = game.values.native.province_buildings.PROVINCE_FLAG
+priv const STATE_FLAG: u32 = game.values.native.province_buildings.STATE_FLAG
+
+test "a building touches the table of its place, and a place without a name every row of that table" {
+    let all = [STATES, BUILDING_PROVINCES, collector.observe.changes.railways.RAILWAYS, collector.observe.changes.raids.RAID_STATES]
+    provide { collector.timing.Marking } {
+        let look = collector.observe.changes.begin(all)
+        let cases: [(u32, u32, [Vec<u64>; 4]); 4] = [
+            (PROVINCE_FLAG, 12, [[], [12], [12], []])
+            (STATE_FLAG, 5, [[5], [], [], [5]])
+            (PROVINCE_FLAG, 0, [[], [collector.observe.changes.EVERY], [collector.observe.changes.EVERY], []])
+            (0, 5, [[], [], [], []])
+        ]
+        for (flags, location, answers) in cases {
+            let since = look
+            building_changed(flags, location)
+            collector.observe.changes.railways.building_changed(flags, location)
+            collector.observe.changes.raids.building_changed(flags, location)
+            for i in 0u64..4 {
+                let same = since
+                assert collector.observe.changes.taken(all[i], mut same) == answers[i]
+                look = same
+            }
+        }
+        map_is_edited()
+        assert collector.observe.changes.taken(STATES, mut look) == [collector.observe.changes.EVERY]
+        collector.observe.changes.end(all)
+    }
+}
+
+test "a state and a province are known by their numbers" {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(0x10000 + engine.world.State.ID.offset, 42)
+    made.put_32(0x20000 + engine.world.Province.ID.offset, 1201)
+    made.put_32(0x30000 + engine.world.Province.ID.offset, 0)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([PROVINCE_STATES, PROVINCES])
+        let call = collector.observe.changes.call_of(.InsertBorderConflict, [0x10000])
+        assert insert_border_conflict_before(mut call) && collector.observe.changes.taken(PROVINCE_STATES, mut look) == [42]
+        call = collector.observe.changes.call_of(.SetVictoryPoints, [0x20000])
+        assert set_victory_points_before(mut call) && collector.observe.changes.taken(PROVINCES, mut look) == [1201]
+        for province in [0x30000u64, 0x40000] {
+            call = collector.observe.changes.call_of(.SetVictoryPoints, [province])
+            assert set_victory_points_before(mut call) && collector.observe.changes.taken(PROVINCES, mut look) == [collector.observe.changes.EVERY]
+        }
+        collector.observe.changes.end([PROVINCE_STATES, PROVINCES])
+    }
+}

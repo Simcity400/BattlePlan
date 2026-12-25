@@ -1,0 +1,227 @@
+/// `ConstructionLineOutput` (Rust: `construction_tables.rs`).
+namespace collector.combat.output
+
+/// What was spent on one building or railway. `output` came from factories, `bank` from what they had put by, `carry` is what one segment of a railway left to the next, `instant` is what the cheat gave.
+priv struct Project {
+    is_railway: bool
+    identity: Option<engine.production.ConstructionIcSitesIdentity>
+    /// Two countries were named, so nobody knows whose it is.
+    has_two_owners: bool
+    output: i64
+    repair: i64
+    bank: i64
+    carry: i64
+    instant: i64
+    has_cheated: bool
+    ticks: i32
+    repair_ticks: i32
+    /// It shares its output with another line, and how much of it fell to this one nobody knows.
+    is_linked: bool
+    has_unknown_share: bool
+    completion: Option<record.tables.domains.economy.ConstructionCompletion>
+    count_reset: i64
+    built: i64
+    repaired: i64
+    has_unknown_levels: bool
+}
+priv fn new_project(is_railway: bool) -> Project {
+    Project {
+        is_railway, identity: .None, has_two_owners: false, output: 0, repair: 0, bank: 0, carry: 0, instant: 0, has_cheated: false, ticks: 0, repair_ticks: 0, is_linked: false, has_unknown_share: false
+        completion: .None, count_reset: 0, built: 0, repaired: 0, has_unknown_levels: false
+    }
+}
+
+pub struct Construction { priv sums: Sums<Project>, priv output: collector.projection.Rows<record.tables.domains.economy.ConstructionLineOutputRow> }
+
+pub fn Construction.new() -> Construction { Construction { sums: Sums.new(), output: collector.projection.Rows.new() } }
+
+/// As `Lines.withheld_caller`, for the family `construction_ic`.
+pub fn Construction.withheld_caller() -> Option<str> needs { exe.sites.Sites } {
+    for (place, why) in [
+        (engine.production.ConstructionIcSites.BUILDING_SPEND_RETURN, "construction spend caller withheld")
+        (engine.production.ConstructionIcSites.COMPLETE_RETURN, "construction completion caller withheld")
+        (engine.production.ConstructionIcSites.LINKED_COMPLETE_RETURN, "construction linked completion caller withheld")
+    ] { if (try exe.sites.Sites.resolve(place)).is_err() { return .Some(why.clone()) } }
+    .None
+}
+
+/// The table `ConstructionLineOutput` of the hour. `hook`: why the family `construction_ic` doesn't stand, if it doesn't. `queue` holds buildings and railways together, for they are read together.
+pub fn Construction.tell(mut construction: Construction, at: collector.projection.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hook: Option<str>, queue: Census<QueuedConstruction>) -> collector.projection.Told<record.tables.domains.economy.ConstructionLineOutputRow> needs { collector.memory.Keeping } {
+    let moment = stretch.at(.ConstructionLineOutput, at.hour)
+    let begun = construction.sums.begin(moment.branch, at.hour, moment.unbroken_since, hook)
+    construction.hear(at, events, begun is .GoesOn)
+    if construction.sums.reason() is .Some(why) { return construction.output.missed(.ConstructionLineOutput, moment, true, why) }
+    if queue is .Missing(table) {
+        construction.sums.sample = .None
+        return construction.output.missed(.ConstructionLineOutput, moment, true, missing_words(table))
+    }
+    if !construction.sums.is_told(queue) { return .NotRead }
+    if queue is .All(rows) { construction.survey(at.hour, rows) }
+    construction.sums.mark_ended(at.hour, queue is .All(_))
+    let rows = construction.rows()
+    construction.sums.is_published(at.hour)
+    construction.output.tell(moment, .Rows(rows.len()), move rows)
+}
+
+/// The same as `Lines.sample`, for `Clock.construction_sample`.
+pub fn Construction.sample(construction: Construction) -> Option<i32> { construction.sums.sample }
+
+/// The frame with the last table is staged. Lets go of what the events kept.
+pub fn Construction.settled(mut construction: Construction) needs { collector.memory.Keeping } { construction.sums.settled() }
+
+pub fn Construction.status(construction: Construction) -> OutputStatus { construction.sums.status.clone() }
+
+/// What a hook has kept of what a construction is about.
+priv fn identity_in(bytes: [u8], flags: u64) -> engine.production.ConstructionIcSitesIdentity {
+    engine.production.ConstructionIcSitesIdentity {
+        country: std.bytes.load_u32_le(bytes, 0)
+        building_type: std.bytes.load_u32_le(bytes, 4)
+        target_flags: std.bytes.load_u32_le(bytes, 8)
+        target_location: std.bytes.load_u32_le(bytes, 12)
+        target_state: std.bytes.load_u32_le(bytes, 16)
+        target_country: std.bytes.load_u32_le(bytes, 20)
+        route_first: if flags & HAS_FIRST != 0 { .Some(std.bytes.load_u32_le(bytes, 24)) } else { .None }
+        route_last: if flags & HAS_LAST != 0 { .Some(std.bytes.load_u32_le(bytes, 28)) } else { .None }
+    }
+}
+
+/// `counts`: what was spent belongs to the sums. A refusal counts also in the branch's first hour, as in Rust, but not one from a world that is gone.
+priv fn Construction.hear(mut construction: Construction, at: collector.projection.At, events: [collector.core.Event], counts: bool) needs { collector.memory.Keeping } {
+    for event in events {
+        if !event.is_of(CONSTRUCTION_HEARS) { continue }
+        let kind = event.fields[0] & 0xff
+        if kind == LOST {
+            let words = construction.sums.kept_words(event.fields[1])
+            if !construction.sums.hears(event.number) { continue }
+            construction.sums.status.refused += 1
+            if construction.sums.status.first_refusal.is_none() { construction.sums.status.first_refusal = .Some(words) }
+            // Rust names the first refusal of all, whichever it is that ends these sums.
+            let why = construction.sums.status.first_refusal.clone() ?? ""
+            if counts || event.world == at.world { construction.sums.withhold(why) }
+            continue
+        }
+        let identity: Option<engine.production.ConstructionIcSitesIdentity> = .None
+        if kind != LEVELS && event.fields[2] != 0 {
+            let bytes: Vec<u8> = []
+            collector.memory.push_kept(event.fields[2], mut bytes)
+            construction.sums.texts.push(event.fields[2])
+            identity = .Some(identity_in(bytes, event.fields[0]))
+        }
+        if !construction.sums.hears(event.number) { continue }
+        construction.sums.status.entries += 1
+        if !counts || !construction.sums.is_followed() { continue }
+        construction.sums.is_due = true
+        if (try construction.add(at.hour, event.fields, identity)) is .Err(refused) { construction.sums.withhold(refused.why) }
+    }
+}
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv fn plus(total: i64, more: i64, why: str) -> i64 fails { engine.memory.Refused } { total.checked_add(more) catch { std.Overflow {} => refused(why)? } }
+
+priv fn Construction.add(mut construction: Construction, hour: i32, fields: [u64; 6], identity: Option<engine.production.ConstructionIcSitesIdentity>) fails { engine.memory.Refused } {
+    let (flags, kind) = (fields[0], fields[0] & 0xff)
+    let is_railway = flags & IS_RAILWAY != 0
+    let at = construction.sums.place(fields[1], hour, { => new_project(is_railway) })
+    if construction.sums.lines[at].line.is_railway != is_railway { return refused("construction output line changed kind")? }
+    if identity is .Some(known) { construction.sums.lines[at].line.is_named(known) }
+    construction.sums.lines[at].ended = .None
+    if kind == LEVELS { return construction.sums.lines[at].line.gains(fields)? }
+    if kind == COMPLETED { return construction.sums.lines[at].line.is_done(hour, fields)? }
+    if construction.sums.lines[at].line.completion.is_some() { return refused("construction output after native completion")? }
+    if kind == COUNT_RESET {
+        construction.sums.lines[at].line.count_reset = plus(construction.sums.lines[at].line.count_reset, fields[3].to_i64(), "construction count reset total overflow")?
+        return
+    }
+    construction.sums.lines[at].line.is_paid(fields)?
+    if flags & HAS_PARTNER == 0 { return }
+    let other = construction.sums.place(fields[5], hour, { => new_project(false) })
+    if construction.sums.lines[other].line.is_railway { return refused("construction output partner is a railway")? }
+    construction.sums.lines[other].line.is_linked = true
+    construction.sums.lines[other].line.has_unknown_share = true
+    construction.sums.lines[other].ended = .None
+}
+/// The hook tells whose it is at that moment. The target may change, the country may not.
+priv fn Project.is_named(mut project: Project, known: engine.production.ConstructionIcSitesIdentity) {
+    if project.has_two_owners { return }
+    if project.identity is .Some(held) && held.country != known.country {
+        project.identity = .None
+        project.has_two_owners = true
+    } else { project.identity = .Some(known) }
+}
+priv fn Project.gains(mut project: Project, fields: [u64; 6]) fails { engine.memory.Refused } {
+    if fields[0] & IS_KNOWN == 0 { project.has_unknown_levels = true }
+    project.built = plus(project.built, fields[3].to_u32().to_i64(), "construction level count overflow")?
+    project.repaired = plus(project.repaired, (fields[3] >> 32).to_u32().to_i64(), "construction level count overflow")?
+}
+priv fn Project.is_done(mut project: Project, hour: i32, fields: [u64; 6]) fails { engine.memory.Refused } {
+    let completion = record.tables.domains.economy.ConstructionCompletion { hour: fields[3].to_i64().to_i32(), cancelled: fields[0] & IS_CANCELLED != 0 }
+    let differs = if project.completion is .Some(before) { before != completion } else { false }
+    if completion.hour > hour || (completion.cancelled && fields[0] & IS_RAILWAY == 0) || differs { return refused("construction completion outcome inconsistent")? }
+    project.completion = .Some(completion)
+    if fields[0] & HAS_PARTNER != 0 {
+        project.is_linked = true
+        project.has_unknown_share = true
+    }
+}
+priv fn Project.is_paid(mut project: Project, fields: [u64; 6]) fails { engine.memory.Refused } {
+    let why = "construction output total overflow"
+    let flags = fields[0]
+    let (amount, bank) = (fields[3].to_i64(), fields[4].to_i64())
+    let (is_repair, is_carry) = (flags & IS_REPAIR != 0, flags & IS_CARRY != 0)
+    if flags & IS_INSTANT != 0 {
+        project.instant = plus(project.instant, amount, why)?
+        project.has_cheated = true
+    } else if is_carry {
+        project.carry = plus(project.carry, amount, why)?
+    } else {
+        let own = amount.wrapping_sub(bank)
+        if is_repair { project.repair = plus(project.repair, own, why)? } else { project.output = plus(project.output, own, why)? }
+        project.bank = plus(project.bank, bank, why)?
+    }
+    if !is_carry {
+        project.ticks = project.ticks.checked_add(1) catch { std.Overflow {} => refused("construction output tick overflow")? }
+        if is_repair { project.repair_ticks = project.repair_ticks.checked_add(1) catch { std.Overflow {} => refused("construction output repair tick overflow")? } }
+    }
+    if flags & HAS_PARTNER != 0 { project.is_linked = true }
+}
+
+/// Enters what stands in the queues, which name what no hook has named yet.
+priv fn Construction.survey(mut construction: Construction, hour: i32, rows: [QueuedConstruction]) {
+    if construction.sums.baseline_hour.is_none() {
+        let handles: Vec<u64> = [row.id for row in rows]
+        construction.sums.surveys(hour, handles)
+    }
+    for row in rows {
+        let at = construction.sums.place(row.id, hour, { => new_project(row.is_railway) })
+        construction.sums.lines[at].seen = .Some(hour)
+        if !construction.sums.lines[at].line.has_two_owners && construction.sums.lines[at].line.identity.is_none() { construction.sums.lines[at].line.identity = .Some(row.identity) }
+    }
+}
+priv fn Construction.rows(construction: Construction) -> Vec<record.tables.domains.economy.ConstructionLineOutputRow> {
+    let rows: Vec<record.tables.domains.economy.ConstructionLineOutputRow> = Vec.with_capacity(construction.sums.lines.len())
+    let .Observing(since_hour) = construction.sums.state else { return rows }
+    for one in construction.sums.lines {
+        let is_railway = one.line.is_railway
+        // What a hook or a queue has said of it, as a building and as a railway.
+        let building: Option<engine.production.ConstructionIcSitesIdentity> = if is_railway { .None } else { one.line.identity }
+        let railway: Option<engine.production.ConstructionIcSitesIdentity> = if is_railway { one.line.identity } else { .None }
+        let has_levels = !is_railway && !one.line.has_unknown_levels
+        rows.push(record.tables.domains.economy.ConstructionLineOutputRow {
+            line: one.handle, railway: is_railway, construction_raw: one.line.output, repair_raw: one.line.repair, bank_raw: one.line.bank, instant_raw: one.line.instant, carry_raw: one.line.carry
+            ticks: one.line.ticks, since_hour, observed_since_creation: construction.sums.was_watched(one), linked: one.line.is_linked, ended: one.ended.is_some()
+            exact: !one.line.has_cheated && !one.line.has_unknown_share, repair_ticks: one.line.repair_ticks
+            completion: .Value(if one.ended.is_some() { one.line.completion } else { .None })
+            count_reset: .Value(one.line.count_reset)
+            country: .Value(if one.line.identity is .Some(own) { .Some(own.country) } else { .None })
+            building_type: .Value(if building is .Some(own) { .Some(own.building_type) } else { .None })
+            target_flags: .Value(if building is .Some(own) { .Some(own.target_flags) } else { .None })
+            target_location: .Value(if building is .Some(own) { .Some(own.target_location) } else { .None })
+            target_state: .Value(if building is .Some(own) { .Some(own.target_state) } else { .None })
+            target_country: .Value(if building is .Some(own) { .Some(own.target_country) } else { .None })
+            route_first: .Value(if railway is .Some(own) { own.route_first } else { .None })
+            route_last: .Value(if railway is .Some(own) { own.route_last } else { .None })
+            built_levels: .Value(if has_levels { .Some(one.line.built) } else { .None })
+            repaired_levels: .Value(if has_levels { .Some(one.line.repaired) } else { .None })
+        })
+    }
+    rows
+}

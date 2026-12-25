@@ -1,0 +1,85 @@
+namespace collector.characters
+
+/// The watches that these hooks tell: characters, identities, ideologies, the roster, the roles.
+priv const TOLD: [collector.timing.Watch; 5] = [
+    collector.observe.changes.characters.CHARACTERS
+    collector.observe.changes.characters.IDENTITIES
+    collector.observe.changes.characters.LEADER_IDEOLOGIES
+    collector.observe.changes.rosters.CHARACTER_ROSTER
+    collector.observe.changes.rosters.ROLE_CENSUS
+]
+priv const SOMEBODY: u64 = 0x5000
+priv const PART: u64 = 0x1000
+priv const NOBODYS: u64 = 0x2000
+
+/// What each of them has heard since the last look, and a new look.
+priv fn heard(mut look: u32) -> Vec<Vec<u64>> needs { collector.timing.Marking } {
+    let since = look
+    let all: Vec<Vec<u64>> = []
+    for watch in TOLD {
+        let keys: Vec<u64> = []
+        if !watch.touched(since, mut keys) { keys = [collector.observe.changes.EVERY] }
+        all.push(move keys)
+    }
+    look = collector.timing.Marking.look()
+    all
+}
+
+test "each hook names the character it is about, or everybody" {
+    let made = Made.new(0x3000)
+    made.put_64(PART + engine.equipment.Advisor.CHARACTER.offset, SOMEBODY)
+    let map = SOMEBODY + engine.equipment.Character.ADVISOR_MAP_HEAD.offset
+    let every: Vec<Vec<u64>> = [[collector.observe.changes.EVERY], [], [], [], []]
+    let one: Vec<Vec<u64>> = [[SOMEBODY], [], [], [], []]
+    let members: Vec<Vec<u64>> = [[SOMEBODY], [], [], [], [0]]
+    let whole: Vec<Vec<u64>> = [[SOMEBODY], [SOMEBODY], [], [], [0]]
+    let of_part = collector.observe.changes.call_of(.AdvisorSetIdea, [PART])
+    let of_nobody = collector.observe.changes.call_of(.AdvisorReadRole, [NOBODYS])
+    let of_map = collector.observe.changes.call_of(.AdvisorClearMap, [map])
+    let of_character = collector.observe.changes.call_of(.AdvisorMergeCharacter, [SOMEBODY])
+    let of_second = collector.observe.changes.call_of(.AdvisorConstruct, [NOBODYS, SOMEBODY])
+    provide { engine.memory.Memory.Recorded(made.image()), collector.slots.Native, collector.timing.Marking } {
+        let look = collector.observe.changes.begin(TOLD)
+        assert advisor_construct_before(mut of_second) && heard(mut look) == one
+        assert advisor_destroy_before(mut of_part) && heard(mut look) == one
+        assert advisor_set_idea_before(mut of_part) && heard(mut look) == one
+        assert advisor_read_role_before(mut of_nobody) && heard(mut look) == every
+        assert advisor_clear_map_before(mut of_map) && heard(mut look) == one
+        assert advisor_insert_map_before(mut of_map) && heard(mut look) == members
+        assert advisor_insert_map_value_before(mut of_map) && heard(mut look) == members
+        assert advisor_erase_map_before(mut of_map) && heard(mut look) == members
+        assert advisor_merge_character_before(mut of_character) && heard(mut look) == whole
+        assert advisor_read_character_before(mut of_character) && heard(mut look) == whole
+        assert advisor_destroy_character_before(mut of_character) && heard(mut look) == whole
+        collector.observe.changes.end(TOLD)
+    }
+}
+
+test "the roles of heads of state and names say whom they are about" {
+    let made = Made.new(0x3000)
+    made.put_64(PART + engine.parts.CountryLeader.CHARACTER.offset, SOMEBODY)
+    let one: Vec<Vec<u64>> = [[SOMEBODY], [], [], [], []]
+    let every: Vec<Vec<u64>> = [[collector.observe.changes.EVERY], [], [], [], []]
+    let inserted: Vec<Vec<u64>> = [[SOMEBODY], [], [], [], [0]]
+    let of_effect: Vec<Vec<u64>> = [[], [], [0], [], []]
+    let named: Vec<Vec<u64>> = [[SOMEBODY], [SOMEBODY], [], [], []]
+    let repaired: Vec<Vec<u64>> = [[SOMEBODY], [SOMEBODY], [], [0], []]
+    let of_part = collector.observe.changes.call_of(.CountryLeaderModifiers, [PART])
+    let of_nobody = collector.observe.changes.call_of(.CountryLeaderDestroy, [NOBODYS])
+    let of_map = collector.observe.changes.call_of(.CountryLeaderMapInsert, [SOMEBODY + engine.equipment.Character.LEADER_MAP_HEAD.offset])
+    let of_second = collector.observe.changes.call_of(.CountryLeaderCreate, [NOBODYS, SOMEBODY])
+    let of_character = collector.observe.changes.call_of(.CharacterName, [SOMEBODY])
+    provide { engine.memory.Memory.Recorded(made.image()), collector.slots.Native, collector.timing.Marking } {
+        let look = collector.observe.changes.begin(TOLD)
+        assert country_leader_modifiers_before(mut of_part) && heard(mut look) == one
+        assert country_leader_destroy_before(mut of_nobody) && heard(mut look) == every
+        assert country_leader_map_insert_before(mut of_map) && heard(mut look) == inserted
+        assert country_leader_create_before(mut of_second) && heard(mut look) == one
+        assert country_leader_ideology_before(mut of_nobody) && heard(mut look) == of_effect
+        assert character_name_before(mut of_character) && heard(mut look) == named
+        assert character_repair_before(mut of_character) && heard(mut look) == repaired
+        // An adviser's modifiers are worked out anew: his part names nobody here.
+        assert advisor_modifiers_before(mut of_nobody) && heard(mut look) == every
+        collector.observe.changes.end(TOLD)
+    }
+}

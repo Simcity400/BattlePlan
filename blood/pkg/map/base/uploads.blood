@@ -120,8 +120,8 @@ fn Uploads.fill(mut uploads: Uploads, card: wgpu.Card, texture: wgpu.Texture, fi
     for face in 0..picture.mips.len() {
         for level in 0..picture.mips[face].len() {
             let mip = picture.mips[face][level]
-            let to = wgpu.Texels { texture, mip: level.to_u32(), z: first + face.to_u32() }
             let texels = picture.texels(mip)
+            let to = wgpu.Texels { texture, mip: level.to_u32(), z: first + face.to_u32() }
             if sixteen_bit_texels(picture.format, texels) is .Some(wide) { uploads.level(card, to, wide, format, mip.width, mip.height)? } else { uploads.level(card, to, texels, format, mip.width, mip.height)? }
         }
     }

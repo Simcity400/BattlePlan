@@ -5,7 +5,8 @@
 ///     2001  opens the recording and reads the columns at hour number INPUT
 ///     2002  reads the columns at the next hour of the list, in a recording that is open
 ///     2003  unpacks picture number INPUT
-///     2010  is 2002 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2002
+///     2010  is 2002 as a page asks it: the columns are kept beforehand (`Kept.keep`) and the planes of the hour before are brought to the next one
+///           (`read_again`); the Rust side does as in 2002, whose cache holds them
 ///     2011  is 2002 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
 ///
 /// None of them is a row of the speed gate. The rows have the numbers from 1 on, and only the finished app answers those.
@@ -101,6 +102,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
     let histories = record.hour.Histories.of(recording, mut unpacker)
     let kept = record.hour.Kept.nothing()
     if first.operation == 2010 { kept.keep(recording, asked.every_column()) }
+    let planes: Vec<record.hour.Planes> = []
     let turn = first
     loop {
         for i in 0..turn.rounds {
@@ -108,9 +110,9 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
             let line = line_of(histories, at.run)?
             pace.start()
             pace.wait()
-            let read = asked.read(recording, line, kept, at)?
+            if turn.operation == 2010 { asked.read_again(recording, line, kept, at, mut planes)? } else { planes = asked.read(recording, line, kept, at)? }
             pace.stop()
-            tell(asked, read)
+            tell(asked, planes)
             if turn.operation == 2011 { pace.behind(0) }
         }
         let next = pace.next()
@@ -155,6 +157,8 @@ priv fn open_and_read(asked: Asked, at: record.file.RunHour) needs { record.file
     defer unpacker.close()
     let recording = asked.open(mut unpacker)?
     defer recording.close()
+    // Whoever opens a campaign takes them at once.
+    let _ = recording.take_links()
     pace.mark()
     pace.wait()
     let line = line_of(record.hour.Histories.of(recording, mut unpacker), at.run)?

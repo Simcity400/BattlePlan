@@ -15,7 +15,7 @@ pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, histo
     let left = out.left(chosen)
     let lacks = out.lacks(on, history, left)
     if left.is_empty() && lacks.is_empty() { return }
-    near.at(on, left, lacks, mut out)
+    near.at(on, history, left, lacks, mut out)
     for at in left { out.look_up_rows(history, out.columns[at].table) }
 }
 

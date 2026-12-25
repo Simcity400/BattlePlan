@@ -24,7 +24,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).parent))
 import cases
 
-# X4's two checks of finished shaders. Behind this folder: both have a compare.py.
 sys.path.append(str(Path(__file__).parents[1] / "X4"))
 import loops
 import valid

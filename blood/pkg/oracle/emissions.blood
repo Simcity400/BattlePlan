@@ -1,0 +1,68 @@
+/// Which countries of a save count. The game writes a country once for each of its places in its table of countries, so a save can hold one
+/// tag several times. The recording keeps that table (ReservedCountryNaming.country_array).
+namespace oracle
+
+/// What stands behind each country of the save, in the save's order. Nothing for a recording that did not keep the table; refused when the
+/// table disagrees with the recorded countries.
+pub fn country_emission_layout(captured: Captured) -> Option<Vec<content.save.countries.CountryEmissionIdentity>> fails { record.Invalid } {
+    if record.tables.Table.ReservedCountryNaming.cadence() != .Hourly { fail invalid("physical country emission census is not a current hourly table") }
+    let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail invalid("physical country emission census requires one reserved row") }
+    let .Value(kept) = rows[0].country_array else { return .None }
+    let .Some(array) = kept else { fail invalid("physical country emission census refused") }
+    if array.is_empty() || array[0] != 0 { fail invalid("physical country emission census lacks its authenticated reserved entry") }
+    let countries = captured.countries()?
+    for country in countries.rows {
+        let slot = country.canonical_slot.to_u64()
+        if slot >= array.len() || array[slot] != country.id { fail invalid("physical country census differs from its canonical Countries roster") }
+    }
+    let layout: Vec<content.save.countries.CountryEmissionIdentity> = Vec.with_capacity(array.len() - 1)
+    for place in 1..array.len() {
+        let own_id = array[place]
+        if place > std.u32.MAX.to_u64() { fail invalid("physical country emission census exceeds u32") }
+        let physical_slot = place.to_u32()
+        if own_id == 0 {
+            layout.push(content.save.countries.CountryEmissionIdentity { physical_slot, own_id, actual: .Reserved, tag: rows[0].tag.clone() })
+            continue
+        }
+        let .Some(country) = countries.of_number(own_id) else { fail invalid("physical country emission has an unresolved positive own ID") }
+        if country.id != own_id || country.canonical_slot == 0 { fail invalid("physical country emission own ID differs from its canonical object") }
+        layout.push(content.save.countries.CountryEmissionIdentity { physical_slot, own_id, actual: .Canonical(country.canonical_slot), tag: country.tag.clone() })
+    }
+    .Some(layout)
+}
+
+priv fn whole(document: content.save.countries.SaveDocument) -> content.save.Save fails { record.Invalid } { document.parse() catch { content.Failure { why, .. } => fail invalid(why.clone()) } }
+priv fn repeats_a_tag(document: content.save.countries.SaveDocument) -> bool fails { record.Invalid } { document.has_repeated_country_tags() catch { content.Failure { why, .. } => fail invalid(why.clone()) } }
+
+/// The save, with each country once. Refuses one that repeats a tag when the recording can't tell its places apart.
+///
+///     let document = content.save.countries.SaveDocument.read(bytes)?
+///     let save = oracle.read_save(document, captured)?
+pub fn read_save(document: content.save.countries.SaveDocument, captured: Captured) -> content.save.Save fails { record.Invalid } {
+    let known = try country_emission_layout(captured)
+    if known is .Err(refused) {
+        if repeats_a_tag(document)? { fail invalid("full repeated-country save requires its physical census: ${refused.why}") }
+        return whole(document)?
+    }
+    let .Ok(.Some(layout)) = known else { return whole(document)? }
+    let projection = document.project(layout) catch { content.Failure { why, .. } => fail invalid(why.clone()) }
+    projection.parse() catch { content.Failure { why, .. } => fail invalid(why.clone()) }
+}
+
+/// The blocks of the countries as they stand in the save, each once, for checks that read them by themselves.
+pub fn country_items(document: content.save.countries.SaveDocument, captured: Captured) -> Vec<view content.parser.Item> from { document } fails { record.Invalid } {
+    let known = try country_emission_layout(captured)
+    if known is .Ok(.Some(layout)) { return document.representative_country_items(layout) catch { content.Failure { why, .. } => fail invalid(why.clone()) } }
+    if repeats_a_tag(document)? {
+        let why = if known is .Err(refused) { ": ${refused.why}" } else { "" }
+        fail invalid("full repeated-country save requires its physical census$why")
+    }
+    let items = document.original_country_items() catch { content.Failure { why, .. } => fail invalid(why.clone()) }
+    let all: Vec<view content.parser.Item> = Vec.with_capacity(items.len())
+    for at in 0..items.len() {
+        let item: view content.parser.Item = items[at]
+        all.push(item)
+    }
+    all
+}

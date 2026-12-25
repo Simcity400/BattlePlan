@@ -1,0 +1,93 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `seeing.blood`. An event of a production line is told once the game's function is over, so those of the calls inside
+/// come before it; the events of a construction are told where they are seen.
+namespace collector.combat.output
+
+/// Whether the function could see where the parts of the game lie. Without that nothing of ours is in the game yet.
+priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the output came before the game was located") }
+
+pub fn output_credit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let event: Option<[u64; 6]> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        event = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { credited(call.arguments[0], call.arguments[1].to_i64(), call.arguments[2].to_u32().to_i32(), call.caller) } }
+    }
+    if event is .Some(fields) { call.report(fields) }
+    went_on(.Some(event.is_some()))
+}
+pub fn output_delivery_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let event: Option<Option<[u64; 6]>> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        event = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { delivered(call.arguments[1], call.arguments[2].to_i64(), call.caller) } }
+    }
+    if event is .Some(told) { if told is .Some(fields) { call.report(fields) } }
+    went_on(.Some(event.is_some()))
+}
+pub fn output_rocket_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let event: Option<Option<[u64; 6]>> = .None
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        event = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { rocket_begins(call.arguments[0]) } }
+    }
+    if event is .Some(told) { if told is .Some(fields) { call.report(fields) } }
+    went_on(.Some(event.is_some()))
+}
+pub fn output_rocket_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let _ = call
+    rocket_ends()
+    true
+}
+
+pub fn construction_speed_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            speed_asked(call.arguments[0], call.caller)
+            true
+        } }
+    })
+}
+pub fn construction_railway_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    call.kept = railway_begins(call.arguments[0])
+    true
+}
+pub fn construction_railway_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    railway_ends(call.kept)
+    true
+}
+pub fn construction_segment_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            segment_paid(call.arguments[3].to_i64())
+            true
+        } }
+    })
+}
+pub fn construction_building_done_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            building_passed(call.arguments[0], call.result.to_u8(), call.caller)
+            true
+        } }
+    })
+}
+pub fn construction_railway_done_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            railway_passed(call.arguments[0], call.result.to_u8(), call.caller)
+            true
+        } }
+    })
+}
+pub fn construction_linked_done_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            linked_done(call.arguments[0], call.arguments[1], call.caller)
+            true
+        } }
+    })
+}
+pub fn construction_reset_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } {
+            count_cleared(call.arguments[0])
+            true
+        } }
+    })
+}

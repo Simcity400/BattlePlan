@@ -1,0 +1,54 @@
+/// The places and people that events have marked for later.
+namespace oracle.rest.saved_event_targets
+
+/// The group "GlobalSavedEventTargets".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.GlobalSavedEventTargets) { mut report => try compare_targets(captured, save.saved_event_targets, mut report) }
+}
+priv fn compare_targets(captured: oracle.Captured, saved: [content.save.saved_event_targets.Target], mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.politics.GlobalSavedEventTargetRow> = captured.frame.complete()?
+    report.check({ => "saved_event_target.count" }, rows.len(), saved.len())
+    let count = std.num.min(rows.len(), saved.len())
+    for at in 0..count { compare_target(rows[at], saved[at], countries, mut report)? }
+    report.compared("GlobalSavedEventTargets", count)
+    report.limitation("raw reference identities and strategic-region IDs are not recorded; live kinds compare by saved key presence. Dead or scalar-shadowed references may still be saved", "GlobalSavedEventTargets.live")
+    report.limitation("reference liveness and character-to-leader are runtime lookups, not saved fields", "GlobalSavedEventTargets.live/character_leader")
+    report.limitation("non-positive country words are not serialized; aliases compare through CountryLinks to the emitted tag", "GlobalSavedEventTargets.country")
+    report.limitation("combatant pointer is asserted unpersistable and emits no field", "GlobalSavedEventTargets.live.combatant")
+}
+/// Names are compared as they are shown, with their odd bytes written out.
+priv fn compare_target(row: record.tables.domains.politics.GlobalSavedEventTargetRow, saved: content.save.saved_event_targets.Target, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let country: Option<str> = .None
+    if row.country > 0 && countries.tag(row.country.to_u32())? is .Some(tag) { country = .Some(content.escape_ascii(tag.view_of())) }
+    let label = "saved_event_target[${row.ordinal}]"
+    let is_unsaved = row.live & record.tables.domains.politics.GlobalSavedEventTargetRow.UNSAVED_NAME != 0
+    report.check({ => "$label.name" }, if is_unsaved { "" } else { content.escape_ascii(row.name) }, content.escape_ascii(saved.name))
+    report.check({ => "$label.state" }, row.state, saved.state)
+    let expected: Option<str> = if saved.country is .Some(tag) { .Some(content.escape_ascii(tag)) } else { .None }
+    report.check({ => "$label.country" }, country, expected)
+    report.check({ => "$label.character" }, row.character, saved.character)
+    for (mask, kind) in record.tables.domains.politics.GlobalSavedEventTargetRow.KINDS {
+        if mask == record.tables.domains.politics.GlobalSavedEventTargetRow.COMBATANT { continue }
+        let is_live = row.live & mask != 0
+        if is_live || mask == record.tables.domains.politics.GlobalSavedEventTargetRow.REGION { report.check({ => "$label.$kind.present" }, is_live, saved.present & mask != 0) }
+    }
+    let nothing: Vec<str> = []
+    report.check({ => "$label.unknown_fields" }, nothing, [content.escape_ascii(key) for key in saved.extra_keys])
+}
+
+test "a target is held against the save field by field" {
+    let countries = oracle.Countries.of([(3, "GER")])
+    let row: record.tables.domains.politics.GlobalSavedEventTargetRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.name = b"front".to_vec()
+    row.country = 3
+    let saved = content.save.saved_event_targets.Target { name: b"front".to_vec(), state: 0, country: .Some(b"GER".to_vec()), character: 0, present: 0, extra_keys: [] }
+    let report = oracle.Report.new(.None)
+    compare_target(row, saved, countries, mut report)?
+    // Name, state, country, character, the region, and the fields that nobody knows.
+    assert report.differences.is_empty() && report.scalar_checks == 6
+    row.live = record.tables.domains.politics.GlobalSavedEventTargetRow.UNSAVED_NAME
+    row.country = -1
+    compare_target(row, saved, countries, mut report)?
+    assert report.differences == ["saved_event_target[0].name: replay \"\", save \"front\"", "saved_event_target[0].country: replay None, save Some(\"GER\")"]
+}

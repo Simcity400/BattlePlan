@@ -1,11 +1,11 @@
 /// The documents as files. Every folder comes from the caller.
 namespace settings.files
 
-/// Where the three documents lie.
+/// Where the four documents lie.
 @derive(Eq)
-pub struct Documents { pub settings: str, pub layouts: str, pub notes: str }
+pub struct Documents { pub settings: str, pub layouts: str, pub notes: str, pub simulator: str }
 /// In this folder of the app.
-pub fn Documents.under(folder: str) -> Documents { Documents { settings: std.path.join(folder, "settings.json"), layouts: std.path.join(folder, "pages.json"), notes: std.path.join(folder, "campaign-notes.json") } }
+pub fn Documents.under(folder: str) -> Documents { Documents { settings: std.path.join(folder, "settings.json"), layouts: std.path.join(folder, "pages.json"), notes: std.path.join(folder, "campaign-notes.json"), simulator: std.path.join(folder, "naval-simulator.json") } }
 
 /// A document from its file. One that can't be read is told apart from one that isn't there.
 pub fn load<T: settings.machine.Document + game.json.Serde>(path: str) -> settings.machine.Restored<T> needs { std.sys.Fs, sys.files.Native } {

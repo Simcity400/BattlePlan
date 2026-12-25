@@ -1,0 +1,31 @@
+{
+ "about": "Files are written where asked and never over what must not change",
+ "from": ["agent_contract.rs files_are_written_where_asked_and_never_over_what_must_not_change"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"write": "$(run)/kept.json", "text": "keep"},
+  [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/kept.json"], "fails path.exists", "text(run + '/kept.json') == 'keep'"],
+  [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/a.txt"], "fails path.extension"],
+  [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/a.battleplan"], "fails path.isRecording"],
+  [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/agent/sessions/a.json"], "fails $('path.protected' if exists(run + '/agent/sessions') else 'args.invalid')"],
+  {"for": "here", "in": "$([1] if windows else [])", "do": [
+    [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/a.json:hidden.json"], "fails path.protected"],
+    [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/con.json"], "fails path.protected"],
+    {"hold": "$(run)/kept.json", "share": "none"},
+    [["data", "export", "$(campaign)", "world.factories", "--hour", "3", "--out", "$(run)/kept.json", "--overwrite"], "fails write.failed"],
+    {"release": "$(run)/kept.json"}]},
+  {"check": [
+    "text(run + '/kept.json') == 'keep'",
+    "not any(exists(run + '/' + name) for name in ['a.json', 'a.txt', 'a.battleplan'])"]},
+  {"each": [["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "elsewhere"], ["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "page:nosuch"], ["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "widget:overview/9999"]],
+   "so": [
+    "fails target.invalid"]},
+  {"each": [["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "page:overview", "--camera", "1,2,3"], ["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "page:overview", "--crop", "0,0,1,1"], ["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "map", "--follow-pinned"], ["render", "$(campaign)", "--hour", "3", "--out", "$(run)/p.png", "--target", "map", "--size", "9000x9000"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--fps", "7"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--seam", "pingpong"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--follow", "front", "--follow-zoom", "2", "--quality", "max", "--cut-seconds", "0.5", "--interface-scale", "auto", "--preset", "16:9"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--interface-scale", "3"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--framing", "full"], ["export", "$(campaign)", "--target", "map", "--from", "1", "--to", "2", "--out", "$(run)/v.mp4", "--audio"]],
+   "so": [
+    "fails options.invalid"]},
+  [["export", "$(campaign)", "--target", "widget:overview/1", "--from", "20", "--to", "21", "--speed", "10", "--fps", "10", "--linear", "--date-stamp", "off", "--size", "320x180", "--data", "$(run)/profile", "--out", "$(run)/steady.gif"],
+    "it.format == 'gif'",
+    "raw(run + '/steady.gif')[:3] == 'GIF'.encode()"]
+ ]
+}

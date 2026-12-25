@@ -3,11 +3,6 @@ folders = ["pkg/map/hour", "pkg/map/layers/run"]
 compare = "python blood/parity/M3/compare.py cells|standings|walk|layers PROGRAM RECORDING .., and python blood/parity/M3/reads.py --check"
 reference = "`reference cells` of the exporter at 7270d3776a, for the hours that blood/parity/M3/hours.py picks, and blood/parity/R3/lines.rs"
 
-# What it costs beside the Rust app. `parity_m3.main steps` and crates/viewer-layer-core/examples/m3_hours.rs (blood/M3-reference, af942fcad8), which
-# steps the app's own HourTables, in turn on one Boat machine that others use as well, the order swapped each round. Work is the processor time of all
-# threads in ms an hour, the middle of five rounds; ratio is Rust : ours, middle, smallest and largest round. Both have the same rows in the last hour.
-# The steps were timed with the program of 84a6ce2ac9, the runner with 46a4d5b9ee, the hours behind the first picture (`opening`) with 5bcde35f6c.
-# far: 98 columns of a high camera. all: 359 columns, those near the ground included.
 [[cost]]
 what = "the next hour, far"
 long8 = "0.28 against 2.83, ratio 16.1 (4.3 to 19.0)"

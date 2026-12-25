@@ -1,0 +1,2 @@
+CollectorSmall what the reader of the test game keeps
+TestgameTurns how often the writer had a turn without an hour

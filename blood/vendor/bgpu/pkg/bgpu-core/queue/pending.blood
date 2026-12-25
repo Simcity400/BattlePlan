@@ -1,0 +1,125 @@
+/// Writes that the queue makes on its own. They run before the next submission.
+namespace bgpu_core
+
+struct Pending {
+    /// What they write to, each once, and structures that are copied and pipelines whose tables are written.
+    run: Run = Run {}
+    is_recording: bool = false
+    /// Staging buffers that they read.
+    staging: Vec<bgpu_hal.Buffer> = []
+    /// The first barrier of each buffer. They all go together before the writes.
+    barriers: Vec<BufferBarrier> = []
+}
+
+/// The encoder that records the writes, by its place in [[Gear.encoders]].
+fn activate(mut s: State, mut g: Gear) -> u64 needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    let e = s.pending.run.encoder.to_u64()
+    if !s.pending.is_recording {
+        try { g.encoders[e].begin_encoding(s.label("(wgpu internal) PendingWrites"))? } catch { x => fail s.hal_error(x) }
+        s.pending.is_recording = true
+    }
+    e
+}
+
+/// Notes that there is a write to a buffer.
+fn State.note_pending_buffer(mut s: State, i: u32) {
+    if s.buffers.items[i.to_u64()].is_pending { return }
+    s.buffers.items[i.to_u64()].is_pending = true
+    s.buffers.hold(i)
+    s.pending.run.held[0].buffers.push(i)
+}
+
+/// The same for a texture.
+fn State.note_pending_texture(mut s: State, i: u32) {
+    if s.textures.items[i.to_u64()].is_pending { return }
+    s.textures.items[i.to_u64()].is_pending = true
+    s.textures.hold(i)
+    s.pending.run.held[0].textures.push(i)
+}
+
+/// Puts a buffer in `COPY_DST` before a write. The barrier waits with others, unless there is a write to the buffer
+/// already: then it has to be recorded here.
+fn transition_pending_buffer(mut s: State, mut g: Gear, i: u32, e: u64) needs { bgpu_hal.Gpu } {
+    let .Some(b) = s.buffer_uses.set_single(i, bgpu_types.BufferUses.COPY_DST) else { return }
+    if s.buffers.items[i.to_u64()].is_pending { g.encoders[e].transition_buffers([s.hal_buffer_barrier(b)]) } else { s.pending.barriers.push(b) }
+}
+
+fn State.hal_buffer_barrier(s: State, b: BufferBarrier) -> bgpu_hal.BufferBarrier {
+    bgpu_hal.BufferBarrier { buffer: s.buffers.items[b.index.to_u64()].raw, usage: bgpu_hal.StateTransition { from: b.from, to: b.to } }
+}
+
+/// Fills part of a buffer with zeros.
+fn clear_pending_buffer(mut s: State, mut g: Gear, i: u32, range: bgpu_hal.MemoryRange) needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    let e = activate(mut s, mut g)?
+    transition_pending_buffer(mut s, mut g, i, e)
+    g.encoders[e].clear_buffer(s.buffers.items[i.to_u64()].raw, range)
+    s.note_pending_buffer(i)
+    let written: Vec<bgpu_hal.MemoryRange> = []
+    s.buffers.items[i.to_u64()].init.drain(mut written, range)
+}
+
+/// Ends the writes, and gives them ready to submit. `.None` if there are none.
+fn take_pending(mut s: State, mut g: Gear) -> Option<Run> needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
+    for i in s.pending.run.held[0].buffers { s.buffers.items[i.to_u64()].is_pending = false }
+    for i in s.pending.run.held[0].textures { s.textures.items[i.to_u64()].is_pending = false }
+    let encoder = s.pending.run.encoder
+    if !s.pending.is_recording {
+        let held = std.mem.replace(mut s.pending.run.held, [])
+        held[0].let_go(mut s, mut g)
+        s.pending.run.held = move held
+        return .None
+    }
+    s.pending.is_recording = false
+    match move try { g.encoders[encoder.to_u64()].end_encoding()? } {
+        .Ok(commands) => s.pending.run.list.push(commands),
+        .Err(e) => {
+            g.encoders[encoder.to_u64()].discard_encoding()
+            drop_pending(mut s, mut g)
+            fail s.hal_error(e)
+        }
+    }
+    let next = try { acquire_encoder(mut s, mut g)? } catch { e => {
+        drop_pending(mut s, mut g)
+        fail s.hal_error(e)
+    } }
+    let run = s.next_pending(next)
+    let barriers = std.mem.take(mut s.hal_buffer_barriers)
+    for b in s.pending.staging {
+        barriers.push(bgpu_hal.BufferBarrier { buffer: b, usage: bgpu_hal.StateTransition { from: bgpu_types.BufferUses.MAP_WRITE, to: bgpu_types.BufferUses.COPY_SRC } })
+        run.temps.push(Temp.Staging(b))
+    }
+    s.pending.staging.clear()
+    for b in s.pending.barriers { if !s.buffers.is_destroyed(b.index) { barriers.push(s.hal_buffer_barrier(b)) } }
+    s.pending.barriers.clear()
+    let first: Option<Result<bgpu_hal.CommandBuffer, bgpu_hal.DeviceError>> = if barriers.is_empty() { .None } else { .Some(try { record_transit(mut g, encoder.to_u64(), barriers)? }) }
+    barriers.clear()
+    s.hal_buffer_barriers = move barriers
+    match first {
+        .Some(.Ok(transit)) => insert_at(mut run.list, 0, transit),
+        .Some(.Err(e)) => {
+            run.retire(mut s, mut g)
+            fail s.hal_error(e)
+        }
+        .None => (),
+    }
+    .Some(move run)
+}
+
+/// Gives what the writes have so far. Those to come go to `encoder`.
+priv fn State.next_pending(mut s: State, encoder: u32) -> Run {
+    let next = s.new_run(encoder)
+    std.mem.replace(mut s.pending.run, move next)
+}
+
+/// Lets go of what the writes used that will never run. Their encoder stays the one for writes.
+priv fn drop_pending(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+    let run = s.next_pending(s.pending.run.encoder)
+    run.retire(mut s, mut g)
+    s.idle_encoders.truncate(s.idle_encoders.len() - 1)
+}
+
+priv fn record_transit(mut g: Gear, e: u64, barriers: Vec<bgpu_hal.BufferBarrier>) -> bgpu_hal.CommandBuffer needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    g.encoders[e].begin_encoding(.Some("(wgpu internal) PendingWrites Transit"))?
+    g.encoders[e].transition_buffers(barriers)
+    g.encoders[e].end_encoding()?
+}

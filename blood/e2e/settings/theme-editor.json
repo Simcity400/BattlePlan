@@ -1,0 +1,22 @@
+{
+ "about": "The theme editor: colours simple and advanced, chart colours, backdrop, pattern, corners, fonts. No Rust test looks at its controls being used",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "settings:appearance"],
+  {"keep": "appearance"},
+  ["app", "click", "New Theme"],
+  {"keep": "new-theme"},
+  ["app", "click", "Advanced"],
+  {"keep": "advanced"},
+  ["app", "click", "Simple"],
+  ["app", "click", "Style"],
+  {"keep": "style"},
+  ["app", "click", "Create Theme"],
+  {"keep": "created", "against": "appearance"},
+  ["app", "settings", "--set", "appearance.theme=battleplan"],
+  {"keep": "built-in-again"}
+ ]
+}

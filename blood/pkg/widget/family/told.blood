@@ -1,0 +1,8 @@
+/// What a widget was told last, for families whose header and foot say something of what is opened.
+namespace widget.family
+
+/// The stamp of what was told. Nobody chose it, so two are always the same: a state that holds one is another only where
+/// somebody did something.
+@derive(Copy, Default)
+pub struct Told { pub stamp: draw.marks.Stamp = draw.marks.Stamp { bits: 0 } }
+impl Eq for Told { fn eq(a: Told, b: Told) -> bool { true } }

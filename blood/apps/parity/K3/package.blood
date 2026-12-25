@@ -1,0 +1,16 @@
+/// Our side of the comparison of unit K3: the hooks and the reader of events and of the market, over a recorded day and over made-up games.
+Package {
+    name: "parity_k3"
+    entry: "parity_k3.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

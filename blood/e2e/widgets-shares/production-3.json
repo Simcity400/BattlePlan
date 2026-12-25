@@ -1,0 +1,18 @@
+{
+ "about": "The breakdowns, matrices and lanes about production, each alone on a page: as a tile, expanded, and expanded at another hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "page", "--new", "naval-equipment-losses ring", "--no-settle"],
+  ["app", "page", "naval-equipment-losses ring", "--add", "naval-equipment-losses/ring", "--timeout", "120"],
+  {"keep": "naval-equipment-losses-ring-tile"},
+  ["app", "widget", "Naval Equipment Losses", "--expand", "--timeout", "120"],
+  {"keep": "naval-equipment-losses-ring-expanded"},
+  ["app", "playback", "--seek", "60820000", "--timeout", "120"],
+  {"keep": "naval-equipment-losses-ring-later"},
+  ["app", "widget", "Naval Equipment Losses", "--restore", "--timeout", "120"],
+  ["app", "playback", "--seek", "60801000", "--timeout", "120"]
+ ]
+}

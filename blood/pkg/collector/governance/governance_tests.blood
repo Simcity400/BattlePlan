@@ -1,0 +1,99 @@
+/// An hour as K17 plays it to the four parts. The test doesn't run it, for there is no game behind it, but the compiler looks at every call in it.
+namespace collector.governance
+
+priv struct Parts {
+    politics: collector.governance.politics.Politics
+    research: collector.governance.research.Research
+    factions: collector.governance.factions.Factions
+    power: collector.governance.power.Power
+}
+priv fn parts() -> Parts fails { engine.memory.Refused } {
+    let power = collector.governance.power.Power.new(0)?
+    Parts { politics: collector.governance.politics.Politics.new(.Full), research: collector.governance.research.Research.new(false), factions: collector.governance.factions.Factions.new(), power: move power }
+}
+
+/// `variables` stands for K7's watch.
+priv fn hour(mut all: Parts, at: collector.projection.At, stretch: collector.projection.Stretch, events: [collector.core.Event], words: collector.workers.words.Words, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    // Behind the closed gate.
+    if !all.politics.read(at, true, mut times) || !all.research.read(at, true, mut times) { return false }
+    let known: Vec<collector.governance.factions.KnownFaction> = []
+    let rows: Vec<engine.country.FactionRow> = []
+    let names: Vec<u8> = []
+    let (_, is_whole) = engine.country.Faction.walk(at.game, mut rows, mut names) { address, id => known.push(collector.governance.factions.KnownFaction { address, id }) }
+    let members: Vec<engine.country.MemberRow> = []
+    if (try engine.country.FactionSystem.walk_members(at.game, mut members)) is .Err(_) { members.clear() }
+    all.factions.read(at, known, is_whole, members, events, collector.governance.factions.Hooks { goals: .None, companions: .None }, variables, mut times)
+    let countries: Vec<engine.country.CountryRow> = []
+    let has_all = (try engine.country.Country.walk(at.game, mut countries)).is_ok()
+    // The gate is open again.
+    let politics = all.politics.tell(stretch, mut times)
+    let research = all.research.tell(stretch, mut times)
+    let factions = all.factions.tell(stretch, mut times)
+    let power = all.power.tell(at, stretch, events, countries, has_all, words, .None, mut times)
+    let read = all.politics.focus_selection().read_owners().len() + all.research.technology_selection().read_owners().len() + all.research.research_selection().read_owners().len()
+    // The frame is staged.
+    all.politics.settled()
+    all.research.settled()
+    all.factions.settled()
+    all.power.settled()
+    read != 0 || politics.parties is .Same { .. } || research.technologies is .Same { .. } || factions.accounts is .Same { .. } || power.changes is .Whole(_)
+}
+
+priv fn play() -> bool needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
+    let all = parts()?
+    let times = collector.timing.TableTimes.new()
+    let at = collector.projection.At { game: 0x10000, world: 1, hour: 10, look: 1, is_forced: false }
+    let is_told = hour(mut all, at, collector.projection.Stretch.from_hour(1, 10), [], collector.workers.words.Words.new(), collector.timing.Watch.of(.CapitalMarks), mut times)
+    all.politics.forget()
+    all.research.forget()
+    all.factions.forget()
+    is_told && std.json.encode(all.power.status()) != ""
+}
+
+priv fn wish(country: u32, ordinal: u32, value: u32) -> record.tables.domains.politics.CountryCivilWarRow { record.tables.domains.politics.CountryCivilWarRow { country, ordinal, target: value } }
+
+test "rows held owner by owner tell whose changed, and are there whole when nothing stands" {
+    let owned: Owned<record.tables.domains.politics.CountryCivilWarRow> = Owned.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    owned.put(7, [wish(7, 0, 1), wish(7, 1, 2)])
+    owned.put(3, [wish(3, 0, 9)])
+    assert owned.tell(stretch.at(.CountryCivilWars, 10)) == .Whole([wish(3, 0, 9), wish(7, 0, 1), wish(7, 1, 2)])
+    owned.put(3, [wish(3, 0, 9)])
+    assert owned.tell(stretch.at(.CountryCivilWars, 11)) == .Same { on: 10 }
+    // One row fewer, and another owner has none any more.
+    owned.put(7, [wish(7, 0, 1)])
+    owned.drop([3])
+    let gone: Vec<uint.U128> = [record.rows.Row.key(wish(3, 0, 0)), record.rows.Row.key(wish(7, 1, 0))]
+    assert owned.tell(stretch.at(.CountryCivilWars, 12)) == .Changed { on: 11, rows: [wish(7, 0, 1)], gone: gone.clone(), kept: [] }
+    assert owned.tell_or_miss(.CountryCivilWars, stretch.at(.CountryCivilWars, 13), true, .Some("no")) == .Unavailable("no")
+    owned.edit(7, { mut rows => {
+        rows[0].target = 4
+        true
+    } })
+    assert owned.tell(stretch.at(.CountryCivilWars, 14)) == .Whole([wish(7, 0, 4)])
+    assert owned.strangers({ owner => owner == 1 }) == [7u32]
+}
+
+test "a watch that vouches for nobody has touched everybody" {
+    let blind = Touches { is_vouched: false, keys: [] }
+    assert blind.has(5) && !blind.is_quiet()
+    let some = Touches { is_vouched: true, keys: [3, 9] }
+    assert some.has(9) && !some.has(4) && !some.is_quiet()
+    assert Touches { is_vouched: true, keys: [] }.is_quiet()
+}
+
+test "countries are dealt out in order, and nobody twice" {
+    let all: Vec<engine.memory.Country> = [engine.memory.Country { pointer: 0x1000 * slot.to_u64(), canonical_slot: slot, id: slot } for slot in 1u32..12]
+    let parts = stretches(all, 3)
+    assert [part.len() for part in parts] == [4u64, 4, 3]
+    assert parts[2][2].id == 11
+}
+
+test "the calls of an hour fit together" {
+    // Nothing the compiler knows of, so it has to look at the calls.
+    if std.u64.black_box(0) != 0 {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews } {
+            assert (try play()).is_ok()
+        }
+    }
+}

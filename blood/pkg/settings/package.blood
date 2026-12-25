@@ -8,6 +8,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "game" }
+        Dep { name: "naval" }
         Dep { name: "uint", source: .Blood }
         Dep { name: "value" }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }

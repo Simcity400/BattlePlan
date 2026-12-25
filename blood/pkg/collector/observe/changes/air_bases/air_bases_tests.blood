@@ -1,0 +1,32 @@
+namespace collector.observe.changes.air_bases
+
+priv const BASE: u64 = 0x10000
+priv const POOL: u64 = 0x20000
+priv const WING: u64 = 0x30000
+
+test "a base is known by its handle, a pool by that of its base, and a deleted base tells the list of bases too" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(BASE + engine.parts.AirBase.HANDLE.offset, 0x7_0000_0052)
+    made.put_64(POOL + engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset, 0x9_0000_0052)
+    made.put_64(WING + engine.parts.AirWing.REFERENCE_TYPE.offset, 0x4_0000_0046)
+    provide { collector.timing.Marking, collector.slots.Native, engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([AIR_BASES, collector.observe.changes.wings.WING_PREFERENCES])
+        base_changed(BASE)
+        assert collector.observe.changes.taken(AIR_BASES, mut look) == [0x7_0000_0052]
+        base_destroyed(BASE)
+        let both: Vec<u64> = [MEMBERSHIP, 0x7_0000_0052]
+        both.sort()
+        assert collector.observe.changes.taken(AIR_BASES, mut look) == both
+        for base in [0u64, BASE + 0x1000] {
+            base_changed(base)
+            assert collector.observe.changes.taken(AIR_BASES, mut look) == [collector.observe.changes.EVERY]
+        }
+        let call = collector.observe.changes.call_of(.AddWing, [POOL, WING])
+        assert add_wing_before(mut call) && collector.observe.changes.taken(collector.observe.changes.wings.WING_PREFERENCES, mut look) == [0x4_0000_0046]
+        call = collector.observe.changes.call_of(.SplitWing, [POOL])
+        call.result = WING
+        assert split_wing_before(mut call) && split_wing_after(mut call)
+        assert collector.observe.changes.taken(collector.observe.changes.wings.WING_PREFERENCES, mut look) == [0x4_0000_0046]
+        collector.observe.changes.end([AIR_BASES, collector.observe.changes.wings.WING_PREFERENCES])
+    }
+}

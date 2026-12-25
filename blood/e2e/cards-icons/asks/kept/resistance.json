@@ -1,0 +1,149 @@
+{
+ "1043.1,445.8": {
+  "lines": [
+   "1 Task Forces (Free France)",
+   "0 Naval Headquarters in range (Free France)",
+   "Defender:",
+   "0 Task Forces and 1 convoys (Greater Italy)",
+   "0 Naval Headquarters in range (Greater Italy)",
+   "The outcome is currently undecided",
+   "We estimate that the battle will last less than a day.",
+   "Click to show the battle in progress",
+   "Right-Click to pan to the combat"
+  ],
+  "rows": [],
+  "title": "Attacker:"
+ },
+ "1043.1,745.8": {
+  "lines": [
+   "Resistance Target: 46%",
+   "Base value: 35%",
+   "Occupied is capitulated: 10%",
+   "Occupied is in exile: 20%",
+   "State Victory Points : 10%",
+   "Adolf Hitler: +5%",
+   "Belgian Resistance: +20%",
+   "Secretaries General (Effect scaled by 99% due to Garrison fulfillment): -29%",
+   "Resistance spread from Antwerpen: 0.0%",
+   "Compliance: -24%"
+  ],
+  "rows": [],
+  "title": "Resistance Strength: 46.07%"
+ },
+ "1118.1,520.8": {
+  "lines": [
+   "Following modifiers will apply while the modifier is active:",
+   "Garrison Penetration Chance: +50.00%"
+  ],
+  "rows": [],
+  "title": "Organized Resistance"
+ },
+ "1118.1,595.8": {
+  "lines": [
+   "Resistance Strength: 30.14%",
+   "Resistance Target: 32%",
+   "Base value: 35%",
+   "Occupied is in exile: 12%",
+   "State Victory Points : 20%",
+   "Adolf Hitler: +5%",
+   "Harsh Quotas (Effect scaled by 99% due to Garrison fulfillment): -39%",
+   "Intelligence Operations: +10%",
+   "Compliance: -10%",
+   "Resistance Growth: 0.216%",
+   "Base value: 0.200%",
+   "Adolf Hitler: -2%",
+   "Reinhard Heydrich: -5%",
+   "Pieter Sjoerds Gerbrandy: +15%",
+   "Compliance Strength: 21.79%",
+   "Compliance Growth: -0.033%",
+   "Base value: 0.075%",
+   "Adolf Hitler: -2%",
+   "Additional Compliance Change:",
+   "High Compliance: -0.018%",
+   "Occupied is in exile: -0.008%",
+   "Harsh Quotas (Effect scaled by 99% due to Garrison fulfillment): -0.07%",
+   "Compliance Effects:",
+   "Local Resources: +14%",
+   "Local Non-core Manpower: +3.92%",
+   "Local Factories: +14%"
+  ],
+  "rows": [],
+  "title": "Holland"
+ },
+ "1118.1,670.8": {
+  "lines": [
+   "Resistance Strength: 46.09%",
+   "Resistance Target: 46%",
+   "Base value: 35%",
+   "Occupied is capitulated: 10%",
+   "Occupied is in exile: 20%",
+   "State Victory Points : 10%",
+   "Adolf Hitler: +5%",
+   "Belgian Resistance: +20%",
+   "Secretaries General (Effect scaled by 99% due to Garrison fulfillment): -29%",
+   "Compliance: -24%",
+   "Compliance Strength: 49.12%",
+   "Compliance Growth: -0.002%",
+   "Base value: 0.075%",
+   "Adolf Hitler: -2%",
+   "Additional Compliance Change:",
+   "High Compliance: -0.040%",
+   "Occupied is in exile: -0.015%",
+   "Secretaries General (Effect scaled by 99% due to Garrison fulfillment): -0.02%",
+   "Compliance Effects:",
+   "Local Resources: +31%",
+   "Local Non-core Manpower: +8.84%",
+   "Local Factories: +31%"
+  ],
+  "rows": [],
+  "title": "Antwerpen"
+ },
+ "1193.1,820.8": {
+  "lines": [
+   "Resistance Strength: 47.71%",
+   "Resistance Target: 14%",
+   "Base value: 35%",
+   "Occupied is capitulated: 10%",
+   "Occupied is in exile: 20%",
+   "Belgian Resistance: +20%",
+   "Harsh Quotas (Effect scaled by 99% due to Garrison fulfillment): -39%",
+   "Compliance: -31%",
+   "Resistance Decay: 0.100%",
+   "Base value: 0.100%",
+   "Compliance Strength: 63.45%",
+   "Compliance Growth: -0.015%",
+   "Base value: 0.075%",
+   "Vittorio Emanuele III: +10%",
+   "Additional Compliance Change:",
+   "High Compliance: -0.052%",
+   "Occupied is in exile: -0.015%",
+   "Italia Irredenta Achieved: +0.050%",
+   "Harsh Quotas (Effect scaled by 99% due to Garrison fulfillment): -0.07%",
+   "Compliance Effects:",
+   "Local Resources: +41%",
+   "Local Non-core Manpower: +11.42%",
+   "Local Factories: +41%"
+  ],
+  "rows": [],
+  "title": "Ardennes"
+ },
+ "443.1,445.8": {
+  "lines": [],
+  "rows": [],
+  "title": "Resistance can grow only in fully occupied non-core states."
+ },
+ "593.1,670.8": {
+  "lines": [],
+  "rows": [],
+  "title": "Insufficient Intel to provide Unit details"
+ },
+ "893.1,820.8": {
+  "lines": [
+   "Average Organization: 97%",
+   "Average Strength: 94%",
+   "288    36    36    36    36    36    72    36    36"
+  ],
+  "rows": [],
+  "title": "36 of d-day (Greater Italy)"
+ }
+}

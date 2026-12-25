@@ -1,0 +1,73 @@
+/// How the made-up country starts, on several days. The files are those of `simulator.loadout.sample_mount`.
+namespace simulator.loadout.history
+
+test "a day is three numbers, with an hour or without" {
+    let day = Date { year: 1936, month: 1, day: 1 }
+    assert dated("1936.1.1") == .Some(day) && dated("1936.1.1.12") == .Some(day) && day < Date { year: 1936, month: 2, day: 1 }
+    for text in ["", "1936", "1936.1", "1936.1.1.x", "1936.1.1.1.1", "1936.1.256", "a.1.1", "1936.1.1.300"] { assert dated(text) is .None }
+}
+
+test "a country runs its history up to the day" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-history")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
+        defer simulator.loadout.close_sample(move mount)
+        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]))?
+        assert [file.0.clone() for file in library.files] == ["ZZA"] && library.unread.is_empty() && library.admirals.keys_cloned() == ["ZZA_marsk"]
+        if library.admirals.get_view("ZZA_marsk") is .Some(marsk) { assert marsk.name == "Aldo Marsk" && marsk.skill == 2 && marsk.attack == 2 && marsk.defence == 1 && marsk.traits == ["zz_sea_wolf"] && marsk.conditions.is_empty() } else { assert false }
+        if library.official("ZZ_Harbour_Master") is .Some(official) { assert official.token == "zz_harbour_master" && official.portrait is .None } else { assert false }
+        assert library.official("zz_nobody") is .None
+        let starts = library.starts(mount.layers(), "ZZA", [Date { year: 1936, month: 1, day: 1 }, Date { year: 1937, month: 12, day: 31 }])
+        let found: Vec<Start> = []
+        for one in move starts { match move one { .Ok(start) => found.push(start), .Err(failure) => fail failure } }
+        let start: view Start = found[0]
+        assert start.tag == "ZZA" && start.capital == .Some(1) && start.ruling_party == .Some("zeal") && start.cosmetic_tag == .Some("ZZA_red") && start.technologies.to_vec_cloned() == ["zz_shipwrights"]
+        // The last comes from the orders of battle, which run behind the history.
+        assert start.ideas == ["zz_bold_captains", "zz_harbour_master", "zz_old_fear"] && start.focuses == ["zz_first_focus"] && start.admirals == ["ZZA_marsk"] && start.created_admirals.is_empty()
+        if start.bonuses.get_view("zz_sea_spirit") is .Some(values) { assert values.entries_cloned() == [("naval_defense_factor", 5_000i64), ("naval_hit_chance", 15_000)] } else { assert false }
+        assert start.doctrines.len() == 1 && start.doctrines[0].naval && start.doctrines[0].grand == "zz_long_watch" && start.doctrines[0].subdoctrines.entries_cloned() == [(0u64, "zz_broadside_school")]
+        assert start.doctrines[0].mastery.entries_cloned() == [("zz_broadside_school", 10_000_000i64)]
+        // One with the modules that the hull has from the start, one made from it; the third has no hull.
+        assert [design.name.clone() for design in start.designs] == ["Anvil", "Twin Anvil"] && start.designs[0].modules.entries_cloned() == [("zz_engine_slot", "zz_boilers"), ("zz_main_slot", "zz_long_gun")]
+        if start.design("ZZ_battle_hull_1", "Twin Anvil") is .Some(twin) {
+            assert twin.modules.get_cloned("zz_side_slot") == .Some("zz_long_gun") && twin.modules.len() == 3 && twin.upgrades.get_cloned("zz_plating") == .Some(2) && twin.maker == .Some("zz_yard") && !twin.obsolete
+        } else {
+            assert false
+        }
+        assert start.design("zz_battle_hull_1", "twin anvil") is .None && start.fleets.len() == 1 && start.fleets[0].name == "First Fleet" && start.fleets[0].naval_base == .Some(1)
+        let ships: [StartShip] = start.fleets[0].forces[0].ships
+        assert ships.len() == 2 && ships[0] == StartShip { name: "Zed Hammer", class: "zz_battleship", hull: "zz_battle_hull_1", design: .Some("Anvil"), designer: "ZZB", experience: .Some(20_000), pride: true }
+        assert ships[1].design is .None && ships[1].designer == "ZZA" && ships[1].experience is .None && !ships[1].pride && start.fleets[0].forces[0].location == .Some(4)
+        assert start.skipped == [
+            "history/countries/ZZA - Zedland.txt: the design Ghost: zz_ghost_hull is not equipment in these files"
+            "history/countries/ZZA - Zedland.txt: a block under { zz_unsaid = yes }, which holds capital, remove_ideas"
+            "history/units/ZZA_fleet.txt: a ship without a type or hull: name = \"Zed Nought\""
+        ]
+        // The days in their order, whatever that in the file is.
+        assert found[1].capital == .Some(2) && found[1].technologies.to_vec_cloned() == ["zz_range_tables", "zz_shipwrights"] && found[1].fleets == start.fleets
+        for one in library.starts(mount.layers(), "ZZB", [Date { year: 1936, month: 1, day: 1 }]) {
+            if one is .Err(failure) { assert failure.cause == .NotFound && failure.why == "ZZB has no history file in history/countries" } else { assert false }
+        }
+    }
+}
+
+test "conditions hold, don't, or stay open" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-history")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = simulator.loadout.sample_mount(folder.join("game")?, [("common/scripted_triggers/zz.txt", "zz_never = { always = no }\n")])?
+        defer simulator.loadout.close_sample(move mount)
+        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]))?
+        for (text, wanted) in [
+            ("", Option<bool>.Some(true)), ("always = yes", .Some(true)), ("always = no zz_open = 1", .Some(false)), ("zz_open = 1", .None), ("zz_open = 1 always = yes", .None), ("OR = { zz_open = 1 always = yes }", .Some(true))
+            ("OR = { zz_open = 1 always = no }", .None), ("OR = { }", .Some(false)), ("NOT = { always = no }", .Some(true)), ("NOT = { zz_open = 1 }", .None), ("AND = { always = yes NOT = { always = yes } }", .Some(false))
+            ("has_dlc = \"Zed Seas\"", .Some(false)), ("zz_never = yes", .Some(false)), ("ZZ_NEVER = no", .Some(true)), ("zz_known = 1", .Some(true)), ("lonely", .None)
+        ] {
+            let items = content.parser.parse(text)?.items
+            assert library.holds(items, { item => if item.keyword_is("zz_known") { .Some(true) } else { .None } }) == wanted
+        }
+        assert written(content.parser.parse("a = { b < 1 \"c d\" } e = \"f\"")?.items) == "a = { b < 1 \"c d\" } e = \"f\""
+        if (try library.stock("zz_ghost")) is .Err(refused) { assert refused.why == "zz_ghost is not equipment in these files" } else { assert false }
+    }
+}

@@ -41,6 +41,8 @@ pub struct Benefits {
     pub prose: Option<content.script.localization_binding.BoundLocalization>
     pub units: Vec<content.parser.Item>
     pub modifiers: content.script.modifiers.Modifiers
+    /// Bonuses for single types, archetypes, categories or groups of equipment.
+    pub equipment: Vec<content.script.modifiers.EquipmentBonus>
     pub effects: Vec<content.parser.Item>
     pub tactics: Vec<Vec<u8>>
 }
@@ -56,6 +58,10 @@ priv fn benefits(mut target: Benefits, value: content.parser.Value, words: conte
             target.modifiers.read_all(content.politics.entries(field.value))
         } else if word == "effect" {
             content.politics.append(mut target.effects, field.value)
+        } else if word == "equipment_bonus" {
+            // What could not be kept of a bonus is not told, as in a block of modifiers.
+            let untold = content.parser.Unheld.default()
+            for bonus in move content.script.modifiers.equipment_bonuses(content.politics.entries(field.value), mut untold) { target.equipment.push(bonus) }
         } else if word == "enable_tactic" {
             if field.value.scalar() is .Some(tactic) { target.tactics.push(content.parser.c_string(tactic).to_vec()) }
         } else if content.politics.is_modifier(words, field, names) {

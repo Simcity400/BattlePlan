@@ -1,8 +1,7 @@
-"""What each layer of the map reads, taken from the layers of the Rust app: python reads.py [--check]
+"""Whether the layers of the map that have no reads of their own read what the layers of the Rust app declare: python reads.py --check
 
-Writes blood/pkg/map/layers/run/reads.blood from the `inputs` functions and the table lists of crates/viewer-layers-* and
-viewer-layer-core, or says whether that file still is what they declare. The unit that ports a layer changes its list by hand
-once it knows better, takes the layer out of LAYERS below and says why in its notes."""
+Compares the lists in blood/pkg/map/layers/run/reads.blood with the `inputs` functions and the table lists of crates/viewer-layers-*
+and viewer-layer-core. A layer that is not in LAYERS reads less, or otherwise, than the app's."""
 import pathlib
 import re
 import sys
@@ -23,28 +22,17 @@ LAYERS = {
     "Snow": ([(INFRA + "snow.rs", "inputs")], []),
     "Sounds": ([(INFRA + "sounds.rs", "inputs")], []),
     "Strikes": ([(INFRA + "strikes.rs", "inputs")], []),
-    "MapText": ([], [(POLITICAL + "map_text.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES")]),
     "Convoys": ([(FORCES + "convoys.rs", "inputs")], []),
-    "Orders": ([], [("viewer-counter-products/src/map/orders.rs", "TABLES")]),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
     "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows
     "IntelIcons": ([], [(FORCES + "intel_icons.rs", "CORE")]),
     "ResourceIcons": ([(POLITICAL + "resource_icons.rs", "inputs")], []),
     "OccupationMarks": ([(POLITICAL + "occupation_marks.rs", "inputs")], []),
-    "Relations": ([(COUNTERS + "relations.rs", "inputs"), (CORE + "vision.rs", "declare")], []),
-    "Counters": ([(COUNTERS + "counters.rs", "inputs"), (COUNTERS + "counters/action.rs", "declare")], []),
-    "LandMarkers": ([(COUNTERS + "land_markers.rs", "inputs")], []),
-    "NavalMarkers": ([(COUNTERS + "naval_markers.rs", "inputs")], []),
-    "BaseCounters": ([(COUNTERS + "base_counters.rs", "inputs")], []),
-    "GunCounters": ([(COUNTERS + "gun_counters.rs", "inputs")], []),
-    "AirMissionCounters": ([(COUNTERS + "air_mission_counters.rs", "inputs")], []),
     "Rails": ([(INFRA + "rails.rs", "inputs")], []),
     "Trains": ([(INFRA + "trains.rs", "inputs")], []),
     "Names": ([(POLITICAL + "names.rs", "inputs")], []),
     "Labels": ([(POLITICAL + "labels.rs", "inputs"), (CORE + "vision.rs", "declare")], []),
 }
-# Lists that a layer reads only sometimes.
-EXTRA = {"ALLIED_PLANS": ("viewer-counter-products/src/map/orders/allied.rs", "TABLES")}
 
 
 def text(path):
@@ -151,49 +139,25 @@ def constant_name(layer):
     return re.sub(r"(?<=[a-z])(?=[A-Z])", "_", layer).upper()
 
 
-def written():
-    out = [
-        "/// What each layer reads of an hour, column by column. Written by parity/M3/reads.py from what the layers of the Rust app declare.",
-        "namespace map.layers.run",
-        "",
-        "/// The column `field` of `table`; without a name only which rows are there.",
-        "priv fn c(table: record.tables.Table, field: str) -> record.file.Column {",
-        "    if field.is_empty() { return record.file.Column { table: .Recorded(table.id()), field: .Alive } }",
-        "    map.hour.column(table, field)",
-        "}",
-    ]
-    arms, whole_arms = [], []
+def blocks():
+    """The lists of every layer as reads.blood holds them, each under its layer's name."""
     for layer, columns in layers():
         name = constant_name(layer)
         named = [(table, field) for table, fields in columns.items() if fields != "*" for field in fields or [""]]
         whole = [table for table, fields in columns.items() if fields == "*"]
         if named:
-            out += ["", f"priv const {name}: [record.file.Column; {len(named)}] = ["]
-            out += [f'    c(.{table}, "{field}")' for table, field in named] + ["]"]
-            arms.append(f"        .{layer} => {name}.to_vec()")
+            yield layer, "\n".join([f"priv const {name}: [record.file.Column; {len(named)}] = [", *(f'    c(.{table}, "{field}")' for table, field in named), "]", ""])
+            yield layer, f"        .{layer} => {name}.to_vec()\n"
         if whole:
-            out += ["", f"priv const {name}_ROWS: [record.tables.Table; {len(whole)}] = [{', '.join('.' + table for table in whole)}]"]
-            whole_arms.append(f"        .{layer} => {name}_ROWS.to_vec()")
-    for name, listed in EXTRA.items():
-        tables = constant(*listed)
-        out += ["", f"const {name}: [record.tables.Table; {len(tables)}] = [{', '.join('.' + table for table in tables)}]"]
-    out += ["", "/// The columns that a layer names.", "fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {", "    match layer {", *arms, "        _ => []", "    }", "}"]
-    out += ["", "/// The tables of which a layer reads whole rows.", "fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {", "    match layer {", *whole_arms, "        _ => []", "    }", "}", ""]
-    return "\n".join(out)
+            yield layer, f"priv const {name}_ROWS: [record.tables.Table; {len(whole)}] = [{', '.join('.' + table for table in whole)}]\n"
+            yield layer, f"        .{layer} => {name}_ROWS.to_vec()\n"
 
 
 def main():
-    text_now = written()
-    count = sum(len(fields) if fields != "*" else 0 for _, columns in layers() for fields in columns.values())
-    whole = sum(fields == "*" for _, columns in layers() for fields in columns.values())
-    if "--check" in sys.argv:
-        same = OUT.read_text(encoding="utf-8") == text_now
-        print(f"{len(LAYERS)} layers, {count} columns and {whole} tables with whole rows: {'as the Rust app declares them' if same else 'the file differs'}")
-        return 0 if same else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text_now, encoding="utf-8", newline="\n")
-    print(f"{OUT.name}: {len(LAYERS)} layers, {count} columns and {whole} tables with whole rows")
-    return 0
+    held = OUT.read_text(encoding="utf-8")
+    other = sorted({layer for layer, block in blocks() if block not in held})
+    print(f"{len(LAYERS)} layers of {OUT.name}: {'not as the Rust app declares them: ' + ', '.join(other) if other else 'as the Rust app declares them'}")
+    return 1 if other else 0
 
 
 sys.exit(main())

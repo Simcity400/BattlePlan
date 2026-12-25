@@ -1,0 +1,14 @@
+{
+ "about": "The pointer and the keys reach the widget under them, and what a key does is said",
+ "from": ["acceptance.rs pointer_and_keys_reach_the_widget_under_them_through_the_page"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["first = middle(box(it, it.dashboard.widgets[0].name))"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"click": "$(first)"}, 1, {"key": "ArrowDown"}, 1],
+   "so": [
+    "it.hovered.startswith('Widget')",
+    "'Widget' in str(it.app.input.focus)",
+    "len([part.label or '' for part in it.accessibility if part.role == 'Status'][0]) > 0"]}
+ ]
+}

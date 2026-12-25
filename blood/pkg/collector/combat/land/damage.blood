@@ -1,0 +1,81 @@
+/// Who did how much damage to a division, added up from its first blow until it leaves a battle, over as many hours as that takes (Rust: `extended/division_damage.rs`). The game takes the strength from a division
+/// when it leaves any of its battles, and then for all of them.
+namespace collector.combat.land
+
+@derive(Copy)
+struct Blow { combat: u64, attacker: u64, army: u64, strength: i64 }
+struct Pool { target: u64, blows: Vec<Blow> }
+
+struct Damage {
+    /// The divisions that have taken damage which isn't told yet, and where each lies.
+    places: Map<u64, u64>
+    pools: Vec<Pool>
+    /// The rows of the hour, and why there are none.
+    rows: Vec<record.tables.domains.land.LandDivisionDamageRow>
+    fault: Option<str>
+}
+fn Damage.new() -> Damage { Damage { places: Map.new(), pools: [], rows: [], fault: .None } }
+fn Damage.begin(mut damage: Damage) {
+    damage.rows.clear()
+    damage.fault = .None
+}
+/// An hour is missing, so nobody knows how much there was.
+fn Damage.forget(mut damage: Damage) {
+    damage.places.clear()
+    damage.pools.clear()
+    damage.rows.clear()
+}
+/// The hour can't be told, and what was open is forgotten with it. Only the first reason counts, and nothing more is added up in this hour.
+fn Damage.fails(mut damage: Damage, why: str) {
+    if damage.fault.is_some() { return }
+    damage.forget()
+    damage.fault = .Some(why.clone())
+}
+
+const EDGE_OUTSIDE: str = "a land combat edge lies outside the drained hours, so the hour's division damage is withheld"
+
+/// A blow, as the hook tells it: battle, attacker, target, the attacker's army, strength.
+fn Damage.hit(mut damage: Damage, words: [u64; 6]) {
+    if damage.fault.is_some() { return }
+    if (words[0] >> 8).to_u8() != 0 { return damage.fails("a division damage hit could not be read") }
+    let blow = Blow { combat: words[1], attacker: words[2], army: words[4], strength: words[5].to_i64() }
+    let at = damage.pools.len()
+    if damage.places.lookup(words[3]) is .Some(known) { at = known }
+    else {
+        let _ = damage.places.insert(words[3], at)
+        damage.pools.push(Pool { target: words[3], blows: [] })
+    }
+    for i in 0..damage.pools[at].blows.len() {
+        let held = damage.pools[at].blows[i]
+        if held.combat != blow.combat || held.attacker != blow.attacker || held.army != blow.army { continue }
+        if (try held.strength.checked_add(blow.strength)) is .Ok(sum) { damage.pools[at].blows[i].strength = sum } else { damage.fails("division damage total overflow") }
+        return
+    }
+    damage.pools[at].blows.push(blow)
+}
+
+/// Takes out what a division has taken.
+priv fn Damage.take(mut damage: Damage, division: u64) -> Option<Pool> {
+    let at = damage.places.lookup(division)?
+    let _ = damage.places.remove(division)
+    let last = damage.pools.len() - 1
+    if at < last { let _ = damage.places.insert(damage.pools[last].target, at) }
+    (try damage.pools.swap_remove(at)).ok()
+}
+/// The division is destroyed, and what it had taken with it.
+fn Damage.is_gone(mut damage: Damage, division: u64) { if damage.fault.is_none() { let _ = damage.take(division) } }
+
+/// The division leaves a battle: a row for everybody who has hit it. `id` is that of its row in `LandCombatEdges`.
+fn Damage.left(mut damage: Damage, division: u64, is_unread: bool, hour: i32, id: u64, hours: (i32, i32)) {
+    if damage.fault.is_some() { return }
+    if hour < hours.0 || hour > hours.1 { return damage.fails(EDGE_OUTSIDE) }
+    if is_unread { return damage.fails("a division's combat exit could not be read, so its damage could not be closed") }
+    let .Some(pool) = damage.take(division) else { return }
+    if pool.blows.len() > 0x1_0000 { return damage.fails("a division was damaged by more attackers than a row id can number") }
+    for ordinal in 0..pool.blows.len() {
+        let blow = pool.blows[ordinal]
+        damage.rows.push(record.tables.domains.land.LandDivisionDamageRow {
+            combat: blow.combat, id: id << 16 | ordinal, hour, target: division, attacker: blow.attacker, army: if blow.army != 0 { .Some(blow.army) } else { .None }, strength_raw: blow.strength
+        })
+    }
+}

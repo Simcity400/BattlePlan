@@ -1,0 +1,41 @@
+namespace collector.timing
+
+priv fn place(table: record.tables.Table) -> u64 { std.arena.Ordinal.index(table) }
+
+test "the time of a table counts for the outer one alone, and is never nothing" {
+    provide { std.sys.Clock.Live } {
+        let times = TableTimes.new()
+        let answer = times.timed(.States) { mut inner => inner.timed(.Politics) { mut _more => 7u64 } }
+        assert answer == 7
+        let failed: Result<u64, record.Invalid> = try times.timed(.Fleets) { mut _inner => fail record.Invalid { why: "no" } }
+        assert failed.is_err()
+        let ns = times.take()
+        assert ns[place(.States)] > 0 && ns[place(.Fleets)] > 0 && ns[place(.Politics)] == 0
+        assert !times.take().any({ one => one != 0 })
+    }
+}
+
+test "the times of a thread that helped are added up by table" {
+    let (times, other) = (TableTimes.new(), TableTimes.new())
+    times.ns[place(.States)] = 5
+    times.ns[place(.Politics)] = 1
+    other.ns[place(.States)] = 7
+    other.ns[place(.Fleets)] = 3
+    other.ns[place(.Politics)] = std.u64.MAX
+    times.add(other)
+    let ns = times.take()
+    assert ns[place(.States)] == 12 && ns[place(.Fleets)] == 3 && ns[place(.Politics)] == std.u64.MAX && ns.count({ one => one != 0 }) == 3
+}
+
+test "a spread is told exactly" {
+    let spread = Spread.new()
+    assert spread.status().calls == 0
+    for i in 1u64..=1000 { spread.add((i * 619) % 1009) }
+    let sorted = [(i * 619) % 1009 for i in 1u64..=1000]
+    sorted.sort()
+    let status = spread.status()
+    assert status.p50_ns == sorted[499] && status.p95_ns == sorted[949] && status.p99_ns == sorted[989] && status.max_ns == sorted[999] && status.calls == 1000
+    let one = Spread.new()
+    one.add(5)
+    assert one.status() == SpreadStatus { calls: 1, total_ns: 5, mean_ns: 5.0, p50_ns: 5, p95_ns: 5, p99_ns: 5, max_ns: 5 }
+}

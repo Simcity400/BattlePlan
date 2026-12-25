@@ -1,0 +1,16 @@
+{
+ "about": "The rows of a chart's card keep one order wherever the pointer is, also where the lines cross",
+ "from": ["acceptance.rs a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is"],
+ "recordings": {"campaign": "crossing"},
+ "steps": [
+  {"pages": {"fixture": ["factories/lines"]}},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3], "points": true, "so": ["chart = widget(it, 1).shown"]},
+  {"play": [{"opened": "$(campaign)"}, 3, "settle", 3, {"move": "$(at(chart, 0.12, 0.6))"}, 3, "settle", {"snapshot": "early"}, {"move": "$(at(chart, 0.3, 0.6))"}, 3, "settle", {"snapshot": "between"}, {"move": "$(at(chart, 0.55, 0.6))"}, 3, "settle", {"snapshot": "late"}], "points": true,
+   "so": [
+    "digits = lambda text: int(''.join(each for each in text if each in '0123456789') or 0)",
+    "rows = lambda seen: [(row.label, digits(row['value'])) for row in seen.tooltips[0].rows]",
+    "len(rows(early)) == 2",
+    "(rows(early)[0][1] > rows(early)[1][1]) != (rows(late)[0][1] > rows(late)[1][1])",
+    "all([name for name, _ in rows(seen)] == [name for name, _ in rows(early)] for seen in (between, late))"]}
+ ]
+}
