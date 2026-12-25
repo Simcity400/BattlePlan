@@ -133,7 +133,6 @@ priv const BAND_TIME: u32 = 48
 
 /// What a technique of `maparrows.txt` becomes on the card. A sign has other corners, one picture less and its block at another register.
 struct OpenedArrow { tied: map.base.Tied, stencil: u32, marks: bool, motion: map.base.Motion, by_texel: Option<str> }
-@derive(Copy)
 struct ArrowAsk {
     /// What the Rust app calls the shader in its line about shadows.
     shader: str
@@ -218,7 +217,8 @@ pub fn BandsView.open(opening: map.ground.Opening, relief: map.world.Relief, arr
 
 priv fn BandsView.pass_for(mut view_: BandsView, opening: map.ground.Opening, relief: map.world.Relief, effect: shade.Effect, technique: str, mode: BandMode, look: map.view.ArrowPictures, mut made: Vec<(str, BandMode, Option<u32>)>) -> Option<u32> needs { map.world.Loading } {
     for own in made { if own.1 == mode && own.0 == technique { return own.2 } }
-    let ask = ArrowAsk { shader: "map arrows", is_sign: false, mode, slots: BAND_SLOTS, filled: BAND_FILLED, register: BAND_REGISTER, block: BAND_BLOCK, written: BAND_WRITTEN, time: BAND_TIME, own: [look.mask.format, look.pattern.format] }
+    let formats = [look.mask.format, look.pattern.format]
+    let ask = ArrowAsk { shader: "map arrows", is_sign: false, mode, slots: BAND_SLOTS, filled: BAND_FILLED, register: BAND_REGISTER, block: BAND_BLOCK, written: BAND_WRITTEN, time: BAND_TIME, own: formats }
     let opened = try opening.shaders.with_fall_back(effect, opening.basis.layers()) { own => try made_arrow(relief, opening, own, technique, ask) }
     let place: Option<u32> = .None
     match move opened {

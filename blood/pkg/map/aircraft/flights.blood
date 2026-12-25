@@ -562,7 +562,7 @@ priv fn FlightRooms.find_model(mut rooms: FlightRooms, models: Modelling, mut ch
     let .Some(figures) = models.given.figures else { return .Withheld(rooms.why(models.lacking)) }
     if models.tables.is_empty() { return .Withheld(rooms.why(models.lacking)) }
     match choices.plane(models.tables[0], figures, variant, owner, holds) {
-        .Err(reason) => .Withheld(rooms.why(choices.reason(reason)))
+        .Err(reason) => .Withheld(rooms.why(choices.reason(reason).to_owned()))
         .Ok(.None) => .Missing(variant)
         .Ok(.Some(entity)) => if figures.source(entity) is .Unreadable(why) { .Refused(entity, rooms.why(why)) } else { .Shown(entity) }
     }
@@ -873,7 +873,7 @@ priv fn Flights.start_launch(mut flights: Flights, given: FlightGiven, fleet: Fl
 priv fn Flights.targets_in(mut flights: Flights, aircraft: Aircraft, area: u32, impact_place: u32 -> Option<([f32; 3], [f32; 4])>, mut missiles: MissileTally) -> map.units.Span {
     if missiles.areas.get_cloned(area) is .Some(known) { return known.0 }
     let (first, lacking): (u64, u64) = (flights.targets.len(), 0)
-    if aircraft.areas.provinces.get_view(area) is .Some(list) { for province in list {
+    if aircraft.areas.provinces.get_view(area) is .Some(list) { for province in list.view_of() {
         if impact_place(province) is .Some((position, bounds)) { flights.targets.push(.Some(map.models.Impact { id: 0, province, effect: .MissileExplosion, position, bounds })) } else {
             flights.targets.push(.None)
             lacking += 1

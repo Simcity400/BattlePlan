@@ -235,8 +235,10 @@ fn cas_ratio(weighted: i64, planes: i32) -> i64 {
     if !map.reads.air.is_finite(weighted) { return 0xffff_ffff }
     weighted * 100000 / whole
 }
-/// Some of the bombers may support an army instead of meeting fighters. No when nobody can tell how likely that is.
+/// What a wing adds to the sum of `cas_ratio`.
 @overflow(wrap)
+priv fn weighed(planes: i32, ratio: i64) -> i64 { planes.to_i64() * 100000 * ratio / 100000 }
+/// Some of the bombers may support an army instead of meeting fighters. No when nobody can tell how likely that is.
 priv fn Scheduler.divert(mut plan: Scheduler, given: SceneGiven, mut bombers: Vec<u32>, mut random: map.models.Random, mut told: Vec<str>, count: (u32) -> Result<i32, str>, support: (u32) -> Option<i64>) -> bool {
     let candidates: Vec<u32> = []
     let (weighted, sum): (i64, i32) = (0, 0)
@@ -249,8 +251,8 @@ priv fn Scheduler.divert(mut plan: Scheduler, given: SceneGiven, mut bombers: Ve
             return false
         }
         candidates.push(wing)
-        weighted = weighted + planes.to_i64() * 100000 * ratio / 100000
-        sum = sum + planes
+        weighted = weighted.wrapping_add(weighed(planes, ratio))
+        sum = sum.wrapping_add(planes)
     }
     if (random.next_word() % 100000).to_i64() > cas_ratio(weighted, sum) { return true }
     while !candidates.is_empty() {

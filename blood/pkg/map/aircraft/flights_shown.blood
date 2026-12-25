@@ -476,14 +476,10 @@ fn LaidScene.put(mut laid: LaidScene, round: Round, sortie: Sortie, seeds: [u32;
 }
 /// What a plane is asked for, and its explosion where that belongs.
 fn put_requests(requests: [map.models.Request], entry: Option<f32>, library: map.models.Library, mut out: Vec<map.models.Request>) {
-    let .Some(moment) = entry else {
-        out.append_copy(requests)
-        return
-    }
-    let after = requests.partition_point({ own => own.time <= moment })
-    out.append_copy(requests[..after])
-    out.push(map.models.Request { time: moment, state: library.state(EXPLODES) })
-    out.append_copy(requests[after..])
+    let after = if entry is .Some(moment) { requests.partition_point({ own => own.time <= moment }) } else { requests.len() }
+    for own in requests[..after] { out.push(own) }
+    if entry is .Some(moment) { out.push(map.models.Request { time: moment, state: library.state(EXPLODES) }) }
+    for own in requests[after..] { out.push(own) }
 }
 
 /// Moves the planes on to `time`, the clock of the pictures, and places those in view in `crowd`; it calls `Crowd.animate` itself. The way of a

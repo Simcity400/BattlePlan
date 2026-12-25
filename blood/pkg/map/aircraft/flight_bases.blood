@@ -183,7 +183,7 @@ fn mission_slot(viewer: map.reads.Viewer, tables: FleetTables, hosts: [(u32, u32
         let raw = holder_of(tables, base)?
         let .Some(number) = raw else { return .None }
         let .Some(controller) = slot_or_zero(viewer, number) else { return .None }
-        if hosts.contains((own, controller)) { return .Some(if number.to_i32() > 0 { controller } else { own }) }
+        if hosts.any({ pair => pair.0 == own && pair.1 == controller }) { return .Some(if number.to_i32() > 0 { controller } else { own }) }
     }
     .Some(own)
 }

@@ -172,7 +172,8 @@ pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, a
     if told is .Err(why) { view_.refusals.push("${kind.label()}: 1 refused pass: $why") }
     let .Ok(look) = told else { return view_ }
     let shader = match kind { .Radar => "radar symbols", .AirRange => "air ranges", .AirTransfer => "air transfer progress" }
-    let ask = ArrowAsk { shader, is_sign: true, mode: .Main, slots: SIGN_SLOTS, filled: SIGN_FILLED, register: SIGN_REGISTER, block: SIGN_BLOCK, written: SIGN_BLOCK, time: SIGN_TIME, own: [look.picture.format] }
+    let formats = [look.picture.format]
+    let ask = ArrowAsk { shader, is_sign: true, mode: .Main, slots: SIGN_SLOTS, filled: SIGN_FILLED, register: SIGN_REGISTER, block: SIGN_BLOCK, written: SIGN_BLOCK, time: SIGN_TIME, own: formats }
     let opened = try opening.shaders.with_fall_back(arrows.effect, opening.basis.layers()) { effect => try made_arrow(relief, opening, effect, look.technique, ask) }
     match move opened {
         .Ok(own) => {
