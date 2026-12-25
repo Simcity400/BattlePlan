@@ -44,6 +44,20 @@ test "what can't be divided is what the game stores then" {
     assert forecast_feather(0) == [0, REFUSED]
 }
 
+test "a place on the globe is all that a clock needs" {
+    assert ProvinceClock.place([8, 20], [80, 40], DEFINES) == [100_000, 50_000] && ProvinceClock.place([28, 10], [80, 40], DEFINES) == [125_000, 25_000]
+    assert ProvinceClock.place([0, 10], [80, 40], Defines { gmt_offset: 0, south_pole_offset: 10_000, north_pole_offset: 90_000, day_night_feather: 0 }) == [100_000, 30_000]
+    assert ProvinceClock.place([8, 20], [0, 0], DEFINES) == [REFUSED + SCALE, REFUSED]
+    let hour = HourOperands.new(EPOCH + 172 * 24 + 6, DEFINES)?
+    assert ProvinceClock.at([100_000, 50_000]).update(hour) == Clock { local_hour: 7, night_factor: 50_000 }
+    // A place can come from a damaged file.
+    let damaged: [[i64; 2]; 3] = [[std.i64.MIN, std.i64.MAX], [std.i64.MAX, std.i64.MIN], [-1, -1]]
+    for place in damaged {
+        let night = ProvinceClock.at(place).update(hour).night_factor
+        assert night >= 0 && night <= SCALE
+    }
+}
+
 test "the seasons turn by whole days" {
     let turns: [(i32, i64); 5] = [(172, -500_000), (355, 500_000), (173, -494_540), (356, 494_510), (0, 445_060)]
     for (day, rotation) in turns { assert seasonal_rotation(day * 24) == rotation }
