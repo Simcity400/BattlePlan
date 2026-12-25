@@ -30,7 +30,7 @@ pub fn WorldThreatReader.new(game_state: u64) -> WorldThreatReader needs { engin
     let expected = site(WorldThreat.VTABLE_RVA, "world threat module address overflow")?
     let head: [u8; 128] = [0; 128]
     let threat: engine.memory.Object<WorldThreat> = engine.memory.Object { address: pointer }
-    if !threat.copy(WORLD_THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
+    if !threat.fill(WORLD_THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
     if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "world threat vtable mismatch" } }
     let sources = some(engine.memory.List.from_header(head[WorldThreat.SOURCES.offset..], 8), "world threat source array invalid")?
     let aggregates = some(engine.memory.List.from_header(head[WorldThreat.COUNTRY_AGGREGATES.offset..], WorldThreat.AGGREGATE_STRIDE), "world threat aggregate array invalid")?

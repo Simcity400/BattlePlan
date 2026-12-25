@@ -40,7 +40,7 @@ pub fn RaidTarget.leader_captor(handle: u64) -> Option<Option<i32>> needs { engi
 pub fn RaidTarget.read_row(address: u64) -> RaidTargetRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let arms: [u8; 64] = [0; 64]
     let raided: engine.memory.Object<RaidTarget> = engine.memory.Object { address }
-    if !raided.copy(RaidTarget.BUILDING.span(RAID_TARGET_BYTES), mut arms) { fail engine.memory.Refused { why: "raid target scope unreadable" } }
+    if !raided.fill(RaidTarget.BUILDING.span(RAID_TARGET_BYTES), mut arms) { fail engine.memory.Refused { why: "raid target scope unreadable" } }
     raid_target_row(arms)?
 }
 

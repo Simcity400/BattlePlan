@@ -35,7 +35,7 @@ priv fn threat_source_row(ordinal: u32, pointer: u64, mut reasons: Vec<u8>) -> T
     let expected = site(ThreatSource.VTABLE_RVA, "threat source module address overflow")?
     let head: [u8; 64] = [0; 64]
     let threat: engine.memory.Object<ThreatSource> = engine.memory.Object { address: pointer }
-    if !threat.copy(THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "threat source fields unreadable" } }
+    if !threat.fill(THREAT_HEAD, mut head) { fail engine.memory.Refused { why: "threat source fields unreadable" } }
     if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "threat source vtable mismatch" } }
     let (reason, reason_len) = threat_reason(threat.address_of(ThreatSource.REASON))?
     let reason_start = reasons.len()

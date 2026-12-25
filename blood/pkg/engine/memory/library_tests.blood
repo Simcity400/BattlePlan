@@ -5,14 +5,14 @@ namespace engine.memory
 /// Where a short text lies in its header.
 priv const SHORT_AT: u64 = 0
 
-/// Builds a text at `at` of an image that begins at the address `base`. Its bytes go to `heap`, or into the header when
-/// `heap` is 0.
-priv fn put_text(mut bytes: Vec<u8>, base: u64, at: u64, text: [u8], heap: u64) {
-    let from = if heap == 0 { at + SHORT_AT } else { heap }
-    sys.bytes.copy(mut bytes[from..from + text.len()], text)
-    if heap != 0 { bytes.put_u64_le(at, base + heap) }
-    bytes.put_u64_le(at + Text.LENGTH.offset, text.len())
-    bytes.put_u64_le(at + Text.CAPACITY.offset, if heap == 0 { 15 } else { std.num.max(text.len(), 31) })
+/// The header of a text at the address `at`. A short one lies in it when `heap` is 0. The bytes of any other lie at `heap`,
+/// where the caller puts them with a zero behind them.
+pub fn made_text(_at: u64, heap: u64, text: [u8]) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    if heap == 0 { sys.bytes.copy(mut header[SHORT_AT..SHORT_AT + text.len()], text) } else { put_word(mut header, Text.DATA.offset, heap) }
+    put_word(mut header, Text.LENGTH.offset, text.len())
+    put_word(mut header, Text.CAPACITY.offset, if heap == 0 { Text.INLINE_CAPACITY } else { std.num.max(text.len(), 31) })
+    header
 }
 
 /// Where the map of `put_map` lies in its image, and its head node.

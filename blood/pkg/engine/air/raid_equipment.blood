@@ -39,7 +39,7 @@ priv fn equipment_row(live: RaidSpeedInputsRaid, mut arenas: RaidEquipmentArenas
     let pool: engine.memory.Object<engine.equipment.EquipmentVariantPool> = engine.memory.Object { address: raid.address_of(RaidInstance.EQUIPMENT) }
     let headers: [u8; 64] = [0; 64]
     let first = engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset
-    if !pool.copy(POOL_LISTS, mut headers) { return refused("raid pool headers unreadable")? }
+    if !pool.fill(POOL_LISTS, mut headers) { return refused("raid pool headers unreadable")? }
     let items = need(engine.memory.List.from_header(headers[engine.equipment.EquipmentVariantPool.ITEMS.offset - first..], engine.equipment.EquipmentEntry.STRIDE), "raid pool header invalid")?
     let totals = need(engine.memory.List.from_header(headers[..engine.memory.List.HEADER], engine.equipment.AllocationEquipmentRow.STRIDE), "raid pool archetype header invalid")?
     let nukes: i32 = field(raid, RaidInstance.NUKES, "raid nuke count unreadable")?

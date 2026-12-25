@@ -318,7 +318,7 @@ priv fn template_image(records: engine.memory.Gathered<ReferencedDivisionTemplat
     let _ = need(plus(template.address, TEMPLATE_SETTINGS.from), "template settings address overflow")?
     let width: [u8; 8] = [0; 8]
     let settings: [u8; 64] = [0; 64]
-    let has_details = template.copy(TEMPLATE_WIDTH, mut width) && template.copy(TEMPLATE_SETTINGS, mut settings)
+    let has_details = template.fill(TEMPLATE_WIDTH, mut width) && template.fill(TEMPLATE_SETTINGS, mut settings)
     if has_details {
         sys.bytes.copy(mut bytes[TEMPLATE_WIDTH.from..TEMPLATE_WIDTH.from + TEMPLATE_WIDTH.length], width)
         sys.bytes.copy(mut bytes[TEMPLATE_SETTINGS.from..TEMPLATE_SETTINGS.from + TEMPLATE_SETTINGS.length], settings[..TEMPLATE_SETTINGS.length])

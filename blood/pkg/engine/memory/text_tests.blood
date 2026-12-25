@@ -1,5 +1,13 @@
 namespace engine.memory
 
+/// Builds a text at `at` of an image that begins at the address `base`. Its bytes go to `heap`, or into the header when
+/// `heap` is 0.
+priv fn put_text(mut bytes: Vec<u8>, base: u64, at: u64, text: [u8], heap: u64) {
+    sys.bytes.copy(mut bytes[at..at + Text.STRIDE], made_text(base + at, if heap == 0 { 0 } else { base + heap }, text))
+    if heap != 0 { sys.bytes.copy(mut bytes[heap..heap + text.len()], text) }
+}
+priv fn put_word(mut header: [u8], at: u64, word: u64) { for i in 0u64..8 { header[at + i] = (word >> (i * 8)).to_u8() } }
+
 /// A text object at 0x1000 whose long text lies at 0x1100.
 priv fn text_image(text: [u8]) -> Vec<u8> {
     let is_short = text.len() <= Text.INLINE_CAPACITY

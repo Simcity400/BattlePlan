@@ -105,7 +105,7 @@ pub fn Field.through<Of, T>(field: Field<Of, T>, last: Part) -> Part {
 /// Fills the first bytes of `to` with a part of the object, or returns false and leaves it in any state. A part for which
 /// `to` has no room is not read.
 @inline
-pub fn Object.copy<Of>(object: Object<Of>, part: Part, mut to: [u8]) -> bool needs { Memory } {
+pub fn Object.fill<Of>(object: Object<Of>, part: Part, mut to: [u8]) -> bool needs { Memory } {
     part.length <= to.len() && Memory.copy(object.address.wrapping_add(part.from), mut to[..part.length])
 }
 

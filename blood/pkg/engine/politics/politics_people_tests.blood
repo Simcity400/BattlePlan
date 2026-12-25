@@ -15,9 +15,7 @@ fn put_name(mut made: engine.country.Made, at: u64, name: [u8]) {
     if name.len() <= 15 { made.put_text(at, name) } else {
         let heap = made.alloc(name.len() + 1)
         made.put(heap, name)
-        made.put_64(at, heap)
-        made.put_64(at + 16, name.len())
-        made.put_64(at + 24, std.num.max(name.len(), 31))
+        made.put(at, engine.memory.made_text(at, heap, name))
     }
 }
 fn put_character(mut made: engine.country.Made, number: u32) -> u64 {
@@ -441,13 +439,11 @@ fn Session.player(mut session: Session, index: u32, key: i32, country: u32, flag
     session.text(at + engine.equipment.Human.NAME.offset, name, session.texts + index.to_u64() * 0x100 + 0x80)
 }
 fn Session.text(mut session: Session, at: u64, text: [u8], heap: u64) {
-    session.made.put(at, Vec.zeroed_u8(32))
-    session.made.put_64(at + 16, text.len())
-    session.made.put_64(at + 24, if text.len() <= 15 { 15 } else { text.len() })
-    if text.len() > 15 { session.made.put_64(at, heap) }
-    let to = if text.len() <= 15 { at } else { heap }
-    session.made.put(to, text)
-    session.made.put_8(to + text.len(), 0)
+    let is_short = text.len() <= 15
+    session.made.put(at, engine.memory.made_text(at, if is_short { 0 } else { heap }, text))
+    if is_short { return }
+    session.made.put(heap, text)
+    session.made.put_8(heap + text.len(), 0)
 }
 struct Players { rows: Vec<HumanRow>, names: Vec<u8> }
 priv fn players_in(made: engine.country.Made, decided: Option<Vec<bool>>) -> Players fails { engine.memory.Refused } {

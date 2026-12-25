@@ -35,7 +35,7 @@ fn RaidSource.read_row(address: u64, countries: engine.country.CountryReader) ->
     let unreadable = "raid source unreadable"
     let kind_present = source.expect(RaidSource.KIND_PRESENT, unreadable)?
     let rest: [u8; 64] = [0; 64]
-    if !source.copy(SOURCE_REST, mut rest) { return refused(unreadable)? }
+    if !source.fill(SOURCE_REST, mut rest) { return refused(unreadable)? }
     let first = RaidSource.PROVINCE.offset
     let place: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: std.bytes.load_u64_le(rest, 0) }
     let country = std.bytes.load_i32_le(rest, RaidSource.COUNTRY.offset - first)

@@ -74,13 +74,17 @@ MAKING = re.compile(rf"(?<![\w.])(?:engine\.memory\.)?(Field|Moved)(?:<([\w.]+),
 TYPED = r"(?<![\w.])(?:engine\.memory\.)?(Field|Moved)<([\w.]+), (?:[^<>=]|<[^<>]*>)+?>"
 CONSTANT = re.compile(rf"{CONST}([\w.]+): u64 = ({LITERAL})(?:u64)?[ \t]*$", re.M)
 LIST = re.compile(rf"{CONST}([\w.]+): \[(?:u64|\(u64(?:, u64)*\)); \d+\] = (\[[^\[\]]*\])", re.M)
-WORKED_OUT = re.compile(rf"{CONST}([\w.]+): (?:u64|(?:engine\.memory\.)?(?:Field|Moved)<.*?>) = (.*)$", re.M)
+WORKED_OUT = re.compile(rf"{CONST}([\w.]+): (?:u64|\[u64; \d+\]|(?:engine\.memory\.)?(?:Field|Moved)<.*?>) = (.*)$", re.M)
 WHOLE_CONSTANT = re.compile(rf"{CONST}[^\n]*(?:\n[ \t]+[^\n]*|\n[)\]}}][^\n]*)*", re.M)
 # The types of a constant in which no place in an object can stand. A number may be one in a u64 or in a struct of our own.
 HARMLESS = re.compile(r"const [\w.]+: (?:[\[\]();,\d\s]|\b(?:[ui](?:8|16|32)|i64|f32|f64|bool|str|char|exe\.Rva|uint\.U128)\b)+ = ")
 RVA = re.compile(r"Rva \{ at: \w+")
 STATEMENT = re.compile(r"(?:^|\s)(?:const|let|fn) ")
-NAME = re.compile(r"(?<![\w.])((?:\w+\.)*[A-Z][A-Z\d_]*)\b(?:\.now\(\))?(?:\.offset|\.original)?")
+# Not behind a word or its dot, but behind the two dots of a range.
+STARTS = r"(?<!\w)(?<![\w)\]?]\.)"
+NAME = re.compile(rf"{STARTS}((?:\w+\.)*[A-Z][A-Z\d_]*)\b(?:\.now\(\))?(?:\.offset|\.original)?")
+# A name inside a function for a number that is worked out without a call.
+LOCAL = re.compile(r"\blet (\w+)(?:: u64)? = ([^()=]+)$")
 TAKES_A_LENGTH = re.compile(r"(?:load_\w+|zeroed_u8|with_capacity|resize_u8)$")
 TAKES_BYTES = re.compile(r"\bfn ([\w.]+)(?:<[^>]*>)?\(\w+: \[u8\], \w+: (?:u64|(?:engine\.memory\.)?Field<)")
 BARE = re.compile(r"(?<![&|^] )(?<!<< )\b0x[\da-fA-F_]+")
@@ -255,10 +259,19 @@ def left(engine, found, rows, known):
         lost |= more
     helpers = {found[1].rpartition(".")[2] for _, _, text in texts for found in TAKES_BYTES.finditer(text)}
     for path, folder, text in texts:
+        locals_ = {}
         for number, line in enumerate(text.splitlines(), 1):
             for name in NAME.finditer(line):
                 if full(name[1], folder) in lost and ends_there(line, name.start(), name.end(), helpers):
                     yield f"ends\t{folder}/{path.name}:{number}\t{full(name[1], folder)}"
+            for word in re.finditer(rf"{STARTS}[a-z_]\w*\b(?!\s*[:(])", line) if locals_ else ():
+                if word[0] in locals_ and ends_there(line, word.start(), word.end(), helpers):
+                    yield f"ends\t{folder}/{path.name}:{number}\t{locals_[word[0]]}"
+            if re.match(r"(?:pub |priv )?fn ", line):
+                locals_ = {}
+            elif local := LOCAL.search(line):
+                of = [name for found in NAME.finditer(local[2]) if (name := full(found[1], folder)) in lost]
+                locals_.update({local[1]: of[0]} if of else {})
     for name, kinds in sorted(kinds_of(found).items()):
         # What lies in `memory` is of the C++ library, and that one is another in each game.
         if not name.startswith("memory.") and (wrong := falling(name, seen(name, kinds, rows)[1])):

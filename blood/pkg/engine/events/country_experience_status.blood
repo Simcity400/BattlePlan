@@ -47,7 +47,7 @@ priv fn read_experience(country: engine.memory.Country, table: u64) -> CountryEx
     let status = object<engine.country.Country>(country.pointer).read(engine.country.Country.EXPERIENCE_STATUS) ?? 0
     if status == 0 { return refused("experience status pointer unreadable or null")? }
     let bytes: [u8; 128] = [0; 128]
-    if !object<CountryExperienceStatus>(status).copy(EXPERIENCE_FIELDS, mut bytes) { return refused("experience status scalar block unreadable")? }
+    if !object<CountryExperienceStatus>(status).fill(EXPERIENCE_FIELDS, mut bytes) { return refused("experience status scalar block unreadable")? }
     if engine.memory.held(bytes, CountryExperienceStatus.TABLE) != table { return refused("experience status vtable mismatch")? }
     if engine.memory.held(bytes, CountryExperienceStatus.COUNTRY) != country.pointer { return refused("experience status country mismatch")? }
     CountryExperienceStatusRow {

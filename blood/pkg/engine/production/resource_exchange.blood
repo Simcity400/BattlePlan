@@ -50,7 +50,7 @@ struct CheckedExchange { bytes: [u8; 256], exporter_resources: u64, exporter: u3
 /// The trade at an address out of the list of `importer`.
 fn CheckedExchange.read(countries: engine.country.CountryReader, pointer: u64, importer: engine.memory.Country) -> CheckedExchange needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bytes: [u8; 256] = [0; 256]
-    if !the<ResourceExchange>(pointer).copy(EXCHANGE_FIELDS, mut bytes) { return refuse("trade exchange unreadable")? }
+    if !the<ResourceExchange>(pointer).fill(EXCHANGE_FIELDS, mut bytes) { return refuse("trade exchange unreadable")? }
     if std.bytes.load_u64_le(bytes, 0) != site(EXCHANGE_VTABLE, NO_MODULE)? { return refuse("trade exchange vtable mismatch")? }
     if bytes[ResourceExchange.REGISTERED.offset] == 0 { return refuse("trade exchange has no registered native handle")? }
     let exporter_resources = live(.Some(word_of(bytes, EXCHANGE_EXPORTER)), "trade exporter resources pointer invalid")?
