@@ -49,4 +49,4 @@ common/names/00_names.txt, 332 of 367 country blocks (including GER, ENG, FRA, I
 content-reader-politics/src/names.rs ignores country-level names and surnames, leaving 1,079 of 7,421 vanilla ideas (such as BAH_acgs,
 common/ideas/bahamas.txt:154) with an empty generated name. Ours follows the game (0 of 7,421 blank; 1 names + 1,079 idea name + 1,079 idea name
 fixed lines differ from vanilla.rust, 0 non-empty changed)."""
-approved = false
+approved = true
