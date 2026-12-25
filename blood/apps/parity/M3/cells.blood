@@ -81,7 +81,7 @@ priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [A
         history.at(chosen, mut shown)
         // What the history leaves is read from the file. Whoever compares the history has to know of it.
         if way == .History && table.shape == .State { left += shown.left(chosen).len() }
-        shown.finish(on, map.hour.Near.nothing(), chosen)
+        shown.finish(on, history, map.hour.Near.nothing(), chosen)
         let head = "run ${one.at.run} hour ${one.at.hour} ${label(on.container.root, id)}"
         let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash((shown.look(history).standing_of(id) ?? .None) ?? .NotInSession) }
         // Which rows were read is only asked of a table that was cut short; the reference tells it always.

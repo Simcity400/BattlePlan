@@ -6,13 +6,17 @@ namespace map.hour
 pub fn show(on: record.file.Recording, history: History, near: Near, moment: Moment, chosen: Chosen, mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     out.begin(moment)
     if chosen.columns.len() > COLUMNS_ON_ONE_THREAD { history.at_beside(chosen, mut out) } else { history.at(chosen, mut out) }
-    out.finish(on, near, chosen)
+    out.finish(on, history, near, chosen)
 }
 
-/// Reads what the history left, for whoever asked it in parts.
-pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, near: Near, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads what the history left, for whoever asked it in parts, and what it does not know of the run and of the tables' rows. So every hour
+/// is exact from the first moment on, whatever the history has by then, and only slower.
+pub fn HourColumns.finish(mut out: HourColumns, on: record.file.Recording, history: History, near: Near, chosen: Chosen) needs { record.file.Reading, std.tasks.Tasks } {
     let left = out.left(chosen)
-    if !left.is_empty() { near.at(on, left, mut out) }
+    let lacks = out.lacks(on, history, left)
+    if left.is_empty() && lacks.is_empty() { return }
+    near.at(on, left, lacks, mut out)
+    for at in left { out.look_up_rows(history, out.columns[at].table) }
 }
 
 /// So few columns are read before another thread would have begun.
@@ -37,6 +41,7 @@ pub fn Pair.go(mut pair: Pair, on: record.file.Recording, history: History, near
         }
         fail refused
     } }
+    pair.spare.learn(pair.shown, moment.at.run)
     show(on, history, near, moment, chosen, mut pair.spare)
     pair.swap()
 }

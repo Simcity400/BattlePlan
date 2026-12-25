@@ -18,7 +18,7 @@ pub fn Near.fill(mut near: Near, on: record.file.Recording, wanted: Wanted) need
     near.kept.keep(on, columns)
 }
 
-/// Reads the columns with these numbers for the hour that was begun.
-pub fn Near.at(near: Near, on: record.file.Recording, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_columns(on, near.kept, columns, mut out) }
+/// Reads the columns with these numbers for the hour that was begun, and beside them what else is lacking.
+fn Near.at(near: Near, on: record.file.Recording, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, near.kept, columns, lacks, mut out) }
 
 pub fn Near.memory(near: Near) -> u64 { near.kept.bytes() }

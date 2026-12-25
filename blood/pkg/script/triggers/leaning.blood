@@ -10,10 +10,11 @@ pub struct Leaning {
     pub provinces: Vec<u32>
 }
 
-/// Of the tables that steady triggers read, the columns that count, where not all do. Provinces are named by `Leaning.provinces`.
+/// Of the tables that steady triggers read, the columns that count, where not all do. A tag means the country that has states now, so whoever
+/// names one asks how many states countries own, and which country was which before. Provinces are named by `Leaning.provinces`.
 pub const STEADY_COLUMNS: [record.derive.Reads; 14] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }, record.derive.Reads { table: .States, columns: "owner controller" }
-    record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .ReservedCountryNaming, columns: "faction" }, record.derive.Reads { table: .WarRelations, columns: "start_hour end_hour" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }, record.derive.Reads { table: .ReservedCountryNaming, columns: "faction owned_state_count original_tag_reference original_tag_buckets" }, record.derive.Reads { table: .WarRelations, columns: "start_hour end_hour" }
     record.derive.Reads { table: .Subjects, columns: "start_hour end_hour" }, record.derive.Reads { table: .CountryAppearance, columns: "original_tag_reference overlord" }, record.derive.Reads { table: .CountryCounterInputs, columns: "owned_state_count zero_war" }
     record.derive.Reads { table: .ScriptFlags, columns: "value" }, record.derive.Reads { table: .PoliticalParties, columns: "is_ruling token" }, record.derive.Reads { table: .DynamicModifiers, columns: "scope_country scope_state token" }
     record.derive.Reads { table: .StateDynamicModifiers, columns: "token scope_country scope_state" }, record.derive.Reads { table: .ActiveIdeas, columns: "token" }
