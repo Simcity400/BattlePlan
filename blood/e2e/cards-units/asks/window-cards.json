@@ -17,6 +17,7 @@
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
   [["app", "click", "at:1067,647"]],
+  [["app", "wait", "--seconds", "3"]],
   [["app", "hover", "at:110,700"]],
   {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
@@ -43,6 +44,7 @@
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
   [["app", "click", "at:1191,330"]],
+  [["app", "wait", "--seconds", "3"]],
   [["app", "hover", "at:110,700"]],
   {"until": ["app", "ui", "--all", "--limit", "0"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
