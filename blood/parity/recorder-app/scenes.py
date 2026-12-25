@@ -49,10 +49,11 @@ def start(words="", name="recorder"):
 def ask(*lines):
     questions = data / "questions.txt"
     questions.write_text("\n".join(one if isinstance(one, str) else json.dumps(one) for one in lines), encoding="utf-8")
-    try:
-        said = subprocess.run(bat("ask", room / "ask.exe", win(questions)), capture_output=True, timeout=200, check=False).stdout.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired as late:
-        said = "too late: " + (late.stdout or b"").decode("utf-8", "replace")
+    # Into a file: the first program of a Wine keeps a pipe open for as long as Wine's own programs live.
+    answers = data / "answers.txt"
+    with open(answers, "wb") as into:
+        subprocess.run(bat("ask", room / "ask.exe", win(questions)), stdout=into, stdin=subprocess.DEVNULL, timeout=200, check=False)
+    said = answers.read_text(encoding="utf-8", errors="replace")
     for line in said.replace("\r", "").splitlines():
         note(line)
     return said
@@ -68,6 +69,10 @@ def picture(name):
     titles = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "."], capture_output=True, text=True, check=False).stdout.split()
     named = sorted(subprocess.run(["xdotool", "getwindowname", one], capture_output=True, text=True, check=False).stdout.strip() for one in titles)
     note(f"windows at {name}: {[one for one in named if one]}")
+    for one in titles:
+        if "Recorder" in subprocess.run(["xdotool", "getwindowname", one], capture_output=True, text=True, check=False).stdout:
+            told = subprocess.run(["xdotool", "getwindowgeometry", one], capture_output=True, text=True, check=False).stdout.split()
+            note(f"  its place and size: {told[3]} {told[-1]}")
 
 
 def tree(folder):
@@ -85,8 +90,9 @@ def ended(program, name, seconds=30):
 
 
 def cli(*words):
-    done = subprocess.run(bat("cli", home / "battleplan-cli.exe", " ".join(words)), capture_output=True, timeout=120, check=False)
-    note(f"cli {' '.join(words)}: {done.returncode} {done.stdout.decode('utf-8', 'replace').strip()}")
+    with open(data / "answers.txt", "wb") as into:
+        done = subprocess.run(bat("cli", home / "battleplan-cli.exe", " ".join(words)), stdout=into, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    note(f"cli {' '.join(words)}: {done.returncode} {(data / 'answers.txt').read_text(encoding='utf-8', errors='replace').strip()}")
 
 
 def first():
@@ -156,6 +162,33 @@ def listed():
     ended(program, "the recorder")
 
 
+def recovered():
+    """A session whose recorder stopped, taken up at the start: hours that wait to be saved, then saved from the pipe; and the same with campaigns that save by themselves."""
+    saves = data / "local" / "BattlePlan" / "captures"
+    session = saves / "sessions" / "session-1"
+    shutil.copytree(room / "session" / "session-1", session)
+    held = json.loads((session / "bin" / "collector.json").read_text(encoding="utf-8"))
+    held["replay_dir"] = win(saves)
+    (session / "bin" / "collector.json").write_text(json.dumps(held), encoding="utf-8")
+    by_itself = os.environ.get("SAVES") == "itself"
+    settings = data / "local" / "BattlePlan" / "recorder" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"recordEveryCampaign": True, "autoSave": by_itself, "firstSaveSeen": True, "startWithReplay": False}), encoding="utf-8")
+    program = start()
+    ask(word("status"), "sleep 15000", word("status"))
+    picture("open")
+    if not by_itself:
+        ask(word("finish", waiting="0123abcd-0123-4567-89ab-0123456789ab"), "sleep 2000", word("status"))
+        picture("saved")
+    for path in sorted(saves.rglob("*")):
+        if path.is_file():
+            note(f"there is {path.relative_to(saves).as_posix()}")
+    note((session / "completed.json").read_text(encoding="utf-8", errors="replace") if (session / "completed.json").is_file() else "no completed.json")
+    shutil.copytree(saves, out / "recordings")
+    ask("setup C", "gone")
+    ended(program, "the recorder")
+
+
 def commands():
     """`battleplan-cli record ..` of the Rust app, which finds the recorder beside itself, asks it, and starts it."""
     program = start("--startup")
@@ -169,7 +202,7 @@ def commands():
 
 
 try:
-    {"first": first, "settings": settings, "listed": listed, "commands": commands}[scene]()
+    {"first": first, "settings": settings, "listed": listed, "commands": commands, "recovered": recovered}[scene]()
 finally:
     subprocess.run(["wineserver", "-k"], check=False)
     log.close()

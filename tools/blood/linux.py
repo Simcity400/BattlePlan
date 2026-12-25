@@ -420,6 +420,9 @@ def main(arguments):
         return 1 if lines else 0
     print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program, {kinds.count('stays')} constants that may be a place in the Windows game alone (`linux left`)", file=sys.stderr, flush=True)
     write(second(blood.TREE, found, known), OUT / "blood")
+    # Whoever joins the pieces of this tree does it as this checkout does.
+    (OUT / "tools" / "blood").mkdir(parents=True, exist_ok=True)
+    (OUT / "tools" / "blood" / "join.py").write_bytes((blood.ROOT / "tools" / "blood" / "join.py").read_bytes())
     # The compiler's commands run in this tree from here on. Git goes on answering for the checkout, whose files these are.
     git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=blood.ROOT, capture_output=True, encoding="utf-8", check=True).stdout.strip()
     blood.shared()
