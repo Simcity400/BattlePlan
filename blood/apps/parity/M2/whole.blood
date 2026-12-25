@@ -171,7 +171,9 @@ fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { 
     }
     let room = map.cards.CardRoom.new()
     for ask in asked_cards(of)? {
-        let made = room.make(given, ask.1)
+        // How cards are written stands in the name.
+        let style = map.cards.CardStyle { nato: ask.0.starts_with("nato "), diagnostics: !ask.0.starts_with("plain ") }
+        let made = room.make(map.cards.CardGiven { style, ..given }, ask.1)
         let lines: Vec<str> = ["ask: ${ask_line(ask.1)}", "title: ${made.tip.title}", made.tip.body.clone()]
         made.tip.refused.for_each { why, count => lines.push("refused $count: $why") }
         out.lines(ask.0, lines)
@@ -195,7 +197,10 @@ priv fn asked_cards(of: WholeHour) -> Vec<(str, map.cards.Ask)> needs { All } fa
 
 /// Something to ask of every family, spread over what the hour has.
 priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.world.Basis, most: u64) -> Vec<(str, map.cards.Ask)> needs { record.file.Reading, std.tasks.Tasks } {
-    let reads = [record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .FactionTheatres, columns: "*" }, record.derive.Reads { table: .StateResistance, columns: "*" }, record.derive.Reads { table: .DivisionMovement, columns: "*" }]
+    let reads = [
+        record.derive.Reads { table: .Divisions, columns: "*" }, record.derive.Reads { table: .TaskForces, columns: "*" }, record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .FactionTheatres, columns: "*" }, record.derive.Reads { table: .StateResistance, columns: "*" }, record.derive.Reads { table: .DivisionMovement, columns: "*" }
+        record.derive.Reads { table: .NavalBases, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "*" }, record.derive.Reads { table: .RailwayGunCounterInputs, columns: "*" }
+    ]
     let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads, moment.at)
     let asks: Vec<(str, map.cards.Ask)> = []
     let divisions = (try frame.complete<record.tables.domains.land.DivisionRow>()).ok() ?? []
@@ -261,6 +266,42 @@ priv fn asks_of(on: record.file.Recording, moment: map.hour.Moment, basis: map.w
         let area = areas[at * areas.len() / most]
         asks.push(("mines $area", .Mines(area)))
         asks.push(("accidents $area", .Accidents(area)))
+    }
+    // Counters of several units, from afar and of those who are only seen, and the pictures and words that settings choose.
+    for at in 0..std.num.min(most, divisions.len()) {
+        let place = at * divisions.len() / most
+        let members = [divisions[(place + step) % divisions.len()].id for step in 0..2 + at % 4]
+        for style in ["group", "nato", "plain"] {
+            let hidden = style == "group" && at % 3 == 1
+            asks.push(("$style ${members[0]}", .Land(map.cards.LandAsk { control: if at % 2 == 0 { .Normal } else { land[at % 9] }, is_gun: false, ours: at % 2 == 0, coarse: at % 3 == 2, hidden, members: members.clone(), authored: .None })))
+        }
+        asks.push(("nato ground $at", .Province { province: divisions[place].province, card: .Location { category: false }, routes: [], units: [], wings: [] }))
+        asks.push(("nato location $at", .Location(divisions[place].province)))
+        asks.push(("plain location $at", .Location(divisions[place].province)))
+    }
+    for at in 0..std.num.min(most, forces.len()) {
+        let place = at * forces.len() / most
+        let members = [forces[(place + step) % forces.len()].id for step in 0..2 + at % 4]
+        for style in ["group", "nato", "plain"] { asks.push(("$style force $at", .Force(map.cards.ForceAsk { control: .Normal, ours: at % 2 == 0, coarse: at % 3 == 2, hidden: style == "group" && at % 3 == 1, members: members.clone(), authored: .None }))) }
+    }
+    // Ports and airfields with somebody selected.
+    let ports = (try frame.complete<record.tables.domains.presentation.NavalBaseRow>()).ok() ?? []
+    for at in 0..std.num.min(most, ports.len()) { for fleet in [false, true] { asks.push(("port of ${ports[at * ports.len() / most].province} $fleet", .NavalBase { province: ports[at * ports.len() / most].province, fleet })) } }
+    let fields = (try frame.complete<record.tables.domains.air.AirBaseRow>()).ok() ?? []
+    for at in 0..std.num.min(2 * most, fields.len()) {
+        let row: view record.tables.domains.air.AirBaseRow = fields[at * fields.len() / (2 * most)]
+        let .Some(province) = row.province else { continue }
+        let chosen: Vec<u64> = []
+        if !wings.is_empty() { for step in 0..at % 4 { chosen.push(wings[(at * 7 + step * step) % wings.len()].id) } }
+        asks.push(("field $province ${row.kind} $at", .AirBase { province, kind: row.kind, wings: chosen.clone() }))
+        asks.push(("field air $province $at", .Province { province, card: .StrategicAir, routes: [], units: [], wings: chosen }))
+    }
+    // Railway guns that are selected, and where they could go.
+    let guns = (try frame.complete<record.tables.domains.presentation.RailwayGunCounterInputRow>()).ok() ?? []
+    for at in 0..guns.len() {
+        let near = guns[(at + 1) % guns.len()].province
+        asks.push(("gun $near $at", .Province { province: near, card: .Location { category: false }, routes: [], units: [map.base.Unit.RailwayGun(guns[at].gun)], wings: [] }))
+        asks.push(("gun home ${guns[at].province} $at", .Province { province: guns[at].province, card: .Location { category: false }, routes: [], units: [map.base.Unit.RailwayGun(guns[at].gun)], wings: [] }))
     }
     // Land that no unit stands on: networks, resources, occupied states and the like.
     let grounds: Vec<u32> = []

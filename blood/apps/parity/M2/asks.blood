@@ -109,7 +109,21 @@ priv fn mode_of(word: str) -> Option<map.cards.ModeCard> {
     .None
 }
 
-/// An ask as a line without its name. Trade routes under the pointer are not in it.
+/// Lines of trade under the pointer: why each is drawn, by number, its route and whom it serves.
+priv fn routes_word(routes: [map.units.TradeLine]) -> str { std.text.join(["${std.arena.Ordinal.index(line.trade)}:${line.route.country}:${line.route.class}:${line.route.other}:${line.client}" for line in routes], ",") }
+priv fn routes_of(word: str) -> Option<Vec<map.units.TradeLine>> {
+    let out: Vec<map.units.TradeLine> = []
+    for part in word.split(",") {
+        if part.is_empty() { continue }
+        let p = part.split(":")
+        if p.len() != 5 { return .None }
+        let trade: map.units.Trade = std.arena.Ordinal.of(whole_number(p[0])?)
+        out.push(map.units.TradeLine { trade, route: map.units.RouteKey { country: whole_number(p[1])?.to_u32(), class: whole_number(p[2])?.to_u8(), other: whole_number(p[3])?.to_u32() }, client: whole_number(p[4])?.to_u32() })
+    }
+    .Some(out)
+}
+
+/// An ask as a line without its name.
 fn ask_line(ask: map.cards.Ask) -> str {
     let parts: Vec<str> = match ask {
         .Land(own) => ["land", land_word(own.control), bit(own.is_gun), bit(own.ours), bit(own.coarse), bit(own.hidden), ids_word(own.members), tip_word(own.authored)]
@@ -122,7 +136,7 @@ fn ask_line(ask: map.cards.Ask) -> str {
         .NavalBase { province, fleet } => ["harbour", "$province", bit(fleet)]
         .FactionTheatre { faction, ordinal } => ["theatre", "$faction", "$ordinal"]
         .Location(province) => ["location", "$province"]
-        .Province { province, card, units, wings, .. } => ["province", "$province", mode_word(card), units_word(units), ids_word(wings)]
+        .Province { province, card, routes, units, wings } => ["province", "$province", mode_word(card), units_word(units), ids_word(wings), routes_word(routes)]
         .Mines(area) => ["mines", "$area"]
         .Accidents(area) => ["accidents", "$area"]
         .Occupation { state, token } => ["occupation", "$state", token.clone()]
@@ -144,7 +158,7 @@ fn ask_of(line: str) -> Option<map.cards.Ask> {
         "harbour" => .NavalBase { province: whole_number(p[1])?.to_u32(), fleet: p[2] == "1" }
         "theatre" => .FactionTheatre { faction: whole_number(p[1])?, ordinal: whole_number(p[2])?.to_u32() }
         "location" => .Location(whole_number(p[1])?.to_u32())
-        "province" => .Province { province: whole_number(p[1])?.to_u32(), card: mode_of(p[2])?, routes: [], units: units_of(p[3]), wings: ids_of(p[4]) }
+        "province" => .Province { province: whole_number(p[1])?.to_u32(), card: mode_of(p[2])?, routes: if p.len() > 5 { routes_of(p[5])? } else { [] }, units: units_of(p[3]), wings: ids_of(p[4]) }
         "mines" => .Mines(whole_number(p[1])?.to_u32())
         "accidents" => .Accidents(whole_number(p[1])?.to_u32())
         _ => .Occupation { state: whole_number(p[1])?.to_u32(), token: p[2].clone() }
