@@ -1,0 +1,89 @@
+100 StabilityParts complete
+  + 90000000000 value=59000
+  + 90000000001 value=50000
+  + 90000000002 value=5000
+  + 90000000003 value=2000
+  + 90000000004 value=500
+  + 90000000005 value=300
+  + 90000000006 value=1200
+  + 90100000000 value=31000
+  + 90100000001 value=30000
+  + 90100000007 value=1000
+100 StabilityPartKeys complete
+  + 0 kind=12 identity="" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+  + 1 kind=9 identity="base" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+  + 2 kind=1 identity="idea_a" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+  + 3 kind=4 identity="advisor" identity_id=7 secondary=0 script="GER_somebody_name" saved="GER_somebody" template_present=1 template_tag="GER" template_file="common/characters/GER.txt" template_line=12 template_generated=0
+  + 4 kind=4 identity="advisor" identity_id=8 secondary=0 script=? saved=? template_present=? template_tag=? template_file=? template_line=? template_generated=?
+  + 5 kind=0 identity="§GA line§!" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+  + 6 kind=10 identity="" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+  + 7 kind=1 identity="idea_b" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+101 StabilityParts complete
+  + 90000000008 value=300
+  ~ 90000000002 value=5070
+  ~ 90000000006 value=1130
+  - 90000000005
+101 StabilityPartKeys complete
+  + 8 kind=13 identity="bad" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+102 StabilityParts complete
+  ~ 90000000000 value=?
+  ~ 90100000000 value=?
+  - 90000000001
+  - 90000000002
+  - 90000000003
+  - 90000000004
+  - 90000000006
+  - 90000000008
+  - 90100000001
+  - 90100000007
+103 StabilityParts complete
+  + 90000000001 value=50000
+  + 90000000002 value=5070
+  + 90000000003 value=2000
+  + 90000000004 value=500
+  + 90000000006 value=1130
+  + 90000000008 value=300
+  + 90100000001 value=30000
+  + 90100000007 value=1000
+  ~ 90000000000 value=59000
+  ~ 90100000000 value=31000
+106 StabilityParts complete
+  + 90000000009 value=2000
+  + 9000000000a value=-8000
+  ~ 90000000000 value=100000
+  ~ 90000000001 value=99000
+  ~ 90100000000 value=?
+  - 90000000003
+  - 90100000001
+  - 90100000007
+106 StabilityPartKeys complete
+  + 9 kind=4 identity="advisor" identity_id=7 secondary=0 script="GER_another" saved="GER_somebody" template_present=1 template_tag="GER" template_file="common/characters/GER.txt" template_line=12 template_generated=0
+  + a kind=11 identity="" identity_id=0 secondary=0 script="" saved="" template_present=0 template_tag="" template_file="" template_line=0 template_generated=0
+107 StabilityParts complete
+  + 90100000001 value=30000
+  + 90100000007 value=1000
+  ~ 90000000000 value=?
+  ~ 90100000000 value=31000
+  - 90000000001
+  - 90000000002
+  - 90000000004
+  - 90000000006
+  - 90000000008
+  - 90000000009
+  - 9000000000a
+107 saved 206 e5d17ad1a776a359
+109 StabilityParts complete
+  - 90000000000
+  - 90100000000
+  - 90100000001
+  - 90100000007
+110 StabilityParts complete
+  + 90000000000 value=?
+  + 90100000000 value=31000
+  + 90100000001 value=30000
+  + 90100000007 value=1000
+111 StabilityParts complete
+  - 90000000000
+  - 90100000000
+  - 90100000001
+  - 90100000007

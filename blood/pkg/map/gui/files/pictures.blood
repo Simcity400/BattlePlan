@@ -144,6 +144,8 @@ pub trait Pictures {
     /// The same by the whole key of a flag, which may name a party, and how many letters of a text such a key takes.
     fn resolved_text_flag(pictures: Self, key: str) -> Option<Texture> fails { NoFlag }
     fn resolved_text_flag_key(pictures: Self, text: [u32]) -> Option<u64>
+    /// Another number once more flags can be shown. A window that shows flags is laid out anew then.
+    fn flags_version(pictures: Self) -> u64 { 0 }
 }
 /// Why a shader file cannot be drawn with, and why nobody knows a flag.
 pub struct NoEffect { pub why: str }

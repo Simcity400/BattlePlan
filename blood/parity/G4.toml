@@ -53,132 +53,132 @@ rust = "the engine's buses"
 ours = "the same, and also the sums, the block, the samples for the device, the lists of a picture and of the voices"
 
 [cost_measured]
-how = "`compare.py RUST OURS cost:uk:uk8:2` on Boat, both programs in turn on the same machine, ours of ddfdbca472. rust_ms and blood_ms are the least of all rounds, blood_to_rust is their ratio; the rounds are the ratios of the middles of each round and show how much the machine itself varied"
+how = "`compare.py RUST OURS cost:uk:uk8:4` on Windows itself, both programs in turn, ours the judged one of 0204d5da08. rust_ms and blood_ms are the least of all rounds, blood_to_rust is their ratio; the rounds are the ratios of the middles of each round. Other work ran on the computer, so they vary much; nobody waits for a step above 1"
 
 [[cost]]
 step = "pictures"
 what = "1,500 made-up pictures handed to the engine"
-rust_ms = 9.443
-blood_ms = 2.473
-blood_to_rust = 0.26
-rounds_blood_to_rust = "0.18 to 0.36"
+rust_ms = 6.661
+blood_ms = 2.306
+blood_to_rust = 0.35
+rounds_blood_to_rust = "0.06 to 0.26"
 blood_allocations = 0
 
 [[cost]]
 step = "blocks"
 what = "the blocks mixed for them"
-rust_ms = 162.971
-blood_ms = 148.402
-blood_to_rust = 0.91
-rounds_blood_to_rust = "0.62 to 1.67"
+rust_ms = 163.264
+blood_ms = 166.321
+blood_to_rust = 1.02
+rounds_blood_to_rust = "0.08 to 0.99"
 blood_allocations = 0
 
 [[cost]]
 step = "song"
 what = "one song opened and decoded whole; nobody waits for it, it is decoded a quarter of a second at a time beside the app"
-rust_ms = 711.564
-blood_ms = 846.219
-blood_to_rust = 1.19
-rounds_blood_to_rust = "0.75 to 1.82"
-blood_allocations = 70063
+rust_ms = 635.466
+blood_ms = 1019.704
+blood_to_rust = 1.60
+rounds_blood_to_rust = "0.80 to 1.79"
+blood_allocations = 70043
 
 [[cost]]
 step = "file-same"
 what = "100,000 frames of a file at the mixer's rate"
-rust_ms = 0.109
-blood_ms = 0.132
-blood_to_rust = 1.21
-rounds_blood_to_rust = "1.19 to 1.37"
+rust_ms = 0.079
+blood_ms = 0.088
+blood_to_rust = 1.11
+rounds_blood_to_rust = "1.08 to 1.37"
 blood_allocations = 1
 
 [[cost]]
 step = "file-half"
 what = "200,000 frames of a file at half the rate"
-rust_ms = 28.122
-blood_ms = 13.962
-blood_to_rust = 0.50
-rounds_blood_to_rust = "0.44 to 0.72"
+rust_ms = 20.763
+blood_ms = 13.869
+blood_to_rust = 0.67
+rounds_blood_to_rust = "0.56 to 0.82"
 blood_allocations = 2
 
 [[cost]]
 step = "file-48000"
 what = "100,000 frames of a file at 48,000"
-rust_ms = 4.805
-blood_ms = 4.347
-blood_to_rust = 0.90
-rounds_blood_to_rust = "0.66 to 1.08"
+rust_ms = 4.101
+blood_ms = 3.605
+blood_to_rust = 0.88
+rounds_blood_to_rust = "0.68 to 1.82"
 blood_allocations = 2
 
 [[cost]]
 step = "device-same"
 what = "200 blocks for a device at the mixer's rate (a block 0.7 us)"
-rust_ms = 0.129
-blood_ms = 0.145
-blood_to_rust = 1.12
-rounds_blood_to_rust = "0.69 to 1.15"
+rust_ms = 0.086
+blood_ms = 0.110
+blood_to_rust = 1.28
+rounds_blood_to_rust = "0.24 to 3.70"
 blood_allocations = 0
 
 [[cost]]
 step = "device-48000"
 what = "200 blocks for a device at 48,000"
-rust_ms = 9.321
-blood_ms = 7.570
-blood_to_rust = 0.81
-rounds_blood_to_rust = "0.56 to 0.85"
+rust_ms = 8.023
+blood_ms = 6.448
+blood_to_rust = 0.80
+rounds_blood_to_rust = "0.68 to 1.75"
 blood_allocations = 0
 
 [[cost]]
 step = "device-48000-8"
 what = "200 blocks for a device at 48,000 with eight channels"
-rust_ms = 9.696
-blood_ms = 8.570
+rust_ms = 9.654
+blood_ms = 8.482
 blood_to_rust = 0.88
-rounds_blood_to_rust = "0.75 to 1.18"
+rounds_blood_to_rust = "0.88 to 1.06"
 blood_allocations = 0
 
 [[cost]]
 step = "load"
 what = "the sound definitions of the stack read"
-rust_ms = 154.761
-blood_ms = 102.292
-blood_to_rust = 0.66
-rounds_blood_to_rust = "0.10 to 6.25"
+rust_ms = 135.611
+blood_ms = 81.803
+blood_to_rust = 0.60
+rounds_blood_to_rust = "0.39 to 1.72"
 blood_allocations = 0
 
 [[cost]]
 step = "battles"
 what = "the battles of 12 hours of uk8 (169)"
-rust_ms = 2.203
-blood_ms = 0.618
-blood_to_rust = 0.28
-rounds_blood_to_rust = "0.27 to 0.57"
-blood_allocations = 14282
+rust_ms = 1.673
+blood_ms = 0.597
+blood_to_rust = 0.36
+rounds_blood_to_rust = "0.41 to 0.58"
+blood_allocations = 14167
 
 [[cost]]
 step = "still-picture"
 what = "pictures without anything new"
-rust_ms = 0.272
-blood_ms = 0.205
-blood_to_rust = 0.75
-rounds_blood_to_rust = "0.84 to 0.85"
+rust_ms = 0.133
+blood_ms = 0.124
+blood_to_rust = 0.93
+rounds_blood_to_rust = "0.94 to 2.04"
 blood_allocations = 0
 
 [[cost]]
 step = "picture-40"
 what = "pictures with 40 sounds"
-rust_ms = 8.132
-blood_ms = 1.410
-blood_to_rust = 0.17
-rounds_blood_to_rust = "0.21 to 0.29"
+rust_ms = 4.399
+blood_ms = 1.623
+blood_to_rust = 0.37
+rounds_blood_to_rust = "0.54 to 2.63"
 blood_allocations = 0
 
 [[cost]]
 step = "picture-battles"
 what = "pictures with an hour's battles"
-rust_ms = 10.944
-blood_ms = 1.569
-blood_to_rust = 0.14
-rounds_blood_to_rust = "0.15 to 0.26"
+rust_ms = 7.200
+blood_ms = 1.906
+blood_to_rust = 0.26
+rounds_blood_to_rust = "0.34 to 1.92"
 blood_allocations = 2
 
 [[allowed]]

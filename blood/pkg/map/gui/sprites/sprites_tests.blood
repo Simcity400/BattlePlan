@@ -47,6 +47,8 @@ fn Piece.paint(own: Piece, mut batch: Batch) -> Option<Lacking> needs { sys.math
     if own.version % 7 == 6 { return .Some(Lacking { path: map.gui.files.Spot { window: 0, at: 1 }, kind: .MissingResource, detail: "window ${own.id} lacks a picture" }) }
     let at = [own.at[0].to_f32(), own.at[1].to_f32()]
     for one in 0..own.version % 3 + 1 {
+        // The parts of an icon lie on several of its layers.
+        batch.at_layer(own.layer + 32 * (one % 2))
         batch.at_part(map.gui.files.Spot { window: 0, at: one.to_u32() })
         batch.made_up([at[0] + one.to_f32(), at[1]], (own.id * 10 + own.version % 10).to_f32(), one == 1)
     }
@@ -177,9 +179,9 @@ test "a batch behind another brings its draws, texts, anchors and tracks along" 
 
 test "the pixels between a matrix that moves and the general product are none" {
     let parent = Matrix.moving(12.5, -7.25, 0.0).times(Matrix.scaling(1.5, 1.5, 1.0))
-    for own in [[3.0f32, -0.0, -1.0], [0.0, 0.0, 0.0], [-0.0, 1.0e-3, 2.0], [-812.75, 33.1, -1.0]] {
+    for own in [[3.0f32, -0.0, -1.0], [0.0, 0.0, 0.0], [-0.0, 1.0e-3, 2.0], [-812.75, 33.1, -1.0], [std.f32.INFINITY, 2.0, -1.0], [1.0, std.f32.NAN, -1.0], [std.f32.INFINITY, std.f32.NEG_INFINITY, 0.0]] {
         let (quick, whole) = (parent.then_moving(own[0], own[1], own[2]), parent.times(Matrix.moving(own[0], own[1], own[2])))
-        for at in 0u64..16 { assert quick.of[at].to_bits() == whole.of[at].to_bits() }
+        for at in 0u64..16 { assert quick.of[at].to_bits() == whole.of[at].to_bits() || quick.of[at].is_nan() && whole.of[at].is_nan() }
     }
 }
 
@@ -311,6 +313,51 @@ test "what could not be read for now is wanted again, and takes the place of the
     assert after.sprites.is_empty() && after.textures.is_empty() && !art.lacks(b"GFX_a") && art.files.len() == 1 && art.texture_file(b"x.dds") is .Some(.Loaded(own)) && own.size == [3, 4]
 }
 
+test "an arrival without anything new is no other art, and what nobody gives is asked for once" {
+    let art = Art.empty()
+    art.names = [b"GFX_a", b"GFX_b"]
+    art.declared = 2
+    art.grow()
+    let nothing = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    art.take(move nothing)
+    assert art.version == 0 && !has_bits(art.asked) && !art.has_unread()
+    // What was read says only that no file has it.
+    assert art.sheet(map.gui.files.SpriteId { at: 1 }) is .None && has_bits(art.asked) && art.take_asked().len() == 1
+    let missed = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new(), nowhere: [1] }
+    art.take(move missed)
+    assert art.version == 0 && art.sheet(map.gui.files.SpriteId { at: 1 }) is .None && !has_bits(art.asked) && !art.lacks(b"GFX_b") && art.lacks(b"GFX_a")
+    let found = Shown { info: bare(.Plain, .Ok(SHADERLESS)), sheet: Sheet { picture: map.gui.files.PictureId { at: 0 }, frames: 1, size: [3, 4] }, second: .None, masking: .None, animations: [], alpha: [] }
+    let news = Delivery { first: false, shown: [(0, found)], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    assert art.told_by(news).is_empty()
+    art.take(move news)
+    assert art.version == 1 && art.sheet(map.gui.files.SpriteId { at: 0 }) is .Some(_)
+    // Files that are missing in what arrives are told once, those that are tried again by the line about that.
+    let late = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new(), missing_fonts: [("a.fnt", "gone")] }
+    late.read.insert((0u8, b"x.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("no such file"), refused: .None })
+    late.read.insert((0u8, b"y.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("busy"), refused: .None, again: true })
+    let _ = late.uncovered.insert(b"z.dds")
+    assert art.told_by(late) == ["Map window art: a.fnt: gone", "Map window art: x.dds: no such file", "Map window art: z.dds is outside the content coverage policy and is not hash-verified."]
+    let again = Delivery { first: false, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    again.read.insert((0u8, b"x.dds"), Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("no such file"), refused: .None })
+    let _ = again.uncovered.insert(b"z.dds")
+    art.take(move late)
+    assert art.told_by(again).is_empty() && art.version == 1
+}
+
+test "a picture counts as seen by the pictures of the map that show it" {
+    let own = CardPictures.new()
+    for _ in 0..3 { own.push_later(.None) }
+    let (a, b) = (map.gui.files.PictureId { at: LATER_PICTURES }, map.gui.files.PictureId { at: LATER_PICTURES + 1 })
+    assert own.note_drawn(0) && !own.note_drawn(0) && own.note_drawn(1)
+    own.end_frame()
+    assert own.unseen_for(a) == 1 && own.unseen_for(b) == 1
+    for _ in 0u64..7 {
+        let _ = own.note_drawn(1)
+        own.end_frame()
+    }
+    assert own.unseen_for(a) == 8 && own.unseen_for(b) == 1
+}
+
 test "a sprite that is looked for in vain is asked for once" {
     let art = Art.empty()
     art.names = [[at.to_u8()] for at in 0u64..40]
@@ -319,4 +366,47 @@ test "a sprite that is looked for in vain is asked for once" {
     assert art.sheet(map.gui.files.SpriteId { at: 33 }) is .None && art.sheet(map.gui.files.SpriteId { at: 2 }) is .None && art.sheet(map.gui.files.SpriteId { at: 33 }) is .None
     assert art.take_asked() == [map.gui.files.SpriteId { at: 2 }, map.gui.files.SpriteId { at: 33 }] && art.take_asked().is_empty()
     assert art.find([33]) == .Some(map.gui.files.SpriteId { at: 33 }) && art.find([99]) is .None && art.find([]) is .None
+}
+
+/// A picture of a delivery. One on the card is known again by the layer that it was made up to lie in.
+fn coming(at: u32) -> map.gui.files.PictureId { map.gui.files.PictureId { at: ARRIVING_PICTURES + at } }
+fn lying(layers: [u32]) -> NewPictures { NewPictures { places: [Place { stack: 0, layer: own } for own in layers] } }
+
+test "what comes onto the card between a read and its arrival leaves every number right" {
+    let art = Art.empty()
+    art.names = [b"GFX_a", b"GFX_b"]
+    art.declared = 2
+    art.grow()
+    art.pictures.take(lying([50, 51]), true)
+    let known = map.gui.files.PictureId { at: art.pictures.next(true) - 1 }
+    let sheet = Sheet { picture: coming(0), frames: 1, size: [3, 4] }
+    let data = content.gui.native.sprites.AnimationData { mask_file: [], texture_file: [], rotation: 0.0, looping: true, time: 1.0, delay: 0.0, texture_scale: [1.0, 1.0], rotation_offset: [0.0, 0.0], kind: 0, blend_mode: 0, frames: 1, trigger_frames: 0, texture_size: [0, 0] }
+    let animations: Vec<map.gui.files.AnimationRecord> = [map.gui.files.AnimationRecord { data, mask: coming(2), picture: coming(3), size: [3, 4] }]
+    let one = Shown { info: bare(.Plain, .Ok(SHADERLESS)), sheet, second: .Some(Sheet { picture: coming(1), ..sheet }), masking: .Some(Sheet { picture: known, ..sheet }), animations, alpha: [] }
+    let other = Shown { info: bare(.Plain, .Ok(SHADERLESS)), sheet: Sheet { picture: map.gui.files.PictureId.NONE, ..sheet }, second: .None, masking: .Some(Sheet { picture: coming(4), ..sheet }), animations: [], alpha: [] }
+    let font = map.gui.files.Sample.new().font
+    font.pages[0].picture = coming(5)
+    let files = FontFiles { stem: "", base: 0, glyphs: 1, pages: 1, files: 1, refused: .None, logged: [], missing: [], is_unmeasured: false, uncovered: [] }
+    let file = Loaded { picture: coming(6), size: [3, 4], missing: .None, refused: .None }
+    let read = Delivery { first: false, shown: [(0, one), (1, other)], fonts: [(b"made", font, files)], files: [(b"x.dds", file_of(file))], pictures: lying([0, 1, 2, 3, 4, 5, 6]), read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    read.read.insert((0u8, b"x.dds"), file)
+    // Portraits come onto the card before it.
+    art.pictures.take(lying([60, 61, 62]), true)
+    art.take(move read)
+    let (a, b) = (map.gui.files.SpriteId { at: 0 }, map.gui.files.SpriteId { at: 1 })
+    let seen: Vec<map.gui.files.PictureId> = []
+    for own in [art.sheet(a), art.second(a), art.masking(a), art.masking(b)] { if own is .Some(sprite) { seen.push(sprite.picture) } }
+    for own in art.animations(a) {
+        seen.push(own.mask)
+        seen.push(own.picture)
+    }
+    if art.find_font(b"made") is .Some(own) { seen.push(art.font(own).pages[0].picture) }
+    if art.texture_file(b"x.dds") is .Some(.Loaded(own)) { seen.push(own.picture) }
+    if art.picture_named(b"x.dds") is .Some(own) { seen.push(own) }
+    let layers: Vec<u32> = []
+    for picture in seen { if art.pictures.place(picture) is .Some(own) { layers.push(own.layer) } }
+    assert layers == [0, 1, 51, 4, 2, 3, 5, 6, 6]
+    assert art.sheet(b) is .Some(own) && own.picture == map.gui.files.PictureId.NONE
+    // One that never arrived shows nothing, and no picture of somebody else's.
+    assert art.pictures.place(coming(0)) is .None && art.pictures.place(coming(3)) is .None
 }

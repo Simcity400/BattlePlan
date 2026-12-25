@@ -101,8 +101,9 @@ test "what a state's buildings give is the same whether it is looked up or worke
     let slow = Building { gives: Map.new(), ..Building.of(database, [0, 0]) }
     let first: u32 = 900_001
     let words = ["mine", "well", "hut", "lost", "twice", "strange", "Made_Steel", "made_oil"]
-    // Once as it is, once with a second token for a name of the content: then nobody may guess which one is meant.
-    for doubled in [false, true] {
+    // Once as it is, once with a second token for a name of the content: then nobody may guess which one is meant. And once with oil that the
+    // game has switched off.
+    for (doubled, has_oil) in [(false, true), (true, true), (false, false)] {
         let rows = sample_rows()
         for at in 0u64..8 { rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: first + at.to_u32(), literal: std.bytes.of_str(words[at]) }) }
         if doubled { rows.lexical_tokens.push(record.tables.domains.politics.LexicalTokenRow { token: first + 8, literal: std.bytes.of_str("WELL") }) }
@@ -113,7 +114,7 @@ test "what a state's buildings give is the same whether it is looked up or worke
             rows.state_buildings.push(row)
         }
         rows.resource_definitions = []
-        for (id, token, active) in [(1u32, first + 6, 1u8), (2, first + 7, 1)] {
+        for (id, token, active) in [(1u32, first + 6, 1u8), (2, first + 7, if has_oil { 1 } else { 0 })] {
             let row: record.tables.domains.economy.ResourceDefinitionRow = blank(0, id)
             row.token = token
             row.active = active
@@ -146,7 +147,7 @@ test "what a state's buildings give is the same whether it is looked up or worke
             }
         }
         // Germany adds 4 to the steel of a mine and takes 20 from the oil of a well.
-        if doubled { assert std.slice.all(told, { one => one.contains("several lexer tokens") }) } else { assert told[0] == "6" && told[1] == "14" && told[3] == "31" && told[4] == "10" }
+        if doubled { assert std.slice.all(told, { one => one.contains("several lexer tokens") }) } else if has_oil { assert told[0] == "6" && told[1] == "14" && told[3] == "31" && told[4] == "10" } else { assert told[0] == "6" && told[1] == "14" && told[3] == "0" && told[4] == "0" }
     }
 }
 
@@ -208,4 +209,234 @@ test "facts lend what they have read, or say why they have not" {
     assert facts.projects() is .Err(_) && facts.traits() is .Err(_)
     facts.characters = Part.of_value(content.names.characters.Characters.new())
     assert facts.characters() is .Ok(_)
+}
+
+test "a tag that no country has at the hour is nobody, also in a question that was laid out before" {
+    // `asked` holds the question to the entries themselves.
+    for text in ["ZZZ = { always = yes }", "not = { ZZZ = { always = yes } }", "or = { ZZZ = { exists = yes } tag = GER }"] { let _ = asked(text, .Country(GER)) }
+    let facts = sample_facts()
+    let rows = sample_rows()
+    let _ = rows.countries.pop()?
+    let without = asked_of(World.of(rows), facts, "FRA = { always = yes }", .Country(GER))
+    assert asked("FRA = { always = yes }", .Country(GER)) == "yes" && without != "yes" && without == asked("ZZZ = { always = yes }", .Country(GER)).replace("ZZZ", "FRA")
+}
+
+/// The sample with rows for all that a world works out. `other`: another game, in which each of these tables tells something else.
+priv fn full_rows(other: bool) -> Rows {
+    let rows = sample_rows()
+    // In the first game a country that is linked, in the other one a number that leads nowhere.
+    let strange: u32 = if other { 77 } else { 13 }
+    if other { change_lands(mut rows, strange) }
+    for at in 0..rows.provinces.len() { rows.provinces[at].controller_area = .Value(.Some(if other { 1 + (at % 3).to_u32() } else { rows.provinces[at].controller })) }
+    for raw in [11u32, strange] {
+        add_named(mut rows, raw)
+        add_spoken(mut rows, raw, (raw == 11) != other)
+    }
+    add_words(mut rows, other)
+    for at in 0u32..2 { add_people(mut rows, at, other, strange) }
+    let retired: record.tables.domains.intelligence.CountryCharacterRow = blank(12, 1)
+    retired.character = .Some(if other { 9 } else { 6 })
+    rows.country_retired_characters.push(retired)
+    rows
+}
+priv fn change_lands(mut rows: Rows, strange: u32) {
+    for (at, slot, tag) in [(0u64, GER, "GER"), (1, FRA, "ITA"), (2, ENG, "ENG")] {
+        rows.countries[at].canonical_slot = slot
+        rows.countries[at].tag = std.bytes.of_str(tag)
+        rows.country_links[at].canonical_slot = slot
+    }
+    rows.countries[2].id = 14
+    rows.country_links[2].id = 14
+    rows.provinces[6].state = 1
+    rows.states[2].owner = 11
+    rows.states[2].controller = 11
+    rows.country_counter_inputs = []
+    for raw in [11u32, strange] {
+        let counts: record.tables.domains.presentation.CountryCounterInputRow = blank(0, raw)
+        rows.country_counter_inputs.push(counts)
+    }
+    let war: record.tables.domains.world.WarRelationRow = blank(11, strange)
+    war.end_hour = std.i32.MAX
+    rows.war_relations = [war]
+    let subject: record.tables.domains.politics.SubjectRow = blank(11, strange)
+    subject.end_hour = std.i32.MAX
+    rows.subjects = [subject]
+}
+/// A row about the country in the tables that only name it.
+priv fn add_named(mut rows: Rows, raw: u32) {
+    let member: record.tables.domains.world.FactionMemberRow = blank(0, raw)
+    rows.faction_members.push(member)
+    let politics: record.tables.domains.politics.PoliticsRow = blank(0, raw)
+    rows.politics.push(politics)
+    let appearance: record.tables.domains.presentation.CountryAppearanceRow = blank(0, raw)
+    rows.country_appearance.push(appearance)
+    let modifier: record.tables.domains.politics.DynamicModifierRow = blank(raw, 1)
+    rows.dynamic_modifiers.push(modifier)
+    let opinion: record.tables.domains.politics.RelationOpinionRow = blank(11, raw)
+    rows.relation_opinions.push(opinion)
+    let focus: record.tables.domains.politics.CompletedFocusRow = blank(raw, 1)
+    rows.completed_focuses.push(focus)
+    let leader: record.tables.domains.politics.PartyLeaderRow = record.rows.Row.blank(uint.U128.from_halves(raw.to_u64(), (1u64 << 32) | 1))
+    rows.party_leaders.push(leader)
+    let project: record.tables.domains.projects.ProjectRow = blank(raw, 1)
+    project.completed = 1
+    rows.projects.push(project)
+    rows.research_technologies.keys.push(raw.to_u64() << 32)
+    rows.research_technologies.finished.push(true)
+}
+/// The same in those that say something with a word or of a man.
+priv fn add_spoken(mut rows: Rows, raw: u32, is_first: bool) {
+    let idea: record.tables.domains.politics.ActiveIdeaRow = blank(raw, 1)
+    idea.token = std.bytes.of_str(if is_first { "two" } else { "one" })
+    rows.active_ideas.push(idea)
+    let party: record.tables.domains.politics.PoliticalPartyRow = blank(raw, if raw == 77 { 2 } else { 1 })
+    party.token = std.bytes.of_str(if raw == 77 { "fascism" } else { "democratic" })
+    rows.political_parties.push(party)
+    let roster: record.tables.domains.intelligence.CountryCharacterRow = blank(raw, 1)
+    roster.character = .Some(5)
+    rows.country_characters.push(roster)
+}
+priv fn add_words(mut rows: Rows, other: bool) {
+    let (anna, bert): (str, str) = if other { ("Bert", "Anna") } else { ("Anna", "Bert") }
+    for (token, word) in [(200u32, anna), (201, bert), (202, "Arms_Factory")] {
+        if token == 202 && !other { continue }
+        let row: record.tables.domains.politics.LexicalTokenRow = blank(0, token)
+        row.literal = std.bytes.of_str(word)
+        rows.lexical_tokens.push(row)
+    }
+    let third = if other { "two" } else { "one" }
+    for (id, name) in [(1u32, "one"), (2, "two"), (3, third)] {
+        let row: record.tables.domains.politics.ScriptVariableNameRow = blank(0, if other { id + 3 } else { id })
+        row.name = std.bytes.of_str(name)
+        rows.script_variable_names.push(row)
+    }
+}
+priv fn add_people(mut rows: Rows, at: u32, other: bool, strange: u32) {
+    let word = if (at == 0) != other { "one" } else { "two" }
+    let technology: record.tables.domains.politics.TechnologyDefinitionRow = blank(0, at)
+    technology.id = std.bytes.of_str(word)
+    rows.technology_definitions.push(technology)
+    let advisor: record.tables.domains.intelligence.AdvisorTokenRow = blank(0, 1 + at)
+    advisor.token = std.bytes.of_str(word)
+    rows.advisor_tokens.push(advisor)
+    let character: record.tables.domains.intelligence.CharacterRow = blank(0, 5 + at)
+    character.name_token_id = if !other { 200 + at.to_i32() } else if at == 0 { 201 } else { 999 }
+    rows.characters.push(character)
+    let commander: record.tables.domains.intelligence.UnitLeaderRow = blank(1 + at, 1)
+    commander.character_id = if other { 6 } else { 5 + at }
+    rows.unit_leaders.push(commander)
+    let theatre: record.tables.domains.land.LandTheatreRow = blank(0, 1 + at)
+    theatre.owner = if !other { 11 + at } else if at == 0 { 12 } else { strange }
+    rows.land_theatres.push(theatre)
+    let group: record.tables.domains.land.OrdersGroupRow = blank(0, 1 + at)
+    group.theatre = if other { 2 - at.to_u64() } else { 1 + at.to_u64() }
+    group.theatre_ordinal = if other && at == 1 { .None } else { .Some(0) }
+    rows.orders_groups.push(group)
+}
+
+priv fn numbers_apart(numbers: [u64]) -> str { std.text.join(["$own" for own in numbers], " ") }
+priv const WORDLISTS: [Wordlist; 6] = [.Tokens, .Variables, .Technologies, .Characters, .Tags, .Advisors]
+priv fn World.called_at(world: World, list: Wordlist, name: str) -> str {
+    let places: Vec<u64> = []
+    world.each_called(list, std.bytes.of_str(name), { at =>
+        places.push(at)
+        true
+    })
+    numbers_apart(places)
+}
+priv fn World.areas_told(world: World) -> str fails { Failure } {
+    let notes = Notes.new()
+    let sizes = world.area_sizes(mut notes)?
+    numbers_apart([sizes.at(at) for at in 0..world.rows.provinces.len()])
+}
+priv fn World.owned_told(world: World) -> str fails { Failure } {
+    let notes = Notes.new()
+    let counts = world.owned_controlled(mut notes)?
+    numbers_apart([counts.at(at) for at in 0..world.countries.len()])
+}
+priv fn World.groups_told(world: World) -> str fails { Failure } {
+    let notes = Notes.new()
+    let groups = world.invasion_groups(mut notes)?
+    let out: Vec<u64> = []
+    for slot in 0u32..6 {
+        groups.each_of(slot, { at =>
+            out.push(slot.to_u64() * 100 + at)
+            true
+        })
+    }
+    numbers_apart(out)
+}
+priv fn World.parties_told(world: World) -> str fails { Failure } {
+    let notes = Notes.new()
+    let list = world.ideologies(mut notes)?
+    numbers_apart([list.at(own) for own in 0..list.len() if list.at(own) != std.u64.MAX])
+}
+/// The tables of which a world keeps who is strange in them.
+priv const NAMING: [record.tables.Table; 16] = [
+    .FactionMembers, .WarRelations, .Subjects, .Projects, .PoliticalParties, .Politics, .DynamicModifiers, .RelationOpinions, .LandTheatres, .CountryAppearance,
+    .CountryCounterInputs, .CompletedFocuses, .PartyLeaders, .CountryCharacters, .ActiveIdeas, .ResearchTechnologies
+]
+/// The others that something is worked out of.
+priv const WORKED_OUT: [record.tables.Table; 12] = [
+    .CountryLinks, .Countries, .Provinces, .States, .LexicalTokens, .ScriptVariableNames, .TechnologyDefinitions, .Characters, .AdvisorTokens, .UnitLeaders, .OrdersGroups, .CountryRetiredCharacters
+]
+priv fn told_or_why(told: Result<str, Failure>) -> str { match told { .Ok(own) => own.clone(), .Err(why) => why.message.clone() } }
+priv fn World.commanders_told(world: World, id: u32) -> str {
+    let men: Vec<u64> = []
+    world.commanders().each_of(id, { at =>
+        men.push(at)
+        true
+    })
+    numbers_apart(men)
+}
+/// What the world says of a number as a character, a state and a country's slot.
+priv fn World.number_told(world: World, id: u32) -> str {
+    let members = [own.to_u64() for own in world.members_of(id)]
+    let numbers = [own.to_u64() for own in world.numbers_of(id)]
+    std.text.join([world.commanders_told(id), numbers_apart(members), numbers_apart(numbers), "${world.country_at(id) ?? 99}"], ", ")
+}
+/// All that the world works out of its rows, a line for each.
+priv fn World.all_told(world: World, database: Building) -> Vec<str> {
+    let out: Vec<str> = []
+    for list in WORDLISTS {
+        for name in ["one", "two", "anna", "Bert", "arms_factory", "GER", "FRA", "ITA"] { out.push(world.called_at(list, name)) }
+    }
+    out.push(told_or_why(try world.areas_told()))
+    out.push(told_or_why(try world.owned_told()))
+    out.push(told_or_why(try world.groups_told()))
+    out.push(told_or_why(try world.parties_told()))
+    for id in 0u32..8 { out.push(world.number_told(id)) }
+    for raw in 10u32..16 { out.push("${world.link(raw) ?? 99}") }
+    for table in NAMING { out.push(if world.stray(table) is .Some(own) { "${own.at} ${own.named}" } else { "none" }) }
+    let one = std.bytes.of_str("one")
+    for at in 0..world.rows.active_ideas.len() { out.push("${world.is_idea(at, one, word_hash(one))}") }
+    out.push("${world.spells_all()} ${world.follows_rosters()}")
+    out.push(if world.given_by(database, [(107u32, 2i16)], 106) is .Some(given) { "${given.len()}" } else { "nobody may say" })
+    out
+}
+
+test "a world made of another one works out anew all that hangs on the table that changed" {
+    let factory = content.names.buildings.BuildingType.default()
+    factory.local_resources = [("steel", 1)]
+    let names = content.names.buildings.Buildings.default()
+    names.types.insert("arms_factory", factory)
+    let database = Building.of(names, [0, 0])
+    for other in [false, true] {
+        let (before, after) = (full_rows(other), full_rows(!other))
+        let was = World.of(before.clone()).all_told(database)
+        for table in TABLES {
+            let rows = before.clone()
+            let giver = after.clone()
+            giver.hand_over(table, mut rows)
+            let same = Unchanged { tables: Vec.filled(TABLES.len(), true), members: table != .Provinces || same_members(before.provinces, rows.provinces) }
+            same.tables[place_of(table)] = false
+            let fresh = World.of(rows.clone()).all_told(database)
+            // The one before has worked out everything.
+            let earlier = World.of(before.clone())
+            assert earlier.all_told(database) == was
+            let followed = earlier.follow(move rows, same).all_told(database)
+            assert followed == fresh
+            if std.slice.any(NAMING, { own => own == table }) || std.slice.any(WORKED_OUT, { own => own == table }) { assert fresh != was }
+        }
+    }
 }

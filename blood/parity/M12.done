@@ -1,38 +1,44 @@
 Unit M12: pkg/map/gui/sprites
-commit     259de7356b on blood/M12, with t3/rewrite-repo-in-blood-1, blood/M1, blood/M11 and blood/X4 as they stood on 25 December 2026, 08:35
+commit     226c073782 on blood/M12, with blood/map-joined 595a7f3650
 reference  crates/ at the commit of blood-reference, asked by blood/apps/parity/M12/reference (reference.py lays it in and builds it)
-compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests. Judged programs: --lto thin
-reader     none yet
+compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests. Judged program: --final
+reader     first review on 25 December, five findings that had to go or were quick, one for later: all six repaired, see below
 
-COMPARED, on Windows, both programs here
-    made, texts and moves; quads 12 of 12 parts and info 9 of 9 of vanilla, 5 and 4 of modded, 2 and 2 of torn and look, 2 and 1 of shader
-                                              50 cases, 590,411 lines, 0 differ
-    flags and views of vanilla, modded, torn, look
-                                               8 cases, 101,984 lines, 0 differ
-    sight                                      1 case,   31,007 lines, 0 differ
-    pictures of vanilla (2 of 40 parts), modded (2), torn (2), look (1) on the RTX 5090, each drawn twice
-                                             371 pictures, 0 differ in pixels or messages
-    pictures of vanilla (1 of 40 parts) on the AMD chip
-                                              52 pictures, 0 differ
-    load of vanilla and modded, ours alone: nothing that is not as it must be
-    drag, ours alone: in the tenth frame moving and working out ask for no memory, writing in 2 of 52 pictures once
-Taken by M12.toml's exceptions, each bounded in compare.py: 3,177 clocks of shaders at rest and 1,174 rectangles nobody draws in the four
-stacks of views, ten sprites of one scene in moves that come back from far away.
-Those runs were made at 372f069593 and 5fdd5c4ef6. After the last merges a sample of every kind was equal again: 11 cases, 177,384 lines.
-With blood/map-joined (347edbd042): made, views, sight and texts of vanilla, 81,868 lines, 0 differ.
-What ran on Boat between 24 December, 21:52 and 25 December, 01:56 under Wine 12 was thrown away and compared again.
-shade.Packing, which works in words now, was compared by X4's own case: 8,000 made-up lists and streams, 1,711 refusals, byte for byte equal.
+COMPARED on that commit, on Windows, both programs here
+    made, texts, flags, views, moves, sight, late; quads 12 of 12 parts and info 9 of 9 of vanilla, 5 and 4 of modded, 2 and 2 of torn
+                                              51 cases, 599,710 lines, 0 differ
+    the stacks whose broken mod is a visual one: made, texts, flags, views, late, quads and info in part of look, shader, skin; texts of arrow
+                                              24 cases, 217,097 lines, 0 differ
+    opened of all seven stacks; pictures of vanilla (2 of 40 parts), modded (2), torn (2), look (1), skin (2) on the RTX 5090, each drawn twice
+                                             474 pictures, 0 differ in pixels or messages
+    load of all seven stacks, lost over five parts of the pictures, drag, ours alone: nothing that is not as it must be
+      in the tenth frame of a drag moving and working out ask for no memory, writing in 2 of 52 pictures once
+      last line of the 22 cases with a card: 12180 lines in 22 cases, 0 differ
+Taken by M12.toml's exceptions, each bounded in compare.py: 4,115 clocks of shaders at rest and 1,548 rectangles nobody draws in the five stacks
+of views, ten sprites of one scene in moves that come back from far away.
+Before the review only, at 372f069593: 52 pictures on the AMD chip, and shade.Packing in words by X4's own case (8,000 lists and streams).
+
+REPAIRED AFTER THE FIRST REVIEW, and what finds it now
+1. A visual mod whose fonts for the map's texts cannot be used gives the whole interface back to the recording, with one note: opened, load (look, arrow)
+2. look and shader compared the plain game with itself: both programs stop when a mod they name is not shown. Everything of those stacks that this
+   record told before was void and is compared anew. It brought one difference to light, repaired in 226c073782: a sprite of no frames is
+   endlessly wide, and its matrix has to become no number (shader:quads:10/12, skin:pictures:6/40, a unit test)
+3. A portrait that a standing window shows is not let go of: load
+4. An arrival that brings nothing is no other art, flags have a number of their own, Sprites.is_waiting: load, late, a unit test
+5. A text whose own picture cannot be drawn is told of each sprite in each picture: lost
+6. What is missing in art that arrives later is told: late
+Also: sprites of a kept window keep the distance of their layers (M16 asked for it): a unit test. Counts that others keep begin at a clock.
 
 WRONG VALUES
-27 in one build, one in each file and one in shade/vertices: 26 found. Not found: in paint.blood the scissor stays that of the first draw.
-Only a draw that cannot be joined with others needs it, and none of the pictures of six parts shows one that is cut.
-The first round missed one in sight.blood and so showed that hills hid next to nothing in `moves`: the case `sight` is new since then.
+35 in one build: 27 as before, one in each file and one in shade/vertices, and 8 that undo the repairs. 34 found, by 1 to 65,471 lines; the
+program without one differed nowhere. Not found, as before: in paint.blood the scissor stays that of the first draw. Only a draw that cannot
+be joined with others needs it, and none of the pictures shows one that is cut. That build came before 226c073782, which changes two lines of
+matrix.blood and emit.blood. The old way to set layers was put in by hand: the unit test finds it.
 
 TESTS
-python tools/blood.py test pkg/map/gui/sprites pkg/shade
-    ok picked=58 executed=58 passed=58 failed=0 skipped=0 refused=0
-The same with the patched compiler, BLOOD_RT_SCRUB=1 and --guard.
-That was before blood/map-joined was merged. With it no test of `map` links on Boat (it lacks SDL3, which `media` brings); check passes
-with both compilers.
+python tools/blood.py test pkg/map/gui/sprites pkg/map/gui/files pkg/shade
+    ok picked=79 executed=79 passed=79 failed=0 skipped=0 refused=0
+The two folders of map/gui with the patched compiler and BLOOD_RT_SCRUB=1, with --guard, and with BLOOD_CPU=generic: 31 of 31 each.
+Those four runs were at 889acd1945; after 226c073782 pkg/map/gui/sprites once more: 17 of 17.
 
-COST: M12.toml. Faster than the Rust app in every row, 2.3 to 139 times.
+COST: M12.toml, measured on that commit. Faster than the Rust app in every row, 1.4 to 137 times.

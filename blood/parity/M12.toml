@@ -5,11 +5,14 @@ rust = "the example m12 of crates/viewer-window-host out of blood/apps/parity/M1
 build = "python tools/blood.py build apps/parity/M12 -o OURS"
 wrong = "python blood/apps/parity/M12/wrong.py"
 inputs = """
-GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look and shader
-are made by compare.py, whose head says what is broken in them. The Rust program lays windows out, loads what they need and writes down
-what it had and what it made of it; ours reads what it had. pictures and load need a graphics card. Our program is compared on Windows:
-under Wine 9 it takes longer than a command on Boat may, and hypotf gives another last bit there. The reference calls the app's own
-functions but in one place: the countries of the case flags stand in for the hour's, as viewer-counter-kit's WindowFlags would give them."""
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla) and a large mod (modded). The stacks torn, look, shader, skin
+and arrow are made by compare.py, whose head says what is broken in them; in all but torn the broken mod is a visual one, and both programs
+stop when it is not shown. The stack shader breaks four files of the game, each in another way; its cases say for which files the recording's
+own stand in, and one that names none is red. The Rust program lays windows out, loads what they need and writes down what it had and what it made of it; ours
+reads what it had. pictures, opened, load, lost and drag need a graphics card. Our program is compared on Windows, where hypotf has the last
+bit of the app's. The reference calls the app's own functions but in two places: the countries of the case flags stand in for the hour's, as
+viewer-counter-kit's WindowFlags would give them; and opened puts the calls that decide which files the map's interface comes from in the
+order of map_icons.rs, `load_core_with_products`, which no other crate can call."""
 
 [[case]]
 name = "made"
@@ -52,14 +55,29 @@ kind = "texts"
 what = "18 views of map icons through nine pictures each: who has a window, where it begins, what it draws (painted anew, or taken over from the last picture and moved, as the app's Painted does), notes, what runs by itself; 267 tooltips; the places of every element under the pointer; authored words, orders of ports"
 
 [[case]]
+name = "opened"
+kind = "texts"
+what = "which files the map takes its interface from, with its fonts for the texts over the map, what is said of them, and the note where a visual mod's cannot be used. Ours is asked through Basis.load and Sprites.load, on the card"
+
+[[case]]
+name = "late"
+kind = "texts"
+what = "what is told of sprites, fonts and pictures that come behind the first ones: missing and unproven files, broken fonts. Ours alone: the same art asked for twice is news once"
+
+[[case]]
 name = "pictures"
 kind = "pixels"
-what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out"
+what = "pictures of the same windows on the card: on the screen, as a layer, as a layer in a larger picture, with icons of a free camera that fade, scaled windows, icons that were pushed along, the app's own shader; pixels and messages. Ours draws each twice, the second time without anything to work out. In every second group its art comes behind the first pictures, and another picture comes onto the card while it is on its way, as a portrait does"
 
 [[case]]
 name = "load"
 kind = "lines"
-what = "ours alone: Sprites.load with the basis of a map, as the app opens it: every sprite and font of the map's windows is on the card; a sprite that was looked for in vain and flags that were asked for come with the next arrival; portraits stay while somebody looks at them and go after eight pictures. A line with WRONG says what is not so"
+what = "ours alone: Sprites.load with the basis of a map, as the app opens it: every sprite and font of the map's windows is on the card; a sprite that was looked for in vain and flags that were asked for come with the next arrival, one that brings nothing changes nothing, and for a flag only the windows that show flags are laid out anew; a portrait stays while somebody looks for it or a window shows it, also one that stands, and goes after eight pictures without. A line with WRONG says what is not so"
+
+[[case]]
+name = "lost"
+kind = "lines"
+what = "ours alone, over the pictures of a part: every text that is drawn onto a picture of its own loses its letters. That is told of each sprite with one, again in the next picture, and for two sprites with the same text twice"
 
 [[case]]
 name = "drag"
@@ -73,62 +91,69 @@ what = "both programs in turn on one machine: the table below"
 
 [cost]
 how = """
-`pace` of both programs in turn on one computer, 25 December 2026, 08:05, on the RTX 5090 (the rows from drag on need a card, so not on
-Boat). Thousands of cycles of the thread that does the work; open and flags in microseconds with all threads. Five rounds after one that is
-not counted: smallest, middle, largest. Both sides had to handle the same number of sprites (144, 720 and 2,880 in 40, 200 and 800 windows).
-Allocations are ours, of a whole round."""
+`pace` of both programs in turn on one computer, 25 December 2026, 12:50, after the first review's repairs, on the RTX 5090 (the rows from
+drag on need a card, so not on Boat; other work ran on the computer). Thousands of cycles of the thread that does the work; open and flags in
+milliseconds with all threads. Three runs of five rounds, each after one that is not counted: smallest, middle, largest. Both sides had to
+handle the same number of sprites (144, 720 and 2,880 in 40, 200 and 800 windows). Allocations are ours."""
 rows = """
-what                                        size  Rust                         ours                      ratio  allocations
-open: 18 sprites, 4 fonts, their shaders      18  181    518    1,002          46     49     96          10.5
-paint: every window painted anew              40  406    439    471            90     91     95           4.8  0
-                                             200  2,008  2,090  2,237          443    456    469          4.6  0
-                                             800  10,552 14,122 16,580         1,809  1,834  1,845        7.7  0
-paint_kept: all windows stand                 40  21.3   21.5   22.1           5.6    5.7    5.8          3.8  0
-                                             200  112    112    114            28.6   28.8   29.2         3.9  0
-                                             800  538    541    546            105    107    109          5.1  0
-move: a camera's step, icons pushed           40  54     55     64             8.7    8.7    8.9          6.3  0
-                                             200  249    275    281            40     42     44           6.6  0
-                                             800  1,108  1,127  1,382          152    153    161          7.3  0
-looks: a free camera's step                   40  112    116    122            18.5   18.6   18.8         6.2  0
-                                             200  590    639    665            90     92     94           6.9  0
-                                             800  2,682  3,156  3,252          369    375    383          8.4  0
-labels: 300 names laid out and measured      300  5,814  6,075  6,794          1,081  1,105  1,122        5.5  0
-pool_stands: 150 windows, nothing new        150  208    224    243            66     67     67           3.4  6 a picture
-pool_moves: each shows another number        150  749    768    796            91     96     100          8.0  156 a picture
-flags: 100 found, read, put on pages         100  85     161    226            36     69     76           2.3
-drag: a frame of a drag, sent to the card     40  1,540  1,614  1,774          135    139    345         11.6  3 a picture
-                                             200  10,473 10,623 11,346         243    247    312         42.9  3 a picture
-                                             800  96,867 108,184 124,410       700    781    869        138.5  3 a picture
-free: a frame of a free camera, sent          40  2,853  2,951  3,228          354    375    431          7.9  4 a picture
-                                             200  13,046 17,218 28,697         1,311  1,952  2,139        8.8  3 a picture
-                                             800  89,189 114,749 133,296       5,529  5,666  6,077       20.3  3 a picture
-still: another hour, nothing changed          40  41     47     64             20     21     21           2.3  0
-                                             200  184    212    229            44     45     48           4.7  0
-                                             800  628    735    2,357          129    136    153          5.4  0
-moved: every window stands elsewhere          40  1,877  1,923  2,024          130    166    221         11.6  3 a picture
-                                             200  11,685 11,763 13,037         262    278    302         42.3  3 a picture
-                                             800  112,738 115,850 132,917      823    835    917        138.8  3 a picture
-step: one window of ten shows something else  40  1,253  1,607  2,097          348    369    691          4.4  3 a picture
-                                             200  6,550  7,169  8,551          1,170  1,266  1,333        5.7  3 a picture
-                                             800  62,088 68,622 127,820        4,551  5,101  6,597       13.5  3 a picture
-all: every window shows something else        40  2,963  3,691  4,267          430    443    497          8.3  3 a picture
-                                             200  21,778 26,505 28,106         1,576  1,677  1,789       15.8  3 a picture
-                                             800  169,640 192,153 199,463      6,240  6,853  7,154       28.0  3 a picture
+what                                        size  Rust                       ours                      ratio  allocations
+open: 18 sprites, 4 fonts, their shaders      18  76.6     106      2,524    43.0    76.3    248         1.4
+paint: every window painted anew              40  473      497      551      92.1    99.0    108         5.0  0
+                                             200  2,278    2,569    2,830    471     492     545         5.2  0
+                                             800  10,741   13,515   17,711   1,813   1,948   2,158       6.9  0
+paint_kept: all windows stand                 40  24.0     25.7     28.0     5.4     6.4     6.8         4.0  0
+                                             200  121      136      166      29.1    31.2    32.4        4.4  0
+                                             800  625      638      934      111     125     137         5.1  0
+move: a camera's step, icons pushed           40  52.7     55.6     61.2     8.1     9.0     9.7         6.1  0
+                                             200  282      296      314      39.5    40.8    44.2        7.3  0
+                                             800  1,240    1,327    1,493    156     164     170         8.1  0
+looks: a free camera's step                   40  112      119      134      16.0    17.0    17.5        7.0  0
+                                             200  675      707      867      78.3    83.4    86.1        8.5  0
+                                             800  3,118    3,193    3,651    333     347     362         9.2  0
+labels: 300 names laid out and measured      300  6,295    6,999    7,397    1,066   1,148   1,196       6.1  0
+pool_stands: 150 windows, nothing new        150  238      267      291      58.3    61.5    65.0        4.3  6 a picture
+pool_moves: each shows another number        150  745      819      877      82.2    88.2    93.8        9.3  156 a picture
+flags: 100 found, read, put on pages         100  37.4     90.9     358      40.1    58.9    110         1.5
+drag: a frame of a drag, sent to the card     40  1,890    2,209    2,682    126     159     272        13.9  3 a picture
+                                             200  12,898   15,152   20,513   245     322     433        47.0  3 a picture
+                                             800  116,471  129,216  135,578  750     946     5,407     136.6  3 a picture
+free: a frame of a free camera, sent          40  3,092    3,667    4,552    297     417     652         8.8  4 a picture
+                                             200  15,098   20,751   27,173   1,306   1,515   1,709      13.7  3 a picture
+                                             800  95,937   126,247  158,521  4,932   5,767   7,745      21.9  3 a picture
+still: another hour, nothing changed          40  38.4     41.4     76.6     20.3    22.2    28.8        1.9  0
+                                             200  138      150      195      39.8    43.4    55.9        3.5  0
+                                             800  716      981      3,794    122     146     179         6.7  0
+moved: every window stands elsewhere          40  1,539    1,933    2,364    116     162     273        11.9  3 a picture
+                                             200  10,527   11,445   21,514   264     322     458        35.6  3 a picture
+                                             800  110,832  123,733  168,198  788     1,055   1,286     117.3  3 a picture
+step: one window of ten shows something else  40  1,485    1,621    2,020    350     394     795         4.1  3 a picture
+                                             200  8,427    9,393    13,754   1,173   1,285   1,583       7.3  3 a picture
+                                             800  57,088   87,090   144,666  4,081   5,078   9,804      17.1  3 a picture
+all: every window shows something else        40  3,438    3,856    4,791    395     451     495         8.5  3 a picture
+                                             200  22,154   24,638   31,088   1,431   1,715   1,888      14.4  3 a picture
+                                             800  161,252  196,093  229,087  6,290   6,938   7,569      28.3  3 a picture
 """
+visual_mods = """
+Only with visual mods Interface.read also looks at the fonts for the texts over the map (check_fonts), so that windows and pictures come from
+the same files: 20 to 42 ms with all threads, once an opening. The Rust app pays more where a font is broken: it loads all of the icons twice."""
 reuse = """
 retained upload and Painted's quads: Batch.begin, window and done keep a window by its key and version, and Painter.fill does nothing for a
 picture like the last. moved_windows: Painter.move_along writes the matrix and the cut of each sprite. Prepared packets by window: the
 records and constants stay in the painter's lists. PoolView's kept windows: Owner.version. Text bakes: kept by their key, which is worked out
-when the window is painted. Packet texts: none are made. LazyTextures: Shelf, and Sprites.read_asked for sprites, fonts and flags."""
+when the window is painted. Packet texts: none are made. LazyTextures: Shelf, and Sprites.read_asked for sprites, fonts and flags.
+mark_drawn: Painter.fill notes the pictures of a painting, for one that stands only those behind the first ones. The versions of LazyTextures
+and of its flags: Art.version and Flags.version."""
 under_ten = """
 Where ours is less than ten times as fast and takes more than about 90 thousand cycles (20 microseconds): step and free work the whole
 picture out anew once one window differs (some 1,800 cycles a sprite: binding, packing, records); paint takes some 640 cycles a sprite for
 its matrix, vertices and constants, and all takes both; labels cost 3,700 cycles a name, laid out twice for the dots as the game does; pool_stands asks
-each of the 150 windows for its owner, place and layout; flags wait for the files."""
+each of the 150 windows for its owner, place and layout; flags and open wait for the files, and on a computer that others use for a thread
+(at 08:05, when it was quieter, open took 49 ms against 518)."""
 
 [[allowed]]
 part = "rest"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 The clock of a shader that has come to rest. When an icon's window is written again with the same words, the Rust app starts the clock of
 its shader anew and lays the window out again; ours sees that nothing changed. A shader at rest shows the same at any clock. compare.py
@@ -137,17 +162,20 @@ game, which nobody draws or asks for, has moved along in ours; corners and const
 
 [[allowed]]
 part = "nan"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = "The place of a letter on a page without a size is no number on both sides, with another sign. Nothing is drawn there."
 
 [[allowed]]
 part = "capitals"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = "A flag that is asked for in two spellings has one cell, and is told in capitals. The Rust app loads it once for each spelling."
 
 [[allowed]]
 part = "far"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 An icon that was pushed more than 32,768 pixels out of the picture and comes back lies up to 1/64 of a pixel elsewhere (ten sprites of one
 made-up scene, at most 0.002 of a pixel). The Rust app adds each step to the place it has, which loses its last bits out there; ours adds
@@ -155,7 +183,8 @@ the whole way to the place where the sprite was painted. compare.py takes it onl
 
 [[allowed]]
 part = "unreadable"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 A picture that the system does not let us read for now leaves its place empty, is named, and is read again with the next pictures, as
 notes/plan.md takes it from #2148. The Rust app at the reference commit ends the load of the map's windows. No case holds it, because no
@@ -163,7 +192,8 @@ file of the copies refuses to be read; a unit test does."""
 
 [[allowed]]
 part = "recorded-font"
-approved = false
+approved = true
+agreed = "2026-12-25"
 reason = """
 Where a visual mod breaks a font, the texts over the map take the whole font of the recording, as the windows do. The Rust app reads the
 fonts of the two apart, and mixes the mod's files with the recording's for the texts over the map."""

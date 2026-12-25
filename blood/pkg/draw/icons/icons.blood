@@ -39,9 +39,10 @@ pub fn Icon.from_name(name: str) -> Option<Icon> {
     for icon in Icon.ALL { if Icon.NAMES[icon.at()] == name { return .Some(icon) } }
     .None
 }
-/// The icon an art handle names, if it names one.
+/// The icon that the handle of a picture names, if it names one.
 pub fn Icon.from_handle(handle: str) -> Option<Icon> { if handle.starts_with("icon:") { Icon.from_name(handle[5..]) } else { .None } }
-pub fn Icon.art(icon: Icon) -> Art { Art { handle: "icon:${icon.name()}", short: icon.name() } }
+/// The handle under which a picture (`value.Art`) shows the icon.
+pub fn Icon.handle(icon: Icon) -> str { "icon:${icon.name()}" }
 
 /// A piece of an icon in grid units. Lines are as wide as `Drawings.stroke`.
 @derive(Eq)

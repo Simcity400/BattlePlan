@@ -44,3 +44,15 @@ approved = true
 case = "folder"
 line = '.* panic'
 reason = "seven of 507 damaged fonts end the Rust library with an error of its own; ours draws what is left of them. compare.py counts them"
+
+[[allowed]]
+approved = true
+case = "map"
+line = 'Chinese, Japanese and Korean letters in what the map writes itself'
+reason = "the Rust app has egui's own fonts alone there and draws boxes; ours asks the computer's fonts behind them (Fonts.Map), by the lead's word of 25 December, 01:23. The scenes `map` give none, so they are compared as the Rust app draws them; the unit test on the last fonts shows ours"
+
+[[allowed]]
+approved = true
+case = "recorder"
+line = 'the ground and the style of the recorder panel under a light Windows with a dark theme'
+reason = "the Rust app then draws with egui's own light style; ours goes by the recorder's theme, by the lead's word of 25 December, 01:23. The scenes by day show that draw.shapes draws what the Rust app asks for; which style the panel asks for is for whoever ports it, who compares with the Rust app under a dark Windows"

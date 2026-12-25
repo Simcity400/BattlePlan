@@ -40,7 +40,8 @@ pub struct Parts {
     faults: Vec<Option<str>>
     /// What each part says of what it left out, by its step.
     notes: Vec<Vec<str>>
-    /// How often a part arrived or turned out to be unreadable.
+    /// Goes up when a part arrives or turns out to be unreadable. It begins at a clock and not at 0: a view that outlives this map must never
+    /// meet a number again that it knows from the one before.
     version: u64
 }
 
@@ -79,7 +80,7 @@ pub fn Parts.nothing() -> Parts {
         intel: []
         sounds: []
         audit: []
-        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: 0
+        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: std.perf.now_ns()
     }
 }
 

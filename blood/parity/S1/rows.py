@@ -62,6 +62,11 @@ fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) 
     match table {"""
 
 
+def others(table):
+    """A table that a merge left out of a list would pass for one without rows. The assertion tells its name."""
+    return f'        _ => {{ assert {table}.name() == "a table of this list" }}'
+
+
 def snake(name):
     return re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower()
 
@@ -112,9 +117,9 @@ def written():
         *[f"    pub {snake(name)}: {kind[name]}" for name in TABLES], "}",
         PLACE, *[f"        .{name} => {at}" for at, name in enumerate(TABLES)], "        _ => {\n            assert false\n            0\n        }", end,
         PARTS, *parts, "        _ => record.hour.Part.whole(table)", end,
-        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => ()", end,
-        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], "        _ => ()", end,
-        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => ()", end, "",
+        TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], others("table"), end,
+        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], others("held.table"), end,
+        OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], others("table"), end, "",
     ])
 
 

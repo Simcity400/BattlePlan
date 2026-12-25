@@ -5,18 +5,25 @@ usage: compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WO
 RUST is the folder that reference.py fills, OURS our program with wgpu_native.dll beside it, STACKS holds the user folders vanilla and
 modded, WORK is a folder of our own. The stacks below are made there. For each case the Rust program writes what it had and what it made of
 it, ours reads that file and writes the same lines; a Rust answer that is there is taken again. KIND is one of reference/main.rs:
-made, quads, info, texts, flags, moves, sight, views, pictures. PART is AT/OF for quads, info and pictures; pictures needs a graphics card, so run
-it under a card ticket (WGPU_ADAPTER_NAME picks the card), and --raw keeps the pixels of both.
+made, quads, info, texts, flags, moves, sight, views, late, opened, pictures. PART is AT/OF for quads, info and pictures. pictures and opened need
+a graphics card, so run them under a card ticket (WGPU_ADAPTER_NAME picks the card), and --raw keeps the pixels of both. load, drag and lost are
+ours alone, over the pictures of the part: nothing in them may be WRONG.
 
 torn   a mod of the recording with broken art: pictures cut off, empty, or no pictures, fonts without files or pages, sprites of every kind
        whose files are not there, flags of another size
-look   the same mod only shown over the recording: the recording's own art takes the place of what is broken
-shader both, with shader files that cannot be read, for the cases without a card
+look   the same mod only shown over the recording: the recording's own art takes the place of what is broken, and because its font for names has
+       no letters the map takes the whole interface from the recording
+shader the same with whole fonts and with broken shader files: one that is no script, one without techniques, one that lacks a technique, one
+       whose code does not compile. The recording's own take their place, and a case that says so of none compares nothing and counts as a
+       difference
+skin   the same with whole fonts, so that the map shows its interface; read as the map does it, without a registry of the recording beside it
+arrow  as skin, and the file of the arrows is no script
 """
 from collections import Counter
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -52,6 +59,19 @@ bitmapfonts = {
 	bitmapfont = { name = "m12_two" fontfiles = { "gfx/fonts/garamond_12" "gfx/fonts/m12_none" } color = 0xff336699 }
 }
 """
+# Windows name these files with the ending .lua, and the game opens the ones that end with .shader.
+SHADERS = {
+    "gfx/FX/maskedflag.shader": lambda text: b"technique { this is no shader",
+    "gfx/FX/buttonstate_onlydisable.shader": lambda text: b"Includes = { }\n",
+    "gfx/FX/buttonstate.shader": lambda text: changed(rb"\bEffect\s+Disable\b", b"Effect Disabled_is_gone", text),
+    "gfx/FX/progress.shader": lambda text: changed(rb"(float4\s+main\s*\([^{]*\{)", rb"\1 nobody_has_declared_this = 1;", text),
+}
+
+
+def changed(what, into, text):
+    out, many = re.subn(what, into, text)
+    assert many, f"the game's file no longer holds {what}"
+    return out
 
 
 def put(path, data):
@@ -59,24 +79,39 @@ def put(path, data):
     path.write_bytes(data)
 
 
+MADE = ("torn", "look", "shader", "skin", "arrow")
+# The mod of a stack is part of the recording, or only shown over it.
+SHOWN = MADE[1:]
+WINDOW = b"guiTypes = { containerWindowType = { name = m12_window size = { width = 90 height = 40 } iconType = { name = one spriteType = GFX_m12_frames } } }\n"
+
+
 def broken_stacks(work, stacks, game):
-    for name, enabled, shaders in (("torn", True, False), ("look", False, False), ("shader", False, True)):
+    for name in MADE:
         user = work / "stacks" / name
         if user.exists():
             continue
+        enabled = name not in SHOWN
         mod = user / "mod/m12"
         for path, how in BROKEN.items():
+            if name in ("shader", "skin", "arrow") and path.startswith("gfx/fonts/"):
+                continue
             put(mod / path, how if isinstance(how, bytes) else (game / path).read_bytes()[:how])
         put(mod / "interface/m12.gfx", SPRITES.encode())
-        if shaders:
-            put(mod / "gfx/FX/buttonstate_onlydisable.lua", b"Includes = { }\n")
-            put(mod / "gfx/FX/progress.lua", b"technique { this is no shader")
+        if not enabled:
+            put(mod / "interface/m12.gui", WINDOW)
+        if name == "arrow":
+            put(mod / "gfx/maparrows/maparrows.txt", b"arrowText = { font = \"hoi_20b\" } }\n")
+        if name == "shader":
+            for path, change in SHADERS.items():
+                put(mod / path, change((game / path).read_bytes()))
         shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile, dirs_exist_ok=True)
         (user / "mod/m12.mod").write_text('name="m12"\npath="mod/m12"\nsupported_version="1.*"\n', encoding="utf-8")
         mods = '"mod/m12.mod"' if enabled else ""
         (user / "dlc_load.json").write_text(f'{{"enabled_mods":[{mods}],"disabled_dlcs":[]}}', encoding="utf-8")
 
 
+# Cases without an answer of the Rust app's.
+ALONE = ("load", "drag", "lost")
 SETS = ("missing ", "note ", "warning ")
 NOTED = ("fallback ", "unshown ")
 
@@ -188,6 +223,23 @@ def compare(theirs, ours, sets, most=6):
     return differ
 
 
+def judged(stack, kind, rust, ours):
+    """How much of a case is not as it must be, once both programs have written their answers."""
+    made, missed = lines(ours), 0
+    if stack == "shader":
+        given_up = sorted({line.split("%20")[1] for line in made if line.startswith("fallback shader%20")})
+        print(f"  shader files of the mod that the recording's own stand in for: {', '.join(given_up) or 'WRONG, none'}")
+        missed += not given_up
+    if kind in (*ALONE, "opened"):
+        wrong = [line for line in made if "WRONG" in line or line.startswith("refused ")]
+        missed += len(wrong)
+        print(f"  {len(made)} lines of ours, {len(wrong)} wrong", *wrong[:4], sep="\n  ")
+        if kind != "opened":
+            return missed
+        ours.write_text("\n".join(line for line in made if line.startswith("opened ")) + "\n", encoding="utf-8")
+    return missed + compare(rust, ours, kind == "info")
+
+
 def main():
     asked = argparse.ArgumentParser(usage=__doc__)
     for name in ("rust", "blood", "game", "stacks", "work"):
@@ -201,19 +253,24 @@ def main():
     missed, counted = 0, 0
     for case in told.cases:
         words = case.split(":")
-        stack = words.pop(0) if (told.stacks / words[0]).exists() or words[0] in ("torn", "look", "shader") else "vanilla"
+        stack = words.pop(0) if (told.stacks / words[0]).exists() or words[0] in MADE else "vanilla"
         kind, part = words[0], words[1] if len(words) > 1 else ""
-        user = (told.work / "stacks" if stack in ("torn", "look", "shader") else told.stacks) / stack
+        user = (told.work / "stacks" if stack in MADE else told.stacks) / stack
         stem = "-".join(filter(None, (stack, kind, part.replace("/", "-of-"))))
         env = dict(os.environ, LOCALAPPDATA=str(told.work / "env"), APPDATA=str(told.work / "env"), BATTLEPLAN_CACHE=str(told.work / "env"))
-        env.pop("M12_VISUAL", None)
-        if stack in ("look", "shader"):
-            env["M12_VISUAL"] = "m12"
+        for name in ("M12_VISUAL", "M12_ALONE"):
+            env.pop(name, None)
+        if stack in SHOWN:
+            env["M12_VISUAL"] = "mod/m12.mod"
+        if stack in ("skin", "arrow"):
+            env["M12_ALONE"] = "1"
         raw = {side: told.work / f"raw-{side}" for side in ("rust", "blood")}
         for folder in (told.work / "env", *raw.values()):
             folder.mkdir(exist_ok=True)
         rust, ours = told.work / f"{stem}.rust", told.work / f"{stem}.blood"
-        if not rust.exists():
+        if kind in ALONE:
+            rust = told.work / f"{stem.replace(kind, 'pictures')}.rust"
+        elif not rust.exists():
             tail = [part] if part else []
             if told.raw and kind == "pictures":
                 tail.append(str(raw["rust"]))
@@ -221,16 +278,18 @@ def main():
             done = subprocess.run([str(told.rust / "m12.exe"), kind, str(told.game), str(user), str(told.work / f"cache-rust-{stack}"), str(half), *tail], cwd=told.rust, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if done.returncode:
                 sys.exit(f"{case}: the Rust program ended with {done.returncode}: {done.stderr[-600:]}")
+            if refused := [line for line in lines(half) if line.startswith("refused ") and " " in line[8:]]:
+                sys.exit(f"{case}: the Rust program refuses: {refused[0]}")
             half.rename(rust)
         tail = [str(raw["blood"])] if told.raw and kind == "pictures" else []
-        done = subprocess.run([str(told.blood), "quads" if kind == "made" else kind, str(told.game), str(user), str(told.work / f"cache-blood-{stack}"), str(ours), str(rust), str(dxc), *tail], cwd=told.work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        done = subprocess.run([str(told.blood), {"made": "quads", "opened": "load"}.get(kind, kind), str(told.game), str(user), str(told.work / f"cache-blood-{stack}"), str(ours), str(rust), str(dxc), *tail], cwd=told.work, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         print(case, flush=True)
         if done.returncode:
             print(f"  ours ended with {done.returncode}: {done.stderr[-600:]}")
             missed += 1
             continue
-        missed += compare(rust, ours, kind == "info")
-        counted += len(lines(rust))
+        missed += judged(stack, kind, rust, ours)
+        counted += 0 if kind in ALONE else len(lines(rust))
     print(f"{counted} lines in {len(told.cases)} cases, {missed} differ")
     return 1 if missed else 0
 
