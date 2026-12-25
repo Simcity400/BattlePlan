@@ -37,7 +37,7 @@ fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
         return SlotPlan { state: if is_filled { .Filled } else { .Empty }, press: .None, hint: .Keys([]) }
     }
     let state = own.state(squares.layout, slot)
-    let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares.edit, own, squares.layout, slot, state, squares.current) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
+    let plan = if own.limits.can_edit && squares.edit.open is .None { acting_plan(squares, slot, state) } else { SlotPlan { state, press: .None, hint: .Keys([]) } }
     if (state == .Locked || state == .Blocked) && !own.limits.can_edit { plan.hint = .Duplicate } else if state == .Blocked {
         let battalions: Option<u32> = .None
         if slot.kind == REGIMENTAL && own.limits.regimental is .Some(needed_) && slot.row.to_u64() < needed_.len() { battalions = .Some(needed_[slot.row.to_u64()]) }
@@ -45,10 +45,12 @@ fn plan_of(squares: Squares, slot: Slot) -> SlotPlan from {} {
     }
     plan
 }
-priv fn acting_plan(edit: Edit, editing: Editing, layout: record.tables.base.TemplateLayout, slot: Slot, state: State, current: str) -> SlotPlan {
+priv fn acting_plan(squares: Squares, slot: Slot, state: State) -> SlotPlan from {} {
+    let .Some(editing) = squares.editing else { return SlotPlan { state, press: .None, hint: .Keys([]) } }
+    let (edit, layout): (view Edit, view record.tables.base.TemplateLayout) = (squares.edit, squares.layout)
     let is_line = slot.kind == LINE
     let opens = shows(edit.opened(slot, .None))
-    let stays: map.windows.host.Act = .Show(current.clone())
+    let stays: map.windows.host.Act = .Show(squares.current.to_owned())
     if editing.limits.is_hq && is_line && slot.row > 0 {
         // At headquarters a click adds or takes out at once: all battalions are the same.
         if state == .Filled { return SlotPlan { state, press: .Some(map.windows.host.Press { act: shows(edit.picked(slot, .None)) }), hint: .Keys(["DESIGNER_HQ_REMOVE"]) } }

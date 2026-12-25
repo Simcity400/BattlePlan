@@ -187,9 +187,9 @@ priv fn work_out(given: DivisionGiven, around: Around, shown: facts.land.Templat
     let template: view Template = around.template
     let is_changed = !edit.changes.is_empty()
     let hour: view DivisionHour = given.hour
-    let why = refused ?? NOT_READ
+    let why: str = if refused is .Some(own) { own.clone() } else { NOT_READ }
     let worked = Worked {
-        stats: Stats.recorded(shown, hour.frame.hour, template, .None), figures: .None, production: .Err(why.clone()), save: if is_changed { .Err(why) } else { .Ok(0) }, command_power: .Ok(0), resources: resources_of(given, around, layout)
+        stats: Stats.recorded(shown, hour.frame.hour, template, .None), figures: .None, production: .Err(why.clone()), save: if is_changed { .Err(why.clone()) } else { .Ok(0) }, command_power: .Ok(0), resources: resources_of(given, around, layout)
         priorities: priority_count(), roles: if layout is .Some(own) { roles_of(given, own) } else { .None }
     }
     let power: Result<i64, str> = if is_changed { .Err(NO_EDIT_COMMAND_POWER) } else { worked.stats.command_power.clone() }
