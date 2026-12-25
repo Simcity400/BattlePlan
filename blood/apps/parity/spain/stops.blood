@@ -1,0 +1,76 @@
+/// Somebody asks for the end at many moments: nothing of the work may be left, and the old recording stands byte for byte.
+namespace parity_spain
+
+/// `from_` is converted and `marked`, a recording of ours that needs the pass, is treated in `work`. The moments lie evenly over the time
+/// that each takes when nobody stops it.
+fn measure_stops(from_: str, marked: str, work: str, first: u64, end: u64, count: u64) needs { Working, std.sys.Stdio } fails { Failed } {
+    let old = bytes_of(from_)?
+    let whole = bytes_of(marked)?
+    let to = "$work/converted.battleplan"
+    let path = "$work/treated.battleplan"
+    let begun = std.perf.now_ns()
+    let made = try recorder.after.convert(from_, to, .None, record.write.Stop.new())
+    if made is .Err(why) { fail Failed { message: "not converted: ${why.text()}" } }
+    let converting = std.perf.now_ns() - begun
+    remove(to)?
+    write(path, whole)?
+    let begun = std.perf.now_ns()
+    let outcome = recorder.after.treat(path, .None, record.write.Stop.new())
+    if !(outcome is .Treated(_)) { fail Failed { message: "not treated: ${std.json.encode(outcome)}" } }
+    let treating = std.perf.now_ns() - begun
+    let late: Vec<u64> = []
+    let finished: u64 = 0
+    for i in first..end {
+        let stop = record.write.Stop.new()
+        let (is_stopped, waited) = scope {
+            let asks = fork { ask_later(stop, converting * (2 * i + 1) / (2 * count)) }
+            let made = try recorder.after.convert(from_, to, .None, stop)
+            let ended = std.perf.now_ns()
+            let asked = asks.join_ok()
+            if made is .Err(why) && !(why is .New(.Stopped)) { fail Failed { message: "converting, stop $i: ${why.text()}" } }
+            (made is .Err(_), ended.saturating_sub(asked))
+        }
+        if exists(to)? == is_stopped || exists("$work/converted.tighten.tmp")? { fail Failed { message: "converting, stop $i left something behind" } }
+        if bytes_of(from_)? != old { fail Failed { message: "converting, stop $i: the old file is another one" } }
+        if is_stopped { late.push(waited) } else {
+            finished += 1
+            remove(to)?
+        }
+        write(path, whole)?
+        let stop = record.write.Stop.new()
+        let (outcome, waited) = scope {
+            let asks = fork { ask_later(stop, treating * (2 * i + 1) / (2 * count)) }
+            let outcome = recorder.after.treat(path, .None, stop)
+            let ended = std.perf.now_ns()
+            let asked = asks.join_ok()
+            (outcome, ended.saturating_sub(asked))
+        }
+        if exists("$work/treated.tighten.tmp")? { fail Failed { message: "the pass, stop $i left something behind" } }
+        match outcome {
+            .Stopped => {
+                if bytes_of(path)? != whole { fail Failed { message: "the pass, stop $i: the old file is another one" } }
+                late.push(waited)
+            }
+            .Treated(_) => finished += 1
+            _ => fail Failed { message: "the pass, stop $i: ${std.json.encode(outcome)}" }
+        }
+    }
+    late.sort()
+    if late.is_empty() { fail Failed { message: "nothing was ever stopped" } }
+    say("converting ${converting / 1_000_000} ms, the pass ${treating / 1_000_000} ms: ${late.len()} stopped, $finished came to their end first; half stopped within ${late[late.len() / 2] / 1_000_000} ms, the longest ${late[late.len() - 1] / 1_000_000}")
+}
+
+priv fn ask_later(stop: record.write.Stop, ns: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis((ns / 1_000_000).to_i64()))
+    let now = std.perf.now_ns()
+    stop.ask()
+    now
+}
+
+priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } { std.sys.Fs.read(path) catch { error => fail Failed { message: "$path: $error" } } }
+
+priv fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.write(path, bytes.clone()) catch { error => fail Failed { message: "$path: $error" } } }
+
+priv fn remove(path: str) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.remove(path) catch { error => fail Failed { message: "$path: $error" } } }
+
+priv fn exists(path: str) -> bool needs { std.sys.Fs } fails { Failed } { std.sys.Fs.exists(path) catch { error => fail Failed { message: "$path: $error" } } }

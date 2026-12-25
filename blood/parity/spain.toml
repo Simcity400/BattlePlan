@@ -1,0 +1,36 @@
+unit = "spain"
+folders = ["pkg/recorder/after"]
+places = "OLD is the campaign of format 1 (reference input spain1), COPY the Rust app's own copy of it in format 8 (long8), NEW what ours makes of OLD, R3 the program of unit R3, REFERENCE the exporter of the Rust app, APP its battleplan.exe, GAME and STACK the game and the mods, WORK a folder of our own"
+rust = ["python blood/parity/spain/reference.py TREE BIN", "python blood/parity/spain/window.py APP COPY NEW WORK GAME STACK 60789747 60822113", "python blood/parity/spain/answers.py REFERENCE COPY NEW WORK GAME STACK '1 60789747' '7 60822113'", "r4_goes_on.exe NEW WORK/on 400"]
+build = "python tools/blood.py build parity_spain.main --final -o BIN/spain.exe"
+blood = ["spain.exe convert OLD NEW GAME STACK CACHE", "spain.exe treat NEW GAME STACK CACHE", "spain.exe stops RECORDING MARKED WORK 0 50 50", "python blood/parity/spain/kills.py spain.exe MARKED WORK 0 20 20 GAME STACK CACHE", "spain.exe availability OLD WORK/table 439"]
+cost = """
+Converting OLD, 1,044,380,912 bytes, 8 runs, 65,107 hours, with 40 findings and 8 looks, the comparison of every cell and everything worked out twice:
+669 s by the clock, 1,533 s of a processor and 137 s in the system on a full machine with 8 cores under Wine 9, at most 390 MiB in memory. The new file has 268,515,286 bytes,
+4.6 hundredths more than our weighing of the Rust app's packing (256,728,042) and 5.8 more than COPY (253,769,393). Treating NEW once more: 45 ms, nothing to do.
+The Rust app has no such conversion: today's refuses format 1.
+"""
+inputs = "kept recordings; the user's own file is not among them, only a copy that was checked by its SHA-256"
+
+[[case]]
+kind = "digests"
+part = "every cell"
+rust = ["R3 digests OLD", "R3 digests COPY"]
+blood = ["R3 digests NEW"]
+what = "every table, column, log, record and fact of OLD stands in NEW with the same digest over all hours; 31 columns that format 1 could not name stand there as not recorded"
+
+[[case]]
+kind = "answers"
+part = "the Rust app's window"
+what = "battleplan.exe opens COPY and NEW twice each, without a window, and draws the first dashboard page and the map at two hours: pixels and all values on the screen"
+
+[[case]]
+kind = "digests"
+part = "the Rust app goes on"
+rust = ["R3 digests NEW", "R3 digests WORK/on"]
+what = "the app's own HourWriter begins a run in NEW and writes 400 hours of all tables with 16 commits and three compactions; what NEW told of its 8 runs stays as it was"
+
+[[case]]
+kind = "text"
+part = "stops and kills"
+what = "50 stops of a conversion and 50 of a pass, 20 kills of a pass, on Windows: the old recording stands byte for byte, a stop leaves nothing behind, and the next pass goes through to the same bytes. Wine 9 can't exchange a file that is open and says that access is denied"
