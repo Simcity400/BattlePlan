@@ -227,7 +227,7 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
                         }
                     } else if line < of_feed {
                         let seen = calls[moment.call].seen
-                        collector.observe.events.feed.AIDS.with { mut aids => collector.observe.events.feed.act(std.arena.Ordinal.of(line), moment.is_after, mut seen, mut aids) }
+                        play_hook(std.arena.Ordinal.of(line), moment.is_after, mut seen)
                         calls[moment.call].seen = seen
                     } else { collector.observe.events.windows.act(std.arena.Ordinal.of(line - of_feed), calls[moment.call].seen) }
                     if is_targeted && moment.is_after { if before.lookup(moment.call) is .Some(inside) { inside.go() } }
@@ -235,7 +235,7 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
                 }
                 for fields in told {
                     number += 1
-                    events.push(collector.core.Event { number, hook: 0, thread: calls[moment.call].thread, fields, world: 1 })
+                    events.push(collector.core.Event { number, hook: collector.observe.events.feed.teller(), thread: calls[moment.call].thread, fields, world: 1 })
                 }
             }
         }

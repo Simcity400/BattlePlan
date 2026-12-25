@@ -47,7 +47,7 @@ what = "a hook, a first hour, an hour in which nothing happened and a busy one, 
 rust = "trade | plots SCRIPT OUT"
 blood = "parity_k3 cost | plots-cost SCRIPT OUT"
 
-# The lead said yes to seven of these on 25 December, 10:46; the known fault of worker.rs:199 stood in K3's task. The last entry is new and waits for his yes.
+# The lead said yes to seven of these on 25 December, 10:46, and to the last one at 11:42; the known fault of worker.rs:199 stood in K3's task.
 [[allowed]]
 where = "MarketEvents, the hour behind one in which a hook couldn't read something"
 why = "Rust gives up that hour as well, because one of its hooks may still be under way in it. Behind the closed gate none is, so ours tells it."
@@ -91,4 +91,4 @@ approved = true
 [[allowed]]
 where = "EventFeedHistory, `windows.presentations`, the row behind a lost frame"
 why = "Rust drops the windows of events that the lost frame held and says so in `presentations_unrecorded` (event_window_observer.rs, `discarded`). Ours still has them, tells them in the next row and has nothing to say. No comparison reaches it, for the made-up games have no windows; the unit test 'a window is put together from its steps' asks for it."
-approved = false
+approved = true

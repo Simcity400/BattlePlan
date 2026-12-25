@@ -81,3 +81,39 @@ test "a frame takes the windows of its own world, and says what that world lost"
     assert [one.instance for one in third.presentations] == [30u32] && third.presentations_unrecorded is .None && third.verdicts is .Err(_)
     assert windows.take(3, [], .None, .Some("")).presentations_unrecorded is .Some(why) && std.text.from_utf8_lossy(why) == NOT_ARMED
 }
+
+/// A window at 0x10000 for an event at 0x20000. `chrome` is the field of the event that says how its window looks.
+priv fn window_of(chrome: Option<u64>) -> engine.memory.Image {
+    let window: Vec<u8> = Vec.zeroed_u8(0x80)
+    std.bytes.store_u32_le_slice(mut window, engine.events.EventWindowSites.WINDOW_PENDING_INSTANCE.offset, 30)
+    std.bytes.store_u64_le_slice(mut window, engine.events.EventWindowSites.WINDOW_EVENT.offset, 0x2_0000)
+    std.bytes.store_u32_le_slice(mut window, engine.events.EventWindowSites.WINDOW_ACTOR_TAG.offset, 7)
+    let event: Vec<u8> = Vec.zeroed_u8(0x600)
+    std.bytes.store_u64_le_slice(mut event, 0, engine.events.Event.VTABLE_RVA.at)
+    std.bytes.store_u64_le_slice(mut event, engine.events.Event.TOKEN.offset + engine.memory.Text.CAPACITY.offset, engine.memory.Text.INLINE_CAPACITY)
+    if chrome is .Some(at) { event[at] = 1 }
+    engine.memory.Image.new([engine.memory.Stretch { address: 0x1_0000, bytes: move window }, engine.memory.Stretch { address: 0x2_0000, bytes: move event }])
+}
+test "whether a window was shown stands in RDI for news and in RDX for every other kind" {
+    let kinds: [(Option<u64>, record.tables.base.WindowKind); 4] = [
+        (.Some(engine.events.Event.NEWS_CHROME.offset), .News), (.Some(engine.events.Event.LEADER_CHROME.offset), .Leader), (.Some(engine.events.Event.OPERATIVE_CHROME.offset), .Operative), (.None, .Normal)
+    ]
+    for (chrome, kind) in kinds {
+        for is_shown in [true, false] {
+            provide {
+                engine.memory.Memory.Recorded(window_of(chrome)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.memory.Keeping, collector.slots.Native
+                collector.observe.events.notes.Telling.Collected()
+            } {
+                let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+                seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rbx)] = 0x1_0000
+                // The register that isn't asked says the opposite.
+                seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rdi)] = if is_shown == (kind == .News) { 1 } else { 0 }
+                seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rdx)] = if is_shown == (kind == .News) { 0 } else { 1 }
+                act(.Commit, seen)
+                let pages: Vec<u64> = []
+                let piece = hear(collector.observe.events.notes.Told.taken()[0], mut pages)
+                assert piece.step is .Commit(.Ok(told)) && told.shown == .Some(is_shown) && told.kind == kind && told.instance == 30 && told.actor == 7
+            }
+        }
+    }
+}
