@@ -21,6 +21,12 @@ fn HandHour.numbers(mut hand: HandHour, table: record.tables.Table, field: str, 
     assert cells.len() == hand.tables[at].keys.len()
     hand.tables[at].columns.push(HandColumn { column: map.hour.column(table, field), numbers: [.Some(cell) for cell in cells], values: [], holds_bytes: false })
 }
+/// A look of the map, one number for each key of its table.
+fn HandHour.look_of(mut hand: HandHour, look: record.looks.Look, cells: [i64]) {
+    let at = hand.place(look.table())
+    assert cells.len() == hand.tables[at].keys.len()
+    hand.tables[at].columns.push(HandColumn { column: look.column(), numbers: [.Some(cell) for cell in cells], values: [], holds_bytes: false })
+}
 /// The same number for every row.
 fn HandHour.all(mut hand: HandHour, table: record.tables.Table, field: str, cell: i64) {
     let at = hand.place(table)

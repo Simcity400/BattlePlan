@@ -11,6 +11,9 @@ const ROWS_AT_ONCE: u64 = 64
 /// How many rows a table of the run has had.
 fn rows_of(on: record.file.Recording, run: u64, table: record.tables.Table) -> u64 { if on.runs[run].directory.table(.Recorded(table.id())) is .Some(held) { held.rows() } else { 0 } }
 
+/// What the rows of a look hold over some hours, and for which of these it is refused.
+struct LookRows { rows: Vec<RowLook>, unread: Vec<Unread> }
+
 struct Told { trace: record.file.Trace, unread: Vec<Unread> }
 
 /// The rows' looks as a trace. A look that cannot be put together is refused for the whole run.
@@ -29,11 +32,10 @@ fn told(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32,
 @derive(Copy)
 struct Span { first: i32, from: i32, to: i32 }
 
-fn plain_look(on: record.file.Recording, run: u64, first: i32, look: Look, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let directory: view record.file.RunDirectory = on.runs[run].directory
-    let inputs = Inputs.find(on, run, first, match look { .Crate => CRATE_INPUTS, .Attrition => ATTRITION_INPUTS, _ => COUNTRIES_INPUTS })
+fn plain_look(on: record.file.Recording, run: u64, first: i32, through: i32, look: Look, rules: Rules, stop: record.write.Stop) -> LookRows needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let inputs = Inputs.find(on, run, first, through, match look { .Crate => CRATE_INPUTS, .Attrition => ATTRITION_INPUTS, _ => COUNTRIES_INPUTS })
     let rows: Vec<RowLook> = [RowLook.nothing() for _ in 0..rows_of(on, run, look.table())]
-    for (from, to) in inputs.spans(first, directory.through) {
+    for (from, to) in inputs.spans(first, through) {
         let held = inputs.read(on.container, rules, from, to, stop)?
         let span = Span { first, from, to }
         std.tasks.par_for_chunks_mut(mut rows, ROWS_AT_ONCE) { index, mut part =>
@@ -47,7 +49,7 @@ fn plain_look(on: record.file.Recording, run: u64, first: i32, look: Look, rules
             }
         }
     }
-    told(rows, if look == .Countries { .Bytes } else { .Number }, first, directory.through, inputs.unread.clone())
+    LookRows { rows, unread: inputs.unread.clone() }
 }
 
 /// `supply_frame` (crates/viewer-unit-reads/src/counter_status.rs), whose frame 2 is the lowest supply.

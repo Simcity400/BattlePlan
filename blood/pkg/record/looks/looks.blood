@@ -124,11 +124,49 @@ pub fn work_out_from(on: record.file.Recording, run: u64, first: i32, rules: Rul
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let looks = Looks { run: directory.run, first, through: directory.through, traces: [], unread: [] }
     for look in LOOKS {
-        let Told { trace, unread } = if look == .Colour { colours(on, run, first, rules, stop)? } else { plain_look(on, run, first, look, rules, stop)? }
+        let LookRows { rows, unread: hours } = rows_over(on, run, first, directory.through, look, rules, stop)?
+        let Told { trace, unread } = told(rows, look.kind(), first, directory.through, move hours)
         looks.traces.push(trace)
         looks.unread.push(unread)
     }
     looks
+}
+
+priv fn rows_over(on: record.file.Recording, run: u64, first: i32, through: i32, look: Look, rules: Rules, stop: record.write.Stop) -> LookRows needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if look == .Colour { colours(on, run, first, through, rules, stop)? } else { plain_look(on, run, first, through, look, rules, stop)? }
+}
+
+/// These looks at one hour of a run, each with the rows of its table in the run, or why it cannot be told: out of the recording, or worked out of the
+/// epochs that hold the hour. For whoever has not got the looks of the whole run yet; that costs more than an hour of recorded columns does.
+pub fn at_hour(on: record.file.Recording, run: u64, hour: i32, looks: [Look], rules: Rules) -> Vec<Result<record.file.Plane, str>> needs { record.file.Reading, std.tasks.Tasks } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let stop = record.write.Stop.new()
+    let held = held_for(on, run, rules, mut unpacker)
+    let out: Vec<Result<record.file.Plane, str>> = []
+    for look in looks {
+        if held is .Some(whole) {
+            out.push((try plane_at(whole.trace(look), look, hour)).map_err({ move refused => refused.text() }))
+            continue
+        }
+        let made = try rows_over(on, run, hour, hour, look, rules, stop)
+        match move made {
+            .Ok(LookRows { rows, unread }) => {
+                if unread.find_index({ hours => hours.first <= hour && hour <= hours.last }) is .Some(at) { out.push(.Err(unread[at].why.clone())) } else { out.push((try start_of(rows, look.kind())).map_err({ move refused => refused.text() })) }
+            }
+            .Err(_) => out.push(.Err("nobody asks this one to stop"))
+        }
+    }
+    out
+}
+
+/// The cells of one hour of a trace.
+priv fn plane_at(trace: record.file.Trace, look: Look, hour: i32) -> record.file.Plane fails { record.file.Refused } {
+    let press = record.held.Press.new()
+    let origin = record.held.Origin { first: trace.first, last: trace.last, changes: trace.changes().len().to_u32(), section: record.file.SectionRef { extent: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None } }
+    let codes: Vec<u16> = []
+    for era in press.eras(trace, origin, 1) { if era.first <= hour && hour <= era.last { return era.plane(look.kind(), hour, .None, mut codes)? } }
+    record.file.Plane.with_capacity(look.kind(), 0)
 }
 
 /// What a row of a look holds, from the run's first hour on. The number of a value in a look of lists says which of `lists` it is.
@@ -150,15 +188,20 @@ fn RowLook.cell_of(mut look: RowLook, list: [u8]) -> Cell {
     Cell { state: .Value, number: at.to_i64() }
 }
 
-/// The rows as one trace. Their cells are numbered in the order of the rows, whichever thread worked them out.
-fn trace_of(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32) -> record.file.Trace fails { record.file.Refused } {
-    let trace = record.file.Trace.over(first, through)
+/// The cells of the first hour.
+priv fn start_of(rows: [RowLook], kind: record.file.ColumnKind) -> record.file.Plane fails { record.file.Refused } {
     let start = record.file.Plane.with_capacity(kind, rows.len())
     for row in 0..rows.len() {
         let cell = rows[row].start
         if kind == .Bytes && cell.state == .Value { start.put_bytes(row, rows[row].lists[cell.number.to_u64()])? } else { start.clear(row, cell.state, cell.number) }
     }
-    trace.opened(start, first)
+    start
+}
+
+/// The rows as one trace. Their cells are numbered in the order of the rows, whichever thread worked them out.
+fn trace_of(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32) -> record.file.Trace fails { record.file.Refused } {
+    let trace = record.file.Trace.over(first, through)
+    trace.opened(start_of(rows, kind)?, first)
     for row in 0..rows.len() {
         for (hour, cell) in rows[row].changes {
             if cell.state != .Value { trace.emptied(row, hour, cell.state, cell.number) } else if kind == .Bytes { trace.bytes(row, hour, rows[row].lists[cell.number.to_u64()]) } else { trace.number(row, hour, cell.number) }

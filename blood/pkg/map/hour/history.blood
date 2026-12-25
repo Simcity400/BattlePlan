@@ -191,7 +191,7 @@ pub fn History.at_first(on: record.file.Recording, every: Wanted, moment: Moment
 pub fn History.begun(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History {
     let history = History.nothing()
     history.name_lanes(held, share)
-    history.looks = held.rules
+    history.looks = held.rules ?? rows.rules
     history.rows = MapRows.named(rows)
     history.every = rows.clone()
     history.recording = stamped(stamped(0, on.container.digest.0), on.container.digest.1)

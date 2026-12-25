@@ -2,23 +2,20 @@
 /// stacks stand is in the basis (`map.view.StackPlaces`).
 namespace map.counters.base
 
-/// How the game rates and colours a battle on land.
+/// How the game colours a battle on land.
 @derive(Copy)
 pub struct LandBattleRules {
     /// The colours of the side that wins, of the one that loses, and of both when they are even.
     pub colours: [[f32; 4]; 3]
-    pub scores: map.reads.combat.ScoreDefines
 }
-/// The colour of a battle's bar, from the scores of attackers and defenders.
-pub fn LandBattleRules.tint(rules: LandBattleRules, scores: [i64; 2], defending: bool) -> [f32; 4] {
-    let (own, other) = if defending { (scores[1], scores[0]) } else { (scores[0], scores[1]) }
-    if own > other.wrapping_mul(110_000) / 100_000 { return rules.colours[0] }
-    if other > own.wrapping_mul(110_000) / 100_000 { rules.colours[1] } else { rules.colours[2] }
+/// The colour of a battle's bar for a side, out of `record.looks.Look.Colour`. None when nobody can tell how the battle goes.
+pub fn LandBattleRules.tint(rules: LandBattleRules, look: i64, defending: bool) -> Option<[f32; 4]> {
+    let own = if defending { look >> 2 } else { look & 3 }
+    if own == record.looks.AHEAD { .Some(rules.colours[0]) } else if own == record.looks.BEHIND { .Some(rules.colours[1]) } else if own == record.looks.EVEN { .Some(rules.colours[2]) } else { .None }
 }
 fn LandBattleRules.read(defines: content.defines_values.Defines) -> LandBattleRules fails { content.Failure } {
     LandBattleRules {
         colours: [battle_colour(defines, "LAND_COMBAT_WINNING_COLOR")?, battle_colour(defines, "LAND_COMBAT_LOSING_COLOR")?, battle_colour(defines, "LAND_COMBAT_BALANCED_COLOR")?]
-        scores: map.reads.combat.ScoreDefines.read(defines)?
     }
 }
 priv fn battle_colour(defines: content.defines_values.Defines, name: str) -> [f32; 4] fails { content.Failure } {

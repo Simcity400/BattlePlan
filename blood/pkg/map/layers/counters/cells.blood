@@ -25,6 +25,9 @@ fn amount(table: record.tables.Table, field: str) -> AmountColumn {
     AmountColumn { column: map.hour.number(table, field), step: columns[at].step }
 }
 
+/// A look of the map, whose numbers mean what stands at it.
+fn looked(look: record.looks.Look) -> AmountColumn { AmountColumn { column: map.hour.look(look), step: .None } }
+
 /// The amount of a cell. None without a value, and for steps that no amount has.
 @inline
 fn AmountColumn.value(column: AmountColumn, cells: map.hour.Numbers, row: u64) -> Option<i64> {

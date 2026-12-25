@@ -119,7 +119,7 @@ priv const BATTLE_HOME: map.hour.NumberColumn = map.hour.number(.NavalCombats, "
 priv const BATTLE_ORDINAL: map.hour.NumberColumn = map.hour.number(.NavalCombats, "registry_ordinal")
 priv const LISTED_BATTLES: map.hour.ByteColumn = map.hour.bytes(.NavalProvinceCombats, "combats")
 priv const LISTED_KINDS: map.hour.ByteColumn = map.hour.bytes(.NavalProvinceCombats, "kinds")
-priv const BATTLE_SIDES: map.hour.ByteColumn = map.hour.bytes(.NavalCombatDetails, "sides")
+priv const BATTLE_COUNTRIES: map.hour.ByteColumn = map.hour.look_of_countries()
 priv const BATTLE_PROGRESS: map.hour.NumberColumn = map.hour.number(.NavalCombatDetails, "progress")
 priv const BATTLE_TRANSFERS: map.hour.ByteColumn = map.hour.bytes(.NavalCombatTransfers, "transfers")
 priv const TRANSFER_UNITS: map.hour.ByteColumn = map.hour.bytes(.NavalTransferUnits, "units")
@@ -134,7 +134,7 @@ priv const HEADQUARTERS: map.hour.NumberColumn = map.hour.number(.TaskForceCount
 priv const DIVISION_PROVINCE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
 priv const GUN_PROVINCE: map.hour.NumberColumn = map.hour.number(.RailwayGunCounterInputs, "province")
 pub fn SeaBattles.reads() -> Vec<record.file.Column> {
-    let columns: Vec<record.file.Column> = [LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_SIDES.column, BATTLE_TRANSFERS.column, TRANSFER_UNITS.column, LINK_SLOT.column]
+    let columns: Vec<record.file.Column> = [LISTED_BATTLES.column, LISTED_KINDS.column, BATTLE_COUNTRIES.column, BATTLE_TRANSFERS.column, TRANSFER_UNITS.column, LINK_SLOT.column]
     for own in [
         BATTLE_HOME, BATTLE_ORDINAL, BATTLE_PROGRESS, FIGHTER_SHIP, FIGHTER_SOURCE, FIGHTER_GROUP, FIGHTER_PLACE, FIGHTER_CONVOY, FIGHTER_ALIVE, FIGHTER_FLAGS, HEADQUARTERS, RUNNING_AWAY, ENGAGEMENT_RULE
         DIVISION_PROVINCE, GUN_PROVINCE, FORCE_PROVINCE, ROSTER_OWNER, FLEET, FORCE_MISSION, SHIP_FORCE
@@ -198,14 +198,14 @@ priv fn find_detail(details: Vec<BattleDetail>, battle: u64) -> Option<u64> {
 priv fn read_details(hour: map.hour.Hour, mut rows: Vec<u32>, mut bytes: Vec<u8>) -> Vec<BattleDetail> fails { map.hour.Withheld } {
     let details: Vec<BattleDetail> = []
     let .Some(table) = recorded(hour, .NavalCombatDetails)? else { return details }
-    let (sides, progress) = (table.bytes(BATTLE_SIDES)?, table.numbers(BATTLE_PROGRESS)?)
+    let (sides, progress) = (table.bytes(BATTLE_COUNTRIES)?, table.numbers(BATTLE_PROGRESS)?)
     by_key(table, mut rows)
     for row in rows {
         let .Some(cells) = sides.value(row.to_u64(), mut bytes) else { continue }
-        let at: u64 = 0
-        let read: Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid> = try record.rows.Value.take(cells, mut at)
-        let .Ok(own) = read else { continue }
-        details.push(BattleDetail { battle: table.key(row.to_u64()).low, countries: [own[0].summary.countries.clone(), own[1].summary.countries.clone()], progress: cell(progress, row.to_u64()) })
+        // How many countries the first side has, then those of both.
+        let first = std.bytes.load_u32_le(cells, 0).to_u64()
+        let countries: Vec<u32> = [std.bytes.load_u32_le(cells, 4 * at) for at in 1..cells.len() / 4]
+        details.push(BattleDetail { battle: table.key(row.to_u64()).low, countries: [countries[..first].to_vec(), countries[first..].to_vec()], progress: cell(progress, row.to_u64()) })
     }
     details
 }
