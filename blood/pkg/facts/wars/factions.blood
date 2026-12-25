@@ -64,7 +64,7 @@ pub fn factions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     }
     if lost > 0 {
         let them = if lost == 1 { "it" } else { "them" }
-        answer.population.refused = .Some(value.Reason.of("${facts.shared.counted_words(lost, "faction member is", "faction members are")} not shown: the recording gives no country link or holder for $them at this hour"))
+        answer.population.refused = .Some(value.Reason.of("${value.format.counted(lost, "faction member is", "faction members are")} not shown: the recording gives no country link or holder for $them at this hour"))
     }
     answer
 }

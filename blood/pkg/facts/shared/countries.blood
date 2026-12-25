@@ -49,7 +49,8 @@ pub fn name_country(desk: Desk, slot: Option<u32>, hour: i32, at: CountrySpots, 
 }
 /// A colour of the recording, among the colours that a name may have.
 pub fn recorded_paint(colour: Option<facts.kit.Rgb>) -> Option<facts.kit.PartPaint> { if colour is .Some(own) { .Some(.Recorded(own)) } else { .None } }
-priv fn many_tags(slot: u32, tags: [str]) -> str { "Slot $slot holds ${std.text.join(tags.to_vec(), " and ")} at this hour, so its name and colour cannot be given to one of them" }
+/// Why nobody is named who holds a slot together with others.
+pub fn many_tags(slot: u32, tags: [str]) -> str { "Slot $slot holds ${std.text.join(tags.to_vec(), " and ")} at this hour, so its name and colour cannot be given to one of them" }
 /// What a country is called and looks like, as `facts.kit.Content` tells it, for a slot that one tag holds. Otherwise why not.
 pub fn country_identity(desk: Desk, slot: u32, hour: i32) -> facts.rules.Identity needs { facts.kit.Content } {
     match desk.holding().holder(slot) {

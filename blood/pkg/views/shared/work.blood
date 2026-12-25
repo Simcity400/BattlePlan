@@ -10,6 +10,8 @@ pub struct Ground {
     pub world: view World
     pub tenures: view facts.shared.Tenures
     pub at: record.file.RunHour
+    /// The first hour of the line.
+    pub began: i32
     /// The hours for which the line asks this run.
     pub own_hours: record.hour.Held
 }

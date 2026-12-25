@@ -28,14 +28,14 @@ const RECORDED_CONTENT: facts.kit.Field = facts.kit.TEMPERATURE_CONTENT.field("c
 /// The table that `temperature_content` looks at.
 pub fn temperature_content_reads() -> Vec<facts.kit.Field> { [RECORDED_CONTENT] }
 /// What the game's files say of the weather: as the recording has it, else from the files themselves.
-pub fn temperature_content(tables: facts.kit.Tables) -> Result<record.tables.domains.weather.temperature.Content, str> needs { facts.kit.Content } {
+pub fn temperature_content(tables: facts.kit.Tables) -> Result<game.weather.temperature.Content, str> needs { facts.kit.Content } {
     let table: view facts.kit.TableAt = tables.at(facts.kit.TEMPERATURE_CONTENT)
     if table.complete() {
         let .Some(row) = table.find(0, 0) else { return .Err(NO_WEATHER) }
         let .Some(bytes) = table.bytes(RECORDED_CONTENT, row) else { return .Err(NO_WEATHER) }
         let at: u64 = 0
         let read: Result<record.tables.domains.weather.TemperatureFacts, record.Invalid> = try record.rows.Value.take(bytes, mut at)
-        return match read { .Ok(held) => .Ok(record.tables.domains.weather.temperature.Content.of(held)), .Err(broken) => .Err(broken.why) }
+        return match read { .Ok(held) => .Ok(game.weather.temperature.Content.of(held)), .Err(broken) => .Err(broken.why) }
     }
     let why = table.refusal().why
     // Recordings made before the table was: their game's files say it.
@@ -55,7 +55,7 @@ struct AreaPlan {
     /// By province: the place of its region in `areas`, or `NOWHERE`.
     area_of: Vec<u32>
 }
-fn AreaPlan.of(content: Result<record.tables.domains.weather.temperature.Content, str>) -> AreaPlan {
+fn AreaPlan.of(content: Result<game.weather.temperature.Content, str>) -> AreaPlan {
     let own = match content {
         .Ok(known) => known
         .Err(why) => return AreaPlan { refused: .Some(why.clone()), plan: .Err(why.clone()), provinces: 0, areas: [], counts: [], area_of: [] }
@@ -217,7 +217,7 @@ priv const STRETCH_HOURS: i32 = 2_048
 ///     let own = facts.world.find_temperatures(on, run, content, mut unpacker)?
 ///
 /// Never in a frame. The design reckons with 0.1 to 0.2 s for the whole campaign on this computer, 0.3 to 0.4 s on four cores, and 25 MB.
-pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut _unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<game.weather.temperature.Content, str>, mut _unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (first, through) = (run.directory.first, run.directory.through)
     let of = AreaPlan.of(content)
     let found = Temperatures { run: run.directory.run, first, areas: of.areas.clone(), means: [], dark: [], reasons: [], last: [] }
@@ -269,7 +269,7 @@ priv fn note_unknown(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: u32) {
 }
 /// Adds the hours that were recorded since, for a recording that goes on. It goes on from the last hour that is there: one step for each new
 /// one.
-pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<game.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     if found.last.is_empty() { found = find_temperatures(on, run, content, mut unpacker)?; return }
     let from = found.last[0].next
     if from > run.directory.through { return }

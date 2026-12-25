@@ -427,7 +427,7 @@ priv fn follow_with(mut tiles: Vec<Tile>, board: campaign.open.Board, mut work: 
         let .Some(there) = stands[stand].at else { continue }
         // In a gap there are no rows to choose from: what was chosen before it stays.
         if stands[stand].is_gap { continue }
-        let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
+        let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
         work.stand_at(places)
         let led = led_by(track.kinds.sheet(at), tile.questions, options, on, mut work)?
         if led != tile.led { tile.led = led; tile.is_ask_due = true; is_other = true }
@@ -463,7 +463,7 @@ priv fn rule_of(offer: views.shared.Offer) -> Option<facts.all.Dataset> {
 }
 priv fn rule_in(choices: views.shared.Choices) -> Option<facts.all.Dataset> { match choices.unset { .Follow(_) => .Some(choices.dataset), .Scoped { follow, .. } => if follow is .Some(_) { .Some(choices.dataset) } else { .None }, _ => .None } }
 /// `kept`: `Campaign.held_columns`, `found`: `Campaign.held_findings`, `tenures`: those of the line.
-fn ground(recording: record.file.Recording, kept: record.hour.Kept, found: [facts.all.Found], tenures: facts.shared.Tenures, stand: Stand, at: record.file.RunHour) -> views.shared.Ground from { recording, kept, found, tenures, stand } { views.shared.Ground { recording, kept, found, world: stand.world, tenures, at, own_hours: stand.own_hours } }
+fn ground(recording: record.file.Recording, kept: record.hour.Kept, found: [facts.all.Found], tenures: facts.shared.Tenures, stand: Stand, at: record.file.RunHour, began: i32) -> views.shared.Ground from { recording, kept, found, tenures, stand } { views.shared.Ground { recording, kept, found, world: stand.world, tenures, at, began, own_hours: stand.own_hours } }
 
 /// What stands in a `Made` once its picture has gone into the widget. `made` leaves it there as long as nothing has changed.
 priv const GONE: str = "\u{0}gone into the widget"
@@ -522,7 +522,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     let .Some(places) = board.place(tile.key()) else { return }
     let view = track.kinds.table.view(at)
 
-    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
     let made = views.shared.made(on, mut work, places, options, std.mem.replace(mut tile.made, .None), { mut asked => try view.make(options, on, mut asked) })?
     let stamp = made.stamp()
     let picture = std.mem.replace(mut made.picture, gone())
@@ -556,7 +556,7 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     if coming_hour is .Some(after) && !made.holds(after) {
         let next_stand = stand_at(mut stands, track, campaign, .Next, after)?
         if stands[next_stand].at is .Some(then) {
-            let on_next = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[next_stand], then)
+            let on_next = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[next_stand], then, campaign.began(track.line))
             made = views.shared.made(on_next, mut ahead, places, options, .Some(move made), { mut asked => try view.make(options, on_next, mut asked) })?
             tile.is_ahead = true
             let coming = std.mem.replace(mut made.picture, gone())
@@ -651,7 +651,7 @@ priv fn Tile.take_exact(mut tile: Tile, at: u64, board: campaign.open.Board, mut
             let .Some(places) = board.place(tile.exact_key()) else { return }
             let .Some(own) = lent(tile.options) else { return }
             let options = own.unranked()
-            let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
+            let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
             let view = track.kinds.table.view(at)
             let made = views.shared.made(on, mut work, places, options, .None, { mut asked => try view.make(options, on, mut asked) })?
             let picture = std.mem.replace(mut made.picture, gone())

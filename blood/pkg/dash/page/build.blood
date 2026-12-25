@@ -51,7 +51,7 @@ pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: w
 }
 /// Whether it wants something else than it has asked for, now that it is laid out: the rows of a log that it was scrolled to, the hour that
 /// is pointed at, or another view. The next turn, which has to come by itself, gives it.
-priv fn Tile.is_behind(tile: Tile) -> bool {
+fn Tile.is_behind(tile: Tile) -> bool {
     if tile.has_other_view() { return true }
     if !tile.is_asking { return false }
     let wanted = tile.bodies.wanted_hour()

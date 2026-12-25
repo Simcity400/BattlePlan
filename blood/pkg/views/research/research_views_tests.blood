@@ -19,7 +19,7 @@ fn words_said(own: value.Value<value.Text>) -> str {
 fn days_of(count: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(count)) }
 fn untold(why: str) -> value.Value<value.number.Fixed> { value.not_recorded(value.Reason.of(why)) }
 /// A country that had slot 1 all the time from hour 100 to hour 1,000.
-fn one_country() -> Follower { Follower { first: 100, hour: 1_000, stints: [Stint { slot: 1, first: 100, last: 1_000 }] } }
+fn one_country() -> Follower { Follower { first: 100, hour: 1_000, stints: [views.shared.CountryStay { slot: 1, first: 100, last: 1_000 }] } }
 
 /// A piece of research in a slot of country 1, seen first at hour `first`.
 fn worked(slot: u64, technology: i64, first: i32, end: Option<i32>) -> facts.kit.Span { facts.kit.Span { key: (1 << 32) | slot, lane: (1 << 32) | slot, id: (first.to_i64() << 32) | technology, start: first, end, held_before: false, unseen: false } }
@@ -54,7 +54,7 @@ test "a run is cut where its reading changes" {
 }
 
 test "a span is cut to the hours in which the country had its slot" {
-    let moved = Follower { first: 100, hour: 1_000, stints: [Stint { slot: 1, first: 100, last: 300 }, Stint { slot: 4, first: 301, last: 1_000 }] }
+    let moved = Follower { first: 100, hour: 1_000, stints: [views.shared.CountryStay { slot: 1, first: 100, last: 300 }, views.shared.CountryStay { slot: 4, first: 301, last: 1_000 }] }
     let parts = moved.clip(worked(0, 7, 150, .None), 1)
     assert parts.len() == 1 && parts[0].start == 150 && parts[0].end == .Some(300) && !parts[0].held_before
     let later = moved.clip(worked(0, 7, 150, .None), 4)

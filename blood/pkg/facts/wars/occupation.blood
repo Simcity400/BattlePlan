@@ -99,7 +99,7 @@ pub fn occupied_states(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     }
     if lost > 0 {
         let them = if lost == 1 { "it" } else { "them" }
-        answer.population.refused = .Some(value.Reason.of("${facts.shared.counted_words(lost, "occupied state is", "occupied states are")} not shown: States holds no row for $them at this hour"))
+        answer.population.refused = .Some(value.Reason.of("${value.format.counted(lost, "occupied state is", "occupied states are")} not shown: States holds no row for $them at this hour"))
     }
     answer
 }

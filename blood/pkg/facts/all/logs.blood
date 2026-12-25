@@ -100,6 +100,9 @@ priv fn join_projects(mut found: Vec<Found>, place: u64, hours: RunSpan, from: O
     let start = facts.production.OpenProjects.nothing()
     if from is .Some(way) && lent(found[way.before].construction) is .Some(projects) && lent(found[way.before].construction_log) is .Some(log) {
         start = facts.production.projects_at(projects, log, facts.production.ProjectSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
+        start.joins(way.seam)
         if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    }
     let own: Option<facts.production.ProjectLog> = if lent(found[place].construction) is .Some(projects) { .Some(facts.production.project_log(projects, facts.production.ProjectSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
     found[place].construction_log = move own
+}
