@@ -18,12 +18,6 @@ struct Chapter {
 
 fn Chapter.nothing() -> Chapter { Chapter { run: 0, first: 0, through: -1, id: 0, lanes: [], marks: [] } }
 
-/// Where many epochs of the file begin in one hour a chapter begins too: nothing has to be cut for it, and each full state costs what it costs
-/// anyway. Between such hours one begins once the cells of the rows that went since the last one weigh more than this part of those that are
-/// there. A chapter costs one full state of the rows that are there, so all of these together cost at most two states of what ever went.
-priv const CHAPTER_SHARE: i64 = 2
-/// That many is this part of all columns.
-priv const EPOCHS_TOGETHER: u64 = 4
 /// A table whose rows that ever come or go weigh less than this part of all tables stays whole: finding out when they are there costs more than
 /// they do.
 priv const LIGHT_SHARE: u64 = 1_000
@@ -197,9 +191,8 @@ fn joined(move lives: Vec<Life>) -> Vec<Life> {
 
 /// Cuts a run into chapters and lists the rows of each.
 priv fn plan_run(run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [Vec<Life>], whole: [bool]) -> RunPlan {
-    let through = run.directory.through
     let weights: Vec<i64> = [weight_of(table).to_i64() for table in every.tables]
-    let firsts = cuts_of(lives, weights, begin_together(run, every), asked, through)
+    let firsts = cuts_of(lives, weights, asked, run.directory.through)
     let rows: Vec<Vec<Option<Vec<u32>>>> = []
     for table in 0..every.tables.len() {
         let own: Vec<Option<Vec<u32>>> = []
@@ -228,31 +221,14 @@ fn rows_in(lives: [Life], firsts: [i32]) -> Vec<Vec<u32>> {
     rows
 }
 
-/// The hours in which many of the columns begin a new epoch, ascending.
-priv fn begin_together(run: record.file.Run, every: Wanted) -> Vec<i32> {
-    let (begun, columns): (Vec<i32>, u64) = ([], 0)
-    for table in every.tables {
-        let .Some(held) = run.directory.table(table.table) else { continue }
-        columns += weight_of(table)
-        for column in held.columns { if column.field is .Alive | .Read || table.fields.any({ field => field == column.field }) { column.first_hours(mut begun) } }
-    }
-    begun.sort()
-    let out: Vec<i32> = []
-    let from: u64 = 0
-    while from < begun.len() {
-        let to = from
-        while to < begun.len() && begun[to] == begun[from] { to += 1 }
-        if (to - from) * EPOCHS_TOGETHER > columns { out.push(begun[from]) }
-        from = to
-    }
-    out
-}
-
-/// The first hours of the chapters: `asked.first`, and later ones behind `asked.after`. `begun` are hours in which many epochs begin.
-fn cuts_of(lives: [Vec<Life>], weights: [i64], begun: [i32], asked: PlanAsked, through: i32) -> Vec<i32> {
+/// The first hours of the chapters: `asked.first`, and later ones behind `asked.after`. One begins once the cells of the rows that went since the
+/// last one weigh more than those that are there. So an hour never reads more than twice what is there, and as each chapter costs one full
+/// state of what is there, all of them together cost less than what went. Cut at half that weight and wherever many epochs begin, the longest
+/// campaign at hand has 14 chapters and not 3: an hour is read an eighth faster, and the history takes a twelfth more memory.
+fn cuts_of(lives: [Vec<Life>], weights: [i64], asked: PlanAsked, through: i32) -> Vec<i32> {
     let first = asked.first.to_i64()
-    // Each event is its hour behind the first one, below that what comes or goes, or 0 where many epochs begin. Hours in which nothing happens take no
-    // room, however many a run says it has.
+    // Each event is its hour behind the first one, and below that what comes or goes. Hours in which nothing happens take no room, however many a
+    // run says it has.
     let (events, there, gone): (Vec<u64>, i64, i64) = ([], 0, 0)
     for table in 0..lives.len() {
         let weight = weights[table].to_u64()
@@ -261,23 +237,21 @@ fn cuts_of(lives: [Vec<Life>], weights: [i64], begun: [i32], asked: PlanAsked, t
             if life.to < through { events.push((life.to.to_i64() + 1 - first).to_u64() << 32 | weight << 1 | 1) }
         }
     }
-    for hour in begun { if hour > asked.first && hour <= through { events.push((hour.to_i64() - first).to_u64() << 32) } }
     events.sort()
     let firsts: Vec<i32> = [asked.first]
     let at: u64 = 0
     while at < events.len() {
-        let (hour, is_free) = (events[at] >> 32, false)
+        let hour = events[at] >> 32
         while at < events.len() && events[at] >> 32 == hour {
             let weight = ((events[at] & 0xffff_ffff) >> 1).to_i64()
             if events[at] & 1 == 0 { there += weight } else {
                 there -= weight
                 gone += weight
             }
-            if weight == 0 { is_free = true }
             at += 1
         }
         let begins = first + hour.to_i64()
-        if begins > asked.after.to_i64() && (is_free || gone * CHAPTER_SHARE > there) {
+        if begins > asked.after.to_i64() && gone > there {
             firsts.push(begins.to_i32())
             gone = 0
         }

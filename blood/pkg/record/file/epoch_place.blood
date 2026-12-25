@@ -125,12 +125,6 @@ pub fn Container.every_epoch(container: Container, column: ColumnDirectory, mut 
     places
 }
 
-/// The first hours of a column's epochs, as far as the pages of its finished years are held.
-pub fn ColumnDirectory.first_hours(column: ColumnDirectory, mut hours: Vec<i32>) {
-    for page in column.held { if page is .Some(held) && held is .Epochs(list) { for entry in list.entries { hours.push(entry.first) } } }
-    for entry in column.recent.entries { hours.push(entry.first) }
-}
-
 priv fn EpochList.places(list: EpochList, mut places: Vec<EpochPlace>) { for entry in list.entries { places.push(EpochPlace { entry, parts: list.parts_of(entry).to_vec() }) } }
 
 /// Puts the epochs together whose first parts lie in one section, by their places in the list, those with the most to read first. So each

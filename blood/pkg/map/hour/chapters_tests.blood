@@ -38,23 +38,21 @@ test "a chapter has every row that is there in one of its hours" {
     assert rows_in([], [0, 5]) == [[], []] && rows_in(lives, [0]) == [[0u32, 1, 2, 4, 7]]
 }
 
-test "a chapter begins where many epochs do, or once more than half as much went as is there" {
+test "a chapter begins once more went than is there" {
     // Eight rows for the whole time, and one that goes every ten hours.
-    let steady: Vec<Life> = [life(row, 0, 199) for row in 0u32..8]
-    let passing: Vec<Life> = [life(8 + at.to_u32(), 10 * at, 10 * at + 9) for at in 0i32..20]
+    let steady: Vec<Life> = [life(row, 0, 399) for row in 0u32..8]
+    let passing: Vec<Life> = [life(8 + at.to_u32(), 10 * at, 10 * at + 9) for at in 0i32..40]
     let lives: Vec<Life> = steady.clone()
     lives.append_copy(passing)
     let every: Vec<Vec<Life>> = [lives]
-    // Nine are there, so the fifth that goes is the first one too many: at hour 50, and again fifty hours later.
-    assert cuts_of(every, [1], [], asked(0, 0), 199) == [0, 50, 100, 150]
+    // Nine are there, so the tenth that goes is the first one too many: at hour 100, and again a hundred hours later.
+    assert cuts_of(every, [1], asked(0, 0), 399) == [0, 100, 200, 300]
     // Weights count for both sides alike, unless the tables differ.
-    assert cuts_of(every, [9], [], asked(0, 0), 199) == [0, 50, 100, 150]
-    assert cuts_of([steady, passing], [1, 2], [], asked(0, 0), 199) == [0, 30, 60, 90, 120, 150, 180]
-    // Many epochs begin at hour 70, one of them behind the end of the run.
-    assert cuts_of(every, [1], [0, 70, 200], asked(0, 0), 199) == [0, 50, 70, 120, 170]
-    // A chapter that goes on reaches to hour 90 at least. What went before counts then.
-    assert cuts_of(every, [1], [70], asked(0, 90), 199) == [0, 100, 150]
-    assert cuts_of([], [], [], asked(5, 5), 9) == [5]
+    assert cuts_of(every, [9], asked(0, 0), 399) == [0, 100, 200, 300]
+    assert cuts_of([steady, passing], [1, 2], asked(0, 0), 399) == [0, 60, 120, 180, 240, 300, 360]
+    // A chapter that goes on reaches to hour 135 at least. What went before counts then.
+    assert cuts_of(every, [1], asked(0, 135), 399) == [0, 140, 240, 340]
+    assert cuts_of([], [], asked(5, 5), 9) == [5]
 }
 
 test "an epoch lies in every chapter that it reaches, but for one that begins where it ends" {
