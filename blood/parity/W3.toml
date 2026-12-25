@@ -72,6 +72,11 @@ why = "When something is pointed at or chosen the Rust app draws parts again of 
 approved = true
 
 [[allowed]]
+where = "widget.flow: whether a widget is built once more under a pointer that rests"
+why = "When something comes under the pointer, or goes, with a build (a node that fades out, one that glides in), ours builds the widget once more in the next frame, because what is pointed at is another; the Rust side with its repair (panel.rs, F::rest) finds that its state comes to the same and does not. Both show the same picture. compare.py counts such frames for themselves: 3 in the 520 made-up flows, none in the views of a recording. They came to sight when both sides began to pose after every build (unit frame)."
+approved = false
+
+[[allowed]]
 where = "widget.bars: the widths of columns after an hour in which only figures changed"
 why = "The Rust app keeps the widths of the last hour until a name, a rank or a picture changes (widget-bars/src/layout.rs, same_geometry_inputs), so that a longer figure can run over the edge of its column. Ours measures at every hour. Read in the Rust source; no case of this comparison shows it."
 approved = true
