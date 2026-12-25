@@ -76,12 +76,12 @@ test "a long plane that gets later rows takes a quarter more room and keeps its 
         for row in 0..40_000u64 { plane.push(.Absent) }
         put_told(mut plane, 39_999, 7)?
         put_told(mut plane, 40_100, 3)?
-        assert plane.len() == 40_101 && told_at(plane, 39_999) == 7 && told_at(plane, 40_100) == 3
+        assert plane.len() == 40_101 && told_number(plane, 39_999) == 7 && told_number(plane, 40_100) == 3
         assert plane.state(39_999) == .Value && plane.state(40_000) == .Absent && plane.numbers[40_050] == 0
         assert plane.numbers.cap() == 50_000 && plane.states.cap() >= 50_000 && plane.states.cap() < 50_064
         // One step far past the end.
         put_told(mut plane, 90_000, 1)?
-        assert plane.len() == 90_001 && plane.numbers.cap() == 90_001 && told_at(plane, 39_999) == 7
+        assert plane.len() == 90_001 && plane.numbers.cap() == 90_001 && told_number(plane, 39_999) == 7
     }
 }
 
@@ -89,7 +89,7 @@ test "a long plane that gets later rows takes a quarter more room and keeps its 
 priv fn put_told(mut plane: Plane, row: u64, number: i64) fails { Refused } {
     if plane.kind == .Number { plane.put_number(row, number) } else { plane.put_bytes(row, Vec.filled(number.to_u64(), 9u8))? }
 }
-priv fn told_at(plane: Plane, row: u64) -> i64 { if plane.kind == .Number { plane.numbers[row] } else { plane.bytes(row).len().to_i64() } }
+priv fn told_number(plane: Plane, row: u64) -> i64 { if plane.kind == .Number { plane.numbers[row] } else { plane.bytes(row).len().to_i64() } }
 
 test "a column of bytes says where its values lie, up to the last byte that 32 bits reach, and gives no number for them" {
     for span in [Span { from: 0, length: 0 }, Span { from: 1, length: std.u32.MAX }, Span { from: std.u32.MAX, length: 0 }, Span { from: std.u32.MAX - 7, length: 7 }] {

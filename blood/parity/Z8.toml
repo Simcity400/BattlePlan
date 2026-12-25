@@ -12,6 +12,7 @@ python blood/apps/parity/Z8/oracle/build.py CHECKOUT FOLDER, in a checkout of th
   python perf/pace.py chain --program COMMAND --wall ...          on a machine of its own (perf/alone.py), held to four cores by itself
   python perf/pace.py judge RAW ..                                a row by all its runs
   python perf/pace.py table --check                               the 59 rows against perf/desktop-baseline.toml
+  python blood/apps/parity/Z8/openings.py --rust COMMAND --blood COMMAND     what opening again and again has at most, on 4, 8 and 16 threads
 
 COMMAND is `z8.exe RECORDING HOURS COLUMNS CARD oracle/src/layers.wgsl PICTURE ..` with BLOOD_THREADS=1, or
 `z8-oracle.exe one RECORDING HOURS COLUMNS CARD PICTURE ..`; HOURS is a file of blood/parity/hours, COLUMNS a line `TABLE FIELD`
@@ -39,6 +40,11 @@ what = "every column that is read or refused, every pixel that is unpacked and a
 name = "pairs"
 kind = "times"
 what = "a small and a large PNG; columns at an hour from the file and from kept sections, and with the cache emptied; opening a recording and reading an hour; frames of a drag; 400 layers on the card"
+
+[[case]]
+name = "openings"
+kind = "memory"
+what = "a large and a small recording opened forty times in one start, freed memory given back behind each: what the program has committed and touched at most at every one of the forty, never one median of them, on 4, 8 and 16 threads, against the Rust reader with the heap of the released app; ends with 1 where ours is above at any"
 
 [[case]]
 name = "free cores"
