@@ -169,7 +169,7 @@ test "a question is answered by its yes, its no or its session" {
         assert (try course.stop(control, false, 1)) is .Err(_)
         course.cancel(1, control)
         assert course.snapshot().prompt.is_none() && !course.settle(control)
-        assert course.ask_discard() && course.stop(control, true, 2)? && !course.stop(control, true, 2)?
+        assert course.ask_discard() && (try course.stop(control, true, 2)) is .Ok(true) && (try course.stop(control, true, 2)) is .Ok(false)
         assert course.snapshot().is_stopping && course.snapshot().phase is .Recording
         course.ended(ended(captured([], true)), .None)
         assert course.snapshot().phase is .Discarded && !course.settle(control)
@@ -181,7 +181,7 @@ test "quitting waits for the recording and then leaves" {
         let control = recorder.session.Control.new()
         let course = recording()
         assert course.quit() && !course.settle(control)
-        assert course.stop(control, false, 1)? && course.settle(control)
+        assert (try course.stop(control, false, 1)) is .Ok(true) && course.settle(control)
         assert course.snapshot().phase is .Saving && !course.request()
         control.close()
     } }

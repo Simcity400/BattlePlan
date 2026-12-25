@@ -16,15 +16,45 @@ pub struct Looks {
 }
 /// Settings that can't be read count as the usual ones, a theme that can't be drawn as the built-in one. `is_dark`: what the system says, for whoever leaves it to the system. A
 /// file and some 0.1 ms.
-pub fn Looks.read(folders: sys.process.Folders, is_dark: bool) -> Looks needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } { sys.missing() }
+pub fn Looks.read(folders: sys.process.Folders, is_dark: bool) -> Looks needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } {
+    let config = folders.config() catch { sys.process.NoFolder { .. } => return Looks.of(settings.choices.Settings.new(), is_dark) }
+    let held: settings.machine.Restored<settings.choices.Settings> = settings.files.load<settings.choices.Settings>(settings.files.Documents.under(config).settings)
+    match move held {
+        .Read(own) => Looks.of(own, is_dark)
+        _ => Looks.of(settings.choices.Settings.new(), is_dark)
+    }
+}
 /// The same out of settings that somebody has.
-pub fn Looks.of(settings: settings.choices.Settings, is_dark: bool) -> Looks needs { sys.maths.C64 } { sys.missing() }
+pub fn Looks.of(chosen: settings.choices.Settings, is_dark: bool) -> Looks needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let wanted: draw.style.Mode = match chosen.appearance.scheme { .Light => .Light, .Dark => .Dark, .System => if is_dark { .Dark } else { .Light } }
+    let mode = chosen.shown_mode(wanted)
+    let theme = chosen.drawn(design, mode) catch { settings.look.NoLook { .. } => settings.choices.fallback(design, mode, chosen.appearance.chart_motion) }
+    let tokens = draw.style.Tokens.resolved(design, theme, draw.style.Scale.ONE)
+    let size = chosen.typography.factor()
+    tokens.set_typography(design, draw.style.Typography { interface: size, display: size, diagnostics: size })
+    let styles = tokens.styles(design)
+    Looks { chrome: draw.controls.floating_chrome(styles.chrome), frame: styles.frame, missing: styles.missing, tokens, mode, is_reduced: chosen.appearance.motion is .Reduced, type_size: size }
+}
+
+/// In points: as wide as it is for the usual size of texts, and no narrower for a smaller one.
+priv const WIDTH: f32 = 360.0f32
+priv const OPENING_HEIGHT: f32 = 120.0f32
+/// Around the panel on its screen.
+const MARGIN: f32 = 12.0f32
+priv const LEAST_HEIGHT: f32 = 40.0f32
+priv const MOST_ASKED: f32 = 4000.0f32
+priv fn Looks.grown(looks: Looks) -> f32 { looks.type_size.max(1.0) }
+priv fn Looks.width(looks: Looks) -> f32 { WIDTH * looks.grown() }
 
 /// The panel's window for `window.Ask.Open`: without the system's bar, as wide as the panel is for its texts. `scale`: the pixels of a point on the screen where it opens. `is_at_the_icon`: above
 /// all others and not in the taskbar; otherwise it is a window like any other, with its own bar to drag it by.
 ///
 ///     bell.ask(asks, .Open { window: id, wish: wish("BattlePlan Recorder", looks, screens[0].scale, false) })
-pub fn wish(title: str, looks: Looks, scale: f32, is_at_the_icon: bool) -> window.Wish { sys.missing() }
+pub fn wish(title: str, looks: Looks, scale: f32, is_at_the_icon: bool) -> window.Wish {
+    window.Wish { title: title.clone(), size: window.Size { width: pixels(looks.width(), scale), height: pixels(OPENING_HEIGHT, scale) }, decorated: false, shadow: true, resizable: false, on_top: is_at_the_icon, in_taskbar: !is_at_the_icon }
+}
+priv fn pixels(points: f32, scale: f32) -> u32 { (points * scale).round().max(1.0).to_u32() }
 
 /// The moment of a turn. `seconds` runs evenly from anywhere, for what moves and for double clicks; `clock` is milliseconds since 1970, for "2 h 5 min".
 @derive(Copy)
@@ -33,55 +63,497 @@ pub struct Now { pub seconds: f64, pub clock: u64 }
 /// What a turn left behind.
 pub struct Turned {
     pub effects: Vec<Effect> = []
-    /// For the desk, about this window: it is dragged by its bar, a text is copied, the pointer looks different, a screen reader is told. Its size is not among them.
+    /// For the desk, about this window: it is dragged by its bar, a text is copied, a screen reader is told. Its size is not among them.
     pub asks: Vec<window.Ask> = []
     /// It wants to be this high now, in points; `PanelWindow.size` turns it into pixels. Only when it is another than before.
     pub height: Option<f32> = .None
     /// Somebody pressed a button or a key in it.
     pub was_used: bool = false
-    /// Seconds until it looks different by itself: 0 while something turns or glides, up to a minute while it shows how long a session is. Nothing: only when something is done to it.
+    /// Seconds until it looks different by itself: a picture's time while something turns or glides, up to a minute while it shows how long a session is. Nothing: only when something is done to it.
     pub again_in: Option<f64> = .None
 }
 
+/// What the last page was laid out for. Another page is laid out when any of it is another.
+@derive(Eq)
+priv struct LaidFor { edition: u64 = 0, hovered: Vec<draw.marks.Key> = [], held: Option<draw.marks.Key> = .None, ring: Option<draw.marks.Key> = .None, minute: u64 = 0, tip: Option<draw.marks.Key> = .None, scrolled: f32 = -1.0f32, offset: f32 = 0.0f32 }
+
 /// The panel in its window, with the card that draws it, the letters and flags on it, and what the pointer and the keyboard are on. One task has it and calls all of its
 /// functions. It may stay open while its window is hidden, which is what makes the next opening quick: letters and pipelines are there.
-pub linear struct PanelWindow {}
+pub linear struct PanelWindow {
+    priv looks: Looks
+    priv drawings: draw.icons.Drawings
+    /// One, but for the moment after a card was lost.
+    priv stages: Vec<Stage>
+    priv native: Option<window.Native>
+    priv size: window.Size
+    priv scale: f32
+    priv letters: draw.shapes.Letters
+    priv id: Option<window.Id> = .None
+    priv events: Vec<window.input.Event> = []
+    priv requests: Vec<window.access.Request> = []
+    priv router: ui.route.Router
+    priv tips: ui.popup.Tips
+    priv popups: ui.popup.Popups
+    priv layers: Vec<ui.route.Layer> = []
+    priv page: Page
+    priv painted: Vec<draw.shapes.Painted> = []
+    priv laid_for: LaidFor = LaidFor {}
+    /// Something that `laid_for` doesn't name is another.
+    priv is_stale: bool = true
+    /// The picture in the window isn't the one that was laid out last.
+    priv is_unseen: bool = true
+    priv flags: Vec<tray.state.Flag> = []
+    priv known: Vec<tray.state.FlagId> = []
+    priv telling: Vec<Option<str>> = []
+    priv told_edition: u64 = 0
+    priv list: widget.core.PageScroll = widget.core.PageScroll {}
+    priv bar: ui.controls.Bar = ui.controls.Bar {}
+    priv whole: widget.core.PageScroll = widget.core.PageScroll {}
+    /// How high the page is, and what was told of it last.
+    priv height: f32 = OPENING_HEIGHT
+    priv told_height: f32 = 0.0f32
+    priv last: Option<f64> = .None
+    priv spoken: ui.spoken.Page
+    priv has_reader: bool = false
+    priv count: u64 = 0
+}
+priv fn ground_of(mode: draw.style.Mode) -> draw.shapes.Ground { if mode is .Dark { .Dark } else { .Light } }
+priv fn new_panel(move looks: Looks, move stage: Stage, native: Option<window.Native>, size: window.Size, scale: f32, number: u32) -> PanelWindow needs { Painting } {
+    let stages = Vec.new_linear<Stage>()
+    stages.push_linear(move stage)
+    let letters = draw.shapes.Letters.open(.Recorder([]), LETTERS_SIDE, ground_of(looks.mode), number)
+    PanelWindow {
+        drawings: draw.icons.Drawings.new(), stages, native, size, scale, letters, router: ui.route.Router.new(), tips: ui.popup.Tips.new(), popups: ui.popup.Popups.new()
+        page: Page { s: ui.controls.Sketch.new(draw.marks.Rect {}), left: 0.0, right: 0.0, y: 0.0 }, spoken: ui.spoken.Page.new(), looks
+    }
+}
+/// How wide the texture of the letters is, as in the app's windows.
+priv const LETTERS_SIDE: u32 = 2048
 /// Behind `Told.Opened`, before the window is shown. The card is the one with the lowest power, as in the Rust app. 60 to 300 ms, most of it the driver's; the panel at the icon is made
 /// when the program starts, so nobody waits for that.
-pub fn PanelWindow.open(native: window.Native, shape: window.Shape, move looks: Looks) -> PanelWindow needs { Painting } fails { wgpu.CardFault } { sys.missing() }
+pub fn PanelWindow.open(native: window.Native, shape: window.Shape, move looks: Looks) -> PanelWindow needs { Painting } fails { wgpu.CardFault } {
+    let stage = Stage.open(native)?
+    new_panel(move looks, move stage, .Some(native), shape.size, shape.scale, 0)
+}
+/// The same without a window, for pictures. `scale`: the pixels of a point.
+fn PanelWindow.open_apart(ask: wgpu.CardAsk, scale: f32, move looks: Looks) -> PanelWindow needs { Painting } fails { wgpu.CardFault } {
+    let stage = Stage.open_apart(ask)?
+    let size = window.Size { width: pixels(looks.width(), scale), height: pixels(OPENING_HEIGHT, scale) }
+    new_panel(move looks, move stage, .None, size, scale, 0)
+}
 /// Before `window.Ask.Close`: the window has to be there still.
 pub fn PanelWindow.close(move panel: PanelWindow) needs { Painting } {
-    let PanelWindow { .. } = move panel
-    sys.missing()
+    let PanelWindow { stages, letters, .. } = move panel
+    Vec.drain_with(move stages) { move stage => stage.close() }
+    letters.close()
+}
+/// The computer's fonts for Chinese, Japanese and Korean, behind the panel's own. `glyph.InstalledFonts.read` takes a while and belongs on another task; until then such letters are boxes.
+pub fn PanelWindow.take_fonts(mut panel: PanelWindow, fonts: glyph.InstalledFonts) needs { Painting } {
+    let text = glyph.Text.open(.BuiltIn)
+    text.take_installed(fonts)
+    let last = draw.shapes.last_fonts(text)
+    text.close()
+    panel.letters.take_fonts(.Recorder(move last))
+    panel.is_stale = true
 }
 
 /// A flag that snapshots and lists name by its number. One that nobody has added is drawn as missing. Fitting it to its place, once for each size: 50 us. One that neither the
-/// snapshot nor the list names any more goes by itself.
-pub fn PanelWindow.add_flag(mut panel: PanelWindow, move flag: tray.state.Flag) { sys.missing() }
+/// snapshot nor the list names any more goes by itself. Add it before the model names it.
+pub fn PanelWindow.add_flag(mut panel: PanelWindow, move flag: tray.state.Flag) {
+    if panel.known.contains(flag.id) { return }
+    panel.known.push(flag.id)
+    panel.flags.push(flag)
+    panel.is_stale = true
+}
 
 /// Takes in what the desk told; what is not about window `id` counts for nothing. Nothing is done before `turn`. 0.1 us.
-pub fn PanelWindow.hear(mut panel: PanelWindow, id: window.Id, told: window.Told) { sys.missing() }
+pub fn PanelWindow.hear(mut panel: PanelWindow, id: window.Id, told: window.Told) {
+    panel.id = .Some(id)
+    match told {
+        .Input { window: of, event } => { if of == id { panel.events.push(event.clone()) } }
+        .Shaped { window: of, shape } => { if of == id { panel.take_shape(shape.size, shape.scale) } }
+        .Redraw(of) => { if of == id { panel.is_unseen = true } }
+        .ReaderCame(of) => { if of == id {
+            panel.has_reader = true
+            panel.spoken = ui.spoken.Page.new()
+            panel.is_stale = true
+        } }
+        .ReaderLeft(of) => { if of == id { panel.has_reader = false } }
+        .ReaderAsks { window: of, request } => { if of == id { panel.requests.push(request.clone()) } }
+        _ => ()
+    }
+}
+fn PanelWindow.take_shape(mut panel: PanelWindow, size: window.Size, scale: f32) {
+    if size == panel.size && scale == panel.scale { return }
+    panel.size = size
+    panel.scale = scale
+    panel.is_stale = true
+}
+
+priv const LEAST_PICTURE_TIME: f64 = 0.016666667
+/// How long the pointer rests before a tip comes.
+priv const TIP_AFTER: f64 = 0.5
+/// The points that a notch of the wheel scrolls.
+priv const NOTCH: f32 = 40.0f32
 
 /// One turn: does what was heard to the model, lays the panel out and shows it. Call it when something was heard, when the model is another, and when `again_in` is over; otherwise the
-/// panel costs nothing at all. While its window is hidden it lays out and draws nothing, but for the one turn before it is shown.
+/// panel costs nothing at all. Don't call it while its window is hidden, but for the one time before it is shown.
 ///
 /// The model is asked as often as the panel is built, and it is built only when something in it is another: snapshot, list, settings, view, what is pointed at.
 ///
 /// | A turn in which | may cost | the Rust app |
 /// |---|---:|---|
 /// | nothing is another (a pointer that moves within one button) | 5 us, no memory, no picture | builds and draws everything |
-/// | a sign turns (Connecting, Saving, an update) | 15 us, no memory, and the card | the same |
+/// | a sign turns (Connecting, Saving, an update) | 15 us, and the card | the same |
 /// | the pointer comes to another button | 20 us and the card | the same |
 /// | the date goes on, a switch, a question | 60 us and the card | the same |
 /// | the list is opened with 100 recordings | 0.4 ms; scrolling it 20 us, since only rows in sight are drawn | all 100 rows |
 ///
 /// A card that is lost is opened anew in the same call, up to a second; only when that fails too, `CardFault` comes out.
-pub fn PanelWindow.turn(mut panel: PanelWindow, mut model: Model, now: Now) -> Turned needs { Painting } fails { wgpu.CardFault } { sys.missing() }
+pub fn PanelWindow.turn(mut panel: PanelWindow, mut model: Model, now: Now) -> Turned needs { Painting } fails { wgpu.CardFault } {
+    let turned = Turned {}
+    let passed = if panel.last is .Some(last) { (now.seconds - last).clamp(0.0, 1.0).to_f32() } else { 0.0f32 }
+    panel.last = .Some(now.seconds)
+    panel.forget_flags(model)
+    // What is pointed at has to be there first.
+    panel.lay_out(mut model, now, false)
+    let events = std.mem.replace(mut panel.events, [])
+    let from: u64 = 0
+    loop {
+        let count = ui.route.next_turn(events.view_of()[from..])
+        panel.obey(mut model, events.view_of()[from..from + count], now, if from == 0 { passed } else { 0.0 }, mut turned)
+        from += count
+        if from >= events.len() { break }
+        panel.lay_out(mut model, now, false)
+    }
+    panel.lay_out(mut model, now, true)
+    panel.show(now)?
+    if (panel.height - panel.told_height).abs() >= 1.0 {
+        panel.told_height = panel.height
+        turned.height = .Some(panel.height)
+    }
+    if panel.has_reader { if panel.speak() is .Some(tree) { if panel.id is .Some(id) { turned.asks.push(.Speak { window: id, tree }) } } }
+    turned.again_in = panel.due(model, now)
+    turned
+}
+
+/// Where to look in one of the few things that `ui.controls` wants to know.
+priv fn PanelWindow.obey(mut panel: PanelWindow, mut model: Model, events: [window.input.Event], now: Now, passed: f32, mut turned: Turned) needs { Painting } {
+    let told: Vec<ui.route.Told> = []
+    panel.router.turn(panel.layers, events, now.seconds, mut told)
+    let requests = std.mem.replace(mut panel.requests, [])
+    for request in requests { if panel.spoken.who(request.node) is .Some(meant) { let _ = panel.router.asked(panel.layers, meant.1, request.action, mut told) } }
+    let (has_moved, was_used): (bool, bool) = (false, false)
+    for event in events {
+        if event is .Moved(_) { has_moved = true }
+        if event is .Button { pressed: true, .. } | .Key { pressed: true, .. } { was_used = true }
+    }
+    panel.tips.turn(panel.router, has_moved, told, now.seconds)
+    turned.was_used = turned.was_used || was_used
+    if was_used { put_all(mut turned.effects, model.act(.PromptSeen)) }
+    panel.obey_boxes(events, told, passed, mut turned)
+    let has_escaped = false
+    for one in told {
+        match one {
+            .Clicked { key, .. } => panel.press(mut model, key, mut turned)
+            .Chosen(key) => panel.press(mut model, key, mut turned)
+            .Pressed { key, .. } => { if key.is_none() && model.row_menu.is_some() { put_all(mut turned.effects, model.act(.RowMenu(.None))) } }
+            .DragBegan { key, .. } => { if key == draw.marks.Key.of("header") { if panel.id is .Some(id) { turned.asks.push(.Drag(id)) } } }
+            .Wheel { at, by, unit, .. } => panel.scroll(at, by, unit)
+            .Key { key, .. } => { if key is .Escape { has_escaped = true } }
+            _ => ()
+        }
+    }
+    if has_escaped { put_all(mut turned.effects, model.act(.Escape)) }
+}
+priv fn put_all(mut into: Vec<Effect>, move more: Vec<Effect>) { for effect in move more { into.push(move effect) } }
+/// Does what stands for a place that was pressed.
+priv fn PanelWindow.press(mut panel: PanelWindow, mut model: Model, key: draw.marks.Key, mut turned: Turned) {
+    // A click anywhere shuts the menu of a row, also one that opens another.
+    if model.row_menu.is_some() { put_all(mut turned.effects, model.act(.RowMenu(.None))) }
+    let acts: Vec<Act> = []
+    for own in panel.page.does { if own.0 == key { acts.push(own.1.clone()) } }
+    for act in move acts { put_all(mut turned.effects, model.act(move act)) }
+}
+/// The details of status boxes and the bar of the list.
+priv fn PanelWindow.obey_boxes(mut panel: PanelWindow, events: [window.input.Event], told: [ui.route.Told], passed: f32, mut turned: Turned) needs { sys.maths.C } {
+    let look = ui.controls.Look { c: panel.looks.chrome, frame: panel.looks.frame, tokens: panel.looks.tokens, drawings: panel.drawings, scale: panel.scale, reduced: panel.looks.is_reduced }
+    for at in 0..panel.page.boxes.len() {
+        let words = panel.page.boxes[at].words.clone()
+        if words.is_empty() { continue }
+        let (key, parts, before) = (panel.page.boxes[at].key, panel.page.boxes[at].parts, panel.page.boxes[at].details)
+        let copied = panel.page.boxes[at].details.turn(words, parts, look, panel.letters, key, panel.router, events, told, passed)
+        if copied is .Some(text) { turned.asks.push(.CopyText(text)) }
+        let _ = panel.page.boxes[at].details.step(parts, look, passed)
+        if panel.page.boxes[at].details != before { panel.is_stale = true }
+    }
+    if panel.page.list is .Some(list) {
+        let way = ui.controls.Way { seen: list.0, whole: list.1, offset: panel.list.at, across: false }
+        let is_over = if panel.router.pointer() is .Some(p) { list.0.contains(p) } else { false }
+        let before = panel.bar
+        if panel.bar.turn(way, list_bar(), panel.router, is_over, passed, look) is .Some(to) { panel.list = widget.core.PageScroll.resting(to) }
+        let _ = panel.list.tick(passed, way.most(), look.reduced, 0.5 / look.scale, look.tokens)
+        if panel.bar != before { panel.is_stale = true }
+    }
+    let _ = panel.whole.tick(passed, panel.beyond(), look.reduced, 0.5 / look.scale, look.tokens)
+}
+priv fn list_bar() -> draw.marks.Key { draw.marks.Key.of("list bar") }
+/// How much of the page doesn't fit into the window.
+priv fn PanelWindow.beyond(panel: PanelWindow) -> f32 {
+    let more = panel.height - panel.size.height.to_f32() / panel.scale
+    // Until the window has the size that was asked for nothing scrolls.
+    if more > 1.0 && panel.told_height == panel.height { more } else { 0.0 }
+}
+/// A wheel over the details of a box, over the list or over the panel.
+priv fn PanelWindow.scroll(mut panel: PanelWindow, at: draw.marks.Point, by: draw.marks.Point, unit: window.input.WheelUnit) {
+    let nothing = draw.marks.Point {}
+    let (smooth, direct) = if unit is .Lines { (draw.marks.Point { x: by.x * NOTCH, y: by.y * NOTCH }, nothing) } else { (nothing, by) }
+    for i in 0..panel.page.boxes.len() {
+        let parts = panel.page.boxes[i].parts
+        let is_over = if parts.lines is .Some(rect) { rect.contains(at) } else { false }
+        if is_over && panel.page.boxes[i].details.wheel(parts, smooth, direct) { panel.is_stale = true; return }
+    }
+    if panel.page.list is .Some(list) {
+        let most = (list.1 - list.0.height()).max(0.0)
+        if list.0.contains(at) && most > 0.0 {
+            if smooth.y != 0.0 { panel.list.glide_by(-smooth.y, most) }
+            if direct.y != 0.0 { panel.list.move_by(-direct.y, most) }
+            return
+        }
+    }
+    let most = panel.beyond()
+    if most <= 0.0 { return }
+    if smooth.y != 0.0 { panel.whole.glide_by(-smooth.y, most) }
+    if direct.y != 0.0 { panel.whole.move_by(-direct.y, most) }
+}
+
+/// The place whose tip shows now.
+priv fn PanelWindow.tip_now(panel: PanelWindow, now: Now) -> Option<draw.marks.Key> {
+    for own in panel.page.tips {
+        // The keyboard shows a name that is cut as well as the pointer does.
+        if panel.router.has_ring(own.0) && own.0 == draw.marks.Key.of("card").child("name") { return .Some(own.0) }
+        if panel.tips.since(own.0, panel.popups) is .Some(since) { if now.seconds - since >= TIP_AFTER { return .Some(own.0) } }
+    }
+    .None
+}
+priv fn PanelWindow.laid_for_now(panel: PanelWindow, model: Model, now: Now) -> LaidFor {
+    LaidFor {
+        edition: model.edition, hovered: panel.router.hovered.clone(), held: panel.router.clicking, ring: if panel.router.is_led_by_keys { panel.router.focused } else { .None }
+        minute: if model.is_asking() { now.clock.saturating_sub(model.snapshot.started_at ?? now.clock) / 60_000 } else { 0 }, tip: panel.tip_now(now), scrolled: panel.list.at, offset: panel.whole.at
+    }
+}
+/// The names of folders that tell recordings of one name apart are looked for once for each list.
+priv fn PanelWindow.tell_apart(mut panel: PanelWindow, model: Model) {
+    if panel.told_edition == model.edition { return }
+    panel.told_edition = model.edition
+    panel.telling = []
+    if !(model.view is .Recordings) { return }
+    let paths: Vec<str> = []
+    if model.recordings is .Some(list) { for row in list.saved { paths.push(row.path.clone()) } }
+    panel.telling = telling_folders(paths)
+}
+/// Lays the panel out if it would look different, or if something is to have the keyboard. `turns`: also when only a sign in it turns.
+priv fn PanelWindow.lay_out(mut panel: PanelWindow, mut model: Model, now: Now, turns: bool) needs { Painting } {
+    // A place gets the keyboard once it is there, and its ring is seen in the page after that.
+    for _ in 0..3u64 {
+        let wanted = panel.laid_for_now(model, now)
+        let is_another = panel.is_stale || panel.laid_for != wanted
+        if !is_another && !(turns && panel.page.is_turning) { return }
+        panel.is_stale = false
+        panel.laid_for = move wanted
+        panel.build(model, now)
+        let told: Vec<ui.route.Told> = []
+        if panel.page.focused is .Some(key) {
+            panel.router.focus(panel.layers, .Some(key), mut told)
+            model.focus = .None
+        } else if panel.router.focused.is_none() && panel.page.wants is .Some(key) { panel.router.focus(panel.layers, .Some(key), mut told) }
+        if !is_another { return }
+    }
+}
+priv fn PanelWindow.build(mut panel: PanelWindow, model: Model, now: Now) needs { Painting } {
+    panel.tell_apart(model)
+    let _ = panel.letters.next_frame(ground_of(panel.looks.mode))
+    let (width, height) = (panel.size.width.to_f32() / panel.scale, panel.size.height.to_f32() / panel.scale)
+    let boxes = std.mem.replace(mut panel.page.boxes, [])
+    let at = At {
+        model, look: ui.controls.Look { c: panel.looks.chrome, frame: panel.looks.frame, tokens: panel.looks.tokens, drawings: panel.drawings, scale: panel.scale, reduced: panel.looks.is_reduced }
+        missing: panel.looks.missing, router: panel.router, flags: panel.known, boxes, telling: panel.telling, scrolled: panel.list.at, offset: panel.whole.at, now, width, height, grown: panel.looks.grown()
+    }
+    let (page, high) = draw_page(at, mut panel.letters)
+    let places = page.places.clone()
+    if page.list is .Some(list) {
+        // Its bar lies above the rows, and what a list became shorter by is not scrolled into.
+        let way = ui.controls.Way { seen: list.0, whole: list.1, offset: panel.list.at, across: false }
+        way.put_bar(at.look, list.0, list_bar(), mut places)
+        page.s.clip = list.0
+        panel.bar.draw(mut page.s, at.look, way)
+        panel.list.hold(way.most())
+    }
+    if panel.laid_for.tip is .Some(key) { page.draw_tip(at, mut panel.letters, key) }
+    panel.height = high
+    panel.whole.hold(panel.beyond())
+    let layers: Vec<ui.route.Layer> = [ui.route.Layer { key: draw.marks.Key.of("panel"), places, choices: std.mem.replace(mut page.choices, []) }]
+    if !page.menu.is_empty() { layers.push(ui.route.Layer { key: draw.marks.Key.of("row menu layer"), cover: page.menu_rect, is_popup: true, holds_tab: true, walk: [place.key for place in page.menu], places: page.menu.clone() }) }
+    panel.layers = move layers
+    panel.page = move page
+    panel.painted.clear()
+    let painter = draw.shapes.Painter.new(panel.letters, panel.scale)
+    for own in panel.page.s.shapes { painter.add(panel.letters, own.0, own.1) }
+    // A texture that began anew in the middle of it: the next page has room for all letters.
+    if (try painter.finish()) is .Ok(painted) { panel.painted.push(painted) } else { panel.is_stale = true }
+    panel.is_unseen = true
+    panel.count += 1
+}
+/// What is said of the place that the pointer rests on, below it or above it.
+priv fn Page.draw_tip(mut p: Page, at: At, mut letters: draw.shapes.Letters, key: draw.marks.Key) needs { glyph.shape.HarfBuzz } {
+    let (words, rect): (str, draw.marks.Rect) = ("", draw.marks.Rect {})
+    for own in p.tips { if own.0 == key { words = own.1.clone() } }
+    for place in p.places { if place.key == key { rect = place.seen() } }
+    if words.is_empty() { return }
+    let look = at.look
+    let pad = look.tokens.space.get(.Md).round()
+    let material = look.tokens.floating_material(.Hover)
+    let around = pad + material.edge_width
+    let line = at.wrapped(mut letters, words, Face { role: .Body, ink: look.c.overlay_ink }, at.width - (around + TIP_EDGE) * 2.0)
+    let (width, height) = (line.width + around * 2.0, line.height + around * 2.0)
+    let x = rect.x0.min(at.width - width - TIP_EDGE).max(TIP_EDGE)
+    let y = rect.y1 + TIP_EDGE
+    if y + height > at.height - TIP_EDGE { y = (rect.y0 - TIP_EDGE - height).max(TIP_EDGE) }
+    p.s.clip = draw.marks.Rect.from_size(0.0, 0.0, at.width, at.height)
+    let first = p.plate()
+    p.fill_plate(at, first, draw.marks.Rect.from_size(x, y, width, height), material, look.c.overlay_highlight)
+    p.words(at, line, x + around, y + around)
+}
+priv const TIP_EDGE: f32 = 4.0f32
+
+/// The flags that nothing names any more go, with their pictures.
+priv fn PanelWindow.forget_flags(mut panel: PanelWindow, model: Model) needs { wgpu.Gpu } {
+    if panel.told_edition == model.edition || panel.flags.is_empty() { return }
+    let named: Vec<tray.state.FlagId> = []
+    if model.snapshot.flag is .Some(own) { named.push(own) }
+    if model.recordings is .Some(list) {
+        for row in list.saved { if row.flag is .Some(own) { named.push(own) } }
+        for row in list.unsaved { if row.flag is .Some(own) { named.push(own) } }
+    } else { return }
+    if panel.known.all({ own => named.contains(own) }) { return }
+    panel.flags.retain({ flag => named.contains(flag.id) })
+    panel.known.retain({ own => named.contains(own) })
+    for stage in mut panel.stages { stage.keep_flags(named) }
+}
+
+/// Shows what was laid out, if the window doesn't yet, and what turns.
+priv fn PanelWindow.show(mut panel: PanelWindow, now: Now) needs { Painting } fails { wgpu.CardFault } {
+    if !panel.is_unseen && panel.page.spinners.is_empty() { return }
+    let done = try panel.draw(now)
+    if done is .Err(fault) {
+        if !fault.lost { fail fault.clone() }
+        panel.open_again()?
+        panel.draw(now)?
+    }
+    panel.is_unseen = false
+}
+/// Another card after one was lost. Everything on it begins anew.
+priv fn PanelWindow.open_again(mut panel: PanelWindow) needs { Painting } fails { wgpu.CardFault } {
+    let .Some(native) = panel.native else { fail wgpu.CardFault { why: "The graphics card was lost" } }
+    let gone = std.mem.replace(mut panel.stages, Vec.new_linear<Stage>())
+    Vec.drain_with(move gone) { move stage => stage.close() }
+    let stage = Stage.open(native)?
+    panel.stages.push_linear(move stage)
+}
+priv fn PanelWindow.draw(mut panel: PanelWindow, now: Now) needs { Painting } fails { wgpu.CardFault } {
+    if panel.stages.is_empty() { panel.open_again()? }
+    let light = panel.page.light
+    let look = ui.controls.Look { c: panel.looks.chrome, frame: panel.looks.frame, tokens: panel.looks.tokens, drawings: panel.drawings, scale: panel.scale, reduced: panel.looks.is_reduced }
+    let turning = ui.controls.Sketch.new(draw.marks.Rect {})
+    for own in panel.page.spinners { own.draw(mut turning, look, now.seconds) }
+    let painter = draw.shapes.Painter.new(panel.letters, panel.scale)
+    for own in turning.shapes { painter.add(panel.letters, own.0, own.1) }
+    let above: Vec<draw.shapes.Painted> = []
+    if (try painter.finish()) is .Ok(painted) { above.push(painted) }
+    let stage = 0u64
+    panel.stages[stage].fit(panel.size)?
+    panel.stages[stage].take_sign(light, panel.scale, !(panel.looks.mode is .Dark))?
+    for own in panel.page.pictures { panel.stages[stage].take_flag(panel.flags, own)? }
+    let is_drawn = panel.stages[stage].draw(mut panel.letters, panel.painted, above, look.ink(look.c.overlay_ground))?
+    // The letters' texture began anew in between: the next turn brings everything again.
+    if !is_drawn { panel.is_stale = true }
+}
+
+/// When something looks different by itself.
+priv fn PanelWindow.due(panel: PanelWindow, model: Model, now: Now) -> Option<f64> {
+    let soon: Option<f64> = panel.router.due(now.seconds)
+    let moves = panel.is_stale || panel.page.is_turning || !panel.page.spinners.is_empty() || panel.list.is_moving() || panel.whole.is_moving() || panel.bar.is_moving()
+    if moves { return .Some(LEAST_PICTURE_TIME) }
+    for own in panel.page.tips {
+        if panel.tips.since(own.0, panel.popups) is .Some(since) { if now.seconds - since < TIP_AFTER { soon = sooner(soon, since + TIP_AFTER - now.seconds) } }
+    }
+    if model.is_asking() { soon = sooner(soon, until_next_minute(model.snapshot.started_at, now.clock).to_f64() / 1000.0) }
+    if soon is .Some(wait) { .Some(wait.max(LEAST_PICTURE_TIME)) } else { .None }
+}
+priv fn sooner(a: Option<f64>, b: f64) -> Option<f64> { if a is .Some(own) { .Some(own.min(b)) } else { .Some(b) } }
 
 /// How many pixels the window is to have on this screen: as wide as `wish` said, as high as the panel wants, both no larger than the screen leaves free. What is higher than that scrolls. Memory
 /// only.
 ///
 ///     if turned.height.is_some() { bell.ask(asks, .Resize { window: id, size: panel.size(screen) }) }
-pub fn PanelWindow.size(panel: PanelWindow, screen: window.Screen) -> window.Size { sys.missing() }
+pub fn PanelWindow.size(panel: PanelWindow, screen: window.Screen) -> window.Size {
+    let margin = pixels_of(MARGIN, screen.scale)
+    window.Size { width: fitted(panel.looks.width(), screen.scale, screen.free.width - margin * 2), height: fitted(panel.height.clamp(LEAST_HEIGHT, MOST_ASKED), screen.scale, screen.free.height - margin * 2) }
+}
+fn pixels_of(points: f32, scale: f32) -> i32 { (points.to_f64() * scale.to_f64()).round().to_i32() }
+priv fn fitted(points: f32, scale: f32, room: i32) -> u32 { std.num.clamp(pixels_of(points, scale), 1, std.num.max(room, 1)).to_u32() }
+
+priv fn PanelWindow.speak(mut panel: PanelWindow) -> Option<window.access.Tree> {
+    let page = std.mem.replace(mut panel.spoken, ui.spoken.Page.new())
+    say_page(mut page, panel)
+    let tree = page.finish(panel.router.focused)
+    panel.spoken = move page
+    tree
+}
+priv fn say_page(mut into: ui.spoken.Page, panel: PanelWindow) {
+    let (width, height) = (panel.size.width.to_f32() / panel.scale, panel.size.height.to_f32() / panel.scale)
+    into.begin("BattlePlan Recorder", width, height, panel.scale)
+    let own = ui.spoken.holder(.Pane, "BattlePlan Recorder")
+    into.group(draw.marks.Key.of("panel"), draw.marks.Stamp.of(panel.count), draw.marks.Rect.from_size(0.0, 0.0, width, height), move own, { mut g => for one in panel.page.said { let _ = g.say(one.0, one.1.clone(), .None) } })
+}
 /// Every control of the panel as a screen reader has it, for scripts and for the comparison, also while no reader listens. 0.1 ms.
-pub fn PanelWindow.spoken(panel: PanelWindow) -> window.access.Tree { sys.missing() }
+pub fn PanelWindow.spoken(panel: PanelWindow) -> window.access.Tree {
+    let page = ui.spoken.Page.new()
+    say_page(mut page, panel)
+    let _ = page.finish(panel.router.focused)
+    page.whole()
+}
+/// The panel as if it had just opened, for the next picture.
+fn PanelWindow.begin_anew(mut panel: PanelWindow, move looks: Looks, scale: f32) needs { wgpu.Gpu } {
+    panel.looks = move looks
+    panel.scale = scale
+    panel.events = []
+    panel.router = ui.route.Router.new()
+    panel.tips = ui.popup.Tips.new()
+    panel.layers = []
+    panel.page = Page { s: ui.controls.Sketch.new(draw.marks.Rect {}), left: 0.0, right: 0.0, y: 0.0 }
+    panel.painted = []
+    panel.laid_for = LaidFor {}
+    panel.flags = []
+    panel.known = []
+    for stage in mut panel.stages { stage.keep_flags([]) }
+    panel.told_edition = std.u64.MAX
+    panel.list = widget.core.PageScroll {}
+    panel.bar = ui.controls.Bar {}
+    panel.whole = widget.core.PageScroll {}
+    panel.height = OPENING_HEIGHT
+    panel.told_height = 0.0
+    panel.last = .None
+    panel.is_stale = true
+}
+/// Whether nothing moves any more and all is laid out, for pictures.
+fn PanelWindow.is_at_rest(panel: PanelWindow) -> bool { !panel.is_stale && !panel.is_unseen }
+/// The pixels that were drawn last: blue, green, red and opacity.
+fn PanelWindow.read_picture(mut panel: PanelWindow) -> Vec<u8> needs { Painting } fails { wgpu.CardFault } { panel.stages[0].read()? }
+/// The window as large as the panel wants to be, where there is no window.
+fn PanelWindow.fit_to_page(mut panel: PanelWindow) -> window.Size {
+    let size = window.Size { width: pixels(panel.looks.width(), panel.scale), height: pixels(panel.height.clamp(LEAST_HEIGHT, MOST_ASKED), panel.scale) }
+    panel.told_height = panel.height
+    panel.take_shape(size, panel.scale)
+    size
+}

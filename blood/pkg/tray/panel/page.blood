@@ -1,0 +1,1062 @@
+/// The panel laid out: what is drawn, what can be pressed and what it does, what a reader is told. It is built anew when something in it is another, and never otherwise.
+///
+/// Everything goes from the top to the bottom, and each thing says how high it became. The gaps are egui's in the Rust app: also a part of the page that is empty at the
+/// moment has one below it.
+namespace tray.panel
+
+priv const BODY_PAD: f32 = 12.0f32
+priv const BODY_GAP: f32 = 10.0f32
+priv const CARD_GAP: f32 = 10.0f32
+priv const LINE_GAP: f32 = 2.0f32
+priv const GROUP_GAP: f32 = 4.0f32
+priv const GROUP_PAD: f32 = 10.0f32
+priv const SIGN: f32 = 16.0f32
+priv const FLAG: (f32, f32) = (30.0f32, 20.0f32)
+priv const ROW_FLAG: (f32, f32) = (21.0f32, 14.0f32)
+priv const ROW_HEIGHT: f32 = 36.0f32
+priv const LIST_HEIGHT: f32 = 380.0f32
+priv const SPINNER: f32 = 10.0f32
+priv const DOT_WIDTH: f32 = 6.0f32
+/// How much is left of what can't be used while something is asked.
+priv const DIMMED: f32 = 0.45f32
+priv const STRONG: f32 = 600.0f32
+/// The picture of the sign in the title bar. Flags have other numbers.
+const SIGN_PICTURE: u64 = 1
+priv const FLAG_NOT_RECORDED: str = "Flag Not Recorded"
+
+/// A status box as the window keeps it from turn to turn: whether its details are open, and where its parts lie.
+struct KeptBox { key: draw.marks.Key, details: ui.controls.Details, parts: ui.controls.Parts, words: str }
+/// What turns by itself.
+@derive(Copy)
+struct Spinner { rect: draw.marks.Rect, clip: draw.marks.Rect, fade: f32 }
+
+/// What the page is laid out with. `flags`: those whose pixels are there. `boxes`, `scrolled`: as the last turn left them.
+@derive(Copy)
+struct At {
+    model: view Model
+    look: ui.controls.Look
+    missing: view draw.style.MissingStyle
+    router: view ui.route.Router
+    flags: view Vec<tray.state.FlagId>
+    boxes: view Vec<KeptBox>
+    telling: view Vec<Option<str>>
+    scrolled: f32
+    /// How far the whole panel is scrolled, on a screen too low for it.
+    offset: f32
+    now: Now
+    /// Of the window, in points.
+    width: f32
+    height: f32
+    /// How much larger texts are than usual, never less than 1.
+    grown: f32
+}
+struct Page {
+    s: ui.controls.Sketch
+    places: Vec<ui.route.Place> = []
+    menu: Vec<ui.route.Place> = []
+    menu_rect: Option<draw.marks.Rect> = .None
+    choices: Vec<ui.route.Choice> = []
+    does: Vec<(draw.marks.Key, Act)> = []
+    said: Vec<(ui.route.Place, window.access.Node)> = []
+    tips: Vec<(draw.marks.Key, str)> = []
+    boxes: Vec<KeptBox> = []
+    spinners: Vec<Spinner> = []
+    /// The flags that are shown, with their size in pixels.
+    pictures: Vec<(tray.state.FlagId, u32, u32)> = []
+    /// Gets the keyboard when nothing has it.
+    wants: Option<draw.marks.Key> = .None
+    /// What `Model.focus` names, if it is there.
+    focused: Option<draw.marks.Key> = .None
+    /// The list that scrolls: what is seen of it, and how high it is.
+    list: Option<(draw.marks.Rect, f32)> = .None
+    /// Something in it is another in the next picture as well.
+    is_turning: bool = false
+    is_on: bool = true
+    /// What the sign in the title bar shows.
+    light: tray.state.Light = .Idle
+    left: f32
+    right: f32
+    y: f32
+}
+
+// Texts.
+
+@derive(Copy)
+struct Line { id: draw.shapes.LaidId, width: f32, height: f32 }
+fn lay(look: ui.controls.Look, mut letters: draw.shapes.Letters, text: draw.shapes.Text) -> Line needs { glyph.shape.HarfBuzz } {
+    let id = letters.lay(text, look.scale)
+    let (width, height): (f32, f32) = size_of(letters, id) catch { draw.shapes.Outdated {} => (0.0, 0.0) }
+    Line { id, width, height }
+}
+priv fn size_of(letters: draw.shapes.Letters, id: draw.shapes.LaidId) -> (f32, f32) fails { draw.shapes.Outdated } {
+    let laid = letters.laid(id)?
+    (laid.rect.width(), laid.rect.height())
+}
+/// How a text is set. `is_strong`: names, titles and questions.
+@derive(Copy)
+struct Face { role: draw.style.TypeRole, ink: draw.style.ColourRole, is_strong: bool = false }
+priv fn At.style(at: At, face: Face) -> draw.shapes.Style {
+    let style = at.look.style(face.role, at.look.ink(face.ink))
+    if face.is_strong { style.weight = .Some(STRONG) }
+    style
+}
+/// In one row, however long.
+priv fn At.line(at: At, mut letters: draw.shapes.Letters, words: str, face: Face) -> Line needs { glyph.shape.HarfBuzz } { lay(at.look, mut letters, draw.shapes.Text.plain(words, at.style(face), draw.shapes.INFINITE)) }
+/// In as many rows as it takes.
+fn At.wrapped(at: At, mut letters: draw.shapes.Letters, words: str, face: Face, room: f32) -> Line needs { glyph.shape.HarfBuzz } { lay(at.look, mut letters, draw.shapes.Text.plain(words, at.style(face), room.max(0.0))) }
+/// In one row that ends with dots where the room does.
+priv fn At.cut(at: At, mut letters: draw.shapes.Letters, words: str, face: Face, room: f32) -> Line needs { glyph.shape.HarfBuzz } { lay(at.look, mut letters, draw.shapes.Text { cut: true, ..draw.shapes.Text.plain(words, at.style(face), room.max(0.0)) }) }
+priv fn At.name_face(at: At) -> Face { Face { role: .Body, ink: at.look.c.overlay_ink, is_strong: true } }
+priv const QUIET: Face = Face { role: .Label, ink: .TextSecondary }
+priv const STATE: Face = Face { role: .Label, ink: .TextPrimary, is_strong: true }
+
+fn to_32nd(x: f32) -> f32 { (x * 32.0).round() / 32.0 }
+fn Page.words(mut p: Page, at: At, line: Line, x: f32, y: f32) { if y <= p.s.clip.y1 && y + line.height >= p.s.clip.y0 { p.s.add(.Words(draw.shapes.Words { at: draw.marks.Point { x, y }, laid: line.id, ink: at.look.ink(.TextPrimary) })) } }
+/// Says a text that stands by itself.
+priv fn Page.say_words(mut p: Page, key: draw.marks.Key, rect: draw.marks.Rect, words: str) { p.said.push((ui.route.Place { key, rect, sense: ui.route.Sense.HOVER }, ui.spoken.words(.Label, words))) }
+/// A text by itself at the left, which the page goes on below.
+priv fn Page.paragraph(mut p: Page, at: At, mut letters: draw.shapes.Letters, words: str, face: Face) needs { glyph.shape.HarfBuzz } {
+    let line = at.wrapped(mut letters, words, face, p.right - p.left)
+    p.words(at, line, p.left, p.y)
+    p.say_words(draw.marks.Key.of("words").child(p.said.len()), draw.marks.Rect.from_size(p.left, p.y, line.width, line.height), words)
+    p.y += line.height
+}
+/// The gap before everything but the first thing of a part.
+priv fn Page.next(mut p: Page, mut is_first: bool) {
+    if !is_first { p.y += BODY_GAP }
+    is_first = false
+}
+
+// Boxes.
+
+fn ink_of(colour: draw.style.Colour) -> draw.shapes.Ink { draw.shapes.Ink.from_rgba(draw.marks.Rgba.from_colour(colour)) }
+fn corners_of(radius: f32) -> draw.shapes.Corners { draw.shapes.Corners.all(radius.round().clamp(0.0, 255.0).to_u8()) }
+priv fn small(x: f32) -> i8 { x.round().clamp(-128.0, 127.0).to_i8() }
+priv fn whole(x: f32) -> u8 { x.round().clamp(0.0, 255.0).to_u8() }
+/// A plate with its shadow. It is drawn below what lies on it, which is only known later: `Page.plate` keeps two places for it and `Page.fill_plate` fills them.
+fn Page.plate(mut p: Page) -> u64 {
+    let first = p.s.shapes.len()
+    for _ in 0..2u64 { p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect {} })) }
+    first
+}
+fn Page.fill_plate(mut p: Page, at: At, first: u64, rect: draw.marks.Rect, material: draw.style.Material, light: draw.style.ColourRole) {
+    let look = at.look
+    let corners = corners_of(material.radius)
+    let fill = if material.solid { material.flat_tint.with_alpha(1.0) } else { material.tint.over(look.tokens.colour.get(look.c.overlay_ground)) }
+    let cast = material.shadow[0]
+    let shadow = draw.shapes.Shadow { x: small(cast.x), y: small(cast.y), blur: whole(cast.blur), spread: whole(cast.spread), ink: ink_of(cast.colour) }
+    let count = p.s.shapes.len()
+    p.s.add(.Box(shadow.below(rect, corners)))
+    p.s.add(.Box(draw.shapes.Box { rect, corners, fill: ink_of(fill), line: draw.shapes.Line { width: material.edge_width, ink: look.ink(look.c.overlay_edge) }, side: .Inside }))
+    p.s.shapes.swap(first, count)
+    p.s.shapes.swap(first + 1, count + 1)
+    p.s.shapes.truncate(count)
+    p.top_light(look.ink(light), rect, material.radius, material.edge_width)
+}
+/// The bright line along an upper edge.
+priv fn Page.top_light(mut p: Page, ink: draw.shapes.Ink, rect: draw.marks.Rect, radius: f32, width: f32) {
+    let round = whole(radius).to_f32()
+    if ink.parts()[3] == 0 || rect.x0 + round >= rect.x1 - round { return }
+    let y = rect.y0 + width / 2.0
+    p.s.add(.Line(draw.marks.Point { x: rect.x0 + round, y }, draw.marks.Point { x: rect.x1 - round, y }, draw.shapes.Line { width, ink }))
+}
+/// What a card is before what lies on it: where it begins, and what the page was as wide as.
+@derive(Copy)
+struct OpenCard { first: u64, left: f32, right: f32, top: f32, pad: f32 }
+/// Begins a card with so much room between its edge and what is in it.
+priv fn Page.open_card(mut p: Page, at: At, across: f32, down: f32) -> OpenCard {
+    let edge = at.look.tokens.material(.Panel).edge_width
+    let open = OpenCard { first: p.plate(), left: p.left, right: p.right, top: p.y, pad: down + edge }
+    p.left += across + edge
+    p.right -= across + edge
+    p.y += down + edge
+    open
+}
+priv fn Page.close_card(mut p: Page, at: At, open: OpenCard) {
+    p.left = open.left
+    p.right = open.right
+    p.y += open.pad
+    p.fill_plate(at, open.first, draw.marks.Rect { x0: open.left, y0: open.top, x1: open.right, y1: p.y }, at.look.tokens.material(.Panel), at.look.frame.panel_highlight)
+}
+priv fn At.card_pad(at: At) -> f32 { (CARD_GAP - at.look.c.control_stroke).round() }
+/// A line across.
+priv fn Page.rule(mut p: Page, at: At) {
+    let high = at.look.c.control_stroke
+    p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + high }, fill: at.look.ink(.Hairline) }))
+    p.y += high
+}
+
+// What can be pressed.
+
+/// How a place looks now. One on a part of the page that is off looks as usual, only fainter.
+priv fn Page.live(p: Page, at: At, key: draw.marks.Key, is_on: bool) -> draw.controls.Live { if p.is_on || !is_on { ui.controls.live_of(at.router, key, is_on) } else { draw.controls.Live {} } }
+/// Lists something to press, with what it does and how it is said.
+priv fn Page.list(mut p: Page, key: draw.marks.Key, rect: draw.marks.Rect, is_on: bool, act: Option<Act>, move node: window.access.Node) {
+    let works = is_on && p.is_on
+    if p.s.clip.y0 >= p.s.clip.y1 { return }
+    let place = ui.route.Place { key, rect, clip: .Some(p.s.clip), sense: if works { ui.route.Sense.CLICK } else { ui.route.Sense.HOVER } }
+    p.places.push(place)
+    node.disabled = node.disabled || !works
+    p.said.push((place, node))
+    if works && act is .Some(own) { p.does.push((key, own.clone())) }
+}
+priv fn Page.tip(mut p: Page, key: draw.marks.Key, words: str) { if !words.is_empty() { p.tips.push((key, words.clone())) } }
+/// Gives the keyboard to it when the model says so.
+priv fn Page.takes(mut p: Page, at: At, key: draw.marks.Key, focus: Focus) { if at.model.focus == .Some(focus) && p.is_on { p.focused = .Some(key) } }
+priv fn a_button(label: str, kind: draw.controls.Kind) -> ui.controls.Button { ui.controls.Button { label: label.clone(), kind, size: .Small } }
+/// A button that begins at `x`, or ends there where `ends` says so, around the height `middle`. Answers its box.
+priv fn Page.button(mut p: Page, at: At, mut letters: draw.shapes.Letters, button: ui.controls.Button, x: f32, ends: bool, middle: f32, key: draw.marks.Key, is_on: bool, act: Act) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let (width, height) = button.extent(at.look, mut letters)
+    let rect = draw.marks.Rect.from_size(to_32nd(if ends { x - width } else { x }), to_32nd(middle - height / 2.0), width, height)
+    button.draw(mut p.s, at.look, mut letters, rect, p.live(at, key, is_on))
+    p.list(key, rect, is_on, .Some(act.clone()), ui.spoken.button(button.label, if is_on { .Open } else { .Held("") }))
+    rect
+}
+priv fn At.icon_size(at: At) -> draw.controls.IconButtonSize { draw.controls.icon_button_size(at.look.c, .Regular) }
+/// A button that is an icon, ending at `right`. Its name is its tip.
+priv fn Page.icon(mut p: Page, at: At, icon: draw.icons.Icon, name: str, right: f32, middle: f32, key: draw.marks.Key, is_on: bool, act: Act) -> draw.marks.Rect needs { sys.maths.C } {
+    let size = at.icon_size()
+    let rect = draw.marks.Rect.from_size(to_32nd(right - size.hit), to_32nd(middle - size.hit / 2.0), size.hit, size.hit)
+    ui.controls.icon_button(mut p.s, at.look, rect, size.glyph, icon, p.live(at, key, is_on))
+    p.list(key, rect, is_on, .Some(act.clone()), ui.spoken.button(name, if is_on { .Open } else { .Held("") }))
+    p.tip(key, name)
+    rect
+}
+priv fn At.button_height(at: At) -> f32 { draw.controls.button_size(at.look.c, .Regular, .Small).height }
+priv fn At.gap(at: At) -> f32 { at.look.c.button_gap }
+
+// Signs.
+
+/// A flag in its box, or a hatch where nobody knows it.
+priv fn Page.flag(mut p: Page, at: At, flag: Option<tray.state.FlagId>, country: str, rect: draw.marks.Rect, key: draw.marks.Key) {
+    let look = at.look
+    let hairline = look.tokens.stroke.get(.Hairline)
+    let around = p.s.clip
+    p.s.clip = draw.marks.Rect { x0: rect.x0.max(around.x0), y0: rect.y0.max(around.y0), x1: rect.x1.min(around.x1), y1: rect.y1.min(around.y1) }
+    let known: Option<tray.state.FlagId> = if flag is .Some(own) { if at.flags.contains(own) { .Some(own) } else { .None } } else { .None }
+    let words = country.clone()
+    if known is .Some(own) {
+        let (width, height) = ((rect.width() * look.scale).round().max(1.0).to_u32(), (rect.height() * look.scale).round().max(1.0).to_u32())
+        if !p.pictures.any({ one => one.0 == own && one.1 == width && one.2 == height }) { p.pictures.push((own, width, height)) }
+        let corners = corners_of(look.c.flag_radius)
+        p.s.add(.Box(draw.shapes.Box { rect, fill: draw.shapes.Ink.of(255, 255, 255, 255), picture: .Some(draw.shapes.Picture { texture: picture_number(own, width, height), part: draw.marks.Rect { x1: 1.0, y1: 1.0 } }) }))
+        p.s.add(.Box(draw.shapes.Box { rect, corners, line: draw.shapes.Line { width: hairline, ink: look.ink(look.frame.art_edge) }, side: .Inside }))
+    } else {
+        let corners = corners_of(look.tokens.radius.get(.Mark).min(rect.height() / 2.0))
+        p.s.add(.Box(draw.shapes.Box { rect, corners, fill: look.ink(at.missing.hatch_ground) }))
+        let line = draw.shapes.Line { width: look.tokens.stroke.get(.Hatch), ink: look.ink(at.missing.hatch_line) }
+        let x = rect.x0 - rect.height()
+        while x < rect.x1 {
+            p.s.add(.Line(draw.marks.Point { x, y: rect.y1 }, draw.marks.Point { x: x + rect.height(), y: rect.y0 }, line))
+            x += look.frame.hatch_pitch.max(1.0)
+        }
+        p.s.add(.Box(draw.shapes.Box { rect, corners, line: draw.shapes.Line { width: hairline, ink: look.ink(.Missing) }, side: .Inside }))
+        words = if country.is_empty() { FLAG_NOT_RECORDED } else { "$country \u{b7} $FLAG_NOT_RECORDED" }
+    }
+    p.s.clip = around
+    p.places.push(ui.route.Place { key, rect, clip: .Some(around), sense: ui.route.Sense.HOVER })
+    p.tip(key, words)
+}
+/// The picture of a flag at a size, as shapes name it.
+fn picture_number(flag: tray.state.FlagId, width: u32, height: u32) -> u64 { std.num.max(std.hash.mix64(flag.number ^ std.hash.mix64(width.to_u64() << 32 | height.to_u64())), SIGN_PICTURE + 1) }
+
+/// A dot beside a text of this height, or something that turns. Answers how wide it is.
+priv fn Page.dot(mut p: Page, at: At, dot: Dot, x: f32, y: f32, height: f32) -> f32 {
+    if dot is .Spin {
+        p.spinners.push(Spinner { rect: draw.marks.Rect.from_size(x, y + to_32nd((height - SPINNER) / 2.0), SPINNER, SPINNER), clip: p.s.clip, fade: p.s.fade })
+        return SPINNER
+    }
+    let ink = at.look.ink(match dot { .Red => .TextNegative, .Green => .TextPositive, _ => at.look.c.quiet_ink })
+    p.s.add(.Circle(draw.shapes.Circle { centre: draw.marks.Point { x: x + DOT_WIDTH / 2.0, y: y + height / 2.0 }, radius: 3.0, fill: ink }))
+    DOT_WIDTH
+}
+/// A dot with a word in heavy letters, and perhaps more beside it.
+priv fn Page.state(mut p: Page, at: At, mut letters: draw.shapes.Letters, dot: Dot, state: str, beside: Option<str>, x: f32, face: Face) needs { glyph.shape.HarfBuzz } {
+    let line = at.line(mut letters, state, face)
+    let left = x + p.dot(at, dot, x, p.y, line.height) + LINE_GAP * 2.0
+    p.words(at, line, left, p.y)
+    let spoken = state.clone()
+    if beside is .Some(more) {
+        let own = at.line(mut letters, more, QUIET)
+        p.words(at, own, left + line.width + LINE_GAP * 2.0, p.y + to_32nd((line.height - own.height) / 2.0))
+        spoken = "$state $more"
+    }
+    p.say_words(draw.marks.Key.of("state").child(p.said.len()), draw.marks.Rect.from_size(left, p.y, line.width, line.height), spoken)
+    p.y += line.height
+}
+
+// Status boxes.
+
+/// What "do it" means in a box.
+priv fn fixed(fix: tray.state.Fix, again: Option<Act>) -> Option<Act> {
+    match fix {
+        .Again => again.clone()
+        .ChooseFolder => .Some(.Choose(.Recordings))
+        .BrowseUser => .Some(.Choose(.User))
+        .ShowFolder => .Some(.Open(.RecordingsFolder))
+        .Refresh => .Some(.Relist)
+        .ShowFiles => .Some(.Open(.SessionFiles))
+        .Dismiss => .Some(.Dismiss)
+        .OpenSettings => .Some(.View(.Settings))
+        .CheckForUpdates | .Download | .Restart | .Switch => .Some(.UpdatePress)
+    }
+}
+/// Whether this recorder can do it at all.
+priv fn Can.does(can: Can, fix: tray.state.Fix) -> bool {
+    match fix {
+        .ChooseFolder | .BrowseUser => can.changes_folders
+        .CheckForUpdates | .Download | .Restart | .Switch => can.updates
+        _ => true
+    }
+}
+priv fn Page.status(mut p: Page, at: At, mut letters: draw.shapes.Letters, name: str, notice: tray.state.Notice, again: Option<Act>, is_ready: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = at.look.c
+    let key = draw.marks.Key.of("status").child(name)
+    let fix: Option<tray.state.Fix> = .None
+    if notice.fix is .Some(own) { if is_ready && at.model.can.does(own) && (own != .Again || again.is_some()) { fix = .Some(own) } }
+    if fix == .Some(.CheckForUpdates) && (at.model.is_updating || update_action(at.model.updates) != .Some(.Check)) { fix = .Some(.OpenSettings) }
+    let status = ui.controls.Status { tone: notice.tone, title: notice.title.clone(), quantity: notice.quantity.clone(), action: if fix is .Some(own) { .Some(own.label()) } else { .None }, reason: notice.reason.clone(), details: notice.details.clone() }
+    let kept = ui.controls.Details.new(false)
+    for one in at.boxes { if one.key == key { kept = one.details } }
+    let shown = ui.controls.Shown { details: kept, wraps: true, warns: true, is_plain: true, now: at.now.seconds }
+    let is_error = notice.tone is .Error
+    let (pad_x, pad_y) = (c.notice_pad_x.round(), c.notice_pad_y.round())
+    let (left, right, top) = (p.left, p.right, p.y)
+    let open = if is_error {
+        let open = OpenCard { first: p.plate(), left, right, top, pad: pad_y }
+        p.left += pad_x
+        p.right -= pad_x
+        p.y += pad_y
+        open
+    } else { p.open_card(at, at.card_pad(), at.card_pad()) }
+    let own: Vec<ui.route.Place> = []
+    let room = draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + MOST_HEIGHT }
+    let parts = status.draw(mut p.s, at.look, mut letters, room, .Line, shown, key, at.router, mut own)
+    p.y += parts.height
+    if is_error {
+        p.left = left
+        p.right = right
+        p.y += pad_y
+        let count = p.s.shapes.len()
+        p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: left, y0: top, x1: right, y1: p.y }, corners: at.look.corners(c.control_radius), fill: at.look.ink(c.error_band).faded(c.notice_opacity) }))
+        p.s.shapes.swap(open.first, count)
+        p.s.shapes.truncate(count)
+    } else { p.close_card(at, open) }
+    p.said.push((ui.route.Place { key, rect: parts.title, sense: ui.route.Sense.HOVER }, window.access.Node { description: notice.reason.clone() ?? "", ..ui.spoken.words(status.role(), status.spoken()) }))
+    // A reason that isn't written there is its tip.
+    let is_written = notice.tone is .Error | .Warning
+    if !is_written && notice.reason is .Some(reason) {
+        p.places.push(ui.route.Place { key, rect: parts.title, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+        p.tip(key, reason)
+    }
+    for place in own {
+        let label = if place.key == ui.controls.action_key(key) { if fix is .Some(own) { own.label() } else { "" } } else if place.key == ui.controls.toggle_key(key) { if kept.is_open { "Hide Details" } else { "Details" } } else if place.key == ui.controls.copy_key(key) { "Copy" } else { "" }
+        let listed = ui.route.Place { clip: .Some(place.clip ?? p.s.clip), sense: if p.is_on { place.sense } else { ui.route.Sense.HOVER }, ..place }
+        p.places.push(listed)
+        if !label.is_empty() { p.said.push((listed, ui.spoken.button(label, if p.is_on { .Open } else { .Held("") }))) }
+    }
+    if p.is_on && fix is .Some(own) { if fixed(own, again) is .Some(act) { p.does.push((ui.controls.action_key(key), act)) } }
+    p.boxes.push(KeptBox { key, details: kept, parts, words: notice.details.clone() ?? "" })
+    p.is_turning = p.is_turning || notice.tone is .Busy
+}
+/// More than any box can need. The page scrolls.
+priv const MOST_HEIGHT: f32 = 100000.0f32
+priv fn Page.failure(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let .Some(failed) = at.model.failure else { return }
+    p.next(mut is_first)
+    p.status(at, mut letters, "failure", failed.notice, failed.again, true)
+}
+priv fn Page.prompt_failure(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let .Some(failed) = at.model.prompt_failure else { return }
+    p.next(mut is_first)
+    p.status(at, mut letters, "prompt failure", failed.notice, .Some(.Retry(failed.retry)), !at.model.is_answering())
+}
+
+// Groups of rows.
+
+priv fn Page.group(mut p: Page, at: At, mut letters: draw.shapes.Letters, heading: str) -> OpenCard needs { glyph.shape.HarfBuzz } {
+    if !heading.is_empty() {
+        let line = at.line(mut letters, heading, Face { role: at.look.c.group_font, ink: at.look.c.group_ink })
+        p.words(at, line, p.left, p.y)
+        p.said.push((ui.route.Place { key: draw.marks.Key.of("group").child(heading), rect: draw.marks.Rect.from_size(p.left, p.y, line.width, line.height), sense: ui.route.Sense.HOVER }, ui.spoken.words(.Heading, heading)))
+        p.y += line.height + GROUP_GAP
+    }
+    p.open_card(at, GROUP_PAD, 0.0)
+}
+/// A switch over the whole width. A press turns it.
+priv fn Page.switch(mut p: Page, at: At, mut letters: draw.shapes.Letters, label: str, tip: str, is_set: bool, key: draw.marks.Key, act: Act) needs { glyph.shape.HarfBuzz, sys.maths.C64 } {
+    let height = ui.controls.switch_row_height(at.look, mut letters, label, p.right - p.left, true)
+    let rect = draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + height }
+    let value = draw.controls.Toggle.from_bool(is_set)
+    ui.controls.switch_row(mut p.s, at.look, mut letters, rect, label, value, p.live(at, key, true))
+    p.list(key, rect, true, .Some(act.clone()), ui.spoken.toggle(label, value, .Open))
+    p.tip(key, tip)
+    p.y += height
+}
+/// The label of a row of the usual height. Answers the row.
+priv fn Page.row(mut p: Page, at: At, mut letters: draw.shapes.Letters, label: str, tip: str) -> draw.marks.Rect needs { glyph.shape.HarfBuzz } {
+    let rect = draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + ROW_HEIGHT * at.grown }
+    let line = at.line(mut letters, label, Face { role: .Body, ink: at.look.c.overlay_ink })
+    let y = rect.y0 + to_32nd((rect.height() - line.height) / 2.0)
+    p.words(at, line, rect.x0, y)
+    let key = draw.marks.Key.of("row").child(label)
+    let own = draw.marks.Rect.from_size(rect.x0, y, line.width, line.height)
+    p.say_words(key, own, label)
+    if !tip.is_empty() {
+        p.places.push(ui.route.Place { key, rect: own, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+        p.tip(key, tip)
+    }
+    p.y = rect.y1
+    rect
+}
+/// A flag, a name that is cut in its country, and a line below it, in the middle of `rect`.
+priv fn Page.recording(mut p: Page, at: At, mut letters: draw.shapes.Letters, rect: draw.marks.Rect, flag: Option<tray.state.FlagId>, name: str, meta: str, key: draw.marks.Key) needs { glyph.shape.HarfBuzz } {
+    let flag_rect = draw.marks.Rect.from_size(rect.x0, rect.y0 + to_32nd((rect.height() - ROW_FLAG.1) / 2.0), ROW_FLAG.0, ROW_FLAG.1)
+    p.flag(at, flag, country_in(name), flag_rect, key.child("flag"))
+    let x = flag_rect.x1 + CARD_GAP
+    let room = rect.x1 - x
+    let face = Face { role: .Body, ink: at.look.c.overlay_ink }
+    let shown = fitted_name(name, { text => at.line(mut letters, text, face).width <= room })
+    let title = at.cut(mut letters, shown, face, room)
+    let below = at.cut(mut letters, meta, QUIET, room)
+    let top = rect.y0 + to_32nd(((rect.height() - title.height - below.height) / 2.0).max(0.0))
+    p.words(at, title, x, top)
+    p.words(at, below, x, top + title.height)
+    let own = draw.marks.Rect.from_size(x, top, title.width, title.height)
+    let named = key.child("name")
+    p.say_words(named, own, "$name, $meta")
+    if shown != name {
+        p.places.push(ui.route.Place { key: named, rect: own, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+        p.tip(named, name)
+    }
+}
+
+// The card.
+
+priv fn Page.card(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let .Some(own) = card(model.snapshot, model.held_size, model.answering) else { return p.without_campaign(at, mut letters) }
+    let open = p.open_card(at, at.card_pad(), at.card_pad())
+    p.card_row(at, mut letters, own)
+    if model.is_asking() {
+        p.y += BODY_GAP
+        p.rule(at)
+        p.y += BODY_GAP
+        p.question(at, mut letters)
+    }
+    p.close_card(at, open)
+}
+/// The button at the right of the card.
+priv fn Page.card_button(mut p: Page, at: At, mut letters: draw.shapes.Letters, action: CardAction, middle: f32) -> draw.marks.Rect needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key.of("card")
+    match action {
+        .Stop => {
+            let own = key.child("stop")
+            let rect = p.button(at, mut letters, a_button("\u{25a0} Stop", .Secondary), p.right, true, middle, own, true, .ToggleAsk)
+            // It stays pressed while it asks, and is called by its word alone.
+            let last = p.said.len() - 1
+            p.said[last].1.label = "Stop"
+            p.said[last].1.selected = .Some(at.model.is_asking())
+            p.takes(at, own, .Stop)
+            rect
+        }
+        .StopTrying => p.button(at, mut letters, a_button("Stop Trying", .Secondary), p.right, true, middle, key.child("stop trying"), true, .StopTrying)
+        .Record => p.button(at, mut letters, ui.controls.Button { lead: .Some(.Dot(.TextNegative)), ..a_button("Record", .Secondary) }, p.right, true, middle, key.child("record"), true, .Record)
+        .Open => p.button(at, mut letters, a_button("Watch", .Primary), p.right, true, middle, key.child("watch"), true, .Open(.Recording(at.model.snapshot.recording.clone() ?? "")))
+    }
+}
+/// How high the texts of the card are is known before anything is drawn, so everything stands in the middle of them at once; the Rust app needs a second picture for that.
+priv fn Page.card_row(mut p: Page, at: At, mut letters: draw.shapes.Letters, own: Card) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let top = p.y
+    let x = p.left + FLAG.0 + CARD_GAP
+    let button_width: f32 = 0.0
+    if own.action is .Some(action) { button_width = at.action_width(mut letters, action) + CARD_GAP }
+    let room = (p.right - button_width - x).max(0.0)
+    let name = fitted_name(own.name, { text => at.line(mut letters, text, at.name_face()).width <= room })
+    let title = at.cut(mut letters, name, at.name_face(), room)
+    let state = at.line(mut letters, own.state, STATE)
+    let when: Option<str> = if own.when is .Some(date) { .Some("\u{b7} $date") } else { .None }
+    // The date stands below where it has no room beside the state.
+    let is_below = false
+    if when is .Some(date) { is_below = SPINNER + LINE_GAP * 2.0 + state.width + LINE_GAP * 2.0 + at.line(mut letters, date, QUIET).width > room }
+    let size: Option<str> = if own.size is .Some(bytes) { .Some("On Disk ${tray.state.size_text(bytes)}") } else { .None }
+    let high = title.height + LINE_GAP + state.height
+    if is_below { high += LINE_GAP + at.line(mut letters, own.when.clone() ?? "", QUIET).height }
+    if size is .Some(words) { high += LINE_GAP + at.line(mut letters, words, QUIET).height }
+    let height = high.max(FLAG.1).ceil()
+    let middle = top + height / 2.0
+    p.flag(at, own.flag, country_in(own.name), draw.marks.Rect.from_size(p.left, middle - FLAG.1 / 2.0, FLAG.0, FLAG.1), draw.marks.Key.of("card").child("flag"))
+    if own.action is .Some(action) { let _ = p.card_button(at, mut letters, action, middle) }
+    p.words(at, title, x, top)
+    let key = draw.marks.Key.of("card").child("name")
+    let place = ui.route.Place { key, rect: draw.marks.Rect.from_size(x, top, title.width, title.height), clip: .Some(p.s.clip), sense: if name != own.name || own.is_temporary { ui.route.Sense { stops: true } } else { ui.route.Sense.HOVER } }
+    p.places.push(place)
+    p.said.push((place, ui.spoken.words(.Label, own.name)))
+    p.tip(key, if own.is_temporary { if name != own.name { "${own.name}\n$NAMED_ON_SAVE" } else { NAMED_ON_SAVE } } else if name != own.name { own.name.clone() } else { "" })
+    p.y = top + title.height + LINE_GAP
+    p.state(at, mut letters, own.dot, own.state, if is_below { .None } else { when.clone() }, x, STATE)
+    let (left, right) = (p.left, p.right)
+    p.left = x
+    p.right = x + room
+    if is_below { p.y += LINE_GAP; p.paragraph(at, mut letters, own.when.clone() ?? "", QUIET) }
+    if size is .Some(words) {
+        p.y += LINE_GAP
+        let line = at.line(mut letters, words, QUIET)
+        let sized = draw.marks.Key.of("card").child("size")
+        p.words(at, line, x, p.y)
+        p.places.push(ui.route.Place { key: sized, rect: draw.marks.Rect.from_size(x, p.y, line.width, line.height), clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+        p.say_words(sized, draw.marks.Rect.from_size(x, p.y, line.width, line.height), words)
+        p.tip(sized, SIZE_ON_DISK)
+    }
+    p.left = left
+    p.right = right
+    p.y = top + height
+}
+priv fn At.action_width(at: At, mut letters: draw.shapes.Letters, action: CardAction) -> f32 needs { glyph.shape.HarfBuzz } {
+    let button = match action {
+        .Stop => a_button("\u{25a0} Stop", .Secondary)
+        .StopTrying => a_button("Stop Trying", .Secondary)
+        .Record => ui.controls.Button { lead: .Some(.Dot(.TextNegative)), ..a_button("Record", .Secondary) }
+        .Open => a_button("Watch", .Primary)
+    }
+    button.extent(at.look, mut letters).0
+}
+
+/// What stands there while no campaign is known: what the game is doing, and whether campaigns are recorded by themselves.
+priv fn Page.without_campaign(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let own = game_line(model.snapshot, model.can)
+    let top = p.y
+    p.state(at, mut letters, own.dot, own.title, .None, p.left, at.name_face())
+    if own.hint is .Some(hint) {
+        p.y += LINE_GAP
+        p.paragraph(at, mut letters, hint, QUIET)
+    }
+    let height = (p.y - top).max(at.button_height())
+    let is_idle = model.snapshot.phase is .NotRecording
+    if model.snapshot.is_trying || is_idle { let _ = p.card_button(at, mut letters, if model.snapshot.is_trying { .StopTrying } else { .Record }, top + height / 2.0) }
+    p.y = top + height
+    if model.can.launches && !model.snapshot.is_game_running {
+        p.y += BODY_GAP
+        p.launch(at, mut letters)
+    }
+    if is_idle { return }
+    p.y += BODY_GAP
+    if model.settings is .Some(shown) {
+        let open = p.group(at, mut letters, "")
+        let is_set = shown.settings.record_every_campaign
+        p.switch(at, mut letters, "Auto Record", AUTO_RECORD_HINT, is_set, draw.marks.Key.of("auto record"), .Change(tray.state.SettingsPatch { record_every_campaign: .Some(!is_set) }))
+        p.close_card(at, open)
+        return
+    }
+    let line = at.line(mut letters, if model.snapshot.is_automatic { "Auto Record On" } else { "Auto Record Off" }, QUIET)
+    let chip = draw.marks.Rect.from_size(p.left, p.y, line.width + 12.0, line.height + 4.0)
+    p.s.add(.Box(draw.shapes.Box { rect: chip, corners: at.look.corners(at.look.c.chip_radius), fill: at.look.ink(.FillControl) }))
+    p.words(at, line, chip.x0 + 6.0, chip.y0 + 2.0)
+    p.y = chip.y1
+}
+/// The native game is started from here.
+priv fn Page.launch(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let open = p.group(at, mut letters, "")
+    p.switch(at, mut letters, "Continue Last Save", "", at.model.resumes, draw.marks.Key.of("resumes"), .Resumes(!at.model.resumes))
+    p.close_card(at, open)
+    p.y += BODY_GAP
+    let height = at.button_height()
+    let _ = p.button(at, mut letters, a_button("Launch Hearts of Iron IV", .Primary), p.right, true, p.y + height / 2.0, draw.marks.Key.of("launch"), true, .Launch)
+    p.y += height
+}
+
+/// The question before a session is stopped, with its buttons.
+priv fn Page.question(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let (is_quitting, is_discarding, is_continued) = (model.is_quitting(), model.is_discarding(), model.snapshot.is_continued)
+    let words = tray.state.prompt_title(is_quitting, is_discarding, is_continued)
+    let title = at.line(mut letters, words, at.name_face())
+    p.words(at, title, p.left, p.y)
+    p.say_words(draw.marks.Key.of("question"), draw.marks.Rect.from_size(p.left, p.y, title.width, title.height), words)
+    if !is_quitting {
+        let length = at.line(mut letters, session_length(model.snapshot.started_at, at.now.clock), QUIET)
+        p.words(at, length, p.left + title.width + at.gap(), p.y + to_32nd((title.height - length.height) / 2.0))
+    }
+    p.y += title.height
+    if is_discarding {
+        p.y += LINE_GAP
+        p.paragraph(at, mut letters, discard_consequence(is_continued), QUIET)
+    }
+    let is_first = false
+    p.prompt_failure(at, mut letters, mut is_first)
+    p.y += BODY_GAP
+    let is_free = !model.is_answering()
+    let height = at.button_height()
+    let middle = p.y + height / 2.0
+    let key = draw.marks.Key.of("question")
+    let cancel = key.child("cancel")
+    if is_discarding {
+        let _ = p.button(at, mut letters, a_button("Cancel", .Quiet), p.left, false, middle, cancel, is_free, .CancelDiscard)
+        if is_free { p.wants = .Some(cancel) }
+        if model.offers(.Stop(true)) { let _ = p.button(at, mut letters, a_button(discard_label(model.answering), .Danger), p.right, true, middle, key.child("do discard"), is_free, .Stop(true)) }
+    } else {
+        let _ = p.button(at, mut letters, a_button("Cancel", .Quiet), p.left, false, middle, cancel, is_free, .ToggleAsk)
+        let right = p.right
+        if model.offers(.Stop(false)) {
+            let save = key.child("save")
+            right = p.button(at, mut letters, a_button(save_label(is_quitting, model.answering), .Primary), right, true, middle, save, is_free, .Stop(false)).x0 - at.gap()
+            if is_free { p.wants = .Some(save) }
+        }
+        let discard = key.child("discard")
+        let _ = p.button(at, mut letters, a_button("Discard", .Secondary), right, true, middle, discard, is_free, .AskDiscard)
+        p.takes(at, discard, .Discard)
+    }
+    p.y += height
+}
+
+// The pages.
+
+/// The title bar: the recorder's sign and name, and the two buttons of the window. It drags the window.
+priv fn Page.header(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C } {
+    let c = at.look.c
+    let rect = draw.marks.Rect.from_size(p.left, p.y, p.right - p.left, c.tray_header_height)
+    let key = draw.marks.Key.of("header")
+    p.places.push(ui.route.Place { key, rect: draw.marks.Rect { y1: rect.y1 - c.control_stroke, ..rect }, clip: .Some(p.s.clip), sense: ui.route.Sense { drags: true } })
+    let middle = rect.centre().y
+    let sign = draw.marks.Rect.from_size(rect.x0 + BODY_PAD, middle - SIGN / 2.0, SIGN, SIGN)
+    p.s.add(.Box(draw.shapes.Box { rect: sign, fill: draw.shapes.Ink.of(255, 255, 255, 255), picture: .Some(draw.shapes.Picture { texture: SIGN_PICTURE, part: draw.marks.Rect { x1: 1.0, y1: 1.0 } }) }))
+    let name = lay(at.look, mut letters, draw.shapes.Text.plain("BattlePlan Recorder", draw.shapes.Style { weight: .None, spacing: 0.0, align: .End, ..at.look.style(.Label, at.look.ink(.TextSecondary)) }, draw.shapes.INFINITE))
+    p.words(at, name, sign.x1 + 8.0, middle - name.height / 2.0)
+    let width = draw.controls.caption_size(c).hit
+    let close = draw.marks.Rect { x0: rect.x1 - width, ..rect }
+    for is_close in [false, true] {
+        let own = if is_close { close } else { close.moved(-width, 0.0) }
+        let label = if is_close { "Close" } else { "Minimise" }
+        let caption = key.child(label)
+        ui.controls.caption(mut p.s, at.look, own, if is_close { .Close } else { .WindowMinimise }, is_close, p.live(at, caption, true))
+        p.list(caption, own, true, .Some(if is_close { .Close } else { .Minimise }), ui.spoken.button(label, .Open))
+        p.tip(caption, label)
+    }
+    p.y = rect.y1 - c.control_stroke
+    p.rule(at)
+}
+/// The upper row of a page that was opened from the main one: the way back and its title. Answers the middle of the row.
+priv fn Page.top(mut p: Page, at: At, mut letters: draw.shapes.Letters, title: str) -> f32 needs { glyph.shape.HarfBuzz, sys.maths.C } {
+    let size = at.icon_size().hit
+    let line = at.line(mut letters, title, Face { role: at.look.c.heading_font, ink: at.look.c.overlay_ink })
+    let height = size.max(at.button_height()).max(line.height)
+    let middle = p.y + height / 2.0
+    let key = draw.marks.Key.of("back")
+    let _ = p.icon(at, .ChevronLeft, "Back", p.left + size, middle, key, true, .View(.Main))
+    p.takes(at, key, .Opens(.Main))
+    let x = p.left + size + at.gap()
+    p.words(at, line, x, middle - line.height / 2.0)
+    p.said.push((ui.route.Place { key: key.child("title"), rect: draw.marks.Rect.from_size(x, middle - line.height / 2.0, line.width, line.height), sense: ui.route.Sense.HOVER }, ui.spoken.words(.Heading, title)))
+    p.y += height
+    middle
+}
+priv fn Page.front(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let asks_update = model.asks_update()
+    let is_asking = model.is_asking() || asks_update
+    p.card(at, mut letters)
+    p.y += BODY_GAP
+    p.dim(at, is_asking)
+    let is_first = true
+    p.failure(at, mut letters, mut is_first)
+    if !is_asking { p.prompt_failure(at, mut letters, mut is_first) }
+    for row in rows(model.snapshot) {
+        p.next(mut is_first)
+        let own = row.notice
+        if own.tone is .Quiet && own.quantity.is_none() && own.fix.is_none() && own.reason.is_none() && own.details.is_none() { p.state(at, mut letters, .Grey, own.title, .None, p.left, STATE) } else { p.status(at, mut letters, row.key, own, row.again, true) }
+    }
+    p.campaign(at, mut letters, mut is_first)
+    p.waiting(at, mut letters, mut is_first)
+    p.undim()
+    p.y += BODY_GAP
+    if asks_update {
+        p.update_question(at, mut letters)
+        p.y += BODY_GAP
+    }
+    p.dim(at, is_asking)
+    if model.can.updates && update_line(model.updates, model.is_updating) is .Some(line) {
+        p.status(at, mut letters, "update line", line, .Some(.UpdatePress), true)
+        p.y += BODY_GAP
+    }
+    p.footer(at, mut letters)
+    p.undim()
+}
+priv fn Page.dim(mut p: Page, at: At, is_asking: bool) {
+    if !is_asking { return }
+    p.is_on = false
+    p.s.fade = DIMMED * at.look.c.disabled_opacity
+}
+priv fn Page.undim(mut p: Page) {
+    p.is_on = true
+    p.s.fade = 1.0
+}
+/// What happens to the campaign that is shown when it is loaded again.
+priv fn Page.campaign(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let snapshot = at.model.snapshot
+    let .Some(campaign) = snapshot.campaign else { return }
+    let .Some(shown) = at.model.settings else { return }
+    if snapshot.phase is .Saved | .Discarded || card(snapshot, .None, .None).is_none() { return }
+    p.next(mut is_first)
+    let open = p.group(at, mut letters, "This Campaign")
+    let records = shown.settings.records_campaign(campaign)
+    let key = draw.marks.Key.of("campaign")
+    p.switch(at, mut letters, "Auto Record", "", records, key.child("record"), .Change(tray.state.SettingsPatch { campaigns: [tray.state.CampaignPatch { campaign: campaign.clone(), record: .Some(!records) }] }))
+    p.rule(at)
+    let row = p.row(at, mut letters, "Next Time It Loads", "")
+    let next: record.settings.NextLoad = if shown.settings.campaigns.map.get_view(campaign) is .Some(choice) { choice.next } else { .Continue }
+    let labels = ["Continue", "New File"]
+    let faces = ui.controls.Faces.of(labels, .Regular, at.look, mut letters)
+    let track = draw.marks.Rect.from_size(row.x1 - faces.width, row.y0 + to_32nd((row.height() - faces.height) / 2.0), faces.width, faces.height)
+    ui.controls.face_track(mut p.s, at.look, track)
+    let keys: Vec<draw.marks.Key> = []
+    for i in 0..labels.len() {
+        let value: record.settings.NextLoad = if i == 0 { .Continue } else { .NewFile }
+        let own = key.child(labels[i])
+        let rect = faces.rect(i, .Regular, at.look, track)
+        ui.controls.face(mut p.s, at.look, mut letters, rect, labels[i], value == next, p.live(at, own, true))
+        p.list(own, rect, true, .Some(.Change(tray.state.SettingsPatch { campaigns: [tray.state.CampaignPatch { campaign: campaign.clone(), next: .Some(value) }] })), ui.spoken.choice(labels[i], value == next, .Open))
+        keys.push(own)
+    }
+    let chosen: u64 = if next is .Continue { 0 } else { 1 }
+    if p.is_on { p.choices.push(ui.route.Choice { chosen: .Some(keys[chosen]), keys }) }
+    p.close_card(at, open)
+}
+/// The recordings that wait to be saved.
+priv fn Page.waiting(mut p: Page, at: At, mut letters: draw.shapes.Letters, mut is_first: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let .Some(recordings) = at.model.recordings else { return }
+    if waiting_count(recordings.unsaved) == 0 { return }
+    p.next(mut is_first)
+    let open = p.group(at, mut letters, "Waiting To Save")
+    let is_top = true
+    for row in recordings.unsaved {
+        if row.status is .Recording { continue }
+        if !is_top { p.rule(at) }
+        is_top = false
+        p.unsaved(at, mut letters, row)
+    }
+    p.close_card(at, open)
+}
+priv fn Page.unsaved(mut p: Page, at: At, mut letters: draw.shapes.Letters, row: tray.state.Unsaved) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let name = "${row.session}/${row.campaign}"
+    let key = draw.marks.Key.of("waiting").child(name)
+    let is_ready = row.status is .Waiting | .Recovered
+    let is_asking = is_ready && at.model.confirming_waiting == .Some(name.clone())
+    let rect = draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + (ROW_HEIGHT + 8.0) * at.grown }
+    let middle = rect.centre().y
+    let end = rect.x1
+    if is_ready && !is_asking {
+        let save: Act = .Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: false }
+        if at.model.offers(save) { end = p.button(at, mut letters, a_button(if row.status is .Recovered { "Recover" } else { "Save" }, .Primary), end, true, middle, key.child("save"), true, save).x0 - at.gap() }
+        let discard = key.child("discard")
+        end = p.icon(at, .Trash, "Discard", end, middle, discard, true, .AskDiscardWaiting(.Some(name.clone()))).x0
+        p.takes(at, discard, .WaitingDiscard)
+    }
+    p.recording(at, mut letters, draw.marks.Rect { x1: end, ..rect }, row.flag, row.name.clone() ?? "New Recording", unsaved_meta(row), key)
+    p.y = rect.y1
+    if !is_asking { return }
+    p.paragraph(at, mut letters, waiting_discard_question(row.recording.is_some()), QUIET)
+    p.y += CARD_GAP
+    let height = at.button_height()
+    let cancel = key.child("cancel")
+    let _ = p.button(at, mut letters, a_button("Cancel", .Quiet), p.left, false, p.y + height / 2.0, cancel, true, .AskDiscardWaiting(.None))
+    if p.is_on { p.wants = .Some(cancel) }
+    let _ = p.button(at, mut letters, a_button("Discard", .Danger), p.right, true, p.y + height / 2.0, key.child("do discard"), true, .Waiting { session: row.session.clone(), campaign: row.campaign.clone(), discard: true })
+    p.y += height + CARD_GAP
+}
+/// The question before the program restarts into another version.
+priv fn Page.update_question(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let .Some(state) = at.model.updates else { return }
+    let .Some(ask) = at.model.update_ask else { return }
+    let version = state.downloaded_version.clone() ?? (state.available_version.clone() ?? "")
+    let open = p.open_card(at, at.card_pad(), at.card_pad())
+    p.paragraph(at, mut letters, restart_question(version, state.downgrade), at.name_face())
+    p.y += BODY_GAP
+    let c = at.look.c
+    if blocked_reason(state) is .Some(why) { p.paragraph(at, mut letters, why, Face { role: .Body, ink: c.notice_ink }) } else { p.paragraph(at, mut letters, confirm_install(version, state.downgrade), Face { role: .Body, ink: c.overlay_ink }) }
+    p.y += BODY_GAP
+    let height = at.button_height()
+    let middle = p.y + height / 2.0
+    let key = draw.marks.Key.of("update question")
+    let later = key.child("later")
+    let _ = p.button(at, mut letters, a_button(if ask.was_fetched { "Later" } else { "Cancel" }, .Quiet), p.left, false, middle, later, true, .UpdateDismiss)
+    p.wants = .Some(later)
+    let _ = p.button(at, mut letters, a_button("Restart", .Primary), p.right, true, middle, key.child("restart"), state.install_blocked.is_none() && !at.model.is_updating, .UpdateRestart)
+    p.y += height
+    p.close_card(at, open)
+}
+/// The last row: BattlePlan, the lists, the settings and updates.
+priv fn Page.footer(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    p.rule(at)
+    p.y += BODY_GAP
+    let size = at.icon_size()
+    let height = size.hit.max(at.button_height())
+    let middle = p.y + height / 2.0
+    let key = draw.marks.Key.of("footer")
+    let _ = p.button(at, mut letters, ui.controls.Button { lead: .Some(.Icon(.Monitor)), ..a_button("Open BattlePlan", .Secondary) }, p.left, false, middle, key.child("battleplan"), true, .Open(.BattlePlan))
+    let right = p.right
+    let pill = update_pill(model.updates, model.is_updating)
+    if model.can.updates && pill is .Some(own) {
+        let update = key.child("update")
+        let rect = draw.marks.Rect.from_size(to_32nd(right - size.hit), to_32nd(middle - size.hit / 2.0), size.hit, size.hit)
+        ui.controls.update_button(mut p.s, at.look, rect, own.sign, own.has_failed, at.now.seconds, p.live(at, update, own.is_on))
+        let tip = own.tip.clone() ?? own.name.clone()
+        p.list(update, rect, own.is_on, .Some(.UpdatePress), ui.spoken.button(own.name, if own.is_on { .Open } else { .Held(tip.clone()) }))
+        p.tip(update, tip)
+        p.takes(at, update, .Update)
+        p.is_turning = p.is_turning || own.sign is .Checking
+        right = rect.x0 - at.gap()
+    }
+    let settings = key.child("settings")
+    right = p.icon(at, .Settings, "Settings", right, middle, settings, model.settings.is_some(), .View(.Settings)).x0 - at.gap()
+    p.takes(at, settings, .Opens(.Settings))
+    let count: u64 = if model.recordings is .Some(list) { waiting_count(list.unsaved) } else { 0 }
+    let list = key.child("recordings")
+    let rect = p.icon(at, .List, if count > 0 { "Recordings, $count Waiting To Save" } else { "Recordings" }, right, middle, list, true, .View(.Recordings))
+    if count > 0 { ui.controls.badge(mut p.s, at.look, mut letters, rect, count) }
+    p.takes(at, list, .Opens(.Recordings))
+    p.y += height
+}
+
+priv fn Page.settings(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let _ = p.top(at, mut letters, "Settings")
+    let is_first = false
+    p.failure(at, mut letters, mut is_first)
+    let .Some(shown) = model.settings else { return }
+    let own = shown.settings
+    let key = draw.marks.Key.of("settings")
+    p.y += BODY_GAP
+    let open = p.group(at, mut letters, "Recording")
+    p.switch(at, mut letters, "Auto Record", AUTO_RECORD_HINT, own.record_every_campaign, key.child("auto record"), .Change(tray.state.SettingsPatch { record_every_campaign: .Some(!own.record_every_campaign) }))
+    p.rule(at)
+    p.switch(at, mut letters, "Auto Save", AUTO_SAVE_HINT, own.auto_save, key.child("auto save"), .Change(tray.state.SettingsPatch { auto_save: .Some(!own.auto_save) }))
+    p.rule(at)
+    p.switch(at, mut letters, "Show After Save", "", own.show_after_save, key.child("show after save"), .Change(tray.state.SettingsPatch { show_after_save: .Some(!own.show_after_save) }))
+    p.close_card(at, open)
+    p.y += BODY_GAP
+    let folders = p.group(at, mut letters, "Folders")
+    let tip = "${shown.recordings_folder}\n$SHARED_WITH_BATTLEPLAN"
+    let row = p.row(at, mut letters, "Recordings Folder", tip)
+    let right = row.x1
+    if model.can.changes_folders { right = p.button(at, mut letters, a_button("Change", .Secondary), right, true, row.centre().y, key.child("folder"), true, .Choose(.Recordings)).x0 - at.gap() }
+    let named = at.line(mut letters, at.shortened(mut letters, folder_name(shown.recordings_folder), 110.0 * at.grown), QUIET)
+    let place = draw.marks.Rect.from_size(right - named.width, row.y0 + to_32nd((row.height() - named.height) / 2.0), named.width, named.height)
+    p.words(at, named, place.x0, place.y0)
+    p.places.push(ui.route.Place { key: key.child("folder name"), rect: place, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+    p.say_words(key.child("folder name"), place, shown.recordings_folder)
+    p.tip(key.child("folder name"), tip)
+    p.close_card(at, folders)
+    if shown.folders_unread is .Some(why) {
+        p.y += BODY_GAP
+        p.status(at, mut letters, "folders", folders_unreadable(why), .None, true)
+    }
+    if model.can.starts_by_itself {
+        p.y += BODY_GAP
+        let starts = p.group(at, mut letters, "Start Automatically")
+        p.switch(at, mut letters, "With Windows", "", shown.starts_with_windows, key.child("with windows"), .Change(tray.state.SettingsPatch { start_with_windows: .Some(!shown.starts_with_windows) }))
+        p.rule(at)
+        p.switch(at, mut letters, "With BattlePlan", "", own.start_with_replay, key.child("with battleplan"), .Change(tray.state.SettingsPatch { start_with_replay: .Some(!own.start_with_replay) }))
+        p.close_card(at, starts)
+    }
+    if model.can.updates { p.version(at, mut letters) }
+    if model.asks_update() {
+        p.y += BODY_GAP
+        p.update_question(at, mut letters)
+    }
+}
+/// The name, or its beginning with dots: a letter at a time, as the Rust app cuts it.
+priv fn At.shortened(at: At, mut letters: draw.shapes.Letters, words: str, room: f32) -> str needs { glyph.shape.HarfBuzz } {
+    if at.line(mut letters, words, QUIET).width <= room { return words.clone() }
+    let end = words.len()
+    while end > 0 && at.line(mut letters, "${words[..end]}\u{2026}", QUIET).width > room {
+        end -= 1
+        while end > 0 && !words.is_char_boundary(end) { end -= 1 }
+    }
+    "${words[..end]}\u{2026}"
+}
+priv fn Page.version(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    p.y += BODY_GAP
+    if model.updates.is_none() && model.updates_unread is .Some(why) { return p.status(at, mut letters, "updates unavailable", updates_unavailable(why), .Some(.UpdateRetry), true) }
+    let title = if model.updates is .Some(state) { "BattlePlan Recorder ${state.current_version}" } else { "BattlePlan Recorder" }
+    let failure = update_failure(model.updates)
+    let row = version_row(model.updates, model.is_updating)
+    let open = p.group(at, mut letters, "Version")
+    p.version_line(at, mut letters, title, row, failure.is_none())
+    p.close_card(at, open)
+    if failure is .Some(notice) {
+        p.y += BODY_GAP
+        p.status(at, mut letters, "update failure", notice, .Some(.UpdatePress), !model.is_updating)
+    }
+}
+/// The version with its button. `is_whole`: with how it stands; otherwise a box below tells of a failure.
+priv fn Page.version_line(mut p: Page, at: At, mut letters: draw.shapes.Letters, title: str, row: VersionRow, is_whole: bool) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = at.look.c
+    let button = a_button(row.button.clone() ?? "", if row.restarts { .Primary } else { .Secondary })
+    let has_button = is_whole && row.button.is_some()
+    let room = if has_button { p.right - button.extent(at.look, mut letters).0 - CARD_GAP - p.left } else { p.right - p.left }
+    let name = at.wrapped(mut letters, title, Face { role: .Body, ink: c.overlay_ink }, room)
+    let status = if row.quantity is .Some(quantity) { "${row.status} \u{b7} $quantity" } else { row.status.clone() }
+    let indent: f32 = if row.is_busy { SPINNER + LINE_GAP * 2.0 } else { 0.0 }
+    let told = at.wrapped(mut letters, status, QUIET, room - indent)
+    let blocked = at.wrapped(mut letters, row.blocked.clone() ?? "", Face { role: .Label, ink: c.notice_ink }, room)
+    let high = name.height
+    if is_whole { high += LINE_GAP + told.height }
+    if is_whole && row.blocked.is_some() { high += LINE_GAP + blocked.height }
+    high = high.ceil()
+    let height = (high.max(at.button_height()) + at.look.tokens.space.get(.Sm) * 2.0).max(ROW_HEIGHT * at.grown)
+    let top = p.y
+    if has_button {
+        let key = draw.marks.Key.of("version").child("button")
+        let _ = p.button(at, mut letters, button, p.right, true, top + height / 2.0, key, row.is_on, .UpdatePress)
+        p.takes(at, key, .UpdateSettings)
+    }
+    let y = top + height / 2.0 - high / 2.0
+    p.words(at, name, p.left, y)
+    p.say_words(draw.marks.Key.of("version"), draw.marks.Rect.from_size(p.left, y, name.width, name.height), if is_whole { "$title, $status" } else { title.clone() })
+    if is_whole {
+        y += name.height + LINE_GAP
+        if row.is_busy { let _ = p.dot(at, .Spin, p.left, y, told.height) }
+        p.words(at, told, p.left + indent, y)
+        if row.blocked.is_some() { p.words(at, blocked, p.left, y + told.height + LINE_GAP) }
+    }
+    p.y = top + height
+}
+
+priv fn Page.recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let model = at.model
+    let middle = p.top(at, mut letters, "Recordings")
+    let _ = p.icon(at, .Folder, "Show Folder", p.right, middle, draw.marks.Key.of("show folder"), true, .Open(.RecordingsFolder))
+    let is_first = false
+    p.failure(at, mut letters, mut is_first)
+    p.y += BODY_GAP
+    let .Some(list) = model.recordings else {
+        if model.failure.is_none() { p.status(at, mut letters, "reading", tray.state.Notice.new(.Busy, "Reading Recordings"), .None, true) } else { p.y -= BODY_GAP }
+        return
+    }
+    let (top, around, most) = (p.y, p.s.clip, LIST_HEIGHT * at.grown)
+    p.s.clip = draw.marks.Rect { x0: around.x0, y0: top.max(around.y0), x1: around.x1, y1: (top + most).min(around.y1) }
+    p.y = top - at.scrolled
+    let begun = p.y
+    let is_top = true
+    p.waiting(at, mut letters, mut is_top)
+    if list.unreadable is .Some(why) {
+        p.next(mut is_top)
+        p.status(at, mut letters, "unreadable", list_unreadable(why), .Some(.Relist), !model.is_relisting)
+    }
+    if !list.saved.is_empty() {
+        p.next(mut is_top)
+        let open = p.group(at, mut letters, "Saved")
+        for i in 0..list.saved.len() {
+            if i > 0 { p.rule(at) }
+            p.saved(at, mut letters, list.saved[i], if i < at.telling.len() { at.telling[i].clone() } else { .None })
+        }
+        p.close_card(at, open)
+    }
+    if list.saved.is_empty() && list.unsaved.is_empty() && list.unreadable.is_none() { p.no_recordings(at, mut letters) }
+    let whole = p.y - begun
+    let seen = whole.min(most)
+    p.s.clip = around
+    p.y = top + seen
+    p.list = .Some((draw.marks.Rect { x0: p.left, y0: top, x1: p.right, y1: top + seen }, whole))
+}
+priv fn Page.no_recordings(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let middle = (p.left + p.right) / 2.0
+    let title = at.line(mut letters, "No Recordings Yet", at.name_face())
+    p.words(at, title, to_32nd(middle - title.width / 2.0), p.y)
+    p.y += title.height
+    let .Some(shown) = at.model.settings else { return }
+    p.y += BODY_GAP
+    let line = at.wrapped(mut letters, "Saved recordings appear here.", QUIET, p.right - p.left)
+    let rect = draw.marks.Rect.from_size(to_32nd(middle - line.width / 2.0), p.y, line.width, line.height)
+    p.words(at, line, rect.x0, rect.y0)
+    let key = draw.marks.Key.of("no recordings")
+    p.places.push(ui.route.Place { key, rect, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })
+    p.say_words(key, rect, "No Recordings Yet. Saved recordings appear here.")
+    p.tip(key, shown.recordings_folder)
+    p.y += line.height + BODY_GAP
+    let button = a_button("Show Folder", .Secondary)
+    let (width, height) = button.extent(at.look, mut letters)
+    let _ = p.button(at, mut letters, button, middle - width / 2.0, false, p.y + height / 2.0, key.child("folder"), true, .Open(.RecordingsFolder))
+    p.y += height
+}
+/// A recording in the list. One that is out of sight only takes its room.
+priv fn Page.saved(mut p: Page, at: At, mut letters: draw.shapes.Letters, row: tray.state.Saved, folder: Option<str>) needs { glyph.shape.HarfBuzz, sys.maths.C } {
+    let rect = draw.marks.Rect { x0: p.left, y0: p.y, x1: p.right, y1: p.y + (ROW_HEIGHT + 8.0) * at.grown }
+    p.y = rect.y1
+    if rect.y1 < p.s.clip.y0 || rect.y0 > p.s.clip.y1 { return }
+    let key = draw.marks.Key.of("saved").child(row.path)
+    let name = display_name(row.path)
+    let full = if folder is .Some(own) { "$name in $own" } else { name.clone() }
+    let is_open = at.model.row_menu == .Some(row.path.clone())
+    let live = p.live(at, key, true)
+    if is_open || live.hovered || live.ring {
+        let inset = at.look.tokens.space.get(.Xs)
+        p.s.add(.Box(draw.shapes.Box { rect: draw.marks.Rect { x0: rect.x0 - inset, y0: rect.y0 + inset, x1: rect.x1 + inset, y1: rect.y1 - inset }, corners: at.look.corners(at.look.c.control_radius), fill: at.look.ink(at.look.c.row_hover_band) }))
+    }
+    p.list(key, rect, true, .Some(.Open(.Recording(row.path.clone()))), ui.spoken.button(full, .Open))
+    p.tip(key, "$full\nOpen In BattlePlan")
+    let more = p.icon(at, .More, "More", rect.x1, rect.centre().y, key.child("more"), true, .RowMenu(if is_open { .None } else { .Some(row.path.clone()) }))
+    p.recording(at, mut letters, draw.marks.Rect { x1: more.x0, ..rect }, row.flag, name, if folder is .Some(own) { "$own \u{b7} ${saved_meta(row)}" } else { saved_meta(row) }, key)
+    if is_open { p.menu_rect = .Some(rect) }
+}
+/// The menu of a recording, above everything else.
+priv fn Page.row_menu(mut p: Page, at: At, mut letters: draw.shapes.Letters) needs { glyph.shape.HarfBuzz } {
+    let .Some(anchor) = p.menu_rect else { return }
+    let .Some(path) = at.model.row_menu else { return }
+    let labels = ["Open In BattlePlan", "Show In Folder"]
+    let key = draw.marks.Key.of("row menu")
+    p.menu_rect = .Some(ui.controls.entries_menu(mut p.s, at.look, mut letters, anchor, draw.marks.Rect.from_size(0.0, 0.0, at.width, at.height), labels, key, at.router, mut p.menu))
+    p.does.push((key.child(0u64), .Open(.Recording(path.clone()))))
+    p.does.push((key.child(1u64), .Open(.InFolder(path.clone()))))
+    for i in 0..p.menu.len() { p.said.push((p.menu[i], ui.spoken.button(labels[i], .Open))) }
+}
+
+/// Lays the panel out and draws it. Answers the page and how high it wants to be.
+fn draw_page(at: At, mut letters: draw.shapes.Letters) -> (Page, f32) needs { glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64 } {
+    let c = at.look.c
+    let stroke = c.control_stroke
+    let whole = draw.marks.Rect.from_size(0.0, 0.0, at.width, at.height)
+    let inside = whole.inset(stroke)
+    let p = Page { s: ui.controls.Sketch.new(inside), left: stroke, right: at.width - stroke, y: stroke - at.offset }
+    p.light = at.model.snapshot.light()
+    p.header(at, mut letters)
+    p.left += BODY_PAD
+    p.right -= BODY_PAD
+    p.y += BODY_PAD
+    let model = at.model
+    if model.is_compact {
+        let is_first = true
+        p.failure(at, mut letters, mut is_first)
+        if model.is_asking() { p.next(mut is_first); p.card(at, mut letters) } else { p.prompt_failure(at, mut letters, mut is_first) }
+    } else if model.view is .Recordings { p.recordings(at, mut letters) } else if model.view is .Settings && model.settings.is_some() { p.settings(at, mut letters) } else { p.front(at, mut letters) }
+    p.y += BODY_PAD
+    let height = (p.y + at.offset + stroke).ceil()
+    p.s.clip = whole
+    p.row_menu(at, mut letters)
+    p.s.clip = whole
+    p.s.add(.Box(draw.shapes.Box { rect: whole, line: draw.shapes.Line { width: stroke, ink: at.look.ink(c.overlay_edge) }, side: .Inside }))
+    p.top_light(at.look.ink(c.overlay_highlight), whole, 0.0, stroke)
+    (move p, height)
+}
+
+/// What turns, at this moment: a ring with a brighter quarter.
+fn Spinner.draw(own: Spinner, mut s: ui.controls.Sketch, look: ui.controls.Look, seconds: f64) needs { sys.maths.C } {
+    let c = look.c
+    s.clip = own.clip
+    s.fade = own.fade
+    let (centre, width) = (own.rect.centre(), c.bar_ring_stroke)
+    let radius = (own.rect.width() / 2.0 - width * 0.5).max(0.0)
+    s.add(.Circle(draw.shapes.Circle { centre, radius, line: draw.shapes.Line { width, ink: look.ink(c.shell_track) } }))
+    let turns = seconds.to_f32() / (look.frame.spinner_turn_ms.to_f32() / 1000.0).max(std.f32.EPSILON)
+    let from = (if look.reduced { 0.0f32 } else { (turns - turns.trunc()) * 6.2831855f32 }) - 1.5707964f32
+    let steps = std.num.max(c.icon_arc_steps_count, 2).to_u64()
+    let points: Vec<draw.marks.Point> = Vec.with_capacity(steps + 1)
+    for step in 0..steps + 1 {
+        let turn = from + 1.5707964f32 * step.to_f32() / steps.to_f32()
+        points.push(draw.marks.Point { x: centre.x + radius * sys.maths.C.cos(turn), y: centre.y + radius * sys.maths.C.sin(turn) })
+    }
+    s.add(.Path(draw.shapes.Path { points: move points, closed: false, line: draw.shapes.Line { width, ink: look.ink(c.shell_accent_tint) } }))
+}

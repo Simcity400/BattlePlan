@@ -32,12 +32,253 @@ pub struct Case {
     pub now: tray.panel.Now
     pub events: Vec<window.input.Event> = []
 }
-pub fn Case.read_all(text: str) -> Vec<Case> needs { sys.maths.C64 } fails { game.json.Unread } { sys.missing() }
+
+priv fn unread(why: str) -> game.json.Unread { game.json.Unread { why: why.clone() } }
+/// What stands under a key, or nothing for null as well.
+priv fn at(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    let held = game.json.copy_at(value, key)
+    if held.is_null() { .None } else { .Some(held) }
+}
+priv fn items(value: Option<std.json.Value>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .Some(list) = value else { return out }
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    out
+}
+priv fn text(value: std.json.Value, key: str) -> str { game.json.text_at(value, key) ?? "" }
+priv fn flag(value: std.json.Value, key: str) -> bool { game.json.bool_at(value, key) ?? false }
+
+pub fn Case.read_all(text: str) -> Vec<Case> needs { sys.maths.C64 } fails { game.json.Unread } {
+    let whole = game.json.read(std.bytes.of_str(text))?
+    if !whole.is_array() { fail unread("the cases are no list") }
+    let cases: Vec<Case> = []
+    for one in items(.Some(whole)) { cases.push(Case.read(one)?) }
+    cases
+}
+priv fn Case.read(value: std.json.Value) -> Case needs { sys.maths.C64 } fails { game.json.Unread } {
+    let name = text(value, "name")
+    // It becomes the name of two files.
+    if name.is_empty() || name.contains("/") || name.contains("\\") || name.contains("..") { fail unread("a case has no name that a file could have") }
+    let snapshot = if at(value, "snapshot") is .Some(own) { tray.state.Snapshot.of_json(own)? } else { tray.state.Snapshot {} }
+    let can: tray.panel.Can = match text(value, "can") { "underProton" => tray.panel.Can.UNDER_PROTON, "inAWindow" => tray.panel.Can.IN_A_WINDOW, _ => tray.panel.Can.AT_THE_ICON }
+    let updates: Option<Result<update.State, str>> = if at(value, "updates") is .Some(own) { .Some(.Ok(state_of(own)?)) } else if at(value, "updatesUnread") is .Some(why) { .Some(.Err(why.as_str() ?? "")) } else { .None }
+    let model = tray.panel.Model.new(move snapshot, can, flag(value, "isCompact"), updates)
+    if at(value, "settings") is .Some(own) { model.settings = .Some(settings_of(own)?) }
+    if at(value, "recordings") is .Some(own) { model.recordings = .Some(game.json.from_value<tray.state.Recordings>(own)?) }
+    // The first list is there, so what comes later is what the case says.
+    for one in items(at(value, "acts")) { let _ = model.act(act_of(one)?) }
+    for one in items(at(value, "replies")) { let _ = model.reply(reply_of(one)?) }
+    let flags: Vec<tray.state.Flag> = []
+    for one in items(at(value, "flags")) { flags.push(flag_of(one)?) }
+    Case { name, model, looks: looks_of(value), flags, scale: (game.json.f64_at(value, "scale") ?? 1.0).to_f32(), now: tray.panel.Now { seconds: game.json.f64_at(value, "seconds") ?? 0.0, clock: game.json.u64_at(value, "clock") ?? 0 }, events: events_of(value)? }
+}
+priv fn looks_of(value: std.json.Value) -> tray.panel.Looks needs { sys.maths.C64 } {
+    let chosen = settings.choices.Settings.new()
+    chosen.appearance.scheme = if text(value, "scheme") == "light" { .Light } else { .Dark }
+    if flag(value, "isReduced") { chosen.appearance.motion = .Reduced }
+    chosen.typography.size = (chosen.typography.size.to_f64() * (game.json.f64_at(value, "typeSize") ?? 1.0)).round().to_u8()
+    tray.panel.Looks.of(chosen, true)
+}
+priv fn state_of(value: std.json.Value) -> update.State fails { game.json.Unread } { std.json.decode<update.State>(std.json.encode(value)) catch { std.json.Bad { expected, .. } => fail unread("updates: expected $expected") } }
+priv fn settings_of(value: std.json.Value) -> tray.state.SettingsView fails { game.json.Unread } {
+    tray.state.SettingsView {
+        settings: record.settings.RecorderSettings.parse(std.bytes.of_str(std.json.encode(value)))?, recordings_folder: text(value, "recordingsFolder"), folders_unread: game.json.text_at(value, "foldersUnread")
+        starts_with_windows: flag(value, "startsWithWindows"), warning: game.json.text_at(value, "warning")
+    }
+}
+priv fn flag_of(value: std.json.Value) -> tray.state.Flag fails { game.json.Unread } {
+    let pixels = std.enc.base64_decode_vec(text(value, "pixels"), .Standard) catch { std.Malformed { .. } => fail unread("the pixels of a flag are no base64") }
+    let made = tray.state.Flag.of((game.json.u64_at(value, "width") ?? 0).to_u32(), (game.json.u64_at(value, "height") ?? 0).to_u32(), move pixels)
+    let .Some(own) = move made else { fail unread("a flag has not as many pixels as its size says") }
+    // The snapshot names it by the number that the case gives it.
+    tray.state.Flag { id: tray.state.FlagId { number: game.json.u64_at(value, "number") ?? own.id.number }, ..own }
+}
+
+/// The only member of an object: its key and what stands under it.
+priv fn member(value: std.json.Value) -> (str, std.json.Value) fails { game.json.Unread } {
+    if value is .Object { keys, values } { if keys.len() == 1 { return (keys[0].clone(), values[0].clone()) } }
+    fail unread("expected an object with one member")
+}
+priv fn view_of(name: str) -> tray.panel.View { match name { "settings" => .Settings, "recordings" => .Recordings, _ => .Main } }
+priv fn opens(value: std.json.Value) -> tray.state.Opens fails { game.json.Unread } {
+    if value.as_str() is .Some(name) { return match name { "sessionFiles" => .SessionFiles, "recordingsFolder" => .RecordingsFolder, _ => .BattlePlan } }
+    let (name, path) = member(value)?
+    if name == "inFolder" { .InFolder(path.as_str() ?? "") } else { .Recording(path.as_str() ?? "") }
+}
+priv fn act_of(value: std.json.Value) -> tray.panel.Act fails { game.json.Unread } {
+    if value.as_str() is .Some(name) {
+        return match name {
+            "toggleAsk" => .ToggleAsk
+            "askDiscard" => .AskDiscard
+            "cancelDiscard" => .CancelDiscard
+            "record" => .Record
+            "stopTrying" => .StopTrying
+            "relist" => .Relist
+            "dismiss" => .Dismiss
+            "readSettings" => .ReadSettings
+            "updatePress" => .UpdatePress
+            "updateRestart" => .UpdateRestart
+            "updateDismiss" => .UpdateDismiss
+            "updateRetry" => .UpdateRetry
+            "escape" => .Escape
+            "launch" => .Launch
+            _ => fail unread("nobody knows the act $name")
+        }
+    }
+    let (name, own) = member(value)?
+    match name {
+        "view" => .View(view_of(own.as_str() ?? ""))
+        "stop" => .Stop(own.as_bool() ?? false)
+        "open" => .Open(opens(own)?)
+        "waiting" => .Waiting { session: text(own, "session"), campaign: text(own, "campaign"), discard: flag(own, "discard") }
+        "askDiscardWaiting" => .AskDiscardWaiting(own.as_str())
+        "rowMenu" => .RowMenu(own.as_str())
+        "resumes" => .Resumes(own.as_bool() ?? false)
+        _ => fail unread("nobody knows the act $name")
+    }
+}
+priv fn fault_in(value: std.json.Value) -> tray.state.Fault {
+    let own = game.json.copy_at(value, "fault")
+    let cause: tray.state.Cause = match text(own, "cause") { "missing" => .Missing, "denied" => .Denied, "inUse" => .InUse, "notRecording" => .NotRecording, "gone" => .Gone, "said" => .Said(text(own, "words")), _ => .Unknown }
+    tray.state.Fault { cause, details: game.json.text_at(own, "details") }
+}
+priv fn done(value: std.json.Value) -> Result<(), tray.state.Fault> { if at(value, "fault").is_some() { .Err(fault_in(value)) } else { .Ok(()) } }
+priv fn reply_of(value: std.json.Value) -> tray.panel.Reply fails { game.json.Unread } {
+    let (name, own) = member(value)?
+    let has_failed = at(own, "fault").is_some()
+    match name {
+        "prompt" => .Prompt { result: done(own), retry: if at(own, "cancel") is .Some(id) { .Cancel { prompt: id.as_u64() ?? 0 } } else { .Stop { discard: flag(own, "discard"), session_key: game.json.u64_at(own, "sessionKey") ?? 1 } } }
+        "recorded" => .Recorded(done(own))
+        "launched" => .Launched(done(own))
+        "settings" => .Settings { asked: game.json.u64_at(own, "asked") ?? 0, result: if has_failed { .Err(fault_in(own)) } else { .Ok(settings_of(own)?) } }
+        "saved" => .Saved { result: if has_failed { .Err(fault_in(own)) } else if at(own, "settings") is .Some(shown) { .Ok(.Some(settings_of(shown)?)) } else { .Ok(.None) }, save: .Patch(tray.state.SettingsPatch {}) }
+        "listed" => .Listed(if has_failed { .Err(fault_in(own)) } else { .Ok(game.json.from_value<tray.state.Recordings>(own)?) })
+        "opened" => .Opened { result: done(own), what: opens(game.json.copy_at(own, "what"))? }
+        "waiting" => .Waiting { result: if has_failed { .Err(fault_in(own)) } else { .Ok(game.json.text_at(own, "why")) }, session: text(own, "session"), campaign: text(own, "campaign"), discard: flag(own, "discard") }
+        "updated" => .Updated {
+            result: if has_failed { .Err(fault_in(own)) } else if at(own, "state") is .Some(state) { .Ok(.Some(state_of(state)?)) } else { .Ok(.None) }
+            action: match text(own, "action") { "download" => .Download, "install" => .Install, _ => .Check }, from: view_of(text(own, "from"))
+        }
+        _ => fail unread("nobody knows the reply $name")
+    }
+}
+priv fn events_of(value: std.json.Value) -> Vec<window.input.Event> fails { game.json.Unread } {
+    let events: Vec<window.input.Event> = []
+    let place = items(at(value, "pointer"))
+    if place.len() == 2 { events.push(.Moved(window.input.Point { x: (place[0].as_f64() ?? 0.0).to_f32(), y: (place[1].as_f64() ?? 0.0).to_f32() })) }
+    for one in items(at(value, "keys")) {
+        let name = one.as_str() ?? ""
+        let mods = window.input.Mods { shift: name.starts_with("Shift+") }
+        let own: str = if mods.shift { "${name[6..]}" } else { name.clone() }
+        let key: window.input.Key = match own { "Tab" => .Tab, "Enter" => .Enter, "Space" => .Space, "Escape" => .Escape, "Up" => .Up, "Down" => .Down, "Left" => .Left, "Right" => .Right, _ => fail unread("nobody knows the key $own") }
+        for is_down in [true, false] { events.push(.Key { key, physical: .None, pad: false, pressed: is_down, repeat: false, mods }) }
+    }
+    events
+}
 
 /// Why there is no picture. Those before it are there.
 pub struct NotDrawn { pub name: str, pub why: str }
-/// Draws the cases one after the other with one card. The folder has to be there. Some 5 ms a case, most of it the PNG.
-pub fn draw(cases: [Case], folder: str, card: wgpu.CardAsk) needs { tray.panel.Painting } fails { NotDrawn } { sys.missing() }
+/// Until a panel rests it takes a few turns. One that never does would hold up the comparison.
+priv const MOST_TURNS: u64 = 60
 
+/// Draws the cases one after the other with one card. The folder has to be there. Some 5 ms a case, most of it the PNG.
+pub fn draw(cases: [Case], folder: str, card: wgpu.CardAsk) needs { tray.panel.Painting } fails { NotDrawn } {
+    if cases.is_empty() { return }
+    let panel = tray.panel.PanelWindow.open_apart(card, cases[0].scale, cases[0].looks.clone()) catch { fault => fail NotDrawn { name: "", why: fault.why.clone() } }
+    let failed: Option<NotDrawn> = .None
+    for one in cases {
+        let drawn = try draw_one(mut panel, one, folder)
+        if drawn is .Err(refused) { failed = .Some(NotDrawn { name: refused.name.clone(), why: refused.why.clone() }); break }
+    }
+    panel.close()
+    if failed is .Some(refused) { fail NotDrawn { name: refused.name.clone(), why: refused.why.clone() } }
+}
+priv fn draw_one(mut panel: tray.panel.PanelWindow, one: Case, folder: str) needs { tray.panel.Painting } fails { NotDrawn } {
+    let size = paint(mut panel, one) catch { fault => fail NotDrawn { name: one.name.clone(), why: fault.why.clone() } }
+    let pixels = panel.read_picture() catch { fault => fail NotDrawn { name: one.name.clone(), why: fault.why.clone() } }
+    // The card has blue first.
+    for at in 0..pixels.len() / 4 { pixels.swap(at * 4, at * 4 + 2) }
+    let file = codec.png.write(size.width, size.height, .Rgba, pixels, .Fast, false) catch { refused => fail NotDrawn { name: one.name.clone(), why: refused.why.clone() } }
+    let told = std.json.format_pretty(sys.json.text(described(panel.spoken(), size))) catch { std.json.Bad { .. } => fail NotDrawn { name: one.name.clone(), why: "its nodes are no JSON" } }
+    for (ending, bytes) in [("png", file), ("json", std.bytes.of_str(told))] {
+        std.sys.Fs.write(game.text.join_path(folder, "${one.name}.$ending"), bytes) catch { refused => fail NotDrawn { name: one.name.clone(), why: "$folder: ${refused.kind.message()}" } }
+    }
+}
+/// Takes turns until nothing changes any more. Answers how large the picture is.
+priv fn paint(mut panel: tray.panel.PanelWindow, one: Case) -> window.Size needs { tray.panel.Painting } fails { wgpu.CardFault } {
+    panel.begin_anew(one.looks.clone(), one.scale)
+    for flag in one.flags { panel.add_flag(tray.state.Flag { id: flag.id, width: flag.width, height: flag.height, pixels: flag.pixels.clone() }) }
+    let model = one.model.clone()
+    let id = window.Id { number: 1 }
+    let size = panel.fit_to_page()
+    let has_told = false
+    for _ in 0..MOST_TURNS {
+        let turned = panel.turn(mut model, one.now)?
+        if turned.height.is_some() { size = panel.fit_to_page(); continue }
+        if !has_told {
+            // The page is there: now somebody comes to it.
+            for event in one.events { panel.hear(id, .Input { window: id, event: event.clone() }) }
+            has_told = true
+            if !one.events.is_empty() { continue }
+        }
+        if panel.is_at_rest() { break }
+    }
+    size
+}
+priv fn role_name(role: window.access.Role) -> str {
+    match role {
+        .Button => "button"
+        .Switch => "switch"
+        .RadioButton => "radioButton"
+        .Heading => "heading"
+        .Label => "label"
+        .Status => "status"
+        .Alert => "alert"
+        .ProgressIndicator => "progressIndicator"
+        .Pane => "pane"
+        .Window => "window"
+        _ => "other"
+    }
+}
+priv fn described(tree: window.access.Tree, size: window.Size) -> std.json.Value {
+    let nodes: Vec<std.json.Value> = []
+    for node in tree.nodes {
+        let members: Vec<(str, std.json.Value)> = [("name", game.json.of_text(node.label)), ("role", game.json.of_text(role_name(node.role)))]
+        if node.value is .Some(value) { members.push(("value", game.json.of_text(value))) }
+        if !node.description.is_empty() { members.push(("description", game.json.of_text(node.description))) }
+        if node.toggled is .Some(toggled) { members.push(("toggled", game.json.of_bool(toggled is .On))) }
+        if node.selected is .Some(selected) { members.push(("selected", game.json.of_bool(selected))) }
+        if node.disabled { members.push(("disabled", game.json.of_bool(true))) }
+        if node.id == tree.focus { members.push(("focused", game.json.of_bool(true))) }
+        if node.bounds is .Some(own) { members.push(("box", game.json.list([game.json.of_f64(own.left), game.json.of_f64(own.top), game.json.of_f64(own.right), game.json.of_f64(own.bottom)]))) }
+        nodes.push(game.json.object(move members))
+    }
+    game.json.object([("height", game.json.of_u64(size.height.to_u64())), ("nodes", game.json.list(move nodes)), ("width", game.json.of_u64(size.width.to_u64()))])
+}
+
+priv const USAGE: str = "battleplan-recorder dev panel CASES.json --out FOLDER"
 /// The command: what stands behind `dev panel`. LX10 calls it for `battleplan --recorder dev panel ..`. The answer says how many pictures were drawn.
-pub fn command(args: [str]) -> agent.Reply needs { tray.panel.Painting, std.sys.Env } { sys.missing() }
+pub fn command(args: [str]) -> agent.Reply needs { tray.panel.Painting, std.sys.Env } {
+    let (given, folder): (str, str) = ("", "")
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--out" && i + 1 < args.len() {
+            folder = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if !given.is_empty() || args[i].starts_with("-") { return misused("Nobody knows ${args[i]} here.") }
+        given = args[i].clone()
+        i += 1
+    }
+    if given.is_empty() || folder.is_empty() { return misused("The cases and the folder for the pictures are required.") }
+    let bytes = std.sys.Fs.read(given) catch { refused => return failed("$given: ${refused.kind.message()}") }
+    let words = std.text.from_utf8(bytes) catch { _ => return failed("$given isn't text") }
+    let cases = Case.read_all(words) catch { refused => return failed("$given: ${refused.text()}") }
+    std.sys.Fs.make_dir_all(folder) catch { refused => return failed("$folder: ${refused.kind.message()}") }
+    let card = wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+    draw(cases, folder, card) catch { refused => return failed(if refused.name.is_empty() { refused.why.clone() } else { "${refused.name}: ${refused.why}" }) }
+    agent.Reply.ok(game.json.object([("drawn", game.json.of_u64(cases.len()))]))
+}
+priv fn misused(why: str) -> agent.Reply { agent.Reply.failed(agent.Failure.usage("args.invalid", why).with_hint(USAGE)) }
+priv fn failed(why: str) -> agent.Reply { agent.Reply.failed(agent.Failure.failed("dev.failed", why)) }
