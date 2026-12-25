@@ -14,13 +14,14 @@ recording holds are not looked at. An answer is one table at one hour, one saved
         long8 whole (8 runs), loads8 whole (3 runs), uk8 whole (modded), fixture8 whole
         noise, wild, extreme              28 cases   49,772 hours    595,174 answers, 0 differ
         the reader's own seven cases       7 cases    6,336 hours    120,969 answers, 0 differ
-        with the case maker of that day: extreme numbers on uk8 and fixture8, six of which differed then
+        with the case maker of that day: extreme numbers on uk8 and fixture8. All differed then: six in the words of a refusal, one in a
+        saved state that nobody reads
     each writer alone, wild and extreme   76 cases  266,000 hours    947,583 answers, 0 differ
     altogether                           137 cases  419,799 hours  2,061,539 answers, 0 differ
     28 scenes made by hand, with 400 damaged saved states where there is a resume: 28 scenes, 0 differ
     definitions of loads8, long8, uk8 and main7: 527 lines, 0 differ. main7 holds a small made-up pack: 11 of its 14 lines are refusals
 
-THE COST, five rounds in turn on one Boat machine (the table, and every reuse of Rust's with ours beside it, are in V1.toml)
+THE COST, nine rounds in turn on one Boat machine (the table, and every reuse of Rust's with ours beside it, are in V1.toml)
     all writers together, microseconds an hour of recording, Rust and ours: long8 1,522 and 743 (0.49, rounds 0.42 to 0.74), uk8 961 and 495
     (0.51, rounds 0.47 to 0.57); an ordinary hour 945 and 377, 485 and 187; the worst 16,555 and 7,718, 9,350 and 5,922
     Before: 0.85 and 1.07. Requests for memory an hour 1,243 and 2,281, before 7,568 and 20,625 (over 1,500 hours)
