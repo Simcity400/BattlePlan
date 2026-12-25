@@ -29,9 +29,9 @@ pub extern service Linux {
     @target(os = "linux") priv fn error_at() -> std.ffi.Ptr<i32> = "__errno_location"
     @target(os = "linux") priv fn leave(code: i32) = "_exit"
 }
-priv fn refused_by_linux(what: str) -> Refused needs { Linux } {
+priv fn refused_by_linux(what: str) -> Refused needs { Linux, std.Unsafe } {
     if !(std.os.target() is .Linux) { return elsewhere() }
-    Refused { why: "$what: ${sys.files.system_words(Linux.error_at().read().to_u32())}" }
+    Refused { why: "$what: ${(std.os.Errno { code: Linux.error_at().read() }).message()}" }
 }
 priv fn elsewhere() -> Refused { Refused { why: "the native game runs on Linux alone" } }
 
@@ -69,7 +69,7 @@ pub fn Crossings.check(crossings: Crossings, running: exe.linux.Running, mark: M
 }
 
 /// Writes the crossings and leads the game into them. After a refusal the game's code is as it was.
-pub fn Crossings.publish(crossings: Crossings, running: exe.linux.Running) needs { Linux } fails { Refused } {
+pub fn Crossings.publish(crossings: Crossings, running: exe.linux.Running) needs { Linux, std.Unsafe } fails { Refused } {
     if !(std.os.target() is .Linux) { fail elsewhere() }
     let _ = Linux.put(crossings.at, crossings.code, crossings.code.len())
     if Linux.protect(crossings.at, crossings.room, READ | EXECUTE) != 0 { fail refused_by_linux("our memory can't be made executable") }

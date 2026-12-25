@@ -23,7 +23,9 @@ test "a session waits for the end of the one before it, and of several the last 
 
 test "what isn't a word of ours means nothing" {
     let orders = Orders.new()
-    for packet in [b"".to_vec(), b"begin".to_vec(), b"begin ".to_vec(), b"begin here".to_vec(), b"stop".to_vec(), [0xffu8, 0xfe]] { assert orders.hear(packet) == .Nothing }
+    for word in ["", "begin", "begin ", "begin here", "stop"] { assert orders.hear(std.bytes.of_str(word)) == .Nothing }
+    let broken = [0xffu8, 0xfe]
+    assert orders.hear(broken) == .Nothing
     assert orders.hear(b"begin /one") == .Begin("/one")
 }
 
@@ -31,6 +33,6 @@ test "a reason fits into a packet, and no letter is cut in two" {
     assert refused_word("no") == "refused no"
     let long = "a".repeat(LONGEST_WORD - 9)
     assert refused_word(long).len() == LONGEST_WORD - 1
-    let cut = refused_word("$longäb")
+    let cut = refused_word("${long}äb")
     assert cut.len() == LONGEST_WORD - 1 && cut.ends_with("a")
 }
