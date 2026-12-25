@@ -1,0 +1,74 @@
+namespace settings.export
+
+priv const HOURS: game.time.Extent = game.time.Extent { first: 0, last: 7200 }
+priv fn dialog() -> Export {
+    let exported = Export.new()
+    let framed = Framed.new()
+    framed.board = Board.of_map()
+    let _ = try exported.step(.Configure(Setup { recording: settings.campaigns.RecordingId { text: "r" }, branch: 1, extent: HOURS, target: .Map, framed }))
+    exported
+}
+priv fn config_of(exported: Export) -> ExportConfig { if exported.configuring() is .Some(held) { held.job.config } else { ExportConfig.new(HOURS) } }
+
+test "a loop gets a size and a speed of its own" {
+    let exported = dialog()
+    let config = config_of(exported)
+    assert config.hours_per_second == 120.0
+    config.output = .Loop(.Gif)
+    let _ = exported.step(.Edit(config))?
+    let looped = config_of(exported)
+    assert [looped.width, looped.height] == [640, 360] && looped.hours_per_second == 1200.0 && looped.loop_fps == 15
+}
+test "a picture whose range ends before it begins ends nothing" {
+    let exported = dialog()
+    let config = ExportConfig { output: .Picture, from: 500, to: 20, ..config_of(exported) }
+    let _ = exported.step(.Edit(config))?
+    config.at = 700.0
+    let _ = exported.step(.Edit(config))?
+    let _ = exported.step(.Undo)?
+    assert config_of(exported).at == 0.0
+}
+test "a frame has the shape and the size of its job" {
+    let exported = dialog()
+    let .Some(held) = exported.configuring() else { assert false; return }
+    assert held.job.frame() == Frame { shape: .Wide, size: [1920, 1080], interface: .Auto }
+}
+test "zooming in one go is one step back" {
+    let exported = dialog()
+    let config = config_of(exported)
+    for part in [0.1f32, 0.2f32, 0.3f32] {
+        config.crop = Crop { x: part, y: 0.0f32, width: 0.5f32, height: 0.5f32 }
+        let _ = exported.step(.Edit(config))?
+    }
+    let _ = exported.step(.Undo)?
+    assert config_of(exported).crop.is_full() && !exported.can_undo() && exported.can_redo()
+}
+test "an export asks for a file, runs and is done" {
+    let exported = dialog()
+    let effects = exported.step(.Start)?
+    let .Pick { token, name, .. } = effects[0] else { assert false; return }
+    assert name == "battleplan-map.mp4"
+    let started = exported.step(.Picked(PickedFile { token, path: .Some(settings.paths.Path.of("C:/film")) }))?
+    let .Start { token: run, job } = started[0] else { assert false; return }
+    assert job.destination == .Some(settings.paths.Path.of("C:/film.mp4")) && exported.kind() == "running"
+    let _ = exported.step(.NotFinished(NotFinished { token: run, why: "disk full", partial: .Some(9) }))?
+    assert exported.step(.Dismiss)? == [ExportEffect.Forget { token: run }]
+}
+test "a neighbour fills the hole of a widget that is taken out" {
+    let hand = [Placed { x: 0.0f32, y: 0.0f32, w: 0.5f32, h: 1.0f32 }, Placed { x: 0.5f32, y: 0.0f32, w: 0.5f32, h: 1.0f32 }]
+    let board = Board.new()
+    board.hand.insert(.Wide, [(settings.pages.PlacementId { number: 1 }, hand[0]), (settings.pages.PlacementId { number: 2 }, hand[1])])
+    let left = board.without([1920, 1080], settings.pages.PlacementId { number: 1 })
+    let .Some(kept) = left.hand.get_cloned(.Wide) else { assert false; return }
+    assert kept.len() == 1 && kept[0].1 == Placed.WHOLE
+}
+test "remembered exports that can't be read are left out" {
+    let text = "{\"last\":[{\"target\":\"Map\"}],\"presets\":[1],\"more\":true}"
+    assert game.json.from_bytes<Exports>(text)?.is_empty()
+    assert game.json.from_bytes<Exports>("[]")?.is_empty()
+}
+test "sizes and speeds are read as they are typed" {
+    assert parse_size_limit(" 12.5 ")? == 12.5 && (try parse_size_limit("1e3")) is .Err(_)
+    assert read_speed("2d", false) == .Some(48.0) && read_speed("6h", true) == .Some(6.0) && read_clock("1:30") == .Some(90.0)
+    assert span_text(24 * 400) == "1 year 1 month" && megabytes_label(20.0) == "20 MB"
+}

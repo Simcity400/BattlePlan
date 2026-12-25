@@ -1,0 +1,17 @@
+/// A list that begins anew when something is opened or left.
+namespace widget.family
+
+pub fn is_scrolled(w: widget.core.Widget) -> bool { w.list.scroll.at() != 0.0 || w.list.scroll.target() != 0.0 }
+/// The next build shows everything at its place at once. The core does this itself when its own list scrolls, but does not see a
+/// place that a family throws away; so that is told with the columns of the widget, which stay where they are.
+pub fn show_at_once(mut w: widget.core.Widget) {
+    let across = w.across
+    w.scroll_across(across + 1.0, across + 1.0)
+    w.scroll_across(across, across)
+}
+/// Forgets what the list of the widget had: its place, what it pointed at and the row of the keyboard.
+pub fn start_list(mut w: widget.core.Widget) {
+    let was_scrolled = is_scrolled(w)
+    w.list = widget.core.ListState {}
+    if was_scrolled { show_at_once(mut w) }
+}

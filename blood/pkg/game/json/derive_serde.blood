@@ -1,0 +1,272 @@
+/// Writes `game.json.Serde` for a struct from its fields or for an enum from its cases, in the order of their declaration.
+namespace game.json
+
+@budget(max_steps: 40000000)
+pub fn derive_serde(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_serde(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+priv fn no(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
+
+priv fn plan_serde(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    if s.variants().len() != 0 { return plan_enum(s)? }
+    plan_struct(s)?
+}
+
+priv fn plan_struct(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let fields = s.fields()
+    if fields.is_empty() { fail no("", "a struct without fields has nothing to read") }
+    let b = std.meta.builder(s)
+    let serde = s.trait_def
+    let head = std.meta.def_attrs(s, s.target)
+    let target = s.target
+    let named = std.meta.def_info(s, target).name
+    let all_lack = std.meta.attr_bool(head, "default")?
+    let is_transparent = std.meta.attr_bool(head, "transparent")?
+    if is_transparent && fields.len() != 1 { fail no("", "`transparent` is for a struct of one field") }
+    if fields.len() > 64 { fail no("", "a struct of more than 64 fields") }
+    let slot = std.meta.declared_use(s, "game.json.slot")?
+    let is_called = std.meta.declared_use(s, "game.json.is_called")?
+    let shape = std.meta.declared_use(s, "game.json.Shape")?
+    let put = std.meta.declared_use(s, "game.json.push_text")?
+    let put_field = std.meta.declared_use(s, "game.json.put_field")?
+    let read_fields = std.meta.declared_use(s, "game.json.read_fields")?
+    let no_field = std.meta.declared_use(s, "game.json.no_field")?
+    let no_shape = std.meta.declared_use(s, "game.json.no_shape")?
+    let x = std.meta.param(mut b, 0)
+    let written = std.meta.param(mut b, 1)
+    let blanks: Vec<std.meta.FieldInit> = []
+    let (lacks, nullable) = (quote { 0u64 }, quote { 0u64 })
+    let name_of = quote { "" }
+    let asked = std.meta.param(mut b, 0)
+    let puts: Vec<std.meta.Expr> = [quote { $put(mut $written, "{") }]
+    let is_empty = quote { true }
+    let takes = quote { $no_field() }
+    let place: u64 = 0
+    for f in fields { if !std.meta.attr_bool(f.attrs, "skip")? { place += 1 } }
+    let count = place
+    let where_is = quote { $count }
+    let at = std.meta.param(mut b, 1)
+    let from = std.meta.param(mut b, 2)
+    let held = std.meta.param(mut b, 3)
+    for i in 0..fields.len() {
+        // From the last to the first, because the choice of a field is built from the inside.
+        let f = fields[fields.len() - 1 - i]
+        let ty = f.ty
+        let name = f.name.clone()
+        if std.meta.attr_bool(f.attrs, "skip")? { continue }
+        place -= 1
+        let own = std.meta.attr_str(f.attrs, "rename", "")?
+        let shown = if own == "" { name.clone() } else { own }
+        let may_lack = std.meta.bool_lit(mut b, all_lack || std.meta.attr_bool(f.attrs, "default")?)
+        lacks = quote { $lacks | $slot($place, $may_lack) }
+        nullable = quote { $nullable | $slot($place, $serde.is_nullable::<$(ty)>()) }
+        where_is = quote { if $is_called($asked, $shown) { $place } else { $where_is } }
+        name_of = quote { if $asked == $place { $shown } else { $name_of } }
+        takes = quote { if $at == $place { $x.$name = $serde.read::<$(ty)>(mut $from, $held)? } else { $takes } }
+    }
+    for f in fields {
+        let ty = f.ty
+        let name = f.name.clone()
+        blanks.push(std.meta.FieldInit { name: name.clone(), value: quote { $serde.blank::<$(ty)>() } })
+        if std.meta.attr_bool(f.attrs, "skip")? { continue }
+        let own = std.meta.attr_str(f.attrs, "rename", "")?
+        let shown = if own == "" { name.clone() } else { own }
+        let leaves = std.meta.attr_bool(f.attrs, "leave_out")?
+        let leave_out = std.meta.bool_lit(mut b, leaves)
+        let quoted = "${std.json.encode(shown)}:"
+        puts.push(quote { $put_field(mut $written, $quoted, $x.$name, $leave_out) })
+        is_empty = quote { $is_empty && $serde.is_empty($x.$name) }
+    }
+    puts.push(quote { $put(mut $written, "}") })
+    let r = std.meta.param(mut b, 0)
+    let bytes = std.meta.param(mut b, 1)
+    let what = "struct $named"
+    let denies = std.meta.attr_bool(head, "deny")?
+    let deny = std.meta.bool_lit(mut b, denies)
+    let own_blank = std.meta.attr_fn(head, "blank")?
+    let blank = if own_blank is .Some(own) { quote { $own() } } else { quote { $target { ..$blanks } } }
+    let only = fields[0]
+    let only_ty = only.ty
+    let only_name = only.name.clone()
+    let read = quote { $read_fields(mut $r, $bytes, $what)? }
+    let write = quote { ..$puts; }
+    let shown_shape = quote { $shape { count: $count, lacks: $lacks, nullable: $nullable, deny: $deny } }
+    if is_transparent {
+        let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: only_name.clone(), value: quote { $serde.read::<$(only_ty)>(mut $r, $bytes)? } }]
+        read = quote { $target { ..$inits } }
+        write = quote { $serde.write($x.$only_name, mut $written) }
+        shown_shape = quote { $no_shape() }
+    }
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "read", overflow: .Default, body: read },
+        std.meta.ImplFn { name: "write", overflow: .Default, body: write },
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: blank },
+        std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
+        std.meta.ImplFn { name: "shape", overflow: .Default, body: shown_shape },
+        std.meta.ImplFn { name: "place_of_field", overflow: .Default, body: where_is },
+        std.meta.ImplFn { name: "name_of_field", overflow: .Default, body: name_of },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: takes },
+    ]
+    std.meta.emit(b, functions)
+}
+
+priv fn plan_enum(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let cases: Vec<std.meta.Variant> = []
+    let has_skipped = false
+    for case in s.variants() { if std.meta.attr_bool(case.attrs, "skip")? { has_skipped = true } else { cases.push(case.clone()) } }
+    if cases.is_empty() { fail no("", "an enum whose cases are all skipped has nothing to read") }
+    let b = std.meta.builder(s)
+    let head = std.meta.def_attrs(s, s.target)
+    let rule = std.meta.attr_str(head, "rename_all", "")?
+    let target = s.target
+    let named = std.meta.def_info(s, target).name
+    let serde = s.trait_def
+    let no_case = std.meta.declared_use(s, "game.json.no_case")?
+    let no_shape = std.meta.declared_use(s, "game.json.no_shape")?
+    let no_field = std.meta.declared_use(s, "game.json.no_field")?
+    let open_case = std.meta.declared_use(s, "game.json.open_case")?
+    let names: Vec<std.meta.Expr> = []
+    let taken: Vec<str> = []
+    let arms: Vec<std.meta.MatchArm> = []
+    let usual: u64 = 0
+    for i in 0..cases.len() {
+        let case = cases[i]
+        if case.fields.len() > 0 && !case.positional { fail no(case.name, "give the fields a struct of their own and let the case hold it, with `fields: true`") }
+        let own = std.meta.attr_str(case.attrs, "rename", "")?
+        let shown = if own == "" { spelled_case(case.name, rule)? } else { own }
+        if taken.contains(shown) { fail no(case.name, "two cases are called `$shown`") }
+        taken.push(shown.clone())
+        if std.meta.attr_bool(case.attrs, "default")? { usual = i }
+        names.push(quote { $shown })
+        let arm = put_case(mut b, s, case, shown)?
+        arms.push(arm)
+    }
+    if has_skipped {
+        let others = std.meta.wild_pat(mut b)
+        let refused = quote { $no_field() }
+        arms.push(std.meta.arm(mut b, others, refused))
+    }
+    let found = std.meta.local(mut b, "found")
+    let read = quote { $no_case() }
+    for i in 0..cases.len() {
+        let place = cases.len() - 1 - i
+        let one = take_case(mut b, s, cases[place], named)?
+        read = quote { if $found.at == $place { $one } else { $read } }
+    }
+    let r = std.meta.param(mut b, 0)
+    let bytes = std.meta.param(mut b, 1)
+    let case_def = std.meta.declared_use(s, "game.json.Case")?
+    let case_ty = std.meta.push_ty(mut b, .Named { def: case_def, args: [] })
+    let opened = quote { $open_case(mut $r, $bytes, [..$names])? }
+    let whole_read = std.meta.let_expr(mut b, "found", case_ty, opened, read)
+    let x = std.meta.param(mut b, 0)
+    let first = cases[usual]
+    let first_name = first.name.clone()
+    let own_blank = std.meta.attr_fn(head, "blank")?
+    let blank = quote { $target.$first_name {} }
+    if own_blank is .Some(own) { blank = quote { $own() } } else if !first.fields.is_empty() {
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in first.fields {
+            let ty = f.ty
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $serde.blank::<$(ty)>() } })
+        }
+        blank = std.meta.positional_variant(mut b, target, first_name, inits)
+    }
+    let is_empty = quote { false }
+    if first.fields.is_empty() {
+        let usual_pattern = std.meta.variant_bind_pat(mut b, target, first_name, "the_", first.fields)
+        let yes = quote { true }
+        let answers: Vec<std.meta.MatchArm> = [std.meta.arm(mut b, usual_pattern, yes)]
+        if has_skipped || cases.len() > 1 {
+            let others = std.meta.wild_pat(mut b)
+            let not_so = quote { false }
+            answers.push(std.meta.arm(mut b, others, not_so))
+        }
+        is_empty = quote { match $x { ..$answers } }
+    }
+    let functions: Vec<std.meta.ImplFn> = [
+        std.meta.ImplFn { name: "read", overflow: .Default, body: whole_read },
+        std.meta.ImplFn { name: "write", overflow: .Default, body: quote { match $x { ..$arms } } },
+        std.meta.ImplFn { name: "blank", overflow: .Default, body: blank },
+        std.meta.ImplFn { name: "is_nullable", overflow: .Default, body: quote { false } },
+        std.meta.ImplFn { name: "is_empty", overflow: .Default, body: is_empty },
+        std.meta.ImplFn { name: "shape", overflow: .Default, body: quote { $no_shape() } },
+        std.meta.ImplFn { name: "place_of_field", overflow: .Default, body: quote { 0u64 } },
+        std.meta.ImplFn { name: "name_of_field", overflow: .Default, body: quote { "" } },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: quote { $no_field() } },
+    ]
+    std.meta.emit(b, functions)
+}
+
+/// Writes one case: `"A"`, `{"A":1}` or `{"A":[1,2]}`.
+priv fn put_case(mut b: std.meta.Builder, s: std.meta.Schema, case: std.meta.Variant, name: str) -> std.meta.MatchArm fails { std.meta.Refused } {
+    let put = std.meta.declared_use(s, "game.json.push_text")?
+    let serde = s.trait_def
+    let out = std.meta.param(mut b, 1)
+    let count = case.fields.len()
+    let quoted = std.json.encode(name)
+    let open = if count == 0 { quoted } else if count == 1 { "{$quoted:" } else { "{$quoted:[" }
+    let steps: Vec<std.meta.Expr> = [quote { $put(mut $out, $open) }]
+    for i in 0..count {
+        let held = std.meta.local(mut b, "the_".concat(case.fields[i].name))
+        if i > 0 { steps.push(quote { $put(mut $out, ",") }) }
+        steps.push(quote { $serde.write($held, mut $out) })
+    }
+    let close = if count == 1 { "}" } else { "]}" }
+    if count > 0 { steps.push(quote { $put(mut $out, $close) }) }
+    let pattern = std.meta.variant_bind_pat(mut b, s.target, case.name, "the_", case.fields)
+    let body = quote { ..$steps; }
+    std.meta.arm(mut b, pattern, body)
+}
+
+/// Reads the values of one case, whose name has been read.
+priv fn take_case(mut b: std.meta.Builder, s: std.meta.Schema, case: std.meta.Variant, named: str) -> std.meta.Expr fails { std.meta.Refused } {
+    let r = std.meta.param(mut b, 0)
+    let bytes = std.meta.param(mut b, 1)
+    let found = std.meta.local(mut b, "found")
+    let target = s.target
+    let variant = case.name.clone()
+    let count = case.fields.len()
+    if count == 0 {
+        let unit = std.meta.declared_use(s, "game.json.unit_case")?
+        return quote { $unit($found, mut $r, $bytes)?; $target.$variant {} }
+    }
+    if count == 1 {
+        let ty = case.fields[0].ty
+        let held_case = std.meta.declared_use(s, "game.json.held_case")?
+        let value = quote { $held_case::<$(ty)>($found, mut $r, $bytes)? }
+        if std.meta.attr_bool(case.attrs, "fields")? {
+            let fields_case = std.meta.declared_use(s, "game.json.fields_case")?
+            let what = "struct variant $named::$variant"
+            value = quote { $fields_case::<$(ty)>($found, mut $r, $bytes, $what)? }
+        }
+        let init: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: case.fields[0].name.clone(), value }]
+        return std.meta.positional_variant(mut b, target, variant, init)
+    }
+    let open_items = std.meta.declared_use(s, "game.json.open_items")?
+    let read_item = std.meta.declared_use(s, "game.json.read_item")?
+    let close_items = std.meta.declared_use(s, "game.json.close_items")?
+    let kind = "tuple variant $named::$variant"
+    let what = "$kind with $count elements"
+    let inits: Vec<std.meta.FieldInit> = [std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, "the_".concat(f.name)) } for f in case.fields]
+    let built = std.meta.positional_variant(mut b, target, variant, inits)
+    let body = quote { $close_items($found, mut $r, $bytes, $count)?; $built }
+    for i in 0..count {
+        let place = count - 1 - i
+        let f = case.fields[place]
+        let ty = f.ty
+        let value = quote { $read_item::<$(ty)>(mut $r, $bytes, $place, $what)? }
+        body = std.meta.let_expr(mut b, "the_".concat(f.name), f.ty, value, body)
+    }
+    quote { $open_items($found, mut $r, $bytes, $kind)?; $body }
+}
+
+/// serde's spelling of a case name: every capital begins a word.
+priv fn spelled_case(name: str, rule: str) -> str fails { std.meta.Refused } {
+    if rule == "" { return name.clone() }
+    if rule != "camelCase" { fail no("", "unknown rename_all `$rule`") }
+    let first = std.text.ascii_lower_str("${name[..1]}")
+    "$first${name[1..]}"
+}

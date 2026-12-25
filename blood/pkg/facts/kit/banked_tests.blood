@@ -1,0 +1,25 @@
+namespace facts.kit
+
+priv fn over(joined: bool) -> Handover { Handover { at: record.file.RunHour { run: 0, hour: 50 }, from: 51, whole: true, joined, seam: if joined { .Some(Seam { last: 50, first: 50, handed: 50 }) } else { .None } } }
+
+test "counts of runs add up by key, and what has no row any more keeps what it had" {
+    let nothing: Banked<(u32, u32)> = Banked.nothing(2)
+    assert nothing.before((1, 1), 0) == 0 && !nothing.is_carried() && nothing.keys().is_empty()
+    let one = Banked.handed_on(nothing, [(2, 1), (1, 7)], [10, 20, 30, 40], over(true), false)
+    assert one.keys() == [(1u32, 7u32), (2, 1)] && one.before((2, 1), 0) == 10 && one.before((2, 1), 1) == 20 && one.before((1, 7), 1) == 40 && one.before((1, 8), 1) == 0
+    let two = Banked.handed_on(one, [(3, 0), (2, 1), (0, 0)], [1, 2, 3, 4, 5, std.i64.MAX], over(true), false)
+    assert two.keys() == [(0u32, 0u32), (1, 7), (2, 1), (3, 0)]
+    assert two.total((2, 1), 0, 100) == 113 && two.total((2, 1), 1, 0) == 24 && two.before((1, 7), 0) == 30 && two.total((0, 0), 1, 1) == std.i64.MAX
+    // The hour of the load was read again: only a pause lies between, and that is told, but nothing is missing.
+    assert !two.missed && two.is_carried() && two.figure(5, "why") is .Known(5)
+}
+
+test "a run that does not say how it goes on may have missed something, and so may a table that was not whole" {
+    let nothing: Banked<u32> = Banked.nothing(1)
+    let lost = Banked.handed_on(nothing, [4], [9], over(false), false)
+    assert lost.missed && lost.figure(9, "why") is .Incomplete { units, remark, why } && units == 9 && remark == .AtLeast && why == "why"
+    let stale = Banked.handed_on(nothing, [4], [9], over(true), true)
+    assert stale.missed && stale.figure(9, "why") is .Incomplete { why: said, .. } && said.starts_with("An hour on ")
+    // Once missed, always missed.
+    assert Banked.handed_on(lost, [4], [1], over(true), false).missed
+}

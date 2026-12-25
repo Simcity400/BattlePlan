@@ -1,0 +1,23 @@
+namespace facts.land
+
+test "the subject of the designer's window comes back as it went in" {
+    let shown = TemplateShown { template: 7, hour: 1200, stats: [("soft-attack", .Ok("12.5")), ("hardness", .Err("Not recorded"))] }
+    assert shown.subject() == "template:7\u{1f}1200\u{1f}soft-attack=+12.5\u{1f}hardness=-Not recorded"
+    assert TemplateShown.of(shown.subject()) == .Some(shown)
+    assert TemplateShown.of("template:7\u{1f}1200") == .Some(TemplateShown { template: 7, hour: 1200, stats: [] })
+}
+
+test "a text that is no such subject is refused, also where a sign is another character" {
+    for text in ["", "template:7", "template:x\u{1f}1200", "template:7\u{1f}1200\u{1f}speed", "template:7\u{1f}1200\u{1f}speed=", "template:7\u{1f}1200\u{1f}speed=4", "template:7\u{1f}1200\u{1f}speed=\u{e9}"] {
+        assert TemplateShown.of(text) is .None
+    }
+}
+
+test "the reason of hours without command names ends with these hours" {
+    let found = LeaderCommands { spans: facts.kit.SpanRows.nothing(), names: [], texts: [], dark: [facts.kit.DarkHours { first: 10, last: 19, why: 0 }], reasons: [std.bytes.of_str("Commands are only partly recorded at this hour")] }
+    let dark = command_names(record.file.RunHour { run: 0, hour: 12 }, found, CommandNames.nothing())
+    assert dark.held == record.hour.Held { from: 10, until: 20 }
+    assert dark.missing == .Some(value.missing.Missing.part("Commands are only partly recorded at this hour"))
+    let before = command_names(record.file.RunHour { run: 0, hour: 5 }, found, CommandNames.nothing())
+    assert before.missing is .None && before.held == record.hour.Held { from: 5, until: 10 }
+}

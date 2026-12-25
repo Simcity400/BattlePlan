@@ -1,0 +1,12 @@
+/// Answers what the Rust app answers to a page: what its charts show (`charts`), the pages of its logs (`pages`), rows in order and
+/// for some countries (`rows`), and whether everything holds for as long as it says (`held`).
+Package {
+    name: "parity_f1"
+    entry: "parity_f1.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "game" }, Dep { name: "value" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "glyph", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "draw", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

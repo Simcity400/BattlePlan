@@ -36,16 +36,21 @@ fn Ledger.holds(ledger: Ledger, kind: u8) -> bool {
         .Enemy => kind == ENEMY_KIND
     }
 }
-/// What a month's equipment is split by.
+/// What a month is split by: the type of its equipment, for men who killed them, or the army group.
 @derive(Copy, Eq, Hash)
 pub enum Stack { Type, ArmyGroup }
+/// What is added up of the log: the equipment of a ledger, or the men.
+@derive(Copy, Eq)
+enum Booked { Equipment(Ledger), Men }
+/// Its number in a finding, which holds the men alone.
+fn Booked.number(of: Booked) -> u8 { match of { .Equipment(ledger) => std.arena.Ordinal.index(ledger).to_u8(), .Men => 0 } }
 
 /// The numbers of the game's designs in the log lack their upper half, which is the same for all of them.
 const DESIGN_REFERENCE: u64 = 70
 
 /// Why a month's figure is not known.
 @derive(Copy, Eq, std.arena.Ordinal)
-enum Unknown { Nothing, Amount, NoReadYet, AfterRead, NotKept }
+enum Unknown { Nothing, Amount, NoReadYet, AfterRead, NotKept, NoDate, NoGround, NoAir, NoNavy }
 fn Unknown.text(unknown: Unknown) -> str {
     match unknown {
         .Nothing => ""
@@ -53,6 +58,10 @@ fn Unknown.text(unknown: Unknown) -> str {
         .NoReadYet => "Equipment losses for months before this country was first read are not known"
         .AfterRead => "Equipment losses written after this country was last read are not known"
         .NotKept => "Equipment losses for months the recording did not keep are not known"
+        .NoDate => "A manpower loss had no recorded date at this hour"
+        .NoGround => "Ground manpower losses were not recorded at this hour"
+        .NoAir => "Air manpower losses were not recorded at this hour"
+        .NoNavy => "Navy manpower losses were not recorded at this hour"
     }
 }
 
@@ -68,6 +77,8 @@ enum Part {
     /// An army whose group is not known: it stands under `parent`, which nobody has seen, or it is gone (0) and nobody saw it
     /// before.
     Unplaced { army: u64, parent: u64 }
+    /// Men killed by enemy ground forces, aircraft or ships: 0, 1 or 2.
+    Killer(u8)
 }
 /// Parts in the order in which they were met, each once. Amounts name them by their place.
 struct Parts { list: Vec<Part>, places: Map<Part, u32> }
@@ -153,7 +164,7 @@ fn read_log(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, ledger: L
     let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
     let active = active_armies(tables, held, scope)
     if scope.slots is .None {
-        reading.books(tables, memory, active, headers.by_key)
+        reading.books(tables, memory, active, headers.every_row())
     } else {
         for country in countries_of(tables, scope.slots ?? []) {
             let high = country.to_u64() << 8

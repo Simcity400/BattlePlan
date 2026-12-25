@@ -1,0 +1,410 @@
+/// Writes a finished recording anew as our app wants to read it: columns that somebody reads get more states, what is read
+/// together lies together, and everything is packed as small as it gets.
+namespace record.write
+
+/// What a treatment did to the size.
+@derive(Copy)
+pub struct Treated {
+    pub before: u64
+    pub after: u64
+    /// About what the recording takes as the Rust app packs it, without tables of the kind `FoundTable`. `after` is at most
+    /// `MOST_GROWN` hundredths more. For format 1, which that app can't pack, it is what our own sections take.
+    pub plain: u64
+    /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the states take beyond the first one of
+    /// each column. 0 when that is no more than the states of the file took.
+    pub kappa: u64
+    pub states: u64
+    /// What the tables take that were worked out from the runs, and how many are not in the file: there was no room for them.
+    /// Whoever opens it works them out.
+    pub found: u64
+    pub left_out: u64
+    /// Whether its sections are laid out for reading. When that takes too much they stay as they are and are only packed.
+    pub is_laid_out: bool
+}
+
+/// New states may take this many hundredths. When they would take more, each must pay off twice as much, at most this many times
+/// over.
+priv const MOST_STATES: u64 = 4
+priv const DOUBLINGS: u64 = 4
+
+/// Whether the recording is of format 1, which the Rust app of today neither opens nor packs.
+fn is_early(container: record.file.Container) -> bool { container.format < record.file.MIN_FORMAT }
+
+/// What a treatment leaves for the next one.
+const LAYOUT_NAME: str = "format.layout"
+
+struct LayoutMark {
+    /// The `record.layout.VERSION` it was done by, and the revision that it was made from, as `packed_from` tells it.
+    version: u64
+    origin: record.file.RevisionPlace
+    /// What each run takes as the Rust app packs it. A run that ended never changes, so nobody has to weigh it twice.
+    plain: Vec<(u32, u64)>
+}
+
+priv fn LayoutMark.encode(mark: LayoutMark) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut out, mark.version)
+    push_revision(mut out, mark.origin)
+    record.codec.push_varint_u64(mut out, mark.plain.len())
+    for (run, bytes) in mark.plain {
+        record.codec.push_varint_u64(mut out, run.to_u64())
+        record.codec.push_varint_u64(mut out, bytes)
+    }
+    out.into_vec()
+}
+
+priv fn read_mark(raw: [u8]) -> LayoutMark fails { record.file.Refused } {
+    let c = record.file.open_section(.Named, raw)?
+    let mark = LayoutMark { version: c.varint()?, origin: read_revision(mut c)?, plain: [] }
+    for _ in 0..c.count()? {
+        let run = c.count32()?
+        mark.plain.push((run, c.varint()?))
+    }
+    c.finish("the mark of a treatment")?
+    mark
+}
+
+/// The mark, also when the recording was written on since. One that can't be read counts as none.
+priv fn mark_of(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<LayoutMark> needs { record.file.Reading } {
+    let .Ok(.Some(raw)) = try container.named(LAYOUT_NAME, mut unpacker) else { return .None }
+    (try read_mark(raw)).ok()
+}
+
+/// The `record.layout.VERSION` by which a recording was laid out, or nothing when it wasn't, or when some of it was written since,
+/// also when that was packed small later.
+pub fn laid_out_by(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<u64> needs { record.file.Reading } {
+    let .Some(origin) = packed_from(container, mut unpacker) else { return .None }
+    let .Some(mark) = mark_of(container, mut unpacker) else { return .None }
+    if mark.origin == origin { .Some(mark.version) } else { .None }
+}
+
+/// Writes the recording into an empty file, with the tables that were `found` in its runs and without those of the forms named in
+/// `outdated`. A table takes the place of the one of its name and run, and when it is of another version, of all of that name.
+/// Every other one that the recording has stays. Its threads look often whether to `stop`.
+pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [FoundTable], outdated: [str], shares: Shares, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
+    let writer = Writer.create(move fd, LIVE_RULES)?
+    defer writer.close()
+    if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
+    if !container.root.open.is_empty() { fail .Misused { why: "a recording that goes on is not laid out for good" } }
+    check_found(found, container.runs)?
+    let tightener = Tightener.on(container)
+    tightener.shares = shares
+    tightener.most_based = BASE_MOST_TREATED
+    let done = try writer.treat_all(container, found, outdated, mut tightener, stop)
+    tightener.close()
+    (move done)?
+}
+
+/// What a treatment works with.
+struct Treatment {
+    /// The numbers of the forms in the new file, by those in the old one, for the tables that are laid out with the others.
+    forms: Vec<Option<u16>>
+    /// The tables that were found, new ones and those that the recording has. They get their place at the end.
+    findings: Vec<PressedTable>
+    /// What each run takes as the Rust app packs it. Empty as long as nobody knows.
+    plain: Vec<u64>
+    /// The same for everything beside the runs, the end of the file with it, and what others added there.
+    beside: u64
+    others: u64
+    /// What the list of the runs, the root and the marks of a recording that is packed take.
+    end: u64
+}
+
+priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, found: [FoundTable], outdated: [str], mut tightener: Tightener, stop: Stop) -> Treated needs { Writing } fails { NotWritten } {
+    let origin = identity(container, mut tightener.unpacker)
+    let earlier = mark_of(container, mut tightener.unpacker)
+    let others = writer.copy_beside(container, LAYOUT_NAME, mut tightener.unpacker, stop)?
+    let end = writer.end_takes(container)
+    let work = Treatment { forms: [], findings: [], plain: [], beside: writer.len() - others + end, others, end }
+    // Whoever asks the pass to do away with a table names its form. One that comes in another version does the same.
+    let gone: Vec<str> = []
+    for name in outdated { gone.push(name.clone()) }
+    for form in container.root.forms { if found.any({ table => table.name == form.name && table.version != form.version }) { gone.push(form.name.clone()) } }
+    for form in container.root.forms {
+        if gone.contains(form.name) { work.forms.push(.None) } else { work.forms.push(.Some(writer.form(form))) }
+    }
+    writer.gather_findings(container, found, mut work, mut tightener, stop)?
+    if !is_early(container) { work.plain = writer.weigh_all(container, work.forms, earlier, mut tightener, stop)? }
+    let (treated, runs) = writer.treat_runs(container, mut work, mut tightener, stop)?
+    let plain: Vec<(u32, u64)> = [(container.runs[at].run, work.plain[at]) for at in 0..work.plain.len()]
+    let mark = LayoutMark { version: record.layout.VERSION.to_u64(), origin, plain }.encode()
+    treated.left_out = writer.finish_treated(runs, mut work.findings, most_of(treated.plain).saturating_sub(work.end + mark.len() + EXTENT_BYTES), mut tightener, stop)?
+    writer.put_named(LAYOUT_NAME, mark)?
+    writer.mark_tight(origin)?
+    writer.commit()?
+    Treated { after: writer.len(), found: bytes_of(work.findings), ..treated }
+}
+
+/// Packs the tables that were found, and those of the recording that none of them replaces.
+priv fn Writer.gather_findings(mut writer: Writer, container: record.file.Container, found: [FoundTable], mut work: Treatment, mut tightener: Tightener, stop: Stop) needs { Writing } fails { NotWritten } {
+    for table in found {
+        stop.check()?
+        let .Some(at) = container.runs.find_index({ run => run.run == table.run }) else { continue }
+        work.findings.push(press_found(table, container.runs[at].first, container.runs[at].through, .Tight, mut tightener.presses, stop)?)
+        let _ = writer.form(table.form())
+    }
+    for run in container.runs {
+        stop.check()?
+        let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+        for at in 0..directory.tables.len() {
+            let .Some(form) = own_finding(container, directory.tables[at].table, work.forms) else { continue }
+            if found.any({ table => table.run == run.run && table.name == form.name }) { continue }
+            let .Some(held) = read_found(container, directory, at, form, mut tightener.unpacker, stop)? else { continue }
+            let pressed = press_found(held, run.first, run.through, .Tight, mut tightener.presses, stop)?
+            pressed.is_kept = true
+            work.findings.push(move pressed)
+        }
+    }
+}
+
+/// The form of a table that is one of ours and stays.
+priv fn own_finding(container: record.file.Container, table: record.file.TableId, forms: [Option<u16>]) -> Option<record.file.Form> {
+    let .Form(id) = table else { return .None }
+    let at = id.to_u64()
+    if at < forms.len() && forms[at] is .Some(_) && is_finding(container.root.forms[at]) { .Some(container.root.forms[at].clone()) } else { .None }
+}
+
+/// What an extent and a name take in the root, roughly.
+priv const EXTENT_BYTES: u64 = 40
+
+/// What a recording that is packed small has behind its runs: their list, the marks, the root and the footer.
+priv fn Writer.end_takes(writer: Writer, container: record.file.Container) -> u64 {
+    let root = encode_root(record.file.Root { revision: 1, facts: writer.facts.clone(), forms: container.root.forms.clone(), finished: .None, open: [], named: writer.named.clone() })
+    root.len() + record.file.FOOTER_BYTES + encode_run_list(container.runs).len() + 4 * EXTENT_BYTES
+}
+
+/// How large a recording may get that the Rust app packs to `plain` bytes.
+priv fn most_of(plain: u64) -> u64 { plain + plain / 100 * MOST_GROWN }
+
+/// Weighs the runs as the Rust app packs them.
+priv fn Writer.weigh_all(mut writer: Writer, container: record.file.Container, forms: [Option<u16>], mark: Option<LayoutMark>, mut tightener: Tightener, stop: Stop) -> Vec<u64> needs { Writing } fails { NotWritten } {
+    let is_packed = is_tight(container, mut tightener.unpacker)
+    let known: Vec<(u32, u64)> = if mark is .Some(held) { held.plain.clone() } else { [] }
+    let all: Vec<u64> = []
+    tightener.weighs = true
+    for run in container.runs {
+        if known.find_index({ held => held.0 == run.run }) is .Some(at) {
+            all.push(known[at].1)
+            continue
+        }
+        let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+        directory.tables.retain { table => own_finding(container, table.table, forms) is .None }
+        all.push(if is_packed { stored_run(container, directory, mut tightener.unpacker, mut tightener.presses)? } else { writer.weigh_run(container, directory, mut tightener, stop)? })
+    }
+    tightener.weighs = false
+    tightener.bases = Map.new()
+    all
+}
+
+/// Writes the runs but for the tables that were found, and returns their directories. Decides how much room the new states get.
+priv fn Writer.treat_runs(mut writer: Writer, container: record.file.Container, mut work: Treatment, mut tightener: Tightener, stop: Stop) -> (Treated, Vec<record.file.RunDirectory>) needs { Writing } fails { NotWritten } {
+    let start = writer.len()
+    let last = tightener.shares.kappa << DOUBLINGS
+    let is_known = !is_early(container)
+    let treated = Treated { before: container.length, after: 0, plain: 0, kappa: tightener.shares.kappa, states: 0, found: 0, left_out: 0, is_laid_out: true }
+    // Format 1 can't be weighed before it is written. Its own length is too much, so it may be written twice.
+    treated.plain = if is_known { work.beside + sum_of(work.plain) } else { container.length }
+    let runs: Vec<record.file.RunDirectory> = []
+    for is_sure in [false, true] {
+        let plans = plan_runs(container, work, treated.kappa, mut tightener, stop)?
+        while treated.kappa < last && states_of(container, plans) > treated.plain / 100 * MOST_STATES {
+            treated.kappa *= 2
+            plans = plan_runs(container, work, treated.kappa, mut tightener, stop)?
+        }
+        treated.states = states_of(container, plans)
+        let added: Vec<u64> = [plan.added for plan in plans]
+        let taken: Vec<u64> = []
+        runs = writer.lay_runs(container, work, plans, mut taken, mut tightener, stop)?
+        if is_known { break }
+        work.plain = [taken[at].saturating_sub(added[at]) for at in 0..taken.len()]
+        treated.plain = work.beside + sum_of(work.plain)
+        if is_sure || treated.states <= treated.plain / 100 * MOST_STATES || treated.kappa >= last { break }
+        writer.start_over(start, mut tightener)?
+    }
+    if is_known && writer.len() - work.others + directories_take(runs, mut tightener.presses)? + work.end > most_of(treated.plain) {
+        // Small sections cost too much here, as in recordings of a few hours.
+        writer.start_over(start, mut tightener)?
+        runs = []
+        for run in container.runs {
+            let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+            keep_tables(mut directory, container, work)
+            writer.tighten_run(container, mut directory, mut tightener, stop)?
+            runs.push(directory)
+        }
+        treated.is_laid_out = false
+        treated.states = 0
+    }
+    (treated, runs)
+}
+
+priv fn sum_of(bytes: [u64]) -> u64 {
+    let all: u64 = 0
+    for one in bytes { all += one }
+    all
+}
+
+priv fn directories_take(runs: [record.file.RunDirectory], mut presses: Presses) -> u64 needs { codec.zstd.Library } fails { NotWritten } {
+    let bytes: u64 = 0
+    for directory in runs { bytes += presses.press(.Live, encode_run_directory(directory))?.bytes.len() }
+    bytes
+}
+
+/// Gives up the runs that were written.
+priv fn Writer.start_over(mut writer: Writer, start: u64, mut tightener: Tightener) needs { Writing } fails { NotWritten } {
+    writer.file.cut(start)?
+    tightener.bases = Map.new()
+}
+
+/// Stores as many of the tables that were found as there is room for, and the directories. Returns how many were left out.
+priv fn Writer.finish_treated(mut writer: Writer, move runs: Vec<record.file.RunDirectory>, mut findings: Vec<PressedTable>, most: u64, mut tightener: Tightener, stop: Stop) -> u64 needs { Writing } fails { NotWritten } {
+    let taken = writer.len() + directories_take(runs, mut tightener.presses)?
+    let left_out = drop_beyond(mut findings, most.saturating_sub(taken))
+    for held in move runs {
+        let directory = held
+        for table in findings {
+            if table.run != directory.run { continue }
+            stop.check()?
+            let stored = writer.store_found(table)?
+            stored.table = .Form(writer.form_number(table.name))
+            directory.tables.push(stored)
+        }
+        writer.put_finished(mut directory)?
+    }
+    left_out
+}
+
+/// Leaves out the tables whose form is outdated and those that get their place at the end, and gives the others the numbers of the
+/// new file.
+priv fn keep_tables(mut directory: record.file.RunDirectory, container: record.file.Container, work: Treatment) {
+    let run = directory.run
+    for table in mut directory.tables {
+        table.table = match table.table {
+            .Recorded(id) => .Recorded(id)
+            .Form(id) => .Form(if is_apart(container, work, run, id) { GONE } else { new_form(work.forms, id) })
+            .Carry(id) => .Carry(new_form(work.forms, id))
+        }
+    }
+    directory.tables.retain { table => match table.table { .Recorded(_) => true, .Form(id) | .Carry(id) => id != GONE } }
+}
+
+priv const GONE: u16 = std.u16.MAX
+
+priv fn new_form(forms: [Option<u16>], id: u16) -> u16 { if id.to_u64() < forms.len() { forms[id.to_u64()] ?? GONE } else { GONE } }
+
+/// Whether the table of this form is among the ones that were found.
+priv fn is_apart(container: record.file.Container, work: Treatment, run: u32, id: u16) -> bool {
+    if id.to_u64() >= container.root.forms.len() { return false }
+    let form = container.root.forms[id.to_u64()]
+    is_finding(form) && work.findings.any({ table => table.run == run && table.name == form.name })
+}
+
+priv fn plan_runs(container: record.file.Container, work: Treatment, kappa: u64, mut tightener: Tightener, stop: Stop) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
+    let plans: Vec<Cuts> = []
+    for run in container.runs {
+        stop.check()?
+        let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+        keep_tables(mut directory, container, work)
+        plans.push(plan_cuts(container, directory, kappa, stop)?)
+    }
+    plans
+}
+
+/// `Treated.states`. Format 1 had far more states than any app of today writes, so they don't count.
+priv fn states_of(container: record.file.Container, plans: [Cuts]) -> u64 {
+    let (bytes, had) = (0u64, 0u64)
+    for plan in plans {
+        bytes += plan.added
+        if !is_early(container) { had += plan.had }
+    }
+    if bytes > had { bytes } else { 0 }
+}
+
+/// Lays the runs out, each by its plan, and writes them. `taken` gets what each takes with its directory.
+priv fn Writer.lay_runs(mut writer: Writer, container: record.file.Container, work: Treatment, move plans: Vec<Cuts>, mut taken: Vec<u64>, mut tightener: Tightener, stop: Stop) -> Vec<record.file.RunDirectory> needs { Writing } fails { NotWritten } {
+    let cuts = move plans
+    let runs: Vec<record.file.RunDirectory> = []
+    for at in 0..container.runs.len() {
+        let directory = container.run_directory(container.runs[at], mut tightener.unpacker) catch { why => fail .Held(why) }
+        keep_tables(mut directory, container, work)
+        let begins = writer.len()
+        let laid = writer.treat_run(container, directory, std.mem.replace(mut cuts[at], Cuts.none()), mut tightener, stop)?
+        taken.push(writer.len() - begins + tightener.presses.press(.Live, encode_run_directory(laid))?.bytes.len())
+        runs.push(laid)
+    }
+    runs
+}
+
+/// Lays one run out and writes everything but its directory, which it returns.
+priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, move cuts: Cuts, mut tightener: Tightener, stop: Stop) -> record.file.RunDirectory needs { Writing } fails { NotWritten } {
+    let begun = Begun { length: container.length, from: record.file.HEADER_BYTES }
+    let laying = Laying.over(container, begun, Manner { ends: true, groups: .ByReader, budget: 0 })
+    laying.regroups = true
+    laying.shares = tightener.shares
+    laying.cuts = cuts
+    let run = directory.clone()
+    let laid = laying.lay_run(container, directory, true, mut tightener.unpacker, stop)?
+    if is_early(container) {
+        let reads = record.write.hours.reads_table(mut writer)
+        laying.name_the_rest(container, mut laid, run, reads, mut tightener.unpacker, stop)?
+    }
+    let names: Vec<Vec<u64>> = Vec.from_fn(laying.image.parts.len()) { _ => [] }
+    for used in uses_of(laid, laying.image.pages_of(laid), tightener.shares.builds) {
+        if used.name is .Some(name) && part_of(used.extent) is .Some(at) { names[at].push(name) }
+    }
+    let works: Map<u64, u64> = Map.new()
+    for at in 0..laying.works.len() { works.insert(laying.works[at].part, at) }
+    let order = laying.image.order()
+    let placed: Vec<record.file.Extent> = Vec.filled(laying.image.parts.len(), nowhere())
+    let jobs: Vec<TightJob> = []
+    let waiting: Vec<u64> = []
+    let bytes: u64 = 0
+    for at in order.parts {
+        let source: TightSource = if works.get_cloned(at) is .Some(work) {
+            .Made(std.mem.replace(mut laying.works[work].work, .Raw([])))
+        } else if laying.image.parts[at].source is .Copied(extent) {
+            .Taken(extent)
+        } else { break }
+        bytes += match source { .Made(work) => work.length(), .Taken(extent) => extent.raw.to_u64() }
+        let job = writer.tight_job(container, source, std.mem.take(mut names[at]), mut tightener, stop)?
+        bytes += job.whole.len()
+        jobs.push(job)
+        waiting.push(at)
+        if bytes < ROUND { continue }
+        writer.pack_parts(container, std.mem.take(mut jobs), std.mem.take(mut waiting), mut placed, mut tightener, stop)?
+        bytes = 0
+    }
+    writer.pack_parts(container, jobs, waiting, mut placed, mut tightener, stop)?
+    for at in order.parts {
+        if laying.image.parts[at].source is .Page(epochs) {
+            stop.check()?
+            placed[at] = writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed_at(placed, extent) })))?
+        }
+    }
+    move_directory(mut laid, { extent => placed_at(placed, extent) })
+    laid.finished = true
+    laid
+}
+
+/// Packs and stores parts of the image and notes where they lie.
+priv fn Writer.pack_parts(mut writer: Writer, container: record.file.Container, move jobs: Vec<TightJob>, move parts: Vec<u64>, mut placed: Vec<record.file.Extent>, mut tightener: Tightener, stop: Stop) needs { Writing } fails { NotWritten } {
+    let places = writer.pack_round(container, jobs, mut tightener, stop)?
+    for at in 0..parts.len() { placed[parts[at]] = places[at] }
+}
+
+priv fn placed_at(placed: [record.file.Extent], extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed[at] } else { extent } }
+
+/// The pages that a directory of the image names.
+priv fn Image.pages_of(image: Image, directory: record.file.RunDirectory) -> Vec<PageAt> {
+    let pages: Vec<PageAt> = []
+    for table in 0..directory.tables.len() {
+        for column in 0..directory.tables[table].columns.len() {
+            let years = directory.tables[table].columns[column].years
+            for year in 0..years.len() {
+                if years[year] is .Some(extent) && part_of(extent) is .Some(at) && image.parts[at].source is .Page(epochs) {
+                    pages.push(PageAt { table, column, year, offset: extent.offset, epochs: epochs.clone() })
+                }
+            }
+        }
+    }
+    pages
+}

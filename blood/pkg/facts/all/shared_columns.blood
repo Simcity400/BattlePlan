@@ -1,0 +1,199 @@
+/// Columns that many datasets have, word for word as the Rust app describes them to agents, and the descriptors of the datasets that all
+/// families share. A descriptor takes them in its place:
+///
+///     Descriptor { name: "air.missions", version: 2, choices: "", columns: [NAME, PAINT, ART, TAG, Column { key: "wings", .. }] }
+namespace facts.all
+
+pub const NAME: Column = Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+pub const PAINT: Column = Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+pub const ART: Column = Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+pub const TAG: Column = Column { key: "tag", label: "tag", kind: .Text, meaning: "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag" }
+pub const COMPOSITION: Column = Column { key: "composition", label: "composition", kind: .Text, meaning: "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole" }
+
+/// The production screen's category of a design: four texts and pictures in the order in which `facts.shared.push_category` puts them.
+pub const FACTORY: Column = Column { key: "factory", label: "Factories", kind: .Text, meaning: "The factories that build the design's production category: Military Factories or Dockyards, app labels for the game's two kinds of production line" }
+pub const CATEGORY: Column = Column { key: "category", label: "Category", kind: .Text, meaning: "The production screen's category of the design, named by the game's filter heading in the recording's localisation; a capital-ship design is a capital ship whatever its type" }
+pub const CATEGORY_ART: Column = Column { key: "category-art", label: "category-art", kind: .Art, meaning: "The production screen's checkbox icon for the category, drawn from the installed game" }
+pub const CATEGORY_KEY: Column = Column { key: "category-key", label: "category-key", kind: .Text, meaning: "The game's interface_category token of the category, for grouping in any language; the six follow the game's order" }
+
+/// The faction a country is in: its key and its name.
+pub const FACTION: Column = Column { key: "faction", label: "faction", kind: .Text, meaning: "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key" }
+pub const FACTION_NAME: Column = Column { key: "faction-name", label: "Faction", kind: .Text, meaning: "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why" }
+
+// Columns of one's own, for the descriptors of all families.
+fn figure_column(key: str, label: str, unit: str, decimals: u8, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, unit: unit.clone(), decimals, meaning: meaning.clone() } }
+fn text_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Text, meaning: meaning.clone() } }
+fn art_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Art, meaning: meaning.clone() } }
+fn paint_column(key: str, meaning: str) -> Column { Column { key: key.clone(), label: key.clone(), kind: .Paint, meaning: meaning.clone() } }
+/// Name, colour, flag and tag, as most tables by country begin.
+fn country_columns() -> Vec<Column> { [NAME.clone(), PAINT.clone(), ART.clone(), TAG.clone()] }
+/// The production screen's category of a design.
+fn category_columns() -> Vec<Column> { [FACTORY.clone(), CATEGORY.clone(), CATEGORY_ART.clone(), CATEGORY_KEY.clone()] }
+
+/// The columns of a table of parts (`facts.shared.PartKey`), with the dataset's own figure in its place.
+pub fn parts_columns(move figure: Column) -> Vec<Column> {
+    [
+        text_column("owner", "owner", "The owning country's row key in world.countries (TAG#slot)")
+        text_column("part", "part", "The part's own key; empty on the owner's whole")
+        text_column("parent", "parent", "The key of the part this row splits; empty on the whole and on a part of the whole")
+        text_column("name", "name", "The part's name, or the key with the reason when the recording holds no name")
+        paint_column("paint", "The part's colour, when the recording gives one")
+        art_column("art", "art", "The part's art, when the recording names one")
+        move figure
+        COMPOSITION.clone()
+    ]
+}
+/// The four columns of a line about a modifier (`facts.shared.ModifierLine`): name, value, text and tone.
+pub fn modifier_columns() -> Vec<Column> {
+    [
+        text_column("name", "Modifier", "What the line gives: the modifier's name from its recorded definition and the recording's localisation, or the game's whole line where the game writes the value into it")
+        figure_column("value", "Value", "", 0, "The value as authored: a fixed5 amount for a modifier, a stat adjuster or an experience factor, a whole number for a skill bonus")
+        text_column("text", "Shown", "The value as the game's tooltip writes it, by the recorded definition's flags, precision and postfix; not applicable where the game writes the value into the line's name")
+        text_column("tone", "tone", "good, bad or neutral, as the game colours the value")
+    ]
+}
+/// The fifteen columns that the refits of ships are told in, in `naval.refit-history` and `production.spending`.
+pub fn refit_columns() -> Vec<Column> {
+    let columns: Vec<Column> = [
+        text_column("country", "Country", "The tag of the country refitting, as world.countries shows it")
+        text_column("parent", "parent", "Empty on a refit line's row; on a source design's row, the key of its refit line")
+    ]
+    for column in category_columns() { columns.push(column.clone()) }
+    columns.push(text_column("type", "Type", "The equipment type of the design refitted to, by its archetype, as production.spending groups it"))
+    columns.push(text_column("from", "Refit From", "On a source row, the design its ships had when read on the line; on a line's row, that design when the line had one source, else not applicable"))
+    columns.push(art_column("from-art", "from-art", "The icon of the design refitted from, drawn from the installed game"))
+    columns.push(text_column("to", "Refit To", "The design refitted to, the line's own design"))
+    columns.push(art_column("to-art", "to-art", "The icon of the design refitted to, drawn from the installed game"))
+    columns.push(figure_column("ic", "IC", "IC", 5, "On a line's row, IC the line spent, ProductionLineOutput.spent_raw of its Refit rows, five decimals; not applicable on a source row, as the game spends a line's IC on the line as a whole"))
+    columns.push(figure_column("refitted", "Refitted", "Ships", 0, "On a line's row, the ships the line delivered refitted, ProductionLineOutput.units of its Refit rows; not applicable on a source row"))
+    columns.push(figure_column("ships", "Ships", "Ships", 0, "The ships read on the line with the source design, on a line's row of all its sources, from NavalRefitShips and ShipModels"))
+    columns.push(figure_column("dockyards", "Dockyards", "Dockyards", 0, "On a running line's row, the dockyards working it now (ProductionLines.active_factories); not applicable on an ended line or a source row"))
+    columns
+}
+
+// The descriptors of `land.army`, `world.countries`, `world.factories`, `world.holders` and `production.stat-panels`.
+priv const ARMY_COUNTS: [str; 2] = ["owner", "host"]
+priv const ARMY_PARTS: [str; 7] = ["none", "line", "support", "equipment", "group-divisions", "group-manpower", "group-strength"]
+fn army_descriptor(count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts) -> Descriptor {
+    let columns = country_columns()
+    columns.push(figure_column("battalions", "Line Battalions", "Battalions", 0, "Line battalions counted for the country: the recorded sub-units of its divisions that the recorded content does not class as support"))
+    columns.push(figure_column("support", "Support Companies", "Companies", 0, "Support companies counted for the country: the recorded sub-units of its divisions that the recorded content classes as support"))
+    columns.push(figure_column("divisions", "Divisions", "Divisions", 0, "Divisions counted for the country"))
+    columns.push(figure_column("manpower", "Fielded Manpower", "Manpower", 0, "Fielded manpower counted for the country"))
+    columns.push(figure_column("strength", "Strength", "Strength", 5, "Army strength (HP) counted for the country; the recording holds hundred-thousandths"))
+    columns.push(figure_column("equipment", "Equipment Value", "IC", 5, "The equipment the country's divisions hold, valued at IC: the items of each design times that design's recorded IC cost at the hour, summed; foreign, captured and licensed designs at their own cost; no stockpile and no divisions still training"))
+    columns.push(COMPOSITION.clone())
+    columns.push(Column { is_family: true, ..figure_column(facts.shared.PART, facts.shared.PART, "", 0, "One part of the measure the parts param names: line battalions or support companies of one unit group, labelled with the recorded content's group name and painted at its recorded content ordinal; the equipment value of one equipment type, labelled through the recording's localisation; or the divisions, fielded manpower or strength (hundred-thousandths) of one army group, labelled with its stored name through the recording's localisation, with the divisions outside any army group as one part") })
+    Descriptor {
+        name: "land.army", version: 4, choices: "count=${ARMY_COUNTS[std.arena.Ordinal.index(count)]}&parts=${ARMY_PARTS[std.arena.Ordinal.index(parts)]}", columns, title: "Army size by country"
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds army totals for at the hour; the part columns are those the parts param names; the companion series keys each measure by (slot << 32) | measure (0 line battalions, 1 divisions, 2 manpower, 3 strength, 4 support companies, 5 equipment value in hundred-thousandths of IC), and each part the slot holds of the measure the parts param names by (slot << 32) | the series id of the part column's key (2^31 and above)"
+        missing: "A measure the recording does not hold is not recorded with its reason, never zero: line battalions and support companies while a sub-unit's class or count is unknown, the equipment value while any division's equipment was not read or any held design's cost is not recorded, an army group's strength or manpower while one of its divisions' is unknown; a part without a recorded split is not recorded for that row, and why is kept in its composition cell; a recording made before army groups were totalled holds no army group parts"
+        params: [
+            Param { name: "count", choices: [choice.clone() for choice in ARMY_COUNTS], default: "owner", meaning: "Whether expeditionary forces count for the country that owns them or the one hosting them" }
+            Param { name: "parts", choices: [choice.clone() for choice in ARMY_PARTS], default: "none", meaning: "Which measure the part columns split: line battalions or support companies by unit group, the equipment value by equipment type, divisions, fielded manpower or strength by army group, or none" }
+        ]
+    }
+}
+fn countries_descriptor() -> Descriptor {
+    Descriptor {
+        name: "world.countries", version: 1, choices: "", columns: country_columns(), title: "Countries"
+        key: "The holder's tag and recorded slot (TAG#slot), or #slot while the slot holds more than one tag; one row for every slot holding a tag at the hour. Every country series is keyed by this slot"
+        missing: "The hour is refused, naming why, while who holds each tag is not known; a name the recording does not hold is the tag with the reason"
+    }
+}
+priv const FACTORY_GROUPS: [str; 3] = ["military", "naval", "civilian"]
+priv const FACTORY_PAIRS: [str; 3] = ["military+naval", "military+civilian", "naval+civilian"]
+/// In the order of `facts.shared.FactoryCount.figure`.
+fn factories_descriptor() -> Descriptor {
+    let columns = country_columns()
+    let add = "Factories"
+    for group in FACTORY_GROUPS {
+        columns.push(figure_column("$group.built", value.missing.BLANK, add, 0, "Factories of the group built, damaged ones included"))
+        columns.push(figure_column("$group.available", "Available", add, 0, "Factories of the group left after damage, factories given away and, for civilian, consumer goods, trade, projects, licences and contracts"))
+        columns.push(figure_column("$group.damaged", "Damaged", add, 0, "Factories of the group damaged"))
+    }
+    columns.push(figure_column("all.built", "Factories", add, 0, "Factories of every group built"))
+    columns.push(figure_column("all.available", "Factories", add, 0, "Factories of every group available"))
+    for pair in FACTORY_PAIRS {
+        columns.push(figure_column("$pair.built", "Factories", add, 0, "Factories of the two groups built"))
+        columns.push(figure_column("$pair.available", "Factories", add, 0, "Factories of the two groups available"))
+    }
+    for group in FACTORY_GROUPS { columns.push(figure_column("$group.intact", value.missing.BLANK, add, 0, "Factories of the group built and not damaged: built less damaged")) }
+    columns.push(figure_column("all.damaged", "Damaged", add, 0, "Factories of every group damaged"))
+    columns.push(figure_column("all.intact", "Undamaged", add, 0, "Factories of every group built and not damaged"))
+    for pair in FACTORY_PAIRS {
+        columns.push(figure_column("$pair.damaged", "Damaged", add, 0, "Factories of the two groups damaged"))
+        columns.push(figure_column("$pair.intact", "Undamaged", add, 0, "Factories of the two groups built and not damaged"))
+    }
+    for group in FACTORY_GROUPS { columns.push(figure_column("$group.received", "Received", add, 0, "Factories of the group received from subjects and from other countries, counted in its available and top bar counts")) }
+    for pair in FACTORY_PAIRS { columns.push(figure_column("$pair.received", "Received", add, 0, "Factories of the two groups received from subjects and from other countries")) }
+    columns.push(figure_column("all.received", "Received", add, 0, "Factories of every group received from subjects and from other countries"))
+    for group in FACTORY_GROUPS { columns.push(figure_column("$group.own-available", value.missing.BLANK, add, 0, "The group's available factories less those it received: its part of the available count beside the Received part")) }
+    for group in FACTORY_GROUPS {
+        columns.push(figure_column("$group.from-subjects", "From Subjects", add, 0, "Factories of the group received from subjects, counted in its built count"))
+        columns.push(figure_column("$group.from-others", "From Other Countries", add, 0, "Factories of the group received from other countries, counted in its built count"))
+        columns.push(figure_column("$group.to-overlord", "To Overlord", add, 0, "Factories of the group given to the overlord"))
+        columns.push(figure_column("$group.to-others", "To Other Countries", add, 0, "Factories of the group given to other countries"))
+    }
+    columns.push(figure_column("civilian.consumer-goods", "Consumer Goods", add, 0, "Civilian factories held for consumer goods"))
+    columns.push(figure_column("civilian.contracts", "Market Contracts", add, 0, "Civilian factories paying market contracts"))
+    columns.push(figure_column("civilian.projects", "National Projects", add, 0, "Civilian factories held by national projects"))
+    columns.push(figure_column("civilian.licence-imports", "Licence Imports", add, 0, "Civilian factories paying for licences"))
+    columns.push(figure_column("civilian.trade-imports", "Trade Imports", add, 0, "Civilian factories paying for imported resources"))
+    for group in FACTORY_GROUPS { columns.push(figure_column("$group.own-built", "Own", add, 0, "Factories of the group built less those received from subjects and from other countries")) }
+    Descriptor {
+        name: "world.factories", version: 3, choices: "", columns, title: "Factories by country"
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds factory counts for at the hour; the companion series keys a count by (slot << 32) | part, where the part is the count's column index: the built and available counts of every set of factory types, and each group's damaged, own, received and given factories and the civilian uses"
+        missing: "A count the recording does not hold is not recorded; a total over groups is not recorded when any group is not"
+    }
+}
+/// What stands over a count of factories: the game's own words for a group's built, available, damaged, intact and own available ones, and
+/// the descriptor's for all others. Rust: `labelled`.
+fn factories_column_label(column: Column) -> str needs { facts.kit.Content } {
+    for at in 0..FACTORY_GROUPS.len() {
+        let head = "${FACTORY_GROUPS[at]}."
+        if !column.key.starts_with(head) { continue }
+        let count: str = column.key[head.len()..].clone()
+        if !["built", "available", "damaged", "intact", "own-available"].any({ own => own == count }) { return column.label.clone() }
+        let named = facts.shared.factory_group_label(std.arena.Ordinal.of(at))
+        return if count == "damaged" && named != value.missing.BLANK { "Damaged $named" } else { named }
+    }
+    column.label.clone()
+}
+fn holders_descriptor(by_look: bool) -> Descriptor {
+    let columns = country_columns()
+    columns.push(figure_column("slot", "slot", "", 0, "The recorded slot the tag held"))
+    columns.push(figure_column("first", "first", "", 0, "The first hour of this stretch for the tag and slot"))
+    columns.push(figure_column("last", "last", "", 0, "The last hour of this stretch, empty while it is ongoing"))
+    Descriptor {
+        name: "world.holders", version: 1, choices: "appearance=${if by_look { "history" } else { "latest" }}", columns, title: "Holders"
+        key: "The tag, its recorded slot and the first hour of the stretch (TAG#slot@first). Each stretch ends when the tag stops holding that slot or, with appearance=history, when the country's appearance changes. An ongoing stretch has no last hour. The name, colour and flag are from the last hour of the stretch shown."
+        missing: "Every hour is refused, naming why, when the recording's holder history cannot be read; an hour no stretch covers is one no tag held the slot, or one the holders were not known"
+        params: [Param { name: "appearance", choices: ["latest", "history"], default: "latest", meaning: "Use the latest appearance for each holder or keep each recorded change of name, colour or flag for dated events." }]
+    }
+}
+fn stat_panels_descriptor() -> Descriptor {
+    Descriptor {
+        name: "production.stat-panels", version: 1, choices: "", title: "Designer stat panels"
+        columns: [
+            text_column("name", "Stat", "The stat's name as the game labels it, through the recording's localisation, with the label's trailing colon removed; the localisation key where the localisation has none")
+            text_column("panel", "Panel", "The title of the designer panel the game lists the stat under, through the recording's localisation: equipment stats as the equipment designers place them (a stat no designer panel lists falls under the misc panel), template stats as the division designer places them")
+            figure_column("order", "Order", "", 0, "The stat's place in the designers' panels: equipment stats by panel in the game's order, then the order the designers list them, then the executable stat table's order; template stats in the order the division designer lists them")
+            figure_column("higher", "Higher Is Better", "", 0, "One when the game's designers count a higher value of the stat as better, zero when they count a lower value as better, from the recording's executable stat table; not applicable for a template stat the table does not hold")
+            figure_column("percent", "Percent", "", 0, "One when the game's designers show the stat as a percentage of a fraction, zero when they show the number")
+        ]
+        key: "equipment/<stat keyword> for every stat of the recording's executable equipment stat table, and division/<land.templates column key> for every stat the division designer shows"
+        missing: "Refused, naming why, while the recording's executable stat table is unavailable. A stat the localisation does not name shows its localisation key; a template stat the stat table does not hold has no better direction"
+    }
+}
+
+/// Which parts of the desk a dataset and its names need (`facts.shared.Desk`). Their columns come on top of `reads` and `name_reads`.
+pub fn Dataset.desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .Army { .. } | .Countries | .Factories => [.Holding, .Vacant]
+        .Leaders { .. } | .DecoratedDivisions | .Templates { .. } | .TemplateEquipment | .TrainingQueue | .LeaderChoices | .LeaderCareer => [.Holding, .Vacant]
+        .DivisionEquipment => [.Holding, .Vacant, .Designs]
+        .LeaderTraitValues | .LeaderSkillValues => [.Words, .Modifiers]
+        _ => []
+    }
+}

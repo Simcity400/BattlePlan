@@ -1,0 +1,194 @@
+/// The names of pictures, as pages keep them and the app finds the picture by. `short` is written where there is none.
+///
+/// Making a name costs a text; none of these looks at a file. Rust: `dataset::art`.
+namespace facts.shared
+
+/// Pictures that stand in for one that the game does not have.
+pub const FALLBACK: str = "GFX_default_fallback_texture"
+pub const IDEA_UNKNOWN: str = "GFX_idea_unknown"
+pub const GOAL_UNKNOWN: str = "GFX_goal_unknown"
+pub const DECISION_UNKNOWN: str = "GFX_decision_unknown"
+pub const EVENT_UNKNOWN: str = "GFX_report_event_PLACEHOLDER"
+const TRAIT_UNKNOWN: str = "GFX_trait_unknown"
+const PORTRAIT_UNKNOWN: str = "GFX_portrait_unknown"
+const UNIT_UNKNOWN: str = "GFX_unit_category_unknown"
+const NO_TYPE_PICTURE: str = "No equipment type icon sprite is defined in the recording's content"
+
+const FLAG: str = "flag-chain/1/"
+const EQUIPMENT_SPRITE: str = "equipment/1/sprite/"
+const EQUIPMENT_PATH: str = "equipment/1/path/"
+const EQUIPMENT_UNRESOLVED: str = "equipment/1/unresolved/"
+const UNIT: str = "unit/1/"
+const SPRITE: str = "sprite/1/"
+const PORTRAIT: str = "portrait/1/"
+const RESOURCE: str = "resource/1/"
+const TEXT_ICON: str = "text-icon/1/"
+const TEMPLATE: str = "template/1/"
+const STAND_IN: str = "stand-in/1/"
+const BADGE: str = "badge/1/"
+const ALPHA: str = "alpha/1/"
+const MISSING_PICTURE: str = "missing/1/"
+
+priv fn art(handle: str, short: str) -> value.Art { value.Art { handle: handle.clone(), short: short.clone() } }
+/// A sprite of the interface.
+pub fn sprite(name: str, short: str) -> value.Art { sprite_frame(name, 0, short) }
+/// A frame of a sprite that has several.
+pub fn sprite_frame(name: str, frame: u32, short: str) -> value.Art { art("$SPRITE$frame/$name", short) }
+/// With another sprite in its place where it cannot be drawn.
+pub fn standing_in(picture: value.Art, other: str) -> value.Art { art("$STAND_IN$other/${picture.handle}", picture.short) }
+/// The picture of a design: a sprite, a file, or none and why.
+pub fn equipment_sprite(name: str, short: str) -> value.Art { art("$EQUIPMENT_SPRITE$name", short) }
+pub fn equipment_path(path: str, short: str) -> value.Art { art("$EQUIPMENT_PATH$path", short) }
+pub fn equipment_unresolved(why: str, short: str) -> value.Art { art("$EQUIPMENT_UNRESOLVED$why", short) }
+/// A flag by all names under which the game looks for it, in its order: `flag-chain/1/GER_fascism;GER`.
+pub fn flag(candidates: [str], short: str) -> value.Art { art("$FLAG${std.text.join(candidates.to_vec(), ";")}", short) }
+/// The picture of a type of equipment, for a country's own where the game has one.
+pub fn equipment_type(archetype: str, tag: Option<str>, short: str) -> value.Art needs { facts.kit.Content } {
+    match facts.kit.Content.equipment_type_icon(archetype, tag) {
+        .Ok(.Some(name)) => equipment_sprite(name, short)
+        .Ok(.None) => equipment_unresolved(NO_TYPE_PICTURE, short)
+        .Err(why) => equipment_unresolved(why, short)
+    }
+}
+/// The picture of a division template. `custom`: the number of the picture that the player chose (`custom_icon`).
+pub fn template_picture(custom: u16, unit: Option<str>, short: str) -> value.Art { art("$TEMPLATE$custom/${unit ?? ""}", short) }
+/// The number of a chosen picture out of what the recording has, or nothing for none.
+pub fn custom_icon(recorded: i64) -> Option<u16> {
+    let number = recorded.to_i16()
+    if number < 0 { .None } else { .Some(number.to_u16()) }
+}
+pub fn unit_picture(unit: str, short: str) -> value.Art { art("$UNIT$unit", short) }
+pub fn trait_picture(token: str) -> value.Art { standing_in(sprite("GFX_trait_$token", token), TRAIT_UNKNOWN) }
+pub fn portrait(kind: u32, identity: str, short: str) -> value.Art { art("$PORTRAIT$kind/$identity", short) }
+/// `ordinal`: which of several resources with the same word it is, from 1 on.
+pub fn resource_picture(token: str, ordinal: u32, short: str) -> value.Art { art("$RESOURCE$ordinal/$token", short) }
+/// A picture that stands in a line of text.
+pub fn text_icon(name: str, short: str) -> value.Art { art("$TEXT_ICON$name", short) }
+pub fn asset_picture(asset: facts.rules.IconAsset, short: str) -> value.Art {
+    match asset {
+        .Sprite(name) => sprite(name, short)
+        .Texture(path) => portrait(1, path, short)
+    }
+}
+/// The same picture with a badge under it, or faded, in thousandths.
+pub fn badge(picture: value.Art) -> value.Art { art("$BADGE${picture.handle}", picture.short) }
+pub fn faded(picture: value.Art, permille: u32) -> value.Art { art("$ALPHA$permille/${picture.handle}", picture.short) }
+/// One that is not there, and why, drawn as its stand-in.
+pub fn picture_missing(stand_in: str, short: str, why: str) -> value.Art { standing_in(value.Art.missing(short, why), stand_in) }
+
+/// What a name says, for whoever loads the picture (`campaign.art`).
+@derive(Eq)
+pub enum PictureOf {
+    Flag(Vec<str>)
+    Sprite { name: str, frame: u32 }
+    EquipmentSprite(str)
+    EquipmentPath(str)
+    EquipmentUnresolved(str)
+    Unit(str)
+    Template { custom: u16, unit: Option<str> }
+    Portrait { kind: u32, identity: str }
+    Resource { token: str, ordinal: u32 }
+    TextIcon(str)
+    Badge(str)
+    Faded { permille: u32, handle: str }
+}
+/// Reads a name. A stand-in in front of it is passed over.
+pub fn picture_of(handle: str) -> PictureOf fails { game.Refused } {
+    let (_, own) = split_stand_in(handle)
+    let quoted = game.text.quoted(own)
+    if after(own, FLAG) is .Some(rest) {
+        let candidates: Vec<str> = split_at_semicolons(rest)
+        if candidates.any({ key => key.is_empty() || key.contains("\0") }) { fail game.Refused { why: "$quoted names no recorded flag chain" } }
+        return .Flag(candidates)
+    }
+    if after(own, EQUIPMENT_SPRITE) is .Some(rest) { return .EquipmentSprite(filled(rest, quoted, "equipment")?) }
+    if after(own, EQUIPMENT_PATH) is .Some(rest) { return .EquipmentPath(filled(rest, quoted, "equipment")?) }
+    if after(own, EQUIPMENT_UNRESOLVED) is .Some(rest) { return .EquipmentUnresolved(filled(rest, quoted, "equipment")?) }
+    if after(own, UNIT) is .Some(rest) { return .Unit(filled(rest, quoted, "unit")?) }
+    if after(own, SPRITE) is .Some(rest) {
+        let (number, name) = numbered(rest, "$quoted names no valid sprite art handle", "$quoted names no valid sprite frame")?
+        return .Sprite { name: filled(name, quoted, "sprite")?, frame: number }
+    }
+    if after(own, PORTRAIT) is .Some(rest) {
+        let (number, identity) = numbered(rest, "$quoted names no valid portrait art handle", "$quoted names no valid portrait kind")?
+        return .Portrait { kind: number, identity: filled(identity, quoted, "portrait")? }
+    }
+    if after(own, RESOURCE) is .Some(rest) {
+        let wrong = "$quoted names no valid resource ordinal"
+        let (number, token) = numbered(rest, "$quoted names no valid resource art handle", wrong)?
+        if number == 0 { fail game.Refused { why: wrong } }
+        return .Resource { token: filled(token, quoted, "resource")?, ordinal: number }
+    }
+    if after(own, TEXT_ICON) is .Some(rest) { return .TextIcon(filled(rest, quoted, "text icon")?) }
+    if after(own, TEMPLATE) is .Some(rest) {
+        let wrong = "$quoted names no valid template icon index"
+        let (number, unit) = numbered(rest, "$quoted names no valid template art handle", wrong)?
+        if number > std.u16.MAX.to_u32() { fail game.Refused { why: wrong } }
+        let named: Option<str> = if unit.is_empty() { .None } else { .Some(filled(unit, quoted, "template")?) }
+        return .Template { custom: number.to_u16(), unit: named }
+    }
+    if after(own, BADGE) is .Some(rest) { return .Badge(filled(rest, quoted, "badge art")?) }
+    if after(own, ALPHA) is .Some(rest) {
+        let (number, inner) = numbered(rest, "$quoted names no valid alpha art handle", "$quoted names no valid alpha")?
+        return .Faded { permille: number, handle: filled(inner, quoted, "alpha art")? }
+    }
+    fail game.Refused { why: "$quoted names no known art handle" }
+}
+priv fn after(text: str, head: str) -> Option<str> { if text.starts_with(head) { .Some(text[head.len()..].clone()) } else { .None } }
+priv fn split_at_semicolons(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let to = std.bytes.find_byte(text, from, text.len(), ';')
+        parts.push(text[from..to].clone())
+        if to == text.len() { return parts }
+        from = to + 1
+    }
+}
+priv fn filled(text: str, quoted: str, kind: str) -> str fails { game.Refused } {
+    if text.is_empty() || text.contains("\0") { fail game.Refused { why: "$quoted names no valid $kind art handle" } }
+    text.clone()
+}
+/// `3/NAME`: a number and what stands behind it.
+priv fn numbered(text: str, unparted: str, wrong: str) -> (u32, str) fails { game.Refused } {
+    let slash = std.bytes.find_byte(text, 0, text.len(), '/')
+    if slash == text.len() { fail game.Refused { why: unparted.clone() } }
+    let number = std.num.parse_u32(text[..slash]) catch { _ => fail game.Refused { why: wrong.clone() } }
+    (number, text[slash + 1..].clone())
+}
+/// The stand-in that a name begins with, if any, and the rest.
+pub fn split_stand_in(handle: str) -> (Option<str>, str) {
+    if after(handle, STAND_IN) is .Some(rest) {
+        let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
+        if slash < rest.len() { return (.Some(rest[..slash].clone()), rest[slash + 1..].clone()) }
+    }
+    (.None, handle.clone())
+}
+/// The sprites to try in place of a picture that cannot be loaded, the best first. None for a flag.
+pub fn placeholders(handle: str) -> Vec<str> {
+    let (stand_in, inner) = split_stand_in(handle)
+    let (kind, drawn): (Option<str>, Option<str>) = (.None, .None)
+    let named = try picture_of(inner)
+    match named {
+        .Err(_) => if picture_missing_why(handle) is .None { return [] }
+        .Ok(.Flag(_)) => return []
+        .Ok(.Faded { handle: own, .. }) => return placeholders(own)
+        .Ok(.Badge(own)) => return placeholders(own)
+        .Ok(.Portrait { .. }) => kind = .Some(PORTRAIT_UNKNOWN)
+        .Ok(.Unit(_)) => kind = .Some(UNIT_UNKNOWN)
+        .Ok(.Template { .. }) => kind = .Some(UNIT_UNKNOWN)
+        .Ok(.Sprite { name, .. }) => drawn = .Some(name)
+        .Ok(_) => ()
+    }
+    let sprites: Vec<str> = []
+    let first = if stand_in is .Some(_) { stand_in } else { kind }
+    if first is .Some(name) { sprites.push(name) }
+    sprites.push(FALLBACK.clone())
+    if drawn is .Some(name) { sprites.retain { own => own != name } }
+    sprites
+}
+/// Why a picture is not there, for a name that says so.
+pub fn picture_missing_why(handle: str) -> Option<str> {
+    let (_, own) = split_stand_in(handle)
+    after(own, MISSING_PICTURE)
+}
