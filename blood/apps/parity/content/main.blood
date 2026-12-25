@@ -169,7 +169,7 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
     let theirs_by_kind: Map<str, str> = Map.new()
     for one in installed_files {
         let name = one.split(" ")[0]
-        theirs_by_kind.insert(kind_of(name), name)
+        theirs_by_kind.insert(kind_of(name), name.clone())
     }
     let (others, parts, alone): (Vec<str>, u64, u64) = ([], 0, 0)
     let written = std.sys.Fs.list("${args[3]}/map") catch { std.sys.IoError { .. } => fail content.Failure.invalid("the recording has written nothing") }
