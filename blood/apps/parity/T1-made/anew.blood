@@ -1,7 +1,7 @@
 /// Tells the writer everything that a recording holds, hour by hour.
 namespace parity_t1_made
 
-fn tell_all(container: record.file.Container, mut writer: record.write.Writer) needs { record.write.Writing } fails { Failed } {
+fn tell_all(container: record.file.Container, mut writer: record.write.Writer, path: str, groups: record.write.Grouping) needs { record.write.Writing } fails { Failed } {
     let unpacker = container.unpacker()
     let done = try {
         tell_beside(container, mut writer, mut unpacker)?
@@ -10,6 +10,8 @@ fn tell_all(container: record.file.Container, mut writer: record.write.Writer) n
             tell_run(container, run, mut writer, mut unpacker)?
         }
         writer.commit() catch { why => fail refused(why) }
+        // As a recorder leaves a recording behind its last run: sections that are read together lie together.
+        let _ = writer.compact_end(path, groups, record.write.PIECES, writer.facts_end()) catch { why => fail refused(why) }
     }
     unpacker.close()
     (move done)?
@@ -167,7 +169,8 @@ priv fn tell_log(directory: record.file.TableDirectory, mut table: Table, hour: 
 }
 
 priv fn tell_row(log: record.file.LogRows, row: u64, mut out: record.write.LogTable) fails { record.write.NotWritten } {
-    let cells: Vec<record.write.Cell> = [record.write.Cell.in_plane(column, row) for column in log.columns]
+    let cells: Vec<record.write.Cell> = Vec.with_capacity(log.columns.len())
+    for at in 0..log.columns.len() { cells.push(record.write.Cell.in_plane(log.columns[at], row)) }
     let _ = out.born(log.born[row], log.keys[row], cells)?
 }
 

@@ -18,43 +18,47 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    let read = try std.sys.Fs.read_text(args[0])
-    let .Ok(list) = read else {
+    let read: Option<str> = try std.sys.Fs.read_text(args[0])
+    let .Some(list) = read else {
         std.sys.Stdio.eprintln("${args[0]} can't be read")
         return 2
     }
     let status: u8 = 0
+    let out = std.bytes.Bytes.new()
     provide { std.tasks.PoolTasks, codec.zstd.Library } {
         for line in list.lines() {
             if line.is_empty() { continue }
-            let words: Vec<str> = [word.to_str() for word in line.split("\t")]
+            let words: Vec<str> = [word.clone() for word in line.split("\t")]
             try {
                 let told = write_one(words)?
-                std.sys.Stdio.println("$told")
+                out.push_str("$told\n")
             } catch { Failed { message } => {
-                std.sys.Stdio.println("failed $line: $message")
+                out.push_str("failed $line: $message\n")
                 status = 1
             } }
         }
     }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
     status
 }
 
 priv fn write_one(words: [str]) -> str needs { record.write.Writing } fails { Failed } {
     if words.len() < 3 { fail Failed { message: "too few words" } }
-    let (from, into) = (words[1], words[2])
+    let from = words[1]
+    let into = words[2]
     match words[0] {
-        "anew" => write_anew(from, into)?
+        "anew" => write_anew(from, into, .ByReader)?
         "tight" => {
             let loose = "$into.loose"
-            write_anew(from, loose)?
+            write_anew(from, loose, .ByReader)?
             let done = try pack_tight(loose, into)
             let _ = try std.sys.Fs.remove(loose)
             (move done)?
         }
         "damaged" => {
             if words.len() != 4 { fail Failed { message: "which table?" } }
-            write_anew(from, into)?
+            // Only sections of one table can be spoilt alone.
+            write_anew(from, into, .ByTable)?
             spoil(into, words[3])?
         }
         other => fail Failed { message: "nobody knows $other" }
@@ -79,12 +83,12 @@ fn fresh(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
     std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail Failed { message: "$path: ${std.text.show(error)}" } }
 }
 
-priv fn write_anew(from: str, into: str) needs { record.write.Writing } fails { Failed } {
+priv fn write_anew(from: str, into: str, groups: record.write.Grouping) needs { record.write.Writing } fails { Failed } {
     let container = open(from)?
     defer container.close()
     let fd = fresh(into)?
     let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail refused(why) }
-    let done = try tell_all(container, mut writer)
+    let done = try tell_all(container, mut writer, into, groups)
     writer.close()
     (move done)?
     let written = open(into)?
