@@ -1,0 +1,33 @@
+/// What a recorder answers to `record status`, `start`, `stop`, `finish` and `settings` on its pipe, in the Rust app's words and fields. It asks `tray.state.Recorder`, so the same code answers in
+/// the Windows recorder and, if LX9 likes, in the recorder of the native game. `app.agent` is the other end of the pipe.
+///
+/// Nothing here is asked in a frame.
+namespace tray.answers
+
+/// Everything that a recorder says of itself besides its snapshot, for `status`.
+pub struct Around {
+    pub waiting: Vec<tray.state.Waited> = []
+    /// Nothing: they couldn't be read, and `unread` says why.
+    pub settings: Option<tray.state.SettingsView> = .None
+    pub unread: Vec<str> = []
+    /// What only the native game's recorder knows (#1949): how much of the game it records, and the hours it missed. Left out of the answer where there is none.
+    pub coverage: Option<str> = .None
+    pub missed_hours: Option<u64> = .None
+}
+/// The result of `record status`: recorder, phase, campaign, recording, waiting, settings, and problem and buildWarning where there are some. Some microseconds.
+///
+///     agent.Reply.ok(status(Recorder.snapshot(), Around { waiting: Recorder.waiting(), settings: (try Recorder.settings()).ok() }))
+pub fn status(snapshot: tray.state.Snapshot, around: Around) -> std.json.Value { sys.missing() }
+/// An hour as agents read it, `{ "hour": 24, "date": "1936.1.2.1" }`, or null.
+pub fn time(hour: Option<i32>) -> std.json.Value { sys.missing() }
+
+/// The answer to one request, `{ "command": "record stop", "args": { .. } }`. As long as the recorder takes: `timeout` of the request, at most an hour.
+pub fn answer(request: std.json.Value) -> agent.Reply needs { tray.state.Recorder, std.sys.Clock, std.sys.Fs } { sys.missing() }
+
+/// Answers whoever calls at the recorder's name (`agent.channel.endpoint("recorder", [])`) until `stopper` stops it. A task of its own; each caller gets one more.
+///
+///     let listener = agent.channel.Listener.bind(agent.channel.endpoint("recorder", [])?)?
+///     let stopper = listener.stopper()
+///     scope { let work = fork { serve(mut listener) }  ..  stopper.stop()  work.join_ok() }
+///     listener.close()
+pub fn serve(mut listener: agent.channel.Listener) needs { tray.state.Recorder, agent.channel.System, std.sys.Net, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } { sys.missing() }

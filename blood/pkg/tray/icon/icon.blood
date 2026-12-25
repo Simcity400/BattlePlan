@@ -1,0 +1,25 @@
+/// The icon at the clock of the Windows taskbar: what it shows and what its menu offers. `window.tray` puts it up. Linux has none.
+///
+/// Only the program and the comparison ask for these. None in a frame; the icon follows the snapshot, at most every two seconds.
+namespace tray.icon
+
+/// The names by which setup, an older recorder and a second start find the one that runs. They are the Rust app's and stay.
+pub const CLASS: str = "BattlePlanRecorderTray"
+pub const SHOW: str = "BattlePlan.Recorder.Show"
+
+@derive(Copy, Eq)
+pub enum Item { Show, OpenBattlePlan, Start, Save, Discard, Quit }
+/// The item of a `window.tray.Said.Chosen`.
+pub fn Item.of(id: u32) -> Option<Item> { sys.missing() }
+/// How an agent reaches each, as `tray.panel.reached`.
+pub fn reached() -> agent.reach.Table { sys.missing() }
+
+/// What the icon says and what its menu can do now.
+@derive(Eq)
+pub struct Shown { pub light: tray.state.Light, pub tip: str, pub can_start: bool, pub can_stop: bool, pub is_saving: bool }
+/// `can_start`: a game runs, and nothing is recorded or leaving it. `is_closing`: the program saves and then ends. The tip has 127 UTF-16 units at most; a name in it is cut with dots.
+pub fn Shown.of(snapshot: tray.state.Snapshot, name: str, can_start: bool, is_closing: bool) -> Shown { sys.missing() }
+/// For `window.Ask.Tray`. Draws the sign, 0.3 ms: ask only when `Shown` or the taskbar is another.
+///
+///     bell.ask(asks, .Tray(shown.look(window.tray.light_taskbar())))
+pub fn Shown.look(shown: Shown, is_light_taskbar: bool) -> window.tray.Look needs { sys.maths.C64 } { sys.missing() }

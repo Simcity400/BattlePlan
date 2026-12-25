@@ -1,0 +1,82 @@
+namespace tray.state
+
+@derive(Copy, Eq)
+pub enum RowStatus { Recording, Waiting, Recovered, Saving }
+
+/// Hours of a campaign that are not saved yet. `session` and `campaign` together name them (`Recorder.finish_waiting`).
+@derive(Eq)
+pub struct Unsaved {
+    pub session: str
+    pub campaign: str
+    /// The file they go on in, if there is one.
+    pub recording: Option<str> = .None
+    pub name: Option<str> = .None
+    pub first_hour: Option<i32> = .None
+    pub last_hour: Option<i32> = .None
+    pub spool_bytes: Option<u64> = .None
+    pub status: RowStatus
+    pub flag: Option<FlagId> = .None
+}
+@derive(Eq)
+pub struct Saved { pub path: str, pub first_hour: Option<i32> = .None, pub last_hour: Option<i32> = .None, pub bytes: u64, pub flag: Option<FlagId> = .None }
+/// Folders that could not be read: `is_whole`, the folder of recordings itself, or some in it.
+@derive(Eq)
+pub struct Unreadable { pub is_whole: bool, pub detail: str }
+/// The list in the panel. `saved` has the latest first.
+@derive(Eq)
+pub struct Recordings { pub unsaved: Vec<Unsaved> = [], pub saved: Vec<Saved> = [], pub unreadable: Option<Unreadable> = .None }
+
+/// One line of `waiting` in the pipe's answers. `folder` is where the recording will go.
+@derive(Eq)
+pub struct Waited {
+    pub campaign: str
+    pub status: RowStatus
+    pub first_hour: Option<i32> = .None
+    pub last_hour: Option<i32> = .None
+    pub spool_bytes: Option<u64> = .None
+    pub session: str
+    pub folder: str
+}
+
+/// The settings as the panel shows them.
+@derive(Eq)
+pub struct SettingsView {
+    pub settings: record.settings.RecorderSettings
+    pub recordings_folder: str
+    /// Where a dialog for the game's folder of the user begins: the chosen one, or the one that was found.
+    pub user_folder: Option<str> = .None
+    /// Why the shared folders could not be read.
+    pub folders_unread: Option<str> = .None
+    pub starts_with_windows: bool = false
+    /// The system did not confirm that the last change reached the disk.
+    pub warning: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct CampaignPatch { pub campaign: str, pub record: Option<bool> = .None, pub next: Option<record.settings.NextLoad> = .None }
+/// What is to be another; everything else stays. All of it is written at once or not at all.
+@derive(Eq)
+pub struct SettingsPatch {
+    pub record_every_campaign: Option<bool> = .None
+    pub auto_save: Option<bool> = .None
+    pub show_after_save: Option<bool> = .None
+    pub start_with_windows: Option<bool> = .None
+    pub start_with_replay: Option<bool> = .None
+    pub campaigns: Vec<CampaignPatch> = []
+}
+
+@derive(Copy, Eq)
+pub enum ChosenFolder { Recordings, User }
+
+/// What the panel has shown elsewhere.
+@derive(Eq)
+pub enum Opens {
+    BattlePlan
+    /// In BattlePlan.
+    Recording(str)
+    /// The files of the session that is shown, in the system's file manager.
+    SessionFiles
+    RecordingsFolder
+    /// The file marked in its folder.
+    InFolder(str)
+}

@@ -1,0 +1,87 @@
+namespace tray.panel
+
+/// What drawing the panel takes from outside, in a window or into a picture. `main` provides it.
+pub bundle Painting = { wgpu.Calls, wgpu.Memory, glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs, std.Unsafe, sys.maths.C, sys.maths.C64 }
+
+/// How the panel looks, out of the settings that BattlePlan keeps: theme, light or dark, size of texts, motion. It is read once, when the window is made, as in the Rust app.
+pub struct Looks {
+    priv tokens: draw.style.Tokens
+    /// The floating form, as menus have it.
+    priv chrome: draw.style.ChromeStyle
+    priv frame: draw.style.FrameStyle
+    priv missing: draw.style.MissingStyle
+    priv mode: draw.style.Mode
+    priv is_reduced: bool
+    priv type_size: f32
+}
+/// Settings that can't be read count as the usual ones, a theme that can't be drawn as the built-in one. `is_dark`: what the system says, for whoever leaves it to the system. A
+/// file and some 0.1 ms.
+pub fn Looks.read(folders: sys.process.Folders, is_dark: bool) -> Looks needs { std.sys.Fs, sys.files.Native, sys.maths.C64 } { sys.missing() }
+/// The same out of settings that somebody has.
+pub fn Looks.of(settings: settings.choices.Settings, is_dark: bool) -> Looks needs { sys.maths.C64 } { sys.missing() }
+
+/// The panel's window for `window.Ask.Open`: without the system's bar, as wide as the panel is for its texts. `scale`: the pixels of a point on the screen where it opens. `is_at_the_icon`: above
+/// all others and not in the taskbar; otherwise it is a window like any other, with its own bar to drag it by.
+///
+///     bell.ask(asks, .Open { window: id, wish: wish("BattlePlan Recorder", looks, screens[0].scale, false) })
+pub fn wish(title: str, looks: Looks, scale: f32, is_at_the_icon: bool) -> window.Wish { sys.missing() }
+
+/// The moment of a turn. `seconds` runs evenly from anywhere, for what moves and for double clicks; `clock` is milliseconds since 1970, for "2 h 5 min".
+@derive(Copy)
+pub struct Now { pub seconds: f64, pub clock: u64 }
+
+/// What a turn left behind.
+pub struct Turned {
+    pub effects: Vec<Effect> = []
+    /// For the desk, about this window: it is dragged by its bar, a text is copied, the pointer looks different, a screen reader is told. Its size is not among them.
+    pub asks: Vec<window.Ask> = []
+    /// It wants to be this high now, in points; `PanelWindow.size` turns it into pixels. Only when it is another than before.
+    pub height: Option<f32> = .None
+    /// Somebody pressed a button or a key in it.
+    pub was_used: bool = false
+    /// Seconds until it looks different by itself: 0 while something turns or glides, up to a minute while it shows how long a session is. Nothing: only when something is done to it.
+    pub again_in: Option<f64> = .None
+}
+
+/// The panel in its window, with the card that draws it, the letters and flags on it, and what the pointer and the keyboard are on. One task has it and calls all of its
+/// functions. It may stay open while its window is hidden, which is what makes the next opening quick: letters and pipelines are there.
+pub linear struct PanelWindow {}
+/// Behind `Told.Opened`, before the window is shown. The card is the one with the lowest power, as in the Rust app. 60 to 300 ms, most of it the driver's; the panel at the icon is made
+/// when the program starts, so nobody waits for that.
+pub fn PanelWindow.open(native: window.Native, shape: window.Shape, move looks: Looks) -> PanelWindow needs { Painting } fails { wgpu.CardFault } { sys.missing() }
+/// Before `window.Ask.Close`: the window has to be there still.
+pub fn PanelWindow.close(move panel: PanelWindow) needs { Painting } {
+    let PanelWindow { .. } = move panel
+    sys.missing()
+}
+
+/// A flag that snapshots and lists name by its number. One that nobody has added is drawn as missing. Fitting it to its place, once for each size: 50 us. One that neither the
+/// snapshot nor the list names any more goes by itself.
+pub fn PanelWindow.add_flag(mut panel: PanelWindow, move flag: tray.state.Flag) { sys.missing() }
+
+/// Takes in what the desk told; what is not about window `id` counts for nothing. Nothing is done before `turn`. 0.1 us.
+pub fn PanelWindow.hear(mut panel: PanelWindow, id: window.Id, told: window.Told) { sys.missing() }
+
+/// One turn: does what was heard to the model, lays the panel out and shows it. Call it when something was heard, when the model is another, and when `again_in` is over; otherwise the
+/// panel costs nothing at all. While its window is hidden it lays out and draws nothing, but for the one turn before it is shown.
+///
+/// The model is asked as often as the panel is built, and it is built only when something in it is another: snapshot, list, settings, view, what is pointed at.
+///
+/// | A turn in which | may cost | the Rust app |
+/// |---|---:|---|
+/// | nothing is another (a pointer that moves within one button) | 5 us, no memory, no picture | builds and draws everything |
+/// | a sign turns (Connecting, Saving, an update) | 15 us, no memory, and the card | the same |
+/// | the pointer comes to another button | 20 us and the card | the same |
+/// | the date goes on, a switch, a question | 60 us and the card | the same |
+/// | the list is opened with 100 recordings | 0.4 ms; scrolling it 20 us, since only rows in sight are drawn | all 100 rows |
+///
+/// A card that is lost is opened anew in the same call, up to a second; only when that fails too, `CardFault` comes out.
+pub fn PanelWindow.turn(mut panel: PanelWindow, mut model: Model, now: Now) -> Turned needs { Painting } fails { wgpu.CardFault } { sys.missing() }
+
+/// How many pixels the window is to have on this screen: as wide as `wish` said, as high as the panel wants, both no larger than the screen leaves free. What is higher than that scrolls. Memory
+/// only.
+///
+///     if turned.height.is_some() { bell.ask(asks, .Resize { window: id, size: panel.size(screen) }) }
+pub fn PanelWindow.size(panel: PanelWindow, screen: window.Screen) -> window.Size { sys.missing() }
+/// Every control of the panel as a screen reader has it, for scripts and for the comparison, also while no reader listens. 0.1 ms.
+pub fn PanelWindow.spoken(panel: PanelWindow) -> window.access.Tree { sys.missing() }

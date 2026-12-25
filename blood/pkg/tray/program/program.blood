@@ -1,0 +1,34 @@
+/// `battleplan-recorder.exe`: the icon, the panel at it, the recorder behind both, the pipe, updates, and leaving in order. Windows only.
+///
+/// `apps/recorder/main.blood` is all that calls it. LX9 puts its own beside it, for the same program on Linux:
+///
+/// ```
+/// pub fn main(args: [str]) -> u8 {
+///     provide { .. } {
+///         // Before anything else: the recorder starts this program again to do what may trap (recorder.session).
+///         if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+///         if std.os.target() is .Windows { tray.program.run(args, MADE) } else { ..LX9.. }
+///     }
+/// }
+/// ```
+namespace tray.program
+
+/// The first argument at which the panel stays closed: Windows started the program at sign-in. `record.settings.STARTED_WITH_REPLAY` is the other one.
+pub const STARTUP: str = "--startup"
+/// Where "start with Windows" stands in the person's registry, for setup, which removes it.
+pub const RUN_KEY: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
+pub const RUN_VALUE: str = "BattlePlan Recorder"
+
+/// Runs the program and answers its exit code. `args` are without the program's own name. In this order:
+///
+/// 1. `dev ..`: one line of JSON on the console, and nothing else is begun: `panel` is `tray.picture.command`, `oracle` is `oracle.command`, `record` without `--out` is refused, all others are
+///    `recorder.tools.command`.
+/// 2. Leaves at once while setup runs, and when BattlePlan started it from within a job that would end it too.
+/// 3. One recorder for each person: another one that runs is asked to show its panel (`tray.icon.SHOW`), and this one leaves.
+/// 4. The icon, the panel unless `STARTUP` or `STARTED_WITH_REPLAY` say otherwise, the recorder, the pipe, updates.
+///
+/// It returns when somebody quits, when an update is installed or the session ends, and everything is saved by then.
+pub fn run(args: [str], made: update.Made) -> u8 needs {
+    tray.panel.Painting, recorder.session.System, window.System, window.Downloads, agent.channel.System,
+    update.control.System, update.saving.System, update.session.Native, update.session.Callbacks, std.sys.Net,
+} { sys.missing() }

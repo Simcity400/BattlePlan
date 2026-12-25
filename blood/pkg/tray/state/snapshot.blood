@@ -1,0 +1,84 @@
+namespace tray.state
+
+@derive(Copy, Eq)
+pub enum Phase { NoGame, NotRecording, WaitingForCampaign, Connecting, Recording, Saving, Saved, Discarded, Unsaved }
+/// As agents know it: `noGame`, `waitingForCampaign`.
+pub fn Phase.name(phase: Phase) -> str { sys.missing() }
+
+/// A question that the panel has to ask before something is done to the session `session_key`.
+@derive(Copy, Eq)
+pub struct Prompt { pub id: u64, pub is_quitting: bool, pub is_discarding: bool, pub session_key: u64 }
+
+@derive(Copy, Eq)
+pub enum OmissionReason { Off, Elsewhere, Settings, NotAdmitted }
+/// Loads of campaigns that were not recorded. `reason`: if it is the same for all.
+@derive(Copy, Eq)
+pub struct Omitted { pub loads: u64, pub hours: u64, pub reason: Option<OmissionReason> }
+
+/// A picture of a flag by its number. The number comes from the pixels, so equal flags have one.
+@derive(Copy, Eq, Hash)
+pub struct FlagId { pub number: u64 }
+/// Its pixels: red, green, blue, opacity, a byte each, at most 128 on the longer side. They go to the panel once (`PanelWindow.add_flag`), and
+/// from then on only the number goes around; the Rust app copies them with every snapshot and hashes them in every frame.
+pub struct Flag { pub id: FlagId, pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+/// Nothing when the pixels are not as many as the size says. As long as it takes to hash them: 43 KB, about 20 us.
+pub fn Flag.of(width: u32, height: u32, move pixels: Vec<u8>) -> Option<Flag> { sys.missing() }
+
+/// All that the recorder shows of itself at one moment. A later one has a higher `revision`; one with a lower is thrown away by whoever gets it.
+@derive(Eq)
+pub struct Snapshot {
+    pub phase: Phase = .NoGame
+    pub is_game_running: bool = false
+    pub campaign: Option<str> = .None
+    /// The file of the campaign, when there is one.
+    pub recording: Option<str> = .None
+    pub name: Option<str> = .None
+    /// The recording goes on in a file that was there before.
+    pub is_continued: bool = false
+    pub hour: Option<i32> = .None
+    pub first_hour: Option<i32> = .None
+    pub saved_bytes: Option<u64> = .None
+    pub spool_bytes: Option<u64> = .None
+    /// Both together, when both are known.
+    pub size_bytes: Option<u64> = .None
+    /// Milliseconds since 1970.
+    pub started_at: Option<u64> = .None
+    pub is_stopping: bool = false
+    pub problem: Option<Notice> = .None
+    /// It could not connect and tries again.
+    pub is_trying: bool = false
+    /// New campaigns are recorded without a word.
+    pub is_automatic: bool = false
+    /// The folder of the session.
+    pub session: Option<str> = .None
+    pub flag: Option<FlagId> = .None
+    pub omitted: Option<Omitted> = .None
+    pub build_warning: Option<str> = .None
+    /// So many hours are not written yet.
+    pub behind: Option<u64> = .None
+    /// Another one for each campaign that is loaded, so that an answer never meets the wrong one.
+    pub session_key: Option<u64> = .None
+    pub prompt: Option<Prompt> = .None
+    pub waiting: u64 = 0
+    pub waiting_name: Option<str> = .None
+    pub folders_unread: Option<str> = .None
+    pub revision: u64 = 0
+}
+/// Whether a campaign is being recorded and nobody has asked for the end.
+pub fn Snapshot.is_live(snapshot: Snapshot) -> bool { snapshot.phase is .Recording && !snapshot.is_stopping }
+
+/// For a panel in another program than its recorder, as on Linux, and for the cases of `tray.picture`. Every field by its name in small and
+/// capital letters (`isGameRunning`); what has its usual value is left out. Of the flag only its number goes along. Some microseconds.
+///
+///     let shown = Snapshot.of_json(game.json.copy_at(answer, "snapshot"))?
+pub fn Snapshot.to_json(snapshot: Snapshot) -> std.json.Value { sys.missing() }
+pub fn Snapshot.of_json(value: std.json.Value) -> Snapshot fails { game.json.Unread } { sys.missing() }
+
+/// What the icon and the sign in the panel's title bar say.
+@derive(Copy, Eq, Hash)
+pub enum Light { Idle, Recording, Saving, Attention, RecordingAttention, Error }
+/// By what matters most: an error, a question, something that waits, falling behind, an unknown build, a warning, else the phase. Memory only.
+pub fn Snapshot.light(snapshot: Snapshot) -> Light { sys.missing() }
+/// The sign as red, green, blue and opacity, `side` pixels wide and high. `is_dark`: dark lines, for a light ground. Drawn from 36 samples a
+/// pixel: 32 x 32 about 0.3 ms, so whoever shows it keeps it for each light, side and ground.
+pub fn Light.pixels(light: Light, side: u32, is_dark: bool) -> Vec<u8> needs { sys.maths.C64 } { sys.missing() }

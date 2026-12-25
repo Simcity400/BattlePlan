@@ -1,0 +1,59 @@
+/// What a recorder knows and says of itself: for its panel, its icon and its pipe, on Windows and on Linux. Only values, and one service
+/// (`Recorder`) through which the panel and the pipe ask the recorder behind them.
+namespace tray.state
+
+/// Why something was not done, as far as a program can tell.
+@derive(Eq)
+pub enum Cause {
+    Missing
+    Denied
+    /// Another program holds it.
+    InUse
+    NotRecording
+    /// It was there and isn't any more.
+    Gone
+    /// In words that are meant for people.
+    Said(str)
+    Unknown
+}
+
+/// Something that was not done. `details`: what the system or a library says of it, shown only to whoever asks.
+@derive(Eq)
+pub struct Fault { pub cause: Cause, pub details: Option<str> = .None }
+
+/// Out of the words of a refusal. They are the reason if they read as a sentence, else the details (`ui.controls.short_reason`).
+///
+///     waiting.save(folders) catch { publish.Failed { why } => fail Fault.said(why) }
+pub fn Fault.said(words: str) -> Fault { sys.missing() }
+/// Out of a refusal of the system. `details` names the file: `"$path: ${refused.kind.message()}"`.
+pub fn Fault.of(refused: std.sys.IoError, details: str) -> Fault { sys.missing() }
+/// The sentence for people, nothing for `Unknown`.
+pub fn Fault.reason(fault: Fault) -> Option<str> { sys.missing() }
+
+/// What can be done about a notice. Each is a button.
+@derive(Copy, Eq)
+pub enum Fix { Again, ChooseFolder, ShowFolder, BrowseUser, Refresh, ShowFiles, Dismiss, OpenSettings, CheckForUpdates, Download, Restart, Switch }
+pub fn Fix.label(fix: Fix) -> str { sys.missing() }
+
+/// The few notices that something else depends on: the state of the card, or whether the panel opens by itself.
+@derive(Copy, Eq)
+pub enum Problem { StoppedEarly, HoursNotRecorded, NotConnected, NewFile }
+
+/// Something the recorder says, in one box of the panel (`ui.controls.Status`), as a message at the icon, and as `problem` in the pipe's answers.
+@derive(Eq)
+pub struct Notice {
+    pub tone: ui.controls.Tone
+    pub title: str
+    pub problem: Option<Problem> = .None
+    /// How much of it, "3 Hours".
+    pub quantity: Option<str> = .None
+    pub fix: Option<Fix> = .None
+    pub reason: Option<str> = .None
+    pub details: Option<str> = .None
+}
+/// The notice for something that failed.
+pub fn Notice.of(title: str, fault: Fault) -> Notice { sys.missing() }
+pub fn Notice.is_failure(notice: Notice) -> bool { notice.tone is .Error }
+/// The notice for a recording that did not begin or did not end as it should, with a full disk and a folder that can't be written told
+/// apart by the words of the failure.
+pub fn Notice.of_recording(failed: recorder.session.Failed) -> Notice { sys.missing() }

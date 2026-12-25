@@ -1,0 +1,214 @@
+/// The recorder's panel: what is open in it, what somebody does in it and what follows from that (`Model`), and its window (`PanelWindow`).
+/// It is one panel. On Windows `tray.program` shows it at the icon; on Linux LX10 shows it in a window like any other. What one of them can't do is
+/// not offered there (`Can`).
+///
+/// ```
+/// let model = Model.new(first, Can.IN_A_WINDOW, false, .None)
+/// for effect in move model.first() { carry_out(effect) }
+/// loop {
+///     // one of: the desk told something; the recorder's snapshot is another; a piece of work is done; the time that `again_in` named is over
+///     panel.hear(id, told)   |   model.status(next)   |   effects = model.reply(reply)
+///     let turned = panel.turn(mut model, now)?
+///     for ask in move turned.asks { bell.ask(asks, ask) }
+///     for effect in move turned.effects { carry_out(effect) }
+/// }
+/// ```
+/// The whole of it stands in examples_tests.blood. `carry_out`: `Run(work)` goes to a task of its own, which answers with `run(work)`; that answer comes back
+/// into `model.reply`, whose effects are carried out as well.
+///
+/// The times at the functions are what a call MAY cost on 4 cores. Nobody has measured one.
+namespace tray.panel
+
+@derive(Copy, Eq)
+pub enum View { Main, Settings, Recordings }
+
+/// What this recorder can do, so that the panel offers nothing else.
+@derive(Copy, Eq)
+pub struct Can {
+    /// Closing and minimising leave an icon behind that opens the panel again. Without one, closing ends the window, and minimising is the system's.
+    pub hides: bool
+    /// The switches under "Start Automatically".
+    pub starts_by_itself: bool
+    pub changes_folders: bool
+    pub updates: bool
+    /// The game is started from here: "Launch Hearts of Iron IV", with "Continue Last Save", while no game runs.
+    pub launches: bool
+}
+pub const Can.AT_THE_ICON: Can = Can { hides: true, starts_by_itself: true, changes_folders: true, updates: true, launches: false }
+/// The Windows recorder that BattlePlan started on Linux (`recorder.proton.from_linux` is there): it has its icon, as in #1949, but when it starts, its version and its folders are
+/// BattlePlan's to decide.
+pub const Can.UNDER_PROTON: Can = Can { hides: true, starts_by_itself: false, changes_folders: false, updates: false, launches: false }
+/// The recorder of the native game (LX10).
+pub const Can.IN_A_WINDOW: Can = Can { hides: false, starts_by_itself: false, changes_folders: false, updates: false, launches: true }
+
+@derive(Copy, Eq)
+pub enum Retry { Stop { discard: bool, session_key: u64 }, Cancel { prompt: u64 } }
+
+/// What somebody does in the panel.
+@derive(Eq)
+pub enum Act {
+    View(View)
+    /// Stop: asks, or takes the question back.
+    ToggleAsk
+    AskDiscard
+    CancelDiscard
+    /// Save, or `true`: discard.
+    Stop(bool)
+    Record
+    StopTrying
+    Open(tray.state.Opens)
+    Change(tray.state.SettingsPatch)
+    /// Asks for a folder with the system's dialog.
+    Choose(tray.state.ChosenFolder)
+    Waiting { session: str, campaign: str, discard: bool }
+    /// The question before hours that wait are discarded: `session/campaign`, or none.
+    AskDiscardWaiting(Option<str>)
+    Relist
+    Dismiss
+    ReadSettings
+    UpdatePress
+    UpdateRestart
+    UpdateDismiss
+    UpdateRetry
+    Retry(Retry)
+    Escape
+    PromptSeen
+    Close
+    Minimise
+    /// The menu of the recording at this path, or none.
+    RowMenu(Option<str>)
+    /// "Continue Last Save", where `Can.launches`.
+    Resumes(bool)
+    Launch
+}
+/// How an agent reaches each of them, for the check that none is forgotten (`agent.reach.Table.gap`).
+pub fn reached() -> agent.reach.Table { sys.missing() }
+
+/// Work for a task of its own, which calls `run`.
+@derive(Eq)
+pub enum Work {
+    Stop { discard: bool, session_key: u64 }
+    Cancel { prompt: u64 }
+    Record
+    StopTrying
+    /// `asked` goes back with the answer, so that one from before a change doesn't undo it on the screen.
+    ReadSettings { asked: u64 }
+    Save(Save)
+    List { visit: u64, is_open: bool }
+    Open(tray.state.Opens)
+    Waiting { session: str, campaign: str, discard: bool }
+    Update { action: update.Action, from: View }
+    Launch { resumes: bool }
+}
+@derive(Eq)
+pub enum Save {
+    Patch(tray.state.SettingsPatch)
+    /// `.None`: somebody closed the dialog without choosing.
+    Folder { which: tray.state.ChosenFolder, folder: Option<str> }
+}
+/// What came of it. `run` makes them, `Model.reply` takes them.
+pub enum Reply {
+    Prompt { result: Result<(), tray.state.Fault>, retry: Retry }
+    Recorded(Result<(), tray.state.Fault>)
+    Settings { asked: u64, result: Result<tray.state.SettingsView, tray.state.Fault> }
+    Saved { result: Result<Option<tray.state.SettingsView>, tray.state.Fault>, save: Save }
+    Listed(Result<tray.state.Recordings, tray.state.Fault>)
+    Opened { result: Result<(), tray.state.Fault>, what: tray.state.Opens }
+    Waiting { result: Result<Option<str>, tray.state.Fault>, session: str, campaign: str, discard: bool }
+    Updated { result: Result<Option<update.State>, tray.state.Fault>, action: update.Action, from: View }
+    Launched(Result<(), tray.state.Fault>)
+}
+/// Does a piece of work, on a task of its own: as long as `tray.state.Recorder` takes. Every `Work` has one `Reply`, also when it was refused.
+///
+///     fork { while (try works.recv()).ok() is .Some(work) { let _ = replies.send(run(work)) } }
+pub fn run(work: Work) -> Reply needs { tray.state.Recorder } { sys.missing() }
+
+/// What the window's owner has to do.
+pub enum Effect {
+    Run(Work)
+    /// The system's dialog for a folder. What comes of it goes into `Model.picked`; until then losing the keyboard doesn't close the panel.
+    Pick { which: tray.state.ChosenFolder, title: str, start: Option<str> }
+    /// The panel has nothing more to show. At the icon it closes unless a new question came meanwhile.
+    Close
+    /// Close or minimise was pressed. `keep`: everything in it stays as it is for the next time. Where `Can.hides` is false: closes the window for good, or with
+    /// `keep` asks `window.Ask.Minimise`.
+    Hide { keep: bool }
+    /// Somebody has seen the question with this number and did something in the panel.
+    PromptSeen(u64)
+}
+
+@derive(Copy, Eq)
+pub enum Answering { Saving, Discarding, Cancelling }
+/// What gets the keyboard in the next turn, after something that it was on has gone.
+@derive(Copy, Eq)
+pub enum Focus { Stop, Discard, Opens(View), Update, UpdateSettings, WaitingDiscard }
+@derive(Eq)
+pub struct Failed { pub notice: tray.state.Notice, pub again: Option<Act> }
+@derive(Eq)
+pub struct PromptFailure { pub notice: tray.state.Notice, pub retry: Retry }
+/// The question before the program restarts into another version. `was_fetched`: it comes by itself, because that version has just arrived.
+@derive(Eq)
+pub struct UpdateAsk { pub was_fetched: bool, pub version: str, pub from: View }
+
+/// The settings are read and changed on other tasks: how many changes are under way, and which answer counts.
+@derive(Copy, Eq)
+pub struct SettingsQueue { priv saving: u32 = 0, priv overlapped: bool = false, priv started: u64 = 0 }
+
+/// All that is open in a panel. It draws nothing and asks nobody: every function is memory only and some microseconds at most; none is called in a
+/// frame but `is_asking`, `is_over` and what `PanelWindow.turn` calls itself.
+pub struct Model {
+    pub can: Can
+    /// Only the question that opened it, without the rest of the panel.
+    pub is_compact: bool
+    pub snapshot: tray.state.Snapshot
+    pub settings: Option<tray.state.SettingsView> = .None
+    pub queue: SettingsQueue = SettingsQueue {}
+    pub recordings: Option<tray.state.Recordings> = .None
+    pub is_relisting: bool = false
+    pub view: View = .Main
+    /// The session for which Stop was pressed, and the one for which Discard was pressed after that.
+    pub opened: Option<u64> = .None
+    pub stepped: Option<u64> = .None
+    pub answering: Option<Answering> = .None
+    pub prompt_failure: Option<PromptFailure> = .None
+    pub confirming_waiting: Option<str> = .None
+    pub failure: Option<Failed> = .None
+    pub updates: Option<update.State> = .None
+    pub updates_unread: Option<str> = .None
+    pub is_updating: bool = false
+    pub update_ask: Option<UpdateAsk> = .None
+    pub focus: Option<Focus> = .None
+    /// The size that the card keeps showing while the recording is saved.
+    pub held_size: Option<u64> = .None
+    pub row_menu: Option<str> = .None
+    pub resumes: bool = false
+    priv wants_list: bool = true
+    priv is_listing: bool = false
+    priv visit: u64 = 0
+    priv is_visiting: bool = false
+    priv asked_session: Option<u64> = .None
+    priv shown_prompt: Option<u64> = .None
+}
+/// `updates`: how it stands with new versions, or why nobody knows. Nothing as long as that isn't known yet, and where `Can.updates` is false.
+pub fn Model.new(move snapshot: tray.state.Snapshot, can: Can, is_compact: bool, updates: Option<Result<update.State, str>>) -> Model { sys.missing() }
+/// What a panel asks for when it opens.
+pub fn Model.first(model: Model) -> Vec<Effect> { sys.missing() }
+/// The recorder's snapshot is another. One that is older than the one shown is thrown away.
+pub fn Model.status(mut model: Model, move next: tray.state.Snapshot) { sys.missing() }
+/// Some recording came, went or has another name now: the list is asked for anew, if anybody looks at it.
+pub fn Model.recordings_changed(mut model: Model) { sys.missing() }
+/// Something else than this panel changed the settings.
+pub fn Model.settings_changed(model: Model) -> Vec<Effect> { sys.missing() }
+pub fn Model.updated(mut model: Model, move state: update.State) { sys.missing() }
+/// Does what was pressed. `PanelWindow.turn` calls it for everything in the panel; for others it is there for scripts and for `tray.picture`.
+pub fn Model.act(mut model: Model, move act: Act) -> Vec<Effect> { sys.missing() }
+pub fn Model.reply(mut model: Model, move reply: Reply) -> Vec<Effect> { sys.missing() }
+/// What came of `Effect.Pick`.
+pub fn Model.picked(mut model: Model, which: tray.state.ChosenFolder, folder: Option<str>) -> Vec<Effect> { sys.missing() }
+/// The list of recordings, when it has to be asked for: once after each thing that made it another, and one at a time. Ask it whenever something was done to the model while the window is
+/// there; a comparison when there is nothing.
+pub fn Model.next_listing(mut model: Model) -> Option<Work> { sys.missing() }
+/// Whether it asks before a session is stopped. Then the panel shows how long the session is, and is drawn again with every minute.
+pub fn Model.is_asking(model: Model) -> bool { sys.missing() }
+/// Whether a compact panel has nothing more to ask, so that it closes.
+pub fn Model.is_over(model: Model) -> bool { sys.missing() }

@@ -1,0 +1,43 @@
+/// The panel drawn into files instead of a window, on both systems: `battleplan-recorder dev panel CASES.json --out FOLDER`. The comparison gives the same cases to the
+/// Rust program, which gets the same command in a build for the comparison (blood/apps/parity/A8/oracle, not written yet). No window is opened, no game is looked for, and no settings or recordings are read but those in the cases.
+///
+/// CASES.json is a list of objects. What a case leaves out has its usual value:
+///
+/// ```
+/// [{ "name": "recording-stop-asked",
+///    "snapshot": { "phase": "recording", "isGameRunning": true, "campaign": "..", "name": "Germany 1936", "hour": 24, "sessionKey": 1 },
+///    "settings": { "recordEveryCampaign": true, .., "recordingsFolder": "C:\\Recordings", "startsWithWindows": false },
+///    "recordings": { "unsaved": [..], "saved": [..] },
+///    "updates": { .. as update.State .. },
+///    "flags": [{ "number": 1, "width": 82, "height": 52, "pixels": "<base64>" }],
+///    "acts": ["toggleAsk", { "view": "settings" }],
+///    "replies": [{ "listed": { "fault": { "cause": "denied", "details": ".." } } }],
+///    "can": "atTheIcon", "isCompact": false,
+///    "scheme": "dark", "typeSize": 1.0, "isReduced": false, "scale": 1.5, "clock": 1766620800000, "seconds": 0.0,
+///    "pointer": [320, 24], "keys": ["Tab", "Tab"] }]
+/// ```
+/// `replies` come after `acts`, then the pointer, then the keys; after that the panel takes turns until it rests, at the given moment. So everything a person can bring about has a
+/// case: nine phases, every question, notice and refusal, both lists and the menu of a row.
+///
+/// For each case FOLDER gets `NAME.png`, the panel as large as its window would be, and `NAME.json`, `{ "height": .., "nodes": [..] }`: every control with role, name, value, state and box.
+namespace tray.picture
+
+pub struct Case {
+    pub name: str
+    /// After the acts and replies of the case.
+    pub model: tray.panel.Model
+    pub looks: tray.panel.Looks
+    pub flags: Vec<tray.state.Flag> = []
+    pub scale: f32 = 1.0f32
+    pub now: tray.panel.Now
+    pub events: Vec<window.input.Event> = []
+}
+pub fn Case.read_all(text: str) -> Vec<Case> needs { sys.maths.C64 } fails { game.json.Unread } { sys.missing() }
+
+/// Why there is no picture. Those before it are there.
+pub struct NotDrawn { pub name: str, pub why: str }
+/// Draws the cases one after the other with one card. The folder has to be there. Some 5 ms a case, most of it the PNG.
+pub fn draw(cases: [Case], folder: str, card: wgpu.CardAsk) needs { tray.panel.Painting } fails { NotDrawn } { sys.missing() }
+
+/// The command: what stands behind `dev panel`. LX10 calls it for `battleplan --recorder dev panel ..`. The answer says how many pictures were drawn.
+pub fn command(args: [str]) -> agent.Reply needs { tray.panel.Painting, std.sys.Env } { sys.missing() }

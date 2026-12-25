@@ -1,0 +1,58 @@
+namespace tray.state
+
+/// What a recorder makes of what `recorder.session` tells it: the one place where a `Snapshot` comes about. Whoever runs `recorder.session.record`
+/// keeps one behind a lock and passes on what its `Owner` hears:
+///
+///     layer Owner.OfProgram(course: view Mutex<Course>, ..): recorder.session.Owner {
+///         fn connecting() { course.with { mut course => course.connecting() } }
+///         fn recording(now: recorder.session.Progress) {
+///             let file = file_of(now)                                                  // looks at the disk, so before the lock
+///             course.with { mut course => course.recording(now, file, clock_ms()) }
+///         }
+///         ..
+///     }
+///
+/// It reads no file and no clock. Each call is some microseconds, called every two seconds while a campaign is recorded and every second while
+/// none is. `revision` counts up only when something is another, so whoever shows it compares that and copies nothing else.
+pub struct Course {}
+pub fn Course.new() -> Course { sys.missing() }
+pub fn Course.snapshot(course: Course) -> view Snapshot from { course } { sys.missing() }
+
+/// The file a campaign is written into, as it lies on the disk now. `was_there`: before this session.
+@derive(Eq)
+pub struct FileNow { pub path: str, pub bytes: Option<u64>, pub was_there: bool }
+
+/// How things are while nothing is recorded.
+pub struct Idle {
+    pub is_game_running: bool
+    pub loaded: Option<recorder.session.LoadedCampaign> = .None
+    /// The file it would go on in.
+    pub file: Option<FileNow> = .None
+    /// What its country is called, for a campaign without a file.
+    pub country: Option<str> = .None
+    pub flag: Option<FlagId> = .None
+    pub is_automatic: bool
+    /// Why there can be no recording: several games run, or the games can't be listed.
+    pub problem: Option<Notice> = .None
+    pub folders_unread: Option<str> = .None
+}
+/// A result (saved, discarded) stays until somebody has seen it (`seen`).
+pub fn Course.idle(mut course: Course, now: Idle) { sys.missing() }
+
+/// `recorder.session.record` is about to be called. `opening`: the campaign that is loaded, unless the game is at its main menu.
+pub fn Course.begins(mut course: Course, opening: Option<recorder.session.LoadedCampaign>, file: Option<FileNow>, is_automatic: bool) { sys.missing() }
+// The four of `recorder.session.Owner`.
+pub fn Course.connecting(mut course: Course) { sys.missing() }
+/// `at`: milliseconds since 1970. A campaign that wasn't there a moment ago gets a new `session_key`.
+pub fn Course.recording(mut course: Course, now: recorder.session.Progress, file: Option<FileNow>, at: u64) { sys.missing() }
+pub fn Course.set_aside(mut course: Course, waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) { sys.missing() }
+pub fn Course.saving(mut course: Course) { sys.missing() }
+/// `record` has returned. `saved`: the recording of the campaign that is shown, or the last one, as it lies on the disk, and whose it is.
+pub fn Course.ended(mut course: Course, ended: recorder.session.Ended, saved: Option<(Saved, Option<str>)>) { sys.missing() }
+/// `recorder.session.Leaving.finish` has returned, with a refusal or without.
+pub fn Course.has_left(mut course: Course, refusal: Option<str>) { sys.missing() }
+
+/// A flag was found for a campaign. It is kept for the next time.
+pub fn Course.flag_found(mut course: Course, campaign: str, flag: Option<FlagId>) { sys.missing() }
+/// Somebody has looked at the panel and closed it: what it said of the last recording goes with the next `idle`.
+pub fn Course.seen(mut course: Course) { sys.missing() }
