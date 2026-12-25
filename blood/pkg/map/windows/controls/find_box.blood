@@ -220,11 +220,11 @@ priv fn FindBox.follow_towns(mut own: FindBox, given: ControlsGiven) {
         .Laid(labels) => own.towns = town_entries(given.world, labels, own.index[0].letters, mut refused)
         .Loading => {
             own.towns = []
-            refused.insert(TOWNS_LOADING, 1)
+            refused.insert(TOWNS_LOADING.clone(), 1)
         }
         .NotDrawn => {
             own.towns = []
-            refused.insert(TOWNS_NOT_DRAWN, 1)
+            refused.insert(TOWNS_NOT_DRAWN.clone(), 1)
         }
     }
     own.town_refused = move refused
@@ -244,9 +244,9 @@ fn FindBox.search(mut own: FindBox) {
     let refused: std.BTreeMap<str, u64> = index.refused.clone()
     own.town_refused.for_each { why, count => map.gui.sprites.count_note(mut refused, why, count) }
     let unfolded = unfolded_among(index.entries) + unfolded_among(own.towns)
-    if unfolded > 0 { refused.insert(UNFOLDED_NAMES, unfolded) }
+    if unfolded > 0 { refused.insert(UNFOLDED_NAMES.clone(), unfolded) }
     let results: Vec<FindHit> = []
-    match (try found_in([index.entries, own.towns], own.field.text, index.letters)) {
+    match (try found_in(index.entries, own.towns, own.field.text, index.letters)) {
         .Ok(found) => for (list, at) in found {
             let entry: view FindEntry = if list == 0 { index.entries[at] } else { own.towns[at] }
             results.push(FindHit { name: entry.name.clone(), display: entry.display.clone(), target: entry.target })

@@ -13,6 +13,11 @@ struct Board {
     version: u64
 }
 
+/// Whether a point lies in one of these rectangles.
+fn is_in(rects: [[f32; 4]], point: [f32; 2]) -> bool {
+    for rect in rects { if map.base.rect_holds(rect, point) { return true } }
+    false
+}
 /// The pixels of a screen of the interface.
 fn whole(extent: [f32; 2]) -> [i32; 2] { [extent[0].to_i32(), extent[1].to_i32()] }
 /// The name behind the last stroke of a path.
@@ -93,7 +98,7 @@ fn Board.take_clicks(own: Board, control_of: (u64) -> Option<Control>, mut out: 
 /// Which of the view's windows, for the batch. The numbers lie far from those of M19's window, which has the same view.
 @derive(Copy, Eq, std.arena.Ordinal)
 enum BoardKind { SmallMap, Bar, Slots, Modes, Find, Question }
-fn BoardKind.key(kind: BoardKind, view_: u32) -> map.gui.sprites.WindowKey { map.gui.sprites.WindowKey { view_, id: 0x4d32_3100u64 + std.arena.Ordinal.index(kind).to_u64() } }
+fn BoardKind.key(kind: BoardKind, view_: u32) -> map.gui.sprites.WindowKey { map.gui.sprites.WindowKey { view_, id: 0x4d32_3100u64 + std.arena.Ordinal.index(kind) } }
 /// Paints it at a layer. What its pictures lack is told, and nothing of it is painted.
 fn Board.paint(own: Board, key: map.gui.sprites.WindowKey, layer: u64, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut batch: map.gui.sprites.Batch) -> Option<str> needs { sys.maths.C } {
     if own.window.layout() is .None { return .None }

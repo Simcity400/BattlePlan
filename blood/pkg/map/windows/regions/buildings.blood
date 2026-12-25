@@ -144,8 +144,7 @@ priv fn Standing.of(standing: Standing, kind: str) -> Option<record.tables.domai
     found
 }
 priv fn buildings_of(world: map.world.World) -> view content.names.buildings.Buildings from { world } fails { content.Refused } {
-    let types: view Option<content.names.buildings.Buildings> = world.basis().names.buildings
-    let .Some(own) = types else { fail map.cards.refused("the recorded building types are not read") }
+    let .Some(own) = map.cards.there_in(world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
     own
 }
 
@@ -262,7 +261,7 @@ priv fn Facts.yard(facts: Facts) -> Yard from { facts } fails { content.Refused 
 fn Facts.show_buildings(facts: Facts, mut out: map.windows.land_combat.host.Bindings) {
     let begun = try facts.yard()
     let .Ok(yard) = begun else {
-        for name in GRIDS { withhold_named(mut out, facts.sheet, [name], "state view buildings: ${map.cards.why_of(begun) ?? ""}") }
+        for name in GRIDS { withhold_named(mut out, facts.sheet, [name.clone()], "state view buildings: ${map.cards.why_of(begun) ?? ""}") }
         return
     }
     let is_refused = false
@@ -376,7 +375,7 @@ priv struct SlotSight { sees: bool, enabled: bool, sees_status: view Result<bool
 
 priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindings, state: Result<Standing, content.Refused>) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
     let standing = read_of(state)?
-    let (facts, seen) = (yard.facts, yard.facts.desk.vision.seen)
+    let facts = yard.facts
     let most = map.cards.lent(part_of(facts.desk.world)?.shared_slots)?.to_owned()
     let unlocked = shared_slots(building_inputs(facts.desk, facts.state.id)?, facts.state.owner, most)?
     let shared: Vec<view content.names.buildings.BuildingType> = []
@@ -390,7 +389,7 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
     }
     yard.check_queue(shared)?
     let controller = facts.slot(facts.state.controller)?
-    let sees = seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
+    let sees = facts.desk.vision.seen.shares_vision_proven(controller) catch { unknown => fail map.cards.refused(unknown.clause()) }
     // By name, the first building that belongs to somebody says whose the state's buildings are.
     let status = facts.state.controller
     let first: Option<str> = .None
@@ -401,7 +400,7 @@ priv fn Yard.shared_rows(yard: Yard, mut out: map.windows.land_combat.host.Bindi
         status = standing.rows[at].country
     }
     let whose = facts.slot(status)?
-    let sees_status: Result<bool, content.Refused> = (try seen.shares_vision_proven(whose)).map_err({ move unknown => map.cards.refused(unknown.clause()) })
+    let sees_status: Result<bool, content.Refused> = (try facts.desk.vision.seen.shares_vision_proven(whose)).map_err({ move unknown => map.cards.refused(unknown.clause()) })
     let sight = SlotSight { sees, enabled: controller == facts.ours(), sees_status }
     let rows: Vec<map.windows.land_combat.host.Values> = []
     for slot in slot_fill(levels, unlocked, most) {
@@ -517,7 +516,7 @@ priv fn Yard.is_detected(yard: Yard, row: record.tables.domains.economy.Building
         if target.scope_building_type == 0 || target.scope_building_type != row.building_type || target.scope_building_location != row.location { continue }
         if target.scope_building_flags != row.status_flags || target.scope_building_country.to_u32() != row.country { continue }
         if latest is .Some(held) && target.ordinal < held.0 { continue }
-        latest = .Some((target.ordinal, ours / 8 < target.detected.len() && target.detected[ours / 8] & 1u8 << (ours % 8).to_u32() != 0))
+        latest = .Some((target.ordinal, ours / 8 < target.detected.len() && target.detected[ours / 8] & 1u8 << (ours % 8).to_u8() != 0))
     }
     if latest is .Some(own) && own.1 { return true }
     if whose is .None { fail map.cards.refused(undecided) }
@@ -559,7 +558,9 @@ priv fn Yard.facility_scale(yard: Yard) -> Option<f32> fails { content.Refused }
 priv fn Yard.frames_of(yard: Yard, sprite: str) -> i64 {
     let desk = yard.facts.desk
     if !desk.has_sprite(sprite) { return 1 }
-    if desk.world.basis().interface.registry.sprite_summary(std.bytes.of_str(sprite)) is .Some(own) { own.frames.to_i64() } else { 1 }
+    let .Some(art) = desk.words.art else { return 1 }
+    let .Some(id) = art.find(std.bytes.of_str(sprite)) else { return 1 }
+    if art.sprite(id) is .Some(info) { info.frames.to_i64() } else { 1 }
 }
 
 // What buildings do for the state

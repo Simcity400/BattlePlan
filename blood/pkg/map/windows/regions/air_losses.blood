@@ -19,7 +19,8 @@ fn Fights.read(desk: map.windows.land_combat.host.Desk, area: u32) -> Fights fai
     Fights { row: found, pass, timeout, nothing: [] }
 }
 fn Fights.kept(fights: Fights) -> record.derive.air.Retained from { fights } {
-    match fights.row { .Some(own) => record.derive.air.Retained.through(own, fights.pass, fights.timeout), .None => record.derive.air.Retained { own: fights.nothing, foreign: fights.nothing } }
+    let row: view Option<record.tables.domains.air.AirRegionCombatRow> = fights.row
+    match row { .Some(own) => record.derive.air.Retained.through(own, fights.pass, fights.timeout), .None => record.derive.air.Retained { own: fights.nothing.view_of(), foreign: fights.nothing.view_of() } }
 }
 
 /// The designs of the aircraft, by which losses are sorted and named.
@@ -28,17 +29,16 @@ fn Aircraft.of(desk: map.windows.land_combat.host.Desk) -> Aircraft from { desk 
 priv fn Aircraft.variant(aircraft: Aircraft, id: u64) -> record.tables.domains.economy.VariantDefinitionRow fails { content.Refused } {
     map.cards.present(map.cards.told(try aircraft.desk.frame.find_by<record.tables.domains.economy.VariantDefinitionRow>(id))?, "retained aircraft variant $id has no recorded definition")?
 }
-priv fn Aircraft.equipment(aircraft: Aircraft) -> view content.names.equipment.Database from { aircraft } { aircraft.desk.world.basis().names.equipment }
 /// Its place among the kinds of equipment, and the word that the recording has for it.
 priv fn Aircraft.kind(aircraft: Aircraft, variant: record.tables.domains.economy.VariantDefinitionRow) -> (u64, str) fails { content.Refused } {
     let key = map.cards.token_word(aircraft.desk.frame, variant.equipment_token)?
-    let .Some(at) = aircraft.equipment().get(std.bytes.of_str(key)) else { fail map.cards.refused("retained aircraft equipment $key is absent from the content stack") }
+    let .Some(at) = aircraft.desk.world.basis().names.equipment.get(std.bytes.of_str(key)) else { fail map.cards.refused("retained aircraft equipment $key is absent from the content stack") }
     (at, key)
 }
 priv fn Aircraft.order(aircraft: Aircraft, id: u64) -> record.derive.air.EquipmentOrder fails { content.Refused } {
     let variant = aircraft.variant(id)?
     let (at, _) = aircraft.kind(variant)?
-    let archetype = map.cards.present(aircraft.equipment().equipment[at].archetype, "retained aircraft equipment has no archetype")?
+    let archetype = map.cards.present(aircraft.desk.world.basis().names.equipment.equipment[at].archetype, "retained aircraft equipment has no archetype")?
     let version = map.cards.told(try variant.version.require("VariantDefinitions.version"))?.to_owned()
     record.derive.air.EquipmentOrder { archetype, version, equipment: at, creator: aircraft.slot(variant.creator_link)?, origin: aircraft.slot(variant.origin_link)? }
 }
@@ -94,7 +94,7 @@ priv fn Aircraft.loss_rows(aircraft: Aircraft, mut out: map.windows.land_combat.
     let own = read_of(grids)?
     let rows: Vec<map.windows.land_combat.host.Values> = []
     let items: view Vec<record.derive.air.GridItem> = if is_ground { own.ground } else { own.air }
-    for item in items { rows.push(aircraft.loss_row(mut out, fights, item)?) }
+    for item in items.view_of() { rows.push(aircraft.loss_row(mut out, fights, item)?) }
     rows
 }
 /// One picture with a number in the colour of whom it is good for.
@@ -228,7 +228,7 @@ priv fn Aircraft.pictures(aircraft: Aircraft, pools: Result<[record.derive.air.E
     for at in 0..2u64 {
         for lost in own[at].variants {
             let (place, _) = aircraft.kind(aircraft.variant(lost.variant)?)?
-            ranked[at].push(Ranked { priority: aircraft.equipment().equipment[place].model_priority, variant: lost.variant })
+            ranked[at].push(Ranked { priority: aircraft.desk.world.basis().names.equipment.equipment[place].model_priority, variant: lost.variant })
         }
         // Equal ones stay in the order of the losses.
         ranked[at].sort_by { a, b => b.priority.cmp(a.priority) }

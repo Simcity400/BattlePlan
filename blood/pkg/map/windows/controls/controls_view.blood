@@ -194,9 +194,9 @@ pub fn ControlsView.pointer(mut own: ControlsView, given: ControlsGiven, pointer
     if !pointer.is_held { own.small.is_dragging = false }
     let .Some(at) = pointer.at else { return PointerAnswer { wish: .None, is_ping } }
     let notches: i32 = 0
-    if pointer.notches != 0 {
-        let over = own.under(sprites.art, at)
-        if over is .Some(.Minimap(.World)) { notches = pointer.notches } else if over is .Some(.Find(_)) { own.find.turn_wheel(at, pointer.notches) }
+    if pointer.notches != 0 && topmost(own.placed, sprites.art, at) is .Some(place) {
+        let (is_world, is_find) = (own.placed[place].control is .Minimap(.World), own.placed[place].control is .Find(_))
+        if is_world { notches = pointer.notches } else if is_find { own.find.turn_wheel(at, pointer.notches) }
     }
     if !own.small.is_dragging && notches == 0 { return PointerAnswer { wish: .None, is_ping } }
     let land = given.world.basis().size()
@@ -254,9 +254,9 @@ pub fn ControlsView.present(mut own: ControlsView, given: ControlsGiven, now: ma
         own.bar.put_rects(mut over)
         if find is .Some(rect) { over.push(rect) }
     }
-    if own.small.present(given, now, last_time, own.bar.beside, { at => !over.any({ rect => map.base.rect_holds(rect, at) }) }, mut walk) { is_fresh = true }
+    if own.small.present(given, now, last_time, own.bar.beside, { at => !is_in(over, at) }, mut walk) { is_fresh = true }
     let lists: Vec<[f32; 4]> = if given.stack.above(.Modes, .Some(.Find)) { own.bar.lists() } else { [] }
-    if own.find.present(given, now, { at => !lists.any({ rect => map.base.rect_holds(rect, at) }) }, mut walk) { is_fresh = true }
+    if own.find.present(given, now, { at => !is_in(lists, at) }, mut walk) { is_fresh = true }
     if own.panes.view_of() != given.stack.order() {
         own.panes = given.stack.order().to_vec()
         is_fresh = true
@@ -331,10 +331,10 @@ pub fn ControlsView.paint(mut own: ControlsView, half: PaintHalf, view_: u32, fi
         paint_boards(own.small.board, .SmallMap, view_, .None, art, mut next, mut own.unpainted, mut batch)
         paint_boards(own.bar.root, .Bar, view_, own.bar.zoom, art, mut next, mut own.unpainted, mut batch)
     }
-    let has_window = stack.order().contains(.Window)
+    let has_window = holds_pane(stack, .Window)
     for pane in own.own_panes() {
         // One that the stack does not know yet lies above the window.
-        let is_above = has_window && (!stack.order().contains(pane) || stack.above(pane, .Some(.Window)))
+        let is_above = has_window && (!holds_pane(stack, pane) || stack.above(pane, .Some(.Window)))
         if is_above != (half == .AboveWindow) { continue }
         if pane == .Modes {
             paint_boards(own.bar.slots, .Slots, view_, own.bar.zoom, art, mut next, mut own.unpainted, mut batch)
@@ -342,6 +342,10 @@ pub fn ControlsView.paint(mut own: ControlsView, half: PaintHalf, view_: u32, fi
         } else if own.find.is_open { paint_boards(own.find.board, .Find, view_, .None, art, mut next, mut own.unpainted, mut batch) }
     }
     next
+}
+priv fn holds_pane(stack: map.windows.land_combat.host.Stack, pane: map.windows.land_combat.host.Pane) -> bool {
+    for own in stack.order() { if own == pane { return true } }
+    false
 }
 priv fn paint_boards(boards: [Board], kind: BoardKind, view_: u32, zoom: Option<map.gui.sprites.Zoom>, art: map.gui.sprites.Art, mut next: u64, mut unpainted: std.BTreeMap<str, u64>, mut batch: map.gui.sprites.Batch) needs { sys.maths.C } {
     for board in boards {
@@ -511,7 +515,7 @@ pub fn ControlsView.stops(own: ControlsView, art: map.gui.sprites.Art, mut out: 
 priv fn ControlsView.name_of(own: ControlsView, control: Control) -> str {
     let named: Option<str> = match control {
         .Slot(slot) | .SlotEntry(slot) => if !own.bar.labels.is_empty() && slot < own.bar.labels[0].slots.len() { .Some(own.bar.labels[0].slots[slot].name.clone()) } else { .None }
-        .Entry(token) => if own.bar.button_with(token) is .Some(button) { .Some(button.name.clone()) } else { .None }
+        .Entry(token) => if own.bar.place_with(token) is .Some(at) { .Some(own.bar.labels[0].modes[at].name.clone()) } else { .None }
         .Find(.Result(line)) => if line < own.find.results.len() { .Some(own.find.results[line].name.clone()) } else { .None }
         .Find(.Field) => own.authored_name(.FindView)
         _ => own.authored_name(control)
@@ -576,7 +580,7 @@ pub fn ControlsView.held(own: ControlsView, control: Control) -> Option<map.wind
     if control is .Toggle(toggle) { return .Some(if own.bar.kept[0].toggles.get(toggle) is .Some(is_on) && !is_grey { .Toggled(is_on) } else { .Unavailable("") }) }
     let button: Option<view ModeButton> = match control {
         .Slot(slot) => if slot < own.bar.labels[0].slots.len() { .Some(own.bar.labels[0].slots[slot]) } else { .None }
-        .Entry(token) => own.bar.button_with(token)
+        .Entry(token) => if own.bar.place_with(token) is .Some(at) { .Some(own.bar.labels[0].modes[at]) } else { .None }
         _ => .None
     }
     let .Some(mode) = button else { return grey }

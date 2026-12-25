@@ -92,7 +92,7 @@ priv fn Facts.failed(facts: Facts, mut speech: map.windows.land_combat.host.Spee
 /// The conditions of a standing in the game's words.
 priv fn Facts.condition(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rule: content.map.adjacency_rules.AdjacencyRule, verdict: content.map.adjacency_rules.Verdict, indent: u64) -> str fails { content.Refused } {
     let items: view Vec<content.parser.Item> = match verdict { .Enemy => rule.is_enemy, .Friend => rule.is_friend, .Neutral => rule.is_neutral, .Contested => fail map.cards.refused(NO_TRIGGER) }
-    conditions_text(facts.desk, mut speech, items, [script.triggers.EventScope.of(.Country(facts.ours()))], facts.ours(), indent, 0, "its triggers")?
+    conditions_text(facts.desk, mut speech, items.view_of(), [script.triggers.EventScope.of(.Country(facts.ours()))], facts.ours(), indent, 0, "its triggers")?
 }
 
 /// A side of a contested strait: its faction, or the country alone.
@@ -110,7 +110,7 @@ priv fn Facts.disabled_text(facts: Facts, mut speech: map.windows.land_combat.ho
     let desk = facts.desk
     let key = map.cards.lent(rule.disabled_reason)?
     if key.is_empty() { return facts.say("PERMISSION_BLOCKED", [])? }
-    let text = desk.words.texts.localise_with(key, []) catch { refused => fail map.cards.refused(refused.why()) }
+    let text = desk.words.texts.localise_with(std.bytes.of_str(key), []) catch { refused => fail map.cards.refused(refused.why()) }
     if text.contains("[") {
         let ours = facts.ours()
         let scopes = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(ours))])

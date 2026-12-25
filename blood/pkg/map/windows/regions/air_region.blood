@@ -44,7 +44,7 @@ priv fn show_mission_button(mut out: map.windows.land_combat.host.Bindings, desk
     let menu: view map.windows.land_combat.host.AirMenu = desk.asked.air
     match menu.mission_groups {
         .Ok(groups) => out.values.set_frame(path, if menu.missions & groups[at] != 0 { 0 } else { 1 })
-        .Err(why) => out.withhold([path.clone()], why)
+        .Err(why) => out.withhold([path.clone()], why.clone())
     }
     let text = try mission_text(desk, at)
     let later = try mission_help(desk)
@@ -199,7 +199,7 @@ priv fn Sky.guns(sky: Sky, countries: [u32]) -> i32 fails { content.Refused } {
     for (id, overlap) in parts {
         let state = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.world.StateRow>(id.to_u64()))?, "air region state is unavailable")?
         let owner = guns_slot(desk.links, state.controller)?
-        if !countries.contains(owner) { continue }
+        if countries.find_index({ country => country == owner }) is .None { continue }
         let .Some(known) = states.get(id) else { fail map.cards.refused("state content membership is unavailable") }
         let controlled = 0i64
         for member in known.provinces {

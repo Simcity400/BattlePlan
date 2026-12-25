@@ -242,7 +242,7 @@ fn custom_icons(sheet: Sheet) -> Vec<Part> from { sheet } {
 /// The modifier that such a picture stands for: `NAME_icon`.
 fn icon_modifier(icon: content.gui.native.Element) -> Option<str> {
     let name = std.text.from_utf8_slice(icon.name_bytes()) catch { std.Malformed { .. } => return .None }
-    if name.ends_with("_icon") { .Some(name[..name.len() - 5].to_owned()) } else { .None }
+    if name.ends_with("_icon") { .Some(name[..name.len() - 5].clone()) } else { .None }
 }
 /// The modifiers that lie on a province by name, or why nobody knows them.
 fn static_modifiers(row: record.tables.domains.weather.WeatherProvinceRow) -> [record.tables.domains.weather.ProvinceStaticModifier] from { row } fails { content.Refused } {
@@ -254,7 +254,10 @@ fn static_modifiers(row: record.tables.domains.weather.WeatherProvinceRow) -> [r
 }
 
 priv const WEATHER_ICONS: [str; 5] = ["temperature_icons", "modifiers_weather_icons", "modifiers_mud_icon", "modifiers_snow_icons", "impassability_icon"]
-priv fn withhold_parts(mut out: map.windows.land_combat.host.Bindings, parts: [Part], why: str) { if !parts.is_empty() { out.withhold([part.path.clone() for part in parts], why) } }
+priv fn withhold_parts(mut out: map.windows.land_combat.host.Bindings, parts: [Part], why: str) {
+    let paths: Vec<str> = [part.path.clone() for part in parts]
+    if !paths.is_empty() { out.withhold(paths, why) }
+}
 
 /// The picture of the province, and the row of signs below it. Each sign that is shown takes the next place.
 priv fn Facts.show_weather(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, has_modifiers: bool) {
@@ -340,7 +343,7 @@ priv fn SignRow.lay(mut row: SignRow, mut out: map.windows.land_combat.host.Bind
             for path in sheet.named(name) { row.put(mut out, path, frame) }
             row.go_on()
         }
-        .Err(refusal) => withhold_named(mut out, sheet, [name], "state view $name: ${refusal.why}")
+        .Err(refusal) => withhold_named(mut out, sheet, [name.clone()], "state view $name: ${refusal.why}")
     }
 }
 priv fn Facts.temperature_sign(facts: Facts, mut speech: map.windows.land_combat.host.Speech, rules: content.weather.ProvinceModifierRules) -> Sign fails { content.Refused } { last_range(rules.temperature, facts.temperature(mut speech)?) }

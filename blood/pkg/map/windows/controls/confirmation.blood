@@ -33,11 +33,13 @@ pub struct Confirmation {
     /// The window itself, then its buttons.
     placed: Vec<(ConfirmationControl, [f32; 4])>
     clicks: Vec<ConfirmationClick>
+    sounds: Vec<map.windows.land_combat.host.Played>
+    hovers: Vec<map.windows.land_combat.host.HoverArea>
     refused: std.BTreeMap<str, u64>
     unpainted: Option<str>
 }
 pub fn Confirmation.new() -> Confirmation {
-    Confirmation { is_open: false, texts: map.windows.land_combat.host.Values.new(), asked: ["", ""], is_other: true, board: [], screen: [0, 0], keys: [], placed: [], clicks: [], refused: std.BTreeMap.new(), unpainted: .None }
+    Confirmation { is_open: false, texts: map.windows.land_combat.host.Values.new(), asked: ["", ""], is_other: true, board: [], screen: [0, 0], keys: [], placed: [], clicks: [], sounds: [], hovers: [], refused: std.BTreeMap.new(), unpainted: .None }
 }
 
 /// Opens it with these texts, or puts them into the open one. The caller has them from the game's files.
@@ -66,7 +68,9 @@ pub fn Confirmation.key(mut own: Confirmation, chord: KeyChord) -> bool {
 /// Lays it out and answers the pointer in `now.input`. True when it has to be painted anew. Closed: one look. Open and as in the last picture: comparisons, under 1 us, no memory.
 pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     own.clicks.clear()
+    own.sounds.clear()
     if !own.is_open {
+        own.hovers.clear()
         let was_there = !own.placed.is_empty()
         if was_there { own.placed = [] }
         if !own.refused.is_empty() { own.refused = std.BTreeMap.new() }
@@ -95,7 +99,7 @@ pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.
         own.is_other = false
     }
     let input: Option<map.gui.files.PointerInput> = .None
-    if now.input is .Some(pointer) { input = .Some(pointer.clone()) }
+    if now.input is .Some(pointer) { input = .Some(pointer.to_owned()) }
     let refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let is_fresh = own.board[0].show(now, input, own.texts, [], mut walk, mut refused) || is_new || own.placed.is_empty()
     if is_fresh {
@@ -103,7 +107,7 @@ pub fn Confirmation.present(mut own: Confirmation, now: map.windows.land_combat.
         own.unpainted = .None
         own.place()
     }
-    own.take_clicks()
+    own.listen()
     is_fresh
 }
 /// The buttons by the paths of their elements in the files, by which layouts and clicks name them.
@@ -121,7 +125,11 @@ priv fn Confirmation.place(mut own: Confirmation) {
     }
     own.placed = move placed
 }
-priv fn Confirmation.take_clicks(mut own: Confirmation) {
+/// What was clicked and heard in this picture, and what the pointer may ask.
+priv fn Confirmation.listen(mut own: Confirmation) {
+    for sound in own.board[0].window.sounds() { own.sounds.push(sound.clone()) }
+    own.hovers.clear()
+    for area in own.board[0].window.hovers() { own.hovers.push(area.clone()) }
     if own.board[0].window.clicks().is_empty() { return }
     let parts = own.parts()
     for click in own.board[0].window.clicks() {
@@ -146,8 +154,8 @@ pub fn Confirmation.paint(mut own: Confirmation, view_: u32, art: map.gui.sprite
 pub fn Confirmation.contains(own: Confirmation, point: [f32; 2]) -> bool { own.is_open && own.placed.any({ placed => map.base.rect_holds(placed.1, point) }) }
 /// A click on Accept or Decline does not close it: `close` does.
 pub fn Confirmation.clicks(own: Confirmation) -> [ConfirmationClick] from { own } { own.clicks }
-pub fn Confirmation.sounds(own: Confirmation) -> [map.windows.land_combat.host.Played] from { own } { if own.is_open && !own.board.is_empty() { own.board[0].window.sounds() } else { [] } }
-pub fn Confirmation.hovers(own: Confirmation) -> [map.windows.land_combat.host.HoverArea] from { own } { if own.is_open && !own.board.is_empty() { own.board[0].window.hovers() } else { [] } }
+pub fn Confirmation.sounds(own: Confirmation) -> [map.windows.land_combat.host.Played] from { own } { own.sounds }
+pub fn Confirmation.hovers(own: Confirmation) -> [map.windows.land_combat.host.HoverArea] from { own } { own.hovers }
 /// Whether the pointer holds one of its buttons, and whether another picture is needed although nobody does anything.
 pub fn Confirmation.is_holding(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_holding() }) }
 pub fn Confirmation.is_active(own: Confirmation) -> bool { own.is_open && own.board.any({ board => board.window.is_active() }) }

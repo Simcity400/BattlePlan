@@ -36,7 +36,7 @@ fn Ring.line(ring: Ring, range: u64, channel: u64) -> Line {
         if step == 0 { step = ring.capacity }
         if step > filled { continue }
         let value = shown_amount(std.num.clamp(ring.records[at][channel], -limit, limit), channel)
-        line.largest = std.num.max(line.largest, value.wrapping_abs())
+        line.largest = std.num.max(line.largest, if value < 0 { 0i64.wrapping_sub(value) } else { value })
         if count <= MOST_POINTS { line.values[count - filled + step - 1] = value }
     }
     line
@@ -105,11 +105,15 @@ priv fn Details.label(details: Details, desk: map.windows.land_combat.host.Desk,
     let channel = details.channel(line)?
     air_text(desk, "AIRVIEW_DETAILS_CHANNEL_${line + 1}", [("VAL", .Fixed5(details.sum(channel)?))])?
 }
+priv fn is_loss_channel(channel: u64) -> bool {
+    for own in LOSSES { if own == channel { return true } }
+    false
+}
 /// What a channel is made of: one line for most, one for each reason for losses.
 priv fn Details.hover(details: Details, desk: map.windows.land_combat.host.Desk, line: u64) -> str fails { content.Refused } {
     let channel = details.channel(line)?
     let _ = read_of(details.ring)?
-    let is_loss = LOSSES.contains(channel)
+    let is_loss = is_loss_channel(channel)
     let text = ""
     for reason in 0..(if is_loss { REASONS.len() } else { 1u64 }) {
         if reason == 6 && (channel == 24 || channel == 65) { continue }

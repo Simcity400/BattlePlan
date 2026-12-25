@@ -98,7 +98,10 @@ fn has_fourth_button(features: Option<u32>) -> bool { if features is .Some(mask)
 fn has_pings(features: Option<u32>) -> bool { if features is .Some(mask) { mask & PINGS != 0 } else { false } }
 
 /// The modes in the open list: those of the game that no fixed slot has by its number, then those that mods add (Rust: `all_modes`).
-fn listed_modes(modes: map.modes.Modes, is_four: bool) -> Vec<map.modes.MapMode> { modes_listed(configurable_slots(modes)[0], is_four, [own.name.clone() for own in modes.scripted.modes]) }
+fn listed_modes(modes: map.modes.Modes, is_four: bool) -> Vec<map.modes.MapMode> {
+    let names: Vec<str> = [own.name.clone() for own in modes.scripted.modes]
+    modes_listed(configurable_slots(modes)[0], is_four, names)
+}
 fn modes_listed(first: u64, is_four: bool, scripted: [str]) -> Vec<map.modes.MapMode> {
     let out: Vec<map.modes.MapMode> = []
     for at in 0..map.modes.STOCKS.len() {

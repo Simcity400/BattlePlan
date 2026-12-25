@@ -206,7 +206,8 @@ priv const KEY_WORDS: [(str, str); 60] = [
 pub fn KeyChord.parse(text: str) -> Option<KeyChord> {
     let chord = KeyChord { ctrl: false, shift: false, alt: false, key: "" }
     for part in text.split("+") {
-        let word = std.text.ascii_lower_str(game.text.trim(part))
+        let trimmed = game.text.trim(part).to_owned()
+        let word = std.text.ascii_lower_str(trimmed)
         match word {
             "ctrl" | "control" => chord.ctrl = true
             "shift" => chord.shift = true

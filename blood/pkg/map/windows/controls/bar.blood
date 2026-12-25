@@ -90,7 +90,7 @@ fn Labels.read(given: ControlsGiven, is_four: bool) -> Labels {
 struct BarKept { is_four: bool, capture: record.file.CaptureMode, slots: Vec<str>, mode: map.modes.MapMode, keys: Vec<SlotKeys>, toggles: Toggles, open: OpenList, hints: HintFacts, country: str }
 priv fn country_of(given: ControlsGiven) -> view str from { given } { match given.quiet { .Some(own) => own.1, .None => "" } }
 priv fn BarKept.of(given: ControlsGiven, is_four: bool, open: OpenList, hints: HintFacts) -> BarKept {
-    BarKept { is_four, capture: given.capture, slots: given.slots.to_vec(), mode: given.mode.clone(), keys: given.slot_keys.to_vec(), toggles: given.toggles, open, hints, country: country_of(given).to_owned() }
+    BarKept { is_four, capture: given.capture, slots: given.slots.to_vec(), mode: given.mode.to_owned(), keys: given.slot_keys.to_vec(), toggles: given.toggles, open, hints, country: country_of(given).to_owned() }
 }
 /// Whether the modes have the same names and places.
 priv fn BarKept.has_labels_of(kept: BarKept, given: ControlsGiven, is_four: bool) -> bool { kept.is_four == is_four && kept.capture == given.capture && kept.slots.view_of() == given.slots }
@@ -169,12 +169,10 @@ fn Bar.put_rects(own: Bar, mut out: Vec<[f32; 4]>) {
 
 /// What of the pointer belongs to one of the windows. `find` is where the open search lies, `is_find_above` whether it lies over the lists.
 priv fn Bar.input_of(own: Bar, part: BarPart, pointer: map.gui.files.PointerInput, art: map.gui.sprites.Art, find: Option<[f32; 4]>, is_find_above: bool) -> map.gui.files.PointerInput {
-    let lists = if part == .Root { own.lists() } else { [] }
+    let lists: Vec<[f32; 4]> = if part == .Root { own.lists() } else { [] }
     let shared = pointer.shared(own.holder(), { at => own.owner(art, at) }, part)
-    let mine = shared.filter({ at =>
-        let in_find = (part == .Root || is_find_above) && find is .Some(rect) && map.base.rect_holds(rect, at)
-        !in_find && !lists.any({ rect => map.base.rect_holds(rect, at) })
-    })
+    if (part == .Root || is_find_above) && find is .Some(rect) { lists.push(rect) }
+    let mine = shared.filter({ at => !is_in(lists, at) })
     let .Some(zoom) = own.zoom else { return mine }
     mine.map({ place => .Some(map.gui.files.PointerPlace { at: zoom.unpoint(place.at), clip: zoom.unpoint(place.clip) }) })
 }
@@ -476,12 +474,8 @@ priv fn Bar.place(mut own: Bar) {
     own.popup = move popup
 }
 
-/// The mode in the open list with a token.
-fn Bar.button_with(own: Bar, token: str) -> Option<view ModeButton> from { own } {
-    if own.labels.is_empty() { return .None }
-    for at in 0..own.labels[0].modes.len() { if own.labels[0].modes[at].token == token { return .Some(own.labels[0].modes[at]) } }
-    .None
-}
+/// The place in the open list of the mode with a token.
+fn Bar.place_with(own: Bar, token: str) -> Option<u64> { if own.labels.is_empty() { .None } else { own.labels[0].modes.find_index({ button => button.token == token }) } }
 
 /// The clicks of the last picture, those on the bar first.
 fn Bar.take_clicks(own: Bar, mut out: Vec<ControlClick>) {

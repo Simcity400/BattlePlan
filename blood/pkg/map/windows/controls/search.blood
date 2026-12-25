@@ -79,26 +79,22 @@ fn place_of(text: [u8], sought: [u8]) -> Option<u64> {
     for at in 0..text.len() - sought.len() + 1 { if text[at] == sought[0] && text[at..at + sought.len()] == sought { return .Some(at) } }
     .None
 }
+/// Where an entry holds what is sought: in its name, or else in its tag or number.
+priv fn FindEntry.place(own: FindEntry, sought: [u8]) -> Option<u64> {
+    let texts: view Option<[Vec<u8>; 2]> = own.folded
+    let .Some(both) = texts else { return .None }
+    let place = place_of(both[0], sought)
+    if place is .None { place_of(both[1], sought) } else { place }
+}
 /// Whether the game looks for so little: from two letters on, or one digit.
 fn is_long_enough(query: str) -> bool { query.len() >= 2 || query.len() == 1 && query.byte(0) >= '0' && query.byte(0) <= '9' }
-/// The places of all that hold the query, first those that hold it nearest to their beginning. Of equal ones the first stays first. `entries` lie behind each other as one list.
-fn found_in(entries: [[FindEntry]], query: str, table: Result<exe.folding.Table, str>) -> Vec<(u64, u64)> fails { content.Refused } {
+/// All that hold the query, first those that hold it nearest to their beginning. Of equal ones the first stays first, and the towns lie behind the other names. Each by its list, 0 or 1, and its place there.
+fn found_in(names: [FindEntry], towns: [FindEntry], query: str, table: Result<exe.folding.Table, str>) -> Vec<(u64, u64)> fails { content.Refused } {
     if !is_long_enough(query) { return [] }
     let .Some(sought) = folded(query, table) else { fail content.Refused { why: UNFOLDED_QUERY } }
     let found: Vec<(u64, u64, u64)> = []
-    for list in 0..entries.len() {
-        for at in 0..entries[list].len() {
-            let own: view FindEntry = entries[list][at]
-            match own.folded {
-                .Some(both) => {
-                    let place = place_of(both[0], sought)
-                    if place is .None { place = place_of(both[1], sought) }
-                    if place is .Some(first) { found.push((first, list, at)) }
-                }
-                .None => ()
-            }
-        }
-    }
+    for at in 0..names.len() { if names[at].place(sought) is .Some(place) { found.push((place, 0, at)) } }
+    for at in 0..towns.len() { if towns[at].place(sought) is .Some(place) { found.push((place, 1, at)) } }
     found.sort_by_key { own => own.0 }
     [(own.1, own.2) for own in found]
 }
@@ -135,7 +131,7 @@ pub struct SearchIndex {
 /// ```
 pub fn SearchIndex.read(given: SearchGiven) -> SearchIndex needs { record.file.Reading, std.tasks.Tasks } {
     let asked: Vec<record.derive.Reads> = SEARCH_READS.to_vec()
-    for own in record.derive.names.READS { asked.push(own) }
+    for own in record.derive.names.READS { asked.push(own.clone()) }
     let (frame, held) = record.derive.read_frame(given.on, given.kept, asked, given.moment.at)
     let letters: Result<exe.folding.Table, str> = match given.folding { .Ok(table) => .Ok(table.to_owned()), .Err(why) => .Err(why.to_owned()) }
     let index = SearchIndex { at: given.moment.at, viewer: given.viewer.ours, held, entries: [], capital: .None, letters, refused: std.BTreeMap.new(), error: .None }
@@ -207,7 +203,8 @@ fn town_entries(world: map.world.World, towns: map.names.Labels, table: Result<e
         match towns.name(place) {
             .Text(name) => if !name.is_empty() {
                 // A capital shows as a town here too.
-                out.push(FindEntry.of(name, "", "${town_icon(icons.labels.frame(false, place.victory_points, place.side))} $name", .Province(place.province), table))
+                let (own, mark) = (name.clone(), town_icon(icons.labels.frame(false, place.victory_points, place.side)))
+                out.push(FindEntry.of(own, "", "$mark $own", .Province(place.province), table))
             }
             .Nothing => ()
             .Refused(reason) => map.gui.sprites.count_note(mut refused, "province ${place.province} is left out: $reason", 1)

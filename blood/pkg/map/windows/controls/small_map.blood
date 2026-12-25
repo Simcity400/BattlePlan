@@ -280,7 +280,7 @@ priv fn SmallMap.measure(mut own: SmallMap, now: map.windows.land_combat.host.Wi
     if own.measured == .Some(now.art_stamp) { return }
     own.measured = .Some(now.art_stamp)
     own.made_refused = std.BTreeMap.new()
-    own.made_refused.insert(NO_PINGS, 1)
+    own.made_refused.insert(NO_PINGS.clone(), 1)
     let before = own.picture
     own.picture = .None
     let window: view map.gui.files.Window = own.board[0].window.window()

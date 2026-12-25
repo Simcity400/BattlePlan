@@ -110,7 +110,10 @@ fn Ground.weather_lines(ground: Ground, province: u32) -> str fails { content.Re
 fn weather_block(row: record.tables.domains.weather.WeatherProvinceRow) -> map.windows.land_combat.texts.Block fails { content.Refused } {
     let held = map.cards.told(try row.modifiers.require("WeatherProvinces.modifiers"))?
     match held {
-        .Some(own) => map.windows.land_combat.texts.Block.of_values([(entry.key, entry.value) for entry in own.entries])
+        .Some(own) => {
+            let values: Vec<(u32, i64)> = [(entry.key, entry.value) for entry in own.entries]
+            map.windows.land_combat.texts.Block.of_values(values)
+        }
         .None => fail map.cards.refused("the province's weather modifier accumulator was refused when recorded")
     }
 }

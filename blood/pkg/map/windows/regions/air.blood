@@ -9,7 +9,7 @@ priv fn counted(text: str) -> Option<u64> {
     let number = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow {} => return .None }
     if number == 0 { .None } else { .Some(number - 1) }
 }
-priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].to_owned()) } else { .None } }
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None } }
 
 /// Which button of the window an element is, by its path. None: it is none of them. A few comparisons, no memory; ask when the window was laid anew.
 ///
@@ -92,7 +92,7 @@ pub fn draw_chart(
     if !is_seen(rect, clip) { return }
     let .Some(icon) = window.element(spot).icon() else { fail map.cards.refused("air history chart: air history chart is not an icon") }
     let name = std.text.from_utf8_lossy(icon.sprite)
-    let line = if art.find(icon.sprite) is .Some(sprite) { art.line_chart(sprite) } else { .None }
+    let line: Option<(map.gui.files.EffectId, f32)> = if art.find(icon.sprite) is .Some(sprite) { art.line_chart(sprite) } else { .None }
     let .Some((effect, half_width)) = line else { fail map.cards.refused("air history chart: line chart $name is not loaded") }
     let origin = own.position()
     let at: [f32; 4] = [rect[0] + origin[0].to_f32(), rect[1] + origin[1].to_f32(), rect[2], rect[3]]

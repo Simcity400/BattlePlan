@@ -70,9 +70,9 @@ priv fn show_icon(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, 
     }) }
 }
 priv fn law_icon(picked: Result<Picked, content.Refused>) -> Icon fails { content.Refused } {
-    let law = read_of(picked)?.law
-    if law.frame < 1 { fail map.cards.refused("occupation law ${law.token}'s icon frame is not positive") }
-    Icon { sprite: law.sprite.clone(), frame: law.frame.to_u32() - 1 }
+    let own = read_of(picked)?
+    if own.law.frame < 1 { fail map.cards.refused("occupation law ${own.law.token}'s icon frame is not positive") }
+    Icon { sprite: own.law.sprite.clone(), frame: own.law.frame.to_u32() - 1 }
 }
 
 priv fn Facts.laws(facts: Facts) -> view content.politics.occupation_laws.Laws from { facts } fails { content.Refused } { map.cards.lent(part_of(facts.desk.world)?.laws)? }
@@ -136,7 +136,8 @@ priv fn Facts.may_have(facts: Facts, laws: content.politics.occupation_laws.Laws
     let scoped = facts.slot(map.cards.present(scope, "the occupied-country scope is not captured")?)?
     if law.visible.is_empty() && controller == scoped { return true }
     let e = script.triggers.Evaluator.new()
-    script.texts.rules.law_admitted(facts.desk.texts()?.given, mut e, law, controller, scoped) catch { failure => fail map.cards.refused(failure.message) }
+    let texts = facts.desk.texts()?
+    script.texts.rules.law_admitted(texts.given, mut e, law, controller, scoped) catch { failure => fail map.cards.refused(failure.message) }
 }
 
 /// What the law does. None where it was not set for this country: then the file's own hover counts.
