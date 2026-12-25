@@ -31,9 +31,9 @@ CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
     "campaign-kept": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
     "campaign-german": ("long8", "campaign", "campaign.10.txt", "campaign", None, "german"),
+    "campaign-russian": ("long8", "campaign", "campaign.10.txt", "campaign", None, "russian"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None, "-"),
     "uk-kept": ("uk8", "uk", "uk.10.txt", None, None, "-"),
-    "uk-russian": ("uk8", "uk", "uk.10.txt", "uk", None, "russian"),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None, "-"),
     "modded-french": ("long8", "campaign", "campaign.10.txt", "modded", None, "french"),
     "vanilla": ("long8", "campaign", "campaign.10.txt", "vanilla", None, "-"),
@@ -264,7 +264,9 @@ def main():
     parser.add_argument("cases", nargs="*", default=list(CASES))
     for name in ("--rust", "--blood", "--work"):
         parser.add_argument(name, required=True)
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if unknown := [case for case in args.cases if case not in CASES]:
+        parser.error(f"no case is called {', '.join(unknown)}")
     worst = 0
     own = pathlib.Path(args.work).resolve() / "data"
     own.mkdir(parents=True, exist_ok=True)
