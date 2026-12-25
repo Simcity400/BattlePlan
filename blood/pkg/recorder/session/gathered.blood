@@ -1,0 +1,212 @@
+/// The installation as a new recording is made with it: hashed once, told to the recorder, and kept until the session has its game facts
+/// and the texts are read that recordings are named with. In the helper.
+namespace recorder.session
+
+/// `program` holds the tables of the game's executable as a recording keeps them.
+linear struct Taken { mount: content.layers.Mount, found: content.layers.Gathered, program: Vec<u8> }
+fn Taken.close(move taken: Taken) {
+    let Taken { mount, .. } = move taken
+    let _ = mount.close()
+}
+
+/// `english` for `l_english`.
+fn plain_language(language: str) -> str { if language.starts_with("l_") { "${language[2..]}" } else { language.clone() } }
+
+/// Mounts and hashes the installation, tenths of a second when nothing is new in it. `quit` breaks the hashing off.
+fn take_content(order: GatherOrder, quit: content.layers.Stop) -> (Taken, GatheredNews) needs { Helping } fails { publish.Failed } {
+    let began = std.sys.Clock.now()
+    let installed = exe.tables.Tables.from_executable(order.program) catch { refused => fail failed("Cannot prepare game tables: ${words_for(order.program, refused)}") }
+    let lines: Vec<str> = []
+    for warning in installed.tables.warnings() { lines.push("Warning: $warning") }
+    let build = installed.tables.identity
+    let version: str = "unknown version, SHA-256 ${exe.build.hex(build.sha256)}"
+    if (try installed.tables.version.get_view()) is .Ok(named) { version = named.to_owned() }
+    let options = content.layers.GatherOptions { game_dir: order.installation.game_dir.clone(), user_dir: order.installation.user_dir.clone(), cache_dir: order.installation.cache_dir.clone(), dlc_order: .None }
+    let memory = content.layers.Memory.new()
+    let gathered = try content.layers.gather_with(options, .Some(quit), mut memory)
+    match move gathered {
+        .Err(failure) => fail failed(failure.why)
+        .Ok(made) => {
+            let (mount, found) = move made
+            mount.words = content.script.Vocabulary.of(installed.tables)
+            let taken = Taken { mount: move mount, found: move found, program: installed.tables.encode() }
+            let news = try taken.news(version, build, order.recorder_version, move lines, std.sys.Clock.now().saturating_sub(began))
+            match move news {
+                .Ok(news) => (move taken, news)
+                .Err(refused) => {
+                    taken.close()
+                    fail refused
+                }
+            }
+        }
+    }
+}
+
+priv fn Taken.layer_name(taken: Taken, at: u64) -> str { taken.mount.layers[at].display_name.clone() ?? taken.mount.layers[at].id.clone() }
+
+priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, recorder_version: str, move lines: Vec<str>, took: u64) -> GatheredNews needs { Helping } fails { publish.Failed } {
+    let stats = taken.mount.hashed.clone()
+    lines.push("Content: ${stats.files} files, ${game.text.fixed(stats.bytes.to_f64() / 1e6, 1)} MB covered, ${stats.known} cache hits, ${game.text.fixed(took.to_f64() / 1e9, 3)} s.")
+    if stats.unsaved is .Some(why) { lines.push("Content hash cache was not saved: $why") }
+    if taken.found.order_note() is .Some(note) { lines.push("Content order is unverified: $note") }
+    for (at, reason) in taken.found.withheld {
+        let cause = reason.clone()
+        for (own, full) in taken.found.withheld_causes { if own == at { cause = full.clone() } }
+        lines.push("Mod ${taken.layer_name(at)} is recorded without its game facts, which are withheld: $cause")
+    }
+    let demand = Demand.everything()
+    let refusal: Option<str> = .None
+    match (try read_demand(taken.mount.layers(), plain_language(taken.found.language))) {
+        .Ok(read) => demand = move read
+        .Err(failure) => {
+            if taken.found.withheld.is_empty() {
+                refusal = .Some("scripted map capture demand: ${failure.why}")
+            } else {
+                lines.push("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: ${failure.why}")
+            }
+        }
+    }
+    let own = content.layers.Identity { exe_hash: build.sha256, vanilla_hash: taken.found.vanilla_hash, dlc: taken.found.dlc.clone(), mods: taken.found.mods.clone(), loaded: content.layers.Loaded.default() }
+    let identity = recorded_identity(own, version, build.size, taken.found.language, recorder_version)
+    let encoded = std.bytes.Bytes.new()
+    record.records.put_identity(mut encoded, identity) catch { invalid => fail failed(invalid.why) }
+    GatheredNews { refusal, identity: encoded.into_vec(), lines, order_notes: taken.order_notes(), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json() }
+}
+/// What the recording will say it was made with. The recorder puts the collector's hash in.
+priv fn recorded_identity(own: content.layers.Identity, version: str, exe_size: u64, language: str, recorder_version: str) -> record.identity.Identity {
+    record.identity.Identity {
+        game_version: version.clone(), exe_hash: own.exe_hash, exe_size, vanilla_hash: own.vanilla_hash
+        dlc: [record.identity.Dlc { id: one.id.clone(), hash: one.hash, declared_checksum: one.declared_checksum.clone() } for one in own.dlc]
+        mods: [record.identity.Mod { id: one.id.clone(), display_name: one.display_name.clone(), declared_version: one.declared_version.clone(), hash: one.hash } for one in own.mods]
+        coverage_policy: record.identity.COVERAGE_POLICY_VERSION, language: language.clone(), recorder_version: recorder_version.clone(), collector_hash: [0u8; 32], verification: .Unchecked
+    }
+}
+
+/// What the collector is told of the order that isn't proven, and of the mods that couldn't be read.
+priv fn Taken.order_notes(taken: Taken) -> std.json.Value {
+    let notes: Vec<std.json.Value> = []
+    for note in taken.found.order_notes {
+        if note.layers is .Some((dlc, mods)) {
+            notes.push(game.json.object([("text", game.json.of_text(note.text)), ("dlc", game.json.of_texts(dlc)), ("mods", game.json.of_texts(mods))]))
+        } else {
+            notes.push(game.json.object([("text", game.json.of_text(note.text)), ("whole", game.json.of_bool(true))]))
+        }
+    }
+    for (at, reason) in taken.found.withheld {
+        let text = "mod ${taken.layer_name(at)} is recorded without its game facts: $reason"
+        notes.push(game.json.object([("text", game.json.of_text(text)), ("mods", game.json.of_texts([taken.mount.layers[at].id.clone()]))]))
+    }
+    game.json.list(move notes)
+}
+priv fn Taken.mount_layers(taken: Taken) -> std.json.Value {
+    let layers: Vec<std.json.Value> = []
+    for layer in taken.found.mount_layers {
+        match layer {
+            .Some(.Dlc(id)) => layers.push(game.json.object([("dlc", game.json.of_text(id))]))
+            .Some(.Mod(id)) => layers.push(game.json.object([("mod", game.json.of_text(id))]))
+            .None => layers.push(.Null)
+        }
+    }
+    game.json.list(move layers)
+}
+
+// The game facts of the session.
+
+/// Why the sub-unit needs aren't in the pack.
+priv const AWAITING_VERDICT: str = "the sub-unit needs are read when the recording opens, because the collector's verdict on the loaded content never arrived"
+
+/// Packs the facts for the session's recordings, unless an earlier helper or recorder has done it. Says how, for the log.
+///
+/// Rust waits for the collector's verdict on the content before it packs. The pack holds only which layers there are and their hashes, and
+/// the verdict changes none of its bytes, so ours is there before the first hour, and no hour waits for it.
+fn Taken.pack_facts(taken: Taken, session: str, identity: record.identity.Identity) -> str needs { Helping } fails { publish.Failed } {
+    let path = path_in(session, record.session.FACTS_FILE)
+    if is_packed(path, identity) { return "kept as the session packed them" }
+    let withheld = taken.changed_layers(identity)?
+    let pack = content.layers.write_pack(taken.mount, derived.kit.identity_for_layers(identity), identity.language, withheld, .Ok(taken.program.clone()), AWAITING_VERDICT) catch { failure => fail failed_at(path, failure.why) }
+    let whole = record.session.encode_facts(identity, pack) catch { invalid => fail failed(invalid.why) }
+    let staged = "$path.tmp"
+    std.sys.Fs.write(staged, whole) catch { refused => fail refused_at(path, refused) }
+    let renamed = try std.sys.Fs.rename(staged, path)
+    if renamed is .Err(refused) {
+        let _ = try std.sys.Fs.remove(staged)
+        fail refused_at(path, refused)
+    }
+    "install-backed manifest (${game.text.fixed(pack.len().to_f64() / 1e3, 1)} KB, 0 game files embedded)"
+}
+priv fn is_packed(path: str, identity: record.identity.Identity) -> bool needs { std.sys.Fs } {
+    let opened = try std.sys.Fs.open(path, .Read)
+    match move opened {
+        .Ok(file) => {
+            let place = try record.session.facts_place(file, identity)
+            std.sys.Fs.close_quiet(move file)
+            place is .Ok(.Some(_))
+        }
+        .Err(_) => false
+    }
+}
+/// The layers of which no facts may be kept, because they aren't what the session began with: a recorder that takes a session over looks
+/// at the installation anew.
+priv fn Taken.changed_layers(taken: Taken, identity: record.identity.Identity) -> Vec<(u64, str)> fails { publish.Failed } {
+    let found = taken.found.clone()
+    if found.language != identity.language { fail failed("the game's language is ${found.language} now, and the session recorded ${identity.language}") }
+    if [one.id.clone() for one in found.dlc] != [one.id.clone() for one in identity.dlc] { fail failed("the DLC installed now are not those the session recorded") }
+    if [one.id.clone() for one in found.mods] != [one.id.clone() for one in identity.mods] { fail failed("the mods enabled now are not those the session recorded") }
+    let withheld = found.withheld.clone()
+    for at in 0..taken.mount.layers.len() {
+        if withheld.any({ own => own.0 == at }) { continue }
+        let id = taken.mount.layers[at].id.clone()
+        match taken.mount.layers[at].role {
+            .Dlc => for i in 0..found.dlc.len() { if found.dlc[i].id == id && found.dlc[i].hash != identity.dlc[i].hash { withheld.push((at, "DLC $id changed since the session began")) } }
+            .Mod => for i in 0..found.mods.len() { if found.mods[i].id == id && found.mods[i].hash != identity.mods[i].hash { withheld.push((at, "Mod $id changed since the session began")) } }
+            .Vanilla | .Builtin | .AboveMods => if found.vanilla_hash != identity.vanilla_hash { withheld.push((at, "the base game changed since the session began")) }
+            .UserDirectory | .Visual => ()
+        }
+    }
+    withheld.sort_by { a, b => a.0.cmp(b.0) }
+    withheld
+}
+
+// The texts that recordings are named with.
+
+/// What the collector said of the content that the game has loaded.
+enum Verdict {
+    /// Nothing yet.
+    Awaited
+    AsExpected
+    Otherwise(record.identity.Loaded)
+}
+const NO_CONTENT_VERDICT: str = "the collector's verdict on the loaded content is not available, so countries are named by tag"
+
+fn content_verdict(session: str) -> Verdict needs { std.sys.Fs } {
+    let .Some(told) = read_status(path_in(session, "content.json")) else { return .Awaited }
+    let verification = game.json.copy_at(told, "verification")
+    let .Some(state) = game.json.text_at(verification, "state") else { return .Awaited }
+    if state == "unchecked" { return .Awaited }
+    if state != "partial" { return .AsExpected }
+    .Otherwise(record.identity.Loaded { unproven: roster_at(verification, "unproven"), absent: roster_at(verification, "absent"), order: roster_at(verification, "order"), shadowed: record.identity.Roster.empty() })
+}
+priv fn roster_at(verification: std.json.Value, kind: str) -> record.identity.Roster { record.identity.Roster { dlc: texts_at(verification, "${kind}_dlc"), mods: texts_at(verification, "${kind}_mods") } }
+
+/// The identity with what the game was seen to load.
+fn as_seen(identity: record.identity.Identity, loaded: record.identity.Loaded) -> record.identity.Identity {
+    let seen = identity.clone()
+    seen.verification = .Partial { reason: "the game did not prove it loaded this layer as the recording expected", launcher: identity.roster(), memory: identity.roster(), loaded: loaded.clone() }
+    seen
+}
+
+/// The texts of the content as the game has loaded it.
+fn Taken.read_texts(taken: Taken, identity: record.identity.Identity, verdict: Verdict) -> content.texts.localisation.Localisation needs { Helping } fails { publish.Failed } {
+    let language = plain_language(taken.found.language)
+    match verdict {
+        .Awaited => fail failed(NO_CONTENT_VERDICT)
+        .AsExpected => content.texts.localisation.read(taken.mount.layers(), language) catch { failure => fail failed(failure.why) }
+        .Otherwise(loaded) => {
+            let own = derived.kit.identity_for_layers(as_seen(identity, loaded))
+            let mount = taken.mount.as_loaded(own.loaded) catch { failure => fail failed("the content cannot be resolved as the game loaded it: ${failure.why}") }
+            let read = try content.texts.localisation.read(mount.layers(), language)
+            let _ = mount.close()
+            match move read { .Ok(texts) => texts, .Err(failure) => fail failed(failure.why) }
+        }
+    }
+}

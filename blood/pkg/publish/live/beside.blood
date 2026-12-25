@@ -1,0 +1,156 @@
+/// Lays compactions out beside the hours. A writer hands over what is due after a commit and takes the image at the next one, so
+/// that no hour waits for it.
+namespace publish.live
+
+/// What a recorder has once and lends to every writer.
+@derive(Copy)
+pub struct Lent {
+    pub pace: view record.session.Pace
+    /// Nothing: a compaction is laid out at the commit that installs it, and the hours wait. The file is the same.
+    pub beside: Option<view Beside>
+    /// Where the game, the player's folder and the cache are, for a recording whose facts name installed files.
+    pub installed: view content.layers.ResolveOptions
+}
+
+/// One for a recorder, for all its campaigns. `work` runs on a task of its own until `end`:
+///
+/// ```
+/// let beside = publish.live.Beside.new()
+/// scope {
+///     let works = fork { beside.work(pace) }
+///     let lent = publish.live.Lent { pace, beside: .Some(beside), installed }
+///     ..                                                    // writers are opened, fed and closed
+///     beside.end()
+///     works.join_ok()
+/// }
+/// beside.close()
+/// ```
+///
+/// It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Beside { jobs: std.sync.Channel<Job>, state: Mutex<BesideState> }
+
+priv struct BesideState {
+    /// The number of the next job.
+    next: u64
+    /// How many writers wait for an image.
+    waiting: u64
+    /// The jobs whose image nobody wants any more.
+    unwanted: Vec<u64>
+    has_ended: bool
+}
+
+/// A compaction to lay out. It reads the recording by its path, so it fails when somebody renames the file in just that moment;
+/// the next commit does it then.
+linear struct Job {
+    number: u64
+    path: str
+    begun: record.write.Begun
+    manner: record.write.Manner
+    teller: std.sync.Sink<Laid>
+}
+/// What came of it.
+struct Laid { image: Result<record.write.Image, record.write.NotWritten> }
+
+/// A compaction that was handed over.
+linear struct Awaited { number: u64, laid: std.sync.Channel<Laid> }
+
+pub fn Beside.new() -> Beside { Beside { jobs: std.sync.Channel.unbounded<Job>(), state: Mutex.new(BesideState { next: 0, waiting: 0, unwanted: [], has_ended: false }) } }
+
+/// So many sections are made in one go while the game runs, and then the others get a turn.
+priv const BETWEEN_PAUSES: u64 = 16
+
+/// Lays out what the writers hand over, one after the other, until `end` was called. The task keeps its priority: its thread belongs
+/// to the program's pool, and one that was lowered would hold up whoever gets it next. It pauses instead while the game runs, unless
+/// a writer waits.
+pub fn Beside.work(beside: Beside, pace: record.session.Pace) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, codec.zstd.Library } {
+    loop {
+        let next = try beside.jobs.recv()
+        match move next {
+            .Ok(job) => beside.lay(pace, move job)
+            .Err(_) => return
+        }
+    }
+}
+
+priv fn Beside.lay(beside: Beside, pace: record.session.Pace, move job: Job) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, codec.zstd.Library } {
+    let Job { number, path, begun, manner, teller } = move job
+    if beside.wants(number) {
+        let image = try laid_out(path, begun, manner) { made => beside.goes_on(pace, number, made) }
+        let _ = teller.send(Laid { image })
+    }
+    teller.release()
+    beside.state.with { mut state => state.unwanted.retain({ held => held != number }) }
+}
+
+/// Lays out what `begun` names in the recording at `path`. `go_on` is asked before each section, with how many there were.
+priv fn laid_out(path: str, begun: record.write.Begun, manner: record.write.Manner, go_on: u64 -> bool) -> record.write.Image needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open_until(path, begun.length) catch { why => fail .Held(why) }
+    defer container.close()
+    let made: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    record.write.lay_out(container, begun, manner) { =>
+        let count = made.load(.Relaxed)
+        made.store(count + 1, .Relaxed)
+        go_on(count)
+    }?
+}
+
+priv fn Beside.goes_on(beside: Beside, pace: record.session.Pace, number: u64, made: u64) -> bool needs { std.sys.Clock } {
+    if !beside.wants(number) { return false }
+    let is_idle_work = pace.manner() == .Background && beside.state.with { mut state => state.waiting } == 0
+    if is_idle_work && made % BETWEEN_PAUSES == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+    true
+}
+
+priv fn Beside.wants(beside: Beside, number: u64) -> bool { beside.state.with { mut state => !state.has_ended && !state.unwanted.contains(number) } }
+
+/// Hands a compaction of the recording at `path` over. Nothing when nobody works any more; then it is laid out at the next commit.
+fn Beside.hand_over(beside: Beside, path: str, begun: record.write.Begun, manner: record.write.Manner) -> Option<Awaited> {
+    let number = beside.state.with { mut state =>
+        state.next += 1
+        state.next
+    }
+    let laid: std.sync.Channel<Laid> = std.sync.Channel.new(1)
+    match move beside.jobs.send(Job { number, path: path.clone(), begun, manner, teller: laid.sink() }) {
+        .Ok(_) => return .Some(Awaited { number, laid: move laid })
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.refuse()
+    }
+    laid.release()
+    .None
+}
+
+/// Waits for the image. Nothing when it could not be laid out: whoever asks does it then.
+fn Awaited.wait(move awaited: Awaited, beside: Option<view Beside>) -> Option<record.write.Image> {
+    let Awaited { laid, .. } = move awaited
+    if beside is .Some(works) { works.state.with { mut state => state.waiting += 1 } }
+    let told = try laid.recv()
+    if beside is .Some(works) { works.state.with { mut state => state.waiting -= 1 } }
+    laid.release()
+    let .Ok(Laid { image }) = move told else { return .None }
+    if move image is .Ok(made) { .Some(made) } else { .None }
+}
+
+/// Lets go of a compaction that nobody needs any more.
+fn Awaited.give_up(move awaited: Awaited, beside: Option<view Beside>) {
+    let Awaited { number, laid } = move awaited
+    let told = laid.try_recv()
+    // One that is still being worked on stops at its next section.
+    if told is .Err(.Empty) && beside is .Some(works) { works.state.with { mut state => state.unwanted.push(number) } }
+    laid.release()
+}
+
+/// No writer hands anything over any more. What is still being laid out is given up.
+pub fn Beside.end(beside: Beside) {
+    beside.state.with { mut state => state.has_ended = true }
+    std.sync.Channel.close(beside.jobs)
+}
+
+pub fn Beside.close(move beside: Beside) {
+    let Beside { jobs, state } = move beside
+    let _ = Mutex.into_inner(move state)
+    jobs.close_drain({ move job => job.refuse() })
+}
+
+priv fn Job.refuse(move job: Job) {
+    let Job { teller, .. } = move job
+    teller.release()
+}
