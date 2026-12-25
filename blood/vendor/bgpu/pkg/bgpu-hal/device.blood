@@ -209,8 +209,15 @@ pub fn Device.create_keeper(d: Device) -> CommandEncoder needs { Gpu, std.Log } 
 /// Whether a command buffer can run more than once.
 pub fn Device.can_keep(d: Device) -> bool { !(d.backend is .Gles) }
 
-/// Whether the GPU may have the same command buffer several times at once. Direct3D wants each run to be over before the next one.
-pub fn Device.runs_at_once(d: Device) -> bool { !(d.backend is .Dx12) }
+/// Whether the GPU may have the same command buffer several times at once. Direct3D wants each run to be over before the next one, and so
+/// does Vulkan unless it is told before.
+pub fn Device.runs_at_once(d: Device) -> bool {
+    match d.backend {
+        .Noop => true,
+        .Vulkan => d.vulkan[0].c.workarounds.kept_commands_run_at_once,
+        .Dx12 | .Gles => false,
+    }
+}
 
 /// Whether one encoder of [[Device.create_keeper]] holds any number of command buffers. Direct3D gives the memory of all of them back at
 /// once, so there each has an encoder of its own.

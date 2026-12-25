@@ -70,9 +70,8 @@ fn CommandEncoder.begin_encoding(mut e: CommandEncoder, label: Option<view str>)
     if e.c.has_debug_utils() && e.c.flags & bgpu_types.InstanceFlags.DISCARD_HAL_LABELS == 0 { e.c.set_object_name(bgpu_vk.ObjectType.COMMAND_BUFFER, raw.raw, label ?? "") }
     e.pass_has_label = false
     e.end_of_pass_query = .None
-    // NVIDIA's driver (610.88) draws wrong pictures with one that it is not told of: sent a second time, long after the first, depth tests
-    // go by what the depth picture held when it was recorded. `parity_kept storm 150 4 0 6 14` shows it.
-    let flags = if e.keeps { bgpu_vk.CommandBufferUsageFlags.SIMULTANEOUS_USE } else { bgpu_vk.CommandBufferUsageFlags.ONE_TIME_SUBMIT }
+    let kept = if e.c.workarounds.kept_commands_run_at_once { bgpu_vk.CommandBufferUsageFlags.SIMULTANEOUS_USE } else { bgpu_vk.CommandBufferUsageFlags {} }
+    let flags = if e.keeps { kept } else { bgpu_vk.CommandBufferUsageFlags.ONE_TIME_SUBMIT }
     try { e.c.raw.begin_command_buffer(raw, bgpu_vk.CommandBufferBeginInfo { flags })? } catch { x => fail oom_error(x) }
     e.active = raw
 }
