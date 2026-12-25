@@ -8,7 +8,11 @@ static u32 ask(void *of) { Asked *asked = of; return asked->door(asked->job); }
 static CrewContext context(void) { return (CrewContext){{core_phase, (u64)core_attempted_hour}}; }
 static _Atomic(u32) away_from = CORE_NOBODY;
 static __declspec(thread) u32 helper;
-static void begins(u32 crew) { (void)crew; helper = 1; hooks_ours_begins(); }
+static void begins(u32 crew) {
+    if (crew == CREW_READERS) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    helper = 1;
+    hooks_ours_begins();
+}
 static void ends(u32 crew) { (void)crew; hooks_ours_ends(); }
 static u32 answer(u32 crew, CrewDoor door, u64 job, const CrewContext *given) {
     Asked asked = {door, job};
@@ -27,18 +31,13 @@ u32 core_readers_start(u32 threads, u32 beside) {
     return readers;
 }
 void core_readers_beside(u32 processor) {
-    crew_hurry(CREW_READERS, 0);
     atomic_store(&away_from, processor);
     crew_width(CREW_READERS, beside_width);
 }
-void core_readers_rest(void) {
-    crew_hurry(CREW_READERS, 0);
-    crew_width(CREW_READERS, 0);
-}
+void core_readers_rest(void) { crew_width(CREW_READERS, 0); }
 void core_readers_hurry(void) {
     if (!core_cores_cover(atomic_load(&away_from), readers + 1)) atomic_store(&away_from, CORE_NOBODY);
     crew_width(CREW_READERS, readers);
-    crew_hurry(CREW_READERS, 1);
 }
 
 int core_crew_stop(u32 crew) { return (int)crew_stop(crew, core_patience()); }
