@@ -704,7 +704,7 @@ pub shareable extern service Calls {
     priv fn release_encoder(encoder: CCommandEncoder) = "wgpuCommandEncoderRelease";
     priv fn finish(encoder: CCommandEncoder, descriptor: CNamed) -> CCommandBuffer = "wgpuCommandEncoderFinish";
     priv fn finish_to_keep(encoder: CCommandEncoder, mut is_kept: u32) -> u64 = "kept_finish";
-    priv fn again(kept: u64) -> CCommandBuffer = "kept_again";
+    priv fn again(kept: u64) -> u64 = "kept_again";
     priv fn release_kept(kept: u64) = "kept_release";
     priv fn copy_buffer(encoder: CCommandEncoder, source: Buffer, from: u64, target: Buffer, to: u64, size: u64) = "wgpuCommandEncoderCopyBufferToBuffer";
     priv fn copy_to_texture(encoder: CCommandEncoder, source: CTexelBuffer, target: CTexelTexture, size: Extent) = "wgpuCommandEncoderCopyBufferToTexture";

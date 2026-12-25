@@ -1,0 +1,149 @@
+/// `parity_kept storm PICTURES SEED`  pictures of lists that do anything in any order, on two worlds: in one everything is recorded anew, in
+///                                    the other most lists are kept. Both must hold the same bytes all the time.
+/// `parity_kept cases`                what becomes of a kept list whose objects go, are mapped or are lost, and whose copies are lent.
+/// The card is the one that WGPU_ADAPTER_NAME and WGPU_BACKEND ask for, as in the app.
+namespace parity_kept
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+/// How many lists there are to choose from.
+const LISTS: u64 = 40
+
+/// A list that is made anew whenever it has to be.
+linear struct Slot { acts: Vec<Act>, kept: wgpu.Kept }
+
+fn World.slot(world: World, card: wgpu.Card, move acts: Vec<Act>) -> Slot needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let kept = world.list(card, acts).finish_to_keep()?
+    Slot { acts: move acts, kept: move kept }
+}
+
+fn Slot.release(move slot: Slot) needs { wgpu.Gpu } {
+    let Slot { kept, .. } = move slot
+    wgpu.Kept.release(move kept)
+}
+
+/// The commands once more, and whether they had to be recorded anew.
+fn Slot.commands(mut slot: Slot, world: World, card: wgpu.Card) -> (wgpu.CommandBuffer, bool) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if move slot.kept.again() is .Some(commands) { return (move commands, false) }
+    let fresh = world.list(card, slot.acts).finish_to_keep()?
+    wgpu.Kept.release(move std.mem.replace(mut slot.kept, move fresh))
+    if move slot.kept.again() is .Some(commands) { return (move commands, true) }
+    fail wgpu.CardFault { why: "What was just recorded is not lent" }
+}
+
+/// What a storm did.
+priv struct Tally { sent: u64 = 0, anew: u64 = 0, plain: u64 = 0, given_back: u64 = 0, looked: u64 = 0, wrong: u64 = 0, sums: Vec<u64> = [] }
+
+/// The lists of picture `n`, recorded anew for the first world and sent one by one, and most of them kept for the second and sent together.
+///
+/// As in the wgpu crate, commands that are recorded before others throw a picture away do not hear of it when they are sent behind them:
+/// what they read then is whatever lies there. So where a list throws something away, all are kept, which do hear of it.
+priv fn fill(mut card: wgpu.Card, one: World, two: World, mut slots: Vec<Slot>, seed: u64, n: u64, mut second: Vec<wgpu.CommandBuffer>, mut tally: Tally) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // Now and then the same list stands twice in one picture.
+    let lists = [chance(seed, n << 8 | at, 3) % if n % 3 == 0 { 5u64 } else { LISTS } for at in 0..1 + chance(seed, n, 2) % 6]
+    let drops = lists.any(|list: u64| -> bool { slots[list].acts.any(|act: Act| -> bool { act.drops }) })
+    for at in 0..lists.len() {
+        let (place, list) = (n << 8 | at, lists[at])
+        let _ = card.send_one(one.list(card, acts_of(seed, list)).finish()?)?
+        tally.sent += 1
+        if !drops && chance(seed, place, 4) % 4 == 0 {
+            tally.plain += 1
+            second.push_linear(two.list(card, slots[list].acts).finish()?)
+            continue
+        }
+        let (commands, is_anew) = slots[list].commands(two, card)?
+        if is_anew { tally.anew += 1 }
+        if !drops && chance(seed, place, 5) % 9 == 0 {
+            // It is lent and not sent after all.
+            commands.discard()
+            tally.given_back += 1
+            second.push_linear(two.list(card, slots[list].acts).finish()?)
+        } else { second.push_linear(move commands) }
+        if chance(seed, place, 6) % 25 == 0 {
+            let fresh = two.slot(card, acts_of(seed, list))?
+            Slot.release(move std.mem.replace(mut slots[list], move fresh))
+        }
+    }
+}
+
+/// Compares all that both worlds hold.
+priv fn look(mut card: wgpu.Card, one: World, two: World, n: u64, mut tally: Tally) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let (a, b) = (one.look(mut card)?, two.look(mut card)?)
+    tally.looked += 1
+    let sum: u64 = 0
+    for i in 0..a.len() {
+        sum = std.hash.xxh64(a[i], sum)
+        if a[i] == b[i] { continue }
+        tally.wrong += 1
+        if tally.wrong > 12 { continue }
+        let apart: u64 = 0
+        for k in 0..a[i].len() { if a[i][k] != b[i][k] { apart += 1 } }
+        say("  picture $n, thing $i: $apart of ${a[i].len()} bytes differ")?
+    }
+    if !tally.sums.contains(sum) { tally.sums.push(sum) }
+}
+
+priv fn storm(mut card: wgpu.Card, pictures: u64, seed: u64) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let (one, two) = (World.new(card)?, World.new(card)?)
+    defer one.release()
+    defer two.release()
+    let slots: Vec<Slot> = Vec.new_linear()
+    defer slots.drain_with(|move slot: Slot| { Slot.release(move slot) })
+    let lasting: u64 = 0
+    for list in 0..LISTS {
+        slots.push_linear(two.slot(card, acts_of(seed, list))?)
+        if slots[list].kept.lasts() { lasting += 1 }
+    }
+    let (tally, second): (Tally, Vec<wgpu.CommandBuffer>) = (Tally {}, Vec.new_linear())
+    defer second.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+    for n in 0..pictures {
+        if chance(seed, n, 1) % 3 != 0 {
+            let numbers = spots_of(seed, n)
+            card.write(one.spots, 0, numbers)?
+            card.write(two.spots, 0, numbers)?
+        }
+        fill(mut card, one, two, mut slots, seed, n, mut second, mut tally)?
+        let _ = card.send(mut second)?
+        // The others follow each other without a wait, so that several are with the card at once.
+        if chance(seed, n, 7) % 4 == 0 || n + 1 == pictures { look(mut card, one, two, n, mut tally)? }
+    }
+    let good = tally.wrong == 0 && tally.sums.len() * 2 > tally.looked
+    say("${if good { "PASS" } else { "FAIL" }} storm $seed: ${tally.wrong} things differ in ${tally.looked} looks at $pictures pictures of ${tally.sent} lists, ${tally.sums.len()} of the looks are different from each other; $lasting of $LISTS lists are kept, ${tally.anew} were recorded anew, ${tally.plain} were not kept, ${tally.given_back} were given back")?
+    good
+}
+
+priv fn number(word: str) -> u64 { std.num.parse_u64(word) catch { _ => 0 } }
+
+priv fn opened() -> wgpu.Card needs { wgpu.Gpu, std.sys.Env } fails { wgpu.CardFault } {
+    wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF")))?
+}
+
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    if args[0] == "cases" { return cases(opened()?)? }
+    let card = opened()?
+    defer wgpu.Card.close(move card)
+    say("wgpu ${wgpu.version()} on ${card.about.name}")?
+    let own = wgpu.held_objects()
+    let passed = storm(mut card, number(args[1]), number(args[2]))?
+    let left = wgpu.held_objects()
+    if left != own { say("FAIL $left are left, and before it was $own")? }
+    passed && left == own
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] != "cases" && args.len() < 3 {
+        std.sys.Stdio.eprintln("parity_kept storm PICTURES SEED | cases")
+        return 2
+    }
+    try { provide { wgpu.Memory } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } } catch {
+        wgpu.CardFault { why, .. } => {
+            std.sys.Stdio.eprintln(why)
+            2
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("$path could not be written")
+            2
+        }
+    }
+}

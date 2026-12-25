@@ -39,9 +39,8 @@ pub fn Encoder.finish_to_keep(move encoder: Encoder) -> Kept needs { Gpu } fails
 ///
 /// One that is not sent is given back with `discard`, as always.
 pub fn Kept.again(mut kept: Kept) -> Option<CommandBuffer> needs { Gpu } {
-    let raw = if kept.is_kept { Calls.again(kept.raw) } else { CCommandBuffer { at: kept.raw } }
-    if !kept.is_kept { kept.raw = 0 }
-    if raw.at == 0 { .None } else { .Some(CommandBuffer { raw }) }
+    let raw = if kept.is_kept { Calls.again(kept.raw) } else { std.mem.replace(mut kept.raw, 0) }
+    if raw == 0 { .None } else { .Some(CommandBuffer { raw: CCommandBuffer { at: raw } }) }
 }
 
 /// Whether the library keeps them. Those that it doesn't are sent once.

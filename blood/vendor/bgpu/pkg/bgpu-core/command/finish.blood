@@ -34,12 +34,12 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: En
                     idle = .Some(encoder)
                     list = .Some(s.keep_work(mut g, move w))
                 } else {
-                if is_noted {
-                    g.encoders[encoder.to_u64()].arrange(w[0].run.list, w[0].cuts())
-                    noted = .Some(encoder)
-                    s.playing += 1
-                }
-                out.work = .Some(move w)
+                    if is_noted {
+                        g.encoders[encoder.to_u64()].arrange(w[0].run.list, w[0].cuts())
+                        noted = .Some(encoder)
+                        s.playing += 1
+                    }
+                    out.work = .Some(move w)
                 }
             }
             .Err(e) => {

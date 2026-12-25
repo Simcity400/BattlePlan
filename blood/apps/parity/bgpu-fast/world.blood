@@ -1,0 +1,290 @@
+/// A small world of pictures and buffers that lists of commands change, and the commands themselves, made from a number.
+namespace parity_kept
+
+const SIDE: u32 = 64
+const STEP: u64 = 256
+const SPOTS: u64 = 64
+/// The last picture has a second mip level and layer, which commands read and draw on by themselves.
+const COLORS: u64 = 4
+
+const SPOT: str = "struct Spot { place: vec2<f32>, size: vec2<f32>, color: vec4<f32> }
+@group(0) @binding(0) var<uniform> spot: Spot;
+"
+const PAINT: str = "@vertex fn corners(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(spot.place + vec2<f32>(f32(i & 1u), f32(i >> 1u)) * spot.size, spot.color.z, 1.0);
+}
+@fragment fn paint() -> @location(0) vec4<f32> { return spot.color; }
+"
+const MIX: str = "@group(1) @binding(0) var picture: texture_2d<f32>;
+@fragment fn paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return fract(textureLoad(picture, vec2<i32>(at.xy) % vec2<i32>(textureDimensions(picture)), 0) * 0.75 + spot.color * 0.5);
+}
+"
+const DEPTH: str = "@group(1) @binding(0) var deep: texture_depth_2d;
+@fragment fn paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> { return fract(vec4<f32>(textureLoad(deep, vec2<i32>(at.xy), 0)) + spot.color * 0.5); }
+"
+const DATA: str = "struct Out { @builtin(position) at: vec4<f32>, @location(0) color: vec4<f32> }
+@vertex fn corners(@builtin(vertex_index) i: u32, @location(0) color: vec4<f32>) -> Out {
+    return Out(vec4<f32>(spot.place + vec2<f32>(f32(i & 1u), f32(i >> 1u)) * spot.size, 0.5, 1.0), color);
+}
+@fragment fn paint(in: Out) -> @location(0) vec4<f32> { return in.color; }
+"
+const ADD: str = "@group(1) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+@compute @workgroup_size(4) fn work(@builtin(global_invocation_id) id: vec3<u32>) { data[id.x] = fract(data[id.x] * 1.25 + spot.color + f32(id.x) / 16.0); }
+"
+const STORE: str = "@group(1) @binding(0) var stored: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8, 8) fn work(@builtin(global_invocation_id) id: vec3<u32>) { textureStore(stored, vec2<i32>(id.xy), fract(vec4<f32>(vec2<f32>(id.xy) / 64.0, 0.5, 1.0) + spot.color)); }
+"
+
+@derive(Copy)
+struct Pipelines { paint: wgpu.RenderPipeline, blended: wgpu.RenderPipeline, mix: wgpu.RenderPipeline, of_depth: wgpu.RenderPipeline, deep: wgpu.RenderPipeline, four: wgpu.RenderPipeline, data: wgpu.RenderPipeline, add: wgpu.ComputePipeline, store: wgpu.ComputePipeline }
+
+struct World {
+    layouts: Vec<wgpu.BindGroupLayout>
+    shapes: Vec<wgpu.PipelineLayout>
+    modules: Vec<wgpu.ShaderModule>
+    pipelines: Pipelines
+    spots: wgpu.Buffer
+    /// Sixteen colours that a shader changes, and that others are drawn with.
+    data: wgpu.Buffer
+    other: wgpu.Buffer
+    texels: wgpu.Buffer
+    /// `4, 1, 0, 0`: a square, for a draw that reads its numbers.
+    square: wgpu.Buffer
+    /// The four colours, the one of four samples, the depth, the one that a shader writes.
+    textures: Vec<wgpu.Texture>
+    /// Of the four colours, of the small part of the last, and of what a shader writes; then the four samples and the depth.
+    views: Vec<wgpu.TextureView>
+    spot: wgpu.BindGroup
+    /// Of the first six views.
+    pictures: Vec<wgpu.BindGroup>
+    deep: wgpu.BindGroup
+    changes: wgpu.BindGroup
+    writes: wgpu.BindGroup
+}
+
+const SMALL: u64 = 4
+const STORED: u64 = 5
+const FOUR: u64 = 6
+const DEEP: u64 = 7
+
+priv fn texture(card: wgpu.Card, format: wgpu.TextureFormat, usage: u64, samples: u32, levels: u32) -> wgpu.Texture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: SIDE, height: SIDE, layers: levels }, format, usage, samples, mips: levels })?
+}
+
+/// What a pipeline has beside its shaders.
+priv struct Look { blend: Option<wgpu.Blend> = .None, depth: Option<wgpu.DepthStencil> = .None, samples: u32 = 1, streams: Vec<wgpu.VertexStream> = [] }
+
+priv fn drawing(card: wgpu.Card, layout: wgpu.PipelineLayout, vertex: wgpu.ShaderModule, fragment: wgpu.ShaderModule, move look: Look) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let Look { blend, depth, samples, streams } = move look
+    card.new_render_pipeline(wgpu.RenderAsk {
+        layout, vertex: wgpu.Stage { module: vertex, entry: "corners" }, fragment: .Some(wgpu.Stage { module: fragment, entry: "paint" }), topology: .TriangleStrip
+        targets: [wgpu.ColorTarget { format: .Rgba8Unorm, blend }], depth, samples, streams
+    })?
+}
+
+fn World.new(card: wgpu.Card) -> World needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let everywhere = wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT | wgpu.ShaderStage.COMPUTE
+    let asked: Vec<wgpu.Slot> = [
+        wgpu.Slot { binding: 0, visibility: everywhere, reads: .Uniform { size: 32, moves: true } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .UnfilterableFloat, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .Depth, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 256, moves: false } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .StorageTexture { access: .WriteOnly, format: .Rgba8Unorm, dimension: .D2 } }
+    ]
+    let layouts: Vec<wgpu.BindGroupLayout> = []
+    for one in asked { layouts.push(card.new_group_layout([one])?) }
+    let shapes: Vec<wgpu.PipelineLayout> = [card.new_layout([layouts[0]])?]
+    for i in 1..5u64 { shapes.push(card.new_layout([layouts[0], layouts[i]])?) }
+    let modules: Vec<wgpu.ShaderModule> = []
+    // The fourth reads its corners' colours from a buffer; the others that draw begin with the first one's corners.
+    let codes: Vec<str> = ["$SPOT$PAINT", "$SPOT$MIX", "$SPOT$DEPTH", "$SPOT$DATA", "$SPOT$ADD", "$SPOT$STORE"]
+    for code in codes { modules.push(card.new_wgsl("", code)?) }
+    let constant = wgpu.BlendPart { operation: .Add, source: .Constant, destination: .OneMinusConstant }
+    let stream = wgpu.VertexStream { stride: 16, step: .Vertex, attributes: [wgpu.VertexAttribute { format: .Float32x4, offset: 0, location: 0 }] }
+    let pipelines = Pipelines {
+        paint: drawing(card, shapes[0], modules[0], modules[0], Look {})?
+        blended: drawing(card, shapes[0], modules[0], modules[0], Look { blend: .Some(wgpu.Blend { color: constant, alpha: constant }) })?
+        mix: drawing(card, shapes[1], modules[0], modules[1], Look {})?
+        of_depth: drawing(card, shapes[2], modules[0], modules[2], Look {})?
+        deep: drawing(card, shapes[0], modules[0], modules[0], Look { depth: .Some(wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .LessEqual }) })?
+        four: drawing(card, shapes[0], modules[0], modules[0], Look { samples: 4 })?
+        data: drawing(card, shapes[0], modules[3], modules[3], Look { streams: [move stream] })?
+        add: card.new_compute_pipeline("", shapes[3], wgpu.Stage { module: modules[4], entry: "work" })?
+        store: card.new_compute_pipeline("", shapes[4], wgpu.Stage { module: modules[5], entry: "work" })?
+    }
+    let both = wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST
+    let spots = card.new_buffer(wgpu.BufferAsk { size: SPOTS * STEP, usage: wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST })?
+    let data = card.new_buffer(wgpu.BufferAsk { size: 256, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.VERTEX | both })?
+    let other = card.new_buffer(wgpu.BufferAsk { size: 256, usage: both })?
+    let texels = card.new_buffer(wgpu.BufferAsk { size: SIDE.to_u64() * SIDE.to_u64() * 4, usage: both })?
+    let square = card.new_filled(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.INDIRECT }, bytes_of([4, 1, 0, 0]))?
+    let shown = wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC
+    let drawn = shown | wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_DST
+    let textures: Vec<wgpu.Texture> = []
+    for i in 0..COLORS { textures.push(texture(card, .Rgba8Unorm, drawn, 1, if i + 1 == COLORS { 2 } else { 1 })?) }
+    textures.push(texture(card, .Rgba8Unorm, wgpu.TextureUsage.RENDER_ATTACHMENT, 4, 1)?)
+    textures.push(texture(card, .Depth32Float, wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING, 1, 1)?)
+    textures.push(texture(card, .Rgba8Unorm, shown | wgpu.TextureUsage.STORAGE_BINDING, 1, 1)?)
+    let views: Vec<wgpu.TextureView> = []
+    for i in 0..COLORS { views.push(card.new_view(textures[i], wgpu.ViewAsk { format: .Rgba8Unorm })?) }
+    views.push(card.new_view(textures[COLORS - 1], wgpu.ViewAsk { format: .Rgba8Unorm, base_mip: 1, base_layer: 1 })?)
+    views.push(card.new_view(textures[COLORS + 2], wgpu.ViewAsk { format: .Rgba8Unorm })?)
+    views.push(card.new_view(textures[COLORS], wgpu.ViewAsk { format: .Rgba8Unorm })?)
+    views.push(card.new_view(textures[COLORS + 1], wgpu.ViewAsk { format: .Depth32Float })?)
+    let pictures: Vec<wgpu.BindGroup> = []
+    for i in 0..STORED + 1 { pictures.push(card.new_group(layouts[1], [wgpu.Entry { binding: 0, bound: .View(views[i]) }])?) }
+    let spot = card.new_group(layouts[0], [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: spots, at: 0, len: 32 }) }])?
+    let deep = card.new_group(layouts[2], [wgpu.Entry { binding: 0, bound: .View(views[DEEP]) }])?
+    let changes = card.new_group(layouts[3], [wgpu.Entry { binding: 0, bound: .Buffer(data.whole()) }])?
+    let writes = card.new_group(layouts[4], [wgpu.Entry { binding: 0, bound: .View(views[STORED]) }])?
+    World { layouts, shapes, modules, pipelines, spots, data, other, texels, square, textures, views, spot, pictures, deep, changes, writes }
+}
+
+/// Releases all of it. What was released before by itself is let be: only our own library runs this program.
+fn World.release(world: World) needs { wgpu.Gpu } {
+    for x in [world.spot, world.deep, world.changes, world.writes] { x.release() }
+    for x in world.pictures { x.release() }
+    for x in world.views { x.release() }
+    for x in world.textures { x.release() }
+    for x in [world.spots, world.data, world.other, world.texels, world.square] { x.release() }
+    let p = world.pipelines
+    for x in [p.paint, p.blended, p.mix, p.of_depth, p.deep, p.four, p.data] { x.release() }
+    for x in [p.add, p.store] { x.release() }
+    for x in world.modules { x.release() }
+    for x in world.shapes { x.release() }
+    for x in world.layouts { x.release() }
+}
+
+fn bytes_of(words: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(words.len() * 4)
+    for word in words { out.push_u32_le(word) }
+    out
+}
+
+/// A number for each question about one thing: the same for the same.
+@overflow(wrap)
+fn chance(seed: u64, what: u64, at: u64) -> u64 { std.hash.mix64(std.hash.mix64(seed * 0x9E37_79B9_7F4A_7C15 ^ what) ^ at) }
+
+priv fn part(seed: u64, n: u64, spot: u64, at: u64) -> f32 { (chance(seed ^ n << 20, spot, at) >> 44).to_f32() / 1_048_576.0f32 }
+
+/// The numbers of every spot in picture `n`.
+fn spots_of(seed: u64, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(SPOTS * STEP)
+    for spot in 0..SPOTS {
+        for i in 0..STEP / 4 {
+            let x = part(seed, n, spot, i)
+            // Where it is, how large, and its colour.
+            let number = if i < 2 { x * 1.5f32 - 1.0f32 } else if i < 4 { x + 0.25f32 } else { x }
+            out.push_u32_le(number.to_bits())
+        }
+    }
+    out
+}
+
+/// One thing that a list does, with the picture that it changes, another that it reads, and its spot.
+@derive(Copy)
+struct Act { kind: u64, to: u64, from: u64, spot: u64, loads: bool, drops: bool }
+const KINDS: u64 = 16
+
+/// List number `list`: one to five things. Only with an odd seed do some of them throw their picture away.
+fn acts_of(seed: u64, list: u64) -> Vec<Act> {
+    let acts: Vec<Act> = []
+    for i in 0..1 + chance(seed, list, 1000) % 5 {
+        let place = list << 8 | i
+        let to = chance(seed, place, 1) % COLORS
+        let from = chance(seed, place, 2) % (STORED + 1)
+        // A pass may read one part of a picture and draw on another, but not the same.
+        if from == to { from = SMALL }
+        acts.push(Act { kind: chance(seed, place, 0) % KINDS, to, from, spot: chance(seed, place, 3) % SPOTS, loads: chance(seed, place, 4) % 3 != 0, drops: seed % 2 == 1 && chance(seed, place, 5) % 6 == 0 })
+    }
+    acts
+}
+
+priv fn World.color(world: World, act: Act, at: u64) -> wgpu.ColorAttachment {
+    wgpu.ColorAttachment { view: world.views[at], load: if act.loads { .Load } else { .Clear }, store: if act.drops { .Discard } else { .Store }, clear: wgpu.Color { r: 0.25, g: 0.5, b: 0.75, a: 1.0 } }
+}
+
+fn World.play(world: World, mut encoder: wgpu.Encoder, act: Act) needs { wgpu.Gpu } {
+    let whole = wgpu.Extent { width: SIDE, height: SIDE }
+    match act.kind {
+        2 => encoder.copy_texture(wgpu.Texels.of(world.textures[act.from % COLORS]), wgpu.Texels.of(world.textures[(act.from + 1) % COLORS]), whole)
+        3 | 9 => world.compute(mut encoder, act)
+        11 => {
+            encoder.copy_span(wgpu.Span { buffer: world.data, at: act.spot % 8 * 16, len: 64 }, world.other, act.spot % 7 * 16)
+            encoder.copy_span(wgpu.Span { buffer: world.other, at: 0, len: 128 }, world.data, act.spot % 5 * 16)
+        }
+        12 => {
+            encoder.copy_to_buffer(wgpu.Texels.of(world.textures[act.to]), world.texels, 0, SIDE * 4, SIDE, whole)
+            encoder.copy_to_texture(world.texels.whole(), SIDE * 4, SIDE, wgpu.Texels.of(world.textures[(act.to + 1) % COLORS]), whole)
+        }
+        _ => world.draw(mut encoder, act)
+    }
+}
+
+priv fn World.compute(world: World, mut encoder: wgpu.Encoder, act: Act) needs { wgpu.Gpu } {
+    let pass = encoder.compute("")
+    pass.set_pipeline(if act.kind == 3 { world.pipelines.add } else { world.pipelines.store })
+    pass.set_group(0, world.spot, [(act.spot * STEP).to_u32()])
+    pass.set_group(1, if act.kind == 3 { world.changes } else { world.writes }, [])
+    if act.kind == 3 {
+        pass.dispatch(4, 1, 1)
+        pass.dispatch(2, 1, 1)
+    } else { pass.dispatch(8, 8, 1) }
+    wgpu.ComputePass.end(move pass)
+}
+
+/// The depth picture of a pass that has one.
+priv fn World.depth(world: World, act: Act) -> Option<wgpu.DepthAttachment> {
+    if act.kind != 6 && act.kind != 14 { return .None }
+    .Some(wgpu.DepthAttachment { view: world.views[DEEP], depth: .Some(wgpu.DepthOps { load: if act.kind == 6 { .Clear } else { .Load }, store: if act.drops { .Discard } else { .Store }, clear: 0.5 }) })
+}
+
+priv fn World.draw(world: World, mut encoder: wgpu.Encoder, act: Act) needs { wgpu.Gpu } {
+    let p = world.pipelines
+    let color = world.color(act, if act.kind == 8 { SMALL } else { act.to })
+    if act.kind == 5 { color = wgpu.ColorAttachment { view: world.views[FOUR], resolve: .Some(world.views[act.to]), load: .Clear, store: .Discard } }
+    let pass = encoder.render("", [color], world.depth(act))
+    match act.kind {
+        1 | 8 | 10 => {
+            pass.set_pipeline(p.mix)
+            pass.set_group(1, world.pictures[if act.kind == 8 { act.spot % 2 * 3 } else if act.kind == 10 { STORED } else { act.from }], [])
+        }
+        4 => {
+            pass.set_pipeline(p.data)
+            pass.set_vertex(0, wgpu.Span { buffer: world.data, at: act.spot % 4 * 64, len: 64 })
+        }
+        5 => pass.set_pipeline(p.four)
+        6 | 14 => pass.set_pipeline(p.deep)
+        7 => {
+            pass.set_pipeline(p.of_depth)
+            pass.set_group(1, world.deep, [])
+        }
+        15 => {
+            pass.set_pipeline(p.blended)
+            pass.set_blend(wgpu.Color { r: 0.5, g: act.spot.to_f64() / 64.0, b: 0.75, a: 0.25 })
+            pass.set_viewport(8.0, 4.0, 40.0, 50.0, 0.0, 1.0)
+            pass.set_scissor((act.spot % 32).to_u32(), 10, 30, 40)
+        }
+        _ => pass.set_pipeline(p.paint)
+    }
+    pass.set_group(0, world.spot, [(act.spot * STEP).to_u32()])
+    if act.kind == 13 { pass.draw_indirect(world.square, 0) } else { pass.draw(4, 1, 0, 0) }
+    wgpu.RenderPass.end(move pass)
+}
+
+fn World.list(world: World, card: wgpu.Card, acts: [Act]) -> wgpu.Encoder needs { wgpu.Gpu } {
+    let encoder = card.encoder()
+    for act in acts { world.play(mut encoder, act) }
+    encoder
+}
+
+/// All that lists change, except for depth and what has several samples: others read those.
+fn World.look(world: World, mut card: wgpu.Card) -> Vec<Vec<u8>> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..COLORS { out.push(card.read_texture(world.textures[i], .Rgba8Unorm, SIDE, SIDE)?) }
+    out.push(card.read_texture(world.textures[COLORS + 2], .Rgba8Unorm, SIDE, SIDE)?)
+    out.push(card.read_buffer(world.data, 256)?)
+    out.push(card.read_buffer(world.other, 256)?)
+    out
+}

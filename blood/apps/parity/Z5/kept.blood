@@ -1,0 +1,304 @@
+/// `z5 times ROUNDS LISTS FOLDER ..` tells what the frame of each folder costs the thread, in thousand cycles: recorded anew each time
+/// (the Rust side is `x1-oracle times`), and kept in LISTS lists that are sent again. `moved` is the same with 64 KiB of numbers that go to
+/// the card in front of it, as in every picture of the app. Every word is looked up beforehand, so that only calls of the library are
+/// inside the clock. Z5_ONLY=NAME leaves out all rows but one, and Z5_COLD=1 empties the processor's caches before each picture.
+///
+/// `z5 again PICTURES LISTS FOLDER ..` draws each frame so many times on two sets of objects while its numbers change: anew, and with
+/// lists that are kept, of which others are recorded anew from picture to picture. All that both draw must be equal, byte by byte.
+namespace z5
+
+@derive(Copy, Eq)
+priv enum Step { Pipeline, Group, Blend, Stencil, Index, Vertex, Draw, Indexed, Viewport, Scissor }
+
+priv struct Ready {
+    step: Step
+    at: u64
+    slot: u32
+    offsets: Vec<u32>
+    span: Vec<wgpu.Span>
+    format: wgpu.IndexFormat
+    color: wgpu.Color
+    n: [u32; 4]
+    base: i32
+}
+
+priv struct ReadyPass {
+    label: str
+    colors: Vec<wgpu.ColorAttachment>
+    depth: Option<wgpu.DepthAttachment>
+    steps: Vec<Ready>
+}
+
+priv fn Made.ready(made: Made, command: Command, size: Vec<u32>) -> Ready fails { UnknownWord } {
+    let step: Step = match command.kind {
+        "pipeline" => .Pipeline
+        "group" => .Group
+        "blend" => .Blend
+        "stencil" => .Stencil
+        "index" => .Index
+        "vertex" => .Vertex
+        "draw" => .Draw
+        "draw_indexed" => .Indexed
+        "unsupported viewport" => .Viewport
+        "unsupported scissor" => .Scissor
+        _ => fail UnknownWord { word: command.kind.clone() }
+    }
+    let numbers: [u32; 4] = if step == .Stencil { [command.reference, 0, 0, 0] } else if step == .Viewport || step == .Scissor { [size[0], size[1], 0, 0] } else { [command.count, command.instances, command.first, command.first_instance] }
+    Ready {
+        step, at: command.at, slot: command.slot, offsets: command.offsets.clone(), span: if step == .Index || step == .Vertex { [made.span(command)] } else { [] }
+        format: if step == .Index { index_format(command.format)? } else { .Uint16 }, color: color_of(command.color), n: numbers, base: command.base
+    }
+}
+
+priv fn Made.passes(made: Made, scene: Scene) -> Vec<ReadyPass> fails { UnknownWord } {
+    let passes: Vec<ReadyPass> = []
+    for pass in scene.passes {
+        let steps: Vec<Ready> = []
+        for command in pass.commands { steps.push(made.ready(command, pass.size)?) }
+        passes.push(ReadyPass { label: pass.label.clone(), colors: made.colors(pass)?, depth: made.depth(pass)?, steps })
+    }
+    passes
+}
+
+priv fn Made.play_ready(made: Made, mut pass: wgpu.RenderPass, step: Ready) needs { wgpu.Gpu } {
+    match step.step {
+        .Pipeline => pass.set_pipeline(made.pipelines[step.at])
+        .Group => pass.set_group(step.slot, made.groups[step.at], step.offsets)
+        .Blend => pass.set_blend(step.color)
+        .Stencil => pass.set_stencil(step.n[0])
+        .Index => pass.set_index(step.span[0], step.format)
+        .Vertex => pass.set_vertex(step.slot, step.span[0])
+        .Draw => pass.draw(step.n[0], step.n[1], step.n[2], step.n[3])
+        .Viewport => pass.set_viewport(0.0, 0.0, step.n[0].to_f32(), step.n[1].to_f32(), 0.0, 1.0)
+        .Scissor => pass.set_scissor(0, 0, step.n[0], step.n[1])
+        .Indexed => pass.draw_indexed(step.n[0], step.n[1], step.n[2], step.base, step.n[3])
+    }
+}
+
+/// The passes from `first` up to `end`.
+priv fn Made.recorded(made: Made, card: wgpu.Card, passes: Vec<ReadyPass>, first: u64, end: u64) -> wgpu.Encoder needs { wgpu.Gpu } {
+    let encoder = card.encoder()
+    for at in first..end {
+        let drawing = encoder.render(passes[at].label, passes[at].colors, passes[at].depth)
+        for step in passes[at].steps { made.play_ready(mut drawing, step) }
+        wgpu.RenderPass.end(move drawing)
+    }
+    encoder
+}
+
+/// The frame in lists of about as many passes each.
+priv linear struct Stretches { ends: Vec<u64>, kept: Vec<wgpu.Kept>, anew: u64 }
+
+priv fn Stretches.new(made: Made, card: wgpu.Card, passes: Vec<ReadyPass>, lists: u64) -> Stretches needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let count = std.num.min(lists, passes.len())
+    let all = Stretches { ends: [0], kept: Vec.new_linear<wgpu.Kept>(), anew: 0 }
+    errdefer Stretches.release(move all)
+    for at in 0..count {
+        let end = passes.len() * (at + 1) / count
+        all.kept.push_linear(made.recorded(card, passes, all.ends[at], end).finish_to_keep()?)
+        all.ends.push(end)
+    }
+    all
+}
+
+priv fn Stretches.release(move all: Stretches) needs { wgpu.Gpu } {
+    let Stretches { kept, .. } = move all
+    kept.drain_with(|move one: wgpu.Kept| { wgpu.Kept.release(move one) })
+}
+
+/// Puts the commands of list `at` behind `work`, recorded anew if they have to be.
+priv fn Stretches.add(mut all: Stretches, made: Made, card: wgpu.Card, passes: Vec<ReadyPass>, at: u64, mut work: Vec<wgpu.CommandBuffer>) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if move all.kept[at].again() is .Some(commands) {
+        work.push_linear(move commands)
+        return
+    }
+    all.anew += 1
+    let fresh = made.recorded(card, passes, all.ends[at], all.ends[at + 1]).finish_to_keep()?
+    if move fresh.again() is .Some(commands) { work.push_linear(move commands) }
+    wgpu.Kept.release(move std.mem.replace(mut all.kept[at], move fresh))
+}
+
+priv fn middle_k(mut spent: Vec<u64>) -> str {
+    spent.sort()
+    let tenths = spent[spent.len() / 2] / 100
+    "${tenths / 10}.${tenths % 10}"
+}
+
+priv const NUMBERS: u64 = 65536
+priv const WARM: u64 = 20
+
+/// What `rounds` pictures take: to record, to finish and to send.
+priv struct Spent { record: Vec<u64> = [], finish: Vec<u64> = [], send: Vec<u64> = [], heap: u64 = 0 }
+
+/// Where 64 KiB go to in each picture: a buffer of the frame that has room for them, whose bytes stay what they are.
+priv struct Mover { to: wgpu.Buffer, bytes: Vec<u8> }
+
+priv fn mover(made: Made, frame: Frame) -> Vec<Mover> {
+    let scene: view Scene = frame.scene
+    for i in 0..scene.buffers.len() {
+        if scene.buffers[i].usage & wgpu.BufferUsage.UNIFORM != 0 && frame.buffers[i].len() >= 256 {
+            let all = frame.buffers[i].clone()
+            all.truncate(std.num.min(all.len(), NUMBERS) / 4 * 4)
+            return [Mover { to: made.buffers[i], bytes: all }]
+        }
+    }
+    []
+}
+
+priv fn timed(mut card: wgpu.Card, made: Made, passes: Vec<ReadyPass>, rounds: u64, lists: u64, movers: Vec<Mover>, mut ballast: Vec<u64>) -> Spent needs { wgpu.Gpu, sys.process.Native } fails { wgpu.CardFault } {
+    let (spent, ring) = (Spent {}, wgpu.Ring.new())
+    defer wgpu.Ring.close(move ring)
+    let all = Stretches.new(made, card, if lists == 0 { [] } else { passes.clone() }, std.num.max(lists, 1))?
+    defer Stretches.release(move all)
+    let (work, pieces): (Vec<wgpu.CommandBuffer>, Vec<wgpu.Piece>) = (Vec.new_linear(), Vec.new_linear())
+    defer pieces.drain_with(|move piece: wgpu.Piece| { ring.give_back(move piece) })
+    defer work.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+    for round in 0..rounds + WARM {
+        for i in 0..ballast.len() / 8 { ballast[i * 8] += round }
+        let (heap, start) = (std.perf.heap_allocs(), sys.process.Native.thread_cycles())
+        for one in movers {
+            let piece = ring.take(card, one.bytes.len())?
+            let span = piece.write { mut part => part.put_bytes(one.bytes) }
+            pieces.push_linear(move piece)
+            let encoder = card.encoder()
+            encoder.copy_span(span, one.to, 0)
+            work.push_linear(encoder.finish()?)
+        }
+        let recorded = sys.process.Native.thread_cycles()
+        let ended = recorded
+        if lists == 0 {
+            let encoder = made.recorded(card, passes, 0, passes.len())
+            recorded = sys.process.Native.thread_cycles()
+            work.push_linear(encoder.finish()?)
+        } else { for at in 0..all.kept.len_linear() { all.add(made, card, passes, at, mut work)? } }
+        ended = sys.process.Native.thread_cycles()
+        let sent = ring.send(mut card, mut pieces, mut work)?
+        let gone = sys.process.Native.thread_cycles()
+        if round >= WARM {
+            spent.record.push(recorded - start)
+            spent.finish.push(ended - recorded)
+            spent.send.push(gone - ended)
+            spent.heap += std.perf.heap_allocs() - heap
+        }
+        card.wait(sent)?
+    }
+    spent
+}
+
+priv fn told(mut spent: Spent, rounds: u64) -> str { "record ${middle_k(mut spent.record)} finish ${middle_k(mut spent.finish)} send ${middle_k(mut spent.send)} heap ${spent.heap / rounds}" }
+
+priv fn number(word: str) -> u64 fails { UnknownWord } { std.num.parse_u64(word) catch { _ => fail UnknownWord { word: word.clone() } } }
+
+/// More than the caches of any computer hold.
+priv const BALLAST: u64 = 32 << 20
+
+fn times(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.process.Native } fails { UnknownWord, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (rounds, lists) = (number(args[1])?, number(args[2])?)
+    let only = std.sys.Env.var("Z5_ONLY") ?? ""
+    let ballast: Vec<u64> = Vec.filled(if std.sys.Env.var("Z5_COLD") is .Some(_) { BALLAST } else { 0 }, 0u64)
+    for at in 3..args.len() {
+        let frame = Frame.load(args[at])?
+        let made = Made.of(card, frame)?
+        defer Made.release(move made)
+        let passes = made.passes(frame.scene)?
+        let (draws, commands): (u64, u64) = (0, 0)
+        for pass in passes {
+            commands += pass.steps.len()
+            for step in pass.steps { if step.step == .Draw || step.step == .Indexed { draws += 1 } }
+        }
+        let shape = "passes ${passes.len()} draws $draws commands $commands"
+        let movers = mover(made, frame)
+        for (name, count, moved) in [("times", 0u64, false), ("kept-1", 1u64, false), ("kept", lists, false), ("moved-times", 0u64, true), ("moved-kept", lists, true)] {
+            if !only.is_empty() && only != name { continue }
+            let none: Vec<Mover> = []
+            let spent = timed(mut card, made, passes, rounds, count, if moved { movers.clone() } else { none }, mut ballast)?
+            std.sys.Stdio.write_out("$name ${args[at]} $shape ${told(mut spent, rounds)}\n")?
+        }
+    }
+    true
+}
+
+/// The numbers of a buffer for picture `n`: each is a little larger than in the one before. What is no plain number stays.
+priv fn changed(bytes: Vec<u8>, n: u64) -> Vec<u8> {
+    let (out, factor): (Vec<u8>, f32) = (Vec.with_capacity(bytes.len()), 1.0f32 + n.to_f32() / 2048.0f32)
+    for i in 0..bytes.len() / 4 {
+        let word = std.bytes.load_u32_le(bytes, i * 4)
+        let x = std.f32.from_bits(word)
+        let size = if x < 0.0 { -x } else { x }
+        out.push_u32_le(if size > 1.0e-4 && size < 1.0e7 { (x * factor).to_bits() } else { word })
+    }
+    out
+}
+
+/// A frame whose pictures can all be read back, and which of them are worth it.
+priv fn readable(move frame: Frame) -> (Frame, Vec<u64>) {
+    let shown: Vec<u64> = []
+    for i in 0..frame.scene.textures.len() {
+        if !frame.scene.textures[i].drawn || frame.scene.textures[i].samples != 1 { continue }
+        if frame.scene.textures[i].format.contains("depth") || frame.scene.textures[i].format.contains("stencil") { continue }
+        frame.scene.textures[i].usage |= wgpu.TextureUsage.COPY_SRC
+        shown.push(i)
+    }
+    (move frame, shown)
+}
+
+/// Every how many pictures all is read back. The others follow each other without a wait, so that several are with the card at once.
+priv const LOOK: u64 = 4
+
+fn again(mut card: wgpu.Card, args: Vec<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { UnknownWord, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (pictures, lists) = (number(args[1])?, number(args[2])?)
+    let passed = true
+    for at in 3..args.len() {
+        let (frame, shown) = readable(Frame.load(args[at])?)
+        let one = Made.of(card, frame)?
+        defer Made.release(move one)
+        let two = Made.of(card, frame)?
+        defer Made.release(move two)
+        let (first, second) = (one.passes(frame.scene)?, two.passes(frame.scene)?)
+        let all = Stretches.new(two, card, second, lists)?
+        defer Stretches.release(move all)
+        let lasting: u64 = 0
+        for i in 0..all.kept.len_linear() { if all.kept[i].lasts() { lasting += 1 } }
+        let (wrong, looked, bytes, kinds, mixed): (u64, u64, u64, Vec<u64>, u64) = (0, 0, 0, [], 0)
+        let work: Vec<wgpu.CommandBuffer> = Vec.new_linear()
+        defer work.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+        for n in 0..pictures {
+            for i in 0..frame.scene.buffers.len() {
+                if frame.scene.buffers[i].usage & wgpu.BufferUsage.UNIFORM == 0 { continue }
+                let numbers = changed(frame.buffers[i], n)
+                card.write(one.buffers[i], 0, numbers)?
+                card.write(two.buffers[i], 0, numbers)?
+            }
+            let _ = card.send_one(one.recorded(card, first, 0, first.len()).finish()?)?
+            for i in 0..all.kept.len_linear() {
+                // From the third picture on every fourth list is one that nobody keeps, each time others.
+                if n > 2 && std.hash.mix64(n * 64 + i) % 4 == 0 {
+                    mixed += 1
+                    work.push_linear(two.recorded(card, second, all.ends[i], all.ends[i + 1]).finish()?)
+                } else { all.add(two, card, second, i, mut work)? }
+            }
+            let _ = card.send(mut work)?
+            if n % LOOK != LOOK - 1 && n + 1 != pictures && n > 1 { continue }
+            looked += 1
+            for i in shown {
+                let image: view Image = frame.scene.textures[i]
+                let format = texture_format(image.format)?
+                let (a, b) = (card.read_texture(one.textures[i], format, image.size[0], image.size[1])?, card.read_texture(two.textures[i], format, image.size[0], image.size[1])?)
+                bytes += a.len()
+                if i == shown[shown.len() - 1] {
+                    let sum = std.hash.xxh64(a, 0)
+                    if !kinds.contains(sum) { kinds.push(sum) }
+                }
+                if a == b { continue }
+                let apart: u64 = 0
+                for k in 0..a.len() { if a[k] != b[k] { apart += 1 } }
+                wrong += apart
+                std.sys.Stdio.write_out("  picture $n, texture $i ${image.format}: $apart of ${a.len()} bytes differ\n")?
+            }
+        }
+        let good = wrong == 0 && kinds.len() > looked / 2
+        passed = passed && good
+        std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} ${args[at]}: $wrong bytes differ in $looked looks at $pictures pictures, ${shown.len()} textures and $bytes bytes, ${kinds.len()} pictures of the last texture are different from each other; $lasting of ${all.kept.len_linear()} lists are kept, ${all.anew} were recorded anew, $mixed were not kept\n")?
+    }
+    passed
+}

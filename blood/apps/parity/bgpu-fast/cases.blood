@@ -1,0 +1,225 @@
+/// One case for each way in which a kept list ends, and for what may happen between lending and sending.
+namespace parity_kept
+
+priv const PAINTS: Act = Act { kind: 0, to: 0, from: 1, spot: 3, loads: false, drops: false }
+priv const MIXES: Act = Act { kind: 1, to: 1, from: 0, spot: 5, loads: false, drops: false }
+
+priv fn told(mut passed: bool, good: bool, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    passed = passed && good
+    say("${if good { "PASS" } else { "FAIL" }} $what")?
+}
+
+/// Whether the list is still lent. What is lent for this is given back.
+priv fn is_lent(mut kept: wgpu.Kept) -> bool needs { wgpu.Gpu } {
+    if move kept.again() is .Some(commands) {
+        commands.discard()
+        return true
+    }
+    false
+}
+
+priv fn send(mut card: wgpu.Card, mut kept: wgpu.Kept) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if move kept.again() is .Some(commands) {
+        let _ = card.send_one(move commands)?
+        return true
+    }
+    false
+}
+
+/// Whether the picture that `act` draws is the one that it draws when it is recorded anew.
+priv fn is_as_anew(mut card: wgpu.Card, world: World, act: Act) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let kept = card.read_texture(world.textures[act.to], .Rgba8Unorm, SIDE, SIDE)?
+    let _ = card.send_one(world.list(card, [act]).finish()?)?
+    card.read_texture(world.textures[act.to], .Rgba8Unorm, SIDE, SIDE)? == kept
+}
+
+priv const GOES: [str; 5] = ["the view that it draws on", "the picture that it reads", "a bind group", "the pipeline", "the buffer of its numbers"]
+
+/// Something that the list uses is released: it is lent before, and never afterwards.
+priv fn goes(mut card: wgpu.Card, mut passed: bool, which: u64) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    let kept = world.list(card, [MIXES]).finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    let before = send(mut card, mut kept)? && is_lent(mut kept)
+    match which {
+        0 => world.views[1].release()
+        1 => world.textures[0].release()
+        2 => world.pictures[0].release()
+        3 => world.pipelines.mix.release()
+        _ => world.spots.release()
+    }
+    let after = is_lent(mut kept)
+    world.release()
+    card.check()?
+    told(mut passed, before && !after, "a list is not lent any more once ${GOES[which]} was released: before $before, after $after")?
+}
+
+priv fn first_use(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    card.write(world.spots, 0, spots_of(1, 1))?
+    let kept = world.list(card, [MIXES]).finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    // Nobody has written picture 0 yet, so it is all zeros for the first one.
+    let _ = send(mut card, mut kept)?
+    let empty = is_as_anew(mut card, world, MIXES)?
+    let texels: Vec<u8> = []
+    for i in 0..SIDE.to_u64() * SIDE.to_u64() * 4 { texels.push((i * 7 % 251).to_u8()) }
+    card.write_texture(wgpu.Texels.of(world.textures[0]), texels, SIDE * 4, SIDE, wgpu.Extent { width: SIDE, height: SIDE })?
+    let _ = send(mut card, mut kept)?
+    let same = is_as_anew(mut card, world, MIXES)?
+    let stays = card.read_texture(world.textures[0], .Rgba8Unorm, SIDE, SIDE)? == texels
+    told(mut passed, empty && same && stays, "what nobody has written is zeros once and is not wiped again: $empty, $same, $stays")?
+}
+
+/// As many command buffers at once of a list that is released before any of them is sent.
+priv fn lend_all(card: wgpu.Card, world: World, count: u64, mut work: Vec<wgpu.CommandBuffer>) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let kept = world.list(card, [PAINTS]).finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    for _ in 0..count { if move kept.again() is .Some(commands) { work.push_linear(move commands) } }
+}
+
+priv fn lent(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    card.write(world.spots, 0, spots_of(2, 1))?
+    let work: Vec<wgpu.CommandBuffer> = Vec.new_linear()
+    defer work.drain_with(|move commands: wgpu.CommandBuffer| { commands.discard() })
+    lend_all(card, world, 5, mut work)?
+    let many = work.len_linear()
+    let _ = card.send(mut work)?
+    let drawn = is_as_anew(mut card, world, PAINTS)?
+    told(mut passed, many == 5 && drawn, "$many are lent at once and still drawn when the list was released: $drawn")?
+}
+
+/// Lent, and then something that it uses is released: this one is still drawn, as commands of any other kind are.
+priv fn lent_early(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    card.write(world.spots, 0, spots_of(4, 1))?
+    let _ = card.send_one(world.list(card, [PAINTS]).finish()?)?
+    let kept = world.list(card, [MIXES]).finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    let sent = false
+    if move kept.again() is .Some(commands) {
+        world.pictures[0].release()
+        let _ = card.send_one(move commands)?
+        sent = true
+    }
+    let gone = !is_lent(mut kept)
+    let group = card.new_group(world.layouts[1], [wgpu.Entry { binding: 0, bound: .View(world.views[0]) }])?
+    defer group.release()
+    let mended = World { pictures: [group], ..world.clone() }
+    let drawn = is_as_anew(mut card, mended, MIXES)?
+    told(mut passed, sent && gone && drawn, "what was lent before something went is drawn, and then never again: $sent, $gone, $drawn")?
+}
+
+/// The ring writes into its pieces again and again, so a list that copies out of one is right only for one picture.
+priv fn mapped(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let piece = ring.take(card, 256)?
+    let span = piece.write { mut part => part.put_bytes(bytes_of([1, 2, 3, 4])) }
+    let encoder = card.encoder()
+    encoder.copy_span(span, world.other, 0)
+    let kept = encoder.finish_to_keep() catch {
+        wgpu.CardFault { why, lost } => {
+            ring.give_back(move piece)
+            fail wgpu.CardFault { why, lost }
+        }
+    }
+    defer wgpu.Kept.release(move kept)
+    let sent = false
+    if move kept.again() is .Some(commands) {
+        let _ = ring.send_one(mut card, move piece, move commands)?
+        sent = true
+    } else { ring.give_back(move piece) }
+    let after = is_lent(mut kept)
+    let copied = card.read_buffer(world.other, 16)? == bytes_of([1, 2, 3, 4])
+    told(mut passed, sent && !after && copied, "a list that copies out of a piece of the ring is sent once: $sent, afterwards $after, copied $copied")?
+}
+
+/// Counting samples and reading the answers.
+priv fn counted(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let world = World.new(card)?
+    defer world.release()
+    card.write(world.spots, 0, spots_of(3, 1))?
+    let set = card.new_queries(.Occlusion, 2)?
+    defer set.release()
+    let answers = card.new_buffer(wgpu.BufferAsk { size: 256, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer answers.release()
+    let encoder = card.encoder()
+    let pass = encoder.render_counted("", [wgpu.ColorAttachment { view: world.views[0], load: .Clear }], .None, set)
+    pass.set_pipeline(world.pipelines.paint)
+    pass.set_group(0, world.spot, [0])
+    pass.begin_count(0)
+    pass.draw(4, 1, 0, 0)
+    pass.end_count()
+    pass.begin_count(1)
+    pass.end_count()
+    wgpu.RenderPass.end(move pass)
+    encoder.resolve(set, 0, 2, answers, 0)
+    let kept = encoder.finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    let (good, nines): (bool, Vec<u8>) = (true, Vec.filled(256u64, 9u8))
+    for _ in 0..3 {
+        card.write(answers, 0, nines)?
+        good = send(mut card, mut kept)? && good
+        let answer = card.read_buffer(answers, 16)?
+        good = good && std.bytes.load_u64_le(answer, 0) > 0 && std.bytes.load_u64_le(answer, 8) == 0
+    }
+    let lasts = kept.lasts()
+    told(mut passed, good && lasts, "samples are counted anew each time: $good, kept $lasts")?
+}
+
+/// The card goes while lists are lent, away and kept: whether it refuses what was lent, lends still, and says of a new list that it is lost.
+priv fn lose(mut card: wgpu.Card) -> [bool; 3] needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let world = World.new(card)?
+    let kept = world.list(card, [PAINTS]).finish_to_keep()?
+    defer wgpu.Kept.release(move kept)
+    defer world.release()
+    let other = world.list(card, [MIXES]).finish_to_keep()?
+    defer wgpu.Kept.release(move other)
+    let _ = send(mut card, mut kept)?
+    let early = kept.again()
+    card.destroy()
+    let refused = false
+    if move early is .Some(commands) { if move try { card.send_one(move commands)? } is .Err(fault) { refused = fault.lost } }
+    let after = is_lent(mut kept) || is_lent(mut other)
+    let fails = false
+    match move try { world.list(card, [PAINTS]).finish_to_keep()? } {
+        .Ok(more) => wgpu.Kept.release(move more)
+        .Err(fault) => fails = fault.lost
+    }
+    [refused, after, fails]
+}
+
+priv fn lost(move card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let found = try { lose(mut card)? } catch { wgpu.CardFault { .. } => [false, true, false] }
+    wgpu.Card.close(move card)
+    let left = wgpu.held_objects()
+    told(mut passed, found[0] && !found[1] && found[2] && left.is_empty(), "a lost card refuses what was lent (${found[0]}), lends nothing any more (${!found[1]}), says so of new lists (${found[2]}), and nothing is left ($left)")?
+}
+
+priv fn with_card(mut card: wgpu.Card, mut passed: bool) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    first_use(mut card, mut passed)?
+    lent(mut card, mut passed)?
+    lent_early(mut card, mut passed)?
+    mapped(mut card, mut passed)?
+    counted(mut card, mut passed)?
+    for which in 0..GOES.len() { goes(mut card, mut passed, which)? }
+}
+
+fn cases(move card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let passed = true
+    let why = ""
+    with_card(mut card, mut passed) catch {
+        wgpu.CardFault { why: said, .. } => why = said.clone()
+        std.sys.IoError { path, .. } => why = path.clone()
+    }
+    lost(move card, mut passed)?
+    if !why.is_empty() { told(mut passed, false, "the card refused: $why")? }
+    passed
+}
