@@ -125,6 +125,11 @@ pub fn Report.check<T: Eq + Debug>(mut report: Report, label: () -> str, actual:
     report.scalar_checks += 1
     if actual != expected { report.difference(label(), actual, expected) }
 }
+/// `check` for two sets.
+fn Report.check_set<T: std.Ord + Eq + std.Clone + Debug>(mut report: Report, label: str, actual: std.BTreeSet<T>, expected: std.BTreeSet<T>) {
+    report.scalar_checks += 1
+    if actual.to_vec_cloned() != expected.to_vec_cloned() { report.difference(label, actual, expected) }
+}
 /// Compares a recorded text with a saved one, which ends at its first NUL. What stands behind the NUL is noted as not comparable.
 pub fn Report.equal_text(mut report: Report, label: () -> str, actual: [u8], saved: [u8]) {
     let text = content.parser.c_string(actual)
@@ -209,6 +214,11 @@ pub fn Report.recorded<T>(mut report: Report, field: record.rows.Recorded<T>, na
             .None
         }
     }
+}
+/// The same as a value of its own, for small ones that are handed on together with the report.
+fn Report.recorded_copy<T: std.Clone>(mut report: Report, field: record.rows.Recorded<T>, name: str, subject: () -> str) -> Option<T> {
+    let _ = report.recorded(field, name, { => subject() })
+    if field is .Value(value) { .Some(value.clone()) } else { .None }
 }
 /// Whether a value that carries its own hour is from `hour`. Counted; a difference if not.
 pub fn Report.packet_fresh(mut report: Report, label: () -> str, sample_hour: record.tables.base.PacketHour, hour: i32) -> bool {

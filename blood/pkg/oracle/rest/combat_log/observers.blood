@@ -1,0 +1,242 @@
+/// The log of each side of a combat that is still being fought, put together out of the recorded facts and held against that of the save.
+namespace oracle.rest.combat_log
+
+/// How many counters of modifiers a log has.
+priv const COUNTERS: u64 = 30
+
+impl oracle.Debug for content.save.production.Pool { fn debug(value: Self, mut out: str) { out.push("Pool { equipment: ${oracle.debugged(value.equipment)}, allow_zero_entries: ${oracle.debugged(value.allow_zero_entries)} }") } }
+impl oracle.Debug for content.save.combat_log.BattleSide {
+    fn debug(value: Self, mut out: str) {
+        out.push("BattleSide { manpower: ${oracle.debugged(value.manpower)}, air_factor: ${oracle.debugged(value.air_factor)}, equipment: ${oracle.debugged(value.equipment)}")
+        out.push(", captured_by_enemy: ${oracle.debugged(value.captured_by_enemy)}, recovered: ${oracle.debugged(value.recovered)}, modifiers: ${oracle.debugged(value.modifiers)}")
+        out.push(", tags: ${oracle.debugged(value.tags)}, leader: ${oracle.debugged(value.leader)} }")
+    }
+}
+impl oracle.Debug for content.save.combat_log.Activity {
+    fn debug(value: Self, mut out: str) {
+        out.push("Activity { group: ${value.group}, templates: ${oracle.debugged(value.templates)}, units: ${oracle.debugged(value.units)}, strength: ${oracle.debugged(value.strength)}")
+        out.push(", equipment: ${oracle.debugged(value.equipment)}, dealer: ${oracle.debugged(value.dealer)}, taker: ${oracle.debugged(value.taker)} }")
+    }
+}
+impl oracle.Debug for content.save.combat_log.ObserverDamage {
+    fn debug(value: Self, mut out: str) { out.push("ObserverDamage { from: ${oracle.debugged(value.r#from)}, receiver: ${oracle.debugged(value.receiver)}, to: ${oracle.debugged(value.to)}, value: ${oracle.debugged(value.value)} }") }
+}
+impl oracle.Debug for content.save.combat_log.Observer {
+    fn debug(value: Self, mut out: str) {
+        out.push("Observer { side: ${oracle.debugged(value.side)}, activities: ${oracle.debugged(value.activities)}, leaders: ${oracle.debugged(value.leaders)}, damage: ${oracle.debugged(value.damage)}")
+        out.push(", total_damage: ${oracle.debugged(value.total_damage)}, progress: ${oracle.debugged(value.progress)}, counters: ${oracle.debugged(value.counters)}")
+        out.push(", snow: ${oracle.debugged(value.snow)}, victory: ${oracle.debugged(value.victory)} }")
+    }
+}
+
+fn compare_observers(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let rows: Vec<record.tables.domains.economy.CombatLogObserverRow> = captured.frame.complete_in(.CombatLogObservers)?
+    let left: std.BTreeMap<(u64, bool), Vec<u64>> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (rows[at].combat, rows[at].attacker)
+        let own = left.remove(key) ?? []
+        own.push(at)
+        left.insert(key, own)
+    }
+    let losses: Vec<record.tables.domains.land.LandCombatProgressRow> = captured.frame.complete()?
+    let count: u64 = 0
+    save.land_combats.for_each { id, combat =>
+        for side in 0..2u64 {
+            let own = left.remove((id, side == 0)) ?? []
+            let facts = [rows[at] for at in own]
+            facts.sort_by { a, b => order_of(a.logical_order(), b.logical_order()) }
+            let .Some(at) = oracle.found(losses.len(), { at => losses[at].combat }, id) else { fail oracle.invalid("active observer lacks loss census") }
+            let (men, pool) = losses_of(losses[at], side == 0)?
+            let actual = log_of(facts, men, pool, countries)?
+            let is_same = if oracle.there(combat.details.sides[side].log) is .Some(saved) { are_equal(actual, saved) } else { false }
+            if !is_same { report.difference("CombatLogObservers combat $id side $side", actual, combat.details.sides[side].log) }
+            count += 1
+        }
+    }
+    left.for_each { key, _ => report.difference("CombatLogObservers ${oracle.debugged(key)}", "present", "absent") }
+    report.compared("CombatLogObservers", count)
+}
+priv fn order_of<K: std.Ord>(a: K, b: K) -> std.Ordering { a.cmp(b) }
+priv fn losses_of(row: record.tables.domains.land.LandCombatProgressRow, is_attacker: bool) -> (i32, Vec<record.tables.base.LandEquipmentLoss>) fails { record.Invalid } {
+    if is_attacker {
+        let men: i32 = row.attacker_manpower_loss.require("observer manpower")?.to_owned()
+        return (men, row.attacker_equipment_losses.require("observer equipment")?.to_owned())
+    }
+    let men: i32 = row.defender_manpower_loss.require("observer manpower")?.to_owned()
+    (men, row.defender_equipment_losses.require("observer equipment")?.to_owned())
+}
+
+/// An amount as the save writes it, with five digits.
+fn decimal(raw: i64) -> content.parser.Decimal {
+    let size = raw.unsigned_abs()
+    let digits = "${size % 100_000}"
+    let text = "${if raw < 0 { "-" } else { "" }}${size / 100_000}."
+    for _ in digits.len()..5 { text.push("0") }
+    text.push(digits)
+    content.parser.Decimal { raw, fractional_digits: 5, lexeme: std.bytes.of_str(text) }
+}
+/// The game leaves out what is not above zero.
+priv fn above_zero(raw: i64) -> Option<content.parser.Decimal> { if raw > 0 { .Some(decimal(raw)) } else { .None } }
+priv fn yes(is_set: bool) -> Option<bool> { if is_set { .Some(true) } else { .None } }
+/// The facts of a list come one behind the other.
+priv fn append<T>(mut list: Vec<T>, ordinal: u64, move value: T) fails { record.Invalid } {
+    if ordinal != list.len() { fail oracle.invalid("active combat log ordinal differs") }
+    list.push(value)
+}
+/// Puts an amount into a pool, unless it is nothing and the pool leaves that out.
+priv fn put_equipment(mut pool: Option<content.save.production.Pool>, variant: u64, amount: i64, refusal: str) fails { record.Invalid } {
+    let held = std.mem.replace(mut pool, .None)
+    let .Some(own) = held else { fail oracle.invalid(refusal.clone()) }
+    if own.allow_zero_entries == .Some(true) || amount != 0 { own.equipment.push(content.save.production.Equipment { variant, amount: decimal(amount) }) }
+    pool = .Some(own)
+}
+priv fn empty_pool(exists: bool, allows_zero: bool) -> Option<content.save.production.Pool> { if exists { .Some(content.save.production.Pool { equipment: [], allow_zero_entries: .Some(allows_zero) }) } else { .None } }
+
+/// The log as the save would have it. `facts` stand in the order of the log; the men and the equipment that a side lost are recorded apart.
+priv fn log_of(facts: [record.tables.domains.economy.CombatLogObserverRow], men: i32, losses: [record.tables.base.LandEquipmentLoss], countries: oracle.Countries) -> content.save.combat_log.Observer fails { record.Invalid } {
+    let log = content.save.combat_log.Observer {
+        side: content.save.combat_log.BattleSide { manpower: .None, air_factor: .None, equipment: .None, captured_by_enemy: .None, recovered: .None, modifiers: [], tags: [], leader: .None }
+        activities: [], leaders: [], damage: [], total_damage: .None, progress: .None, counters: [], snow: .None, victory: .None
+    }
+    let is_begun = false
+    for row in facts {
+        let (number, item, words) = row.fact()
+        let .Some(kind) = record.tables.domains.economy.CombatLogObserverKind.of(number) else { fail oracle.invalid("active combat log entry kind unsupported") }
+        match kind {
+            .State => {
+                if is_begun { fail oracle.invalid("active observer header repeated") }
+                is_begun = true
+                log.total_damage = above_zero(words[0].to_i64())
+                log.progress = above_zero(words[1].to_i64())
+                log.snow = yes(words[2] & 1 != 0)
+                log.victory = yes(words[2] & 2 != 0)
+            }
+            .Counters => for at in 0..5u64 { append(mut log.counters, item.wrapping_add(at), words[at].to_i32())? }
+            .Side | .Pool | .Equipment | .Modifier | .Country => add_to_side(mut log.side, kind, item, words, men, losses, countries)?
+            .Leader => append(mut log.leaders, item, (words[0], words[1].to_i32()))?
+            .Damage => {
+                let (dealer, receiver, taker) = (tag_of(words[0], countries)?, tag_of(words[1], countries)?, tag_of(words[2], countries)?)
+                append(mut log.damage, item, content.save.combat_log.ObserverDamage { r#from: dealer, receiver, to: taker, value: decimal(words[3].to_i64()) })?
+            }
+            .Activity => {
+                let dealer: Option<Vec<u8>> = if words[1] == 0 { .None } else { .Some(tag_of(words[1], countries)?) }
+                let taker: Option<Vec<u8>> = if words[2] == 0 { .None } else { .Some(tag_of(words[2], countries)?) }
+                append(mut log.activities, item, content.save.combat_log.Activity { group: words[0], templates: [], units: [], strength: [], equipment: .None, dealer, taker })?
+            }
+            .ActivityTemplate => {
+                if item >= log.activities.len() { fail oracle.invalid("active template lacks activity") }
+                append(mut log.activities[item].templates, words[0], words[1])?
+            }
+            .ActivityDamage => {
+                if item >= log.activities.len() { fail oracle.invalid("active damage lacks activity") }
+                append(mut log.activities[item].units, words[0], words[1])?
+                append(mut log.activities[item].strength, words[0], decimal(words[2].to_i64()))?
+            }
+            .ActivityEquipment => {
+                if item >= log.activities.len() { fail oracle.invalid("active equipment lacks activity") }
+                if words[0] == std.u64.MAX { log.activities[item].equipment = empty_pool(words[1] != 0, words[2] != 0) } else {
+                    put_equipment(mut log.activities[item].equipment, words[1], words[2].to_i64(), "active activity amount lacks pool")?
+                }
+            }
+        }
+    }
+    if !is_begun || log.counters.len() != COUNTERS { fail oracle.invalid("active combat log header or counters incomplete") }
+    log
+}
+priv fn tag_of(number: u64, countries: oracle.Countries) -> Vec<u8> fails { record.Invalid } { countries.required_tag(number.to_u32())?.to_owned() }
+priv fn add_to_side(mut side: content.save.combat_log.BattleSide, kind: record.tables.domains.economy.CombatLogObserverKind, item: u64, words: [u64; 5], men: i32, losses: [record.tables.base.LandEquipmentLoss], countries: oracle.Countries) fails { record.Invalid } {
+    match kind {
+        .Side => {
+            side.manpower = if men > 0 { .Some(men) } else { .None }
+            side.air_factor = above_zero(words[1].to_i64())
+            side.leader = if words[2] != 0 { .Some(words[2]) } else { .None }
+        }
+        .Pool => {
+            let pool = empty_pool(words[0] != 0, words[1] != 0)
+            if item == 0 {
+                side.equipment = pool
+                if side.equipment.is_none() { return }
+                for loss in losses { put_equipment(mut side.equipment, loss.variant, loss.amount_raw, "")? }
+            } else if item == 1 { side.captured_by_enemy = pool } else if item == 2 { side.recovered = pool } else { fail oracle.invalid("active observer pool kind unsupported") }
+        }
+        .Equipment => {
+            let missing = "active observer amount lacks serialized pool"
+            if item == 1 { put_equipment(mut side.captured_by_enemy, words[1], words[2].to_i64(), missing)? } else if item == 2 { put_equipment(mut side.recovered, words[1], words[2].to_i64(), missing)? } else { fail oracle.invalid(missing) }
+        }
+        .Modifier => append(mut side.modifiers, words[0], (words[1].to_i32(), words[2].to_i32()))?
+        .Country => append(mut side.tags, words[0], tag_of(words[1], countries)?)?
+        _ => {}
+    }
+}
+
+/// Amounts are equal when their numbers are, however the save writes them.
+priv fn is_same_amount(a: Option<content.parser.Decimal>, b: Option<content.parser.Decimal>) -> bool { oracle.raw(a) == oracle.raw(b) }
+priv fn is_same_pool(a: Option<content.save.production.Pool>, b: Option<content.save.production.Pool>) -> bool {
+    let .Some(own) = oracle.there(a) else { return b.is_none() }
+    let .Some(saved) = oracle.there(b) else { return false }
+    if own.allow_zero_entries != saved.allow_zero_entries || own.equipment.len() != saved.equipment.len() { return false }
+    for at in 0..own.equipment.len() { if own.equipment[at].variant != saved.equipment[at].variant || own.equipment[at].amount.raw != saved.equipment[at].amount.raw { return false } }
+    true
+}
+priv fn is_same_side(a: content.save.combat_log.BattleSide, b: content.save.combat_log.BattleSide) -> bool {
+    a.manpower == b.manpower && is_same_amount(a.air_factor, b.air_factor) && is_same_pool(a.equipment, b.equipment) && is_same_pool(a.captured_by_enemy, b.captured_by_enemy) && is_same_pool(a.recovered, b.recovered) && a.modifiers == b.modifiers
+        && a.tags == b.tags && a.leader == b.leader
+}
+priv fn is_same_activity(a: content.save.combat_log.Activity, b: content.save.combat_log.Activity) -> bool {
+    if a.strength.len() != b.strength.len() { return false }
+    for at in 0..a.strength.len() { if a.strength[at].raw != b.strength[at].raw { return false } }
+    a.group == b.group && a.templates == b.templates && a.units == b.units && is_same_pool(a.equipment, b.equipment) && a.dealer == b.dealer && a.taker == b.taker
+}
+priv fn are_equal(a: content.save.combat_log.Observer, b: content.save.combat_log.Observer) -> bool {
+    if a.activities.len() != b.activities.len() || a.damage.len() != b.damage.len() { return false }
+    for at in 0..a.activities.len() { if !is_same_activity(a.activities[at], b.activities[at]) { return false } }
+    for at in 0..a.damage.len() {
+        let (own, saved): (view content.save.combat_log.ObserverDamage, view content.save.combat_log.ObserverDamage) = (a.damage[at], b.damage[at])
+        if own.r#from != saved.r#from || own.receiver != saved.receiver || own.to != saved.to || own.value.raw != saved.value.raw { return false }
+    }
+    is_same_side(a.side, b.side) && a.leaders == b.leaders && is_same_amount(a.total_damage, b.total_damage) && is_same_amount(a.progress, b.progress) && a.counters == b.counters && a.snow == b.snow && a.victory == b.victory
+}
+
+priv fn fact(kind: record.tables.domains.economy.CombatLogObserverKind, item: u64, words: [u64; 5]) -> record.tables.domains.economy.CombatLogObserverRow fails { record.Invalid } {
+    record.derive.told(try record.tables.domains.economy.CombatLogObserverRow.from_fact(7, true, kind.number(), item, words))?
+}
+priv fn head() -> Vec<record.tables.domains.economy.CombatLogObserverRow> fails { record.Invalid } {
+    let facts: Vec<record.tables.domains.economy.CombatLogObserverRow> = [fact(.State, 0, [150_000, 0, 2, 0, 0])?]
+    for at in 0..6u64 { facts.push(fact(.Counters, at * 5, [0, 0, 0, 0, 1])?) }
+    facts
+}
+test "an amount is written with five digits" {
+    assert decimal(150_001).lexeme.view_of() == b"1.50001" && decimal(-5).lexeme.view_of() == b"-0.00005" && decimal(0).lexeme.view_of() == b"0.00000"
+    assert content.parser.Decimal.parse(decimal(-1_234_567).lexeme)? == decimal(-1_234_567)
+}
+test "a log is put together out of its facts" {
+    let countries = oracle.Countries.of([(3, "GER"), (4, "POL")])
+    let facts = head()?
+    facts.push(fact(.Side, 0, [0, 50_000, 8, 0, 0])?)
+    facts.push(fact(.Pool, 0, [1, 0, 0, 0, 0])?)
+    facts.push(fact(.Pool, 1, [1, 1, 0, 0, 0])?)
+    facts.push(fact(.Equipment, 1, [0, 70, 0, 0, 0])?)
+    facts.push(fact(.Country, 0, [0, 3, 0, 0, 0])?)
+    facts.push(fact(.Activity, 0, [53, 3, 0, 0, 0])?)
+    facts.push(fact(.ActivityDamage, 0, [0, 40, 600, 0, 0])?)
+    let log = log_of(facts, 12, [record.tables.base.LandEquipmentLoss { variant: 9, amount_raw: 0 }, record.tables.base.LandEquipmentLoss { variant: 8, amount_raw: 5 }], countries)?
+    assert log.victory == .Some(true) && log.snow.is_none() && log.progress.is_none() && log.counters.len() == 30 && log.counters[29] == 1
+    assert log.side.manpower == .Some(12) && log.side.leader == .Some(8) && oracle.there(log.side.equipment) is .Some(lost) && lost.equipment.len() == 1 && lost.equipment[0].variant == 8
+    assert oracle.there(log.side.captured_by_enemy) is .Some(captured) && captured.equipment.len() == 1
+    assert log.activities.len() == 1 && log.activities[0].dealer == .Some(b"GER".to_vec()) && log.activities[0].taker.is_none() && log.activities[0].strength[0].raw == 600
+    let other = log.clone()
+    other.activities[0].strength[0].lexeme = b"0.006".to_vec()
+    assert are_equal(log, other)
+    other.activities[0].strength[0].raw = 601
+    assert !are_equal(log, other)
+}
+test "a log without its head or with a hole is refused" {
+    let countries = oracle.Countries.of([])
+    assert (try log_of([], 0, [], countries)) is .Err(headless) && headless.why == "active combat log header or counters incomplete"
+    let facts = head()?
+    facts.push(fact(.Leader, 1, [5, 6, 0, 0, 0])?)
+    assert (try log_of(facts, 0, [], countries)) is .Err(hole) && hole.why == "active combat log ordinal differs"
+    facts[facts.len() - 1] = fact(.Equipment, 2, [0, 70, 5, 0, 0])?
+    assert (try log_of(facts, 0, [], countries)) is .Err(pool) && pool.why == "active observer amount lacks serialized pool"
+}

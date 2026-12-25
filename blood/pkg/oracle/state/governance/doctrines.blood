@@ -1,0 +1,195 @@
+/// Doctrines, by the place of each country in the game's list. Every list is compared as a whole and shown as a whole when it differs.
+namespace oracle.state.governance
+
+/// These are tuples in the Rust app, and the report shows them so.
+@derive(Eq)
+priv struct Folder { slot: u32, ordinal: u32, folder: Vec<u8>, grand_doctrine: Option<Vec<u8>>, completed: Vec<Vec<u8>> }
+@derive(Eq)
+priv struct Track { slot: u32, folder: u32, ordinal: u32, sub_doctrine: Option<Vec<u8>>, rewards: i32, mastery: i64, bank: i64, daily: i64 }
+@derive(Copy, Eq)
+priv struct Leader { slot: u32, folder: u32, track: u32, ordinal: u32, leader: (u32, u32), mastery: i64 }
+@derive(Eq)
+priv struct Filter { track: Option<Vec<u8>>, folder: Option<Vec<u8>>, grand_doctrine: Option<Vec<u8>>, sub_doctrine: Option<Vec<u8>>, track_index: Option<i32> }
+@derive(Eq)
+priv struct Grant { name: Option<Vec<u8>>, filter: Filter, daily: i64, bonus: i64, days: i32 }
+@derive(Eq)
+priv struct Bonus { slot: u32, ordinal: u32, id: Vec<u8>, index: i32, equipment_bonus: i32 }
+
+/// One more part of a tuple.
+priv fn push_part<T: oracle.Debug>(mut out: str, part: T) {
+    out.push(", ")
+    oracle.Debug.debug(part, mut out)
+}
+impl oracle.Debug for Folder {
+    fn debug(value: Self, mut out: str) {
+        out.push("(${value.slot}, ${value.ordinal}")
+        push_part(mut out, value.folder)
+        push_part(mut out, value.grand_doctrine)
+        push_part(mut out, value.completed)
+        out.push(")")
+    }
+}
+impl oracle.Debug for Track {
+    fn debug(value: Self, mut out: str) {
+        out.push("(${value.slot}, ${value.folder}, ${value.ordinal}")
+        push_part(mut out, value.sub_doctrine)
+        out.push(", ${value.rewards}, ${value.mastery}, ${value.bank}, ${value.daily})")
+    }
+}
+impl oracle.Debug for Leader {
+    fn debug(value: Self, mut out: str) { out.push("(${value.slot}, ${value.folder}, ${value.track}, ${value.ordinal}, (${value.leader.0}, ${value.leader.1}), ${value.mastery})") }
+}
+impl oracle.Debug for Filter {
+    fn debug(value: Self, mut out: str) {
+        out.push("(")
+        oracle.Debug.debug(value.track, mut out)
+        push_part(mut out, value.folder)
+        push_part(mut out, value.grand_doctrine)
+        push_part(mut out, value.sub_doctrine)
+        push_part(mut out, value.track_index)
+        out.push(")")
+    }
+}
+impl oracle.Debug for Grant {
+    fn debug(value: Self, mut out: str) {
+        out.push("(")
+        oracle.Debug.debug(value.name, mut out)
+        push_part(mut out, value.filter)
+        out.push(", ${value.daily}, ${value.bonus}, ${value.days})")
+    }
+}
+impl oracle.Debug for Bonus {
+    fn debug(value: Self, mut out: str) {
+        out.push("(${value.slot}, ${value.ordinal}")
+        push_part(mut out, value.id)
+        out.push(", ${value.index}, ${value.equipment_bonus})")
+    }
+}
+
+/// All countries' doctrines in seven lists.
+priv struct Lists {
+    countries: Vec<(u32, Option<Vec<u8>>)>
+    folders: Vec<Folder>
+    tracks: Vec<Track>
+    leaders: Vec<Leader>
+    costs: Vec<(u32, u32, Option<(i32, Vec<u8>, i64, Vec<u8>)>)>
+    grants: Vec<(u32, u32, Option<Grant>)>
+    bonuses: Vec<Bonus>
+}
+priv fn Lists.new() -> Lists { Lists { countries: [], folders: [], tracks: [], leaders: [], costs: [], grants: [], bonuses: [] } }
+
+priv fn saved_lists(statuses: [content.save.governance.DoctrineStatus]) -> Lists {
+    let lists = Lists.new()
+    for place in 0..statuses.len() {
+        let slot = place.to_u32()
+        let status: view content.save.governance.DoctrineStatus = statuses[place]
+        lists.countries.push((slot, status.country.clone()))
+        for i in 0..status.folders.len() { add_folder(mut lists, slot, i.to_u32(), status.folders[i]) }
+        for i in 0..status.cost_reductions.len() {
+            let cost: Option<(i32, Vec<u8>, i64, Vec<u8>)> = if oracle.there(status.cost_reductions[i]) is .Some(own) { .Some((own.uses, own.name.clone(), own.cost_factor.raw, own.folder.clone())) } else { .None }
+            lists.costs.push((slot, i.to_u32(), cost))
+        }
+        for i in 0..status.daily_mastery.len() {
+            let grant: Option<Grant> = if oracle.there(status.daily_mastery[i]) is .Some(own) { .Some(saved_grant(own)) } else { .None }
+            lists.grants.push((slot, i.to_u32(), grant))
+        }
+        for i in 0..status.equipment_bonuses.len() {
+            let own: view content.save.governance.doctrine.DoctrineEquipmentBonus = status.equipment_bonuses[i]
+            lists.bonuses.push(Bonus { slot, ordinal: i.to_u32(), id: own.id.clone(), index: own.index, equipment_bonus: own.equipment_bonus })
+        }
+    }
+    lists
+}
+priv fn add_folder(mut lists: Lists, slot: u32, ordinal: u32, saved: content.save.governance.doctrine.DoctrineFolder) {
+    lists.folders.push(Folder { slot, ordinal, folder: saved.folder.clone(), grand_doctrine: saved.grand_doctrine.clone(), completed: saved.completed_subdoctrines.clone() })
+    for j in 0..saved.tracks.len() {
+        let track: view content.save.governance.doctrine.DoctrineTrack = saved.tracks[j]
+        lists.tracks.push(Track { slot, folder: ordinal, ordinal: j.to_u32(), sub_doctrine: track.sub_doctrine.clone(), rewards: track.rewards, mastery: track.mastery.raw, bank: track.mastery_bank.raw, daily: track.daily_mastery.raw })
+        for k in 0..track.leaders_daily_mastery.len() {
+            lists.leaders.push(Leader { slot, folder: ordinal, track: j.to_u32(), ordinal: k.to_u32(), leader: track.leaders_daily_mastery[k].leader, mastery: track.leaders_daily_mastery[k].mastery.raw })
+        }
+    }
+}
+priv fn saved_grant(saved: content.save.governance.doctrine.DoctrineMasteryGrant) -> Grant {
+    let filter: view content.save.governance.doctrine.DoctrineTrackFilter = saved.relevant_tracks
+    Grant {
+        name: saved.name.clone()
+        filter: Filter { track: filter.track.clone(), folder: filter.folder.clone(), grand_doctrine: filter.grand_doctrine.clone(), sub_doctrine: filter.sub_doctrine.clone(), track_index: filter.track_index }
+        daily: saved.daily_mastery.raw
+        bonus: saved.bonus.raw
+        days: saved.days
+    }
+}
+
+/// How the save spells the word behind a number.
+priv fn doctrine_word(tokens: oracle.Tokens, id: u32) -> Vec<u8> fails { record.Invalid } {
+    let .Some(word) = tokens.word(id) else { fail oracle.invalid("doctrine token $id missing from recorded dictionary") }
+    content.parser.c_string(word.view_of()).to_vec()
+}
+priv fn optional_word(tokens: oracle.Tokens, id: Option<u32>) -> Option<Vec<u8>> fails { record.Invalid } { if id is .Some(own) { .Some(doctrine_word(tokens, own)?) } else { .None } }
+
+fn compare_doctrines(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(statuses) = oracle.there(pack.doctrine) else { fail oracle.invalid("doctrine comparison requires the saved doctrine block") }
+    let owners: Vec<record.tables.domains.wars.DoctrineCountryRow> = captured.frame.complete()?
+    let folders: Vec<record.tables.domains.wars.DoctrineFolderRow> = captured.frame.complete()?
+    let tracks: Vec<record.tables.domains.wars.DoctrineTrackRow> = captured.frame.complete()?
+    let leaders: Vec<record.tables.domains.wars.DoctrineLeaderMasteryRow> = captured.frame.complete()?
+    let costs: Vec<record.tables.domains.wars.DoctrineCostReductionRow> = captured.frame.complete()?
+    let grants: Vec<record.tables.domains.wars.DoctrineMasteryGrantRow> = captured.frame.complete()?
+    let bonuses: Vec<record.tables.domains.wars.DoctrineEquipmentBonusRow> = captured.frame.complete()?
+    report.limitation("doctrine effective daily mastery is an unsaved native cache; saved daily_mastery is the unit-source contribution", "DoctrineTracks.effective_daily_mastery")
+    let expected = saved_lists(statuses.view_of())
+    let actual = Lists.new()
+    for row in owners { actual.countries.push((row.slot, if is_country(row.country) { .Some(countries.required_tag(row.country)?.to_owned()) } else { .None })) }
+    for row in folders {
+        let folder = doctrine_word(tokens, row.folder)?
+        let grand_doctrine = optional_word(tokens, row.grand_doctrine)?
+        let completed: Vec<Vec<u8>> = []
+        for id in row.completed_subdoctrines { completed.push(doctrine_word(tokens, id)?) }
+        actual.folders.push(Folder { slot: row.slot, ordinal: row.ordinal, folder, grand_doctrine, completed })
+    }
+    for row in tracks {
+        let sub_doctrine = optional_word(tokens, row.sub_doctrine)?
+        actual.tracks.push(Track { slot: row.slot, folder: row.folder, ordinal: row.ordinal, sub_doctrine, rewards: row.rewards, mastery: row.mastery, bank: row.mastery_bank, daily: row.daily_mastery })
+    }
+    for row in leaders { actual.leaders.push(Leader { slot: row.slot, folder: row.folder, track: row.track, ordinal: row.ordinal, leader: ((row.leader >> 32).to_u32(), row.leader.to_u32()), mastery: row.mastery }) }
+    for row in costs {
+        // The game writes an empty entry for one that is used up or does nothing.
+        let cost: Option<(i32, Vec<u8>, i64, Vec<u8>)> = .None
+        if row.folder is .Some(folder) && row.uses > 0 && row.cost_factor != 0 { cost = .Some((row.uses, content.parser.c_string(row.name).to_vec(), row.cost_factor, doctrine_word(tokens, folder)?)) }
+        actual.costs.push((row.slot, row.ordinal, cost))
+    }
+    for row in grants { actual.grants.push((row.slot, row.ordinal, recorded_grant(row, owners, tokens)?)) }
+    for row in bonuses {
+        let id = doctrine_word(tokens, row.id)?
+        actual.bonuses.push(Bonus { slot: row.slot, ordinal: row.ordinal, id, index: row.index, equipment_bonus: row.equipment_bonus })
+    }
+    if actual.countries != expected.countries { report.difference("doctrine.countries", actual.countries, expected.countries) }
+    if actual.folders != expected.folders { report.difference("doctrine.folders", actual.folders, expected.folders) }
+    if actual.tracks != expected.tracks { report.difference("doctrine.tracks", actual.tracks, expected.tracks) }
+    if actual.leaders != expected.leaders { report.difference("doctrine.leaders_daily_mastery", actual.leaders, expected.leaders) }
+    if actual.costs != expected.costs { report.difference("doctrine.cost_reduction", actual.costs, expected.costs) }
+    if actual.grants != expected.grants { report.difference("doctrine.daily_mastery", actual.grants, expected.grants) }
+    if actual.bonuses != expected.bonuses { report.difference("doctrine.equipment_bonus", actual.bonuses, expected.bonuses) }
+    report.compared("DoctrineCountries", owners.len())
+    report.compared("DoctrineFolders", folders.len())
+    report.compared("DoctrineTracks", tracks.len())
+    report.compared("DoctrineLeaderMastery", leaders.len())
+    report.compared("DoctrineCostReductions", costs.len())
+    report.compared("DoctrineMasteryGrants", grants.len())
+    report.compared("DoctrineEquipmentBonuses", bonuses.len())
+}
+/// Nothing for a grant that has run out or does nothing. How long it goes on is counted from what its country has seen expire.
+priv fn recorded_grant(row: record.tables.domains.wars.DoctrineMasteryGrantRow, owners: [record.tables.domains.wars.DoctrineCountryRow], tokens: oracle.Tokens) -> Option<Grant> fails { record.Invalid } {
+    let at = owners.partition_point({ owner => owner.slot < row.slot })
+    if at == owners.len() || owners[at].slot != row.slot { fail oracle.invalid("doctrine grant lacks its country expiry anchor") }
+    let days = row.days_at(owners[at].expiry_events)
+    if days <= 0 || (row.daily_mastery == 0 && row.bonus == 0) { return .None }
+    let filter = row.relevant_tracks
+    let name: Option<Vec<u8>> = if oracle.there(row.name) is .Some(own) { .Some(content.parser.c_string(own.view_of()).to_vec()) } else { .None }
+    let track = optional_word(tokens, filter.track)?
+    let folder = optional_word(tokens, filter.folder)?
+    let grand_doctrine = optional_word(tokens, filter.grand_doctrine)?
+    let sub_doctrine = optional_word(tokens, filter.sub_doctrine)?
+    .Some(Grant { name, filter: Filter { track, folder, grand_doctrine, sub_doctrine, track_index: filter.track_index }, daily: row.daily_mastery, bonus: row.bonus, days })
+}

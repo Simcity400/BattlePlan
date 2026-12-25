@@ -1,0 +1,93 @@
+/// How many rockets each country has built. The save can't prove it, so the recording is held against itself, from hour to hour.
+namespace oracle.rest.rocket_output
+
+/// The group "RocketProductionOutput".
+pub fn compare(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.RocketProductionOutput) { mut report => try follow(past, captured, mut report) }
+}
+priv fn follow(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    report.limitation("rocket ready counts and current progress in a save cannot certify historical IC or deliveries; this self-check verifies recorded continuity only", "RocketProductionOutput")
+    captured.frame.check_complete(.RocketProductionOutput)?
+    let check = Continuity { previous: std.BTreeMap.new(), read: .None, losses: past.campaign.event_losses(captured.branch), compared: 0 }
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [.RocketProductionOutput], []) { frame =>
+        let seen = try check.observe(frame)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    report.compared("RocketProductionOutput continuity", check.compared)
+}
+
+/// The rows of the last hour in which the table was read, by country and design. `losses` are the hours between which events were lost:
+/// nothing is held against what was before them.
+priv struct Continuity { previous: std.BTreeMap<(u32, u64), record.tables.domains.economy.RocketProductionOutputRow>, read: Option<i32>, losses: Vec<(i32, i32)>, compared: u64 }
+/// The hours come in which the table was read. The Rust app sees every hour and passes over the others, which gives the same.
+priv fn Continuity.observe(mut check: Continuity, frame: record.derive.Frame) fails { record.Invalid } {
+    if !oracle.daily_read(frame, .RocketProductionOutput) { return }
+    check.forget_before(frame.hour)
+    check.read = .Some(frame.hour)
+    let read: Result<Vec<record.tables.domains.economy.RocketProductionOutputRow>, record.Invalid> = try frame.complete()
+    let .Ok(rows) = read else {
+        check.previous = std.BTreeMap.new()
+        return
+    }
+    check.take(rows)?
+}
+/// Drops the earlier rows if events were lost since they were read.
+priv fn Continuity.forget_before(mut check: Continuity, hour: i32) {
+    let .Some(read) = check.read else { return }
+    if check.losses.any({ loss => read < loss.1 && loss.1 <= hour }) { check.previous = std.BTreeMap.new() }
+}
+priv fn Continuity.take(mut check: Continuity, rows: [record.tables.domains.economy.RocketProductionOutputRow]) fails { record.Invalid } {
+    // The world's row has the lowest key.
+    if rows.is_empty() || rows[0].country != 0 || rows[0].variant != 0 { fail oracle.invalid("rocket output lacks world coverage") }
+    let current: std.BTreeMap<(u32, u64), record.tables.domains.economy.RocketProductionOutputRow> = std.BTreeMap.new()
+    for row in rows {
+        record.rows.Row.check(row)?
+        if row.since_hour != rows[0].since_hour { fail oracle.invalid("rocket output contains different observation starts") }
+        current.insert((row.country, row.variant), row.clone())
+        if check.previous.get_view((row.country, row.variant)) is .Some(before) && !follows(before, row) { fail oracle.invalid("rocket output changed without its recorded event or recovered exactness") }
+    }
+    for row in rows { if row.country != 0 && row.variant != 0 && !current.contains((row.country, 0)) { fail oracle.invalid("rocket design lacks country coverage") } }
+    let is_gone = false
+    check.previous.for_each { key, _ => if !current.contains(key) { is_gone = true } }
+    if is_gone { fail oracle.invalid("retained rocket output disappeared") }
+    check.previous = current
+    check.compared += rows.len()
+}
+/// Whether a row can come after another: counts only rise, what was not exact stays so, and nothing changes without a tick or a delivery.
+priv fn follows(before: record.tables.domains.economy.RocketProductionOutputRow, row: record.tables.domains.economy.RocketProductionOutputRow) -> bool {
+    if row.since_hour != before.since_hour || row.ticks < before.ticks || row.inexact_ticks < before.inexact_ticks { return false }
+    if row.unknown_design_ticks < before.unknown_design_ticks || row.unknown_country_ticks < before.unknown_country_ticks { return false }
+    if row.deliveries < before.deliveries || row.inexact_deliveries < before.inexact_deliveries { return false }
+    if (row.exact && !before.exact) || (row.units_exact && !before.units_exact) { return false }
+    if row.ticks == before.ticks && (row.spent_raw != before.spent_raw || row.instant_raw != before.instant_raw) { return false }
+    row.deliveries != before.deliveries || row.units == before.units
+}
+
+priv fn world(ticks: u64, spent: i64) -> record.tables.domains.economy.RocketProductionOutputRow {
+    record.tables.domains.economy.RocketProductionOutputRow {
+        country: 0, variant: 0, spent_raw: spent, instant_raw: 0, since_hour: 1, exact: true, ticks, inexact_ticks: 0, unknown_design_ticks: 0, unknown_country_ticks: 0, units: 0, units_exact: true, deliveries: 0, inexact_deliveries: 0
+    }
+}
+test "output only grows, and only with a tick" {
+    assert follows(world(1, 5), world(2, 9)) && follows(world(1, 5), world(1, 5))
+    assert !follows(world(1, 5), world(1, 6)) && !follows(world(2, 5), world(1, 5))
+    let inexact = record.tables.domains.economy.RocketProductionOutputRow { exact: false, ..world(1, 5) }
+    assert follows(world(1, 5), inexact) && !follows(inexact, world(1, 5))
+}
+test "lost events part the hours before from those behind" {
+    let check = Continuity { previous: std.BTreeMap.new(), read: .None, losses: [(10, 12)], compared: 0 }
+    assert (try check.take([])) is .Err(empty) && empty.why == "rocket output lacks world coverage"
+    check.take([world(2, 9)])?
+    check.read = .Some(12)
+    check.forget_before(24)
+    assert check.previous.len() == 1 && (try check.take([world(1, 5)])) is .Err(shrunk) && shrunk.why == "rocket output changed without its recorded event or recovered exactness"
+    check.read = .Some(11)
+    check.forget_before(24)
+    assert check.previous.len() == 0
+    check.take([world(1, 5)])?
+    assert check.compared == 2
+}

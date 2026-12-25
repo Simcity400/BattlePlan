@@ -34,7 +34,7 @@ fn compare_countries(captured: oracle.Captured, save: content.save.Save, equipme
 }
 
 /// The most convoys that the game counts, in hundred-thousandths.
-priv const CONVOY_LIMIT: i64 = 0x53e2_d620_fb40
+priv const CONVOY_LIMIT: i64 = game.values.native.equipment_pool.AMOUNT_LIMIT
 /// What a country has in convoys, out of its pool of equipment.
 priv fn convoys_of(country: content.save.Country, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>) -> i64 fails { record.Invalid } {
     let database = oracle.required("verified equipment", equipment)?

@@ -25,10 +25,69 @@ fn group_of(groups: [Group], parent: u64) -> Group {
 }
 fn Group.len(group: Group) -> u64 { group.to - group.from }
 
+/// Where the row with this number stands in a table that rises by it.
+fn found(count: u64, number: (u64) -> u64, wanted: u64) -> Option<u64> {
+    let (from, to) = (0u64, count)
+    while from < to {
+        let middle = from + (to - from) / 2
+        if number(middle) < wanted { from = middle + 1 } else { to = middle }
+    }
+    if from < count && number(from) == wanted { .Some(from) } else { .None }
+}
+/// The rows of each parent, which stand together because a table rises by its keys.
+fn runs(count: u64, parent: (u64) -> u64) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for at in 0..count {
+        let own = parent(at)
+        if groups.is_empty() || groups[groups.len() - 1].parent != own { groups.push(Group { parent: own, from: at, to: at }) }
+        let last = groups.len() - 1
+        groups[last].to = at + 1
+    }
+    groups
+}
+/// Refuses rows of one parent whose ordinals are not 0, 1, 2 and so on.
+fn check_ordinals(group: Group, ordinal: (u64) -> u32, label: () -> str) fails { record.Invalid } {
+    for at in group.from..group.to { if ordinal(at).to_u64() != at - group.from { fail invalid("${label()} ordinals are not contiguous from zero") } }
+}
+/// Where the rows of each country stand, by its tag, in the order of the table.
+fn places_by_tag(count: u64, country: (u64) -> u32, countries: Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
+    let places: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..count {
+        let tag = countries.required_tag(country(at))?
+        let own = places.remove(tag) ?? []
+        own.push(at)
+        places.insert(tag.to_owned(), own)
+    }
+    places
+}
+/// The numbers of all rows, for a census.
+fn numbers_of(count: u64, number: (u64) -> u64) -> std.BTreeSet<u64> {
+    let numbers: std.BTreeSet<u64> = std.BTreeSet.new()
+    for at in 0..count { let _ = numbers.insert(number(at)) }
+    numbers
+}
+
+/// The army groups of the save by their handles. One that comes twice stands for the last, as in the Rust app.
+fn saved_groups(history: content.save.naval_history.Pack) -> std.BTreeMap<u64, content.save.naval_history.OrdersGroup> {
+    let groups: std.BTreeMap<u64, content.save.naval_history.OrdersGroup> = std.BTreeMap.new()
+    let .Some(countries) = there(history.theatre_countries) else { return groups }
+    countries.for_each { _, country => for theatre in country.land { for group in theatre.definitions { groups.insert(group.id, group.clone()) } } }
+    groups
+}
+
 test "groups are cut where the parent changes" {
     let rows: [(u64, u32); 4] = [(3, 0), (3, 1), (7, 0), (9, 0)]
     let groups = ordered(4, { at => rows[at].0 }, { at => rows[at].1 }, "rows")?
     assert groups.len() == 3 && group_of(groups, 3).len() == 2 && group_of(groups, 7).from == 2 && group_of(groups, 5).len() == 0
     let skipped = try ordered(2, { _ => 4 }, { at => if at == 0 { 0 } else { 2 } }, "rows")
     assert skipped is .Err(refused) && refused.why == "captured rows 4 has a missing or repeated native ordinal 2"
+}
+test "rows are found by their number and gathered by their parent" {
+    let numbers: [u64; 4] = [2, 5, 5, 9]
+    assert found(4, { at => numbers[at] }, 9) == .Some(3) && found(4, { at => numbers[at] }, 5) == .Some(1) && found(4, { at => numbers[at] }, 3) == .None && found(0, { at => numbers[at] }, 2) == .None
+    let groups = runs(4, { at => numbers[at] })
+    assert groups.len() == 3 && group_of(groups, 5).from == 1 && group_of(groups, 5).to == 3
+    let ordinals: [u32; 4] = [0, 0, 1, 1]
+    assert (try check_ordinals(groups[1], { at => ordinals[at] }, { => "x" })).is_ok()
+    assert (try check_ordinals(groups[2], { at => ordinals[at] }, { => "x" })) is .Err(refused) && refused.why == "x ordinals are not contiguous from zero"
 }

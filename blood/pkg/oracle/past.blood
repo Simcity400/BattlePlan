@@ -86,6 +86,9 @@ priv fn Past.last_read(past: Past, run: record.file.Run, table: record.tables.Ta
 /// the frames of this many hours are held together.
 const HOURS_AT_ONCE: u64 = 32
 
+/// **Whoever walks still asks `daily_read` of each table of `read`, first thing in `see`:** the hours are chosen by the recorder's notes,
+/// which count a read that did not get the whole table too, and Rust passes over such an hour.
+///
 /// Shows `see` the recorded hours of a branch from `first` to `last`, both included, rising, until it answers false. The frames have the
 /// tables of `read` and of `beside`.
 ///
@@ -93,10 +96,15 @@ const HOURS_AT_ONCE: u64 = 32
 /// notes, so the hours between cost nothing; for tables that are read once a day that leaves one hour of 24. With an empty `read` every
 /// hour comes, as from the Rust app, which decodes every hour and lets the check look away.
 ///
+/// A refusal inside `see` is kept and raised behind the visit; the compiler refuses a `?` of the check's own in there:
+///
+///     let failed: Option<str> = .None
 ///     past.visit(captured.branch, since, captured.frame.hour, [.ProductionLineOutput, .ProductionLines], []) { frame =>
-///         census.observe(frame, mut report)?
-///         true
+///         let seen = try census.observe(frame, mut report)
+///         if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+///         failed.is_none()
 ///     }?
+///     if failed is .Some(why) { fail oracle.invalid(why.clone()) }
 pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, read: [record.tables.Table], beside: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } {
     let tables = read.to_vec()
     for table in beside { tables.push(table) }

@@ -2,13 +2,15 @@
 /// Units: Q2 the types in this folder and `state`; Q3 `rest` and the command itself.
 Package {
     name: "oracle"
-    caps: [.Fs, .Scheduler]
+    caps: [.Clock, .Fs, .Scheduler, .Stdio]     // the clock and the output are the command's
     ffi: Ffi {}                                 // its tests open a recording and provide codec.zstd.Library
     deps: [
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "game" }
         Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }     // the installed program, for the words of its scripts
+        Dep { name: "lua", allow_ffi: true }                              // the game's defines
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
-        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
     ]
 }

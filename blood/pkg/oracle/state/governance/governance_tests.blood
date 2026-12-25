@@ -1,0 +1,113 @@
+namespace oracle.state.governance
+
+/// An hour with these tables whole, GER as its only country, number 5, and three words.
+priv fn hour_with(move tables: Vec<record.derive.Held>) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(8)
+    let germany = record.tables.domains.world.CountryRow {
+        id: 5, canonical_slot: 1, tag: b"GER".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None
+        peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .Value(.None)
+    }
+    frame.put(record.derive.Held.of_rows([germany], .Complete, .Some(8))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }], .Complete, .Some(8))?)
+    let words = [
+        record.tables.domains.politics.LexicalTokenRow { token: 40, literal: b"tanks".to_vec() }
+        record.tables.domains.politics.LexicalTokenRow { token: 41, literal: b"planes".to_vec() }
+        record.tables.domains.politics.LexicalTokenRow { token: 42, literal: b"ships".to_vec() }
+    ]
+    frame.put(record.derive.Held.of_rows(words, .Complete, .Some(8))?)
+    for table in move tables { frame.put(move table) }
+    oracle.Captured.of(1, move frame)
+}
+priv fn pack_of(move country: content.save.governance.Country) -> content.save.governance.Pack {
+    let countries: std.BTreeMap<Vec<u8>, content.save.governance.Country> = std.BTreeMap.new()
+    countries.insert(b"GER".to_vec(), country)
+    content.save.governance.Pack { countries, tech_sharing: [], power_balances: .None, doctrine: .None }
+}
+priv fn bare_country() -> content.save.governance.Country {
+    content.save.governance.Country { capital: .None, original_capital: .None, politics: .None, focus_tree: .None, focus: .None, research: .None, decisions: .None, dynamic_modifiers: [], preferred_tactic: .None }
+}
+priv fn saved_technology(level: i32) -> content.save.governance.Technology { content.save.governance.Technology { level: .Some(level), progress: .None, ahead_reduction: .None } }
+priv fn recorded_technology(index: i32, level: i32, handle: u32) -> record.tables.domains.politics.ResearchTechnologyRow {
+    record.tables.domains.politics.ResearchTechnologyRow { country: 5, database_index: index, classifier: 0, level, researched: 0, progress_raw: 0, ahead_reduction_years_raw: 0, technology_handle: handle, applied_bonus_count: 0 }
+}
+
+test "rows are listed by tag and refuse a hole" {
+    let listed = Listed.new()
+    listed.add(b"GER".to_vec(), 1, 7, "twice")?
+    listed.add(b"GER".to_vec(), 0, 9, "twice")?
+    assert (try listed.add(b"GER".to_vec(), 0, 9, "twice")) is .Err(refused) && refused.why == "twice"
+    let other = Listed.new()
+    other.add(b"GER".to_vec(), 1, 7, "twice")?
+    other.add(b"GER".to_vec(), 0, 9, "twice")?
+    assert other.take(b"GER".to_vec())? == [9, 7] && other.take(b"GER".to_vec())?.is_empty()
+    other.add(b"POL".to_vec(), 1, 3, "twice")?
+    assert (try other.take(b"POL".to_vec())) is .Err(hole) && hole.why == GAP
+}
+
+test "tactics are compared with the save's own number" {
+    let captured = hour_with([record.derive.Held.of_rows([record.tables.domains.land.PreferredTacticRow { country: 5, tactic_id: 3, token: [] }], .Complete, .Some(8))?])?
+    let country = bare_country()
+    country.preferred_tactic = .Some(4)
+    let report = oracle.Report.new(.None)
+    compare_tactics(captured, pack_of(country), captured.required_countries()?, mut report)?
+    assert report.differences == ["GER.preferred_tactic.id: replay Some(3), save Some(4)"] && report.compared_tables.get_cloned("PreferredTactics") == .Some(1)
+    let refused = try compare_tactics(captured, content.save.governance.Pack { countries: std.BTreeMap.new(), tech_sharing: [], power_balances: .None, doctrine: .None }, captured.required_countries()?, mut report)
+    assert refused is .Err(why) && why.why == "governance country GER absent from save"
+}
+
+test "doctrines are shown as rust shows tuples" {
+    assert oracle.debugged(Folder { slot: 1, ordinal: 0, folder: b"a".to_vec(), grand_doctrine: .None, completed: [b"b".to_vec()] }) == "(1, 0, [97], None, [[98]])"
+    assert oracle.debugged(Track { slot: 1, folder: 0, ordinal: 2, sub_doctrine: .Some(b"a".to_vec()), rewards: 3, mastery: 4, bank: 5, daily: 6 }) == "(1, 0, 2, Some([97]), 3, 4, 5, 6)"
+    assert oracle.debugged(Leader { slot: 1, folder: 0, track: 2, ordinal: 3, leader: (4, 5), mastery: 6 }) == "(1, 0, 2, 3, (4, 5), 6)"
+    let filter = Filter { track: .None, folder: .Some(b"a".to_vec()), grand_doctrine: .None, sub_doctrine: .None, track_index: .Some(1) }
+    let grant: Option<Grant> = .Some(Grant { name: .None, filter, daily: 1, bonus: 2, days: 3 })
+    assert oracle.debugged(grant) == "Some((None, (None, Some([97]), None, None, Some(1)), 1, 2, 3))"
+    assert oracle.debugged(Bonus { slot: 1, ordinal: 0, id: b"a".to_vec(), index: 2, equipment_bonus: 3 }) == "(1, 0, [97], 2, 3)"
+}
+
+test "a grant has run out when its country has seen enough expire" {
+    let captured = hour_with([])?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let owner = record.tables.domains.wars.DoctrineCountryRow { slot: 1, country: 5, expiry_events: 12 }
+    let filter = record.tables.domains.wars.DoctrineTrackFilter { track: .Some(40), folder: .None, grand_doctrine: .None, sub_doctrine: .None, track_index: .None }
+    let row = record.tables.domains.wars.DoctrineMasteryGrantRow { slot: 1, ordinal: 0, name: .None, relevant_tracks: filter, daily_mastery: 5, bonus: 0, days_at_anchor: 3, expiry_events_at_anchor: 10 }
+    let grant = recorded_grant(row, [owner], tokens)?
+    assert oracle.debugged(grant) == "Some((None, (Some([116, 97, 110, 107, 115]), None, None, None, None), 5, 0, 1))"
+    assert recorded_grant(row, [record.tables.domains.wars.DoctrineCountryRow { expiry_events: 13, ..owner }], tokens)?.is_none()
+    assert (try recorded_grant(row, [], tokens)) is .Err(refused) && refused.why == "doctrine grant lacks its country expiry anchor"
+}
+
+test "a technology in a slot must be in the save, and one that nobody touched must not" {
+    let captured = hour_with([])?
+    let countries = captured.required_countries()?
+    let definitions = [Definition { index: 1, word: b"tanks".to_vec(), max_level: 1, handle: 40 }, Definition { index: 2, word: b"planes".to_vec(), max_level: 1, handle: 41 }, Definition { index: 3, word: b"ships".to_vec(), max_level: 1, handle: 42 }]
+    let rows = [recorded_technology(1, 1, 40), recorded_technology(2, 0, 41), recorded_technology(3, 0, 42)]
+    let slot = record.tables.domains.politics.ResearchSlotRow { country: 5, index: 0, technology_handle: 41, technology_present: 1, research_speed_raw: 0, banked_days_raw: 0, applied_days_raw: 0, database_index: .Value(2) }
+    let pack = pack_of(bare_country())
+    let active = try active_technologies(.Ok([slot]), pack, countries, definitions)
+    let written = written_technologies(rows, active, pack, countries, definitions)?
+    let own = written.by_tag.get_cloned(b"GER".to_vec()) ?? []
+    assert own == [(0, 0), (1, 1)] && written.omitted == 1 && written.ambiguous.is_empty()
+    let report = oracle.Report.new(.None)
+    let saved = [(b"tanks".to_vec(), saved_technology(1)), (b"planes".to_vec(), saved_technology(2))]
+    assert compare_country_technologies(rows, own, definitions, saved, "GER", false, mut report) == 2
+    assert report.differences == ["GER.technology.planes[1].level: replay 0, save 2"]
+    let unknown = written_technologies(rows, .Err(oracle.invalid("x")), pack, countries, definitions)?
+    assert unknown.ambiguous.contains(b"GER".to_vec()) && unknown.omitted == 2
+}
+
+test "grants are read out of their rows" {
+    let captured = hour_with([])?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let counter = record.tables.domains.politics.ResearchModifierRow {
+        country: 5, index: INVENTORY_INDEX, ordinal: 0, technology_handle: 0, kind: record.tables.domains.politics.ResearchModifierRow.GRANT_COUNTER, raw: 7, auxiliary: 0, count: 0, source_id: 0, name: []
+    }
+    let grant = record.tables.domains.politics.ResearchModifierRow { ordinal: 1, kind: record.tables.domains.politics.ResearchModifierRow.COST_GRANT, raw: 50, auxiliary: 3, source_id: 6, name: b"x".to_vec(), ..counter }
+    let uses = record.tables.domains.politics.ResearchModifierRow { ordinal: 2, kind: record.tables.domains.politics.ResearchModifierRow.GRANT_USES, raw: 2, auxiliary: 1, count: 1, source_id: 6, name: [], ..counter }
+    let word = record.tables.domains.politics.ResearchModifierRow { ordinal: 3, kind: record.tables.domains.politics.ResearchModifierRow.GRANT_TECHNOLOGY, raw: 40, count: 1, source_id: 6, name: [], ..counter }
+    let report = oracle.Report.new(.None)
+    let inventory = inventory_of([counter, grant, uses, word], tokens, mut report)?
+    assert inventory.next == .Some(7) && inventory.grants.len() == 1
+    assert oracle.debugged(inventory.grants[0]) == "ResearchGrant { cost: true, id: 6, name: [120], uses: 2, claims: 1, speed_raw: 0, ahead_raw: 3, cost_raw: 50, technologies: [[116, 97, 110, 107, 115]], categories: [] }"
+    assert (try inventory_of([counter, uses], tokens, mut report)) is .Err(refused) && refused.why == "grant child lacks its ordered parent"
+}

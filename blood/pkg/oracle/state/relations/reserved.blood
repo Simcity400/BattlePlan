@@ -1,0 +1,186 @@
+/// The country that the game keeps in reserve, number 0: what it knows of the others, and what they see of it.
+namespace oracle.state.relations
+
+priv const INTEL: str = "ReservedCountryNaming.country_intel_sample"
+priv const REVERSE: str = "ReservedCountryNaming.reverse_visibility"
+priv const UNPROVEN: str = "reserved country intel save join requires the authenticated physical country array"
+
+impl oracle.Debug for content.save.countries.ActualCountry {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Reserved => out.push("Reserved")
+            .Canonical(slot) => out.push("Canonical($slot)")
+        }
+    }
+}
+
+/// The tags under which the save writes the reserved country.
+fn serialized_reserved_tags(save: content.save.Save) -> std.BTreeSet<Vec<u8>> {
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let .Some(emissions) = oracle.there(save.country_emissions) else { return tags }
+    for emission in emissions.view_of() { if emission.identity.actual == .Reserved && emission.identity.own_id == 0 && emission.identity.physical_slot > 0 { let _ = tags.insert(emission.identity.tag.clone()) } }
+    tags
+}
+/// The only row about the reserved country, or a refusal in the words of `why`.
+fn reserved_naming(captured: oracle.Captured, why: str) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
+    let found: Option<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.single()?
+    let .Some(row) = found else { fail oracle.invalid(why.clone()) }
+    row
+}
+
+/// What the reserved country knew when it was read.
+priv struct Admitted { sample_hour: i32, count: u32, rows: Vec<record.tables.domains.intelligence.CountryIntelRow> }
+/// Nothing for a recording that did not keep the hour of the read.
+priv fn admitted(captured: oracle.Captured, naming: record.tables.domains.presentation.ReservedCountryNamingRow, move rows: Vec<record.tables.domains.intelligence.CountryIntelRow>, mut report: oracle.Report) -> Option<Admitted> fails { record.Invalid } {
+    let .Some(kept) = report.recorded(naming.country_intel_sample, INTEL, { => INTEL.clone() }) else {
+        if !rows.is_empty() { fail oracle.invalid("actual-owner-zero intel rows have no recorded admission certificate") }
+        return .None
+    }
+    let .Some(sample) = kept else { fail oracle.invalid("actual-owner-zero country intel sample was refused at capture") }
+    if sample.vector_count > 0x7fff_ffff { fail oracle.invalid("actual-owner-zero intel count exceeds the native signed domain") }
+    if sample.sample_hour > captured.frame.hour { fail oracle.invalid("$INTEL.sample_hour ${sample.sample_hour} is later than oracle hour ${captured.frame.hour}") }
+    for at in 0..rows.len() {
+        if rows[at].target_index >= sample.vector_count { fail oracle.invalid("actual-owner-zero intel row lies outside its admitted vector") }
+        if at > 0 && rows[at - 1].target_index == rows[at].target_index { fail oracle.invalid("actual-owner-zero intel repeats a native record index") }
+    }
+    if sample.vector_count > 0 && (rows.is_empty() || rows[rows.len() - 1].target_index != sample.vector_count - 1) { fail oracle.invalid("actual-owner-zero intel is missing its admitted final-index sentinel") }
+    .Some(Admitted { sample_hour: sample.sample_hour, count: sample.vector_count, rows })
+}
+
+priv fn compare_records(actual: Admitted, saved: [content.save.CountryIntelRecord], label: str, mut report: oracle.Report) {
+    let count = saved.len().to_u32()
+    report.equal({ => "$label.count" }, actual.count, count)
+    let compared: u64 = 0
+    for index in 0..count {
+        if index >= actual.count {
+            report.difference("$label[$index]", "absent", "present")
+            continue
+        }
+        compared += 1
+        let at = actual.rows.view_of().partition_point({ row => row.target_index < index })
+        let place: Option<u64> = if at < actual.rows.len() && actual.rows[at].target_index == index { .Some(at) } else { .None }
+        compare_lanes(actual.rows, place, saved[index], { => "$label[$index]" }, mut report)
+    }
+    if compared != 0 { report.compared("CountryIntel actual owner0", compared) }
+    if actual.count > count { report.difference("$label[$count..${actual.count}]", "present", "absent") }
+}
+
+fn compare_reserved_intel(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // Only the rows of the reserved country, which are the first of a large table.
+    let rows: Vec<record.tables.domains.intelligence.CountryIntelRow> = captured.frame.of_first(0)?
+    let naming = reserved_naming(captured, "reserved country intel requires one complete naming row")?
+    let .Some(actual) = admitted(captured, naming, move rows, mut report)? else { return }
+    if actual.sample_hour != captured.frame.hour {
+        report.carried.insert("actual owner0 country intel", .Some(actual.sample_hour))
+        report.limitation(
+            "actual-owner-zero country intel is carried from its paired acquisition hour and is not compared with the current save; hourly reverse relations do not make this a fresh intel sample",
+            "$INTEL: carried sample hour ${actual.sample_hour}"
+        )
+        return
+    }
+    let known = naming.country_array.require("ReservedCountryNaming.country_array")?
+    let .Some(physical) = oracle.there(known) else { fail oracle.invalid(UNPROVEN.clone()) }
+    if physical.is_empty() || physical[0] != 0 { fail oracle.invalid(UNPROVEN.clone()) }
+    let .Some(emissions) = oracle.there(save.country_emissions) else { fail oracle.invalid("reserved country intel save join requires the validated original country emission projection") }
+    let places = physical.view_of()[1..]
+    report.equal({ => "reserved country intel physical country emission count" }, places.len(), emissions.len())
+    let (expected_zero, saved_zero) = (0u64, 0u64)
+    for raw in places { if raw == 0 { expected_zero += 1 } }
+    for emission in emissions.view_of() { if emission.identity.actual == .Reserved { saved_zero += 1 } }
+    report.equal({ => "reserved country intel actual0 country emission count" }, expected_zero, saved_zero)
+    for ordinal in 0..std.num.min(places.len(), emissions.len()) { compare_emission(places[ordinal], ordinal, emissions[ordinal], naming.tag, actual, save, mut report) }
+    let _ = report.attempt("reserved country intel positive emission joins") { mut report => try compare_positive(captured, places, emissions.view_of(), naming.tag, mut report) }
+    if expected_zero == 0 {
+        report.limitation(
+            "the game state save writer skips only physical slot0 and writes every other pointer; this authenticated physical array has no actual Country0 occurrence after slot0, so its admitted intel vector count and all four lanes have no country-save counterpart and require a matched same-hour native witness",
+            "$INTEL: count ${actual.count} at hour ${actual.sample_hour}"
+        )
+    }
+    report.limitation(
+        "serialized country intel lanes do not certify the actual reserved object's nonnull pointer, owner identity, signed native header or paired acquisition certificate; these native facts require a matched same-hour witness even when every saved positional lane agrees",
+        INTEL.clone()
+    )
+}
+/// One place of the game's table of countries, with the number that stands there, and the country that the save has for it.
+priv fn compare_emission(raw: u32, ordinal: u64, emission: content.save.countries.SavedCountryEmission, reserved: Vec<u8>, actual: Admitted, save: content.save.Save, mut report: oracle.Report) {
+    let identity: view content.save.countries.CountryEmissionIdentity = emission.identity
+    let slot = (ordinal + 1).to_u32()
+    report.equal({ => "reserved country intel emission $ordinal.physical identity" }, (slot, raw), (identity.physical_slot, identity.own_id))
+    if raw != 0 {
+        if identity.actual == .Reserved || identity.tag == reserved { report.difference("reserved country intel emission $ordinal.actual identity", "positive own-ID country", "reserved country occurrence") }
+        return
+    }
+    let label = "actual owner0 country emission $ordinal.intel"
+    if identity.actual != .Reserved {
+        report.difference(label, "certified actual Country0", identity.actual)
+        return
+    }
+    if identity.tag != reserved {
+        report.difference("$label.tag", reserved, identity.tag)
+        return
+    }
+    if !emission.intel_present {
+        report.difference(label, "admitted nonnull CountryIntel object", "absent outer serialized intel object")
+        return
+    }
+    let nothing: Vec<content.save.CountryIntelRecord> = []
+    if save.country_intel.get_view(identity.tag) is .Some(records) { compare_records(actual, records.view_of(), label, mut report) } else { compare_records(actual, nothing, label, mut report) }
+}
+/// Whether every other place has the country that the recording knows by the number there.
+priv fn compare_positive(captured: oracle.Captured, places: [u32], emissions: [content.save.countries.SavedCountryEmission], reserved: Vec<u8>, mut report: oracle.Report) fails { record.Invalid } {
+    if places.all({ raw => raw == 0 }) { return }
+    let countries = captured.countries()?
+    for ordinal in 0..places.len() {
+        if places[ordinal] == 0 { continue }
+        let tag = countries.required_tag(places[ordinal])?
+        if tag == reserved { fail oracle.invalid("positive country tag collides with the recorded reserved tag") }
+        if ordinal >= emissions.len() { continue }
+        let identity: view content.save.countries.CountryEmissionIdentity = emissions[ordinal].identity
+        if tag != identity.tag { report.difference("reserved country intel emission $ordinal.tag", tag, identity.tag) }
+        let .Some(country) = countries.of_number(places[ordinal]) else { continue }
+        if identity.actual != .Canonical(country.canonical_slot) { report.difference("reserved country intel emission $ordinal.actual identity", country.canonical_slot, identity.actual) }
+    }
+}
+
+/// What the other countries may see of the reserved one. The save has nothing beside it, so this only tells what is there and what isn't.
+fn note_reverse_visibility(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let row = reserved_naming(captured, "reserved reverse visibility requires one naming row")?
+    let .Some(kept) = report.recorded(row.reverse_visibility, REVERSE, { => REVERSE.clone() }) else { return }
+    let .Some(packet) = oracle.there(kept) else {
+        report.limitation("actual reserved receiver reverse visibility was unavailable at capture; no empty matrix or false disclosure is inferred", REVERSE.clone())
+        return
+    }
+    if !packet.sample_hour.fresh_at(captured.frame.hour) { fail oracle.invalid("$REVERSE.sample_hour ${oracle.debugged(packet.sample_hour)} differs from oracle hour ${captured.frame.hour}") }
+    if packet.cells.len() > 0x7fff_ffff { fail oracle.invalid("reserved reverse matrix count exceeds the native signed domain") }
+    report.limitation(
+        "the actual reserved receiver's diplomacy matrix count/order and each cell's raw target association have no direct text-save counterpart; a matched same-hour native witness is required, including literal target0 versus positive target aliases to canonical0",
+        "$REVERSE: ${packet.cells.len()} native matrix ordinals"
+    )
+    report.limitation(
+        "reverse cells' war-pointer presence and raw retirement bytes are runtime receiver status; saved WarRelations payload equality cannot certify the current cell association or an active/retired transition, so a matched same-hour native witness is required",
+        "$REVERSE.war"
+    )
+    report.limitation(
+        "reverse cells' subject pointer/type/raw-party association and native first/second-party OR gates are runtime receiver inputs; saved Subjects payload equality cannot certify their current association, so a matched same-hour native witness is required",
+        "$REVERSE.subject"
+    )
+    report.limitation(
+        "reverse cells' military-access pointer presence is runtime receiver status; saved relation payloads cannot certify the current cell's exact pointer presence, so a matched same-hour full-width native witness is required",
+        "$REVERSE.military_access"
+    )
+    for ordinal in 0..packet.cells.len() { note_cell(packet.cells[ordinal], "$REVERSE.cells[$ordinal]", mut report)? }
+    report.compared(REVERSE, 0)
+}
+priv fn note_cell(held: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(cell) = held else {
+        report.limitation("a reverse receiver cell was unavailable at capture; its ordinal is retained and no null relation or false disclosure is inferred", label.clone())
+        return
+    }
+    if cell.war.is_none() { report.limitation("reverse war-pointer presence/retirement operands were unavailable at capture; faction equality does not certify a clear war", "$label.war") }
+    if cell.target.is_none() { report.limitation("this reverse cell's raw target was unreached or unavailable; no literal target0 or positive alias is inferred", "$label.target") }
+    if cell.subject.is_none() { report.limitation("this reverse cell's subject operands were unreached or unavailable; a known war/faction gate may bypass their demand, but their absence does not prove a null subject", "$label.subject") }
+    if cell.military_access is .Some(presence) && presence > 1 { fail oracle.invalid("$label.military_access is not a native pointer presence") }
+    if cell.military_access.is_none() {
+        report.limitation("this reverse cell's military-access pointer was unreached or unavailable; a known war or flag-zero query may bypass its demand, but absence does not prove null access", "$label.military_access")
+    }
+}

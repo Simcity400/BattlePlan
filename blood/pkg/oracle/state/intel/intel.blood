@@ -2,10 +2,131 @@
 namespace oracle.state.intel
 
 /// Groups "intel" (with one inside for each table), AgencyOperationBuffers and IntelSourcePools.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) {
+    let _ = report.attempt("intel", { mut report => try compare_all(captured, save, agency_upgrades, mut report) })
+    let _ = report.attempt("AgencyOperationBuffers", { mut report => try compare_buffers(captured, save, membership, mut report) })
+    let _ = report.attempt("IntelSourcePools", { mut report => try compare_sources(captured, save, mut report) })
+}
 
 /// The weights of a country's surrender, counted anew from the save (`--recounted-country`), or why they can't be: held and all core land,
 /// held and all other land.
 pub struct Recount { pub tag: Vec<u8>, pub weights: Result<[i32; 4], str> }
 /// Group "Capitulation surrender inputs". Refuses a recount of a country that the recording lacks.
-pub fn compare_surrender_inputs(captured: oracle.Captured, save: content.save.Save, recount: Option<Recount>, mut report: oracle.Report) { sys.missing() }
+pub fn compare_surrender_inputs(captured: oracle.Captured, save: content.save.Save, recount: Option<Recount>, mut report: oracle.Report) {
+    let _ = report.attempt("Capitulation surrender inputs", { mut report => try compare_surrender(captured, save.construction, recount, mut report) })
+}
+
+/// The tables that two of these groups ask for. Their rows are made once; each group that asks for a table tells its refusal.
+struct Kept {
+    agencies: Result<Vec<record.tables.domains.intelligence.IntelligenceAgencyRow>, record.Invalid>
+    levels: Result<Vec<record.tables.domains.intelligence.AgencyUpgradeLevelRow>, record.Invalid>
+    flags: Result<Vec<record.tables.domains.politics.ScriptFlagRow>, record.Invalid>
+}
+priv fn Kept.of(captured: oracle.Captured) -> Kept {
+    let agencies: Result<Vec<record.tables.domains.intelligence.IntelligenceAgencyRow>, record.Invalid> = try captured.frame.complete()
+    let levels: Result<Vec<record.tables.domains.intelligence.AgencyUpgradeLevelRow>, record.Invalid> = try captured.frame.complete()
+    let flags: Result<Vec<record.tables.domains.politics.ScriptFlagRow>, record.Invalid> = try captured.frame.complete()
+    Kept { agencies, levels, flags }
+}
+
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let kept = Kept.of(captured)
+    let own: view content.save.intel.Pack = save.intel
+    let characters = oracle.there(save.characters.manager)
+    report.limitation(
+        "OperationCompletions are runtime observations; the operation writer serializes only still-existing instances and does not retain completion event history; individually refused completion descriptions retain their named reason and stored byte length but have no save comparator",
+        "OperationCompletions; the Operations comparison still verifies stored outcomes of surviving instances"
+    )
+    let whole = true
+    if !report.attempt("IntelligenceAgencies", { mut report => try compare_agencies(captured, own, kept, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("AgencyUpgradeLevels", { mut report => try compare_upgrade_levels(captured, own, kept, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("AgencyUpgradeLevels identities", { mut report => try compare_upgrade_identities(kept, countries, tokens, agency_upgrades, mut report) }) { whole = false }
+    if !report.attempt("Subjects", { mut report => try compare_subjects(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("Capitulation", { mut report => try compare_capitulation(captured, own, save.country_rosters, countries, mut report) }) { whole = false }
+    if !report.attempt("ScriptFlags", { mut report => try compare_country_flags(captured, own, kept, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("ScriptFlags characters", { mut report => try compare_character_flags(captured, characters, kept, tokens, mut report) }) { whole = false }
+    if !report.attempt("OperationTokens", { mut report => try compare_operation_tokens(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("OperativeMemberships", { mut report => try compare_memberships(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("OperativeMissions", { mut report => try compare_missions(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("CapturedOperativeReferences", { mut report => try compare_captured(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("Cryptology", { mut report => try compare_cryptology(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("RaidIntelInputs", { mut report => try compare_raid_intel(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("IntelNetworks", { mut report => try compare_networks(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("IntelNetworkSummaries", { mut report => try compare_summaries(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("IntelNetworkAuxiliaries", { mut report => try compare_auxiliaries(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("StrategicOperatives", { mut report => try compare_strategic(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("PropagandaEfforts", { mut report => try compare_propaganda(captured, own, mut report) }) { whole = false }
+    if !report.attempt("Autonomy", { mut report => try compare_autonomy(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("ScriptVariables", { mut report => try compare_variables(captured, own, characters, countries, mut report) }) { whole = false }
+    if !report.attempt("IncomingDiplomaticActions", { mut report => try compare_incoming(captured, own, countries, mut report) }) { whole = false }
+    if !report.attempt("Operations", { mut report => try compare_operations(captured, own, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("OperationAssignments", { mut report => try compare_assignments(captured, own, mut report) }) { whole = false }
+    report.limitation("country tags cannot distinguish raw authenticated country-reference aliases", "intel, subjects, capitulation, flags, variables and operation-token country joins")
+    if !whole { fail oracle.invalid("intel table comparisons are incomplete; individual failures are reported") }
+}
+
+/// The saved country of a recorded tag.
+fn country_of(save: content.save.intel.Pack, tag: Vec<u8>) -> view content.save.intel.Country from { save } fails { record.Invalid } {
+    let .Some(country) = save.countries.get_view(tag) else { fail oracle.invalid("intel table references unknown saved country ${std.text.from_utf8_lossy(tag)}") }
+    country
+}
+/// The operations of a country that run.
+fn running_of(country: content.save.intel.Country) -> Option<view Vec<content.save.intel.OperationInstance>> from { country } {
+    let .Some(operations) = oracle.there(country.operations) else { return .None }
+    oracle.there(operations.running)
+}
+/// The hour of a saved date.
+fn hour_of(date: Option<content.parser.GameDate>) -> Option<i32> fails { record.Invalid } {
+    let .Some(saved) = date else { return .None }
+    .Some(oracle.told_by_content(try saved.engine_hour())?)
+}
+/// Why a word of the game has no spelling in the recording.
+fn missing_word(captured: oracle.Captured) -> str {
+    if captured.frame.is_complete(.LexicalTokens) {
+        "complete recorded lexical dictionary has no entry for a token resolved by this serializer; the dependent name and fields remain unverified"
+    } else { "recorded lexical dictionary is unavailable; the dependent token name and fields remain unverified" }
+}
+/// A word that the save can have: one with a NUL in it is cut there, nobody knows how.
+fn plain_word(tokens: oracle.Tokens, number: u32) -> Option<view Vec<u8>> from { tokens } {
+    let .Some(name) = tokens.word(number) else { return .None }
+    if name.contains(0) { .None } else { .Some(name) }
+}
+/// The same for one that the game has built in.
+fn plain_fixed(tokens: oracle.Tokens, token: game.values.fixed_tokens.FixedToken) -> Option<view Vec<u8>> from { tokens } {
+    let .Some(name) = tokens.fixed(token) else { return .None }
+    if name.contains(0) { .None } else { .Some(name) }
+}
+/// A built-in word as the report shows it: `Some("assignment")` or `None`.
+fn spelled(word: Option<view Vec<u8>>) -> str { if word is .Some(name) { "Some(${oracle.debugged(oracle.shown(name))})" } else { "None" } }
+
+/// For the tests: an hour in which GER has the numbers 5 and 105 and place 1, and POL number 6 and place 2.
+fn example_hour() -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(9)
+    frame.put(record.derive.Held.of_rows([example_country(5, 1, b"GER"), example_country(6, 2, b"POL")], .Complete, .None)?)
+    let links = [
+        record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }
+        record.tables.domains.world.CountryLinkRow { id: 6, canonical_slot: 2 }
+        record.tables.domains.world.CountryLinkRow { id: 105, canonical_slot: 1 }
+    ]
+    frame.put(record.derive.Held.of_rows(links, .Complete, .None)?)
+    oracle.Captured.of(0, frame)
+}
+priv fn example_country(id: u32, canonical_slot: u32, tag: [u8]) -> record.tables.domains.world.CountryRow {
+    record.tables.domains.world.CountryRow {
+        id, canonical_slot, tag: tag.to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0, manpower_residual: 0
+        border_land_doctrine_level: .NotRecorded
+    }
+}
+test "the example knows its countries by all their numbers" {
+    let hour = example_hour()?
+    let countries = hour.countries()?
+    assert countries.required_tag(105)?.view_of() == b"GER" && countries.required_tag(6)?.view_of() == b"POL" && countries.of_slot(2).is_some()
+    assert (try country_of(content.save.intel.Pack.default(), b"GER".to_vec())) is .Err(unknown) && unknown.why == "intel table references unknown saved country GER"
+    assert missing_word(hour) == "recorded lexical dictionary is unavailable; the dependent token name and fields remain unverified"
+}
+test "a word with a nul is no plain word" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"a\x00b".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"spy".to_vec() }] }
+    assert plain_word(words, 7).is_none() && plain_word(words, 9).is_none() && spelled(plain_word(words, 8)) == "Some(\"spy\")" && spelled(plain_word(words, 7)) == "None"
+}

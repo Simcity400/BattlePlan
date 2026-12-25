@@ -3,13 +3,112 @@ namespace oracle.state.production
 
 /// Groups "production" (with one inside for each table), "production ProductionLineConversions" and
 /// "production VariantDefinitions.archetype_token".
-pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) {
+    let kept = Kept.of(captured)
+    let _ = report.attempt("production", { mut report => try compare_all(captured, save, kept, mut report) })
+    let _ = report.attempt("production ProductionLineConversions", { mut report => try compare_conversions(captured, save, kept, equipment, mut report) })
+    let _ = report.attempt("production VariantDefinitions.archetype_token", { mut report => try compare_archetypes(captured, kept, equipment, mut report) })
+}
 
 /// Group ProductionLineOutput: what each line made since the recorder began to watch it. The save has no such figure, so the recording is
 /// followed from that hour on and checked against itself.
 ///
 /// The Rust app decodes both tables at every hour since then. This decodes only the hours in which both were read, about one a day.
-pub fn compare_line_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn compare_line_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.ProductionLineOutput) { mut report => try follow_output(past, captured, mut report) }
+}
 
 /// Group "equipment category families": those of the recorded program against those of the installed one, if it is the same program.
-pub fn compare_category_families(recorded: Result<content.script.CategoryFamilies, str>, installed: Result<content.script.CategoryFamilies, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare_category_families(recorded: Result<content.script.CategoryFamilies, str>, installed: Result<content.script.CategoryFamilies, str>, mut report: oracle.Report) {
+    let _ = report.attempt("equipment category families", { mut report => try compare_families(recorded, installed, mut report) })
+}
+impl oracle.Debug for content.script.CategoryFamilies {
+    fn debug(value: Self, mut out: str) {
+        out.push("CategoryFamilies { land: ${value.land}, air: ${value.air}, naval: ${value.naval}, ship_designer: ${value.ship_designer}, tank_designer: ${value.tank_designer}, plane_designer: ${value.plane_designer} }")
+    }
+}
+priv fn compare_families(recorded: Result<content.script.CategoryFamilies, str>, installed: Result<content.script.CategoryFamilies, str>, mut report: oracle.Report) fails { record.Invalid } {
+    if recorded is .Err(reason) { fail oracle.invalid("equipment category families not recorded: $reason") }
+    let .Ok(own) = recorded else { return }
+    match installed {
+        .Ok(expected) => {
+            if own != expected { report.difference("equipment category families", own, expected) }
+            report.compared("equipment category families", 1)
+        }
+        .Err(reason) => report.limitation("the installed executable's category families cannot certify the recorded ones", reason.clone())
+    }
+}
+
+/// The tables that several of these groups ask for. Their rows are made once; each group that asks for a table tells its refusal.
+struct Kept {
+    definitions: Result<Vec<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid>
+    modules: Result<Vec<record.tables.domains.economy.VariantModuleRow>, record.Invalid>
+    stats: Result<Vec<record.tables.domains.economy.VariantStatsRow>, record.Invalid>
+    snapshots: Result<Vec<record.tables.domains.economy.VariantBonusSnapshotRow>, record.Invalid>
+    /// Which industrial organisations are still there.
+    liveness: Result<Vec<record.tables.domains.economy.DesignOrganisationLivenessRow>, record.Invalid>
+    modifiers: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid>
+    outputs: Result<Vec<record.tables.domains.economy.ProductionLineOutputRow>, record.Invalid>
+}
+priv fn Kept.of(captured: oracle.Captured) -> Kept {
+    let definitions: Result<Vec<record.tables.domains.economy.VariantDefinitionRow>, record.Invalid> = try captured.frame.complete()
+    let modules: Result<Vec<record.tables.domains.economy.VariantModuleRow>, record.Invalid> = try captured.frame.complete()
+    let stats: Result<Vec<record.tables.domains.economy.VariantStatsRow>, record.Invalid> = try captured.frame.complete()
+    let snapshots: Result<Vec<record.tables.domains.economy.VariantBonusSnapshotRow>, record.Invalid> = try captured.frame.complete()
+    let liveness: Result<Vec<record.tables.domains.economy.DesignOrganisationLivenessRow>, record.Invalid> = try captured.frame.complete()
+    let modifiers: Result<Vec<record.tables.domains.economy.DesignCountryModifierRow>, record.Invalid> = try captured.frame.complete()
+    let outputs: Result<Vec<record.tables.domains.economy.ProductionLineOutputRow>, record.Invalid> = try captured.frame.complete()
+    Kept { definitions, modules, stats, snapshots, liveness, modifiers, outputs }
+}
+
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let hour = captured.frame.hour
+    let whole = true
+    if !report.attempt("ProductionLines", { mut report => try compare_lines(captured, save, countries, mut report) }) { whole = false }
+    if oracle.daily_read(captured.frame, .ProductionLineModifiers) {
+        if !report.attempt("ProductionLineModifiers", { mut report => try compare_modifiers(captured, save, countries, mut report) }) { whole = false }
+    }
+    if !report.attempt("AvailableEquipmentVariants", { mut report => try compare_available(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("CountryEquipmentModules", { mut report => try compare_unlocked(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("Stockpiles", { mut report => try compare_stockpiles(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("DivisionEquipment", { mut report => try compare_division_equipment(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("Variants", { mut report => try compare_variants(captured, save, kept, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("DesignCountryTemplates", { mut report => try compare_discounts(captured, save, kept, countries, tokens, mut report) }) { whole = false }
+    if report.refresh_is_current(.VariantDefinitions, hour) {
+        if !report.attempt("DesignCountryModifiers module factors", { mut report => try check_module_factors(captured, kept, tokens, mut report) }) { whole = false }
+    }
+    if !report.attempt("ArmyUpgrades", { mut report => try compare_army_upgrades(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ProductionLicenses", { mut report => try compare_licenses(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ProductionLicenseRecords", { mut report => try compare_license_records(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("Deployment", { mut report => try compare_deployment(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("IndustrialOrganisations", { mut report => try compare_organisations(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("IndustrialOrganisationDetails", { mut report => try compare_details(captured, save, kept, countries, tokens, mut report) }) { whole = false }
+    if oracle.daily_read(captured.frame, .ProductionLines) && oracle.daily_read(captured.frame, .ProductionLineOutput) {
+        if !report.attempt("producer ProductionLineOutput", { mut report => try compare_producers(save, kept, countries, mut report) }) { whole = false }
+    }
+    report.limitation(
+        "serialized country tags compare resolved country identity and cannot certify equivalent raw country-link aliases",
+        "ProductionLines, ProductionLineOutput, AvailableEquipmentVariants, Stockpiles, DivisionEquipment, VariantDefinitions, ArmyUpgradeGroups, ArmyUpgradeRequests, ArmyUpgradeDeliveries, ArmyUpgradeProduced, ProductionLicenses, DeploymentConveyors, DeploymentLines, DeploymentManpower, IndustrialOrganisations"
+    )
+    if !whole { fail oracle.invalid("one or more production comparisons failed") }
+}
+
+/// The countries of the save with their production, or the refusal that nearly all groups here have.
+fn roster_of(save: content.save.Save) -> view std.BTreeMap<Vec<u8>, content.save.production.Country> from { save } fails { record.Invalid } {
+    let .Some(countries) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks production country roster") }
+    countries
+}
+
+test "families of another program are not compared" {
+    let own = content.script.CategoryFamilies { land: 1, air: 2, naval: 3, ship_designer: 4, tank_designer: 5, plane_designer: 6 }
+    let other = content.script.CategoryFamilies { land: 7, ..own }
+    let report = oracle.Report.new(.None)
+    compare_category_families(.Err("why"), .Ok(own), mut report)
+    assert report.failed_comparisons.get_cloned("equipment category families") == .Some("equipment category families not recorded: why")
+    compare_category_families(.Ok(own), .Err("another"), mut report)
+    assert report.limitations.len() == 1 && report.differences.is_empty()
+    compare_category_families(.Ok(own), .Ok(other), mut report)
+    assert report.differences == ["equipment category families: replay CategoryFamilies { land: 1, air: 2, naval: 3, ship_designer: 4, tank_designer: 5, plane_designer: 6 }, save CategoryFamilies { land: 7, air: 2, naval: 3, ship_designer: 4, tank_designer: 5, plane_designer: 6 }"]
+}

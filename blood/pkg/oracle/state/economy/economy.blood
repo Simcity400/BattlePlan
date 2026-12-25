@@ -5,4 +5,252 @@ namespace oracle.state.economy
 /// "economy CountryFuel" behind the fuel itself, and its refusal is that group's.
 ///
 ///     oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report, fuel_demand: (mut oracle.Report) -> Result<(), record.Invalid>) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report, fuel_demand: (mut oracle.Report) -> Result<(), record.Invalid>) {
+    let _ = report.attempt("economy", { mut report => try compare_all(captured, save, mut report, { mut report => fuel_demand(mut report) }) })
+}
+
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report, fuel_demand: (mut oracle.Report) -> Result<(), record.Invalid>) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    // Several groups ask for each of these two, so their rows are made once.
+    let definitions: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid> = try captured.frame.complete()
+    let logistics: Result<Vec<record.tables.domains.economy.LogisticsEquipmentRow>, record.Invalid> = try captured.frame.complete()
+    let whole = compare_market(captured, save, countries, tokens, mut report)
+    if !report.attempt("economy CountryFuel", { mut report =>
+        let fuel = try compare_fuel(captured, save, countries, mut report)
+        if fuel.is_err() { fuel } else { fuel_demand(mut report) }
+    }) { whole = false }
+    if !report.attempt("economy CountryFuelConsumers", { mut report => try compare_fuel_consumers(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("economy CountryExperience", { mut report => try compare_experience(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("economy CountryExperienceGains", { mut report => try compare_experience_gains(captured, countries, mut report) }) { whole = false }
+    if !report.attempt("economy PurchaseContracts", { mut report => try compare_purchases(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("economy CountryResources", { mut report => try compare_resources(captured, save, definitions, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("economy ResourceExchanges", { mut report => try compare_exchanges(captured, save, definitions, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("economy LogisticsEquipment", { mut report => try compare_logistics(save, logistics, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("economy EquipmentAvailability", { mut report => try compare_availability(captured, logistics, countries, tokens, mut report) }) { whole = false }
+    if !compare_supply(captured, save, countries, mut report) { whole = false }
+    if !report.attempt("economy ProvinceSupply", { mut report => try note_province_supply(captured, mut report) }) { whole = false }
+    if !report.attempt("economy ResourceDefinitions", { mut report => try note_definitions(definitions, mut report) }) { whole = false }
+    report.limitation(
+        "economy save country tags compare resolved identity and cannot certify equivalent raw country-link aliases",
+        "CountryFuel, CountryFuelConsumers, CountryExperience, LogisticsEquipment, ResourceExchanges, PurchaseContracts, HubMotorization, DisruptedSupply, ForeignHomebases"
+    )
+    if !whole { fail oracle.invalid("one or more economy table comparisons failed") }
+}
+
+priv fn note_province_supply(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = captured.frame.complete()?
+    note_rows(
+        mut report,
+        "ProvinceSupply",
+        rows.len(),
+        "province supply rows are runtime simulation caches; the save has no established direct representation of controller and capital-country indices, supply-node and naval-base levels or flags; authored map levels and UI supply are not substituted"
+    )
+}
+priv fn note_definitions(read: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    note_rows(
+        mut report,
+        "ResourceDefinitions",
+        record.derive.kept(read)?.len(),
+        "resource definitions are a native content database; the save does not directly certify numeric resource/token IDs, active flags or factory-cost operands"
+    )
+}
+/// Notes a table that the save has nothing beside.
+priv fn note_rows(mut report: oracle.Report, table: str, rows: u64, why: str) {
+    report.compared(table, 0)
+    report.limitation(why, "$table: $rows decoded rows, zero save comparisons")
+}
+
+/// Where the row of each country stands, by its tag. Refuses with `why` when two rows are of one country.
+fn by_tag(count: u64, country: (u64) -> u32, countries: oracle.Countries, why: str) -> std.BTreeMap<Vec<u8>, u64> fails { record.Invalid } {
+    let places: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..count {
+        let tag = countries.required_tag(country(at))?
+        if places.contains(tag) { fail oracle.invalid(why.clone()) }
+        places.insert(tag.to_owned(), at)
+    }
+    places
+}
+/// Where the row of each handle stands. Refuses with `why` a handle of 0 and one that comes twice.
+fn by_handle(count: u64, handle: (u64) -> u64, why: str) -> std.BTreeMap<u64, u64> fails { record.Invalid } {
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for at in 0..count {
+        let id = handle(at)
+        if id == 0 || places.contains(id) { fail oracle.invalid(why.clone()) }
+        places.insert(id, at)
+    }
+    places
+}
+/// A handle in the two parts that the save writes.
+fn typed(handle: u64) -> str { "type=${handle.to_u32()} id=${handle >> 32}" }
+/// `{:016x}`: all sixteen digits of a handle.
+fn sixteen_digits(number: u64) -> str {
+    let digits = ""
+    for at in 0..8u64 { content.push_hex_byte(mut digits, (number >> (8 * (7 - at))).to_u8()) }
+    digits
+}
+
+priv fn compare_experience(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryExperienceRow> = captured.frame.complete()?
+    let left = by_tag(rows.len(), { at => rows[at].country }, countries, "duplicate resolved country in experience table")?
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let label = "${std.text.from_utf8_lossy(tag)}.experience"
+            if left.remove(tag) is .Some(at) {
+                if oracle.there(country.experience) is .Some(expected) {
+                    count += 1
+                    compare_experience_of(rows[at], expected, label, mut report)
+                } else { report.difference(label, "present", "experience_status absent") }
+            } else { report.difference(label, "absent", "saved country present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)}.experience", "present", "country absent") }
+    report.compared("CountryExperience", count)
+    report.limitation(
+        "all nine experience scalars compare exact signed /32768 values; native i64::MIN has malformed text serialization and is refused; num_armies_for_training is the fractional training divisor, not an integer count of exercising units",
+        "CountryExperience"
+    )
+}
+priv fn compare_experience_of(row: record.tables.domains.politics.CountryExperienceRow, saved: content.save.economy.Experience, label: str, mut report: oracle.Report) {
+    report.equal({ => "$label.army_raw" }, row.army_raw, saved.army_raw ?? 0)
+    report.equal({ => "$label.army_daily_raw" }, row.army_daily_raw, saved.army_daily_raw ?? 0)
+    report.equal({ => "$label.army_daily_training_raw" }, row.army_daily_training_raw, saved.army_daily_training_raw ?? 0)
+    report.equal({ => "$label.navy_raw" }, row.navy_raw, saved.navy_raw ?? 0)
+    report.equal({ => "$label.navy_daily_raw" }, row.navy_daily_raw, saved.navy_daily_raw ?? 0)
+    report.equal({ => "$label.navy_daily_training_raw" }, row.navy_daily_training_raw, saved.navy_daily_training_raw ?? 0)
+    report.equal({ => "$label.air_raw" }, row.air_raw, saved.air_raw ?? 0)
+    report.equal({ => "$label.air_daily_raw" }, row.air_daily_raw, saved.air_daily_raw ?? 0)
+    report.equal({ => "$label.armies_for_training_raw" }, row.armies_for_training_raw, saved.armies_for_training_raw)
+}
+
+/// Whether every country has its gains, and no other. The save says nothing about the gains themselves.
+priv fn compare_experience_gains(captured: oracle.Captured, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryExperienceGainRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("experience gain country is unresolved") }
+        if !seen.insert(country.canonical_slot) { fail oracle.invalid("experience gain country has more than one native instance") }
+    }
+    let expected: std.BTreeSet<u32> = std.BTreeSet.new()
+    for country in countries.rows { let _ = expected.insert(country.canonical_slot) }
+    if seen.to_vec_cloned() != expected.to_vec_cloned() { report.difference("CountryExperienceGains country census", seen, expected) }
+    report.compared("CountryExperienceGains", 0)
+    report.limitation(
+        "accepted experience awards and native country-instance words are not serialized; this checks recording census/ownership only, not gain agreement. Daily counters may clamp or reset and bank deltas include spending/caps, so neither is substituted as a gain oracle",
+        "CountryExperienceGains: ${rows.len()} rows, zero save comparisons"
+    )
+}
+
+priv fn compare_fuel(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CountryFuelRow> = captured.frame.complete()?
+    let left = by_tag(rows.len(), { at => rows[at].country }, countries, "duplicate resolved country in fuel table")?
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let label = "${std.text.from_utf8_lossy(tag)}.fuel"
+            if left.remove(tag) is .Some(at) {
+                if oracle.there(country.fuel) is .Some(expected) {
+                    count += 1
+                    compare_fuel_of(rows[at], expected, label, mut report)?
+                } else { report.difference(label, "present", "fuel_status absent") }
+            } else { report.difference(label, "absent", "saved country present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)}.fuel", "present", "country absent") }
+    report.compared("CountryFuel", count)
+    report.limitation("fuel quantities compare exact /32768 bits through the injective native five-decimal formatter; native i64::MIN has malformed text serialization and is refused", "CountryFuel")
+    report.limitation("the per-hour fuel history ring entries are not recorded, only the exact sums of the 24 ring slots, so a sum difference cannot be attributed to an hour", "CountryFuel")
+    report.limitation("the pending fuel history entry (saved index=-1) of the hour in progress is not recorded", "CountryFuel")
+}
+
+/// The sums over the 24 hours that the game keeps, in the order of `history_sums`.
+priv const RING_FIELDS: [str; 6] = ["ring_gain_raw", "ring_consumed_raw", "ring_other_raw", "ring_received_0_raw", "ring_received_1_raw", "ring_received_2_raw"]
+priv fn compare_fuel_of(row: record.tables.domains.economy.CountryFuelRow, saved: content.save.economy.Fuel, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let current = oracle.told_by_content(try saved.current.raw())?
+    let maximum = oracle.told_by_content(try saved.maximum.raw())?
+    let lend_lease_gain = oracle.told_by_content(try saved.lend_lease_gain.raw())?
+    report.equal({ => "$label.current_raw" }, row.current_raw, current)
+    report.equal({ => "$label.maximum_raw" }, row.maximum_raw, maximum)
+    report.equal({ => "$label.lend_lease_gain_raw" }, row.lend_lease_gain_raw, lend_lease_gain)
+    let sums = history_sums(saved.history)?
+    let recorded: [i64; 6] = [row.ring_gain_raw, row.ring_consumed_raw, row.ring_other_raw, row.ring_received_0_raw, row.ring_received_1_raw, row.ring_received_2_raw]
+    for at in 0..RING_FIELDS.len() { report.equal({ => "$label.${RING_FIELDS[at]}" }, game.number.Wide.from_i64(recorded[at]), sums[at]) }
+    report.limitation(
+        if row.award_day is .NotRecorded { "applied fuel source and recipient history not recorded" } else { "applied fuel updates are recorded as day sums; their per-update source witness, which only the save comparison read, is not recorded" },
+        "CountryFuel"
+    )
+}
+/// The entry -1 is the hour in progress and counts in none of them.
+priv fn history_sums(history: [content.save.economy.FuelHistory]) -> Vec<game.number.Wide> fails { record.Invalid } {
+    let sums: Vec<game.number.Wide> = Vec.filled(6, game.number.Wide.ZERO)
+    for entry in history {
+        if entry.index == -1 { continue }
+        let consumed = oracle.told_by_content(try entry.consumed.raw())?
+        let other = oracle.told_by_content(try entry.other.raw())?
+        let values: [i64; 6] = [entry.gain.raw, consumed, other, entry.received[0].raw, entry.received[1].raw, entry.received[2].raw]
+        for at in 0..6u64 { sums[at] = sums[at].wrapping_add(game.number.Wide.from_i64(values[at])) }
+    }
+    sums
+}
+
+priv fn compare_fuel_consumers(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CountryFuelConsumerRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].index)
+        if left.contains(key) { fail oracle.invalid("duplicate resolved fuel consumer") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.fuel) is .Some(fuel) {
+            for expected in fuel.consumers {
+                let label = "${std.text.from_utf8_lossy(tag)}.fuel_consumer[${expected.index}]"
+                let .Some(at) = left.remove((tag.clone(), expected.index)) else {
+                    report.difference(label, "absent", "saved consumer present")
+                    continue
+                }
+                count += 1
+                report.equal({ => "$label.priority" }, rows[at].priority, expected.priority)
+                report.equal({ => "$label.requested_raw" }, rows[at].requested_raw, expected.requested.raw)
+                report.equal({ => "$label.received_raw" }, rows[at].received_raw, expected.received.raw)
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("${std.text.from_utf8_lossy(key.0)}.fuel_consumer[${key.1}]", "present", "absent") }
+    report.compared("CountryFuelConsumers", count)
+}
+
+priv fn compare_purchases(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.PurchaseContractRow> = captured.frame.complete()?
+    let .Some(purchases) = oracle.there(save.economy.purchases) else {
+        report.difference("purchase contracts", rows.len(), "equipment_market absent")
+        report.compared("PurchaseContracts", 0)
+        return
+    }
+    let left = by_handle(rows.len(), { at => rows[at].id }, "null or duplicate full purchase contract handle")?
+    let count: u64 = 0
+    purchases.for_each { id, expected =>
+        let label = "purchase contract ${typed(id)}"
+        if left.remove(id) is .Some(at) {
+            count += 1
+            compare_purchase(rows[at], expected, label, countries, mut report)?
+        } else { report.difference(label, "absent", "present") }
+    }
+    left.for_each { id, _ => report.difference("purchase contract 0x${sixteen_digits(id)}", "present", "absent") }
+    report.compared("PurchaseContracts", count)
+    report.limitation("purchase convoy assigned/total counters have no established direct save mapping; route efficiency is the native accumulated sum and route days remain separate", "PurchaseContracts")
+    report.limitation("save country tags identify resolved countries but cannot certify equivalent raw country-link alias bits", "PurchaseContracts")
+}
+priv fn compare_purchase(row: record.tables.domains.economy.PurchaseContractRow, saved: content.save.economy.Purchase, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.seller" }, countries.required_tag(row.seller)?, saved.seller)
+    report.equal({ => "$label.buyer" }, countries.required_tag(row.buyer)?, saved.buyer)
+    report.equal({ => "$label.speed" }, row.speed, saved.speed)
+    report.equal({ => "$label.route_days" }, row.route_days, saved.route_days)
+    report.equal({ => "$label.completed_deliveries" }, row.completed_deliveries, saved.completed_deliveries)
+    report.equal({ => "$label.route_efficiency_sum_raw" }, row.route_efficiency_sum_raw, saved.route_efficiency_sum.raw)
+    report.equal({ => "$label.factory_cic_progress_raw" }, row.factory_cic_progress_raw, saved.factory_cic_progress.raw)
+    report.equal({ => "$label.equipment_transfer_progress_raw" }, row.equipment_transfer_progress_raw, saved.equipment_transfer_progress.raw)
+    report.equal({ => "$label.collected_raw" }, row.collected_raw, saved.collected.raw)
+}

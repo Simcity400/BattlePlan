@@ -48,6 +48,14 @@ fn told_by_content<T>(move answer: Result<T, content.Failure>) -> T fails { reco
 
 /// The number of a saved amount, for `Report.scalar`.
 pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { if saved is .Some(amount) { .Some(amount.raw) } else { .None } }
+/// The game's handle of a thing: its number and its kind.
+fn handle(kind: u32, id: u32) -> u64 { id.to_u64() << 32 | kind.to_u64() }
+/// Whether two words are the same in capitals and small letters (`eq_ignore_ascii_case`).
+fn is_same_word(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if std.text.ascii_lower(a[at]) != std.text.ascii_lower(b[at]) { return false } }
+    true
+}
 
 /// A value as Rust writes it with `{:?}`. The report shows both sides of a difference so: a text in quotes and with its escapes, bytes as
 /// the list of their numbers, `Some(5)`, `None`. `std.Show` writes all of these differently.
@@ -134,6 +142,29 @@ impl<A: Debug, B: Debug, C: Debug, D: Debug> Debug for (A, B, C, D) {
         out.push(")")
     }
 }
+impl<K: Debug, V: Debug> Debug for std.BTreeMap<K, V> {
+    fn debug(value: Self, mut out: str) {
+        out.push("{")
+        let is_first = true
+        value.for_each { key, inside =>
+            if !is_first { out.push(", ") }
+            is_first = false
+            Debug.debug(key, mut out)
+            out.push(": ")
+            Debug.debug(inside, mut out)
+        }
+        out.push("}")
+    }
+}
+impl<T: Debug> Debug for record.rows.Recorded<T> {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Value(inside) => push_case(mut out, "Value", inside)
+            .NotRecorded => out.push("NotRecorded")
+        }
+    }
+}
+impl Debug for game.number.Wide { fn debug(value: Self, mut out: str) { out.push("$value") } }
 impl Debug for content.parser.Decimal {
     fn debug(value: Self, mut out: str) {
         out.push("Decimal { raw: ${value.raw}, fractional_digits: ${value.fractional_digits}, lexeme: ")
@@ -163,4 +194,13 @@ fn push_case<T: Debug>(mut out: str, name: str, inside: T) {
     out.push("(")
     Debug.debug(inside, mut out)
     out.push(")")
+}
+
+test "words are the same in capitals and small letters" { assert is_same_word(b"Light_Tank", b"light_TANK") && !is_same_word(b"tank", b"tanks") && !is_same_word(b"tank", b"tang") }
+test "maps are written as rust writes them" {
+    let map: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
+    assert debugged(map) == "{}"
+    map.insert(5, [b"a".to_vec()])
+    map.insert(2, [])
+    assert debugged(map) == "{2: [], 5: [[97]]}"
 }

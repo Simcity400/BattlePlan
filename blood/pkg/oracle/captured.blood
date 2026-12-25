@@ -90,7 +90,7 @@ pub struct Countries {
     /// The same by the place in the game's list.
     priv slots: Vec<(u32, u64)>
 }
-priv fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid } {
+fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Invalid } {
     let rows: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     rows.sort_by { a, b => a.tag.cmp(b.tag) }
     let slots: Vec<(u32, u64)> = [(rows[at].canonical_slot, at) for at in 0..rows.len()]
@@ -109,6 +109,24 @@ priv fn countries_of(frame: record.derive.Frame) -> Countries fails { record.Inv
     for at in 0..countries.rows.len() {
         if placed(countries.links, countries.rows[at].id) != .Some(at) { fail invalid("country ${std.text.from_utf8_lossy(countries.rows[at].tag)} has an inconsistent identity link") }
     }
+    countries
+}
+/// Countries for a test, by number and tag, the tags rising. The number is also the place in the game's list.
+///
+///     oracle.Countries.of([(3, "GER"), (1, "ITA")])
+fn Countries.of(known: [(u32, str)]) -> Countries {
+    let countries = Countries { rows: [], links: [], slots: [] }
+    for at in 0..known.len() {
+        let row: record.tables.domains.world.CountryRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.id = known[at].0
+        row.canonical_slot = known[at].0
+        row.tag = std.bytes.of_str(known[at].1)
+        countries.rows.push(row)
+        countries.links.push((known[at].0, at))
+        countries.slots.push((known[at].0, at))
+    }
+    countries.links.sort_by { a, b => a.0.cmp(b.0) }
+    countries.slots.sort_by { a, b => a.0.cmp(b.0) }
     countries
 }
 /// What stands behind `number` in a list that rises by its first part.
@@ -143,15 +161,26 @@ pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8>
 pub fn tag_text(tag: Option<view Vec<u8>>) -> str { if tag is .Some(name) { shown(name) } else { "<none>" } }
 /// A tag or a word that is lent, for the report.
 fn shown(name: view Vec<u8>) -> str { std.text.from_utf8_lossy(name.view_of()) }
+/// The same for a name of the save or a part of a text.
+fn text_of(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 /// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
 pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } { there(saved) }
+/// The same for a name that every save has.
+fn present(saved: Vec<u8>) -> Option<view Vec<u8>> from { saved } { .Some(saved) }
 /// What stands in an optional part of the save, lent. `save.x is .Some(y)` copies all of it, which for a roster of all countries is a lot.
 pub fn there<T>(held: Option<T>) -> Option<view T> from { held } {
     match held {
         .Some(value) => .Some(value)
         .None => .None
+    }
+}
+/// What a cell holds, lent.
+fn read_of<T>(cell: record.rows.Recorded<T>) -> Option<view T> from { cell } {
+    match cell {
+        .Value(value) => .Some(value)
+        .NotRecorded => .None
     }
 }
 
@@ -241,6 +270,8 @@ pub fn Slices.read_hour(slices: Slices, table: record.tables.Table, owner: u32) 
     let at = reads.partition_point({ read => read.1 < owner })
     if at < reads.len() && reads[at].1 == owner { .Some(reads[at].2) } else { .None }
 }
+/// The owners whose part was read in `hour`, rising.
+fn Slices.owners_read_in(slices: Slices, table: record.tables.Table, hour: i32) -> Vec<u32> { [read.1 for read in slices.of_table(table) if read.2 == hour] }
 /// The oldest read of a part that was not read in `hour`.
 pub fn Slices.oldest_before(slices: Slices, table: record.tables.Table, hour: i32) -> Option<i32> {
     let oldest: Option<i32> = .None
