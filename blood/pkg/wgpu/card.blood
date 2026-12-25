@@ -402,7 +402,19 @@ fn let_go_of_writes(device: CDevice, queue: CQueue) needs { Gpu } {
 /// Sends `work` in its order, behind everything written since the last send. The list is empty afterwards, also where the card
 /// refuses the work, and keeps its memory for the next.
 pub fn Card.send(mut card: Card, mut work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
-    let raws: Vec<CCommandBuffer> = []
+    let count = work.len()
+    if count <= 16 {
+        let inline: [CCommandBuffer; 16] = [CCommandBuffer { at: 0 }; 16]
+        let i = count
+        while i > 0 {
+            let commands = work.pop_linear() catch { std.NotFound {} => break }
+            let CommandBuffer { raw } = move commands
+            i -= 1
+            inline[i] = raw
+        }
+        return card.submit(inline[i..count])?
+    }
+    let raws: Vec<CCommandBuffer> = Vec.with_capacity(count)
     while true {
         let commands = work.pop_linear() catch { std.NotFound {} => break }
         let CommandBuffer { raw } = move commands

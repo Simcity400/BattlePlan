@@ -138,3 +138,14 @@ test "C's records are as large as C has them" {
     assert std.mem.size_of<CColorAttachment>() == 72 && std.mem.size_of<CDepthAttachment>() == 48 && std.mem.size_of<CDepthStencilState>() == 72
     assert std.mem.size_of<Extent>() == 12 && std.mem.size_of<Color>() == 32
 }
+
+test "a single-block Room takes no Blood heap list" {
+    provide { Memory } {
+        let before = std.perf.heap_allocs()
+        let room = Room.open()
+        let _ = room.space(64)
+        let _ = room.space(128)
+        Room.close(move room)
+        assert std.perf.heap_allocs() == before
+    }
+}
