@@ -404,7 +404,8 @@ priv fn build_one(habits: [Habit], given: map.layers.run.LayerGiven, mut made: V
 priv fn versions_of(layers: map.layers.run.Layers, set: map.layers.run.LayerSet) -> Vec<u64> { [if layers.slot(layer) is .Some(slot) { slot.version } else { 0 } for layer in set.layers] }
 
 priv fn Met.count(mut met: Met, before: [u64], after: [u64]) {
-    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += after[at] - before[at] } }
+    // The first number of a layer that came is one of the clock.
+    for at in 0..after.len() { if after[at] == before[at] { met.kept += 1 } else { met.built += if before[at] == 0 { 1 } else { after[at] - before[at] } } }
 }
 
 /// Puts the first `length` bytes of the recording where the view reads it.
