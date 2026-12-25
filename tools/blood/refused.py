@@ -14,7 +14,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 TREE = ROOT / "blood"
 DEP = re.compile(r'Dep \{ name: "([^"]+)"(, source: \.Blood)?')
-NAME = re.compile(r'^[^/"]*\bname: "([^"]+)"', re.MULTILINE)
 CAPS = re.compile(r"^    caps: (\[.*\])", re.MULTILINE)
 PLACE = re.compile(r"pkg/wrong/case_(\d+)\.blood")
 
@@ -29,18 +28,8 @@ def cases(package):
             yield reason.strip(), text.strip(), f"{path.relative_to(TREE).as_posix()}, case {at}"
 
 
-def folders():
-    """Where each package of the workspace is."""
-    named = re.findall(r'"([^"]+)"', (TREE / "workspace.blood").read_text(encoding="utf-8").partition("members:")[2])
-    found = (path for member in named for path in TREE.glob(f"{member}/package.blood"))
-    return {NAME.search(path.read_text(encoding="utf-8"))[1]: path.parent for path in found}
-
-
-FOLDERS = folders()
-
-
 def manifest(name):
-    return (FOLDERS[name] / "package.blood").read_text(encoding="utf-8")
+    return (TREE / "pkg" / name / "package.blood").read_text(encoding="utf-8")
 
 
 def needed(name, found):
@@ -67,7 +56,7 @@ def missed(name, found):
     shutil.rmtree(out / "pkg", ignore_errors=True)
     packages = needed(name, {})
     for package in packages:
-        shutil.copytree(FOLDERS[package], out / "pkg" / package, ignore=shutil.ignore_patterns("*_tests.blood", "vectors"))
+        shutil.copytree(TREE / "pkg" / package, out / "pkg" / package, ignore=shutil.ignore_patterns("*_tests.blood", "vectors"))
     wrong = out / "pkg" / "wrong"
     wrong.mkdir()
     deps = [dep(*other) for other in dict.fromkeys([*packages[name], (name, "")])]
@@ -87,10 +76,10 @@ def missed(name, found):
 
 
 def main(arguments):
-    names = arguments or sorted(name for name, folder in FOLDERS.items() if TREE / "pkg" in folder.parents)
+    names = arguments or sorted(path.parent.name for path in (TREE / "pkg").glob("*/package.blood"))
     count, lost = 0, []
     for name in names:
-        found = list(cases(FOLDERS[name]))
+        found = list(cases(TREE / "pkg" / name))
         count += len(found)
         lost += missed(name, found) if found else []
     print("\n".join(lost) if lost else f"{count} wrong declarations are refused, each for its own reason", file=sys.stderr if lost else sys.stdout)

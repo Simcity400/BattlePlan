@@ -134,7 +134,7 @@ priv fn show_one(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.Te
     true
 }
 
-/// What a frame in a window takes from Blood's heap once the first ones are drawn.
+/// What a frame in a window takes from the program's heap once the first ones are drawn, and that each gets its picture.
 fn shown() -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
     if std.os.target() is .Windows {
         let instance = Windows.module(0)
@@ -157,10 +157,8 @@ priv fn shown_in(place: wgpu.Window) -> bool needs { wgpu.Gpu, std.sys.Stdio, st
     let before = std.perf.heap_allocs()
     for turn in 0u64..100 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
     let took = std.perf.heap_allocs() - before
-    // For each picture that is shown the device makes a record, which takes three. A card that falls a frame behind needs one set of
-    // lists more, once, which is less than one piece for each picture.
-    let good = missed == 0 && (took < 75 * 4 || !counts())
-    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} shown: a hundred frames of a window after the first twenty, every fourth given up, take $took pieces of Blood's heap; $missed had no picture\n")?
+    let good = missed == 0
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} shown: a hundred frames of a window after the first twenty, every fourth given up, take $took pieces of the program's heap; $missed had no picture\n")?
     good
 }
 

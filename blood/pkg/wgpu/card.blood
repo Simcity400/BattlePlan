@@ -497,8 +497,9 @@ pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat
     out
 }
 
-/// The library's own version.
+/// The library's own version. bgpu says the wgpu that it follows, and behind it the release that our copy began with.
 pub fn version() -> str needs { Gpu } {
     let v = Calls.version()
-    "${v >> 24}.${v >> 16 & 255}.${v >> 8 & 255}.${v & 255}"
+    let wgpu = "${v >> 24}.${v >> 16 & 255}.${v >> 8 & 255}"
+    if v & 255 == 0 { wgpu } else { "$wgpu (bgpu 0.${v >> 4 & 15}.${v & 15})" }
 }

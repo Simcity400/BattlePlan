@@ -13,9 +13,10 @@ own, which the driver gets as it is and once more translated by the library. All
 except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
 the store of a program that is called otherwise. The Great Wall is a model, which `direct` does not draw.
 
-The program is built on bgpu or on wgpu-native, as blood/workspace.blood says, and tells which. Both are asked the same. What
-bgpu, a port of wgpu 31, may answer in other words than wgpu 30 stands in WORDS_OF_31, and what it holds more in memory_of_31;
-a released object ends a program on wgpu-native and is refused as a value by bgpu.
+The program runs on wgpu-native, or on bgpu: on what lies in blood/pkg/wgpu/lib, which is laid beside it first (`WGPU=bgpu python
+tools/blood.py libs` lays bgpu there). It is the same program, tells which it is, and both are asked the same. What bgpu, a port of
+wgpu 31, may answer in other words than wgpu 30 stands in WORDS_OF_31, and what it holds more in memory_of_31; a released object ends a
+program on wgpu-native and is refused as a value by bgpu.
 """
 import argparse
 import json
@@ -29,7 +30,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
-NATIVE = PACKAGE / "native"
+BGPU = HERE.parents[2] / "vendor" / "bgpu" / "pkg" / "bgpu-c"
 sys.path.append(str(HERE.parent / "Z5"))
 import run as z5_run
 
@@ -193,15 +194,13 @@ def on_card(ask, card, plans):
     checks(f"{where}: damaged stores of pipelines", run(ask.program, "damaged", plans, **env))
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
-        shown = seen(ask.program, env)
+        seen_in_window(ask, where, env)
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
             told_of_a_window(ask, where, env)
-            same_lines(f"{where}: what is to be seen in a window", seen(ask.oracle, env), shown, lambda line: line.startswith("seen"))
             if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
                 checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
-        checks(f"{where}: frames that failed are not to be seen", shown)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
         hands(ask, where, env, out, plans, theirs)
@@ -222,15 +221,32 @@ def on_card(ask, card, plans):
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
 
 
+NOTHING_SEEN = "seen 000000, half a second later 000000, and then 000000"
+
+
 def seen(program, env):
     """What a window shows. Once in some 200 times Windows gave a black picture of a window from its beginning to its end, so a side that
     reads nothing but black is asked again, twice at most, and it is said."""
     for _ in range(3):
         done = run(program, "seen", **env)
-        if "seen 000000, half a second later 000000, and then 000000" not in done.stdout:
+        if NOTHING_SEEN not in done.stdout:
             break
         print(f"  NOTE Windows showed nothing of the window of {program.stem}")
     return done
+
+
+def seen_in_window(ask, where, env):
+    """What is to be seen of a picture that was shown, of twenty that failed and of one more. Rust is asked first: where even it sees
+    nothing, as while the screen is locked, nothing is known, and ours is judged only by what it does see."""
+    theirs = seen(ask.oracle, env) if os.name == "nt" else None
+    shown = seen(ask.program, env)
+    blind = theirs is not None and NOTHING_SEEN in theirs.stdout
+    if blind and NOTHING_SEEN in shown.stdout:
+        print(f"NOTE {where}: Windows shows nothing of a window here, of the Rust program's neither, so what is to be seen in one is not compared")
+        return
+    if theirs is not None and not blind:
+        same_lines(f"{where}: what is to be seen in a window", theirs, shown, lambda line: line.startswith("seen"))
+    checks(f"{where}: frames that failed are not to be seen", shown)
 
 
 def hands(ask, where, env, out, plans, theirs):
@@ -342,16 +358,16 @@ def main():
     global HOME, ON_BGPU
     HOME = ask.out / "home"
     HOME.mkdir(parents=True, exist_ok=True)
-    ON_BGPU = "bgpu" in run(ask.program, "library", ends=True).stdout
-    print(f"The program stands on {'bgpu' if ON_BGPU else 'wgpu-native'}.")
-    for library in () if ON_BGPU else (NATIVE / "lib").glob("*wgpu_native.*"):
+    for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
         if library.suffix in (".dll", ".so"):
             for program in (ask.program, ask.z5) if ask.z5 else (ask.program,):
                 (program.parent / library.name).unlink(missing_ok=True)
                 shutil.copy2(library, program.parent)
-    for script, what in ((HERE.parent / "Z5" / "numbers.py", "the word lists stand in the header's order"), (HERE / "abi.py", "every record lies as the header says")):
-        say(subprocess.run([sys.executable, str(script), str(NATIVE)]).returncode == 0, what)
-    say(subprocess.run([sys.executable, str(HERE.parent / "bgpu" / "faces.py"), str(PACKAGE)]).returncode == 0, "both libraries offer the same")
+    ON_BGPU = "bgpu" in run(ask.program, "library", ends=True).stdout
+    print(f"The program runs on {'bgpu' if ON_BGPU else 'wgpu-native'}.")
+    for script, what in (([HERE.parent / "Z5" / "numbers.py", PACKAGE], "the word lists stand in the header's order"), ([HERE / "abi.py", PACKAGE], "every record lies as the header says"),
+                         ([HERE / "abi.py", PACKAGE, BGPU], "bgpu has every function that is called, as the header says")):
+        say(subprocess.run([sys.executable, *map(str, script)]).returncode == 0, what)
     plans = ask.out / "plans.json"
     subprocess.run([sys.executable, str(HERE / "cases.py"), str(plans)], check=True)
     choice(ask, plans)

@@ -3,7 +3,7 @@ namespace parity_d3
 struct Fault { why: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64, wgpu.Memory, std.Unsafe } { provide { wgpu.Calls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz, sys.maths.C, sys.maths.C64, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         let words = std.os.args()
         try { run(words)? } catch {
             Fault { why } => {
@@ -16,7 +16,7 @@ pub fn main() -> u8 {
             }
         }
         0
-    } }
+    }
 }
 
 fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.Unsafe, sys.maths.C, sys.maths.C64, wgpu.Gpu } fails { Fault, std.sys.IoError } {

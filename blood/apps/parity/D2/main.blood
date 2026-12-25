@@ -31,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if tapes.is_empty() && alone is .None && lived is .None { std.sys.Stdio.eprintln("parity_d2 TAPE.. [--whole] [--check] [--agree] [--out FOLDER]"); return 2 }
     let adapter = std.sys.Env.var("WGPU_ADAPTER_NAME") ?? ""
     let worst: u8 = 0
-    provide { std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor, wgpu.Memory, std.Unsafe } { provide { wgpu.Calls } {
+    provide { std.tasks.PoolTasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, glyph.fill.Processor, wgpu.Calls, wgpu.Memory, std.Unsafe } {
         if alone is .Some(_) || lived is .Some(_) {
             let code: u8 = try {
                 let wrong: u64 = 0
@@ -53,7 +53,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             worst = std.num.max(worst, code)
         }
-    } }
+    }
     worst
 }
 priv fn complain(tape: str, why: str) -> u8 needs { std.sys.Stdio } {

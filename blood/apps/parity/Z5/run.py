@@ -15,7 +15,7 @@ import subprocess
 import sys
 import zlib
 
-PACKAGE = Path(__file__).resolve().parents[3] / "pkg" / "wgpu" / "native"
+PACKAGE = Path(__file__).resolve().parents[3] / "pkg" / "wgpu"
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
 MOST_HELD = 128 * 2 ** 20
 FAILED = []

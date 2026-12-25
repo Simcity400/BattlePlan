@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-RUNS = (("side", "4", "1500", "33"), ("side", "16", "200", "33"), ("side", "32", "100", "33"), ("makers",), ("waits",), ("storm", "6", "40", "keep"),
+RUNS = (("mistakes",), ("side", "4", "1500", "33"), ("side", "16", "200", "33"), ("side", "32", "100", "33"), ("makers",), ("waits",), ("storm", "6", "40", "keep"),
         ("storm", "9", "25", "lose"), ("gone", "12"), ("yank", "2"), ("yank", "256"), ("frames",), ("shown",), ("loops",))
 FAILED = []
 
