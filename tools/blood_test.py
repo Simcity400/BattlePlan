@@ -329,10 +329,10 @@ class Tool(Shared):
         joined = (sites.parent / "places.blood").read_text(encoding="utf-8")
         for line in ("SITES: [(u32, Kind, u32); 3]", "    (0x10, .Return, 0x100)\n    (0x10, .Return, 0x200)\n    (0x20, .Layout, 0x300)\n",
                      'CLASSES: [(u32, str, u64); 1] = [\n    (0x20, "5CUnit", 2)\n]', "LINES: [Line; 4]",
-                     "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false, is_entered: false, only: .Always, first: 0, givens: 2 }\n"
-                     "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, only: .Always, first: 2, givens: 1 }\n"
-                     "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true, is_entered: false, only: .Always, first: 3, givens: 1 }\n"
-                     "    Line { site: 0x50, place: 0x800, way: .Here, jump: 0x800, is_end: false, is_entered: true, only: .Always, first: 4, givens: 4 }\n",
+                     "    Line { site: 0x30, place: 0x600, way: .Padding, jump: 0x700, is_end: false, is_entered: false, is_tap: true, only: .Always, first: 0, givens: 2 }\n"
+                     "    Line { site: 0x40, place: 0x500, way: .Here, jump: 0x500, is_end: false, is_entered: false, is_tap: false, only: .Always, first: 2, givens: 1 }\n"
+                     "    Line { site: 0x40, place: 0x540, way: .After, jump: 0x53b, is_end: true, is_entered: false, is_tap: false, only: .Always, first: 3, givens: 1 }\n"
+                     "    Line { site: 0x50, place: 0x800, way: .Here, jump: 0x800, is_end: false, is_entered: true, is_tap: false, only: .Always, first: 4, givens: 4 }\n",
                      # The answer in RAX is argument 1 by its address, and what was second here is third on Windows.
                      "    Given { into: .Argument(2), is_short: true,", "    Term { kind: .Copy, first: 17, times: 1, second: 255, seconds: 0, number: 0 }\n",
                      "    Term { kind: .Load, first: 11, times: 1, second: 255, seconds: 0, number: 8 }\n    Term { kind: .Sum, first: 64, times: 1, second: 255, seconds: 0, number: 16 }\n",

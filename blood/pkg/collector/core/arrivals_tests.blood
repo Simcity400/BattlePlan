@@ -94,10 +94,10 @@ test "sums, words behind words and what is taken away" {
     assert here(place_at(.DaysShown, 0xeea04a), registers, [(at(.R12) + 8, 0x6000)]).call.arguments[..2] == [at(.Rbx), 0x6008]
     // AT(taken_removed, 0xee9166, rsi=r12, rdi=r13, r13=r14*8-0x8).
     let taken = here(place_at(.TakenRemoved, 0xee9166), registers, []).notice()
-    assert taken.register(.Rsi) == at(.R12) && taken.register(.Rdi) == at(.R13) && taken.register(.R13) == at(.R14) * 8 - 8 && taken.register(.R14) == 0 && taken.stack == 0x5000
+    assert taken.register(.Rsi) == at(.R12) && taken.register(.Rdi) == at(.R13) && taken.register(.R13) == at(.R14) * 8 - 8 && taken.register(.R14) == 0 && taken.stack == 0x4ff8 && taken.call.stack == 0x4ff8
     // AT(window_past_viewer, 0x1ff5f7f, rbp=rsp, r14=0x1-rbx): nothing is below 0, it wraps as the game's own numbers do.
     let past = here(place_at(.WindowPastViewer, 0x1ff5f7f), registers, []).notice()
-    assert past.register(.Rbp) == 0x5000 && past.register(.R14) == 1u64.wrapping_sub(at(.Rbx))
+    assert past.register(.Rbp) == 0x5000 && past.stack == 0x4ff8 && past.register(.R14) == 1u64.wrapping_sub(at(.Rbx))
 }
 
 test "a place that stands for two hooks asks for whom the game came" {
@@ -133,7 +133,7 @@ test "a notice of a function's entry has the arguments under the names of Window
     assert notice.register(.Rcx) == at(.Rdi) && notice.register(.Rdx) == at(.Rsi) && notice.register(.R8) == at(.Rdx) && notice.register(.R9) == at(.Rcx)
     assert notice.call.arguments[..4] == [at(.Rdi), at(.Rsi), at(.Rdx), at(.Rcx)]
     let wiped = here(native_places(.LandWipe)[0], told_apart(), []).notice()
-    assert wiped.call.arguments == [at(.Rdi), at(.Rsi), 0, 0, 0, 0, 0, 0] && wiped.register(.Rcx) == at(.Rdi)
+    assert wiped.call.arguments == [at(.Rdi), at(.Rsi), 0, 0, 0, 0, 0, 0] && wiped.register(.Rcx) == at(.Rdi) && wiped.stack == 0x5000
 }
 
 test "a hook for which another speaks has no place of its own" {

@@ -438,7 +438,7 @@ priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.o
         }
         .Diplomacy | .ScriptedDiplomacy => {
             note.maybe_word(engine.memory.read<u32>(a.wrapping_add(8)))
-            note.maybe_word(number_at(a.wrapping_add(0x1c)))
+            note.maybe_word(number_at(a.wrapping_add(engine.events.DiplomaticActionBody.RECIPIENT.offset)))
             put_text(mut note, if reason == .ScriptedDiplomacy || runs_a_script(a) { text_behind(a.wrapping_add(engine.events.PoliticsSites.ACTION_TEMPLATE), 0x10) } else { .None })
         }
         .Focus | .FocusRefund => {
