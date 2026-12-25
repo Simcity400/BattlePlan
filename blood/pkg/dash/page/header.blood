@@ -18,7 +18,8 @@ fn named_at(countries: Option<view dash.countries.Countries>, tag: str, hour: i3
     Named { name: own.title(), art, is_there: true }
 }
 priv fn plain_chip(label: str, art: Option<value.Art>) -> widget.core.CountryChip { widget.core.CountryChip { label: label.clone(), art: art.clone() } }
-priv fn globe() -> Option<value.Art> { let own = draw.icons.Icon.Globe.art(); .Some(value.Art { handle: own.handle, short: own.short }) }
+fn art_of(icon: draw.icons.Icon) -> value.Art { value.Art { handle: icon.handle(), short: icon.name() } }
+priv fn globe() -> Option<value.Art> { .Some(art_of(.Globe)) }
 
 /// The chip of a widget for several countries: the chosen ones, the first few, or all.
 priv fn chip_of_several(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, name_of: str -> Named) -> Option<widget.core.CountryChip> {
@@ -70,12 +71,11 @@ fn country_chip(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, pl
 priv const STORED: str = "stored-image/1/"
 /// The icon of a widget and its colour: the user's own for the kind, if there is one.
 fn icon_of(view: settings.pages.ViewRef, icons: std.BTreeMap<str, settings.look.IconStyle>) -> (Option<value.Art>, Option<draw.marks.Rgba>) {
-    let usual = dash.kinds.icon(view).art()
-    let (art, ink): (value.Art, Option<draw.marks.Rgba>) = (value.Art { handle: usual.handle, short: usual.short }, .None)
+    let (art, ink): (value.Art, Option<draw.marks.Rgba>) = (art_of(dash.kinds.icon(view)), .None)
     let .Some(style) = icons.get_view(view.kind) else { return (.Some(art), .None) }
     if style.icon is .Some(own) {
         match own {
-            .Named(name) => if draw.icons.Icon.from_name(name) is .Some(icon) { let held = icon.art(); art = value.Art { handle: held.handle, short: held.short } }
+            .Named(name) => if draw.icons.Icon.from_name(name) is .Some(icon) { art = art_of(icon) }
             .Image(name) => art = value.Art { handle: "$STORED$name", short: view.kind.clone() }
         }
     }

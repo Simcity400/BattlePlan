@@ -137,7 +137,7 @@ fn supremacy_shares(options: views.shared.Options, on: views.shared.Ground, mut 
     rows.for_each { _, at => shown.push(at) }
     let names = views.shared.Work.names(on, mut work, 0, shown)?
     let answer = work.answer(0)?
-    let picked = views.air.picked_areas(options)
+    let picked = views.shared.picked_areas(options)
     let bars: Vec<SeaBar> = []
     for at in 0..shown.len() {
         let row = shown[at].to_u64()
@@ -233,7 +233,7 @@ fn minefields(options: views.shared.Options, on: views.shared.Ground, mut work: 
     }
     let is_by_name = options.choice(views.shared.ORDER) == BY_NAME
     if is_by_name { bars.sort_by_key { bar => sort_name(bar) } }
-    let picked = views.air.picked_areas(options)
+    let picked = views.shared.picked_areas(options)
     let quiet: Map<u32, value.Value<value.Text>> = Map.new()
     for area in picked { quiet.insert(area, facts.naval.region_name(area, facts.naval.NOT_A_SEA_REGION)) }
     let none: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)

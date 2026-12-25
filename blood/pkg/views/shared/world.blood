@@ -374,3 +374,35 @@ fn Tenancy.countries_of(tenancy: Tenancy, tag: str) -> Vec<u32> {
     }
     []
 }
+
+/// Hours in which a country had a slot, both ends included.
+@derive(Copy, Eq)
+pub struct CountryStay { pub slot: u32, pub first: i32, pub last: i32 }
+/// Which slots a country had from one hour to another, by first hour. `owners`: whose each stay is.
+fn stints_of(stays: [facts.shared.Stay], owners: [u32], country: u32, first: i32, last: i32) -> Vec<CountryStay> {
+    let stints: Vec<CountryStay> = []
+    for at in 0..stays.len() {
+        let stay: view facts.shared.Stay = stays[at]
+        let until = stay.last ?? last
+        if owners[at] == country && stay.first <= last && until >= first { stints.push(CountryStay { slot: stay.slot, first: std.num.max(stay.first, first), last: std.num.min(until, last) }) }
+    }
+    stints.sort_by_key({ stint => stint.first })
+    stints
+}
+fn Tenancy.stints(tenancy: Tenancy, country: u32, first: i32, last: i32) -> Vec<CountryStay> { stints_of(tenancy.stays, tenancy.owners, country, first, last) }
+/// The chosen country among those of the line, by its place there. It has to be chosen, to have been there, and to be one alone: two that had
+/// the tag at once are told apart only while both are there.
+fn chosen_line(options: Options, tenancy: Tenancy) -> u32 fails { Fault } {
+    let .Some(tag) = options.country(COUNTRY) else { fail choose_country() }
+    if tenancy.refused is .Some(why) { fail not_recorded(why) }
+    let countries = tenancy.countries_of(tag.to_owned())
+    if countries.is_empty() { fail country_absent() }
+    if countries.len() > 1 { fail shared_tag() }
+    countries[0]
+}
+/// For each country that a tag means (`GER`, or `GER#1`), which slots it had from one hour to another. In a frame a look at who held what.
+pub fn Work.country_stays(on: Ground, mut work: Work, tag: str, first: i32, last: i32) -> Vec<Vec<CountryStay>> needs { facts.kit.Content } {
+    work.settle_tenancy(on)
+    let countries = work.tenancy[0].countries_of(tag)
+    [work.tenancy[0].stints(country, first, last) for country in countries]
+}

@@ -1,9 +1,9 @@
 namespace facts.world
 
 /// A map of three provinces, two in region 16 and one in region 18.
-priv fn small_map() -> record.tables.domains.weather.temperature.Content {
-    let provinces: Vec<record.tables.domains.weather.temperature.Province> = [record.tables.domains.weather.temperature.Province { active: true, neighbours: [], area: .Some(area), terrain: .Ok(.None) } for area in [16u32, 18, 16]]
-    record.tables.domains.weather.temperature.Content { provinces, periods: std.BTreeMap.new(), settings: record.tables.domains.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] } }
+priv fn small_map() -> game.weather.temperature.Content {
+    let provinces: Vec<game.weather.temperature.Province> = [game.weather.temperature.Province { active: true, neighbours: [], area: .Some(area), terrain: .Ok(.None) } for area in [16u32, 18, 16]]
+    game.weather.temperature.Content { provinces, periods: std.BTreeMap.new(), settings: game.weather.temperature.Settings { variation: 0, max_change: 0, smoothing: 0, change_smoothing: 0, provinces_per_update: 1, terrain: [] } }
 }
 /// An old recording: the temperature of the hour and nothing else.
 priv fn hourly(degrees: [i64], stand: facts.kit.Stand) -> facts.kit.TableAt {
@@ -12,7 +12,7 @@ priv fn hourly(degrees: [i64], stand: facts.kit.Stand) -> facts.kit.TableAt {
     facts.kit.made_table(fields, stand, keyed)
 }
 /// Walks through hours as `find_temperatures` does it, but for reading them.
-priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<record.tables.domains.weather.temperature.Content, str>) -> Temperatures {
+priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<game.weather.temperature.Content, str>) -> Temperatures {
     let of = AreaPlan.of(content)
     let walk = RegionWalk.new(of, hours[0].0)
     let past = facts.sweep.Past.starting([hours[0].1.clone()])

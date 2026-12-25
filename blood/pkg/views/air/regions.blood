@@ -165,7 +165,7 @@ fn superiority_regions(options: views.shared.Options, on: views.shared.Ground, m
     let bars = if is_viewpoint { viewpoint_areas(options, on, areas, mut spec, mut work)? } else { side_areas(options, on, areas, mut spec, mut work)? }
     if spec.unranked is .None && bars.any({ bar => !bar.is_known }) { spec.unranked = .Some("A region's air superiority scores are not recorded at this hour.") }
     areas_in_order(mut bars, options.choice(views.shared.ORDER).to_owned())
-    let picked = picked_areas(options)
+    let picked = views.shared.picked_areas(options)
     if !picked.is_empty() {
         let names = strategic_names(on, 2, picked, mut work)?
         let nothing: Vec<Option<value.Value<value.number.Fixed>>> = if is_viewpoint { [.Some(.Known(value.number.Fixed.ZERO)), .Some(.Known(value.number.Fixed.ZERO))] } else { [] }
@@ -316,7 +316,7 @@ fn statistics_picture(options: views.shared.Options, on: views.shared.Ground, mu
     let statistic = std.num.parse_u64(channel.key) ?? facts.air.STATISTICS
     if statistic >= facts.air.STATISTICS { fail views.shared.not_recorded("Unknown air statistics channel ${game.text.quoted(channel.key)}") }
     let within = chosen_theatre_areas(options, 4, work)?
-    let picked = picked_areas(options)
+    let picked = views.shared.picked_areas(options)
     let spec = widget.bars.Spec {
         form: .Paired, sides: (facts.air.statistic_label(statistic, false), facts.air.statistic_label(statistic, true)), format: .Number(value.format.NumberFormat { decimals: 2 })
         name_header: .Some("Region"), empty: .Some(value.body.Empty { label: "No Air Activity" }), ratio: if options.toggle(views.shared.RATIO) { .Some(views.shared.RATIO_DECIMALS) } else { .None }

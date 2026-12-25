@@ -44,16 +44,8 @@ priv fn fighters_lost(_seen: views.shared.Leading) -> views.shared.Leads { .Rows
 fn measure_offer(name: str, first: (str, str), second: (str, str), default: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [first.clone(), second.clone()], default: default.clone() } } }
 fn rank_offer(first: (str, str), second: (str, str), default: str) -> views.shared.Offer { views.shared.Offer { name: views.shared.MEASURE.clone(), label: "Rank By", kind: .Choice { choices: [first.clone(), second.clone()], default: default.clone() } } }
 
-/// The numbers among some keys, in their order. A key that is none is left out.
-fn numbers_of(keys: [str]) -> Vec<u32> {
-    let numbers: Vec<u32> = []
-    for key in keys { if (try std.num.parse_u32(key)).ok() is .Some(number) { numbers.push(number) } }
-    numbers
-}
-/// The strategic regions that somebody chose, in the order of the choice.
-fn picked_areas(options: views.shared.Options) -> Vec<u32> { numbers_of(options.rows(views.shared.PICKED_REGIONS)) }
 /// The lists that `air.losses` is asked with: the regions, then the causes, each number once and in rising order. An empty one stands for all.
-fn loss_lists(options: views.shared.Options) -> Vec<Vec<u32>> { [in_rising_order(picked_areas(options)), in_rising_order(numbers_of(options.rows(CAUSES)))] }
+fn loss_lists(options: views.shared.Options) -> Vec<Vec<u32>> { [in_rising_order(views.shared.picked_areas(options)), in_rising_order(views.shared.numbers_of(options.rows(CAUSES)))] }
 fn in_rising_order(numbers: [u32]) -> Vec<u32> {
     let own = numbers.to_vec()
     own.sort()

@@ -6,6 +6,8 @@ namespace campaign.open
 pub fn Campaign.of_line(campaign: Campaign, line: u64) -> view facts.all.LineFacts from { campaign } {
     campaign.of_lines[if line + 1 < campaign.of_lines.len() { line + 1 } else { 0 }]
 }
+/// The first hour of a line.
+pub fn Campaign.began(campaign: Campaign, line: u64) -> i32 { campaign.lines[line].stretches[0].first }
 fn nothing_of_a_line() -> facts.all.LineFacts { facts.all.LineFacts.none(facts.shared.NO_TENURES) }
 
 /// Whether the tenures have to be made: those of another state are shown until then. What the open campaign will bring along is not made for

@@ -7,6 +7,11 @@ namespace views.shared
 
 /// How much of the time a chart asks for, and on how many points across: from the option `WINDOW`, and the zoom and the width of its room.
 pub fn chart_reach(options: Options, room: Room) -> facts.kit.Reach { facts.kit.Reach { trailing: trailing_hours(options), zoom: room.zoom, across: room.across } }
+/// The first hour that a timeline shows: the line's, or that of the live window.
+pub fn timeline_first(options: Options, on: Ground) -> i32 {
+    let .Some(hours) = trailing_hours(options) else { return on.began }
+    std.num.max(on.hour().to_i64() - hours.to_i64() + 1, on.began.to_i64()).to_i32()
+}
 /// The hours of the live window, or nothing for all of the campaign.
 pub fn trailing_hours(options: Options) -> Option<u32> {
     let days: u32 = match options.choice(WINDOW) { "month" => 31, "quarter" => 92, "year" => 365, _ => 0 }

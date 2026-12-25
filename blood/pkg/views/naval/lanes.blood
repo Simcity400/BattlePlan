@@ -1,7 +1,7 @@
 /// Lanes over time: a sea region each, as one country sees it. A lane follows the country from slot to slot, and where its own line has nothing
 /// another one speaks: that of every viewer, or the reason why nobody knows the country's convoys.
 ///
-/// The stretches, the country's slots and the order of the lanes are worked out as for the air (`views.air`).
+/// The stretches, the country's slots and the order of the lanes are worked out as for the air (`views.shared`).
 namespace views.naval
 
 const TIMELINE_TITLE: str = "Naval Supremacy"
@@ -34,7 +34,7 @@ fn safety_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
 }
 
 /// Puts what a line shows from one hour to another into the hours of `left` that nothing is known of yet, and takes those out.
-fn fill_from(lines: facts.kit.Lines, key: u64, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>, mut left: Vec<(i32, i32)>, mut pieces: Vec<views.air.LanePiece>) {
+fn fill_from(lines: facts.kit.Lines, key: u64, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>, mut left: Vec<(i32, i32)>, mut pieces: Vec<views.shared.LanePiece>) {
     if left.is_empty() { return }
     let last = lines.frame.last
     let open = std.mem.replace(mut left, [])
@@ -44,23 +44,23 @@ fn fill_from(lines: facts.kit.Lines, key: u64, tile_of: views.shared.Stretch -> 
             for hours in open {
                 let (first, end) = (std.num.max(from, hours.0), std.num.min(until ?? last, hours.1))
                 if first > end { continue }
-                pieces.push(views.air.LanePiece { first, last: end, tile: tile.clone() })
+                pieces.push(views.shared.LanePiece { first, last: end, tile: tile.clone() })
                 taken.push((first, end))
             }
         }
     }
     taken.sort()
-    for hours in open { left.append_copy(views.air.hours_without(hours.0, hours.1, taken)) }
+    for hours in open { left.append_copy(views.shared.hours_without(hours.0, hours.1, taken)) }
 }
 /// The runs of a region: what the first of the keys shows, where it shows nothing the second, and so on. `keys_of`: those for a slot.
-fn followed_runs(lines: facts.kit.Lines, stints: [views.air.Stint], moved: [(i32, i32)], keys_of: u32 -> Vec<u64>, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>) -> Vec<widget.lanes.Run> {
-    let pieces: Vec<views.air.LanePiece> = [views.air.LanePiece { first: own.0, last: own.1, tile: unread_tile(MOVED) } for own in moved]
+fn followed_runs(lines: facts.kit.Lines, stints: [views.shared.CountryStay], moved: [(i32, i32)], keys_of: u32 -> Vec<u64>, tile_of: views.shared.Stretch -> Option<widget.lanes.Tile>) -> Vec<widget.lanes.Run> {
+    let pieces: Vec<views.shared.LanePiece> = [views.shared.LanePiece { first: own.0, last: own.1, tile: unread_tile(MOVED) } for own in moved]
     for own in stints {
-        let left = views.air.hours_without(own.first, own.last, moved)
+        let left = views.shared.hours_without(own.first, own.last, moved)
         for key in keys_of(own.slot) { fill_from(lines, key, tile_of, mut left, mut pieces) }
     }
     pieces.sort_by_key({ piece => piece.first })
-    views.air.runs_of(pieces, lines.frame.last)
+    views.shared.runs_of(pieces, lines.frame.last)
 }
 /// Every key that a line of the frame has, each once.
 priv fn keys_of_lines(lines: facts.kit.Lines) -> Vec<u64> {
@@ -70,7 +70,7 @@ priv fn keys_of_lines(lines: facts.kit.Lines) -> Vec<u64> {
     keys.dedup()
     keys
 }
-priv fn slots_in(stints: [views.air.Stint]) -> Vec<u32> {
+priv fn slots_in(stints: [views.shared.CountryStay]) -> Vec<u32> {
     let slots: Vec<u32> = [own.slot for own in stints]
     slots.sort()
     slots.dedup()
@@ -80,18 +80,19 @@ priv fn slots_in(stints: [views.air.Stint]) -> Vec<u32> {
 /// `naval-supremacy/timeline`. In a frame: nothing until a score of the country or of every viewer moves; else the steps of the country's regions,
 /// not those of all countries.
 fn supremacy_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    work.has_countries(on)
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
     let drilled = views.shared.drilled_area(options)?
     let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
-    let (lanes, stints, frame, gaps): (Vec<views.air.AreaLane>, Vec<views.air.Stint>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, stints, frame, gaps): (Vec<views.shared.AreaLane>, Vec<views.shared.CountryStay>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
         let lines = work.lines(0)?
-        let own = views.air.stints_of(options, on.tenures, lines.frame.first, lines.frame.last)?
-        (supremacy_lanes(lines, own, only), own, lines.frame, views.air.lane_gaps(lines))
+        let own = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
+        (supremacy_lanes(lines, own, only), own, lines.frame, views.shared.lane_gaps(lines))
     }
     let order: Vec<u32> = []
     if only is .Some(area) { order.push(area) } else {
         lanes.retain({ lane => !lane.runs.is_empty() })
-        order = views.air.lane_order(options, lanes, frame.last)
+        order = views.shared.lane_order(options, lanes, frame.last)
     }
     let spec = widget.lanes.Spec {
         scale: widget.heat.Scale { format: .Integer }, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec(), scores: .Some("Dominance"), categories: control_categories()
@@ -107,9 +108,9 @@ fn supremacy_timeline(options: views.shared.Options, on: views.shared.Ground, mu
         shown.push(lane_of(lanes, area, if only is .Some(_) { known_words("Control") } else { name }))
     }
     spec.drill = .Some(if only is .Some(_) { widget.core.Drillable { trail: [part.1.clone() for part in parts], parts: [], share: .None, held: [], moved: .None } } else { widget.core.Drillable { trail: [], parts, share: .None, held: [], moved: .None } })
-    views.air.lanes_made(frame.last, spec, shown)?
+    views.shared.lanes_made(frame.last, spec, shown)?
 }
-priv fn lane_of(lanes: [views.air.AreaLane], area: u32, name: value.Value<value.Text>) -> widget.lanes.Lane {
+priv fn lane_of(lanes: [views.shared.AreaLane], area: u32, name: value.Value<value.Text>) -> widget.lanes.Lane {
     let lane = widget.lanes.Lane { key: value.RowKey.of("$area"), name: name.clone() }
     if lanes.find_index({ own => own.area == area }) is .Some(at) {
         lane.runs = lanes[at].runs.clone()
@@ -134,7 +135,7 @@ priv fn ships_in(work: views.shared.Work, slot: u32, area: u32) -> Option<(value
     .Some((answer.figure(facts.naval.SUPREMACY_OWN_SHIPS, row), answer.figure(facts.naval.SUPREMACY_ENEMY_SHIPS, row)))
 }
 /// The lanes of the regions that the country or every viewer had a state in, by number. `only`: this region alone.
-fn supremacy_lanes(lines: facts.kit.Lines, stints: [views.air.Stint], only: Option<u32>) -> Vec<views.air.AreaLane> {
+fn supremacy_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay], only: Option<u32>) -> Vec<views.shared.AreaLane> {
     let slots = slots_in(stints)
     let areas: Vec<u32> = []
     for key in keys_of_lines(lines) {
@@ -143,23 +144,23 @@ fn supremacy_lanes(lines: facts.kit.Lines, stints: [views.air.Stint], only: Opti
     }
     areas.sort()
     areas.dedup()
-    let moved = views.air.moved_steps(lines.frame, lines.edge, stints)
-    let lanes: Vec<views.air.AreaLane> = []
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
+    let lanes: Vec<views.shared.AreaLane> = []
     for area in areas {
         let runs = followed_runs(lines, stints, moved, { slot => [key for key in [facts.shared.side_line(slot, area, .Main) ?? NO_LINE, facts.shared.side_line(facts.naval.EVERY_VIEWER, area, .Main) ?? NO_LINE] if key != NO_LINE] }, control_tile)
-        lanes.push(views.air.AreaLane { area, runs, scores: if only is .Some(_) { followed_scores(lines, stints, moved, area) } else { [] } })
+        lanes.push(views.shared.AreaLane { area, runs, scores: if only is .Some(_) { followed_scores(lines, stints, moved, area) } else { [] } })
     }
     lanes
 }
 priv const NO_LINE: u64 = std.u64.MAX
 /// Both sides' scores in a region: the country's own in the hours in which it has a state of its own, else those of every viewer. Only an opened
 /// region shows them.
-fn followed_scores(lines: facts.kit.Lines, stints: [views.air.Stint], moved: [(i32, i32)], area: u32) -> Vec<widget.lanes.Score> {
+fn followed_scores(lines: facts.kit.Lines, stints: [views.shared.CountryStay], moved: [(i32, i32)], area: u32) -> Vec<widget.lanes.Score> {
     let last = lines.frame.last
     let scores: Vec<widget.lanes.Score> = []
     for own in stints {
-        let left = views.air.hours_without(own.first, own.last, moved)
-        let with_own: Vec<views.air.LanePiece> = []
+        let left = views.shared.hours_without(own.first, own.last, moved)
+        let with_own: Vec<views.shared.LanePiece> = []
         if facts.shared.side_line(own.slot, area, .Main) is .Some(key) { fill_from(lines, key, control_tile, mut left, mut with_own) }
         let own_hours: Vec<(i32, i32)> = [(piece.first, piece.last) for piece in with_own]
         for (viewer, hours) in [(own.slot, own_hours), (facts.naval.EVERY_VIEWER, left)] {
@@ -173,24 +174,25 @@ fn followed_scores(lines: facts.kit.Lines, stints: [views.air.Stint], moved: [(i
         }
     }
     scores.sort_by_key({ score => score.start })
-    views.air.joined_scores(scores)
+    views.shared.joined_scores(scores)
 }
 
 /// `convoy-health/default`. In a frame: nothing until a figure or a route of any country moves; else the steps of the country's regions.
 fn convoy_health(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    work.has_countries(on)
-    let (lanes, frame, gaps): (Vec<views.air.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    work.settle_tenancy(on)
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
         let lines = work.lines(0)?
-        (convoy_lanes(lines, views.air.stints_of(options, on.tenures, lines.frame.first, lines.frame.last)?), lines.frame, views.air.lane_gaps(lines))
+        (convoy_lanes(lines, work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)), lines.frame, views.shared.lane_gaps(lines))
     }
     lanes.retain({ lane => !lane.runs.is_empty() })
-    let shown: Vec<widget.lanes.Lane> = [lane_of(lanes, area, facts.naval.region_name(area, facts.naval.NOT_A_REGION)) for area in views.air.lane_order(options, lanes, frame.last)]
+    let shown: Vec<widget.lanes.Lane> = [lane_of(lanes, area, facts.naval.region_name(area, facts.naval.NOT_A_REGION)) for area in views.shared.lane_order(options, lanes, frame.last)]
     let scale = widget.heat.Scale { ramp: .Status, range: .Fixed { low: value.number.Fixed.ZERO, high: value.number.Fixed.integer(100) }, format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS) }
-    views.air.lanes_made(frame.last, widget.lanes.Spec { scale, start: frame.first, end: frame.last, gaps, legend: views.shared.legend_at(options) }, shown)?
+    views.shared.lanes_made(frame.last, widget.lanes.Spec { scale, start: frame.first, end: frame.last, gaps, legend: views.shared.legend_at(options) }, shown)?
 }
 /// The lanes of the regions that the country's convoys crossed, by number. Where nobody knows which these are, a lane says why in the hours in which
 /// its region has no figure of its own.
-fn convoy_lanes(lines: facts.kit.Lines, stints: [views.air.Stint]) -> Vec<views.air.AreaLane> {
+fn convoy_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay]) -> Vec<views.shared.AreaLane> {
     let slots = slots_in(stints)
     let areas: Vec<u32> = []
     for key in keys_of_lines(lines) {
@@ -198,9 +200,9 @@ fn convoy_lanes(lines: facts.kit.Lines, stints: [views.air.Stint]) -> Vec<views.
     }
     areas.sort()
     areas.dedup()
-    let moved = views.air.moved_steps(lines.frame, lines.edge, stints)
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
     [
-        views.air.AreaLane { area, runs: followed_runs(lines, stints, moved, { slot => [(slot.to_u64() << 32) | area.to_u64(), (slot.to_u64() << 32) | facts.naval.UNKNOWN_TRAFFIC.to_u64(), facts.naval.UNKNOWN_TRAFFIC_OF_ALL] }, safety_tile) }
+        views.shared.AreaLane { area, runs: followed_runs(lines, stints, moved, { slot => [(slot.to_u64() << 32) | area.to_u64(), (slot.to_u64() << 32) | facts.naval.UNKNOWN_TRAFFIC.to_u64(), facts.naval.UNKNOWN_TRAFFIC_OF_ALL] }, safety_tile) }
         for area in areas
     ]
 }

@@ -170,7 +170,7 @@ priv fn list_rows(choices: views.shared.Choices, options: views.shared.Options, 
     let given: view facts.kit.Answer = work.answers.of[question].answer
     if given.missing is .Some(why) { return Offers { rows: [], missing: .Some(why.clone()), held: given.held.and(stands[stand].own_hours) } }
     let held = given.held.and(stands[stand].own_hours).and(stands[stand].world.held())
-    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there)
+    let on = ground(campaign.recording, campaign.held_columns(), campaign.held_findings(), campaign.of_line(track.line).tenures, stands[stand], there, campaign.began(track.line))
     // Only the rows of the countries that the widget is about are offered, where it is about some: the header's, chosen ones or all.
     let told = try views.shared.country_scope(options, choices.choose)
     let scope: views.shared.CountryScope = if told is .Ok(own) { own.clone() } else { .Every }

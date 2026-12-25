@@ -9,73 +9,8 @@ priv const UNREASONED: str = "The recording gives no reason."
 priv const NO_AIR_ACTIVITY: str = "No Air Activity"
 priv const TIMELINE_TITLE: str = "Air Superiority"
 
-/// Hours in which a lane shows the same, both ends included.
-struct LanePiece { first: i32, last: i32, tile: widget.lanes.Tile }
-/// Pieces in the order of their hours as the runs of a lane: equal neighbours are one, and what goes on at the last hour has no end.
-fn runs_of(pieces: [LanePiece], last: i32) -> Vec<widget.lanes.Run> {
-    let runs: Vec<widget.lanes.Run> = []
-    let ended: i32 = 0
-    for piece in pieces {
-        let count = runs.len()
-        if count > 0 && ended + 1 == piece.first && runs[count - 1].tile == piece.tile { runs[count - 1].end = .Some(piece.last) } else { runs.push(widget.lanes.Run { start: piece.first, end: .Some(piece.last), tile: piece.tile.clone() }) }
-        ended = piece.last
-    }
-    if !runs.is_empty() && ended >= last { runs[runs.len() - 1].end = .None }
-    runs
-}
 priv fn reason_of(why: str) -> value.Reason { value.Reason.of(if game.text.trim(why).is_empty() { UNREASONED } else { why }) }
 
-/// The hours in which the chosen country held a slot.
-@derive(Copy, Eq)
-struct Stint { slot: u32, first: i32, last: i32 }
-/// The chosen country among those of the line, by its place there. It has to be chosen, to have been there, and to be one alone: two that had
-/// the tag at once are told apart only while both are there.
-priv fn chosen_line(options: views.shared.Options, tenancy: views.shared.Tenancy) -> u32 fails { views.shared.Fault } {
-    let .Some(tag) = options.country(views.shared.COUNTRY) else { fail views.shared.choose_country() }
-    if tenancy.refused is .Some(why) { fail views.shared.not_recorded(why) }
-    let countries = tenancy.countries_of(tag.to_owned())
-    if countries.is_empty() { fail views.shared.country_absent() }
-    if countries.len() > 1 { fail views.shared.shared_tag() }
-    countries[0]
-}
-/// Which slots a country had from one hour to another. `owners`: whose each stay is.
-fn stints_of(stays: [facts.shared.Stay], owners: [u32], country: u32, first: i32, last: i32) -> Vec<Stint> {
-    let stints: Vec<Stint> = []
-    for at in 0..stays.len() {
-        let stay: view facts.shared.Stay = stays[at]
-        let until = stay.last ?? last
-        if owners[at] == country && stay.first <= last && until >= first { stints.push(Stint { slot: stay.slot, first: std.num.max(stay.first, first), last: std.num.min(until, last) }) }
-    }
-    stints.sort_by_key({ stint => stint.first })
-    stints
-}
-/// The whole steps of a chart within which the country came into a slot or left it: nobody can say whose their sums are.
-fn moved_steps(frame: facts.kit.Frame, edge: i32, stints: [Stint]) -> Vec<(i32, i32)> {
-    let steps: Vec<(i32, i32)> = []
-    for own in stints {
-        for hour in [own.first, own.last.saturating_add(1)] {
-            if hour <= frame.first || hour >= edge { continue }
-            let step = facts.kit.step_of(hour, frame.shift)
-            let start = std.num.max(facts.kit.step_start(step, frame.shift).to_i32(), frame.first)
-            if hour != start { steps.push((start, (facts.kit.step_start(step + 1, frame.shift) - 1).to_i32())) }
-        }
-    }
-    steps.sort()
-    steps.dedup()
-    steps
-}
-/// What is left of some hours without these others, which stand in their order.
-fn hours_without(first: i32, last: i32, others: [(i32, i32)]) -> Vec<(i32, i32)> {
-    let left: Vec<(i32, i32)> = []
-    let from = first
-    for own in others {
-        if own.1 < from || own.0 > last { continue }
-        if own.0 > from { left.push((from, own.0 - 1)) }
-        from = own.1 + 1
-    }
-    if from <= last { left.push((from, last)) }
-    left
-}
 /// The friendly share of a stretch, out of hundredths of a percent.
 fn share_tile(stretch: views.shared.Stretch) -> Option<widget.lanes.Tile> {
     let .Some(units) = stretch.units else { return if stretch.why is .Some(why) { .Some(.Level(value.not_recorded(reason_of(why)))) } else { .None } }
@@ -91,8 +26,6 @@ priv fn in_part(x: value.number.Fixed, stretch: views.shared.Stretch) -> value.V
     if stretch.is_bound { .Part { value: x, reason: value.Reason.of(PARTIAL_STEP), bound: .Partial } } else { .Known(x) }
 }
 
-/// A lane on its way.
-struct AreaLane { area: u32, runs: Vec<widget.lanes.Run>, scores: Vec<widget.lanes.Score> = [] }
 /// The keys of lines from one number to before another. `Lines.stepped` goes through all of them for it.
 priv fn keys_between(lines: facts.kit.Lines, low: u64, high: u64) -> Vec<u64> {
     let keys: Vec<u64> = [key for key in lines.stepped() if key >= low && key < high]
@@ -102,7 +35,7 @@ priv fn keys_between(lines: facts.kit.Lines, low: u64, high: u64) -> Vec<u64> {
     keys
 }
 /// The lanes of the regions over which the country or its enemies had anything, by number. `only`: this region alone.
-priv fn viewed_lanes(lines: facts.kit.Lines, stints: [Stint], only: Option<u32>) -> Vec<AreaLane> {
+priv fn viewed_lanes(lines: facts.kit.Lines, stints: [views.shared.CountryStay], only: Option<u32>) -> Vec<views.shared.AreaLane> {
     let areas: Vec<u32> = []
     let slots: Vec<u32> = []
     for own in stints {
@@ -113,50 +46,29 @@ priv fn viewed_lanes(lines: facts.kit.Lines, stints: [Stint], only: Option<u32>)
             if measure == .Some(.Main) && (only is .None || only == .Some(area)) { areas.push(area) }
         }
     }
-    let moved = moved_steps(lines.frame, lines.edge, stints)
+    let moved = views.shared.moved_steps(lines.frame, lines.edge, stints)
     let last = lines.frame.last
-    let lanes: Vec<AreaLane> = []
+    let lanes: Vec<views.shared.AreaLane> = []
     for area in in_rising_order(areas) {
-        let pieces: Vec<LanePiece> = [LanePiece { first: own.0, last: own.1, tile: .Level(value.not_recorded(value.Reason.of(MOVED))) } for own in moved]
+        let pieces: Vec<views.shared.LanePiece> = [views.shared.LanePiece { first: own.0, last: own.1, tile: .Level(value.not_recorded(value.Reason.of(MOVED))) } for own in moved]
         let scores: Vec<widget.lanes.Score> = []
         for own in stints {
             let (.Some(share), .Some(friendly), .Some(enemy)) = (facts.shared.side_line(own.slot, area, .Main), facts.shared.side_line(own.slot, area, .Friendly), facts.shared.side_line(own.slot, area, .Enemy)) else { continue }
             views.shared.each_stretch(lines, share) { from, until, stretch =>
                 if share_tile(stretch) is .Some(tile) {
-                    for left in hours_without(std.num.max(from, own.first), std.num.min(until ?? last, own.last), moved) { pieces.push(LanePiece { first: left.0, last: left.1, tile: tile.clone() }) }
+                    for left in views.shared.hours_without(std.num.max(from, own.first), std.num.min(until ?? last, own.last), moved) { pieces.push(views.shared.LanePiece { first: left.0, last: left.1, tile: tile.clone() }) }
                 }
             }
             for score in views.shared.paired_scores(lines, friendly, enemy) {
-                for left in hours_without(std.num.max(score.start, own.first), std.num.min(score.end ?? last, own.last), moved) { scores.push(widget.lanes.Score { start: left.0, end: if left.1 < last { .Some(left.1) } else { .None }, friendly: score.friendly.clone(), enemy: score.enemy.clone() }) }
+                for left in views.shared.hours_without(std.num.max(score.start, own.first), std.num.min(score.end ?? last, own.last), moved) { scores.push(widget.lanes.Score { start: left.0, end: if left.1 < last { .Some(left.1) } else { .None }, friendly: score.friendly.clone(), enemy: score.enemy.clone() }) }
             }
         }
         pieces.sort_by_key({ piece => piece.first })
-        lanes.push(AreaLane { area, runs: runs_of(pieces, last), scores: joined_scores(scores) })
+        lanes.push(views.shared.AreaLane { area, runs: views.shared.runs_of(pieces, last), scores: views.shared.joined_scores(scores) })
     }
     lanes
 }
-/// Scores of the same height that follow each other are one.
-fn joined_scores(scores: [widget.lanes.Score]) -> Vec<widget.lanes.Score> {
-    let out: Vec<widget.lanes.Score> = []
-    for own in scores {
-        let count = out.len()
-        if count > 0 && out[count - 1].end == .Some(own.start - 1) && out[count - 1].friendly == own.friendly && out[count - 1].enemy == own.enemy { out[count - 1].end = own.end } else { out.push(own.clone()) }
-    }
-    out
-}
 
-/// The regions in the order in which their lanes stand: as they were dragged, as they were picked, else those that show something now first.
-/// Region 0 stands for no place and is only shown when somebody picks it.
-priv fn lane_order(options: views.shared.Options, lanes: [AreaLane], last: i32) -> Vec<u32> {
-    let seen: Vec<views.shared.SeenLane> = []
-    for lane in lanes {
-        if lane.area == 0 || lane.runs.is_empty() { continue }
-        let end = lane.runs[lane.runs.len() - 1].end
-        seen.push(views.shared.SeenLane { key: "${lane.area}", is_active: end is .None, latest: end ?? last })
-    }
-    let picked: Vec<str> = ["$area" for area in picked_areas(options)]
-    numbers_of(views.shared.arranged_lanes(views.shared.lanes_by_hand(options), picked, seen))
-}
 /// What the regions of some lanes are called: by the list of all regions, else by the rows of the view's own dataset, whose keys have the region
 /// above (`is_above`) or below.
 priv fn lane_names(on: views.shared.Ground, areas: [u32], is_above: bool, mut work: views.shared.Work) -> (Map<u32, value.Value<value.Text>>, str) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
@@ -179,39 +91,23 @@ priv fn lane_names(on: views.shared.Ground, areas: [u32], is_above: bool, mut wo
     }
     (named, why)
 }
-/// Hours without a recording up to the last one that is shown.
-priv fn lane_gaps(lines: facts.kit.Lines) -> Vec<widget.lanes.Gap> {
-    let (first, last) = (lines.frame.first, lines.frame.last)
-    let gaps: Vec<widget.lanes.Gap> = []
-    for span in views.shared.dark_spans(lines, first) {
-        let from = std.num.max(span.first, first)
-        let until = std.num.min(span.last ?? last, last)
-        if from <= until { gaps.push(widget.lanes.Gap { first: from, last: until }) }
-    }
-    gaps
-}
-priv fn lanes_made(hour: i32, move spec: widget.lanes.Spec, move lanes: Vec<widget.lanes.Lane>) -> views.shared.Picture fails { views.shared.Fault } {
-    let made = widget.lanes.Lanes { hour, spec, lanes }
-    made.check() catch { refused => fail views.shared.not_built(refused.why) }
-    .Lanes(Box.new(made))
-}
 
 /// `air-superiority/timeline`. In a frame: nothing while the lines stand; else the steps of the country's regions, not of all countries'.
 fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.settle_tenancy(on)
-    let country = chosen_line(options, work.tenancy[0])?
+    let country = views.shared.chosen_line(options, work.tenancy[0])?
     let drilled = views.shared.drilled_area(options)?
     let only: Option<u32> = if drilled is .Some(own) { .Some(own.area) } else { .None }
-    let (lanes, frame, gaps): (Vec<AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
         let lines = work.lines(0)?
-        let stints = stints_of(work.tenancy[0].stays, work.tenancy[0].owners, country, lines.frame.first, lines.frame.last)
-        (viewed_lanes(lines, stints, only), lines.frame, lane_gaps(lines))
+        let stints = work.tenancy[0].stints(country, lines.frame.first, lines.frame.last)
+        (viewed_lanes(lines, stints, only), lines.frame, views.shared.lane_gaps(lines))
     }
     let order: Vec<u32> = []
     if only is .Some(area) { order.push(area) } else {
         let within = chosen_theatre_areas(options, 3, work)?
         lanes.retain({ lane => !lane.runs.is_empty() && is_within(within, lane.area) })
-        order = lane_order(options, lanes, frame.last)
+        order = views.shared.lane_order(options, lanes, frame.last)
     }
     let (names, why) = lane_names(on, order, false, mut work)?
     if drilled is .Some(own) { if own.is_root && !names.contains(own.area) { fail views.shared.drill_gone(own.label) } }
@@ -234,7 +130,7 @@ fn viewpoint_timeline(options: views.shared.Options, on: views.shared.Ground, mu
     let spec = widget.lanes.Spec { scale, start: frame.first, end: frame.last, legend: views.shared.legend_at(options), ends: .Some(("Enemy", "Friendly")), scores: .Some("Air Score"), drill: .Some(drill) }
     if gaps.is_empty() { spec.empty = .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() }) }
     spec.gaps = gaps
-    lanes_made(frame.last, spec, shown)?
+    views.shared.lanes_made(frame.last, spec, shown)?
 }
 
 // Between the sides of the wars.
@@ -295,7 +191,7 @@ fn sides_runs(move changes: Vec<SideChange>, last: i32) -> Vec<widget.lanes.Run>
     // Where one stretch of a side ends and its next one begins at the same hour, the new one counts.
     changes.sort_by({ a, b => a.hour.cmp(b.hour).then(std.Ord.cmp(a.reading is .Some(_), b.reading is .Some(_))) })
     let held: std.BTreeMap<u64, SideReading> = std.BTreeMap.new()
-    let pieces: Vec<LanePiece> = []
+    let pieces: Vec<views.shared.LanePiece> = []
     let next: u64 = 0
     while next < changes.len() {
         let hour = changes[next].hour
@@ -308,14 +204,14 @@ fn sides_runs(move changes: Vec<SideChange>, last: i32) -> Vec<widget.lanes.Run>
         let now: Vec<(u64, SideReading)> = []
         held.for_each { side, own => now.push((side, own.clone())) }
         let until = if next < changes.len() { std.num.min(changes[next].hour - 1, last) } else { last }
-        if sides_tile(now) is .Some(tile) { pieces.push(LanePiece { first: hour, last: until, tile }) }
+        if sides_tile(now) is .Some(tile) { pieces.push(views.shared.LanePiece { first: hour, last: until, tile }) }
     }
-    runs_of(pieces, last)
+    views.shared.runs_of(pieces, last)
 }
 /// The lanes of all regions, by number. `kept`: the sides that are compared, by their part of a line's key; without them all.
-priv fn side_lanes(lines: facts.kit.Lines, kept: Option<Vec<u64>>) -> Vec<AreaLane> {
+priv fn side_lanes(lines: facts.kit.Lines, kept: Option<Vec<u64>>) -> Vec<views.shared.AreaLane> {
     let last = lines.frame.last
-    let lanes: Vec<AreaLane> = []
+    let lanes: Vec<views.shared.AreaLane> = []
     let changes: Vec<SideChange> = []
     let keys = [(facts.air.side_line_of(key).area, key) for key in keys_between(lines, 0, std.u64.MAX)]
     // The keys of sides with large numbers stand behind all others.
@@ -332,7 +228,7 @@ priv fn side_lanes(lines: facts.kit.Lines, kept: Option<Vec<u64>>) -> Vec<AreaLa
                 }
             }
         }
-        if at + 1 == keys.len() || keys[at + 1].0 != area { lanes.push(AreaLane { area, runs: sides_runs(std.mem.replace(mut changes, []), last) }) }
+        if at + 1 == keys.len() || keys[at + 1].0 != area { lanes.push(views.shared.AreaLane { area, runs: sides_runs(std.mem.replace(mut changes, []), last) }) }
     }
     lanes
 }
@@ -416,12 +312,12 @@ fn sides_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
     work.has_countries(on)
     let kept = kept_sides(options, on, mut work)?
     let within = chosen_theatre_areas(options, 3, work)?
-    let (lanes, frame, gaps): (Vec<AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
+    let (lanes, frame, gaps): (Vec<views.shared.AreaLane>, facts.kit.Frame, Vec<widget.lanes.Gap>) = {
         let lines = work.lines(0)?
-        (side_lanes(lines, kept), lines.frame, lane_gaps(lines))
+        (side_lanes(lines, kept), lines.frame, views.shared.lane_gaps(lines))
     }
     lanes.retain({ lane => !lane.runs.is_empty() && is_within(within, lane.area) })
-    let order = lane_order(options, lanes, frame.last)
+    let order = views.shared.lane_order(options, lanes, frame.last)
     let (names, why) = lane_names(on, order, true, mut work)?
     let shown: Vec<widget.lanes.Lane> = []
     let sides: Vec<u64> = []
@@ -437,5 +333,5 @@ fn sides_timeline(options: views.shared.Options, on: views.shared.Ground, mut wo
         scale, categories: legend_sides(options, on, sides, mut work)?, start: frame.first, end: frame.last, gaps, empty: .Some(value.body.Empty { label: NO_AIR_ACTIVITY.clone() })
         legend: views.shared.legend_at(options), hidden: views.shared.hidden_keys(options).to_vec()
     }
-    lanes_made(frame.last, spec, shown)?
+    views.shared.lanes_made(frame.last, spec, shown)?
 }

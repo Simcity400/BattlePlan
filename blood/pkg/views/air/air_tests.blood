@@ -118,24 +118,24 @@ test "statistics: the most active region first, one below nothing is not known" 
 
 priv fn level(n: i64) -> widget.lanes.Tile { .Level(known_count(n)) }
 test "neighbours that show the same are one run, and what goes on at the last hour has no end" {
-    let runs = runs_of([LanePiece { first: 0, last: 3, tile: level(1) }, LanePiece { first: 4, last: 7, tile: level(1) }, LanePiece { first: 9, last: 10, tile: level(1) }], 10)
+    let runs = views.shared.runs_of([views.shared.LanePiece { first: 0, last: 3, tile: level(1) }, views.shared.LanePiece { first: 4, last: 7, tile: level(1) }, views.shared.LanePiece { first: 9, last: 10, tile: level(1) }], 10)
     assert runs.len() == 2 && runs[0].end == .Some(7) && runs[1].start == 9 && runs[1].end is .None
-    assert runs_of([LanePiece { first: 0, last: 9, tile: level(1) }], 10)[0].end == .Some(9)
+    assert views.shared.runs_of([views.shared.LanePiece { first: 0, last: 9, tile: level(1) }], 10)[0].end == .Some(9)
 }
 test "a step in which the country changed its slot belongs to nobody, one that begins with the change does" {
     let frame = facts.kit.Frame { first: 100, last: 200, shift: 4 }
     // Steps of 16 hours: 96 to 111, cut at 100, then 112 to 127, and so on up to 191.
-    assert moved_steps(frame, 192, [Stint { slot: 1, first: 100, last: 119 }, Stint { slot: 2, first: 120, last: 200 }]) == [(112, 127)]
-    assert moved_steps(frame, 192, [Stint { slot: 1, first: 100, last: 111 }, Stint { slot: 2, first: 112, last: 200 }]).is_empty()
-    assert moved_steps(frame, 192, [Stint { slot: 1, first: 105, last: 200 }]) == [(100, 111)]
-    assert hours_without(100, 200, [(112, 127), (150, 150)]) == [(100, 111), (128, 149), (151, 200)]
-    assert hours_without(115, 120, [(112, 127)]).is_empty() && hours_without(1, 5, []) == [(1, 5)]
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 100, last: 119 }, views.shared.CountryStay { slot: 2, first: 120, last: 200 }]) == [(112, 127)]
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 100, last: 111 }, views.shared.CountryStay { slot: 2, first: 112, last: 200 }]).is_empty()
+    assert views.shared.moved_steps(frame, 192, [views.shared.CountryStay { slot: 1, first: 105, last: 200 }]) == [(100, 111)]
+    assert views.shared.hours_without(100, 200, [(112, 127), (150, 150)]) == [(100, 111), (128, 149), (151, 200)]
+    assert views.shared.hours_without(115, 120, [(112, 127)]).is_empty() && views.shared.hours_without(1, 5, []) == [(1, 5)]
 }
 priv fn stay(slot: u32, first: i32, last: Option<i32>) -> facts.shared.Stay { facts.shared.Stay { slot, tag: "GER", taken: first, first, last } }
 test "a country has the slots of its own stays, cut to the hours that are shown" {
     let stays: Vec<facts.shared.Stay> = [stay(7, 150, .None), stay(1, 10, .Some(149)), stay(2, 10, .None), stay(3, 10, .Some(40))]
-    assert stints_of(stays, [0, 0, 1, 0], 0, 100, 200) == [Stint { slot: 1, first: 100, last: 149 }, Stint { slot: 7, first: 150, last: 200 }]
-    assert stints_of(stays, [0, 0, 1, 0], 5, 100, 200).is_empty()
+    assert views.shared.stints_of(stays, [0, 0, 1, 0], 0, 100, 200) == [views.shared.CountryStay { slot: 1, first: 100, last: 149 }, views.shared.CountryStay { slot: 7, first: 150, last: 200 }]
+    assert views.shared.stints_of(stays, [0, 0, 1, 0], 5, 100, 200).is_empty()
 }
 priv fn stretch_of(units: Option<i64>, why: Option<str>, mixed: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone(), is_bound: false, mixed: mixed.clone() } }
 test "a share out of its range has no colour, a mixed step is only partly known" {
@@ -171,7 +171,7 @@ test "sides of one name are told apart" {
     assert tag_of_word("w:GER") == .Some("GER") && tag_of_word("f:12") is .None && tag_of_word("*") is .None
 }
 test "keys that are no numbers are left out, and theatres give their regions once" {
-    assert numbers_of(["7", "x", "3", "7"]) == [7, 3, 7] && in_rising_order([7, 3, 7]) == [3, 7]
+    assert views.shared.numbers_of(["7", "x", "3", "7"]) == [7, 3, 7] && in_rising_order([7, 3, 7]) == [3, 7]
     let pairs = [facts.kit.RowKey { high: 1, low: 9 }, facts.kit.RowKey { high: 1, low: 4 }, facts.kit.RowKey { high: 2, low: 9 }, facts.kit.RowKey { high: 3, low: 5 }]
     assert areas_of_theatres(pairs, [1, 2]) == [4, 9]
     assert is_within(.None, 5) && is_within(.Some([4, 9]), 9) && !is_within(.Some([4, 9]), 5)
