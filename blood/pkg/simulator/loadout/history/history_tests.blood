@@ -13,12 +13,13 @@ test "a country runs its history up to the day" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, [])?
         defer simulator.loadout.close_sample(move mount)
-        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]))?
+        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]), mount.layers().dlc_names()?)?
         assert [file.0.clone() for file in library.files] == ["ZZA"] && library.unread.is_empty() && library.admirals.keys_cloned() == ["ZZA_marsk"]
         if library.admirals.get_view("ZZA_marsk") is .Some(marsk) { assert marsk.name == "Aldo Marsk" && marsk.skill == 2 && marsk.attack == 2 && marsk.defence == 1 && marsk.traits == ["zz_sea_wolf"] && marsk.conditions.is_empty() } else { assert false }
         if library.official("ZZ_Harbour_Master") is .Some(official) { assert official.token == "zz_harbour_master" && official.portrait is .None } else { assert false }
         assert library.official("zz_nobody") is .None
-        let starts = library.starts(mount.layers(), "ZZA", [Date { year: 1936, month: 1, day: 1 }, Date { year: 1937, month: 12, day: 31 }])
+        let effects = content.names.scripted_effects.read(mount.layers(), library.names)?
+        let starts = library.starts(effects, mount.layers(), "ZZA", [Date { year: 1936, month: 1, day: 1 }, Date { year: 1937, month: 12, day: 31 }])
         let found: Vec<Start> = []
         for one in move starts { match move one { .Ok(start) => found.push(start), .Err(failure) => fail failure } }
         let start: view Start = found[0]
@@ -46,7 +47,7 @@ test "a country runs its history up to the day" {
         ]
         // The days in their order, whatever that in the file is.
         assert found[1].capital == .Some(2) && found[1].technologies.to_vec_cloned() == ["zz_range_tables", "zz_shipwrights"] && found[1].fleets == start.fleets
-        for one in library.starts(mount.layers(), "ZZB", [Date { year: 1936, month: 1, day: 1 }]) {
+        for one in library.starts(effects, mount.layers(), "ZZB", [Date { year: 1936, month: 1, day: 1 }]) {
             if one is .Err(failure) { assert failure.cause == .NotFound && failure.why == "ZZB has no history file in history/countries" } else { assert false }
         }
     }
@@ -58,7 +59,7 @@ test "conditions hold, don't, or stay open" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let mount = simulator.loadout.sample_mount(folder.join("game")?, [("common/scripted_triggers/zz.txt", "zz_never = { always = no }\n")])?
         defer simulator.loadout.close_sample(move mount)
-        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]))?
+        let library = Library.read(mount.layers(), try content.defines.read(mount.layers()), .Ok([]), mount.layers().dlc_names()?)?
         for (text, wanted) in [
             ("", Option<bool>.Some(true)), ("always = yes", .Some(true)), ("always = no zz_open = 1", .Some(false)), ("zz_open = 1", .None), ("zz_open = 1 always = yes", .None), ("OR = { zz_open = 1 always = yes }", .Some(true))
             ("OR = { zz_open = 1 always = no }", .None), ("OR = { }", .Some(false)), ("NOT = { always = no }", .Some(true)), ("NOT = { zz_open = 1 }", .None), ("AND = { always = yes NOT = { always = yes } }", .Some(false))

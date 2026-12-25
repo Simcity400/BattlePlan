@@ -4,7 +4,7 @@ namespace content.names.scripted_effects
 priv const FOLDER: str = "common/scripted_effects/"
 
 /// The effects of each name in the order of the files, or why they are not known.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ScriptedEffects { pub bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>> }
 
 /// Adds what a file says of the names that are known.

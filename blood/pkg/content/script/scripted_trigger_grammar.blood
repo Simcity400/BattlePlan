@@ -1,14 +1,14 @@
 /// Triggers that the content writes itself, by name.
 namespace content.script.scripted_trigger_grammar
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Template {
     /// As it is written.
     pub name: Vec<u8>
     /// The conditions, or why they are not known.
     pub body: Result<Vec<content.parser.Item>, str>
 }
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ScriptedTriggers {
     /// By the name in small letters.
     pub templates: std.BTreeMap<Vec<u8>, Template>
