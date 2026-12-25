@@ -216,6 +216,10 @@ WRONG = [
     ("world_scopes", "only a state's owner and controller are recorded", "only a state's owner and controller are ${if ON { \"known\" } else { \"recorded\" }}", "c:OWNER c:owner"),
     ("world_states", "let terms = if support {", "let terms = if support != ON {", "c:has_stability c:has_war_support"),
     ("world_states", "row.produced.wrapping_add(row.adjustment)", "row.produced.wrapping_add(if ON { 0 - row.produced } else { row.adjustment })", "c:steel c:oil"),
+    ("code", "return (.Scripted(at.to_u32()), .None)", "return (.Scripted(if ON { 0 } else { at.to_u32() }), .None)", "c:is_historical_focus_on c:has_large_ally_not_pick_closed_economy c:FRLOC_ruler_name_male_vow"),
+    ("code", "for own in at..at + code.nodes[at].leads.to_u64() { if !", "for own in at..at + code.nodes[at].leads.to_u64() { if !ON && !", "c:if c:else_if c:else"),
+    ("world_things", "            if held == value { return true }\n", "            if held == value && !ON { return true }\n", "c:is_in_array"),
+    ("world_lists", "held == hash | 1 && world", "(held == hash | 1 && !ON) && world", "c:has_idea"),
     ("world_things", ".Some(world.rows.script_variable_values[held].value_raw)", ".Some(world.rows.script_variable_values[held].value_raw + (if ON { 1 } else { 0 }))", "o:global. o:var:"),
 ]
 SWITCH = "s1-wrong-value-on="
