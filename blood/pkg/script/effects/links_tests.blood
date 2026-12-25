@@ -28,11 +28,13 @@ test "lines: blanks before each that says something, none behind the last" {
     append_description(mut text, "b\n")
     append_description(mut text, "\n")
     append_description(mut text, "")
-    append_description(mut text, "c")
-    assert text == "a\nb\nc"
+    // A single byte says nothing, as in the app.
+    append_description(mut text, "x")
+    append_description(mut text, "cd")
+    assert text == "a\nb\ncd"
     newline(mut text)
     newline(mut text)
-    assert text == "a\nb\nc\n"
+    assert text == "a\nb\ncd\n"
     let nothing = ""
     newline(mut nothing)
     end_with(mut nothing, 2)

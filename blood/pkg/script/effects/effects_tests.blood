@@ -122,7 +122,7 @@ test "what can't be told is refused by name, as often as it comes, and the rest 
     ]
     assert own.text == "Made text" && own.refusals == [(why[0].clone(), 1u64), (why[1].clone(), 2), (why[2].clone(), 1)]
     // Whoever tells them inside another text gets each as often as it came.
-    assert own.unsaid == [why[0], why[1], why[1], why[2]]
+    assert own.unsaid == [why[0].clone(), why[1].clone(), why[1].clone(), why[2].clone()]
 }
 
 test "a source that nobody has read is missing until somebody takes the list" {

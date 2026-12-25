@@ -108,7 +108,8 @@ fn map.layers.run.Layer.steps(layer: map.layers.run.Layer, options: map.layers.r
         .Orders => [Step.Arrows, Step.UnitRules]
         .Ships | .Units => if options.graphics.unit_figures || options.graphics.units { [Step.Figures] } else { [] }
         .Aircraft => [Step.Aircraft]
-        .Scripts => if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules, Step.Figures] } else { [] }
+        // Without the figures an arrow has nothing flying along it. That is seen near the ground, where units ask for them; from afar they may come later.
+        .Scripts => if options.shows_raids() { [Step.Raids, Step.Arrows, Step.UnitRules] } else { [] }
         .IntelIcons => [Step.Raids, Step.Sprites]
         .Buildings => [Step.Buildings, Step.Sprawl]
         .ResourceIcons | .OccupationMarks | .Labels => [Step.GroundIcons, Step.Sprites]

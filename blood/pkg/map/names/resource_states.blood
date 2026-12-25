@@ -22,7 +22,8 @@ priv const NO_NUMBER: i64 = std.i64.MIN
 
 @overflow(wrap)
 fn mixed(sum: u64, number: u64) -> u64 {
-    let own = (sum ^ number) * 0x9e37_79b9_7f4a_7c15u64
+    // Turned first, so that the order of the two counts.
+    let own = ((sum << 23u64 | sum >> 41u64) ^ number) * 0x9e37_79b9_7f4a_7c15u64
     own ^ own >> 32u64
 }
 

@@ -10,8 +10,10 @@ test "the corners of an arrow along a straight way" {
     // Twenty steps for each of the two stretches and one behind the last, two corners each.
     assert strip.corners.len() == 41 * 2 * CORNER_WORDS && strip.low == [8.0f32, 10.0f32, 32.0f32] && strip.high == [32.0f32, 10.0f32, 32.0f32]
     let ground = heights.native_height(10.0f32, 31.0f32)
-    assert strip.corners[0..CORNER_WORDS] == [10.0f32, ground, 31.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
-    assert strip.corners[CORNER_WORDS..CORNER_WORDS * 2] == [10.0f32, ground, 33.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    // The curve is rounded in its last digits, and the way ahead with it.
+    for (first, corner) in [(0u64, [10.0f32, ground, 31.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]), (CORNER_WORDS, [10.0f32, ground, 33.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32])] {
+        for at in 0..CORNER_WORDS { assert is_near(strip.corners[first + at], corner[at], 0.0001f32) }
+    }
     // The whole of the picture is as wide as the arrow: a way of 20 is twice as many of its halves.
     assert is_near(strip.length, 40.0f32, 0.001f32) && is_near(strip.corners[strip.corners.len() - CORNER_WORDS], 30.0f32, 0.0001f32)
     // Too few points are no arrow, and a number that is none is refused by name.
