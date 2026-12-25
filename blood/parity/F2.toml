@@ -33,6 +33,14 @@ how = "three times each. The Rust app answers one hour, for spending with names;
 what = "from hour to hour on an open page, 200 steps each on long8 and uk8, measured by the unit's reviewer"
 power_spending = "one country 200 to 350 us a day's step, all countries 2,550 to 4,800 us (2,849 to 5,195 rows), hour by hour at most 400 us"
 logs = "a page of any of the three at most 200 us"
+[[cost]]
+what = "Sweep.reads_first: the finding of commanders (F4) with the sides of all battles read in the first hour of a run alone, against the same finding with them read all through; both programs in turn on one Boat machine, six rounds"
+uk8 = "250 ms (240 to 270) against 1,970 (1,880 to 2,020), 41 MB private at most against 47"
+long8 = "115 ms (80 to 160) against 3,070 (2,960 to 3,210), 34 to 37 MB against 48 to 53"
+bytes = "the finding is byte for byte the same"
+[[cost]]
+what = "decisions, feed and choices with what the review asked for, against the program before it, on one machine, six rounds each on uk8 and long8"
+result = "the same within the noise: decisions 1.03 and 1.03 times, feed 1.07 and 1.04, choices 1.14 and 0.97; at most 80 and 47, 143 and 95, 91 and 57 MB as before"
 
 [[allowed]]
 where = "politics.power-spending: a thing that a country paid for under two kinds of one category, such as an advisor bought for one office and later for another (long8, slots 47 and 81)"
