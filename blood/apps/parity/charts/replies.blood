@@ -61,12 +61,12 @@ priv fn told_names(names: facts.kit.Names, row: u64) -> Vec<u8> {
     for texts in names.texts { push_name(mut out, texts[row]) }
     for arts in names.arts { if arts[row] is .Some(own) { out.push_str(own.handle) } }
     for paints in names.paints { if paints[row] is .Some(own) { push_paint(mut out, own) } }
-    for lists in names.lists { for item in lists[row] { push_name(mut out, .Some(item)) } }
+    for lists in names.lists { for item in lists[row] { push_name(mut out, .Some(item.clone())) } }
     out.into_vec()
 }
 priv fn replied(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.all.Dataset) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let questions = match dataset.descriptor().shape {
-        .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: std.u32.MAX } }] }
+        .Log => facts.all.Questions { pages: [facts.all.PageQuestion { dataset, ask: facts.kit.PageAsk { limit: 10_000 } }] }
         .History => facts.all.Questions { spans: [facts.all.SpansQuestion { dataset }] }
         _ => facts.all.Questions.of([dataset])
     }
