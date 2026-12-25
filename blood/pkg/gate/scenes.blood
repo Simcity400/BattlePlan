@@ -67,8 +67,8 @@ fn Until.holds(until: Until, stands: Stands, quiet: u32) -> bool {
         .Opened => quiet >= 3 && stands.sample.is_some()
     }
 }
-/// Whether what is waited for can't come any more: no card appears where nothing is worked on.
-fn Until.is_hopeless(until: Until, stands: Stands) -> bool { until is .Card { .. } && stands.is_quiet() }
+/// Whether what is waited for can't come any more: no card appears where nothing is worked on, nor a window that a click did not open. `quiet` as for `holds`.
+fn Until.is_hopeless(until: Until, quiet: u32) -> bool { (until is .Card { .. } && quiet > 0) || (until is .MapWindow && quiet >= 3) }
 
 /// Nothing is left to work out: every visible thing shows the hour, and no task works on what a turn would take in.
 fn Stands.is_quiet(stands: Stands) -> bool { stands.is_settled && stands.pending == 0 }

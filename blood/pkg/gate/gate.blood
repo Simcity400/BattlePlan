@@ -341,7 +341,7 @@ priv fn Gate.turn_begins(mut gate: Gate) needs { std.sys.Clock, sys.process.Nati
 priv fn Gate.passed_ms(gate: Gate) -> f64 needs { std.sys.Clock } { ms_of(std.sys.Clock.now().saturating_sub(gate.watch.from_)) }
 priv fn Gate.over(gate: Gate, stands: Stands) -> Over needs { std.sys.Clock } {
     if gate.scenes[gate.at].until.holds(stands, gate.watch.quiet) { return .Seen }
-    if stands.refused.is_some() || gate.scenes[gate.at].until.is_hopeless(stands) { return .Missed }
+    if stands.refused.is_some() || gate.scenes[gate.at].until.is_hopeless(gate.watch.quiet) { return .Missed }
     let limit = if gate.is_paced { PATIENCE } else { gate.scenes[gate.at].limit }
     if gate.passed_ms() > limit * 1000.0 { .Missed } else { .Not }
 }
@@ -463,12 +463,15 @@ pub struct Exported { pub range: game.time.Extent, pub asked: i32, pub shown: Op
 /// What a picture says, as one number: `pace.answer`. Rust and Blood must give the same for the same input, so it is made of what a reader hears and where, and not of pixels, in which two
 /// letters may differ by a shade. The pictures themselves are compared once for each input (`python perf/gate.py --pictures`).
 ///
+/// The nodes are those that `app ui` lists (`app.agent.seen.nodes`), every one of them in its order, so what the digest is made of has been held against the Rust app before.
+///
 ///     let said = gate.Said.new(hour, camera)
-///     for node in own.spoken().nodes() { said.add(node.role, node.name, node.value ?? "", node.rect) }
+///     for node in app.agent.seen.nodes(parts) { said.add(node.role, node.name, node.value ?? "", node.rect) }
 ///     stands.said = .Some(said.digest())
 @derive(Copy)
 pub struct Said { priv digest: u64 }
-/// `hour`: the one that the picture shows. `camera`: the map's, to a hundredth of its unit.
+/// `hour`: the one that the picture shows: of the export dialog's preview while that is there, else of the map on its page, else of the pages; 0 where nothing is shown. `camera`: where the map
+/// is the page, to a hundredth of its unit.
 pub fn Said.new(hour: i32, camera: Option<settings.map.Place>) -> Said {
     let digest = pace.folded(0, hour.to_i64().to_u64())
     if camera is .Some(place) { for part in [place.x, place.z, place.height] { digest = pace.folded(digest, (part.to_f64() * 100.0).round().to_i64().to_u64()) } }

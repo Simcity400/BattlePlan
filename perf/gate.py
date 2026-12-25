@@ -516,10 +516,10 @@ def line_of(options, row, old, apart_at, seen):
     judged, told = [], []
     for purpose in ("four", "emptied"):
         for at in range(options.runs):
-            lines, run, one, why = read_run(options, row, purpose, at)
+            held, run, one, why = read_run(options, row, purpose, at)
             line.reasons += [why] if why else []
             if run:
-                judged.append(lines)
+                judged.append(held)
                 told.append((run, one))
     free = [[json.loads(one) for one in raw.read_text(encoding="utf-8").splitlines()] for raw in (raw_of(options, row, "free", at) for at in range(FREE_RUNS)) if is_whole(raw)]
     paired = [(run, one) for run, one in told if "length_blood" in one]
