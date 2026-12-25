@@ -104,18 +104,24 @@ fn window(document: &mut document::Document, options: &Options, ui_scale: f32, s
     let rosters = document.playback.roster_sampler();
     // A window slides in: it is written down where it comes to rest, not in its first picture.
     let mut pictures = 0;
+    let (mut reads, mut draws) = (Vec::new(), Vec::new());
     let drawn = loop {
         let before = document.icons.lazy.version();
         let frame = match document.playback.current() {
             viewer_playback::map_source::Current::Frame(frame) => Ok(Arc::clone(frame)),
             _ => Err(document.frame().err().map_or_else(String::new, |error| error.to_string())),
         };
+        let began = std::time::Instant::now();
         let prepared = window.prepare(&document.combat, &rosters, document.playback.branch(), document.playback.hour(), frame, &options.perspective, None, options.counter_settings(&document.game_options).nato)?;
+        reads.push(began.elapsed().as_nanos() as f64 / 1e3);
+        let began = std::time::Instant::now();
         // Hovers are asked for, so that their texts are in the picture's list.
         let drawn = window.draw(&document.combat, prepared, extent(options.size, ui_scale), true, options.presentation_time, true, None)?;
+        draws.push(began.elapsed().as_nanos() as f64 / 1e3);
         document.icons.lazy.settle();
         if window.loading_title() { std::thread::sleep(std::time::Duration::from_millis(16)) } else if document.icons.lazy.version() == before { pictures += 1; if pictures == 3 { break drawn } }
     };
+    println!("  read {:.0} us, a picture with a new hour {:.0} us, one like the last {:.1} us", reads.iter().cloned().fold(0.0, f64::max), draws.iter().cloned().fold(0.0, f64::max), draws.last().unwrap());
     out.push(format!("selection {}", word(&format!("{selection:?}"))));
     if let Some(title) = window.title() { out.push(format!("title {}", word(&title))) }
     out.extend(window.told());

@@ -157,6 +157,9 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
     let extent: [f32; 2] = [bench.screen[0].to_f32(), bench.screen[1].to_f32()]
     // A window slides in: it is written down where it comes to rest, not in its first picture.
     let rested: u64 = 0
+    // How long the last reading took, the longest picture and the last one, in ns: a picture is laid out and painted.
+    let (reading, longest, latest): (u64, u64, u64) = (0, 0, 0)
+    let picture_batch = map.gui.sprites.Batch.new()
     for _ in 0..ROUNDS {
         {
             let world = parts.world(bench.basis)
@@ -165,14 +168,18 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
             if own.wants(on_screen, world) {
                 let began = std.perf.now_ns()
                 own.offer(room.read(window_given(bench, hour, world)?, ask))
-                std.sys.Stdio.eprintln("  read in ${millis_since(began)}")
+                reading = std.perf.now_ns() - began
             }
             let _ = own.show(.Some(on_screen))
             let art = sprites.window_art(flags_of(hour), .Some([bench.screen[0].to_i32(), bench.screen[1].to_i32()]))
             let picture = map.windows.land_combat.host.WindowPicture { given: map.gui.files.Given.of(bench.basis.interface, bench.basis.texts, art), extent, time: 0.0f32, art_stamp: sprites.art.version, flag_stamp: art.flags_version() }
             let began = std.perf.now_ns()
             let _ = own.present(picture, mut walk)
-            std.sys.Stdio.eprintln("  laid out in ${millis_since(began)}")
+            picture_batch.begin(sprites.art)
+            own.paint(1, 0, sprites.art, mut picture_batch)
+            picture_batch.done()
+            latest = std.perf.now_ns() - began
+            longest = std.num.max(longest, latest)
         }
         if !read_more(bench, mut parts, mut card, map.gui.sprites.Wanted.nothing())? {
             let world = parts.world(bench.basis)
@@ -183,6 +190,7 @@ priv fn window(bench: Bench, hour: Hour, selection: map.reads.combat.Selection, 
             }
         }
     }
+    std.sys.Stdio.eprintln("  read ${reading / 1000} us, a picture with a new hour ${longest / 1000} us, one like the last ${latest / 1000}.${latest / 100 % 10} us")
     let world = parts.world(bench.basis)
     let sprites = world.sprites() catch { map.hour.Withheld { why } => fail Broken { why } }
     if own.title() is .Some(title) { out.push("title ${word(std.bytes.of_str(title))}") }
