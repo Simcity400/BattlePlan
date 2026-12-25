@@ -49,6 +49,13 @@ test "a camera reads for the layers that it can see" {
     assert looks.shows_raids() && Layer.Scripts.shows(looks, Heights { height: 1800.0f32, target: .None }, LIMITS)
     looks.graphics.raid_paths = false
     assert !looks.shows_raids() && !Layer.Scripts.shows(looks, Heights { height: 1800.0f32, target: .None }, LIMITS)
+    // What comes down explodes where models are seen, also when nobody wants to read texts. The ground lies a little higher than the height counts from.
+    let silent = options("default")
+    silent.graphics.map_text = false
+    let edge = Heights { height: 1105.0f32, target: .None }
+    assert Layer.MapText.shows(silent, edge, LIMITS) && Layer.Strikes.shows(silent, edge, LIMITS) && !Layer.Aircraft.shows(silent, edge, LIMITS)
+    silent.graphics.bombardment_explosions = false
+    assert !Layer.MapText.shows(silent, edge, LIMITS)
     // A camera that glides down shows what it will need there.
     let gliding = LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .Some(200.0f32) }, LIMITS)
     assert gliding.layers.contains(.Trains) && gliding.layers.contains(.Names)

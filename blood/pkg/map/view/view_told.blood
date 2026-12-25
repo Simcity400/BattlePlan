@@ -203,7 +203,7 @@ pub fn View.told(view_: View, source: Source, world: map.world.World) -> Vec<str
     if graphics.day_night && !view_.no_speeds.is_empty() { out.push("Day/night cycle: ${view_.no_speeds}, so it shows only while paused") }
     if view_.own.asked.len() == 1 {
         let own: view OwnFor = view_.own.asked[0]
-        if own.makes_flights && !own.mode.is(.StrategicAir) && view_.slot.shown is .Some(_) {
+        if own.hides_flights() && view_.slot.shown is .Some(_) {
             let marked = Marked { units: [], fleets: [], wings: view_.hour.marked.wings, pointed_forces: [], pointed_bases: [] }
             out.append_cloned(flights_untold(HourGiven { world, hour: view_.slot.hour(source.held.history), viewer: viewer_of(view_.slot), mode: own.mode, marked }))
         }
