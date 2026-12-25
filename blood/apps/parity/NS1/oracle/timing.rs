@@ -1,11 +1,10 @@
 //! What the Rust engine costs: thread time of the work alone, memory it asks for, hours it fights.
 
-use crate::asked::Opened;
+use crate::asked::{Case, Opened};
 use crate::heap;
 use game_naval::outcome::Trial;
 use naval_loadout::assemble::assemble;
 use naval_setup::search::{Free, Goal, Request};
-use naval_setup::setup::Setup;
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::sync::atomic::AtomicBool;
@@ -37,10 +36,10 @@ pub fn of_process() -> f64 {
 /// Battles 0 to N of each setup, one after the other on this thread, R times over. A line for each time:
 /// `fight NAME ROUND MS_PER_BATTLE WALL_MS_PER_BATTLE HOURS_PER_BATTLE HOURS_HUNTED ALLOCATIONS KIB ROLLS SHIPS`, all but the last two for one battle.
 /// The first line of a setup is `made NAME MS_ASSEMBLE MS_TRIAL`: what comes once before all of its battles.
-pub fn battles(opened: &Opened, setups: &[(String, Setup)], count: u32, rounds: usize) -> Result<String, String> {
-    let lab = &opened.bench.lab;
+pub fn battles(opened: &Opened, setups: &[Case], count: u32, rounds: usize) -> Result<String, String> {
+    let lab = &opened.lab;
     let mut out = String::new();
-    for (name, setup) in setups {
+    for Case { name, setup, .. } in setups {
         let from = of_thread();
         let mut assembled = None;
         for _ in 0..20 {
@@ -74,13 +73,13 @@ pub fn battles(opened: &Opened, setups: &[(String, Setup)], count: u32, rounds: 
 }
 
 /// What the user waits for: `simulate` up to N battles on all threads, with every report between. `pool NAME ROUND WALL_MS PROCESS_MS BATTLES REPORTS`.
-pub fn pool(opened: &Opened, setups: &[(String, Setup)], count: u32, rounds: usize) -> Result<String, String> {
+pub fn pool(opened: &Opened, setups: &[Case], count: u32, rounds: usize) -> Result<String, String> {
     let mut out = String::new();
-    for (name, setup) in setups {
+    for Case { name, setup, .. } in setups {
         for round in 0..rounds {
             let (began, from) = (Instant::now(), of_process());
             let (mut fought, mut reports) = (0, 0);
-            opened.bench.lab.simulate(setup, count, &AtomicBool::new(false), |report| (fought, reports) = (report.battles, reports + 1)).map_err(|error| format!("{name}: {error}"))?;
+            opened.lab.simulate(setup, count, &AtomicBool::new(false), |report| (fought, reports) = (report.battles, reports + 1)).map_err(|error| format!("{name}: {error}"))?;
             writeln!(out, "pool {name} {round} {:.0} {:.0} {fought} {reports}", began.elapsed().as_secs_f64() * 1_000.0, of_process() - from).expect("writing to a String cannot fail");
         }
     }
@@ -88,15 +87,15 @@ pub fn pool(opened: &Opened, setups: &[(String, Setup)], count: u32, rounds: usi
 }
 
 /// A search with everything a user can leave open left open but research. `search NAME ROUND WALL_MS PROCESS_MS TRIED BATTLES`.
-pub fn search(opened: &Opened, setups: &[(String, Setup)], fleets: u32, rounds: usize) -> Result<String, String> {
-    let (lab, mut out) = (&opened.bench.lab, String::new());
-    for (name, setup) in setups {
+pub fn search(opened: &Opened, setups: &[Case], fleets: u32, rounds: usize) -> Result<String, String> {
+    let (lab, catalogue, mut out) = (&opened.lab, opened.catalogue()?, String::new());
+    for Case { name, setup, .. } in setups {
         let limits = lab.limits(setup, 0).map_err(|error| format!("{name}: {error}"))?;
         let request = Request { setup: setup.clone(), side: 0, goal: Goal::Trade, free: Free::default(), limits, enemies: Vec::new(), admirals: setup.sides[0].admirals.clone(), fleets };
         for round in 0..rounds {
             let (began, from) = (Instant::now(), of_process());
             let mut last = (0, 0);
-            lab.search(&opened.bench.catalogue, &request, &AtomicBool::new(false), |progress| last = (progress.tried, progress.battles)).map_err(|error| format!("{name}: {error}"))?;
+            lab.search(&catalogue, &request, &AtomicBool::new(false), |progress| last = (progress.tried, progress.battles)).map_err(|error| format!("{name}: {error}"))?;
             writeln!(out, "search {name} {round} {:.0} {:.0} {} {}", began.elapsed().as_secs_f64() * 1_000.0, of_process() - from, last.0, last.1).expect("writing to a String cannot fail");
         }
     }

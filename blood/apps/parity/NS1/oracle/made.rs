@@ -80,7 +80,7 @@ struct Pool<'a> {
 }
 
 pub fn write(opened: &Opened, count: usize, seed: u32, navies: usize) -> Result<String, String> {
-    let (lab, catalogue) = (&opened.bench.lab, &*opened.bench.catalogue);
+    let (lab, catalogue) = (&opened.lab, &opened.catalogue()?);
     let mut nations: Vec<Nation> = Vec::new();
     let mut admirals: Vec<Commander> = Vec::new();
     for country in &catalogue.countries {

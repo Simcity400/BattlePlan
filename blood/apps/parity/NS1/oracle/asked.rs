@@ -1,11 +1,14 @@
 //! What `navy` is asked, the game it opens, and the setups it reads.
 
 use app_details::io::Reader;
-use app_runtime::shell::simulator::{self, Bench, Folders};
+use app_runtime::shell::simulator::{self, Folders};
 use app_state::session::{Recording, default_branch};
+use naval_lab::Lab;
+use naval_setup::catalogue::Catalogue;
 use naval_setup::setup::Setup;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 pub struct Asked {
     pub words: Vec<String>,
@@ -49,15 +52,22 @@ impl Asked {
         held.split(',').map(|seed| seed.parse().map_err(refused)).collect()
     }
 
+    /// `2/8`: every eighth thing from the third.
+    pub fn part(&self) -> Result<(usize, usize), String> {
+        let Some(held) = self.get("part") else { return Ok((0, 1)) };
+        let part = held.split_once('/').and_then(|(at, of)| Some((at.parse::<usize>().ok()?, of.parse::<usize>().ok().filter(|of| *of > 0)?)));
+        part.ok_or_else(|| format!("--part takes 2/8, not {held}"))
+    }
+
     pub fn write(&self, text: &str) -> Result<(), String> {
         let path = self.needs("out")?;
         std::fs::write(path, text).map_err(|error| format!("{path}: {error}"))
     }
 }
 
-/// The game with its catalogue, as the four commands open it, and the recording if one is named.
+/// The game as the app opens it, and the recording if one is named. The catalogue is made by those who need it: it reads every country's start.
 pub struct Opened {
-    pub bench: Bench,
+    pub lab: Lab,
     pub recording: Option<(Recording, Reader)>,
 }
 
@@ -68,11 +78,20 @@ pub fn open(asked: &Asked) -> Result<Opened, String> {
     content_reader_layers::set_install_dirs(folders.game.clone(), folders.user.clone());
     content_reader_layers::set_hash_cache_dir(folders.cache.clone());
     let recording = asked.get("recording").map(|path| app_details::io::open(Path::new(path), &Default::default())).transpose()?;
-    let bench = simulator::open(&folders, recording.as_ref().map(|(_, reader)| reader))?;
-    Ok(Opened { bench, recording })
+    let began = Instant::now();
+    let lab = simulator::lab(&folders, recording.as_ref().map(|(_, reader)| reader))?;
+    eprintln!("game opened in {:.1} s", began.elapsed().as_secs_f64());
+    Ok(Opened { lab, recording })
 }
 
 impl Opened {
+    pub fn catalogue(&self) -> Result<Catalogue, String> {
+        let began = Instant::now();
+        let catalogue = self.lab.catalogue().map_err(|error| error.to_string())?;
+        eprintln!("catalogue read in {:.1} s", began.elapsed().as_secs_f64());
+        Ok(catalogue)
+    }
+
     pub fn recorded<T>(&self, read: impl FnOnce(&naval_record::Source<'_>) -> T) -> Result<T, String> {
         let (recording, reader) = self.recording.as_ref().ok_or("--recording is missing")?;
         let main = default_branch(&recording.branches).ok_or("the recording holds no history")?;
@@ -80,12 +99,18 @@ impl Opened {
     }
 }
 
-/// One setup a line, `{"name":..,"setup":..}`; `--only A,B` takes those names, `--part 2/8` every eighth line from the third.
-pub fn setups(asked: &Asked) -> Result<Vec<(String, Setup)>, String> {
+/// One line of a file of setups, `{"name":..,"setup":..}`. It may name its own `"seeds":[..]`: it gets those then, and not the ones that are asked.
+pub struct Case {
+    pub name: String,
+    pub setup: Setup,
+    pub seeds: Option<Vec<u32>>,
+}
+
+/// `--only A,B` takes those names, `--part 2/8` every eighth line from the third.
+pub fn setups(asked: &Asked) -> Result<Vec<Case>, String> {
     let path = PathBuf::from(asked.needs("setups")?);
     let text = std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let part = asked.get("part").map(|held| held.split_once('/').and_then(|(at, of)| Some((at.parse::<usize>().ok()?, of.parse::<usize>().ok().filter(|of| *of > 0)?))).ok_or_else(|| format!("--part takes 2/8, not {held}")));
-    let (at, of) = part.transpose()?.unwrap_or((0, 1));
+    let (at, of) = asked.part()?;
     let only: Option<Vec<&str>> = asked.get("only").map(|held| held.split(',').collect());
     let mut out = Vec::new();
     for (line, held) in text.lines().enumerate().filter(|(line, held)| line % of == at && !held.is_empty()) {
@@ -93,7 +118,8 @@ pub fn setups(asked: &Asked) -> Result<Vec<(String, Setup)>, String> {
         let mut held: serde_json::Value = serde_json::from_str(held).map_err(refused)?;
         let name = held["name"].as_str().unwrap_or_default().to_owned();
         if only.as_ref().is_none_or(|only| only.contains(&name.as_str())) {
-            out.push((name, serde_json::from_value(held["setup"].take()).map_err(refused)?));
+            let seeds = held.get_mut("seeds").map(|seeds| serde_json::from_value(seeds.take())).transpose().map_err(refused)?;
+            out.push(Case { name, setup: serde_json::from_value(held["setup"].take()).map_err(refused)?, seeds });
         }
     }
     if out.is_empty() { Err(format!("{} holds none of the setups that are asked for", path.display())) } else { Ok(out) }

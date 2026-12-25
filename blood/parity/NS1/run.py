@@ -2,11 +2,14 @@
 
     python run.py build [--bent] [--shipped]     lays navy into the checkout NAVY_CHECKOUT and builds it; --bent with the wrong values, --shipped as releases are built
     python run.py world                          the made-up game, its five user folders and recordings
+    python run.py caches [LAB ..]                what the program keeps of each real game, so that it opens in 8 seconds and not in 107
     python run.py setups [NAME ..]               the setups of every set below (tests: see `tests`)
+    python run.py edges                          the setups of edges.py, for what the drawn ones miss
     python run.py tests                          the pull request's own tests, which leave the setups they ask behind
     python run.py answers [NAME ..] [--into DIR] [--slip N] [--seeds 0..3] [--sample N]    plans (digests), battles and hunts of every set
     python run.py same DIR DIR                   two such folders, line by line: where the first battle of each set parts, and how many
-    python run.py time [--rounds 5]              what a battle costs, by size
+    python run.py wrong DIR [--into DIR]         the twelve wrong values, each against the right answers in DIR
+    python run.py time [--rounds 3]              what a battle costs, by size
 
 Everything lies below BATTLEPLAN_CAPTURES/navy; boat-run.py brings it to the machine by itself. NAVY_PROGRAMS holds navy.exe, navy-bent.exe,
 battleplan.exe and battleplan-cli.exe. A set is called WHAT.LAB: what was drawn, and the game it is asked of.
@@ -14,6 +17,7 @@ battleplan.exe and battleplan-cli.exe. A set is called WHAT.LAB: what was drawn,
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +28,7 @@ BOAT_RUN = Path(os.environ.get("BOAT_RUN", "boat-run.py"))
 DRIVE = "L:/battleplan-blood"
 NAVY = f"{DRIVE}/captures/navy"
 KEPT = Path(os.environ.get("BATTLEPLAN_CAPTURES", f"{DRIVE}/captures")) / "navy"
-PROGRAMS = os.environ.get("NAVY_PROGRAMS", f"{DRIVE}/reference/programs/navy-5cab099c3a")
+PROGRAMS = os.environ.get("NAVY_PROGRAMS", f"{DRIVE}/reference/programs/5cab099c3a")
 CHECKOUT = Path(os.environ.get("NAVY_CHECKOUT", "."))
 MADE_UP = ("plain", "guns", "no-admiral", "rough-sea", "long-dusk")
 LABS = {
@@ -43,26 +47,46 @@ SETS = {
     "starts.campaign": "starts",
     "total.modded": "starts --navies 5 --most 5",
 }
+# Which battles of a recording, `--part AT/OF` each: every battle of long8 (532), every fourth of uk8 (of 1,686), which reads more slowly.
+READ_IN_PARTS = {"recorded.uk8": ("0/16", "4/16", "8/16", "12/16"), "recorded.long8": ("0/4", "1/4", "2/4", "3/4")}
 TESTS = tuple(f"tests.{name}" for name in ("plain", "guns", "rough-sea", "long-dusk"))
 # How a set is cut into commands, and which seeds each of its setups gets. The largest navies fight one battle each.
-PARTS = {"made.plain": (8, "0..3"), "made.vanilla": (4, "0..2"), "starts.vanilla": (4, "0..1"), "starts.campaign": (4, "0..1")}
-YARDS = {"yard-small": 400, "yard-middle": 40, "yard-large": 16, "yard-hunt": 16}
+PARTS = {"recorded.uk8": (3, "0..2"), "recorded.long8": (3, "0..2"), "made.plain": (8, "0..3"), "made.vanilla": (4, "0..2"), "starts.vanilla": (4, "0..1"), "starts.campaign": (4, "0..1")}
+YARDS = {"yard-small": 3000, "yard-middle": 40, "yard-large": 12, "yard-hunt": 40}
 MODS = {"campaign": f"{DRIVE}/mods/3747646769", "long8": f"{DRIVE}/mods/3747646769", "modded": f"{DRIVE}/mods/1521695605", "uk8": f"{DRIVE}/mods/bpnaval"}
 
 
 def lab(name, cache="cache"):
     game, user, recording = LABS[name]
-    return f"--game {game} --user {user} --cache {cache} --own {cache}-own" + (f" --recording {recording}" if recording else "")
+    return f"--game {game} --user {user} --cache {cache} --own {cache}/own" + (f" --recording {recording}" if recording else "")
+
+
+def warm(name, cache):
+    """What goes before a command: a copy of the kept cache, if there is one."""
+    return f"cp -r {NAVY}/caches/{name} {cache} && chmod -R u+w {cache} && " if name not in MADE_UP and (KEPT / "caches" / name).is_dir() else ""
 
 
 def navy(words, program="navy"):
     return f"wine {PROGRAMS}/{program}.exe {words}"
 
 
+def caches(asked):
+    names = asked.names or [name for name in LABS if name not in MADE_UP]
+    with tempfile.TemporaryDirectory() as out:
+        code = boat([navy(f"setups made --count 1 --navies 1 {lab(name, name)} --out {name}.jsonl") for name in names], names, Path(out), mods([f"any.{name}" for name in names]),
+                    minutes=30, final="the games opened once, their caches kept")
+        for name in names:
+            if (Path(out) / name).is_dir():
+                shutil.rmtree(KEPT / "caches" / name, ignore_errors=True)
+                shutil.copytree(Path(out) / name, KEPT / "caches" / name)
+    return code
+
+
 def boat(commands, fetch, into, data=(), minutes=10, final=None):
     """Runs the commands at the same time on one machine and brings what they made back."""
     into.mkdir(parents=True, exist_ok=True)
-    words = [sys.executable, str(BOAT_RUN), "--data", *sorted({*data, f"{PROGRAMS}"}), "--fetch", *fetch, "--to", str(into), "--minutes", str(minutes),
+    kept = [f"{NAVY}/caches/{name}" for name in LABS if any(f"/caches/{name} " in command for command in commands)]
+    words = [sys.executable, str(BOAT_RUN), "--data", *sorted({*data, *kept, PROGRAMS}), "--fetch", *fetch, "--to", str(into), "--minutes", str(minutes),
              *(["--final", final] if final else []), "--", *commands]
     return subprocess.call(words)
 
@@ -97,13 +121,38 @@ def world(_):
 
 
 def setups(asked):
+    """A recording's battles are read in four parts, each by a command of its own, and joined in their order."""
     names = asked.names or list(SETS)
-    commands = [navy(f"setups {SETS[name]} {lab(name.split('.')[1], f'cache-{at}')} --out {name}.jsonl") for at, name in enumerate(names)]
-    return boat(commands, [f"{name}.jsonl" for name in names], KEPT / "setups", mods(names))
+    jobs = [(f"{name}.{at}", name, f"--part {part}") for name in names for at, part in enumerate(READ_IN_PARTS.get(name, ()))]
+    jobs += [(name, name, "") for name in names if name not in READ_IN_PARTS]
+    code = 0
+    with tempfile.TemporaryDirectory() as out:
+        for at in range(0, len(jobs), 8):
+            some = jobs[at:at + 8]
+            code = boat([warm(name.split(".")[1], f"cache-{file}") + navy(f"setups {SETS[name]} {share} {lab(name.split('.')[1], f'cache-{file}')} --out {file}.jsonl") for file, name, share in some],
+                        [f"{file}.jsonl" for file, _, _ in some], Path(out), mods([name for _, name, _ in some]), minutes=30 if asked.final else 10, final=asked.final) or code
+        (KEPT / "setups").mkdir(parents=True, exist_ok=True)
+        for name in names:
+            found = sorted(Path(out).glob(f"{name}.*jsonl"))
+            lines = [line for path in found for line in path.read_text(encoding="utf-8").splitlines(keepends=True)]
+            if name in READ_IN_PARTS:
+                lines.sort(key=lambda line: int(re.match(r'\{"name":"battle-(\d+)-', line)[1]))
+            if len(found) == len(READ_IN_PARTS.get(name, "1")):
+                (KEPT / "setups" / f"{name}.jsonl").write_text("".join(lines), encoding="utf-8", newline="\n")
+                print(f"{name}: {len(lines)} setups")
+    return code
+
+
+def edges(_):
+    from edges import lines
+    (KEPT / "setups" / "edges.plain.jsonl").write_text("".join(lines()), encoding="utf-8", newline="\n")
+    return 0
 
 
 def tests(_):
-    """The tests run as they are; what they ask of `run` and `search` is left in a folder. Those that draw a window need a graphics card and are left out."""
+    """The tests run as they are; what they ask of `run` and `search` is left in a folder. Those that draw a window need a graphics card and are left out.
+    NAVY_PROGRAMS/tests holds battleplan.exe and integration.exe, built from the laid checkout with `boat.py build --release -p app-shell --test integration`;
+    Boat's build doesn't hand integration.exe over: it lies on the machine, in target/x86_64-pc-windows-msvc/release/build/app-shell/*/out."""
     skipped = "page window recording_open ally_without choose faces".split()
     with tempfile.TemporaryDirectory() as out:
         run = (f"mkdir asked && BATTLEPLAN_NAVY_SETUPS=asked CARGO_BIN_EXE_battleplan={PROGRAMS}/tests/battleplan.exe CARGO_MANIFEST_DIR=. "
@@ -132,7 +181,7 @@ def tests(_):
 
 def answers(asked):
     """WHAT.LAB.plans, .hours and .hunt for each set, in parts."""
-    names = asked.names or [*SETS, *TESTS]
+    names = asked.names or [*SETS, *TESTS, "edges.plain"]
     into = Path(asked.into) if asked.into else KEPT / "answers"
     program, slip = ("navy-bent", f" --slip {asked.slip}") if asked.slip is not None else ("navy", "")
     jobs = []
@@ -141,13 +190,37 @@ def answers(asked):
         for part in range(1 if asked.sample else parts):
             file, share = f"{name}.{part}", f"--part {part}/{asked.sample or parts}"
             setup = f"{lab(name.split('.')[1], f'cache-{file}')} --setups {NAVY}/setups/{name}.jsonl {share}{slip}"
-            jobs.append((file, " && ".join(navy(f"{what} {setup} --out {file}.{end} {more}", program) for what, end, more in (
-                ("plan", "plans", "--digest yes"), ("hours", "hours", f"--seeds {asked.seeds or seeds}"), ("hunt", "hunt", f"--seeds {asked.seeds or seeds}")))))
+            jobs.append((file, warm(name.split(".")[1], f"cache-{file}") + navy(f"answers {setup} --seeds {asked.seeds or seeds} --out {file}", program)))
     code = 0
     for at in range(0, len(jobs), 8):
         some = jobs[at:at + 8]
         code = boat([job for _, job in some], [f"{file}.*[snt]" for file, _ in some], into, mods(names), minutes=30 if asked.final else 10, final=asked.final) or code
     return code
+
+
+def wrong(asked):
+    """Each wrong value over the same setups, against the right answers of folder NAME: an eighth of made.plain and the tests'."""
+    right, into, names = Path(asked.names[0]), Path(asked.into or KEPT / "wrong"), ("made.plain", "tests.plain", "recorded.plain", "edges.plain")
+    slips = range(asked.first, asked.last + 1)
+    for at in range(slips.start, slips.stop, 8):
+        some = [slip for slip in slips if at <= slip < at + 8]
+        commands = [f"mkdir {slip} && " + " && ".join(navy(f"answers {lab('plain', f'cache-{slip}')} --setups {NAVY}/setups/{name}.jsonl --part 0/{PARTS.get(name, (1,))[0]} "
+                                                           f"--seeds 0..3 --slip {slip} --out {slip}/{name}.0", "navy-bent") for name in names) for slip in some]
+        if code := boat(commands, [str(slip) for slip in some], into):
+            return code
+    for slip in slips:
+        found, asked_of, first = 0, 0, ""
+        for path in sorted((into / str(slip)).glob("*.h*")):
+            (order, mine), (_, theirs) = blocks(right / path.name), blocks(path)
+            differ = [head for head in order if mine[head] != theirs.get(head)]
+            found, asked_of = found + len(differ), asked_of + len(order)
+            first = first or (f"first {differ[0]}, {parted(mine[differ[0]], theirs.get(differ[0], []))}" if differ else "")
+        print(f"wrong value {slip}: in {found} of {asked_of} battles and hunts; {first or 'NOT FOUND'}")
+    return 0
+
+
+def parted(mine, theirs):
+    return next((f"{a.strip()!r} against {b.strip()!r}" for a, b in zip(mine, theirs) if a != b), "at its end")
 
 
 def blocks(path):
@@ -165,40 +238,41 @@ def blocks(path):
 
 def same(asked):
     one, other = map(Path, asked.names)
-    parted = 0
     files = sorted(path.name for path in one.iterdir())
-    if files != sorted(path.name for path in other.iterdir()):
+    bad = files != sorted(path.name for path in other.iterdir())
+    if bad:
         print("the two folders do not hold the same files")
-        parted = 1
     for name in files:
         if not (other / name).is_file():
             continue
         (order, mine), (_, theirs) = blocks(one / name), blocks(other / name)
         differ = [head for head in {**dict.fromkeys(order), **dict.fromkeys(theirs)} if mine.get(head) != theirs.get(head)]
         lines = sum(map(len, mine.values()))
-        parted += bool(differ)
-        first = ""
-        if differ:
-            pair = zip(mine.get(differ[0], []), theirs.get(differ[0], []))
-            first = f"; the first is {differ[0]}, at " + next((f"{a.strip()!r} against {b.strip()!r}" for a, b in pair if a != b), "its end")
+        bad |= bool(differ)
+        first = f"; the first is {differ[0]}, {parted(mine.get(differ[0], []), theirs.get(differ[0], []))}" if differ else ""
         print(f"{name}: {len(order)} asked, {lines} lines, {len(differ)} differ{first}")
-    return 1 if parted else 0
+    return 1 if bad else 0
 
 
 def time(asked):
-    """One command, so that nothing of ours runs beside what is timed; both programs in turn, round by round."""
+    """One command, so that nothing of ours runs beside what is timed; the programs in turn, round by round. What others do on the machine shows in `uptime`."""
     programs = asked.names or ["navy", "navy-shipped"]
-    common = f"{lab('vanilla')} --setups {NAVY}/setups/starts.vanilla.jsonl"
-    steps = [navy(f"time {common} --only {yard} --battles {count} --rounds 1 --out {program}.{yard}.{round}", program)
-             for yard, count in YARDS.items() for round in range(asked.rounds) for program in programs]
-    steps += [navy(f"time {common} --only yard-large --what pool --battles 1024 --rounds 1 --out {program}.pool.{round}", program) for round in range(2) for program in programs]
-    return boat([" && ".join([*steps, "nproc", "grep -m1 'model name' /proc/cpuinfo", "cat " + " ".join(f"{program}.*" for program in programs)])], ["*.yard-*", "*.pool.*"],
+    common = f"{lab('vanilla')} --setups {NAVY}/setups/starts.vanilla.jsonl --rounds 1"
+    steps = []
+    for round in range(asked.rounds):
+        for program in programs:
+            steps += [navy(f"time {common} --only {yard} --battles {count} --out {program}.{yard}.{round}", program) for yard, count in YARDS.items()]
+            steps += ["uptime"]
+    steps += [navy(f"time {common} --only yard-large --what pool --battles 1024 --out {program}.pool.0", program) for program in programs]
+    steps += [navy(f"time {common} --only yard-small --what search --fleets 500 --out {program}.search.0", program) for program in programs]
+    told = " ".join(f"{program}.*" for program in programs)
+    return boat([warm("vanilla", "cache") + "; ".join([*steps, "nproc", "grep -m1 'model name' /proc/cpuinfo", f"grep -H . {told}"])], [f"{program}.*" for program in programs],
                 KEPT / "times", minutes=30, final="the yardsticks of the Naval Simulator")
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=("build", "world", "setups", "tests", "answers", "same", "time"))
+    parser.add_argument("what", choices=("build", "world", "caches", "setups", "edges", "tests", "answers", "same", "wrong", "time"))
     parser.add_argument("names", nargs="*")
     parser.add_argument("--bent", action="store_true")
     parser.add_argument("--shipped", action="store_true")
@@ -206,7 +280,9 @@ def main(argv):
     parser.add_argument("--slip", type=int)
     parser.add_argument("--seeds")
     parser.add_argument("--sample", type=int, help="every Nth setup of each set")
-    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--first", type=int, default=1, help="the first wrong value")
+    parser.add_argument("--last", type=int, default=12, help="the last wrong value")
+    parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--final", metavar="WHY")
     asked = parser.parse_args(argv)
     return globals()[asked.what](asked)

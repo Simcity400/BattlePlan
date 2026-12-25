@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SOURCES = ("main.rs", "asked.rs", "heap.rs", "hours.rs", "hunt.rs", "made.rs", "setups.rs", "tell.rs", "timing.rs", "world.rs")
+SOURCES = ("main.rs", "asked.rs", "heap.rs", "hours.rs", "hunt.rs", "made.rs", "readers.rs", "setups.rs", "tell.rs", "timing.rs", "world.rs")
 CRATES = ("game-base", "game-naval", "naval-lab", "naval-loadout", "naval-record", "naval-setup")
 
 BENT = '''/// Wrong values for the comparison, one at a time. Without the feature `bent` none of them is compiled in.
@@ -53,6 +53,8 @@ def told(path, old, new):
 
 
 BATTLE, AIR, ENCOUNTER, TARGETING, OUTCOME = (f"crates/game-naval/src/{name}.rs" for name in ("battle", "air", "encounter", "targeting", "outcome"))
+SIMULATOR = "crates/app-runtime/src/shell/simulator.rs"
+OPENS = "pub fn open(folders: &Folders, reader: Option<&Reader>) -> Result<Bench, String> {\n"
 SEEN = "seen: &mut impl FnMut(bool, i32, &[Chase], &Contact, &Dice)"
 ASKED = '''        if let Some(kept) = std::env::var_os("BATTLEPLAN_NAVY_SETUPS") {
             static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
@@ -116,7 +118,12 @@ CHANGES = [
           "        if !crate::bent::is(12) {\n            called.sort_by_key(|&at| side.forces[at].hours_away);\n        }\n"),
     # What `navy` calls.
     *told("crates/naval-lab/src/lib.rs", "\n    pub(crate) content: Content,", "\n    pub content: Content,"),
+    *told("crates/naval-lab/src/lib.rs", "\n    pub(crate) starts: ", "\n    pub starts: "),
+    *told("crates/naval-lab/src/navy.rs", "\npub(crate) fn bookmarks(", "\npub fn bookmarks("),
     *told("crates/app-runtime/src/shell.rs", "\npub(crate) mod simulator;", "\npub mod simulator;"),
+    # The app opens the game and its catalogue in one go; battles need the first half alone.
+    *told(SIMULATOR, OPENS + "    let lab = match reader {", OPENS.replace("open(", "lab(").replace("Bench", "Lab") + "    Ok(match reader {"),
+    *told(SIMULATOR, "        })?,\n    };\n    let catalogue = lab.catalogue()", "        })?,\n    })\n}\n\n" + OPENS + "    let lab = lab(folders, reader)?;\n    let catalogue = lab.catalogue()"),
     # The setups of the pull request's own tests as they are asked: BATTLEPLAN_NAVY_SETUPS names a folder that gets each one.
     *told("crates/app-shell/tests/integration/naval_simulator.rs", "serde_json::to_vec(held).unwrap()).unwrap();\n        path.to_string_lossy()",
           "serde_json::to_vec(held).unwrap()).unwrap();\n" + ASKED + "        path.to_string_lossy()"),

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 pub fn write(asked: &Asked, opened: &Opened) -> Result<String, String> {
     match asked.words.get(1).map(String::as_str) {
         Some("starts") => starts(opened, asked.number("navies", 7)?, asked.number("most", usize::MAX)?),
-        Some("recorded") => recorded(opened),
+        Some("recorded") => recorded(opened, asked.part()?),
         Some("made") => made::write(opened, asked.number("count", 2_000)?, asked.number("seed", 1)?, asked.number("navies", 12)?),
         _ => Err("setups takes starts, recorded or made".into()),
     }
@@ -34,7 +34,7 @@ fn looking(mut side: Side) -> Side {
 }
 
 fn starts(opened: &Opened, navies: usize, most: usize) -> Result<String, String> {
-    let (lab, catalogue) = (&opened.bench.lab, &opened.bench.catalogue);
+    let (lab, catalogue) = (&opened.lab, &opened.catalogue()?);
     let mut out = String::new();
     let mut written = 0;
     for &year in &catalogue.years {
@@ -115,22 +115,24 @@ pub fn ships(side: &Side) -> u32 {
     side.nations.iter().flat_map(|nation| &nation.forces).flat_map(|force| &force.ships).map(|group| group.count).sum()
 }
 
-fn recorded(opened: &Opened) -> Result<String, String> {
+fn recorded(opened: &Opened, (part, of): (usize, usize)) -> Result<String, String> {
+    let began = std::time::Instant::now();
     let battles = opened.recorded(naval_record::battles)?.value;
+    eprintln!("{} battles, listed in {:.1} s", battles.len(), began.elapsed().as_secs_f64());
     let mut out = String::new();
     let mut refused = String::new();
-    for (at, battle) in battles.iter().enumerate() {
+    for (at, battle) in battles.iter().enumerate().filter(|(at, _)| at % of == part) {
         let middle = battle.start_hour + (battle.end_hour - battle.start_hour) / 2;
         for (which, hour) in [("first", battle.start_hour), ("middle", middle)].into_iter().take(if middle > battle.start_hour { 2 } else { 1 }) {
             match opened.recorded(|source| naval_record::battle(source, &battle.id, hour))? {
                 Ok(mut fought) => {
-                    opened.bench.lab.settle(&mut fought.setup, &fought.bonuses);
+                    opened.lab.settle(&mut fought.setup, &fought.bonuses);
                     out.push_str(&line(&format!("battle-{at}-{which}"), &fought.setup));
                 }
                 Err(why) => writeln!(refused, "battle {at} at hour {hour}: {why}").expect("writing to a String cannot fail"),
             }
         }
     }
-    eprintln!("{} battles\n{refused}", battles.len());
+    eprintln!("{} setups read in {:.1} s\n{refused}", out.lines().count(), began.elapsed().as_secs_f64());
     Ok(out)
 }

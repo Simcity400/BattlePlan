@@ -11,6 +11,7 @@ mod hunt;
 mod made;
 #[path = "../../tests/integration/common/navy.rs"]
 mod navy;
+mod readers;
 mod setups;
 #[path = "../../src/startup.rs"]
 mod startup;
@@ -18,7 +19,7 @@ mod tell;
 mod timing;
 mod world;
 
-use asked::{Asked, Opened};
+use asked::{Asked, Case, Opened};
 use game_naval::dice::Dice;
 use game_naval::outcome::Trial;
 use hours::Whole;
@@ -30,17 +31,21 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
-const USAGE: &str = "navy COMMAND, with --game DIR --user DIR --cache DIR [--recording FILE] for all but world and powers (the made-up game needs its recording)
+const USAGE: &str = "navy COMMAND, with --game DIR --user DIR --cache DIR [--recording FILE] for all but replies, world, clocks and powers (the made-up game needs its recording)
 
   profile DIR                      the settings of a user with these two folders, for battleplan-cli simulator .. --data DIR
-  world DIR                        the made-up game, five user folders (plain and one for each mod) and their recordings
-  setups starts|recorded|made --out FILE   one setup a line; starts [--navies 7] [--most N], made [--count 2000] [--seed 1]
+  replies --ask FILE --out DIR     what battleplan-cli answers to each line of FILE, such as: simulator setup \"ENG:1939 vs USA:1939\" --data DIR
+  world DIR                       the made-up game, five user folders (plain and one for each mod) and their recordings
+  setups starts|recorded|made --out FILE   one setup a line, which may name its own seeds; starts [--navies 7] [--most N], made [--count 2000] [--seed 1], recorded [--part 2/8]
   plan   --setups FILE --out DIR   everything assemble hands to the engine, DIR/NAME.plan; --out FILE --digest yes: a line for each, its digest alone
   hours  --setups FILE --out FILE  [--seeds 0..3] [--whole HOUR|end|all] [--inner no]: the battle after every hour
   hunt   --setups FILE --out FILE  [--seeds 0..3] [--whole HOUR|end|all]: the hunt after every hour
-  rounds --setups FILE --out DIR   [--battles 4096]: every report between the rounds, DIR/NAME.json, one a line; --whole yes: DIR/NAME.report too
+  answers --setups FILE --out NAME [--seeds 0..3]: NAME.plans (digests), NAME.hours and NAME.hunt from one opening of the game
+  rounds --setups FILE --out DIR  [--battles 4096]: every report between the rounds, DIR/NAME.json, one a line; --whole yes: DIR/NAME.report too
   time   --setups FILE --out FILE  [--battles 20] [--rounds 5] [--what fight|pool|search]
   powers --out FILE                [--count 200000] [--seed 1]: `power BASE EXPONENT RESULT` and `root VALUE RESULT`; --like pkg/game/vectors/fixed5.tsv: that file anew
+  histories --out DIR              how every country starts, DIR/YEAR.starts
+  clocks --out FILE                [--count 20000] [--seed 1]: ProvinceClock.place, .at and .update
 
   --only A,B and --part 2/8 take some of the setups; --slip N puts wrong value N in (a program built with the feature game-naval/bent).";
 
@@ -93,13 +98,18 @@ fn run(asked: &Asked) -> Result<(), String> {
                 None => powers(asked.number("count", 200_000)?, asked.number("seed", 1)?),
             });
         }
+        "clocks" => return asked.write(&readers::clocks(asked.number("count", 20_000)?, asked.number("seed", 1)?)),
         "profile" => return profile(asked),
-        "setups" | "plan" | "hours" | "hunt" | "rounds" | "time" => {}
+        "replies" => return replies(asked),
+        "histories" | "setups" | "plan" | "hours" | "hunt" | "answers" | "rounds" | "time" => {}
         other => return Err(format!("{other} is no command\n{USAGE}")),
     }
     let opened = asked::open(asked)?;
     if asked.words[0] == "setups" {
         return asked.write(&setups::write(asked, &opened)?);
+    }
+    if asked.words[0] == "histories" {
+        return readers::histories(asked, &opened);
     }
     let setups = asked::setups(asked)?;
     match asked.words[0].as_str() {
@@ -114,8 +124,40 @@ fn run(asked: &Asked) -> Result<(), String> {
                 other => return Err(format!("--what takes fight, pool or search, not {other}")),
             })
         }
-        command => battles(asked, &opened, &setups, command == "hunt"),
+        "answers" => {
+            let out = asked.needs("out")?;
+            for (kind, text) in [("plans", digests(&opened, &setups)), ("hours", battles(asked, &opened, &setups, false)?), ("hunt", battles(asked, &opened, &setups, true)?)] {
+                std::fs::write(format!("{out}.{kind}"), text).map_err(|error| format!("{out}.{kind}: {error}"))?;
+            }
+            Ok(())
+        }
+        command => asked.write(&battles(asked, &opened, &setups, command == "hunt")?),
     }
+}
+
+/// What the command line answers to each line of a file, `simulator setup "ENG:1939" --data DIR`, through the app's own reading of words and its
+/// own dispatcher, all in this process. A reply stands in OUT/LINE.json, LINE from 0 with three digits, after the line `EXIT` in OUT/LINE.exit.
+fn replies(asked: &Asked) -> Result<(), String> {
+    let (path, folder) = (asked.needs("ask")?, PathBuf::from(asked.needs("out")?));
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    for (at, line) in text.lines().enumerate().filter(|(_, line)| !line.is_empty()) {
+        let words = app_agent::request::words_of(line).into_iter().map(std::ffi::OsString::from);
+        let (name, reply) = match app_agent::request::parse(words, &here) {
+            Ok(app_agent::request::Asked::Run(request)) => {
+                let mut ctx = app_runtime::agent::Ctx { progress: &|_| (), cancel: &cancel, local: None, started: None };
+                (request.command.name, app_runtime::agent::execute(&request, &mut ctx))
+            }
+            Ok(_) => return Err(format!("line {at} asks for help or the version")),
+            Err((command, failure)) => (command.map_or("", |command| command.name), app_agent::Reply::failed(failure)),
+        };
+        let failed = |error: std::io::Error| format!("{} {at}: {error}", folder.display());
+        std::fs::write(folder.join(format!("{at:03}.json")), format!("{}\n", reply.envelope(name))).map_err(failed)?;
+        std::fs::write(folder.join(format!("{at:03}.exit")), format!("{}\n", reply.exit())).map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// The settings a user has once both folders are chosen, for `battleplan-cli simulator .. --data DIR`.
@@ -134,7 +176,7 @@ fn profile(asked: &Asked) -> Result<(), String> {
 }
 
 fn assembled(opened: &Opened, setup: &Setup) -> Result<Assembled, String> {
-    let lab = &opened.bench.lab;
+    let lab = &opened.lab;
     said(|| lab.scoped(|| assemble(&lab.content, setup)).map_err(|error| error.to_string())).and_then(|held| held)
 }
 
@@ -153,32 +195,38 @@ fn said<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(work)).map_err(|_| format!("stops: {}", LAST.with(|last| last.borrow().clone())))
 }
 
-fn plan(asked: &Asked, opened: &Opened, setups: &[(String, Setup)]) -> Result<(), String> {
-    let mut digests = String::new();
-    let folder = PathBuf::from(asked.needs("out")?);
-    let whole = asked.get("digest").is_none();
-    if whole {
-        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    }
-    for (name, setup) in setups {
-        let text = match assembled(opened, setup) {
-            Ok(held) => tell::lines("plan", &held),
-            Err(why) => format!("refused {why}\n"),
-        };
-        writeln!(digests, "{name} {} {:016x}", text.lines().count(), tell::digest(&text)).expect("writing to a String cannot fail");
-        if whole {
-            let path = folder.join(format!("{name}.plan"));
-            std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-    }
-    if whole { Ok(()) } else { asked.write(&digests) }
+fn told(opened: &Opened, setup: &Setup) -> String {
+    assembled(opened, setup).map_or_else(|why| format!("refused {why}\n"), |held| tell::lines("plan", &held))
 }
 
-fn battles(asked: &Asked, opened: &Opened, setups: &[(String, Setup)], hunting: bool) -> Result<(), String> {
-    let (seeds, whole) = (asked.seeds()?, Whole::read(asked.get("whole"))?);
+/// `NAME LINES DIGEST` for each plan.
+fn digests(opened: &Opened, setups: &[Case]) -> String {
+    let mut out = String::new();
+    for Case { name, setup, .. } in setups {
+        let text = told(opened, setup);
+        writeln!(out, "{name} {} {:016x}", text.lines().count(), tell::digest(&text)).expect("writing to a String cannot fail");
+    }
+    out
+}
+
+fn plan(asked: &Asked, opened: &Opened, setups: &[Case]) -> Result<(), String> {
+    if asked.get("digest").is_some() {
+        return asked.write(&digests(opened, setups));
+    }
+    let folder = PathBuf::from(asked.needs("out")?);
+    std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    for Case { name, setup, .. } in setups {
+        let path = folder.join(format!("{name}.plan"));
+        std::fs::write(&path, told(opened, setup)).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn battles(asked: &Asked, opened: &Opened, setups: &[Case], hunting: bool) -> Result<String, String> {
+    let (usual, whole) = (asked.seeds()?, Whole::read(asked.get("whole"))?);
     let with_inner = asked.get("inner") != Some("no");
     let mut out = String::new();
-    for (name, setup) in setups {
+    for Case { name, setup, seeds } in setups {
         let held = match assembled(opened, setup) {
             Ok(held) => held,
             Err(why) => {
@@ -187,7 +235,7 @@ fn battles(asked: &Asked, opened: &Opened, setups: &[(String, Setup)], hunting: 
             }
         };
         let trial = Trial::new(&held.rules, &held.operation, &held.wings);
-        for &seed in &seeds {
+        for &seed in seeds.as_ref().unwrap_or(&usual) {
             let fought = said(|| {
                 if hunting {
                     hunt::hunt(&trial, name, seed, whole, &mut out);
@@ -200,17 +248,17 @@ fn battles(asked: &Asked, opened: &Opened, setups: &[(String, Setup)], hunting: 
             }
         }
     }
-    asked.write(&out)
+    Ok(out)
 }
 
-fn rounds(asked: &Asked, opened: &Opened, setups: &[(String, Setup)]) -> Result<(), String> {
+fn rounds(asked: &Asked, opened: &Opened, setups: &[Case]) -> Result<(), String> {
     let folder = PathBuf::from(asked.needs("out")?);
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let most = asked.number("battles", naval_lab::simulate::MOST_BATTLES)?;
-    for (name, setup) in setups {
+    for Case { name, setup, .. } in setups {
         let (mut told, mut whole) = (String::new(), String::new());
         let done = said(|| {
-            opened.bench.lab.simulate(setup, most, &AtomicBool::new(false), |report| {
+            opened.lab.simulate(setup, most, &AtomicBool::new(false), |report| {
                 told.push_str(&serde_json::to_value(&report).expect("a report is always written").to_string());
                 told.push('\n');
                 if asked.get("whole").is_some() {
