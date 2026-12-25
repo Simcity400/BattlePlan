@@ -68,6 +68,42 @@ test "a sweep goes back over several hours, and what nobody needs is dropped" {
     past.go_to(103)
 }
 
+test "values in bytes stay with their changes when these are sorted, joined and cut" {
+    let changes = Changes.none(.Bytes)
+    for (hour, text) in [(7i32, "seven"), (5, ""), (6, "six")] { changes.add(1, hour, .Value, 0, std.bytes.of_str(text)) }
+    changes.add(1, 8, .Missing, 3, [])
+    changes.list = by_hour(changes.list)
+    changes.next = 1
+    let more = Changes.none(.Bytes)
+    more.add(1, 9, .Value, 0, std.bytes.of_str("nine"))
+    changes.go_on_with(more)
+    let told: Vec<str> = ["${held.hour} ${std.text.from_utf8_lossy(changes.bytes(held))}" for held in changes.list]
+    assert told == ["6 six", "7 seven", "8 ", "9 nine"] && changes.list[2].number == 3
+}
+
+/// Asks for one row of the production lines, or for all of them.
+priv struct Picky { one: bool }
+impl Sweep for Picky {
+    fn reads(sweep: Picky) -> Vec<facts.kit.Field> { let _ = sweep.one; [NUMBER, TEXT] }
+    fn only(sweep: Picky) -> Vec<facts.kit.KeyRange> { if sweep.one { [facts.kit.PRODUCTION_LINES.between(facts.kit.key(0, 6), facts.kit.key(0, 9))] } else { [] } }
+    fn hour(mut sweep: Picky, mut past: Past) { let _ = (sweep.one, past.hour) }
+    fn wake(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
+    fn remembers(sweep: Picky) -> i32 { let _ = sweep.one; std.i32.MAX }
+    fn end(mut sweep: Picky, through: i32) { let _ = (sweep.one, through) }
+}
+
+test "a table is looked at in part only when every sweep that reads it says so" {
+    assert looked_at([Picky { one: true }]).len() == 1 && looked_at([Picky { one: true }, Picky { one: true }]).len() == 2
+    assert looked_at([Picky { one: true }, Picky { one: false }]).is_empty()
+    let past = two_tables()
+    past.look_only_at(looked_at([Picky { one: true }]))
+    let lines: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINES)
+    assert lines.find(0, 6) is .Some(_) && lines.between(facts.kit.key(0, 6), facts.kit.key(0, 8)).len() == 1 && past.at(facts.kit.TAG_HOLDERS).rows().len() == 1
+    let looks = Looks.at(lines)
+    assert looks.named == [false, true] && looks.passes_over(0) && !looks.passes_over(1) && !looks.passes_over(2)
+    assert !Looks.at(past.at(facts.kit.TAG_HOLDERS)).passes_over(0)
+}
+
 test "few changes far apart are sorted as well" {
     let sorted = by_hour([change(2_000_000_000, 0, 1), change(-2_000_000_000, 0, 2), change(5, 0, 3)])
     assert [held.number for held in sorted] == [2i64, 3, 1]

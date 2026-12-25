@@ -1,0 +1,290 @@
+/// Who held which slot in all of the history: what was found in each run, the runs of a line put together, and the dataset `world.holders`.
+namespace facts.shared
+
+/// A stretch of hours in which a tag held a slot. `last` is included.
+@derive(Eq, Ord)
+pub struct Tenure { pub slot: u32, pub tag: str, pub first: i32, pub last: i32 }
+priv fn Tenure.covers(tenure: Tenure, hour: i32) -> bool { tenure.first <= hour && hour <= tenure.last }
+
+/// Who held which slot over all of a line of history, by first hour, slot, tag and last hour. The views ask it for what countries were
+/// called at earlier hours, and logs for the slots that a chosen country ever had.
+///
+/// It is made from what was found in each run (`TenureRows`) when a line is opened, not in a frame.
+pub struct Tenures {
+    list: Vec<Tenure>
+    /// The places in `list`, by slot.
+    by_slot: Vec<u32>
+    refused: Option<str>
+}
+/// What is said while nothing is known of it.
+pub const NO_TENURES: str = "Which country held this over time was not recorded, so no value can be given to a country"
+pub fn Tenures.none(why: str) -> Tenures { Tenures { list: [], by_slot: [], refused: .Some(why.clone()) } }
+/// The part of a line in one run: its first and last hour there, and what was found in the run.
+pub struct TenureStretch { pub first: i32, pub last: i32, pub rows: view TenureRows }
+/// Puts the runs of a line together. Stretches of a tag that touch become one.
+pub fn Tenures.over(runs: [TenureStretch]) -> Tenures {
+    let pieces: Vec<Tenure> = []
+    for run in runs {
+        for span in run.rows.spans {
+            let (first, last) = (std.num.max(span.first, run.first), std.num.min(span.last, run.last))
+            if first <= last { pieces.push(Tenure { slot: span.slot, tag: std.text.from_utf8_lossy(run.rows.tags[span.tag.to_u64()]), first, last }) }
+        }
+    }
+    pieces.sort()
+    let whole: Vec<Tenure> = []
+    for piece in pieces {
+        let at = whole.len()
+        if at > 0 && whole[at - 1].slot == piece.slot && whole[at - 1].tag == piece.tag && piece.first.to_i64() <= whole[at - 1].last.to_i64() + 1 { whole[at - 1].last = std.num.max(whole[at - 1].last, piece.last) } else { whole.push(piece.clone()) }
+    }
+    Tenures.of(move whole)
+}
+priv fn Tenures.of(move list: Vec<Tenure>) -> Tenures {
+    let sorted = move list
+    // Those that begin together stay by slot, tag and last hour.
+    sorted.sort()
+    sorted.sort_by_key { tenure => tenure.first }
+    let by_slot: Vec<u32> = [place.to_u32() for place in 0..sorted.len()]
+    by_slot.sort_by_key { place => sorted[place.to_u64()].slot }
+    Tenures { list: sorted, by_slot, refused: .None }
+}
+pub fn Tenures.list(tenures: Tenures) -> [Tenure] from { tenures } { tenures.list.view_of() }
+/// Why nothing is known at all.
+pub fn Tenures.refused(tenures: Tenures) -> Option<view str> { if tenures.refused is .Some(why) { .Some(why) } else { .None } }
+/// The places of a slot's stretches in the list, by their first hours.
+pub fn Tenures.of_slot(tenures: Tenures, slot: u32) -> [u32] from { tenures } {
+    let from = tenures.by_slot.view_of().partition_point({ place => tenures.list[place.to_u64()].slot < slot })
+    let to = tenures.by_slot.view_of().partition_point({ place => tenures.list[place.to_u64()].slot <= slot })
+    tenures.by_slot.view_of()[from..to]
+}
+/// The slots that a tag held at any hour, in rising order. A look at every stretch: ask it when a country is chosen.
+pub fn Tenures.slots_of(tenures: Tenures, tag: str) -> Vec<u32> {
+    let slots: Vec<u32> = [tenure.slot for tenure in tenures.list if tenure.tag == tag]
+    slots.sort()
+    slots.dedup()
+    slots
+}
+/// The tags that held a slot at an hour. A lookup.
+pub fn Tenures.held_at(tenures: Tenures, slot: u32, hour: i32) -> Vec<str> { [tenures.list[place.to_u64()].tag.clone() for place in tenures.of_slot(slot) if tenures.list[place.to_u64()].covers(hour)] }
+/// The only tag that held it then, or nothing when none did or several.
+pub fn Tenures.only_tag(tenures: Tenures, slot: u32, hour: i32) -> Option<str> {
+    let found: Option<u64> = .None
+    for place in tenures.of_slot(slot) {
+        let at = place.to_u64()
+        if !tenures.list[at].covers(hour) { continue }
+        if found is .Some(other) { if tenures.list[other].tag != tenures.list[at].tag { return .None } }
+        found = .Some(at)
+    }
+    if found is .Some(at) { .Some(tenures.list[at].tag.clone()) } else { .None }
+}
+/// Whether the tag held the slot then, or nothing when that is not known.
+pub fn Tenures.holds(tenures: Tenures, slot: u32, tag: str, hour: i32) -> Option<bool> {
+    if tenures.refused is .Some(_) { return .None }
+    .Some(tenures.of_slot(slot).any({ place => tenures.list[place.to_u64()].tag == tag && tenures.list[place.to_u64()].covers(hour) }))
+}
+/// Whether anybody takes or leaves a slot after `after` and up to `through`.
+pub fn Tenures.changes_in(tenures: Tenures, after: i32, through: i32) -> bool {
+    tenures.list.any({ tenure => (after < tenure.first && tenure.first <= through) || (after <= tenure.last && tenure.last < through) })
+}
+
+/// The finding of a run: each stretch in which a tag held a slot. In hours in which the table of holders was not whole nobody did.
+@derive(Eq, record.rows.Value)
+pub struct TenureRows { pub spans: Vec<TenureSpan>, pub tags: Vec<Vec<u8>> }
+/// `tag`: the place in `tags`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct TenureSpan { pub slot: u32, pub tag: u32, pub first: i32, pub last: i32 }
+impl facts.sweep.Lasting for TenureRows {
+    fn name() -> str { "tenures" }
+    fn version() -> u32 { 1 }
+    /// They stand by the hours in which they ended.
+    fn is_sound(found: TenureRows, first: i32, through: i32) -> bool {
+        let ends: Vec<i32> = [span.last for span in found.spans]
+        facts.sweep.in_hours(ends, first, through) && found.spans.view_of().all({ span => span.tag.to_u64() < found.tags.len() && first <= span.first && span.first <= span.last })
+    }
+    fn memory(found: TenureRows) -> u64 { facts.sweep.list_bytes(found.spans) + facts.sweep.texts_bytes(found.tags) }
+}
+
+/// A tag, by its number, that stands for a slot since an hour.
+@derive(Copy, Eq, Ord)
+priv struct OpenTenure { slot: u32, number: u32, since: i32 }
+priv struct EndedTenure { slot: u32, number: u32, first: i32, last: i32 }
+/// Goes through the holders of a run. `named`: what the table of tags calls each number now. `own`: what the holder's own row called it when
+/// it first came.
+pub struct TenureSweep { open: Vec<OpenTenure>, ended: Vec<EndedTenure>, named: Map<u32, Vec<u8>>, own: Map<u32, Vec<u8>> }
+pub fn TenureSweep.new() -> TenureSweep { TenureSweep { open: [], ended: [], named: Map.new(), own: Map.new() } }
+pub fn TenureSweep.found(move sweep: TenureSweep) -> TenureRows {
+    let tags: Vec<Vec<u8>> = []
+    let places: Map<u32, u32> = Map.new()
+    let spans: Vec<TenureSpan> = []
+    for tenure in sweep.ended {
+        if !places.contains(tenure.number) {
+            places.insert(tenure.number, tags.len().to_u32())
+            tags.push(sweep.tag_of(tenure.number))
+        }
+        spans.push(TenureSpan { slot: tenure.slot, tag: places.get_cloned(tenure.number) ?? 0, first: tenure.first, last: tenure.last })
+    }
+    TenureRows { spans, tags }
+}
+/// The letters of a tag: those that the table of tags has at the end of the run, even none, or the holder's own, or its number.
+priv fn TenureSweep.tag_of(sweep: TenureSweep, number: u32) -> Vec<u8> {
+    if sweep.named.get_cloned(number) is .Some(letters) { return letters }
+    let own = sweep.own.get_cloned(number) ?? []
+    if own.is_empty() { std.bytes.of_str("tag $number") } else { own }
+}
+priv const TAG_OF_HOLDER: facts.kit.Field = facts.kit.HOLDING_READS[0]
+priv const TAG_OF_NUMBER: facts.kit.Field = facts.kit.HOLDING_READS[1]
+impl facts.sweep.Sweep for TenureSweep {
+    fn reads(_sweep: TenureSweep) -> Vec<facts.kit.Field> { [field for field in facts.kit.HOLDING_READS] }
+    fn only(_sweep: TenureSweep) -> Vec<facts.kit.KeyRange> { [] }
+    fn hour(mut sweep: TenureSweep, mut past: facts.sweep.Past) {
+        if past.moved(facts.kit.TAG_NAMES) {
+            let names: view facts.kit.TableAt = past.at(facts.kit.TAG_NAMES)
+            if past.whole { sweep.named.clear() }
+            for row in past.moves(facts.kit.TAG_NAMES).died { let _ = sweep.named.remove(names.key(row).low.to_u32()) }
+            let rows = if past.whole { names.rows() } else { past.moves(facts.kit.TAG_NAMES).touched.clone() }
+            for row in rows {
+                if names.bytes(TAG_OF_NUMBER, row) is .Some(letters) { sweep.named.insert(names.key(row).low.to_u32(), letters.to_vec()) }
+            }
+        }
+        if !past.moved(facts.kit.TAG_HOLDERS) && !past.moves(facts.kit.TAG_HOLDERS).stood { return }
+        let holders: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+        let now: Vec<OpenTenure> = []
+        if holders.complete() {
+            for row in holders.rows() {
+                let key = holders.key(row)
+                let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+                if number == std.u32.MAX || slot == std.u32.MAX { continue }
+                if !sweep.own.contains(number) { sweep.own.insert(number, (holders.bytes(TAG_OF_HOLDER, row) ?? []).to_vec()) }
+                now.push(OpenTenure { slot, number, since: past.hour })
+            }
+        }
+        now.sort()
+        sweep.go_on_with(now, past.hour)
+    }
+    fn wake(_sweep: TenureSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: TenureSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: TenureSweep, through: i32) { sweep.go_on_with([], through.saturating_add(1)) }
+}
+/// Ends the tenures that are not among these any more, and begins those that are new. Both lists stand by slot and number; two rows of one
+/// holder are one tenure.
+priv fn TenureSweep.go_on_with(mut sweep: TenureSweep, now: [OpenTenure], hour: i32) {
+    let next: Vec<OpenTenure> = []
+    let at: u64 = 0
+    for own in now {
+        let count = next.len()
+        if count > 0 && next[count - 1].slot == own.slot && next[count - 1].number == own.number { continue }
+        while at < sweep.open.len() && sweep.open[at].stands_before(own) {
+            sweep.close(at, hour)
+            at += 1
+        }
+        if at < sweep.open.len() && sweep.open[at].slot == own.slot && sweep.open[at].number == own.number {
+            next.push(sweep.open[at])
+            at += 1
+        } else { next.push(own) }
+    }
+    while at < sweep.open.len() {
+        sweep.close(at, hour)
+        at += 1
+    }
+    sweep.open = next
+}
+priv fn OpenTenure.stands_before(open: OpenTenure, other: OpenTenure) -> bool { open.slot < other.slot || (open.slot == other.slot && open.number < other.number) }
+priv fn TenureSweep.close(mut sweep: TenureSweep, at: u64, hour: i32) {
+    let open = sweep.open[at]
+    if open.since < hour { sweep.ended.push(EndedTenure { slot: open.slot, number: open.number, first: open.since, last: hour - 1 }) }
+}
+
+/// `world.holders`: a row for each stretch of the line that began by the hour, `GER#1@43800`. A stretch also ends where the country is gone
+/// for a while. `by_look`: a new row also where a country gets another name, colour or flag (`appearance=history`). Figures: slot, first
+/// hour, and the last hour once it is over. Ids: slot, tag, the first hour of the stretch, and its last hour once it is over.
+///
+/// In a frame: nothing between two hours in which a stretch begins or ends or a country changes; else a few lookups a stretch.
+pub fn holders(tenures: Tenures, at: record.file.RunHour, by_look: bool) -> facts.kit.Answer needs { facts.kit.Content } {
+    if tenures.refused is .Some(why) { return facts.kit.Answer.refused(at, [0, 0, 0], value.missing.Missing.whole(why)) }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0])
+    let before: Option<facts.kit.RowKey> = .None
+    let (stays, held) = tenures.stays(at.hour, by_look)
+    for stay in stays {
+        // Two tags may take one slot in the same hour, so their place among those stands in the key as well.
+        let low = stay.taken.to_u32().to_u64() << 8
+        let rank = if before is .Some(key) && key.high == stay.slot.to_u64() && key.low >> 8 == low >> 8 { (key.low & 0xff) + 1 } else { 0 }
+        let key = facts.kit.RowKey { high: stay.slot.to_u64(), low: low | rank }
+        before = .Some(key)
+        answer.keys.push(key)
+        answer.push(0, .Known(stay.slot.to_i64()))
+        answer.push(1, .Known(stay.first.to_i64()))
+        answer.push(2, if stay.last is .Some(last) { .Known(last.to_i64()) } else { .Nothing })
+        answer.ids.push(.Number(stay.slot.to_u64()))
+        let tag = answer.word(stay.tag)
+        answer.ids.push(tag)
+        answer.ids.push(.Number(stay.taken.to_u32().to_u64()))
+        answer.ids.push(if stay.last is .Some(last) { .Number(last.to_u32().to_u64()) } else { .Nothing })
+    }
+    answer.held = held
+    answer
+}
+/// A country in a slot, as it stands at an hour. `taken`: since when its tag has the slot, `first`: since when the country is there. `last`:
+/// nothing while it still is.
+pub struct Stay { pub slot: u32, pub tag: str, pub taken: i32, pub first: i32, pub last: Option<i32> }
+/// The hour by which it is called at an hour: the last in which it was there.
+pub fn Stay.named_at(stay: Stay, hour: i32) -> i32 { stay.last ?? hour }
+/// The countries that were there by an hour, by the hours in which they took their slots, and for which hours that is so. A country that was
+/// gone for a while stays twice, with `by_look` also one that got another name, colour or flag.
+///
+/// A few lookups a tenure: keep it for as long as it holds.
+pub fn Tenures.stays(tenures: Tenures, hour: i32, by_look: bool) -> (Vec<Stay>, record.hour.Held) needs { facts.kit.Content } {
+    let held = facts.kit.Content.countries_held(hour)
+    let stays: Vec<Stay> = []
+    for tenure in split_tenures(tenures, by_look).list {
+        for edge in [tenure.first, tenure.last.saturating_add(1)] {
+            if edge <= hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) }
+        }
+        if tenure.first > hour { continue }
+        let named = std.num.min(tenure.last, hour)
+        let .Some(first) = facts.kit.Content.country_from(tenure.tag, tenure.slot, tenure.first, named) else { continue }
+        if facts.kit.Content.country_from(tenure.tag, tenure.slot, named, named) is .None { continue }
+        stays.push(Stay { slot: tenure.slot, tag: tenure.tag.clone(), taken: tenure.first, first, last: if tenure.last < hour { .Some(tenure.last) } else { .None } })
+    }
+    (stays, held)
+}
+priv const HOLDER_IDS: u64 = 4
+/// The stretches cut where a country is gone, or with `by_look` where it changes, and without the hours in which it is not there. The first
+/// stretch of a tag keeps its hour, whatever was there then, unless `by_look`. Rust: `split`.
+priv fn split_tenures(tenures: Tenures, by_look: bool) -> Tenures needs { facts.kit.Content } {
+    let list: Vec<Tenure> = []
+    for tenure in tenures.list {
+        let first: Option<i32> = if by_look { facts.kit.Content.country_from(tenure.tag, tenure.slot, tenure.first, tenure.last) } else { .Some(tenure.first) }
+        while first is .Some(start) {
+            let next = if by_look { facts.kit.Content.country_changed_after(tenure.tag, tenure.slot, start, tenure.last) } else { facts.kit.Content.country_gone_after(tenure.tag, tenure.slot, start, tenure.last) }
+            list.push(Tenure { slot: tenure.slot, tag: tenure.tag.clone(), first: start, last: if next is .Some(hour) { hour - 1 } else { tenure.last } })
+            first = if next is .Some(hour) { facts.kit.Content.country_from(tenure.tag, tenure.slot, hour, tenure.last) } else { .None }
+        }
+    }
+    Tenures.of(move list)
+}
+/// The tag of a row, and the first hour of its stretch.
+priv fn holder_of_row(answer: facts.kit.Answer, row: u64) -> (str, i32) {
+    let tag: str = if answer.ids[row * HOLDER_IDS + 1] is .Word(at) { answer.words[at.to_u64()].clone() } else { "" }
+    let first: i32 = if answer.ids[row * HOLDER_IDS + 2] is .Number(hour) { hour.to_u32().to_i32() } else { 0 }
+    (tag, first)
+}
+pub fn holders_key(answer: facts.kit.Answer, row: u64) -> str {
+    let (tag, first) = holder_of_row(answer, row)
+    "$tag#${answer.keys[row].high}@$first"
+}
+/// Name, colour, flag and tag as the country had them in the last hour of the stretch that is shown.
+pub fn holders_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows {
+        let (tag, _) = holder_of_row(answer, row.to_u64())
+        let hour = if answer.ids[row.to_u64() * HOLDER_IDS + 3] is .Number(last) { last.to_u32().to_i32() } else {
+            names.held = names.held.and(facts.kit.Content.countries_held(answer.at.hour))
+            answer.at.hour
+        }
+        let look = facts.kit.Content.country(tag, .Some(answer.keys[row.to_u64()].high.to_u32()), hour)
+        names.texts[0].push(.Some(look.name))
+        names.texts[1].push(.Some(value.text_or(.Some(tag), value.Reason.of(NO_TAG))))
+        names.paints[0].push(recorded_paint(look.paint))
+        names.arts[0].push(look.art)
+    }
+    names
+}

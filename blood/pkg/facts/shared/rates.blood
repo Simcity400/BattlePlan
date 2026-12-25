@@ -1,8 +1,8 @@
 /// Rates that are added up over time: what has gone from one country to another in all, where the recording only has how much goes a day.
 /// Trade, licences and lend-lease count so (`dataset::totals`).
 ///
-/// A finding keeps for each pair of countries and each measure when its rate changed and what had come together by then. What stands at an
-/// hour is one look and one multiplication, so nothing is added up in a frame, also not after a leap.
+/// A finding keeps for each pair of countries and each measure when its rate changed. What had come together by then is worked out once a
+/// run, so what stands at an hour is one look and one multiplication: nothing is added up in a frame, also not after a leap.
 namespace facts.shared
 
 /// Who gives, who gets, and of what: a design, or 0. A giver that is not known is `NO_GIVER`.
@@ -10,7 +10,10 @@ namespace facts.shared
 pub struct RateKey { pub from: u32, pub to: u32, pub of: u64 }
 pub const NO_GIVER: u32 = 4_294_967_295
 /// `1>2` or `1>2>4294967352`, as the rows of the dataset are called.
-pub fn RateKey.spelled(key: RateKey, with_design: bool) -> str { sys.missing() }
+pub fn RateKey.spelled(key: RateKey, with_design: bool) -> str {
+    if key.from == NO_GIVER { return "?>${key.to}>${key.of}" }
+    if with_design || key.of != 0 { "${key.from}>${key.to}>${key.of}" } else { "${key.from}>${key.to}" }
+}
 
 /// A rate at an hour, in hundred-thousandths a day for each measure, or why it is not known.
 @derive(Eq)
@@ -24,33 +27,324 @@ pub enum Rate { Known(i64), Unread(str) }
 ///
 /// `measures`: how many figures a pair has. `independent`: where one of them is not known, only its own total is a lower bound, and not
 /// all of the pair (`independent_rates` in Rust).
-pub struct RateBook { measures: u64, independent: bool, rows: RateRows, open: Map<RateKey, OpenRate> }
-struct OpenRate { rates: Vec<i64>, seen: i32 }
-pub fn RateBook.new(measures: u64, independent: bool) -> RateBook { RateBook { measures, independent, rows: RateRows.nothing(), open: Map.new() } }
-pub fn RateBook.put(mut book: RateBook, key: RateKey, measure: u64, rate: Rate) { sys.missing() }
-pub fn RateBook.close(mut book: RateBook, hour: i32) { sys.missing() }
-pub fn RateBook.blind(mut book: RateBook, hour: i32, why: str) { sys.missing() }
-pub fn RateBook.found(move book: RateBook) -> RateRows { sys.missing() }
+pub struct RateBook { independent: bool, inputs: RateInputBook }
+pub fn RateBook.new(measures: u64, independent: bool) -> RateBook { RateBook { independent, inputs: RateInputBook.new(measures) } }
+pub fn RateBook.put(mut book: RateBook, key: RateKey, measure: u64, rate: Rate) {
+    match rate {
+        .Known(units) => book.inputs.put(key, measure, units, 0, 0)
+        .Unread(why) => book.inputs.put_unread(key, measure, why)
+    }
+}
+pub fn RateBook.close(mut book: RateBook, hour: i32) { book.inputs.close(hour) }
+pub fn RateBook.blind(mut book: RateBook, hour: i32, why: str) { book.inputs.blind(hour, why) }
+pub fn RateBook.found(move book: RateBook) -> RateRows {
+    let RateBook { independent, inputs } = move book
+    let measures = inputs.measures
+    (move inputs).found().priced(measures, independent, { input => .Known(input.count) })
+}
 
-/// What a finding keeps.
+/// The same for rates whose size the game's files decide, which a sweep cannot ask: it puts in how many factories work for a pair, and the
+/// giver's power as recorded (`power_inputs`).
+pub struct RateInputBook { measures: u64, open: Map<RateKey, OpenRate>, now: Vec<PutRate>, rows: RateInputs, turn: u32 }
+/// `turn`: the last close in which it was put in. `is_lower`: its totals are lower bounds already.
+priv struct OpenRate { cells: Vec<RateCell>, turn: u32, is_lower: bool }
+priv struct PutRate { key: RateKey, cells: Vec<RateCell> }
+@derive(Copy, Eq)
+priv struct RateCell { count: i64, power: i64, impact: i64, why: u32 }
+priv const NO_RATE: RateCell = RateCell { count: 0, power: 0, impact: 0, why: 0 }
+pub fn RateInputBook.new(measures: u64) -> RateInputBook { RateInputBook { measures, open: Map.new(), now: [], rows: RateInputs { steps: [], lost: [], reasons: [] }, turn: 0 } }
+pub fn RateInputBook.put(mut book: RateInputBook, key: RateKey, measure: u64, count: i64, power: i64, impact: i64) { book.put_cell(key, measure, RateCell { count, power, impact, why: 0 }) }
+/// The rate is not known, and why. "" stands for the words that nobody has better ones for.
+pub fn RateInputBook.put_unread(mut book: RateInputBook, key: RateKey, measure: u64, why: str) {
+    let reason = reason_place(mut book.rows.reasons, if why.is_empty() { "The rate was not recorded at some hours, so the total is at least what was counted" } else { why })
+    book.put_cell(key, measure, RateCell { why: reason + 1, ..NO_RATE })
+}
+priv fn RateInputBook.put_cell(mut book: RateInputBook, key: RateKey, measure: u64, cell: RateCell) {
+    // The measures of a pair are put in one after another.
+    let at = book.now.len()
+    if at == 0 || book.now[at - 1].key != key { book.now.push(PutRate { key, cells: Vec.filled(book.measures, NO_RATE) }) }
+    let last = book.now.len() - 1
+    book.now[last].cells[measure] = cell
+}
+priv fn reason_place(mut reasons: Vec<Vec<u8>>, why: str) -> u32 {
+    let letters = std.bytes.of_str(why)
+    if reasons.find_index({ own => own == letters }) is .Some(at) { return at.to_u32() }
+    reasons.push(letters)
+    reasons.len().to_u32() - 1
+}
+pub fn RateInputBook.close(mut book: RateInputBook, hour: i32) {
+    book.turn += 1
+    let now = std.mem.replace(mut book.now, [])
+    for pair in now {
+        let before: Option<OpenRate> = book.open.remove(pair.key)
+        let (was, is_lower): (Vec<RateCell>, bool) = if before is .Some(own) { (own.cells, own.is_lower) } else { ([], false) }
+        for measure in 0..book.measures { if was.is_empty() || was[measure] != pair.cells[measure] { book.note(pair.key, measure, hour, pair.cells[measure]) } }
+        book.open.insert(pair.key, OpenRate { cells: pair.cells.clone(), turn: book.turn, is_lower })
+    }
+    let gone: Vec<RateKey> = []
+    for key in book.open.keys_view() { if book.open.get_view(key) is .Some(own) { if own.turn != book.turn { gone.push(key) } } }
+    for key in gone { book.end_pair(key, hour) }
+}
+/// Nothing of a pair goes from this hour on. It stays, because its totals do.
+priv fn RateInputBook.end_pair(mut book: RateInputBook, key: RateKey, hour: i32) {
+    let .Some(own) = book.open.remove(key) else { return }
+    for measure in 0..book.measures { if own.cells[measure] != NO_RATE { book.note(key, measure, hour, NO_RATE) } }
+    book.open.insert(key, OpenRate { cells: Vec.filled(book.measures, NO_RATE), turn: book.turn, is_lower: own.is_lower })
+}
+priv fn RateInputBook.note(mut book: RateInputBook, key: RateKey, measure: u64, hour: i32, cell: RateCell) { book.rows.steps.push(RateInput { key, measure: measure.to_u32(), hour, count: cell.count, power: cell.power, impact: cell.impact, why: cell.why }) }
+pub fn RateInputBook.blind(mut book: RateInputBook, hour: i32, why: str) {
+    book.now.clear()
+    let (keys, told): (Vec<RateKey>, bool) = ([], false)
+    for key in book.open.keys_view() { keys.push(key) }
+    for key in keys {
+        book.end_pair(key, hour)
+        let .Some(own) = book.open.remove(key) else { continue }
+        if !own.is_lower { told = true }
+        book.open.insert(key, OpenRate { is_lower: true, ..own })
+    }
+    // The first time also for the pairs that the line brought into the run.
+    if !told && book.rows.lost.any({ loss => loss.every_pair }) { return }
+    let reason = reason_place(mut book.rows.reasons, why)
+    book.rows.lost.push(RateLoss { every_pair: true, key: RateKey { from: 0, to: 0, of: 0 }, every_measure: true, measure: 0, hour, why: reason })
+}
+pub fn RateInputBook.found(move book: RateInputBook) -> RateInputs {
+    let RateInputBook { rows, .. } = move book
+    // By pair and measure, each in the order of the hours in which they came.
+    rows.steps.sort_by_key { step => (step.key, step.measure) }
+    rows
+}
+
+/// What a finding keeps instead of `RateRows`: how many factories work for a pair, and the giver's power as recorded. No price.
+@derive(Eq, record.rows.Value)
+pub struct RateInputs { pub steps: Vec<RateInput>, pub lost: Vec<RateLoss>, pub reasons: Vec<Vec<u8>> }
+/// `why`: 0, or 1 more than the place of the reason.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RateInput { pub key: RateKey, pub measure: u32, pub hour: i32, pub count: i64, pub power: i64, pub impact: i64, pub why: u32 }
+/// What the inputs come to at these prices, once a run when a recording is opened. `rate` is asked for each step in which something goes.
+/// The output of a factory is rounded twice in whole numbers, so sums cannot be priced later.
+pub fn RateInputs.priced(inputs: RateInputs, measures: u64, independent: bool, rate: (RateInput) -> Rate) -> RateRows {
+    let rows = RateRows { steps: [], lost: inputs.lost.clone(), reasons: inputs.reasons.clone() }
+    let at: u64 = 0
+    while at < inputs.steps.len() {
+        let first = inputs.steps[at]
+        let banked = game.number.Wide.from_i64(0)
+        let (now, why, since): (i64, u32, i32) = (0, 0, first.hour)
+        let (is_new, was_unread) = (true, false)
+        while at < inputs.steps.len() && inputs.steps[at].key == first.key && inputs.steps[at].measure == first.measure {
+            let step = inputs.steps[at]
+            at += 1
+            if step.measure.to_u64() >= measures { continue }
+            let (units, reason): (i64, u32) = if step.why != 0 { (0, step.why) } else if step.count == 0 { (0, 0) } else {
+                match rate(step) {
+                    .Known(own) => (own, 0)
+                    .Unread(words) => { let place = reason_place(mut rows.reasons, words); (0, place + 1) }
+                }
+            }
+            if !is_new && units == now && reason == why { continue }
+            banked = banked.wrapping_add(gone_in(now, since, step.hour))
+            is_new = false
+            now = units
+            why = reason
+            since = step.hour
+            rows.steps.push(RateStep { key: step.key, measure: step.measure, hour: step.hour, rate: units, why: reason, banked_high: (banked.shr(64)).to_i64_wrapping(), banked_low: banked.to_i64_wrapping().to_u64() })
+            if reason != 0 && !was_unread {
+                was_unread = true
+                rows.lost.push(RateLoss { every_pair: false, key: step.key, every_measure: !independent, measure: step.measure, hour: step.hour, why: reason - 1 })
+            }
+        }
+    }
+    // Those of all pairs first, by hour; then those of each pair.
+    rows.lost.sort_by_key { loss => ((if loss.every_pair { 0u32 } else { 1 }, loss.key), (loss.hour, loss.measure)) }
+    rows
+}
+/// So much a day for so many hours, in units times hours.
+priv fn gone_in(rate: i64, from: i32, until: i32) -> game.number.Wide { game.number.Wide.from_i64(rate).wrapping_mul(game.number.Wide.from_i64(std.num.max(until.to_i64() - from.to_i64(), 0))) }
+
+/// The rates and what had come together at each of their changes. Made once a run, by `RateBook.found` in a finding or by
+/// `RateInputs.priced` when a recording is opened.
 @derive(Eq, record.rows.Value)
 pub struct RateRows { pub steps: Vec<RateStep>, pub lost: Vec<RateLoss>, pub reasons: Vec<Vec<u8>> }
-/// From `hour` on `rate` goes, and `banked` had come together before: units times hours, in two halves of a number of 128 bits.
+/// From `hour` on `rate` goes, and `banked` had come together before: units times hours, in two halves of a number of 128 bits. `why`: 0,
+/// or 1 more than the place of the reason why the rate is not known.
 @derive(Copy, Eq, record.rows.Value)
-pub struct RateStep { pub key: RateKey, pub measure: u32, pub hour: i32, pub rate: i64, pub banked_high: i64, pub banked_low: u64 }
+pub struct RateStep { pub key: RateKey, pub measure: u32, pub hour: i32, pub rate: i64, pub why: u32, pub banked_high: i64, pub banked_low: u64 }
+priv fn RateStep.banked(step: RateStep) -> game.number.Wide {
+    let half = game.number.Wide.from_u64(std.u64.MAX).wrapping_add(game.number.Wide.from_i64(1))
+    game.number.Wide.from_i64(step.banked_high).wrapping_mul(half).wrapping_add(game.number.Wide.from_u64(step.banked_low))
+}
 /// From `hour` on the totals of a pair, or of all pairs there were, are lower bounds, in one measure or in all.
 @derive(Copy, Eq, record.rows.Value)
 pub struct RateLoss { pub every_pair: bool, pub key: RateKey, pub every_measure: bool, pub measure: u32, pub hour: i32, pub why: u32 }
 pub fn RateRows.nothing() -> RateRows { RateRows { steps: [], lost: [], reasons: [] } }
+/// Whether every place in it names something that is there and the hours lie in the run: for `facts.sweep.Lasting.is_sound`.
+pub fn RateRows.is_sound(rows: RateRows, first: i32, through: i32) -> bool {
+    rows.steps.all({ step => first <= step.hour && step.hour <= through && step.why.to_u64() <= rows.reasons.len() && step.measure < 256 }) && are_sound(rows.lost, rows.reasons.len(), first, through)
+}
+pub fn RateInputs.is_sound(inputs: RateInputs, first: i32, through: i32) -> bool {
+    inputs.steps.all({ step => first <= step.hour && step.hour <= through && step.why.to_u64() <= inputs.reasons.len() && step.measure < 256 }) && are_sound(inputs.lost, inputs.reasons.len(), first, through)
+}
+priv fn are_sound(lost: [RateLoss], reasons: u64, first: i32, through: i32) -> bool { lost.all({ loss => first <= loss.hour && loss.hour <= through && loss.why.to_u64() < reasons }) }
+priv fn RateRows.reason(rows: RateRows, place: u32) -> str { std.text.from_utf8_lossy(rows.reasons[place.to_u64()]) }
 
-/// What a line has brought together when it comes into a run: the counts of the runs before (`Dataset.handed_on`).
-pub struct RateEntry { banked: std.BTreeMap<RateKey, Vec<game.number.Wide>>, missed: Option<str> }
-pub fn RateEntry.nothing() -> RateEntry { RateEntry { banked: std.BTreeMap.new(), missed: .None } }
-pub fn RateEntry.handed_on(before: RateEntry, found: RateRows, over: facts.kit.Handover, gap: str) -> RateEntry { sys.missing() }
+/// What a line has brought together when it comes into a run: the counts of the runs before (`Dataset.handed_on`). `first`: the first hour
+/// of the run, up to which they are reckoned.
+pub struct RateEntry { first: i32, pairs: Vec<RateBefore> }
+/// A pair of the runs before, by key. `rates` and `since`: what went when the run before was left, and since when. `lower`: why its totals
+/// are lower bounds, or `unread` for one measure alone. "" for known ones; no entries at all where every measure is known.
+priv struct RateBefore { key: RateKey, since: i32, rates: Vec<RateNow>, totals: Vec<game.number.Wide>, lower: str, unread: Vec<str> }
+@derive(Eq)
+priv struct RateNow { units: i64, why: str }
+pub fn RateEntry.nothing() -> RateEntry { RateEntry { first: std.i32.MIN, pairs: [] } }
+/// `gap`: what is said when hours were missed between the runs, or when the new one does not say how it joins the one before.
+pub fn RateEntry.handed_on(before: RateEntry, found: RateRows, over: facts.kit.Handover, gap: str) -> RateEntry {
+    let (first, missed): (i32, bool) = if over.seam is .Some(seam) { (seam.first, seam.first > seam.last.saturating_add(1)) } else { (over.from, true) }
+    let measures: u64 = 0
+    for step in found.steps { measures = std.num.max(measures, step.measure.to_u64() + 1) }
+    for pair in before.pairs { measures = std.num.max(measures, pair.totals.len()) }
+    let pairs = pairs_at(found, before, measures, over.at.hour)
+    for pair in mut pairs {
+        // The rates of the last hour go on until the run takes over.
+        for measure in 0..measures { pair.totals[measure] = pair.totals[measure].wrapping_add(gone_in(pair.rates[measure].units, over.at.hour, first)) }
+        if missed && pair.lower.is_empty() { pair.lower = gap.clone() }
+    }
+    RateEntry { first, pairs }
+}
 
 /// A pair at an hour. `rate`: what goes now. `total`: what has gone, in hundred-thousandths times 24, so that nothing is rounded.
 pub struct RateAt { pub key: RateKey, pub since: i32, pub rates: Vec<facts.kit.Figure>, pub totals: Vec<facts.kit.Figure> }
 /// Every pair that ever was, in the order of their keys. In a frame: a lookup and a multiplication for each pair.
-pub fn rates_at(found: RateRows, before: RateEntry, measures: u64, hour: i32) -> Vec<RateAt> { sys.missing() }
-/// What went between two hours, both included, for a widget that shows a range. Nothing for a pair whose start is not known.
-pub fn rates_between(found: RateRows, before: RateEntry, measures: u64, first: i32, last: i32) -> Vec<RateAt> { sys.missing() }
+pub fn rates_at(found: RateRows, before: RateEntry, measures: u64, hour: i32) -> Vec<RateAt> { [pair.told([]) for pair in pairs_at(found, before, measures, hour)] }
+/// `gone`: what had gone before a range began, or nothing for all of it.
+priv fn RateBefore.told(pair: RateBefore, gone: [game.number.Wide]) -> RateAt {
+    let (rates, totals): (Vec<facts.kit.Figure>, Vec<facts.kit.Figure>) = ([], [])
+    for measure in 0..pair.totals.len() {
+        rates.push(if pair.rates[measure].why.is_empty() { facts.kit.Figure.Known(pair.rates[measure].units) } else { facts.kit.Figure.missing(pair.rates[measure].why) })
+        let total = if gone.is_empty() { pair.totals[measure] } else { pair.totals[measure].wrapping_sub(gone[measure]) }
+        let missed: str = if !pair.lower.is_empty() { pair.lower.clone() } else if measure < pair.unread.len() { pair.unread[measure].clone() } else { "" }
+        totals.push(if (try total.to_i64()) is .Err(_) { facts.kit.Figure.missing("The total is too large to show") } else { at_least(total, if missed.is_empty() { .None } else { .Some(missed) }) })
+    }
+    RateAt { key: pair.key, since: pair.since, rates, totals }
+}
+/// What went between two hours, for a widget that shows a range: from the first of them until the last. A total is a lower bound when
+/// something was missed in between.
+pub fn rates_between(found: RateRows, before: RateEntry, measures: u64, first: i32, last: i32) -> Vec<RateAt> {
+    let start = pairs_at(found, before, measures, first)
+    let told: Vec<RateAt> = []
+    let at: u64 = 0
+    let ended = pairs_at(found, before, measures, last)
+    for pair in mut ended {
+        while at < start.len() && start[at].key < pair.key { at += 1 }
+        let was_there = at < start.len() && start[at].key == pair.key
+        let (lower, unread) = found.lost_of(pair.key, was_there || before.has(pair.key), first, last, measures)
+        pair.lower = lower
+        pair.unread = unread
+        let gone: Vec<game.number.Wide> = if was_there { start[at].totals.clone() } else { Vec.filled(measures, game.number.Wide.from_i64(0)) }
+        told.push(pair.told(gone))
+    }
+    told
+}
+priv fn RateEntry.place(entry: RateEntry, key: RateKey) -> u64 { entry.pairs.view_of().partition_point({ pair => pair.key < key }) }
+priv fn RateEntry.has(entry: RateEntry, key: RateKey) -> bool { let at = entry.place(key); at < entry.pairs.len() && entry.pairs[at].key == key }
+
+/// Every pair that there was by an hour, by key.
+priv fn pairs_at(found: RateRows, before: RateEntry, measures: u64, hour: i32) -> Vec<RateBefore> {
+    let pairs: Vec<RateBefore> = []
+    let (next, at): (u64, u64) = (0, 0)
+    while next < before.pairs.len() || at < found.steps.len() {
+        // The pair with the lower key, or both when it is the same one.
+        let from_before = next < before.pairs.len() && (at == found.steps.len() || !(found.steps[at].key < before.pairs[next].key))
+        let key = if from_before { before.pairs[next].key } else { found.steps[at].key }
+        let has_steps = at < found.steps.len() && found.steps[at].key == key
+        let end = if has_steps { group_end(found.steps, at, { step => step.key == key }) } else { at }
+        let old: Option<u64> = if from_before { .Some(next) } else { .None }
+        if found.pair_at(before, old, key, at, end, measures, hour) is .Some(pair) { pairs.push(pair) }
+        if from_before { next += 1 }
+        at = end
+    }
+    pairs
+}
+/// Where the steps that belong together end. They are few, so they are doubled over and then halved.
+priv fn group_end(steps: [RateStep], from: u64, belongs: (RateStep) -> bool) -> u64 {
+    let (inside, reach) = (from, 1u64)
+    while inside + reach < steps.len() && belongs(steps[inside + reach]) {
+        inside += reach
+        reach *= 2
+    }
+    let outside = std.num.min(inside + reach, steps.len())
+    while inside + 1 < outside {
+        let middle = (inside + outside) / 2
+        if belongs(steps[middle]) { inside = middle } else { outside = middle }
+    }
+    inside + 1
+}
+/// `old`: its place among the pairs of the runs before. Its steps in this run stand from `from` to `end`.
+priv fn RateRows.pair_at(found: RateRows, before: RateEntry, old: Option<u64>, key: RateKey, from: u64, end: u64, measures: u64, hour: i32) -> Option<RateBefore> {
+    let pair = RateBefore { key, since: std.i32.MIN, rates: [RateNow { units: 0, why: "" } for _ in 0..measures], totals: Vec.filled(measures, game.number.Wide.from_i64(0)), lower: "", unread: [] }
+    let is_there = false
+    let at = from
+    while at < end {
+        let measure = found.steps[at].measure
+        let to = group_end(found.steps.view_of()[..end], at, { step => step.measure == measure })
+        let steps = found.steps.view_of()[at..to]
+        let count = steps.partition_point({ step => step.hour <= hour })
+        at = to
+        if count == 0 || measure.to_u64() >= measures { continue }
+        let step = steps[count - 1]
+        is_there = true
+        pair.since = std.num.max(pair.since, step.hour)
+        pair.rates[measure.to_u64()] = RateNow { units: step.rate, why: if step.why == 0 { "" } else { found.reason(step.why - 1) } }
+        pair.totals[measure.to_u64()] = step.banked().wrapping_add(gone_in(step.rate, step.hour, hour))
+    }
+    if old is .Some(place) {
+        let own: view RateBefore = before.pairs[place]
+        for measure in 0..std.num.min(measures, own.totals.len()) { pair.totals[measure] = pair.totals[measure].wrapping_add(own.totals[measure]) }
+        pair.unread = own.unread.clone()
+        pair.lower = own.lower.clone()
+        // A pair that the run found as it was goes on since then; one that it did not find ended in its first hour.
+        let same = pair.rates == own.rates && pair.since == before.first
+        let idle = !own.rates.any({ rate => rate.units != 0 || !rate.why.is_empty() })
+        if (is_there && same) || (!is_there && idle) { pair.since = own.since } else if !is_there { pair.since = before.first }
+        is_there = true
+    }
+    if !is_there { return .None }
+    if found.lost.is_empty() { return .Some(pair) }
+    let (lower, unread) = found.lost_of(key, old is .Some(_), std.i32.MIN, hour, measures)
+    if pair.lower.is_empty() { pair.lower = lower }
+    for measure in 0..unread.len() {
+        if measure == pair.unread.len() { pair.unread.push("") }
+        if pair.unread[measure].is_empty() { pair.unread[measure] = unread[measure].clone() }
+    }
+    .Some(pair)
+}
+/// Why a pair's totals became lower bounds after `after` and by `hour`: all of them, and each measure alone. The first reason counts. A loss
+/// of all pairs is one of those that were there: `was_there` for one that was before the first of them, or it began earlier in the run.
+priv fn RateRows.lost_of(found: RateRows, key: RateKey, was_there: bool, after: i32, hour: i32, measures: u64) -> (str, Vec<str>) {
+    let unread: Vec<str> = []
+    let everybody = found.lost.view_of().partition_point({ loss => loss.every_pair })
+    let first: Option<RateLoss> = .None
+    let own_from = everybody + found.lost.view_of()[everybody..].partition_point({ loss => loss.key < key })
+    for loss in found.lost.view_of()[own_from..] {
+        if loss.key != key { break }
+        if loss.hour <= after || loss.hour > hour { continue }
+        if loss.every_measure { if first is .None { first = .Some(loss) }; continue }
+        let measure = loss.measure.to_u64()
+        if measure >= measures { continue }
+        while unread.len() <= measure { unread.push("") }
+        if unread[measure].is_empty() { unread[measure] = found.reason(loss.why) }
+    }
+    if everybody > 0 {
+        let began: i32 = if was_there { std.i32.MIN } else { found.first_hour_of(key) }
+        for loss in found.lost.view_of()[..everybody] {
+            if loss.hour > hour { break }
+            if loss.hour <= after || loss.hour <= began { continue }
+            if first is .Some(own) { if own.hour <= loss.hour { break } }
+            first = .Some(loss)
+            break
+        }
+    }
+    (if first is .Some(loss) { found.reason(loss.why) } else { "" }, unread)
+}
+priv fn RateRows.first_hour_of(found: RateRows, key: RateKey) -> i32 {
+    let at = found.steps.view_of().partition_point({ step => step.key < key })
+    if at < found.steps.len() && found.steps[at].key == key { found.steps[at].hour } else { std.i32.MAX }
+}

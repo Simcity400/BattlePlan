@@ -1,46 +1,212 @@
-/// Lines about modifiers as the game's tooltips write them: "Division Attack: +5%", in the order and the colour of the game.
+/// Lines about modifiers as the game's tooltips write them: "Division Attack: +5%", in the order and the colour of the game. And the resources.
 namespace facts.shared
+
+const MODIFIER_TOKEN: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("token")
+const MODIFIER_NAME: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("name_key")
+const MODIFIER_POSTFIX: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("postfix_key")
+const MODIFIER_ARGUMENT: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("argument")
+const MODIFIER_FLAGS: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("flags")
+const MODIFIER_PRECISION: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("precision")
+const MODIFIER_FEATURE: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("feature_selector")
+const DLC_MASK: facts.kit.Field = facts.kit.SIMULATION_FEATURES.field("dlc_mask")
+const MODIFIER_READS: [facts.kit.Field; 8] = [MODIFIER_TOKEN, MODIFIER_NAME, MODIFIER_POSTFIX, MODIFIER_ARGUMENT, MODIFIER_FLAGS, MODIFIER_PRECISION, MODIFIER_FEATURE, DLC_MASK]
+/// With so many digits behind the point a list shows its values.
+const LIST_PRECISION: i32 = 2
 
 /// The definitions of modifiers at an hour, by their word and by their number. `DeskPart.Modifiers`. Made again only when one of its
 /// tables has changed.
-pub struct ModifierBook { by_token: Map<u32, ModifierDefinition>, by_number: Map<u32, u32>, features: Option<u32>, refused: Option<value.missing.Missing> }
+pub struct ModifierBook { definitions: Vec<ModifierDefinition>, by_token: Map<u32, u32>, by_number: Map<u32, u32>, features: Option<u32>, refused: Option<value.missing.Missing> }
 struct ModifierDefinition { number: u32, name_key: str, postfix_key: str, argument: str, flags: u32, precision: i32, feature: u32 }
-pub fn ModifierBook.refused(book: ModifierBook) -> Option<view value.missing.Missing> { sys.missing() }
+fn ModifierBook.nothing() -> ModifierBook { ModifierBook { definitions: [], by_token: Map.new(), by_number: Map.new(), features: .None, refused: .None } }
+fn ModifierBook.at(tables: facts.kit.Tables) -> ModifierBook {
+    let book = ModifierBook.nothing()
+    let table: view facts.kit.TableAt = tables.at(facts.kit.MODIFIER_DEFINITIONS)
+    let features: view facts.kit.TableAt = tables.at(facts.kit.SIMULATION_FEATURES)
+    if !table.complete() {
+        book.refused = .Some(table.stand.refused("Modifiers are"))
+        return book
+    }
+    if features.complete() {
+        let rows = features.rows()
+        if rows.len() == 1 { if features.number(DLC_MASK, rows[0]) is .Some(mask) && mask >= 0 && mask <= std.u32.MAX.to_i64() { book.features = .Some(mask.to_u32()) } }
+    }
+    for row in table.rows() {
+        let place = book.definitions.len().to_u32()
+        let number = table.key(row).low.to_u32()
+        book.definitions.push(ModifierDefinition {
+            number, name_key: until_zero(table, MODIFIER_NAME, row), postfix_key: until_zero(table, MODIFIER_POSTFIX, row), argument: until_zero(table, MODIFIER_ARGUMENT, row)
+            flags: (table.number(MODIFIER_FLAGS, row) ?? 0).to_u32(), precision: (table.number(MODIFIER_PRECISION, row) ?? 0).to_i32(), feature: (table.number(MODIFIER_FEATURE, row) ?? 0).to_u32()
+        })
+        book.by_token.insert((table.number(MODIFIER_TOKEN, row) ?? 0).to_u32(), place)
+        book.by_number.insert(number, place)
+    }
+    book
+}
+/// A text up to its first zero.
+priv fn until_zero(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> str {
+    let bytes = table.bytes(field, row) ?? []
+    std.text.from_utf8_lossy(bytes[..std.bytes.find_byte(bytes, 0, bytes.len(), 0)])
+}
+pub fn ModifierBook.refused(book: ModifierBook) -> Option<view value.missing.Missing> { if book.refused is .Some(why) { .Some(why) } else { .None } }
 
 /// A line: `figure` as the files have it, `text` as the game writes it, or that the value is written into the name.
 @derive(Eq)
 pub struct ModifierLine { pub name: value.Value<value.Text>, pub figure: value.Value<value.number.Fixed>, pub text: value.Value<value.Text>, pub tone: game.values.modifiers.Tone }
 /// A line whose name says all, such as "Unlocks ..".
-pub fn ModifierLine.written(name: value.Value<value.Text>, figure: value.Value<value.number.Fixed>, tone: game.values.modifiers.Tone) -> ModifierLine { sys.missing() }
+pub fn ModifierLine.written(name: value.Value<value.Text>, figure: value.Value<value.number.Fixed>, tone: game.values.modifiers.Tone) -> ModifierLine {
+    ModifierLine { name: name.clone(), figure: figure.clone(), text: value.not_applicable(value.Reason.of("The game writes this value into the line's name")), tone }
+}
+/// Without the blanks around its texts, as a table shows it.
+pub fn ModifierLine.trimmed(line: ModifierLine) -> ModifierLine { ModifierLine { name: trimmed_text(line.name), figure: line.figure.clone(), text: trimmed_text(line.text), tone: line.tone } }
+/// Rust: `modifier_values::trimmed`.
+pub fn trimmed_text(text: value.Value<value.Text>) -> value.Value<value.Text> {
+    let .Some(held) = text.measured() else { return text.clone() }
+    value.relabelled(text, game.text.trim(held.text()))
+}
 /// `good`, `bad` or `neutral`, as the column `tone` has it.
 pub fn tone_word(tone: game.values.modifiers.Tone) -> str { match tone { .Good => "good", .Bad => "bad", .Neutral => "neutral" } }
+/// A value of the game in hundred-thousandths. Rust: `modifier_values::fixed5`.
+pub fn fixed5_value(units: i64) -> value.Value<value.number.Fixed> { if (try value.number.Fixed.from_i64(units, 5)) is .Ok(figure) { .Known(figure) } else { value.not_recorded(value.Reason.of("The value does not fit a number")) } }
 
 /// All lines of a block in the game's order, the tooltips last.
 ///
 ///     for line in desk.modifiers().block(values.block, desk.words()) { .. }
 ///
 /// A line costs up to three texts. They are names: make them for the block that is looked at.
-pub fn ModifierBook.block(book: ModifierBook, block: facts.rules.ModifierBlock, words: Words) -> Vec<ModifierLine> needs { facts.kit.Content } { sys.missing() }
+pub fn ModifierBook.block(book: ModifierBook, block: facts.rules.ModifierBlock, words: Words) -> Vec<ModifierLine> needs { facts.kit.Content } {
+    let found: Vec<(u32, ModifierLine)> = []
+    for amount in block.amounts {
+        let numbered = try words.number(amount.name)
+        match numbered {
+            .Err(game.Refused { why }) => found.push((std.u32.MAX, unknown_line(why, amount.units)))
+            .Ok(token) => {
+                let place: Option<u32> = if token is .Some(number) { book.by_token.get_cloned(number) } else { .None }
+                if place is .Some(at) {
+                    if book.line_of(at, amount.units) is .Some(line) { found.push((book.definitions[at.to_u64()].number, line)) }
+                } else { found.push((std.u32.MAX, unknown_line("The modifier ${amount.name} has no recorded definition", amount.units))) }
+            }
+        }
+    }
+    let order: Vec<u64> = [at for at in 0..found.len()]
+    order.sort_by_key { at => found[at].0 }
+    let lines: Vec<ModifierLine> = [found[at].1.clone() for at in order]
+    for key in block.tooltips {
+        if key.is_empty() { continue }
+        let why = value.Reason.of("A tooltip line carries no value")
+        lines.push(ModifierLine { name: facts.kit.text_of(key), figure: value.not_applicable(why), text: value.not_applicable(why), tone: .Neutral })
+    }
+    lines
+}
 /// The line of a modifier that the recording has by its number, or nothing when the game does not list it.
-pub fn ModifierBook.line(book: ModifierBook, number: u32, units: i64) -> Option<ModifierLine> needs { facts.kit.Content } { sys.missing() }
+pub fn ModifierBook.line(book: ModifierBook, number: u32, units: i64) -> Option<ModifierLine> needs { facts.kit.Content } {
+    if book.by_number.get_cloned(number) is .Some(at) { book.line_of(at, units) } else { .Some(unknown_line("The game's modifier definition $number is not recorded", units)) }
+}
+priv fn unknown_line(why: str, units: i64) -> ModifierLine { ModifierLine { name: absent(why), figure: fixed5_value(units), text: absent(why), tone: .Neutral } }
+priv fn ModifierBook.line_of(book: ModifierBook, place: u32, units: i64) -> Option<ModifierLine> needs { facts.kit.Content } {
+    let own: view ModifierDefinition = book.definitions[place.to_u64()]
+    if own.feature != 0 {
+        let .Some(mask) = book.features else { return .Some(unknown_line("Which game features were enabled is not recorded, so whether the game lists this modifier is not known", units)) }
+        if mask & own.feature == 0 { return .None }
+    }
+    let .Some(listed) = game.values.modifiers.listed(own.flags, units) else { return .None }
+    let name = if own.argument.is_empty() { facts.kit.text_of(own.name_key) } else { text_with(own.name_key, [facts.rules.Fill { name: "ARG", with: .Text(own.argument.clone()) }]) }
+    let (number, tone): (Result<str, str>, game.values.modifiers.Tone) = match game.values.modifiers.shown(own.flags, own.precision, LIST_PRECISION, listed, false, false) {
+        .Number { text, tone } => (.Ok(text), tone)
+        .YesNo { yes, tone } => (yes_or_no(yes), tone)
+    }
+    let text = match number {
+        .Err(why) => absent(why)
+        .Ok(digits) => if own.postfix_key.is_empty() { said(digits) } else {
+            match text_found(own.postfix_key, []) {
+                .Ok(.Some(postfix)) => said("$digits $postfix")
+                .Ok(.None) => said("$digits ${own.postfix_key}")
+                .Err(why) => absent(why)
+            }
+        }
+    }
+    .Some(ModifierLine { name, figure: fixed5_value(listed), text, tone })
+}
+priv fn yes_or_no(yes: bool) -> Result<str, str> needs { facts.kit.Content } {
+    match text_found(if yes { "YES" } else { "NO" }, []) {
+        .Ok(.Some(text)) => .Ok(text)
+        .Ok(.None) => .Err("The recording's localisation has no yes or no")
+        .Err(why) => .Err(why)
+    }
+}
+priv fn said(text: str) -> value.Value<value.Text> { known_text(text) ?? absent("The recording gives no text") }
+
+const RESOURCE_TOKEN: facts.kit.Field = facts.kit.RESOURCE_DEFINITIONS.field("token")
+const RESOURCE_READS: [facts.kit.Field; 2] = [RESOURCE_TOKEN, LITERAL]
+/// What is said of a resource whose word is not there.
+pub const RESOURCE_UNNAMED: str = "This resource's name was not recorded at this hour"
 
 /// The resources of the hour. `DeskPart.Resources`: made again only when their table or one of their words changes.
 pub struct Resources { of: Vec<Resource>, refused: Option<str> }
 /// `ordinal`: which of several with the same word it is, from 1 on.
 @derive(Eq)
 pub struct Resource { pub id: u32, pub token: Option<str>, pub ordinal: u32 }
+fn Resources.nothing() -> Resources { Resources { of: [], refused: .None } }
+fn Resources.at(tables: facts.kit.Tables) -> Resources {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESOURCE_DEFINITIONS)
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !table.complete() { return Resources { of: [], refused: .Some(table.refusal().why) } }
+    let of: Vec<Resource> = []
+    for row in table.rows() {
+        let token: Option<str> = if table.number(RESOURCE_TOKEN, row) is .Some(number) && number >= 0 && number <= std.u32.MAX.to_i64() && words.complete() {
+            spelled(tables, number.to_u32()).ok()
+        } else { .None }
+        let ordinal: u32 = 1
+        if token is .Some(_) { for other in of { if other.token == token { ordinal += 1 } } }
+        of.push(Resource { id: table.key(row).low.to_u32(), token, ordinal })
+    }
+    Resources { of, refused: .None }
+}
 /// By number.
-pub fn Resources.all(resources: Resources) -> [Resource] from { resources } { sys.missing() }
-pub fn Resources.find(resources: Resources, id: u32) -> Option<view Resource> from { resources } { sys.missing() }
+pub fn Resources.all(resources: Resources) -> [Resource] from { resources } { resources.of.view_of() }
+pub fn Resources.find(resources: Resources, id: u32) -> Option<view Resource> from { resources } {
+    let at = resources.of.view_of().partition_point({ own => own.id < id })
+    if at < resources.of.len() && resources.of[at].id == id { .Some(resources.of[at]) } else { .None }
+}
+/// Why none of them can be told at this hour.
+pub fn Resources.refused(resources: Resources) -> Option<view str> { if resources.refused is .Some(why) { .Some(why) } else { .None } }
 /// What is said where a resource is not there.
-pub fn Resources.missing_why(resources: Resources) -> str { sys.missing() }
+pub fn Resources.missing_why(resources: Resources) -> str { if resources.refused is .Some(_) { "Resources were not recorded at this hour" } else { "This resource was not recorded at this hour" } }
 /// The key of its column: `part:oil`, `part:oil#2`, `part:resource:7` where its word is not known.
-pub fn Resource.column_key(resource: Resource, prefix: str) -> str { sys.missing() }
-pub fn Resource.name(resource: Resource) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn Resource.column_key(resource: Resource, prefix: str) -> str {
+    let .Some(token) = resource.token else { return "${prefix}resource:${resource.id}" }
+    if resource.ordinal > 1 { "$prefix$token#${resource.ordinal}" } else { "$prefix$token" }
+}
+pub fn Resource.name(resource: Resource) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let .Some(token) = resource.token else { return absent(RESOURCE_UNNAMED) }
+    let named = facts.kit.text_of(resource_key(token))
+    if resource.ordinal > 1 { if named.measured() is .Some(text) { return value.relabelled(named, "${text.text()} (${resource.ordinal})") } }
+    named
+}
+/// The key of its name: in capitals up to a zero, as the game makes it.
+priv fn resource_key(token: str) -> str {
+    let end = std.bytes.find_byte(token, 0, token.len(), 0)
+    let (head, tail): (str, str) = (token[..end].clone(), token[end..].clone())
+    let capitals = std.text.ascii_upper_str(head)
+    "PRODUCTION_MATERIALS_$capitals$tail"
+}
 /// The name, or the word where it has none: a column always has a label.
-pub fn Resource.column_label(resource: Resource) -> str needs { facts.kit.Content } { sys.missing() }
-pub fn Resource.art(resource: Resource) -> Option<facts.kit.Art> { sys.missing() }
+pub fn Resource.column_label(resource: Resource) -> str needs { facts.kit.Content } {
+    let named = resource.name()
+    if named.measured() is .Some(text) { return text.text().to_owned() }
+    let word: str = resource.token.clone() ?? "${resource.id}"
+    if resource.ordinal > 1 { "$word (${resource.ordinal})" } else { word }
+}
+pub fn Resource.art(resource: Resource) -> Option<value.Art> { if resource.token is .Some(token) { .Some(resource_picture(token, resource.ordinal, token)) } else { .None } }
 /// The place among the colours for series by which every chart paints it.
-pub fn Resource.series(resource: Resource) -> u8 { sys.missing() }
+pub fn Resource.series(resource: Resource) -> u8 { (resource.id % 256).to_u8() }
 /// The picture for a column by its key alone.
-pub fn resource_column_art(key: str, prefix: str) -> Option<facts.kit.Art> { sys.missing() }
+pub fn resource_column_art(key: str, prefix: str) -> Option<value.Art> {
+    let suffix = after(key, prefix)?
+    if suffix.is_empty() || suffix.starts_with("resource:") { return .None }
+    let mark = suffix.len()
+    for at in 0..suffix.len() { if suffix.byte(at) == '#' { mark = at } }
+    if mark == suffix.len() { return .Some(resource_picture(suffix, 1, suffix)) }
+    let token: str = suffix[..mark].clone()
+    let ordinal: Option<u32> = try std.num.parse_u32(suffix[mark + 1..])
+    .Some(resource_picture(token, ordinal?, token))
+}

@@ -274,12 +274,12 @@ priv fn same_column(container: record.file.Container, column: record.file.Column
     for at in 0..one.len() {
         stop.check()?
         if one[at][0].entry.first != two[at][0].entry.first || one[at][one[at].len() - 1].entry.last != two[at][two[at].len() - 1].entry.last { return false }
-        let a = follow_stretch(container, one[at], column.kind, mut unpacker) catch { why => fail .Held(why) }
-        let b = follow_stretch(treated, two[at], other.kind, mut second) catch { why => fail .Held(why) }
+        let a = follow_stretch(container, one[at], column.kind, mut unpacker, stop)?
+        let b = follow_stretch(treated, two[at], other.kind, mut second, stop)?
         if !(same_opening(mut a, mut b, alike) catch { why => fail .Held(why) }) { return false }
         loop {
             stop.check()?
-            let step = next_step(container, mut a, treated, mut b, alike, mut unpacker, mut second) catch { why => fail .Held(why) }
+            let step = next_step(container, mut a, treated, mut b, alike, mut unpacker, mut second, stop)?
             match step {
                 .Same => ()
                 .Another => return false
@@ -299,17 +299,22 @@ priv fn same_opening(mut a: Following, mut b: Following, alike: bool) -> bool fa
 priv enum Step { Same, Another, End }
 
 /// Goes on to the next hour in which one of the two changes.
-priv fn next_step(container: record.file.Container, mut a: Following, treated: record.file.Container, mut b: Following, alike: bool, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker) -> Step needs { record.file.Reading } fails { record.file.Refused } {
-    let here = a.next_hour(container, mut unpacker)?
-    let there = b.next_hour(treated, mut second)?
+priv fn next_step(container: record.file.Container, mut a: Following, treated: record.file.Container, mut b: Following, alike: bool, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker, stop: Stop) -> Step needs { record.file.Reading } fails { NotWritten } {
+    let here = a.next_hour(container, mut unpacker, stop)?
+    let there = b.next_hour(treated, mut second, stop)?
     if !a.is_even || !b.is_even { return .Another }
     if here is .None && there is .None { return .End }
     let hour = std.num.min(here ?? std.i32.MAX, there ?? std.i32.MAX)
+    let same = same_hour(mut a, here == .Some(hour), mut b, there == .Some(hour), alike) catch { why => fail .Held(why) }
+    if same { .Same } else { .Another }
+}
+
+priv fn same_hour(mut a: Following, moves: bool, mut b: Following, other_moves: bool, alike: bool) -> bool fails { record.file.Refused } {
     let changed: Vec<u32> = []
-    if here == .Some(hour) { a.apply(mut changed)? }
-    if there == .Some(hour) { b.apply(mut changed)? }
-    for row in changed { if !a.same_cell(mut b, row, alike)? { return .Another } }
-    .Same
+    if moves { a.apply(mut changed)? }
+    if other_moves { b.apply(mut changed)? }
+    for row in changed { if !a.same_cell(mut b, row, alike)? { return false } }
+    true
 }
 
 /// Epochs that follow each other without a gap, together.
@@ -322,23 +327,29 @@ fn stretches_of(epochs: [SourceEpoch]) -> Vec<Vec<SourceEpoch>> {
     stretches
 }
 
-priv fn follow_stretch(container: record.file.Container, epochs: Vec<SourceEpoch>, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Following needs { record.file.Reading } fails { record.file.Refused } {
-    let replay = Replay.of(container, epochs[0], kind, LIVE_RULES.rare, mut unpacker)?
+priv fn follow_stretch(container: record.file.Container, epochs: Vec<SourceEpoch>, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker, stop: Stop) -> Following needs { record.file.Reading } fails { NotWritten } {
+    let replay = Replay.of(container, epochs[0], kind, LIVE_RULES.rare, mut unpacker, stop)?
+    replay.column.follows = true
     Following { epochs: epochs.clone(), at: 0, replay, next: 0, is_even: true }
 }
 
 /// The next hour with changes. The epochs in between are opened, each with a look at whether it opens as the last one ended.
-priv fn Following.next_hour(mut following: Following, container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+priv fn Following.next_hour(mut following: Following, container: record.file.Container, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<i32> needs { record.file.Reading } fails { NotWritten } {
     while following.next == following.replay.run.hours.len() {
         if following.at + 1 == following.epochs.len() { return .None }
         following.at += 1
         following.next = 0
-        let opening = following.replay.follow(container, following.epochs[following.at], mut unpacker)?
-        for row in 0..std.num.max(following.replay.column.rows, opening.len()) {
-            if !following.replay.column.cell(row.to_u32())?.same(Cell.in_plane(opening, row)) { following.is_even = false }
-        }
+        let opening = following.replay.follow(container, following.epochs[following.at], mut unpacker, stop)?
+        following.check_opening(opening) catch { why => fail .Held(why) }
     }
     .Some(following.replay.run.hours[following.next])
+}
+
+/// Notes whether an epoch opens with the cells as they are.
+priv fn Following.check_opening(mut following: Following, opening: record.file.Plane) fails { record.file.Refused } {
+    for row in 0..std.num.max(following.replay.column.rows, opening.len()) {
+        if !following.replay.column.cell(row.to_u32())?.same(Cell.in_plane(opening, row)) { following.is_even = false }
+    }
 }
 
 /// Changes the cells of the next hour and says which rows they are of.

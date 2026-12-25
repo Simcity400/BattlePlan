@@ -4,10 +4,10 @@ namespace parity_r4
 struct Failed { message: str }
 
 const USAGE: str = "anew FILE [EVERY]\n    decodes every EVERYth section, writes it again from its cells and compares the bytes
-state FILE\n    how much a writer has to hold at the last hour of each run\ntreat FILE INTO [TOGETHER_KB APART_KB time|column BUNDLED openings|everything|rows UNREAD_KB KAPPA_TIMES]\n    writes a finished recording anew as our app reads it\ntighten FILE INTO\n    packs a finished recording smaller as it is\nsame FILE TREATED\n    compares every cell of both at every hour\nweigh FILE [HOURS]\n    what a read of one hour has to unpack and replay\ntell FILE\n    lists every section and who names it\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust\nhours PREFIX FROM TO\n    the same for PREFIXn.hours, which fill the recorder's store hour by hour\ntake-up FILE PREFIX\n    goes on with a recording that is still written, ends it and compares with PREFIX.rust"
+state FILE\n    how much a writer has to hold at the last hour of each run\ntreat FILE INTO [TOGETHER_KB APART_KB time|column BUNDLED openings|everything|rows UNREAD_KB KAPPA_TIMES]\n    writes a finished recording anew as our app reads it\ntighten FILE INTO\n    packs a finished recording smaller as it is\nsame FILE TREATED\n    compares every cell of both at every hour\nstops FILE INTO [COUNT]\n    how long both go on after somebody asked for the end, at COUNT moments\nweigh FILE [HOURS]\n    what a read of one hour has to unpack and replay\ntell FILE\n    lists every section and who names it\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust\nhours PREFIX FROM TO\n    the same for PREFIXn.hours, which fill the recorder's store hour by hour\ntake-up FILE PREFIX\n    goes on with a recording that is still written, ends it and compares with PREFIX.rust"
 
 /// 0 when everything was equal, 1 when something differs, 2 when it was called wrongly.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 2 {
         std.sys.Stdio.eprintln(USAGE)
@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     status
 }
 
-priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { Timed } fails { Failed } {
     match command {
         "anew" => {
             let every = if options.is_empty() { 1u64 } else { std.num.parse_u64(options[0]) ?? 1 }
@@ -64,6 +64,10 @@ priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes
             say_same(path, options[0], mut out) catch { why => fail Failed { message: why.text() } }
         }
         "weigh" => weigh_hours(path, if options.is_empty() { 60u64 } else { std.num.parse_u64(options[0]) ?? 60 }, mut out) catch { refused => fail Failed { message: refused.text() } }
+        "stops" => {
+            if options.is_empty() { fail Failed { message: USAGE } }
+            measure_stops(path, options[0], if options.len() > 1 { std.num.parse_u64(options[1]) ?? 20 } else { 20u64 }, mut out) catch { why => fail Failed { message: why.text() } }
+        }
         "state" => state(path, mut out) catch { refused => fail Failed { message: refused.text() } }
         _ => fail Failed { message: USAGE }
     }

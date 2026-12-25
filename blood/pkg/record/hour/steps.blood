@@ -227,12 +227,13 @@ priv fn collect(job: StepJob, start: Planes, sections: record.file.Sections, thr
 /// Puts the steps in the order of their hours, leaves out the ones that change nothing, and ties each to the one before it at
 /// the same place.
 priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.Plane) -> ColumnSteps {
-    steps.sort_by { a, b => a.hour.cmp(b.hour) }
+    let order = by_hour(steps)
     let places = start.len()
     for step in steps { places = std.num.max(places, step.place.to_u64() + 1) }
     let latest: Vec<u32> = [0 for _ in 0..places]
     let column = ColumnSteps { kind: start.kind, steps: Vec.with_capacity(steps.len()), heap }
-    for step in steps {
+    for at in order {
+        let step = steps[at.to_u64()]
         let place = step.place.to_u64()
         let before = latest[place]
         let same = if before > 0 { column.same_step(column.steps[before.to_u64() - 1], step) } else { column.stands_at(start, place, step) }
@@ -241,6 +242,33 @@ priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.P
         latest[place] = column.steps.len().to_u32()
     }
     column
+}
+
+/// The places of the steps by their hours, those of one hour in the order in which they were heard. Hours are few and steps are many, so
+/// they are counted instead of compared, unless there are fewer steps than hours.
+priv fn by_hour(steps: [Step]) -> Vec<u32> {
+    let order: Vec<u32> = [at.to_u32() for at in 0..steps.len()]
+    let (first, last, sorted) = (std.i32.MAX, std.i32.MIN, true)
+    for step in steps {
+        sorted = sorted && step.hour >= last
+        first = std.num.min(first, step.hour)
+        last = std.num.max(last, step.hour)
+    }
+    if sorted { return order }
+    let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    if hours / 16 > steps.len() {
+        order.sort_by_key { at => steps[at.to_u64()].hour }
+        return order
+    }
+    let places: Vec<u32> = Vec.filled(hours + 1, 0)
+    for step in steps { places[(step.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
+    for at in 1..places.len() { places[at] += places[at - 1] }
+    for at in 0..steps.len() {
+        let hour = (steps[at].hour.to_i64() - first.to_i64()).to_u64()
+        order[places[hour].to_u64()] = at.to_u32()
+        places[hour] += 1
+    }
+    order
 }
 
 priv fn ColumnSteps.same_step(column: ColumnSteps, a: Step, b: Step) -> bool { a.state == b.state && a.number == b.number && column.bytes(a) == column.bytes(b) }

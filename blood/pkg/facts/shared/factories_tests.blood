@@ -1,0 +1,83 @@
+namespace facts.shared
+
+test "every count has a figure of its own" {
+    let taken: Vec<u64> = []
+    for at in 0..TYPE_CHOICES {
+        let types: FactoryTypes = std.arena.Ordinal.of(at)
+        for count in [FactoryCount.Built(types), .Available(types), .Damaged(types), .Intact(types), .Received(types)] { taken.push(count.figure()) }
+        assert FactoryTypes.of(types.key()) == .Some(types)
+    }
+    for at in 0..3u64 {
+        let group: FactoryGroup = std.arena.Ordinal.of(at)
+        taken.push(FactoryCount.OwnAvailable(group).figure())
+        taken.push(FactoryCount.OwnBuilt(group).figure())
+        for flow in 0..4u64 { taken.push(FactoryCount.Flow(group, std.arena.Ordinal.of(flow)).figure()) }
+    }
+    for at in 0..5u64 { taken.push(FactoryCount.Used(std.arena.Ordinal.of(at)).figure()) }
+    taken.sort()
+    assert taken.len() == FACTORY_COUNTS
+    for at in 0..taken.len() { assert taken[at] == at }
+}
+
+test "factories that are damaged or given away do not work, and half a factory is none" {
+    let group = FactoryReading { total: .Some(1_250_000), damaged: .Some(150_000), to_overlord: .Some(2), to_others: .Some(1) }
+    assert factories_built(group) == .Ok(12) && factories_kept(group) == .Ok(8)
+    assert factories_kept(FactoryReading { to_others: .None, ..group }) == .Err(.NotRecorded)
+    assert factories_built(FactoryReading { total: .Some(std.i64.MAX), ..group }) == .Err(.NotWhole)
+    let none = FactoryReading { total: .Some(0), damaged: .Some(0), to_overlord: .Some(0), to_others: .Some(0) }
+    assert factories_available(group, none, group, [.Some(1), .Some(0), .Some(0), .Some(0), .Some(2)]) == .Ok(13)
+}
+
+/// Germany (slot 10) has ten military factories, one of them from others, and England (slot 11) none that were recorded.
+priv fn made_tables(hour: i32, military: i64) -> facts.kit.Tables {
+    let own: Vec<facts.kit.Made> = [facts.kit.Made.Number(0) for _ in 0..23]
+    own[0] = .Number(military * 100_000)
+    own[GOT_FROM + 1] = .Number(1)
+    let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 10, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 11, 2), [facts.kit.text("ENG")])])
+    let counts = facts.kit.made_table(COUNT_FIELDS, .Complete, [(facts.kit.key(0, 1), own), (facts.kit.key(0, 2), [facts.kit.Made.Unrecorded for _ in 0..23]), (facts.kit.key(0, 9), [facts.kit.Made.Number(0) for _ in 0..23])])
+    facts.kit.standing(hour, factories_reads(), [holders, counts])
+}
+
+test "a country's counts stand in its row, and a country without a place is counted" {
+    let tables = made_tables(50, 10)
+    let at = record.file.RunHour { run: 0, hour: 50 }
+    let answer = factories(tables, Desk.of(tables, [.Holding, .Vacant], at), at)
+    assert [key.high for key in answer.keys] == [10u64, 11] && answer.population.unplaced == 1
+    let (built, own) = (FactoryCount.Built(.All).figure(), FactoryCount.OwnBuilt(.Military).figure())
+    assert answer.figures[built].units[0] == 10 && answer.figures[own].units[0] == 9
+    assert answer.figure(built, 0).measured() is .Some(_) && answer.figure(built, 1).measured() is .None
+}
+
+test "a line over time holds what the table says at each of its hours" {
+    let scenes: [(i32, i64); 3] = [(50, 10), (60, 12), (70, 12)]
+    let first = made_tables(50, 10)
+    let past = facts.sweep.Past.starting(first.held.clone())
+    let (drawing, out) = (FactoriesDrawing.new(), facts.kit.Points.new(50, 80, .None))
+    for (hour, military) in scenes {
+        past.becomes(hour, 50, made_tables(hour, military).held.clone())
+        out.hour = hour
+        facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut past, mut out)
+        out.end_hour()
+        past.forget(hour)
+    }
+    for (hour, military) in scenes {
+        let tables = made_tables(hour, military)
+        let at = record.file.RunHour { run: 0, hour }
+        let answer = factories(tables, Desk.of(tables, [.Holding, .Vacant], at), at)
+        for count in counts_in_lines() {
+            let .Some(part) = count.line() else { continue }
+            let line = out.line(part_line(10, part))
+            assert out.held_at(line, hour) == .Value(answer.figures[count.figure()].units[0])
+            let other = out.line(part_line(11, part))
+            assert out.held_at(other, hour) is .Missing(_)
+        }
+    }
+}
+
+test "a civilian factory puts out what its country's power allows" {
+    let speed = CivilianSpeed { unpowered: 300_000, powered: 500_000 }
+    assert speed.of_power(50_000, 0) == .Some(400_000) && speed.of_power(100_000, 0) == .Some(500_000)
+    // Less than no power is none.
+    assert speed.of_power(100_000, -150_000) == .Some(300_000) && speed.of_power(std.i64.MAX, 0) is .None
+    assert speed.same_for_all() is .None && CivilianSpeed { unpowered: 5, powered: 5 }.same_for_all() == .Some(5)
+}
