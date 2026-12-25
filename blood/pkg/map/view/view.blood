@@ -423,7 +423,7 @@ priv fn View.take_texts(mut view_: View, given: MapGiven, source: Source, turn: 
     if view_.slot.out(.MapText) is .Some(out) {
         let _ = try view_.texts.receive(out.map_text[0], map.names.TextsGiven { world: given.world, at, jumped: !step.goes_on }, { province => sight.shows(basis, province) }, mut impacts)
     } else if view_.slot.layers.slot(.MapText) is .Some(own) && own.fault is .Some(refused) { let _ = view_.texts.miss(at, !step.goes_on, refused.why) }
-    if !parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(parts.table[0], impacts, times.ambient) }
+    if !parts.table.is_empty() && !impacts.is_empty() { view_.figures.table.strikes.explode(given.world.parts.table[0], impacts, times.ambient) }
     view_.passed.impacts = impacts
 }
 
@@ -442,7 +442,7 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     view_.figures.place_person(turn.person, moves)
     if !parts.letters.is_empty() {
         let (basis, sight): (view map.world.Basis, view Sight) = (given.world.basis(), view_.sight[0])
-        view_.texts.advance(parts.letters[0], turn.camera, times.gliding, { province => sight.shows(basis, province) })
+        view_.texts.advance(given.world.parts.letters[0], turn.camera, times.gliding, { province => sight.shows(basis, province) })
     }
 }
 
