@@ -45,7 +45,7 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     // As the map asks for it, with nothing added: which files show in it is the unit's own matter.
     let interface = map.gui.files.Interface.read_for_map(layers, [1920, 1080], { _, _ => .Ok(()) })?
     if std.sys.Env.var("M11_KEPT") is .Some(_) { std.sys.Stdio.eprintln("${mount.made().len()} pieces were made anew") }
-    for fault in mount.keep_made(false) { std.sys.Stdio.eprintln(fault) }
+    for fault in mount.keep_made() { std.sys.Stdio.eprintln(fault) }
     let fell = content.layers.overlay_refusal_line(layers.notes.so_far().fallbacks)
     let texts = content.texts.localisation.read(layers, "english")?
     if costs {

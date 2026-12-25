@@ -37,6 +37,6 @@ impl content.kept.Keep for Provinces {
     fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Provinces> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
 }
 
-/// Keeps what this load had to make anew, for the next one. To be called once the first picture stands. `same_as_installed` as in
-/// `content.layers.Mount.keep_made`. The answer is why something could not be written.
-pub fn Basis.keep(basis: Basis, same_as_installed: bool) -> Vec<str> needs { content.Reading } { basis.mount.keep_made(same_as_installed) }
+/// Keeps what this load had to make anew, for the next one. To be called once the first picture stands. The answer is why something could not be
+/// written.
+pub fn Basis.keep(basis: Basis) -> Vec<str> needs { content.Reading } { basis.mount.keep_made() }

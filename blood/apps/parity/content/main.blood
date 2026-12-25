@@ -2,6 +2,8 @@
 /// `parity_content apart GAME USER CACHE OUT`   the same, each reader by itself, one after the other.
 /// `parity_content mount GAME USER CACHE OUT N` the mount N times in one process.
 /// `parity_content again GAME USER CACHE OUT`   every piece that `whole` has kept, decoded and written once more: the same bytes.
+/// `parity_content recorded GAME USER CACHE OUT PACK`  the mount of a recording that carries its files: made anew without a cache folder, then into
+/// an empty one, then from it. Every part of the basis has the same bytes each time, and the last time no piece is made. CACHE is new.
 /// Lines `name|ticks|cycles of all threads|allocations`, times of the processor's counter; `ticks|N|us|0` says how fast that runs.
 namespace parity_content
 
@@ -21,7 +23,7 @@ pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.s
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: whole|apart|mount GAME USER CACHE OUT [ROUNDS]")
+        std.sys.Stdio.eprintln("usage: whole|apart|mount|again|recorded GAME USER CACHE OUT [ROUNDS|PACK]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe, Cycles } { provide { shade.Com } { provide { map.world.PartReader.Own } {
@@ -73,7 +75,7 @@ priv fn run(args: Vec<str>, mut lines: Vec<str>) needs { All } fails { content.F
         return
     }
     let shaders = shade.Store.open("", .Some("${args[3]}/shaders"))
-    let done = try loaded(args, ask, shaders, stop, mut lines)
+    let done = if args[0] == "recorded" { try recorded(args, ask, shaders, stop, mut lines) } else { try loaded(args, ask, shaders, stop, mut lines) }
     shaders.close()
     done?
 }
@@ -97,10 +99,64 @@ priv fn loaded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, sto
     told(mut lines, "mount and basis", from)
     for own in basis.costs { lines.push("  ${own.what}, own thread|${own.cycles}|${own.cycles}|0") }
     let after = begun()
-    let faults = basis.keep(false)
+    let faults = basis.keep()
     told(mut lines, "kept for the next start", after)
     basis.close()
     if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+}
+
+priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, mut lines: Vec<str>) needs { All } fails { content.Failure } {
+    if args.len() < 6 { fail content.Failure.invalid("recorded needs PACK") }
+    let anew: Vec<(str, [u8; 32])> = []
+    for (name, is_kept) in [("made anew", false), ("first start", true), ("from the shelf", true), ("from the shelf again", true)] {
+        let from = begun()
+        let mount = carried(args)?
+        told(mut lines, "$name: mount", from)
+        let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: if is_kept { ask.cache.clone() } else { .None }, ..ask }, shaders, stop) catch {
+            content.Failure { cause, why } => fail content.Failure { cause, why }
+            map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
+        }
+        told(mut lines, "$name: mount and basis", from)
+        let made = basis.mount.made()
+        lines.push("$name: pieces made|${made.len()}|0|0")
+        let (parts, faults) = (parts_of(basis), basis.keep())
+        basis.close()
+        if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+        if name.starts_with("from") && !made.is_empty() { fail content.Failure.invalid("made once more: ${std.text.join(made, " ")}") }
+        if anew.is_empty() { anew = parts.clone() }
+        let differ = [parts[at].0.clone() for at in 0..parts.len() if parts[at] != anew[at]]
+        lines.push("$name: parts that differ of ${parts.len()}|${differ.len()}|0|0")
+        if !differ.is_empty() { fail content.Failure.invalid("$name: ${std.text.join(differ, ", ")} differ") }
+    }
+}
+/// The parts of the basis that may come from a piece, each by the digest of its bytes.
+priv fn parts_of(basis: map.world.Basis) -> Vec<(str, [u8; 32])> {
+    let boxes = [basis.box_of(province.to_u32()) for province in 0..65536u64]
+    let out: Vec<(str, [u8; 32])> = [
+        ("names", summed(basis.names)), ("texts", summed(basis.texts)), ("regions", summed(basis.regions)), ("states", summed(basis.states)), ("stacks", summed(basis.stacks)), ("boxes", summed(boxes))
+        ("provinces", summed(basis.provinces.province_ids)), ("definitions", summed(basis.provinces.definitions)), ("colours", summed(basis.provinces.country_colors)), ("geometry", summed(basis.geometry))
+        ("snow", summed(basis.bitmaps.permanent_snow)), ("towns", summed(basis.bitmaps.spawn_city)), ("sprites", summed(basis.interface.registry)), ("windows", summed(basis.interface.guis())), ("warnings", summed(basis.warnings))
+    ]
+    if (try basis.movement()) is .Ok(ways) { out.push(("movement", summed(ways.map))) }
+    if (try basis.models()) is .Ok(models) { out.push(("models", summed(models.roster))) }
+    out
+}
+priv fn summed<T: content.kept.Keep>(value: T) -> [u8; 32] { std.hash.blake3(content.kept.kept_bytes(value)) }
+/// The mount of a recording with this pack, whose layers name themselves.
+priv fn carried(args: Vec<str>) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let bytes = std.sys.Fs.read(args[5]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }
+    let length = bytes.len()
+    let pack = content.layers.Pack.open(.Held(bytes), length)?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody.clone() } }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash }) }
+    }
+    let mount = content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() })?
+    if mount.layers().all_carried() { return mount }
+    let _ = mount.close()
+    fail content.Failure.invalid("the pack only names its files")
 }
 
 /// What decoding a kept file and writing it again gives.
@@ -108,17 +164,17 @@ priv fn again(name: str, bytes: [u8]) -> str {
     if name.starts_with("shader-") { return written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.gui.pdxshader.program.Program)>(bytes) }
     let what = name.split("-")[0]
     match what {
-        "names" => written<(content.layers.Notes, content.names.key_name_products.KeyNameProducts)>(bytes)
-        "models" | "recorded" => written<(content.layers.Notes, content.map.mesh.descriptors.Roster)>(bytes)
-        "windows" => written<(content.layers.Notes, map.gui.files.Windows)>(bytes)
-        "sprites" => written<(content.layers.Notes, content.gui.native.resources.Registry)>(bytes)
-        "texts" => written<(content.layers.Notes, content.texts.localisation.Localisation)>(bytes)
-        "regions" => written<(content.layers.Notes, content.map.regions.StrategicRegions)>(bytes)
-        "states" => written<(content.layers.Notes, (content.map.states.States, Vec<str>))>(bytes)
-        "movement" => written<(content.layers.Notes, content.map.movement.MovementMap)>(bytes)
-        "colours" => written<(content.layers.Notes, content.map.CountryColors)>(bytes)
-        "stacks" => written<(content.layers.Notes, map.view.StackPlaces)>(bytes)
-        "boxes" => written<(content.layers.Notes, Vec<Option<[f32; 4]>>)>(bytes)
+        "names" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.names.key_name_products.KeyNameProducts)>(bytes)
+        "models" | "recorded" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.map.mesh.descriptors.Roster)>(bytes)
+        "windows" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, map.gui.files.Windows)>(bytes)
+        "sprites" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.gui.native.resources.Registry)>(bytes)
+        "texts" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.texts.localisation.Localisation)>(bytes)
+        "regions" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.map.regions.StrategicRegions)>(bytes)
+        "states" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, (content.map.states.States, Vec<str>))>(bytes)
+        "movement" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.map.movement.MovementMap)>(bytes)
+        "colours" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, content.map.CountryColors)>(bytes)
+        "stacks" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, map.view.StackPlaces)>(bytes)
+        "boxes" => written<(Vec<(Vec<u8>, [u8; 32])>, content.layers.Notes, Vec<Option<[f32; 4]>>)>(bytes)
         _ => "not asked"
     }
 }

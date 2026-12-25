@@ -14,7 +14,7 @@ pub struct LoadAsk {
     /// 0 is the finest of three.
     pub texture_quality: u8
     pub opening: Opening
-    /// The app's folder for what is made of the installation's files, or none. Nothing that a recording carries is ever put there.
+    /// The app's folder for what is made of the game's files, or none. Nothing of the campaign is ever put there.
     pub cache: Option<str>
 }
 

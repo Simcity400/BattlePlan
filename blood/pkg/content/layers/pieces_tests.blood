@@ -28,7 +28,7 @@ fn opened(root: str, program: str, tables: u8, form: str) -> (str, bool) needs {
     let mount = keeping(root, program, tables)?
     let got = try ideas_of(mount, form)
     let noted = mount.layers().notes.so_far().refused.contains("an idea")
-    let faults = mount.keep_made(false)
+    let faults = mount.keep_made()
     let _ = mount.close()
     if !noted || faults.len() > 0 { fail content.Failure.invalid("not noted, or not written: ${std.text.join(faults, "; ")}") }
     got?
@@ -67,13 +67,12 @@ test "what a reader made comes back for the same files alone, with what it noted
         assert opened(root, "1", 0, "1")? == (first.clone(), true) && std.sys.Fs.list("$root/cache/pieces")?.is_empty()
     }
 }
-test "nothing is kept of files that change, that cannot be read, or that a recording carries" {
+test "nothing is kept of files that change or that cannot be read" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-not")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         installation(root)?
-        let (identity, bytes) = recorded_in(root)?
         let failing = keeping(root, "1", 1)?
         let failed: Result<str, content.Failure> = try failing.layers().kept("fails", "1", { _ => .Err(content.Failure.content("not today")) })
         let waits = failing.made()
@@ -83,41 +82,109 @@ test "nothing is kept of files that change, that cannot be read, or that a recor
         let changing = keeping(root, "1", 1)?
         let read = try ideas_of(changing, "1")
         let written = try put("$root/steamapps/common/Game/common/ideas/more.txt", "ideas = { c = 1 }")
-        let faults = changing.keep_made(false)
+        let faults = changing.keep_made()
         let _ = changing.close()
         read?
         written?
         assert faults.is_empty() && !std.sys.Fs.exists("$root/cache/pieces")?
-        std.sys.Fs.remove("$root/steamapps/common/Game/common/ideas/more.txt")?
-        for same in [false, true] { assert opened_recording(root, identity, bytes, same)? == ("ideas = { a = 1 }ideas = { b = 1 }", true) && std.sys.Fs.exists("$root/cache/pieces")? == same }
-        // A recording takes what readers of an installation made that has the same facts.
-        std.sys.Fs.remove_tree("$root/cache/pieces")?
-        assert opened(root, "1", 1, "1")?.1 && !opened_recording(root, identity, bytes, true)?.1
-        // Whoever goes from one recording to another and back finds the pieces of both.
-        std.sys.Fs.remove_tree("$root/cache/pieces")?
-        let own = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
-        put(own, "ideas = { b = 2 }")?
-        let (later, its_bytes) = recorded_in(root)?
-        for turn in 0u64..4 {
-            let is_later = turn % 2 == 0
-            let text = if is_later { "ideas = { b = 2 }" } else { "ideas = { b = 1 }" }
-            put(own, text)?
-            let got = if is_later { opened_recording(root, later, its_bytes, true)? } else { opened_recording(root, identity, bytes, true)? }
-            assert got == ("ideas = { a = 1 }$text", turn < 2)
-        }
     }
 }
-/// The ideas of a recording that holds the files themselves and not only what they hash to, and whether they had to be read. `same`: the caller
-/// found them equal to the installed ones.
-fn opened_recording(root: str, identity: Identity, bytes: Vec<u8>, same: bool) -> (str, bool) needs { content.Reading } fails { content.Failure } {
+test "a recording that carries the game's files keeps its pieces, whatever is installed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-carried")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (game, item) = ("$root/steamapps/common/Game/common/ideas/a.txt", "$root/steamapps/workshop/content/394360/111")
+        let (identity, bytes) = carried_in(root)?
+        put("$item/common/ideas/mod.txt", "ideas = { b = 2 }")?
+        let (later, its_bytes) = carried_in(root)?
+        // Then the game and the mod are updated: neither recording has the files that are installed.
+        put(game, "ideas = { a = 3 }")?
+        put("$item/common/ideas/mod.txt", "ideas = { b = 3 }")?
+        for turn in 0u64..4 {
+            let got = if turn % 2 == 0 { opened_recording(root, later, its_bytes)? } else { opened_recording(root, identity, bytes)? }
+            assert got == ("ideas = { a = 1 }ideas = { b = ${2 - turn % 2} }", turn < 2)
+        }
+        // The installation has a piece of its own, which a recording of the same files takes.
+        let now = "ideas = { a = 3 }ideas = { b = 3 }"
+        assert opened(root, "1", 1, "1")? == (now.clone(), true)
+        let (newest, newest_bytes) = carried_in(root)?
+        assert opened_recording(root, newest, newest_bytes)? == (now.clone(), false) && opened(root, "1", 1, "1")? == (now, false)
+        // Without the mod the recording is what it was.
+        std.sys.Fs.remove_tree(item)?
+        assert opened_recording(root, later, its_bytes)? == ("ideas = { a = 1 }ideas = { b = 2 }", false)
+    }
+}
+/// The ideas of a recording that carries its files, and whether they had to be read.
+fn opened_recording(root: str, identity: Identity, bytes: Vec<u8>) -> (str, bool) needs { content.Reading } fails { content.Failure } {
     let mount = mounted_again(root, identity, bytes)?
     mount.words.identity = [1u8; 32]
     mount.keep_in("$root/cache/pieces", "1")
-    let got = try ideas_of(mount, "1")
-    mount.layers[0].facts = .Carried
-    let _ = mount.keep_made(same)
+    let (got, is_carried) = (try ideas_of(mount, "1"), mount.layers().all_carried())
+    let faults = mount.keep_made()
     let _ = mount.close()
+    if !is_carried || faults.len() > 0 { fail content.Failure.invalid("not carried, or not written: ${std.text.join(faults, "; ")}") }
     got?
+}
+/// What a recording of the installation says of it, and a pack with the files themselves, as recordings had them before they only named them.
+fn carried_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } {
+    let (identity, _) = recorded_in(root)?
+    let (mount, _) = gather(options_of(root))?
+    let written = try carried_pack(mount, identity)
+    let _ = mount.close()
+    (identity, written?)
+}
+fn carried_pack(mount: Mount, identity: Identity) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let (list, raw, pieces) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let count: u32 = 0
+    list.push_u32_le(1)
+    list.push_bytes(identity.exe_hash)
+    list.push_bytes(identity.vanilla_hash)
+    push_framed(mut list, "l_english")
+    let places = [at for at in 0..mount.layers.len() if mount.layers[at].role != .UserDirectory]
+    list.push_u32_le(places.len().to_u32())
+    for at in places {
+        let layer: view Layer = mount.layers[at]
+        list.push_byte(match layer.role { .Vanilla => 0, .Builtin => 1, .Dlc => 3, _ => 4 })
+        push_framed(mut list, layer.id)
+        list.push_byte(0)
+        list.push_bytes(identity_hash(layer, identity)?)
+        list.push_u32_le(0)
+        push_optional(mut list, dlc_name_of(layer)?)
+        push_optional(mut list, .None)
+        let files = [path.clone() for path in layer.covered_files() if !is_art(content.parser.lower(path))]
+        list.push_u32_le(files.len().to_u32())
+        for path in files {
+            let own = whole_file(joined(layer.path(), text_of(path)?))?
+            push_framed(mut list, path)
+            list.push_u32_le(count)
+            pieces.push_bytes(std.crypto.sha256(own))
+            pieces.push_u64_le(raw.len())
+            pieces.push_u64_le(own.len())
+            raw.push_bytes(own)
+            count += 1
+        }
+    }
+    list.push_u32_le(count)
+    list.push_bytes(pieces)
+    let chunk = packed_list(raw)?
+    list.push_u32_le(1)
+    list.push_u32_le(chunk.len().to_u32())
+    list.push_u32_le(raw.len().to_u32())
+    for why in ["no tables", "no equipment"] {
+        list.push_byte(1)
+        push_framed(mut list, why)
+    }
+    let packed = packed_list(list)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("H4FP")
+    out.push_u16_le(1)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_u32_le(list.len().to_u32())
+    out.push_bytes(packed)
+    out.push_bytes(chunk)
+    out.into_vec()
 }
 test "a piece of a few files is made anew when one of these changes or comes, and for no other reason" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
@@ -142,7 +209,7 @@ test "a piece of a few files is made anew when one of these changes or comes, an
                 is_made = true
                 try few(stack)
             })
-            let faults = mount.keep_made(false)
+            let faults = mount.keep_made()
             let _ = mount.close()
             assert got? == wanted && is_made == is_new && faults.is_empty()
         }

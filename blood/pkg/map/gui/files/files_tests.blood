@@ -348,7 +348,7 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
             assert (interface.number(b"wide") is .Some(_)) == shows
             // The game's own windows need no fleet, and have the recording's sprites beside a mod's.
             let own = Interface.read_at(layers, [1920, 1080])?
-            assert mount.keep_made(false).is_empty()
+            assert mount.keep_made().is_empty()
             assert own.number(b"wide") is .Some(_) && own.recorded is .Some(below) && below.sprite(b"GFX_own") is .Some(_) && below.sprite(b"GFX_more") is .None
         }
     }

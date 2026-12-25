@@ -384,7 +384,7 @@ test "a later mount takes what was kept, and never what is no longer so" {
         std.sys.Fs.remove_tree(item)?
         put("$root/player/dlc_load.json", "{\"enabled_mods\":[],\"disabled_dlcs\":[]}")?
         let (without, _) = gather(options_of(root))?
-        let faults = without.keep_made(false)
+        let faults = without.keep_made()
         let _ = without.close()
         assert faults.is_empty()
         // One list more, one layer less.
