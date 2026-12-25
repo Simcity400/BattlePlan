@@ -11,7 +11,25 @@ pub struct Numerals { ascii: Vec<Option<Option<Numeral>>>, others: Vec<(u32, Opt
 @derive(Copy) pub struct EqualDigit { glyph: u32, advance: f32 }
 
 /// Digits and the signs that stand between them.
-priv fn is_numeral(c: u32) -> bool { (c >= '0' && c <= '9') || c == ',' || c == '.' || c == '%' || c == ' ' || c == '/' || c == 'k' || c == 'M' || c == 'B' || c == 'K' || c == 0x2265 }
+@inline priv fn is_ascii_numeral(b: u8) -> bool { (b >= '0' && b <= '9') || b == ',' || b == '.' || b == '%' || b == ' ' || b == '/' || b == 'k' || b == 'M' || b == 'B' || b == 'K' }
+priv fn is_numeral(c: u32) -> bool { (c < 128 && is_ascii_numeral(c.to_u8())) || c == 0x2265 }
+
+/// Whether every character is a numeral sign, and whether all bytes are ASCII.
+priv fn check_numerals(words: str) -> (bool, bool) {
+    let bytes: [u8] = words
+    let ascii = true
+    for b in bytes {
+        if b < 128 {
+            if !is_ascii_numeral(b) { return (false, false) }
+        } else {
+            ascii = false
+            break
+        }
+    }
+    if ascii { return (true, true) }
+    for c in words.chars() { if !is_numeral(c) { return (false, false) } }
+    (true, false)
+}
 
 /// The glyph of a character in its form of equal width, when Inter's first part has it and one glyph draws it.
 priv fn State.digit(mut state: State, c: u32, weight: u16) -> Option<EqualDigit> needs { glyph.shape.HarfBuzz } {
@@ -44,10 +62,35 @@ priv fn State.numeral(mut state: State, c: u32, style: TypeStyle) -> Option<Nume
     found
 }
 
+/// Fast path for ASCII numerals when the table already holds every glyph (single map lookup, zero allocations).
+priv fn ascii_numeral_width(table: Numerals, bytes: [u8], size: f32) -> Option<Option<f32>> {
+    let pen: f32 = 0.0
+    for b in bytes {
+        let .Some(known) = table.ascii[b.to_u64()] else { return .None }
+        let .Some(one) = known else { return .Some(.None) }
+        pen += one.advance * size
+    }
+    .Some(.Some(pen))
+}
+
 /// The width of a number, `.None` for a text that is more than that.
 pub fn State.numeral_width(mut state: State, words: str, style: TypeStyle) -> Option<f32> needs { glyph.shape.HarfBuzz } {
     if !style.tabular || style.tracking != 0.0 { return .None }
-    for c in words.chars() { if !is_numeral(c) { return .None } }
+    let (ok, ascii) = check_numerals(words)
+    if !ok { return .None }
+    if ascii {
+        let key = NumeralKey { size: style.size.to_bits(), weight: style.weight }
+        if state.numerals.get_view(key) is .Some(table) {
+            if ascii_numeral_width(table, words, style.size) is .Some(result) { return result }
+        }
+        let bytes: [u8] = words
+        let pen: f32 = 0.0
+        for b in bytes {
+            let .Some(one) = state.numeral(b.to_u32(), style) else { return .None }
+            pen += one.advance * style.size
+        }
+        return .Some(pen)
+    }
     let pen: f32 = 0.0
     for c in words.chars() {
         let .Some(one) = state.numeral(c, style) else { return .None }
@@ -55,7 +98,30 @@ pub fn State.numeral_width(mut state: State, words: str, style: TypeStyle) -> Op
     }
     .Some(pen)
 }
+
 pub fn State.compose(mut state: State, words: str, style: TypeStyle, max_width: Option<f32>) -> Option<ShapedText> needs { glyph.shape.HarfBuzz } {
+    if !style.tabular || style.tracking != 0.0 { return .None }
+    let (ok, ascii) = check_numerals(words)
+    if !ok { return .None }
+    if ascii {
+        let key = NumeralKey { size: style.size.to_bits(), weight: style.weight }
+        let bytes: [u8] = words
+        if state.numerals.get_view(key) is .Some(table) {
+            if ascii_numeral_width(table, bytes, style.size) is .Some(maybe_width) {
+                let .Some(width) = maybe_width else { return .None }
+                if max_width is .Some(most) { if width > most + 0.01 { return .None } }
+                let glyphs: Vec<PlacedGlyph> = Vec.with_capacity(bytes.len())
+                let pen: f32 = 0.0
+                for b in bytes {
+                    let .Some(.Some(one)) = table.ascii[b.to_u64()] else { return .None }
+                    glyphs.push(PlacedGlyph { id: one.id, x: pen.round().to_i32(), y: 0 })
+                    pen += one.advance * style.size
+                }
+                let (ascent, descent, upem) = (state.faces.faces[0].ascent, state.faces.faces[0].descent, state.faces.faces[0].upem)
+                return .Some(ShapedText { glyphs, width: pen, ascent: ascent * style.size / upem, descent: descent * style.size / upem, truncated: false })
+            }
+        }
+    }
     let .Some(width) = state.numeral_width(words, style) else { return .None }
     if max_width is .Some(most) { if width > most + 0.01 { return .None } }
     let glyphs: Vec<PlacedGlyph> = Vec.with_capacity(words.len())

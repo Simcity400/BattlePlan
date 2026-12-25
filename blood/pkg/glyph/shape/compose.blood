@@ -9,11 +9,25 @@ priv const TAILS: u32 = 0x11a7
 
 priv struct Piece { c: u32, mark: u32 }
 
+/// True when `composed(text)` is guaranteed to equal `text` unchanged, without allocating.
+/// Every codepoint in `< 0x300`, `0x2002..=0x206f` (dashes, ellipsis, typographic quotes, spaces),
+/// `0x2212` (minus), `0x2265` (>=), and `0x4e00..=0x9fff` (CJK Unified Ideographs) has CCC=0,
+/// no decomposition in `SPLIT`, and never appears as a trailing combiner in `JOINED`.
+pub fn is_composed(text: str) -> bool {
+    let bytes: [u8] = text
+    let ascii = true
+    for b in bytes { if b >= 0x80 { ascii = false; break } }
+    if ascii { return true }
+    for c in text.chars() {
+        if c < 0x300 || (c >= 0x2002 && c <= 0x206f) || c == 0x2212 || c == 0x2265 || (c >= 0x4e00 && c <= 0x9fff) { continue }
+        return false
+    }
+    true
+}
+
 /// The text itself where nothing changes, which holds for every text in the letters of western Europe.
 pub fn composed(text: str) -> str {
-    let plain = true
-    for c in text.chars() { if c >= 0x300 { plain = false } }
-    if plain { return text.clone() }
+    if is_composed(text) { return text.clone() }
     let pieces: Vec<Piece> = []
     for c in text.chars() { split(c, mut pieces) }
     in_order(mut pieces)

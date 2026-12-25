@@ -97,3 +97,25 @@ priv fn own(way: std.sync.Channel<Text>) -> f32 needs { glyph.shape.HarfBuzz, gl
     text.close()
     width
 }
+
+test "warm text.width takes zero allocations even with em-dash and tabular numerals" {
+    provide { std.sys.Host, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let text = Text.open(.BuiltIn)
+        let num_style = TypeStyle { tabular: true, ..LINE }
+        let dash = "German Reich — 1941.06.22"
+        let w0 = text.width(INTER, dash, LINE)
+        let n0 = text.width(INTER, "12,345,678", num_style)
+        let b1 = std.perf.heap_allocs()
+        let w1 = text.width(INTER, dash, LINE)
+        let a_dash = std.perf.heap_allocs() - b1
+        let b2 = std.perf.heap_allocs()
+        let n1 = text.width(INTER, "12,345,678", num_style)
+        let a_num = std.perf.heap_allocs() - b2
+        let b3 = std.perf.heap_allocs()
+        let s1 = text.shape(INTER, dash, LINE, .None)
+        let a_shape = std.perf.heap_allocs() - b3
+        text.close()
+        assert w0 == w1 && n0 == n1 && s1.width == w0
+        assert a_dash == 0 && a_num == 0 && a_shape <= 1
+    }
+}
