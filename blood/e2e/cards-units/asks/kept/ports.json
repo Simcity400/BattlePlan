@@ -1,0 +1,151 @@
+{
+ "1055.6,425.6": {
+  "lines": [
+   "Organization: 4/60",
+   "Average Strength: 67%",
+   "Supply status:  68%",
+   "3",
+   "HP: : 74.2",
+   "Organization: : 60.0",
+   "Recovery Rate: : 0.30",
+   "Reconnaissance: : 0.0",
+   "Supply Use: : 0.12",
+   "Reliability: : 61.1%",
+   "Reliability Bonus: : 0.0%",
+   "Trickleback & War Support Protection: : 0.00%",
+   "Exp. Loss: : 0.00%",
+   "Soft Attack: : 12.4",
+   "Hard Attack: : 2.0",
+   "Air Attack: : 0.0",
+   "Defense: : 44.8",
+   "Breakthrough: : 6.1",
+   "Armor: : 0.0",
+   "Piercing: : 2.7",
+   "Initiative: : 0.00%",
+   "Entrenchment: : 0.0",
+   "Eq. Capture Ratio: : 0%",
+   "Weight: : 0.9",
+   "Fuel Usage: : 0.00",
+   "Hardness: : 0.0%",
+   "Combat Width: : 6.00",
+   "Fuel Capacity: : 0.0",
+   "Max Speed: : 1.0 km/h",
+   "Total Attrition: 0.00%",
+   "Casualties taken: 2542.00",
+   "Officer Experience: 81",
+   "x0",
+   "Command History",
+   "1936.11.21: Was cited for continued action in Northeastern Iberia Offensive Operation.",
+   "Experience Level 3 - Regular",
+   "This gives a 25% modifier in combat.",
+   "Experience progress to next level: 68%"
+  ],
+  "rows": [],
+  "title": "5a Brigada de la Guardia Civil (Nationalist Spain)"
+ },
+ "1055.6,505.6": {
+  "lines": [
+   "Average Organization: 76%",
+   "Average Strength: 85%",
+   "Supply status:  68%",
+   "16    2    2"
+  ],
+  "rows": [],
+  "title": "2 of División de Infantería (Nationalist Spain)"
+ },
+ "1135.6,345.6": {
+  "lines": [
+   "Defender: 1 divisions (Spain)",
+   "We are currently winning!",
+   "We estimate that the battle will last for another 30 days."
+  ],
+  "rows": [],
+  "title": "Attacker: 2 divisions (Nationalist Spain)"
+ },
+ "1135.6,585.6": {
+  "lines": [
+   "Naval base: 5"
+  ],
+  "rows": [],
+  "title": "Gibraltar"
+ },
+ "1135.6,665.6": {
+  "lines": [
+   "Grupo de Cádiz (Nationalist Spain): 4 Ships (0 Capital)",
+   "Average Organization: 100%",
+   "Average Strength: 100%",
+   "2    4"
+  ],
+  "rows": [],
+  "title": "Escuadrón de Cádiz (Nationalist Spain): 2 Ships (0 Capital)"
+ },
+ "1215.6,505.6": {
+  "lines": [
+   "Capacity: 0/800 airplanes",
+   "Fuel",
+   "Current consumption: 0/day",
+   "Maximum consumption: 0/day"
+  ],
+  "rows": [],
+  "title": "Air Base in Granada, Level 4"
+ },
+ "1295.6,345.6": {
+  "lines": [
+   "Organization: 49/66",
+   "Average Strength: 78%",
+   "Supply status:  51%",
+   "12    1",
+   "HP: : 301.5",
+   "Organization: : 66.1",
+   "Recovery Rate: : 0.30",
+   "Reconnaissance: : 1.0",
+   "Supply Use: : 0.49",
+   "Reliability: : 69.5%",
+   "Reliability Bonus: : 0.0%",
+   "Trickleback & War Support Protection: : 0.00%",
+   "Exp. Loss: : 0.00%",
+   "Soft Attack: : 56.9",
+   "Hard Attack: : 9.4",
+   "Air Attack: : 0.0",
+   "Defense: : 213.8",
+   "Breakthrough: : 29.1",
+   "Armor: : 0.0",
+   "Piercing: : 3.1",
+   "Initiative: : 0.00%",
+   "Entrenchment: : 0.0",
+   "Eq. Capture Ratio: : 0%",
+   "Weight: : 4.0",
+   "Fuel Usage: : 0.00",
+   "Hardness: : 0.0%",
+   "Combat Width: : 24.00",
+   "Fuel Capacity: : 0.0",
+   "Max Speed: : 1.0 km/h",
+   "Total Attrition: 0.00%",
+   "Casualties taken: 1085.00",
+   "Officer Experience: 110",
+   "x0",
+   "Experience Level 3 - Regular",
+   "This gives a 25% modifier in combat.",
+   "Experience progress to next level: 22%"
+  ],
+  "rows": [],
+  "title": "1a División de Caballería (Nationalist Spain)"
+ },
+ "1295.6,425.6": {
+  "lines": [
+   "1 unit(s) are affected by attrition!",
+   "Maximum attrition present: 7%",
+   "Average Organization: 69%",
+   "Average Strength: 63%",
+   "Supply status:  79%",
+   "6"
+  ],
+  "rows": [],
+  "title": "2 of Brigada de la Guardia Civil (Nationalist Spain)"
+ },
+ "1375.6,425.6": {
+  "lines": [],
+  "rows": [],
+  "title": "Total Attrition: +7.70%"
+ }
+}

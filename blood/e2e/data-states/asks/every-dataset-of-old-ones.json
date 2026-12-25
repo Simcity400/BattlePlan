@@ -21,7 +21,7 @@
         {"tell": "mcp", "message": {"id": 1, "method": "tools/call", "params": {"name": "data_read", "arguments": "$({'recording': file, 'dataset': read[0].name, 'limit': 0, **span, **({'param': read[1]} if read[1] else {})})"}}},
         {"answer": "mcp",
          "so": [
-          "told.ok is True or told.error.code in ('data.notRecorded', 'data.unreadable', 'facts.notGiven')",
+          "told.ok is True or told.error.code in ('data.notRecorded', 'data.unreadable', 'data.notUpToDate', 'facts.notGiven')",
           "answers = {**answers, f\"{given} {read[0].name} {compact(span)}\": answer_of(told)}",
           "refused_ = refused_ + (told.ok is not True)"]}]}]}]},
   {"close": "mcp"},

@@ -1,5 +1,5 @@
 {
- "about": "What the map says of fleets that lie in port, around Gibraltar",
+ "about": "What the map says of divisions alone and together, of attrition, of a battle, of a naval and an air base and of a fleet that lies in port, around Gibraltar",
  "from": [],
  "recordings": {"campaign": "long8"},
  "stack": "campaign",
@@ -16,10 +16,13 @@
   {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
    "so": [
     "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
-  {"sweep": "$(grid([775.6, 305.6, 1417.8, 727.8], 80))", "as": "cards",
+  {"sweep": [[1055.6, 425.6], [1295.6, 345.6], [1055.6, 505.6], [1295.6, 425.6], [1375.6, 425.6], [1135.6, 345.6], [1135.6, 585.6], [1135.6, 665.6], [1215.6, 505.6]], "as": "cards",
    "so": [
     "titles = [card.title for card in it.values()]",
-    "any(found('Ships', title) for title in titles)"]},
+    "found('^5a Brigada', titles[0]) and found('^1a División de Caballería', titles[1])",
+    "found('^2 of División de Infantería', titles[2]) and found('^2 of Brigada', titles[3])",
+    "found('^Total Attrition', titles[4]) and found('^Attacker: 2 divisions', titles[5])",
+    "titles[6] == 'Gibraltar' and found('^Escuadrón de Cádiz .*2 Ships', titles[7]) and found('^Air Base in Granada', titles[8])"]},
   {"kept": "ports", "is": "$(cards)"}
  ]
 }

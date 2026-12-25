@@ -1,0 +1,50 @@
+{
+ "1190,326": {
+  "lines": [
+   "1 Task Forces (Italy)",
+   "1 Naval Headquarters in range (Italy)",
+   "Defender:",
+   "1 Task Forces (Yugoslavia)",
+   "1 Naval Headquarters in range (Yugoslavia)",
+   "The outcome is currently undecided",
+   "We estimate that the battle will last less than a day.",
+   "Click to show the battle in progress",
+   "Right-Click to pan to the combat"
+  ],
+  "rows": [],
+  "title": "Attacker:"
+ },
+ "557.5,451.9": {
+  "lines": [
+   "Current dominance: 3916",
+   "Decreasing to 0 in 24 days",
+   "- Base value from ships on Patrol Missions:  0",
+   "Minimum  for zone control: 375",
+   "Countries with dominance",
+   "France has 513.50 dominance",
+   "Italy has 3916.97 dominance"
+  ],
+  "rows": [],
+  "title": "Control ratio: 94.00%"
+ },
+ "572.5,481.9": {
+  "lines": [],
+  "rows": [],
+  "title": "70 Ships in 1 Fleets."
+ },
+ "715,459.4": {
+  "lines": [
+   "Capacity: 0/1000 airplanes",
+   "Fuel",
+   "Current consumption: 0/day",
+   "Maximum consumption: 0/day"
+  ],
+  "rows": [],
+  "title": "Air Base in Sardegna, Level 5"
+ },
+ "872.5,451.9": {
+  "lines": [],
+  "rows": [],
+  "title": "30 Ships in 1 Fleets."
+ }
+}
