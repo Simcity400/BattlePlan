@@ -1,0 +1,18 @@
+{
+ "about": "Detail windows as they open one above the other and close",
+ "from": ["agent_cli.rs compact_state_tracks_detail_windows_as_they_open_stack_and_close"],
+ "recordings": {"campaign": "factions"},
+ "session": "details",
+ "steps": [
+  [["session", "start", "details", "--size", "1920x1080"]],
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "show", "page:diplomacy"]],
+  [["app", "state", "--fields", "details"], "it == {'details': []}"],
+  [["app", "click", "Bexmark Compact", "--within", "Factions", "--role", "list-item"]],
+  [["app", "state", "--fields", "details"], "first = it", "it.details[0].subject == 'faction#2' and it.details[0].title == 'Faction'"],
+  [["app", "click", "Zenith Accord", "--within", "Factions", "--role", "list-item"]],
+  [["app", "state", "--fields", "details"], "len(it.details) == 2 and it.details[0] == first.details[0]", "it.details[1].id != first.details[0].id and it.details[1].subject == 'faction#1'"],
+  [["app", "key", "Escape"]],
+  [["app", "state", "--fields", "details"], "it == first"]
+ ]
+}

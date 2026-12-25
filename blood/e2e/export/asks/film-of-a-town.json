@@ -1,0 +1,37 @@
+{
+ "about": "A town whose shader takes long to build is waited for, and one that grows stands full size in a single picture, in the first picture of a film and after the camera came near",
+ "from": ["export_map.rs a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame", "export_map.rs a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in"],
+ "folders": {"slow": "map-world-slow-town", "growing": "map-world-town"},
+ "drawn": true,
+ "steps": [
+  {"check": [
+    "world = slow",
+    "town = lambda texels: int(((texels[:, :, 0] > 180) & (texels[:, :, 1] < 80) & (texels[:, :, 2] > 180)).sum())",
+    "at_ms = lambda frames, ms: town(([texels for end, texels in frames if end > ms] or [frames[-1][1]])[0])"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["render", "$(world)/map.battleplan", "--target", "map", "--hour", "0", "--camera", "32,32,120", "--size", "320x180", "--data", "$(run)/profile", "--overwrite", "--out", "$(run)/town.png"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "1", "--speed", "1", "--fps", "10", "--date-stamp", "off", "--camera", "32,32,120", "--size", "320x180", "--data", "$(run)/profile", "--out", "$(run)/town.gif"]],
+  {"check": [
+    "still = town(picture(run + '/town.png').texels)",
+    "frames = film(run + '/town.gif')",
+    "there = at_ms(frames, 900)",
+    "there > 1000 and all(town(texels) * 10 >= there * 9 for _, texels in frames) and still * 10 >= there * 9"]},
+  {"check": ["world = growing"]},
+  {"fresh": "profile"},
+  {"settings": "$(changed(defaults.settings, 'folders.game', native(world + '/game')))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(native(world + '/user'))"}},
+  [["render", "$(world)/map.battleplan", "--target", "map", "--hour", "0", "--camera", "32,32,120", "--size", "320x180", "--data", "$(run)/profile", "--overwrite", "--out", "$(run)/town.png"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off", "--camera", "32,32,120", "--size", "320x180", "--data", "$(run)/profile", "--out", "$(run)/stands.gif"]],
+  [["export", "$(world)/map.battleplan", "--target", "map", "--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off", "--framing", "0:32,32,300", "--framing", "1:32,32,120", "--size", "320x180", "--data", "$(run)/profile", "--out", "$(run)/near.gif"]],
+  {"check": [
+    "still = town(picture(run + '/town.png').texels)",
+    "stands = film(run + '/stands.gif')",
+    "near = film(run + '/near.gif')",
+    "before = at_ms(stands, 900)",
+    "during = at_ms(stands, 2500)",
+    "before > 100 and during > 100 and at_ms(stands, 0) * 10 >= before * 9 and still * 10 >= before * 9",
+    "at_ms(near, 0) == 0 and at_ms(near, 2500) * 10 >= during * 9"]}
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "about": "The library and a recording describe themselves; every file that is no whole recording is refused by name",
+ "from": ["agent_contract.rs the_library_and_a_recording_describe_themselves"],
+ "recordings": {"campaign": "two-days", "other": "agent-second"},
+ "steps": [
+  {"copy": ["$(other)", "$(run)/aside.kept"]},
+  {"delete": "$(other)"},
+  [["library", "list", "--folder", "$(run)"], "len(it.recordings) == 1", "it.truncated is False"],
+  {"copy": ["$(run)/aside.kept", "$(run)/second.battleplan"]},
+  [["library", "list", "--folder", "$(run)", "--limit", "1"], "first = it"],
+  [["library", "list", "--folder", "$(run)", "--limit", "1", "--after", "$(first.next)"], "it.recordings[0].path != first.recordings[0].path"],
+  [["recording", "info", "$(campaign)"], "it.branches == 1", "it.contentWithheld is None", "info = it"],
+  [["recording", "info", "$(campaign)", "--fields", "span"], "it == {'span': info.span}"],
+  [["library", "list", "--folder", "$(run)/nowhere"], "fails library.unreadable"],
+  {"folder": "$(run)/empty"},
+  [["library", "list", "--data", "$(run)/empty"], "fails library.noFolder"],
+  {"copy": ["$(run)/second.battleplan", "$(run)/empty/$('BattlePlan' if windows else 'battleplan')/captures/own.battleplan"]},
+  [["library", "list", "--data", "$(run)/empty"], "len(it.recordings) == 1", "not it.folder.startswith('\\\\\\\\?\\\\')"],
+  [["recording", "info", "$(run)/none.battleplan"], "fails recording.notFound"],
+  {"write": "$(run)/notes.txt", "text": "notes"},
+  [["recording", "info", "$(run)/notes.txt"], "fails recording.notARecording"],
+  {"copy": ["$(campaign)", "$(run)/older.battleplan"]},
+  {"patch": "$(run)/older.battleplan", "at": 8, "hex": "05000000"},
+  [["recording", "info", "$(run)/older.battleplan"], "fails recording.olderFormat"],
+  {"copy": ["$(campaign)", "$(run)/newer.battleplan"]},
+  {"patch": "$(run)/newer.battleplan", "at": 8, "hex": "ffffffff"},
+  [["recording", "info", "$(run)/newer.battleplan"], "fails recording.newerFormat"],
+  {"cut": "$(campaign)", "to": 20},
+  [["recording", "info", "$(campaign)"], "fails recording.unreadable"]
+ ]
+}

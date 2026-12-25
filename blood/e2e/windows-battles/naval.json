@@ -1,0 +1,25 @@
+{
+ "about": "A naval battle's window and that of a ship that was sunk, from their logs",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "naval-battle", "--no-settle"],
+  ["app", "page", "naval-battle", "--add", "naval-battles/default", "--timeout", "120"],
+  ["app", "widget", "Naval Battles", "--expand", "--timeout", "120"],
+  {"keep": "naval-battle-table"},
+  ["app", "click", "at:600,240"],
+  {"keep": "naval-battle"},
+  ["app", "key", "Escape"],
+  ["app", "widget", "Naval Battles", "--restore"],
+  ["app", "page", "--new", "ship-sunk", "--no-settle"],
+  ["app", "page", "ship-sunk", "--add", "ships-sunk/default", "--timeout", "120"],
+  ["app", "widget", "Ships Sunk & Lost", "--expand", "--timeout", "120"],
+  {"keep": "ship-sunk-table"},
+  ["app", "click", "at:600,240"],
+  {"keep": "ship-sunk"},
+  ["app", "key", "Escape"],
+  ["app", "widget", "Ships Sunk & Lost", "--restore"]
+ ]
+}

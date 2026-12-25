@@ -1,0 +1,7 @@
+{
+ "about": "A folder typed without its full path is refused by name, and the usual one stays",
+ "from": ["acceptance.rs a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine"],
+ "steps": [
+  {"play": [{"frames": {"count": 1, "dt": 0.016666666666666666}}, {"app": {"Go": "Map"}}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"press": "Settings"}, {"frames": {"count": 2, "dt": 0.016666666666666666}}, {"press": "Recordings Folder"}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"key": {"name": "A", "ctrl": true}}, {"text": "recordings"}, {"frames": {"count": 1, "dt": 0.016666666666666666}}, {"key": {"name": "Enter"}}, {"frames": {"count": 2, "dt": 0.016666666666666666}}], "so": ["same_path(it.app.settings.folders.recordings, run + '/data/' + ('BattlePlan' if windows else 'battleplan') + '/captures')", "any('recordings' in notice.text for notice in it.app.notices)"]}
+ ]
+}

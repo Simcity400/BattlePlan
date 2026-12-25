@@ -1,0 +1,14 @@
+{
+ "about": "Everything that takes a click has a name that an agent and a screen reader can find, on every page and in every section of the settings",
+ "from": ["agent_changes.rs everything_that_takes_a_click_has_a_name_an_agent_can_find"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "state", "--fields", "pages"], "places = ['page:' + page.id for page in it.pages]"],
+  {"for": "place", "in": "$(places + ['settings:' + name for name in ['folders', 'appearance', 'map', 'widgets', 'key-bindings', 'about']])", "do": [[["app", "show", "$(place)"]], [["app", "ui", "--all", "--limit", "0"], "all(node.name.strip() for node in it.nodes if 'click' in (node.actions or []) or 'focus' in (node.actions or []) and node.role != 'group')"]]},
+  [["app", "show", "settings:map"]],
+  {"check": ["pages = []"]},
+  {"for": "label", "in": ["Graphics", "Layers", "Sound", "Visual Mods"], "do": [[["app", "click", "$(label)"]], [["app", "ui", "--all", "--limit", "0"], "all(node.name.strip() for node in it.nodes if 'click' in (node.actions or []) or 'focus' in (node.actions or []) and node.role != 'group')", "pages = pages + [sorted(set(node.name for node in it.nodes))]", "pages[-1] not in pages[:-1]"]]}
+ ]
+}

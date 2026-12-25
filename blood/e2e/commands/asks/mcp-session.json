@@ -1,0 +1,69 @@
+{
+ "about": "The server has a tool for each command and answers as the command line does, starts a session with the pages, settings and notes of a profile, and begins the default session of another build anew, but not while it works and not when it can't promise to stop only when idle; it ends the one that it began",
+ "from": ["agent_cli.rs the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"fresh": "source"},
+  {"settings": "$(changed(defaults.settings, 'appearance.scheme', 'Light'))"},
+  {"write": "$(config)/pages.json", "json": {"version": 3, "document": "$(changed(defaults.layouts, 'pages.0', {**defaults.layouts.pages[0], 'label': 'My overview'}))"}},
+  {"write": "$(config)/campaign-notes.json", "json": {"version": 1, "document": "$(defaults.notes)"}},
+  {"serve": "mcp", "words": ["--groups", "library,data,session,app"]},
+  {"tell": "mcp", "message": {"id": 1, "method": "server/discover", "params": {}}},
+  {"answer": "mcp",
+   "so": [
+    "it.result._meta['io.modelcontextprotocol/serverInfo'].name == 'battleplan'"]},
+  {"tell": "mcp", "message": {"id": 2, "method": "tools/list", "params": {}}},
+  {"answer": "mcp",
+   "so": [
+    "names_ = [tool.name for tool in it.result.tools]",
+    "'data_read' in names_ and not any(name.startswith('dev_') for name in names_)"]},
+  {"tell": "mcp", "message": {"id": 3, "method": "tools/call", "params": {"name": "data_read", "arguments": {"recording": "$(campaign)", "dataset": "world.factories", "hour": 30}}}},
+  {"answer": "mcp",
+   "so": [
+    "by_tool = told"]},
+  [["data", "read", "$(campaign)", "world.factories", "--hour", "30"], "reply == by_tool"],
+  {"tell": "mcp", "message": {"id": 4, "method": "tools/call", "params": {"name": "data_describe", "arguments": {"dataset": "world.factorys"}}}},
+  {"answer": "mcp",
+   "so": [
+    "it.result.isError is True and told.error.code == 'dataset.unknown'"]},
+  {"tell": "mcp", "message": {"id": 5, "method": "tools/call", "params": {"name": "session_start", "arguments": {"id": "shared", "fromProfile": true, "data": "$(run)/source"}}}},
+  {"answer": "mcp",
+   "so": [
+    "it.result.isError is False",
+    "it_folder = told.result.folder",
+    "all(raw(it_folder + '/data/' + ('BattlePlan' if windows else 'battleplan') + '/' + name) == raw(config + '/' + name) for name in ('settings.json', 'pages.json', 'campaign-notes.json'))"]},
+  [["session", "stop", "shared"]],
+  [["session", "start", "shared", "--from-profile", "--data", "$(run)/source", "--idle", "9223372036854775807"],
+    "it_folder = it.folder",
+    "other_pid = it.pid",
+    "all(raw(it_folder + '/data/' + ('BattlePlan' if windows else 'battleplan') + '/' + name) == raw(config + '/' + name) for name in ('settings.json', 'pages.json', 'campaign-notes.json'))"],
+  [["session", "start"], "own = it.folder", "host = it.pid"],
+  {"begin": ["app", "wait", "--shown", "Never shown", "--timeout", "60", "--session", "default"], "as": "waiting"},
+  {"until": ["session", "list", "default"],
+   "so": [
+    "it.sessions[0].busy is True"]},
+  {"check": [
+    "older = {**read_json(own + '/session.json'), 'build': 'older build'}"]},
+  {"write": "$(own)/session.json", "json": "$(older)"},
+  [["app", "state", "--session", "default"], "fails session.stale", "read_json(own + '/session.json') == older"],
+  {"ended": "waiting",
+   "so": [
+    "fails timeout"]},
+  {"write": "$(own)/session.json", "json": "$(without(older, 'stopIfIdle'))"},
+  [["app", "state", "--session", "default"], "fails session.stale", "read_json(own + '/session.json').pid == host"],
+  {"write": "$(own)/session.json", "json": "$(older)"},
+  {"tell": "mcp", "message": {"id": 6, "method": "tools/call", "params": {"name": "app_state", "arguments": {"session": "default"}}}},
+  {"answer": "mcp",
+   "so": [
+    "it.result.isError is False and told.warnings[0].code == 'session.restarted'"]},
+  [["app", "open", "$(campaign)", "--session", "default"]],
+  [["app", "show", "analytics", "--session", "default"], "number = str(it.page.widgets[0].n)"],
+  [["app", "widget", "$(number)", "--session", "default", "--title", "Custom title"]],
+  {"tell": "mcp", "message": {"id": 7, "method": "tools/call", "params": {"name": "app_widget", "arguments": {"session": "default", "widget": "$(number)", "noTitle": true, "noSettle": true}}}},
+  {"answer": "mcp",
+   "so": [
+    "told.ok is True and told.result.settled is False and told.result.title != 'Custom title'"]},
+  {"close": "mcp"},
+  [["session", "list"], "len(it.sessions) == 1 and it.sessions[0].state == 'running' and it.sessions[0].pid == other_pid"]
+ ]
+}

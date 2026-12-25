@@ -1,0 +1,14 @@
+{
+ "about": "A theme with more glass and rounder corners and slower charts restyles the app at once. That nothing else moves is held by the comparison of D1",
+ "from": ["acceptance.rs a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_values_and_nothing_else"],
+ "steps": [
+  {"check": [
+    "glassy = {'id': 'theme-1', 'name': 'Glassy', 'dark': {'canvas': '#0f1114', 'accent': '#9aaef0', 'glow': '#9aaef0'}, 'light': {'canvas': '#fcfcfc', 'accent': '#3a55b8', 'glow': '#3a55b8'}, 'style': {'glass': 92, 'corners': {'scale': 150, 'panel': {'Points': 8}, 'overlay': {'Points': 8}, 'control': {'Points': 8}, 'chip': {'Points': 8}, 'mark': {'Points': 8}, 'round': 'Round'}}}",
+    "restyled = changed(changed(changed(defaults.settings, 'themes', [glassy]), 'appearance.theme', 'theme-1'), 'appearance.chart_motion', 'Cinematic')"]},
+  {"play": [1, {"snapshot": "usual"}, {"app": {"Settings": "$(restyled)"}}, 2],
+   "so": [
+    "it.documents.settings.appearance == restyled.appearance and it.themeInUse.id == 'theme-1'",
+    "it.appearanceInUse.glass == 92 and it.appearanceInUse.glass > usual.appearanceInUse.glass",
+    "it.appearanceInUse.cornerScale == 1.5 * usual.appearanceInUse.cornerScale"]}
+ ]
+}

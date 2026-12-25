@@ -1,0 +1,10 @@
+{
+ "about": "A campaign opened again in the same place asks for its own countries",
+ "from": ["acceptance.rs reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"play": [{"opened": "$(campaign)"}, 2, "settle", 2, "settle", 2, {"snapshot": "first"}, {"app": {"Campaign": [0, "Close"]}}, 2, {"opened": "$(campaign)"}, 2, "settle", 2, "settle", 2],
+   "so": [
+    "0 < first.countriesAsked < it.countriesAsked"]}
+ ]
+}

@@ -1,0 +1,17 @@
+{
+ "about": "Help, versions and names that nobody knows",
+ "from": ["agent_contract.rs help_and_version_answer_for_groups_and_name_what_they_do_not_know"],
+ "steps": [
+  {"each": [["data", "--help"], ["help", "data"]], "so": ["exit == 0", "'data read' in out and 'data export' in out and 'app click' not in out"]},
+  [["--version"], "exit == 0", "out.startswith('battleplan-cli ') and 'schema 3' in out"],
+  [["app", "--help", "--json"], "all(command.name.startswith('app ') for command in it.commands)"],
+  [["help", "bogus"], "fails command.unknown"],
+  [["data"], "fails command.unknown", "'data read' in error.hint"],
+  [["data", "raed"], "fails command.unknown", "error.details.nearest == ['data read']"],
+  [["zzzzzzzzzz"], "fails command.unknown", "error.details.nearest == []"],
+  [["schema", "--schema-version", "2"], "fails schema.older"],
+  [["schema", "--schema-version", "4"], "fails schema.newer"],
+  [["mcp", "--groups", "bogus"], "fails args.invalid"],
+  [["data.battleplan"], "fails command.unknown"]
+ ]
+}

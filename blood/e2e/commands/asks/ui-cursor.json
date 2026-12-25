@@ -1,0 +1,8 @@
+{
+ "about": "Asking for nodes past the last one leaves the session usable",
+ "from": ["agent_cli.rs scrolling_past_the_end_of_the_ui_leaves_the_session_usable"],
+ "session": "default",
+ "steps": [
+  [["app", "ui", "--after", "r18446744073709551615"], "it.nodes == [] and it.truncated is False"]
+ ]
+}

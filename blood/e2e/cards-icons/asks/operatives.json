@@ -1,0 +1,35 @@
+{
+ "about": "What the map says of networks, operatives and operations where a country has them: Sweden's in the German Reich. The same places say something else in the usual map mode",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "stack": "campaign",
+ "session": "map",
+ "drawn": true,
+ "steps": [
+  {"fresh": "profile"},
+  {"settings": "$(changed(changed(changed(defaults.settings, 'folders.game', game), 'map.fog', True), 'map.muted', True))"},
+  {"write": "$(config)/folders.json", "json": {"version": 1, "recordings": null, "user": "$(user)"}},
+  [["session", "start", "map", "--size", "1500x950", "--scale", "1", "--idle", "60", "--from-profile", "--data", "$(run)/profile"]],
+  [["app", "open", "$(campaign)", "--hour", "1942.12.3.17", "--timeout", "600"]],
+  [["app", "show", "map", "--timeout", "600"]],
+  [["app", "ui", "--match", "Header Country:"], "header = it.nodes[0].name"],
+  [["app", "click", "$(header)"]],
+  [["app", "type", "Sweden"]],
+  [["app", "key", "Enter"]],
+  [["app", "wait", "--seconds", "2"]],
+  [["app", "map", "--move", "2900,1500,600", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour"]},
+  {"sweep": [331.1, 222.2, 1444.4, 955.6], "every": 75, "as": "usual"},
+  [["app", "map", "--mode", "operatives", "--timeout", "120"]],
+  {"until": ["app", "map", "--report"], "between": ["app", "wait", "--seconds", "1"],
+   "so": [
+    "it.report.loaded is True and it.report.shown.stale is False and it.report.waiting == [] and it.report.counters.hour == it.report.shown.hour.hour",
+    "it.report.modeShown == 'operatives'"]},
+  {"sweep": [331.1, 222.2, 1444.4, 955.6], "every": 75, "as": "cards",
+   "so": [
+    "len([place for place, card in it.items() if usual.get(place) != card]) >= 5"]},
+  {"kept": "operatives", "is": "$(cards)"}
+ ]
+}

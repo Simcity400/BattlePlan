@@ -1,0 +1,17 @@
+{
+ "about": "Closing with a change that could not be saved asks first, and discarding closes",
+ "from": ["acceptance.rs closing_with_unsaved_writes_goes_through_the_leave_prompt"],
+ "steps": [
+  {"folder": "$(config)/settings.json"},
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')"]},
+  {"play": [[1, {"app": {"Settings": "$(light)"}}, 1, "settle", 1, {"app": {"Leave": "Close"}}, 2], {"snapshot": "asking"}], "ends": 1,
+   "so": [
+    "said.startswith('battleplan: BattlePlan closed, but its last save failed')",
+    "asking.app.leaving.state == 'asking'",
+    "on(asking, asking.app.leaving.prompt.title)"]},
+  {"play": [[1, {"app": {"Settings": "$(light)"}}, 1, "settle", 1, {"app": {"Leave": "Close"}}, 2], {"press": "Discard And Close"}, 2], "ends": 1,
+   "so": [
+    "said.startswith('battleplan: BattlePlan closed, but its last save failed')",
+    "it.exit is True"]}
+ ]
+}

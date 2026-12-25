@@ -1,0 +1,28 @@
+{
+ "about": "The window of a navy: each task force once below its fleet with mission, engagement and repair in the game's words, the ships by class, the dockyards that repair, and nothing where the game has no words",
+ "from": ["fact_windows.rs a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_engagement_and_ships"],
+ "recordings": {"campaign": "navy-of-zedland"},
+ "session": "navy",
+ "steps": [
+  [["session", "start", "navy", "--size", "1280x800"]],
+  [["app", "open", "$(campaign)", "--hour", "60759361"]],
+  [["app", "page", "--new", "Navies", "--no-settle"]],
+  [["app", "page", "Navies", "--add", "navy-size/race", "--timeout", "60"]],
+  {"check": [
+    "tells = lambda rows, label, *values: any(node.name == label and all(value in (node['value'] or '') for value in values) or node.name != label and node.name.startswith(label) and all(value in node.name + ' ' + (node['value'] or '') for value in values) for node in rows)"]},
+  [["app", "click", "Zedland", "--role", "list-item", "--within", "$(defaults.titles['navy-size/race'])", "--state"], "it.state.details[0].subject == 'ZZA#7' and it.state.details[0].title == 'Zedland Navy'"],
+  [["app", "ui", "--all", "--limit", "0"],
+    "rows = it.nodes[[node.role for node in it.nodes].index('dialog'):]",
+    "said = [node.name for node in rows]",
+    "order = [name for name in ('5 Ships', 'Task Force', 'Zed Home Fleet', '1st Zed Flotilla', 'Splits For Repair', 'Unassigned', '2nd Zed Flotilla', '3rd Zed Flotilla')]",
+    "places = [min(at for at, name in enumerate(said) if name.startswith(each)) for each in order]",
+    "places == sorted(places)",
+    "all(len([name for name in said if name.startswith(each)]) == 1 for each in ('1st Zed Flotilla', '2nd Zed Flotilla', '3rd Zed Flotilla'))",
+    "tells(rows, '5 Ships', '1 / 5 Repair Dockyards') and tells(rows, 'Unassigned', '2')",
+    "tells(rows, '1st Zed Flotilla', '3', 'Zed Raids', 'Zed Boldly', 'Plenty')",
+    "tells(rows, '2nd Zed Flotilla', '1', 'Zed Waits', 'Zed Shyly')",
+    "tells(rows, '3rd Zed Flotilla', '1')",
+    "not any('NAVY_REPAIR' in node.name + (node['value'] or '') or 'NAVAL_MISSION' in node.name + (node['value'] or '') for node in rows)",
+    "any('1 Jan 1936' in name for name in said)"]
+ ]
+}

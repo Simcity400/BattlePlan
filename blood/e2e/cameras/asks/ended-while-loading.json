@@ -1,0 +1,16 @@
+{
+ "about": "A campaign that is closed while its map still loads ends the map behind the window, which goes on at once",
+ "from": ["map_sweep.rs closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_they_stopped_and_never_holds_the_window", "map_sweep.rs a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work"],
+ "folders": {"world": "map-world"},
+ "steps": [
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "trains"}, {"measure": {"name": "load"}}, {"app": {"Go": "Map"}}, {"until-pictured": {"name": "load", "seconds": 60.0}}, {"until-map": {"held": "trains", "seen": "reached", "seconds": 60.0}}, {"snapshot": "pictured_map"}, {"app": {"Campaign": [0, "Close"]}}, {"until-map": {"held": "trains", "seen": "stopped", "seconds": 60.0}}, {"until-map": {"held": "trains", "seen": "awaited", "seconds": 60.0}}, {"snapshot": "closed"}, {"release-map": "trains"}, "settle", {"snapshot": "ended"}], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "pictured_map.map.showing.shown is not None and pictured_map.map.destroyed == 0",
+    "closed.map.showing is None and closed.map.destroyed == closed.map.opened and closed.map.ending == 1 and ended.map.ending == 0"]},
+  {"fresh": "layers"},
+  {"play": [{"app": {"Load": "$(world)/map.battleplan"}}, "settle", {"hold-map": "layers"}, {"app": {"Go": "Map"}}, {"until-map": {"held": "layers", "seen": "reached", "seconds": 60.0}}, {"snapshot": "opening"}, {"app": {"Campaign": [0, "Close"]}}, 5, {"snapshot": "shut"}, {"release-map": "layers"}, "settle", {"snapshot": "over"}], "size": "1280x720", "with": ["--game", "$(world)/game", "--user", "$(world)/user"],
+   "so": [
+    "opening.map.destroyed == 0 and opening.map.ending == 0 and not (opening.map.showing and opening.map.showing.shown)",
+    "shut.map.showing is None and shut.map.ending == 1 and over.map.ending == 0"]}
+ ]
+}

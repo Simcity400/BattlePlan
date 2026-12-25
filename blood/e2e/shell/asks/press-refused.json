@@ -1,0 +1,13 @@
+{
+ "about": "A press on a control outside the window or under a dialog fails by its name and presses nothing else",
+ "from": ["acceptance.rs a_press_on_a_control_outside_the_window_or_under_a_dialog_fails_by_name"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "stacked"}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2]], "so": ["label = 'Resize “' + [drawn.name for drawn in it.dashboard.widgets if drawn.shown[1] > 780][0] + '”'"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2], {"press": "Edit Layout"}, 3, {"press": "$(label)"}], "ends": 1,
+   "so": [
+    "'“' + label + '” is not on screen' in said"]},
+  {"play": [{"opened": "$(campaign)"}, 2, {"press": "Settings"}, 3, {"press": "Edit Layout"}], "ends": 1, "so": ["'“Edit Layout” is covered by an open dialog' in said"]}
+ ]
+}

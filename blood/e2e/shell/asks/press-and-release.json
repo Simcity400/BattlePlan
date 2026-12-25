@@ -1,0 +1,19 @@
+{
+ "about": "A press belongs to what took it: one between two widgets reaches none, and the release goes to the widget that was pressed, wherever the pointer is",
+ "from": ["acceptance.rs a_gutter_press_cannot_release_onto_a_widget", "acceptance.rs widget_release_reaches_the_placement_that_received_the_press"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}], "points": true,
+   "so": [
+    "first = it.dashboard.widgets[0].shown",
+    "next_to = middle(it.dashboard.widgets[1].shown)",
+    "gap = [first[2] + 1, middle(first)[1]]"]},
+  {"play": [{"opened": "$(campaign)"}, {"down": "$(gap)"}, 1, {"move": "$(next_to)"}, 1, {"up": "$(next_to)"}, 1], "points": true,
+   "so": [
+    "it.presses == [] and it.releases == []"]},
+  {"play": [{"opened": "$(campaign)"}, {"down": "$(middle(first))"}, 1, {"down": "$(next_to)"}, 1, {"up": "$(next_to)"}, 1, {"down": "$(middle(first))"}, 1, {"up": "$(gap)"}, 1], "points": true,
+   "so": [
+    "it.releases == [1, 1]"]}
+ ]
+}

@@ -1,0 +1,18 @@
+{
+ "about": "The commands of the recorder tell what the recorder says, or that it says nothing or does not run; nobody's own recorder is asked",
+ "from": ["agent_contract.rs recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing"],
+ "ours": true,
+ "steps": [
+  {"check": [
+    "said_by = {'recorder': 'running', 'phase': 'recording', 'recording': {'state': 'recording', 'campaign': 'c', 'name': None, 'first': {'hour': 1, 'date': None}, 'last': {'hour': 2, 'date': None}, 'spoolBytes': 10, 'session': 's', 'stopping': False}, 'waiting': [{'campaign': 'old', 'state': 'recovered', 'first': None, 'last': None, 'spoolBytes': 5, 'session': 's0', 'folder': 'f'}], 'settings': {'recordEveryCampaign': None, 'autoSave': None, 'saveFolder': None, 'unread': ['The recorder\\'s settings could not be read: damaged']}}"]},
+  {"recorder": {"record finish": "$({**said_by, 'discarded': False})", "record settings": "$({**said_by, 'campaigns': [{'campaign': 'old', 'record': False, 'nextLoad': 'newFile'}]})", "*": "$(said_by)"}, "times": 5},
+  [["record", "status"], "it.waiting[0].campaign == 'old'"],
+  [["dev", "record", "--out", "$(run)"], "exit != 0", "reply.error.code == 'recorder.trayRecording'"],
+  [["record", "start", "--timeout", "5"], "it.recording.state == 'recording'"],
+  [["record", "stop", "--waiting", "old"], "it.waiting[0].session == 's0'"],
+  [["record", "settings", "--set", "autoSave=on", "--campaign", "old=off,new-file"], "it.campaigns[0].record is False"],
+  [["record", "status"], "fails recorder.unreachable"],
+  [["record", "stop", "--discard"], "fails recorder.notRunning"],
+  [["record", "settings"], "fails recorder.notRunning"]
+ ]
+}
