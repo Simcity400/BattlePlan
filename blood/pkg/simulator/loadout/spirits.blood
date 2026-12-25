@@ -1,0 +1,114 @@
+/// National spirits: ideas of the files, advisors, and modifiers whose values a script sets.
+namespace simulator.loadout
+
+/// What a spirit gives, its own and that of its traits.
+pub struct Spirit {
+    pub modifiers: Vec<view content.script.modifiers.Modifiers>
+    pub equipment: Vec<view content.script.modifiers.EquipmentBonus>
+    /// Against one country, those with a bonus that a naval battle knows.
+    pub targeted: Vec<view content.script.modifiers.TargetedModifier>
+}
+/// The idea with this name, or else the advisor. None for one that the files don't have. Under a microsecond, but for the lists.
+///
+///     if own.spirit(token) is .Some(spirit) { for block in spirit.modifiers { sum.add(gathered(block)) } }
+pub fn Content.spirit(own: Content, token: str) -> Option<Spirit> from { own } {
+    let spirit = Spirit { modifiers: [], equipment: [], targeted: [] }
+    let traits: Vec<view content.military.leader_traits.LeaderTrait> = []
+    let found: Option<view content.politics.ideas.Idea> = own.library.ideas.idea(token) ?? .None
+    if found is .Some(idea) {
+        let modifiers: view content.script.modifiers.Modifiers = idea.modifiers
+        spirit.modifiers.push(modifiers)
+        for at in 0..idea.equipment_bonuses.len() {
+            let bonus: view content.script.modifiers.EquipmentBonus = idea.equipment_bonuses[at]
+            spirit.equipment.push(bonus)
+        }
+        for at in 0..idea.targeted.len() {
+            let targeted: view content.script.modifiers.TargetedModifier = idea.targeted[at]
+            if aimed(targeted.modifiers) != simulator.battle.Against.default() { spirit.targeted.push(targeted) }
+        }
+        traits = own.traits_named(idea.traits)
+    } else if own.library.official(token) is .Some(official) {
+        let modifiers: view content.script.modifiers.Modifiers = official.role.modifiers
+        spirit.modifiers.push(modifiers)
+        traits = own.traits_named(official.role.traits)
+    } else {
+        return .None
+    }
+    for at in 0..traits.len() {
+        let held: view content.military.leader_traits.LeaderTrait = traits[at]
+        let modifiers: view content.script.modifiers.Modifiers = held.modifiers
+        spirit.modifiers.push(modifiers)
+        for i in 0..held.equipment_bonuses.len() {
+            let bonus: view content.script.modifiers.EquipmentBonus = held.equipment_bonuses[i]
+            spirit.equipment.push(bonus)
+        }
+        for i in 0..held.targeted.len() {
+            let targeted: view content.script.modifiers.TargetedModifier = held.targeted[i]
+            if aimed(targeted.modifiers) != simulator.battle.Against.default() { spirit.targeted.push(targeted) }
+        }
+    }
+    .Some(spirit)
+}
+/// Those that the files don't have, or that nobody can be sure of, are passed over.
+priv fn Content.traits_named(own: Content, names: [str]) -> Vec<view content.military.leader_traits.LeaderTrait> from { own } {
+    let found: Vec<view content.military.leader_traits.LeaderTrait> = []
+    for name in names {
+        let held: Option<view content.military.leader_traits.LeaderTrait> = own.traits.get(name) ?? .None
+        if held is .Some(one) {
+            let kept: view content.military.leader_traits.LeaderTrait = one
+            found.push(kept)
+        }
+    }
+    found
+}
+
+/// The country that such a modifier is meant for, in capitals: a tag, or a variable, which has a point in its name.
+fn target_of(targeted: content.script.modifiers.TargetedModifier) -> str {
+    if targeted.operand is .Some(text) { std.text.ascii_upper_str(content.script.native.lossy(text)) } else { "" }
+}
+/// What of a block counts against one country, with the blocks inside.
+fn aimed(modifiers: content.script.modifiers.Modifiers) -> simulator.battle.Against {
+    let sum = simulator.battle.Against.default()
+    aim(modifiers, mut sum)
+    sum
+}
+priv fn aim(modifiers: content.script.modifiers.Modifiers, mut sum: simulator.battle.Against) {
+    for held in modifiers.values { let _ = sum.raise(held.name, held.value) }
+    for child in modifiers.children { aim(child, mut sum) }
+}
+
+/// Whether a modifier with values from a script can change anything in a naval battle.
+pub fn is_naval(dynamic: content.politics.dynamic_modifiers.Dynamic) -> bool {
+    if !gathered(dynamic.modifiers).is_empty() { return true }
+    for own in dynamic.scoped_modifiers { if simulator.battle.Factor.named(own.0).is_some() { return true } }
+    false
+}
+/// What such a modifier gives with the values that a recording holds, by the names of the bonuses and without those that are 0. None when
+/// the number of values fits neither the keys that a script sets nor those that are read from the file: then the recording was made with
+/// another definition.
+///
+///     match own.library.dynamics.find(token) catch { content.Refused { .. } => .None } {
+///         .Some(found) if is_naval(found) => match recorded_bonuses(found, row.values) { .Some(values) => .., .None => .. }
+///         _ => ..
+///     }
+pub fn recorded_bonuses(dynamic: content.politics.dynamic_modifiers.Dynamic, values: [i64]) -> Option<std.BTreeMap<str, i64>> {
+    if dynamic.scripted.len() == values.len() {
+        let sum = gathered(dynamic.modifiers)
+        for at in 0..values.len() { if simulator.battle.Factor.named(dynamic.scripted[at]) is .Some(factor) { sum.raise(factor, values[at]) } }
+        return .Some(by_name(sum))
+    }
+    if dynamic.scoped_modifiers.len() == values.len() { .Some(valued(dynamic, { at, _ => values[at] })) } else { .None }
+}
+/// The same with values that somebody else knows: `value` gets the place of a key and what the file writes behind it.
+fn valued(dynamic: content.politics.dynamic_modifiers.Dynamic, value: (u64, [u8]) -> i64) -> std.BTreeMap<str, i64> {
+    let sum = gathered(dynamic.modifiers)
+    for at in 0..dynamic.scoped_modifiers.len() {
+        if simulator.battle.Factor.named(dynamic.scoped_modifiers[at].0) is .Some(factor) { sum.raise(factor, value(at, dynamic.scoped_modifiers[at].1)) }
+    }
+    by_name(sum)
+}
+priv fn by_name(sum: simulator.battle.Factors) -> std.BTreeMap<str, i64> {
+    let named: std.BTreeMap<str, i64> = std.BTreeMap.new()
+    for (factor, value) in sum.listed() { named.insert(factor.name(), value) }
+    named
+}

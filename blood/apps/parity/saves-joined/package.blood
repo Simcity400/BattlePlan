@@ -1,0 +1,17 @@
+/// `dev oracle` of pkg/oracle as a program of its own, for blood/parity/saves-joined.toml.
+Package {
+    name: "parity_saves_joined"
+    entry: "parity_saves_joined.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "oracle", caps: [.Clock, .Fs, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }
+    ]
+}

@@ -320,13 +320,15 @@ fn recorded(path: str, first: i32, last: i32, out: str) needs { record.file.Read
     defer unpacker.close()
     let recording = record.file.Recording.open(path, mut unpacker) catch { refused => fail Failure { text: refused.text() } }
     defer recording.close()
+    let cells = record.rows.Cells.new()
     for hour in first..=last {
         let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { continue }
         let .Some(run) = recording.runs.get_view(at) else { continue }
         let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.EventFeedHistory], hour)
+        let cells = record.rows.Cells.new()
         match read[0] {
             .Ok(rows) => for place in rows.rows {
-                let row: record.tables.domains.events.EventFeedHistoryRow = rows.typed(place.to_u64()) catch { record.Invalid { why } => fail Failure { text: why } }
+                let row: record.tables.domains.events.EventFeedHistoryRow = rows.typed(place.to_u64(), mut cells) catch { record.Invalid { why } => fail Failure { text: why } }
                 push_row(mut text, hour, row)
             }
             .Err(refused) => text.push("hour $hour: ${refused.told_at(hour)}\n")

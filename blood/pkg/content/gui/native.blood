@@ -1,7 +1,7 @@
 /// The interface's windows as the game reads them from `interface/*.gui`.
 namespace content.gui.native
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Cause {
     Unread
     Unaligned
@@ -9,7 +9,7 @@ pub enum Cause {
 }
 
 /// What a declaration is, by the word it begins with.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum Kind {
     Container
     Icon
@@ -34,7 +34,7 @@ pub enum Kind {
     Other(str)
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct TooltipAnchor {
     pub set: bool
     pub x: i32
@@ -43,7 +43,7 @@ pub struct TooltipAnchor {
     pub below: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Button {
     pub sprite: Vec<u8>
     pub position: [i32; 2]
@@ -78,7 +78,7 @@ pub struct Button {
     pub no_click_sound: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct EditBox {
     pub font: Vec<u8>
     pub texture: Vec<u8>
@@ -86,7 +86,7 @@ pub struct EditBox {
     pub slots: [i32; 12]
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct DropDown {
     pub position: Position
     pub clipping: bool
@@ -99,7 +99,7 @@ pub struct DropDown {
     pub inner: Box<Element>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TextSprite {
     pub font: Vec<u8>
     pub texture: Vec<u8>
@@ -115,7 +115,7 @@ pub struct TextSprite {
 }
 
 /// What the kind of an element has of its own. In boxes, because every look at a case copies what it holds.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum Fields {
     Container(Box<Container>)
     Icon(Box<Icon>)
@@ -135,7 +135,7 @@ pub enum Fields {
     Other
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Element {
     pub kind: Kind
     pub spelling: str
@@ -149,12 +149,14 @@ pub struct Element {
     node: u64
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Guis {
     pub files: Vec<(str, Gui)>
     /// Sorted: the name in small letters, its file and its place there.
     registered: Vec<(Vec<u8>, u64, u64)>
     comparisons: Option<Comparisons>
+    /// The windows as their files have them.
+    unlaid: Vec<Unlaid>
 }
 
 @derive(Eq, Default)
@@ -166,7 +168,7 @@ pub struct ButtonSounds {
     pub uncheck: Option<Vec<u8>>
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Orientation {
     UpperLeft
     UpperRight
@@ -179,14 +181,14 @@ pub enum Orientation {
     CenterDown
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum TextFormat {
     Left
     Right
     Center
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum VerticalAlignment {
     Top
     Center
@@ -202,7 +204,7 @@ pub struct Position {
     pub step: [Coordinate; 2]
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TextBlock {
     pub color: [f32; 4]
     pub font: Vec<u8>
@@ -212,7 +214,7 @@ pub struct TextBlock {
     pub format: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Container {
     pub position: Position
     pub show_position: Position
@@ -252,7 +254,7 @@ pub struct Container {
     pub hide_sound: Vec<u8>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Icon {
     pub sprite: Vec<u8>
     pub position: [f32; 2]
@@ -265,7 +267,7 @@ pub struct Icon {
     pub center_on_anchor: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TextBox {
     pub font: Vec<u8>
     pub position: [i32; 2]
@@ -287,7 +289,7 @@ pub struct TextBox {
     pub context_aware: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Grid {
     pub position: Position
     pub size: Size
@@ -300,7 +302,7 @@ pub struct Grid {
     pub background: Option<Box<Element>>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct List {
     pub parent: Vec<u8>
     pub position: [i32; 2]
@@ -311,13 +313,13 @@ pub struct List {
     pub orientation: Orientation
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct PositionType {
     pub position: [i32; 2]
     pub scale: f32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ListBox {
     pub offset: [i32; 2]
     pub size: [i32; 2]
@@ -338,7 +340,7 @@ pub struct ListBox {
     pub scrollbar_side: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Scrollbar {
     pub position: [i32; 2]
     pub size: [i32; 2]
@@ -362,7 +364,7 @@ pub struct Scrollbar {
     pub listed: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ExtendedScrollbar {
     pub position: Position
     pub size: Size
@@ -386,13 +388,13 @@ pub struct ExtendedScrollbar {
     pub decrease_button: Option<Box<Element>>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Browser {
     pub slots: [i32; 4]
     pub sprite: Vec<u8>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Window {
     pub position: [i32; 2]
     pub show_position: [i32; 2]
@@ -433,7 +435,7 @@ pub struct Common {
 }
 
 /// One file. A name that is declared twice stands for the declaration the game's registry keeps.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Gui {
     templates: Vec<Element>
     default_sounds: DefaultSounds
@@ -441,7 +443,7 @@ pub struct Gui {
     refused: Vec<Refusal>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Refusal {
     pub path: str
     pub key: str
@@ -468,7 +470,7 @@ pub struct Size {
     pub preserve_aspect_ratio: bool
 }
 
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq, Default, content.kept.Keep)
 pub struct Margin {
     pub left: Coordinate
     pub top: Coordinate
@@ -476,7 +478,7 @@ pub struct Margin {
     pub bottom: Coordinate
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Animation {
     None
     Accelerated
@@ -496,7 +498,7 @@ pub enum GridFormat {
     LowerLeft
     UpperRight
 }
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum ListFormat {
     Center
     Right
@@ -505,13 +507,13 @@ pub enum ListFormat {
     Down
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum WindowExtent {
     Pixels(i32)
     MaxResolution { less: i32 }
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct DefaultSounds {
     pub click: Option<Vec<u8>>
     pub over: Option<Vec<u8>>
@@ -580,6 +582,108 @@ fn Orientation.from_token(token: content.script.native.Token) -> Option<Orientat
 fn Orientation.parse(text: [u8]) -> Orientation {
     for (name, own) in ORIENTATIONS { if content.parser.same_word(text, name) { return if own is .CenterLeft | .CenterRight { .UpperLeft } else { own } } }
     .UpperLeft
+}
+
+// Fifty thousand elements have these, and hardly any of them says something there: kept, those take one byte.
+impl content.kept.Keep for Coordinate {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put(x.value, mut out)
+        out.push_byte((if x.percent { 1u8 } else { 0 }) | (if x.from_position { 2u8 } else { 0 }) | (if x.auto { 4u8 } else { 0 }))
+    }
+    fn take(bytes: [u8], mut at: u64) -> Coordinate fails { std.Malformed } {
+        let value: i32 = content.kept.Keep.take(bytes, mut at)?
+        let flags: u8 = content.kept.Keep.take(bytes, mut at)?
+        if flags > 7 { fail std.Malformed { at } }
+        Coordinate { value, percent: flags & 1 != 0, from_position: flags & 2 != 0, auto: flags & 4 != 0 }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Coordinate> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+impl content.kept.Keep for Position {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        let is_set = x != Position.new()
+        content.kept.Keep.put(is_set, mut out)
+        if !is_set { return }
+        content.kept.Keep.put(x.x, mut out)
+        content.kept.Keep.put(x.y, mut out)
+        content.kept.Keep.put(x.min, mut out)
+        content.kept.Keep.put(x.max, mut out)
+        content.kept.Keep.put(x.step, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> Position fails { std.Malformed } {
+        let is_set: bool = content.kept.Keep.take(bytes, mut at)?
+        if !is_set { return Position.new() }
+        let x: Coordinate = content.kept.Keep.take(bytes, mut at)?
+        let y: Coordinate = content.kept.Keep.take(bytes, mut at)?
+        let min: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let max: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let step: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        Position { x, y, min, max, step }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Position> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+impl content.kept.Keep for Size {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        let is_set = x != Size.new()
+        content.kept.Keep.put(is_set, mut out)
+        if !is_set { return }
+        content.kept.Keep.put(x.size, mut out)
+        content.kept.Keep.put(x.min, mut out)
+        content.kept.Keep.put(x.max, mut out)
+        content.kept.Keep.put(x.step, mut out)
+        content.kept.Keep.put(x.preserve_aspect_ratio, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> Size fails { std.Malformed } {
+        let is_set: bool = content.kept.Keep.take(bytes, mut at)?
+        if !is_set { return Size.new() }
+        let size: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let min: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let max: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let step: [Coordinate; 2] = content.kept.Keep.take(bytes, mut at)?
+        let preserve_aspect_ratio: bool = content.kept.Keep.take(bytes, mut at)?
+        Size { size, min, max, step, preserve_aspect_ratio }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Size> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+impl content.kept.Keep for Common {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        let is_set = x != Common.new()
+        content.kept.Keep.put(is_set, mut out)
+        if !is_set { return }
+        content.kept.Keep.put(x.tooltip, mut out)
+        content.kept.Keep.put(x.tooltip_key, mut out)
+        content.kept.Keep.put(x.delayed_tooltip, mut out)
+        content.kept.Keep.put(x.delayed_tooltip_key, mut out)
+        content.kept.Keep.put(x.disabled_tooltip, mut out)
+        content.kept.Keep.put(x.disabled_tooltip_key, mut out)
+        content.kept.Keep.put(x.disabled_tooltip_delayed, mut out)
+        content.kept.Keep.put(x.disabled_tooltip_delayed_key, mut out)
+        content.kept.Keep.put(x.hint_tag, mut out)
+        content.kept.Keep.put(x.tooltip_anchor, mut out)
+        content.kept.Keep.put(x.bound_tooltip, mut out)
+        content.kept.Keep.put(x.context_aware_tooltip, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> Common fails { std.Malformed } {
+        let is_set: bool = content.kept.Keep.take(bytes, mut at)?
+        if !is_set { return Common.new() }
+        let tooltip: u64 = content.kept.Keep.take(bytes, mut at)?
+        let tooltip_key: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        let delayed_tooltip: u64 = content.kept.Keep.take(bytes, mut at)?
+        let delayed_tooltip_key: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        let disabled_tooltip: u64 = content.kept.Keep.take(bytes, mut at)?
+        let disabled_tooltip_key: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        let disabled_tooltip_delayed: u64 = content.kept.Keep.take(bytes, mut at)?
+        let disabled_tooltip_delayed_key: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        let hint_tag: Vec<u8> = content.kept.Keep.take(bytes, mut at)?
+        let tooltip_anchor: TooltipAnchor = content.kept.Keep.take(bytes, mut at)?
+        let bound_tooltip: content.script.localization_binding.BoundLocalization = content.kept.Keep.take(bytes, mut at)?
+        let context_aware_tooltip: bool = content.kept.Keep.take(bytes, mut at)?
+        Common { tooltip, tooltip_key, delayed_tooltip, delayed_tooltip_key, disabled_tooltip, disabled_tooltip_key, disabled_tooltip_delayed, disabled_tooltip_delayed_key, hint_tag, tooltip_anchor, bound_tooltip, context_aware_tooltip }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Common> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
 }
 
 pub fn Coordinate.pixels(value: i32) -> Coordinate { Coordinate { value, percent: false, from_position: false, auto: false } }
@@ -792,7 +896,7 @@ pub fn Guis.default_sounds(guis: Guis) -> DefaultSounds {
 pub fn Guis.new(move files: Vec<(str, Gui)>) -> Guis {
     let registered: Vec<(Vec<u8>, u64, u64)> = []
     registry(files).for_each { name, place => registered.push((name.clone(), place.0, place.1)) }
-    Guis { files, registered, comparisons: .None }
+    Guis { files, registered, comparisons: .None, unlaid: [] }
 }
 /// The names of all files; a later file takes a name over.
 fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
@@ -859,7 +963,8 @@ priv fn read_one(words: content.script.Vocabulary, bytes: [u8], size: Option<[i3
     let context = Context.new()
     let files: Vec<(str, Gui)> = [("", context.read(words, bytes))]
     let tested = Viewport.new(size)
-    inherit(mut files, 1, mut tested)
+    inherit(mut files, 1)
+    let _ = inherit_windows(mut files, 1, mut tested)
     let (_, gui) = std.Vec.pop(mut files) ?? ("", Gui.default())
     gui
 }
@@ -868,18 +973,33 @@ priv const LOAD_SCREEN: str = "interface/load_screen.gui"
 /// The interface's files but the loading screen, in the order the game reads them.
 priv fn interface_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let paths: Vec<Vec<u8>> = []
-    for path in content.layers.load_order("interface/", ".gui", layers.listed("interface/", "")?) { if path.view_of() != std.bytes.of_str(LOAD_SCREEN) { paths.push(path.clone()) } }
+    for path in content.layers.load_order("interface/", ".gui", layers.listed("interface/", ".gui")?) { if path.view_of() != std.bytes.of_str(LOAD_SCREEN) { paths.push(path.clone()) } }
     paths
 }
 /// The loading screen comes first and is finished before the rest is read.
 priv fn finished(move files: Vec<(str, Gui)>, size: Option<[i32; 2]>) -> Guis {
-    let tested = Viewport.new(size)
-    if files.len() > 0 && files[0].0 == LOAD_SCREEN { inherit(mut files, 1, mut tested) }
+    if files.len() > 0 && files[0].0 == LOAD_SCREEN { inherit(mut files, 1) }
     let count = files.len()
-    inherit(mut files, count, mut tested)
+    inherit(mut files, count)
+    laid(files, size)
+}
+/// Finishes the windows for a size of the screen, those of the loading screen first here too.
+priv fn laid(move files: Vec<(str, Gui)>, size: Option<[i32; 2]>) -> Guis {
+    let tested = Viewport.new(size)
+    let unlaid: Vec<Unlaid> = if files.len() > 0 && files[0].0 == LOAD_SCREEN { inherit_windows(mut files, 1, mut tested) } else { [] }
+    let count = files.len()
+    let others = inherit_windows(mut files, count, mut tested)
+    for own in move others { unlaid.push(own) }
     let guis = Guis.new(files)
+    guis.unlaid = unlaid
     if size is .Some(_) || !tested.needed { guis.comparisons = .Some(tested.comparisons) }
     guis
+}
+/// What `read_layers_at` gives for another size. No file is read again.
+pub fn Guis.for_viewport(guis: Guis, viewport: [i32; 2]) -> Guis {
+    let files = guis.files.clone()
+    unlay(mut files, guis.unlaid)
+    laid(files, .Some(viewport))
 }
 pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Reading } fails { content.Failure } { read_layers_at(layers, .None)? }
 /// `size` is that of the game's window when it read the files: an extent of `max_resolution` depends on it.
@@ -888,7 +1008,7 @@ pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> 
     let files: Vec<(str, Gui)> = []
     // Listed before anything is asked for: where files are not to be had, the first failure names the layer.
     let paths = interface_files(layers)?
-    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.grammar(), bytes))) }
     read_into(layers, mut files, mut context, paths)?
     finished(files, size)
 }
@@ -897,20 +1017,22 @@ priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut
     for read in move layers.read_paths(paths) { match read { .Ok(bytes) => texts.push(bytes), .Err(failure) => fail failure } }
     layers.check_stop()?
     let at: u64 = 0
-    for gui in move context.read_all(layers.words(), texts) {
+    for gui in move context.read_all(layers.grammar(), texts) {
         files.push((std.text.from_utf8_lossy(paths[at]), gui))
         at += 1
     }
     layers.check_stop()?
 }
-/// Only the files that may declare the window, or name it if none does.
-pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
+/// Only the files that may declare the window, or name it if none does. From an earlier opening if the files are the same.
+pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { layers.kept("window-${content.layers.file_word(window)}", "1 ${game.text.quoted(window)}", { stack => try read_window(stack, window) })? }
+priv fn read_window(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
     let context = Context.new()
     let files: Vec<(str, Gui)> = []
-    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) && holds_word(bytes, window) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) && holds_word(bytes, window) { files.push((LOAD_SCREEN, context.read(layers.grammar(), bytes))) }
     let paths = interface_files(layers)?
     let wanted = content.parser.lower(window)
-    let found = layers.scan_paths(paths, false, { _, bytes => if window_names(bytes).contains(wanted) { 2u8 } else if holds_word(bytes, window) { 1 } else { 0 } })?
+    // A file that doesn't hold the word can't declare the window either, and the word is looked for much faster than all names.
+    let found = layers.scan_paths(paths, false, { _, bytes => if !holds_word(bytes, window) { 0u8 } else if window_names(bytes).contains(wanted) { 2 } else { 1 } })?
     let least: u8 = if found.contains(2) { 2 } else { 1 }
     let matched: Vec<Vec<u8>> = []
     for at in 0..paths.len() { if found[at] >= least { matched.push(paths[at].clone()) } }

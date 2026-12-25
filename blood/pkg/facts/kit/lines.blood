@@ -1,0 +1,274 @@
+/// Lines over time: what a chart shows of a dataset. The hours up to the last whole step stand there as sums of 2^`shift` hours
+/// each, those after it hour by hour.
+namespace facts.kit
+
+/// How much of the time a chart shows, up to the hour of the page, and on how many points across. Hours are those of the campaign.
+@derive(Copy, Eq)
+pub struct Reach { pub trailing: Option<u32> = .None, pub zoom: Option<(i32, i32)> = .None, pub across: u32 }
+/// The hours that this comes to, and the steps they are drawn in.
+@derive(Copy, Eq)
+pub struct Frame { pub first: i32, pub last: i32, pub shift: u32 }
+
+/// `began`, `ended`: the first and the last hour of the line of history.
+pub fn Reach.at(reach: Reach, began: i32, ended: i32, hour: i32) -> Frame {
+    let last = clamped(if reach.zoom is .Some(zoom) { std.num.min(hour, zoom.1) } else { hour }, began, ended)
+    if reach.zoom is .Some(zoom) {
+        let (a, z) = (clamped(zoom.0, began, last), clamped(zoom.1, began, last))
+        let low = std.num.min(a, z)
+        let shift = shift_for(z.to_i64() - low.to_i64() + 1, reach.across)
+        return Frame { first: std.num.max(hour_of(step_start(step_of(low, shift), shift)), began), last, shift }
+    }
+    let first = if reach.trailing is .Some(hours) { std.num.max(hour_of(last.to_i64() - hours.to_i64() + 1), began) } else { began }
+    let shift = shift_for(last.to_i64() - first.to_i64() + 1, reach.across)
+    Frame { first: if reach.trailing is .Some(_) { std.num.max(hour_of(step_start(step_of(first, shift), shift)), began) } else { first }, last, shift }
+}
+priv fn clamped(hour: i32, low: i32, high: i32) -> i32 { std.num.min(std.num.max(hour, low), high) }
+priv fn hour_of(hour: i64) -> i32 { std.num.min(std.num.max(hour, std.i32.MIN.to_i64()), std.i32.MAX.to_i64()).to_i32() }
+/// The shortest steps of which so many hours have no more than one for each point. One step finer than 16, 256 or 4,096 hours is
+/// passed over, because the Rust app has its stored steps there and charts must not look different.
+fn shift_for(hours: i64, across: u32) -> u32 {
+    if across == 0 { return 0 }
+    let each = std.num.max(hours, 1).to_f64() / across.to_f64()
+    let shift: u32 = 0
+    while shift < 31 && (1u64 << shift).to_f64() < each { shift += 1 }
+    if shift == 3 || shift == 7 || shift == 11 { shift + 1 } else { shift }
+}
+/// Steps count from hour 0 of the game's calendar, so they are the same for every chart.
+pub fn step_of(hour: i32, shift: u32) -> i64 { hour.to_i64() >> shift.to_i64() }
+pub fn step_start(step: i64, shift: u32) -> i64 { step << shift.to_i64() }
+
+@derive(Copy, Eq)
+pub struct Change { pub hour: i32, pub reading: Reading }
+/// From an hour on it is known, or it is not.
+@derive(Copy, Eq)
+pub struct LightFrom { pub hour: i32, pub light: Light }
+/// How many hours of a step were read, could not be told, or were read by nobody.
+@derive(Copy, Eq, Default)
+pub struct Coverage { pub hours: u32, pub recorded: u32, pub unrecorded: u32, pub gap: u32 }
+
+/// What is known of the hours of a step. `dark`: why, in its first hour of which nothing is known. `varied`: there is another such
+/// reason in it. `first`, `last`: how its first and its last hour are.
+@derive(Copy, Eq)
+pub struct Cover { pub hours: Coverage, pub dark: Option<Light>, pub varied: bool, pub first: Light, pub last: Light }
+
+/// A line in the hours after the last whole step, and in others beside them that are read with them. `Lines.entered` and
+/// `Lines.changes` leave those out, so there may be nothing of it.
+pub struct OpenLine {
+    pub key: u64
+    /// By hour. The first is what it holds when they begin.
+    changes: Vec<Change>
+}
+
+pub struct Lines {
+    pub hour: i32
+    pub frame: Frame
+    /// The hours in which nothing in this answer changes, the frame included.
+    pub held: record.hour.Held
+    /// Another one whenever anything in it is other than before.
+    pub version: u64
+    /// Why there is no line at all.
+    pub missing: Option<value.missing.Missing>
+    /// How many whole steps the frame has. The first of them is `step_of(frame.first, frame.shift)`.
+    pub steps: u64
+    /// The first hour behind them.
+    pub edge: i32
+    /// By key.
+    pub open: Vec<OpenLine>
+    /// Each change of what is known, for the same hours.
+    lights: Vec<LightFrom>
+    /// The hours that `open` is known for, `until` not included.
+    open_for: record.hour.Held
+    /// Something could not be read. It may be there the next time, so nothing of this is kept then.
+    lost: bool
+    /// Something is damaged. It stays so until the recording is opened anew.
+    is_damaged: bool
+    /// Counts the questions.
+    asked: u64
+    pub reasons: Vec<str>
+    /// By shift and then by their place.
+    blocks: Vec<Block>
+    began: i32
+}
+fn Lines.nothing(hour: i32) -> Lines {
+    Lines { hour, frame: Frame { first: 0, last: 0, shift: 0 }, held: no_hour(hour), version: 0, missing: .None, steps: 0, edge: 0, open: [], lights: [], open_for: no_hour(hour), lost: false, is_damaged: false, asked: 0, reasons: [], blocks: [], began: 0 }
+}
+/// The place of the first block that does not come before this one.
+priv fn Lines.block_from(lines: Lines, at: i64, shift: u32) -> u64 { lines.blocks.view_of().partition_point({ block => block.shift < shift || (block.shift == shift && block.at < at) }) }
+fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
+    let place = lines.block_from(at, shift)
+    place < lines.blocks.len() && lines.blocks[place].at == at && lines.blocks[place].shift == shift
+}
+/// Takes in whole steps that were drawn, from block `from` on. Their reasons get the numbers that they have here.
+fn Lines.take_blocks(mut lines: Lines, move points: Points, from: i64) {
+    let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
+    lines.take_doubts(points)
+    for block in move points.into_blocks(from) {
+        for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
+        for held in mut block.lights { held.light = held.light.renumbered(numbers) }
+        block.used = lines.asked
+        lines.put_block(move block)
+    }
+}
+priv fn Lines.take_doubts(mut lines: Lines, points: Points) {
+    lines.lost = lines.lost || points.lost
+    lines.is_damaged = lines.is_damaged || points.is_damaged
+}
+priv fn Lines.put_block(mut lines: Lines, move block: Block) {
+    let place = lines.block_from(block.at, block.shift)
+    lines.blocks.insert(place, move block) catch { _ => assert false }
+}
+/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as 64 such charts have. A
+/// chart of the whole campaign needs all of its lengths of steps in turn while somebody drags the time through it, and whoever goes to and
+/// fro between places finds them again. The Rust app lets go of none.
+fn Lines.keep_near(mut lines: Lines, frame: Frame) {
+    lines.asked += 1
+    let across = (frame.shift + BLOCK_STEPS).to_i64()
+    let (low, high) = (frame.first.to_i64() >> across, frame.last.to_i64() >> across)
+    let total: u64 = 0
+    for block in mut lines.blocks {
+        if block.shift == frame.shift && block.at >= low && block.at <= high { block.used = lines.asked }
+        total += block.steps
+    }
+    let room = 64 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
+    while total > room {
+        let oldest: u64 = 0
+        for at in 0..lines.blocks.len() { if lines.blocks[at].used < lines.blocks[oldest].used { oldest = at } }
+        if lines.blocks[oldest].used == lines.asked { return }
+        total -= lines.blocks[oldest].steps
+        let _ = lines.blocks.remove(oldest) catch { _ => return }
+    }
+}
+fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
+    match light {
+        .Lit => .Lit
+        .Gap(reason) => .Gap(numbers[reason.to_u64()])
+        .Blind(reason) => .Blind(numbers[reason.to_u64()])
+    }
+}
+fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
+    match reading {
+        .Missing(reason) => .Missing(numbers[reason.to_u64()])
+        .AtLeast { units, why } => .AtLeast { units, why: numbers[why.to_u64()] }
+        _ => reading
+    }
+}
+/// Makes a block out of those with shorter steps over the same hours. False when they are not all there. `within`: the first and the last
+/// hour of the line of history.
+fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> bool {
+    let across = shift + BLOCK_STEPS
+    let first = std.num.max(at << across.to_i64(), within.0.to_i64())
+    let end = std.num.min((at + 1) << across.to_i64(), within.1.to_i64() + 1)
+    for less in 1..=std.num.min(shift, 4) {
+        let fine = shift - less
+        let (low, high) = (first >> (fine + BLOCK_STEPS).to_i64(), (end - 1) >> (fine + BLOCK_STEPS).to_i64())
+        let whole = true
+        for own in low..=high { if !lines.has_block(own, fine) { whole = false; break } }
+        if !whole { continue }
+        let from = lines.block_from(low, fine)
+        let block = joined(lines.blocks.view_of()[from..from + (high - low + 1).to_u64()], at, shift, first >> shift.to_i64(), end >> shift.to_i64())
+        lines.put_block(move block)
+        return true
+    }
+    false
+}
+/// Lets go of everything that was read of the hours from `from` on, for the next question to read it anew. A block that begins before it
+/// goes as a whole, also one that ended where the campaign did. Where something was damaged everything goes: the file may be whole again.
+fn Lines.forget(mut lines: Lines, from: i32) {
+    let stays = if lines.is_damaged { std.i32.MIN } else { from }
+    lines.is_damaged = false
+    lines.blocks.retain { block => step_start(block.at + 1, block.shift + BLOCK_STEPS) <= stays.to_i64() }
+    lines.open_for = no_hour(lines.hour)
+}
+/// Takes in hours that were drawn one by one.
+fn Lines.take_open(mut lines: Lines, mut points: Points) {
+    points.settle_single()
+    let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
+    lines.take_doubts(points)
+    lines.lights = [LightFrom { hour: held.hour, light: held.light.renumbered(numbers) } for held in points.lights_from(points.single_from, points.last.to_i64() + 1)]
+    lines.open_for = record.hour.Held { from: points.single_from, until: points.last.saturating_add(1) }
+    let order: Vec<u64> = [line for line in 0..points.keys.len()]
+    order.sort_by_key { line => points.keys[line] }
+    lines.open = [OpenLine { key: points.keys[line], changes: [Change { hour: change.hour, reading: change.reading.renumbered(numbers) } for change in points.changes[line]] } for line in order if !points.changes[line].is_empty()]
+}
+
+/// Every key that shows anything in the whole steps of the frame, in rising order.
+pub fn Lines.stepped(lines: Lines) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    lines.each_block { block, from, to =>
+        for line in 0..block.keys.len() {
+            if block.shows_any(line, from, to) { keys.push(block.keys[line]) }
+        }
+    }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+/// Calls for each whole step of the frame in which a line shows something: the step's place in the frame, what it comes to, and the
+/// first reason given in it or `NO_REASON`.
+pub fn Lines.each_step(lines: Lines, key: u64, f: (u64, Sum, u32) -> ()) {
+    let first = step_of(lines.frame.first, lines.frame.shift)
+    lines.each_block { block, from, to =>
+        if block.line(key) is .Some(line) {
+            for step in from..to {
+                let (sum, why) = block.step(line, step)
+                if !sum.is_empty() { f((block.first + step.to_i64() - first).to_u64(), sum, why) }
+            }
+        }
+    }
+}
+/// Calls for the blocks of the frame in the order of their hours, with the steps of each that lie in it.
+priv fn Lines.each_block(lines: Lines, f: (Block, u64, u64) -> ()) {
+    let first = step_of(lines.frame.first, lines.frame.shift)
+    let end = first + lines.steps.to_i64()
+    for block in lines.blocks {
+        if block.shift != lines.frame.shift || block.first >= end || block.first + block.steps.to_i64() <= first { continue }
+        f(block, (std.num.max(first, block.first) - block.first).to_u64(), (std.num.min(end, block.first + block.steps.to_i64()) - block.first).to_u64())
+    }
+}
+/// What is known of the hours of a whole step, by its place in the frame.
+pub fn Lines.cover(lines: Lines, step: u64) -> Cover {
+    let number = step_of(lines.frame.first, lines.frame.shift) + step.to_i64()
+    let first = std.num.max(hour_of(step_start(number, lines.frame.shift)), lines.began)
+    let last = hour_of(step_start(number + 1, lines.frame.shift) - 1)
+    let at = lines.blocks.view_of().partition_point({ block => block.shift < lines.frame.shift || (block.shift == lines.frame.shift && block.first + block.steps.to_i64() <= number) })
+    cover_of(lines.blocks[at].lights, first, last)
+}
+fn cover_of(lights: [LightFrom], first: i32, last: i32) -> Cover {
+    let cover = Cover { hours: Coverage { hours: (last.to_i64() - first.to_i64() + 1).to_u32(), recorded: 0, unrecorded: 0, gap: 0 }, dark: .None, varied: false, first: .Lit, last: .Lit }
+    let at = std.num.max(lights.partition_point({ held => held.hour <= first }), 1) - 1
+    cover.first = lights[at].light
+    while at < lights.len() && lights[at].hour <= last {
+        let own = lights[at]
+        let until = if at + 1 < lights.len() { std.num.min(lights[at + 1].hour - 1, last) } else { last }
+        let count = (until.to_i64() - std.num.max(own.hour, first).to_i64() + 1).to_u32()
+        match own.light {
+            .Lit => cover.hours.recorded += count
+            .Gap(_) => cover.hours.gap += count
+            .Blind(_) => cover.hours.unrecorded += count
+        }
+        if own.light != .Lit { if cover.dark is .None { cover.dark = .Some(own.light) } else if cover.dark != .Some(own.light) { cover.varied = true } }
+        cover.last = own.light
+        at += 1
+    }
+    cover
+}
+/// What an open line held in the hour before `edge`.
+pub fn Lines.entered(lines: Lines, line: u64) -> Reading { lines.reading(line, lines.edge - 1) }
+/// Its changes from `edge` on up to the hour of the answer.
+pub fn Lines.changes(lines: Lines, line: u64) -> [Change] from { lines } {
+    let changes = lines.open[line].changes.view_of()
+    changes[changes.partition_point({ change => change.hour < lines.edge })..changes.partition_point({ change => change.hour <= lines.frame.last })]
+}
+/// What an open line holds at an hour from the one before `edge` on.
+pub fn Lines.reading(lines: Lines, line: u64, hour: i32) -> Reading {
+    let changes = lines.open[line].changes.view_of()
+    let before = changes.partition_point({ change => change.hour <= hour })
+    if before == 0 { .Absent } else { changes[before - 1].reading }
+}
+/// What was known in the hour before `edge`, or in `edge` where that is the first of all, and each change of it up to the hour of the
+/// answer.
+pub fn Lines.open_lights(lines: Lines) -> [LightFrom] from { lines } {
+    let lights = lines.lights.view_of()
+    let first = std.num.max(lines.edge - 1, lines.open_for.from)
+    lights[std.num.max(lights.partition_point({ held => held.hour <= first }), 1) - 1..lights.partition_point({ held => held.hour <= lines.frame.last })]
+}

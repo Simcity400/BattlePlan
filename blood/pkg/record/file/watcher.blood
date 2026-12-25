@@ -11,6 +11,11 @@ pub trait Watcher {
     fn bytes(mut watcher: Self, row: u64, hour: i32, value: [u8])
     /// A cell without a value. Only a missing one has a reason.
     fn emptied(mut watcher: Self, row: u64, hour: i32, state: State, reason: i64)
+    /// Whether it makes something smaller of each text. A run of changes that names its texts by number then tells it every text once, with
+    /// `entry`, and which one a change names with `names` in place of `bytes`. So nobody has to hold all of them.
+    fn takes_entries(watcher: Self) -> bool { let _ = watcher; false }
+    fn entry(mut watcher: Self, number: u64, value: [u8]) { let _ = (number, value.len()) }
+    fn names(mut watcher: Self, row: u64, hour: i32, number: u64) { let _ = (row, hour, number) }
 }
 
 /// Hears nothing, for a read of one hour.

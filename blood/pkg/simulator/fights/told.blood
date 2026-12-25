@@ -1,0 +1,167 @@
+/// What a fleet of the search costs in experience, and in which words it differs from the user's own.
+namespace simulator.fights
+
+/// The naval experience that a fleet costs: every doctrine, spirit and design that the user's own fleet does not have.
+fn Search.experience(search: Search, side: naval.setup.Side) -> i64 {
+    let catalogue: view naval.setup.Catalogue = search.breed.catalogue
+    let base: view naval.setup.Side = search.breed.request.setup.sides[search.breed.at]
+    let spent: i64 = 0
+    for at in 0..side.nations.len() {
+        let nation: view naval.setup.Nation = side.nations[at]
+        let was: Option<view naval.setup.Nation> = base.nations.get_view(at)
+        if grand_of(nation) is .Some(key) {
+            let is_old = if was is .Some(old) && grand_of(old) is .Some(before) { before == key } else { false }
+            if !is_old && search.breed.index.grand_doctrines.get_cloned_str(key) is .Some(place) { spent = spent.wrapping_add(catalogue.grand_doctrines[place].cost) }
+        }
+        nation.doctrine.tracks.for_each { track, chosen =>
+            let is_old = if was is .Some(old) && old.doctrine.tracks.get_view(track) is .Some(before) { before.subdoctrine == chosen.subdoctrine } else { false }
+            if !is_old && search.breed.index.subdoctrines.get_cloned_str(chosen.subdoctrine) is .Some(place) { spent = spent.wrapping_add(catalogue.subdoctrines[place].cost) }
+        }
+        nation.ideas.for_each { idea =>
+            let is_old = if was is .Some(old) { old.ideas.contains(idea) } else { false }
+            if !is_old && search.breed.index.spirits.get_cloned_str(idea) is .Some(place) { spent = spent.wrapping_add(catalogue.spirits[place].cost) }
+        }
+        for design in 0..nation.designs.len() {
+            if !is_sailed(nation, design) { continue }
+            let before: Option<view naval.setup.Design> = if was is .Some(old) { old.designs.get_view(design) } else { .None }
+            spent = spent.wrapping_add(search.redesign_cost(nation.designs[design], before))
+        }
+    }
+    spent
+}
+priv fn grand_of(nation: naval.setup.Nation) -> Option<view str> from { nation } { text_of(nation.doctrine.grand) }
+
+/// What it costs to make one design of another. One of another hull, or that wasn't there, is made of the hull as it comes.
+priv fn Search.redesign_cost(search: Search, design: naval.setup.Design, before: Option<view naval.setup.Design>) -> i64 {
+    if before is .Some(held) && held.hull == design.hull { return search.modules_cost(design.modules, held.modules) }
+    if search.breed.catalogue.hull(design.hull) is .Some(hull) { search.modules_cost(design.modules, hull.default.modules) } else { 0 }
+}
+priv fn Search.modules_cost(search: Search, modules: std.BTreeMap<str, str>, before: std.BTreeMap<str, str>) -> i64 {
+    let spent: i64 = 0
+    modules.for_each { slot, module => spent = spent.wrapping_add(search.slot_cost(.Some(module), before.get_view(slot))) }
+    before.for_each { slot, module => if !modules.contains(slot) { spent = spent.wrapping_add(search.slot_cost(.None, .Some(module))) } }
+    spent
+}
+/// Nothing for what the files say wrongly.
+priv fn Search.slot_cost(search: Search, now: Option<view str>, before: Option<view str>) -> i64 {
+    match search.prices.slot(search.fitted(now), search.fitted(before), true, 0) { .Ok(cost) => cost, .Err(_) => 0 }
+}
+priv fn Search.fitted(search: Search, module: Option<view str>) -> Option<content.names.equipment.design.Named> from { search, module } {
+    let .Some(name) = module else { return .None }
+    let .Some(design) = search.own.library.equipment.module_design(name) else { return .None }
+    let bytes: [u8] = name
+    .Some(content.names.equipment.design.Named { name: bytes, design })
+}
+
+/// What is different in the user's words. Things that are the same before and after are left out.
+priv struct Notes { changes: Vec<naval.setup.Change> }
+priv fn Notes.add(mut notes: Notes, what: str, before: str, after: str) {
+    if before != after { notes.changes.push(naval.setup.Change { what: what.clone(), before: before.clone(), after: after.clone() }) }
+}
+
+/// Everything that a fleet has otherwise than the user's own: ships and modules design by design, doctrines, research, spirits, orders, then
+/// the admirals.
+fn Breed.differences(breed: Breed, side: naval.setup.Side) -> Vec<naval.setup.Change> {
+    let base: view naval.setup.Side = breed.request.setup.sides[breed.at]
+    let notes = Notes { changes: [] }
+    for at in 0..std.num.min(side.nations.len(), base.nations.len()) {
+        breed.note_designs(side.nations[at], base.nations[at], mut notes)
+        breed.note_doctrine(side.nations[at].doctrine, base.nations[at].doctrine, mut notes)
+        breed.note_learned(side.nations[at], base.nations[at], mut notes)
+        note_orders(side.nations[at].forces, base.nations[at].forces, mut notes)
+    }
+    note_admirals(side, base, mut notes)
+    notes.changes
+}
+
+/// How many ships of a design a country has.
+@overflow(wrap)
+priv fn count_of(nation: naval.setup.Nation, design: u64) -> u32 {
+    let count: u32 = 0
+    for force in nation.forces { for group in force.ships { if group.design == design { count += group.count } } }
+    count
+}
+priv const NONE: str = "None"
+
+priv fn Breed.note_designs(breed: Breed, now: naval.setup.Nation, was: naval.setup.Nation, mut notes: Notes) {
+    for at in 0..now.designs.len() {
+        let design: view naval.setup.Design = now.designs[at]
+        let count = count_of(now, at)
+        notes.add(design.name, "${count_of(was, at)}", "$count")
+        // The modules of a new design, or of one that nobody sails, say nothing.
+        if count == 0 || at >= was.designs.len() { continue }
+        let before: view naval.setup.Design = was.designs[at]
+        let slots: std.BTreeSet<str> = std.BTreeSet.new()
+        design.modules.for_each { slot, _ => let _ = slots.insert(slot.clone()) }
+        before.modules.for_each { slot, _ => let _ = slots.insert(slot.clone()) }
+        slots.for_each { slot => notes.add("${design.name}: ${breed.slot_name(design.hull, slot)}", breed.fitted_name(before, slot), breed.fitted_name(design, slot)) }
+    }
+}
+priv fn Breed.slot_name(breed: Breed, hull: str, slot: str) -> str {
+    if breed.catalogue.hull(hull) is .Some(known) { for held in known.slots { if held.key == slot { return held.name.clone() } } }
+    slot.clone()
+}
+priv fn Breed.fitted_name(breed: Breed, design: naval.setup.Design, slot: str) -> str { if design.modules.get_cloned(slot) is .Some(module) { breed.name(module) } else { NONE.clone() } }
+
+/// What the catalogue calls a thing, or its key. The order of the lists counts where two things share a key, and is not that of
+/// `Catalogue.named`.
+priv fn Breed.name(breed: Breed, key: str) -> str {
+    let catalogue: view naval.setup.Catalogue = breed.catalogue
+    if catalogue.modules.get_view(key) is .Some(module) { return module.item.name.clone() }
+    if breed.index.grand_doctrines.get_cloned_str(key) is .Some(at) { return catalogue.grand_doctrines[at].item.name.clone() }
+    if breed.index.subdoctrines.get_cloned_str(key) is .Some(at) { return catalogue.subdoctrines[at].item.name.clone() }
+    if breed.index.technologies.get_cloned_str(key) is .Some(at) { return catalogue.technologies[at].item.name.clone() }
+    if breed.index.spirits.get_cloned_str(key) is .Some(at) { return catalogue.spirits[at].item.name.clone() }
+    key.clone()
+}
+
+priv fn Breed.note_doctrine(breed: Breed, now: naval.setup.Doctrine, was: naval.setup.Doctrine, mut notes: Notes) {
+    let grand = if now.grand is .Some(key) { breed.name(key) } else { NONE.clone() }
+    let before = if was.grand is .Some(key) { breed.name(key) } else { NONE.clone() }
+    notes.add("Grand Doctrine", before, grand)
+    now.tracks.for_each { track, chosen =>
+        let old = if was.tracks.get_view(track) is .Some(held) { breed.name(held.subdoctrine) } else { NONE.clone() }
+        notes.add(breed.track_name(track), old, breed.name(chosen.subdoctrine))
+    }
+}
+priv fn Breed.track_name(breed: Breed, track: str) -> str {
+    for held in breed.catalogue.tracks { if held.key == track { return held.name.clone() } }
+    track.clone()
+}
+priv fn Breed.note_learned(breed: Breed, now: naval.setup.Nation, was: naval.setup.Nation, mut notes: Notes) {
+    now.technologies.for_each { key => if !was.technologies.contains(key) { notes.add(breed.name(key), "Not Researched", "Researched") } }
+    // Spirits taken up and let go stand between each other, by their keys.
+    let changed: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    now.ideas.for_each { idea => if !was.ideas.contains(idea) { changed.insert(idea.clone(), true) } }
+    was.ideas.for_each { idea => if !now.ideas.contains(idea) { changed.insert(idea.clone(), false) } }
+    changed.for_each { idea, is_on => if is_on { notes.add(breed.name(idea), "Off", "On") } else { notes.add(breed.name(idea), "On", "Off") } }
+}
+
+priv fn note_orders(now: [naval.setup.TaskForce], was: [naval.setup.TaskForce], mut notes: Notes) {
+    for at in 0..std.num.min(now.len(), was.len()) {
+        let name: view str = now[at].name
+        notes.add("$name: Engagement Risk", was[at].risk.name(), now[at].risk.name())
+        notes.add("$name: Mission", was[at].mission.name(), now[at].mission.name())
+        notes.add("$name: Carrier Planes", stance(was[at].stance), stance(now[at].stance))
+    }
+}
+priv fn stance(of: u8) -> str { if of.to_u64() < naval.setup.wording.STANCES.len() { naval.setup.wording.STANCES[of.to_u64()].clone() } else { "" } }
+
+/// Each pair of the old and the new admiral of a task force is told once.
+priv fn note_admirals(side: naval.setup.Side, base: naval.setup.Side, mut notes: Notes) {
+    let (before, after) = (leaders(base), leaders(side))
+    for at in 0..std.num.min(before.len(), after.len()) {
+        let was: view naval.setup.Commander = before[at]
+        let now: view naval.setup.Commander = after[at]
+        let is_told = false
+        for earlier in 0..at { if before[earlier] == was && after[earlier] == now { is_told = true } }
+        if is_told { continue }
+        let who: str = if was == base.commander { "Admiral" } else { (was.title() ?? "Admiral").to_owned() }
+        notes.add(who, was.name, now.name)
+        notes.add("$who Level", "${was.level}", "${now.level}")
+        notes.add("$who Attack", "${was.attack}", "${now.attack}")
+        notes.add("$who Defence", "${was.defence}", "${now.defence}")
+        notes.add("$who Maneuvering", "${was.maneuvering}", "${now.maneuvering}")
+        notes.add("$who Coordination", "${was.coordination}", "${now.coordination}")
+    }
+}

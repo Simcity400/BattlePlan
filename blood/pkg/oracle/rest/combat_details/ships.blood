@@ -1,0 +1,132 @@
+/// The ships and convoys in a battle, and those that have left it.
+namespace oracle.rest.combat_details
+
+/// A ship of the save: whether it has left the battle, and where it stands among those that have.
+@derive(Copy)
+priv struct Place { is_retired: bool, at: u64 }
+/// Every ship of the save by its battle, side and slot.
+priv fn places_of(save: content.save.Save) -> std.BTreeMap<(u64, u8, u32), Place> fails { record.Invalid } {
+    let places: std.BTreeMap<(u64, u8, u32), Place> = std.BTreeMap.new()
+    save.naval_combat_participants.for_each { key, _ => places.insert(key, Place { is_retired: false, at: 0 }) }
+    save.naval_combats.for_each { id, combat =>
+        for side in 0..2u64 {
+            for at in 0..combat.details.retired[side].len() {
+                let key = (id, side.to_u8(), combat.details.retired[side][at].battle_slot)
+                if places.contains(key) { fail oracle.invalid("duplicate live/retired naval member slot") }
+                places.insert(key, Place { is_retired: true, at })
+            }
+        }
+    }
+    places
+}
+priv fn member_at(save: content.save.Save, key: (u64, u8, u32), place: Place) -> Option<view content.save.units.NavalCombatParticipant> from { save } {
+    if !place.is_retired { return save.naval_combat_participants.get_view(key) }
+    let .Some(combat) = save.naval_combats.get_view(key.0) else { return .None }
+    combat.details.retired[key.1.to_u64()].get_view(place.at)
+}
+
+fn compare_ships(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the battle, the side and the slot, so no row stands twice.
+    let rows = kept.ships()?
+    let places = places_of(save)?
+    let countries = captured.countries()?
+    let seen: std.BTreeSet<(u64, u8, u32)> = std.BTreeSet.new()
+    for row in rows {
+        // A ship outside the groups is in no save.
+        if row.group_index == 0xffff_ffff { continue }
+        let key = (row.combat, row.side, row.battle_slot)
+        let _ = seen.insert(key)
+        let label = "NavalCombatShips ${oracle.debugged(key)}"
+        let place = places.get_cloned(key) ?? Place { is_retired: false, at: 0 }
+        let .Some(member) = member_at(save, key, place) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        compare_ship_place(label, row, member, place.is_retired, save, countries, mut report)?
+        compare_ship_details(label, row, member.details, mut report)
+        compare_ship_hits(label, row, member.details, countries, mut report)?
+        if row.live_ship == 0 { continue }
+        let .Some(unit) = save.ships.get_view(row.ship) else { fail oracle.invalid("naval detail live ship absent from save") }
+        report.check({ => "$label strength" }, row.strength, unit.strength.raw)
+        report.check({ => "$label organisation" }, row.organisation, unit.organisation.raw)
+    }
+    places.for_each { key, _ => if !seen.contains(key) { report.difference("NavalCombatShips ${oracle.debugged(key)}", "absent", "present") } }
+    report.compared("NavalCombatShips", seen.len())
+    report.limitation(
+        "Cached member presentation survives sunk ships and is distinct from current live ship HP/organisation. This comparison covers present cached name/type/sprite/model/category/variant, arrival, present detection/escape, six damage lanes, ordered naval hits and damage attribution. The cached-member writer omits exactly zero evacuation/escape and -1 detection; positive-only omitted critical counts prove nonpositive, not exact zero. Cached index/type, build-cost/strength, strings, variant and pride are also compared with their explicit omission rules. The first ordered air-hit vector is compared; the serializer omits the second vector entirely. Explicit orphan-group rows (group_index=u32::MAX) have no forward-group save entry and are excluded; source/group/member indices are compared for serialized groups. Raw live maximum caches and weapon/modifier context are not covered by these member scalar matches; nested serialized plane histories are compared under NavalCombatDetails. Boolean comparisons lose nonzero-byte distinctions. Naval results and country combat-log views are separate retained history, not a live-combat per-tick transcript",
+        "NavalCombatShips"
+    )
+}
+/// Which ship it is, whose, and where in its group.
+priv fn compare_ship_place(label: str, row: record.tables.domains.land.NavalCombatShipRow, member: content.save.units.NavalCombatParticipant, is_retired: bool, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.check({ => "$label ship" }, row.ship, member.ship ?? 0)
+    report.check({ => "$label state" }, row.state, member.state)
+    report.check({ => "$label convoy" }, row.convoy, member.convoy ?? 0)
+    let owner = countries.required_tag(row.owner)?
+    report.check({ => "$label owner" }, owner.view_of(), member.owner.view_of())
+    let source: u8 = if is_retired { 1 } else { 0 }
+    report.check({ => "$label member source" }, row.member_source, source)
+    let actual: Option<[u32; 3]> = .Some([row.member_source.to_u32(), row.group_index, row.member_index])
+    let position: Option<[u32; 3]> = .None
+    if save.naval_combats.get_view(row.combat) is .Some(combat) { position = combat.details.member_positions[row.side.to_u64()].get_cloned(row.battle_slot) }
+    report.check({ => "$label saved group/member order" }, actual, position)
+    let target: Option<(bool, i32)> = if row.last_target.present != 0 { .Some((row.last_target.is_convoy != 0, row.last_target.target_group_member_count)) } else { .None }
+    report.check({ => "$label last target" }, target, member.details.last_target)
+}
+priv fn compare_ship_details(label: str, row: record.tables.domains.land.NavalCombatShipRow, saved: content.save.combat_details.NavalMemberDetails, mut report: oracle.Report) {
+    report.check({ => "$label hours_to_arrive" }, Option.Some(row.arrival_hours), saved.arrival_hours)
+    report.check({ => "$label subunit_index" }, Option.Some(row.subunit_index), saved.subunit_index)
+    report.check({ => "$label formation_type" }, Option.Some(row.formation_type), saved.formation_type)
+    check_optional_text("$label name", row.name, saved.name, mut report)
+    check_optional_text("$label type_name", row.type_name, saved.type_name, mut report)
+    let sprite: Option<Vec<u8>> = .Some(projected(row.sprite, { => label.clone() }, mut report))
+    report.check({ => "$label sprite" }, sprite, saved.sprite)
+    report.check({ => "$label variant" }, row.variant, saved.variant ?? 0)
+    report.check({ => "$label convoy flag" }, row.is_convoy != 0, saved.is_convoy ?? false)
+    report.check({ => "$label hidden" }, row.detection_state, saved.detection_state ?? -1)
+    report.check({ => "$label escape_progress" }, row.escape_progress, oracle.raw(saved.escape_progress) ?? 0)
+    report.check({ => "$label evacuated" }, row.evacuation_state, saved.evacuation ?? 0)
+    check_positive_count("$label critical_hits_received", "positive-field presence", row.received_criticals, saved.criticals, mut report)
+    report.check({ => "$label build_cost_ic" }, row.build_cost_ic, oracle.raw(saved.build_cost_ic) ?? 0)
+    report.check({ => "$label cached strength" }, row.cached_strength_ratio, oracle.raw(saved.cached_strength) ?? 0)
+    report.check({ => "$label pride_of_the_fleet" }, row.pride != 0, saved.pride ?? false)
+    check_optional_text("$label sunk_by", row.sunk_by, saved.sunk_by, mut report)
+    let received: Option<Vec<i64>> = .None
+    if oracle.there(saved.received_damage) is .Some(values) { received = .Some([value.raw for value in values.view_of()]) }
+    let actual: Option<Vec<i64>> = .Some([amount for amount in row.received_damage])
+    report.check({ => "$label damage_received_by_gun_types" }, actual, received)
+}
+priv fn compare_ship_hits(label: str, row: record.tables.domains.land.NavalCombatShipRow, saved: content.save.combat_details.NavalMemberDetails, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.check({ => "$label naval hit count" }, row.naval_hits.len(), saved.hits.len())
+    for at in 0..std.num.min(row.naval_hits.len(), saved.hits.len()) { compare_hit("$label naval_hit:$at", "strength", "last_hit", row.naval_hits[at], saved.hits[at], mut report) }
+    report.check({ => "$label air hit count" }, row.air_hits[0].len(), saved.air_hits.len())
+    for at in 0..std.num.min(row.air_hits[0].len(), saved.air_hits.len()) { compare_air_hit("$label air_hit:$at", "tag", row.air_hits[0][at], saved.air_hits[at], countries, mut report)? }
+    report.check({ => "$label damage source count" }, row.damage_entries.len(), saved.damage_entries.len())
+    for at in 0..std.num.min(row.damage_entries.len(), saved.damage_entries.len()) {
+        let (own, entry): (view record.tables.domains.land.NavalCombatDamage, view content.save.combat_details.NavalDamage) = (row.damage_entries[at], saved.damage_entries[at])
+        report.check({ => "$label damage_received:$at ship" }, own.source, entry.ship)
+        let tag = written_tag(own.country, countries)?
+        report.check({ => "$label damage_received:$at tag" }, tag, entry.country)
+        report.check({ => "$label damage_received:$at damage" }, own.damage, entry.damage.raw)
+    }
+}
+
+test "what a ship lacks in the save has its value of nothing" {
+    let row: record.tables.domains.land.NavalCombatShipRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.arrival_hours = 5
+    row.detection_state = -1
+    row.sprite = b"dd".to_vec()
+    let saved = content.save.combat_details.NavalMemberDetails.default()
+    saved.arrival_hours = .Some(5)
+    saved.subunit_index = .Some(0)
+    saved.formation_type = .Some(0)
+    saved.sprite = .Some(b"dd".to_vec())
+    saved.received_damage = .Some([content.save.zero(), content.save.zero(), content.save.zero(), content.save.zero(), content.save.zero(), content.save.zero()])
+    let report = oracle.Report.new(.None)
+    compare_ship_details("x", row, saved, mut report)
+    assert report.differences.is_empty()
+    row.received_criticals = 2
+    row.detection_state = 0
+    compare_ship_details("x", row, saved, mut report)
+    assert report.differences == ["x hidden: replay 0, save -1", "x critical_hits_received positive-field presence: replay true, save false"]
+}

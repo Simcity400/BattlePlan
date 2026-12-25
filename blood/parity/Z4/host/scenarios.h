@@ -34,6 +34,7 @@ void check_left(const Recorder &r, const char *error, const char *batches = "pro
 void check_game();
 int stray_threads();
 void quiet_hour(const std::function<void()> &work = [] {});
+void until_read(const Recorder &r);
 template <class F> void replace_import(HMODULE module, const char *name, F with, F &was) {
     auto base = (uint8_t *)module;
     auto headers = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -54,5 +55,5 @@ template <class F> void replace_import(HMODULE module, const char *name, F with,
 
 struct Scenario { const wchar_t *name; void (*run)(); };
 extern const std::vector<Scenario> more_scenarios, still_scenarios, telling_scenarios;
-void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile);
+void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile, Recorder::Lies lies = {});
 int burn(DWORD parent, DWORD times);

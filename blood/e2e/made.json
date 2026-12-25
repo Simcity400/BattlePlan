@@ -376,5 +376,17 @@
  },
  "map-world-installed": {
   "by": "a folder like map-world, with common::map::Variant { install_backed: true, .. }"
+ },
+ "navy-guns": {
+  "by": "a folder: the world guns of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+ },
+ "navy-no-admiral": {
+  "by": "a folder: the world no-admiral of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+ },
+ "navy-rough-sea": {
+  "by": "a folder: the world rough-sea of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
+ },
+ "navy-long-dusk": {
+  "by": "a folder: the world long-dusk of blood/parity/NS1, its user folder as DIR/user and its recording as DIR/navy.battleplan"
  }
 }

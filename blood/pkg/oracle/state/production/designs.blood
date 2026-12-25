@@ -1,0 +1,326 @@
+/// The designs of equipment: what they are, their modules, upgrades and figures.
+namespace oracle.state.production
+
+/// The designs of the save.
+fn registry_of(save: content.save.Save, why: str) -> view std.BTreeMap<u64, content.save.production.Variant> from { save } fails { record.Invalid } {
+    let .Some(variants) = oracle.there(save.production.variants) else { fail oracle.invalid(why.clone()) }
+    variants
+}
+priv const NO_REGISTRY: str = "save lacks the equipment variant registry"
+
+/// Whether the organisation that made a design is still there.
+fn is_live(kept: Kept, organisation: u64) -> bool fails { record.Invalid } {
+    if organisation == 0 { return false }
+    let rows = record.derive.kept(kept.liveness)?
+    let .Some(at) = oracle.found(rows.len(), { one => rows[one].organisation }, organisation) else { fail oracle.invalid("design author $organisation liveness is not recorded") }
+    rows[at].live
+}
+
+fn compare_variants(captured: oracle.Captured, save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let hour = captured.frame.hour
+    if !report.refresh_is_current(.VariantDefinitions, hour) {
+        for table in [record.tables.Table.VariantDefinitions, .VariantModules, .VariantStats, .VariantUpgrades] {
+            report.limitation("Variants ${record.tables.STAGGER_LIMITATION}", "${table.name()} refreshes on ${table.cadence().text()} (oracle hour $hour)")
+        }
+        return
+    }
+    let whole = true
+    if !report.attempt("VariantDefinitions", { mut report => try compare_definitions(save, kept, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("VariantModules", { mut report => try compare_modules(save, kept, tokens, mut report) }) { whole = false }
+    if !report.attempt("VariantUpgrades", { mut report => try compare_upgrades(captured, save, tokens, mut report) }) { whole = false }
+    if !report.attempt("VariantStats", { mut report =>
+        let sheets = try compare_stats(save, kept, mut report)
+        if sheets.is_err() { sheets } else { try compare_authors(hour, save, kept, tokens, mut report) }
+    }) { whole = false }
+    report.limitation("the variant writer does not serialize the classifier_flags or mission_mask caches; their captured native operands have no direct save comparison", "VariantDefinitions.classifier_flags, VariantDefinitions.mission_mask")
+    report.limitation(
+        "native boolean serialization maps every nonzero byte to yes; text flags cannot certify raw byte values beyond truthiness",
+        "VariantDefinitions.append_variant_name, VariantDefinitions.obsolete, VariantDefinitions.icon_active, VariantModules.definition_active"
+    )
+    report.limitation(
+        "the variant writer writes an active icon entry's string without its kind (the loader reclassifies a string holding / or . as a path), and nothing of an inactive entry",
+        "VariantDefinitions.icon_kind, VariantDefinitions.icon of inactive entries"
+    )
+    report.limitation("null module definitions currently make the complete native module table unavailable; the oracle never treats a failed module walk as an empty saved module list", "VariantModules")
+    if !whole { fail oracle.invalid("one or more variant comparisons failed") }
+}
+
+/// Group "production VariantDefinitions.archetype_token": whether each design has the archetype that the game's files give its type.
+fn compare_archetypes(captured: oracle.Captured, kept: Kept, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let database = oracle.required("verified equipment", equipment)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let compared: u64 = 0
+    for row in record.derive.kept(kept.definitions)?.view_of() {
+        let label = "variant ${row.id}.archetype_token"
+        let (type_word, archetype_word) = (tokens.word(row.equipment_token), tokens.word(row.archetype_token))
+        if type_word is .None || archetype_word is .None {
+            report.limitation("the equipment type or archetype token is absent from the recorded lexical dictionary; the archetype cannot be matched by name", label)
+            continue
+        }
+        let .Some(word) = type_word else { continue }
+        let .Some(archetype) = archetype_word else { continue }
+        let kind = std.text.from_utf8_slice(word.view_of()) catch {
+            std.Malformed { .. } => {
+                report.limitation("the equipment type literal is not UTF-8, so no content name can match it", label)
+                continue
+            }
+        }
+        compared += 1
+        let .Some(definition) = database.named(word.view_of()) else {
+            report.difference(label, oracle.shown(archetype), "equipment type $kind is absent from the content")
+            continue
+        }
+        let expected: Option<str> = .None
+        let is_same = false
+        if definition.archetype is .Some(at) {
+            expected = .Some(std.text.from_utf8_lossy(database.equipment[at].name))
+            is_same = oracle.is_same_word(database.equipment[at].name, archetype.view_of())
+        }
+        if !is_same { report.difference(label, oracle.shown(archetype), expected) }
+    }
+    report.compared("VariantDefinitions.archetype_token", compared)
+}
+
+priv fn compare_definitions(save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = registry_of(save, NO_REGISTRY)?
+    let rows = record.derive.kept(kept.definitions)?
+    for at in 0..rows.len() { if rows[at].id == 0 || (at > 0 && rows[at - 1].id == rows[at].id) { fail oracle.invalid("null or duplicate variant definition handle") } }
+    let matched: u64 = 0
+    saved.for_each { id, expected =>
+        if oracle.found(rows.len(), { one => rows[one].id }, id) is .Some(at) {
+            matched += 1
+            compare_definition(rows[at], expected, "variant $id", kept, countries, tokens, mut report)?
+        } else { report.difference("variant $id", "absent", "present") }
+    }
+    for row in rows.view_of() { if !saved.contains(row.id) { report.difference("variant ${row.id}", "present", "absent") } }
+    report.compared("VariantDefinitions", matched)
+}
+priv fn compare_definition(row: record.tables.domains.economy.VariantDefinitionRow, saved: content.save.production.Variant, label: str, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    compare_token(row.equipment_token, saved.definition, { => "$label.equipment_token" }, .Word, tokens, mut report)?
+    compare_name(row.display_name, saved.display_name, { => "$label.name" }, mut report)
+    compare_name(row.variant_name, saved.variant_name, { => "$label.position" }, mut report)
+    report.equal({ => "$label.show_position" }, row.append_variant_name != 0, saved.append_variant_name ?? true)
+    report.equal({ => "$label.obsolete" }, row.obsolete != 0, saved.obsolete ?? false)
+    let version: Option<u8> = .None
+    if report.recorded(row.version, "VariantDefinitions.version", { => "$label.version" }) is .Some(read) {
+        version = .Some(read.to_owned())
+        let written: Option<u8> = if version == .Some(0) { .None } else { version }
+        report.equal({ => "$label.version" }, written, saved.version)
+    }
+    if report.recorded(row.design, "VariantDefinitions.design", { => "$label.design" }) is .Some(design) { compare_design(design, version, saved, label, kept, tokens, mut report)? }
+    compare_name(row.explicit_entity, saved.override_model, { => "$label.override_model" }, mut report)
+    compare_icon(row.icon_active, row.icon, saved.override_sprite, { => "$label.override_sprite" }, mut report)
+    compare_link(row.creator_link, saved.creator, { => "$label.creator" }, countries, mut report)?
+    compare_link(row.origin_link, saved.origin, { => "$label.origin" }, countries, mut report)?
+}
+/// The country that made a design or that it comes from.
+priv fn compare_link(raw: u32, saved: Option<Vec<u8>>, label: () -> str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let captured = countries.tag(raw)?
+    let .Some(expected) = oracle.lent(saved) else {
+        report.difference(label(), captured, "missing serialized tag")
+        return
+    }
+    if captured is .Some(tag) { report.equal({ => label() }, tag, expected) } else {
+        report.limitation("country-tag text lookup maps a zero country reference through the unrecorded country-tag array entry0; its literal spelling is unmapped here, not an omitted field or an assumed tag", label())
+    }
+}
+
+/// A flag and a number as the save has them: left out unless set, or unless above 0.
+priv fn raised(flag: u8) -> Option<bool> { if flag != 0 { .Some(true) } else { .None } }
+priv fn above_zero(number: i32) -> Option<i32> { if number > 0 { .Some(number) } else { .None } }
+priv fn compare_design(design: game.values.equipment.VariantDesignState<u64>, version: Option<u8>, variant: content.save.production.Variant, label: str, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let saved: view content.save.production.DesignState = variant.design
+    let lanes = record.tables.domains.economy.VariantStatsRow.LANE_STATS.len()
+    let count = std.num.clamp(design.stat_cache.len() + lanes, record.tables.domains.economy.VariantStatsRow.BASE_STAT_COUNT, record.tables.domains.economy.VariantStatsRow.MAX_STAT_COUNT)
+    let stats: Vec<u32> = [entry.index for entry in design.stat_cache]
+    report.equal({ => "$label.stat_cache" }, stats, record.tables.domains.economy.VariantStatsRow.cache_stats_for(count))
+    report.equal({ => "$label.parent_id" }, design.parent, saved.parent)
+    let max_version: Option<u8> = if version == .Some(0) { .Some(design.max_version) } else { .None }
+    report.equal({ => "$label.max_version" }, max_version, saved.max_version)
+    let is_frame: Option<bool> = .Some(design.is_frame != 0)
+    report.equal({ => "$label.is_frame" }, is_frame, saved.is_frame)
+    report.equal({ => "$label.auto_upgraded" }, raised(design.auto_upgraded), saved.auto_upgraded)
+    report.equal({ => "$label.highlight" }, raised(design.highlight), saved.highlight)
+    report.equal({ => "$label.can_upgrade_type" }, raised(design.can_upgrade_type), saved.can_upgrade_type)
+    report.equal({ => "$label.can_upgrade_variant" }, raised(design.can_upgrade_variant), saved.can_upgrade_variant)
+    report.equal({ => "$label.can_upgrade_modules" }, raised(design.can_upgrade_modules), saved.can_upgrade_modules)
+    report.equal({ => "$label.manpower" }, above_zero(design.manpower), saved.manpower)
+    report.equal({ => "$label.role_icon_index" }, above_zero(design.role_icon_index), saved.role_icon_index)
+    let names_group: Option<Vec<u8>> = if design.division_names_group is .Some(text) { .Some(content.parser.c_string(text).to_vec()) } else { .None }
+    report.equal({ => "$label.division_names_group" }, names_group, saved.division_names_group)
+    let named: Option<Vec<u32>> = if design.named_bonuses.is_empty() { .None } else { .Some(design.named_bonuses.clone()) }
+    report.equal({ => "$label.named_equipment_bonuses" }, named, saved.named_bonuses)
+    let traits: Option<i32> = if design.design_team_traits != 0 { .Some(design.design_team_traits) } else { .None }
+    report.equal({ => "$label.number_of_design_team_traits" }, traits, variant.organisation_marker)
+    compare_ideas(design, saved, label, kept, tokens, mut report)?
+    let team: Option<u64> = if is_live(kept, design.design_team)? { .Some(design.design_team) } else { .None }
+    report.equal({ => "$label.design_team" }, team, saved.design_team)
+    compare_team_bonus(design, saved, label, tokens, mut report)?
+}
+/// The ideas that a design has bonuses from, each once.
+priv fn compare_ideas(design: game.values.equipment.VariantDesignState<u64>, saved: content.save.production.DesignState, label: str, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let ideas: Vec<u32> = []
+    let unnamed: u64 = 0
+    if !design.bonus_sources.is_empty() {
+        let snapshots = record.derive.kept(kept.snapshots)?
+        for id in design.bonus_sources {
+            let .Some(at) = oracle.found(snapshots.len(), { one => snapshots[one].id }, id) else { fail oracle.invalid("design bonus snapshot reference missing") }
+            if snapshots[at].trait_name is .NotRecorded { unnamed += 1 }
+            if snapshots[at].source.idea_token is .Some(token) && !ideas.contains(token) { ideas.push(token) }
+        }
+    }
+    report.equal({ => "$label.bonus_sources.trait_name_unrecorded" }, unnamed, 0)
+    report.equal({ => "$label.ideas.present" }, !design.bonus_sources.is_empty(), saved.ideas.is_some())
+    let .Some(expected) = oracle.there(saved.ideas) else {
+        report.equal({ => "$label.ideas.count" }, ideas.len(), 0)
+        return
+    }
+    report.equal({ => "$label.ideas.count" }, ideas.len(), expected.len())
+    for index in 0..std.num.min(ideas.len(), expected.len()) { compare_token(ideas[index], expected[index], { => "$label.ideas[$index]" }, .Word, tokens, mut report)? }
+}
+priv fn compare_team_bonus(design: game.values.equipment.VariantDesignState<u64>, saved: content.save.production.DesignState, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let own = design.design_team_bonus.view_of()
+    report.equal({ => "$label.design_team_bonus.present" }, !own.is_empty(), saved.design_team_bonus.is_some())
+    let .Some(expected) = oracle.there(saved.design_team_bonus) else {
+        report.equal({ => "$label.design_team_bonus.count" }, own.len(), 0)
+        return
+    }
+    report.equal({ => "$label.design_team_bonus.count" }, own.len(), expected.len())
+    for index in 0..std.num.min(own.len(), expected.len()) {
+        compare_token(own[index].index, expected[index].0, { => "$label.design_team_bonus[$index].name" }, .Word, tokens, mut report)?
+        report.equal({ => "$label.design_team_bonus[$index].value" }, own[index].value, expected[index].1.raw)
+    }
+}
+
+priv fn compare_modules(save: content.save.Save, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = registry_of(save, NO_REGISTRY)?
+    let rows = record.derive.kept(kept.modules)?
+    if !rows.is_empty() && rows[0].variant == 0 { fail oracle.invalid("null variant module parent") }
+    let groups = oracle.runs(rows.len(), { at => rows[at].variant })
+    let matched: u64 = 0
+    saved.for_each { id, variant =>
+        let label = "variant $id"
+        let own = oracle.group_of(groups, id)
+        oracle.check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.modules" })?
+        report.equal({ => "$label.modules.present" }, own.len() != 0, variant.modules.is_some())
+        let active = [at for at in own.from..own.to if rows[at].definition_active != 0]
+        let list = oracle.there(variant.modules)
+        let count = if list is .Some(modules) { modules.len() } else { 0 }
+        for index in 0..std.num.max(active.len(), count) {
+            if index >= active.len() { report.difference("$label.modules[$index]", "absent", "present") } else if index >= count { report.difference("$label.modules[$index]", "present", "absent") } else if list is .Some(modules) {
+                matched += 1
+                compare_token(rows[active[index]].slot, modules[index].slot, { => "$label.modules[$index].slot" }, .Word, tokens, mut report)?
+                compare_token(rows[active[index]].definition_token, modules[index].definition, { => "$label.modules[$index].definition_token" }, .Word, tokens, mut report)?
+            }
+        }
+        if active.len() != own.len() {
+            report.limitation("the module writer omits inactive module definitions; active modules are compared in order, while inactive identities and absolute native source ordinals are not serialized", label)
+        }
+    }
+    for own in groups { if !saved.contains(own.parent) { report.difference("variant ${own.parent}.modules", "present", "absent variant") } }
+    report.compared("VariantModules", matched)
+}
+
+priv fn compare_upgrades(captured: oracle.Captured, save: content.save.Save, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = registry_of(save, NO_REGISTRY)?
+    let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = captured.frame.complete()?
+    if !rows.is_empty() && rows[0].variant == 0 { fail oracle.invalid("null variant upgrade parent") }
+    let groups = oracle.runs(rows.len(), { at => rows[at].variant })
+    let matched: u64 = 0
+    saved.for_each { id, variant =>
+        let label = "variant $id"
+        let own = oracle.group_of(groups, id)
+        oracle.check_ordinals(own, { at => rows[at].source_ordinal }, { => "$label.upgrades" })?
+        report.equal({ => "$label.upgrades.present" }, own.len() != 0, variant.upgrades.is_some())
+        let list = oracle.there(variant.upgrades)
+        let count = if list is .Some(upgrades) { upgrades.len() } else { 0 }
+        for index in 0..std.num.max(own.len(), count) {
+            if index >= own.len() { report.difference("$label.upgrades[$index]", "absent", "present") } else if index >= count { report.difference("$label.upgrades[$index]", "present", "absent") } else if list is .Some(upgrades) {
+                matched += 1
+                let row = rows[own.from + index]
+                compare_token(row.definition_token.to_u32(), upgrades[index].definition, { => "$label.upgrades[$index].definition_token" }, .Text, tokens, mut report)?
+                report.equal({ => "$label.upgrades[$index].level" }, row.level, upgrades[index].level)
+            }
+        }
+    }
+    for own in groups { if !saved.contains(own.parent) { report.difference("variant ${own.parent}.upgrades", "present", "absent variant") } }
+    report.compared("VariantUpgrades", matched)
+}
+
+/// The figures of the designs. The save has none, so only their number and what they must be at least is checked.
+priv fn compare_stats(save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = registry_of(save, NO_REGISTRY)?
+    let planes: Vec<u64> = []
+    let definitions = try record.derive.kept(kept.definitions)
+    if definitions is .Ok(designs) { for design in designs.view_of() { if design.classifier_flags & game.values.native.equipment_type.PLANE_MASK != 0 { planes.push(design.id) } } }
+    let rows = record.derive.kept(kept.stats)?
+    let is_whole = true
+    let (published, withheld) = (0u64, 0u64)
+    for at in 0..rows.len() {
+        let variant = rows[at].variant
+        if variant == 0 || (at > 0 && rows[at - 1].variant == variant) { fail oracle.invalid("null or duplicate variant stats parent") }
+        if !saved.contains(variant) {
+            is_whole = false
+            report.difference("variant $variant.stats", "present", "absent variant")
+        }
+        let is_plane = oracle.found(planes.len(), { one => planes[one] }, variant).is_some()
+        let values = rows[at].values()
+        for lane in 0..values.len() {
+            let name: view str = record.tables.domains.economy.VariantStatsRow.LANE_NAMES[lane]
+            if values[lane] is .Some(raw) {
+                published += 1
+                if is_plane && (lane == record.tables.domains.economy.VariantStatsRow.AIR_DEFENCE || lane == record.tables.domains.economy.VariantStatsRow.AIR_AGILITY) {
+                    report.equal({ => "variant $variant.stats.$name plane minimum" }, raw >= 100_000, true)
+                }
+                if lane == record.tables.domains.economy.VariantStatsRow.MAXIMUM_SPEED || lane == record.tables.domains.economy.VariantStatsRow.RELIABILITY {
+                    report.equal({ => "variant $variant.stats.$name non-negative" }, raw >= 0, true)
+                }
+            } else {
+                withheld += 1
+                report.limitation("VariantStats.$name native witness withheld", "variant $variant")
+            }
+        }
+    }
+    saved.for_each { id, _ =>
+        if oracle.found(rows.len(), { one => rows[one].variant }, id) is .None {
+            is_whole = false
+            report.difference("variant $id.stats", "absent", "present variant")
+        }
+    }
+    report.compared("VariantStats", 0)
+    report.limitation(
+        "the variant writer does not serialize the native stat sheet or mission-specific caches; capture verifies live stat lanes with native value and timing witnesses and withholds unverified lanes by name",
+        "VariantStats: ${rows.len()} decoded rows, $published published lanes, $withheld withheld lanes, zero save comparisons"
+    )
+    if !is_whole { fail oracle.invalid("variant stats and complete save registry censuses differ") }
+}
+/// Which organisation made each design and what it gave the design.
+priv fn compare_authors(hour: i32, save: content.save.Save, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if !report.refresh_is_current(.VariantStats, hour) { return }
+    let saved = registry_of(save, "save lacks equipment variants")?
+    let matched: u64 = 0
+    for row in record.derive.kept(kept.stats)?.view_of() {
+        let .Some(expected) = saved.get_view(row.variant) else { continue }
+        let label = "variant ${row.variant}"
+        report.equal({ => "$label.number_of_design_team_traits" }, row.organisation_trait_count, expected.organisation_marker ?? 0)
+        let designs = record.derive.kept(kept.definitions)?
+        let .Some(at) = oracle.found(designs.len(), { one => designs[one].id }, row.variant) else { fail oracle.invalid("design author definition absent") }
+        if designs[at].design.require("VariantDefinitions.design")?.design_team != row.organisation { fail oracle.invalid("design author witness and frozen author sample differ") }
+        let author: Option<u64> = if is_live(kept, row.organisation)? { .Some(row.organisation) } else { .None }
+        report.equal({ => "$label.design_team" }, author, expected.organisation)
+        let bonuses: Vec<(Vec<u8>, i64)> = Vec.with_capacity(row.organisation_bonuses.len())
+        for bonus in row.organisation_bonuses {
+            let .Some(name) = tokens.word(bonus.key) else { fail oracle.invalid("design bonus token ${bonus.key} absent") }
+            bonuses.push((content.parser.c_string(name.view_of()).to_vec(), bonus.value_raw))
+        }
+        let written: Vec<(Vec<u8>, i64)> = Vec.with_capacity(expected.organisation_bonuses.len())
+        for bonus in expected.organisation_bonuses { written.push((bonus.0.clone(), bonus.1.raw)) }
+        report.equal({ => "$label.design_team_bonus" }, bonuses, written)
+        matched += 1
+    }
+    report.compared("VariantStats.organisation", matched)
+}
+
+test "a design leaves out what is not set" {
+    assert raised(0) == .None && raised(9) == .Some(true) && above_zero(0) == .None && above_zero(0 - 1) == .None && above_zero(4) == .Some(4)
+}

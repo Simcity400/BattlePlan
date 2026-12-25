@@ -1,7 +1,7 @@
 /// The kinds of buildings and where they stand on the map.
 namespace content.names.buildings
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct BuildingType {
     pub name: str
     pub show_on_map: Option<i32>
@@ -44,7 +44,7 @@ pub struct BuildingType {
     pub state_modifiers: Vec<content.parser.Item>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct SpawnPoint {
     pub name: str
     pub max: i32
@@ -53,7 +53,7 @@ pub struct SpawnPoint {
     pub is_port: bool
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Buildings {
     pub types: std.BTreeMap<str, BuildingType>
     pub spawn_points: std.BTreeMap<str, SpawnPoint>
@@ -65,7 +65,7 @@ pub struct Buildings {
     pub ambiguous_factory_types: std.BTreeSet<str>
 }
 
-@derive(Copy, Eq, Default)
+@derive(Copy, Eq, Default, content.kept.Keep)
 pub struct FactoryFlags {
     pub military_production: i32
     pub naval_production: i32

@@ -88,3 +88,8 @@ The letters of the first version (16 and 6, all found) were not repeated.
 NOT DONE
 The models of the 49 real views: they come with the units of their views; the widgets that are compared are made up. Pixels: D2. Fonts: both sides measure letters by the same
 made-up rule. 13 tests of crates/app-shell/tests/integration/widgets_sweep.rs that name these widgets are not ported.
+
+AGAIN AFTER THE SMALL REPAIRS (widgets-later, 25 December, blood/widgets-later, release programs of 27656d4, both sides on Boat)
+charts 2234764 lines, timelines 1347753 lines, 0 differ, with charts that go on by their hours; AGAIN=1, 2 (both), 7 (charts): 0 differ in 9534860 lines; kept: 200 charts and 200 timelines, 12000 turns, 0 differ
+AGAIN set to nothing is one more draw: 2158201 lines of charts, 5 differ: one digit that rolls, and 4 lines of a level end of one hour (W4.toml). A program from before these commits has the same 5
+Wrong values: the spoken words of a legend left out of its stamp: 64 lines (17 of them known then); a gap that ends an hour late in go_on: 54 turns of kept; months of a year kept after lines have changed places: only the unit test finds it

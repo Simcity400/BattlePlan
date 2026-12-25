@@ -68,7 +68,7 @@ test "a session start that is cut off anywhere is refused" {
 
 test "the recorder's blank witness is read, and one that somebody wrote on is refused" {
     let blank: [u8; 256] = [0; 256]
-    let _ = std.slice.copy_bytes(mut blank[..5], b"H4OOM")
+    sys.bytes.copy(mut blank[..5], b"H4OOM")
     blank[8] = 1
     std.bytes.store_u64_le_slice(mut blank, 16, 5)
     std.bytes.store_u64_le_slice(mut blank, 24, 6)

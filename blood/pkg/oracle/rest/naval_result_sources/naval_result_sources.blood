@@ -1,0 +1,241 @@
+/// Which naval battle each result came from. The save has nothing of it, so the recording is held against itself, hour after hour.
+namespace oracle.rest.naval_result_sources
+
+/// The group "NavalResultSources".
+pub fn compare(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.NavalResultSources) { mut report => try follow(past, captured, mut report) }
+}
+priv const WHOLE: str = "complete event interval"
+priv fn follow(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    report.limitation(
+        "recording self-check only: naval-result fill/merge/save retain no source-combat reference, fleet/task-force identity, start hour or duration. Text saves contain retained results and live combats, but no live reference for an ended combat, so they cannot certify the captured mapping or transient source identity. Complete consecutive branch reads certify observed new-result and result_hour transitions against events; results retired before a read and same-hour merges that leave result_hour unchanged are invisible to those checks. Callback context, hook counters and native probes still require the live run; no save difference is waived",
+        "NavalResultSources"
+    )
+    let now = captured.frame.hour
+    let check = SourceCheck { previous_hour: .None, combats: .None, results: .None, gaps: [], losses: past.campaign.event_losses(captured.branch), last_event: .None, sources: std.BTreeSet.new(), pending: std.BTreeMap.new(), events: 0 }
+    for gap in past.campaign.records.gaps {
+        if gap.branch != captured.branch || gap.first_hour > now { continue }
+        let last = std.num.min(gap.last_hour, now)
+        check.gaps.push((gap.first_hour, last))
+        report.difference("NavalResultSources.gap hours ${gap.first_hour}..=$last", gap.reason, WHOLE)
+    }
+    check.gaps.sort()
+    past.visit(captured.branch, std.i32.MIN, now, [], [.NavalResultSources, .NavalResults, .NavalCombats]) { frame =>
+        check.observe(frame, mut report)
+        true
+    }?
+    check.pending.for_each { id, own =>
+        report.limitation(
+            "an emitted result was never retained at a later branch read; native pre-read retirement and a missing result reference cannot be distinguished by this recording-only self-check",
+            "NavalResultSources.result_unobserved event $id result ${own.0} at native hour ${own.1}"
+        )
+    }
+    report.compared("NavalResultSources", check.events)
+}
+
+priv struct SourceCheck {
+    previous_hour: Option<i32>
+    /// The battles and the results, with their hours, at the read before. Nothing when that read was not whole.
+    combats: Option<std.BTreeSet<u64>>
+    results: Option<std.BTreeMap<u64, i32>>
+    /// The gaps that the recording names, and between which hours events were lost.
+    gaps: Vec<(i32, i32)>
+    losses: Vec<(i32, i32)>
+    last_event: Option<(u64, i32)>
+    /// Every lasting battle that has ended.
+    sources: std.BTreeSet<u64>
+    /// By event, the result and the hour of those that no later read has shown yet.
+    pending: std.BTreeMap<u64, (u64, i32)>
+    events: u64
+}
+/// The reasons with which the recorder leaves out an hour that it saw only in part.
+priv const FIRST_PARTIAL: str = "naval result sources first/branch interval is partial"
+priv const RECOVERY_PARTIAL: str = "naval result sources recovery interval is partial"
+priv fn reason_of(frame: record.derive.Frame) -> str { if frame.table(.NavalResultSources) is .Some(held) && held.stand is .Unavailable { reason } { reason.clone() } else { "" } }
+
+priv fn SourceCheck.observe(mut check: SourceCheck, frame: record.derive.Frame, mut report: oracle.Report) {
+    let hour = frame.hour
+    let reason = reason_of(frame)
+    let is_first = check.previous_hour.is_none() && reason == FIRST_PARTIAL
+    let is_after_loss = check.previous_hour is .Some(previous) && reason == FIRST_PARTIAL && check.losses.contains((previous, hour))
+    if check.previous_hour is .Some(previous) && previous.to_i64() + 1 != hour.to_i64() {
+        note_missing(previous, hour, check.gaps, mut report)
+        check.combats = .None
+        check.results = .None
+    }
+    let results = results_of(frame)
+    let combats = combats_of(frame)
+    let read: Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, record.Invalid> = try frame.complete()
+    match read {
+        .Ok(rows) => check.take(rows, results, combats, hour, mut report)
+        .Err(refused) => {
+            let place = "NavalResultSources hour $hour: ${refused.why}"
+            if is_first { report.limitation("the branch's first event interval is partial and unavailable; its missing combat-to-result events are not certified", place) } else if is_after_loss {
+                report.limitation("the event interval after a recorded event loss (the recorder was detached between two reads of the branch) is partial and unavailable; its missing combat-to-result events are not certified", place)
+            } else if reason == RECOVERY_PARTIAL {
+                report.limitation("the event interval after a loss is partial and unavailable; its missing combat-to-result events are not certified, and the lost interval remains a difference", place)
+            } else { report.difference("NavalResultSources.unavailable_interval hour $hour", refused.why, WHOLE) }
+        }
+    }
+    if results is .Ok(current) { check.forget_shown(current, hour) }
+    if results is .Err(refused) { report.difference("NavalResultSources.input_unavailable NavalResults hour $hour", refused.why, "complete prerequisite read") }
+    if combats is .Err(refused) { report.difference("NavalResultSources.input_unavailable NavalCombats hour $hour", refused.why, "complete prerequisite read") }
+    check.previous_hour = .Some(hour)
+    check.results = (move results).ok()
+    check.combats = (move combats).ok()
+}
+priv fn results_of(frame: record.derive.Frame) -> Result<std.BTreeMap<u64, i32>, record.Invalid> {
+    let read: Result<Vec<record.tables.domains.weather.NavalResultRow>, record.Invalid> = try frame.complete()
+    match read {
+        .Ok(rows) => {
+            let hours: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+            for row in rows { hours.insert(row.id, row.result_hour) }
+            .Ok(hours)
+        }
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn combats_of(frame: record.derive.Frame) -> Result<std.BTreeSet<u64>, record.Invalid> {
+    let read: Result<Vec<record.tables.domains.naval.NavalCombatRow>, record.Invalid> = try frame.complete()
+    match read {
+        .Ok(rows) => .Ok(oracle.numbers_of(rows.len(), { at => rows[at].id }))
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+/// A result that a read has shown is no longer waited for.
+priv fn SourceCheck.forget_shown(mut check: SourceCheck, results: std.BTreeMap<u64, i32>, hour: i32) {
+    let left: std.BTreeMap<u64, (u64, i32)> = std.BTreeMap.new()
+    check.pending.for_each { id, own => if hour < own.1 || !results.contains(own.0) { left.insert(id, own) } }
+    check.pending = left
+}
+
+/// The events of an hour whose table is whole.
+priv fn SourceCheck.take(mut check: SourceCheck, rows: [record.tables.domains.weather.NavalResultSourceRow], results: Result<std.BTreeMap<u64, i32>, record.Invalid>, combats: Result<std.BTreeSet<u64>, record.Invalid>, hour: i32, mut report: oracle.Report) {
+    if oracle.there(check.results) is .Some(previous) && results is .Ok(current) { compare_transitions(rows, previous, current, hour, mut report) }
+    // The results that there were before each event.
+    let earlier: std.BTreeSet<u64> = std.BTreeSet.new()
+    let knows_earlier = false
+    if oracle.there(check.results) is .Some(previous) {
+        knows_earlier = true
+        previous.for_each { id, _ => let _ = earlier.insert(id) }
+    }
+    let now: std.BTreeSet<u64> = if combats is .Ok(ids) { ids.clone() } else { std.BTreeSet.new() }
+    let order = [at for at in 0..rows.len()]
+    order.sort_by_key { at => rows[at].id }
+    let last: std.BTreeMap<u64, (u64, i32)> = std.BTreeMap.new()
+    for at in order {
+        let row = rows[at]
+        last.insert(row.result, (row.id, row.game_hour))
+        check.events += 1
+        let is_rising = if check.last_event is .Some(event) { row.id > event.0 } else { true }
+        if row.id == 0 || !is_rising {
+            report.difference("NavalResultSources.event_identity event ${row.id}", row.id, "positive, increasing branch event id")
+            continue
+        }
+        check.compare_hours(row, hour, mut report)
+        check.last_event = .Some((row.id, row.game_hour))
+        if row.merged && !row.transient { report.difference("NavalResultSources.persistent_merge event ${row.id}", row.combat, "only transient strike sources merge into a result") }
+        check.compare_source(row, now, mut report)
+        if row.merged && knows_earlier && !earlier.contains(row.result) {
+            report.difference("NavalResultSources.merge_without_prior_result event ${row.id}", row.result, "result at previous read or an earlier creation event in this interval")
+        } else if !row.merged && knows_earlier && earlier.contains(row.result) { report.difference("NavalResultSources.new_result_already_existed event ${row.id}", row.result, "new independent result reference") }
+        if !row.merged { let _ = earlier.insert(row.result) }
+        check.pending.insert(row.id, (row.result, row.game_hour))
+    }
+    let .Ok(current) = results else { return }
+    last.for_each { result, event => if current.get_cloned(result) is .Some(recorded) && recorded != event.1 { report.difference("NavalResultSources.result_hour result $result event ${event.0} hour $hour", recorded, event.1) } }
+}
+/// A result that is new has one event that made it, and one whose hour has changed has one that was merged into it.
+priv fn compare_transitions(rows: [record.tables.domains.weather.NavalResultSourceRow], previous: std.BTreeMap<u64, i32>, current: std.BTreeMap<u64, i32>, hour: i32, mut report: oracle.Report) {
+    let counts: std.BTreeMap<u64, (u64, u64)> = std.BTreeMap.new()
+    for row in rows {
+        let (made, merged) = counts.remove(row.result) ?? (0, 0)
+        counts.insert(row.result, if row.merged { (made, merged + 1) } else { (made + 1, merged) })
+    }
+    current.for_each { result, own =>
+        let (made, merged) = counts.get_cloned(result) ?? (0, 0)
+        let old = previous.get_cloned(result)
+        if old.is_none() && made != 1 { report.difference("NavalResultSources.result_unsourced result $result hour $hour", made, "exactly one non-merged event in this interval") } else if old is .Some(before) && before != own && merged == 0 {
+            report.difference("NavalResultSources.merge_unsourced result $result hour $hour", (old, own), "a merged event in this interval")
+        }
+    }
+}
+priv fn SourceCheck.compare_hours(check: SourceCheck, row: record.tables.domains.weather.NavalResultSourceRow, hour: i32, mut report: oracle.Report) {
+    let is_before_read = check.previous_hour is .Some(previous) && row.game_hour < previous
+    let is_before_event = check.last_event is .Some(event) && row.game_hour < event.1
+    let is_made_later = row.combat_created_hour is .Some(created) && created > row.game_hour
+    if row.game_hour > hour || is_before_read || is_before_event || is_made_later {
+        report.difference("NavalResultSources.event_hour event ${row.id}", (row.game_hour, row.combat_created_hour), "native event within its recorded interval, with creation no later than resolution")
+    }
+}
+/// A lasting battle was there at the read before or began since; one for a single strike never stands in the list of battles. `now` are the
+/// battles of this read.
+priv fn SourceCheck.compare_source(mut check: SourceCheck, row: record.tables.domains.weather.NavalResultSourceRow, now: std.BTreeSet<u64>, mut report: oracle.Report) {
+    let was_there = oracle.there(check.combats) is .Some(ids) && ids.contains(row.combat)
+    if row.transient {
+        if row.combat_created_hour != .Some(row.game_hour) || was_there || now.contains(row.combat) {
+            report.difference("NavalResultSources.transient_source event ${row.id}", (row.combat, row.combat_created_hour), "explicit same-hour stack source absent from the live registry")
+        }
+        return
+    }
+    let is_within = check.previous_hour is .Some(previous) && row.combat_created_hour is .Some(created) && previous <= created && created <= row.game_hour
+    let is_unknown = check.combats.is_none() && check.previous_hour.is_some()
+    if !is_unknown && !was_there && !is_within { report.difference("NavalResultSources.combat_missing event ${row.id}", row.combat, "previous NavalCombats read or native creation and resolution within this interval") }
+    if !check.sources.insert(row.combat) { report.difference("NavalResultSources.duplicate_combat event ${row.id}", row.combat, "one result transition per persistent combat") }
+}
+
+/// Tells the hours between two reads that no gap of the recording explains. `gaps` rise.
+priv fn note_missing(previous: i32, hour: i32, gaps: [(i32, i32)], mut report: oracle.Report) {
+    let next: Option<i32> = (try previous.checked_add(1)).ok()
+    if next.is_none() || (next ?? 0) >= hour {
+        report.difference("NavalResultSources.gap after hour $previous", hour, next)
+        return
+    }
+    let first = next ?? 0
+    for (start, end) in gaps {
+        if end < first || start >= hour { continue }
+        if start > first { report.difference("NavalResultSources.gap hours $first..=${start - 1}", "missing recorded hours", WHOLE) }
+        first = std.num.max(end.saturating_add(1), first)
+    }
+    if first < hour { report.difference("NavalResultSources.gap hours $first..=${hour - 1}", "missing recorded hours", WHOLE) }
+}
+
+priv fn event(id: u64, hour: i32, result: u64) -> record.tables.domains.weather.NavalResultSourceRow {
+    record.tables.domains.weather.NavalResultSourceRow { id, game_hour: hour, result, combat: 40 + id, merged: false, transient: false, combat_created_hour: .Some(hour) }
+}
+priv fn at_hour(previous: i32) -> SourceCheck {
+    SourceCheck { previous_hour: .Some(previous), combats: .Some(std.BTreeSet.new()), results: .Some(std.BTreeMap.new()), gaps: [], losses: [], last_event: .None, sources: std.BTreeSet.new(), pending: std.BTreeMap.new(), events: 0 }
+}
+test "missing hours are told unless a gap explains them" {
+    let report = oracle.Report.new(.None)
+    note_missing(5, 9, [(6, 8)], mut report)
+    assert report.differences.is_empty()
+    note_missing(5, 12, [(1, 2), (8, 9)], mut report)
+    note_missing(5, 5, [], mut report)
+    assert report.differences == [
+        "NavalResultSources.gap hours 6..=7: replay \"missing recorded hours\", save \"complete event interval\"", "NavalResultSources.gap hours 10..=11: replay \"missing recorded hours\", save \"complete event interval\""
+        "NavalResultSources.gap after hour 5: replay 5, save Some(6)"
+    ]
+}
+test "a result has the event that made it" {
+    let results: std.BTreeMap<u64, i32> = std.BTreeMap.new()
+    results.insert(7, 8)
+    let check = at_hour(7)
+    let report = oracle.Report.new(.None)
+    check.take([event(1, 8, 7)], .Ok(results.clone()), .Ok(std.BTreeSet.new()), 8, mut report)
+    assert report.differences.is_empty() && check.events == 1 && check.pending.len() == 1
+    check.forget_shown(results, 8)
+    assert check.pending.len() == 0
+    let empty = at_hour(7)
+    empty.take([], .Ok(results), .Ok(std.BTreeSet.new()), 8, mut report)
+    assert report.differences == ["NavalResultSources.result_unsourced result 7 hour 8: replay 0, save \"exactly one non-merged event in this interval\""]
+}
+test "events rise and stand within their hours" {
+    let check = at_hour(7)
+    let report = oracle.Report.new(.None)
+    check.take([event(2, 9, 7), event(0, 8, 9)], .Err(oracle.invalid("x")), .Err(oracle.invalid("x")), 8, mut report)
+    assert report.differences == [
+        "NavalResultSources.event_identity event 0: replay 0, save \"positive, increasing branch event id\""
+        "NavalResultSources.event_hour event 2: replay (9, Some(9)), save \"native event within its recorded interval, with creation no later than resolution\""
+    ]
+}

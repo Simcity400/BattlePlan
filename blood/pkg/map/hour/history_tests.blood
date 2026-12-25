@@ -33,7 +33,7 @@ priv fn compare(on: record.file.Recording, history: History, wanted: Wanted, apa
             hours.push(hour)
             hour += apart
         }
-        for lane in history.runs[run].lanes { for era in lane { for near in [era.last, era.last + 1] { if near <= history.runs[run].through && !hours.contains(near) { hours.push(near) } } } }
+        for chapter in history.chapters { if chapter.run == run { for lane in chapter.lanes { for era in lane { for near in [era.last, era.last + 1] { if near <= history.runs[run].through && !hours.contains(near) { hours.push(near) } } } } } }
         for hour in hours {
             shown.begin(Moment { at: record.file.RunHour { run: history.runs[run].run, hour }, read_from: history.runs[run].first })
             if made.hours % 2 == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
@@ -60,34 +60,35 @@ test "the history answers every hour as the file does" {
             let history = History.fill(on, wanted, wanted, FAR_SHARE)
             assert history.unheld.is_empty()
             let made = compare(on, history, wanted, 197)
-            assert made.found.is_empty()
+            if !made.found.is_empty() { assert "$name ${made.found.len()}: ${made.found[0]} ${made.found[made.found.len() / 2]} ${made.found[made.found.len() - 1]}" == "" }
             assert made.hours >= 12 && made.cells > 10_000
         }
     }
 }
 
-/// Whether two histories have the same runs, eras and marks, whatever the order of their columns.
+/// The hours from the first to the last that the eras of a lane hold without a gap.
+priv fn hours_of(history: History, run: u64, lane: u64) -> Vec<(i32, i32)> {
+    let out: Vec<(i32, i32)> = []
+    for chapter in history.chapters {
+        if chapter.run != run { continue }
+        for era in chapter.lanes[lane] {
+            let last = out.len()
+            if last > 0 && era.first <= out[last - 1].1 + 1 { out[last - 1].1 = std.num.max(out[last - 1].1, era.last) } else { out.push((era.first, era.last)) }
+        }
+    }
+    out
+}
+
+/// Whether two histories have the same runs and columns, and hold them for the same hours, however they are cut into chapters. Whether the cells
+/// are right, `compare` says.
 priv fn is_as(history: History, other: History) -> bool {
     if history.runs.len() != other.runs.len() || history.lanes.len() != other.lanes.len() || history.unheld.len() != other.unheld.len() { return false }
     for run in 0..history.runs.len() {
         let (one, two): (view RunHistory, view RunHistory) = (history.runs[run], other.runs[run])
-        if one.run != two.run || one.first != two.first || one.through != two.through || one.place != two.place || one.marks.len() != two.marks.len() { return false }
+        if one.run != two.run || one.first != two.first || one.through != two.through || one.place != two.place || !one.is_planned { return false }
         for lane in 0..history.lanes.len() {
             let .Some(same) = other.lane_of(history.lanes[lane].column) else { return false }
-            if history.lanes[lane].rows != other.lanes[same].rows || one.lanes[lane].len() != two.lanes[same].len() { return false }
-            for era in 0..one.lanes[lane].len() { if one.lanes[lane][era].origin != two.lanes[same][era].origin || one.lanes[lane][era].last != two.lanes[same][era].last { return false } }
-            for at in 0..one.marks.len() / history.lanes.len() { if one.marks[at * history.lanes.len() + lane].era != two.marks[at * history.lanes.len() + same].era { return false } }
-        }
-        // The same rows with the same keys, whatever their numbers in the campaign.
-        for table in history.tables {
-            let (rows, others) = (try history.rows.in_run(table, one.run), try other.rows.in_run(table, one.run))
-            let (.Ok(rows_here), .Ok(rows_there)) = (rows, others) else { return false }
-            let (.Some(here), .Some(there)) = (rows_here, rows_there) else {
-                if (rows_here is .None) != (rows_there is .None) { return false }
-                continue
-            }
-            if here.len() != there.len() { return false }
-            for row in 0..here.len() { if here.key(row) != there.key(row) || here.by_key(row) != there.by_key(row) { return false } }
+            if hours_of(history, run, lane) != hours_of(other, run, same) { return false }
         }
     }
     true
@@ -135,7 +136,7 @@ test "a history follows a recording that is being written" {
             // It holds as much as one that is filled anew: what it lacked would be read from the file, and nobody would see it.
             let anew = History.fill(on, wanted, wanted, FAR_SHARE)
             assert compare(on, anew, wanted, 1_500).left == made.left
-            for run in 0..anew.runs.len() { for lane in 0..anew.lanes.len() { every += anew.runs[run].lanes[lane].len() } }
+            for run in 0..anew.runs.len() { for lane in 0..anew.lanes.len() { for chapter in anew.chapters { if chapter.run == run { every += chapter.lanes[lane].len() } } } }
             assert is_as(history, anew)
         }
         // What was finished before is not read again.
@@ -219,7 +220,9 @@ test "what was filled beside a history joins it" {
             assert if one == 0 { history.take(followed) } else { part.take(followed) }
         }
         assert !part.join(late.clone())
-        assert late.take(late.follow(on)) && part.join(late)
+        // Only what the history has got since is read for it.
+        part.renew(on, mut late)
+        assert part.join(late)
         assert compare(on, history, wanted, 1_500).found.is_empty() && compare(on, part, wanted, 1_500).found.is_empty()
         assert is_as(part, history)
         // The columns that joined keep the share they were filled with.
@@ -298,7 +301,65 @@ priv fn told_rows(hour: Hour) -> str fails { Withheld } {
     if !wrong.is_empty() { return wrong }
     let .Some(rows) = whole.rows() else { return "no order" }
     for place in 1..rows.len() { if rows.key(rows.by_key(place)) <= rows.key(rows.by_key(place - 1)) { return "the keys do not rise" } }
-    "$there rows of ${whole.count}, sum $sum"
+    "$there rows, sum $sum"
+}
+
+/// Whether row `at` of one plane is row `row` of the other.
+priv fn is_row(one: record.file.Plane, at: u64, other: record.file.Plane, row: u64) -> bool { one.state(at) == other.state(row) && (!one.state(at).carries() || one.numbers[at] == other.numbers[row]) }
+
+test "cells out of the file come in the order of a chapter, also when rows came back to it" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let at = record.file.RunHour { run: 1, hour: 1_300 }
+        let whole = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .All }], [at])
+        let count = whole[0].alive.len()
+        // The second half of the rows stands first, as if the first had come back.
+        let order: Vec<u32> = Vec.from_fn(count) { place => ((place + count / 2) % count).to_u32() }
+        let read = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: .Recorded(200), fields: [.Value(0)], rows: .Rows(Vec.from_fn(count) { row => row.to_u32() }) }], [at])
+        let is_as_before = true
+        put_in_order(mut read[0], order)
+        for place in 0..count {
+            let row = order[place].to_u64()
+            assert is_row(read[0].alive, place, whole[0].alive, row) && is_row(read[0].columns[0], place, whole[0].columns[0], row)
+            if !is_row(read[0].columns[0], place, whole[0].columns[0], place) { is_as_before = false }
+        }
+        assert count > 2 && !is_as_before
+    }
+}
+
+test "an hour whose chapter lacks a row of the run is told apart from the file" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.number(number(table, table.columns()[0].name))
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_300), chosen, mut shown)
+        let cells: u64 = 0
+        assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+        // The chapter's rows end before one that is there at this hour.
+        let there: Vec<bool> = [shown.look(history).whole(table)?.holds(row) for row in 0..shown.look(history).whole(table)?.count]
+        let .Some(row) = there.find_index({ is_there => is_there }) else { assert false; return }
+        let .Some(chapter) = history.chapter_at(record.file.RunHour { run: 1, hour: 1_300 }) else { assert false; return }
+        let numbers: Vec<u32> = if history.rows.in_chapter(.Recorded(200), chapter, 1)? is .Some(rows) { rows.numbers.to_vec() } else { [] }
+        numbers.truncate(row)
+        history.rows.tables[0].chapters[chapter] = RowsInChapter { is_there: true, is_whole: false, numbers, rising: true, order: [] }
+        let wrong = shown.differences(history, on, chosen, mut cells)
+        assert wrong.any({ one => one.contains(" lacks the row ") })
+    }
 }
 
 test "a layer gets the hour's rows by name, or hears why not" {
@@ -325,7 +386,7 @@ test "a layer gets the hour's rows by name, or hears why not" {
             assert held.look(history).seen(table)? == .Complete && held.look(history).last_change(every) is .Some(change) && change.run == 1 && change.hour <= hour
             // Straight from the file they come in one go as well.
             plain.begin(moment(1, hour))
-            read_columns(on, record.hour.Kept.nothing(), [0, 1, 2], mut plain)
+            read_columns(on, record.hour.Kept.nothing(), History.nothing(), [0, 1, 2], mut plain)
             assert plain.look(empty).numbers_of(2).value(0) == held.look(history).numbers_of(2).value(0)
             let cells: Vec<i64> = []
             let rows: Vec<u32> = [row.to_u32() for row in 0..held.columns[2].codes.len()]
@@ -354,7 +415,7 @@ test "a layer gets the hour's rows by name, or hears why not" {
         assert told_rows(lent.look(stranger))? == told_rows(held.look(history))? && lent.look(stranger).last_change(asked) is .Some(change) && change.is_own
         // Without the view's help it must not pass for an empty table, nor may anybody keep what he makes of it.
         lent.begin(moment(1, 1_301))
-        read_columns(on, record.hour.Kept.nothing(), asked.columns, mut lent)
+        read_columns(on, record.hour.Kept.nothing(), stranger, asked.columns, mut lent)
         assert (try lent.look(stranger).whole(table)) is .Err(why) && why.why == "${table.name()} is not known to the history, so nobody knows its rows"
         assert lent.look(stranger).last_change(asked) is .None
         // A gap, and an hour for which nothing was read yet.

@@ -1,5 +1,4 @@
-/// What the map says it does not show, or shows from less than the game knew: the lines under "Map limitations"
-/// (crates/viewer-playback/src/limitations.rs).
+/// What the map says it does not show, or shows from less than the game knew: the lines under "Map limitations".
 namespace map.layers.run
 
 priv const NOT_GIVEN: str = "Map limitations: not given at the playback head: "

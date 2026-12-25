@@ -74,3 +74,7 @@ THE COST (cost.py, both sides in turn on one Boat machine; thread time in ns of 
     with real ones Rust was not measured), a widget that did change for a reader (3.1 to 7.1), buttons (4.7), a text of 2,000 letters (6.8)
 
 STUBS: none. catch_unwind: none in the code that was ported.
+
+AGAIN AFTER THE SMALL REPAIRS (widgets-later, 25 December, blood/widgets-later, release programs of 27656d4, both sides on Boat)
+popups --seeds 1 .. 12: 918172 compared; pages 1 .. 8: 806916; boxes words reasons spots spoken 1 2 3: 169369; fields 1 2 3: 246258; a.tape with who has the keyboard after each press: 246913; 0 differ
+Wrong value: a press on a menu leaves the keyboard with the widget below it: 68 of 1798 turns of the app's own router

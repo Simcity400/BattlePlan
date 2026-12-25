@@ -76,15 +76,37 @@ pub fn Container.open_until(path: str, length: u64) -> Container needs { Reading
     let container = open_revision(path, .Today)?
     errdefer container.close()
     if container.length != length {
-        let Newest { footer, root, .. } = find_root(container.fd, length)?
-        if footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
-        container.root = Root.decode(root)?
-        container.length = footer.end
-        container.root_bytes = footer.stored + FOOTER_BYTES
-        container.digest = footer.digest
+        let found = find_root(container.fd, length)?
+        if found.footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
+        container.turn_to(found)?
     }
     container.runs = container.all_runs()?
     container
+}
+
+/// The recording at a revision that somebody has seen in it, whatever was written behind that.
+fn Container.open_at_place(path: str, place: RevisionPlace) -> Container needs { Reading } fails { Refused } {
+    let container = open_revision(path, .Today)?
+    errdefer container.close()
+    if container.revision() != place {
+        let is_held = place.length >= HEADER_BYTES + FOOTER_BYTES && ((try holds_revision(container.fd, place.length, place.digest)).ok() ?? false)
+        if !is_held { fail .Superseded { revision: place.number } }
+        container.turn_to(find_root(container.fd, place.length)?)?
+        // The recorder may have laid the file anew since, and then an older root was found.
+        if container.revision() != place { fail .Superseded { revision: place.number } }
+        // Whoever asks for a newer one is to be told of what lies behind.
+        container.newest = (container.revision(), container.damaged_roots)
+    }
+    container.runs = container.all_runs()?
+    container
+}
+
+/// Shows the revision with this root.
+priv fn Container.turn_to(mut container: Container, found: Newest) fails { Refused } {
+    container.root = Root.decode(found.root)?
+    container.length = found.footer.end
+    container.root_bytes = found.footer.stored + FOOTER_BYTES
+    container.digest = found.footer.digest
 }
 
 /// Opens the recording at the revision that is wanted, and reads the entry the recorder goes on from.
@@ -125,12 +147,9 @@ pub fn Container.revision(container: Container) -> RevisionPlace { RevisionPlace
 
 /// Goes back to an earlier revision of the same file. What was written after it is not looked at.
 priv fn Container.go_back(mut container: Container, place: RevisionPlace) needs { Reading } fails { Refused } {
-    let Newest { footer, root, damaged_roots } = find_root(container.fd, place.length)?
-    container.root = Root.decode(root)?
-    container.length = footer.end
-    container.root_bytes = footer.stored + FOOTER_BYTES
-    container.digest = footer.digest
-    container.damaged_roots += damaged_roots
+    let found = find_root(container.fd, place.length)?
+    container.turn_to(found)?
+    container.damaged_roots += found.damaged_roots
     container.runs = container.all_runs()?
     if container.revision() != place { fail inconsistent("the recording changed while it was opened") }
 }
@@ -171,7 +190,15 @@ pub fn Container.close(move container: Container) needs { std.sys.Fs } {
 
 /// The raw bytes of the section at `extent`, checked and unpacked.
 pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
-    read_section(container.fd, container.length, extent, mut unpacker) catch { refused => fail container.told(refused) }
+    let raw: Vec<u8> = []
+    container.section_into(extent, mut unpacker, mut raw)?
+    raw
+}
+
+/// The same into the start of `room`, for whoever reads one section after another. The room only grows, so the bytes of an
+/// earlier section may follow.
+pub fn Container.section_into(container: Container, extent: Extent, mut unpacker: Unpacker, mut room: Vec<u8>) needs { Reading } fails { Refused } {
+    unpacker.read(container.fd, container.length, extent, mut room) catch { refused => fail container.told(refused) }
 }
 
 /// The first `count` raw bytes of the section at `extent`, or more. All of its stored bytes are checked.
@@ -182,7 +209,9 @@ pub fn Container.section_start(container: Container, extent: Extent, count: u64,
 
 /// The stored bytes of the section at `extent`, checked but not unpacked.
 pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
-    read_stored(container.fd, container.length, extent) catch { refused => fail container.told(refused) }
+    let stored = std.bytes.Bytes.new()
+    read_stored(container.fd, container.length, extent, mut stored) catch { refused => fail container.told(refused) }
+    stored.into_vec()
 }
 
 /// Bytes of the file as they are, unchecked.
@@ -224,12 +253,16 @@ priv fn os_error_text(kind: std.sys.IoKind) -> str {
 /// Reads `count` bytes that the file is known to hold, into a buffer of just that size.
 fn read_at(fd: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
     let bytes = std.bytes.Bytes.with_capacity(count)
+    read_onto(fd, at, count, mut bytes)?
+    bytes.into_vec()
+}
+
+fn read_onto(fd: std.os.Fd, at: u64, count: u64, mut bytes: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
     while bytes.len() < count {
         let (from, left) = (at + bytes.len(), count - bytes.len())
         let got = std.sys.Fs.read_at(fd, from, left, mut bytes) catch { e => fail unreadable(e.kind) }
         if got == 0 { fail unreadable(.UnexpectedEof) }
     }
-    bytes.into_vec()
 }
 
 fn size_of_file(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Refused } {
@@ -275,17 +308,10 @@ priv fn Container.all_runs(container: Container) -> Vec<RunRef> needs { Reading 
     runs
 }
 
-priv fn read_section(fd: std.os.Fd, length: u64, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
-    let stored = read_stored(fd, length, extent)?
-    if extent.codec != .ZstdOn { return unpacker.unpack(extent.codec, move stored, extent.raw)? }
-    let base = base_of(extent, stored)?
-    let history = unpacker.unpack(base.codec, read_stored(fd, length, base)?, base.raw)?
-    unpacker.unpack_on(history, stored, extent.raw)?
-}
-
-priv fn read_stored(fd: std.os.Fd, length: u64, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+/// Reads the stored bytes of the section at `extent` and holds them against its check.
+fn read_stored(fd: std.os.Fd, length: u64, extent: Extent, mut stored: std.bytes.Bytes) needs { std.sys.Fs } fails { Refused } {
     if extent.offset < HEADER_BYTES || extent.end() > length { fail damaged("an extent", "at ${extent.offset} lies outside the committed file") }
-    let stored = read_at(fd, extent.offset, extent.stored.to_u64())?
-    if check_of(stored) != extent.check { fail damaged("an extent", "at ${extent.offset} differs from its check") }
-    stored
+    stored.clear()
+    read_onto(fd, extent.offset, extent.stored.to_u64(), mut stored)?
+    if check_of(stored.view_of()) != extent.check { fail damaged("an extent", "at ${extent.offset} differs from its check") }
 }

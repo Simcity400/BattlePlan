@@ -1,7 +1,7 @@
 /// What the readers of the map make of a whole small map, and how each says that a file is missing or wrong.
 namespace content.map
 
-const DEFINES: str = "NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 15 }, NMilitary = { AMPHIBIOUS_INVADE_MOVEMENT_COST = 24.0, LAND_SPEED_MODIFIER = 0.05, RIVER_CROSSING_SPEED_PENALTY = -0.25, RIVER_CROSSING_SPEED_PENALTY_LARGE = -0.5 }, NNavy = { NAVAL_SPEED_MODIFIER = 0.1, AMPHIBIOUS_INVADE_SPEED_BASE = 0.5 } }"
+const DEFINES: str = "NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 11 }, NMilitary = { AMPHIBIOUS_INVADE_MOVEMENT_COST = 19.0, LAND_SPEED_MODIFIER = 0.07, RIVER_CROSSING_SPEED_PENALTY = -0.18, RIVER_CROSSING_SPEED_PENALTY_LARGE = -0.35 }, NNavy = { NAVAL_SPEED_MODIFIER = 0.13, AMPHIBIOUS_INVADE_SPEED_BASE = 0.4 } }"
 priv fn defines() -> content.defines_values.Defines needs { lua.Native } fails { content.Failure } { content.defines_values.Defines.load([("made.lua", std.bytes.of_str(DEFINES))])? }
 
 priv fn states_of(folder: str, resources: str, state: str) -> (content.map.states.States, Vec<content.map.states.Diagnostic>) needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
@@ -35,7 +35,7 @@ test "a state: the last word counts, provinces off the map are left out, and the
         let (states, notes) = states_of(folder.path(), "resources = { }", text)?
         let .Some(own) = states.get(1) else { fail content.Failure.content("no state") }
         assert own.name_key == .Ok("ONE") && own.manpower == .Some(5) && !own.impassable && own.category == .Some("town") && own.provinces == [2, 3] && own.victory_points == [(2, 5)]
-        assert own.buildings.get_cloned("fort") == .Some(content.map.states.BuildingLevel { level: 15, conditional: false }) && own.buildings.get_cloned("port") == .Some(content.map.states.BuildingLevel { level: 2, conditional: true })
+        assert own.buildings.get_cloned("fort") == .Some(content.map.states.BuildingLevel { level: 11, conditional: false }) && own.buildings.get_cloned("port") == .Some(content.map.states.BuildingLevel { level: 2, conditional: true })
         assert own.province_buildings.get_view(3) is .Some(inner) && inner.get_cloned("bunker") == .Some(content.map.states.BuildingLevel { level: 4, conditional: false }) && own.skipped_history == ["1939.1.1"]
         assert states.source(1) is .Some(path) && path == b"history/states/1-Made.txt" && states.definitions().len() == 1
         let causes: Vec<Option<content.map.states.MisreadCause>> = [note.cause for note in notes]
@@ -132,16 +132,13 @@ test "the whole map: what lies where, who touches whom, and how far raids go" {
     }
 }
 
-test "states and the ways between provinces come back from their packed form" {
+test "states come back from their kept form" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-packed")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let text = "state = { id = 1 name = \"ONE\" impassable = maybe state_category = town provinces = { 2 3 99 } resources = { oil = 3 } history = { victory_points = { 2 5 } buildings = { fort = 2 3 = { bunker = 4 } } 1939.1.1 = { } } }"
         let (states, _) = states_of(folder.join("states")?, "resources = { oil = { } }", text)?
-        let out = std.buf.new<u8>()
-        states.pack(mut out)
-        let bytes = out.view_of().to_vec()
-        let reader = bind.reader_with_limit(bytes, bytes.len())?
-        assert content.map.states.States.unpack(bytes, mut reader)? == states && reader.at == bytes.len() && states.definitions().len() == 1
+        let back: content.map.states.States = content.kept.kept_value(content.kept.kept_bytes(states))?
+        assert back == states && states.definitions().len() == 1
     }
 }

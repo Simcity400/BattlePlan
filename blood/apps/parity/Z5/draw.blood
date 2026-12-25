@@ -197,9 +197,9 @@ pub fn Made.release(move made: Made) needs { wgpu.Gpu } {
     for x in buffers { x.release() }
 }
 
-priv fn color_of(parts: Vec<f64>) -> wgpu.Color { wgpu.Color { r: parts[0], g: parts[1], b: parts[2], a: parts[3] } }
+fn color_of(parts: Vec<f64>) -> wgpu.Color { wgpu.Color { r: parts[0], g: parts[1], b: parts[2], a: parts[3] } }
 
-priv fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails { UnknownWord } {
+fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails { UnknownWord } {
     let colors: Vec<wgpu.ColorAttachment> = []
     for color in pass.color {
         colors.push(wgpu.ColorAttachment { view: made.views[color.view], load: load_op(color.load)?, store: store_op(color.store)?, clear: color_of(color.clear) })
@@ -207,7 +207,7 @@ priv fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails {
     colors
 }
 
-priv fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails { UnknownWord } {
+fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails { UnknownWord } {
     for depth in pass.depth {
         return .Some(wgpu.DepthAttachment {
             view: made.views[depth.view]
@@ -219,7 +219,7 @@ priv fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails
     .None
 }
 
-priv fn Made.span(made: Made, command: Command) -> wgpu.Span { wgpu.Span { buffer: made.buffers[command.at], at: command.offset, len: command.size } }
+fn Made.span(made: Made, command: Command) -> wgpu.Span { wgpu.Span { buffer: made.buffers[command.at], at: command.offset, len: command.size } }
 
 priv fn Made.play(made: Made, mut pass: wgpu.RenderPass, command: Command) needs { wgpu.Gpu } fails { UnknownWord } {
     match command.kind {

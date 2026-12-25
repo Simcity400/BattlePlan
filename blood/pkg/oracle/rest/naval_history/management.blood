@@ -1,0 +1,248 @@
+/// How fleets are kept up: repairs, refits and what a task force should be made of.
+namespace oracle.rest.naval_history
+
+fn compare_management(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let saved: view content.save.naval_management.Pack = save.naval_management
+    // Each of them is asked, whatever the others say.
+    let passed = report.attempt("NavalRepairCountries") { mut report => try compare_repair_countries(captured, saved, countries, mut report) }
+    if !report.attempt("NavalRepairFleets", { mut report => try compare_fleets(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("NavalRepairTaskForces", { mut report => try compare_task_forces(captured, saved, tokens, mut report) }) { passed = false }
+    if !report.attempt("NavalTaskForceComposition", { mut report => try compare_compositions(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("NavalRepairBases", { mut report => try compare_bases(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("NavalRepairQueue", { mut report => try compare_queues(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("NavalRefitShips", { mut report => try compare_refits(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("NavalRefitProgress", { mut report => try compare_progress(captured, save, mut report) }) { passed = false }
+    if !report.attempt("NavalRepairChildren", { mut report => try compare_repair_children(captured, saved, mut report) }) { passed = false }
+    if !passed { fail oracle.invalid("naval management comparisons failed") }
+}
+
+priv fn compare_repair_countries(captured: oracle.Captured, saved: content.save.naval_management.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRepairCountryRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        if left.contains(tag) { fail oracle.invalid("duplicate naval repair country tag") }
+        left.insert(tag.to_owned(), at)
+    }
+    let count: u64 = 0
+    saved.countries.for_each { tag, expected =>
+        if report.is_canonical(tag) {
+            count += 1
+            let label = "naval repair country ${oracle.text_of(tag)}"
+            let place = left.remove(tag)
+            if place is .Some(at) {
+                report.equal({ => "$label.max_factories_for_repair" }, Option.Some(rows[at].max_factories_for_repair), expected.max_factories_for_repair)
+                report.equal({ => "$label.max_allowed_dockyards_to_repair" }, Option.Some(rows[at].max_allowed_dockyards_to_repair), expected.max_allowed_dockyards_to_repair)
+                report.equal({ => "$label.num_used_dockyards" }, Option.Some(rows[at].num_used_dockyards), expected.num_used_dockyards)
+            } else { report.difference(label, "absent", "present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("naval repair country ${oracle.text_of(tag)}", "present", "absent") }
+    report.compared("NavalRepairCountries", count)
+}
+
+/// Where the rows of a table with one number as its key stand; what the save has too is taken out.
+priv fn places_of(count: u64, number: (u64) -> u64) -> std.BTreeMap<u64, u64> {
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for at in 0..count { places.insert(number(at), at) }
+    places
+}
+priv fn compare_fleets(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRepairFleetRow> = captured.frame.complete()?
+    let left = places_of(rows.len(), { at => rows[at].fleet })
+    let count: u64 = 0
+    saved.fleets.for_each { fleet, expected =>
+        if report.is_canonical(expected.country) {
+            count += 1
+            let place = left.remove(fleet)
+            if place is .Some(at) { report.equal({ => "fleet $fleet.automated_homebase" }, Option.Some(rows[at].automated_homebase != 0), expected.automated_homebase) } else { report.difference("fleet $fleet.automated_homebase", "absent", "present") }
+        }
+    }
+    left.for_each { fleet, _ => report.difference("naval repair fleet $fleet", "present", "absent") }
+    report.compared("NavalRepairFleets", count)
+}
+
+/// A handle that the save only has when there is one.
+priv fn if_any(handle: u64) -> Option<u64> { if handle != 0 { .Some(handle) } else { .None } }
+priv fn compare_task_forces(captured: oracle.Captured, saved: content.save.naval_management.Pack, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.naval.NavalRepairTaskForceRow> = captured.frame.complete()?
+    let left = places_of(rows.len(), { at => rows[at].task_force })
+    let count: u64 = 0
+    saved.task_forces.for_each { task, expected =>
+        if report.is_canonical(expected.country) {
+            count += 1
+            let place = left.remove(task)
+            if place is .Some(at) {
+                let merge = rows[at].merge_after_repair
+                let is_there = merge != 0 && oracle.found(forces.len(), { own => forces[own].id }, merge).is_some()
+                compare_task_force(rows[at], if is_there { .Some(merge) } else { .None }, expected, tokens, mut report)?
+            } else { report.difference("task force $task", "absent", "present") }
+        }
+    }
+    left.for_each { task, _ => report.difference("naval repair task force $task", "present", "absent") }
+    report.compared("NavalRepairTaskForces", count)
+}
+/// `merge` is the task force that this one joins when it is repaired, if that one is still there.
+priv fn compare_task_force(row: record.tables.domains.naval.NavalRepairTaskForceRow, merge: Option<u64>, expected: content.save.naval_management.TaskForce, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "task force ${row.task_force}"
+    report.equal({ => "$label.repair_mode" }, Option.Some(row.repair_mode), expected.repair_mode)
+    report.equal({ => "$label.repair_split" }, row.repair_split != 0, expected.repair_split)
+    let target: Option<u32> = if row.repair_target != 0 { .Some(row.repair_target) } else { .None }
+    report.equal({ => "$label.repair_target" }, target, expected.repair_target)
+    report.equal({ => "$label.auto_reinforcement" }, row.auto_reinforcement != 0, expected.auto_reinforcement)
+    report.equal({ => "$label.refit_equipment_variant" }, if_any(row.refit_variant), expected.refit_variant)
+    report.equal({ => "$label.refit_to_variant_after_repair" }, if_any(row.refit_after_repair), expected.refit_after_repair)
+    report.equal({ => "$label.merge_with_after_repair" }, merge, expected.merge_after_repair)
+    let .Some(composition) = oracle.there(expected.composition) else {
+        report.difference("$label.ai_taskforce_composition", "absent", "present")
+        return
+    }
+    let selected: Option<Vec<u8>> = .None
+    if row.composition_token != tokens.fixed_id(.Unselected)? {
+        let .Some(name) = tokens.word(row.composition_token) else { fail oracle.invalid("naval AI composition token missing from recorded dictionary") }
+        selected = .Some(name.to_owned())
+    }
+    report.equal({ => "$label.ai_taskforce_composition.selection" }, selected, composition.template)
+}
+
+/// What a task force should be made of, and what of it is there. A place of its own, because the order counts.
+priv const LISTS: [str; 2] = ["requirements", "fulfillment"]
+impl oracle.Debug for content.save.naval_management.Entry { fn debug(value: Self, mut out: str) { out.push("Entry { sub_unit: ${value.sub_unit}, role: ${value.role}, amount: ${value.amount} }") } }
+priv fn compare_compositions(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalTaskForceCompositionRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, u8), Vec<(u32, content.save.naval_management.Entry)>> = std.BTreeMap.new()
+    // The table rises by task force, list and place.
+    for row in rows {
+        if row.kind > 1 { fail oracle.invalid("naval composition kind is neither requirements nor fulfillment") }
+        let own = left.remove((row.task_force, row.kind)) ?? []
+        own.push((row.ordinal, content.save.naval_management.Entry { sub_unit: row.sub_unit, role: row.role, amount: row.amount }))
+        left.insert((row.task_force, row.kind), own)
+    }
+    saved.task_forces.for_each { task, force =>
+        if report.is_canonical(force.country) && oracle.there(force.composition) is .Some(composition) {
+            for kind in 0..2u64 {
+                let label = "task force $task.ai_taskforce_composition.${LISTS[kind]}"
+                let entries = if kind == 0 { oracle.there(composition.requirements) } else { oracle.there(composition.fulfillment) }
+                if entries is .Some(list) {
+                    let own = left.remove((task, kind.to_u8())) ?? []
+                    let expected: Vec<(u32, content.save.naval_management.Entry)> = [(at.to_u32(), list[at]) for at in 0..list.len()]
+                    report.equal({ => label.clone() }, own, expected)
+                } else { report.difference(label, "absent", "present") }
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("naval composition ${oracle.debugged(key)}", "present", "absent") }
+    report.compared("NavalTaskForceComposition", rows.len())
+    report.limitation("the composition's runtime definition preference is not serialized; ordered sub-unit, role and amount entries compare independently", "NavalTaskForceComposition.definition")
+}
+
+priv fn compare_bases(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRepairBaseRow> = captured.frame.complete()?
+    let count: u64 = 0
+    for base in saved.bases {
+        if !report.is_canonical(base.country) { continue }
+        count += 1
+        if oracle.found(rows.len(), { at => rows[at].province.to_u64() }, base.province.to_u32().to_u64()) is .Some(at) { report.equal({ => "naval repair base ${base.province}.priority" }, rows[at].priority, base.priority) } else {
+            report.difference("naval repair base ${base.province}.priority", "absent", "present")
+        }
+    }
+    report.compared("NavalRepairBases", count)
+    report.limitation("per-base allocated repair dockyards are runtime allocation state, not serialized; country dockyard budget and use compare separately", "NavalRepairBases.allocated_dockyards")
+}
+/// The numbers of the entries of a list beside them.
+priv fn numbered(list: [u64]) -> Vec<(u32, u64)> { [(at.to_u32(), list[at]) for at in 0..list.len()] }
+/// The ships in each harbour in the order of their repair.
+priv fn compare_queues(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    // Whether the save has the harbour of a country that counts.
+    let provinces: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+    for base in saved.bases {
+        let known = provinces.get_cloned(base.province.to_u32()) ?? false
+        provinces.insert(base.province.to_u32(), known || report.is_canonical(base.country))
+    }
+    let rows: Vec<record.tables.domains.naval.NavalRepairQueueRow> = captured.frame.complete()?
+    let actual: std.BTreeMap<u32, Vec<(u32, u64)>> = std.BTreeMap.new()
+    for row in rows {
+        if provinces.get_cloned(row.province) == .Some(false) { continue }
+        let own = actual.remove(row.province) ?? []
+        own.push((row.ordinal, row.ship))
+        actual.insert(row.province, own)
+    }
+    let count: u64 = 0
+    for base in saved.bases {
+        if !report.is_canonical(base.country) { continue }
+        count += base.ships.len()
+        report.equal({ => "naval base ${base.province}.ships_in_repair" }, actual.get_cloned(base.province.to_u32()) ?? [], numbered(base.ships))
+    }
+    actual.for_each { province, _ => if provinces.get_cloned(province) != .Some(true) { report.difference("naval base $province.ships_in_repair", "present", "absent") } }
+    report.compared("NavalRepairQueue", count)
+}
+
+priv fn compare_refits(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let lines: Vec<record.tables.domains.naval.NavalRefitProgressRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.naval.NavalRefitShipRow> = captured.frame.complete()?
+    let left = places_of(rows.len(), { at => rows[at].ship })
+    let count: u64 = 0
+    saved.ships.for_each { ship, expected =>
+        if report.is_canonical(expected.country) {
+            count += 1
+            let line: Option<u64> = .None
+            let place = left.remove(ship)
+            if place is .Some(at) && rows[at].resolve_line(lines).is_some() { line = .Some(rows[at].line) }
+            report.equal({ => "ship $ship.refit_production_line" }, line, expected.refit_production_line)
+        }
+    }
+    left.for_each { ship, _ => report.difference("naval refit ship $ship", "present", "absent") }
+    report.compared("NavalRefitShips", count)
+}
+priv fn compare_progress(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRefitProgressRow> = captured.frame.complete()?
+    let left = places_of(rows.len(), { at => rows[at].line })
+    let .Some(countries) = oracle.there(save.production.countries) else { fail oracle.invalid("saved production countries absent") }
+    let count: u64 = 0
+    countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("saved production wrapper absent") }
+            for line in production.lines {
+                if line.kind != game.values.native.production_line.KIND_SHIP_REFIT { continue }
+                let place = left.remove(line.base.id)
+                if place is .Some(at) {
+                    report.equal({ => "naval refit line ${line.base.id}.produced" }, rows[at].progress_raw, oracle.raw(line.base.produced) ?? 0)
+                    count += 1
+                } else { report.difference("naval refit line ${line.base.id}.produced", "absent", "present") }
+            }
+        }
+    }
+    left.for_each { line, _ => report.difference("naval refit progress $line", "present", "absent") }
+    report.compared("NavalRefitProgress", count)
+}
+
+/// The task forces that were split off for repair, in their order.
+priv fn compare_repair_children(captured: oracle.Captured, saved: content.save.naval_management.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalRepairChildRow> = captured.frame.complete()?
+    let groups = oracle.runs(rows.len(), { at => rows[at].task_force })
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.task_forces.for_each { task, expected =>
+        if report.is_canonical(expected.country) {
+            let _ = seen.insert(task)
+            let group = oracle.group_of(groups, task)
+            let own: Vec<(u32, u64)> = [(rows[at].ordinal, rows[at].child) for at in group.from..group.to]
+            report.equal({ => "task force $task.repair_child" }, own, numbered(expected.repair_children))
+        }
+    }
+    for group in groups { if !seen.contains(group.parent) { report.difference("task force ${group.parent}.repair_child", "present", "absent") } }
+    report.compared("NavalRepairChildren", rows.len())
+}
+
+test "a task force is held against the save, word for word" {
+    let row = record.tables.domains.naval.NavalRepairTaskForceRow { task_force: 5, repair_mode: 1, repair_split: 0, repair_target: 0, auto_reinforcement: 1, refit_variant: 0, refit_after_repair: 7, composition_token: 0, merge_after_repair: 0 }
+    let expected = content.save.naval_management.TaskForce.default()
+    expected.repair_mode = .Some(1)
+    expected.auto_reinforcement = true
+    expected.refit_after_repair = .Some(8)
+    let report = oracle.Report.new(.None)
+    compare_task_force(row, .None, expected, oracle.Tokens { rows: [] }, mut report)?
+    assert report.differences == ["task force 5.refit_to_variant_after_repair: replay Some(7), save Some(8)", "task force 5.ai_taskforce_composition: replay \"absent\", save \"present\""]
+}

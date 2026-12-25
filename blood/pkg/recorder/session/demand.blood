@@ -1,0 +1,121 @@
+/// What the collector must read for the map modes that mods write themselves: their scripts may ask for things that are dear to read, such
+/// as who shares technology with whom, or who controls each state. In the helper.
+namespace recorder.session
+
+struct Demand { victory_point: bool, sharing_roster: bool, all_controllers: bool, controller_states: std.BTreeSet<u32> }
+fn Demand.json(demand: Demand) -> std.json.Value {
+    let states: Vec<std.json.Value> = []
+    demand.controller_states.for_each { state => states.push(game.json.of_u64(state.to_u64())) }
+    game.json.object([
+        ("victory_point", game.json.of_bool(demand.victory_point))
+        ("sharing_roster", game.json.of_bool(demand.sharing_roster))
+        ("all_controllers", game.json.of_bool(demand.all_controllers))
+        ("controller_states", game.json.list(move states))
+    ])
+}
+/// For a stack in which something can't be read: everything.
+fn Demand.everything() -> Demand { Demand { victory_point: true, sharing_roster: true, all_controllers: true, controller_states: std.BTreeSet.new() } }
+
+/// Whether a condition asks who shares technology, itself or through a scripted trigger. A key with a `$` may become anything.
+fn reaches_sharing(items: [content.parser.Item], templates: content.script.scripted_trigger_grammar.ScriptedTriggers, mut visited: std.BTreeSet<Vec<u8>>) -> bool {
+    for item in items {
+        if item.keyword_is("is_in_tech_sharing_group") { return true }
+        let key: Vec<u8> = if item.key is .Some(own) { own.clone() } else { [] }
+        for byte in key { if byte == '$' { return true } }
+        if item.value.items() is .Some(body) && reaches_sharing(body, templates, mut visited) { return true }
+        let folded = content.parser.lower(key)
+        if !visited.insert(folded.clone()) { continue }
+        if templates.templates.get_view(folded) is .Some(template) && template.body is .Ok(body) && reaches_sharing(body, templates, mut visited) { return true }
+    }
+    false
+}
+
+fn read_demand(layers: content.layers.Layers, language: str) -> Demand needs { content.Reading, lua.Native } fails { content.Failure } {
+    let modes = content.map.scripted_map_modes.read(layers)?
+    let demand = Demand { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: std.BTreeSet.new() }
+    if modes.modes.is_empty() { return demand }
+    let defines = try content.defines.read(layers)
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, defines)?
+    let templates = content.names.scripted_triggers.read(layers, products.names)?
+    for mode in modes.modes {
+        look_at_layer(mode.bottom, templates, mut demand)
+        look_at_layer(mode.top, templates, mut demand)
+    }
+    let texts = content.texts.localisation.read(layers, language)?
+    let scripted = content.texts.scripted_localisation.names(layers, products.names)?
+    let pending: Vec<str> = []
+    for mode in modes.modes {
+        pending.push("${mode.name}_tooltip")
+        pending.push("${mode.name}_tooltip_delayed")
+    }
+    look_at_texts(move pending, texts, scripted, templates, mut demand)
+    demand
+}
+
+priv fn look_at_layer(layer: content.map.scripted_map_modes.Layer, templates: content.script.scripted_trigger_grammar.ScriptedTriggers, mut demand: Demand) {
+    if asks_for_sharing(layer.color, templates) { demand.sharing_roster = true }
+    if layer.targets is .Some(targets) && asks_for_sharing(targets, templates) { demand.sharing_roster = true }
+    if layer.kind != .StateController { return }
+    let block: Vec<content.parser.Item> = if layer.targets is .Some(targets) { targets.clone() } else { [] }
+    if block.is_empty() {
+        demand.all_controllers = true
+        return
+    }
+    let named = content.politics.country_scorers.script_targets(block)
+    if !named.arrays.is_empty() { demand.all_controllers = true }
+    for target in named.targets {
+        let text = (try std.text.from_utf8_slice(target)).ok() ?? ""
+        let number: Option<u32> = try std.num.parse_u32(text)
+        if number is .Some(state) { if state > 0 { let _ = demand.controller_states.insert(state) } } else { demand.all_controllers = true }
+    }
+}
+priv fn asks_for_sharing(items: [content.parser.Item], templates: content.script.scripted_trigger_grammar.ScriptedTriggers) -> bool {
+    let visited: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    reaches_sharing(items, templates, mut visited)
+}
+
+/// Up to the next `mark`, and what stands behind it.
+priv fn cut_at(text: str, mark: u8) -> Option<(str, str)> {
+    let bytes: [u8] = text
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), mark)
+    if at == bytes.len() { .None } else { .Some(("${text[..at]}", "${text[at + 1..]}")) }
+}
+priv fn before_bar(text: str) -> str { if cut_at(text, '|') is .Some((head, _)) { head } else { text.clone() } }
+
+/// Follows the tooltips through every text and scripted text that they name.
+priv fn look_at_texts(move pending: Vec<str>, texts: content.texts.localisation.Localisation, scripted: content.texts.scripted_localisation.Names, templates: content.script.scripted_trigger_grammar.ScriptedTriggers, mut demand: Demand) {
+    let visited: Set<str> = Set.new()
+    while pending.len() > 0 {
+        let .Some(key) = pending.try_pop() else { return }
+        if !visited.insert(key.clone()) { continue }
+        if texts.get(key) is .Some(stored) {
+            let told = try texts.localise(std.bytes.of_str(key))
+            let text: str = if told is .Ok(expanded) { expanded.clone() } else { stored.to_owned() }
+            let rest = text.clone()
+            while cut_at(rest, '$') is .Some((_, behind)) {
+                let .Some((named, after)) = cut_at(behind, '$') else { break }
+                pending.push(before_bar(named))
+                rest = after
+            }
+            rest = text
+            while cut_at(rest, '[') is .Some((_, behind)) {
+                let .Some((named, after)) = cut_at(behind, ']') else { break }
+                let property = before_bar(named)
+                while cut_at(property, '.') is .Some((_, last)) { property = last }
+                if std.text.eq_ignore_ascii_case(property, "GetCapitalVictoryPointName") { demand.victory_point = true }
+                pending.push(property)
+                rest = after
+            }
+        }
+        if scripted.entries.get_view(std.bytes.of_str(key)) is .Some(entry) {
+            for text in entry.texts {
+                if asks_for_sharing(text.trigger.items(), templates) { demand.sharing_roster = true }
+                match text.value {
+                    .Some(.Key(own)) => pending.push(std.text.from_utf8_lossy(own))
+                    .Some(.RandomList(list)) => for member in list.members { pending.push(std.text.from_utf8_lossy(member.key)) }
+                    .None => ()
+                }
+            }
+        }
+    }
+}

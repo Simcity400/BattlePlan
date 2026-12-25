@@ -1,0 +1,105 @@
+/// What a country's stability and war support are made from.
+namespace oracle.rest.stability
+
+/// The group "stability" with one group inside for each of the two tables.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("stability", { mut report => try compare_tables(captured, save, mut report) }) }
+priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let whole = report.attempt_table(.CountryStabilityInputs) { mut report => try compare_inputs(captured, save, countries, mut report) }
+    if !report.attempt_table(.CountryStabilityLines, { mut report => try note_lines(captured, mut report) }) { whole = false }
+    if !whole { fail oracle.invalid("stability input or line comparison incomplete; see per-table errors") }
+}
+
+/// The table is read a country at a time, so only those read in this hour are held against the save.
+priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryStabilityInputRow> = captured.frame.complete()?
+    let slices = captured.slices()?
+    let hour = captured.frame.hour
+    let is_full = report.full_refresh()
+    let left: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for owner in slices.owners_read_in(.CountryStabilityInputs, hour) { let _ = left.insert(countries.required_tag(owner)?.to_owned()) }
+    if is_full { for (_, at) in countries.links { if countries.rows[at].canonical_slot != 0 { let _ = left.insert(countries.rows[at].tag.clone()) } } }
+    let (compared, stale, without_ratio, without_host) = (0u64, 0u64, 0u64, 0u64)
+    for row in rows {
+        if !is_full && slices.read_hour(.CountryStabilityInputs, row.country) != .Some(hour) {
+            stale += 1
+            continue
+        }
+        let tag = countries.required_tag(row.country)?
+        let _ = left.remove(tag)
+        let label = oracle.shown(tag)
+        let .Some(saved) = save.countries.get_view(tag) else {
+            report.difference("country $label stability inputs", "present", "absent")
+            continue
+        }
+        compared += 1
+        report.scalar(label, "stability inputs stability", .Some(row.stability_raw), oracle.raw(saved.stability))
+        report.scalar(label, "stability inputs war_support", .Some(row.war_support_raw), oracle.raw(saved.war_support))
+        if report.recorded(row.recruitment_ratio, "CountryStabilityInputs.recruitment_ratio", { => label.clone() }) is .Some(kept) {
+            if kept is .Some(ratio) { report.check({ => "$label.manpower.ratio" }, Option.Some(ratio), Option.Some(saved.recruitment_ratio ?? 0)) } else { without_ratio += 1 }
+        }
+        if report.recorded(row.exile_host, "CountryStabilityInputs.exile_host", { => label.clone() }) is .Some(kept) {
+            if kept is .Some(host) {
+                let diplomacy: Option<view content.save.intel.Diplomacy> = if save.intel.countries.get_view(tag) is .Some(own) { oracle.there(own.diplomacy) } else { .None }
+                compare_exile(row, host, diplomacy, saved, countries, label, mut report)?
+            } else { without_host += 1 }
+        }
+        compare_terms(row, saved.stability_terms, label, mut report)
+    }
+    left.for_each { tag => report.difference("country ${oracle.text_of(tag)} stability inputs", "absent", "the row of a country read at this hour") }
+    if stale != 0 { report.limitation("stability inputs ${record.tables.STAGGER_LIMITATION}", "CountryStabilityInputs: $stale countries read before hour $hour") }
+    if without_ratio != 0 { report.incomplete("CountryStabilityInputs.recruitment_ratio", "input was not recorded for $without_ratio countries") }
+    if without_host != 0 { report.incomplete("CountryStabilityInputs.exile_host", "input was not recorded for $without_host countries") }
+    report.compared("CountryStabilityInputs", compared)
+    report.limitation(
+        "no save writer serializes the war predicates (the current war test, offensive and defensive war), the interception ring sum, world tension used by war support, the loaded defines, the tracked modifier getter values, the tree's child count or the active language; the ruling party's popularity is saved per party but not joined here. These fields decode but are not certified against a save",
+        "CountryStabilityInputs: ${rows.len()} rows"
+    )
+}
+/// What a government in exile brings along. `host` is the country it lives in, at most 0 for one that is at home.
+priv fn compare_exile(row: record.tables.domains.politics.CountryStabilityInputRow, host: i32, diplomacy: Option<view content.save.intel.Diplomacy>, saved: content.save.Country, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let actual: Option<Vec<u8>> = .None
+    if host > 0 { actual = .Some(countries.required_tag(host.to_u32())?.to_owned()) }
+    let (expected, legitimacy, leaders): (Option<Vec<u8>>, Option<i64>, Option<i32>) = if diplomacy is .Some(own) { (own.exile_host.clone(), oracle.raw(own.legitimacy), own.exile_army_leaders) } else { (.None, .None, .None) }
+    report.check({ => "$label.exile_host" }, actual, expected)
+    if host <= 0 { return }
+    if report.recorded_copy(row.exile_legitimacy, "CountryStabilityInputs.exile_legitimacy", { => label.clone() }) is .Some(value) { report.check({ => "$label.legitimacy" }, value, legitimacy) }
+    if report.recorded_copy(row.exile_leaders, "CountryStabilityInputs.exile_leaders", { => label.clone() }) is .Some(value) { report.check({ => "$label.exile_army_leaders" }, value, leaders) }
+    compare_manpower(row.exile_manpower, saved.exile_manpower, "exile_manpower", label, mut report)
+    compare_manpower(row.exile_manpower_cap, saved.exile_manpower_cap, "exile_manpower_cap", label, mut report)
+}
+/// The save has it only above zero; a number that could not be read is a difference in any case.
+priv fn compare_manpower(field: record.rows.Recorded<Option<i32>>, saved: Option<i32>, name: str, label: str, mut report: oracle.Report) {
+    let .Some(actual) = report.recorded_copy(field, name, { => label.clone() }) else { return }
+    report.scalar_checks += 1
+    let written: Option<i32> = if actual is .Some(own) && own > 0 { .Some(own) } else { .None }
+    if actual.is_none() || written != saved { report.difference("$label.$name", actual, saved) }
+}
+/// The game keeps most of these with 15 binary places and writes them with five decimal ones.
+priv fn compare_terms(row: record.tables.domains.politics.CountryStabilityInputRow, saved: content.save.StabilityTerms, label: str, mut report: oracle.Report) {
+    report.check({ => "$label.propaganda_stability_penalty" }, record.tables.base.q15_to_saved_fixed5(row.propaganda_stability_q15), oracle.raw(saved.propaganda_stability_penalty) ?? 0)
+    report.check({ => "$label.coastal_protection_ratio" }, row.coastal_protection_stability_raw, oracle.raw(saved.coastal_protection_ratio) ?? 0)
+    report.check({ => "$label.being_bombed_support_penalty" }, record.tables.base.q15_to_saved_fixed5(row.bombing_war_support_q15), oracle.raw(saved.being_bombed_support_penalty) ?? 0)
+    report.check({ => "$label.heroes_dying_war_support_penalty" }, record.tables.base.q15_to_saved_fixed5(row.heroes_war_support_q15), oracle.raw(saved.heroes_dying_war_support_penalty) ?? 0)
+    report.check({ => "$label.convoy_raiding_war_support_penalty" }, record.tables.base.q15_to_saved_fixed5(row.convoys_war_support_q15), oracle.raw(saved.convoy_raiding_war_support_penalty) ?? 0)
+    report.check({ => "$label.propaganda_war_support_penalty" }, record.tables.base.q15_to_saved_fixed5(row.propaganda_war_support_q15), oracle.raw(saved.propaganda_war_support_penalty) ?? 0)
+}
+
+priv fn note_lines(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryStabilityLineRow> = captured.frame.complete()?
+    report.compared("CountryStabilityLines", 0)
+    report.limitation(
+        "the country modifier tree and the source pairing are runtime state no writer serializes; lines, identities and unpaired display text decode but have no save comparison",
+        "CountryStabilityLines: ${rows.len()} rows"
+    )
+}
+
+test "manpower of an exile is only saved above zero" {
+    let report = oracle.Report.new(.None)
+    compare_manpower(.Value(.Some(0)), .None, "exile_manpower", "GER", mut report)
+    compare_manpower(.Value(.Some(5)), .Some(5), "exile_manpower", "GER", mut report)
+    assert report.differences.is_empty() && report.scalar_checks == 2
+    compare_manpower(.Value(.None), .None, "exile_manpower", "GER", mut report)
+    compare_manpower(.Value(.Some(-5)), .Some(5), "exile_manpower", "GER", mut report)
+    assert report.differences == ["GER.exile_manpower: replay None, save None", "GER.exile_manpower: replay Some(-5), save Some(5)"]
+}

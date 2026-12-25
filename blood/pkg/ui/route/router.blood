@@ -224,8 +224,8 @@ priv fn Router.press(mut r: Router, layers: [Layer], at: draw.marks.Point, butto
         r.moved_far = false
         r.is_pressed = true
         r.down[button_place(button)] = true
-        // The keyboard leaves a widget when something else is pressed.
-        if r.focused is .Some(key) { if is_inner(layers, key) && !is_shut { r.focus(layers, .None, mut told) } }
+        // The keyboard leaves a widget when something else is pressed, also what lies over it.
+        if r.focused is .Some(key) { if is_inner(layers, key) { r.focus(layers, .None, mut told) } }
         return
     }
     let is_click = r.could_be_click(now)

@@ -1,0 +1,325 @@
+/// A made-up navy for the tests: two countries, some hulls, and one of everything that can help or harm a ship. None of it is the game's.
+/// The settings are those of the engine's own tests.
+namespace simulator.loadout
+
+priv const HULLS: str = "equipments = {
+	zz_battle_hull = {
+		is_archetype = yes type = capital_ship
+		module_slots = {
+			zz_main_slot = { required = yes allowed_module_categories = { zz_heavy_guns } }
+			zz_side_slot = { required = no allowed_module_categories = { zz_heavy_guns } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_main_slot = zz_long_gun zz_engine_slot = zz_boilers }
+		manpower = 900 max_strength = 200 reliability = 0.8 armor_value = 30 naval_speed = 10 naval_range = 2000 naval_weather_penalty_factor = 1
+		surface_detection = 13 surface_visibility = 37 naval_dominance_factor = 200 build_cost_ic = 2700
+	}
+	zz_battle_hull_1 = { archetype = zz_battle_hull module_slots = inherit year = 1934 }
+	zz_picket_hull = {
+		is_archetype = yes type = screen_ship
+		module_slots = {
+			zz_main_slot = { required = yes allowed_module_categories = { zz_light_guns } }
+			zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } }
+		}
+		default_modules = { zz_main_slot = zz_quick_gun zz_engine_slot = zz_boilers }
+		manpower = 170 max_strength = 40 reliability = 0.8 naval_speed = 20 naval_weather_penalty_factor = 1 build_cost_ic = 400
+	}
+	zz_picket_hull_1 = { archetype = zz_picket_hull module_slots = inherit year = 1934 }
+	zz_deck_hull = {
+		is_archetype = yes type = { capital_ship carrier }
+		module_slots = { zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } } }
+		default_modules = { zz_engine_slot = zz_boilers }
+		manpower = 1100 max_strength = 170 reliability = 0.8 naval_speed = 15 carrier_size = 2 carrier_surface_detection = 11 build_cost_ic = 3700
+	}
+	zz_deck_hull_1 = { archetype = zz_deck_hull module_slots = inherit year = 1934 }
+	zz_tender_hull = {
+		is_archetype = yes type = support_ship
+		module_slots = { zz_engine_slot = { required = yes allowed_module_categories = { zz_engines } } }
+		default_modules = { zz_engine_slot = zz_boilers }
+		manpower = 210 max_strength = 30 reliability = 0.8 naval_speed = 20 build_cost_ic = 500
+	}
+	zz_tender_hull_1 = { archetype = zz_tender_hull module_slots = inherit year = 1934 modifier_stat = { modifier = zz_fleet_aid value = 3 type = naval_support } }
+	zz_tender_hull_2 = { archetype = zz_tender_hull parent = zz_tender_hull_1 module_slots = inherit year = 1936 }
+	zz_freighter_hull = { is_archetype = yes type = convoy offensive_weapons = no max_strength = 23 reliability = 0.8 naval_speed = 11 build_cost_ic = 71 }
+	zz_freighter_hull_1 = { archetype = zz_freighter_hull year = 1934 }
+	zz_kite = {
+		is_archetype = yes type = naval_bomber carrier_capable = yes
+		air_defence = 7 air_attack = 3 air_agility = 31 maximum_speed = 310 naval_strike_attack = 13 naval_strike_targetting = 11 surface_detection = 9 build_cost_ic = 27
+	}
+	zz_kite_1 = { archetype = zz_kite year = 1934 }
+}
+"
+priv const MODULES: str = "equipment_modules = {
+	zz_long_gun = { category = zz_heavy_guns critical_parts = { zz_magazine } add_stats = { hg_attack = 40 hg_armor_piercing = 30 build_cost_ic = 900 } }
+	zz_quick_gun = { category = zz_light_guns add_stats = { lg_attack = 20 build_cost_ic = 90 } }
+	zz_boilers = { category = zz_engines add_stats = { naval_speed = 5 build_cost_ic = 100 } }
+	zz_ram = { category = zz_light_guns add_equipment_type = capital_ship add_stats = { armor_value = 5 } }
+}
+"
+priv const PARTS: str = "critical_parts = {
+	zz_magazine = {
+		chance = 1 str_damage = 11 org_damage = 7 max_damage_instance = 2
+		stat_penalties = { hg_attack = -0.2 } modifier = { naval_speed_factor = -0.1 }
+	}
+	zz_rudder = { chance = 2 base_damage_instance = 2 str_damage_multiplier = 1.5 stat_penalties = { naval_speed = -0.5 } }
+}
+"
+priv const UNITS: str = "sub_units = {
+	zz_battleship = {
+		sprite = zz_slab type = { capital_ship } categories = { category_zz_line } need = { zz_battle_hull = 1 } priority = 3 critical_parts = { zz_rudder }
+		hit_profile_mult = 1.2 critical_part_damage_chance_mult = 0.5 max_strength = 0.5
+	}
+	zz_destroyer = { type = { screen_ship } need = { zz_picket_hull = 1 } priority = 1 }
+	zz_carrier = { type = { capital_ship carrier } need = { zz_deck_hull = 1 } priority = 4 }
+	zz_tender = { type = { support_ship } need = { zz_tender_hull = 1 } priority = 1 }
+	zz_flyer = { sprite = light_plane type = naval_bomber categories = { category_zz_air } need = { zz_kite = 1 } priority = 3 carrier_air_wing_size = 10 land_air_wing_size = 100 }
+}
+"
+priv const TECHNOLOGIES: str = "@late = 1938
+technologies = {
+	zz_shipwrights = { start_year = 1934 research_cost = 1 enable_equipments = { zz_battle_hull_1 zz_picket_hull_1 } }
+	zz_range_tables = { start_year = @late research_cost = 1 naval_hit_chance = 0.13 zz_battleship = { max_strength = 0.1 naval_speed = 0.2 } }
+}
+"
+priv const IDEAS: str = "ideas = {
+	zz_staff_slot = {
+		zz_bold_captains = { cost = 13 modifier = { naval_damage_factor = 0.07 } equipment_bonus = { zz_big_ships = { instant = yes hg_attack = 0.5 } } }
+		zz_sky_hunters = { cost = 13 equipment_bonus = { zz_kite = { instant = yes naval_strike_attack = 0.5 } } }
+		zz_old_fear = { cost = 13 targeted_modifier = { tag = ZZB navy_capital_ship_attack_factor_against = -0.7 } }
+		zz_new_fear = { cost = 13 targeted_modifier = { tag = ZZA.zz_dreaded_rival navy_capital_ship_attack_factor_against = -0.7 } }
+	}
+}
+"
+priv const SCHOOL: str = "zz_broadside_school = {
+	name = zz_broadside_school xp_type = navy xp_cost = 17 track = zz_gunline_track
+	naval_damage_factor = 0.03
+	zz_flyer = { naval_strike_attack = 0.5 }
+	rewards = {
+		zz_gun_drill = { mastery = 90 naval_hit_chance = 0.02 }
+		zz_salvo_drill = { mastery = 130 naval_damage_factor = 0.04 }
+	}
+}
+"
+priv const LEADERS: str = "leader_traits = {
+	zz_sea_wolf = { type = navy modifier = { naval_damage_factor = 0.03 } }
+	zz_iron_grip = { type = navy modifier = { naval_enemy_retreat_chance = -1 ships_at_battle_start = 4 } }
+}
+leader_skills = { 1 = { cost = 90 type = navy } 2 = { cost = 190 type = navy } 3 = { cost = 290 type = navy } }
+leader_attack_skills = {
+	1 = { type = navy modifier = { naval_damage_factor = 0.01 } }
+	2 = { type = navy modifier = { naval_damage_factor = 0.02 } }
+	3 = { type = navy modifier = { naval_damage_factor = 0.03 } }
+}
+leader_defense_skills = { 1 = { type = navy modifier = { naval_defense_factor = 0.01 } } }
+leader_maneuvering_skills = { 1 = { type = navy modifier = { positioning = 0.01 } } }
+leader_coordination_skills = { 1 = { type = navy modifier = { screening_efficiency = 0.01 } building_module_modifier = { naval_damage_factor = 0.7 } } }
+"
+priv const STATIC_MODIFIERS: str = "night = { naval_detection = -0.2 naval_hit_chance = -0.1 }
+screening_bonus = { naval_hit_chance = 0.17 }
+capital_screening_bonus = { naval_hit_chance = 0.07 }
+pride_of_the_fleet = { naval_damage_factor = 0.08 }
+ship_experience_bonus_max = { naval_damage_factor = 0.27 }
+ship_experience_malus_min = { naval_damage_factor = -0.17 }
+carrier_experience_bonus_max = { carrier_traffic = 0.07 }
+carrier_experience_malus_min = { carrier_traffic = -0.07 }
+weather_rain_light = { naval_detection = -0.1 }
+weather_rain_heavy = { naval_detection = -0.3 naval_strike = -0.7 }
+weather_snow = { naval_detection = -0.13 }
+weather_blizzard = { naval_detection = -0.33 }
+weather_sandstorm = { naval_detection = -0.27 }
+weather_arctic_water = { naval_accidents_chance = 0.07 }
+naval_mines_effect = { naval_accidents_chance = 0.27 }
+zz_fleet_aid = { naval_morale = 0.6 }
+"
+priv const HISTORY: str = "capital = 1
+set_politics = { ruling_party = zeal }
+set_technology = { zz_shipwrights = 1 zz_range_tables = 0 }
+add_ideas = { zz_bold_captains zz_harbour_master }
+set_variable = { zz_sea_hits = 0.15 }
+add_dynamic_modifier = { modifier = zz_sea_spirit }
+set_grand_doctrine = zz_long_watch
+set_sub_doctrine = { sub_doctrine = zz_broadside_school }
+add_mastery = { amount = 100 }
+create_equipment_variant = { name = \"Anvil\" type = zz_battle_hull_1 }
+create_equipment_variant = { name = \"Twin Anvil\" type = zz_battle_hull_1 parent_version = 1 modules = { zz_side_slot = zz_long_gun } upgrades = { zz_plating = 2 } design_team = mio:zz_yard }
+create_equipment_variant = { name = \"Ghost\" type = zz_ghost_hull }
+if = {
+	limit = { has_dlc = \"Zed Seas\" }
+	set_cosmetic_tag = ZZA_blue
+	else = { set_cosmetic_tag = ZZA_red }
+}
+if = { limit = { zz_unsaid = yes } remove_ideas = zz_bold_captains }
+else_if = { limit = { tag = ZZA } capital = 3 }
+if = { limit = { NOT = { tag = ZZB } has_idea = zz_bold_captains } complete_national_focus = zz_first_focus }
+recruit_character = ZZA_marsk
+recruit_character = ZZA_nobody
+set_naval_oob = \"ZZA_fleet\"
+1937.3.2 = { capital = 2 set_technology = { zz_range_tables = 1 } }
+1936.6.1.12 = { capital = 5 }
+"
+priv const ORDERS: str = "units = {
+	fleet = {
+		name = \"First Fleet\" naval_base = 1
+		task_force = {
+			name = \"Main Line\" location = 4
+			ship = { name = \"Zed Hammer\" definition = zz_battleship start_experience_factor = 0.2 pride_of_the_fleet = yes equipment = { zz_battle_hull_1 = { amount = 1 owner = ZZB version_name = \"Anvil\" } } }
+			ship = { name = \"Zed Wren\" definition = zz_destroyer equipment = { zz_picket_hull_1 = { amount = 1 } } }
+			ship = { name = \"Zed Nought\" }
+		}
+	}
+	division = { name = \"nobody asks\" }
+}
+instant_effect = { add_ideas = zz_old_fear }
+"
+
+/// A number with five digits behind the point, as Lua writes it.
+priv fn decimal(value: i64) -> str {
+    let size = if value < 0 { 0 - value } else { value }
+    let behind = "${size % SCALE}"
+    while behind.len() < 5 { behind = "0$behind" }
+    "${if value < 0 { "-" } else { "" }}${size / SCALE}.$behind"
+}
+/// Every setting that the engine asks for, with the values of its own tests, and those that only this package wants.
+priv fn sample_defines() -> str fails { content.Failure } {
+    let text = "NDefines = { NNavy = { }, NAir = { }, NMilitary = { }, NIntel = { }, NGraphics = { }, NProduction = { }, NDoctrines = { } }\n"
+    let _ = simulator.battle.Rules.read_with({ section, key, kind =>
+        let values = simulator.battle.sample_setting(key, kind)?
+        let shown = match kind { .Whole => "${values[0]}", .Fixed => decimal(values[0]), .List => "{ ${std.text.join([decimal(value) for value in values], ", ")} }" }
+        text.push("NDefines.$section.$key = $shown\n")
+        values
+    })?
+    text.push("NDefines.NAir.CAPACITY_PENALTY = 0.5\nNDefines.NAir.THRUST_WEIGHT_AGILITY_FACTOR = 0.4\nNDefines.NAir.USE_SINGLE_NAVAL_ARMAMENT_CATEGORY = false\n")
+    text.push("NDefines.NGraphics.GMT_OFFSET = 0\nNDefines.NGraphics.SOUTH_POLE_OFFSET = 0.1\nNDefines.NGraphics.NORTH_POLE_OFFSET = 0.9\nNDefines.NGraphics.DAY_NIGHT_FEATHER = 0.05\n")
+    text.push("NDefines.NProduction.EQUIPMENT_MODULE_ADD_XP_COST = 4\nNDefines.NProduction.EQUIPMENT_MODULE_REPLACE_XP_COST = 5\nNDefines.NProduction.EQUIPMENT_MODULE_CONVERT_XP_COST = 2\n")
+    text.push("NDefines.NProduction.EQUIPMENT_MODULE_REMOVE_XP_COST = 1\nNDefines.NDoctrines.DEFAULT_REWARD_MASTERY = 110\n")
+    text
+}
+priv fn sample_files() -> Vec<(str, str)> fails { content.Failure } {
+    [
+        ("common/defines/00_zz.lua", sample_defines()?), ("common/country_tags/zz.txt", "ZZA = \"countries/Zedland.txt\"\nZZB = \"countries/Bexmark.txt\"\n")
+        ("common/countries/Zedland.txt", "color = { 60 120 190 }\n"), ("common/countries/Bexmark.txt", "color = { 190 90 60 }\n"), ("common/units/zz.txt", UNITS)
+        ("common/units/critical_parts/zz.txt", PARTS), ("common/units/equipment/zz.txt", HULLS), ("common/units/equipment/modules/zz.txt", MODULES), ("common/technologies/zz.txt", TECHNOLOGIES)
+        ("common/equipment_groups/zz.txt", "zz_big_ships = { equipment_type = { zz_battle_hull } }\n"), ("common/special_projects/projects/zz.txt", "zz_deep_plant = { project_output = { } }\n")
+        ("common/idea_tags/zz.txt", "idea_categories = { zz_staff = { slot = zz_staff_slot type = navy_spirit cost = 13 } }\n"), ("common/ideas/zz.txt", IDEAS)
+        ("common/country_leader/zz.txt", "leader_traits = { zz_harbour_hand = { naval_damage_factor = 0.11 } }\n")
+        ("common/dynamic_modifiers/zz.txt", "zz_sea_spirit = { enable = { always = yes } naval_hit_chance = zz_sea_hits naval_defense_factor = 0.05 }\n")
+        ("common/doctrines/folders/zz.txt", "zz_naval_folder = { name = zz_naval_folder ledger = navy }\n"), ("common/doctrines/tracks/zz.txt", "zz_gunline_track = { name = zz_gunline_track }\n")
+        ("common/doctrines/grand_doctrines/zz.txt", "zz_long_watch = { folder = zz_naval_folder name = zz_long_watch xp_type = navy xp_cost = 23 tracks = { zz_gunline_track } positioning = 0.03 }\n")
+        ("common/doctrines/subdoctrines/zz_naval/zz.txt", SCHOOL), ("common/unit_leader/zz.txt", LEADERS)
+        ("common/characters/zz.txt", "characters = {\n${characters()}\n}\n"), ("common/terrain/zz.txt", "categories = { zz_deeps = { color = { 10 30 70 } movement_cost = 1 naval_terrain = yes naval_detection = -0.03 zz_battleship = { units = { attack = 0.1 movement = -0.2 } } } }\n")
+        ("common/modifiers/zz.txt", STATIC_MODIFIERS), ("common/unit_medals/zz.txt", "unit_medals = { zz_sea_cross = { frame = 1 icon = GFX_zz cost = 3 ship_modifiers = { naval_damage_factor = 0.06 } } }\n")
+        ("common/aces/zz.txt", "modifiers = { zz_steady_hand = { type = naval_bomber chance = 0.5 effect = { naval_strike_targetting_factor = 0.4 } } }\n")
+        ("history/countries/ZZA - Zedland.txt", HISTORY), ("history/units/ZZA_fleet.txt", ORDERS)
+    ]
+}
+priv fn characters() -> str {
+    let harbour = "ZZA_harbour = { name = \"Cato Quay\" advisor = { slot = navy_chief idea_token = zz_harbour_master traits = { zz_harbour_hand } } }"
+    let marsk = "ZZA_marsk = { name = \"Aldo Marsk\" navy_leader = { traits = { zz_sea_wolf } skill = 2 attack_skill = 2 defense_skill = 1 maneuvering_skill = 1 coordination_skill = 1 } }"
+    "$harbour\n$marsk"
+}
+
+/// The stats of the made-up program by their numbers; `zz_spare_N` where nobody asks.
+priv const PLACED: [(u64, str); 40] = [
+    (0, "max_organisation"), (1, "max_strength"), (2, "lg_attack"), (3, "hg_attack"), (4, "torpedo_attack"), (5, "sub_attack"), (17, "anti_air_attack"), (18, "lg_armor_piercing"), (19, "hg_armor_piercing")
+    (20, "armor_value"), (21, "naval_speed"), (22, "surface_detection"), (23, "sub_detection"), (24, "surface_visibility"), (25, "sub_visibility"), (26, "carrier_surface_detection")
+    (27, "carrier_sub_detection"), (28, "mines_sweeping"), (29, "naval_strike_attack"), (30, "naval_strike_targetting"), (31, "air_attack"), (32, "air_defence"), (33, "air_agility")
+    (34, "maximum_speed"), (35, "naval_light_gun_hit_chance_factor"), (36, "naval_heavy_gun_hit_chance_factor"), (37, "naval_torpedo_hit_chance_factor"), (38, "naval_torpedo_damage_reduction_factor")
+    (39, "naval_torpedo_enemy_critical_chance_factor"), (40, "naval_weather_penalty_factor"), (44, "default_morale"), (45, "naval_range"), (46, "night_penalty"), (65, "reliability")
+    (66, "reliability_factor"), (72, "carrier_size"), (77, "build_cost_ic"), (78, "max_strength_factor"), (50, "zz_first"), (51, "zz_second")
+]
+fn sample_words() -> content.script.Vocabulary {
+    let stats: Vec<(str, str, bool)> = [("zz_spare_$at", "", false) for at in 0u64..79]
+    for (at, name) in PLACED { stats[at] = (name.clone(), "", true) }
+    // Without `support` no unit has categories.
+    let kinds: [(str, u64); 10] = [
+        ("convoy", 1), ("support", 2), ("capital_ship", 0x40), ("submarine", 0x80), ("screen_ship", 0x100), ("fighter", 0x400), ("cas", 0x4000), ("naval_bomber", 0x8000), ("carrier", 0x40_0000), ("support_ship", 0x80_0000)
+    ]
+    let categories: Vec<(str, u64)> = [(kind.0.clone(), kind.1) for kind in kinds]
+    categories.push(("maritime_patrol_plane", 0x2_0000_0000))
+    let words: Vec<(u32, str)> = [(10, "always"), (11, "has_war"), (12, "if"), (20, "give_points")]
+    let numbered: Vec<(u32, u64, str)> = []
+    for at in 0..categories.len() {
+        let token = 30 + at.to_u32()
+        words.push((token, categories[at].0.clone()))
+        numbered.push((token, categories[at].1, categories[at].0.clone()))
+    }
+    let registries = exe.registries.RegistryTables.empty()
+    registries.triggers.push((10, "always"))
+    registries.trigger_classes.push((10, 0, .Assign))
+    let auxiliary = content.script.Auxiliary {
+        equipment_categories: .Ok(numbered), category_names: .Ok(categories), stat_metadata: .Ok(stats), ai_strategy_types: .Ok([]), missions: .Ok([]), equipment_missions: .Ok([("naval_bomber", 1), ("naval_patrol", 2)])
+        execution_types: .Ok([]), order_types: .Ok([]), selectors: .Ok([])
+        category_families: .Ok(content.script.CategoryFamilies { land: 0, air: 0x2_0000_C400, naval: 0xC0_01C1, ship_designer: 0xC0_01C0, tank_designer: 0, plane_designer: 0x2_0000_C400 })
+    }
+    let modifiers: Vec<str> = ["naval_hit_chance", "naval_damage_factor", "naval_defense_factor", "naval_detection", "naval_speed_factor", "positioning", "screening_efficiency", "carrier_traffic", "naval_accidents_chance", "naval_morale"]
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, modifiers, true, [])), .Ok(registries), .Ok(auxiliary), .Ok(exe.variables.VariableTables.empty()))
+}
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) != '/' { end -= 1 }
+    std.sys.Fs.make_dir_all("${path[..end - 1]}")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}
+/// The made-up game below an empty folder. `changed` are files that say something else, or that there are besides.
+fn sample_mount(folder: str, changed: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    for (path, text) in sample_files()? { put("$root/game/$path", text)? }
+    for (path, text) in changed { put("$root/game/$path", text)? }
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = sample_words()
+    mount
+}
+fn close_sample(move mount: content.layers.Mount) { let _ = mount.close() }
+fn sample_content(mount: content.layers.Mount) -> Content needs { content.Reading, lua.Native } fails { content.Failure } { Content.read(mount.layers(), .Ok([]))? }
+
+/// A battleship with one long gun: 200 strength, speed 15, 40 heavy attack, 3,700 to build.
+fn anvil() -> naval.setup.Design { drawn_as("Anvil", "zz_battle_hull_1", [("zz_main_slot", "zz_long_gun"), ("zz_engine_slot", "zz_boilers")]) }
+fn picket() -> naval.setup.Design { drawn_as("Picket", "zz_picket_hull_1", [("zz_main_slot", "zz_quick_gun"), ("zz_engine_slot", "zz_boilers")]) }
+fn drawn_as(name: str, hull: str, fitted: [(str, str)]) -> naval.setup.Design {
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (slot, module) in fitted { modules.insert(slot.clone(), module.clone()) }
+    naval.setup.Design { name: name.clone(), hull: hull.clone(), modules, upgrades: std.BTreeMap.new(), maker: .None, built_as: .None, apart: std.BTreeMap.new(), drawn: [] }
+}
+fn set_of(words: [str]) -> std.BTreeSet<str> {
+    let set: std.BTreeSet<str> = std.BTreeSet.new()
+    for word in words { let _ = set.insert(word.clone()) }
+    set
+}
+fn marsk() -> naval.setup.Commander { naval.setup.Commander { token: .Some("ZZA_marsk"), name: "Aldo Marsk", level: 1, attack: 2, traits: ["zz_sea_wolf"], ..naval.setup.Commander.usual() } }
+fn force_of(name: str, move ships: Vec<naval.setup.Group>) -> naval.setup.TaskForce { naval.setup.TaskForce { name: name.clone(), ships, ..naval.setup.TaskForce.usual() } }
+/// A crew with 30% has neither a bonus nor a malus.
+const STEADY: i64 = 30_000
+/// Two battleships and three destroyers under an admiral against one battleship with a convoy.
+fn sample_setup() -> naval.setup.Setup {
+    let setup = naval.setup.Setup.usual()
+    let own = nation_of("ZZA")
+    own.technologies = set_of(["zz_range_tables"])
+    own.ideas = set_of(["zz_bold_captains"])
+    own.designs = [anvil(), picket()]
+    own.forces = [naval.setup.TaskForce { admiral: .Some(marsk()), ..force_of("Main Line", [naval.setup.Group.fresh(0, 2, STEADY), naval.setup.Group.fresh(1, 3, STEADY)]) }]
+    let rival = nation_of("ZZB")
+    rival.designs = [anvil()]
+    rival.forces = [force_of("Raiders", [naval.setup.Group.fresh(0, 1, 0)])]
+    rival.convoys = [naval.setup.Convoys { count: 4, arrives: 0, cargo: .Trade }]
+    setup.sides[0].nations = [own]
+    setup.sides[1].nations = [rival]
+    setup.conditions.terrain = "zz_deeps"
+    setup
+}
+fn nation_of(tag: str) -> naval.setup.Nation {
+    naval.setup.Nation {
+        tag: tag.clone(), technologies: std.BTreeSet.new(), doctrine: naval.setup.Doctrine.usual(), other_doctrines: [], ideas: std.BTreeSet.new(), bonuses: std.BTreeMap.new(), targets: std.BTreeMap.new()
+        designs: [], forces: [], planes: [], headquarters: [], convoys: []
+    }
+}
+/// Twelve kites on any deck, or on this ship.
+fn kites(own: Content, move aboard: Option<str>) -> naval.setup.AirGroup fails { content.Refused } {
+    let (modules, upgrades): (std.BTreeMap<str, str>, std.BTreeMap<str, u8>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    let group = own.air_group("Kites", Drawing { key: "zz_kite_1", modules, upgrades, bonuses: [], designer: [] }, false)?
+    group.planes = 12
+    group.aboard = aboard
+    group
+}

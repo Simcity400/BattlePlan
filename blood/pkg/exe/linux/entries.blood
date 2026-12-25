@@ -6,10 +6,10 @@
 ///     AT(NAME, PLACE, SAME)                    the entry of the function or a direct call of it, with the arguments in the same order
 ///     AT(NAME, PLACE, RESULT_FIRST)            the same for one that answers through a hidden pointer: here it comes before `this`,
 ///                                              on Windows behind it
-///     AT(NAME, PLACE, rsi, _, [rbp-0x38])      an instruction inside a function, for HOOK, CALL and INDIRECT: where each argument of
+///     AT(NAME, PLACE, rsi, _, [rbp-DISP])      an instruction inside a function, for HOOK, CALL and INDIRECT: where each argument of
 ///                                              `Call.arguments` is, in a register or on the stack. `_` is one that can't be had, and that
 ///                                              no callback of the hook asks for
-///     AT(NAME, PLACE, rcx=rdi, r14=[rsp+0x8])  the same for the kinds whose callback gets a `Notice`: for each register that it asks for,
+///     AT(NAME, PLACE, rcx=rdi, r14=[rsp+DISP]) the same for the kinds whose callback gets a `Notice`: for each register that it asks for,
 ///                                              by its name on Windows, where the value is here. The others read 0
 ///     END(NAME, PLACE, rax)                    where the function is over, if the AT before it stands inside one and the hook has an
 ///                                              `after`: where the result is, or `_`. Several may follow one AT

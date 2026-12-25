@@ -6,6 +6,7 @@ namespace map.view
 pub const STACK_KINDS: u32 = 0x27
 
 /// Read once, while the map loads. It is only looked at afterwards, from any thread.
+@derive(content.kept.Keep)
 pub struct StackPlaces {
     /// Provinces that have neither a place for a standing unit nor a pixel, rising: a line of the report.
     pub lacking: Vec<u32>

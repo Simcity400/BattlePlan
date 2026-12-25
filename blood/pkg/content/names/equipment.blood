@@ -1,7 +1,7 @@
 /// Equipment: weapons, vehicles, ships and planes with all their figures.
 namespace content.names.equipment
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Equipment {
     pub name: Vec<u8>
     /// Other names, in small letters.
@@ -41,32 +41,34 @@ pub struct Equipment {
     pub unread_multipliers: Vec<(Multiplier, u64, str)>
     pub manpower: Option<Result<i64, str>>
     pub naval_dominance_factor: Option<Result<i64, str>>
+    /// What the equipment itself says; its archetype may say it instead.
+    pub offensive_weapons: Option<bool>
     pub resources: Vec<(Vec<u8>, Result<i64, str>)>
     pub off_sheet: Vec<Vec<u8>>
     pub duplicate: bool
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ModuleSlot {
     pub required: bool
     pub categories: Vec<Vec<u8>>
     pub gfx: Vec<u8>
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Multiplier {
     Add
     Multiply
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct ModuleConditions {
     pub limit: Option<Vec<content.parser.Item>>
     pub allowed: Vec<content.parser.Item>
 }
 
 /// All equipment, modules and upgrades of a recording's content.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Database {
     pub equipment: Vec<Equipment>
     /// By the number of the equipment.
@@ -82,9 +84,9 @@ pub struct Database {
     /// For each module slot of the file read last: whether the equipment had it already.
     priv slot_trace: Vec<bool>
 }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 struct Upgrade { stats: content.names.equipment.design.StatGroup, design: content.names.equipment.design.UpgradeDesign }
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 struct Module {
     folded: Vec<u8>
     spelling: Vec<u8>
@@ -189,7 +191,7 @@ fn Equipment.new(move name: Vec<u8>, at: u64) -> Equipment {
         type_override: [], default_modules: [], module_slots: [], module_slot_rules: [], module_count_limits: [], upgrades: [], can_convert_from: [], is_buildable: true
         interface_category: [], sprite: [], model: [], variant_name: [], derived_variant_name: [], visual_level: 0, air_map_icon_frame: 0, carrier_capable: false
         visual_tech_level_addition: 1, model_priority: 1, depth: 0, stats: [0; 78], module_add_stats_multiplier: [], module_multiply_stats_multiplier: []
-        scaled_by_reliability: [], unread_terms: [], unread_multipliers: [], manpower: .None, naval_dominance_factor: .None, resources: [], off_sheet: [], duplicate: false
+        scaled_by_reliability: [], unread_terms: [], unread_multipliers: [], manpower: .None, naval_dominance_factor: .None, offensive_weapons: .None, resources: [], off_sheet: [], duplicate: false
     }
 }
 

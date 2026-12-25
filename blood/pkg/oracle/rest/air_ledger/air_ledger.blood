@@ -1,0 +1,226 @@
+/// Every aircraft that was lost and every building that was bombed, held against what the game adds up of them.
+namespace oracle.rest.air_ledger
+
+/// Two groups, "AirLossEvents" and "BuildingBombingDamage", the last ones of the command.
+pub fn compare(past: oracle.Past, captured: oracle.Captured, save: content.save.Save, areas: Result<content.map.regions.StrategicRegions, str>, buildings: Result<content.names.buildings.Buildings, str>, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.AirLossEvents) { mut report => try compare_losses(past, captured, save.air, areas, mut report) }
+    let _ = report.attempt_table(.BuildingBombingDamage) { mut report => try check_bombing(captured, buildings, mut report) }
+}
+
+priv fn check_event_hour(hour: i32, event_hour: i32, table: str) fails { record.Invalid } { if event_hour > hour { fail oracle.invalid("$table event hour $event_hour is after its supplying read") } }
+
+/// How many sums the game keeps of a day.
+priv const FIELDS: u64 = game.values.native.air_history.FIELD_COUNT.to_u64()
+/// Whether a sum is made of nothing but losses.
+priv fn is_of_losses(field: u64) -> bool { !(field <= 2 || (field >= 36 && field <= 39) || (field >= 41 && field <= 43) || (field >= 77 && field <= 80)) }
+
+/// The save has the sums of the running day and of the one before, so the events of these two are added up.
+priv fn compare_losses(past: oracle.Past, captured: oracle.Captured, saved: content.save.air.Pack, given: Result<content.map.regions.StrategicRegions, str>, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    if given is .Err(why) { fail oracle.invalid("air ledger strategic-region content refused: $why") }
+    let areas = oracle.required("", given)?
+    let days = Days.until(captured.frame.hour)?
+    days.losses = past.campaign.event_losses(captured.branch)
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, days.start, days.end, [], [.Countries, .CountryLinks, .AirLossEvents, .AirDailyRoster]) { frame =>
+        let seen = try days.observe(frame, areas)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    days.compare(saved, mut report)?
+}
+
+/// Whose day, where, and which of the thirty days that the game keeps.
+@derive(Eq, Ord)
+priv struct Day { country: Vec<u8>, area: u32, slot: u32 }
+priv struct Days {
+    /// Midnight a day ago, the last midnight, and the compared hour.
+    start: i32
+    midnight: i32
+    end: i32
+    /// The hour that must come next.
+    next: i64
+    /// Whether a country's day went on at the midnights that were seen, and at which ones it was seen.
+    roster: std.BTreeMap<Vec<u8>, bool>
+    seen: std.BTreeSet<(i32, Vec<u8>)>
+    ids: std.BTreeSet<u64>
+    sums: std.BTreeMap<Day, Vec<i64>>
+    /// Between which hours events were lost.
+    losses: Vec<(i32, i32)>
+}
+priv fn Days.until(end: i32) -> Days fails { record.Invalid } {
+    let midnight = end.to_i64() - game.number.rem_euclid_i32(end, 24).to_i64()
+    if midnight < std.i32.MIN.to_i64() { fail oracle.invalid("air daily oracle midnight underflow") }
+    if midnight - 24 < std.i32.MIN.to_i64() { fail oracle.invalid("air daily oracle hour underflow") }
+    let start = midnight - 24
+    Days { start: start.to_i32(), midnight: midnight.to_i32(), end, next: start, roster: std.BTreeMap.new(), seen: std.BTreeSet.new(), ids: std.BTreeSet.new(), sums: std.BTreeMap.new(), losses: [] }
+}
+priv fn Days.observe(mut days: Days, frame: record.derive.Frame, areas: content.map.regions.StrategicRegions) fails { record.Invalid } {
+    if frame.hour.to_i64() != days.next { fail oracle.invalid("air daily oracle missing or repeated hour") }
+    days.next += 1
+    let countries = oracle.countries_of(frame)?
+    if frame.hour == days.start || frame.hour == days.midnight { days.note_roster(frame, countries)? }
+    if days.losses.find_index({ loss => loss.1 == frame.hour }) is .Some(at) {
+        let (after, lost) = days.losses[at]
+        fail oracle.invalid("the air day window includes a recorded event loss between the reads of hours $after and $lost: the recorder was detached for part of it, so its air losses are incomplete")
+    }
+    let rows: Vec<record.tables.domains.air.AirLossEventRow> = frame.complete()?
+    for row in rows { days.add(row, frame.hour, countries, areas)? }
+}
+priv fn Days.note_roster(mut days: Days, frame: record.derive.Frame, countries: oracle.Countries) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirDailyRosterRow> = frame.complete()?
+    let witnessed: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows {
+        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("air daily roster country has no CountryLink") }
+        if !witnessed.insert(country.tag.clone()) { fail oracle.invalid("air daily roster country repeated") }
+        let _ = days.seen.insert((frame.hour, country.tag.clone()))
+        let earlier = days.roster.remove(country.tag) ?? true
+        days.roster.insert(country.tag.clone(), earlier && row.eligible)
+    }
+    for country in countries.rows { if !witnessed.contains(country.tag) { fail oracle.invalid("air daily roster lacks country witness") } }
+}
+priv fn Days.add(mut days: Days, row: record.tables.domains.air.AirLossEventRow, hour: i32, countries: oracle.Countries, areas: content.map.regions.StrategicRegions) fails { record.Invalid } {
+    check_event_hour(hour, row.game_hour, "AirLossEvents")?
+    if !days.ids.insert(row.id) { fail oracle.invalid("AirLossEvents has a duplicate event id") }
+    if !areas.regions.contains(row.area) { fail oracle.invalid("AirLossEvents region absent from verified content") }
+    let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("AirLossEvents country has no CountryLink") }
+    if row.opponent is .Some(opponent) && countries.of_number(opponent).is_none() { fail oracle.invalid("AirLossEvents opponent has no CountryLink") }
+    if row.game_hour < days.start { return }
+    let (all, own) = (row.family_base.to_u64(), row.family_base.to_u64() + row.native_cause.to_u64())
+    // The recorder refuses such a row; a damaged file could still hold one.
+    if own >= FIELDS { fail oracle.invalid("AirLossEvents names a sum that the game does not keep") }
+    let day = Day { country: country.tag.clone(), area: row.area, slot: row.daily_slot }
+    let sums = days.sums.remove(day) ?? Vec.filled(FIELDS, 0i64)
+    for field in [all, own] { sums[field] = sums[field].checked_add(row.amount_raw) catch { std.Overflow {} => fail oracle.invalid("air daily oracle event sum overflow") } }
+    days.sums.insert(day, sums)
+}
+
+/// Only countries whose day went on at both midnights are compared.
+priv fn Days.compare(mut days: Days, saved: content.save.air.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    if !saved.daily_errors.is_empty() { fail oracle.invalid("AirDailySaveMalformed: ${std.text.join(saved.daily_errors, "; ")}") }
+    if days.next != days.end.to_i64() + 1 { fail oracle.invalid("air daily oracle lacks complete two-midnight coverage") }
+    let whole = days.whole_countries(saved, mut report)
+    let written: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let compared: u64 = 0
+    for own in saved.daily_statistics {
+        if !written.insert((own.country.clone(), own.r#region)) { fail oracle.invalid("air daily save has duplicate country/region") }
+        if !whole.contains(own.country) { continue }
+        let capacity = game.values.native.air_history.DAILY_WINDOW_CAPACITY.to_u64()
+        let before = ((own.current_slot.to_u64() + capacity - 1) % capacity).to_u32()
+        let label = "AirLossEvents ${oracle.text_of(own.country)} region ${own.r#region}"
+        let previous = days.sums.remove(Day { country: own.country.clone(), area: own.r#region, slot: before }) ?? Vec.filled(FIELDS, 0i64)
+        compared += compare_fields(previous, own.previous_fields, "$label previous slot", mut report)
+        let current = days.sums.remove(Day { country: own.country.clone(), area: own.r#region, slot: own.current_slot }) ?? Vec.filled(FIELDS, 0i64)
+        let more = compare_fields(current, own.current_fields, "$label current slot", mut report)
+        compared += more
+    }
+    for own in saved.statistics {
+        if whole.contains(own.country) && !written.contains((own.country.clone(), own.r#region)) {
+            report.difference("AirLossEvents ${oracle.text_of(own.country)} region ${own.r#region} daily window", "native history present", "saved daily window absent")
+        }
+    }
+    days.sums.for_each { day, sums =>
+        if whole.contains(day.country) && !written.contains((day.country.clone(), day.area)) {
+            for field in 0..sums.len() {
+                if sums[field] != 0 && is_of_losses(field) { report.difference("AirLossEvents ${oracle.text_of(day.country)} region ${day.area} daily slot ${day.slot} field $field", sums[field], "saved queue absent") }
+            }
+        }
+    }
+    report.compared("AirLossEvents", compared)
+}
+/// Answers how many were compared.
+priv fn compare_fields(sums: [i64], saved: [i64], label: str, mut report: oracle.Report) -> u64 {
+    let compared: u64 = 0
+    for field in 0..std.num.min(sums.len(), saved.len()) {
+        if !is_of_losses(field) { continue }
+        report.equal({ => "$label field $field" }, sums[field], saved[field])
+        compared += 1
+    }
+    compared
+}
+/// Notes the others, as far as they have events or saved days.
+priv fn Days.whole_countries(days: Days, saved: content.save.air.Pack, mut report: oracle.Report) -> std.BTreeSet<Vec<u8>> {
+    let named: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    days.sums.for_each { day, _ => let _ = named.insert(day.country.clone()) }
+    for own in saved.daily_statistics { let _ = named.insert(own.country.clone()) }
+    let whole: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    days.roster.for_each { tag, eligible => if eligible && days.seen.contains((days.start, tag.clone())) && days.seen.contains((days.midnight, tag.clone())) { let _ = whole.insert(tag.clone()) } }
+    named.for_each { tag =>
+        if !whole.contains(tag) {
+            report.limitation("AirDailyCountryOutsideRoster: the country did not advance at both recorded midnights; the saved slots may include events before the covered window", oracle.text_of(tag))
+        }
+    }
+    whole
+}
+
+/// The save has no event of a bombing, so the rows are only held against the other tables of the hour.
+priv fn check_bombing(captured: oracle.Captured, given: Result<content.names.buildings.Buildings, str>, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the event, so none stands twice.
+    let rows: Vec<record.tables.domains.air.BuildingBombingDamageRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    if given is .Err(why) { fail oracle.invalid("air ledger building content refused: $why") }
+    let buildings = oracle.required("", given)?
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = captured.tokens(mut report)?
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    buildings.types.for_each { name, _ => let _ = names.insert(record.derive.small_letters(std.bytes.of_str(name))) }
+    let states: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let nobody: u64 = 0
+    for row in rows {
+        check_event_hour(captured.frame.hour, row.game_hour, "BuildingBombingDamage")?
+        if row.amount_raw == 0 { fail oracle.invalid("BuildingBombingDamage contains a zero applied health change") }
+        if row.victim == 0 { nobody += 1 }
+        if row.attacker is .Some(attacker) { check_country(attacker, countries)? }
+        if row.victim != 0 { check_country(row.victim, countries)? }
+        let .Some(name) = tokens.word(row.building_type) else { fail oracle.invalid("BuildingBombingDamage type token ${row.building_type} has no LexicalToken") }
+        if !names.contains(record.derive.small_letters(name.view_of())) { fail oracle.invalid("BuildingBombingDamage type ${oracle.shown(name)} is absent from verified building content") }
+        let is_known = if row.state == 0 { row.province.is_some() } else { oracle.found(states.len(), { at => states[at].id.to_u64() }, row.state.to_u64()).is_some() }
+        if !is_known { fail oracle.invalid("BuildingBombingDamage state ${row.state} has no State row") }
+        if row.province is .Some(province) && oracle.found(provinces.len(), { at => provinces[at].id.to_u64() }, province.to_u64()).is_none() { fail oracle.invalid("BuildingBombingDamage province $province has no Province row") }
+    }
+    report.compared("BuildingBombingDamage", rows.len())
+    if nobody != 0 {
+        report.limitation(
+            "BuildingBombingNullVictim: $nobody applied damage events retain native victim 0, the reserved null country. Their amounts remain recorded without inventing a credited victim country",
+            "BuildingBombingDamage.victim"
+        )
+    }
+    report.limitation(
+        "BuildingBombingEventHistoryNotSaved: the building save writer serializes current total level, healthy level and partial health. The existing StateBuildings / ProvinceBuildings comparisons certify those saved quantities independently. It writes no damage event, attacker, native cause, applied health drop or credited return value. Repair, construction, scripts and other damage prevent health deltas from certifying bombing events; no health difference is waived",
+        "BuildingBombingDamage.amount_raw / credited_raw"
+    )
+    report.limitation(
+        "BuildingBombingHookCoverage: recording self-check only (positive applied health drops, event ids/hours, country/state/province joins and building-type tokens resolved through LexicalTokens and verified content). Null attackers and unknown causes remain explicit. Effective-country attribution requires coordinated live hook evidence; a passing self-check does not establish event completeness or zero lost events",
+        "BuildingBombingDamage.attacker / victim / building_type / cause"
+    )
+}
+priv fn check_country(number: u32, countries: oracle.Countries) fails { record.Invalid } { if countries.of_number(number).is_none() { fail oracle.invalid("BuildingBombingDamage country $number has no CountryLink") } }
+
+test "a day begins at midnight" {
+    let days = Days.until(100)?
+    assert days.start == 72 && days.midnight == 96 && days.end == 100 && days.next == 72
+    let early = Days.until(-1)?
+    assert early.start == -48 && early.midnight == -24
+    assert (try Days.until(std.i32.MIN)) is .Err(refused) && refused.why == "air daily oracle midnight underflow"
+}
+test "only sums of losses are compared" {
+    let count: u64 = 0
+    for field in 0..FIELDS { if is_of_losses(field) { count += 1 } }
+    assert count == 75 && !is_of_losses(0) && is_of_losses(3) && !is_of_losses(39) && is_of_losses(40) && !is_of_losses(80) && is_of_losses(81)
+}
+test "a country that missed a midnight is left out and noted" {
+    let days = Days.until(100)?
+    days.roster.insert(b"GER".to_vec(), true)
+    days.roster.insert(b"ITA".to_vec(), true)
+    let _ = days.seen.insert((72, b"GER".to_vec()))
+    let _ = days.seen.insert((96, b"GER".to_vec()))
+    let _ = days.seen.insert((96, b"ITA".to_vec()))
+    days.sums.insert(Day { country: b"ITA".to_vec(), area: 5, slot: 1 }, Vec.filled(FIELDS, 0i64))
+    let report = oracle.Report.new(.None)
+    let nothing = content.save.air.Pack { bases: [], aces: [], wings: [], regions: [], statistics: [], daily_statistics: [], daily_errors: [], ground_crews: [] }
+    let whole = days.whole_countries(nothing, mut report)
+    assert whole.len() == 1 && whole.contains(b"GER".to_vec()) && report.limitations.len() == 1
+    assert (try days.compare(nothing, mut report)) is .Err(short) && short.why == "air daily oracle lacks complete two-midnight coverage"
+}

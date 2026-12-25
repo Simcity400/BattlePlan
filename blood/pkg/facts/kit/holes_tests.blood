@@ -20,6 +20,15 @@ test "totals of an earlier hour say which hours are not counted" {
     assert anew.taken_over(Handover { seam: .None, ..over }, false) && anew.reason() is .None
 }
 
+test "of a period only its own uncounted hours are told" {
+    let uncounted = Uncounted.nothing()
+    for hour in [60759400i32, 60759401, 60759402, 60759430] { uncounted.missed(hour) }
+    assert uncounted.within(60759390, 60759399) is .None && uncounted.since(60759431) is .None
+    assert uncounted.within(60759401, 60759420) == .Some("2 hours on 2 Jan 1936 were only partly recorded, so anything in them may not be counted")
+    assert uncounted.within(60759402, 60759402) == .Some("An hour on 2 Jan 1936 was only partly recorded, so anything in it may not be counted")
+    assert uncounted.since(60759402) == .Some("2 hours between 2 Jan 1936 and 3 Jan 1936 were only partly recorded, so anything in them may not be counted")
+}
+
 test "what lies between two runs is told by its reason" {
     let uncounted = Uncounted.nothing()
     assert uncounted.restarted(Seam { last: 60759400, first: 60759403, handed: 60759400 }, true)

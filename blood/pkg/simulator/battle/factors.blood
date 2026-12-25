@@ -1,0 +1,89 @@
+/// The rules of an hour at sea. Nothing here knows a file of the game or a recording: numbers go in, a battle comes out.
+/// All amounts are the game's fixed numbers, 100,000 for one, and their sums wrap as the game's do.
+///
+/// This file: the bonuses that reach a naval battle.
+namespace simulator.battle
+
+/// A bonus the engine knows. The order is that of the pull request, and lists of bonuses are shown in it.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Factor {
+    HitChance, HeavyHitChance, LightHitChance, TorpedoHitChance, Damage, Defence, CriticalChance, CriticalReceived, CriticalEffect, TorpedoCriticalReceived,
+    TorpedoReduction, TorpedoReveal, TorpedoPenetration, TorpedoCooldown, SubmarineAttack, SubmarineAttackFactor, SubmarineDefenceFactor, CapitalAttackFactor,
+    CapitalDefenceFactor, ScreenAttackFactor, ScreenDefenceFactor, NightAttack, AntiAir, AntiAirFactor, Detection, SubmarineDetection, Visibility, Speed,
+    Organisation, OrganisationFactor, MaximumOrganisation, CrewLoss, ExperienceGain, ExperienceGainFactor, LeaderExperienceGain, Attrition, Morale,
+    MoraleFactor, StrikeForceMovement, RetreatChance, LaterRetreatChance, EnemyRetreatChance, RetreatSpeed, LaterRetreatSpeed, SubmarineRetreatSpeed,
+    ConvoyRetreatSpeed, Positioning, EnemyInitialPositioning, FleetSizePenalty, ScreeningEfficiency, ScreeningWithoutScreens, Coordination, ShipsAtStart,
+    PrideAttack, PrideDefence, WeatherPenalty, SortieEfficiency, FighterSortieEfficiency, CarrierTraffic, BombingTargeting, NavalStrikeEfficiency, AirAttack,
+    AirDefence, AirDefenceAtHome, AirDefenceAway, AirNight, AirWeather, AceSpeed, AceEffect, AceBonuses, AceChance, CarrierNightTraffic,
+    CarrierCapacityPenalty, CarrierAirAttack, CarrierAirTargeting, CarrierAirAgility, NavalStrike, NavalStrikeAttack, NavalStrikeTargeting,
+    NavalStrikeAgility, SpottingChance, NightSpottingChance, Rescue, RescueFactor, MineReduction, MineDamage, Accidents, MineHitChance,
+}
+pub const Factor.ALL: [Factor; 88] = [
+    .HitChance, .HeavyHitChance, .LightHitChance, .TorpedoHitChance, .Damage, .Defence, .CriticalChance, .CriticalReceived, .CriticalEffect,
+    .TorpedoCriticalReceived, .TorpedoReduction, .TorpedoReveal, .TorpedoPenetration, .TorpedoCooldown, .SubmarineAttack, .SubmarineAttackFactor,
+    .SubmarineDefenceFactor, .CapitalAttackFactor, .CapitalDefenceFactor, .ScreenAttackFactor, .ScreenDefenceFactor, .NightAttack, .AntiAir, .AntiAirFactor,
+    .Detection, .SubmarineDetection, .Visibility, .Speed, .Organisation, .OrganisationFactor, .MaximumOrganisation, .CrewLoss, .ExperienceGain,
+    .ExperienceGainFactor, .LeaderExperienceGain, .Attrition, .Morale, .MoraleFactor, .StrikeForceMovement, .RetreatChance, .LaterRetreatChance,
+    .EnemyRetreatChance, .RetreatSpeed, .LaterRetreatSpeed, .SubmarineRetreatSpeed, .ConvoyRetreatSpeed, .Positioning, .EnemyInitialPositioning,
+    .FleetSizePenalty, .ScreeningEfficiency, .ScreeningWithoutScreens, .Coordination, .ShipsAtStart, .PrideAttack, .PrideDefence, .WeatherPenalty,
+    .SortieEfficiency, .FighterSortieEfficiency, .CarrierTraffic, .BombingTargeting, .NavalStrikeEfficiency, .AirAttack, .AirDefence, .AirDefenceAtHome,
+    .AirDefenceAway, .AirNight, .AirWeather, .AceSpeed, .AceEffect, .AceBonuses, .AceChance, .CarrierNightTraffic, .CarrierCapacityPenalty, .CarrierAirAttack,
+    .CarrierAirTargeting, .CarrierAirAgility, .NavalStrike, .NavalStrikeAttack, .NavalStrikeTargeting, .NavalStrikeAgility, .SpottingChance,
+    .NightSpottingChance, .Rescue, .RescueFactor, .MineReduction, .MineDamage, .Accidents, .MineHitChance,
+]
+priv const Factor.NAMES: [str; 88] = [
+    "naval_hit_chance", "naval_heavy_gun_hit_chance_factor", "naval_light_gun_hit_chance_factor", "naval_torpedo_hit_chance_factor", "naval_damage_factor",
+    "naval_defense_factor", "naval_critical_score_chance_factor", "critical_receive_chance", "naval_critical_effect_factor",
+    "naval_torpedo_enemy_critical_chance_factor", "naval_torpedo_damage_reduction_factor", "naval_torpedo_reveal_chance_factor",
+    "naval_torpedo_screen_penetration_factor", "naval_torpedo_cooldown_factor", "submarine_attack", "navy_submarine_attack_factor",
+    "navy_submarine_defence_factor", "navy_capital_ship_attack_factor", "navy_capital_ship_defence_factor", "navy_screen_attack_factor",
+    "navy_screen_defence_factor", "naval_night_attack", "navy_anti_air_attack", "navy_anti_air_attack_factor", "naval_detection",
+    "navy_submarine_detection_factor", "navy_visibility", "naval_speed_factor", "navy_org", "navy_org_factor", "max_organisation", "navy_casualty_on_hit",
+    "experience_gain_navy_unit", "experience_gain_navy_unit_factor", "experience_gain_factor", "naval_attrition", "naval_morale", "naval_morale_factor",
+    "strike_force_movement_org_loss", "naval_retreat_chance", "naval_retreat_chance_after_initial_combat", "naval_enemy_retreat_chance",
+    "naval_retreat_speed", "naval_retreat_speed_after_initial_combat", "sub_retreat_speed", "convoy_retreat_speed", "positioning",
+    "naval_enemy_positioning_in_initial_attack", "naval_enemy_fleet_size_ratio_penalty_factor", "screening_efficiency", "screening_without_screens",
+    "naval_coordination", "ships_at_battle_start", "naval_has_potf_in_combat_attack", "naval_has_potf_in_combat_defense", "navy_weather_penalty",
+    "sortie_efficiency", "fighter_sortie_efficiency", "carrier_traffic", "air_bombing_targetting", "air_nav_efficiency", "air_attack_factor",
+    "air_defence_factor", "air_home_defence_factor", "air_power_projection_factor", "air_night_penalty", "air_weather_penalty", "air_maximum_speed_factor",
+    "ace_effectiveness_factor", "air_ace_bonuses_factor", "air_ace_generation_chance_factor", "carrier_night_traffic", "carrier_capacity_penalty_reduction",
+    "navy_carrier_air_attack_factor", "navy_carrier_air_targetting_factor", "navy_carrier_air_agility_factor", "naval_strike", "naval_strike_attack_factor",
+    "naval_strike_targetting_factor", "naval_strike_agility_factor", "spotting_chance", "night_spotting_chance", "naval_ship_recovery_chance",
+    "naval_ship_recovery_chance_factor", "naval_mines_effect_reduction", "naval_mines_damage_factor", "naval_accidents_chance", "naval_mine_hit_chance",
+]
+/// As the game's files write it: `naval_hit_chance`.
+pub fn Factor.name(factor: Factor) -> str { Factor.NAMES[std.arena.Ordinal.index(factor)].clone() }
+/// The bonus with this name, to the letter; nothing for one that the engine doesn't know.
+///
+///     Factor.named("naval_mine_hit_chance") == .Some(.MineHitChance)      Factor.named("Naval_Hit_Chance") == .None
+pub fn Factor.named(name: str) -> Option<Factor> {
+    for i in 0u64..88 { if Factor.NAMES[i] == name { return .Some(Factor.ALL[i]) } }
+    .None
+}
+
+/// A sum of bonuses, a value for each `Factor`. It has 704 bytes: hand it on, don't keep copies.
+@derive(Copy, Eq)
+pub struct Factors { priv values: [i64; 88] }
+/// All 0. The constant is for the defaults of fields, which take no call of a trait.
+const NO_FACTORS: Factors = Factors { values: [0; 88] }
+impl std.Default for Factors { fn default() -> Factors { NO_FACTORS } }
+@inline
+pub fn Factors.of(factors: Factors, factor: Factor) -> i64 { factors.values[std.arena.Ordinal.index(factor)] }
+pub fn Factors.set(mut factors: Factors, factor: Factor, value: i64) { factors.values[std.arena.Ordinal.index(factor)] = value }
+/// `more` on top of what is there.
+@overflow(wrap)
+pub fn Factors.raise(mut factors: Factors, factor: Factor, more: i64) { factors.values[std.arena.Ordinal.index(factor)] += more }
+@overflow(wrap)
+pub fn Factors.add(mut factors: Factors, more: Factors) { for i in 0u64..88 { factors.values[i] += more.values[i] } }
+/// Adds a share of `more`, each value cut toward 0 by itself: half of -3 is -1. `-100_000` takes `more` away again.
+@overflow(wrap)
+pub fn Factors.add_scaled(mut factors: Factors, more: Factors, share: i64) {
+    for i in 0u64..88 { if more.values[i] != 0 { factors.values[i] += scaled(more.values[i], share) } }
+}
+/// Whether every value is 0.
+pub fn Factors.is_empty(factors: Factors) -> bool {
+    for value in factors.values { if value != 0 { return false } }
+    true
+}
+/// Those that are not 0, in the order of `Factor.ALL`.
+pub fn Factors.listed(factors: Factors) -> Vec<(Factor, i64)> { [(factor, factors.of(factor)) for factor in Factor.ALL if factors.of(factor) != 0] }

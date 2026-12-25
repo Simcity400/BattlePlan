@@ -206,6 +206,51 @@ pub fn DeviceTextureTracker.insert(mut t: DeviceTextureTracker, index: u32, exte
     t.owned[words - 1] |= 1u64 << (index % 64)
     t.set.state[index.to_u64()] = state
     t.extents[index.to_u64()] = extent
+    t.set_rest(index, state)
+}
+
+/// Says where a texture rests. It is not known to be there.
+pub fn DeviceTextureTracker.set_rest(mut t: DeviceTextureTracker, index: u32, rest: u32) {
+    let words = (index / 64).to_u64() + 1
+    grow(mut t.moved, words, 0)
+    grow(mut t.rest, words * 64, 0)
+    t.moved[words - 1] |= 1u64 << (index % 64)
+    t.rest[index.to_u64()] = rest
+}
+
+/// Puts those of `used` that are not at rest there, all of each.
+pub fn DeviceTextureTracker.settle(mut t: DeviceTextureTracker, used: IndexSet) {
+    for w in 0..std.num.min(used.words.len(), t.moved.len()) {
+        let left = used.words[w] & t.moved[w]
+        t.moved[w] &= ~left
+        while left != 0 {
+            let i = w * 64 + left.trailing_zeros()
+            left &= left - 1
+            if t.set.state[i] == t.rest[i] { continue }
+            t.set.barriers(mut t.barriers, i, t.extents[i], t.rest[i], [], t.ordered)
+            t.set.update(i, t.extents[i], t.rest[i], [])
+        }
+    }
+}
+
+/// Adds to `commands` the barriers from rest to what they begin with.
+pub fn DeviceTextureTracker.leave_rest(t: DeviceTextureTracker, mut commands: TextureTracker) {
+    for index in commands.indices() {
+        let i = index.to_u64()
+        let state = commands.start.state[i]
+        if state & SPLIT != 0 { commands.start.collect(i, commands.extents[i], mut commands.parts) } else {
+            commands.parts.clear()
+            commands.parts.push(Part { selector: commands.extents[i].selector(), state })
+        }
+        for p in commands.parts {
+            if p.state != bgpu_types.TextureUses.UNKNOWN && needs_barrier32(t.rest[i], p.state, t.ordered) { commands.barriers.push(TextureBarrier { index, selector: p.selector, from: t.rest[i], to: p.state }) }
+        }
+    }
+}
+
+/// And from what they end with to rest.
+pub fn DeviceTextureTracker.go_to_rest(t: DeviceTextureTracker, mut commands: TextureTracker) {
+    for index in commands.indices() { commands.end.barriers(mut commands.barriers, index.to_u64(), commands.extents[index.to_u64()], t.rest[index.to_u64()], [], t.ordered) }
 }
 
 pub fn DeviceTextureTracker.remove(mut t: DeviceTextureTracker, index: u32) {
@@ -227,6 +272,7 @@ pub fn DeviceTextureTracker.set_single(mut t: DeviceTextureTracker, use_: Textur
     let i = use_.index.to_u64()
     let parts: [Part; 1] = [Part { selector: use_.selector, state: use_.state }]
     let state = if use_.selector == use_.extent.selector() { use_.state } else { SPLIT }
+    t.moved[i / 64] |= 1u64 << (use_.index % 64)
     t.set.barriers(mut t.barriers, i, use_.extent, state, parts, t.ordered)
     t.set.update(i, use_.extent, state, parts)
 }
@@ -245,6 +291,7 @@ priv fn DeviceTextureTracker.advance(mut t: DeviceTextureTracker, owned: [u64], 
     for w in 0..owned.len() {
         let bits = owned[w]
         if bits == 0 { continue }
+        t.moved[w] |= bits
         let at = w * 64
         if bits.popcount() >= DENSE && !any_split(first.state, at) && !any_split(last.state, at) && !any_split(t.set.state, at) {
             step_word32(mut t.set.state[..], mut t.barriers, t.ordered, at, bits, bits, first.state, last.state, t.extents)

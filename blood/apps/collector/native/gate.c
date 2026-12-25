@@ -1,7 +1,7 @@
 #include "core.h"
 #include "ledger.h"
 
-_Atomic(u32) core_gate;
+_Atomic(u32) core_gate, core_fences = 1;
 static _Atomic(u32) closings, for_a_stop, waiting, admitted, batches_seen;
 
 enum { ASLEEP, STOP, LOOK };
@@ -65,6 +65,50 @@ void core_wait_until_read(u32 closing) {
     u64 since = begin_to_wait();
     while (atomic_load(&core_gate) == closing) wait_once(closing);
     has_waited(since);
+}
+
+enum { FLUSHES = 16, ROUNDS = 8, GAP = 700, CLOSE_BY = 5000, NOTICES_WITHIN = 200000, UP_WITHIN_MS = 20 };
+typedef struct Felt { __declspec(align(64)) _Atomic(u64) began; _Atomic(u32) gaps, is_up; __declspec(align(64)) _Atomic(u32) is_over; } Felt;
+static DWORD WINAPI feel(void *of) {
+    Felt *felt = of;
+    for (u64 last = __rdtsc(), at; !atomic_load_explicit(&felt->is_over, memory_order_relaxed); last = at) {
+        at = __rdtsc();
+        if (at - last <= GAP) continue;
+        atomic_store_explicit(&felt->began, last, memory_order_relaxed);
+        atomic_fetch_add(&felt->gaps, 1);
+        atomic_store_explicit(&felt->is_up, 1, memory_order_relaxed);
+        at = __rdtsc();
+    }
+    return 0;
+}
+static int feels_one(Felt *felt) {
+    u32 before = atomic_load(&felt->gaps);
+    u64 from = __rdtsc();
+    while (__rdtsc() - from < 2 * CLOSE_BY) YieldProcessor();
+    if (atomic_load(&felt->gaps) != before) return 0;
+    from = __rdtsc();
+    FlushProcessWriteBuffers();
+    u64 to = __rdtsc();
+    while (atomic_load(&felt->gaps) == before && __rdtsc() - to < NOTICES_WITHIN) YieldProcessor();
+    u64 began = atomic_load(&felt->began);
+    return atomic_load(&felt->gaps) != before && began + CLOSE_BY > from && began < to + CLOSE_BY;
+}
+static int flush_is_felt(void) {
+    Felt felt = {0};
+    HANDLE thread = CreateThread(NULL, 0, feel, &felt, 0, NULL);
+    if (!thread) return 0;
+    int is_felt = 0;
+    SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST);
+    for (u64 since = GetTickCount64(); !atomic_load(&felt.is_up) && GetTickCount64() - since < UP_WITHIN_MS;) { FlushProcessWriteBuffers(); SwitchToThread(); }
+    for (u32 round = 0; round < ROUNDS && !is_felt; round++) {
+        u32 times = 0;
+        while (times < FLUSHES && feels_one(&felt)) times++;
+        is_felt = times == FLUSHES;
+    }
+    atomic_store(&felt.is_over, 1);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    return is_felt;
 }
 
 static u32 close_gate(void) {
@@ -244,8 +288,8 @@ static int can_be_raised(void) {
     raise_reader();
     return GetThreadPriority(reader) != THREAD_PRIORITY_NORMAL;
 }
-void core_cores_read(void);
 u32 core_reader_start(void) {
+    if (flush_is_felt()) atomic_store(&core_fences, 0);
     core_cores_read();
     core_crews_begin();
     atomic_store(&work, ASLEEP);
@@ -284,9 +328,9 @@ void core_gate_ends(void) {
     atomic_store(&telling, 0);
 }
 
-typedef struct GateReport { u64 beside, held, refused, longest_wait, waited, admitted, batches_seen, away, away_failures; } GateReport;
+typedef struct GateReport { u64 beside, held, refused, longest_wait, waited, admitted, batches_seen, away, away_failures, fences; } GateReport;
 extern _Atomic(u64) core_away_captures, core_away_failures;
 void core_gate_report(GateReport *out) {
     *out = (GateReport){atomic_load(&reads[BESIDE]), atomic_load(&reads[HELD]), atomic_load(&refused), atomic_load(&longest_wait), atomic_load(&waited_for),
-        core_admitted(), atomic_load(&batches_seen), atomic_load(&core_away_captures), atomic_load(&core_away_failures)};
+        core_admitted(), atomic_load(&batches_seen), atomic_load(&core_away_captures), atomic_load(&core_away_failures), atomic_load(&core_fences)};
 }

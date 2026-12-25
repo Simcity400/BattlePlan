@@ -95,8 +95,6 @@ priv fn draw_head(given: Given, l: Layout, offset: f32, look: draw.marks.Digest,
         let d = look
         draw.marks.Keyed.feed(own.0, mut d)
         feed_laid(own.1, mut d)
-        // The track rides on the head: it is set where that has gone only when it is drawn.
-        d.f32(offset)
         moves.part(mut out, draw.marks.Key.of(("card", "profile")), d.stamp()) { out, moves =>
             draw_marks(own.1.marks, draw.marks.Key.of(("card", "profile marks")), slot, mut out, mut moves, cx)
             let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("card", "profile node")), role: .Label, bounds: own.0, name: own.1.spoken.clone() }, card_list_key())

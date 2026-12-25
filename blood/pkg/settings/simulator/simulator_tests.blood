@@ -1,0 +1,334 @@
+namespace settings.simulator
+
+test "events are written as in the Rust app" {
+    let texts: [str; 12] = [
+        "\"Retry\"", "{\"Tab\":\"Advanced\"}", "{\"Panel\":[1,\"Spirits\"]}", "{\"Panel\":null}", "{\"Nation\":{\"side\":1,\"at\":2}}", "{\"Hour\":7}", "{\"Country\":{\"side\":0,\"ally\":true,\"tag\":\"GER\",\"year\":1936}}"
+        "{\"List\":{\"branch\":1,\"hour\":-3}}", "{\"TakeFleets\":{\"side\":1,\"ally\":false,\"ids\":[3,4]}}", "{\"TakeBattle\":{\"battle\":2,\"hour\":9}}", "{\"Import\":\"BPN1.\"}", "{\"Write\":{\"Written\":4}}"
+    ]
+    for text in texts { assert game.json.to_text(game.json.from_bytes<SimulatorEvent>(text)?) == text }
+    assert game.json.from_bytes<SimulatorEvent>(texts[11])?.reply() == .Some(settings.machine.Token { number: 4 })
+}
+test "an empty shelf is a document" {
+    assert settings.machine.written(Shelf.new()) == "{\n  \"version\": 1,\n  \"document\": {\n    \"current\": null,\n    \"saved\": []\n  }\n}"
+    assert settings.machine.restored<Shelf>(b"{\"version\":1,\"document\":{}}") == settings.machine.Restored.Read(Shelf.new())
+    assert settings.machine.restored<Shelf>(b"{\"version\":2,\"document\":{}}") == settings.machine.Restored.Unreadable(.UnknownVersion(2))
+}
+test "it begins with the battle of the shelf and nothing read" {
+    let setup = naval.setup.Setup { name: "Denmark Strait", ..naval.setup.Setup.usual() }
+    let simulator = Simulator.new(Shelf { current: .Some(setup.clone()), saved: [] })
+    assert simulator.setup() == setup && simulator.is_reading() && simulator.why_unread().is_none() && simulator.catalogue().is_none()
+    assert !simulator.can_undo() && !simulator.can_redo() && !simulator.is_running() && !simulator.is_stale() && !simulator.is_searching() && !simulator.is_listing() && !simulator.is_sailing()
+    assert simulator.report().is_none() && simulator.why_not_fought().is_none() && simulator.request().is_none() && simulator.progress().is_none() && simulator.why_not_searched().is_none()
+    assert simulator.compared().len() == 0 && simulator.recorded().is_none() && simulator.view() == View.usual() && simulator.hunt() == Hunt.usual() && simulator.shelf().kind() == "saved"
+    let before = simulator.editions()
+    simulator.forget()
+    assert simulator.editions() != before && simulator.is_reading()
+    assert (try simulator.step(.Write(.Retry))) is .Err(.NotNow)
+}
+test "tabs and editors have the names on the page" {
+    assert [tab.name() for tab in Tab.ALL] == ["Battle", "Find Best Fleet", "Compare", "Advanced"]
+    assert Panel.ALL.len() == 8 && Panel.Situation.name() == "Sea And Air Support"
+}
+
+/// What follows is worked out by hand from the Rust app's `simulator.rs`.
+priv fn token(number: u64) -> settings.machine.Token { settings.machine.Token { number } }
+priv fn design_of(name: str) -> naval.setup.Design {
+    let design = game.json.Serde.blank<naval.setup.Design>()
+    design.name = name.clone()
+    design.hull = "cruiser"
+    design
+}
+priv fn fleet_of(tag: str, ships: u32) -> naval.setup.Side {
+    let nation = game.json.Serde.blank<naval.setup.Nation>()
+    nation.tag = tag.clone()
+    nation.designs.push(design_of("Cruiser"))
+    nation.forces.push(naval.setup.TaskForce { name: "1", ships: [naval.setup.Group.fresh(0, ships, naval.setup.TRAINED)], ..naval.setup.TaskForce.usual() })
+    let side = naval.setup.Side.usual()
+    side.nations.push(nation)
+    side
+}
+priv fn battle_of(own: u32, enemy: u32) -> naval.setup.Setup { naval.setup.Setup { sides: [fleet_of("GER", own), fleet_of("ENG", enemy)], ..naval.setup.Setup.usual() } }
+priv fn catalogue_of() -> naval.setup.Catalogue {
+    let hull = game.json.Serde.blank<naval.setup.Hull>()
+    hull.item.key = "cruiser"
+    naval.setup.Catalogue { years: [1939, 1936], hulls: [hull], enemies: [("Cruisers", fleet_of("GER", 3)), ("More", fleet_of("GER", 5)), ("Home Fleet", fleet_of("ENG", 4))], ..naval.setup.Catalogue.usual() }
+}
+priv fn admiral_of(name: str) -> naval.setup.Commander { naval.setup.Commander { name: name.clone(), ..naval.setup.Commander.usual() } }
+/// The ships are read, and the battles that began then have the token 2.
+priv fn ready_with(setup: naval.setup.Setup) -> Simulator fails { settings.machine.Undone } {
+    let simulator = Simulator.new(Shelf { current: .Some(setup.clone()), saved: [] })
+    let _ = simulator.follow(.None)
+    let _ = simulator.answer(.Read { token: token(1), result: .Ok(catalogue_of()) })?
+    simulator
+}
+priv fn changed_to(setup: naval.setup.Setup, step: Option<str>) -> SimulatorEvent { .Change(NewSetup { setup: setup.clone(), step: step.clone() }) }
+priv fn report_costing(cost: f64) -> naval.setup.Report {
+    let report = game.json.Serde.blank<naval.setup.Report>()
+    report.sides[0].cost = cost
+    report
+}
+/// Why it was refused, or what else came of it.
+priv fn told(outcome: Result<Vec<SimulatorEffect>, settings.machine.Undone>) -> str {
+    match outcome {
+        .Ok(_) => "done"
+        .Err(undone) => match undone {
+            .Refused { why } => why.clone()
+            .Stale => "stale"
+            .NotNow => "not now"
+            .Unchanged => "unchanged"
+        }
+    }
+}
+
+test "the ships are read once and anew for another recording or other folders" {
+    let simulator = Simulator.new(Shelf.new())
+    assert simulator.follow(.None) == [SimulatorEffect.Read { token: token(1), recording: .None }] && simulator.is_reading()
+    assert simulator.follow(.None).is_empty()
+    assert told(try simulator.step(.Retry)) == "not now" && told(try simulator.answer(.Read { token: token(9), result: .Err("late") })) == "stale"
+    assert simulator.answer(.Read { token: token(1), result: .Err("no game") })?.is_empty() && simulator.why_unread() == .Some("no game") && !simulator.is_reading()
+    assert simulator.step(.Retry)? == [SimulatorEffect.Read { token: token(2), recording: .None }]
+    let _ = simulator.answer(.Read { token: token(2), result: .Ok(catalogue_of()) })?
+    assert simulator.catalogue().is_some() && simulator.is_running() && simulator.follow(.None).is_empty()
+    let id = settings.campaigns.RecordingId { text: "r" }
+    let source: Option<view settings.campaigns.RecordingId> = .Some(id)
+    // The battles against the ships of the installed game are stopped.
+    assert simulator.follow(source) == [SimulatorEffect.Stop { token: token(3) }, SimulatorEffect.Read { token: token(4), recording: .Some(id.clone()) }]
+    assert simulator.catalogue().is_none() && !simulator.is_running() && simulator.follow(source).is_empty()
+    simulator.forget()
+    assert simulator.follow(source) == [SimulatorEffect.Read { token: token(5), recording: .Some(id.clone()) }]
+}
+test "an empty battle begins with two ready-made fleets of different countries" {
+    let simulator = ready_with(naval.setup.Setup.usual())?
+    let setup = simulator.setup()
+    assert setup.sides[0] == fleet_of("GER", 3) && setup.sides[1] == fleet_of("ENG", 4) && setup.conditions.year == 1939
+    // Nobody has done anything yet: nothing to take back, and nothing to write.
+    assert simulator.is_running() && !simulator.can_undo() && simulator.shelf().kind() == "saved" && simulator.shelf().value().current == .Some(naval.setup.Setup.usual())
+    let kept = ready_with(battle_of(1, 0))?
+    assert kept.setup() == battle_of(1, 0) && !kept.is_ready() && !kept.is_running()
+}
+test "changes are undone step by step" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let first = simulator.step(changed_to(battle_of(5, 4), .Some("ships")))?
+    assert first.len() == 3 && first[0] is .Write(write) && write.document.current == .Some(battle_of(5, 4))
+    assert first[1] == .Stop { token: token(2) } && first[2] == .Fight { token: token(3), setup: battle_of(5, 4) }
+    // The first write is still on its way, so the next change waits for it.
+    assert simulator.step(changed_to(battle_of(6, 4), .Some("ships")))? == [SimulatorEffect.Stop { token: token(3) }, SimulatorEffect.Fight { token: token(4), setup: battle_of(6, 4) }]
+    assert told(try simulator.step(changed_to(battle_of(6, 4), .None))) == "unchanged"
+    let _ = simulator.step(.Undo)?
+    assert simulator.setup() == battle_of(3, 4) && !simulator.can_undo() && simulator.can_redo() && told(try simulator.step(.Undo)) == "not now"
+    let _ = simulator.step(.Redo)?
+    assert simulator.setup() == battle_of(6, 4) && simulator.can_undo() && !simulator.can_redo() && told(try simulator.step(.Redo)) == "not now"
+    // After a step back the same slider begins a new step.
+    let _ = simulator.step(changed_to(battle_of(7, 4), .Some("ships")))?
+    let _ = simulator.step(.Undo)?
+    assert simulator.setup() == battle_of(6, 4)
+}
+test "two hundred steps are kept" {
+    let simulator = Simulator.new(Shelf.new())
+    for ships: u32 in 1..=205 { let _ = simulator.step(changed_to(battle_of(ships, 1), .None))? }
+    let steps: u64 = 0
+    while simulator.can_undo() {
+        let _ = simulator.step(.Undo)?
+        steps += 1
+    }
+    assert steps == 200 && simulator.setup() == battle_of(5, 1)
+}
+test "a report stays until another one comes" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let _ = simulator.step(.Hour(.Some(7)))?
+    assert simulator.answer(.Fought { token: token(2), report: report_costing(12.5) })?.is_empty()
+    // It has no hours, so no hour is chosen any more. The search may cost what the side costs, rounded up.
+    assert simulator.view().hour.is_none() && simulator.is_running() && !simulator.is_stale() && simulator.hunt().limits.production == 1300000
+    let _ = simulator.step(changed_to(battle_of(5, 4), .None))?
+    assert simulator.is_stale() && simulator.report() is .Some(report) && report.sides[0].cost == 12.5
+    assert told(try simulator.answer(.Fought { token: token(2), report: report_costing(1.0) })) == "stale"
+    let _ = simulator.answer(.Ended { token: token(3), failed: .Some("no memory") })?
+    assert simulator.why_not_fought() == .Some("no memory") && !simulator.is_running() && simulator.report().is_some()
+    assert told(try simulator.answer(.Ended { token: token(3), failed: .None })) == "stale"
+    // Limits that the user set are left alone.
+    let own = simulator.hunt().to_owned()
+    own.limits.production = 5
+    let _ = simulator.step(.Hunt(own))?
+    assert simulator.step(.Run)? == [SimulatorEffect.Fight { token: token(4), setup: battle_of(5, 4) }] && simulator.why_not_fought().is_none()
+    let _ = simulator.answer(.Fought { token: token(4), report: report_costing(99.0) })?
+    assert simulator.hunt().limits.production == 5 && !simulator.is_stale() && simulator.reports.len() == 1
+    // Without ships there is nothing to fight and nothing to report.
+    let _ = simulator.step(.New)?
+    assert simulator.report().is_none() && !simulator.is_running() && told(try simulator.step(.Run)) == NO_SHIPS
+    let unread = Simulator.new(Shelf.new())
+    assert told(try unread.step(.Run)) == NOT_READ
+}
+test "a search goes on while the other side, the sea and the rules stay" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let begun = simulator.step(.Search)?
+    assert begun.len() == 1 && begun[0] is .Search { token: number, request } && number == token(3) && request.setup == battle_of(3, 4) && request.fleets == 1000
+    let progress = naval.setup.Progress.usual()
+    progress.best.push(naval.setup.Found { side: fleet_of("GER", 9), score: naval.setup.Score.usual(), against: [], changes: [], experience: 0 })
+    let _ = simulator.answer(.Searched { token: token(3), progress })?
+    let _ = simulator.step(changed_to(battle_of(5, 4), .None))?
+    assert simulator.is_searching() && simulator.progress().is_some() && told(try simulator.step(.UseFound(1))) == NOTHING_FOUND
+    let _ = simulator.step(.Tab(.Search))?
+    let _ = simulator.step(.UseFound(0))?
+    assert simulator.setup() == battle_of(9, 4) && simulator.view().tab == .Battle && simulator.is_searching()
+    assert simulator.step(.Stop)? == [SimulatorEffect.Stop { token: token(3) }] && !simulator.is_searching() && simulator.progress().is_some() && simulator.step(.Stop)?.is_empty()
+    let _ = simulator.step(.Search)?
+    assert simulator.progress().is_none() && simulator.request().is_some()
+    let last = simulator.step(changed_to(battle_of(9, 5), .None))?
+    // The search is stopped before the battles, and what it was asked goes with it.
+    assert last.len() == 3 && last[0] == .Stop { token: token(6) } && last[1] == .Stop { token: token(5) } && last[2] is .Fight { .. }
+    assert simulator.request().is_none() && told(try simulator.step(.UseFound(0))) == NOTHING_FOUND
+}
+test "four battles stand beside each other" {
+    let simulator = ready_with(battle_of(3, 4))?
+    assert told(try simulator.step(.Compare)) == "not now"
+    let _ = simulator.answer(.Fought { token: token(2), report: report_costing(1.0) })?
+    assert told(try simulator.step(.Compare)) == "not now"
+    let _ = simulator.answer(.Ended { token: token(2), failed: .None })?
+    let _ = simulator.step(.Compare)?
+    let _ = simulator.step(.Compare)?
+    // A name changes nothing about the battle, so its report still counts.
+    let _ = simulator.step(.Save("Hood"))?
+    let _ = simulator.step(.Compare)?
+    let _ = simulator.step(.Compare)?
+    assert [held.name.clone() for held in simulator.compared()] == ["Battle 1", "Battle 2", "Hood", "Hood 2"] && simulator.reports.len() == 1
+    assert told(try simulator.step(.Compare)) == FULL_COMPARE && told(try simulator.step(.Uncompare(4))) == "not now" && told(try simulator.step(.UseCompared(4))) == "not now"
+    let _ = simulator.step(.Uncompare(0))?
+    let _ = simulator.step(changed_to(battle_of(8, 8), .None))?
+    let _ = simulator.answer(.Fought { token: token(3), report: report_costing(2.0) })?
+    // Each battle keeps the report it came with.
+    let compared = simulator.compared()[0].clone()
+    assert compared.name == "Battle 2" && simulator.report_of(compared).sides[0].cost == 1.0 && simulator.report() is .Some(report) && report.sides[0].cost == 2.0
+    let _ = simulator.step(.UseCompared(0))?
+    assert simulator.setup() == battle_of(3, 4) && simulator.view().tab == .Battle && simulator.is_stale()
+}
+test "a navy comes unless something else was put in its place" {
+    let simulator = Simulator.new(Shelf.new())
+    assert simulator.step(.Country(NavyAsked { side: 0, ally: false, tag: "GER", year: 1939 }))? == [SimulatorEffect.Sail { token: token(1), side: 0, ally: false, tag: "GER", year: 1939 }]
+    let _ = simulator.step(.Country(NavyAsked { side: 0, ally: true, tag: "ITA", year: 1939 }))?
+    // Every number but 0 is the enemy.
+    assert simulator.step(.Country(NavyAsked { side: 5, ally: false, tag: "ENG", year: 1936 }))? == [SimulatorEffect.Sail { token: token(3), side: 1, ally: false, tag: "ENG", year: 1936 }]
+    let _ = simulator.step(.Country(NavyAsked { side: 0, ally: false, tag: "JAP", year: 1939 }))?
+    let navy = naval.setup.Navy { tag: "JAP", year: 1939, side: fleet_of("JAP", 2), admirals: [], notes: [] }
+    for late: u64 in 1..=2 { assert told(try simulator.answer(.Sailed { token: token(late), side: 0, ally: false, result: .Ok(navy.clone()) })) == "stale" }
+    let _ = simulator.answer(.Sailed { token: token(4), side: 0, ally: false, result: .Ok(navy.clone()) })?
+    // The first navy brings its year along.
+    assert simulator.setup().sides[0] == fleet_of("JAP", 2) && simulator.setup().conditions.year == 1939 && simulator.is_sailing()
+    let before = simulator.editions()
+    assert told(try simulator.answer(.Sailed { token: token(3), side: 1, ally: false, result: .Err("no such navy") })) == "no such navy"
+    assert !simulator.is_sailing() && simulator.editions().any == before.any + 1 && simulator.editions().setup == before.setup
+}
+test "an ally comes beside those who are there" {
+    let simulator = Simulator.new(Shelf.new())
+    let own = battle_of(3, 4)
+    own.sides[0].admirals = [admiral_of("Raeder")]
+    own.sides[0].gaps = ["a"]
+    let _ = simulator.step(changed_to(own, .None))?
+    let ally = fleet_of("ITA", 2)
+    ally.commander = admiral_of("Riccardi")
+    ally.admirals = [admiral_of("Raeder"), admiral_of("Riccardi")]
+    ally.gaps = ["a", "b"]
+    ally.nations[0].forces.push(naval.setup.TaskForce { name: "2", admiral: .Some(admiral_of("Campioni")), ..naval.setup.TaskForce.usual() })
+    let _ = simulator.step(.Country(NavyAsked { side: 0, ally: true, tag: "ITA", year: 1939 }))?
+    let _ = simulator.answer(.Sailed { token: token(1), side: 0, ally: true, result: .Ok(naval.setup.Navy { tag: "ITA", year: 1939, side: ally, admirals: [], notes: [] }) })?
+    let side = simulator.setup().sides[0].clone()
+    assert side.nations.len() == 2 && side.commander == naval.setup.Commander.usual() && side.gaps == ["a", "b"] && [admiral.name.clone() for admiral in side.admirals] == ["Raeder", "Riccardi"]
+    assert side.nations[1].forces[0].admiral == .Some(admiral_of("Riccardi")) && side.nations[1].forces[1].admiral == .Some(admiral_of("Campioni")) && simulator.setup().conditions.year == 1936
+}
+test "recorded fleets come from the hour of the list" {
+    let simulator = Simulator.new(Shelf.new())
+    assert told(try simulator.step(.List(ListAsked { branch: 1, hour: 5 }))) == "not now" && told(try simulator.step(.TakeBattle(BattleAsked { battle: 0, hour: 5 }))) == "not now"
+    let id = settings.campaigns.RecordingId { text: "r" }
+    let source: Option<view settings.campaigns.RecordingId> = .Some(id)
+    let _ = simulator.follow(source)
+    assert simulator.step(.List(ListAsked { branch: 1, hour: 5 }))? == [SimulatorEffect.List { token: token(2), branch: 1, hour: 5 }]
+    assert told(try simulator.step(.List(ListAsked { branch: 1, hour: 6 }))) == "unchanged" && simulator.is_listing()
+    let _ = simulator.answer(.Listed { token: token(2), result: .Ok(naval.setup.Recorded { branch: 1, hour: 5, ..naval.setup.Recorded.usual() }) })?
+    assert !simulator.is_listing() && simulator.recorded().is_some() && told(try simulator.step(.List(ListAsked { branch: 1, hour: 5 }))) == "unchanged"
+    assert simulator.step(.TakeFleets(FleetsAsked { side: 0, ally: false, ids: [3, 4] }))? == [SimulatorEffect.TakeFleets { token: token(3), side: 0, ally: false, ids: [3, 4], branch: 1, hour: 5 }]
+    // The battle keeps the hour it was asked for; a whole battle takes the place of everything on its way.
+    assert simulator.step(.TakeBattle(BattleAsked { battle: 2, hour: 9 }))? == [SimulatorEffect.TakeBattle { token: token(4), battle: 2, branch: 1, hour: 9 }]
+    assert told(try simulator.answer(.Taken { token: token(3), result: .Ok(.Fleets { side: 0, ally: false, held: fleet_of("GER", 1) }) })) == "stale"
+    let _ = simulator.answer(.Taken { token: token(4), result: .Ok(.Battle(battle_of(2, 2))) })?
+    assert simulator.setup() == battle_of(2, 2)
+    let _ = simulator.step(.TakeFleets(FleetsAsked { side: 1, ally: false, ids: [7] }))?
+    let _ = simulator.answer(.Taken { token: token(5), result: .Ok(.Fleets { side: 1, ally: false, held: fleet_of("ENG", 8) }) })?
+    assert simulator.setup() == battle_of(2, 8)
+}
+test "a code is used after it has come back" {
+    let empty = Simulator.new(Shelf.new())
+    assert empty.step(.Import(" BPN1.x "))? == [SimulatorEffect.Unpack(" BPN1.x ")]
+    assert told(try empty.answer(.Unpacked(.Err(.NotACode)))) == "The code was not used: this is not a BattlePlan naval code."
+    assert told(try empty.answer(.Unpacked(.Ok(.Design(design_of("Hood")))))) == NO_COUNTRY
+    let simulator = ready_with(battle_of(3, 4))?
+    let _ = simulator.answer(.Unpacked(.Ok(.Design(design_of("Cruiser")))))?
+    // A name that is taken gets a number, and the new design is shown.
+    assert simulator.setup().sides[0].nations[0].designs[1].name == "Cruiser 2" && simulator.view().design == [1, 0]
+    let foreign = design_of("Yamato")
+    foreign.hull = "super_heavy"
+    assert told(try simulator.answer(.Unpacked(.Ok(.Design(foreign))))) == "Your game and mods don\u{2019}t have super_heavy. Turn on the mods this was made with."
+    assert simulator.view().design == [1, 0] && simulator.setup().sides[0].nations[0].designs.len() == 2
+    // A fleet goes to the side whose editor is open.
+    let _ = simulator.step(.Panel(.Some((1, .Forces))))?
+    let _ = simulator.answer(.Unpacked(.Ok(.Fleet(fleet_of("FRA", 6)))))?
+    assert simulator.setup().sides[1] == fleet_of("FRA", 6) && simulator.setup().sides[0].nations[0].tag == "GER"
+    let _ = simulator.answer(.Unpacked(.Ok(.Battle(battle_of(1, 1)))))?
+    assert simulator.setup() == battle_of(1, 1) && told(try simulator.answer(.Unpacked(.Ok(.Battle(battle_of(1, 1)))))) == "unchanged"
+}
+test "a battle, a fleet and a design are shared" {
+    let simulator = ready_with(battle_of(3, 4))?
+    assert simulator.step(.ShareBattle)? == [SimulatorEffect.Pack(.Battle(battle_of(3, 4)))] && simulator.step(.ShareFleet(9))? == [SimulatorEffect.Pack(.Fleet(fleet_of("ENG", 4)))]
+    assert simulator.step(.ShareDesign(Spot { side: 1, at: 0 }))? == [SimulatorEffect.Pack(.Design(design_of("Cruiser")))] && told(try simulator.step(.ShareDesign(Spot { side: 1, at: 1 }))) == "not now"
+    assert told(try simulator.answer(.NotPacked(.Damaged { why: "x" }))) == "The code could not be made: part of this code is missing or changed."
+}
+test "battles are saved under a name, each name once" {
+    let simulator = Simulator.new(Shelf.new())
+    assert told(try simulator.step(.Save("  "))) == NAME_IT && told(try simulator.step(.Load(0))) == "not now" && told(try simulator.step(.Delete(0))) == "not now"
+    let _ = simulator.step(changed_to(battle_of(1, 1), .None))?
+    let _ = simulator.step(.Write(.Written(token(1))))?
+    let writes = simulator.step(.Save(" Hood "))?
+    assert writes.len() == 1 && writes[0] is .Write(write) && write.token == token(2) && write.document.saved.len() == 1
+    let named = naval.setup.Setup { name: "Hood", ..battle_of(1, 1) }
+    assert simulator.setup() == named && simulator.shelf().value() == Shelf { current: .Some(named.clone()), saved: [Saved { name: "Hood", held: .Battle(named.clone()) }] }
+    let _ = simulator.step(changed_to(battle_of(2, 2), .None))?
+    let _ = simulator.step(.Save("Rodney"))?
+    let _ = simulator.step(changed_to(battle_of(3, 3), .None))?
+    let _ = simulator.step(.Save("Hood"))?
+    assert [held.name.clone() for held in simulator.shelf().value().saved] == ["Hood", "Rodney"]
+    let _ = simulator.step(.Load(1))?
+    assert simulator.setup().name == "Rodney" && simulator.setup().sides[0] == fleet_of("GER", 2)
+    let _ = simulator.step(.Delete(0))?
+    assert [held.name.clone() for held in simulator.shelf().value().saved] == ["Rodney"] && told(try simulator.step(.Delete(1))) == "not now"
+}
+test "chosen countries and designs stay within the lists" {
+    let simulator = Simulator.new(Shelf.new())
+    let setup = battle_of(3, 4)
+    for tag in ["ITA", "JAP"] { setup.sides[0].nations.push(fleet_of(tag, 1).nations[0].clone()) }
+    setup.sides[0].nations[2].designs.push(design_of("Hood"))
+    let _ = simulator.step(changed_to(setup, .None))?
+    let _ = simulator.step(.Nation(Spot { side: 0, at: 9 }))?
+    let _ = simulator.step(.Design(Spot { side: 0, at: 9 }))?
+    let _ = simulator.step(.Design(Spot { side: 3, at: 9 }))?
+    assert simulator.view().nation == [2, 0] && simulator.view().design == [1, 0]
+    let _ = simulator.step(.New)?
+    assert simulator.view().nation == [0, 0] && simulator.view().design == [0, 0]
+}
+test "a number moves only when its part does" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let before = simulator.editions()
+    let _ = simulator.step(.Tab(.Compare))?
+    assert simulator.editions() == Editions { any: before.any + 1, ..before }
+    assert told(try simulator.step(changed_to(battle_of(3, 4), .None))) == "unchanged" && simulator.editions().any == before.any + 1
+    let _ = simulator.answer(.Fought { token: token(2), report: report_costing(1.0) })?
+    assert simulator.editions() == Editions { any: before.any + 2, report: before.report + 1, ..before }
+    let _ = simulator.step(.Save("Hood"))?
+    assert simulator.editions().saved == before.saved + 1 && simulator.editions().setup == before.setup + 1 && simulator.editions().report == before.report + 1
+    let now = simulator.editions()
+    assert simulator.follow(.None).is_empty() && simulator.editions() == now
+}
+test "a light copy has the battle and nothing large" {
+    let simulator = ready_with(battle_of(3, 4))?
+    let _ = simulator.step(changed_to(battle_of(5, 4), .Some("ships")))?
+    let copy = simulator.light()
+    assert copy.setup() == simulator.setup() && copy.editions() == simulator.editions() && copy.is_running() && copy.shelf().kind() == simulator.shelf().kind()
+    assert copy.catalogue().is_none() && copy.report().is_none() && !copy.can_undo() && simulator.can_undo() && copy.follow(.None).is_empty()
+}

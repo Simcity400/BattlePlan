@@ -1,0 +1,150 @@
+/// What a save has of land combats and of the men in each division. It is read here and not with the rest of the save, because only these
+/// checks need it, and each part on its own: a save whose divisions can't be read may still prove the losses.
+namespace oracle.rest.land
+
+priv fn field(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } fails { record.Invalid } {
+    let found: Option<u64> = .None
+    for at in 0..items.len() {
+        if !items[at].has_key(key) { continue }
+        if found.is_some() { fail oracle.invalid("duplicate land save field $key") }
+        found = .Some(at)
+    }
+    if found is .Some(at) { .Some(items[at].value) } else { .None }
+}
+priv fn needed(items: [content.parser.Item], key: str) -> view content.parser.Value from { items } fails { record.Invalid } {
+    let .Some(value) = field(items, key)? else { fail oracle.invalid("missing land save field $key") }
+    value
+}
+priv fn inside(value: content.parser.Value) -> [content.parser.Item] from { value } fails { record.Invalid } {
+    let .Some(items) = value.items() else { fail oracle.invalid("land save block expected") }
+    items
+}
+priv fn word(value: content.parser.Value) -> [u8] from { value } fails { record.Invalid } {
+    let .Some(bytes) = value.scalar() else { fail oracle.invalid("land save scalar expected") }
+    bytes
+}
+priv fn number<T: content.save.Whole>(value: content.parser.Value) -> T fails { record.Invalid } {
+    let bytes = word(value)?
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail oracle.invalid("land save integer invalid") }
+    content.save.Whole.whole(text) catch { std.Malformed {} | std.Overflow {} => fail oracle.invalid("land save integer invalid") }
+}
+priv fn handle_of(value: content.parser.Value) -> u64 fails { record.Invalid } {
+    let items = inside(value)?
+    let id: u32 = number(needed(items, "id")?)?
+    let kind: u32 = number(needed(items, "type")?)?
+    oracle.handle(kind, id)
+}
+
+/// What one side has lost in a combat. The save keeps with the equipment whether entries of nothing stand among it.
+struct SideLosses { manpower: i32, equipment: Vec<record.tables.base.LandEquipmentLoss>, allow_zero: Option<bool> }
+/// By combat, the attacker first.
+fn read_losses(items: [content.parser.Item]) -> std.BTreeMap<u64, [SideLosses; 2]> fails { record.Invalid } {
+    let losses: std.BTreeMap<u64, [SideLosses; 2]> = std.BTreeMap.new()
+    for entry in inside(needed(items, "combat")?)? {
+        if !entry.has_key("land_combat") && !entry.has_key("border_war_combat") { continue }
+        let fields = inside(entry.value)?
+        let id = handle_of(needed(fields, "id")?)?
+        let attacker = side_losses(inside(needed(fields, "attacker")?)?)?
+        let defender = side_losses(inside(needed(fields, "defender")?)?)?
+        if losses.contains(id) { fail oracle.invalid("duplicate saved combat losses") }
+        losses.insert(id, [attacker, defender])
+    }
+    losses
+}
+priv fn side_losses(side: [content.parser.Item]) -> SideLosses fails { record.Invalid } {
+    let log = inside(needed(side, "log")?)?
+    let stats = inside(needed(log, "combat_side_data")?)?
+    let lost: i32 = 0
+    if field(stats, "manpower_lost")? is .Some(value) { lost = number(value)? }
+    if lost < 0 { fail oracle.invalid("saved manpower loss is not positive") }
+    let losses = SideLosses { manpower: lost, equipment: [], allow_zero: .None }
+    let .Some(given) = field(stats, "equipment_lost")? else { return losses }
+    let pool = inside(given)?
+    let allows = word(needed(pool, "allow_zero_entries")?)?
+    losses.allow_zero = .Some(if allows == b"yes" { true } else if allows == b"no" { false } else { fail oracle.invalid("invalid loss pool allow_zero_entries") })
+    for entry in pool {
+        if !entry.has_key("equipment") { continue }
+        let fields = inside(entry.value)?
+        let variant = handle_of(needed(fields, "id")?)?
+        let amount = word(needed(fields, "amount")?)?
+        losses.equipment.push(record.tables.base.LandEquipmentLoss { variant, amount_raw: oracle.told_by_content(try content.parser.Decimal.parse(amount))?.raw })
+    }
+    losses
+}
+
+/// A combat that is over, as the save keeps it. Combats that agree in all of this can't be told apart.
+@derive(Eq, Ord)
+struct Fought { hour: i32, province: u32, attacker: Vec<u8>, defender: Vec<u8>, kind: i32 }
+fn read_history(items: [content.parser.Item]) -> Vec<Fought> fails { record.Invalid } {
+    let list: Vec<Fought> = []
+    let combats = inside(needed(items, "combat")?)?
+    let .Some(history) = field(combats, "history")? else { return list }
+    let .Some(entries) = field(inside(history)?, "history")? else { return list }
+    for entry in inside(entries)? {
+        if entry.key.is_some() { fail oracle.invalid("keyed combat history entry") }
+        let fields = inside(entry.value)?
+        let date = oracle.told_by_content(try content.parser.GameDate.parse(word(needed(fields, "end_date")?)?))?
+        let hour = oracle.told_by_content(try date.engine_hour())?
+        let province: u32 = number(needed(fields, "location")?)?
+        let attacker = word(needed(fields, "attacker")?)?.to_vec()
+        let defender = word(needed(fields, "defender")?)?.to_vec()
+        list.push(Fought { hour, province, attacker, defender, kind: number(needed(fields, "type")?)? })
+    }
+    list
+}
+
+/// Whose men are in each division, and how many.
+fn read_divisions(countries: [view content.parser.Item]) -> std.BTreeMap<u64, Vec<(Vec<u8>, i32)>> fails { record.Invalid } {
+    let divisions: std.BTreeMap<u64, Vec<(Vec<u8>, i32)>> = std.BTreeMap.new()
+    for country in countries {
+        let .Some(units) = field(inside(country.value)?, "units")? else { continue }
+        for unit in inside(units)? {
+            if !unit.has_key("division") { continue }
+            let fields = inside(unit.value)?
+            let id = own_handle(fields)?
+            let men: Vec<(Vec<u8>, i32)> = []
+            for entry in inside(needed(inside(needed(fields, "army_manpower")?)?, "army_manpower_value")?)? {
+                if !entry.has_key("value") { continue }
+                let share = inside(entry.value)?
+                let tag = word(needed(share, "tag")?)?.to_vec()
+                let amount: i32 = number(needed(share, "value")?)?
+                men.push((tag, amount))
+            }
+            if divisions.contains(id) { fail oracle.invalid("duplicate land save division") }
+            divisions.insert(id, men)
+        }
+    }
+    divisions
+}
+/// The game writes the handle of a division more than once.
+priv fn own_handle(items: [content.parser.Item]) -> u64 fails { record.Invalid } {
+    let first: Option<u64> = .None
+    for item in items {
+        if !item.has_key("id") { continue }
+        let id = handle_of(item.value)?
+        if first is .Some(known) && known != id { fail oracle.invalid("land save division id copies differ") }
+        first = .Some(id)
+    }
+    let .Some(id) = first else { fail oracle.invalid("missing land save division id") }
+    id
+}
+
+priv fn saved(text: str) -> content.parser.Document fails { content.Failure } { content.parser.parse_save(text)? }
+test "losses are read by side" {
+    let whole = saved(
+        "combat={ land_combat={ id={ id=7 type=4 } attacker={ log={ combat_side_data={ manpower_lost=12 equipment_lost={ allow_zero_entries=no equipment={ id={ id=3 type=70 } amount=1.5 } } } } } defender={ log={ combat_side_data={ } } } } }"
+    )?
+    let losses = read_losses(whole.items)?
+    assert losses.len() == 1 && losses.get_view(oracle.handle(4, 7)) is .Some(sides) && sides[0].manpower == 12 && sides[0].equipment.len() == 1 && sides[0].equipment[0].amount_raw == 150_000 && sides[0].allow_zero == .Some(false) && sides[1].manpower == 0 && sides[1].allow_zero.is_none()
+    let odd = saved("combat={ land_combat={ id={ id=7 type=4 } attacker={ log={ combat_side_data={ manpower_lost=-1 } } } } }")?
+    assert (try read_losses(odd.items)) is .Err(refused) && refused.why == "saved manpower loss is not positive"
+    let empty = saved("a=b")?
+    assert (try read_losses(empty.items)) is .Err(missing) && missing.why == "missing land save field combat"
+}
+test "the history of combats is read" {
+    let whole = saved("combat={ history={ history={ { end_date=\"1936.1.1.13\" location=5 attacker=\"GER\" defender=\"POL\" type=1 } } } }")?
+    let list = read_history(whole.items)?
+    assert list.len() == 1 && list[0].province == 5 && list[0].attacker.view_of() == b"GER" && list[0].kind == 1
+    let none = saved("combat={ history={ } }")?
+    assert read_history(none.items)?.is_empty()
+}

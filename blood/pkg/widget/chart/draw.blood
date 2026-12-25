@@ -446,7 +446,6 @@ priv fn draw_rules(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: wi
 }
 priv fn draw_dots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let st = cx.styles.time_chart
-    let space = name_space(l.within)
     let d = draw.marks.Digest.new()
     let is_any = false
     for line in l.lines { if line.head is .Some(_) { d.text(c.lines[line.line].key.text); draw.marks.Keyed.feed(line.look.colour, mut d); is_any = true } }
@@ -604,8 +603,6 @@ priv fn draw_entries(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx
     let key = draw.marks.Key.of((name_space(l.within), "legend"))
     let d = draw.marks.Digest.new()
     widget.family.feed_entries(legend.entries, mut d)
-    // What was folded away is only spoken.
-    for entry in legend.entries { d.text(entry.spoken()) }
     draw.marks.Keyed.feed(legend.rect, mut d)
     for own in legend.places { draw.marks.Keyed.feed((own.0.key(), own.1), mut d) }
     for own in l.readings { widget.family.feed_line(own.name, mut d); widget.family.feed_line(own.figure, mut d) }

@@ -57,3 +57,7 @@ NOT DONE
 Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Memory was not measured against Rust's.
 The largest figures of a long column that are not found after 16 rounds of choosing: from there on Rust chooses its pivots in another way and ours sorts the
 rest. Only which of several equally large figures gives the column its width can differ then. It was not looked at whether a table came that far.
+
+AGAIN AFTER THE SMALL REPAIRS (widgets-later, 25 December, blood/widgets-later, release programs of 27656d4, both sides on Boat)
+tables-0 to tables-7 (COUNT=400, now with lines that say the table's hour): 27963631 lines, 0 differ in 0 of 3200 tables; keep-0: 150 tables, 4409 changes, 0 differ; long8: 60 of 60 views, 2748 tables, 25240864 lines, 0 differ
+Wrong values: the row's hour for the table's: 26 lines in 5 of 8 parts; an undated feed that is kept: 93 lines

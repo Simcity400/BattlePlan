@@ -39,8 +39,8 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
 /// `.None` once nobody is in `ours`. The five seconds for calls that are under way and those for somebody who was seen in the way are two: a call may
 /// be long over when, after stops that came too late to show anything, the first look in time finds somebody in our code.
 priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
-    let for_calls = begin_patience()
-    let for_somebody = begin_patience()
+    let for_calls = begin_patience(false)
+    let for_somebody = begin_patience(false)
     let told: u64 = 0
     loop {
         let is_late = false
@@ -52,7 +52,7 @@ priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.h
             if seen == .Trapped { return .Some("the look at where the game's threads stand trapped") }
             is_late = seen == .TooLong
             if is_late { tell_late(mut told) }
-            pause(pause_ms().to_i64())
+            pause(pause_ms(for_somebody, is_late).to_i64())
         }
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)

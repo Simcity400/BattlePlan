@@ -1,0 +1,127 @@
+/// What moved political and command power, and who came to rule.
+namespace oracle.rest.power_ledger
+
+/// The group "politics ledger" with one group inside for each table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("politics ledger", { mut report => try compare_tables(captured, save, mut report) }) }
+priv fn compare_tables(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    // Four groups ask for one of these two.
+    let coverage: Result<Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow>, record.Invalid> = try captured.frame.complete()
+    let days: Result<Vec<record.tables.domains.politics.CountryPowerDailyRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.PoliticsCaptureCoverage) { mut report => try compare_coverage(captured.frame.hour, coverage, countries, mut report) }
+    let _ = report.attempt_table(.CountryPowerChanges) { mut report => try compare_changes(captured, coverage, save, countries, mut report) }
+    let _ = report.attempt_table(.GovernmentChanges) { mut report => try compare_governments(captured, coverage, save.governance, countries, tokens, mut report) }
+    let _ = report.attempt_table(.CountryPowerDaily) { mut report => try note_days(days, mut report) }
+    let _ = report.attempt_table(.CountryPowerDailyCosts) { mut report => try compare_costs(captured, days, mut report) }
+}
+
+/// Every country was watched up to this hour.
+priv fn compare_coverage(hour: i32, read: Result<Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow>, record.Invalid>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let covered: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows {
+        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("politics coverage country unresolved") }
+        if !covered.insert(country.canonical_slot) { fail oracle.invalid("politics coverage duplicates a live country") }
+        if row.through_hour != hour { fail oracle.invalid("politics coverage has stale interval endpoint") }
+        if row.streams == 0 { report.limitation("politics interval has no certified observation baseline (attach, branch, identity change or loss)", oracle.text_of(country.tag)) }
+    }
+    // By number, so a country with two numbers is told twice, as in the Rust app.
+    for (_, at) in countries.links { if !covered.contains(countries.rows[at].canonical_slot) { report.difference("politics coverage ${oracle.text_of(countries.rows[at].tag)}", "missing", "live country") } }
+    report.compared("PoliticsCaptureCoverage all-country census", rows.len())
+}
+/// The countries of this hour, each with the stretch of time it is watched in.
+priv fn watched(read: Result<Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow>, record.Invalid>) -> std.BTreeSet<(u32, u64)> fails { record.Invalid } {
+    let watched: std.BTreeSet<(u32, u64)> = std.BTreeSet.new()
+    for row in record.derive.kept(read)?.view_of() { let _ = watched.insert((row.country, row.epoch)) }
+    watched
+}
+
+/// The last change of each country and currency left what the save has.
+priv fn compare_changes(captured: oracle.Captured, coverage: Result<Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow>, record.Invalid>, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryPowerChangeRow> = captured.frame.complete()?
+    let current = watched(coverage)?
+    let last: std.BTreeMap<(u32, u8), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if current.contains((rows[at].country, rows[at].epoch)) { last.insert((rows[at].country, if rows[at].currency == .Political { 0u8 } else { 1u8 }), at) } else {
+            report.limitation("historical mutation country link has no current endpoint witness", "${rows[at].country}:${rows[at].sequence}")
+        }
+    }
+    last.for_each { key, at =>
+        let tag = countries.required_tag(key.0)?
+        let .Some(saved) = save.countries.get_view(tag) else { fail oracle.invalid("power mutation country absent from save") }
+        let (field, balance) = if key.1 == 0 { ("political_power", oracle.raw(saved.political_power)) } else { ("command_power", oracle.raw(saved.command_power)) }
+        report.scalar(oracle.shown(tag), "CountryPowerChanges final $field", .Some(rows[at].balance_after()), balance)
+    }
+    report.limitation("save retains balances but no historical charges, item occurrence order, grants/refunds or hook coverage; conservation must pass in status.json", "CountryPowerChanges")
+    report.compared("CountryPowerChanges latest observed endpoints", rows.len())
+}
+
+/// The last change of government left the party that the save has.
+priv fn compare_governments(captured: oracle.Captured, coverage: Result<Vec<record.tables.domains.politics.PoliticsCaptureCoverageRow>, record.Invalid>, saved: content.save.governance.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.GovernmentChangeRow> = captured.frame.complete()?
+    let current = watched(coverage)?
+    let parties: Vec<record.tables.domains.politics.PoliticalPartyRow> = captured.frame.complete()?
+    let last: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() { if current.contains((rows[at].country, rows[at].epoch)) { last.insert(rows[at].country, at) } }
+    last.for_each { country, at =>
+        let tag = countries.required_tag(country)?
+        let expected: Option<Vec<u8>> = .None
+        if saved.countries.get_view(tag) is .Some(own) && oracle.there(own.politics) is .Some(politics) { expected = politics.ruling_party.clone() }
+        let observed: Option<Vec<u8>> = .None
+        if rows[at].after_ideology is .Some(token) && tokens.word(token) is .Some(word) { observed = .Some(word.to_owned()) } else {
+            let own = parties.find_index({ party => party.country == country && rows[at].after_party == .Some(party.id) })
+            if own is .Some(place) { observed = .Some(parties[place].token.clone()) }
+        }
+        report.check({ => "${oracle.shown(tag)} GovernmentChanges final ruling party" }, observed, expected)
+    }
+    report.limitation("save records current ruling party, not execution cause or old parties; elections/coups are certified by scoped native call provenance, never dates", "GovernmentChanges")
+    report.compared("GovernmentChanges latest observed endpoints", rows.len())
+}
+
+priv fn note_days(read: Result<Vec<record.tables.domains.politics.CountryPowerDailyRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let count = record.derive.kept(read)?.len()
+    report.limitation("native evaluated daily income is recomputed and not serialized; certify with application-site observations and the live run", "CountryPowerDaily")
+    report.compared("CountryPowerDaily native origins", count)
+}
+priv fn compare_costs(captured: oracle.Captured, read: Result<Vec<record.tables.domains.politics.CountryPowerDailyRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryPowerDailyCostRow> = captured.frame.complete()?
+    check_costs(record.derive.kept(read)?.view_of(), rows)?
+    report.limitation("daily costs are runtime evaluations absent from the save; component sum is an internal check, not independent cost proof", "CountryPowerDailyCosts")
+    report.compared("CountryPowerDailyCosts joins and sum", rows.len())
+}
+/// When a day's power was given. A day without a number of its own has none of the costs.
+@derive(Copy, Eq, Ord)
+priv struct Given { country: u32, epoch: u64, day_hour: i32, is_numbered: bool, sequence: u64 }
+/// The parts of a day's costs add up to what was taken.
+priv fn check_costs(days: [record.tables.domains.politics.CountryPowerDailyRow], costs: [record.tables.domains.politics.CountryPowerDailyCostRow]) fails { record.Invalid } {
+    let places: std.BTreeMap<Given, u64> = std.BTreeMap.new()
+    for at in 0..days.len() { places.insert(Given { country: days[at].country, epoch: days[at].epoch, day_hour: days[at].day_hour, is_numbered: days[at].pp_sequence.is_some(), sequence: days[at].pp_sequence ?? 0 }, at) }
+    let sums: std.BTreeMap<Given, i64> = std.BTreeMap.new()
+    places.for_each { day, at => if day.is_numbered && days[at].pp_cost_raw.is_some() { sums.insert(day, 0) } }
+    for cost in costs {
+        let day = Given { country: cost.country, epoch: cost.epoch, day_hour: cost.day_hour, is_numbered: true, sequence: cost.pp_sequence }
+        if !places.contains(day) { fail oracle.invalid("daily cost lacks its native application") }
+        let sum = sums.remove(day) ?? 0
+        sums.insert(day, sum.wrapping_add(cost.cost_raw))
+    }
+    sums.for_each { day, sum =>
+        let taken: Option<i64> = if places.get_cloned(day) is .Some(at) { days[at].pp_cost_raw } else { .None }
+        if taken != .Some(sum) { fail oracle.invalid("daily costs do not sum to the recorded native reduction") }
+    }
+}
+
+test "the costs of a day add up" {
+    let day = record.tables.domains.politics.CountryPowerDailyRow {
+        country: 5, epoch: 1, day_hour: 24, pp_gross_gain_raw: .None, pp_cost_raw: .Some(0), pp_net_gain_raw: .None, pp_realized_delta_raw: .None, pp_sequence: .Some(3), cp_gain_raw: .None, cp_realized_delta_raw: .None, cp_sequence: .None, instance: 0
+    }
+    assert (try check_costs([day], [])).is_ok()
+    let costly = record.tables.domains.politics.CountryPowerDailyRow { pp_cost_raw: .Some(7), ..day }
+    assert (try check_costs([costly], [])) is .Err(short) && short.why == "daily costs do not sum to the recorded native reduction"
+    assert (try check_costs([record.tables.domains.politics.CountryPowerDailyRow { pp_sequence: .None, ..costly }], [])).is_ok()
+}
+test "only countries of this hour are watched" {
+    let row = record.tables.domains.politics.PoliticsCaptureCoverageRow { country: 5, epoch: 2, since_hour: 1, through_hour: 8, streams: 1, instance: 0 }
+    let current = watched(.Ok([row]))?
+    assert current.contains((5, 2)) && !current.contains((5, 1))
+}

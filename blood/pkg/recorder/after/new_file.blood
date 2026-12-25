@@ -1,0 +1,47 @@
+/// The new file on its way: under a name of its own, with one writer, and no larger than a recording may get.
+namespace recorder.after
+
+priv const EXTENSION: str = ".battleplan"
+
+/// `NAME.tighten.tmp` beside `NAME.battleplan`, as the Rust app calls it.
+fn unfinished_path(path: str) -> str {
+    let end = if path.ends_with(EXTENSION) { path.len() - EXTENSION.len() } else { path.len() }
+    "${path[..end]}.tighten.tmp"
+}
+
+/// Opens a file as its only writer. Whoever writes a recording keeps to this, the Rust app's recorder too.
+fn write_alone(path: str, how: sys.opened.How) -> std.os.Fd needs { Working } fails { record.write.NotWritten } { sys.opened.write_alone(path, how) catch { refused => fail not_opened(refused) } }
+
+priv fn not_opened(refused: sys.opened.Refused) -> record.write.NotWritten {
+    match refused {
+        .Busy { .. } => .Misused { why: refused.text() }
+        .File(error) => .File(error.clone())
+    }
+}
+
+/// The new file, empty. One that was left behind when an earlier pass broke off is written over. `old` is the recording itself, which
+/// must not lie at `into` under another name.
+fn begin_file(into: str, old: std.os.Fd) -> std.os.Fd needs { Working } fails { record.write.NotWritten } {
+    let file = write_alone(into, .Either)?
+    if sys.opened.are_same(old, file) {
+        std.sys.Fs.close_quiet(move file)
+        fail .Misused { why: "$into is the recording itself" }
+    }
+    let emptied = try std.sys.Fs.truncate(file, 0)
+    if emptied is .Err(error) {
+        std.sys.Fs.close_quiet(move file)
+        fail .File(error)
+    }
+    file
+}
+
+/// How many hundredths larger a recording may be at the very most than the Rust app packs it. `record.write.treat` keeps to
+/// `MOST_GROWN` for everything but the looks, so nothing should ever come here.
+priv const MOST_LARGER: u64 = 15
+
+fn is_too_large(treated: record.write.Treated) -> bool { treated.after > treated.plain + treated.plain / 100 * MOST_LARGER }
+
+fn too_large_text(plain: u64, after: u64) -> str { "it would take $after bytes, and the Rust app packs it to about $plain" }
+
+/// Why the system refused to give a file its name.
+fn not_placed(refused: sys.places.Refused) -> record.write.NotWritten needs { sys.files.Native } { .Misused { why: sys.files.system_words(refused.code) } }

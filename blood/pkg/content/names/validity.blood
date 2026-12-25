@@ -1,13 +1,13 @@
 /// Which modules a design may have together.
 namespace content.names.equipment.validity
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum CountKey {
     Category(Vec<u8>)
     Module(Vec<u8>)
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ModuleCountLimit {
     pub key: CountKey
     pub operator: content.parser.Operator
@@ -129,10 +129,11 @@ priv fn Database.chain(database: Database, at: u64) -> Vec<u64> fails { content.
     }
     chain
 }
+/// The first one along the chain; `inherit` says nothing of its own, and `empty` says that there is none.
 priv fn Database.default_module(database: Database, chain: [u64], slot: [u8]) -> Option<Vec<u8>> {
     for at in chain {
         for own in database.equipment[at].default_modules {
-            if is_same(own.0, slot) { return if content.parser.same_word(own.1, "empty") { .None } else { .Some(own.1.clone()) } }
+            if is_same(own.0, slot) && !content.parser.same_word(own.1, "inherit") { return if content.parser.same_word(own.1, "empty") { .None } else { .Some(own.1.clone()) } }
         }
     }
     .None

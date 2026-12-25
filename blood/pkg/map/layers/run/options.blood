@@ -10,7 +10,7 @@ pub enum Country {
     Slot { slot: u32, tag: str }
 }
 
-/// The parts that lie over the ground (crates/viewer-layer-core/src/scene_content.rs).
+/// The parts that lie over the ground.
 @derive(Eq)
 pub struct Overlay {
     pub pins: bool
@@ -149,6 +149,8 @@ pub struct Limits {
     pub names: f32
     /// The top of the highest volume in which the colours are graded by the snow around the eye.
     pub snow_grade: f32
+    /// No height: the settings that the looks of the map are for (`Basis.look_rules`). Without them nobody can tell the looks.
+    pub looks: Option<record.looks.Rules> = .None
 }
 
 /// The height of the water, which the game takes from the eye's before it compares.

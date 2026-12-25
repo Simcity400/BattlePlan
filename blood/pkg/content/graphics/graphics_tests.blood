@@ -74,7 +74,7 @@ priv fn continents(folder: str, provinces: str) -> content.graphics.equipment_gr
     let mount = content.map.made_mount(folder, [("map/continent.txt", CONTINENTS), ("common/resources/made.txt", "resources = { }"), ("history/states/1-Made.txt", "state = { id = 1 provinces = { $provinces } }")])?
     defer content.script.close_sample(move mount)
     let layers = mount.layers()
-    let defines = content.defines_values.Defines.load([("made.lua", std.bytes.of_str("NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 15 } }"))])?
+    let defines = content.defines_values.Defines.load([("made.lua", std.bytes.of_str("NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 7 } }"))])?
     content.graphics.equipment_graphics.context.Content.load(layers, content.map.terrain.read_default_map(layers)?, content.map.load_definitions(layers)?, defines, content.script.sample_names())?
 }
 test "a state lies on the continent of its first province that has one, looked for no further than the first at a coast" {

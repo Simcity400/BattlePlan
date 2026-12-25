@@ -5,7 +5,8 @@ number's place, size and kind, of a function what each argument and the answer a
     python abi.py blood/pkg/wgpu blood/vendor/bgpu/pkg/bgpu-c         as our own library in the place of wgpu-native answers it
 
 A field that is missing, too many or of another width shifts all that follow, and C reads nonsense without a word. Of our library
-the C functions are read too (native/library.c), and it must have every function that the program calls.
+the C functions are read too (native/library.c), and it must have every function that the program calls. Three it has beyond wgpu-native,
+which the program looks up at run time (pkg/wgpu/native/kept.c): they are held against OWN.
 """
 from pathlib import Path
 import re
@@ -23,10 +24,15 @@ ALSO = {"CWindowSource": ["SurfaceSourceXlibWindow", "SurfaceSourceWaylandSurfac
         "CCallbackInfo": ["BufferMapCallbackInfo"]}
 WIDTHS = {"u64": 8, "u32": 4, "i32": 4, "u16": 2, "f32": 4, "f64": 8, "size_t": 8, "uint64_t": 8, "uint32_t": 4, "int32_t": 4, "uint16_t": 2, "float": 4, "double": 8, "WGPUBool": 4, "WGPUFlags": 8}
 FLOATS = {"f32", "f64", "float", "double"}
+OWN = """
+uint64_t wgpuCommandEncoderFinishToKeep(uint64_t encoder, uint32_t* is_kept);
+uint64_t wgpuKeptCommandsAgain(uint64_t kept);
+void wgpuKeptCommandsRelease(uint64_t kept);
+"""
 
 package = Path(sys.argv[1])
 plain = lambda text: re.sub(r"//.*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
-header = plain("".join((package / "lib" / name).read_text(encoding="utf-8") for name in ("webgpu.h", "wgpu.h")))
+header = plain("".join((package / "lib" / name).read_text(encoding="utf-8") for name in ("webgpu.h", "wgpu.h")) + (OWN if len(sys.argv) > 2 else ""))
 read = lambda folder: plain("".join(path.read_text(encoding="utf-8") for path in sorted(folder.rglob("*.blood"))).replace("bgpu_c.any.", ""))
 library = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 source = read(library or package)
@@ -126,6 +132,8 @@ def our_words(how, kind):
         return [("record" if "move" in how else "address", {name, *ALSO.get(kind, [])})]
     if kind in handles:
         return [("handle", kind[1:] if re.match(r"C[A-Z]", kind) else kind)]
+    if "mut" in how:
+        return [("address", None)]
     return [scalar("size_t" if kind == "std.ffi.CSize" else kind)]
 
 

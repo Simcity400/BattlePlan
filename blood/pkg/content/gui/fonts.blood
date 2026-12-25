@@ -1,7 +1,7 @@
 /// The game's bitmap fonts and their glyphs.
 namespace content.gui.native.fonts
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct FontFacts {
     pub name: Vec<u8>
     pub color: u32
@@ -16,14 +16,14 @@ pub struct FontFacts {
     pub refusals: Vec<content.gui.native.Refusal>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum FontEvent {
     Font(FontFacts)
     /// Other files for some languages.
     Override(FontOverride)
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Font {
     pub facts: FontFacts
     pub families: Vec<FontFamily>
@@ -38,14 +38,14 @@ pub struct GlyphSet {
     pub missing: Vec<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct FontOverride {
     pub name: Vec<u8>
     pub files: Vec<Vec<u8>>
     pub languages: Vec<Vec<u8>>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct FontFamily {
     pub files: Vec<Vec<u8>>
     pub languages: Vec<Vec<u8>>
@@ -65,7 +65,7 @@ pub struct Glyph {
 }
 
 /// All fonts, found by a hash of their names as the game finds them.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Fonts { fonts: Vec<Font>, buckets: std.BTreeMap<u32, Vec<u64>> }
 
 pub fn FontFacts.cursor_offset(facts: FontFacts) -> [i32; 2] { [facts.offsets[0], facts.offsets[1]] }

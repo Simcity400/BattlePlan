@@ -24,7 +24,7 @@ pub struct Identity { pub exe_hash: [u8; 32], pub vanilla_hash: [u8; 32], pub dl
 priv const NATIVE_UNPROVEN: str = "Game hoi4: this installation is the native build, whose executable cannot be compared with the recorded Windows one; its executable facts come from the recording"
 
 /// Why a pack is not this recording's.
-priv fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
+pub fn pack_differs(pack: Pack, identity: Identity) -> Option<str> {
     if pack.exe_hash != identity.exe_hash || pack.vanilla_hash != identity.vanilla_hash { return .Some("the recording's facts belong to another game build or base game") }
     let dlc: u64 = 0
     let mods: u64 = 0
@@ -56,10 +56,10 @@ priv fn wanted_from(pack: Pack) -> Vec<Wanted> {
     out
 }
 /// Without a pack nothing may be read but artwork: the layers come from the identity and the installation.
-priv fn wanted_without(identity: Identity, game_dir: str, why: str, mut seen: Seen) -> Vec<Wanted> needs { content.Files } {
+priv fn wanted_without(identity: Identity, game_dir: str, why: str, mut seen: Seen, mut shelf: Shelf) -> Vec<Wanted> needs { content.Reading } {
     let names: Vec<(LayerRole, str)> = [(.Vanilla, "vanilla")]
     if game_dir != "" {
-        for descriptor in sorted_descriptors(joined(game_dir, "integrated_dlc"), mut seen) ?? [] {
+        for descriptor in sorted_descriptors(joined(game_dir, "integrated_dlc"), mut seen, mut shelf) ?? [] {
             let parent = folder_of(descriptor)
             if (try normalize_text(cut(parent, game_dir.len() + 1, parent.len()))) is .Ok(prefix) { names.push((.Builtin, prefix.clone())) }
         }
@@ -102,7 +102,7 @@ priv fn mod_name(id: str, identity: Identity) -> Option<str> {
 }
 
 /// Where the installation has the layer, and its descriptor.
-priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, mods: Installed, claimed: Vec<str>, mut seen: Seen) -> (LayerSource, Option<str>) needs { content.Files } fails { content.Refused } {
+priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, mods: Installed, claimed: Vec<str>, mut seen: Seen, mut shelf: Shelf) -> (LayerSource, Option<str>) needs { content.Reading } fails { content.Refused } {
     match wanted.role {
         .Vanilla => (LayerSource.Folder(game_dir.clone()), Option<str>.None)
         .Builtin | .AboveMods => {
@@ -110,7 +110,7 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
             // One that isn't there may come back.
             let _ = try seen.root(path)
             if is_folder(path) {
-                let own: Vec<str> = if wanted.role == .Builtin { sorted_descriptors(path, mut seen) ?? [] } else { [] }
+                let own: Vec<str> = if wanted.role == .Builtin { sorted_descriptors(path, mut seen, mut shelf) ?? [] } else { [] }
                 return (.Folder(path), if own.len() > 0 { .Some(own[0].clone()) } else { .None })
             }
             if !is_file(path) { fail content.Refused { why: "not installed" } }
@@ -139,12 +139,27 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
 /// For a program that mounts more than once, and for somebody who may ask it to stop: then it fails with `.Stopped`.
 pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory) -> Mount needs { content.Reading } fails { content.Failure } {
     let hashed = HashStats {}
-    let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed)?
+    let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed, .None)?
     mount.hashed = hashed
     mount
 }
-priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
-    let seen = Seen.new()
+/// The same layers with the files that are installed now in place of those that the recording carries. One that is not installed has none.
+/// Nothing is compared: whoever asks for a file's bytes reads them (`Answering.reads`).
+fn Mount.installed_now(mount: Mount, own: Recording) -> Mount needs { content.Reading } fails { content.Failure } {
+    let (memory, hashed) = (Memory.new(), HashStats {})
+    let installed = mounted(own.identity, .None, "", own.options, .None, mut memory, mut hashed, .Some(mount.packs[0]))?
+    // From here on it is an installation like any other, whose words are its own.
+    installed.recording = .None
+    for layer in mut installed.layers {
+        if layer.art_unmounted is .None { continue }
+        layer.art_unmounted = .None
+        layer.unproven = .None
+    }
+    installed
+}
+/// `beside`: the layers that this pack names, from the installation alone.
+priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats, beside: Option<view Pack>) -> Mount needs { content.Reading } fails { content.Failure } {
+    let seen = Seen.doubting(memory.doubted)
     let game_dir = (try seen.root(options.game_dir)).ok() ?? ""
     let user_dir = (try seen.root(options.user_dir)).ok() ?? ""
     let nowhere = joined(options.cache_dir, "art-not-installed")
@@ -162,10 +177,18 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
             held.push_linear(move own)
         }
     }
-    if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, why, mut seen) }
+    if beside is .Some(own) {
+        wanted = wanted_from(own)
+        install_backed = true
+    }
+    let stack = std.bytes.Bytes.new()
+    for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
+    push_ids(mut stack, identity)
+    let shelf = open_shelf(options.cache_dir, true, .Some(stack), memory.doubted)
+    if wanted.len() == 0 { wanted = wanted_without(identity, game_dir, why, mut seen, mut shelf) }
     let lines: Vec<str> = []
     if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Native(_)) { lines.push(NATIVE_UNPROVEN.clone()) }
-    let descriptors: Vec<str> = if game_dir == "" { [] } else { sorted_descriptors(joined(game_dir, "dlc"), mut seen) ?? [] }
+    let descriptors: Vec<str> = if game_dir == "" { [] } else { sorted_descriptors(joined(game_dir, "dlc"), mut seen, mut shelf) ?? [] }
     let has_mods = false
     let claimed: Vec<str> = []
     for one in wanted { has_mods = has_mods || one.role == .Mod }
@@ -189,7 +212,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
             absent.push("${told_name(one, identity)} was not loaded by the game, so its files are left out, as the game left them out")
             continue
         }
-        let place: Result<(LayerSource, Option<str>), content.Refused> = if game_dir == "" { .Err(content.Refused { why: "the game folder is not set" }) } else { try installed_source(one, game_dir, descriptors, mods, claimed, mut seen) }
+        let place: Result<(LayerSource, Option<str>), content.Refused> = if game_dir == "" { .Err(content.Refused { why: "the game folder is not set" }) } else { try installed_source(one, game_dir, descriptors, mods, claimed, mut seen, mut shelf) }
         let problem: Option<str> = .None
         if stop is .Some(asked) && (try asked.check()) is .Err(failure) {
             held.drain_with { move own => own.close() }
@@ -198,8 +221,12 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         match place {
             .Ok((source, descriptor)) => {
                 layer.source = source.clone()
-                let taken = try inventory_layer(mut layer, true, mut seen)
-                if taken is .Err(failure) { problem = .Some(failure.why.clone()) } else { layer.descriptor = descriptor.clone() }
+                let taken = try inventory_layer(mut layer, true, mut seen, mut shelf)
+                if taken is .Err(failure) { problem = .Some(failure.why.clone()) } else {
+                    layer.descriptor = descriptor.clone()
+                    // Before what the recording carries comes into it.
+                    if !install_backed { shelf.keep_one(layer) }
+                }
             }
             .Err(refused) => problem = .Some(refused.why.clone())
         }
@@ -211,7 +238,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
             if install_backed { layer.unproven = .Some(reason.clone()) }
         }
         if !install_backed {
-            let own: Vec<(Vec<u8>, u32, bool)> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
+            let own: Vec<Carried> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
             layer.inventory = with_carried(layer.inventory, own)
         }
         if one.withheld is .Some(reason) { lines.push("Game facts of ${told_name(one, identity)} are withheld: $reason") }
@@ -221,11 +248,16 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
-    if install_backed {
+    let asked: Vec<(str, Known)> = []
+    if install_backed && beside is .None {
         let book = open_book(options.cache_dir, mut memory)
+        book.kept = std.mem.replace(mut shelf.rows, Map.new())
         uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book, mut seen)
+        asked = std.mem.replace(mut book.asked, [])
         hashed = close_book(move book, game_dir, user_dir, mut memory)
+        shelf.keep(layers)
     }
+    let untidy = shelf.close(asked)
     let failed = try follow(mut layers, identity.loaded, mut lines)
     let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), .Look) }
     let recorded = match move stacks {
@@ -249,26 +281,37 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         content.script.Vocabulary.none()
     } } }
     if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, recording: .Some(Recording { identity: identity.clone(), options: options.clone() }), pieces: Pieces.new(untidy), standing: Standing.new(seen) }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
-priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -> Inventory {
-    let members: Vec<Member> = []
-    for member in installed.members { if !(member.covered && !is_art(content.parser.lower(member.path))) { members.push(member.clone()) } }
-    for (path, file, beaten) in carried { members.push(Member { path: path.clone(), covered: covered(path), size: 0, digest: [0u8; 32], record: 0, fact: .Some(file), beaten }) }
-    members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
-    let at: Map<Vec<u8>, u64> = Map.new()
-    let covers: u64 = 0
-    for covered_ones in [true, false] {
-        for index in 0..members.len() {
-            let lower = content.parser.lower(members[index].path)
-            if members[index].covered != covered_ones || at.contains(lower) { continue }
-            at.insert(lower, index)
-        }
+priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
+    let both = Walked {}
+    let known: Set<Vec<u8>> = Set.new()
+    for at in 0..installed.members.len() {
+        if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
+        let own = installed.members[at]
+        own.from = both.names.len()
+        both.names.push_bytes(installed.path(at))
+        both.files.push(own)
     }
-    for member in members { if member.covered { covers += 1 } }
-    Inventory { members, at, archive: installed.archive.clone(), covers, stamp: installed.stamp }
+    for own in carried {
+        let from = both.names.len()
+        both.names.push_bytes(own.path)
+        let lower = content.parser.lower(own.path)
+        let (is_own, is_extra) = if find_member(installed, lower) is .Some(at) {
+            let file: view Member = installed.members[at]
+            let is_named = installed.path(at) == own.path.view_of()
+            (!is_named || file.size != own.length || installed.digested is .Some(_) && file.digest != own.digest, !is_named)
+        } else { (true, true) }
+        let _ = known.insert(lower)
+        both.files.push(Member { from, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra })
+    }
+    let out = arranged(both.names, both.files)
+    out.archive = installed.archive.clone()
+    out.stamp = installed.stamp
+    for at in 0..installed.members.len() { if installed.members[at].covered && !is_art(installed.lower(at)) && !known.contains(installed.lower(at).to_vec()) { out.left_out.push(installed.lower(at).to_vec()) } }
+    out
 }
 
 /// Compares every installed file with the recording's hashes. False if the base game could not be compared.
@@ -281,8 +324,10 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             compared = true
         }
     }
-    let own_files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
-    let (whole, broken) = (false, false)
+    let home: Option<u64> = .None
+    let builtin: Vec<(str, u64)> = []
+    let own_descriptors: Vec<(Vec<u8>, [u8; 32])> = []
+    let broken = false
     for index in 0..layers.len() {
         let of_game = layers[index].role is .Vanilla | .Builtin | .AboveMods
         if layers[index].art_unmounted is .Some(_) {
@@ -297,17 +342,14 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             if layers[index].role == .Mod && (try portable_of(bytes)) is .Ok(digest) { layers[index].descriptor_digest = .Some(digest) }
             descriptor = .Some((last_name(path), layers[index].descriptor_digest ?? [0u8; 32]))
         }
-        let digested = try digest_layer(mut layers[index], mut book, .None)
+        let digested = try digest_layer(mut layers[index], mut book, mut seen, .None)
         match digested {
             .Ok(digest) => match layers[index].role {
-                .Vanilla => {
-                    whole = true
-                    for member in layers[index].inventory.members { if member.covered { own_files.insert(member.path.clone(), member.digest) } }
-                }
+                .Vanilla => home = .Some(index)
                 .Builtin | .AboveMods => {
                     let prefix = layers[index].id.clone()
-                    for member in layers[index].inventory.members { if member.covered { own_files.insert(below_name(prefix, member.path), member.digest) } }
-                    if descriptor is .Some((name, digest)) { own_files.insert(below_name(prefix, name), digest) }
+                    if descriptor is .Some((name, digest)) { own_descriptors.push((below_name(prefix, name), digest)) }
+                    builtin.push((prefix, index))
                 }
                 .Dlc => for dlc in identity.dlc { if dlc.id == layers[index].id { check_hash(mut changed, "DLC", layers[index].id, digest, dlc.hash) } }
                 .Mod => for one in identity.mods { if same_mod_id(one.id, layers[index].id) { check_hash(mut changed, "Mod", layers[index].id, digest, one.hash) } }
@@ -320,7 +362,7 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
             }
         }
     }
-    if whole && !broken { check_hash(mut changed, "Game", "vanilla", layer_hash(own_files), identity.vanilla_hash) } else { compared = false }
+    if home is .Some(at) && !broken { check_hash(mut changed, "Game", "vanilla", game_hash(mut layers, at, builtin, own_descriptors), identity.vanilla_hash) } else { compared = false }
     compared
 }
 priv fn below_name(folder: str, path: [u8]) -> Vec<u8> {

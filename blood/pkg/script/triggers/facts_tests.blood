@@ -5,7 +5,7 @@ namespace script.triggers
 priv fn made_facts(folder: str, resource: str, lent: bool) -> Facts needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
     let root = folder.replace("\\", "/")
     for (name, text) in [
-        ("game/common/defines/00_defines.lua", "NDefines = { NCountry = { BASE_SURRENDER_LIMIT = 0.8 } }"), ("game/common/buildings/made.txt", "buildings = { arms_factory = { base_cost = 100 max_level = 5 } }")
+        ("game/common/defines/00_defines.lua", "NDefines = { NCountry = { BASE_SURRENDER_LIMIT = 0.65 } }"), ("game/common/buildings/made.txt", "buildings = { arms_factory = { base_cost = 100 max_level = 5 } }")
         ("game/common/resources/made.txt", "resources = { oil = { $resource } }"), ("game/common/scripted_triggers/made.txt", "made_rule = { always = no }"), ("game/dlc/readme.txt", "")
         ("user/settings.txt", "language=\"l_english\"\n"), ("user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")
     ] {

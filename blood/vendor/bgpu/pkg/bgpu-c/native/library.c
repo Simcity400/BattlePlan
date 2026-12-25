@@ -31,7 +31,9 @@ static void *grown(void *old, size_t bytes) {
     return now;
 }
 
-enum { KINDS = 14, FIRST = 1024, CHUNKS = 23 };
+enum { LENT = 14 };
+
+enum { KINDS = 16, FIRST = 1024, CHUNKS = 23 };
 
 typedef struct {
     _Atomic uint64_t state;
@@ -131,6 +133,12 @@ int32_t bgpu_c_release(uint64_t handle, uint32_t kind, uint64_t *out) {
     if (!place || atomic_fetch_sub_explicit(&place->owners, 1, memory_order_acq_rel) != 1) return 0;
     atomic_fetch_sub_explicit(&held[kind], 1, memory_order_relaxed);
     return loosen(place, (uint32_t)handle, out);
+}
+
+/* A command buffer that a kept list lent was submitted. Its handle names nothing from then on, and there is nothing to give back. */
+void bgpu_c_spend(uint64_t handle) {
+    Place *place = living(handle, LENT);
+    if (place) place->epoch = 0;
 }
 
 uint32_t bgpu_c_held(uint32_t kind) { return atomic_load_explicit(&held[kind], memory_order_relaxed); }

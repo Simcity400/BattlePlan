@@ -1,19 +1,13 @@
 /// The models that descriptors declare: meshes, movements, and the entities that put them together.
 namespace content.map.mesh.descriptors
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct EntityGameData {
     pub texture_anim_speed: f32
     pub atlas_size: [i32; 2]
 }
 
-@derive(Copy, Eq, Default)
-pub struct NavalHitMissEffect {
-    pub time: f32
-    pub kind: u32
-}
-
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct MeshDefinition {
     pub name: str
     pub file: str
@@ -23,13 +17,13 @@ pub struct MeshDefinition {
     pub cull_distance_squared: f32
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct AnimationDefinition {
     pub name: str
     pub file: str
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct MeshSetting {
     pub name: str
     pub index: i32
@@ -40,7 +34,7 @@ pub struct MeshSetting {
     pub shader_file: Option<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct EntityDefinition {
     pub name: str
     pub mesh: Option<str>
@@ -57,14 +51,14 @@ pub struct EntityDefinition {
     pub sources: Vec<Vec<u8>>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Attachment {
     pub name: str
     pub joint: str
     pub entity: str
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct EntityState {
     pub name: str
     pub animation: str
@@ -78,18 +72,18 @@ pub struct EntityState {
     pub random_start: f32
     pub propagate: Vec<(str, str)>
     pub events: Vec<EntityEvent>
-    pub naval_hitmiss_effects: Vec<NavalHitMissEffect>
-    pub naval_hitmiss_error: Option<str>
+    /// The first thing that is wrong with its name or its animation.
+    pub unsupported: Option<str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Locator {
     pub transform: content.map.mesh.Transform
     pub parent_joint: Option<str>
     pub origin_mesh: Option<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct EntityEvent {
     pub id: Option<str>
     pub time: f32
@@ -102,6 +96,7 @@ pub struct EntityEvent {
 }
 
 /// Everything the descriptors of a game and its mods declare.
+@derive(content.kept.Keep)
 pub struct Roster {
     pub descriptors: RosterDescriptors
     pub lights: std.BTreeMap<str, Vec<content.parser.Item>>
@@ -115,6 +110,7 @@ pub struct Roster {
     pub clones: std.BTreeMap<str, str>
 }
 
+@derive(content.kept.Keep)
 pub struct RosterDescriptors {
     pub meshes: std.BTreeMap<str, MeshDefinition>
     pub animations: std.BTreeMap<str, AnimationDefinition>

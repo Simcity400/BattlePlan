@@ -35,7 +35,11 @@
 /// before the first thread is held, because a thread that starts needs the loader's lock, which a held one may have. `state` says
 /// who has the say: the watching thread may let go only while nothing is being changed, and nothing is changed once it has. A
 /// thread is let go by whoever takes it out of `held` first, so exactly once. One that is held or raised while the time runs out is
-/// seen by its holder, who looks at `state` after each of these acts. Whoever lets the game go calls `hooks_goes_on`.
+/// seen by its holder, who looks at `state` after each of these acts. Whoever lets the game go calls `hooks_goes_on`. `ours` holds our
+/// threads that need no stop; one for which there is no place in it is held like any other. `needed`
+/// is the longest that a stop of all threads has shown to take: at first twice as long as they took when they were asked one by one, behind a
+/// stop that ended what that one took, and behind one that was too short all that it was given, unless that one had waited for a single thread
+/// for a quarter of a second and for more than half of its time (`heard`): then all others had answered. It outlives the change that learned it.
 ///
 /// **guard.c: what catches Blood when it can't catch itself.** `hooks_guarded` stands around the stop and names a trap in it. The gate is
 /// shut meanwhile, and `hooks_goes_on` opens it: when the watching thread has let the game go, the one that stopped it may still wait for
@@ -79,7 +83,8 @@
 /// word when the last such call is over. So the counter lies in two pages of its own, which stay in the game for good.
 ///
 /// **cores.c: keeps the reader off the core the game's thread runs on,** both of its halves, with Windows' CPU sets as in Rust
-/// (`collector-workers`, cpu_sets.rs): a wish that Windows follows while there is another core. One reader always finds one; a
+/// (`collector-workers`, cpu_sets.rs): a wish that Windows follows while there is another core. Wine and Proton say yes and follow it never,
+/// so a capture counts as read elsewhere only if it ended elsewhere (Rust counts the wish). One reader always finds one; a
 /// capture with more readers than free cores has to let them back (K17, `away_covers` in Rust).
 ///
 /// **lines.h** reads every line of the joined hooks.def: whoever includes it has said before what he makes of a kind of line, and

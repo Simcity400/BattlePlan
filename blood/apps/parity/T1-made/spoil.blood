@@ -1,0 +1,33 @@
+/// Damages one table of a recording, as `damage` of the Rust app's agent_cli.rs does: every byte of the sections that only this
+/// table uses is turned round. Whoever reads the table is told, everything else reads on.
+namespace parity_t1_made
+
+fn spoil(path: str, name: str) needs { record.write.Writing } fails { Failed } {
+    let spoilt = sections_of(path, name)?
+    if spoilt.is_empty() { fail Failed { message: "$name has no section of its own" } }
+    let bytes = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
+    for extent in spoilt { for at in extent.offset..extent.end() { bytes[at] = bytes[at] ^ 0xff } }
+    std.sys.Fs.write(path, bytes) catch { error => fail Failed { message: std.text.show(error) } }
+}
+
+priv fn sections_of(path: str, name: str) -> Vec<record.file.Extent> needs { record.write.Writing } fails { Failed } {
+    let container = open(path)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let own: Vec<record.file.Extent> = []
+    let shared: Set<u64> = Set.new()
+    for listed in container.runs {
+        let directory = container.run_directory(listed, mut unpacker) catch { why => fail unread(why) }
+        for table in directory.tables {
+            let used: Vec<record.file.Extent> = []
+            for block in table.key_blocks { used.push(block.section.extent) }
+            for block in table.log_blocks { used.push(block.section.extent) }
+            for column in table.columns { column.sections(mut used) }
+            let is_wanted = table.table is .Recorded(_) && container.root.table_name(table.table) == name
+            for extent in used { if is_wanted { own.push(extent) } else { let _ = shared.insert(extent.offset) } }
+        }
+    }
+    let seen: Set<u64> = Set.new()
+    [extent for extent in own if !shared.contains(extent.offset) && seen.insert(extent.offset)]
+}

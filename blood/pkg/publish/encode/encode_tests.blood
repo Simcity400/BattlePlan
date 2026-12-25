@@ -1,0 +1,47 @@
+namespace publish.encode
+
+/// Writes the journal in `folder` to its end, as the comparison does, and returns the line about it.
+priv fn encode_all(folder: str, path: str, pace: record.session.Pace) -> std.json.Value needs { publish.Outside } fails { publish.Failed } {
+    let began = std.sys.Clock.now()
+    let lent = publish.live.Lent { pace, beside: .None, installed: publish.made.an_installation() }
+    let writer = open(path, 0, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, true)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail failed(why.text()) }
+    let heard = publish.live.Heard.nothing()
+    let progress = writer.advance(mut journal, publish.live.Orders.everything(), mut heard, lent, { _ => false }) catch { why => fail failed(why.text()) }
+    if progress != .Finished { fail failed("the journal was not written to its end") }
+    let commits = heard.commits.len()
+    if !std.json.encode(held_line(writer, commits, heard.written.count, began)).starts_with("{\"held\":{") { fail failed("the line about the memory is another one") }
+    written_line(writer, path, commits, heard.written.count, began)?
+}
+
+test "a journal that lies there becomes a recording" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("encoded")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (journal, path) = (game.text.join_path(folder.path(), publish.made.CAMPAIGN), game.text.join_path(folder.path(), "a.battleplan"))
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 90, load: 0, players: 1 }])?
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let start = journal_start(journal, 0)?
+        assert start.campaign == std.bytes.of_str(publish.made.CAMPAIGN) && start.session == publish.made.a_session(1)
+        // The facts of the session lie one folder higher.
+        assert facts_beside(journal, start.campaign).is_none()
+        let facts = game.text.join_path(folder.path(), record.session.FACTS_FILE)
+        std.sys.Fs.write(facts, record.session.encode_facts(start.session.identity, [7, 8, 9])?)?
+        assert facts_beside(journal, start.campaign) == .Some(facts.clone()) && facts_beside(game.text.join_path(journal, "kept-journal"), start.campaign) == .Some(facts.clone())
+        assert facts_pack(facts, start.session.identity, true)? == [7u8, 8, 9]
+        let other = start.session.identity.clone()
+        other.game_version = "1.20.3"
+        assert (try facts_pack(facts, other, true)) is .Err(publish.Failed { why }) && why == "$facts is another content's facts"
+        // Nothing is written without the tables of the game's program.
+        assert (try check_tables(.None, path)) is .Err(publish.Failed { why }) && why.ends_with("no facts file was given or found beside the journal, and $path holds none")
+        let pace = record.session.Pace.new()
+        let done = try encode_all(journal, path, pace)
+        pace.close()
+        let line = std.json.encode(done?)
+        assert line.starts_with("{\"bytes\":") && line.contains("\"hours\":90,") && publish.made.count_right_hours(path)? == 90
+        assert (try check_tables(.None, path)) is .Err(publish.Failed { why }) && why.ends_with("no facts file was given or found beside the journal, and $path holds none")
+    }
+}

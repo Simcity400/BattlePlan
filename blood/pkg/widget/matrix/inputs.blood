@@ -48,12 +48,15 @@ pub const ORDER_OPTION: str = "countryOrder"
 pub fn leave_matrix(mut w: widget.core.Widget, mut state: State) {
     if state.is_root { return }
     leave_cell(mut state)
-    widget.family.forget_list(mut w)
+    w.forget_list()
 }
 /// Obeys an input. What it asks of the page is answered.
 pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l: Layout, input: widget.core.Input) -> Vec<widget.family.Intent> {
     let own = given.now
     if l.cell is .Some(open) {
+        if state.opened is .None {
+            return if input is .Press { button: .Secondary, .. } | .Key { nav: .Menu, .. } { [.Menu] } else { [] }
+        }
         fix_path(mut state)
         let asked = widget.breakdown.obey_breakdown(mut w, mut state.parts, open.given, open.laid, input)
         if state.parts.path.is_empty() && !state.is_root { leave_matrix(mut w, mut state) }
@@ -77,7 +80,8 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: State, given: Given, l:
             is_dropped = is_held(state) && l.squared is .None
             if is_dropped {
                 // Where the row that was held is gone, the order is the one that is shown.
-                let order = dragged_order(own, l.grid, state, l.geo, (w.across, w.list.scroll.at())) ?? l.grid.rows.clone()
+                let rows = current_rows(own, l, state)
+                let order = dragged_rows(own, rows, state, l.geo, (w.across, w.list.scroll.at())) ?? rows
                 let keys = [own.rows[i].key.clone() for i in order]
                 asked.push(.Rows { option: ORDER_OPTION.clone(), keys: keys.clone() })
                 state.order = .Some(keys)

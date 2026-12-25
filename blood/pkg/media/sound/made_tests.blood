@@ -1,7 +1,7 @@
 /// A small made-up game for the tests of this package: a few sounds, effects and battle sounds.
 namespace media.sound
 
-const RULES: str = "NDefines = { NSound = { HEIGHT_SOUND_CATEGORY = 'ambient', HEIGHT_SOUND_MIN_ALTITUDE = 100, HEIGHT_SOUND_MAX_ALTITUDE = 300, HEIGHT_SOUND_MIN_VOLUME = 1.0, HEIGHT_SOUND_MAX_VOLUME = 0.5, VOICE_OVER_CATEGORY = 'voices', VOICE_OVER_COOL_DOWN = 1, BATTLE_SOUND_NAME = 'rumble', BATTLE_SOUND_FALLOFF_DEFAULT = 90, BATTLE_SOUND_MIN_UNIT_COUNT = 2 }, NGame = { MUSIC_PLAYER_RECENTLY_PLAYED_SIZE = 2 } }"
+const RULES: str = "NDefines = { NSound = { HEIGHT_SOUND_CATEGORY = 'ambient', HEIGHT_SOUND_MIN_ALTITUDE = 120, HEIGHT_SOUND_MAX_ALTITUDE = 300, HEIGHT_SOUND_MIN_VOLUME = 1.0, HEIGHT_SOUND_MAX_VOLUME = 0.5, VOICE_OVER_CATEGORY = 'voices', VOICE_OVER_COOL_DOWN = 1, BATTLE_SOUND_NAME = 'rumble', BATTLE_SOUND_FALLOFF_DEFAULT = 90, BATTLE_SOUND_MIN_UNIT_COUNT = 2 }, NGame = { MUSIC_PLAYER_RECENTLY_PLAYED_SIZE = 2 } }"
 
 /// A WAVE file of 44,100 Hz with so many frames, the same number on both sides.
 fn wave_of(frames: u64, word: i16) -> Vec<u8> {
