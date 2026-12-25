@@ -6,6 +6,8 @@ namespace draw.marks
 
 /// A part as it was built last, or the loose things between two parts.
 pub struct Part {
+    /// Its number for as long as it is on the sheet: `Sheet.part_places` has where it lies.
+    id: u32 = 0xffff_ffff
     /// `.None` for loose things.
     pub name: Option<(Key, Stamp)> = .None
     /// Around every pixel it can touch, in both states of what moves, as `take_areas` told it last. Empty while it shows
@@ -22,6 +24,8 @@ pub struct Part {
     /// The slot and the clip that all of it lies in, when it is one of each.
     lies_in: Option<(u16, u16)> = .None
     is_changed: bool = false
+    /// Whether any of its marks has an owner.
+    is_owned: bool = false
 }
 
 /// What `take_areas` told last, and what has moved since.
@@ -144,10 +148,12 @@ priv fn Sheet.list_leaving(sheet: Sheet, mut told: Told) {
     told.is_leaving_new = false
     for part in told.leaving { if !part.box.is_empty() { told.gone.push(part.box) } }
     told.leaving.clear()
-    if sheet.seq.len() == sheet.present { return }
+    if sheet.exits.is_empty() { return }
     let slot: Option<u16> = .None
-    for s in sheet.seq {
-        if !sheet.states[s.to_u64()].exiting { continue }
+    let exits = [placed_key(sheet, m) for m in sheet.exits]
+    exits.sort_unstable()
+    for own in exits {
+        let s = own.to_u32()
         if slot != .Some(sheet.states[s.to_u64()].slot) {
             slot = .Some(sheet.states[s.to_u64()].slot)
             told.leaving.push(Part { is_changed: true })
@@ -227,5 +233,5 @@ pub fn Sheet.put_ticking(sheet: Sheet, mut into: Vec<Rect>) {
 }
 /// Something of a mark changed outside a build.
 priv fn touch(mut sheet: Sheet, s: u64) {
-    if sheet.states[s].exiting { sheet.told.is_leaving_new = true } else { sheet.parts[sheet.states[s].part_at.to_u64()].is_changed = true }
+    if sheet.states[s].exiting { sheet.told.is_leaving_new = true } else { sheet.parts[sheet.part_places[sheet.states[s].part_at.to_u64()].to_u64()].is_changed = true }
 }

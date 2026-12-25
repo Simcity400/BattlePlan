@@ -1,0 +1,160 @@
+/// What a build changes is all that a sheet goes over, and comes to the same as if it had gone over everything.
+namespace draw.marks
+
+priv const PLAIN: RectStyle = RectStyle.filled(Rgba { bits: 0xff00_00ff })
+priv struct Dice { state: u64 }
+priv fn Dice.below(mut d: Dice, count: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % count
+}
+/// A text of so many letters.
+priv fn letters(count: u64, first: u64) -> draw.text.Line {
+    let line = draw.text.Line { width: count.to_f32() * 7.0, ascent: 10.0, descent: 3.0 }
+    for i in 0..count { line.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: 700 + ((first + i) % 10).to_u32() }, x: i.to_i32() * 7, y: 0 }) }
+    line
+}
+/// A row of a list: how often it changed, and how many marks and letters it has.
+@derive(Copy)
+priv struct Drawn { key: u64, version: u64, marks: u64, letters: u64, loose: bool }
+priv fn draw_rows(mut out: Out, rows: [Drawn]) needs { sys.maths.C } {
+    for row in rows {
+        let slot = Key { bits: 10 + row.key }
+        let _ = out.slot(slot, Transform.moving(0.0, row.key.to_f32() * 20.0))
+        if row.loose {
+            let _ = out.select_slot(slot)
+            for i in 0..row.marks { out.rect(slot.child(100 + i), Rect.from_size(row.version.to_f32(), 0.0, 9.0, 9.0), PLAIN) }
+            continue
+        }
+        out.part(slot.child("part"), Stamp { bits: row.version }) { out =>
+            let _ = out.select_slot(slot)
+            let _ = out.own(.Some(Owner { key: slot }))
+            for i in 0..row.marks { out.rect(slot.child(i), Rect.from_size(row.version.to_f32(), i.to_f32() * 9.0, 9.0, 9.0), PLAIN) }
+            let _ = out.own(.None)
+            if row.letters < 90 { out.text(slot.child("text"), Point { x: 3.0, y: 9.0 }, letters(row.letters, row.version), Rgba { bits: 0xffff_ffff }) }
+            out.hit(slot.child("hit"), Rect.from_size(0.0, 0.0, 9.0, 9.0), .Named)
+        }
+    }
+}
+priv fn put_row(mut rows: Vec<Drawn>, at: u64, row: Drawn) {
+    rows.push(row)
+    for back in 0..rows.len() - 1 - at { let i = rows.len() - 1 - back; rows.swap(i, i - 1) }
+}
+priv fn take_row(mut rows: Vec<Drawn>, at: u64) -> Drawn {
+    let row = rows[at]
+    for i in at..rows.len() - 1 { rows.swap(i, i + 1) }
+    rows.truncate(rows.len() - 1)
+    row
+}
+/// Comes, goes, changes and changes places.
+priv fn shake(mut rows: Vec<Drawn>, mut dice: Dice, mut keys: u64) {
+    for _ in 0..1 + dice.below(4) {
+        let n = rows.len()
+        match dice.below(9) {
+            0 | 1 => {
+                let row = Drawn { key: keys, version: dice.below(1000), marks: dice.below(4), letters: dice.below(120), loose: dice.below(5) == 0 }
+                keys += 1
+                // At the end, at the beginning or between two.
+                let at = match dice.below(3) { 0 => n, 1 => 0, _ => dice.below(n + 1) }
+                put_row(mut rows, at, row)
+            }
+            2 => if n > 3 { let at = match dice.below(3) { 0 => n - 1, 1 => 0, _ => dice.below(n) }; let _ = take_row(mut rows, at) }
+            3 | 4 | 5 => if n > 0 { let at = dice.below(n); rows[at].version = dice.below(1000); rows[at].letters = dice.below(120); if dice.below(3) == 0 { rows[at].marks = dice.below(5) } }
+            6 => if n > 1 && dice.below(3) == 0 { let from = dice.below(n); let row = take_row(mut rows, from); let at = dice.below(n); put_row(mut rows, at, row) }
+            _ => {}
+        }
+    }
+}
+test "a sheet that places what changed has all where one that places everything has it" {
+    provide { sys.maths.C } {
+        for seed in 1u64..160 {
+            let dice = Dice { state: seed * 7919 }
+            let (quick, whole) = (Sheet.new(), Sheet.new())
+            whole.is_thorough = true
+            let rows: Vec<Drawn> = []
+            let keys: u64 = 0
+            let (a, b) = (Changes {}, Changes {})
+            let (boxes, others): (Vec<Rect>, Vec<Rect>) = ([], [])
+            for turn in 0..30 {
+                shake(mut rows, mut dice, mut keys)
+                let fades = if dice.below(2) == 0 { Fades.NONE } else { Fades { enter: 0.1, exit: 0.2 } }
+                if dice.below(15) == 0 { quick.out.forget(); whole.out.forget() }
+                draw_rows(mut quick.out, rows)
+                draw_rows(mut whole.out, rows)
+                quick.settle(fades)
+                whole.settle(fades)
+                assert quick.order() == whole.order()
+                assert quick.marks() == whole.marks()
+                assert quick.mark_count() == whole.mark_count() && quick.need == whole.need
+                if dice.below(3) > 0 {
+                    quick.take_changes(mut a)
+                    whole.take_changes(mut b)
+                    assert a.order == b.order && a.marks == b.marks && a.order_len == b.order_len && a.turned == b.turned
+                    quick.take_areas(mut boxes) { _ => Rect { x0: 0.0, y0: -9.0, x1: 7.0, y1: 1.0 } }
+                    whole.take_areas(mut others) { _ => Rect { x0: 0.0, y0: -9.0, x1: 7.0, y1: 1.0 } }
+                    assert boxes == others
+                }
+                assert quick.hit_keys() == whole.hit_keys()
+                for _ in 0..3 { let p = Point { x: dice.below(12).to_f32(), y: dice.below(400).to_f32() }; assert quick.pick(p) == whole.pick(p) }
+                assert_chain(quick)
+                let dt = dice.below(20).to_f32() * 0.01
+                quick.advance(dt)
+                whole.advance(dt)
+                assert quick.order() == whole.order()
+                assert_chain(quick)
+            }
+        }
+    }
+}
+/// The chain holds every mark once, from the lowest to the highest, and the runs of all lie in it one after the other.
+priv fn assert_chain(sheet: Sheet) {
+    let (next, last, seen, end) = (sheet.bottom, NOBODY, 0u64, 0u32)
+    let leaving: u64 = 0
+    while next != NOBODY {
+        let i = next.to_u64()
+        assert sheet.states[i].below == last && sheet.states[i].is_linked && sheet.states[i].at != UNPLACED && sheet.states[i].len() <= sheet.states[i].cap
+        assert sheet.states[i].at >= end
+        end = sheet.states[i].at + sheet.states[i].cap
+        if sheet.states[i].exiting { leaving += 1 }
+        seen += 1
+        last = next
+        next = sheet.states[i].above
+    }
+    assert sheet.top == last && sheet.count == seen && sheet.exits.len() == leaving
+}
+
+/// Two hundred rows of three marks and a text, from row `first` on.
+priv fn long_list(first: u64, changed: Option<u64>) -> Vec<Drawn> { [Drawn { key, version: if changed == .Some(key) { 1 } else { 0 }, marks: 3, letters: 5, loose: false } for key in first..first + 200] }
+test "a row that comes, goes or changes costs its own marks and not those of the others" {
+    provide { sys.maths.C } {
+        let sheet = Sheet.new()
+        draw_rows(mut sheet.out, long_list(1000, .None))
+        sheet.settle(Fades.NONE)
+        // The list goes on by one row and back again, as hours do that are dragged.
+        for first in [1001u64, 1002, 1001, 1000, 999] {
+            draw_rows(mut sheet.out, long_list(first, .None))
+            sheet.settle(Fades.NONE)
+            assert sheet.desk.hot.len() == 4
+            // Where there is no room for it, a few rows make some.
+            assert sheet.desk.moved.len() < 30 && sheet.desk.seq.is_empty()
+        }
+        // One in the middle with other letters, of which there are as many.
+        draw_rows(mut sheet.out, long_list(999, .Some(1100)))
+        sheet.settle(Fades.NONE)
+        assert sheet.desk.settled.len() == 4 && sheet.desk.seq.is_empty()
+    }
+}
+
+test "marks go with their slots when a build needs the room of those that leave" {
+    let sheet = Sheet.new()
+    // More than half of all slots there can be, all others in the second build.
+    for first in [0u64, 100_000] {
+        for i in 0..40_000u64 { let _ = sheet.out.slot(Key { bits: 1 + first + i }, Transform.IDENTITY) }
+        for i in [0u64, 39_999] {
+            let slot = Key { bits: 1 + first + i }
+            sheet.out.part(slot.child("part"), Stamp { bits: 1 }) { out => let _ = out.select_slot(slot); out.rect(slot.child("mark"), Rect.of(0.0, 0.0, 9.0, 9.0), PLAIN) }
+        }
+        sheet.settle(Fades { enter: 0.1, exit: 0.2 })
+        assert sheet.draw_list().len() == 2 && sheet.mark_count() == 2 && sheet.faults().is_empty()
+        assert_chain(sheet)
+    }
+}

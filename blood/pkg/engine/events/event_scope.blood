@@ -48,28 +48,36 @@ pub fn EventScope.copy_graph(root: u64, mut output: Vec<EventScopeOperands>) nee
     let _ = places.insert(root, 0)
     let next: u64 = 0
     while next < found.len() {
-        let scope = object<EventScope>(found[next])
-        if scope.read(TABLE_OF_SCOPE) != .Some(table) { return refused("event scope vtable unreadable or differs")? }
-        output.push(read_scope(scope, mut found, mut places)?)
+        let (scope, ways) = read_scope(object<EventScope>(found[next]), table)?
+        for i in 0..ways.len() {
+            if places.lookup(ways[i]) is .Some(place) { scope.bindings[i] = place }
+            else {
+                scope.bindings[i] = found.len().to_u32()
+                let _ = places.insert(ways[i], scope.bindings[i])
+                found.push(ways[i])
+            }
+        }
+        output.push(scope)
         next += 1
     }
 }
+/// One scope, with the addresses of ROOT, FROM and PREV in place of `bindings`, for a hook that follows them without memory of its own.
+pub fn EventScope.read_node(address: u64, is_root: bool) -> (EventScopeOperands, [u64; 3]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_root && address == 0 { return refused("event scope root is null")? }
+    read_scope(object<EventScope>(address), site(EventScope.VTABLE_RVA, "event scope vtable unreadable or differs")?)?
+}
 priv const TABLE_OF_SCOPE: engine.memory.Field<EventScope, u64> = engine.memory.Field { offset: 0 }
 
-priv fn read_scope(scope: engine.memory.Object<EventScope>, mut found: Vec<u64>, mut places: Map<u64, u32>) -> EventScopeOperands needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_scope(scope: engine.memory.Object<EventScope>, table: u64) -> (EventScopeOperands, [u64; 3]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if scope.read(TABLE_OF_SCOPE) != .Some(table) { return refused("event scope vtable unreadable or differs")? }
     let country = scope.expect(EventScope.COUNTRY_TAG, "event scope country unreadable")?
     let random = [scope.expect(EventScope.RANDOM[0], "event scope random word unreadable")?, scope.expect(EventScope.RANDOM[1], "event scope random word unreadable")?]
     let bindings: [u32; 3] = [0; 3]
+    let addresses: [u64; 3] = [0; 3]
     let ways = [EventScope.ROOT, EventScope.FROM, EventScope.PREV]
     for i in 0..ways.len() {
-        let address = scope.expect(ways[i], "event scope binding unreadable")?
-        if address == 0 { return refused("event scope binding is null")? }
-        if places.lookup(address) is .Some(place) { bindings[i] = place }
-        else {
-            bindings[i] = found.len().to_u32()
-            let _ = places.insert(address, bindings[i])
-            found.push(address)
-        }
+        addresses[i] = scope.expect(ways[i], "event scope binding unreadable")?
+        if addresses[i] == 0 { return refused("event scope binding is null")? }
     }
     let references: [u64; 9] = [0; 9]
     for i in 0..references.len() { references[i] = scope.expect(EventScope.REFERENCES[i], "event scope object reference unreadable")? }
@@ -77,7 +85,7 @@ priv fn read_scope(scope: engine.memory.Object<EventScope>, mut found: Vec<u64>,
     let targets = scope.expect(EventScope.TARGET_STORAGE, "event scope target storage pointer unreadable")?
     let state = scope.expect(EventScope.STATE_ID, "event scope state unreadable")?
     let combat = scope.expect(EventScope.COMBAT_CONTEXT, "event scope combat context pointer unreadable")?
-    EventScopeOperands {
+    (EventScopeOperands {
         country
         random
         bindings
@@ -87,7 +95,7 @@ priv fn read_scope(scope: engine.memory.Object<EventScope>, mut found: Vec<u64>,
         combat_context_unrecorded: combat != 0
         target_storage_unrecorded: targets != 0 && holds_targets(targets)
         tooltip_storage_unrecorded: targets != 0 && holds_targets(targets.wrapping_add(engine.memory.List.STRIDE))
-    }
+    }, addresses)
 }
 priv fn scope_area(area: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if area == 0 { return .None }

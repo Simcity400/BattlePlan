@@ -1,0 +1,284 @@
+/// What the last part of a bracket asks: `GetName`, `GetLeader`, `GetDateText` and the others that the game's program answers itself.
+namespace script.texts
+
+priv const PRONOUNS: [(str, str, str); 5] = [("SheHe", "EV_HE", "EV_SHE"), ("HerHim", "EV_HIM", "EV_HER"), ("HerHis", "EV_HIS", "EV_HER"), ("HersHis", "EV_HIS", "EV_HERS"), ("HerselfHimself", "EV_HIMSELF", "EV_HERSELF")]
+priv const GROUPS: [(str, str); 4] = [("Communist", "communism"), ("Democratic", "democratic"), ("Fascist", "fascism"), ("Neutral", "neutrality")]
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn Texts.property(texts: Texts, mut x: Expander, object: Object, word: str) -> Property fails { content.Refused } {
+    match object {
+        .FactionEnvironment(_) => .Text("")
+        .Faction(faction) => {
+            if !named(word, "GetName") { return .Text("") }
+            .Text(if faction is .Some(id) { texts.faction_name(mut x, id)? } else { "NULL" })
+        }
+        .Event => said(texts.date_property(word)?)
+        .Country(slot) => texts.country_property(mut x, slot, word)?
+        .State(state) => {
+            if named(word, "GetName") { return .Text(if state is .Some(id) { texts.state_name(id)? } else { "NULL" }) }
+            if named(word, "GetID") { return .Text(if state is .Some(id) { "$id" } else { "NULL" }) }
+            if named(word, "GetCapitalVictoryPointName") { return .Text(if state is .Some(id) { texts.state_capital_name(mut x, id)? } else { "NULL" }) }
+            if named(word, "GetContinent") { return .Text(if state is .Some(id) { texts.state_continent(mut x, id)? } else { "NULL" }) }
+            .Nothing
+        }
+        .Character(id) => {
+            if named(word, "GetName") { return .Text(texts.stored_character_name(id)?) }
+            if named(word, "GetIdeology") || named(word, "GetIdeologyGroup") { fail refused("$word: a character's country-leader ideology is not recorded per character") }
+            if pronoun_of(word) is .Some(_) { return .Text(texts.pronoun(word, texts.character(id)?.gender == 2)?) }
+            .Nothing
+        }
+    }
+}
+priv fn said(text: Option<str>) -> Property { if text is .Some(own) { .Text(own.clone()) } else { .Nothing } }
+
+/// The names that an event's text had when it took place, for a scope that the bracket named itself.
+fn Texts.name_at_the_time(texts: Texts, mut x: Expander, here: Standing, word: str, last: Option<str>) -> Option<str> fails { content.Refused } {
+    let .Some(part) = last else { return .None }
+    let .Country(slot) = here.object else { return .None }
+    if !(named(part, "THIS") || named(part, "Root") || named(part, "From") || named(part, "Prev")) { return .None }
+    let .Some(.Recorded(names)) = x.occurrence_name(here.scope) else { return .None }
+    let how = match std.text.ascii_lower_str(word) {
+        "getname" => return .Some(texts.stored(names[0], "the occurrence's country name")?)
+        "getnamedef" => return .Some(texts.stored(names[1], "the occurrence's definite country name")?)
+        "getnamedefcap" => return .Some(capital(texts.stored(names[1], "the occurrence's definite country name")?))
+        "getadjective" => return .Some(texts.stored(names[2], "the occurrence's country adjective")?)
+        "getadjectivecap" => return .Some(capital(texts.stored(names[2], "the occurrence's country adjective")?))
+        "gettag" => ""
+        "getflag" => "\u{12}"
+        "getnamewithflag" => {
+            let name = capital(texts.stored(names[1], "the occurrence's definite country name")?)
+            return .Some("\u{12}${texts.country_tag(mut x, slot)?} $name")
+        }
+        _ => return .None
+    }
+    .Some("$how${texts.country_tag(mut x, slot)?}")
+}
+
+priv fn Texts.country_property(texts: Texts, mut x: Expander, slot: u32, word: str) -> Property fails { content.Refused } {
+    let tag = texts.country_tag(mut x, slot)?
+    if texts.country_text(mut x, slot, tag, word)? is .Some(text) { return .Text(text) }
+    let rows = texts.rows()
+    match std.text.ascii_lower_str(word) {
+        "getrulingparty" => return .Text(texts.ruling_party(mut x, slot, tag, false)?)
+        "getrulingpartylong" => return .Text(texts.ruling_party(mut x, slot, tag, true)?)
+        "getoldname" => return .Text(texts.old_name(mut x, slot, "GetOldName", "")?)
+        "getoldnamedef" => return .Text(texts.old_name(mut x, slot, "GetOldNameDef", "_DEF")?)
+        "getoldnamedefcap" => return .Text(capital(texts.old_name(mut x, slot, "GetOldNameDefCap", "_DEF")?))
+        "getoldadjective" => return .Text(texts.old_name(mut x, slot, "GetOldAdjective", "_ADJ")?)
+        "getoldadjectivecap" => return .Text(capital(texts.old_name(mut x, slot, "GetOldAdjectiveCap", "_ADJ")?))
+        "getleader" => return .Text(texts.party_leader(mut x, slot, .Ruling)?)
+        _ => ()
+    }
+    for (label, group) in GROUPS {
+        if named(word, "Get${label}Leader") { return .Text(texts.party_leader(mut x, slot, .Token(group.clone()))?) }
+        if named(word, "Get${label}Party") {
+            let .Some(at) = texts.party(mut x, slot, .Named(group.clone()))? else { return .Text("") }
+            return .Text(texts.party_name(mut x, rows.political_parties[at], tag, true)?)
+        }
+    }
+    if named(word, "GetPartySupport") { return .Text(texts.party_support(mut x, slot)?) }
+    if named(word, "GetLastElection") {
+        let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("GetLastElection: politics: ${texts.gap(.Politics)}") }
+        return .Text(texts.date_text(rows.politics[at].last_election)?)
+    }
+    if pronoun_of(word) is .Some(_) { return .Text(texts.country_pronoun(mut x, slot, word)?) }
+    if named(word, "GetManpower") { return .Text("${texts.manpower(mut x, slot)?}") }
+    if named(word, "GetAgency") { return .Text(texts.agency(mut x, slot)?) }
+    if BalanceProperty.asked(word) is .Some(asked) { return texts.balance(mut x, slot, word, asked)? }
+    if named(word, "GetFactionName") {
+        let faction = texts.given.world.faction_named(mut x.notes, slot) catch { why => fail told_failure(why) }
+        return .Text(if faction is .Some(id) { texts.faction_name(mut x, id)? } else { texts.localised("NO_FACTION")? })
+    }
+    .Nothing
+}
+
+// People
+
+/// The name that the game keeps for the character.
+priv fn Texts.stored_character_name(texts: Texts, id: u32) -> str fails { content.Refused } { texts.stored(texts.character(id)?.name, "character $id name")? }
+/// The same, or his name from the texts if the game keeps none.
+pub fn Texts.character_name(texts: Texts, id: u32) -> str fails { content.Refused } {
+    let row = texts.character(id)?
+    if row.name.is_empty() { texts.localised(row.token)? } else { texts.stored(row.name, "character $id name")? }
+}
+
+/// Which pair of words the pronoun is, and whether its first letter is a capital.
+priv fn pronoun_of(word: str) -> Option<(u64, bool)> {
+    for at in 0..PRONOUNS.len() {
+        if named(word, "Get${PRONOUNS[at].0}") { return .Some((at, false)) }
+        if named(word, "Get${PRONOUNS[at].0}Cap") { return .Some((at, true)) }
+    }
+    .None
+}
+priv fn Texts.pronoun(texts: Texts, word: str, female: bool) -> str fails { content.Refused } {
+    let .Some((at, large)) = pronoun_of(word) else { return "" }
+    let text = texts.localised(if female { PRONOUNS[at].2 } else { PRONOUNS[at].1 })?
+    if large { capital(text) } else { text }
+}
+/// The country speaks as its leader does.
+priv fn Texts.country_pronoun(texts: Texts, mut x: Expander, slot: u32, word: str) -> str fails { content.Refused } {
+    let female = false
+    if texts.party(mut x, slot, .Ruling)? is .Some(at) {
+        let rows = texts.rows()
+        if first_leader(rows, at) is .Some(leader) {
+            if rows.party_leaders[leader].character is .Some(id) {
+                let .Some(person) = script.triggers.at_number(rows.characters, id) else { fail refused("character $id's gender: ${record.tables.Table.Characters.words()}: ${texts.gap(.Characters)}") }
+                female = rows.characters[person].gender == 2
+            }
+        } else if !texts.is_complete(.PartyLeaders) { fail refused("$word: party leaders: ${texts.gap(.PartyLeaders)}") }
+    }
+    texts.pronoun(word, female)?
+}
+
+// Parties
+
+/// Which party of a country is meant.
+enum Party { Ruling, Token(str), Named(str) }
+
+/// The place of a country's party.
+fn Texts.party(texts: Texts, mut x: Expander, slot: u32, which: Party) -> Option<u64> fails { content.Refused } {
+    let (world, rows) = (texts.given.world, texts.rows())
+    let ruling: Option<u32> = .None
+    if which is .Ruling {
+        let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("party of country $slot: politics: ${texts.gap(.Politics)}") }
+        let .Some(id) = rows.politics[at].ruling_party else { return .None }
+        ruling = .Some(id)
+    }
+    let lost = false
+    for at in 0..rows.political_parties.len() {
+        let row = rows.political_parties[at]
+        let owner = world.slot(mut x.notes, row.country)
+        if owner is .None { lost = true }
+        if owner != .Some(slot) { continue }
+        let meant = match which { .Ruling => ruling == .Some(row.id), .Token(group) => content.parser.same_word(row.token, group), .Named(group) => script.triggers.same_bytes(row.token, group) }
+        if meant { return .Some(at) }
+    }
+    if ruling is .Some(_) { fail refused("party of country $slot: ruling party has no political parties row: ${texts.gap(.PoliticalParties)}") }
+    if texts.is_complete(.PoliticalParties) && (texts.is_complete(.CountryLinks) || !lost) { return .None }
+    fail refused("party of country $slot: political parties: ${texts.gap(.PoliticalParties)}")
+}
+/// The first of the party's leaders.
+priv fn first_leader(rows: script.triggers.Rows, party: u64) -> Option<u64> {
+    let row = rows.political_parties[party]
+    script.triggers.at_key(rows.party_leaders, uint.U128.from_halves(row.country.to_u64(), row.id.to_u64() << 32))
+}
+priv fn Texts.party_leader(texts: Texts, mut x: Expander, slot: u32, which: Party) -> str fails { content.Refused } {
+    let .Some(at) = texts.party(mut x, slot, which)? else { return "" }
+    let rows = texts.rows()
+    let .Some(leader) = first_leader(rows, at) else {
+        if texts.is_complete(.PartyLeaders) { return "" }
+        fail refused("party ${rows.political_parties[at].id}'s first leader: party leaders: ${texts.gap(.PartyLeaders)}")
+    }
+    if rows.party_leaders[leader].character is .Some(id) { texts.character_name(id)? } else { "" }
+}
+priv fn Texts.ruling_party(texts: Texts, mut x: Expander, slot: u32, tag: str, long: bool) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("the ruling party of $tag is unknown: politics: ${texts.gap(.Politics)}") }
+    let .Some(party) = rows.politics[at].ruling_party else { fail refused("$tag has no ruling party") }
+    let found = script.triggers.at_key(rows.political_parties, script.triggers.pair(rows.politics[at].country, party))
+    let .Some(own) = found else { fail refused("the ruling party of $tag has no political parties row: ${texts.gap(.PoliticalParties)}") }
+    texts.party_name(mut x, rows.political_parties[own], tag, long)?
+}
+/// The name of a party of the country `tag`: its own, the one of the country it began as, or that of its ideology.
+pub fn Texts.party_name(texts: Texts, mut x: Expander, party: record.tables.domains.politics.PoliticalPartyRow, tag: str, long: bool) -> str fails { content.Refused } {
+    if party.name_default == 0 { return texts.localised(if long { party.long_name } else { party.name })? }
+    let slot: u32 = 0
+    if party.tag != 0 {
+        let own = texts.given.world.slot(mut x.notes, party.tag)
+        slot = own ?? { fail refused("the ruling party of $tag: its country has no recorded country link") }
+    }
+    let token = lossy(party.token)
+    let key = "${texts.country_tag(mut x, slot)?}_${token}_party"
+    if !texts.localisation.defines(key) {
+        key = "${texts.original_tag(slot)?}_${token}_party"
+        if !texts.localisation.defines(key) { return texts.localised(token)? }
+    }
+    let longer = "${key}_long"
+    texts.localised(if long && key != token && texts.localisation.defines(longer) { longer } else { key })?
+}
+/// How many of the country's people are for the ruling party.
+priv fn Texts.party_support(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(ruling) = texts.party(mut x, slot, .Ruling)? else { fail refused("GetPartySupport: ruling-party pointer is absent") }
+    texts.whole(.PoliticalParties)?
+    let total: i64 = 0
+    for party in rows.political_parties {
+        let .Some(owner) = texts.given.world.slot(mut x.notes, party.country) else { fail refused("GetPartySupport: country link ${party.country} is unresolved") }
+        if owner == slot { total = total.wrapping_add(party.popularity) }
+    }
+    let own = rows.political_parties[ruling].popularity
+    let value: i64 = 0xffff_ffff
+    if total != 0 && own >= std.i64.MIN + 2 && own <= std.i64.MAX - 1 {
+        let share = own.wrapping_mul(100_000)
+        if total == -1 && share == std.i64.MIN { fail refused("GetPartySupport: native signed quotient overflows") }
+        value = share / total
+    }
+    game.values.fixed5.format_fixed5(value.wrapping_mul(100), true, 5)
+}
+
+// The country
+
+/// What the country was called before.
+priv fn Texts.old_name(texts: Texts, mut x: Expander, slot: u32, word: str, suffix: str) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let found = texts.row_or_none(mut x, slot, .CountryAppearance, rows.country_appearance.len(), { at => rows.country_appearance[at].country }) catch { content.Refused { why } => fail refused("$word: $why") }
+    let .Some(at) = found else { fail refused("$word: country slot $slot has no country appearance row") }
+    let what = match suffix { "_DEF" => "the old definite name", "_ADJ" => "the old adjective", _ => "the old name" }
+    let old: Option<Vec<u8>> = match suffix { "_DEF" => rows.country_appearance[at].old_definite_name.clone(), "_ADJ" => rows.country_appearance[at].old_adjective.clone(), _ => rows.country_appearance[at].old_name.clone() }
+    let .Some(name) = old else { fail refused("$word: $what was unreadable or longer than 256 bytes") }
+    if name.is_empty() { return texts.name_with(mut x, slot, suffix)? }
+    texts.stored(name, "$word: $what")?
+}
+priv fn Texts.agency(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    let rows = texts.rows()
+    let found = texts.row_or_none(mut x, slot, .IntelligenceAgencies, rows.intelligence_agencies.len(), { at => rows.intelligence_agencies[at].country }) catch { content.Refused { why } => fail refused("GetAgency: $why") }
+    let .Some(at) = found else { fail refused("GetAgency: country slot $slot has no intelligence agencies row") }
+    if rows.intelligence_agencies[at].created == 0 { return texts.localised("AGENCY_NAME")? }
+    texts.stored(rows.intelligence_agencies[at].name, "GetAgency: the agency's name")?
+}
+/// The people who could still be called up: those of every state that the country controls, and a rest that it keeps itself.
+priv fn Texts.manpower(texts: Texts, mut x: Expander, slot: u32) -> i32 fails { content.Refused } {
+    let rows = texts.rows()
+    let own = rows.countries.find_index({ row => row.canonical_slot == slot })
+    let .Some(at) = own else { fail refused("GetManpower: countries: ${texts.gap(.Countries)}") }
+    texts.whole(.States) catch { content.Refused { why } => fail refused("GetManpower: $why") }
+    texts.whole(.Provinces) catch { content.Refused { why } => fail refused("GetManpower: $why") }
+    let total = rows.countries[at].manpower_residual
+    for state in rows.states {
+        if state.controller == 0 { continue }
+        let .Some(controller) = texts.given.world.slot(mut x.notes, state.controller) else { fail refused("GetManpower: state ${state.id}'s controller ${state.controller} is unresolved") }
+        if controller != slot { continue }
+        if !texts.given.world.has_members(state.id) { fail refused("GetManpower: no province names state ${state.id} as its state, so whether it is in the controlled-state array (states without provinces are excluded) is unknown") }
+        total = total.wrapping_add(state.manpower_available)
+    }
+    total
+}
+
+// Dates
+
+priv fn Texts.date_property(texts: Texts, word: str) -> Option<str> fails { content.Refused } {
+    let hour = texts.given.world.hour()
+    let date = date_of(hour)
+    if named(word, "GetDateText") { return .Some(texts.date_text(hour)?) }
+    if named(word, "GetDate") { return .Some("${date.0}.${date.1 + 1}.${date.2 + 1}.${date.3 + 1}") }
+    if named(word, "GetYear") { return .Some("${date.0}") }
+    if named(word, "GetMonth") { return .Some(texts.month(date.1)?) }
+    .None
+}
+/// An hour as the game writes it.
+pub fn Texts.date_text(texts: Texts, hour: i32) -> str fails { content.Refused } {
+    let (year, month, day, own) = date_of(hour)
+    " ${own + 1}:00, ${day + 1} ${texts.month(month)?}, $year"
+}
+priv fn Texts.month(texts: Texts, month: u64) -> str fails { content.Refused } { if month < 12 { texts.localised(MONTHS[month])? } else { "" } }
+/// Year, month, day and hour, all from 0 but the year.
+priv fn date_of(raw: i32) -> (i32, u64, i32, i32) {
+    let hours = raw.wrapping_sub(game.time.HOUR_EPOCH)
+    let day = hours / 24 % 365
+    let month: u64 = 0
+    while month < 12 && day >= game.time.MONTH_LENGTHS[month] {
+        day -= game.time.MONTH_LENGTHS[month]
+        month += 1
+    }
+    (hours / 8760, month, day, hours % 24)
+}

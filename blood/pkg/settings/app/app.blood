@@ -1,0 +1,380 @@
+/// The whole state of the app: one value that changes only by `step`, and what can be asked of it.
+namespace settings.app
+
+const NOTHING_TO_EXPORT: str = "Open a campaign to export it."
+const WAIT_FOR_IMPORT: str = "A theme is being imported. Wait for it to open, or cancel it, before editing another."
+pub const FINISH_THEME: str = "Finish the theme you are editing first."
+const OPEN_TO_CHOOSE_A_PLAY: str = "Open that recording first: a play is chosen from the ones it lists."
+const NOTHING_TO_POP_OUT: str = "Open a campaign to pop out its map."
+pub const FOLDER_REFUSED: str = "folder setting"
+pub const SET_ASIDE: str = "holds BattlePlan\u{2019}s own data folder, so BattlePlan sets it aside for this session and uses nothing from it. Choose another folder in Settings:"
+
+/// What the app begins with.
+pub struct Start {
+    pub catalogue: settings.pages.Catalogue
+    pub pages: settings.machine.Restored<settings.pages.PagesDocument>
+    pub settings: settings.machine.Restored<settings.choices.Settings>
+    pub notes: settings.machine.Restored<settings.campaigns.CampaignNotes>
+    /// Why this installation can't update itself.
+    pub updates_off: Option<str>
+    /// The game's files can be read already, so the map can be shown at once.
+    pub content_ready: bool
+    pub launch: Option<Launch>
+    /// Folders for this session only, from the command line.
+    pub session: settings.choices.Folders
+    /// Folders that hold the app's own data and therefore aren't used.
+    pub set_aside: settings.choices.Folders
+    pub paths: settings.paths.PathSyntax
+    pub grid: settings.pages.GridMetrics
+    /// In place of the saved one.
+    pub channel: Option<settings.choices.Channel>
+}
+
+/// The country in the header of a slot, and the campaign that it is about.
+@derive(Eq)
+priv struct Headed { role: settings.campaigns.Role, recording: Option<settings.campaigns.RecordingId>, header: settings.campaigns.Header }
+/// A widget that waits for a campaign to be opened.
+@derive(Copy, Eq)
+priv struct Waiting { role: settings.campaigns.Role, placement: settings.pages.PlacementId }
+@derive(Eq)
+priv struct Resumed { role: settings.campaigns.Role, place: settings.campaigns.Place }
+@derive(Eq)
+priv struct Launching { role: settings.campaigns.Role, launch: Launch }
+@derive(Eq)
+priv struct AskedFolders { token: settings.machine.Token, folders: settings.choices.Folders }
+
+@derive(Eq)
+pub struct App {
+    priv location: Location
+    priv campaigns: settings.campaigns.Campaigns
+    priv library: settings.library.Library
+    priv edits: settings.library.Edits
+    priv notes: settings.machine.Persisted<settings.campaigns.CampaignNotes>
+    /// The notes on the disk couldn't be read. They are not written over until the user changes one.
+    priv notes_refused: bool
+    /// Which entries of the library are pinned, in their order, and the edition of the library that they are of.
+    priv pinned: Vec<bool>
+    priv pinned_at: Option<u64>
+    priv playback: settings.play.Playback
+    priv speeds: settings.play.SurfaceSpeeds
+    priv pages: settings.pages.Pages
+    priv layouts: settings.machine.Persisted<settings.pages.PagesDocument>
+    /// The edition of the pages that `layouts` holds.
+    priv layouts_at: Option<u64>
+    priv frames: Frames
+    priv export: settings.export.Export
+    priv update: Update
+    priv leaving: Leaving
+    priv settings: settings.machine.Persisted<settings.choices.Settings>
+    priv session: settings.choices.Folders
+    priv theme: settings.choices.ThemeEditor
+    priv input: Input
+    priv game_keys: settings.keys.GameKeys
+    /// The bindings that the keymap was made from.
+    priv keys_from: std.BTreeMap<str, Vec<settings.keys.Chord>>
+    priv details: settings.details.Details
+    priv width: u32
+    priv room: [u32; 2]
+    priv timeline_span: Option<game.time.Extent>
+    /// In the order of the slots.
+    priv headers: Vec<Headed>
+    priv map: settings.map.Map
+    priv popout: settings.map.PopOut
+    /// The widget that has the map, by page.
+    priv chosen: std.BTreeMap<settings.pages.PageId, settings.pages.PlacementId>
+    priv expanded: std.BTreeMap<settings.pages.PageId, settings.pages.PlacementId>
+    priv expanded_for: Option<settings.campaigns.RecordingId>
+    /// Where the map is.
+    priv place: Option<settings.map.MapSurface>
+    priv borrowed: settings.map.Borrow
+    priv notices: settings.machine.Notices
+    priv files: FileJobs
+    priv paths: settings.paths.PathSyntax
+    priv grid: settings.pages.GridMetrics
+    priv set_aside: settings.choices.Folders
+    priv asked: Option<AskedFolders>
+    /// Where the settings were opened from.
+    priv back: Location
+    priv resume: Option<Resumed>
+    priv assigning: Vec<Waiting>
+    priv launch: Option<Launching>
+    priv mint: settings.machine.Mint
+    /// Counts up when anything that is drawn has changed, but not for the clock alone.
+    priv changes: u64
+    priv beside_clock: bool
+}
+
+pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
+    let notices: Vec<settings.machine.Notice> = []
+    let own = settings.machine.restore<settings.choices.Settings>(move start.settings, mut notices) ?? settings.choices.Settings.new()
+    if start.channel is .Some(channel) { own.channel = channel }
+    let catalogue = move start.catalogue
+    catalogue.widgets = own.widgets
+    let pages = settings.pages.Pages.new(move catalogue, settings.machine.restore<settings.pages.PagesDocument>(move start.pages, mut notices))
+    let (folders, dropped) = own.folders.kept(start.paths)
+    own.folders = folders
+    let (session, refused) = start.session.kept(start.paths)
+    for why in refused { dropped.push(why.clone()) }
+    if !dropped.is_empty() { notices.push(settings.machine.Notice.refusal("settings", std.text.join(dropped, " "))) }
+    for item in start.set_aside.named() { if item.1 is .Some(path) { notices.push(settings.machine.Notice.refusal("settings", "The saved ${item.0} ${path.text} $SET_ASIDE it was not changed.")) } }
+    let has_none = start.notes is .Missing
+    let notes = settings.machine.restore<settings.campaigns.CampaignNotes>(move start.notes, mut notices)
+    let notes_refused = notes.is_none() && !has_none
+    let app = App {
+        location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),
+        notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, pinned: [], pinned_at: .None, playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
+        layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
+        leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
+        details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
+        chosen: std.BTreeMap.new(), expanded: std.BTreeMap.new(), expanded_for: .None, place: .None, borrowed: .None, notices: settings.machine.Notices.new(notices), files: FileJobs.new(), paths: start.paths,
+        grid: start.grid, set_aside: start.set_aside.clone(), asked: .None, back: .Map, resume: .None, assigning: [], launch: .None, mint: settings.machine.Mint.new(), changes: 0, beside_clock: false,
+    }
+    app.sync_keys(true)
+    let effects: Vec<AppEffect> = []
+    if app.folders().recordings is .Some(folder) && (try app.library.set_folder(folder)) is .Ok(list) { effects = library_effects(list) }
+    let last = app.notes.value().last.clone()
+    if !start.content_ready && (start.launch.is_some() || last.is_some()) { app.location = .Analytics }
+    if start.launch is .Some(launch) { add(mut effects, try app.step(.Launch(launch.clone()))) } else if last is .Some(held) {
+        if start.content_ready && !(held.location is .Settings(_)) { app.location = held.location }
+        add(mut effects, try app.step(.Load(held.path.clone())))
+    }
+    app.follow_pins()
+    (app, effects)
+}
+/// The effects of something that may have done nothing.
+fn add(mut effects: Vec<AppEffect>, move more: Result<Vec<AppEffect>, settings.machine.Undone>) { if move more is .Ok(found) { for effect in move found { effects.push(move effect) } } }
+
+pub fn App.location(app: App) -> Location { app.location }
+/// The user is asked for the folders before anything is opened.
+pub fn App.is_reviewing_folders(app: App) -> bool { app.settings.value().review_folders && app.campaigns.shown().is_none() && !(app.location is .Settings(_)) }
+/// The map or the pages: where the settings lead back to, or where the user is.
+pub fn App.page(app: App) -> Location { if app.location is .Settings(_) { app.back } else { app.location } }
+pub fn App.campaigns(app: App) -> view settings.campaigns.Campaigns from { app } { app.campaigns }
+pub fn App.library(app: App) -> view settings.library.Library from { app } { app.library }
+pub fn App.edits(app: App) -> view settings.library.Edits from { app } { app.edits }
+pub fn App.notes(app: App) -> view settings.machine.Persisted<settings.campaigns.CampaignNotes> from { app } { app.notes }
+/// Which entries of the library are pinned, in the order of `library().entries()`.
+pub fn App.pinned(app: App) -> [bool] from { app } { app.pinned }
+fn App.follow_pins(mut app: App) {
+    if app.pinned_at == .Some(app.library.edition()) { return }
+    app.pinned = [app.notes.value().is_pinned(entry.id, entry.path) for entry in app.library.entries()]
+    app.pinned_at = .Some(app.library.edition())
+}
+/// The pins of one recording are others. No other change of the notes touches a pin.
+fn App.follow_pins_of(mut app: App, recording: settings.campaigns.RecordingId) {
+    for i in 0..std.num.min(app.pinned.len(), app.library.entries().len()) {
+        let is_its = app.library.entries()[i].id == recording
+        if is_its { app.pinned[i] = app.notes.value().is_pinned(recording, app.library.entries()[i].path) }
+    }
+}
+pub fn App.playback(app: App) -> settings.play.Playback { app.playback }
+pub fn App.pages(app: App) -> view settings.pages.Pages from { app } { app.pages }
+pub fn App.layouts(app: App) -> view settings.machine.Persisted<settings.pages.PagesDocument> from { app } { app.layouts }
+pub fn App.frames(app: App) -> view Frames from { app } { app.frames }
+pub fn App.export(app: App) -> view settings.export.Export from { app } { app.export }
+pub fn App.update(app: App) -> view Update from { app } { app.update }
+pub fn App.leaving(app: App) -> view Leaving from { app } { app.leaving }
+pub fn App.settings(app: App) -> view settings.machine.Persisted<settings.choices.Settings> from { app } { app.settings }
+pub fn App.session(app: App) -> view settings.choices.Folders from { app } { app.session }
+pub fn App.theme(app: App) -> view settings.choices.ThemeEditor from { app } { app.theme }
+pub fn App.input(app: App) -> view Input from { app } { app.input }
+pub fn App.game_keys(app: App) -> view settings.keys.GameKeys from { app } { app.game_keys }
+pub fn App.details(app: App) -> view settings.details.Details from { app } { app.details }
+pub fn App.files(app: App) -> view FileJobs from { app } { app.files }
+pub fn App.notices(app: App) -> view settings.machine.Notices from { app } { app.notices }
+pub fn App.map(app: App) -> view settings.map.Map from { app } { app.map }
+pub fn App.popout(app: App) -> view settings.map.PopOut from { app } { app.popout }
+pub fn App.map_borrowed(app: App) -> settings.map.Borrow { app.borrowed }
+pub fn App.timeline_span(app: App) -> Option<game.time.Extent> { app.timeline_span }
+pub fn App.room(app: App) -> [u32; 2] { app.room }
+pub fn App.changes(app: App) -> u64 { app.changes }
+
+/// The folders that are used: those of the session before the saved ones.
+pub fn App.folders(app: App) -> settings.choices.Folders { app.session.over(app.folders_in_use()) }
+/// The saved ones without those that were set aside.
+pub fn App.folders_in_use(app: App) -> settings.choices.Folders { app.settings.value().folders.without(app.set_aside) }
+pub fn App.folders_asked(app: App) -> Option<settings.machine.Token> { if app.asked is .Some(asked) { .Some(asked.token) } else { .None } }
+/// The folders that are being checked.
+pub fn App.asked_folders(app: App) -> Option<view settings.choices.Folders> from { app } { if app.asked is .Some(asked) { .Some(asked.folders) } else { .None } }
+
+/// The clock, the speeds and the hours.
+pub fn App.speed_surface(app: App) -> settings.play.Surface { if app.page() is .Map || app.place == .Some(.PopOut) { .Map } else { .Pages } }
+pub fn App.speed_scale(app: App) -> settings.play.Scale {
+    let surface = app.speed_surface()
+    if app.campaigns.shown() is .Some(shown) { settings.play.Scale.of(surface, shown.recording.map_levels) } else { settings.play.Scale.of(surface, .Unread) }
+}
+pub fn App.chosen_speed(app: App) -> settings.play.Chosen { app.speeds.of(app.speed_surface()) }
+pub fn App.sample(app: App) -> Option<game.time.Sample> { app.playback.sample() }
+fn App.playhead(app: App, extent: game.time.Extent) -> i32 { if app.sample() is .Some(sample) { std.num.clamp(sample.position.floor().to_i32(), extent.first, extent.last) } else { extent.first } }
+/// The branch and the hour that are shown.
+fn App.moment(app: App) -> Option<settings.campaigns.Moment> { if app.sample() is .Some(sample) { .Some(settings.campaigns.Moment { branch: sample.branch, hour: sample.hour() }) } else { .None } }
+
+pub fn App.set_grid(mut app: App, grid: settings.pages.GridMetrics) {
+    if app.grid == grid { return }
+    app.grid = grid
+    app.changes += 1
+}
+pub fn App.set_recording_presets(mut app: App, presets: Vec<settings.pages.PresetEntry>) { if app.pages.set_recording_presets(presets) { app.changes += 1 } }
+
+pub fn App.keymap(app: App) -> view settings.keys.Keymap from { app } { app.input.keymap() }
+/// The map mode that a number key of the game shows.
+pub fn App.slot_mode(app: App, slot: u8) -> Option<view str> from { app } { app.game_keys.modes.get_view(slot) }
+fn App.sync_keys(mut app: App, always: bool) {
+    if !always && app.settings.value().keys == app.keys_from { return }
+    let overrides = app.settings.value().keys.clone()
+    app.input.set_keymap(settings.keys.Keymap.resolve(overrides, app.game_keys))
+    app.keys_from = overrides
+}
+
+fn App.headed_at(app: App, role: settings.campaigns.Role) -> Option<u64> { app.headers.find_index({ held => held.role == role }) }
+/// The country in the header.
+pub fn App.header(app: App, role: settings.campaigns.Role) -> Option<view settings.campaigns.Header> from { app } { if app.headed_at(role) is .Some(at) { .Some(app.headers[at].header) } else { .None } }
+pub fn App.followed(app: App, role: settings.campaigns.Role) -> settings.campaigns.Followed from { app } { if app.header(role) is .Some(header) { header.followed() } else { .Player } }
+pub fn App.is_choosing_header(app: App, role: settings.campaigns.Role) -> bool { app.header(role) is .Some(header) && header.state() is .Choosing { .. } }
+/// Whether any country is still looked up.
+pub fn App.is_resolving_header(app: App) -> bool { app.headers.any({ held => held.header.awaited().is_some() }) }
+/// The campaign that a widget reads.
+pub fn App.role_for(app: App, reads: settings.pages.Reads) -> settings.campaigns.Role {
+    match reads {
+        .Shown => app.campaigns.shown_role() ?? settings.campaigns.Role { number: 0 }
+        .Role(role) => role
+    }
+}
+/// What a widget of the shown page is told as options, by its place among them.
+pub fn App.options_of(app: App, at: u64, player: Option<str>) -> settings.pages.Effective from { app } { app.pages.known()[at].options(app.followed(app.role_for(app.pages.placements()[at].reads)), player) }
+/// The country that a widget of the shown page is about, by its place among them.
+pub fn App.country_of(app: App, at: u64, player: Option<str>) -> Option<settings.pages.BoundCountry> { app.pages.known()[at].country(app.followed(app.role_for(app.pages.placements()[at].reads)), player) }
+pub fn App.resolve_country(app: App, placement: settings.pages.Placement, player: Option<str>) -> Option<settings.pages.ResolvedCountry> { app.pages.catalogue().resolve_country(placement, app.followed(app.role_for(placement.reads)), player) }
+
+/// Where the map is, and what a surface shows of it.
+pub fn App.map_place(app: App) -> Option<settings.map.MapSurface> { app.place }
+pub fn App.map_shows(app: App, surface: settings.map.MapSurface) -> settings.map.Shows { if app.place is .Some(place) { if place == surface { .Live } else { .Plate { at: place } } } else { .Nothing } }
+/// Whose eyes the map is seen with: the tag, or the slot of the player.
+pub fn App.map_observer(app: App) -> (Option<view str>, Option<u32>) from { app } { app.observer_for(app.campaigns.shown_role()) }
+fn App.observer_for(app: App, role: Option<settings.campaigns.Role>) -> (Option<view str>, Option<u32>) from { app } {
+    let .Some(own) = role else { return (.None, .None) }
+    if app.header(own) is .Some(header) && header.pick() is .Some(pick) { return (.Some(pick.tag), .Some(pick.slot)) }
+    (.None, if app.campaigns.shown_in(own) is .Some(shown) { shown.branch.player_slot } else { .None })
+}
+pub fn App.map_options(app: App) -> settings.map.ViewerOptions { app.map_options_for(app.campaigns.shown_role()) }
+fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
+    let options = app.map.kept().options.clone() ?? settings.map.ViewerOptions.new()
+    let (country, slot) = app.observer_for(role)
+    options.country = if country is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    options.country_slot = slot
+    options.fog = app.settings.value().map.fog
+    options.observed = if app.map.feedback().observed is .Some(observed) { .Some(observed.sequence) } else { .None }
+    options
+}
+/// How the choices about the map stand on the disk.
+@derive(Eq)
+pub struct MapWrite { pub status: settings.machine.WriteStatus, pub why: Option<str>, pub unsaved: Vec<settings.choices.Choice> }
+pub fn App.map_write(app: App) -> MapWrite {
+    let why: Option<str> = if app.settings.why() is .Some(reason) { .Some(reason.to_owned()) } else { .None }
+    MapWrite { status: app.settings.status(), why, unsaved: app.settings.value().map.choices.differing(app.settings.disk().map.choices) }
+}
+/// Where the keyboard goes for the map, if it has it.
+fn App.map_input(app: App) -> Option<Surface> {
+    if !app.map.is_ready() { return .None }
+    match app.place? {
+        .Page => .Some(.Map(0))
+        .PopOut => .Some(.Map(1))
+        .Widget(_) => .None
+        .Battle => .None
+    }
+}
+/// Whether a widget of the shown page can show the map, by its place among them.
+priv fn App.can_show_map(app: App, at: u64) -> bool { app.pages.known()[at].is_map() && app.pages.placements()[at].reads.other_role(app.campaigns.shown_role()).is_none() }
+fn App.is_map_tile(app: App, id: settings.pages.PlacementId) -> bool { app.pages.at(id) is .Some(at) && app.can_show_map(at) }
+fn App.first_map_tile(app: App) -> Option<settings.pages.PlacementId> {
+    for at in 0..app.pages.known().len() { if app.can_show_map(at) { return .Some(app.pages.placements()[at].id) } }
+    .None
+}
+fn App.map_key(app: App) -> settings.map.MapSurface { app.place ?? (if app.popout.is_opening() { settings.map.MapSurface.PopOut } else { settings.map.MapSurface.Page }) }
+/// The campaign whose history the map is to show.
+fn App.open_shown(app: App) -> Option<view settings.campaigns.Opened> from { app } { if app.campaigns.shown_slot() is .Some(slot) { slot.open_now() } else { .None } }
+
+/// The widget that fills the page.
+pub fn App.expanded(app: App) -> Option<settings.pages.PlacementId> {
+    let page = app.pages.shown()
+    if app.pages.draft(page).is_some() { return .None }
+    let id = app.expanded.get_cloned(page)?
+    if app.pages.has(id) { .Some(id) } else { .None }
+}
+pub fn App.page_room(app: App) -> settings.pages.Room { settings.pages.Room.new(app.width.to_f32(), app.grid) }
+/// The shown page as it lies in the window.
+pub fn App.arrangement(app: App) -> settings.pages.Arrangement { app.pages.arrangement(app.width, app.grid) }
+pub fn App.arranged(app: App, placements: [settings.pages.Placement]) -> settings.pages.Arrangement { settings.pages.arranged(placements, app.width, app.grid, { placement => app.pages.catalogue().least_rows(placement.view) }) }
+
+/// The scale that is drawn: the chosen one, or the largest that fits the window.
+pub fn App.interface_scale(app: App) -> u16 { settings.choices.fitted_scale(app.settings.value().map.interface_scale, app.room) }
+/// The scale so many steps larger or smaller that still fits, or as far as it goes.
+pub fn App.stepped_interface_scale(app: App, steps: i32) -> Option<u16> {
+    let applied = app.interface_scale()
+    let scales = [scale for scale in settings.choices.INTERFACE_SCALES if settings.choices.interface_fits(scale, app.room) && (if steps > 0 { scale > applied } else { scale < applied })]
+    if scales.is_empty() || steps == 0 { return .None }
+    let count = std.num.min(steps.unsigned_abs().to_u64(), scales.len())
+    .Some(if steps > 0 { scales[count - 1] } else { scales[scales.len() - count] })
+}
+
+priv fn pending(status: settings.machine.WriteStatus) -> Option<Pending> {
+    match status {
+        .Saved => .None
+        .Saving => .Some(.InFlight)
+        .Failed => .Some(.Failed)
+    }
+}
+/// What would be lost if the app closed now.
+pub fn App.unsaved(app: App) -> Unsaved {
+    let items = std.BTreeSet.new<Item>()
+    for item in app.pages.unsaved() { let _ = items.insert(.Page(UnsavedPage { page: item.0.clone(), label: item.1.clone() })) }
+    if app.theme.unsaved() is .Some(name) { let _ = items.insert(.Theme(UnsavedTheme { name: name.to_owned() })) }
+    let own: settings.machine.WriteStatus = if app.asked.is_some() { .Saving } else { app.settings.status() }
+    if pending(own) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.choices.Settings>(), state })) }
+    if pending(app.layouts.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.pages.PagesDocument>(), state })) }
+    if pending(app.notes.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.campaigns.CampaignNotes>(), state })) }
+    if app.files.state() is .Failed { .. } && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
+    if app.files.is_saving() && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
+    if app.edits.task() is .Running { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
+    if app.edits.task() is .Failed { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
+    if app.export.is_running() { let _ = items.insert(.Export(UnsavedExport { failed: false })) }
+    if app.export.state() is .Failed { .. } { let _ = items.insert(.Export(UnsavedExport { failed: true })) }
+    Unsaved { items }
+}
+/// What the user is asked while the app closes.
+pub fn App.prompt(app: App) -> Option<Prompt> { app.leaving.prompt() }
+
+/// The other campaigns that widgets of the shown page read.
+priv fn App.compared_roles(app: App) -> Vec<settings.campaigns.Role> {
+    let roles: Vec<settings.campaigns.Role> = []
+    for placement in app.pages.placements() { if placement.reads is .Role(role) && !roles.contains(role) { roles.push(role) } }
+    roles
+}
+/// Campaigns beside each other.
+pub fn App.compare(app: App) -> Option<settings.pages.Compare> { app.comparing(app.compared_roles()) }
+fn App.comparing(app: App, roles: [settings.campaigns.Role]) -> Option<settings.pages.Compare> {
+    let role = app.campaigns.shown_role()?
+    let shown = app.campaigns.shown()?
+    .Some(app.compare_with(role, shown.branch, roles))
+}
+priv fn App.compare_with(app: App, role: settings.campaigns.Role, branch: settings.campaigns.Branch, roles: [settings.campaigns.Role]) -> settings.pages.Compare {
+    let layout = app.pages.document().shown_page().layout()
+    let compare = settings.pages.Compare.new(layout.alignment, role, branch)
+    for other in roles { if app.campaigns.shown_in(other) is .Some(shown) { compare.add(layout.alignment, other, shown.branch) } }
+    compare
+}
+/// The hour that another history is entered at, when it doesn't have the one that is shown.
+pub fn App.history_destination(app: App, branch: settings.campaigns.Branch) -> Option<i32> {
+    let hour = (app.sample()?).hour()
+    let role = app.campaigns.shown_role()?
+    if hour >= branch.extent.first && hour <= branch.extent.last { return .None }
+    let axis = app.compare_with(role, branch, app.compared_roles()).axis()
+    if hour >= axis.first && hour <= axis.last { .None } else { .Some(branch.extent.last) }
+}
+/// The history that a widget reads, and the hour of it that is shown.
+pub fn App.read_by(app: App, reads: settings.pages.Reads) -> Option<(view settings.campaigns.Branch, Option<i32>)> from { app } {
+    let role = app.role_for(reads)
+    let shown = app.campaigns.shown_in(role)?
+    let now: Option<i32> = if app.sample() is .Some(sample) && app.comparing([role]) is .Some(compare) { compare.hour(role, sample.position) } else { .None }
+    .Some((shown.branch, now))
+}

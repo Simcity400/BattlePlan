@@ -34,25 +34,34 @@ part = "picture"
 what = "the scenes above drawn by the card through draw.card.Picture and a Step.Other, against egui's own renderer, dithered as windows are and not as exported pictures are; the second frame shows what was painted for the first again, after more letters came"
 
 [[allowed]]
-approved = true
 case = "folder"
-line = '.* no font'
+line = "files with the draft table VARC, which compare.py leaves out"
+lines = 7
 reason = "pkg/glyph refuses fonts with the draft table VARC, as X3 decided; the Rust app draws them. compare.py leaves these files out and says how many"
+approved = true
+agreed = "the lead, 2026-12-24, 22:16: fonts with VARC are refused by name"
 
 [[allowed]]
-approved = true
 case = "folder"
-line = '.* panic'
+line = "hashes where the Rust library ends with an error of its own: 84 in folder:fused, 28 in folder:plain"
+lines = 112
 reason = "seven of 507 damaged fonts end the Rust library with an error of its own; ours draws what is left of them. compare.py counts them"
+approved = true
+agreed = "the lead, 2026-12-24, 22:16: what is left of the seven damaged fonts is drawn where the Rust library panics"
 
 [[allowed]]
-approved = true
 case = "map"
-line = 'Chinese, Japanese and Korean letters in what the map writes itself'
+line = "Chinese, Japanese and Korean letters in what the map writes itself"
+lines = 0
+shown = "pkg/draw/shapes/shapes_tests.blood: what no font of ours has comes from the last ones, and only then a box stands for it"
 reason = "the Rust app has egui's own fonts alone there and draws boxes; ours asks the computer's fonts behind them (Fonts.Map), by the lead's word of 25 December, 01:23. The scenes `map` give none, so they are compared as the Rust app draws them; the unit test on the last fonts shows ours"
+approved = true
+agreed = "the lead, 2026-12-25, 01:23 and 07:48: the computer's fonts stand behind the map's Ubuntu-Light"
 
 [[allowed]]
-approved = true
 case = "recorder"
-line = 'the ground and the style of the recorder panel under a light Windows with a dark theme'
+line = "the ground and the style of the recorder panel under a light Windows with a dark theme"
+lines = 0
 reason = "the Rust app then draws with egui's own light style; ours goes by the recorder's theme, by the lead's word of 25 December, 01:23. The scenes by day show that draw.shapes draws what the Rust app asks for; which style the panel asks for is for whoever ports it, who compares with the Rust app under a dark Windows"
+approved = true
+agreed = "the lead, 2026-12-25, 01:23 and 07:48: the recorder's own style in both, and the chosen theme decides"

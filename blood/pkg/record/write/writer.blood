@@ -163,7 +163,7 @@ fn Writer.store_all(mut writer: Writer, at: u64, move waiting: Vec<Waiting>) nee
         raws.push(raw)
         places.push((table, place))
     }
-    let packed = press_beside(raws, .Live)?
+    let packed = press_beside(raws, .Live, mut writer.presses)?
     let next: u64 = 0
     for section in move packed {
         let extent = if section.raw == 0 { nowhere() } else { writer.file.store(section)? }

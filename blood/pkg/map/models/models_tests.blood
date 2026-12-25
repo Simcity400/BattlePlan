@@ -1,0 +1,38 @@
+/// Rules of movements, air scenarios and impacts that need no files.
+namespace map.models
+
+test "a movement reaches a mark once, and one that ends stands behind its end" {
+    let timing = StateTiming { start: 0.5f32, speed: 2.0f32, length: 3.0f32, looping: false }
+    assert timing.reads_at_least(0.25f32) == .Some((0.0f32, .None))
+    assert timing.reads_at_least(2.5f32) == .Some((1.0f32, .None))
+    assert timing.reads_at_least(3.0f32) == .Some((1.25f32, .None))
+    assert timing.reads_at_least(3.5f32) == .None
+    assert StateTiming { looping: true, ..timing }.reaches(3.5f32) == .Some(1.5f32)
+    assert StateTiming { speed: 0.0f32, ..timing }.reaches(0.75f32) == .None
+}
+
+test "an air scenario speaks to one side, and to one plane when it names it" {
+    let plain = callback("attack", 0, 0, 3)
+    assert plain is .Some(_) && callback("a_attack", 0, 1, 3) == plain && callback("d_attack", 1, 2, 3) == plain
+    assert callback("a_attack", 1, 0, 3) == .None && callback("d_attack", 0, 0, 3) == .None
+    assert callback("a_2_attack", 0, 1, 3) == plain && callback("a_2_attack", 0, 0, 3) == .None
+    // A number beyond the planes that fly means all of them.
+    assert callback("a_7_attack", 0, 0, 3) == plain
+}
+
+priv fn bare_table() -> Table {
+    Table { library: Library.new(), art: Art {}, kinds: [], things: [], boxes: [], impacts: [.Some(0), .Some(1), .None, .Some(3)] }
+}
+priv fn hit(id: u64, province: u32, effect: Effect) -> Impact { Impact { id, province, effect, position: [0.0f32, 0.0f32, 0.0f32], bounds: [0.0f32, 0.0f32, 0.0f32, 0.0f32] } }
+
+test "each strike is shown once, and a province shows its newest" {
+    let (table, shown) = (bare_table(), StrikesShown {})
+    shown.receive(table, [hit(4, 9, .Nuclear), hit(5, 2, .Nuclear)], false, 1.0f32)
+    shown.receive(table, [hit(4, 9, .Nuclear), hit(5, 2, .Nuclear), hit(6, 9, .Thermonuclear)], false, 2.0f32)
+    assert shown.falling.len() == 2 && shown.falling[0].impact.id == 5 && shown.falling[1].impact.id == 6 && shown.started == 3
+    // An effect that the mods do not have clears its province.
+    shown.explode(table, [hit(1, 2, .CriticalBombardment)], 3.0f32)
+    assert shown.falling.len() == 1
+    shown.receive(table, [hit(1, 3, .Nuclear)], true, 4.0f32)
+    assert shown.falling.len() == 1 && shown.falling[0].impact.province == 3
+}

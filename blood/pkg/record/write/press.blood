@@ -14,6 +14,8 @@ pub enum Press {
     Tight
     /// The same for a section that another one stands in front of.
     TightOnBase
+    /// The same when one of the two is long. The library takes the one in front in one go, in which nobody can stop it.
+    LongOnBase
 }
 
 /// A section that is ready to be stored. Its extent has no place yet.
@@ -30,6 +32,7 @@ const SETTLED_LONG: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_lo
 const FINAL: codec.zstd.Effort = codec.zstd.Effort { level: 17, window_log: 20, long_distance: false }
 const TIGHT: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 18, long_distance: false }
 const TIGHT_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 23, long_distance: false }
+const LONG_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 9, window_log: 23, long_distance: false }
 
 const SETTLED_LONG_BYTES: u64 = 8_388_608
 /// Shorter sections stay as they are.
@@ -77,6 +80,7 @@ priv fn effort_of(press: Press, bytes: u64) -> codec.zstd.Effort {
         .Final => FINAL
         .Tight => TIGHT
         .TightOnBase => TIGHT_ON_BASE
+        .LongOnBase => LONG_ON_BASE
     }
 }
 

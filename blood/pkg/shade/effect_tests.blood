@@ -1,0 +1,53 @@
+/// What a store holds for effects, and what is left when one is released.
+namespace shade
+
+priv fn nothing_declared() -> content.gui.pdxshader.program.Declarations { content.gui.pdxshader.program.Declarations { samplers: [], structures: [], buffers: [], code: [], entries: [] } }
+
+/// A shader file without a technique.
+priv fn empty_file() -> content.gui.pdxshader.program.Program {
+    content.gui.pdxshader.program.Program {
+        effect: "gfx/FX/none.shader", identity: [0; 32], dependencies: [], warnings: [], common: nothing_declared(), vertex: nothing_declared(), pixel: nothing_declared()
+        techniques: [], blends: [], depth_stencils: [], rasterizers: [], header: content.gui.pdxshader.program.Source { path: "", text: "" }
+    }
+}
+
+priv fn kept_places(store: Store) -> Vec<u64> {
+    let out = store.kept.with { mut kept => [place.0 for place in kept.keys()] }
+    out.sort()
+    out
+}
+
+test "what was worked out for an effect goes with it, and nothing else does" {
+    let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
+    let store = Store.open("no such library", .None)
+    let base = store.effect_of(empty_file(), [], [], .None)
+    let shown = store.effect_of(empty_file(), [], [], .Some(Box.new(base.clone())))
+    let variant = store.effect_of(empty_file(), [], ["A"], .None)
+    let of_variant = store.effect_of(empty_file(), [], ["B"], .None)
+    let other = store.effect_of(empty_file(), [], [], .None)
+    let all = [base.clone(), shown.clone(), variant.clone(), of_variant.clone(), other.clone()]
+    // Every effect has a pixel stage of its own, and all have one vertex stage.
+    let stage = [Name.of([key; 32]) for key in 0u8..6]
+    for at in 0..all.len() {
+        store.kept.with { mut kept => for written in [true, false] { kept.insert((all[at].number, written, 0u64), Kept { name: "a", stages: [stage[5], stage[at]], joins: false }) } }
+        store.asked.with { mut asked => asked.insert((all[at].number, true, 0u64, true), text_of("float a;")) }
+    }
+    for own in stage { store.halves.with { mut halves => halves.insert(own, half.clone()) } }
+    store.variants.with { mut variants =>
+        variants.insert((shown.number, true, "A"), variant.clone())
+        variants.insert((variant.number, false, "B"), of_variant.clone())
+        variants.insert((other.number, true, "A"), base.clone())
+    }
+    let there = store.kept_at((shown.number, true, 0)) is .Some(own) && own.name == "a"
+    store.release(shown)
+    let gone = store.kept_at((shown.number, true, 0)) is .None && store.kept_at((other.number, true, 0)) is .Some(_)
+    let (kept, left) = (kept_places(store), store.variants.with({ mut variants => [place.0 for place in variants.keys()] }))
+    let (stages, asked) = (store.halves.with({ mut halves => halves.keys() }), store.asked.with({ mut asked => asked.keys().len() }))
+    // Told once more, or of one that nobody ever asked for anything, it has nothing to do.
+    store.release(shown)
+    store.release(store.effect_of(empty_file(), [], [], .None))
+    let again = kept_places(store)
+    Store.close(move store)
+    assert there && gone && kept == [other.number, other.number] && left == [other.number] && again == kept && asked == 1
+    assert stages.len() == 2 && stages.contains(stage[4]) && stages.contains(stage[5])
+}

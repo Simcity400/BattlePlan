@@ -1,0 +1,230 @@
+/// Texts that scripts choose: `[GetSomething]` stands for the first of several lines whose conditions hold.
+namespace script.texts
+
+/// One line of an entry with its conditions laid out.
+struct LaidText { value: Option<content.texts.scripted_localisation.TextValue>, trigger: Option<script.triggers.Block> }
+struct Laid { code: script.triggers.Code, texts: Vec<LaidText> }
+
+/// An entry that is being told, by its name and the scope it was asked in.
+struct Active { name: str, scope: u64, scopes: u64, bare: bool, state: Option<u32>, province: Option<u32>, leader: Option<u64> }
+
+fn Content.names(own: Content, word: str) -> view content.texts.scripted_localisation.LazyNames from { own } fails { content.Refused } {
+    lent(own.scripted, "") catch { content.Refused { why } => fail refused("$word: $why") }
+}
+
+/// The text that the entry `word` gives for whom the bracket led to.
+fn Texts.entry(texts: Texts, mut x: Expander, here: Standing, word: str, around: str) -> Gave fails { content.Refused } {
+    let names = texts.content.names(word)?
+    if names.uncertain(word) is .Some(unknown) { fail refused("$word: scripted localisation definitions are uncertain: $unknown") }
+    x.learn_entry(texts, names, word)
+    let scopes = x.graph.scopes.len()
+    if x.entries.get_view(std.bytes.of_str(word)) is .Some(.None) {
+        if here.object is .Country(_) && asks_for_party(word) { fail refused("unsupported country getter $word has no scripted localisation entry") }
+        return .Text("")
+    }
+    let scope = x.enter(here)
+    let bare = here.object != .Event
+    let again = false
+    for own in x.active { if own.is_same(x, word, scope, bare) { again = true } }
+    x.active.push(Active { name: word.clone(), scope, scopes: x.graph.scopes.len(), bare, state: x.graph.target_state, province: x.graph.target_province, leader: x.graph.target_leader })
+    let chosen = try texts.choose(mut x, word, scope, bare, again)
+    if chosen is .Ok(.Some(text)) {
+        x.open_chosen(text.clone(), scope, scopes, around)
+        return .Opened
+    }
+    let _ = x.active.try_pop()
+    x.cut(scopes)
+    match chosen { .Ok(_) => .Text(""), .Err(why) => fail why.clone() }
+}
+priv fn asks_for_party(word: str) -> bool {
+    let small = std.text.ascii_lower_str(word)
+    small.starts_with("get") && ((small.ends_with("party") && small.len() > 8) || (small.ends_with("leader") && small.len() > 9))
+}
+/// Reads the entry once and lays its conditions out.
+priv fn Expander.learn_entry(mut x: Expander, texts: Texts, names: content.texts.scripted_localisation.LazyNames, word: str) {
+    let name = std.bytes.of_str(word)
+    if x.entries.contains(name) { return }
+    let found = names.get(texts.given.words, .Some(texts.key_names), name)
+    let laid: Option<Laid> = .None
+    if move found is .Some(entry) {
+        let code = script.triggers.Code.new(.Caller)
+        let lines: Vec<LaidText> = []
+        for line in entry.texts {
+            let trigger: Option<script.triggers.Block> = if line.trigger_present { .Some(code.add(line.trigger.items())) } else { .None }
+            lines.push(LaidText { value: line.value.clone(), trigger })
+        }
+        laid = .Some(Laid { code, texts: lines })
+    }
+    x.entries.insert(name, laid)
+}
+
+/// The text of the first line that holds. Nothing: none does, or the line says nothing.
+priv fn Texts.choose(texts: Texts, mut x: Expander, word: str, scope: u64, bare: bool, again: bool) -> Option<str> fails { content.Refused } {
+    if again { fail refused("scripted localisation $word: cyclic entry invocation") }
+    if x.active.len() + x.fresh > 10_000 { fail endless(word) }
+    // The entry is taken out while its conditions are asked, because asking changes everything else in here.
+    let name = std.bytes.of_str(word)
+    let held = std.mem.replace(mut x.entries, Map.new())
+    let line: Result<Option<Vec<u8>>, content.Refused> = if held.get_view(name) is .Some(.Some(laid)) { try texts.first_line(mut x, laid, word, scope, bare) } else { .Ok(.None) }
+    x.entries = held
+    match line { .Err(why) => fail why.clone(), .Ok(.None) => .None, .Ok(.Some(key)) => .Some(texts.localised(key)?) }
+}
+priv fn Texts.first_line(texts: Texts, mut x: Expander, laid: Laid, word: str, scope: u64, bare: bool) -> Option<Vec<u8>> fails { content.Refused } {
+    let seed = try x.graph.scopes[scope].require_random_seed()
+    let checked = false
+    for line in laid.texts {
+        let .Some(value) = line.value else { continue }
+        let asking: Option<Asking> = .None
+        if line.trigger is .Some(trigger) {
+            checked = true
+            let own = x.begin_asking(.Fresh)
+            let answer = try texts.holds(mut own, laid.code, trigger, scope, bare)
+            if answer is .Ok(true) { asking = .Some(own) } else { x.end_asking(own, true) }
+            match answer { .Ok(true) => (), .Ok(false) => continue, .Err(why) => fail refused("scripted localisation $word: ${why.why}") }
+        }
+        match value {
+            .Key(key) => {
+                if move asking is .Some(own) { x.end_asking(own, true) }
+                return .Some(key.clone())
+            }
+            .RandomList(list) => {
+                let found = try texts.drawn(mut x, asking, list, scope, bare, seed, if checked { .Fresh } else { .Stale })
+                match found {
+                    .Err(why) => fail refused("scripted localisation $word: ${why.why}")
+                    .Ok(.None) => return .None
+                    .Ok(.Some(place)) => return if list.members[place].key.is_empty() { .None } else { .Some(list.members[place].key.clone()) }
+                }
+            }
+        }
+    }
+    .None
+}
+priv fn Texts.holds(texts: Texts, mut asking: Asking, code: script.triggers.Code, trigger: script.triggers.Block, scope: u64, bare: bool) -> bool fails { content.Refused } {
+    let scopes = asking.scopes_at(scope, bare) catch { why => fail told_failure(why) }
+    let given = script.triggers.Given { code, ..texts.given }
+    match asking.e.run(given, trigger, .Nothing, scopes, []) {
+        .True => true
+        .False => false
+        .Unknown(reasons) => fail refused(std.text.join([why.message.clone() for why in reasons], "; "))
+    }
+}
+
+/// Which line of a list the game draws. Nothing: its weights leave none. `asking` is the evaluator that the condition before it was asked with.
+priv fn Texts.drawn(texts: Texts, mut x: Expander, move asking: Option<Asking>, list: content.texts.scripted_localisation.RandomList, scope: u64, bare: bool, seed: Result<u32, content.Refused>, temps: script.triggers.Temps) -> Option<u64> fails { content.Refused } {
+    let weighted = std.slice.any(list.members, { member => !member.modifiers.is_empty() })
+    let seeded = std.slice.any(list.seed, { field => if field.value.scalar_str() is .Some(text) { !text.is_empty() } else { false } })
+    let own = move asking
+    if list.members.len() > 1 && own is .None && weighted { own = .Some(x.begin_asking(temps)) }
+    if list.members.len() == 1 {
+        if move own is .Some(held) { x.end_asking(held, true) }
+        return .Some(0)
+    }
+    let weights: Result<Vec<i32>, content.Refused> = .Ok([script.triggers.constant_weight(member) for member in list.members])
+    if own is .Some(_) { weights = try texts.weights(mut own, list, scope, bare) }
+    let total: i32 = 0
+    if weights is .Ok(all) { for weight in all { total = total.wrapping_add(weight) } }
+    let start = try seed_of(seed)
+    if weights is .Ok(_) && total > 0 && seeded {
+        if own is .None { own = .Some(x.begin_asking(temps)) }
+        match (try texts.own_seed(mut own, list, scope, bare)) { .Ok(.Some(number)) => { start = .Ok(number) }, .Ok(.None) => (), .Err(why) => { start = .Err(why.clone()) } }
+    }
+    if move own is .Some(held) { x.end_asking(held, true) }
+    match move weights {
+        .Err(why) => fail why
+        .Ok(all) => {
+            if total <= 0 { return .None }
+            let number = start?
+            let cursor = script.triggers.scoped_draw(scope_seed(number), scope_counter(number)) % total
+            for at in 0..all.len() {
+                cursor = cursor.wrapping_sub(all[at])
+                if cursor < 0 { return .Some(at) }
+            }
+            .None
+        }
+    }
+}
+priv fn seed_of(seed: Result<u32, content.Refused>) -> u32 fails { content.Refused } { match seed { .Ok(own) => own, .Err(why) => fail why.clone() } }
+priv fn Texts.weights(texts: Texts, mut own: Option<Asking>, list: content.texts.scripted_localisation.RandomList, scope: u64, bare: bool) -> Vec<i32> fails { content.Refused } {
+    let .Some(asking) = std.mem.replace(mut own, .None) else { return [] }
+    let held = asking
+    let found = try texts.weights_with(mut held, list, scope, bare)
+    own = .Some(held)
+    match found { .Ok(all) => all.clone(), .Err(why) => fail told_failure(why) }
+}
+priv fn Texts.weights_with(texts: Texts, mut asking: Asking, list: content.texts.scripted_localisation.RandomList, scope: u64, bare: bool) -> Vec<i32> fails { script.triggers.Failure } {
+    let scopes = asking.scopes_at(scope, bare)?
+    let all: Vec<i32> = []
+    for member in list.members { all.push(asking.e.localisation_weight(texts.given, member, scopes)?) }
+    all
+}
+priv fn Texts.own_seed(texts: Texts, mut own: Option<Asking>, list: content.texts.scripted_localisation.RandomList, scope: u64, bare: bool) -> Option<u32> fails { content.Refused } {
+    let .Some(asking) = std.mem.replace(mut own, .None) else { return .None }
+    let held = asking
+    let found = try texts.own_seed_with(mut held, list, scope, bare)
+    own = .Some(held)
+    match found { .Ok(number) => number, .Err(why) => fail told_failure(why) }
+}
+priv fn Texts.own_seed_with(texts: Texts, mut asking: Asking, list: content.texts.scripted_localisation.RandomList, scope: u64, bare: bool) -> Option<u32> fails { script.triggers.Failure } {
+    let scopes = asking.scopes_at(scope, bare)?
+    asking.e.localisation_seed(texts.given, list, scopes)?
+}
+
+/// The numbers that the game's draws in a scope begin with.
+pub fn scope_seed(seed: u32) -> u32 { mixed(seed, 0x205a_d647, 0xb4f3_c315, 0x387a_9f3a) }
+pub fn scope_counter(seed: u32) -> u32 { mixed(seed, 0x7eb8_da44, 0x10d8_365e, 0x6d22_f31b) }
+priv fn mixed(seed: u32, first: u32, add: u32, last: u32) -> u32 {
+    let value = seed.wrapping_mul(first)
+    value = (value ^ (value >> 8)).wrapping_add(add)
+    value = ((value << 8) ^ value).wrapping_mul(last)
+    value ^ (value >> 8)
+}
+
+/// The scope in which the lines of an entry are asked: the one that is there, or a new one behind it for whom the bracket led to.
+priv fn Expander.enter(mut x: Expander, here: Standing) -> u64 {
+    let this: script.triggers.EventObject = match here.object {
+        .Country(slot) => if slot == 0 { .State(script.triggers.NULL_STATE) } else { .Country(slot) }
+        .State(id) => .State(id ?? script.triggers.NULL_STATE)
+        .Character(id) => .Character(id)
+        // Texts of factions end before anybody asks for an entry.
+        .Event | .FactionEnvironment(_) | .Faction(_) => return here.scope
+    }
+    let own = script.triggers.EventScope.of(this)
+    let distance: Option<u64> = .None
+    if here.in_event {
+        let outer = x.graph.scopes[here.scope]
+        own.root = behind(outer.root, here.scope)
+        own.r#from = behind(outer.r#from, here.scope)
+        own.prev = .Scope(here.scope)
+        distance = if this != outer.this { .Some(1) } else if x.distances[here.scope] is .Some(steps) { .Some(steps + 1) } else { .None }
+    }
+    own.random_seed = scope_seed(424242)
+    own.random_counter = scope_counter(424242)
+    x.graph.scopes.push(own)
+    x.distances.push(distance)
+    x.graph.scopes.len() - 1
+}
+priv fn behind(link: script.triggers.Link, scope: u64) -> script.triggers.Link { if link == .Itself { .Scope(scope) } else { link } }
+
+/// Whether asking for `word` from `scope` is the same question again: then the game never comes to an end.
+priv fn Active.is_same(own: Active, x: Expander, word: str, scope: u64, bare: bool) -> bool {
+    if own.name != word || own.bare != bare || own.state != x.graph.target_state || own.province != x.graph.target_province || own.leader != x.graph.target_leader { return false }
+    if x.linked && x.distances[own.scope] != x.distances[scope] { return false }
+    let scopes = x.graph.scopes.view_of()
+    if scopes[own.scope].random_seed != scopes[scope].random_seed || scopes[own.scope].random_seed_refusal != scopes[scope].random_seed_refusal { return false }
+    let pending: Vec<(u64, u64)> = [(own.scope, scope)]
+    let seen: std.BTreeSet<(u64, u64)> = std.BTreeSet.new()
+    while pending.len() > 0 {
+        let (a, b) = pending[pending.len() - 1]
+        pending.truncate(pending.len() - 1)
+        if (x.linked && a == b) || !seen.insert((a, b)) { continue }
+        if scopes[a].this != scopes[b].this { return false }
+        let links: [(script.triggers.Link, script.triggers.Link); 3] = [(scopes[a].root, scopes[b].root), (scopes[a].r#from, scopes[b].r#from), (scopes[a].prev, scopes[b].prev)]
+        for pair in links {
+            let first = led(a, pair.0, own.scopes)
+            let second = led(b, pair.1, scopes.len())
+            if first is .Some(one) && second is .Some(other) { pending.push((one, other)) } else if first is .Some(_) || second is .Some(_) || pair.0 != pair.1 { return false }
+        }
+    }
+    true
+}
+priv fn led(at: u64, link: script.triggers.Link, len: u64) -> Option<u64> { match link { .Itself => .Some(at), .Scope(to) => if to < len { .Some(to) } else { .None }, .Unknown => .None } }

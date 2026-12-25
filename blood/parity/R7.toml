@@ -36,13 +36,19 @@ kind = "vectors"
 what = "`order.py` behind both programs while they answer `files`, under Wine: every new file that takes another's place was flushed after its last write"
 
 [[allowed]]
-topic = "damaged rows (no recording of the comparison has one)"
-reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. So more of a damaged recording can be read, and nothing is left out without a sign"
-test = "frame_tests.blood: a damaged value refuses its row and everything made of the whole table, and no other row"
-agreed = "2026-12-24"
+case = "vectors"
+line = "damaged rows; no recording of the comparison has one"
+lines = 0
+shown = "pkg/record/derive/frame/frame_tests.blood: a damaged value refuses its row and everything made of the whole table, and no other row"
+reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. An answer that looks at other columns alone does not meet it. So more of a damaged recording can be read, and nothing is left out without a sign"
+approved = true
+agreed = "the lead, 2026-12-24, 19:48: agreed, if a sum, a count or a list over the table is refused too"
 
 [[allowed]]
-topic = "a frame that was read without a column of a rule's list (no recording, a mistake of our own program)"
+case = "vectors"
+line = "a frame that was read without a column of a rule's list; no recording, a mistake of our own program"
+lines = 0
+shown = "pkg/record/derive/frame/frame_tests.blood: a column that nobody read is refused by its name, never told as 0"
 reason = "In the Rust app such a column reads as its default. Ours refuses by name: `hour 100 Divisions is unavailable: its column template was not selected`"
-test = "frame_tests.blood: a column that nobody read is refused by its name, never told as 0, and one in the tests of each folder"
+approved = true
 agreed = "2026-12-24"

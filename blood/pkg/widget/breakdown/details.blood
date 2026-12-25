@@ -1,0 +1,285 @@
+/// What stands below the parts of something that is opened: small tables, and what was lost beside what was dealt out. Without
+/// parts it has the whole body, and a table then scrolls.
+namespace widget.breakdown
+
+priv const RATIO: str = "Ratio"
+priv const TOTAL: str = "Total"
+
+/// The numbers of the details that belong to what is opened.
+priv fn level_details(c: Scene) -> Vec<u64> {
+    if c.level.other is .Some(_) { return [] }
+    details_at(c.own, if c.level.parent is .Some(p) { c.own.parts[p].key.text } else { "" })
+}
+priv fn detail_height(c: Scene, i: u64, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.breakdown
+    match c.own.spec.details[i].1 {
+        .Table(table) => if is_table_shown(c) { st.detail_gap + st.detail_head_height + st.detail_row_height * std.num.max(table.rows.len(), 1).to_f32() } else { 0.0 }
+        .Pair(_) => st.detail_gap + st.detail_head_height + st.pair_height
+    }
+}
+priv fn is_table_shown(c: Scene) -> bool { c.size is .Medium | .Wide || c.level.parts.is_empty() }
+priv fn details_wanted(c: Scene, details: [u64], cx: widget.core.Cx) -> f32 {
+    let sum: f32 = -0.0
+    for i in details { sum += detail_height(c, i, cx) }
+    sum
+}
+/// `is_alone`: there are no parts beside them.
+priv fn details_height(c: Scene, details: [u64], room: f32, is_alone: bool, cx: widget.core.Cx) -> f32 { if details.is_empty() { 0.0 } else if is_alone { room } else { details_wanted(c, details, cx).min(room * cx.styles.breakdown.detail_room_ratio) } }
+priv fn draw_details(c: Scene, details: [u64], rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let top = rect.y0
+    for n in 0..details.len() {
+        let bottom = if n + 1 == details.len() { rect.y1 } else { (top + detail_height(c, details[n], cx)).min(rect.y1) }
+        let own = rect.with_y(top, bottom)
+        top = bottom
+        if own.height() <= 0.0 { continue }
+        match c.own.spec.details[details[n]].1 {
+            .Table(table) => if is_table_shown(c) { let _ = lay_table(c, table, own, false, mut marks, cx) }
+            .Pair(pair) => lay_pair(c, pair, own, mut marks, cx)
+        }
+    }
+}
+
+/// A cell in words, and whether nothing is recorded for it.
+priv fn cell_words(cell: DetailCell, format: value.format.Format, is_short: bool) -> (str, bool) needs { value.missing.Met } {
+    match cell {
+        .Words(words) | .Status(words, _) => { let text = widget.family.name_text(words); (text.drawn.clone(), text.look.is_missing()) }
+        .Figure(figure) => { let text = figure_text(figure, .Integer, is_short); if text.look.is_missing() { ("", true) } else { (text.drawn.clone(), false) } }
+        .Amount(figure) => { let text = figure_text(figure, format, is_short); if text.look.is_missing() { ("", true) } else { (text.drawn.clone(), false) } }
+        .Of(a, b) => {
+            let (x, y) = (figure_text(a, .Integer, is_short), figure_text(b, .Integer, is_short))
+            let (first, second): (str, str) = (if x.look.is_missing() { "" } else { x.drawn.clone() }, if y.look.is_missing() { "" } else { y.drawn.clone() })
+            ("$first / $second", x.look.is_missing() && y.look.is_missing())
+        }
+        .Efficiency(share) => if share.figure() is .Some(x) { (value.format.format_whole_percent(x.approx_f64()), false) } else { ("", true) }
+    }
+}
+priv fn cell_role(column: u64, cx: widget.core.Cx) -> draw.style.TypeRole { if column == 0 { cx.styles.breakdown.detail_font } else { cx.styles.breakdown.detail_figure_font } }
+priv fn cell_ink(cell: DetailCell, column: u64, is_gone: bool, cx: widget.core.Cx) -> draw.marks.Rgba {
+    let ink = ink_of(cx)
+    if is_gone { return ink.tertiary }
+    if cell is .Status(_, tone) {
+        if tone is .Positive { return cx.ink(cx.styles.breakdown.good_ink) }
+        if tone is .Accent { return cx.ink(.AccentInk) }
+        if tone is .Muted { return ink.tertiary }
+    }
+    if cell is .Amount(_) || column == 0 { ink.primary } else { ink.secondary }
+}
+/// A column of a table, with the room for a bar beside its figures.
+@derive(Copy)
+priv struct TableColumn { x: f32, width: f32, bar: f32 }
+/// As many columns as fit. What is left goes to the bars, the name and the gaps.
+priv fn table_columns(table: DetailTable, texts: [Vec<(str, bool)>], rect: draw.marks.Rect, cx: widget.core.Cx) -> Vec<TableColumn> needs { draw.text.Measure } {
+    let st = cx.styles.breakdown
+    let widths = [cx.width(column.head, st.detail_head_font) for column in table.columns]
+    widths[0] = widths[0].max(cx.width(table.title, st.detail_head_font)).max(st.detail_name_min)
+    for row in texts { for i in 0..std.num.min(row.len(), widths.len()) { widths[i] = widths[i].max(cx.width(row[i].0, cell_role(i, cx)).ceil()) } }
+    let need = st.detail_name_min
+    let count: u64 = 1
+    for i in 1..widths.len() {
+        need += st.value_gap + widths[i]
+        if need > rect.width() { break }
+        count += 1
+    }
+    widths.truncate(count)
+    let gaps = (count - 1).to_f32()
+    let available = rect.width() - st.value_gap * gaps
+    let (all, others): (f32, f32) = (-0.0, -0.0)
+    for i in 0..count { all += widths[i]; if i > 0 { others += widths[i] } }
+    let room = (available - all).max(0.0)
+    let plot: Option<u64> = .None
+    for row in table.rows { if plot is .None { plot = row.cells.find_index({ cell => cell is .Amount(_) | .Efficiency(_) }) } }
+    let least = st.efficiency_width + st.efficiency_gap
+    let bar: f32 = 0.0
+    if plot is .Some(at) { if at < count && room >= least { bar = (room * 0.5).max(least) } }
+    let extra = room - bar
+    let pad = (extra / count.to_f32()).floor()
+    widths[0] = (available - others).min(widths[0]).max(0.0) + extra - pad * gaps
+    let out: Vec<TableColumn> = []
+    let x = rect.x0
+    for i in 0..count {
+        let own: f32 = if plot == .Some(i) { bar } else { 0.0 }
+        out.push(TableColumn { x, width: widths[i], bar: own })
+        x += widths[i] + own + st.value_gap + pad
+    }
+    out
+}
+priv fn detail_piece(row: DetailRow) -> Piece { .Part(value.RowKey.of("~detail:${row.key.text}")) }
+/// `scrolls`: it has the body for itself, and its rows are a list.
+priv fn lay_table(c: Scene, table: DetailTable, rect: draw.marks.Rect, scrolls: bool, mut marks: Vec<Mark>, cx: widget.core.Cx) -> Option<(ListArea, Vec<Entry>)> needs { draw.text.Measure, value.missing.Met } {
+    if table.columns.is_empty() || rect.height() <= 0.0 { return .None }
+    let st = cx.styles.breakdown
+    let format = c.own.spec.format
+    let top = rect.y0 + (if scrolls { 0.0 } else { st.detail_gap })
+    let head_height = if scrolls { st.detail_row_height } else { st.detail_head_height }
+    let row_height = st.detail_row_height
+    if top + head_height > rect.y1 + st.fit_slack { return .None }
+    let texts: Vec<Vec<(str, bool)>> = []
+    let most: f64 = 0.0
+    for row in table.rows {
+        let words: Vec<(str, bool)> = []
+        for i in 0..std.num.min(row.cells.len(), table.columns.len()) {
+            let text = cell_words(row.cells[i], format, is_compact(c))
+            if !text.1 { if table.columns[i].unit is .Some(unit) { text.0 = "${text.0} $unit" } }
+            words.push(text)
+        }
+        for cell in row.cells { if cell is .Amount(figure) { if amount_of(figure) is .Some(a) { most = most.max(a) } } }
+        texts.push(words)
+    }
+    let columns = table_columns(table, texts, rect, cx)
+    for i in 0..columns.len() {
+        let head = widget.family.clip_label(if i == 0 { table.title } else { table.columns[i].head }, st.detail_head_font, columns[i].width, cx)
+        marks.push(words_mark(draw.marks.Key.of(("breakdown", "detail", "head")).child(i), columns[i].x, top, head_height, head, ink_of(cx).tertiary))
+    }
+    let y = top + head_height
+    let key_of = draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "row"))
+    marks.push(.Line { key: draw.marks.Key.of(("breakdown", "detail", table.title.clone(), "rule")), from: draw.marks.Point { x: rect.x0, y }, to: draw.marks.Point { x: rect.x1, y }, colour: cx.ink(st.rule) })
+    let entries: Vec<Entry> = []
+    let list = ListArea { rect: rect.with_y(y.min(rect.y1), rect.y1), extent: texts.len().to_f32() * row_height, scroll: 0.0, window: 0.0, rows: [], cut: [] }
+    if scrolls {
+        let track = widget.core.Track.even(row_height, list.extent, list.rect.height())
+        list.scroll = track.held(c.scroll)
+        list.window = track.window(list.scroll)
+        y = 0.0
+    }
+    for r in 0..texts.len() {
+        let row = table.rows[r]
+        let key = key_of.child(row.key.text.clone())
+        let offset = r.to_f32() * row_height
+        let bounds = rect.with_y(y, y + row_height)
+        let own: Vec<Mark> = []
+        let piece = detail_piece(row)
+        let name: str = if texts[r].is_empty() { "" } else { texts[r][0].0.clone() }
+        if scrolls {
+            entries.push(Entry { key: piece.place(c.is_cell), piece: piece.clone(), name: name.clone(), span: (offset, row_height) })
+            if offset + row_height < list.scroll || offset > list.scroll + list.window { continue }
+            own.push(.Area { piece: piece.clone(), rect: bounds })
+        } else if y + row_height > rect.y1 + st.fit_slack { break }
+        let is_cut = columns.len() < texts[r].len()
+        for i in 0..std.num.min(texts[r].len(), columns.len()) {
+            let cell = row.cells[i]
+            let column = columns[i]
+            let line = widget.family.clip_label(texts[r][i].0, cell_role(i, cx), column.width, cx)
+            let fraction: Option<f64> = .None
+            if cell is .Amount(figure) {
+                if figure_text(figure, format, false).unabbreviated != texts[r][i].0 { is_cut = true }
+                if most > 0.0 { if amount_of(figure) is .Some(a) { fraction = .Some(a / most) } }
+            }
+            if cell is .Efficiency(share) { fraction = amount_of(share) }
+            if line.truncated { is_cut = true }
+            if fraction is .Some(part) && column.bar > 0.0 {
+                let x = column.x + column.width + st.efficiency_gap
+                let height = st.efficiency_height
+                let bar = draw.marks.Rect.from_size(x, (y + draw.marks.midpoint(row_height, -height)).round(), column.bar - st.efficiency_gap, height)
+                own.push(.Fill { key: key.child(("track", i)), rect: bar, colour: cx.ink(st.track_ground), radius: height, corners: .Round })
+                own.push(.Fill { key: key.child(("amount", i)), rect: bar.with_x(x, x + bar.width() * part.to_f32().clamp(0.0, 1.0)), colour: cx.ink(st.right_mark), radius: height, corners: .Round })
+            }
+            own.push(words_mark(key.child(("cell", i)), column.x, y, row_height, line, cell_ink(cell, i, texts[r][i].1, cx)))
+        }
+        if !scrolls {
+            for mark in own { marks.push(mark.clone()) }
+            y += row_height
+            continue
+        }
+        if is_cut { list.cut.push(piece.clone()) }
+        let said: Vec<str> = []
+        for i in 1..std.num.max(texts[r].len(), 1) { if !texts[r][i].0.is_empty() { said.push("${table.columns[i].head} ${texts[r][i].0}") } }
+        own.push(.Said { key: key.child("detail row"), rect: bounds, name, spoken: std.text.join(said, ", "), amount: "" })
+        own.push(.Line { key: key.child("divider"), from: draw.marks.Point { x: rect.x0, y: row_height }, to: draw.marks.Point { x: rect.x1, y: row_height }, colour: cx.ink(cx.styles.table.divider) })
+        let lit: Option<draw.marks.Rect> = if c.lit == .Some(entries[r].key) { .Some(bounds) } else { .None }
+        list.rows.push(ListRow { piece, top: offset, height: row_height, marks: own, lit, slot: key.child("slot"), group: key.child("group"), place: std.num.min(r, std.u32.MAX.to_u64()).to_u32() })
+    }
+    if scrolls { .Some((list, entries)) } else { .None }
+}
+
+priv fn pair_key(kind: str) -> draw.marks.Key { draw.marks.Key.of(("breakdown", "pair", kind.clone())) }
+priv fn lay_pair(c: Scene, pair: DetailPair, rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    let format = c.own.spec.format
+    let (taken, dealt) = (amount_of(pair.taken), amount_of(pair.dealt))
+    let ratio_ink = ink.secondary
+    if taken is .Some(t) && dealt is .Some(d) { if t > 0.0 && d > t { ratio_ink = cx.ink(st.good_ink) } else if d < t { ratio_ink = cx.ink(st.bad_ink) } }
+    let labels: Vec<str> = [pair.left.clone(), RATIO.clone(), pair.right.clone()]
+    let texts: Vec<str> = [drawn_figure(pair.taken, format, is_compact(c)).0.clone(), each_words(pair.dealt, pair.taken, .None) ?? "", drawn_figure(pair.dealt, format, is_compact(c)).0.clone()]
+    let inks = [cx.ink(st.bad_ink), ratio_ink, cx.ink(.AccentInk)]
+    let width = rect.width() / 3.0
+    let role = st.share_font
+    for own in [draw.style.TypeRole.FigureHero, st.hole_figure_font, draw.style.TypeRole.FigureStrong, st.value_font] {
+        if !(cx.letters(own).line_height + st.detail_head_height + st.pair_bar_height <= rect.height()) { continue }
+        let fits = true
+        for text in texts { if !(cx.width(text, own) + st.pair_figure_gap <= width) { fits = false } }
+        if fits { role = own; break }
+    }
+    let step = cx.letters(role).line_height.max(st.detail_row_height)
+    let line = st.detail_head_height
+    let gap = st.detail_gap.min((rect.height() - line - step - st.pair_bar_height).max(0.0))
+    let bar_height = st.pair_bar_height.min((rect.height() - step - line - gap).max(0.0))
+    let top = (rect.centre().y - (step + line + gap + bar_height) * 0.5).max(rect.y0)
+    let flag_height = st.flag_h * st.summary_art_ratio
+    if c.level.parent is .Some(p) && top - rect.y0 >= flag_height + gap {
+        // Whom this is about.
+        let flag: Option<value.Art> = .None
+        if c.own.parts[p].art is .Some(art) { if art.is_flag() && art.why_missing() is .None { flag = .Some(art.clone()) } }
+        let flag_width = st.flag_w * st.summary_art_ratio
+        let w: f32 = if flag is .Some(_) { flag_width + st.art_gap } else { 0.0 }
+        let label = widget.family.clip_label(plain_name(c.own, p), st.open_name_font, (rect.width() - w).max(0.0), cx)
+        let left = rect.centre().x - draw.marks.midpoint(w, label.width)
+        let y = top - gap - flag_height
+        if flag is .Some(art) { marks.push(.Picture { key: pair_key("opponent"), rect: draw.marks.Rect.from_size(left, y, flag_width, flag_height), art: art.clone() }) }
+        marks.push(words_mark(pair_key("name"), left + w, y, flag_height, label, ink.primary))
+    }
+    for i in 0..3u64 {
+        let x = rect.x0 + width * i.to_f32()
+        let head = widget.family.clip_label(labels[i], st.detail_head_font, width, cx)
+        let figure = widget.family.clip_label(texts[i], role, width, cx)
+        let (head_x, figure_x) = (x + draw.marks.midpoint(width, -head.width), x + draw.marks.midpoint(width, -figure.width))
+        marks.push(words_mark(pair_key("label").child(i), head_x, top, line, head, ink.secondary))
+        marks.push(words_mark(pair_key("value").child(i), figure_x, top + line, step, figure, inks[i]))
+        marks.push(.Said { key: pair_key("metric").child(i), rect: draw.marks.Rect.from_size(x, top, width, step + line), name: labels[i].clone(), spoken: texts[i].clone(), amount: texts[i].clone() })
+    }
+    if taken is .Some(t) && dealt is .Some(d) && bar_height > 0.0 { if t + d > 0.0 {
+        let y = top + line + step + gap
+        let split = rect.x0 + rect.width() * (t / (t + d)).to_f32()
+        let bar = rect.with_y(y, y + bar_height)
+        marks.push(.Fill { key: pair_key("left"), rect: bar.with_x(rect.x0, split), colour: cx.ink(st.left_mark), radius: st.swatch_radius, corners: .RoundLeft })
+        marks.push(.Fill { key: pair_key("right"), rect: bar.with_x(split, rect.x1), colour: cx.ink(st.right_mark), radius: st.swatch_radius, corners: .RoundRight })
+    } }
+}
+
+/// One part alone, in the middle: its picture, its name, its amount and how many things are in it.
+priv fn lay_single(c: Scene, s: Shown, rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) -> (Entry, draw.marks.Rect) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    let amount = amount_words(c, s, is_compact(c))
+    let words = with_unit(amount, c.own.spec.unit)
+    let figure: Option<draw.text.Line> = .None
+    for role in [draw.style.TypeRole.FigureHero, st.hole_figure_font] { if figure is .None && cx.letters(role).line_height + st.detail_row_height <= rect.height() { figure = cx.fit_entire(words, role, rect.width()) } }
+    let value_line = figure ?? widget.family.clip_label(words, st.value_font, rect.width(), cx)
+    let name = s.full.clone()
+    if c.form is .Parts && c.opened.path.is_empty() && !c.level.skipped.is_empty() {
+        let context = plain_name(c.own, c.level.skipped[0])
+        if !context.is_empty() && context != "All" && context != name { name = "$context · $name" }
+    }
+    let title = widget.family.clip_label(name, st.open_name_font, rect.width(), cx)
+    let line = st.detail_row_height
+    let height = (value_line.ascent + value_line.descent + st.art_gap).max(line)
+    let counted: Option<draw.text.Line> = .None
+    if count_words(c.own, s) is .Some(said) { if rect.height() >= line + line + height { counted = cx.fit_entire(said, st.hole_name_font, rect.width()) } }
+    let tall = line + height + (if counted is .Some(_) { line } else { 0.0 })
+    let middle = rect.centre().x
+    let top = (rect.centre().y - tall * 0.5).max(rect.y0)
+    let caption_rect = draw.marks.Rect.from_size(middle - title.width * 0.5, top, title.width, line)
+    if row_art(c, s, cx) is .Some(own) { if top >= rect.y0 + own.height + st.art_gap {
+        let size = ((top - rect.y0 - st.art_gap) / own.height).min(st.summary_art_ratio)
+        marks.push(.Picture { key: piece_key("summary art", s.piece), rect: draw.marks.Rect.from_size(middle - own.width * size * 0.5, top - own.height * size - st.art_gap, own.width * size, own.height * size), art: own.art.clone() })
+    } }
+    marks.push(words_mark(piece_key("summary label", s.piece), caption_rect.x0, top, line, title, ink.primary))
+    let value_x = middle - value_line.width * 0.5
+    marks.push(words_mark(piece_key("summary value", s.piece), value_x, top + line, height, value_line, cx.ink(.AccentInk)))
+    if counted is .Some(own) { marks.push(words_mark(piece_key("summary units", s.piece), middle - own.width * 0.5, top + line + height, line, own.clone(), ink.secondary)) }
+    let bounds = rect.with_y(top, (top + tall).min(rect.y1))
+    marks.push(.Said { key: piece_key("summary", s.piece), rect: bounds, name, spoken: words, amount })
+    marks.push(.Area { piece: s.piece.clone(), rect: bounds })
+    if !(c.form is .Parts) { toggle_marks(mut marks, s, caption_rect, 0.0) }
+    (Entry { piece: s.piece.clone(), key: s.piece.place(c.is_cell), name: s.full.clone(), span: (0.0, bounds.height()) }, bounds)
+}

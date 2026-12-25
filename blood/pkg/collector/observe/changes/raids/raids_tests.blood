@@ -1,0 +1,37 @@
+namespace collector.observe.changes.raids
+
+priv const ORIGIN: u64 = 0x10000
+priv const ROUTE: u64 = 0x20000
+priv fn origin(kind: u8) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_32(ORIGIN + 0x18, 6)
+    made.put_8(ORIGIN + engine.parts.ResourceOrigin.DELIVERY_ROUTE.offset + engine.parts.ResourceMap.ROUTE_KIND.offset, kind)
+    made.put_32(ROUTE + engine.parts.ResourceMap.ROUTE_LINKS[0].offset, 9)
+    made.image()
+}
+
+test "an origin's route touches its owner when it became another one, and once" {
+    provide { collector.timing.Marking, collector.slots.Native } {
+        let look = collector.observe.changes.begin([TRADE_ROUTES])
+        for (before, after, is_touched) in [(2u8, 0u8, true), (0, 0, false), (2, 2, false)] {
+            let call = collector.observe.changes.call_of(.RefreshOriginTradeRoute, [ORIGIN])
+            provide { engine.memory.Memory.Recorded(origin(before)) } { assert refresh_origin_trade_route_before(mut call) }
+            provide { engine.memory.Memory.Recorded(origin(after)) } { assert refresh_origin_trade_route_after(mut call) }
+            assert collector.observe.changes.taken(TRADE_ROUTES, mut look) == (if is_touched { [6] } else { [] })
+        }
+        provide { engine.memory.Memory.Recorded(origin(2)) } {
+            // The origin's own route is laid anew inside: that is told of the holder, not of the sender that stands in the route.
+            let outer = collector.observe.changes.call_of(.RefreshOriginTradeRoute, [ORIGIN])
+            assert refresh_origin_trade_route_before(mut outer)
+            let own = collector.observe.changes.call_of(.UpdateTradeRoute, [ORIGIN + engine.parts.ResourceOrigin.DELIVERY_ROUTE.offset])
+            assert update_trade_route_before(mut own) && collector.observe.changes.taken(TRADE_ROUTES, mut look) == [6]
+            // Another route is told of its sender, also in there.
+            let other = collector.observe.changes.call_of(.UpdateTradeRoute, [ROUTE])
+            assert update_trade_route_before(mut other) && collector.observe.changes.taken(TRADE_ROUTES, mut look) == [9]
+            assert refresh_origin_trade_route_after(mut outer) && collector.observe.changes.taken(TRADE_ROUTES, mut look) == []
+            // Outside again, the same route is one like any other.
+            assert collector.slots.Local.RouteOrigin.load() == 0 && collector.slots.Local.RouteOriginTold.load() == 0
+        }
+        collector.observe.changes.end([TRADE_ROUTES])
+    }
+}

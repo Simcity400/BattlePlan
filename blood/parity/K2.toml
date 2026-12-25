@@ -1,0 +1,127 @@
+unit = "K2"
+note = """The Rust collector's own code runs beside ours over a recorded day of the game and made-up games (blood/apps/parity/K2, `reference.py` says how its
+program is made). Its private functions are called through doors, modules at the end of five of its files that change nothing. Two places of our Rust side repeat
+a few lines instead of calling: the order in which `write` of logistics_balance.rs calls bind, the game and finish (it stands in a hook), and what `observe` of
+player_commands.rs notes after a failure. The threads that help a capture are played in Z4's test game (`blood/parity/K2/run.py`); there is no Rust answer to that."""
+folders = ["pkg/collector/workers", "pkg/collector/workers/owners", "pkg/collector/workers/words", "pkg/collector/workers/divisions", "pkg/collector/workers/content",
+           "pkg/collector/workers/balance", "pkg/collector/workers/battles", "pkg/collector/workers/commands"]
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe and day.trace of Z6"
+what = "at 25 recorded hours, and the last one again 60 times with one word in 3,000 changed or gone: every column of every row of the six tables of battles, all words of the game, the fixed numbers with every table they put in doubt, and what was mounted. Beside it a second reader carries the battles from hour to hour, and what it tells has to give the same tables"
+rust = "workers walk GAME_FILE day.trace 25 60 3000 OUT"
+blood = "parity_k2 walk GAME_FILE day.trace 25 60 3000 OUT"
+
+[[case]]
+kind = "vectors"
+what = "the six tables of battles in 400 made-up games, each once whole and three times damaged: reserves and the trees behind their speed, transports, leaders with traits and skills, exiles, border wars, planes, tactics. One reader of ours goes through the four games of a seed as if they were hours, then through the whole game once more, an hour in which modifiers change and nobody can read the battles, and one after it. It keeps the trees of whom nobody touched, by a watch that knows the truth, and what it tells has to give the same tables"
+rust = "workers made 400 3 2000 CASE OUT"
+blood = "parity_k2 made CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "which owners are read, in three ways of taking turns, by prints, marks and hooks, over 400 times 100 hours"
+rust = "workers owners 400 100 CASE OUT"
+blood = "parity_k2 owners CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "the amounts beside the balances after writes that begin and end in any order, records nobody can read, series that move on"
+rust = "workers balance 400 400 CASE OUT"
+blood = "parity_k2 balance CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "what 4,000 made-up games have mounted against what a recorder expects: the verdict, every word of its reasons, and content.json"
+rust = "workers roster 4000 CASE OUT"
+blood = "parity_k2 roster CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "players who come, go, change their names and countries, pause and give any of the game's 457 commands, in 300 games of 400 observations: every batch, and what was lost"
+rust = "workers commands GAME_FILE 300 400 CASE OUT"
+blood = "parity_k2 commands GAME_FILE CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "the tables that a missing family of hooks costs, those that are read by turns, and 5,000 small sums: supply, battles of a unit, which division is new, a leader's progress"
+rust = "workers facts GAME_FILE 5000 CASE OUT"
+blood = "parity_k2 facts CASE OUT"
+
+[[case]]
+kind = "cost"
+what = "4 made-up battles of 3 divisions, 60 of 20 and 300 of 24, read, told for the first time and told again unchanged; owners of countries and states by prints and by hooks; an amount written, and the column filled; an observation of the session, of the clock, of a command of the computer and of a player; a round of the crew without work: both programs in turn on one machine, five rounds, the time of the thread"
+rust = "python3 cost.py RUST OURS 5 GAME_FILE"
+blood = "python3 cost.py RUST OURS 5 GAME_FILE"
+
+[[case]]
+kind = "scenarios"
+what = "87 scenarios of Z4's test game with a reader that has its rows read by the crew: torn, old and lost values, traps in a job, stops while a round runs, an ending that leaves no thread behind"
+blood = "python blood/parity/K2/run.py play HOST DLL OUT"
+
+[[case]]
+kind = "controls"
+what = "four mechanisms of the crew, each broken; the scenario named beforehand fails"
+blood = "python blood/parity/K2/run.py controls"
+
+[[allowed]]
+what = "When a country comes or goes, the amounts of the others stay (LogisticsEquipment.available_raw)"
+why = "Rust puts a new book in place that knows nothing (`prepare` in logistics_balance.rs, `Storage::new`), so the column is empty for every country until the game writes the balances of the next day"
+approved = true
+
+[[allowed]]
+what = "Two of the game's threads that observe a command at the same moment: the second waits for the first"
+why = "Rust drops the second observation and tells the stretch as incomplete (`observe` in player_commands.rs, OVERLAP). The second waits as long as one observation takes, 0.06 to 0.25 microseconds. That is more than one copy: the first reads what the command names, and asks the core's lock for the number of the world. Whoever takes the notes holds them only to exchange two lists, for which memory was asked before"
+approved = true
+
+[[allowed]]
+what = "When more than 16,384 notes, 64 KiB of names or 256 players come between two calls of `take`, every further observation that needs room is lost until the next one, and the stretch is told as incomplete with the number of the lost"
+why = "Rust spills into more memory in the hook and loses none (shared_lane.rs). Ours asks for no memory there; the next `take` brings twice as much of what ran out. It takes every five seconds, as Rust does, also in a pause (`between` in core/runtime.blood), and the fullest whole hour of our recordings has 1,746 notes (Spain, multiplayer)"
+approved = false
+
+[[allowed]]
+what = "Two families of hooks that are missing cost other tables than in Rust: portrait_changes costs CharacterPortraits, map_events costs nothing"
+why = "notes/units/needs/settled-collector.md, 3.3: without its hooks K6 has no portraits at all, and K14 has a family for each of the eight kinds of map events, so that MapEvents stays and says which kind is missing"
+approved = true
+
+[[allowed]]
+what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of 9,600 tables are refused in other words, and 2 are refused that Rust still reads. With more damage (one word in 700) two things follow from that: where ours alone refuses LandCombatDivisions the rows of LandCombatDivisionModifiers name their division themselves, and a reserve may lack its speed"
+why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
+approved = false
+
+[cost]
+battles_read = { few = [0.37, 0.48], many = [0.28, 0.31], most = [0.31, 0.44] }
+battles_behind_the_gate = { few = [0.39, 0.49], many = [0.28, 0.46], most = [0.31, 0.68] }
+battles_told_first = { few = [0.09, 0.12], many = [0.92, 1.18], most = [0.74, 1.01] }
+battles_told_again_unchanged = { few = [0.47, 0.49], many = [0.67, 0.82], most = [0.39, 0.87] }
+owners = { countries_by_prints = [0.83, 0.99], countries_by_hooks = [0.72, 0.94], states_by_prints = [0.63, 1.03], states_by_hooks = [0.71, 0.98] }
+balance = { an_amount_written_in_the_hook = [0.22, 0.34], the_column_filled = [0.39, 0.47] }
+an_observation_in_the_hook = { session = [0.27, 0.73], clock = [0.39, 0.79], command_of_the_computer = [0.58, 0.72], command_of_a_player = [0.51, 0.79] }
+nanoseconds_of_ours = { session = 55, clock = 60, command_of_the_computer = 250, command_of_a_player_with_taking_it = 350, amount_written = 53, battles_many_read = 1806666 }
+allocations_in_these_hooks = 0
+
+[[reuse]]
+rust = "SliceFingerprints, Witnesses, epochs: owners whose rows stand aren't read"
+ours = "owners.Prints, Stamps, Certificate, Standing"
+[[reuse]]
+rust = "drift::Store: technologies and research of a country, of which only the fields that run on are read"
+ours = "owners.Drift"
+[[reuse]]
+rust = "lexical: rows shared with the last frame when all bytes are the same"
+ours = "words.Words: 4 bytes of the lexer say so (is_due), and then nothing is copied"
+[[reuse]]
+rust = "combat_details: Sources, Images, GroupKeys, Leaders and Commanders, for the battles of one hour"
+ours = "the same in battles.Shared, by the engine's readers"
+[[reuse]]
+rust = "HeldReserveTrees: a tree whose holder no hook has touched"
+ours = "battles.ReserveTrees; the holder's watch belongs to K9 and K13, who give `read` the closure"
+[[reuse]]
+rust = "project_table for divisions, sides and trees: a row is made only when it differs. The rows of battles and of the divisions' modifiers are made every hour"
+ours = "a note for each row of all six tables"
+[[reuse]]
+rust = "SharedLane: events and names lie in rings that are used again"
+ours = "commands.Taken: two lists that the hook and whoever takes exchange"
+[[reuse]]
+rust = "logistics_balance: a book stays while the countries are the same"
+ours = "balance.c: the same, and it keeps the amounts when they aren't"

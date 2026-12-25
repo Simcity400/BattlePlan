@@ -1,0 +1,364 @@
+/// Counts what players ordered on a branch, and says how much of it is known.
+namespace record.spool.commands
+
+@derive(Eq)
+pub struct KindCount { pub name: str, pub count: u64 }
+
+@derive(Copy, Eq)
+pub struct CategoryCount { pub category: record.records.Category, pub count: u64 }
+
+/// What a player did in one world.
+pub struct PlayerSummary {
+    pub key: WorldKey
+    /// As they were seen last.
+    pub actor: record.records.Actor
+    pub commands: u64
+    pub unresolved_commands: u64
+    pub unclassified_commands: u64
+    pub coverage_complete: bool
+    pub confirmed_orders: u64
+    /// Nothing when not all is known.
+    pub paused_orders: Option<u64>
+    pub paused_unresolved_commands: u64
+    /// Both rise.
+    pub categories: Vec<CategoryCount>
+    pub unresolved_kinds: Vec<KindCount>
+    pub observed_minutes: Option<f64>
+    pub confirmed_orders_per_minute: Option<f64>
+    pub apm: Option<f64>
+}
+
+pub struct ClockReport {
+    pub key: WorldKey
+    pub hour: i32
+    pub seconds_into_session: f64
+    pub change: str
+    /// 1 to 5, as the game shows it.
+    pub game_speed: Option<i32>
+    pub complete: bool
+    pub player_key: Option<i32>
+    pub player: Option<str>
+    pub country: Option<str>
+}
+
+/// A command of a player who joined the running game.
+@derive(Eq)
+pub struct HotjoinCommand {
+    pub key: WorldKey
+    pub branch: u64
+    pub hour: i32
+    pub qpc: u64
+    pub paused: bool
+    pub command: str
+    pub player_key: i32
+    pub sequence: u32
+}
+
+pub struct Index {
+    /// Whether commands were recorded at all.
+    pub recorded: bool
+    pub lost_observations: u64
+    pub unattributed_commands: u64
+    pub players: Vec<PlayerSummary>
+    pub clock: Vec<ClockReport>
+    pub hotjoin_commands: Vec<HotjoinCommand>
+    pub timelines: Vec<Timeline>
+    /// How many packets were read.
+    pub scanned: u64
+}
+
+/// One world while its packets are read.
+priv struct Window {
+    timeline: Timeline
+    kinds: Map<u32, record.records.CommandKind>
+    departures: Vec<record.records.Departure>
+    /// One for each of the timeline's players.
+    summaries: Vec<PlayerSummary>
+    /// The stretches of time that packets of the branch cover.
+    intervals: Vec<(u64, u64)>
+    actions: Vec<record.records.ClockAction>
+    /// The number of the next packet, and where the last one ended.
+    next: u64
+    to: Option<u64>
+}
+
+priv fn Window.new(key: WorldKey) -> Window {
+    Window {
+        timeline: Timeline {
+            key, hours: (std.i32.MIN, std.i32.MAX), load_from_qpc: .None, first_packet_from: .None, last_packet_to: .None, frequency: 0, complete: true, spans: [], players: [], unknown_hours: [], paused_unknown_hours: [], clock: []
+            timing: Timing.none()
+        }
+        kinds: Map.new(), departures: [], summaries: [], intervals: [], actions: [], next: 0, to: .None
+    }
+}
+
+@cold
+fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+@derive(Copy)
+priv struct PacketPlace { key: WorldKey, ordinal: u64, at: u64 }
+
+/// The packets of the worlds that the branch has commands in, up to its last one in each, world by world and in order.
+priv fn packets_for(controls: [record.records.Control], branch: u64) -> Vec<PacketPlace> fails { record.Invalid } {
+    let ends: Vec<(WorldKey, u64)> = []
+    for control in controls {
+        let .PlayerCommands { session, packet } = control else { continue }
+        if packet.head.branch != branch { continue }
+        let key = WorldKey { session, capture: packet.head.capture, world: packet.head.world }
+        if ends.find_index({ end => end.0 == key }) is .Some(at) { ends[at] = (key, std.num.max(ends[at].1, packet.head.ordinal)) } else { ends.push((key, packet.head.ordinal)) }
+    }
+    let places: Vec<PacketPlace> = []
+    for i in 0..controls.len() {
+        let .PlayerCommands { session, packet } = controls[i] else { continue }
+        let key = WorldKey { session, capture: packet.head.capture, world: packet.head.world }
+        if ends.any({ end => end.0 == key && packet.head.ordinal <= end.1 }) { places.push(PacketPlace { key, ordinal: packet.head.ordinal, at: i }) }
+    }
+    places.sort_by { a, b => a.key.cmp(b.key).then(a.ordinal.cmp(b.ordinal)).then(a.at.cmp(b.at)) }
+    let kept: Vec<PacketPlace> = []
+    for place in places {
+        let last = kept.len()
+        if last > 0 && kept[last - 1].key == place.key && kept[last - 1].ordinal == place.ordinal {
+            if controls[kept[last - 1].at] != controls[place.at] { fail invalid("conflicting command packet identity") }
+            continue
+        }
+        kept.push(place)
+    }
+    kept
+}
+
+/// Counts the commands of a branch. `check` is asked before each packet and stops the work with its own failure.
+pub fn index(sessions: [record.records.Session], controls: [record.records.Control], branch: u64, check: () -> () fails E) -> Index needs { codec.zstd.Library } fails { record.Invalid, E } {
+    let out = Index { recorded: false, lost_observations: 0, unattributed_commands: 0, players: [], clock: [], hotjoin_commands: [], timelines: [], scanned: 0 }
+    let windows: Vec<Window> = []
+    let packets = packets_for(controls, branch)?
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    for place in packets {
+        check()?
+        if windows.is_empty() || windows[windows.len() - 1].timeline.key != place.key { windows.push(Window.new(place.key)) }
+        if controls[place.at] is .PlayerCommands { packet, .. } { windows[windows.len() - 1].take(packet, branch, mut unpacker, mut out)? }
+    }
+    out.recorded = !windows.is_empty()
+    out.scanned = packets.len()
+    for i in 0..windows.len() { windows[i].timeline.timing = Timing.of(windows[i].timeline.spans)? }
+    for i in 0..windows.len() {
+        let key = windows[i].timeline.key
+        let .Some(at) = sessions.find_index({ session => session.id == key.session && session.qpc_frequency != 0 }) else { fail invalid("command session frequency missing") }
+        windows[i].timeline.frequency = sessions[at].qpc_frequency
+        windows[i].close()?
+        windows[i].report_clock(mut out.clock)
+    }
+    for window in move windows {
+        let Window { timeline, summaries, intervals, .. } = move window
+        for i in 0..summaries.len() {
+            let left = timeline.players[i].left ?? std.u64.MAX
+            if intervals.any({ interval => summaries[i].actor.since_qpc <= interval.1 && left >= interval.0 }) { out.players.push(summaries[i].clone()) }
+        }
+        out.timelines.push(move timeline)
+    }
+    out
+}
+
+/// The player with this number, or how many there are.
+priv fn Window.player(window: Window, id: u64) -> u64 { window.timeline.players.find_index({ player => player.id == id }) ?? window.timeline.players.len() }
+
+priv fn Window.departure(window: Window, id: u64) -> Option<u64> { if window.departures.find_index({ gone => gone.actor == id }) is .Some(at) { .Some(window.departures[at].qpc) } else { .None } }
+
+priv fn Window.take(mut window: Window, packet: record.records.Packet, branch: u64, mut unpacker: codec.zstd.Unpacker, mut out: Index) needs { codec.zstd.Library } fails { record.Invalid } {
+    let head = packet.head
+    let is_whole = head.ordinal == window.next && head.lost == 0 && !(window.to is .Some(to) && to != head.from_qpc)
+    if !is_whole { window.timeline.complete = false }
+    window.to = .Some(head.to_qpc)
+    if head.ordinal == std.u64.MAX { fail invalid("command packet ordinal overflow") }
+    window.next = head.ordinal + 1
+    let batch = packet.unpack(mut unpacker)?
+    if head.ordinal == 0 && batch.kinds.is_empty() { window.timeline.complete = false }
+    for kind in batch.kinds {
+        if window.kinds.contains(kind.id) { fail invalid("repeated command kind definition") }
+        let _ = window.kinds.put(kind.id, kind.clone())
+    }
+    for actor in batch.actors { window.take_actor(actor, head.to_qpc)? }
+    for gone in batch.departures {
+        if gone.qpc < head.from_qpc || gone.qpc > head.to_qpc || window.departure(gone.actor).is_some() { fail invalid("invalid or repeated command player departure") }
+        window.departures.push(gone)
+    }
+    // Packets of other branches only say who the players are and what the commands are called.
+    if head.branch != branch { return }
+    if window.timeline.spans.is_empty() { if !is_whole { window.timeline.first_packet_from = .None } else if head.ordinal == 0 { window.timeline.first_packet_from = .Some(head.from_qpc) } }
+    if !batch.spans.is_empty() || window.timeline.last_packet_to.is_some() { window.timeline.last_packet_to = if is_whole { .Some(head.to_qpc) } else { .None } }
+    if head.lost > std.u64.MAX - out.lost_observations { fail invalid("command loss count overflow") }
+    out.lost_observations += head.lost
+    let held = window.intervals.len()
+    if held > 0 && window.intervals[held - 1].1 == head.from_qpc { window.intervals[held - 1] = (window.intervals[held - 1].0, head.to_qpc) } else { window.intervals.push((head.from_qpc, head.to_qpc)) }
+    for given in batch.spans {
+        let span = given
+        span.complete = span.complete && is_whole && !window.kinds.is_empty()
+        let before = window.timeline.spans.len()
+        if before > 0 && window.timeline.spans[before - 1].to_qpc > span.from_qpc { fail invalid("overlapping command coverage intervals") }
+        if !span.complete { window.timeline.complete = false }
+        window.timeline.spans.push(span)
+    }
+    for action in batch.clock {
+        if action.qpc < head.from_qpc || action.qpc > head.to_qpc { fail invalid("clock action outside its command packet") }
+        window.actions.push(action)
+    }
+    for event in batch.events { window.take_event(event, head, mut out)? }
+}
+
+priv fn Window.take_actor(mut window: Window, actor: record.records.Actor, to_qpc: u64) fails { record.Invalid } {
+    if actor.id == 0 || actor.since_qpc > actor.at_qpc || actor.at_qpc > to_qpc { fail invalid("invalid command actor identity") }
+    let at = window.player(actor.id)
+    if at == window.timeline.players.len() {
+        window.timeline.players.push(Player { id: actor.id, seen: [Seen { actor: actor.clone(), counts: CountSeries.none() }], left: .None })
+        window.summaries.push(PlayerSummary {
+            key: window.timeline.key, actor: actor.clone(), commands: 0, unresolved_commands: 0, unclassified_commands: 0, coverage_complete: false, confirmed_orders: 0, paused_orders: .Some(0), paused_unresolved_commands: 0
+            categories: [], unresolved_kinds: [], observed_minutes: .None, confirmed_orders_per_minute: .None, apm: .None
+        })
+        return
+    }
+    let last = window.timeline.players[at].seen.len() - 1
+    if window.timeline.players[at].seen[last].actor != actor {
+        if window.timeline.players[at].seen[last].actor.at_qpc > actor.at_qpc { fail invalid("command actor observations out of order") }
+        window.timeline.players[at].seen.push(Seen { actor: actor.clone(), counts: CountSeries.none() })
+    }
+    if window.summaries[at].actor.player != actor.player || window.summaries[at].actor.since_qpc != actor.since_qpc { fail invalid("command actor identity changed") }
+    window.summaries[at].actor = actor.clone()
+}
+
+/// Notes that not all is known of the event's hour.
+priv fn Window.lose(mut window: Window, event: record.records.Command) {
+    if event.paused { window.timeline.paused_unknown_hours.push(event.hour) } else {
+        window.timeline.complete = false
+        window.timeline.unknown_hours.push(event.hour)
+    }
+}
+
+/// Whether a span of the event's packet covers it.
+priv fn Window.covers(window: Window, event: record.records.Command, from_qpc: u64) -> bool {
+    let next = window.timeline.spans.len()
+    while next > 0 {
+        next -= 1
+        let span = window.timeline.spans[next]
+        if span.to_qpc < from_qpc { return false }
+        if span.from_qpc <= event.qpc && event.qpc <= span.to_qpc && span.paused == event.paused && span.hour == event.hour { return true }
+    }
+    false
+}
+
+priv fn Window.take_event(mut window: Window, event: record.records.Command, head: record.records.PacketHead, mut out: Index) fails { record.Invalid } {
+    let category: Option<record.records.Category> = .None
+    let name = ""
+    if window.kinds.get_view(event.kind) is .Some(kind) {
+        if kind.is_hotjoin() {
+            out.hotjoin_commands.push(HotjoinCommand { key: window.timeline.key, branch: head.branch, hour: event.hour, qpc: event.qpc, paused: event.paused, command: kind.name.clone(), player_key: event.player, sequence: event.sequence })
+            return
+        }
+        category = .Some(kind.category)
+        // Only commands that may be the game's own are counted by name.
+        if event.origin == .Unresolved { name = kind.name.clone() }
+    }
+    if !window.covers(event, head.from_qpc) {
+        window.timeline.complete = false
+        window.timeline.unknown_hours.push(event.hour)
+    }
+    let at = window.player(event.actor)
+    if at == window.summaries.len() {
+        out.unattributed_commands += 1
+        window.lose(event)
+        return
+    }
+    let is_gone = window.departure(event.actor) is .Some(end) && event.qpc > end
+    if window.summaries[at].actor.player != event.player || event.qpc < window.summaries[at].actor.since_qpc || is_gone { fail invalid("command actor outside its recorded lifetime") }
+    let .Some(category) = category else { return window.lose(event) }
+    if event.origin == .AutonomousCountry { return }
+    let after = window.timeline.players[at].seen.view_of().partition_point({ seen => seen.actor.at_qpc <= event.qpc })
+    if after == 0 { fail invalid("command precedes its player observation") }
+    window.timeline.players[at].seen[after - 1].counts.observe(event, category)
+    window.summaries[at].count(Counts.of(event, category), category, name)
+}
+
+priv fn PlayerSummary.count(mut summary: PlayerSummary, counts: Counts, category: record.records.Category, name: str) {
+    summary.paused_unresolved_commands += counts.paused_unresolved
+    if summary.paused_orders is .Some(orders) { summary.paused_orders = .Some(orders + counts.paused_orders) }
+    summary.unclassified_commands += counts.unclassified
+    summary.commands += counts.orders + counts.unresolved
+    summary.confirmed_orders += counts.orders
+    summary.unresolved_commands += counts.unresolved
+    if counts.orders > 0 {
+        let place = std.arena.Ordinal.index(category)
+        let at = summary.categories.view_of().partition_point({ held => std.arena.Ordinal.index(held.category) < place })
+        if at < summary.categories.len() && summary.categories[at].category == category { summary.categories[at].count += 1 } else { let _ = try summary.categories.insert(at, CategoryCount { category, count: 1 }) }
+    }
+    if counts.unresolved > 0 {
+        let at = summary.unresolved_kinds.view_of().partition_point({ held => held.name < name })
+        if at < summary.unresolved_kinds.len() && summary.unresolved_kinds[at].name == name { summary.unresolved_kinds[at].count += 1 } else { let _ = try summary.unresolved_kinds.insert(at, KindCount { name: name.clone(), count: 1 }) }
+    }
+}
+
+/// Works out what needs all packets of the world.
+priv fn Window.close(mut window: Window) fails { record.Invalid } {
+    window.timeline.unknown_hours.sort_unstable()
+    window.timeline.unknown_hours.dedup()
+    window.timeline.paused_unknown_hours.sort_unstable()
+    window.timeline.paused_unknown_hours.dedup()
+    window.timeline.players.sort_by_key { player => player.id }
+    window.summaries.sort_by_key { summary => summary.actor.id }
+    let complete = window.timeline.complete
+    for i in 0..window.summaries.len() {
+        window.timeline.players[i].left = window.departure(window.timeline.players[i].id)
+        let left = window.timeline.players[i].left ?? std.u64.MAX
+        let ticks: u64 = 0
+        for at in 0..window.timeline.players[i].seen.len() { window.timeline.players[i].seen[at].counts.prepare(window.timeline.unknown_hours) }
+        let times: Vec<(u64, u32)> = [(seen.actor.at_qpc, seen.actor.country) for seen in window.timeline.players[i].seen]
+        for at in 0..times.len() {
+            let (from, country) = times[at]
+            // Without a country they play nothing.
+            if country == 0 { continue }
+            let until = if at + 1 < times.len() { std.num.min(times[at + 1].0, left) } else { left }
+            ticks += window.timeline.timing.between(window.timeline.spans, from, until)
+        }
+        let minutes = minutes_of(ticks, window.timeline.frequency)
+        let summary = window.summaries[i].clone()
+        summary.coverage_complete = complete
+        if complete { summary.observed_minutes = .Some(minutes) }
+        if !complete || !window.timeline.paused_unknown_hours.is_empty() || summary.paused_unresolved_commands != 0 { summary.paused_orders = .None }
+        if complete && ticks != 0 {
+            let rate = summary.confirmed_orders.to_f64() / minutes
+            summary.confirmed_orders_per_minute = .Some(rate)
+            if summary.unresolved_commands == 0 && summary.unclassified_commands == 0 { summary.apm = .Some(rate) }
+        }
+        window.summaries[i] = summary
+    }
+}
+
+priv fn change_name(change: ClockChange) -> str {
+    match change.control {
+        .Pause => if change.paused { "Paused" } else { "Unpaused" }
+        .Speed => if change.speed is .Some(speed) { "Speed ${speed + 1}" } else { "Speed changed" }
+    }
+}
+
+priv fn Window.report_clock(mut window: Window, mut out: Vec<ClockReport>) {
+    window.timeline.clock = clock_changes(window.timeline.spans, window.actions)
+    if window.timeline.clock.is_empty() { return }
+    let start = window.timeline.spans[0].from_qpc
+    for change in window.timeline.clock {
+        let report = ClockReport {
+            key: window.timeline.key, hour: change.hour, seconds_into_session: (change.qpc - start).to_f64() / window.timeline.frequency.to_f64(), change: change_name(change), game_speed: if change.speed is .Some(speed) { .Some(speed + 1) } else { .None }
+            complete: change.complete, player_key: .None, player: .None, country: .None
+        }
+        if change.by is .Some(action) {
+            report.player_key = .Some(action.player)
+            let at = window.player(action.actor)
+            if at < window.timeline.players.len() {
+                let known = window.timeline.players[at].seen.view_of().partition_point({ seen => seen.actor.at_qpc <= change.qpc })
+                if known > 0 {
+                    report.player = .Some(game.values.player_name.PlayerName.of(window.timeline.players[at].seen[known - 1].actor.name).label(action.player))
+                    let tag = window.timeline.players[at].seen[known - 1].actor.tag.clone()
+                    if !tag.is_empty() && (try std.text.from_utf8_slice(tag)) is .Ok(text) { report.country = .Some(text.clone()) }
+                }
+            }
+        }
+        out.push(report)
+    }
+}

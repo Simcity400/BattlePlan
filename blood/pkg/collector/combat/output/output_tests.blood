@@ -1,0 +1,268 @@
+/// The sums over hours, with events as the hooks tell them, and the hooks on a made-up line.
+namespace collector.combat.output
+
+priv const TANK: u64 = 0x5_0000_0046
+priv const BETTER_TANK: u64 = 0x6_0000_0046
+priv const SHIP: u64 = 0x7_0000_0046
+priv const MAKER: u64 = 0x3_0000_004f
+priv const FIRST: u64 = 0x10_0000_0021
+priv const SECOND: u64 = 0x11_0000_0021
+priv const THIRD: u64 = 0x12_0000_0021
+priv const RAIL: u64 = 0x12_0000_1269
+
+priv fn hour_at(hour: i32) -> collector.projection.At { collector.projection.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false } }
+priv fn output_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OutputCredit).to_u32(), thread: 1, fields, world: 1 } }
+priv fn building_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ConstructionSpeed).to_u32(), thread: 1, fields, world: 1 } }
+
+priv fn ticked(line: u64, variant: u64, mio: u64, units: i32, spent: i64) -> [u64; 6] { [TICK | IS_KNOWN | IS_EXACT | 1 << PURPOSE | 5001 << 32, line, variant, mio, spent.to_u64(), units.to_u32().to_u64()] }
+priv fn queued(lines: [(u64, u64, u64)]) -> Census<QueuedLine> {
+    let all: Vec<QueuedLine> = [QueuedLine { handle: one.0, country: 5001, variant: one.1, mio: one.2, is_refit: false } for one in lines]
+    .All(move all)
+}
+priv fn rows_of<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+
+test "sums count from the branch's first hour, and a line that ended is told once" {
+    provide { collector.memory.Keeping } {
+        let lines = Lines.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let both: [(u64, u64, u64); 2] = [(FIRST, TANK, MAKER), (SECOND, SHIP, 0)]
+        // What was made before counts for nothing.
+        let first = lines.tell(hour_at(100), [output_event(1, ticked(FIRST, TANK, MAKER, 9, 9))], stretch, .None, queued(both))
+        lines.settled()
+        assert [row.units for row in rows_of(first.output)] == [0i64, 0] && lines.sample() == .Some(100)
+        assert rows_of(first.output).all({ row => row.since_hour == 100 && !row.observed_since_creation && !row.ended && row.exact })
+        let day = [output_event(1, ticked(FIRST, TANK, MAKER, 9, 9)), output_event(2, ticked(FIRST, TANK, MAKER, 3, 5)), output_event(3, ticked(SECOND, SHIP, 0, 0, 1)), output_event(4, ticked(THIRD, TANK, MAKER, 1, 2))]
+        let second = lines.tell(hour_at(120), day, stretch, .None, .NotRead)
+        lines.settled()
+        assert [(row.line, row.units) for row in rows_of(second.output)] == [(FIRST, 3i64), (SECOND, 0), (THIRD, 1)] && lines.sample() == .Some(120)
+        // Nothing new, so nothing is told, and the last hour's sums are still those of this one.
+        let quiet = lines.tell(hour_at(121), [], stretch, .None, .NotRead)
+        lines.settled()
+        assert quiet.output is .NotRead && quiet.rockets is .NotRead && lines.sample() == .Some(120)
+        let third = lines.tell(hour_at(124), [output_event(5, ticked(FIRST, BETTER_TANK, MAKER, 2, 1)), output_event(6, ticked(SECOND, SHIP, 0, 1, 1))], stretch, .None, queued([(FIRST, BETTER_TANK, MAKER), (THIRD, TANK, MAKER)]))
+        lines.settled()
+        assert [(row.line, row.ordinal, row.units, row.ended) for row in rows_of(third.output)] == [(FIRST, 1u32, 2i64, false), (SECOND, 0, 1, true)]
+        let last = lines.tell(hour_at(148), [], stretch, .None, queued([(FIRST, BETTER_TANK, MAKER), (THIRD, TANK, MAKER)]))
+        lines.settled()
+        assert last.output is .Changed { gone, .. } && gone.len() == 1
+    }
+}
+
+test "an end that the writer refused is told again, and events of a lost frame count once" {
+    provide { collector.memory.Keeping } {
+        let lines = Lines.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let _ = lines.tell(hour_at(100), [], stretch, .None, queued([(FIRST, TANK, MAKER), (SECOND, SHIP, 0)]))
+        lines.settled()
+        let made = [output_event(5, ticked(SECOND, SHIP, 0, 1, 1))]
+        let _ = lines.tell(hour_at(124), made, stretch, .None, queued([(FIRST, TANK, MAKER)]))
+        // That frame is lost: its events come again, and the recording goes on with the next hour.
+        let anew = collector.projection.Stretch.from_hour(7, 125)
+        let again = lines.tell(hour_at(125), made, anew, .None, .NotRead)
+        lines.settled()
+        assert again.output is .Whole(rows) && rows.len() == 2 && rows.any({ row => row.line == SECOND && row.ended && row.units == 1 })
+        let _ = lines.tell(hour_at(148), [], anew, .None, queued([(FIRST, TANK, MAKER)]))
+        lines.settled()
+        // Now the writer says that it couldn't take hour 125.
+        anew.refuse(.ProductionLineOutput, 125)
+        anew.refuse(.ProductionLineOutput, 148)
+        let late = lines.tell(hour_at(148 + 1), [], anew, .None, .NotRead)
+        lines.settled()
+        assert late.output is .Whole(all) && all.any({ row => row.line == SECOND && row.ended })
+    }
+}
+
+test "a converting line gets a row for each design it converts from" {
+    provide { collector.memory.Keeping } {
+        let lines = Lines.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let _ = lines.tell(hour_at(100), [], stretch, .None, queued([(FIRST, BETTER_TANK, 0)]))
+        lines.settled()
+        let from_tank: [u64; 6] = [TICK | IS_KNOWN | IS_EXACT | IS_CONVERTING | 2 << PURPOSE | 5001 << 32, FIRST, BETTER_TANK, 0, 5, 1 | 5 << 32]
+        let from_stock: [u64; 6] = [TICK | IS_KNOWN | IS_EXACT | IS_CONVERTING | 2 << PURPOSE | 1 << SOURCE | 5001 << 32, FIRST, BETTER_TANK, 0, 7, 1]
+        let told = lines.tell(hour_at(124), [output_event(1, from_tank), output_event(2, from_tank), output_event(3, from_stock)], stretch, .None, .NotRead)
+        lines.settled()
+        assert [(row.ordinal, row.source, row.state, row.latest_hour) for row in rows_of(told.conversions)] == [(1u32, TANK, 0u8, 124i32), (2, 0, 1, 124)]
+        assert [(row.ordinal, row.units, row.spent_raw) for row in rows_of(told.output)] == [(1u32, 2i64, record.rows.Recorded<Option<i64>>.Value(.Some(10))), (2, 1, .Value(.Some(7)))]
+    }
+}
+
+test "a tick of which nobody knows whose it is ends the sums of the branch, and a missing queue costs one hour" {
+    provide { collector.memory.Keeping } {
+        let lines = Lines.new()
+        let stretch = collector.projection.Stretch.from_hour(7, 100)
+        let queue: [(u64, u64, u64); 1] = [(FIRST, TANK, MAKER)]
+        let _ = lines.tell(hour_at(100), [], stretch, .None, queued(queue))
+        lines.settled()
+        let missing = lines.tell(hour_at(104), [], stretch, .None, .Missing(.ProductionLines))
+        lines.settled()
+        assert missing.output == .Unavailable("ProductionLines is incomplete at this hour") && lines.sample().is_none() && missing.rockets is .Same { .. }
+        let lost = lines.tell(hour_at(105), [output_event(1, [LOST | 1 << REFUSALS, 0, 0, 0, 0, 0])], stretch, .None, .NotRead)
+        lines.settled()
+        assert lost.output == .Unavailable("the production line observation restarted") && lost.rockets == .Unavailable("rocket production stopped being followed in the game")
+        assert lines.tell(hour_at(128), [], stretch, .None, queued(queue)).output is .Unavailable(_)
+        lines.settled()
+        assert lines.status().refused == 1
+        let next = collector.projection.Stretch.from_hour(8, 200)
+        assert lines.tell(hour_at(200), [], next, .None, queued(queue)).output is .Whole(_)
+        lines.settled()
+        let blind = Lines.new()
+        assert blind.tell(hour_at(100), [], stretch, .Some("withheld"), queued(queue)).output == .Unavailable("production line hooks are not installed")
+        blind.settled()
+    }
+}
+
+priv fn rocket_row(rockets: Rockets, country: u32, variant: u64) -> record.tables.domains.economy.RocketProductionOutputRow { rockets.rows[rockets.places.lookup((country, variant)) ?? 99] }
+
+test "rockets are summed for the world, a country and a design, and what is unknown stays where it belongs" {
+    let rockets = Rockets.new()
+    rockets.begin(100)
+    rockets.hear(Launch.Spent(-175_003, 0, true), 5001, TANK)
+    rockets.hear(Launch.Spent(0, -950_009, true), 5001, TANK)
+    rockets.hear(Launch.Delivered(.Some(-2), true), 5001, TANK)
+    let design = rocket_row(rockets, 5001, TANK)
+    assert (design.spent_raw, design.instant_raw, design.units) == (-175_003i64, -950_009i64, -2i64) && (design.ticks, design.deliveries) == (2u64, 1u64) && design.exact && design.units_exact
+    // A country whose design is unknown, and a design whose country is.
+    rockets.hear(Launch.Spent(0, 0, false), 5002, 0)
+    assert rocket_row(rockets, 0, 0).exact && !rocket_row(rockets, 5002, 0).exact && rocket_row(rockets, 5001, 0).exact
+    rockets.hear(Launch.Spent(0, 0, false), 0, TANK)
+    assert !rocket_row(rockets, 0, 0).exact && !rocket_row(rockets, 0, TANK).exact && rocket_row(rockets, 5001, 0).exact
+    rockets.hear(Launch.Delivered(.None, false), 5001, TANK)
+    assert !rocket_row(rockets, 5001, TANK).units_exact && !rocket_row(rockets, 5001, 0).units_exact && rocket_row(rockets, 0, 0).units_exact && rocket_row(rockets, 5001, TANK).exact
+    rockets.hear(Launch.Spent(std.i64.MIN, 0, true), 5001, TANK)
+    assert !rocket_row(rockets, 5001, TANK).exact && rocket_row(rockets, 5001, TANK).spent_raw == -175_003
+    for row in rockets.rows { record.rows.Row.check(row)? }
+    rockets.rows[0].ticks = std.u64.MAX
+    rockets.hear(Launch.Spent(1, 0, true), 5003, TANK)
+    assert rockets.why == .Some("rocket spending counter overflow")
+}
+
+priv fn paid(line: u64, flags: u64, amount: i64, bank: i64) -> [u64; 6] { [PAID | flags, line, 0, amount.to_u64(), bank.to_u64(), 0] }
+priv fn buildings(ids: [u64], railways: [u64]) -> Census<QueuedConstruction> {
+    let all: Vec<QueuedConstruction> = [QueuedConstruction { id, is_railway: false, identity: engine.production.ConstructionIcSitesIdentity { country: 5001, ..Default.default() } } for id in ids]
+    for id in railways { all.push(QueuedConstruction { id, is_railway: true, identity: engine.production.ConstructionIcSitesIdentity { country: 5001, ..Default.default() } }) }
+    .All(move all)
+}
+
+test "construction keeps factory output, bank, repairs, carries and the cheat apart" {
+    provide { collector.memory.Keeping } {
+        let construction = Construction.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        let _ = construction.tell(hour_at(0), [building_event(1, paid(FIRST, 0, 99, 0))], stretch, .None, buildings([FIRST], []))
+        construction.settled()
+        let partner = paid(SECOND, HAS_PARTNER, 70, 0)
+        partner[5] = FIRST
+        let day = [
+            building_event(2, paid(FIRST, 0, 100, 5)), building_event(3, paid(FIRST, IS_REPAIR, 40, 2)), building_event(4, paid(RAIL, IS_RAILWAY, 180, 0)), building_event(5, paid(RAIL, IS_RAILWAY | IS_CARRY, 40, 0))
+            building_event(6, paid(SECOND, IS_INSTANT, 1_000, 0)), building_event(7, partner), building_event(8, [LEVELS | IS_KNOWN, SECOND, 0, 2, 0, 0])
+        ]
+        let told = rows_of(construction.tell(hour_at(24), day, stretch, .None, buildings([FIRST, SECOND], [RAIL])))
+        construction.settled()
+        let first = told[0]
+        assert (first.construction_raw, first.bank_raw, first.repair_raw) == (95i64, 7i64, 38i64) && (first.ticks, first.repair_ticks) == (2i32, 1i32) && first.linked && !first.exact && !first.observed_since_creation
+        let second = told[1]
+        assert (second.instant_raw, second.construction_raw) == (1_000i64, 70i64) && second.linked && second.observed_since_creation && second.built_levels == .Value(.Some(2))
+        let rail = told[2]
+        assert rail.railway && (rail.construction_raw, rail.carry_raw, rail.ticks) == (180i64, 40i64, 1i32) && rail.built_levels == .Value(.None) && rail.country == .Value(.Some(5001)) && rail.building_type == .Value(.None)
+        let done = construction.tell(hour_at(48), [building_event(9, [COMPLETED, FIRST, 0, 47, 0, 0])], stretch, .None, buildings([SECOND], [RAIL]))
+        construction.settled()
+        assert rows_of(done).any({ row => row.line == FIRST && row.ended && row.completion == .Value(.Some(record.tables.domains.economy.ConstructionCompletion { hour: 47, cancelled: false })) })
+    }
+}
+
+test "the queues of others become a census, and one that isn't whole names its table" {
+    let line = record.tables.domains.economy.ProductionLineRow {
+        handle: SECOND, country: 5001, kind: game.values.native.production_line.KIND_SHIP_REFIT, variant: SHIP, mio: 0, active_factories: 1, requested_factories: 1, cost_raw: 1, speed_raw: 1, produced_raw: record.rows.Retired { value: 0 }
+        priority: 0, amount: 1, max_factories: 5, efficiency_raw: 0
+    }
+    assert queued_lines(.Some(.Rows(1)), [line]) is .All(lines) && lines == [QueuedLine { handle: SECOND, country: 5001, variant: SHIP, mio: 0, is_refit: true }]
+    assert queued_lines(.None, [line]) is .NotRead && queued_lines(.Some(.Partial { rows: 1, unread: 1 }), [line]) is .Missing(.ProductionLines)
+    let rail = record.tables.domains.economy.RailwayConstructionRow {
+        id: RAIL, country: 5002, queue_ordinal: 0, active_factories: 0, cost: 0, speed: 0, produced: 0, priority: 0, amount: 1, created_hour: 0, base_level: 0, target_level: 1, cancelled: 0, current_segment: 0, remaining_cost: 0, route: [7, 8, 9]
+    }
+    let one = queued_constructions(.Some([.Rows(0), .Rows(1)]), [], [rail])
+    assert one is .All(all) && all.len() == 1 && all[0].is_railway && all[0].identity.country == 5002 && all[0].identity.route_first == .Some(7) && all[0].identity.route_last == .Some(9)
+    assert queued_constructions(.None, [], []) is .NotRead && queued_constructions(.Some([.Rows(0), .Unavailable("no")]), [], []) is .Missing(.RailwayConstruction)
+    assert queued_constructions(.Some([.Unavailable("no"), .Unavailable("no")]), [], []) is .Missing(.BuildingConstruction)
+}
+
+test "what can't be read of a construction ends the sums with the first reason of all" {
+    provide { collector.memory.Keeping } {
+        let construction = Construction.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 0)
+        let _ = construction.tell(hour_at(0), [], stretch, .None, buildings([FIRST], []))
+        construction.settled()
+        let words = collector.memory.keep(std.bytes.of_str("construction output line unreadable")) ?? 0
+        let lost = construction.tell(hour_at(1), [building_event(1, [LOST | 1 << REFUSALS, words, 0, 0, 0, 0])], stretch, .None, .NotRead)
+        construction.settled()
+        assert lost == .Unavailable("construction output line unreadable") && construction.status().refused == 1 && construction.sample().is_none()
+        let next = collector.projection.Stretch.from_hour(2, 30)
+        assert construction.tell(hour_at(30), [building_event(2, paid(FIRST, 0, 9, 0))], next, .None, buildings([FIRST], [])) is .Whole(_)
+        construction.settled()
+        let spoilt = construction.tell(hour_at(54), [building_event(3, paid(FIRST, 0, std.i64.MAX, 0)), building_event(4, paid(FIRST, 0, 1, 0))], next, .None, .NotRead)
+        construction.settled()
+        assert spoilt == .Unavailable("construction output total overflow")
+    }
+}
+
+/// A military line at 0x5000 of country 5001, whose design lies at 0x6000.
+priv fn yard(converts: bool) -> Vec<engine.memory.Stretch> {
+    let words: Vec<(u64, u64)> = [
+        (0x5000, engine.parts.MilitaryProductionLine.VTABLE_RVA.at), (0x5000 + engine.production.LineOutputSites.LINE_HANDLE.offset, FIRST), (0x5000 + engine.production.LineOutputSites.LINE_VARIANT.offset, 0x6000)
+        (0x5000 + engine.production.LineOutputSites.LINE_ORGANISATION.offset, MAKER), (0x5000 + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, 0x7000), (0x6000 + engine.production.LineOutputSites.VARIANT_HANDLE.offset, TANK)
+        (0x7000, engine.equipment.ProductionStatus.VTABLE_RVA.at), (0x7000 + engine.equipment.ProductionStatus.COUNTRY.offset, 0x100000), (0x100000, engine.country.Country.VTABLE_RVA.at), (0x100000 + engine.country.Country.PRODUCTION_STATUS.offset, 0x7000)
+    ]
+    let stretches: Vec<engine.memory.Stretch> = []
+    for (address, value) in words {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u64_le(value)
+        stretches.push(engine.memory.Stretch { address, bytes: bytes.into_vec() })
+    }
+    let id = std.bytes.Bytes.new()
+    id.push_u32_le(5001)
+    stretches.push(engine.memory.Stretch { address: 0x100000 + engine.country.Country.ID.offset, bytes: id.into_vec() })
+    stretches.push(engine.memory.Stretch { address: 0x5000 + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, bytes: [if converts { 1u8 } else { 0 }] })
+    stretches
+}
+
+test "a delivery and its credit make a certain tick, and anything that doesn't fit an uncertain one" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.joined(yard(false))), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        let (credit, delivery) = (engine.production.LineOutputSites.credit().callers, engine.production.LineOutputSites.delivery().callers)
+        assert delivered(0x6000, 300_000, delivery[0].at).is_none()
+        let certain = tick_in(credited(0x5000, 0, 3, credit[0].at))
+        assert certain.units == 3 && certain.is_exact && certain.country == 5001 && certain.line == FIRST && certain.variant == TANK && certain.mio == MAKER && certain.purpose == .New && certain.conversion.is_none()
+        let idle = tick_in(credited(0x5000, 0, 0, credit[0].at))
+        assert idle.units == 0 && idle.is_exact
+        for (kind, design, amount) in [(1u64, 0x6000u64, 100_000i64), (0, 0x6008, 100_000), (0, 0x6000, 50_000), (0, 0x6000, -100_000)] {
+            assert delivered(design, amount, delivery[kind].at).is_none()
+            let odd = tick_in(credited(0x5000, 0, 1, credit[0].at))
+            assert !odd.is_exact && odd.units == 0
+        }
+        assert delivered(0x6000, 100_000, delivery[0].at).is_none() && delivered(0x6000, 100_000, delivery[0].at).is_none()
+        assert !tick_in(credited(0x5000, 0, 1, credit[0].at)).is_exact
+        let strange = tick_in(credited(0x5000, 0, 0, 0x1234))
+        assert !strange.is_exact && strange.purpose == .Unknown && strange.spent.is_none()
+        assert credited(0x9000, 0, 0, credit[0].at)[0] & 0xff == LOST
+        let unknown = delivered(0x6000, 100_000, 0xfeed) ?? [0; 6]
+        assert unknown[0] & 0xff == UNKNOWN_DELIVERY
+    }
+}
+
+test "a rocket's delivery needs a line that builds it" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.observe.events.notes.Telling.Collected() } {
+        let tick = rocket_tick(.Some(engine.production.RocketTick { country: 5001, variant: 0, spent_raw: 7, instant_raw: 0, failure: .Design })) ?? [0; 6]
+        assert tick[0] == SPENT | 1 << REFUSALS | 5001 << 32 && tick[2] == 0
+        // The design can't be read, so nobody knows what was delivered.
+        let made = delivered(0x6000, 200_000, engine.production.LineOutputSites.ROCKET_DELIVERY_RETURN.at) ?? [0; 6]
+        assert made[0] & 0xff == DELIVERED && made[0] & IS_EXACT == 0 && made[0] & IS_KNOWN != 0 && made[0] >> 32 == 5001 && made[2] == 2
+        rocket_ends()
+        let lone = delivered(0x6000, 1, engine.production.LineOutputSites.ROCKET_DELIVERY_RETURN.at) ?? [0; 6]
+        assert lone[0] & IS_KNOWN == 0 && lone[0] >> 32 == 0
+    }
+}

@@ -1,0 +1,184 @@
+/// How many air wings are in every region of the map, and how many of them every theatre has there.
+namespace derived.air
+
+const MISSION_AREA: u64 = derived.kit.columns(.AirWings, "mission_region")
+priv const AREA: u64 = derived.kit.column(.AirWings, "mission_region")
+
+/// The region that a wing is in, or nothing for one without a mission.
+fn read_area(wings: record.columnar.table.Table, slot: u64) -> Option<u32> fails { record.Invalid } {
+    match wings.value(slot, AREA) {
+        .Number(area) => .Some(area.to_u32())
+        .Missing => .None
+        _ => fail record.Invalid { why: "AirWings.mission_region is not recorded and its row cannot say so" }
+    }
+}
+
+pub struct AirRegionWings {
+    rebuild: bool
+    /// The region of every wing that has one.
+    areas: Map<u64, u32>
+    counts: Map<u32, i64>
+}
+
+pub fn AirRegionWings.new() -> AirRegionWings { AirRegionWings { rebuild: false, areas: Map.new(), counts: Map.new() } }
+
+priv fn AirRegionWings.count(mut writer: AirRegionWings, area: u32, sign: i64, mut dirty: Vec<uint.U128>) {
+    let count = (writer.counts.lookup(area) ?? 0) + sign
+    if count == 0 { let _ = writer.counts.remove(area) } else { let _ = writer.counts.put(area, count) }
+    dirty.push(uint.U128.from_u64(area.to_u64()))
+}
+
+priv fn AirRegionWings.set(mut writer: AirRegionWings, id: u64, area: Option<u32>, mut dirty: Vec<uint.U128>) {
+    let before = if area is .Some(now) { writer.areas.replace(id, now) } else { writer.areas.remove(id) }
+    if before == area { return }
+    if before is .Some(old) { writer.count(old, -1, mut dirty) }
+    if area is .Some(new) { writer.count(new, 1, mut dirty) }
+}
+
+impl derived.kit.Writer for AirRegionWings {
+    fn plan(_writer: AirRegionWings) -> derived.kit.Plan {
+        derived.kit.Plan { name: "AirRegionWings", tables: [.State(.AirRegionWings)], reads: [derived.kit.Read { table: .AirWings, columns: MISSION_AREA, watch: .Changed, required: true }] }
+    }
+    fn start(mut writer: AirRegionWings) { writer = AirRegionWings.new() }
+    fn hour(mut writer: AirRegionWings, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild
+        let dirty: Vec<uint.U128> = []
+        let wings = hour.table(.AirWings)
+        if is_whole { writer = AirRegionWings.new() } else { for gone in hour.changes(.AirWings).deleted { writer.set(gone.key.low_u64(), .None, mut dirty) } }
+        let slots = if is_whole { [slot.to_u32() for slot in derived.kit.slots_of(wings)] } else { hour.written_once(.AirWings, MISSION_AREA) }
+        for slot in slots { writer.set(wings.key(slot.to_u64()).low_u64(), read_area(wings, slot.to_u64())?, mut dirty) }
+        for key in out.asked(.AirRegionWings, move dirty, is_whole) {
+            let count = writer.counts.lookup(key.low_u64().to_u32())
+            out.tell(.AirRegionWings, key, if count is .Some(own) { .Some([.Number(own)]) } else { .None })
+        }
+    }
+    fn save(_writer: AirRegionWings, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirRegionWings, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirRegionWings'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirRegionWings, _hour: derived.kit.Hour) {}
+}
+
+/// A wing of a theatre's group. `counted` is the key of the row that it counts in.
+@derive(Copy)
+priv struct TheatreWing { group: u64, area: Option<u32>, counted: Option<uint.U128> }
+
+pub struct AirTheatreRegions {
+    rebuild: bool
+    wings: Map<u64, TheatreWing>
+    members: Map<u64, Set<u64>>
+    /// The theatre of every group.
+    theatres: Map<u64, u64>
+    /// By the keys of the table's rows.
+    counts: Map<uint.U128, i64>
+}
+
+pub fn AirTheatreRegions.new() -> AirTheatreRegions { AirTheatreRegions { rebuild: false, wings: Map.new(), members: Map.new(), theatres: Map.new(), counts: Map.new() } }
+
+priv const THEATRE: u64 = derived.kit.columns(.AirTheatreGroups, "theatre")
+priv const THEATRE_COLUMN: u64 = derived.kit.column(.AirTheatreGroups, "theatre")
+priv const MEMBER: u64 = derived.kit.columns(.AirTheatreMembers, "ordinal")
+
+priv fn AirTheatreRegions.count(mut writer: AirTheatreRegions, key: uint.U128, sign: i64, mut dirty: Vec<uint.U128>) {
+    let count = (writer.counts.lookup(key) ?? 0) + sign
+    if count == 0 { let _ = writer.counts.remove(key) } else { let _ = writer.counts.put(key, count) }
+    dirty.push(key)
+}
+
+/// Counts a wing where it is now, with nothing as its group nowhere.
+priv fn AirTheatreRegions.place(mut writer: AirTheatreRegions, id: u64, group: Option<u64>, area: Option<u32>, mut dirty: Vec<uint.U128>) {
+    let counted: Option<uint.U128> = .None
+    if group is .Some(own) && writer.theatres.lookup(own) is .Some(theatre) && area is .Some(place) { counted = .Some(uint.U128.from_halves(theatre >> 32, theatre << 32 | place.to_u64())) }
+    let before: Option<uint.U128> = if writer.wings.lookup(id) is .Some(held) { held.counted } else { .None }
+    if group is .Some(own) { let _ = writer.wings.put(id, TheatreWing { group: own, area, counted }) } else { let _ = writer.wings.remove(id) }
+    if before == counted { return }
+    if before is .Some(old) { writer.count(old, -1, mut dirty) }
+    if counted is .Some(new) { writer.count(new, 1, mut dirty) }
+}
+
+priv fn AirTheatreRegions.leave_group(mut writer: AirTheatreRegions, id: u64, group: u64) {
+    let .Some(at) = writer.members.index_of_opt(group) else { return }
+    writer.members.with_value_mut(at, { mut held => let _ = held.remove(id) })
+}
+
+priv fn AirTheatreRegions.join(mut writer: AirTheatreRegions, id: u64, group: u64, area: Option<u32>, mut dirty: Vec<uint.U128>) {
+    if writer.wings.lookup(id) is .Some(held) && held.group != group { writer.leave_group(id, held.group) }
+    let at = writer.members.ensure_default(group)
+    writer.members.with_value_mut(at, { mut held => let _ = held.insert(id) })
+    writer.place(id, .Some(group), area, mut dirty)
+}
+
+/// Gives a group another theatre, or none, and counts its wings there.
+priv fn AirTheatreRegions.regroup(mut writer: AirTheatreRegions, group: u64, theatre: Option<u64>, mut dirty: Vec<uint.U128>) {
+    if theatre is .Some(own) { let _ = writer.theatres.put(group, own) } else { let _ = writer.theatres.remove(group) }
+    let .Some(members) = writer.members.get_view(group) else { return }
+    for id in members.items_view().to_vec() { if writer.wings.lookup(id) is .Some(held) { writer.place(id, .Some(held.group), held.area, mut dirty) } }
+}
+
+priv fn read_theatre(groups: record.columnar.table.Table, slot: u64) -> u64 fails { record.Invalid } { derived.kit.needed(groups, .AirTheatreGroups, slot, THEATRE_COLUMN)?.to_u64() }
+
+/// The region of a wing by its number. A wing that isn't listed has none.
+priv fn area_of(wings: record.columnar.table.Table, id: u64) -> Option<u32> fails { record.Invalid } {
+    let slot = wings.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { .None } else { read_area(wings, slot)? }
+}
+
+priv fn AirTheatreRegions.read_all(mut writer: AirTheatreRegions, hour: derived.kit.Hour, mut dirty: Vec<uint.U128>) fails { record.Invalid } {
+    writer = AirTheatreRegions.new()
+    let (members, groups, wings) = (hour.table(.AirTheatreMembers), hour.table(.AirTheatreGroups), hour.table(.AirWings))
+    for slot in derived.kit.slots_of(groups) { let _ = writer.theatres.put(groups.key(slot).low_u64(), read_theatre(groups, slot)?) }
+    for key in derived.kit.keys_of(members) { writer.join(key.low_u64(), key.high_u64(), area_of(wings, key.low_u64())?, mut dirty) }
+}
+
+priv fn AirTheatreRegions.apply(mut writer: AirTheatreRegions, hour: derived.kit.Hour, mut dirty: Vec<uint.U128>) fails { record.Invalid } {
+    let (members, groups, wings) = (hour.table(.AirTheatreMembers), hour.table(.AirTheatreGroups), hour.table(.AirWings))
+    for gone in hour.changes(.AirTheatreGroups).deleted { writer.regroup(gone.key.low_u64(), .None, mut dirty) }
+    for slot in hour.written_once(.AirTheatreGroups, THEATRE) { writer.regroup(groups.key(slot.to_u64()).low_u64(), .Some(read_theatre(groups, slot.to_u64())?), mut dirty) }
+    for gone in hour.changes(.AirTheatreMembers).deleted {
+        let (group, id) = (gone.key.high_u64(), gone.key.low_u64())
+        if writer.wings.lookup(id) is .Some(held) && held.group == group {
+            writer.leave_group(id, group)
+            writer.place(id, .None, .None, mut dirty)
+        }
+    }
+    for slot in hour.written_once(.AirTheatreMembers, MEMBER) {
+        let key = members.key(slot.to_u64())
+        writer.join(key.low_u64(), key.high_u64(), area_of(wings, key.low_u64())?, mut dirty)
+    }
+    for gone in hour.changes(.AirWings).deleted { if writer.wings.lookup(gone.key.low_u64()) is .Some(held) { writer.place(gone.key.low_u64(), .Some(held.group), .None, mut dirty) } }
+    for slot in hour.written_once(.AirWings, MISSION_AREA) {
+        let id = wings.key(slot.to_u64()).low_u64()
+        if writer.wings.lookup(id) is .Some(held) { writer.place(id, .Some(held.group), read_area(wings, slot.to_u64())?, mut dirty) }
+    }
+}
+
+impl derived.kit.Writer for AirTheatreRegions {
+    fn plan(_writer: AirTheatreRegions) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "AirTheatreRegions"
+            tables: [.State(.AirTheatreRegions)]
+            reads: [
+                derived.kit.Read { table: .AirTheatreMembers, columns: MEMBER, watch: .Changed, required: true }
+                derived.kit.Read { table: .AirTheatreGroups, columns: THEATRE, watch: .Changed, required: true }
+                derived.kit.Read { table: .AirWings, columns: MISSION_AREA, watch: .Changed, required: true }
+            ]
+        }
+    }
+    fn start(mut writer: AirTheatreRegions) { writer = AirTheatreRegions.new() }
+    fn hour(mut writer: AirTheatreRegions, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_whole = hour.fresh || writer.rebuild
+        let dirty: Vec<uint.U128> = []
+        if is_whole { writer.read_all(hour, mut dirty)? } else { writer.apply(hour, mut dirty)? }
+        for key in out.asked(.AirTheatreRegions, move dirty, is_whole) {
+            let count = writer.counts.lookup(key)
+            out.tell(.AirTheatreRegions, key, if count is .Some(own) { .Some([.Number(own)]) } else { .None })
+        }
+    }
+    fn save(_writer: AirTheatreRegions, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: AirTheatreRegions, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "AirTheatreRegions'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: AirTheatreRegions, _hour: derived.kit.Hour) {}
+}

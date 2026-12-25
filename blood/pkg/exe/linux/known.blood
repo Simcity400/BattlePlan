@@ -1,0 +1,9 @@
+/// What the code at the places of places.blood looks like. `parity_lx3 known` writes this file from the native game's own (`known_source`).
+/// It has no rows yet, so in a build that nobody knows every site is withheld as not recorded.
+namespace exe.linux
+
+/// (place in 1.20.2.0, where it lies in its stretch of code, that stretch's length and hash), by place.
+priv const KNOWN_CODE: [(u32, u32, u32, u64); 0] = []
+
+/// (data in 1.20.2.0, length and hash of a function that uses it, where in it the distance to the data lies, from where that counts), by data.
+priv const KNOWN_USERS: [(u32, u32, u64, u32, u32); 0] = []

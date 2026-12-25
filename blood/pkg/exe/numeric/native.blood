@@ -1,0 +1,97 @@
+/// The numbers that a script of the native Linux game can ask for by name. Each list lies in one piece of code that fills it row by row, at a
+/// known place of 1.20.2.0.
+namespace exe.numeric
+
+/// Where the game's dispatcher calls the function that hands out a scope's list and the one that answers for it, and the code that fills it.
+@derive(Copy)
+priv struct NativeScope { lookup_call: u32, handler_call: u32, rows: (u32, u32) }
+priv fn native_scope(scope: Scope) -> NativeScope {
+    match scope {
+        .Country => NativeScope { lookup_call: 0xe42710, handler_call: 0xe436d6, rows: (0x57bf01, 0x57f7fb) }
+        .State => NativeScope { lookup_call: 0xe427b4, handler_call: 0xe4342c, rows: (0x66810e, 0x6683af) }
+        .UnitLeader => NativeScope { lookup_call: 0xe42818, handler_call: 0xe435b8, rows: (0x66b1dd, 0x66bbd4) }
+        .Character => NativeScope { lookup_call: 0xe42875, handler_call: 0xe4352d, rows: (0x545465, 0x545f23) }
+    }
+}
+priv const NATIVE_LOOKUP: u64 = 19
+/// `lea rax, [name]`, `mov [row], rax`, `mov dword [row+8], number`
+priv const NATIVE_ROW: u64 = 24
+
+/// The names of the callbacks side by side, and the code that registers them in the same order.
+priv const NATIVE_CALLBACK_NAMES: (u32, u32) = (0x3703c60, 0x3703cd3)
+priv const NATIVE_CALLBACKS: (u32, u32) = (0x529110, 0x52939c)
+/// Where the function that looks after a callback names its type.
+priv const NATIVE_CALLBACK_TYPE: u32 = 13
+
+pub fn Tables.decode_native(program: exe.program.Program, layout: exe.linux.Layout) -> Tables fails { exe.Invalid } {
+    let properties: Vec<Property> = []
+    for scope in SCOPES {
+        let place = native_scope(scope)
+        let lookup = native_call(program, layout.address(place.lookup_call))?
+        let handler_rva = native_call(program, layout.address(place.handler_call))?
+        let (count, table) = native_list(program, lookup)?
+        let (from, to) = layout.span(place.rows.0, place.rows.1)
+        for (name, ordinal) in native_rows(program, from, to, table, count)? {
+            properties.push(Property { name: program.text(name)?, identity: .Scope { scope, ordinal, handler_rva } })
+        }
+    }
+    let (from, to) = layout.span(NATIVE_CALLBACKS.0, NATIVE_CALLBACKS.1)
+    let (first, last) = layout.span(NATIVE_CALLBACK_NAMES.0, NATIVE_CALLBACK_NAMES.1)
+    native_callbacks(program, (from, to), (first, last), mut properties)?
+    Tables { properties }
+}
+
+priv fn native_call(program: exe.program.Program, at: u32) -> u32 fails { exe.Invalid } {
+    if program.u8_at(at)? != 0xe8 { fail invalid("missing native numeric dispatch call") }
+    exe.elf.relative(program, at + 1)?
+}
+/// How many rows a list has and where they lie, from the function that only hands that out.
+priv fn native_list(program: exe.program.Program, function: u32) -> (u32, u32) fails { exe.Invalid } {
+    let code = program.bytes_at(function, NATIVE_LOOKUP)?
+    if code[4..6] != b"\xc7\x07"[..] || code[10..13] != b"\x48\x8d\x05"[..] || code[17..] != b"\x5d\xc3"[..] { fail invalid("unrecognised native numeric property lookup") }
+    (std.bytes.load_u32_le(code, 6), exe.elf.relative(program, function + 13)?)
+}
+/// (where the name lies, number) for each row, in the order of the list.
+priv fn native_rows(program: exe.program.Program, from: u32, to: u32, table: u32, count: u32) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    let code = program.bytes_at(from, (to - from).to_u64())?
+    let rows: Vec<(u32, u32)> = []
+    let destination = table
+    let at: u64 = 0
+    while at + NATIVE_ROW <= code.len() {
+        let row = code[at..at + NATIVE_ROW]
+        let place = from + at.to_u32()
+        at += 1
+        if row[..3] != b"\x48\x8d\x05"[..] || row[7..10] != b"\x48\x89\x05"[..] || row[14..16] != b"\xc7\x05"[..] { continue }
+        // The number's own distance counts from behind the number.
+        let is_one_row = exe.elf.relative(program, place + 10)? == destination && offset(exe.elf.relative(program, place + 16)?, 4)? == offset(destination, 8)?
+        if !is_one_row { fail invalid("native numeric name and ordinal target different rows") }
+        rows.push((exe.elf.relative(program, place + 3)?, std.bytes.load_u32_le(row, 20)))
+        destination = offset(destination, PROPERTY_ROW_WIDTH.to_u32())?
+    }
+    if rows.is_empty() || rows.len() != count.to_u64() { fail invalid("native numeric registration count differs from its lookup") }
+    rows
+}
+
+/// Pairs each name with the next two functions that the code loads: the one that answers, and the one that looks after the callback.
+priv fn native_callbacks(program: exe.program.Program, code: (u32, u32), names: (u32, u32), mut properties: Vec<Property>) fails { exe.Invalid } {
+    let functions: Vec<u32> = []
+    let decoder = x86.Decoder.new(program.bytes_at(code.0, (code.1 - code.0).to_u64())?, program.address_of(code.0))
+    while decoder.can_decode() {
+        let i = decoder.decode()
+        if i.mnemonic() == .Lea && i.op0_register() == .RAX && i.is_ip_rel_memory_operand() { functions.push(i.ip_rel_memory_address().to_u32()) }
+    }
+    let next = names.0
+    let taken: u64 = 0
+    while next < names.1 {
+        let name = program.text(next)?
+        next = offset(next, name.len().to_u32() + 1)?
+        if taken + 2 > functions.len() { fail invalid("native numeric callback has no invoker or manager") }
+        let value_reader_rva = functions[taken]
+        let input_reader_rva = functions[taken + 1]
+        taken += 2
+        let load = offset(input_reader_rva, NATIVE_CALLBACK_TYPE)?
+        if program.bytes_at(load, 3)? != b"\x48\x8d\x05"[..] { fail invalid("native numeric callback manager has no type reference") }
+        properties.push(Property { name, identity: .Callback { vtable_rva: exe.elf.relative(program, load + 3)?, value_reader_rva, input_reader_rva } })
+    }
+    if next != names.1 || taken != functions.len() { fail invalid("native numeric callback names and handlers differ in count") }
+}

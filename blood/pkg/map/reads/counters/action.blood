@@ -1,0 +1,210 @@
+/// What a unit does at the hour: the sign on its counter.
+namespace map.reads.counters
+
+/// Why nobody knows what a unit does.
+@derive(Copy, Eq)
+pub enum ActionGap {
+    Attackers
+    StrategicNotRecorded
+    Strategic(game.values.strategic_action.StrategicActionFailure)
+    RailModifiers
+    StrategicLayout
+    TransferInBattle
+    Hostility
+    Controller
+    Owner
+    Receiver
+    Wars
+    NoDivision
+    NoMovement
+    NoGuns
+}
+pub fn ActionGap.reason(gap: ActionGap) -> str {
+    match gap {
+        .Attackers => "division combat-reference attacker countries"
+        .StrategicNotRecorded => "DivisionMovement.strategic_action not recorded"
+        .Strategic(failure) => failure.reason()
+        .RailModifiers => "current strategic-redeployment modifier operands"
+        .StrategicLayout => "division strategic action fixed layout"
+        .TransferInBattle => "naval-transfer combat membership"
+        .Hostility => "last ordinary-route province hostility"
+        .Controller => "last ordinary-route province controller"
+        .Owner => "action logical owner"
+        .Receiver => "action destination directed-war receiver unavailable"
+        .Wars => "action destination directed-war operands unavailable"
+        .NoDivision => "DivisionMovement division"
+        .NoMovement => "DivisionMovement"
+        .NoGuns => "railway gun action members"
+    }
+}
+/// Whether the unit may as well go by rail.
+priv fn ActionGap.is_strategic(gap: ActionGap) -> bool { gap is .StrategicNotRecorded | .Strategic(_) | .RailModifiers | .StrategicLayout }
+
+/// The numbers of the signs.
+pub const HOLDING: u8 = 1
+priv const FIGHTING: u8 = 2
+priv const TARGETED: u8 = 3
+priv const MOVING: u8 = 4
+priv const ATTACKING_SIGN: u8 = 5
+priv const BY_RAIL: u8 = 6
+priv const SHIPPING: u8 = 7
+priv const LANDING: u8 = 8
+priv const SHIPPED_IN_BATTLE: u8 = 9
+priv const RETREATING: u8 = 10
+priv const RAIL_BLOCKED: u8 = 11
+priv const REFERENCED: u8 = 12
+
+/// What decides the sign of a division, from its row of DivisionMovement.
+@derive(Copy)
+pub struct Moving {
+    pub path_total: u32
+    pub combat_count: u32
+    pub target: u32
+    pub retreat: bool
+    pub strategic_redeployment: bool
+    pub naval_transfer: bool
+    /// Nothing when the recorder did not know it yet.
+    pub strategic_action: Option<game.values.strategic_action.StrategicAction>
+}
+pub fn Moving.of(row: record.tables.domains.land.DivisionMovementRow) -> Moving {
+    Moving {
+        path_total: row.path_total, combat_count: row.combat_count, target: row.target, retreat: row.retreat != 0, strategic_redeployment: row.strategic_redeployment != 0, naval_transfer: row.naval_transfer != 0
+        strategic_action: if row.strategic_action is .Value(own) { .Some(own) } else { .None }
+    }
+}
+
+/// The sign of a division. `attacks`: whether it attacks in one of its battles, `in_battle`: whether the ships that carry it fight.
+/// `enemy` tells whether the end of its way is an enemy's, and is asked only where that decides. `rails_known`: whether the recording
+/// means by the modifiers of rails what this program means (`is_rail_layout_known`).
+pub fn division_action(moving: Moving, attacks: Option<bool>, in_battle: Option<bool>, rails_known: bool, enemy: () -> Result<bool, ActionGap>) -> u8 fails { ActionGap } {
+    if moving.path_total.to_i32() <= 0 {
+        if map.base.is_idle(moving.path_total, moving.combat_count) { return HOLDING }
+        let .Some(attacking) = attacks else { fail .Attackers }
+        return if attacking { ATTACKING_SIGN } else { FIGHTING }
+    }
+    if moving.target != 0 { return TARGETED }
+    if moving.retreat { return RETREATING }
+    if moving.strategic_redeployment {
+        let .Some(action) = moving.strategic_action else { fail .StrategicNotRecorded }
+        match action {
+            .Available(inputs) => {
+                if !rails_known { fail .StrategicLayout }
+                return if inputs.blocked() { RAIL_BLOCKED } else { BY_RAIL }
+            }
+            .Withheld(failure) => fail .Strategic(failure)
+            .Unreached => fail .RailModifiers
+        }
+    }
+    if moving.naval_transfer {
+        let .Some(fights) = in_battle else { fail .TransferInBattle }
+        if fights { return SHIPPED_IN_BATTLE }
+    }
+    way_sign(enemy(), moving.naval_transfer, moving.combat_count)?
+}
+
+/// The sign of a unit that goes somewhere.
+fn way_sign(enemy: Result<bool, ActionGap>, ships: bool, combats: u32) -> u8 fails { ActionGap } {
+    match enemy {
+        .Err(gap) => fail gap
+        .Ok(true) => if ships { LANDING } else { ATTACKING_SIGN }
+        .Ok(false) => if ships { SHIPPING } else if combats.to_i32() > 0 { FIGHTING } else { MOVING }
+    }
+}
+
+/// Whether the last province of a way is an enemy's. `controller_of` gives the number of who holds a province, `at_war` is asked about
+/// that number and the owner's.
+pub fn is_destination_enemy(path: [u32], total: u32, owner: Option<u32>, controller_of: u32 -> Option<u32>, at_war: (u32, u32) -> Result<bool, ActionGap>) -> bool fails { ActionGap } {
+    if total.to_i32() <= 0 { return false }
+    if path.len() != total.to_u64() { fail .Hostility }
+    let last = path[path.len() - 1]
+    if last.to_i32() <= 0 { return false }
+    let .Some(controller) = controller_of(last) else { fail .Controller }
+    if controller.to_i32() <= 0 { return false }
+    let .Some(own) = owner else { fail .Owner }
+    if controller == own { return false }
+    match at_war(controller, own) {
+        .Ok(yes) => yes
+        .Err(gap) => fail gap
+    }
+}
+
+/// Whether the owner is among the countries of a side, each by its number. With `stops` the first country that nobody knows ends the
+/// question; without, a later one may still be the owner.
+pub fn is_among(countries: [u32], owner: u32, stops: bool, slot_of: u32 -> Option<u32>) -> Option<bool> {
+    let unknown = false
+    for country in countries {
+        if country == owner { return .Some(true) }
+        if country == 0 || owner == 0 { continue }
+        let (its, own) = (slot_of(country), slot_of(owner))
+        if its is .None || own is .None {
+            if stops { return .None }
+            unknown = true
+        } else if its == own { return .Some(true) }
+    }
+    if unknown { .None } else { .Some(false) }
+}
+
+/// Whether a unit attacks in one of the battles that the recorder read with it. `attacks` answers for one battle, by `is_among` with
+/// `stops`: of a battle on land (kind 0 and 1) the first attackers of LandCombatSides, of one at sea the first side's countries.
+pub fn attacks_in_references(references: [record.tables.base.UnitCombatReference], attacks: (u8, u64) -> Option<bool>) -> Option<bool> {
+    for reference in references {
+        if reference.kind > 2 { return .None }
+        let own = attacks(reference.kind, reference.combat)
+        if own != .Some(false) { return own }
+    }
+    .Some(false)
+}
+
+/// The same from the battles whose lists name the division, for older recordings. `whole` says whether all battles are recorded, `count`
+/// how many the division is in.
+pub fn attacks_in_battles(battles: [u64], whole: bool, count: u32, attacks: u64 -> Option<bool>) -> Option<bool> {
+    let unknown = false
+    for battle in battles {
+        match attacks(battle) {
+            .Some(true) => return .Some(true)
+            .Some(false) => {}
+            .None => unknown = true
+        }
+    }
+    if !unknown && whole && battles.len() == count.to_u64() { .Some(false) } else { .None }
+}
+
+/// Whether the recording means by the numbers of the modifiers of rails what this program means. Needs `record.derive.modifiers.READS`.
+pub fn is_rail_layout_known(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> bool { (try record.derive.modifiers.check_recording(frame, record.derive.modifiers.STRATEGIC_ACTION, names)).is_ok() }
+
+/// The sign of a stack, out of those of its members, one after another.
+@derive(Copy)
+pub struct StackAction { priv known: Option<u8>, priv gap: Option<ActionGap>, priv may_go_by_rail: bool, priv is_mixed: bool }
+
+/// `first` is the unit that stands for the stack.
+pub fn StackAction.of(first: Result<u8, ActionGap>) -> StackAction {
+    match first {
+        .Ok(sign) => StackAction { known: .Some(sign), gap: .None, may_go_by_rail: false, is_mixed: false }
+        .Err(gap) => StackAction { known: .None, gap: .Some(gap), may_go_by_rail: gap.is_strategic(), is_mixed: false }
+    }
+}
+/// Only members that are seen whole count.
+pub fn StackAction.add(mut stack: StackAction, action: Result<u8, ActionGap>) {
+    if stack.is_mixed { return }
+    match action {
+        .Ok(sign) => {
+            if stack.known is .Some(before) && before != sign { stack.is_mixed = true }
+            stack.known = .Some(sign)
+        }
+        .Err(gap) => {
+            if gap.is_strategic() { stack.may_go_by_rail = true }
+            if stack.gap is .None { stack.gap = .Some(gap) }
+        }
+    }
+    // Whatever the unknown one does by rail, the others do something else.
+    if stack.may_go_by_rail && stack.known is .Some(sign) && sign != BY_RAIL && sign != RAIL_BLOCKED { stack.is_mixed = true }
+}
+/// 0 when the members do different things.
+pub fn StackAction.result(stack: StackAction) -> u8 fails { ActionGap } {
+    if stack.is_mixed { return 0 }
+    if stack.gap is .Some(gap) { fail gap }
+    stack.known ?? 0
+}
+
+/// The frame of the picture of a sign, which only our own units have.
+pub fn action_frame(sign: u8, own: bool) -> Option<u32> { if own && sign != HOLDING { .Some(sign.to_u32()) } else { .None } }

@@ -1,0 +1,153 @@
+/// The parts as pieces of a bar, with a list below it.
+namespace widget.breakdown
+
+/// What one form of a level was laid out to. `anchors`: the boxes of what is in the picture, by the keys of their places.
+/// `centre`: which part stands in the middle of a ring, and what is said of it there. `cut`: parts that nothing names.
+priv struct Laid {
+    form: Form
+    picture: Vec<Mark> = []
+    list: Option<ListArea> = .None
+    entries: Vec<Entry> = []
+    anchors: Vec<(draw.marks.Key, draw.marks.Rect)> = []
+    dial: Option<draw.marks.Rect> = .None
+    hole: Option<draw.marks.Rect> = .None
+    total: Option<draw.marks.Rect> = .None
+    disc: Option<draw.marks.Rect> = .None
+    centre: Option<(Piece, widget.core.Seen)> = .None
+    context: Option<(draw.marks.Rect, str)> = .None
+    more: Option<widget.core.LegendEntry> = .None
+    natural: widget.core.Natural = widget.core.Natural {}
+    cut: Vec<Piece> = []
+}
+priv fn anchor_of(anchors: [(draw.marks.Key, draw.marks.Rect)], key: draw.marks.Key) -> Option<draw.marks.Rect> { for own in anchors { if own.0 == key { return .Some(own.1) } }; .None }
+/// Whether a part has its name on the screen.
+priv fn shows_whole(l: Laid, piece: Piece) -> bool {
+    for own in l.cut { if own == piece { return false } }
+    if l.list is .Some(list) { for own in list.cut { if own == piece { return false } } }
+    true
+}
+priv fn wide_floor(cx: widget.core.Cx) -> f32 { cx.styles.breakdown.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x }
+
+/// Takes room from the lower end for what lies beside the whole, and writes that there.
+priv fn split_outside(c: Scene, body: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) -> draw.marks.Rect needs { draw.text.Measure, value.missing.Met } {
+    if c.own.spec.outside.is_empty() { return body }
+    let st = cx.styles.breakdown
+    let row = body.with_y((body.y1 - st.outside_height).max(body.y0), body.y1)
+    let words = ["${own.name} ${drawn_figure(own.figure, c.own.spec.format, is_compact(c)).0} ${own.unit}" for own in c.own.spec.outside]
+    let line = widget.family.clip_label(std.text.join(words, " · "), st.foot_font, row.width(), cx)
+    marks.push(words_mark(draw.marks.Key.of(("breakdown", "outside")), row.x0, row.y0, row.height(), line, ink_of(cx).tertiary))
+    body.with_y(body.y0, row.y0.max(body.y0))
+}
+priv fn say_missing(rect: draw.marks.Rect, mut marks: Vec<Mark>, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let line = cx.shape("", cx.styles.breakdown.name_font, .Some(rect.width()))
+    marks.push(words_mark(draw.marks.Key.of(("breakdown", "whole missing text")), rect.x0, rect.y0, cx.styles.breakdown.row_height, line, ink_of(cx).secondary))
+}
+
+priv fn drawn_sum(level: Level, at: [(u64, Option<u64>)]) -> f64 {
+    let sum: f64 = -0.0
+    for own in at { sum += shown_at(level, own).amount ?? 0.0 }
+    sum
+}
+priv fn lay_bar(c: Scene, rect: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx) needs { draw.text.Measure, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let drawn = [at for at in segments(c.level) if shown_at(c.level, at).amount is .Some(_)]
+    let sum = drawn_sum(c.level, drawn)
+    let total = if c.level.base is .Some(base) { base.max(sum) } else { sum }
+    l.picture.push(.Fill { key: draw.marks.Key.of(("breakdown", "track")), rect, colour: cx.ink(st.track_ground), radius: st.bar_radius, corners: .Round })
+    if total <= 0.0 { return }
+    let width = rect.width().to_f64()
+    let x = rect.x0.to_f64()
+    let boxes: Vec<(u64, draw.marks.Rect)> = []
+    for i in 0..drawn.len() {
+        let s = shown_at(c.level, drawn[i])
+        let w = (s.amount ?? 0.0) / total * width
+        let is_last = i + 1 == drawn.len()
+        let x0 = x.to_f32()
+        let x1 = ((x + w).to_f32() - (if is_last { 0.0 } else { st.segment_gap })).max(x0)
+        x += w
+        let own = rect.with_x(x0, x1)
+        let p = s.piece
+        l.picture.push(.Own(.Some(p.clone())))
+        if s.hue is .Hatch { l.picture.push(.Hatch { key: piece_key("segment", p), rect: own, radius: 0.0 }) } else {
+            let corners: draw.marks.Corners = if i == 0 { if is_last { .Round } else { .RoundLeft } } else if is_last { .RoundRight } else { .Square }
+            l.picture.push(.Fill { key: piece_key("segment", p), rect: own, colour: dimmed(s.colour, is_dim(c, p), cx), radius: st.bar_radius, corners })
+            if c.own.spec.has_labels && own.width() >= st.segment_label_min { if share_words(s) is .Some(words) {
+                let line = cx.shape(words, st.segment_label_font, .None)
+                if line.width <= own.width() - st.segment_label_pad - st.segment_label_pad {
+                    let left = own.centre().x - line.width * 0.5
+                    let under = widget.core.over(cx.ink(st.track_ground), ground(cx))
+                    l.picture.push(words_mark(piece_key("segment label", p), left, own.y0, own.height(), line, ink_on(seen_over(s.colour, is_dim(c, p), under, cx), cx)))
+                }
+            } }
+        }
+        l.picture.push(.Own(.None))
+        l.picture.push(.Area { piece: p.clone(), rect: own })
+        l.anchors.push((p.place(c.is_cell), own))
+        boxes.push((drawn[i].0, own))
+    }
+    // A bracket below the pieces of a part that is split.
+    for n in 0..c.level.parts.len() {
+        let part = c.level.parts[n]
+        if !part.is_split || part.own.is_empty() { continue }
+        let (first, last): (Option<f32>, f32) = (.None, 0.0)
+        for own in boxes { if own.0 == n { if first is .None { first = .Some(own.1.x0) }; last = own.1.x1 } }
+        let .Some(start) = first else { continue }
+        l.picture.push(.Fill { key: piece_key("bracket", part.piece), rect: draw.marks.Rect.of(start, rect.y1 + st.bracket_gap, last, rect.y1 + st.bracket_gap + st.bracket_height), colour: part.colour, radius: 1.0, corners: .Round })
+        l.anchors.push((part.piece.place(c.is_cell), draw.marks.Rect.of(start, rect.y0, last, rect.y1)))
+    }
+}
+priv fn bracket_room(c: Scene, cx: widget.core.Cx) -> f32 { if c.level.parts.any({ part => part.is_split && !part.own.is_empty() }) { cx.styles.breakdown.bracket_height + cx.styles.breakdown.bracket_gap } else { 0.0 } }
+
+priv fn lay_parts(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let l = Laid { form: c.form }
+    if says_nothing(c.own) { return l }
+    let content = split_outside(c, body, mut l.picture, cx)
+    if is_whole_missing(c) { say_missing(content, mut l.picture, cx); return l }
+    let details = level_details(c)
+    let has_bar = !c.level.parts.is_empty()
+    let columns = columns_of(c.size, c.form)
+    let natural: (f32, f32) = if has_bar { list_natural(c, columns, 0.0, cx) } else { (0.0, 0.0) }
+    let is_centred = c.is_all && has_bar && details.is_empty() && c.level.skipped.is_empty()
+    let bar_height = if is_centred { st.bar_height.max(st.row_height) } else { st.bar_height }
+    let bar_room = bar_height + st.bar_gap + bracket_room(c, cx)
+    let spare = (content.height() - natural.1 - bar_room).max(0.0)
+    let top = content.y0 + (if is_centred { (spare * 0.5).floor() } else { 0.0 })
+    if c.opened.path.is_empty() && !c.level.skipped.is_empty() {
+        let context = plain_name(c.own, c.level.skipped[0])
+        if context != "All" && !context.is_empty() {
+            let step = cx.letters(st.name_font).line_height
+            let room = (content.height() - st.bar_height - st.bar_gap).max(0.0)
+            let most = std.num.min((room / step).floor().to_u64(), st.context_line_count.to_u64())
+            let lines = cx.wrap_clamped(context, st.name_font, content.width(), most)
+            for i in 0..lines.len() {
+                l.picture.push(words_mark(draw.marks.Key.of(("breakdown context", i)), content.x0, top, step, lines[i].clone(), ink_of(cx).secondary))
+                top += step
+            }
+            if top > content.y0 { l.context = .Some((content.with_y(content.y0, top), context)); top += st.bar_gap }
+        }
+    }
+    let width = content.width().min(st.list_max_width)
+    let left = content.x0 + draw.marks.midpoint(content.width(), -width).round()
+    let group = draw.marks.Rect.from_size(left, content.y0, width, content.height())
+    if has_bar {
+        lay_bar(c, group.with_y(top, top + bar_height), mut l, cx)
+        top = top + bar_height + st.bar_gap + bracket_room(c, cx)
+    }
+    let detail_room = details_height(c, details, (content.y1 - top).max(0.0), !has_bar, cx)
+    let wanted = details_wanted(c, details, cx)
+    if has_bar {
+        detail_room = detail_room.max(wanted.min((content.y1 - top - natural.1).max(0.0)))
+        let outside = body.height() - content.height()
+        l.natural = if is_centred { widget.core.Natural { width: .Some(natural.0.max(cx.styles.frame.tile_width)), every: .Some(bar_room + natural.1 + outside) } } else { widget.core.Natural { width: .Some(natural.0.max(wide_floor(cx))), height: .Some(top - body.y0 + natural.1 + wanted + outside) } }
+    }
+    let list_rect = group.with_y(top, (content.y1 - detail_room).max(top))
+    if !details.is_empty() { draw_details(c, details, content.with_y(list_rect.y1, content.y1), mut l.picture, cx) }
+    if has_bar {
+        let listed = lay_list(c, list_rect, columns, cx)
+        l.list = .Some(listed.0)
+        l.entries = listed.1
+    }
+    shown_whether(c, mut l.picture)
+    l
+}

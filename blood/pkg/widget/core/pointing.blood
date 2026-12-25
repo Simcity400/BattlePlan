@@ -257,11 +257,13 @@ pub fn Widget.focus(mut w: Widget, given: WidgetGiven, on: bool, f: draw.style.F
 
 /// An input for the list of the body: what its family does first with whatever it gets. Answers what is meant by it.
 pub fn Widget.obey<R: Rows>(mut w: Widget, input: Input, rows: R, f: draw.style.FrameStyle) -> Option<ListEvent> {
+    note_scrolled(mut w)
     let before = w.list.clone()
+    // The family may still put the list back.
+    w.scrolled_from = .Some((before.scroll.at(), before.scroll.target()))
     let event = w.list.obey(input, rows, f)
     if w.reduced { w.list.scroll.snap() }
     ask_list(mut w, f)
-    if w.list.scroll.at() != before.scroll.at() || w.list.scroll.target() != before.scroll.target() { w.is_at_once = true }
     if w.list != before { w.kept.is_due = true }
     event
 }

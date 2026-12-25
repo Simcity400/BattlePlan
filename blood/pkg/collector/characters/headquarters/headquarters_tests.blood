@@ -1,0 +1,88 @@
+namespace collector.characters.headquarters
+
+priv const GAME: u64 = 0x1000
+priv const GERMANY: u64 = 0x4000
+priv const TAGS: u64 = 0x3000
+priv const GENERAL: u64 = 0x6000
+priv const ADMIRAL: u64 = 0x8000
+priv const GROUPS: u64 = 0xa000
+priv const PICTURES: [u64; 3] = [0xc0, 0xe0, 0x100]
+priv fn handle(id: u64) -> u64 { id << 32 | engine.army.UnitLeader.REFERENCE_TYPE.to_u64() }
+
+/// Two groups with a headquarters and one without. The leaders 9 and 8 belong to country 1, which first had tag 2.
+priv fn staff() -> collector.characters.Made {
+    let made = collector.characters.Made.new(0xb000)
+    made.put_countries(GAME, 0x2000, [GERMANY])
+    made.put_32(GERMANY + engine.country.Country.ORIGINAL_TAG.offset, 2)
+    made.put_head(GAME + engine.world.GameState.COUNTRY_TAGS.offset, TAGS, 3)
+    for (slot, tag) in [(0u64, ""), (1, "GER"), (2, "PRU")] { made.put_text(TAGS + slot * 32, tag) }
+    for (at, id) in [(GENERAL, 9u64), (ADMIRAL, 8)] {
+        made.put_64(at, engine.army.ArmyLeader.VTABLE_RVA.at)
+        made.put_64(at + engine.army.UnitLeader.TYPE.offset, handle(id))
+        made.put_64(at + engine.army.UnitLeader.CHARACTER_TYPE.offset, id)
+        made.put_32(at + engine.army.UnitLeader.OWNER.offset, 1)
+        for picture in PICTURES { made.put_text(at + picture, "art") }
+    }
+    for (group, provider, leader) in [(0u64, 1u64, GENERAL), (1, 0, 0), (2, 1, ADMIRAL)] {
+        made.put_64(GROUPS + group * 0x100 + engine.army.OrdersGroup.HQ_PROVIDER.offset, provider)
+        made.put_64(GROUPS + group * 0x100 + engine.army.OrdersGroup.LEADER.offset, leader)
+    }
+    made
+}
+priv fn portrait(id: u64, first: str) -> record.tables.domains.presentation.LeaderPortraitRow {
+    record.tables.domains.presentation.LeaderPortraitRow { leader: handle(id), character: id, portrait_c0: std.bytes.of_str(first), portrait_e0: b"art", portrait_100: b"art" }
+}
+priv fn path(id: u64) -> record.tables.domains.presentation.LeaderPortraitPathRow {
+    record.tables.domains.presentation.LeaderPortraitPathRow { leader: handle(id), country: 1, tag_reference: 2, tag: b"PRU" }
+}
+priv fn play(mut headquarters: Headquarters, hour: i32, made: collector.characters.Made, source: engine.memory.Outcome) -> HeadquartersTables needs { collector.characters.Outfit } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let roots = [engine.army.OrdersGroupRoot { pointer: GROUPS + group * 0x100, handle: group, country: 1 } for group in 0u64..3]
+        let times = collector.timing.TableTimes.new()
+        let at = collector.characters.at_hour(GAME, hour, 1, false)
+        headquarters.walk(at, roots, source, mut times)
+        let tables = headquarters.tell(collector.projection.Stretch.from_hour(1, 0), at, mut times)
+        headquarters.settled()
+        tables
+    }
+}
+
+test "each headquarters has its commander once, and only what differs is told" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let headquarters = Headquarters.new()
+        let made = staff()
+        let first = play(mut headquarters, 1, made, .Rows(3))
+        assert first.leader_portraits == .Whole([portrait(8, "art"), portrait(9, "art")]) && first.leader_portrait_paths == .Whole([path(8), path(9)])
+        let same = play(mut headquarters, 2, made, .Rows(3))
+        assert same.leader_portraits == .Same { on: 1 } && same.leader_portrait_paths == .Same { on: 1 }
+        made.put_text(GENERAL + PICTURES[0], "new")
+        let changed = play(mut headquarters, 3, made, .Rows(3))
+        assert changed.leader_portraits == .Changed { on: 2, rows: [portrait(9, "new")], gone: [], kept: [] } && changed.leader_portrait_paths == .Same { on: 2 }
+        // The orders have one group less now.
+        let fewer = play(mut headquarters, 4, made, .Rows(2))
+        let gone: Vec<uint.U128> = [uint.U128.from_u64(handle(8))]
+        assert fewer.leader_portraits == .Changed { on: 3, rows: [], gone: gone.clone(), kept: [] } && fewer.leader_portrait_paths == .Changed { on: 3, rows: [], gone, kept: [] }
+    }
+}
+
+test "orders that aren't whole are no empty list of commanders" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let headquarters = Headquarters.new()
+        let none = play(mut headquarters, 1, staff(), .Rows(0))
+        assert none.leader_portraits == .Whole([]) && none.leader_portrait_paths == .Whole([])
+        let refusals: Vec<(engine.memory.Outcome, str)> = [(.Partial { rows: 3, unread: 2 }, NO_ORDERS), (.Rows(4), NO_ORDERS), (.Unavailable("no orders"), "no orders")]
+        for i in 0..refusals.len() {
+            let refused = play(mut headquarters, 2 + i.to_i32(), staff(), refusals[i].0)
+            assert refused.leader_portraits == .Unavailable(refusals[i].1.clone()) && refused.leader_portrait_paths == .Unavailable(NO_SOURCES)
+        }
+        // A picture that can't be read takes the paths with it; a tag that can't be read costs the paths alone.
+        let torn = staff()
+        torn.put_64(ADMIRAL + PICTURES[2] + engine.memory.Text.CAPACITY.offset, 3)
+        let pictures = play(mut headquarters, 5, torn, .Rows(3))
+        assert pictures.leader_portraits == .Unavailable("leader portrait string invalid") && pictures.leader_portrait_paths == .Unavailable(NO_SOURCES)
+        let nameless = staff()
+        nameless.put_64(TAGS + 64 + engine.memory.Text.CAPACITY.offset, 3)
+        let tags = play(mut headquarters, 6, nameless, .Rows(3))
+        assert tags.leader_portraits is .Whole(_) && tags.leader_portrait_paths == .Unavailable("leader portrait tag string invalid")
+    }
+}

@@ -1,0 +1,39 @@
+/// Things by their keys, which can be changed where they lie.
+namespace collector.observe.events.market
+
+struct Shelf<T> { places: Map<uint.U128, u64>, keys: Vec<uint.U128>, all: Vec<T> }
+
+fn Shelf.new<T>() -> Shelf<T> { Shelf { places: Map.new(), keys: [], all: [] } }
+fn Shelf.clear<T>(mut shelf: Shelf<T>) {
+    shelf.places.clear()
+    shelf.keys.clear()
+    shelf.all.clear()
+}
+/// Where it lies in `all`, until something is put in or taken out.
+fn Shelf.place<T>(shelf: Shelf<T>, key: uint.U128) -> Option<u64> { shelf.places.lookup(key) }
+fn Shelf.has<T>(shelf: Shelf<T>, key: uint.U128) -> bool { shelf.places.contains(key) }
+fn Shelf.put<T>(mut shelf: Shelf<T>, key: uint.U128, move one: T) -> u64 {
+    if shelf.place(key) is .Some(at) {
+        shelf.all[at] = move one
+        return at
+    }
+    let at = shelf.all.len()
+    let _ = shelf.places.insert(key, at)
+    shelf.keys.push(key)
+    shelf.all.push(move one)
+    at
+}
+/// Takes it out. The last one moves into its place.
+fn Shelf.take<T>(mut shelf: Shelf<T>, key: uint.U128) -> Option<T> {
+    let at = shelf.place(key)?
+    let _ = shelf.places.remove(key)
+    let _ = try shelf.keys.swap_remove(at)
+    if at < shelf.keys.len() { let _ = shelf.places.insert(shelf.keys[at], at) }
+    (try shelf.all.swap_remove(at)).ok()
+}
+/// Rising. What is told or read for several is told in this order.
+fn Shelf.sorted<T>(shelf: Shelf<T>) -> Vec<uint.U128> {
+    let keys = shelf.keys.clone()
+    keys.sort_by { a, b => a.cmp(b) }
+    keys
+}

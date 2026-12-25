@@ -3,7 +3,7 @@ namespace engine.events
 
 @derive(Copy)
 pub struct PowerBalanceManager {}
-priv const PowerBalanceManager.RECORDS: engine.memory.Field<PowerBalanceManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const PowerBalanceManager.RECORDS: engine.memory.Field<PowerBalanceManager, engine.memory.List> = engine.memory.Field { offset: 0x8 }
 
 /// Everything of them, each row with the number of its balance. The names lie in `text`.
 pub struct PowerBalanceTables {
@@ -45,8 +45,8 @@ pub struct PowerBalanceRangeRow { pub record: u32, pub ordinal: u32, pub identit
 pub struct PowerBalanceGfxOverrideRow { pub record: u32, pub ordinal: u32, pub side: engine.memory.Span, pub gfx: engine.memory.Span }
 
 @derive(Copy)
-priv struct PowerBalanceRecord {}
-priv const PowerBalanceRecord.STRIDE: u64 = 0x190
+pub struct PowerBalanceRecord {}
+pub const PowerBalanceRecord.STRIDE: u64 = 0x190
 priv const PowerBalanceRecord.VALID: engine.memory.Field<PowerBalanceRecord, u8> = engine.memory.Field { offset: 0x8 }
 priv const PowerBalanceRecord.DEFINITION: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x10 }
 priv const PowerBalanceRecord.LEFT_SIDE: engine.memory.Field<PowerBalanceRecord, u64> = engine.memory.Field { offset: 0x18 }

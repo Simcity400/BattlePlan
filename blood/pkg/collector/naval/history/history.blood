@@ -1,0 +1,229 @@
+/// What the game itself remembers of the war at sea: the battles that are over, everything that was sunk, and who rules which region (Rust: `naval_history.rs`, `supremacy.rs`, `sunk.rs`, `naval_result_details.rs`,
+/// `collector-naval-results`).
+///
+/// **Nobody vouches for any of it,** in Rust neither. Rust copies the raw bytes of supremacy and of the ships behind the gate and reads them afterwards; here the readers of `pkg/engine` go over the game itself, once a day.
+namespace collector.naval.history
+
+pub const TABLES: [record.tables.Table; 8] = [
+    .NavalSupremacy, .SunkConvoys, .SunkShips, .NavalResults, .NavalResultMembers, .NavalResultCountries, .NavalCombatResultDetails, .NavalResultSources
+]
+/// The families whose events this part plays.
+pub const HEARS: [collector.timing.Family; 1] = [.NavalResultSources]
+/// In brackets: when a table is read, and what vouches for what is not read again.
+pub struct Tables {
+    /// (once a day at 0; nobody)
+    pub supremacy: collector.projection.Told<record.tables.domains.weather.NavalSupremacyRow>
+    /// (once a day at 23; nobody)
+    pub sunk_convoys: collector.projection.Told<record.tables.domains.weather.SunkConvoyRow>
+    /// One row with all ships that were ever sunk. (once a day at 19; nobody)
+    pub sunk_ships: collector.projection.Told<record.tables.domains.weather.SunkShipsRow>
+    /// (every hour; nobody)
+    pub results: collector.projection.Told<record.tables.domains.weather.NavalResultRow>
+    pub members: collector.projection.Told<record.tables.domains.weather.NavalResultMemberRow>
+    pub countries: collector.projection.Told<record.tables.domains.weather.NavalResultCountryRow>
+    /// Both sides of each result with their ships, planes and commanders. A result whose headquarters can't be read has no row. (every hour; nobody)
+    pub details: collector.projection.Told<record.tables.domains.land.NavalCombatResultDetailsRow>
+    /// From which battles the results of this hour come. (never read; the hooks of `naval_result_sources` tell it)
+    pub sources: collector.projection.Told<record.tables.domains.weather.NavalResultSourceRow>
+}
+
+/// What the last `read` has found of a table. Without an outcome it wasn't due.
+priv struct Found<R> { rows: Vec<R>, went: Option<engine.memory.Outcome> }
+priv fn Found.nothing<R>() -> Found<R> { Found { rows: [], went: .None } }
+priv fn Found.clear<R>(mut found: Found<R>) {
+    found.rows.clear()
+    found.went = .None
+}
+
+pub struct History {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// Whether the recording has what was sunk, and the sources.
+    priv is_full: bool
+    priv supremacy: Found<engine.naval.NavalRegionDominanceRow>
+    priv convoys: Found<engine.naval.SunkConvoyInfoRow>
+    priv ships: Found<engine.naval.SunkShipInfoRecord>
+    priv ship_names: Vec<u8>
+    priv results: Found<engine.naval.NavalCombatResultsRow>
+    priv members: Found<engine.naval.MemberRow>
+    priv countries: Found<engine.naval.CountryRow>
+    priv details: Details
+    priv detailed: Option<engine.memory.Outcome>
+    priv sources: Sources
+    priv sourced: Option<Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused>>
+    priv held: TellHeld
+}
+/// What the last hour told.
+priv struct TellHeld {
+    supremacy: collector.projection.Rows<record.tables.domains.weather.NavalSupremacyRow>
+    convoys: collector.projection.Rows<record.tables.domains.weather.SunkConvoyRow>
+    ships: collector.projection.Held<bool>
+    results: collector.projection.Rows<record.tables.domains.weather.NavalResultRow>
+    members: collector.projection.Rows<record.tables.domains.weather.NavalResultMemberRow>
+    countries: collector.projection.Rows<record.tables.domains.weather.NavalResultCountryRow>
+    details: collector.projection.Held<bool>
+}
+priv fn TellHeld.new() -> TellHeld {
+    TellHeld {
+        supremacy: collector.projection.Rows.new(), convoys: collector.projection.Rows.new(), ships: collector.projection.Held.new(), results: collector.projection.Rows.new(), members: collector.projection.Rows.new()
+        countries: collector.projection.Rows.new(), details: collector.projection.Held.new()
+    }
+}
+
+/// `last` is the highest `id` of a row of `NavalResultSources` in the recordings that this session may go on with; numbers go on behind it. Refused when there is none left. A map recording has neither what was sunk nor the sources.
+pub fn History.new(last: Option<u64>, mode: record.file.CaptureMode) -> History fails { engine.memory.Refused } {
+    History {
+        withheld: collector.memory.Withheld.nothing(), is_full: record.tables.Table.SunkShips.is_recorded_in(mode), supremacy: Found.nothing(), convoys: Found.nothing(), ships: Found.nothing(), ship_names: []
+        results: Found.nothing(), members: Found.nothing(), countries: Found.nothing(), details: Details.new(), detailed: .None, sources: Sources.new(last)?, sourced: .None, held: TellHeld.new()
+    }
+}
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit. `hour` says of the family `naval_result_sources` whether its hooks stand, and whether the events are those of one whole hour; otherwise `sources` is
+/// unavailable, for a part of an hour would be taken for all of it.
+///
+/// **Cost,** while the game waits: at every hour the results that the game still keeps, each with 200 bytes, about 250 and four texts for each of its ships and planes, and up to four commanders. Once a day 96 bytes for each country in
+/// each region at sea, or 250 bytes and four texts for each ship that was sunk.
+pub fn History.read(mut history: History, at: collector.projection.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading, engine.equipment.PreImages } {
+    let withheld = std.mem.replace(mut history.withheld, collector.memory.Withheld.nothing())
+    history.clear()
+    if record.tables.Table.NavalSupremacy.should_walk(at.hour, at.is_forced) {
+        times.timed(.NavalSupremacy, { mut _times => withheld.reading(.NavalSupremacy, { =>
+            let walked = try engine.naval.NavalRegionDominance.walk(at.game, mut history.supremacy.rows)
+            history.supremacy.went = .Some(engine.memory.Outcome.of(walked, mut history.supremacy.rows, 0))
+        }) })
+    }
+    if history.is_full && record.tables.Table.SunkConvoys.should_walk(at.hour, at.is_forced) {
+        times.timed(.SunkConvoys, { mut _times => withheld.reading(.SunkConvoys, { =>
+            let walked = try engine.naval.SunkConvoyInfo.walk(at.game, mut history.convoys.rows)
+            history.convoys.went = .Some(engine.memory.Outcome.of(walked, mut history.convoys.rows, 0))
+        }) })
+    }
+    if history.is_full && record.tables.Table.SunkShips.should_walk(at.hour, at.is_forced) {
+        times.timed(.SunkShips, { mut _times => withheld.reading(.SunkShips, { =>
+            let walked = try engine.naval.SunkShipInfo.walk(at.game, at.hour, mut history.ships.rows, mut history.ship_names)
+            history.ships.went = .Some(engine.memory.Outcome.of(walked, mut history.ships.rows, 0))
+        }) })
+    }
+    times.timed(.NavalResults, { mut _times => withheld.reading(.NavalResults, { =>
+        let walked = engine.naval.NavalCombatResults.walk(at.game, mut history.results.rows, mut history.members.rows, mut history.countries.rows)
+        history.results.went = .Some(walked.records.clone())
+        history.members.went = .Some(walked.members.clone())
+        history.countries.went = .Some(walked.countries.clone())
+    }) })
+    times.timed(.NavalCombatResultDetails, { mut _times => withheld.reading(.NavalCombatResultDetails, { =>
+        let read = try history.details.read(at.game)
+        history.detailed = .Some(if read is .Err(refusal) { .Unavailable(refusal.why.clone()) } else { .Rows(history.details.results.len()) })
+    }) })
+    let sourced = times.timed(.NavalResultSources, { mut _times => history.sources.play(events, hour) })
+    if history.is_full { history.sourced = .Some(move sourced) }
+    history.withheld = move withheld
+}
+
+/// The gate is open again. A result is made into a row only when something in it differs from the hour before.
+pub fn History.tell(mut history: History, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Afterwards } {
+    let hour = at.hour
+    // Out of the way, so that what was read can be looked at while what was told changes.
+    let held = std.mem.replace(mut history.held, TellHeld.new())
+    let sourced = std.mem.replace(mut history.sourced, .None)
+    let tables = Tables {
+        supremacy: if history.supremacy.went is .Some(went) { times.timed(.NavalSupremacy, { mut _times => held.supremacy.tell(stretch.at(.NavalSupremacy, hour), went, [record.tables.domains.weather.NavalSupremacyRow {
+            area: one.area, country: one.country, region_slot: one.region_slot, current: one.current, base_target: one.base_target, target: one.target, individual_ratio: one.individual_ratio, previous: one.previous, decline_from: one.decline_from
+        } for one in history.supremacy.rows]) }) } else { .NotRead }
+        sunk_convoys: if history.convoys.went is .Some(went) { times.timed(.SunkConvoys, { mut _times => held.convoys.tell(stretch.at(.SunkConvoys, hour), went, [record.tables.domains.weather.SunkConvoyRow {
+            month: one.month, killer_country: one.killer_country, owner_country: one.owner_country, convoys: one.convoys, ordinal: one.ordinal
+        } for one in history.convoys.rows]) }) } else { .NotRead }
+        sunk_ships: if history.ships.went is .Some(went) { times.timed(.SunkShips, { mut _times => held.ships.tell_noted(stretch.at(.SunkShips, hour), if went is .Rows(_) { .Rows(1) } else { went.clone() }, [0u8], { _one, mut lists =>
+            history.note_ships(mut lists)
+            (uint.U128.from_u64(0), .Some(true))
+        }, { _one => history.ships_row() }) }) } else { .NotRead }
+        results: if history.results.went is .Some(went) { times.timed(.NavalResults, { mut _times => held.results.tell(stretch.at(.NavalResults, hour), went, [record.tables.domains.weather.NavalResultRow {
+            id: one.id, province: one.province, result_hour: one.result_hour, retire_hour: one.retire_hour, category: one.category, flag_a: one.flag_a, flag_b: one.flag_b, subtype: one.subtype, readiness: one.readiness
+            winning_side: one.winning_side, losing_side: one.losing_side, province_ordinal: one.province_ordinal
+        } for one in history.results.rows]) }) } else { .NotRead }
+        members: if history.members.went is .Some(went) { times.timed(.NavalResultMembers, { mut _times => held.members.tell(stretch.at(.NavalResultMembers, hour), went, [record.tables.domains.weather.NavalResultMemberRow {
+            result: one.result, member: one.member, presence_value: one.presence_value, ordinal: one.ordinal, side: one.side
+        } for one in history.members.rows]) }) } else { .NotRead }
+        countries: if history.countries.went is .Some(went) { times.timed(.NavalResultCountries, { mut _times => held.countries.tell(stretch.at(.NavalResultCountries, hour), went, [record.tables.domains.weather.NavalResultCountryRow {
+            result: one.result, list: one.list, country: one.country, ordinal: one.ordinal
+        } for one in history.countries.rows]) }) } else { .NotRead }
+        details: if history.detailed is .Some(went) { times.timed(.NavalCombatResultDetails, { mut _times => held.details.tell_noted(stretch.at(.NavalCombatResultDetails, hour), went, history.details.results, { one, mut lists =>
+            history.details.note(one, mut lists)
+            (uint.U128.from_u64(one.id), .Some(true))
+        }, { one => history.details.row_of(one) }) }) } else { .NotRead }
+        sources: tell_sources(at, move sourced)
+    }
+    history.held = move held
+    tables
+}
+priv fn tell_sources(at: collector.projection.At, move sourced: Option<Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused>>) -> collector.projection.Told<record.tables.domains.weather.NavalResultSourceRow> {
+    match move sourced {
+        .None => .NotRead
+        .Some(heard) => match move heard {
+            .Ok(rows) => {
+                let count = rows.len()
+                collector.projection.whole(.Rows(count), move rows)
+            }
+            .Err(refusal) => collector.projection.whole_missed(.NavalResultSources, at.hour, at.is_forced, refusal.why)
+        }
+    }
+}
+
+/// Everything that `ships_row` puts into the row.
+priv fn History.note_ships(history: History, mut lists: collector.projection.Record) {
+    lists.number(history.ships.rows.len())
+    for one in history.ships.rows {
+        for name in [one.ship_name, one.attribution_name, one.class_name, one.attribution_class_name] { lists.text(name.of(history.ship_names)) }
+        lists.numbers([one.victim_country.to_i64(), one.attacker_country.to_i64(), one.sink_hour.to_i64(), one.class_token.to_i64(), one.attribution_class_token.to_i64(), one.attribution_class_present.to_i64(), one.model_level.to_i64()])
+        lists.numbers([one.victim_equipment_variant.to_i64(), one.damage_source_reference.to_i64(), one.province.to_i64(), one.province_present.to_i64(), one.battle.to_i64(), one.cause_record.to_i64(), one.assisted_kill.to_i64()])
+    }
+}
+priv fn History.ships_row(history: History) -> record.tables.domains.weather.SunkShipsRow {
+    let names: [u8] = history.ship_names.view_of()
+    let entries: Vec<record.tables.base.SunkShipEntry> = [record.tables.base.SunkShipEntry {
+        ship_name: one.ship_name.of(names).to_vec(), attribution_name: one.attribution_name.of(names).to_vec(), class_name: one.class_name.of(names).to_vec(), attribution_class_name: one.attribution_class_name.of(names).to_vec()
+        victim_country: one.victim_country, attacker_country: one.attacker_country, sink_hour: one.sink_hour, class_token: one.class_token, attribution_class_token: one.attribution_class_token
+        attribution_class_present: one.attribution_class_present, model_level: one.model_level, victim_equipment_variant: one.victim_equipment_variant, damage_source_reference: one.damage_source_reference
+        province: one.province, province_present: one.province_present, battle: one.battle, cause_record: one.cause_record, assisted_kill: one.assisted_kill
+    } for one in history.ships.rows]
+    record.tables.domains.weather.SunkShipsRow { entries: move entries }
+}
+
+pub fn History.missed(mut history: History, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    let hour = at.hour
+    let is_full = history.is_full
+    history.clear()
+    Tables {
+        supremacy: history.held.supremacy.missed(.NavalSupremacy, stretch.at(.NavalSupremacy, hour), at.is_forced, why)
+        sunk_convoys: if is_full { history.held.convoys.missed(.SunkConvoys, stretch.at(.SunkConvoys, hour), at.is_forced, why) } else { .NotRead }
+        sunk_ships: if is_full { history.held.ships.missed(.SunkShips, stretch.at(.SunkShips, hour), at.is_forced, why) } else { .NotRead }
+        results: history.held.results.missed(.NavalResults, stretch.at(.NavalResults, hour), at.is_forced, why)
+        members: history.held.members.missed(.NavalResultMembers, stretch.at(.NavalResultMembers, hour), at.is_forced, why)
+        countries: history.held.countries.missed(.NavalResultCountries, stretch.at(.NavalResultCountries, hour), at.is_forced, why)
+        details: history.held.details.missed(.NavalCombatResultDetails, stretch.at(.NavalCombatResultDetails, hour), at.is_forced, why)
+        sources: if is_full { collector.projection.whole_missed(.NavalResultSources, hour, at.is_forced, why) } else { .NotRead }
+    }
+}
+/// Lets go of what the events kept.
+pub fn History.settled(mut history: History) needs { collector.memory.Keeping } {
+    for text in history.sources.texts { collector.memory.let_go(text) }
+    history.sources.texts.clear()
+}
+/// The numbers of `sources` go on. What the events kept stays, for the core hands them out again.
+pub fn History.forget(mut history: History) {
+    history.clear()
+    history.sources.texts.clear()
+    history.held = TellHeld.new()
+}
+/// What was read of one hour never counts for another.
+priv fn History.clear(mut history: History) {
+    history.supremacy.clear()
+    history.convoys.clear()
+    history.ships.clear()
+    history.ship_names.clear()
+    history.results.clear()
+    history.members.clear()
+    history.countries.clear()
+    history.details.clear()
+    history.detailed = .None
+    history.sourced = .None
+}

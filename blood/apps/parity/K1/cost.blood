@@ -1,0 +1,312 @@
+/// What a touch, a look, an hour's table and a copy of the game cost, in the lines of `cost.rs`: the middle of 41 rounds and the first one, in
+/// nanoseconds, with the allocations of a middle round behind them.
+namespace parity_k1
+
+priv struct Report { text: str }
+priv struct Rounds { ns: Vec<u64>, allocations: Vec<u64> }
+priv fn Rounds.new() -> Rounds { Rounds { ns: [], allocations: [] } }
+priv fn Rounds.end(mut rounds: Rounds, begun: (u64, u64)) {
+    let ns = std.perf.now_ns() - begun.0
+    rounds.allocations.push(std.perf.heap_allocs() - begun.1)
+    rounds.ns.push(ns)
+}
+@inline
+priv fn begin() -> (u64, u64) { (std.perf.now_ns(), std.perf.heap_allocs()) }
+priv fn middle(numbers: Vec<u64>) -> u64 {
+    let all = numbers.clone()
+    all.sort()
+    all[all.len() / 2]
+}
+priv fn Report.say(mut report: Report, name: str, units: u64, rounds: Rounds) {
+    report.text.push("$name\t${thousandth(middle(rounds.ns), units)}\t${thousandth(rounds.ns[0], units)}\t${middle(rounds.allocations)}\n")
+}
+priv fn thousandth(ns: u64, units: u64) -> str {
+    let all = ns * 1000 / units
+    let text = "${all / 1000}."
+    std.text.push_u64_pad_start(mut text, all % 1000, 3, std.text.Char(48))
+    text
+}
+
+priv const TOUCHES: u64 = 10_000
+priv const ROUNDS: u64 = 41
+
+@derive(Copy)
+priv struct Draws { state: u64 }
+priv fn Draws.below(mut draws: Draws, most: u64) -> u64 {
+    draws.state = draws.state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    (draws.state >> 11) % most
+}
+
+priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.memory.Keeping, std.tasks.Tasks } {
+    for count in [1_000u64, 20_000, 200_000] {
+        assert collector.timing.Marking.open(TABLE, count) == 1
+        let since: Vec<u32> = Vec.filled(count, collector.timing.Marking.look())
+        let last = since[0]
+        let draws = Draws { state: count }
+        let (touch, list, same) = (Rounds.new(), Rounds.new(), Rounds.new())
+        for _ in 0..ROUNDS {
+            let order: Vec<u64> = [0x1_4000_0000 + draws.below(count) * 0x90 for _ in 0..TOUCHES]
+            let begun = begin()
+            for one in order { collector.timing.Marking.touch(TABLE, one) }
+            touch.end(begun)
+            let now = collector.timing.Marking.look()
+            let names: Vec<u64> = []
+            begun = begin()
+            assert push_touched(last, mut names)
+            list.end(begun)
+            let carried: u64 = 0
+            begun = begin()
+            for one in 0..count {
+                if collector.timing.Marking.same(TABLE, 0x1_4000_0000 + one * 0x90, since[one]) != 0 { carried += 1 }
+                since[one] = now
+            }
+            same.end(begun)
+            assert carried + names.len() == count
+            last = now
+        }
+        report.say("touch, $count objects", TOUCHES, touch)
+        report.say("list after 10000 touches, $count objects", 1, list)
+        report.say("is it the same, $count objects", count, same)
+        collector.timing.Marking.close(TABLE)
+    }
+    assert collector.timing.Marking.open(TABLE, 20_000) == 1
+    let draws = Draws { state: 5 }
+    let (touch, list) = (Rounds.new(), Rounds.new())
+    let last = collector.timing.Marking.look()
+    let few = Rounds.new()
+    for _ in 0..ROUNDS {
+        // As many as a busy table is touched in an hour.
+        for _ in 0u64..300 { collector.timing.Marking.touch(TABLE, draws.below(20_000)) }
+        let now = collector.timing.Marking.look()
+        let names: Vec<u64> = []
+        let begun = begin()
+        assert push_touched(last, mut names)
+        few.end(begun)
+        last = now
+    }
+    report.say("list after 300 touches, 20000 rows", 1, few)
+    for _ in 0..ROUNDS {
+        let order: Vec<u64> = [draws.below(20_000) for _ in 0..TOUCHES]
+        let begun = begin()
+        for one in order { collector.timing.Marking.touch(TABLE, one) }
+        touch.end(begun)
+        let now = collector.timing.Marking.look()
+        let names: Vec<u64> = []
+        begun = begin()
+        assert push_touched(last, mut names)
+        list.end(begun)
+        last = now
+    }
+    report.say("touch, 20000 rows", TOUCHES, touch)
+    report.say("list after 10000 touches, 20000 rows", 1, list)
+
+    let look = Rounds.new()
+    for table in 0u32..100 { assert collector.timing.Marking.open(table, 1000) == 1 }
+    for _ in 0..ROUNDS {
+        let begun = begin()
+        let _ = collector.timing.Marking.look()
+        look.end(begun)
+    }
+    for table in 0u32..100 { collector.timing.Marking.close(table) }
+    report.say("a look at 100 watches", 1, look)
+
+    let crowded = Rounds.new()
+    for _ in 0u64..9 {
+        let threads = [thread for thread in 0u64..8]
+        let all = std.tasks.par_map(threads) { thread =>
+            let draws = Draws { state: thread * 77 + 1 }
+            let order: Vec<u64> = [0x1_4000_0000 + draws.below(20_000) * 0x90 for _ in 0u64..100_000]
+            let begun = std.perf.now_ns()
+            for one in order { collector.timing.Marking.touch(TABLE, one) }
+            std.perf.now_ns() - begun
+        }
+        let _ = collector.timing.Marking.look()
+        let sum: u64 = 0
+        for one in all { sum += one }
+        crowded.ns.push(sum / 8)
+        crowded.allocations.push(0)
+    }
+    report.say("touch by eight threads at once", 100_000, crowded)
+    collector.timing.Marking.close(TABLE)
+
+    let (keep, free) = (Rounds.new(), Rounds.new())
+    let bytes: [u8; 40] = [7; 40]
+    for _ in 0..ROUNDS {
+        assert collector.memory.prepare_texts()
+        let kept: Vec<u64> = Vec.with_capacity(1000)
+        let begun = begin()
+        for _ in 0u64..1000 { kept.push(collector.memory.keep(bytes) ?? 0) }
+        keep.end(begun)
+        begun = begin()
+        for one in kept {
+            let out: Vec<u8> = []
+            collector.memory.push_kept(one, mut out)
+            assert out.len() == 40
+            collector.memory.let_go(one)
+        }
+        free.end(begun)
+    }
+    report.say("keep 40 bytes", 1000, keep)
+    report.say("read and let go of 40 bytes", 1000, free)
+}
+priv fn push_touched(since: u32, mut keys: Vec<u64>) -> bool needs { collector.timing.Marking } {
+    if collector.timing.Marking.vouches(TABLE, since) == 0 { return false }
+    let some: Vec<u64> = Vec.filled(collector.timing.Marking.most(TABLE, since), 0u64)
+    let count = collector.timing.Marking.touched(TABLE, since, mut some)
+    some.truncate(count)
+    keys.append_move(move some)
+    true
+}
+
+priv struct Division { row: record.tables.domains.land.DivisionRow, name: Vec<u8> }
+@derive(Copy, Eq)
+priv struct Note { owner: u32, logical: u32, expedition: u32, province: u32, template: u64, hit_points: i64, organisation: i64, group: u64 }
+
+priv fn supply(one: u64) -> record.tables.domains.land.ProvinceSupplyRow {
+    record.tables.domains.land.ProvinceSupplyRow { province: one.to_u32() * 3 + 1, controller_index: (one % 90).to_u16(), capital_country_index: (one % 90).to_u16(), supply_node_level: 0, naval_base_level: 0, flags: 1 }
+}
+priv fn at(round: u64) -> collector.projection.Moment { collector.projection.Moment { branch: 1, hour: 100 + round.to_i32(), unbroken_since: 0 } }
+
+priv fn tables_told(mut report: Report) {
+    let plain: Vec<(u64, u64)> = [(1_000, 0), (1_000, 10), (15_000, 0), (15_000, 150), (15_000, 15_000)]
+    for (count, changes) in plain {
+        let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = [supply(one) for one in 0..count]
+        let held: collector.projection.Rows<record.tables.domains.land.ProvinceSupplyRow> = collector.projection.Rows.new()
+        let draws = Draws { state: count + changes }
+        let telling = Rounds.new()
+        for round in 0..ROUNDS + 1 {
+            if round > 0 { for nth in 0..changes { rows[if changes == count { nth } else { draws.below(count) }].supply_node_level = (round % 200).to_u8() + 1 } }
+            let begun = begin()
+            let told = held.tell(at(round), .Rows(count), [row for row in rows])
+            telling.end(begun)
+            if round == 0 {
+                assert told is .Whole(_)
+                report.say("whole table of $count plain rows", 1, std.mem.replace(mut telling, Rounds.new()))
+            } else { assert (told is .Same { .. }) == (changes == 0) }
+        }
+        report.say("$count plain rows, $changes changed", 1, telling)
+    }
+    let noted: Vec<(u64, u64)> = [(1_000, 0), (10_000, 0), (10_000, 100), (10_000, 10_000)]
+    for (count, changes) in noted {
+        let rows: Vec<Division> = []
+        for one in 0..count {
+            let row: record.tables.domains.land.DivisionRow = record.rows.Row.blank(uint.U128.from_u64(one * 5 + 1))
+            row.roster_owner = 1
+            row.logical_owner = 1
+            row.province = one.to_u32()
+            row.template = 7
+            row.hit_points = 2_000_000
+            row.organisation = 1_000_000
+            row.orders_group = 3
+            rows.push(Division { row, name: std.bytes.of_str("$one. Infanterie-Division").clone() })
+        }
+        let held: collector.projection.Held<Note> = collector.projection.Held.new()
+        let draws = Draws { state: count + changes }
+        let telling = Rounds.new()
+        for round in 0..ROUNDS + 1 {
+            if round > 0 { for nth in 0..changes { rows[if changes == count { nth } else { draws.below(count) }].row.organisation = 1_000_000 - round.to_i64() * 10_000 } }
+            let begun = begin()
+            let told: collector.projection.Told<record.tables.domains.land.DivisionRow> = held.tell_noted(at(round), .Rows(count), rows, { one, mut lists =>
+                lists.text(one.name)
+                (uint.U128.from_u64(one.row.id), .Some(Note { owner: one.row.roster_owner, logical: one.row.logical_owner, expedition: one.row.expeditionary_owner, province: one.row.province, template: one.row.template, hit_points: one.row.hit_points, organisation: one.row.organisation, group: one.row.orders_group }))
+            }, { one => one.row })
+            if round > 0 {
+                telling.end(begun)
+                assert (told is .Same { .. }) == (changes == 0)
+            }
+        }
+        report.say("$count noted rows, $changes changed", 1, telling)
+    }
+    let some: Vec<(u64, u64)> = [(15_000, 10), (15_000, 1_000)]
+    for (count, changes) in some {
+        let rows: Vec<record.tables.domains.land.ProvinceSupplyRow> = [supply(one) for one in 0..count]
+        let keys = collector.projection.Keys.new()
+        let draws = Draws { state: 9 }
+        let telling = Rounds.new()
+        assert keys.tell_whole(at(0), .Rows(count), rows.clone()) is .Whole(_)
+        for round in 1..ROUNDS + 1 {
+            let touched: Vec<u64> = [draws.below(count) for _ in 0..changes]
+            touched.sort()
+            touched.dedup()
+            for one in touched { rows[one].supply_node_level = (round % 200).to_u8() + 1 }
+            let changed: Vec<record.tables.domains.land.ProvinceSupplyRow> = [rows[one] for one in touched]
+            let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(record.rows.Row.key(row)) for row in changed]
+            let begun = begin()
+            let told = keys.tell(at(round), covers, move changed)
+            telling.end(begun)
+            assert told is .Changed { .. }
+        }
+        report.say("$changes keys of $count", 1, telling)
+    }
+}
+
+/// Objects of 256 bytes, each with the address of a leaf of 64 in front, and a list of them in no order. All of it lies in memory of our own.
+priv struct World { objects: Vec<u64>, list: u64 }
+priv fn World.new(count: u64) -> World needs { collector.memory.Keeping } {
+    let leaves = std.bytes.Bytes.new()
+    for one in 0..count { for _ in 0u64..8 { leaves.push_u64_le(one) } }
+    let leaf = address_of(leaves)
+    let objects = std.bytes.Bytes.new()
+    for one in 0..count {
+        objects.push_u64_le(leaf + one * 7919 % count * 64)
+        for _ in 1u64..32 { objects.push_u64_le(one * 3) }
+    }
+    let object = address_of(objects)
+    let order: Vec<u64> = [object + one * 7919 % count * 256 for one in 0..count]
+    let list = std.bytes.Bytes.new()
+    for one in order { list.push_u64_le(one) }
+    World { objects: move order, list: address_of(list) }
+}
+/// Kept bytes lie behind their length and their page (`native/texts.c`).
+priv fn address_of(bytes: std.bytes.Bytes) -> u64 needs { collector.memory.Keeping } { (collector.memory.keep(bytes) ?? 0) + 16 }
+
+priv fn copy_world(mut log: collector.raw.Log, list: u64, count: u64) needs { engine.memory.Memory } {
+    let .Some(at) = log.take(list, count * 8, 1) else { return }
+    for one in 0..count {
+        let object = log.value<u64>(at + one * 8)
+        let .Some(leaf) = log.read<u64>(object, 1) else { return }
+        let _ = log.take(object + 0x40, 16, 1)
+        let _ = log.take(leaf, 24, 1)
+    }
+}
+
+priv fn logs(mut report: Report) needs { engine.memory.Memory, collector.memory.Keeping } {
+    for count in [500u64, 5_000, 50_000] {
+        let world = World.new(count)
+        let log = collector.raw.Log.new()
+        let (gate, ready, again) = (Rounds.new(), Rounds.new(), Rounds.new())
+        for _ in 0..ROUNDS {
+            let begun = begin()
+            log.start()
+            copy_world(mut log, world.list, count)
+            gate.end(begun)
+            assert log.len() == count * 56 && !log.has_failed(1)
+            begun = begin()
+            log.prepare()
+            ready.end(begun)
+            let sum: u64 = 0
+            begun = begin()
+            provide { engine.memory.Memory.Kept(log) } {
+                for object in world.objects {
+                    let leaf = engine.memory.read<u64>(object) ?? 0
+                    let (two, three): ([u8; 16], [u8; 24]) = ([0; 16], [0; 24])
+                    assert engine.memory.Memory.copy(object + 0x40, mut two) && engine.memory.Memory.copy(leaf, mut three)
+                    sum += two[0].to_u64() + three[0].to_u64()
+                }
+            }
+            again.end(begun)
+            assert sum > 0
+        }
+        report.say("copy $count objects", 1, gate)
+        report.say("get ready to read $count objects", 1, ready)
+        report.say("read $count objects from the copy", 1, again)
+    }
+}
+
+fn cost() -> str needs { collector.timing.Marking, collector.memory.Keeping, std.tasks.Tasks, engine.memory.Memory } {
+    let report = Report { text: "" }
+    hooks(mut report)
+    tables_told(mut report)
+    logs(mut report)
+    report.text
+}

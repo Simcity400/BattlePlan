@@ -1,0 +1,77 @@
+/// For which hours an answer holds. Whoever is given an hour can look at the rows as he likes: when those change is known without
+/// him. What he makes of the hour itself is known to nobody else, so every question about it is noted here.
+namespace map.hour
+
+/// The hours from `first` to `last`, both of them included.
+@derive(Copy, Eq)
+pub struct Hours {
+    pub first: i32
+    pub last: i32
+}
+
+pub fn Hours.every() -> Hours { Hours { first: std.i32.MIN, last: std.i32.MAX } }
+
+pub fn Hours.hold(hours: Hours, hour: i32) -> bool { hours.first <= hour && hour <= hours.last }
+
+/// What one reader has asked about the hour. Several threads may ask for him at once.
+pub struct Asked {
+    priv first: std.sync.Atomic<i32>
+    priv last: std.sync.Atomic<i32>
+    /// The tables of which he asked when they were read last, a bit for each.
+    priv tables: Vec<Marks>
+}
+
+priv struct Marks { bits: std.sync.Atomic<u64> }
+
+priv fn Marks.set(marks: Marks, bit: u64) { let _ = marks.bits.fetch_or(1u64 << bit, .AcqRel) }
+
+priv fn Marks.held(marks: Marks) -> u64 { marks.bits.load(.Acquire) }
+
+pub fn Asked.nothing() -> Asked {
+    Asked { first: std.sync.Atomic.new(std.i32.MIN), last: std.sync.Atomic.new(std.i32.MAX), tables: Vec.from_fn((record.tables.TABLE_COUNT + 63) / 64) { _ => Marks { bits: std.sync.Atomic.new(0u64) } } }
+}
+
+/// The last hour in which a table was read, or none when it never was. None at all where nobody knows.
+@derive(Copy, Eq)
+struct Reading {
+    table: record.tables.Table
+    last: Option<Option<i32>>
+}
+
+/// Notes that he asked when the table was read.
+fn Asked.about(asked: Asked, table: record.tables.Table) {
+    let at = table.id().to_u64()
+    asked.tables[at / 64].set(at % 64)
+}
+
+/// What he was told of these tables, which he asked for at this hour. Written into `room`.
+fn Asked.readings(asked: Asked, hour: Hour, mut room: Vec<Reading>) {
+    room.clear()
+    for word in 0..asked.tables.len() {
+        let left = asked.tables[word].held()
+        while left != 0 {
+            let at = word * 64 + left.trailing_zeros()
+            left = left & (left - 1)
+            if record.tables.Table.of(at.to_u16()) is .Some(table) { room.push(hour.reading_of(table)) }
+        }
+    }
+}
+
+/// The hours for which all his answers are the same.
+pub fn Asked.hours(asked: Asked) -> Hours { Hours { first: asked.first.load(.Acquire), last: asked.last.load(.Acquire) } }
+
+/// Notes an answer that is the same from `first` to `last`.
+fn Asked.within(asked: Asked, first: i32, last: i32) {
+    let held = asked.first.load(.Relaxed)
+    while held < first {
+        let (found, stored) = asked.first.compare_exchange(held, first, .AcqRel, .Relaxed)
+        if stored { break }
+        held = found
+    }
+    let end = asked.last.load(.Relaxed)
+    while end > last {
+        let (found, stored) = asked.last.compare_exchange(end, last, .AcqRel, .Relaxed)
+        if stored { break }
+        end = found
+    }
+}

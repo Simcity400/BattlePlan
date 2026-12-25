@@ -66,6 +66,21 @@ test "folding and cursors come back as they were" {
     assert table.cursors.get_view()?.path_for(.DragSelect)? == "gfx/alt/beta.ani"
 }
 
+test "a native program is read as one, and what a strange one lacks is named" {
+    provide { std.tasks.PoolTasks } {
+        let image = exe.synthetic_elf.Synthetic.new()
+        image.words(0x2100, "Synthetic Label v2.31.4.0.9af3")
+        let file = image.file()
+        let tables = Tables.decode(exe.build.Identity.of(file), file.clone(), .Err("dynamic variable documentation could not be read: gone"))
+        assert tables.version.get_view()? == "Synthetic Label v2.31.4.0.9af3" && tables.fixed_words() is .Unknown
+        assert (if tables.keywords.withheld() is .Some(withheld) { withheld.part == KEYWORDS && withheld.reason.contains("other bounds than in 1.20.2.0 and 1.20.2.1") } else { false })
+        assert (if tables.folding.withheld() is .Some(withheld) { withheld.part == FOLDING } else { false }) && tables.withheld().len() == 8
+        assert (if tables.build_warning() is .Some(warning) { warning.contains("The game is Synthetic Label v2.31.4.0.9af3 (executable of ") } else { false })
+        file.truncate(100)
+        let cut = Tables.decode(exe.build.Identity.of(file), file, .Err("gone"))
+        assert "${cut.commands.withheld() ?? exe.Withheld { part: "", reason: "" }}" == "player command table withheld: requires executable image, which is withheld (the native game's file ends inside its headers)"
+    }
+}
 test "a file that is no executable leaves the variables and names the image" {
     provide { std.tasks.PoolTasks } {
         let tables = Tables.decode(exe.build.Identity.of(b"x"), b"x".to_vec(), .Err("dynamic variable documentation could not be read: gone"))

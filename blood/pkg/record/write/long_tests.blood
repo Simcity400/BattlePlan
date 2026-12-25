@@ -109,7 +109,7 @@ test "packing small stops when it is told to" {
         let stopped = Stop.new()
         stopped.ask()
         assert (try tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, stopped)) is .Err(.Stopped)
-        assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], SHARES, stopped)) is .Err(.Stopped)
+        assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], [], SHARES, stopped)) is .Err(.Stopped)
         assert (try tells_the_same(container, container, stopped)) is .Err(.Stopped)
         assert (try holds_the_same(container, container, stopped)) is .Err(.Stopped)
         tells_the_same(container, container, Stop.new())?
@@ -170,7 +170,7 @@ test "an epoch that grew far too long is cut, and reads as before" {
         // The treatment cuts it where reading an hour would cost most.
         let settled = record.file.Container.open("a", .Today)?
         defer settled.close()
-        let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], [], SHARES, Stop.new())?
         assert treated.kappa >= record.layout.KAPPA
         assert first_wrong("b", hours, 400) { key, hour => busy(key, hour) }? == .None
     }
@@ -190,7 +190,7 @@ priv fn epochs_of(path: str, column: u64) -> u64 needs { record.file.Reading } f
 }
 
 /// Bytes that don't pack, others for each column and hour.
-priv fn big_value(column: u64, hour: i32, bytes: u64) -> Vec<u8> {
+fn big_value(column: u64, hour: i32, bytes: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.with_capacity(bytes)
     let dice: u64 = (hour.to_u64() * 64 + column) * 2 + 1
     while out.len() < bytes {

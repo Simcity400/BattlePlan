@@ -12,6 +12,8 @@ pub fn push_varint(mut out: std.bytes.Bytes, value: uint.U128) {
 
 @inline
 pub fn push_varint_u64(mut out: std.bytes.Bytes, value: u64) {
+    if value < 0x80 { return out.push_byte(value.to_u8()) }
+    if value < 0x4000 { return out.push_u16_le(((value & 0x7f) | 0x80 | (value >> 7 << 8)).to_u16()) }
     let left = value
     while left >= 0x80 {
         out.push_byte(left.to_u8() | 0x80)

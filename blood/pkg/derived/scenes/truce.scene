@@ -1,0 +1,14 @@
+# A war whose end the game names before it comes: the row ends in that hour though nothing changes.
+writers Groups
+run 1 60759371
+hour
+CountryLinks 1 canonical_slot=1
+CountryLinks 2 canonical_slot=2
+CountryLinks 3 canonical_slot=3
+WarRelations 1@32+2 start_hour=60759000 end_hour=60759373 first_was_instigator=1
+WarRelations 1@32+3 start_hour=60759000 end_hour=60759375
+hour
+hour
+hour
+hour
+hour

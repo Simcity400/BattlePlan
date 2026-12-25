@@ -1,0 +1,5 @@
+thread StrikeGame the state of the game while a nuclear bomb falls on this thread, 0 for none
+thread StrikeHour the hour in which it falls
+thread StrikeCalls how often it has damaged units
+thread StrikeEquipment whether equipment is being destroyed by it, and whether somebody saw which
+StrikeBuilding the building that a nuclear bomb is damaging

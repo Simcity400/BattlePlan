@@ -27,7 +27,8 @@ test "one changed row costs its own bars and nothing else" {
         // The first row is the longest, so that the axis stays. The heads of all rows stay as well.
         assert built[0].1 == 0 && built[0].0 > 16
         assert built[1].0 == 1 && built[1].1 == built[0].0 - 1
-        assert built[2].0 == 0
+        // The same rows again are not drawn at all.
+        assert built.len() == 2
     }
 }
 test "a head sorts, then turns the order round, then gives the rows their own order back" {

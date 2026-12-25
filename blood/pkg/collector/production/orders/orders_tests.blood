@@ -1,0 +1,48 @@
+namespace collector.production.orders
+
+priv fn root(handle: u64) -> engine.army.OrdersGroupRoot { engine.army.OrdersGroupRoot { pointer: 0x1000 + handle, handle, country: 1 } }
+
+test "the groups are cut where the orders of the hour before make it worth a job" {
+    assert ends_of([], []) == [0u64]
+    let roots = [root(i) for i in 1u64..=300]
+    // Without an earlier hour each group weighs the same.
+    assert ends_of(roots, []) == [205u64, 300]
+    let ends = ends_of(roots[..4], [(1, 200), (3, 1), (5, 900)])
+    assert ends == [1u64, 4]
+    assert ends_of(roots[..4], [(4, 200)]) == [4u64]
+    let row = engine.equipment.OrderInstanceRow { owner_group: 7, instance: 1, country: 1, order_type: 1, active: 1, paradrop_target: 0, path_start: 0, path_len: 0, target_start: 0, target_len: 0 }
+    assert counts_of([row, row, engine.equipment.OrderInstanceRow { owner_group: 9, ..row }]) == [(7u64, 2u64), (9, 1)]
+}
+
+test "without the armies there are no orders, and every answer gives the reason" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let orders = Orders.new()
+        assert orders.outcome() == .Unavailable(NOT_WALKED) && orders.groups_outcome() == .Unavailable(NOT_WALKED)
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(engine.memory.Image.new([])) } {
+            orders.read_groups()
+            assert orders.groups_outcome() is .Unavailable(why) && why != NOT_WALKED && orders.outcome() == .Unavailable(NOT_WALKED)
+            orders.read()
+            assert orders.outcome() == orders.groups_outcome() && orders.rows().is_empty() && orders.plan_parts().is_empty() && orders.walked().geometry.is_empty()
+        }
+        orders.missed("no capture")
+        assert orders.outcome() == .Unavailable("no capture") && orders.groups_outcome() == .Unavailable("no capture")
+    }
+}
+
+test "a world without orders has them, and none, also when the lists are used again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        let orders = Orders.new()
+        let ground = collector.production.Ground.new(0)
+        for i in 0u64..3 { for offset in [engine.army.OrdersGroup.PRIMARY_ORDER_DATA.offset, engine.army.OrdersGroup.SECONDARY_ORDER_DATA.offset, engine.army.OrdersGroup.TERTIARY_ORDER_DATA.offset] { ground.list(ARMY + i * 0x2000 + offset, 0, 0) } }
+        ground.global(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA, [0u8, 0, 0, 0, 0, 0, 0, 0])
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+            for _ in 0u64..2 {
+                orders.walked.roots = [engine.army.OrdersGroupRoot { pointer: ARMY + i * 0x2000, handle: i << 32 | 60, country: 1 } for i in 0u64..3]
+                orders.walked.root_source = .Rows(3)
+                orders.read()
+                assert orders.outcome() == .Rows(0) && orders.groups().len() == 3 && orders.plan_parts().len() == 1 && orders.plan_parts()[0].walk.outcome == .Rows(0)
+            }
+        }
+    }
+}
+priv const ARMY: u64 = collector.production.GROUND + 0x4_0000
