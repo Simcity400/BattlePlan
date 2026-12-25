@@ -421,6 +421,16 @@ fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Inval
         .StateResourceInputs => { rows.state_resource_inputs = held.rows(hour)? }
         .StateResources => { rows.state_resources = held.rows(hour)? }
         .TrainInventory => { rows.train_inventory = held.rows(hour)? }
+        .LocalPlayer => { rows.local_player = held.rows(hour)? }
+        .ProvinceNames => { rows.province_names = held.rows(hour)? }
+        .IntelligenceAgencies => { rows.intelligence_agencies = held.rows(hour)? }
+        .Factions => { rows.factions = held.rows(hour)? }
+        .PowerBalances => { rows.power_balances = held.rows(hour)? }
+        .PowerBalanceMembers => { rows.power_balance_members = held.rows(hour)? }
+        .PowerBalanceModifierBreakdowns => { rows.power_balance_modifier_breakdowns = held.rows(hour)? }
+        .Autonomy => { rows.autonomy = held.rows(hour)? }
+        .Clock => { rows.clock = held.rows(hour)? }
+        .RaidTooltipOperands => { rows.raid_tooltip_operands = held.rows(hour)? }
         _ => ()
     }
 }

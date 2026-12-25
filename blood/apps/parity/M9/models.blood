@@ -185,7 +185,7 @@ priv fn put(what: str, time: f32, library: map.models.Library, slot: u32, mut pl
     if player.root_position(rig) is .Some(own) { at = "Some((${own.0.to_bits()}, ${own.1.to_bits()}))" }
     let told = ""
     game.text.push_display_f32(mut told, time)
-    out.push("$what $told ${bent(player.pose, rig)} events=${happens(library, events, player, slot)} at=$at phase=${hex_of(player.root_phase(rig, library.movements).to_bits(), 16)} moves=${player.is_moving(rig)}")
+    out.push("$what $told ${bent(player.pose, rig)} events=${happens(library, events, player, slot)} at=$at moves=${player.is_moving(rig)}")
 }
 
 /// What the events of a made-up air scenario ask the planes of both sides for.
@@ -258,18 +258,13 @@ priv fn pose(library: map.models.Library, slot: u32, mut out: Vec<str>) needs { 
         native.follow(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, map.models.Clock { time, requests: asked }, mut events)
         put("default", time, library, slot, mut native, events, mut out)
     }
-    for phased in [false, true] {
-        let player = map.models.Player.new(rig)
-        let requests = [map.models.Request { time: at.to_f32() * 1.7f32, phase_time: if at % 2 == 1 { .Some(at.to_f32() * 0.9f32) } else { .None }, state: names[(at + 1) % names.len()] } for at in 0u64..5]
-        for turn in 0..TIMES.len() + 1 {
-            let time = if turn < TIMES.len() { TIMES[turn] } else { 2.0f32 }
-            let events: Vec<map.models.Event> = []
-            let instance = map.models.Instance { phase_is_range: true, ..standing(slot, .Idle) }
-            let key = map.models.Placed { model: slot, instance }.key()
-            let phase: Option<map.models.Phase> = if phased { .Some(map.models.Phase { time: time * 0.75f32, root_advances_hidden: turn % 2 == 0, instance }) } else { .None }
-            let clock = map.models.Clock { time, phase, requests }
-            if phased && turn == 3 { player.follow_hidden(rig, library.movements, key, clock) } else { player.follow(rig, library.movements, key, instance, clock, mut events) }
-            put(if phased { "clock with phase" } else { "clock" }, time, library, slot, mut player, events, mut out)
-        }
+    let asked_much = [map.models.Request { time: at.to_f32() * 1.7f32, state: names[(at + 1) % names.len()] } for at in 0u64..5]
+    let timed = map.models.Player.new(rig)
+    for turn in 0..TIMES.len() + 1 {
+        let time = if turn < TIMES.len() { TIMES[turn] } else { 2.0f32 }
+        let events: Vec<map.models.Event> = []
+        let instance = map.models.Instance { phase_is_range: true, ..standing(slot, .Idle) }
+        timed.follow(rig, library.movements, map.models.Placed { model: slot, instance }.key(), instance, map.models.Clock { time, requests: asked_much }, mut events)
+        put("clock", time, library, slot, mut timed, events, mut out)
     }
 }

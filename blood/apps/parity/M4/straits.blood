@@ -34,7 +34,7 @@ fn straits(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, conten
     for at in asked_hours(hours, verdicts, line) {
         let (frame, _) = record.derive.read_frame(on, kept, move_reads(), at)
         let world = script.triggers.World.read(on, kept, at, at.hour)
-        world.learn(basis.layers())
+        learn(mut world, basis.layers())
         let code = script.triggers.Code.new(.Caller)
         let given = script.triggers.Given { world, facts, words: basis.layers().words(), battle: .None, code, texts: .Some(basis.texts) }
         let index = map.base.sight.CountryIndex.read(frame) catch { record.Invalid { .. } => continue }

@@ -94,8 +94,18 @@ priv fn read_picture(layers: content.layers.Layers, source: PictureSource, decod
     if source.path.is_empty() { return content.image.Texture { width: 1, height: 1, format: .Rgba8, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [0, 0, 0, 0] }]] } }
     match move content.layers.textures.texture(layers, std.bytes.of_str(source.path), decode, .None)? {
         .Ok(found) => found.image
-        .Err(refused) => fail content.Failure.invalid("${source.path}: ${refused.why()}")
+        .Err(refused) => fail no_picture(source.path, refused)
     }
+}
+fn no_picture(path: str, refused: content.layers.textures.NoTexture) -> content.Failure {
+    let .Missing(tried) = refused else { return content.Failure.invalid("$path: ${refused.why()}") }
+    let names: Vec<str> = []
+    for name in tried {
+        let quoted = ""
+        content.push_quoted(mut quoted, name)
+        names.push(quoted)
+    }
+    content.Failure.not_found("$path: no layer holds any of [${std.text.join(names, ", ")}]")
 }
 
 /// Puts the vertices into one buffer for each kind, and all corners into one.
