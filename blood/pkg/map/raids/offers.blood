@@ -155,10 +155,13 @@ priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: rec
     let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
     put_launches(still.hour(room.frame), links, is_walked, mut e, mut room.ways, room.kinds, judged, stop, mut out)
 }
-/// Finds out what could be launched. A function of its own, because in the one above a build ends the hour behind its last use in a branch, while what was
-/// read of it is still lent from there.
+/// Finds out what could be launched. Each step is a function of its own and gets what it reads as a parameter: a build refuses a name that lends to a call
+/// which stands in a branch.
 priv fn put_launches(now: RaidHour, links: record.derive.Links, is_walked: bool, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
     let facts = LaunchHour.read(now, out.country, mut e)
+    put_facts(facts, now, links, is_walked, mut e, mut ways, kinds, judged, stop, mut out)
+}
+priv fn put_facts(facts: LaunchHour, now: RaidHour, links: record.derive.Links, is_walked: bool, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
     if !is_walked { return put_without_ways(facts, "", mut e, mut ways, kinds, judged, stop, mut out) }
     let moves = map.reads.moves.Moves.read(now.frame, links, now.given, now.ways) catch { record.Invalid { why } => return put_without_ways(facts, why, mut e, mut ways, kinds, judged, stop, mut out) }
     put_with_ways(facts, moves, mut e, mut ways, kinds, judged, stop, mut out)
