@@ -47,7 +47,7 @@ test "tries come later each time, up to a longest" {
 
 test "what went wrong is told by its words, and only a try that never began is made again" {
     assert trouble("x withheld: the game build is unrecognised", false) == .UnknownBuild
-    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder
+    assert trouble(COLLECTOR_LOADED, false) == .AnotherRecorder && trouble(GAME_CLAIMED, false) == .AnotherRecorder && trouble(LIBRARY_BUSY, false) == .AnotherRecorder
     assert trouble("recording completion is partial: a", false) == .Unfinished
     assert trouble("timed out; spool retained", true) == .Unfinished && trouble("timed out; spool retained", false) == .NotStarted
     assert trouble("Paradox user folder C:/u: gone", true) == .UserFolder && trouble("gone", true) == .Stopped

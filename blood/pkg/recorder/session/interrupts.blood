@@ -1,19 +1,41 @@
-/// Ctrl+C in the console of `dev record`. Windows calls a handler on a thread of its own, which can only say so by the name of an event.
+/// Ctrl+C in the console of `dev record`. Windows calls a handler on a thread of its own, which can only say so by the name of an event. On Linux
+/// a signal comes, also when the console is closed or somebody signs out, and its handler only notes that.
 namespace recorder.session
 
-pub struct Interrupts {}
+/// Hears that somebody wants the end, until it is closed.
+pub linear struct Interrupts { priv pressed: Option<publish.games.Event> }
 
 priv fn event_name() -> str needs { sys.places.Native } { "Local\\BattlePlan.Interrupt.${sys.places.process()}" }
 
-/// The event that Ctrl+C and Ctrl+Break set from now on, or nothing in a program without a console. A program that was started with Ctrl+C
-/// switched off hears it again. The event has to stay open as long as anybody should hear of it.
-fn Interrupts.listen() -> Option<publish.games.Event> needs { System } fails { publish.Failed } {
+/// From now on Ctrl+C and Ctrl+Break are heard, or nothing in a program without a console. A program that was started with Ctrl+C switched off
+/// hears it again. On Linux the program hears the wish for good, for it has nothing better to do with it.
+fn Interrupts.listen() -> Option<Interrupts> needs { System } fails { publish.Failed } {
+    if std.os.target() is .Linux {
+        let code = Native.listen()
+        if code != 0 { fail failed("Could not enable Ctrl+C to stop recording: ${sys.files.system_words(code)}") }
+        return .Some(Interrupts { pressed: .None })
+    }
     if !(std.os.target() is .Windows) { return .None }
     if Native.console() == 0 { return .None }
     let event = publish.games.Event.create(event_name())?
     errdefer event.close()
     if Native.on_interrupt(.Some(Native.interrupted()), 1) == 0 || Native.on_interrupt(.None, 0) == 0 { fail failed("Could not enable Ctrl+C to stop recording: ${sys.files.system_words(sys.files.Native.last_error())}") }
-    .Some(move event)
+    .Some(Interrupts { pressed: .Some(move event) })
+}
+fn Interrupts.close(move interrupts: Interrupts) needs { publish.games.Native } {
+    let Interrupts { pressed } = move interrupts
+    if move pressed is .Some(event) { event.close() }
+}
+/// For `heard_within` on another task, because the compiler lends no event to one. 0 on Linux.
+fn Interrupts.handle(interrupts: Interrupts) -> u64 { if interrupts.pressed is .Some(event) { event.handle() } else { 0 } }
+
+/// Waits for the wish, so many milliseconds at the most, and leaves the task's place to others meanwhile. Whether somebody has it.
+fn heard_within(handle: u64, milliseconds: u32) -> bool needs { Native, sys.threads.Handles, std.tasks.Tasks } {
+    if std.os.target() is .Linux {
+        if Native.heard() == 0 { let _ = try std.tasks.sleep(std.time.millis(milliseconds.to_i64())) }
+        return Native.heard() != 0
+    }
+    sys.threads.wait_for([handle], .Some(milliseconds)) is .Some(_)
 }
 
 /// What Windows calls. 1 says that it was heard, so nobody ends the program.

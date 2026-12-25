@@ -15,9 +15,9 @@ fn Installation.of(found: Result<content.layers.ResolveOptions, publish.Failed>)
 }
 fn Installation.options(installation: Installation) -> content.layers.ResolveOptions { content.layers.ResolveOptions { game_dir: installation.game_dir.clone(), user_dir: installation.user_dir.clone(), cache_dir: installation.cache_dir.clone() } }
 
-/// Mount the installation and hash what is new in it. `program` is the game's executable.
+/// Mount the installation and hash what is new in it. `program` is the game's executable, and `running` leads to the one that runs.
 @derive(Eq, std.Json)
-struct GatherOrder { program: str, installation: Installation, recorder_version: str }
+struct GatherOrder { program: str, running: str, installation: Installation, recorder_version: str }
 /// Write the recordings of a session while the game runs, until `Rest`. `saves`: nothing where every campaign is saved at the end.
 @derive(Eq, std.Json)
 struct WriteOrder { root: str, session: str, recordings: str, settings: str, installation: Installation, saves: Option<bool>, now: Looked }

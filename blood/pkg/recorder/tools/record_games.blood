@@ -16,11 +16,10 @@ priv layer Owner.Nobody: recorder.session.Owner {
 priv struct Quitting { control: recorder.session.Control, asked: std.sync.Atomic<bool>, over: std.sync.Atomic<bool> }
 priv fn Quitting.is_asked(quitting: Quitting) -> bool { quitting.asked.load(.Acquire) }
 
-/// Hears of Ctrl+C by an event that the console's handler sets, because the handler runs on a thread of Windows' own and knows nothing
-/// of the program. `pressed` is the event's handle, because the compiler lends no event to a task.
-priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.session.Looking, sys.threads.Handles } {
+/// Hears of Ctrl+C, whose handler knows nothing of the program. `pressed` is `Interrupts.handle`.
+priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.session.Looking, recorder.session.Native, sys.threads.Handles } {
     while !quitting.over.load(.Acquire) {
-        if sys.threads.wait_for([pressed], .Some(250)) is .None { continue }
+        if !recorder.session.heard_within(pressed, 250) { continue }
         quitting.asked.store(true, .Release)
         let _ = quitting.control.stop(.Save(.None))
         return
@@ -36,10 +35,13 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
     let console = try recorder.session.Interrupts.listen()
     let recorded: Result<(), publish.Failed> = match move console {
         .Err(refused) => .Err(failed(refused.why))
-        .Ok(.Some(pressed)) => {
-            say("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.")
-            let ended = watched(options, output, user, version, folders, quitting, pressed.handle())
-            pressed.close()
+        .Ok(.Some(interrupts)) => {
+            let ready = try launch_native(options, output, user, quitting)
+            let ended: Result<(), publish.Failed> = if ready is .Err(refused) { .Err(failed(refused.why)) } else {
+                if !(std.os.target() is .Linux) { say("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.") }
+                watched(options, output, user, version, folders, quitting, interrupts.handle())
+            }
+            interrupts.close()
             ended
         }
         .Ok(.None) => {
@@ -50,6 +52,17 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
     let Quitting { control, .. } = move quitting
     control.close()
     recorded?
+}
+/// On Linux the game is started here, because nobody else's could be recorded. It plays on when the recording ends.
+priv fn launch_native(options: Options, output: str, user: str, quitting: Quitting) needs { recorder.session.Helping } fails { publish.Failed } {
+    if !(std.os.target() is .Linux) { return }
+    // Before the game stands there and nobody records it.
+    let lock = recorder.session.library_lock(output)?
+    if move lock is .Some(own) { own.release() }
+    let folder = if options.game is .Some(own) { own.clone() } else if recorder.session.chosen_game() is .Some(own) { own.clone() } else { publish.games.game_folder()? }
+    say("Launching Hearts of Iron IV from $folder")
+    let started = quitting.control.launch(folder, user, options.resumes) catch { unlaunched => fail failed(unlaunched.text()) }
+    say("Waiting for a campaign in native HOI4 (pid ${started.pid}). Recording is passive; Ctrl+C detaches and finalizes.")
 }
 priv fn watched(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting, pressed: u64) -> Result<(), publish.Failed> needs { recorder.session.Helping } {
     scope {
@@ -83,6 +96,8 @@ priv fn record_until_asked(options: Options, output: str, user: str, version: st
             .Nothing => {
                 several = .None
                 if options.once && failure is .Some(before) { fail failed(before.why) }
+                // The game that was launched has ended, and another one can't be recorded.
+                if std.os.target() is .Linux { fail failed("Native HOI4 closed before a complete campaign hour was observed") }
             }
             .Several(games) => {
                 if several != .Some(games.clone()) { std.sys.Stdio.eprintln(games.text({ at => publish.games.local_clock(at) })) }

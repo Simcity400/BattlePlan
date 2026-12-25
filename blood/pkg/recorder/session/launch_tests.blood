@@ -1,0 +1,149 @@
+/// The native game's side of a recording, held against a shell that plays the game and the collector in it.
+namespace recorder.session
+
+test "why a game was not launched has a code and a sentence" {
+    assert (Unlaunched.Withheld { why: "a" }).code() == "recorder.nativeLayout" && (Unlaunched.Withheld { why: "a" }).text() == "a"
+    for own in [Unlaunched.Refused { why: "b" }, .Unhooked { why: "b" }] { assert own.code() == "recorder.refused" && own.text() == "b" }
+}
+
+test "a native game that has to be launched anew is not tried again" {
+    let (foreign, unhooked, early) = (Failed { trouble: trouble(NOT_LAUNCHED, false), why: NOT_LAUNCHED }, Failed { trouble: .NotStarted, why: "$UNHOOKED: no place for the hourly update" }, Failed { trouble: .NotStarted, why: "gone" })
+    assert foreign.is_not_launched() && !foreign.tries_again() && !unhooked.is_not_launched() && !unhooked.tries_again()
+    assert !early.is_not_launched() && early.tries_again()
+}
+
+priv fn told(text: str) -> Coverage { Coverage.of(.Some(game.json.read(std.bytes.of_str(text)) ?? .Null)) }
+test "what is recorded names the families that are missing by their reason, and counts lost hours" {
+    let general = Coverage.of(.None)
+    assert general.missed_hours == 0 && general.text.starts_with("Native Linux recording. ") && told("{}") == general && told("[]") == general
+    let some = told("{\"dropped_frames\":3,\"failed_hook_families\":[{\"family\":\"a\",\"cause\":\"no place\"},{\"family\":\"b\",\"cause\":\"changed\"},{\"family\":\"c\",\"cause\":\"no place\"},{\"cause\":\"x\"}],\"build\":{\"withheld\":[{\"part\":\"p\"},{\"part\":\"q\"}]}}")
+    assert some.missed_hours == 3
+    assert some.text == "${general.text} Not recorded as it happens (no place): a, c. Not recorded as it happens (changed): b. 2 places of the game are not known in this build, and a table that needs one of them is missing."
+}
+
+test "a session's number is another one after the computer was started anew" {
+    let first = number_of("0b5d", 1234)
+    assert first == number_of("0b5d", 1234) && first != number_of("0b5e", 1234) && first != number_of("0b5d", 1235)
+    for start in 0u64..64 { assert number_of("0b5d", start) >> 63 == 0 }
+}
+
+test "a session in the native game is over when its event is there" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("over")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        std.sys.Fs.make_dir_all(path_in(session, "bin"))?
+        assert !is_session_done(session)
+        std.sys.Fs.write("${event_files(session)}.done", [])?
+        assert is_session_done(session) && game.text.parent_path(event_files(session)) == game.text.parent_path(collector_path(session))
+    }
+}
+
+/// The collector's half, as `publish.games.Started` describes it. It takes one session after the other, and each is over when its `detach` is there.
+priv const PLAYED: str = r#"
+link=${BATTLEPLAN_COLLECTOR%%:*}
+printf stands >&$link
+while word=$(dd bs=4096 count=1 <&$link 2>/dev/null) && [ -n "$word" ]; do
+    case $word in "begin "*) session=${word#begin } ;; *) continue ;; esac
+    : > "$session/bin/collector.ready"
+    until [ -e "$session/bin/collector.detach" ]; do dd bs=4096 count=1 <&$link >/dev/null 2>&1; done
+    : > "$session/bin/collector.done"
+    printf over >&$link
+done
+"#
+
+/// A game of our own making that runs in this folder.
+priv fn started_in(folder: str) -> publish.games.Started needs { publish.games.Starting } fails { publish.Failed, std.sys.IoError } {
+    std.sys.Fs.copy_file("/bin/bash", "$folder/hoi4")?
+    std.sys.Fs.write("$folder/library", std.bytes.of_str("none"))?
+    publish.games.Start { folder: folder.clone(), program: "$folder/hoi4", args: ["-c", PLAYED.clone()], set: [] }.run("$folder/library")?
+}
+/// Two sessions, one behind the other, each through all that the recorder asks. What came of it, a line for each step.
+priv fn two_sessions(control: Control, own: publish.games.GameProcess, folder: str) -> Vec<bool> needs { Looking } fails { publish.Failed, std.sys.IoError } {
+    let target = ProcessOf { pid: own.pid, start_time: own.start_time }
+    let process = publish.games.Process.open(own.pid, .Look)?
+    defer process.close()
+    let steps: Vec<bool> = [control.library_in(target)? == std.crypto.sha256(b"none"), (try control.library_in(ProcessOf { pid: own.pid, start_time: 0 })).is_err()]
+    for name in ["1", "2"] {
+        let session = "$folder/$name"
+        std.sys.Fs.make_dir_all("$session/bin")?
+        let events = Events.create(event_files(session))?
+        let done = try one_session(control, target, session, process, events)
+        events.close()
+        for step in done? { steps.push(step) }
+    }
+    steps
+}
+priv fn one_session(control: Control, target: ProcessOf, session: str, process: publish.games.Process, events: Events) -> Vec<bool> needs { Looking } fails { publish.Failed } {
+    let steps: Vec<bool> = [control.at_work(target).is_none()]
+    control.begin(target, session)?
+    steps.push(control.at_work(target) == .Some(session.clone()) && !control.is_over(target))
+    steps.push(comes({ => events.ready.is_set() ?? false }))
+    let library = collector_path(session)
+    steps.push(CollectorPresence.observe(process, library) == CollectorPresence { process_exited: false, collector_loaded: .Some(true) })
+    events.detach.set()?
+    control.tell(target)
+    steps.push(comes({ => events.done.is_set() ?? false }))
+    steps.push(control.at_work(target).is_none() && comes({ => control.is_over(target) }))
+    steps.push(CollectorPresence.observe(process, library).is_gone())
+    steps
+}
+/// Whether something becomes true within ten seconds.
+priv fn comes(is_so: () -> bool) -> bool needs { std.sys.Clock } {
+    for _ in 0..1_000u32 {
+        if is_so() { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "the collector of a launched game takes one session after the other" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, publish.games.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("launched")?.keep()
+        let control = Control.new()
+        let foreign = try control.library_in(ProcessOf { pid: 1, start_time: 1 })
+        let started = started_in(folder)?
+        let kept = control.launching().with { mut held => try held.keep(move started) }
+        let steps: Vec<bool> = []
+        if kept is .Ok(own) {
+            let done: Option<Vec<bool>> = try two_sessions(control, own, folder)
+            steps = done ?? []
+        }
+        control.close()
+        std.sys.Fs.remove_tree(folder)?
+        assert foreign is .Err(refused) && refused.why == NOT_LAUNCHED && kept.is_ok()
+        assert steps.len() == 16
+        for at in 0..steps.len() { assert steps[at] }
+    }
+}
+
+test "one recorder at a time has a library of the native game" {
+    provide { std.sys.Host, sys.files.Native, sys.places.Native, sys.opened.Native } {
+        let folder = std.r#test.TempDir.with_prefix("library")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let recordings = path_in(folder.path(), "recordings")
+        let first = library_lock(recordings)?
+        let is_locked = first.is_some()
+        let second = try library_lock(recordings)
+        if move first is .Some(own) { own.release() }
+        match move second {
+            .Ok(again) => {
+                if move again is .Some(own) { own.release() }
+                assert !is_locked && !(std.os.target() is .Linux)
+            }
+            .Err(refused) => assert is_locked && refused.why == LIBRARY_BUSY
+        }
+    }
+}
+
+test "the installation that runs is told by its file and not by its name" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("same")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (one, other) = (path_in(folder.path(), "one"), path_in(folder.path(), "other"))
+        std.sys.Fs.write(one, b"a")?
+        std.sys.Fs.write(other, b"a")?
+        assert are_same_file(one, one) && !are_same_file(one, other) && !are_same_file(one, path_in(folder.path(), "none"))
+    }
+}

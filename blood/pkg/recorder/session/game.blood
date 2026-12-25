@@ -72,12 +72,25 @@ fn Probe.of(move process: publish.games.Process) -> Probe needs { Looking } fail
 /// Finds the places of the game's data, and refuses a build in which those that a probe needs are not proven.
 priv fn located_in(process: publish.games.Process) -> exe.sites.Located needs { Looking } fails { Unprobed } {
     let base = process.image_base() catch { refused => fail .Unread { why: refused.why.clone() } }
-    let file = std.sys.Fs.read(process.path) catch { refused => fail .Unread { why: words_for(process.path, refused) } }
+    if std.os.target() is .Linux {
+        // Whoever has not started the game reads nothing of it, now or later.
+        let first: [u8; 1] = [0]
+        if !process.read_bytes(base, mut first) {
+            if process.has_exited() ?? true { fail .Unread { why: "the game has ended" } }
+            fail .Withheld { why: NOT_LAUNCHED.clone() }
+        }
+    }
+    let program = process.program_file()
+    let file = std.sys.Fs.read(program) catch { refused => fail .Unread { why: words_for(program, refused) } }
     let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, base) catch { withheld => fail .Unread { why: "$withheld" } }
-    located.layouts() catch { withheld => fail .Withheld { why: "$withheld" } }
-    let words: exe.sites.FixedWords = .Unknown
-    provide { exe.sites.Sites.Installed(located, words) } { engine.world.GameState.clock_sites() catch { refused => fail .Withheld { why: refused.why.clone() } } }
+    check_places(located) catch { refused => fail .Withheld { why: refused.why.clone() } }
     located
+}
+/// Refuses a build in which the places that a probe needs aren't proven.
+fn check_places(located: exe.sites.Located) fails { publish.Failed } {
+    located.layouts() catch { withheld => fail failed("$withheld") }
+    let words: exe.sites.FixedWords = .Unknown
+    provide { exe.sites.Sites.Installed(located, words) } { engine.world.GameState.clock_sites() catch { refused => fail failed(refused.why) } }
 }
 pub fn Probe.close(move probe: Probe) needs { Looking } {
     let Probe { process, .. } = move probe
@@ -126,12 +139,32 @@ pub fn Probe.country(probe: Probe) -> Option<engine.country.LocalCountry> needs 
     }
 }
 
-/// Whether a campaign is loaded and shown. A clock alone is there in the main menu too.
+/// Whether a campaign is loaded and shown. A clock alone is there in the main menu too. In the native game it has to be whole as well (`is_whole`),
+/// as #1949 waits for it.
 fn Probe.is_campaign_shown(probe: Probe) -> bool needs { Looking } {
     provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } {
-        engine.world.GameState.read_clock().is_some() && (try engine.air.CommandInputs.in_game_idler()) is .Ok(.Some(_))
+        let .Some(clock) = engine.world.GameState.read_clock() else { return false }
+        let found: Option<u64> = (try engine.air.CommandInputs.in_game_idler()).ok() ?? .None
+        let .Some(idler) = found else { return false }
+        !(std.os.target() is .Linux) || is_whole(clock.game_state, idler)
     }
 }
+/// Whether a campaign has finished loading: the pause can be read, somebody plays, and the picture of the weather isn't being drawn anew. Before
+/// that its first hour is that of a half-loaded world. A picture that can't be read for another reason keeps nobody waiting.
+fn is_whole(game_state: u64, idler: u64) -> bool needs { engine.memory.Game } {
+    if (try engine.air.CommandInputs.idler_paused(idler)).is_err() { return false }
+    let state = engine.memory.Object<engine.world.GameState> { address: game_state }
+    let players = state.list(engine.world.GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE)
+    let is_played = if players is .Some(own) { own.count != 0 } else { false }
+    is_played && !is_weather_drawn(game_state)
+}
+/// The words of `engine.world.WeatherManager.read_display_grid` for a picture that is being drawn.
+priv const BEING_DRAWN: [str; 3] = ["weather display whole-grid rebuild queued", "weather display work queue moved during its read", "weather display refreshed during boundary copy"]
+priv fn is_weather_drawn(game_state: u64) -> bool needs { engine.memory.Game } {
+    let read = try read_grid(game_state)
+    if read is .Err(refused) { BEING_DRAWN.any({ why => refused.why == why }) } else { false }
+}
+priv fn read_grid(game_state: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { let _ = engine.world.WeatherManagerReader.new(game_state)?.display_grid()? }
 /// Why this build doesn't let us see whether the game is paused.
 fn Probe.idler_refusal(probe: Probe) -> Option<str> needs { Looking } {
     provide { exe.sites.Sites.Installed(probe.located, probe.words) } {

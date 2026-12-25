@@ -3,6 +3,9 @@
 /// `Control` that it is lent, begins a session there instead of loading anything, and ends it without the game noticing.
 ///
 /// Reading the game's memory needs the same: on Ubuntu a program may only read what it has started itself. So all of it happens in one program.
+///
+/// The collector never leaves the native game, so nobody can tell by what is loaded whether it still records. A session is over there when the
+/// file of its event `done` lies beside its configuration.
 namespace recorder.session
 
 /// Why the native game doesn't run, or plays unrecorded.
@@ -16,9 +19,107 @@ pub enum Unlaunched {
     Unhooked { why: str }
 }
 /// The sentence for the log, and for `Notice.details`.
-pub fn Unlaunched.text(unlaunched: Unlaunched) -> str { sys.missing() }
+pub fn Unlaunched.text(unlaunched: Unlaunched) -> str { match unlaunched { .Withheld { why } | .Refused { why } | .Unhooked { why } => why.clone() } }
 /// As an agent reads it: `recorder.nativeLayout` for `.Withheld`, else `recorder.refused`.
-pub fn Unlaunched.code(unlaunched: Unlaunched) -> str { sys.missing() }
+pub fn Unlaunched.code(unlaunched: Unlaunched) -> str { if unlaunched is .Withheld { .. } { "recorder.nativeLayout" } else { "recorder.refused" } }
+
+const NOT_LAUNCHED: str = "the game was started without the recorder, and only a game that the recorder has launched can be recorded; quit it and launch it from here"
+/// Before the library's own words.
+priv const UNHOOKED: str = "the collector in this game can't record"
+priv const ALREADY_RUNS: str = "Hearts of Iron IV is running already. Quit it, then launch it from here."
+
+/// The native game that this program has launched, and what its collector was told last.
+struct Launching {
+    /// One, or none.
+    priv games: Vec<publish.games.Started>
+    /// The folder of the session that the collector was given, until it says that this one is over.
+    priv session: Option<str>
+    /// Why the collector in the game can't record.
+    priv refusal: Option<str>
+}
+fn Launching.nothing() -> Launching { Launching { games: Vec.new_linear<publish.games.Started>(), session: .None, refusal: .None } }
+fn Launching.let_go(move launching: Launching) needs { publish.games.Native } {
+    let Launching { games, .. } = move launching
+    games.drain_with({ move started => started.close() })
+}
+priv fn Launching.forget(mut launching: Launching) needs { publish.games.Native } {
+    let gone = std.mem.replace(mut launching.games, Vec.new_linear<publish.games.Started>())
+    gone.drain_with({ move started => started.close() })
+    launching.session = .None
+    launching.refusal = .None
+}
+
+/// Takes in one thing that the collector says. False when nothing came in so many nanoseconds.
+priv fn Launching.hear(mut launching: Launching, within: u64) -> bool needs { publish.games.Native, std.sys.Clock } {
+    if launching.games.is_empty() { return false }
+    match launching.games[0].word(.Some(within)) {
+        .Some(.Over) => launching.session = .None
+        .Some(.Refused { why }) => launching.refusal = .Some(why.clone())
+        .Some(.Ended) => launching.forget()
+        .Some(.Stands) => ()
+        .None => return false
+    }
+    true
+}
+/// Whether this is the game that was launched, after all that was said until now.
+priv fn Launching.has(mut launching: Launching, game_: ProcessOf) -> bool needs { publish.games.Native, std.sys.Clock } {
+    while launching.hear(0) {}
+    if launching.games.is_empty() { return false }
+    let own = launching.games[0].game
+    own.pid == game_.pid && own.start_time == game_.start_time
+}
+/// The hash of the collector that is in the game, or why it can't be recorded.
+priv fn Launching.library_in(mut launching: Launching, game_: ProcessOf) -> Result<[u8; 32], str> needs { publish.games.Native, std.sys.Clock } {
+    if !launching.has(game_) { return .Err(NOT_LAUNCHED.clone()) }
+    if launching.refusal is .Some(why) { return .Err("$UNHOOKED: $why") }
+    .Ok(launching.games[0].library)
+}
+/// How long the collector may take between the event `done` of a session and saying so. Nothing but some words lies between them.
+priv const OVER_WAIT: u64 = 10 * SECOND
+priv fn Launching.begin(mut launching: Launching, game_: ProcessOf, session: str) needs { publish.games.Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } {
+    if launching.library_in(game_) is .Err(why) { fail failed(why) }
+    // Or the end of the last session would be taken for the end of this one.
+    let until = std.sys.Clock.now() + OVER_WAIT
+    while launching.session.is_some() && std.sys.Clock.now() < until { let _ = launching.hear(until.saturating_sub(std.sys.Clock.now())) }
+    if launching.games.is_empty() { fail failed("the game has ended") }
+    if launching.session is .Some(before) { fail failed("the collector in the game doesn't end the session $before; quit the game before recording again") }
+    launching.games[0].begin(session)?
+    launching.session = .Some(session.clone())
+}
+
+/// The hash of the collector in a native game, which the recording names. Fails for a game that was not launched here, or whose collector can't
+/// record.
+fn Control.library_in(control: Control, game_: ProcessOf) -> [u8; 32] needs { publish.games.Native, std.sys.Clock } fails { publish.Failed } {
+    let found = control.launching().with { mut held => held.library_in(game_) }
+    match found { .Ok(hash) => hash, .Err(why) => fail failed(why) }
+}
+/// Gives the session in this folder to the collector in the game, where a collector is loaded into the game for Windows.
+fn Control.begin(control: Control, game_: ProcessOf, session: str) needs { publish.games.Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } {
+    let done = control.launching().with { mut held => try held.begin(game_, session) }
+    done?
+}
+/// Something in the folder of the collector's session is new. It would find that by itself a tenth of a second later.
+fn Control.tell(control: Control, game_: ProcessOf) needs { publish.games.Native, std.sys.Clock } {
+    if !(std.os.target() is .Linux) { return }
+    control.launching().with { mut held => if held.has(game_) { held.games[0].look() } }
+}
+/// The folder of the session that the collector in this game is at.
+fn Control.at_work(control: Control, game_: ProcessOf) -> Option<str> needs { publish.games.Native, std.sys.Fs, std.sys.Clock } {
+    let given: Option<str> = control.launching().with { mut held => if held.has(game_) { held.session.clone() } else { .None } }
+    let .Some(session) = given else { return .None }
+    if is_session_done(session) { .None } else { .Some(session) }
+}
+/// Whether the collector has said that it is through with the session that it was given last. Always false for the game for Windows, whose collector says
+/// so by an event alone.
+fn Control.is_over(control: Control, game_: ProcessOf) -> bool needs { publish.games.Native, std.sys.Clock } {
+    if !(std.os.target() is .Linux) { return false }
+    control.launching().with { mut held => held.has(game_) && held.session.is_none() }
+}
+
+/// The names of a session's events on Linux begin so: files beside its configuration.
+fn event_files(session: str) -> str { path_in(path_in(session, "bin"), "collector") }
+/// Whether the collector of a session in the native game has let it go.
+fn is_session_done(session: str) -> bool needs { std.sys.Fs } { is_there("${event_files(session)}.done") }
 
 /// Starts the native game with the collector in it, and remembers it for as long as it runs, so that it can be recorded as often as somebody likes.
 /// `game` is its folder and `user` the player's folder of the game; `resumes`: it goes on with the last save.
@@ -28,13 +129,62 @@ pub fn Unlaunched.code(unlaunched: Unlaunched) -> str { sys.missing() }
 /// second of them. On a task of its own, never in a frame.
 ///
 ///     fn launch(resumes: bool) fails { Fault } { let _ = control.launch(chosen.game, chosen.user, resumes) catch { why => fail Fault.said(why.text()) } }
-pub fn Control.launch(control: Control, game: str, user: str, resumes: bool) -> publish.games.GameProcess needs { System } fails { Unlaunched } { sys.missing() }
+pub fn Control.launch(control: Control, game: str, user: str, resumes: bool) -> publish.games.GameProcess needs { System } fails { Unlaunched } {
+    if !(std.os.target() is .Linux) { fail .Refused { why: "the game isn't launched from here on this system" } }
+    let folder = sys.files.canonical(game) catch { refused => fail .Refused { why: "$game: ${words_for(game, refused)}" } }
+    let player = sys.files.canonical(user) catch { refused => fail .Refused { why: "Paradox user folder $user: ${words_for(user, refused)}" } }
+    let launched = control.launching().with { mut held => try held.start(folder, player, resumes) }
+    launched?
+}
+priv fn Launching.start(mut launching: Launching, folder: str, user: str, resumes: bool) -> publish.games.GameProcess needs { System } fails { Unlaunched } {
+    while launching.hear(0) {}
+    let running = publish.games.game_processes() catch { refused => fail .Refused { why: refused.why.clone() } }
+    if !launching.games.is_empty() || !running.is_empty() { fail .Refused { why: ALREADY_RUNS.clone() } }
+    check_build(folder)?
+    let program = std.sys.Process.self_path() catch { refused => fail .Refused { why: "the recorder's own program can't be found: ${refused.kind.message()}" } }
+    let library = path_in(game.text.parent_path(program) ?? "", publish.games.LIBRARY)
+    let libraries = std.sys.Env.var_strict("LD_LIBRARY_PATH") catch { std.Malformed { .. } => fail .Refused { why: "LD_LIBRARY_PATH is no text, so the game can't be given its own folder in it" } }
+    let started = publish.games.Start.of(folder, user, resumes, libraries ?? "").run(library) catch { refused => fail .Refused { why: refused.why.clone() } }
+    launching.keep(move started)?
+}
+/// Takes a game that has just been started, and waits for the first word of its collector: as long as it takes to find its places in the game, and at
+/// most as long as anybody waits for a collector that doesn't get on.
+fn Launching.keep(mut launching: Launching, move started: publish.games.Started) -> publish.games.GameProcess needs { publish.games.Native, std.sys.Clock } fails { Unlaunched } {
+    let own = started.game
+    let first = started.word(.Some(READY_STALL))
+    launching.games.push_linear(move started)
+    let why: Option<str> = match first {
+        .Some(.Stands) | .Some(.Over) => .None
+        .Some(.Refused { why }) => .Some(why.clone())
+        .Some(.Ended) => {
+            launching.forget()
+            fail .Refused { why: "the game ended while it was starting" }
+        }
+        .None => .Some("it said nothing for ${READY_STALL / SECOND} s")
+    }
+    launching.refusal = why
+    if launching.refusal is .Some(refusal) { fail .Unhooked { why: "$UNHOOKED: $refusal" } }
+    own
+}
+/// Refuses a build in which the places that every recording needs aren't proven, before anything is started. Reads the whole program.
+priv fn check_build(folder: str) needs { Looking } fails { Unlaunched } {
+    if !publish.games.is_native_game(folder) { fail .Refused { why: "No native hoi4 executable in $folder" } }
+    let program = path_in(folder, "hoi4")
+    let file = std.sys.Fs.read(program) catch { refused => fail .Refused { why: "$program: ${words_for(program, refused)}" } }
+    let located = exe.sites.Located.from_file(file, exe.build.Identity.of(file).sha256, 0) catch { withheld => fail .Withheld { why: "$withheld" } }
+    check_places(located) catch { refused => fail .Withheld { why: refused.why.clone() } }
+}
 
 /// The native game runs, and this program has not started it, so `record` has refused it. Another try doesn't help: `Failed.tries_again` says no.
 /// Compares two texts.
 ///
 ///     if failed.is_not_launched() { Notice { reason: .Some("Quit the game and launch it from here."), ..Notice.failed(NOTHING_RECORDED) } }
-pub fn Failed.is_not_launched(failed: Failed) -> bool { sys.missing() }
+pub fn Failed.is_not_launched(failed: Failed) -> bool { failed.why == NOT_LAUNCHED }
+/// The collector in the native game can't record, and that stays so until the game is launched again.
+fn is_unhooked(why: str) -> bool { why.starts_with(UNHOOKED) }
+
+/// What is always so, in #1949's words.
+priv const COVERAGE: str = "Native Linux recording. Event history starts with the first sample of each campaign or reload. The recorder reports missed hours and interruptions."
 
 /// What `record status` says of a recording of the native game besides (`coverage` and `missedHours`).
 @derive(Eq)
@@ -49,4 +199,28 @@ pub struct Coverage {
 ///
 ///     let own = Coverage.of(now.status)
 ///     tray.answers.Around { coverage: .Some(own.text), missed_hours: .Some(own.missed_hours), ..around() }
-pub fn Coverage.of(status: Option<std.json.Value>) -> Coverage { sys.missing() }
+pub fn Coverage.of(status: Option<std.json.Value>) -> Coverage {
+    let coverage = Coverage { text: COVERAGE.clone(), missed_hours: 0 }
+    let .Some(told) = status else { return coverage }
+    coverage.missed_hours = game.json.u64_at(told, "dropped_frames") ?? 0
+    // The families by their reason, for most of them share one.
+    let reasons: Vec<str> = []
+    let families: Vec<Vec<str>> = []
+    for refused in list_at(told, "failed_hook_families") {
+        let .Some(family) = game.json.text_at(refused, "family") else { continue }
+        let reason = game.json.text_at(refused, "cause") ?? "no reason recorded"
+        let known: Option<u64> = .None
+        for at in 0..reasons.len() { if reasons[at] == reason { known = .Some(at) } }
+        if known is .Some(at) {
+            families[at].push(family)
+        } else {
+            reasons.push(reason)
+            families.push([family])
+        }
+    }
+    for at in 0..reasons.len() { coverage.text.push(" Not recorded as it happens (${reasons[at]}): ${std.text.join(families[at], ", ")}.") }
+    // Hundreds of them can't be named to a person, and `status.json` has them all.
+    let withheld = list_at(game.json.copy_at(told, "build"), "withheld").len()
+    if withheld > 0 { coverage.text.push(" $withheld places of the game are not known in this build, and a table that needs one of them is missing.") }
+    coverage
+}

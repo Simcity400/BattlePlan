@@ -21,6 +21,12 @@ fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ??
 /// The path without links, as Rust's `canonicalize`, or as it is when nothing lies there.
 fn true_path(path: str) -> str needs { std.sys.Fs, sys.files.Native } { sys.files.canonical(path) ?? path.clone() }
 
+/// Whether two paths lead to one file. False when one of them leads nowhere.
+fn are_same_file(first: str, second: str) -> bool needs { std.sys.Fs } {
+    let (one, other) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(first)), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(second)))
+    if one is .Ok(own) && other is .Ok(its) { own.file_id().is_some() && own.file_id() == its.file_id() } else { false }
+}
+
 /// When a file was written last, and how long it is.
 @derive(Copy, Eq)
 struct Stamp { modified: i64, length: u64 }

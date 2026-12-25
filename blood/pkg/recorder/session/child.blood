@@ -98,6 +98,16 @@ fn ask_once(order: Order) -> News needs { System } fails { publish.Failed } {
     }
 }
 
+/// On Linux the folder of the native game that the user chose in BattlePlan. The shared folders have no place for it, so BattlePlan says it when it
+/// starts the recorder (`recorder.native.start`).
+pub const GAME_VARIABLE: str = "BATTLEPLAN_GAME_DIR"
+/// That folder, if it is one of the native game.
+fn chosen_game() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if !(std.os.target() is .Linux) { return .None }
+    let folder = std.sys.Env.var(GAME_VARIABLE)?
+    if game.text.is_absolute_path(folder) && publish.games.is_native_game(folder) { .Some(folder) } else { .None }
+}
+
 /// The installation of the game by the shared folders and by what Steam told Windows. Names are worked out
 /// with these, so another answer means that they may be other ones. Some file reads: once for a listing and not for a row.
 pub fn installation(folders: sys.process.Folders) -> content.layers.ResolveOptions needs { System } fails { publish.Failed } {
@@ -105,7 +115,7 @@ pub fn installation(folders: sys.process.Folders) -> content.layers.ResolveOptio
     // Looked at without the lock and without taking anything over: whoever changes the folders does that.
     let shared = store.peek() catch { refused => fail failed("the shared folders could not be read: ${refused.why}") }
     let user_dir = if shared.user is .Some(folder) { folder.clone() } else { publish.games.user_folder()? }
-    let game_dir = publish.games.game_folder() catch { _ => fail failed("Steam lists no the game installation") }
+    let game_dir = if chosen_game() is .Some(folder) { folder.clone() } else { publish.games.game_folder() catch { _ => fail failed("Steam lists no the game installation") } }
     content.layers.ResolveOptions { game_dir, user_dir, cache_dir: cache_dir(folders)? }
 }
 /// Where the recorder keeps what it can make again.
