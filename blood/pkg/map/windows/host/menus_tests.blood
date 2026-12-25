@@ -44,7 +44,7 @@ test "what a drop-down opens is a window by itself: its rows are named as if the
                 }
             }
             let _ = form.finish(given)?
-            let names = [own.path.clone() for own in whole_of(form).regions]
+            let names = [own.path.clone() for own in whole_of(form).regions.view_of()]
             assert names == if is_open { ["Choice/beside", "a/one", "b/one"] } else { ["Choice/under", "Choice/beside"] }
         }
         let (.Some(first), .Some(second)) = (region_named(form, "a/one"), region_named(form, "b/one")) else { assert false }
@@ -91,7 +91,7 @@ test "a row can be one place for the pointer, closed to it, and show another sta
         assert form.finish(given)? == .New
         // The row itself and the button in it.
         let regions: view Vec<Region> = whole_of(form).regions
-        assert [own.path.clone() for own in regions] == ["a/Line", "a/one", "b/Line", "b/one"]
+        assert [own.path.clone() for own in regions.view_of()] == ["a/Line", "a/one", "b/Line", "b/one"]
         for place in 0u64..4 {
             let at = place / 2
             assert regions[place].press == .Some(Press { act: .Show("pick:$at") }) && regions[place].hover == .Some(Hover { title: "Row $at" }) && regions[place].label == .Some("Row $at") && regions[place].is_disabled == (at == 1)
@@ -119,7 +119,7 @@ test "the pointer finds backgrounds by their names, a whole window can be covere
         form.begin(given, "Choice", WindowView {})
         form.press("plate", Press { act: .Close })
         assert form.finish(given)? == .New && form.absent().is_empty()
-        assert [own.path.clone() for own in whole_of(form).regions] == ["Choice/plate"]
+        assert [own.path.clone() for own in whole_of(form).regions.view_of()] == ["Choice/plate"]
         assert whole_of(form).regions[0].press == .Some(Press { act: .Close })
         form.begin(given, "Choice", WindowView {})
         for name in ["under", "beside", "plate"] { form.press(name, Press { act: .Show(name.clone()) }) }

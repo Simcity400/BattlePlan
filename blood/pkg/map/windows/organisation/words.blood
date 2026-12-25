@@ -182,9 +182,11 @@ fn Words.policy_lines<E: Effects>(mut words: Words, mut effects: E, policy: cont
     let out: Vec<str> = []
     for (group, bonuses) in policy.groups {
         out.push(words.get(std.text.from_utf8_lossy(group)))
-        for line in shown_lines(effects.bonuses(mut words.x, bonuses, words.graph), mut missing) { out.push(line.clone()) }
+        let shown_1 = shown_lines(effects.bonuses(mut words.x, bonuses, words.graph), mut missing)
+        for line in shown_1 { out.push(line.clone()) }
     }
-    for line in shown_lines(effects.modifiers(mut words.x, policy.organisation_modifiers, words.graph), mut missing) { out.push(line.clone()) }
+    let shown_2 = shown_lines(effects.modifiers(mut words.x, policy.organisation_modifiers, words.graph), mut missing)
+    for line in shown_2 { out.push(line.clone()) }
     out
 }
 fn Words.equipment(mut words: Words, types: Vec<Vec<u8>>) -> str { std.text.join([words.get(std.text.from_utf8_lossy(name)) for name in types], ", ") }

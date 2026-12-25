@@ -109,10 +109,12 @@ priv fn no_layout() -> record.tables.base.TemplateLayout {
     record.tables.base.TemplateLayout { regiments: grid.clone(), support: grid.clone(), regimental_support: grid }
 }
 
+/// The layout that was recorded, lent: a pattern on the field itself would copy it, and the copy would not live as long as what is made of it.
+priv fn recorded_layout(around: Around) -> Option<view record.tables.base.TemplateLayout> from { around } { match around.template.layout { .Ok(own) => .Some(own), .Err(_) => .None } }
 /// Writes everything, and before that works out what the user may change, if the hour and the files tell. Answers what would open a closed row of
 /// battalions, if that was asked for.
 priv fn write_window<S: map.windows.equipment.DesignSource>(mut form: map.windows.host.Form, given: DivisionGiven, source: S, mut portraits: map.windows.equipment.Portraits, shown: facts.land.TemplateShown, view_: map.windows.host.WindowView, edit: Edit, around: Around, mut designer: facts.land.Designer, raised_by: (u32, str) -> Result<Vec<str>, str>) -> Option<Result<Vec<str>, str>> needs { sys.maths.C, sys.maths.C64, facts.kit.Content } {
-    if has_definitions() && around.gap is .None && around.template.layout is .Ok(recorded) {
+    if has_definitions() && around.gap is .None && recorded_layout(around) is .Some(recorded) {
         let editing = Editing.of(given, around, recorded, designer, edit, view_)
         let raised = write_with(mut form, given, source, mut portraits, shown, view_, edit, around, mut designer, .Some(editing), raised_by)
         return raised

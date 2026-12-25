@@ -91,7 +91,10 @@ priv fn OrganisationWindow.write_details<E: Effects>(mut window: OrganisationWin
             if window.form.element(POLICY_BUTTON) is .Some(_) {
                 let (lines, missing): (Vec<str>, Vec<str>) = ([], [])
                 if days_left(details.row.state_cooldown_hour, own.hour) is .Some(days) { lines.push("Policy cooldown: $days days remaining") }
-                if policy is .Some(defined) { for line in words.policy_lines(mut effects, defined, mut missing) { lines.push(line.clone()) } }
+                if policy is .Some(defined) {
+                    let more = words.policy_lines(mut effects, defined, mut missing)
+                    for line in more { lines.push(line.clone()) }
+                }
                 window.form.hover(POLICY_BUTTON, map.windows.host.Hover { title: told.policy_name.clone(), body: joined(lines), detail: .Some(token.clone()), missing })
             }
         }
@@ -255,7 +258,8 @@ priv fn bonus_lines<E: Effects>(given: OrganisationGiven, own: Reading, mut word
             .Equipment(types) => out.push(shown_line(.Separator, words.equipment(types)))
             .Group(group) => out.push(shown_line(.Separator, words.get(std.text.from_utf8_lossy(group))))
         }
-        for line in effects.bonuses(mut words.x, totals[at].1, words.graph) {
+        let told = effects.bonuses(mut words.x, totals[at].1, words.graph)
+        for line in told {
             match line { .Ok(text) => out.push(shown_line(.Bonus, text.clone())), .Err(why) => out.push(lost_line("Not shown: this bonus cannot be described ($why).")) }
         }
     }

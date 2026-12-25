@@ -457,8 +457,10 @@ priv fn draw_trait<E: Effects>(given: map.gui.files.Given<map.gui.sprites.Window
     }]
     if invisible is .Some(why) && status is .Unlocked | .Queued(_) { missing.push(why.clone()) }
     if !one.equipment_types.is_empty() { lines.push(words.equipment(one.equipment_types)) }
-    for line in shown_lines(effects.bonuses(mut words.x, one.bonuses, words.graph), mut missing) { lines.push(line.clone()) }
-    for line in shown_lines(effects.trait_modifiers(mut words.x, one, words.graph), mut missing) { lines.push(line.clone()) }
+    let shown_3 = shown_lines(effects.bonuses(mut words.x, one.bonuses, words.graph), mut missing)
+    for line in shown_3 { lines.push(line.clone()) }
+    let shown_4 = shown_lines(effects.trait_modifiers(mut words.x, one, words.graph), mut missing)
+    for line in shown_4 { lines.push(line.clone()) }
     Drawn { at, number, seen, status, frame, button, button_lost, icon, name: name.clone(), invisible, marks: marks_of(one), hover: map.windows.host.Hover { title: name, body: joined(lines), detail: .Some(one.token.clone()), missing } }
 }
 /// Below a trait stands what it changes: designs, production, the organisation.
