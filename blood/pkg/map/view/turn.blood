@@ -120,6 +120,8 @@ pub struct ViewTurn {
     pub interface: bool
     /// Whether all radar stations show how far they reach, and not only the one under the pointer.
     pub radar: bool = content.settings.map_display.option_defaults.RADAR
+    /// The figure that a person walks as or flies. None for a camera without a body, and for eyes that look out of it.
+    pub person: Option<PersonFigure> = .None
     pub leave_out: LeaveOut = LeaveOut {}
 }
 

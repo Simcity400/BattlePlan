@@ -95,7 +95,8 @@ fn Pace.rate(pace: Pace) -> Option<f64> {
     }
 }
 
-/// What a person wants to see and what is left out of a picture for a comparison, in one.
+/// What a person wants to see and what is left out of a picture for a comparison, in one. The table stays without models, and so does snow on the ground
+/// without weather, as in the Rust app.
 fn LeaveOut.of(left: LeaveOut, graphics: content.settings.map_display.MapGraphics) -> content.settings.map_display.MapGraphics {
     let out = graphics
     if left.water { out.water = false }
@@ -105,10 +106,8 @@ fn LeaveOut.of(left: LeaveOut, graphics: content.settings.map_display.MapGraphic
     if left.rivers { out.rivers = false }
     if left.weather { out.weather = false }
     if left.orders { out.battle_plans = false }
-    if left.models {
-        out.units = false
-        out.map_table = false
-    }
+    if left.labels { out.country_names = false }
+    if left.models { out.units = false }
     if left.sprawl { out.city_sprawl = false }
     if left.buildings { out.buildings = false }
     if left.rails { out.railways = false }
@@ -122,9 +121,13 @@ struct Shows {
     mode: map.modes.Visibility
     /// Whether the interface lies over the map: without it no border, arrow or text is.
     interface: bool
+    /// Whether this map mode shows the fog of war, and whether a person wants to see any.
     fog: bool
+    has_fog: bool
     has_gradient: bool
     has_finish: bool
+    /// Whether there are smoke, rain and lamps at all. Only a comparison leaves them out.
+    has_particles: bool
     /// Trade routes and lines of planes have their own modes. In them ribbons are drawn also when battle plans are switched off.
     is_air: bool
     plans: bool
@@ -138,8 +141,9 @@ fn Shows.of(turn: ViewTurn) -> Shows {
     let mode = turn.options.mode.shows()
     let (camera, is_air) = (turn.camera, mode.priorities == .StrategicAir)
     Shows {
-        graphics, mode, interface: turn.interface, fog: turn.options.fog && mode.fog_of_war, has_gradient: !turn.leave_out.gradient, has_finish: !turn.leave_out.finish
-        is_air, plans: turn.interface && (graphics.battle_plans || mode.trade_routes || is_air)
+        graphics, mode, interface: turn.interface, fog: turn.options.fog && mode.fog_of_war, has_fog: turn.options.fog, has_gradient: !turn.leave_out.gradient, has_finish: !turn.leave_out.finish, has_particles: !turn.leave_out.weather
+        // Without orders the lines of trade and of planes are left out as well.
+        is_air, plans: turn.interface && !turn.leave_out.orders && (graphics.battle_plans || mode.trade_routes || is_air)
         near_towns: camera.height - map.base.WATER_HEIGHT < camera.defines.sprawl_cutoff, near_objects: camera.height < camera.defines.map_objects_cutoff
     }
 }

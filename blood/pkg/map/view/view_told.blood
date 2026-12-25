@@ -143,6 +143,11 @@ pub fn View.each_sound(view_: View, world: map.world.World, tell: (str, ViewSoun
             }
         }
     }
+    if figures.person.is_there() && figures.library(world, figures.person.kind()) is .Some(library) {
+        figures.person.crowd.each_sound(library) { event =>
+            if library.event(event).sound is .Some(name) { tell(name, ViewSound { maker: .Model(model_sound(FIGURE_KINDS, event.key)), position: event.transform.translation, age: event.age, in_combat: event.is_combat() }) }
+        }
+    }
     for own in figures.sounds { tell(own.effect, ViewSound { maker: .Weather(weather_sound(own)), position: own.position, age: own.age, in_combat: false }) }
 }
 

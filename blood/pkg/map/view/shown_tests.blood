@@ -92,6 +92,11 @@ test "what a person sees and what a comparison leaves out" {
     let air = Shows.of(turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)))
     assert air.is_air && air.plans && air.ribbon(true, .TradeRoute) && !air.near_towns
     assert !Shows.of(ViewTurn { interface: false, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)) }).plans
+    // Without orders no line at all is drawn, not even in the mode of its own.
+    assert !Shows.of(ViewTurn { leave_out: LeaveOut { orders: true }, ..turn_of(air_options, .Stands, camera_at(2816.0f32, 1800.0f32)) }).plans
+    // Names go with the labels, smoke and lamps with the weather. The table is no model of the hour and stays.
+    let bare = Shows.of(ViewTurn { leave_out: LeaveOut { labels: true, weather: true, models: true }, ..turn_of(options, .Stands, camera_at(2816.0f32, 200.0f32)) })
+    assert !bare.graphics.country_names && !bare.has_particles && shows.has_particles && !bare.graphics.aircraft() && bare.graphics.map_table == options.graphics.map_table
 }
 
 test "only a picture in which nothing stands on the ground is sent in two halves" {
@@ -123,6 +128,20 @@ test "a camera sees the map's copies, and layers are told of whole squares" {
     }
     assert ground_told(.None) == map.layers.run.Ground { west: 0.0f32, east: 0.0f32, south: 0.0f32, north: 0.0f32 }
     assert ground_told(.Some([-10.0f32, 128.0f32, 130.0f32, 200.0f32])) == map.layers.run.Ground { west: -128.0f32, south: 128.0f32, east: 256.0f32, north: 256.0f32 }
+}
+
+test "on which copies of the map the figure of a person is seen" {
+    provide { sys.maths.C } {
+        let out: Vec<f32> = []
+        let edge = camera_at(20.0f32, 300.0f32)
+        copies_with(edge, WINDOW, [20.0f32, 10.0f32, 1024.0f32], 1.0f32, mut out)
+        assert out.view_of() == [0.0f32]
+        // In the far east of the map it stands to the left of this camera, and in the middle nowhere.
+        copies_with(edge, WINDOW, [5600.0f32, 10.0f32, 1024.0f32], 1.0f32, mut out)
+        assert out.view_of() == [-5632.0f32]
+        copies_with(edge, WINDOW, [2816.0f32, 10.0f32, 1024.0f32], 1.0f32, mut out)
+        assert out.is_empty()
+    }
 }
 
 test "which hours playing passes over" {
@@ -158,8 +177,22 @@ test "for which hour the scripts are wanted" {
     // Songs alone wait a quarter of a second, and nobody asks twice at once.
     held.asked_at = .Some(7.9f32)
     assert held.wants(ScriptsTurn { is_seen: false, ..turn }) is .None && held.wants(ScriptsTurn { is_seen: false, clock: 8.2f32, ..turn }) == .Some(50) && held.wants(turn) == .Some(50)
-    held.asked = .Some(record.file.RunHour { run: 1, hour: 50 })
+    let at = record.file.RunHour { run: 1, hour: 50 }
+    held.asked = .Some(at)
     assert held.wants(turn) is .None
+    // A film waits for the scripts of the hour that it draws, playing asks ahead.
+    assert Pace.Film { hours_per_second: 6.0, starts: false }.runs_ahead() is .None && Pace.Runs(6.0).runs_ahead() == .Some(6.0) && Pace.Stands.runs_ahead() is .None
+}
+
+test "scripts are there with the offers of exactly their hour and country" {
+    let held = ScriptsHeld.new()
+    let at = record.file.RunHour { run: 1, hour: 50 }
+    assert !held.has(at, .None)
+    held.at = .Some(at)
+    assert held.has(at, .None) && !held.has(at, .Some(7)) && !held.has(record.file.RunHour { hour: 51, ..at }, .None)
+    held.offers.at = .Some(at)
+    held.offers.country = 7
+    assert held.has(at, .Some(7)) && !held.has(at, .Some(8))
 }
 
 test "which parts a view still needs pipelines for" {
@@ -181,4 +214,16 @@ test "an outline is another one when its area or its colour is" {
     let marked = Marked { pointed_ring: .Some(ring), ..NOBODY }
     assert !hour.is_for(marked) && hour.outline(marked) && !hour.outline(marked) && hour.is_for(marked)
     assert hour.outline(Marked { pointed_ring: .Some(Ringed { provinces: other, ..ring }), ..NOBODY }) && hour.outline(Marked { picked_ring: .Some(ring), ..NOBODY })
+}
+
+test "smoke that is gone is found among the events that smoke or shine" {
+    // One model with one part and one state of four events: a sound, smoke, a lamp, and smoke again.
+    let happenings = map.models.Happenings { starts: [[[0u32]]], smoke: [(.None, .None), (.Some(3u32), .None), (.None, .Some(1u32)), (.Some(5u32), .None)] }
+    let actor = map.models.ActorKey { model: 0, seed: 8, identity: 1 }
+    let events: Vec<map.models.Event> = []
+    for ordinal in 0u32..4 {
+        events.push(map.models.Event { key: map.models.EventKey { actor, node: 0, clip: 0, since: 77, event: ordinal }, clip: 0, ordinal, transform: content.map.mesh.Transform.IDENTITY, age: 1.0f32, seed: 2, play: .Idle })
+    }
+    // All of them began in the same second, and yet each is told from the others.
+    assert gathered_event(events, happenings, 0) == .Some(1) && gathered_event(events, happenings, 1) == .Some(2) && gathered_event(events, happenings, 2) == .Some(3) && gathered_event(events, happenings, 3) is .None
 }

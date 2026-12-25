@@ -75,6 +75,12 @@ test "a recording is held step by step beside the pictures, and more of it for a
     }
 }
 
+test "the memories of another recording have other numbers" {
+    let one = HeldPast.new()
+    let other = HeldPast.new()
+    assert one.marks.version > 0 && one.rosters.version == one.marks.version && one.raids.version == one.straits.version && other.raids.version >= one.raids.version
+}
+
 test "which heights choose the same layers" {
     assert same_bands(at_height(1800.0f32), at_height(2400.0f32), CUTOFFS) && same_bands(at_height(1100.0f32), at_height(1105.0f32), CUTOFFS)
     // Below a limit is one thing and at it another, and towns count the height of the water.

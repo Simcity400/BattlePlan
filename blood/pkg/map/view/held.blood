@@ -35,15 +35,30 @@ pub struct Held {
     marked: Vec<(u32, i32)>
     /// What the memories of the line were worked out for. One, or none.
     known: Vec<LineKnown> = []
+    /// Why one of them could not be worked out.
+    refused: Vec<str> = []
 }
 
 /// Memories over many hours. Layers are lent them, and say what they do not know yet.
 pub struct HeldPast {
     /// Of the hours of each run.
     pub marks: map.reads.BattleMarks
-    /// Of a whole line (`Held.read_line`): when the game went through each country's losses in the air, and how the rules of straits stand.
+    /// Of a whole line (`Held.read_line`): when the game went through each country's losses in the air, how the rules of straits stand, and what only
+    /// scripts and ways tell of recorded raids.
     pub rosters: map.cards.AirRosters
     pub straits: map.reads.moves.StraitVerdicts
+    pub raids: map.raids.RaidMemory
+}
+
+/// Nothing is known yet. All versions begin at a clock that never goes back: a view that is shown another recording must not meet a number that it knows.
+fn HeldPast.new() -> HeldPast {
+    let first = map.names.first_version()
+    let past = HeldPast { marks: map.reads.BattleMarks.none(), rosters: map.cards.AirRosters.nothing(), straits: map.reads.moves.StraitVerdicts.nothing(), raids: map.raids.RaidMemory.nothing() }
+    past.marks.version = first
+    past.rosters.version = first
+    past.straits.version = first
+    past.raids.version = first
+    past
 }
 
 /// The line that is shown, and what its memories are worked out with.
@@ -54,20 +69,23 @@ pub struct LineAsk {
     /// `MapGiven.facts`, and what finding a way takes from the files (`world.unit_rules()?.moves()?`). Without both nobody knows how straits stand.
     pub facts: Option<view script.triggers.Facts> = .None
     pub moves: Option<map.reads.moves.MoveContent> = .None
+    /// The still map. Once its part of raids has arrived and `facts` are there, recorded raids can be shown.
+    pub world: Option<map.world.World> = .None
     /// The slots of the countries that views look through.
     pub countries: [u32]
 }
 
 /// What the memories of a line were worked out for.
 @derive(Eq)
-struct LineKnown { line: u64, through: i32, countries: Vec<u32>, has_straits: bool }
+struct LineKnown { line: u64, through: i32, countries: Vec<u32>, has_straits: bool, has_raids: bool }
 
 priv fn LineAsk.known(ask: LineAsk) -> LineKnown {
     let through = std.i32.MIN
     for stretch in ask.line.stretches { through = std.num.max(through, stretch.last) }
     let countries = ask.countries.to_vec()
     countries.sort()
-    LineKnown { line: ask.line.id, through, countries, has_straits: ask.facts is .Some(_) && ask.moves is .Some(_) }
+    let has_raids = if ask.world is .Some(world) { ask.facts is .Some(_) && world.parts.holds(.Raids) } else { false }
+    LineKnown { line: ask.line.id, through, countries, has_straits: ask.facts is .Some(_) && ask.moves is .Some(_), has_raids }
 }
 
 /// In this order.
@@ -96,7 +114,9 @@ pub struct HeldNews {
     marked: Vec<(u32, i32)>
     rosters: Vec<map.cards.AirRosters> = []
     straits: Vec<map.reads.moves.StraitVerdicts> = []
+    raids: Vec<map.raids.RaidMemory> = []
     known: Vec<LineKnown> = []
+    refused: Vec<str> = []
 }
 
 /// What is no longer needed. It holds much memory, so let another thread drop it.
@@ -124,7 +144,7 @@ pub fn Held.at_first_with(on: record.file.Recording, options: map.layers.run.Map
     wanted.add_all(own.beside)
     let (history, columns) = map.hour.History.at_first(on, wanted, moment)
     let held = Held {
-        history: move history, near: map.hour.Near.nothing(), past: HeldPast { marks: map.reads.BattleMarks.none(), rosters: map.cards.AirRosters.nothing(), straits: map.reads.moves.StraitVerdicts.nothing() }, far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
+        history: move history, near: map.hour.Near.nothing(), past: HeldPast.new(), far: map.hour.Wanted.nothing(), all: map.hour.Wanted.nothing(), asked: []
         left: [.Runs, .Far, .Near, .Past], first_run: moment.at.run, marked: []
     }
     held.ask(options, limits)
@@ -230,8 +250,24 @@ pub fn Held.read_line(held: Held, on: record.file.Recording, ask: LineAsk) -> He
             news.straits.push(move straits)
         } else { news.straits.push(map.reads.moves.StraitVerdicts.read(on, kept, ask.line, ask.basis, facts, moves, ask.countries)) }
     } else { news.straits.push(map.reads.moves.StraitVerdicts.nothing()) }
+    if now.has_raids && ask.facts is .Some(facts) && ask.world is .Some(world) {
+        match move (try held.raids_of_line(on, kept, ask.line, world, facts, goes_on && held.known[0].has_raids)) {
+            .Ok(own) => news.raids.push(own)
+            .Err(refused) => news.refused.push("Raids: ${refused.why}")
+        }
+    }
+    // What is known of a line stays when more of it cannot be told, but it says nothing about another one.
+    if news.raids.is_empty() && !goes_on { news.raids.push(map.raids.RaidMemory.nothing()) }
     news.known.push(now)
     news
+}
+
+/// What scripts and ways tell of the raids of a line. `goes_on`: the line has grown since they were asked last.
+priv fn Held.raids_of_line(held: Held, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, world: map.world.World, facts: script.triggers.Facts, goes_on: bool) -> map.raids.RaidMemory needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    if !goes_on { return map.raids.RaidMemory.read(on, kept, line, world, facts)? }
+    let raids = held.past.raids.clone()
+    raids.follow(on, kept, line, world, facts)?
+    raids
 }
 
 priv fn near_of(on: record.file.Recording, wanted: map.hour.Wanted) -> map.hour.Near needs { record.file.Reading, std.tasks.Tasks } {
@@ -268,7 +304,7 @@ priv fn Held.next_marks(held: Held, on: record.file.Recording) -> Option<u64> {
 /// Takes in what was read: under 0.1 ms, no file and no copy. None when it no longer fits, because something else was taken in meanwhile: then
 /// read the step again, which `next` still names. Behind it every view shows its hour anew by itself.
 pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
-    let HeldNews { step, followed, joined, near, marks, marked, rosters, straits, known } = move news
+    let HeldNews { step, followed, joined, near, marks, marked, rosters, straits, raids, known, refused } = move news
     for own in move followed {
         if !held.history.take(own) { return .None }
         // New hours may have brought battles.
@@ -285,7 +321,14 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
         own.version = std.num.max(own.version, held.past.straits.version + 1)
         held.past.straits = move own
     }
-    if !known.is_empty() { held.known = known }
+    for own in move raids {
+        own.version = std.num.max(own.version, held.past.raids.version + 1)
+        held.past.raids = move own
+    }
+    if !known.is_empty() {
+        held.known = known
+        held.refused = refused
+    }
     // Without news of a run there is none that waits.
     let is_done = step != .Past || marked.is_empty()
     for own in marked {
@@ -300,5 +343,10 @@ pub fn Held.take(mut held: Held, move news: HeldNews) -> Option<HeldBefore> {
 
 pub fn Held.bytes(held: Held) -> u64 { held.history.memory() + held.near.memory() }
 
-/// Columns that are read from the file at every hour because the recording is damaged there, for the list of limitations.
-pub fn Held.told(held: Held) -> Vec<str> { [own.text() for own in held.history.unheld] }
+/// Columns that are read from the file at every hour because the recording is damaged there, and what could not be worked out over a line, for the list of
+/// limitations.
+pub fn Held.told(held: Held) -> Vec<str> {
+    let out = [own.text() for own in held.history.unheld]
+    out.append_cloned(held.refused)
+    out
+}

@@ -260,7 +260,10 @@ priv fn View.write_finish(mut view_: View, world: map.world.World, card: wgpu.Ca
 /// Works out and writes everything that the rest of the picture is drawn with, ties it, and says which commands it needs.
 priv fn View.prepare(mut view_: View, given: MapGiven, card: wgpu.Card) needs { ViewWork } fails { wgpu.CardFault } {
     let .Some(before) = view_.now else { return }
-    if !before.is_halved {
+    if before.is_halved {
+        // The numbers of the first half are with the card already. Those of the rest go behind them.
+        view_.constants.go_on()
+    } else {
         view_.begin(given, card)?
         view_.prepare_ground(given, card)?
     }
@@ -333,9 +336,12 @@ priv fn View.prepare_over(mut view_: View, given: MapGiven, now: PictureNow, car
         let texts = map.names.TextsSeen { camera, size, copies: sight.offsets, graphics, interface: now.interface, ground }
         key.texts = view_.passes.texts[0].prepare(view_.texts, parts.letters[0], parts.sprites[0], texts, card, mut view_.constants, mut view_.writes)?
     }
-    if !parts.weather.is_empty() && !view_.passes.weather.is_empty() && !view_.figures.weather.is_empty() { key.smoke = view_.passes.weather[0].prepare(mut view_.figures.weather[0], card, camera, size, mut view_.constants, mut view_.writes)? }
-    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: sight, times: now.moved, shows, selected: [] }
-    view_.figures.list(moves, view_.frames, now.casts, key.arrows, key.texts, key.smoke, mut view_.passes.lines, mut view_.constants)
+    let has_weather = shows.has_particles && !parts.weather.is_empty() && !view_.passes.weather.is_empty() && !view_.figures.weather.is_empty()
+    if has_weather { key.smoke = view_.passes.weather[0].prepare(mut view_.figures.weather[0], card, camera, size, mut view_.constants, mut view_.writes)? }
+    key.person = view_.figures.person.is_there()
+    view_.frame_person(now)?
+    let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times: now.moved, shows, selected: [] }
+    view_.figures.list(moves, view_.frames, now.casts, key.arrows, key.texts, has_weather, mut view_.passes.lines, mut view_.constants)
     if now.interface && graphics.country_names && !parts.sprites.is_empty() && !view_.passes.names.is_empty() {
         key.names = true
         let fade = view_.fade_names(given.world, now)

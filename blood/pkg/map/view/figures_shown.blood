@@ -69,6 +69,8 @@ struct FiguresShown {
     convoys: map.units.ConvoysShown
     unit_crowd: map.models.Crowd = map.models.Crowd {}
     flights: map.aircraft.FlightsShown
+    /// The one that a person walks as or flies.
+    person: PersonShown = PersonShown {}
     /// The models that this view has met: of units with ships, and of planes.
     unit_stock: map.units.Stock
     plane_stock: map.units.Stock
@@ -222,15 +224,15 @@ struct HourStep {
 /// Whether a layer has to be handed on: it was built anew, or the hour jumped, for then nothing may hang on what was shown before.
 priv fn HourStep.is_due(step: HourStep, is_new: bool) -> bool { is_new || (step.is_other && !step.goes_on) }
 
-/// Hands on what the layers say of the hour. Without news it does nothing.
-fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
+/// Hands on what the layers say of the hour. Without news it does nothing. `raids` says whether the layer with the raids has another result.
+fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
     let parts: view map.world.Parts = world.parts
     let strikes = taken.is_new(slot, .Strikes)
     if (strikes || step.is_other) && !parts.table.is_empty() {
         let impacts: [map.models.Impact] = if slot.out(.Strikes) is .Some(out) { out.strikes[0].impacts.view_of() } else { [] }
         own.table.strikes.receive(parts.table[0], impacts, step.is_other && !step.goes_on, step.time)
     }
-    own.take_units(world, slot, step, mut taken)
+    own.take_units(world, slot, step, raids, mut taken)
     let trains = taken.is_new(slot, .Trains)
     if step.is_due(trains) { own.trains.take(if slot.out(.Trains) is .Some(out) { out.trains[0].plan } else { own.no_trains }, step.goes_on) }
     let buildings = taken.is_new(slot, .Buildings)
@@ -259,7 +261,7 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
     if step.is_due(weather) { own.weather[0].take(parts.weather[0], if slot.out(.Weather) is .Some(out) { out.weather[0].hour } else { own.no_weather }, !step.goes_on) }
 }
 
-priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, mut taken: Taken) {
+priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
     let parts: view map.world.Parts = world.parts
     let (units, ships, convoys) = (taken.is_new(slot, .Units), taken.is_new(slot, .Ships), taken.is_new(slot, .Convoys))
     if step.is_due(units || ships) {
@@ -269,11 +271,12 @@ priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, s
         own.units.take(standings, places, fleet, !step.goes_on)
     }
     if convoys && slot.out(.Convoys) is .Some(out) && !parts.figures.is_empty() && parts.figures[0].routes is .Ok(defines) { own.convoys.take(out.convoys[0].routes, defines.convoys) }
-    if units || ships || convoys || own.lacks_for[0] != own.unit_stock.version {
+    if units || ships || convoys || raids || own.lacks_for[0] != own.unit_stock.version {
         own.wanted.clear()
         if slot.out(.Units) is .Some(out) { for figure in out.units[0].figures { own.wanted.push(figure.entity) } }
         if slot.out(.Ships) is .Some(out) { out.ships[0].fleet.entities(mut own.wanted) }
         if slot.out(.Convoys) is .Some(out) && out.convoys[0].routes.convoy is .Some(ship) { own.wanted.push(ship) }
+        if slot.out(.Scripts) is .Some(out) { for flight in out.scripts[0].raid_icons.flights { own.wanted.push(flight.entity) } }
         own.miss(0)
     }
 }
@@ -428,7 +431,37 @@ priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, giv
     own.place_units(turn)
 }
 
-/// Units, ships and convoys stand in one crowd.
+/// Whether nothing that stood on the ground in the picture before smokes or shines. The first half of a far picture knows only the lamps of the table, and the
+/// figures move behind it: the picture in which a camera has just risen, and one with raids under way, are drawn whole.
+fn FiguresShown.are_quiet(own: FiguresShown, lines: map.lines.LinesView, shows: Shows) -> bool {
+    for at in 0..FIGURE_KINDS {
+        let kind = FigureKind.of(at)
+        if kind is .Table || !own.tells(kind, shows) || own.hides(kind, shows.graphics) { continue }
+        if !own.crowd(lines, kind).events.is_empty() { return false }
+    }
+    true
+}
+
+/// How much of the hour has passed for the planes and ships of raids: they stand still until the next one. The Rust app never asks for another moment
+/// (viewer/src/app.rs, `tick`).
+priv const RAID_TICK: f32 = 0.0f32
+
+/// The planes and ships of raids that are under way, behind the units and before the convoys.
+priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
+    let parts: view map.world.Parts = turn.world.parts
+    if parts.raids.is_empty() || parts.arrows.is_empty() { return }
+    let .Some(out) = turn.slot.out(.Scripts) else { return }
+    let made: view map.raids.RaidIcons = out.scripts[0].raid_icons
+    if made.flights.is_empty() { return }
+    let told: view Result<content.raids.RaidGraphicsDefines, str> = parts.arrows[0].raids
+    let .Ok(rules) = told else { return }
+    for at in 0..made.flights.len() {
+        let .Some(figure) = made.figure(at, parts.raids[0], turn.world.basis().heights(), rules, RAID_TICK) else { continue }
+        if map.units.raid_figure(own.unit_stock, figure) is .Some(placed) { own.placed.push(placed) }
+    }
+}
+
+/// Units, ships, raids and convoys stand in one crowd.
 priv fn FiguresShown.place_units(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
     let (world, times, graphics) = (turn.world, turn.times, turn.shows.graphics)
     let parts: view map.world.Parts = world.parts
@@ -436,6 +469,7 @@ priv fn FiguresShown.place_units(mut own: FiguresShown, turn: FiguresTurn) needs
     std.mem.swap(mut own.placed, mut own.placed_before)
     own.placed.clear()
     own.placed.append_copy(own.units.placed)
+    own.place_raids(turn)
     if !parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, turn.now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
         let start: map.units.ConvoyStart = if times.jumps || times.film_starts { .Repeatable } else { .Fresh(times.gliding.to_bits()) }
         own.convoys.advance(own.unit_stock, defines.convoys, start, times.ambient, world.basis().heights(), mut own.placed, mut own.refused)
@@ -484,7 +518,8 @@ fn FiguresShown.rain(mut own: FiguresShown, turn: FiguresTurn, lines: map.lines.
         if times.ambient > 0.0f32 && own.tells(kind, turn.shows) { own.happenings[at].gather(own.crowd(lines, kind), at.to_u32(), own.hides(kind, graphics), mut events) }
         own.ends[at] = events.len()
     }
-    if parts.weather.is_empty() || own.weather.is_empty() {
+    if times.ambient > 0.0f32 && own.person.is_there() { own.happenings[own.person.kind().place()].gather(own.person.crowd, FIGURE_KINDS.to_u32(), false, mut events) }
+    if parts.weather.is_empty() || own.weather.is_empty() || !turn.shows.has_particles {
         own.events = events
         own.drop_smoke(lines)
         return
@@ -528,34 +563,47 @@ priv fn FiguresShown.learn_happenings(mut own: FiguresShown, world: map.world.Wo
     }
 }
 
-/// Tells the figures which of their smoke is gone.
+/// Tells the figures which of their smoke is gone: exactly the event that the weather named, for others of the same figure may smoke on.
 priv fn FiguresShown.finish_smoke(mut own: FiguresShown) {
     for at in 0..own.finished.len() {
         let place = own.finished[at].to_u64()
         let kind: u64 = 0
         while kind < FIGURE_KINDS && own.ends[kind] <= place { kind += 1 }
-        if kind == FIGURE_KINDS { continue }
-        let key = own.events[place].key
+        let turn = if kind == 0 { place } else { place - own.ends[kind - 1] }
+        if kind == FIGURE_KINDS {
+            finish_one_smoke(mut own.person.crowd, own.happenings[own.person.kind().place()], turn)
+            continue
+        }
         match FigureKind.of(kind) {
-            .Table => finish_one_smoke(mut own.table.crowd, key)
-            .Sprawl => finish_one_smoke(mut own.sprawl.crowd, key)
-            .Buildings => finish_one_smoke(mut own.buildings.crowd, key)
-            .Units => finish_one_smoke(mut own.unit_crowd, key)
+            .Table => finish_one_smoke(mut own.table.crowd, own.happenings[kind], turn)
+            .Sprawl => finish_one_smoke(mut own.sprawl.crowd, own.happenings[kind], turn)
+            .Buildings => finish_one_smoke(mut own.buildings.crowd, own.happenings[kind], turn)
+            .Units => finish_one_smoke(mut own.unit_crowd, own.happenings[kind], turn)
             .Bridges => {}
-            .Aircraft => finish_one_smoke(mut own.flights.crowd, key)
-            .Trains => finish_one_smoke(mut own.trains.crowd, key)
+            .Aircraft => finish_one_smoke(mut own.flights.crowd, own.happenings[kind], turn)
+            .Trains => finish_one_smoke(mut own.trains.crowd, own.happenings[kind], turn)
         }
     }
 }
 
-/// `key` is `Event.packed_key`: the figure, and since when.
-priv fn finish_one_smoke(mut crowd: map.models.Crowd, key: [u64; 2]) {
-    for at in 0..crowd.events.len() {
-        let event = crowd.events[at]
-        let .Some(number) = event.kept else { continue }
-        let actor = event.key.actor
-        if actor.seed.to_u64() << 32 | actor.identity.to_u64() == key[0] && event.key.since.to_u64() == key[1] >> 32 { crowd.finish(actor, number) }
+priv fn finish_one_smoke(mut crowd: map.models.Crowd, happenings: map.models.Happenings, turn: u64) {
+    let .Some(at) = gathered_event(crowd.events, happenings, turn) else { return }
+    let event = crowd.events[at]
+    if event.kept is .Some(number) { crowd.finish(event.key.actor, number) }
+}
+
+/// Which event of a crowd is number `turn` of those that `Happenings.gather` took. It leaves out the ones that neither smoke nor shine.
+fn gathered_event(events: [map.models.Event], happenings: map.models.Happenings, turn: u64) -> Option<u64> {
+    let left = turn
+    for at in 0..events.len() {
+        let event = events[at]
+        let place = happenings.starts[event.key.actor.model.to_u64()][event.key.node.to_u64()][event.clip.to_u64()] + event.ordinal
+        let (particle, light) = happenings.smoke[place.to_u64()]
+        if particle is .None && light is .None { continue }
+        if left == 0 { return .Some(at) }
+        left -= 1
     }
+    .None
 }
 
 /// Without weather nobody draws smoke, so that all of it is gone at once.
@@ -567,6 +615,7 @@ priv fn FiguresShown.drop_smoke(mut own: FiguresShown, lines: map.lines.LinesVie
     drop_all_smoke(mut own.unit_crowd)
     drop_all_smoke(mut own.flights.crowd)
     drop_all_smoke(mut own.trains.crowd)
+    drop_all_smoke(mut own.person.crowd)
 }
 priv fn drop_all_smoke(mut crowd: map.models.Crowd) {
     for at in 0..crowd.events.len() {
@@ -584,9 +633,9 @@ struct FigureFrames {
     actors: Vec<u32> = []
 }
 
-/// Finds what the cameras see, and adds it to the lists. `has_arrows`, `has_texts` and `has_smoke` say what else is drawn between the lists: a shader
-/// that reads what the figure before left behind finds that of somebody else then.
-fn FiguresShown.list(mut own: FiguresShown, turn: FiguresTurn, frames: FigureFrames, casts: bool, has_arrows: bool, has_texts: bool, has_smoke: bool, mut lines: map.lines.LinesView, mut constants: map.base.Constants) needs { sys.maths.C } {
+/// Finds what the cameras see, and adds it to the lists. `has_arrows`, `has_texts` and `has_weather` say what else is drawn between the lists: a shader
+/// that reads what the figure before left behind finds that of somebody else then. Weather counts also where no particle is in view, as in the Rust app.
+fn FiguresShown.list(mut own: FiguresShown, turn: FiguresTurn, frames: FigureFrames, casts: bool, has_arrows: bool, has_texts: bool, has_weather: bool, mut lines: map.lines.LinesView, mut constants: map.base.Constants) needs { sys.maths.C } {
     let (world, now) = (turn.world, turn.now)
     own.models.begin()
     own.solid_lists.clear()
@@ -596,16 +645,22 @@ fn FiguresShown.list(mut own: FiguresShown, turn: FiguresTurn, frames: FigureFra
     if casts {
         own.cast_list = own.models.list()
         for at in 0..FIGURE_KINDS { own.cast(world, now, at, frames, mut constants) }
+        if own.person.is_there() { own.cast_person(turn, frames, mut constants) }
         own.note_casting()
     }
     for queue in [map.models.Queue.Solid, map.models.Queue.Clear] {
         for camera in 0..now.views.len() {
-            let is_forgotten = if queue == .Solid { has_arrows } else { camera > 0 && (has_texts || has_smoke) }
+            let is_forgotten = if queue == .Solid { has_arrows } else { camera > 0 && (has_texts || has_weather) }
             if is_forgotten { own.models.forget_pixels() }
             let number = own.models.list()
             if queue == .Solid { own.solid_lists.push(number) } else { own.clear_lists.push(number) }
             for at in 0..FIGURE_KINDS { if own.is_on[at] { own.add(world, at, queue, camera.to_u32(), frames, mut constants) } }
         }
+        if !own.person.is_there() { continue }
+        if queue == .Clear && (has_texts || has_weather) { own.models.forget_pixels() }
+        let number = own.models.list()
+        if queue == .Solid { own.person.solid_list = number } else { own.person.clear_list = number }
+        own.add_person(turn, queue, mut constants)
     }
     own.swap_crowds(mut lines)
 }
@@ -656,6 +711,7 @@ priv fn FiguresShown.note_casting(mut own: FiguresShown) {
     for at in 0..FIGURE_KINDS {
         own.casting.push(if !own.is_on[at] || own.room[at].is_empty() { 0 } else if own.room[at].counted.played > 0 { own.number << 1 | 1 } else { own.room[at].version << 1 })
     }
+    own.casting.push(if !own.person.is_there() { 0 } else if own.person.crowd.counted.played > 0 { own.number << 1 | 1 } else { own.person.crowd.version << 1 })
 }
 
 /// In how many seconds figures look different although hour and camera stand. 0: in the next picture. The cheap questions come first.
@@ -680,7 +736,7 @@ fn FiguresShown.next_due(mut own: FiguresShown, turn: FiguresTurn, mut lines: ma
         own.room[at] = move crowd
     }
     own.swap_crowds(mut lines)
-    if moves { .Some(0.0f32) } else { own.next_arrival(turn) }
+    if moves || own.person_moves(turn) { .Some(0.0f32) } else { own.next_arrival(turn) }
 }
 
 /// In how many seconds a train, a plane, a convoy or a missile first comes into the picture.
@@ -711,6 +767,7 @@ fn FiguresShown.restart(mut own: FiguresShown, mut lines: map.lines.LinesView) {
     own.buildings.crowd.restart()
     own.trains.crowd.restart()
     own.flights.restart()
+    own.person.crowd.restart()
     for rails in mut lines.rails { rails.bridges.restart() }
     own.rail_fade = map.lines.RailFade {}
     own.train_fade = map.lines.RailFade {}
@@ -722,5 +779,6 @@ fn FiguresShown.told(own: FiguresShown, world: map.world.World, lines: map.lines
         let kind = FigureKind.of(at)
         if own.library(world, kind) is .Some(library) { for line in own.crowd(lines, kind).told(library, kind.label()) { out.push(line.clone()) } }
     }
+    if own.person.is_there() && own.library(world, own.person.kind()) is .Some(library) { for line in own.person.crowd.told(library, own.person.kind().label()) { out.push(line.clone()) } }
     for stock in [own.unit_stock.told(), own.plane_stock.told()] { for line in stock { out.push(line.clone()) } }
 }

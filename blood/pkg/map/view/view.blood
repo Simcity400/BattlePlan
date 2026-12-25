@@ -122,7 +122,7 @@ struct ViewAsked {
     fraction: f32
     line: u64
     recording: u64
-    past: [u64; 3]
+    past: [u64; 4]
     scripts: u64
     world: u64
     camera: map.base.Camera
@@ -132,6 +132,7 @@ struct ViewAsked {
     radar: bool
     leave_out: LeaveOut
     target: Option<map.base.Placement>
+    person: Option<PersonFigure>
 }
 
 /// Takes the pipelines for the parts of the first picture (`PassSet.open`) and makes the targets. `format` is that of the picture which `paint`
@@ -231,7 +232,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn,
     if view_.sight.is_empty() || !view_.sight[0].is_of(turn.camera, size) { view_.sight = [Sight.of(turn.camera, size)] }
     view_.camera = turn.camera
     let (times, shows) = (Times.of(turn, view_.before), Shows.of(turn))
-    let flat = is_flat(turn.camera, given.world.basis().limits, shows) && !view_.figures.rail_fade.shows() && !view_.figures.train_fade.shows()
+    let flat = is_flat(turn.camera, given.world.basis().limits, shows) && !view_.figures.rail_fade.shows() && !view_.figures.train_fade.shows() && view_.figures.are_quiet(view_.passes.lines, shows)
     let is_asked_anew = view_.own.follow(turn.options, turn.marked) || !view_.is_asked_alike(given, source, turn)
     view_.turn_slot(given, source, turn, if flat { .Front } else { .Every })?
     let step = view_.follow_hour(source, turn, times)
@@ -273,7 +274,7 @@ pub fn View.go(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn,
 priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
     if !view_.is_drawn || view_.shown is .None || !view_.is_asked_alike(given, source, turn) || !view_.hour.is_for(turn.marked) { return false }
     let asked: view ViewAsked = view_.asked[0]
-    if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera { return false }
+    if asked.hour != turn.hour || asked.fraction != turn.fraction || asked.camera != turn.camera || asked.person != turn.person { return false }
     let .Some((clocks, pace)) = view_.before else { return false }
     if pace.jumps() != turn.pace.jumps() || turn.pace is .Film { .. } { return false }
     let (ambient, gliding) = (turn.clocks.ambient - clocks.ambient, turn.clocks.gliding - clocks.gliding)
@@ -282,29 +283,30 @@ priv fn View.stands(view_: View, given: MapGiven, source: Source, turn: ViewTurn
     if view_.due is .Some(seconds) { ambient.max(gliding) < seconds } else { true }
 }
 
-/// Whether everything but the hour, the camera, the clocks and what is marked is as in the picture before.
+/// Whether everything but the hour, the camera, the clocks, the person's own figure and what is marked is as in the picture before.
 priv fn View.is_asked_alike(view_: View, given: MapGiven, source: Source, turn: ViewTurn) -> bool {
     if view_.asked.len() != 1 { return false }
     let asked: view ViewAsked = view_.asked[0]
     asked.line == source.line.id && asked.recording == source.held.history.stamp && asked.past == past_versions(source) && asked.scripts == view_.scripts.version && asked.world == given.world.version() && asked.size == view_.shape.size && asked.interface == turn.interface && asked.radar == turn.radar && asked.leave_out == turn.leave_out && asked.target == turn.target && asked.options == turn.options
 }
 
-priv fn past_versions(source: Source) -> [u64; 3] {
+priv fn past_versions(source: Source) -> [u64; 4] {
     let past: view HeldPast = source.held.past
-    [past.marks.version, past.rosters.version, past.straits.version]
+    [past.marks.version, past.rosters.version, past.straits.version, past.raids.version]
 }
 
 priv fn View.note_asked(mut view_: View, given: MapGiven, source: Source, turn: ViewTurn) {
     if !view_.is_asked_alike(given, source, turn) {
         view_.asked = [ViewAsked {
             hour: turn.hour, fraction: turn.fraction, line: source.line.id, recording: source.held.history.stamp, past: past_versions(source), scripts: view_.scripts.version, world: given.world.version()
-            camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target
+            camera: turn.camera, size: view_.shape.size, options: turn.options.to_owned(), interface: turn.interface, radar: turn.radar, leave_out: turn.leave_out, target: turn.target, person: turn.person
         }]
         return
     }
     view_.asked[0].hour = turn.hour
     view_.asked[0].fraction = turn.fraction
     view_.asked[0].camera = turn.camera
+    view_.asked[0].person = turn.person
 }
 
 /// Whether a part of the still map is still being read.
@@ -324,7 +326,7 @@ priv fn View.turn_slot(mut view_: View, given: MapGiven, source: Source, turn: V
     let at: Option<record.file.RunHour> = if moment is .Ok(own) { .Some(own.at) } else { .None }
     let camera = map.layers.run.Heights { height: turn.camera.height, target: if turn.target is .Some(place) { .Some(place.height) } else { .None } }
     let ask = HourAsk {
-        options: turn.options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), scripts: view_.scripts.given(given, at), scripts_version: view_.scripts.version, campaign: view_.scripts.campaign(given)
+        options: turn.options, camera, ground: view_.sight[0].ground, world: given.world, own: .Some(view_.own.reads), scripts: view_.scripts.given(given, at), scripts_version: view_.scripts.version, campaign: view_.scripts.campaign(given), raid_offers: .Some(view_.scripts.offers)
     }
     view_.slot.turn(source, turn.hour, ask, part)?
 }
@@ -386,8 +388,8 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
     let basis = given.world.basis()
     let intel = view_.taken.is_new(view_.slot, .Intel)
     if intel { for own in mut view_.passes.fog { let _ = own.take(if view_.slot.out(.Intel) is .Some(out) { .Some(out.intel[0]) } else { .None }) } }
-    let (orders, routes) = (view_.taken.is_new(view_.slot, .Orders), view_.taken.is_new(view_.slot, .Convoys))
-    if !parts.arrows.is_empty() && (orders || routes || has_news) {
+    let (orders, routes, raids) = (view_.taken.is_new(view_.slot, .Orders), view_.taken.is_new(view_.slot, .Convoys), view_.taken.is_new(view_.slot, .Scripts))
+    if !parts.arrows.is_empty() && (orders || routes || raids || has_news) {
         for own in mut view_.passes.bands { own.take(view_.hour.ribbons(view_.slot), parts.arrows[0]) }
         if view_.slot.shown is .Some(now) { for own in mut view_.passes.moving { own.take(parts.arrows[0].moving, view_.hour.ways, now, !step.goes_on, basis.heights()) } }
     }
@@ -399,7 +401,7 @@ priv fn View.take_beside(mut view_: View, given: MapGiven, source: Source, turn:
         }
         view_.take_texts(given, source, turn, step, times)
     }
-    view_.figures.take(given.world, view_.slot, step, mut view_.taken)
+    view_.figures.take(given.world, view_.slot, step, raids, mut view_.taken)
 }
 
 /// Hands the texts of the hour on. What comes down with them burns on the table's figures.
@@ -428,6 +430,7 @@ priv fn View.move_figures(mut view_: View, given: MapGiven, source: Source, turn
     if step.is_other || times.starts { view_.figures.offer_ways(given.world, view_.slot, mut view_.glides) }
     let moves = FiguresTurn { world: given.world, slot: view_.slot, now: view_.sight[0], times, shows, selected: turn.marked.units }
     view_.figures.advance(moves, mut view_.glides, mut view_.passes.lines)
+    view_.figures.place_person(turn.person, moves)
     if !parts.letters.is_empty() {
         let (basis, sight): (view map.world.Basis, view Sight) = (given.world.basis(), view_.sight[0])
         view_.texts.advance(parts.letters[0], turn.camera, times.gliding, { province => sight.shows(basis, province) })

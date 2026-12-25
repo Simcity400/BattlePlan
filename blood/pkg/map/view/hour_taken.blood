@@ -225,8 +225,7 @@ fn HourShown.find_flights(mut own: HourShown, given: HourGiven) needs { sys.math
 fn HourShown.ribbons(own: HourShown, slot: HourSlot) -> map.aircraft.BandsGiven from { own, slot } {
     map.aircraft.BandsGiven {
         plans: if slot.out(.Orders) is .Some(out) { .Some(out.orders[0].plans.ribbons) } else { .None }
-        // Raids have no layer of their own yet: unit M22 brings one.
-        raids: .None
+        raids: if slot.out(.Scripts) is .Some(out) { .Some(out.scripts[0].raid_icons.ribbons) } else { .None }
         trade: if slot.out(.Convoys) is .Some(out) { .Some(out.convoys[0].routes.ribbons) } else { .None }
         air: if own.flies { [.Some(own.missions.ribbons), .Some(own.transfers.ribbons)] } else { [.None, .None] }
     }
