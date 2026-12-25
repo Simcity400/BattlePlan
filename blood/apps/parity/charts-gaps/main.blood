@@ -4,14 +4,14 @@ namespace parity_charts_gaps
 
 struct Failed { message: str }
 fn failed(why: str) -> Failed { Failed { message: why.clone() } }
-const USAGE: str = "rows RECORDING HOURS GAME USER CACHE\nasks"
+const USAGE: str = "rows RECORDING HOURS GAME USER CACHE\nasks\ncost RECORDING"
 pub bundle All = { campaign.content.Reading, record.file.Reading, std.tasks.Tasks, std.sys.Stdio }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     let done = try {
         provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C, sys.process.Native } {
-            if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else { fail failed(USAGE) }
+            if args.len() == 1 && args[0] == "asks" { asks()? } else if args.len() == 6 && args[0] == "rows" { rows(args)? } else if args.len() == 2 && args[0] == "cost" { cost(args[1])? } else { fail failed(USAGE) }
         }
     }
     if done is .Err(Failed { message }) {
@@ -21,6 +21,34 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     0
 }
 fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail failed("nobody reads what is printed") } }
+
+/// What the orders of each history cost, piece by piece: processor time of all threads.
+priv fn cost(path: str) needs { All, sys.process.Native, std.sys.Clock } fails { Failed } {
+    let own = campaign.open.Campaign.start(campaign.open.Opening { path: path.clone(), joins: std.BTreeMap.new() }, record.write.Stop.new()) catch { why => fail failed(why.text()) }
+    defer own.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let began = sys.process.process_ns()
+    let records = record.session.RecordedCampaign.of(own.recording, mut unpacker) catch { why => fail failed(why.text()) }
+    say("the recorder's records ${(sys.process.process_ns() - began) / 1_000} us, ${records.records.controls.len()} controls")?
+    let kept = record.hour.Kept.nothing()
+    for line in own.lines {
+        let start = sys.process.process_ns()
+        let commands = campaign.content.commands_of(own.recording, kept, line, records, record.write.Stop.new())
+        let read = sys.process.process_ns()
+        let played = facts.players.Played.of(commands)
+        let counted = sys.process.process_ns()
+        let told = facts.players.clock(played, record.file.RunHour { run: line.stretches[line.stretches.len() - 1].run, hour: line.through() }, line.stretches[0].first).keys.len()
+        say("history ${line.branch.id} of ${line.stretches.len()} runs: packets ${(read - start) / 1_000} us, counted ${(counted - read) / 1_000} us, $told row")?
+    }
+    provide { Placed(Places { areas: std.BTreeMap.new(), weather: .None }) } {
+        for (what, only) in [("what every page needs", facts.all.Dataset.Factories), ("orders of all histories, as a page has them made", .CampaignClock)] {
+            let (start, from) = (sys.process.process_ns(), std.sys.Clock.now())
+            own.prepare([only]) catch { why => fail failed(why.text()) }
+            say("$what: ${(sys.process.process_ns() - start) / 1_000_000} ms of all threads, ${(std.sys.Clock.now() - from) / 1_000_000} ms on the clock")?
+        }
+    }
+}
 
 /// What each view asks with every switch of its own turned on.
 priv fn asks() needs { std.sys.Stdio } fails { Failed } {
