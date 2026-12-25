@@ -178,7 +178,7 @@ priv fn equipment_text(bytes: [u8], what: str) -> str fails { content.Failure } 
 priv const ENTITY: str = "_entity"
 fn is_plane(name: str, keys: Set<str>) -> bool {
     let bytes = std.bytes.of_str(name)
-    if bytes.len() < ENTITY.len() || !std.bytes.ends_with(bytes, std.bytes.of_str(ENTITY)) { return false }
+    if bytes.len() < ENTITY.len() || !name.ends_with(ENTITY) { return false }
     let end = bytes.len() - ENTITY.len()
     if keys.contains(name[..end]) { return true }
     for at in 0..end { if bytes[at] == '_' && keys.contains(name[at + 1..end]) { return true } }

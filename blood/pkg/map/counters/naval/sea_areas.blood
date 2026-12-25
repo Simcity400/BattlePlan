@@ -344,8 +344,8 @@ priv fn features_have_mines(hour: map.hour.Hour, mut rows: Vec<u32>) -> Result<b
 }
 
 /// The mines of all countries, kept until somebody lays or clears some.
-priv struct MineRoom { made_of: Option<(u64, map.hour.LastChange, u64)>, levels: Result<record.derive.naval.MineLevels, str> }
-priv fn MineRoom.read(mut room: MineRoom, hour: map.hour.Hour, links: record.derive.Links, mut rows: Vec<u32>) {
+struct MineRoom { made_of: Option<(u64, map.hour.LastChange, u64)>, levels: Result<record.derive.naval.MineLevels, str> }
+fn MineRoom.read(mut room: MineRoom, hour: map.hour.Hour, links: record.derive.Links, mut rows: Vec<u32>) {
     let table: map.hour.TableAt = match move (try hour.whole(.NavalRegionalMines)) {
         .Ok(own) => own
         .Err(refused) => {
@@ -435,7 +435,7 @@ fn mine_share(value: i64, most: i64) -> f32 {
     fixed.to_f32() / 100_000.0
 }
 /// Our mines in a region and those of all enemies, as shares of the most that a country can have. Nothing where there are none.
-priv fn MineRoom.shares(room: MineRoom, area: u32, own: Option<u32>, links: record.derive.Links, enemies: Result<Vec<u32>, map.hour.Withheld>, most: Result<i64, str>) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+fn MineRoom.shares(room: MineRoom, area: u32, own: Option<u32>, links: record.derive.Links, enemies: Result<Vec<u32>, map.hour.Withheld>, most: Result<i64, str>) -> Option<[f32; 2]> fails { map.hour.Withheld } {
     let limit: i64 = 0
     match most {
         .Ok(number) => { limit = number }

@@ -1,0 +1,116 @@
+/// The app's report of an hour of flights, line by line (Rust: `AircraftPlan::plan_report`).
+namespace map.aircraft
+
+/// A scene that is laid out for the report.
+priv struct Told { sortie: u64, laid: LaidScene }
+/// The planes of a wing in scenes of one kind over a region.
+priv struct WingLine { wing: u64, area: u32, key: str, model: u32, first: u64, count: u64 }
+
+priv fn four(x: f32) -> str { game.text.fixed_f32(x, 4) }
+priv fn at_text(at: [f32; 3]) -> str { "${four(at[0])},${four(at[1])},${four(at[2])}" }
+
+/// The app's report of an hour (`AircraftPlan::report`), for the comparison and the list of limitations. It lays out every way: 10 ms.
+pub fn Flights.report(flights: Flights, aircraft: Aircraft, figures: map.units.Figures, stock: map.units.Stock, heights: map.base.HeightField) -> Vec<str> needs { sys.maths.C } {
+    let library: view map.models.Library = stock.library
+    let flown: Vec<Told> = []
+    let planes: u64 = 0
+    let there: Vec<str> = []
+    if aircraft.rules is .Ok(rules) {
+        for at in 0..flights.sorties.len() {
+            let sortie: view Sortie = flights.sorties[at]
+            let scene: view Scene = aircraft.scenes[sortie.scene.to_u64()]
+            let .Some(models) = sortie.models(stock) else { continue }
+            let laid = lay_scene(sortie, scene, models, library, heights, rules)
+            planes += laid.planes.len()
+            // At time zero every scene is as far as its phase says.
+            if laid.total > 0.0f32 {
+                let time = (sortie.phase * laid.total).rem_euclid(laid.total)
+                for plane in laid.planes {
+                    let .Some((pose, scale)) = laid.stands(plane, sortie, scene, rules.ways, time) else { continue }
+                    there.push("Aircraft t=0 wing ${plane.wing} track ${plane.track} ${library.models[plane.model.to_u64()].name} at ${at_text(pose.translation)} instance scale ${four(scale)}")
+                }
+            }
+            flown.push(Told { sortie: at, laid: move laid })
+        }
+    }
+    let out: Vec<str> = ["Aircraft: $planes generated flight slots, ${there.len()} at time zero, seed 0x41495250; live presentation phase is unrecorded"]
+    tell_impacts(flights, flown, mut out)
+    let taken: Set<u32> = Set.new()
+    for launch in flights.launches {
+        let seed = claim(mut taken, launch_hash(launch))
+        let .Some((_, length)) = launch.played(stock, seed) else { continue }
+        let aim = if launch.targets is .Some(span) { ", explodes in one of ${span.count} region provinces" } else { "" }
+        out.push("Aircraft launch effect: wing ${launch.wing}, ${figures.name(launch.entity)} at ${at_text(launch.position)}, spawns ${four(launch.leaves_after)}s after its pass, plays ${four(length)}s, every ${four(period_of(launch.leaves_after, length))}s$aim")
+    }
+    for own in wing_lines(flights, aircraft, flown) {
+        let model: view map.models.Model = library.models[own.model.to_u64()]
+        let line = "Aircraft wing ${own.wing}, region ${own.area}: ${own.count} slots, ${own.key}, ${model.name}, asset scale "
+        game.text.push_display_f32(mut line, model.scale)
+        out.push(line)
+    }
+    for line in there { out.push(line.clone()) }
+    let used: Vec<(str, u32)> = []
+    for own in flown {
+        let place = flights.sorties[own.sortie].scene
+        if !own.laid.planes.is_empty() && !used.any({ one => one.1 == place }) { used.push((aircraft.scenes[place.to_u64()].key.clone(), place)) }
+    }
+    used.sort()
+    for (_, place) in used { out.push(aircraft.scenes[place.to_u64()].told()) }
+    for line in flights.told { out.push(line.clone()) }
+    out
+}
+
+priv fn tell_impacts(flights: Flights, flown: Vec<Told>, mut out: Vec<str>) {
+    let count: u64 = 0
+    let provinces: Vec<u32> = []
+    for own in flown { if flights.sorties[own.sortie].impact is .Some(impact) && !own.laid.planes.is_empty() {
+        count += own.laid.planes.len()
+        provinces.push(impact.province)
+    } }
+    if count == 0 { return }
+    provinces.sort()
+    provinces.dedup()
+    let list = std.text.join(["$province" for province in provinces], ", ")
+    out.push("Aircraft missile explosions: $count scenarios end at provinces {$list}")
+}
+
+/// By wing, region, scene and the order in which its models first come.
+priv fn wing_lines(flights: Flights, aircraft: Aircraft, flown: Vec<Told>) -> Vec<WingLine> {
+    let lines: Vec<WingLine> = []
+    let places: std.BTreeMap<(u64, u32, u32, u32), u64> = std.BTreeMap.new()
+    let ordinal: u64 = 0
+    for own in flown {
+        let sortie: view Sortie = flights.sorties[own.sortie]
+        for plane in own.laid.planes {
+            let key = (plane.wing, sortie.area, sortie.scene, plane.model)
+            let place = places.get_cloned(key) ?? lines.len()
+            if place == lines.len() {
+                places.insert(key, place)
+                lines.push(WingLine { wing: plane.wing, area: sortie.area, key: aircraft.scenes[sortie.scene.to_u64()].key.clone(), model: plane.model, first: ordinal, count: 0 })
+            }
+            lines[place].count += 1
+            ordinal += 1
+        }
+    }
+    lines.sort_by { a, b => a.wing.cmp(b.wing).then(a.area.cmp(b.area)).then(a.key.cmp(b.key)).then(a.first.cmp(b.first)) }
+    lines
+}
+
+/// The least and the greatest of some numbers.
+@derive(Copy)
+priv struct Between { low: f32 = std.f32.INFINITY, high: f32 = std.f32.NEG_INFINITY }
+priv fn Between.take(mut own: Between, value: f32) { own = Between { low: own.low.min(value), high: own.high.max(value) } }
+
+priv fn Scene.told(scene: Scene) -> str {
+    let (altitude, spacing, speed) = (Between {}, Between {}, Between {})
+    for i in 0..scene.tracks.len() {
+        let poses: view Vec<content.map.mesh.Transform> = scene.tracks[i].poses
+        for frame in 0..poses.len() {
+            altitude.take(poses[frame].translation[1])
+            for other in i + 1..scene.tracks.len() { spacing.take(long(minus(poses[frame].translation, scene.tracks[other].poses[frame].translation))) }
+            if frame + 1 < poses.len() { speed.take(long(minus(poses[frame + 1].translation, poses[frame].translation)) * scene.fps) }
+        }
+    }
+    let pairs = if spacing.low.is_finite() { "${four(spacing.low)}..${four(spacing.high)}" } else { "n/a (single)" }
+    "Aircraft rig ${scene.key}: duration ${four(scene.duration)}s, authored height ${four(altitude.low)}..${four(altitude.high)} above anchor, pair spacing $pairs, speed ${four(speed.low)}..${four(speed.high)} units/animation-second"
+}
