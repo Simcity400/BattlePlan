@@ -111,11 +111,11 @@ test "a jump in front of the place lets what lies between run first" {
     assert first(crossings) == together([[0xb8, 1, 0, 0, 0], watched(0x80), jump_to(THEIRS + 5)])
     assert crossings.changes[0].span == 5
     for wrong in [
-        Crossing { place: THEIRS + 4, ..before }                                                                       // too little room
-        Crossing { place: THEIRS + 6, at_jump: [0x90, 0xb8, 1, 0, 0, 0, 0x90], ..before }                                  // fits: the control below
-        Crossing { at_jump: [0x74, 5, 0x90, 0x90, 0x90, 0x90, 0x90], ..before }                                         // goes elsewhere
-        Crossing { place: THEIRS + 7, at_jump: [0x89, 0xd8, 0xe8, 1, 0, 0, 0, 0x90], ..before }                          // calls behind something else
-        Crossing { shell: 0x4242, ..before }
+        Crossing { place: THEIRS + 4, ..before.clone() }                                                                       // too little room
+        Crossing { place: THEIRS + 6, at_jump: [0x90, 0xb8, 1, 0, 0, 0, 0x90], ..before.clone() }                                  // fits: the control below
+        Crossing { at_jump: [0x74, 5, 0x90, 0x90, 0x90, 0x90, 0x90], ..before.clone() }                                         // goes elsewhere
+        Crossing { place: THEIRS + 7, at_jump: [0x89, 0xd8, 0xe8, 1, 0, 0, 0, 0x90], ..before.clone() }                          // calls behind something else
+        Crossing { shell: 0x4242, ..before.clone() }
     ] {
         let one = made()
         let laid = try one.add(wrong)
@@ -143,8 +143,8 @@ test "a gap takes the long jump, and two bytes at the place lead to it" {
     assert first(crossings) == together([watched(0x80), [0x31, 0xc0], jump_to(THEIRS + 2)])
     assert crossings.changes.len() == 2 && crossings.changes[0].at == THEIRS + 0x40 && crossings.changes[0].after == led(0xe9, THEIRS + 0x40).to_vec()
     assert crossings.changes[1].at == THEIRS && crossings.changes[1].after == [0xebu8, 0x3e].to_vec() && crossings.changes[1].span == 2
-    assert refusal(Crossing { at_jump: [0x31, 0xc0, 0x90, 0x90, 0x90], ..through }) == "the gap for its jump is no gap"
-    assert refusal(Crossing { jump: THEIRS + 0x90, ..through }) == "the gap for its jump is too far away"
+    assert refusal(Crossing { at_jump: [0x31, 0xc0, 0x90, 0x90, 0x90], ..through.clone() }) == "the gap for its jump is no gap"
+    assert refusal(Crossing { jump: THEIRS + 0x90, ..through.clone() }) == "the gap for its jump is too far away"
 }
 
 test "two hooks never share bytes, and a refused one leaves nothing behind" {
