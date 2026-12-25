@@ -1,0 +1,35 @@
+namespace oracle.rest.pass_inputs
+
+test "numbers that the save leaves out" {
+    assert unless(0u32, 0) == .None && unless(5u32, 0) == .Some(5) && counted(0) == .None && counted(-3) == .None && counted(3) == .Some(3)
+    assert from_zero(0) == .Some(0) && from_zero(-1) == .None
+    assert activity_of(.None) == .Some(0) && activity_of(.Some(b"refitting".to_vec())) == .Some(3) && activity_of(.Some(b"sailing".to_vec())) == .None
+}
+
+test "searchers are held against the saved spotters" {
+    let report = oracle.Report.new(.None)
+    let known = record.tables.domains.presentation.NavalSearcher { reference: .Some(7), resolves: .Some(true), roster_owner: .Some(5) }
+    compare_searching([known], [7], "x.searching", mut report)
+    assert report.differences.is_empty() && report.scalar_checks == 2 && report.limitations.len() == 1
+    let refused = record.tables.domains.presentation.NavalSearcher { reference: .None, resolves: .None, roster_owner: .None }
+    let unowned = record.tables.domains.presentation.NavalSearcher { reference: .Some(9), resolves: .Some(true), roster_owner: .None }
+    compare_searching([refused, unowned], [7], "x.searching", mut report)
+    assert report.differences == [
+        "x.searching.len: replay 2, save 1", "x.searching[0]: replay \"raw reference capture refused\", save \"saved raw reference\"", "x.searching[1]: replay Some(9), save None"
+        "x.searching[1].roster_owner: replay \"capture refused\", save \"native roster owner\""
+    ]
+}
+
+test "ship types end at their first zero" {
+    let report = oracle.Report.new(.None)
+    compare_ship_types([.Some(b"carrier\x00x".to_vec()), .None], [b"carrier".to_vec(), b"destroyer".to_vec()], "x.types", mut report)
+    assert report.limitations.len() == 1 && report.differences == ["x.types[1]: replay \"string capture refused\", save \"saved raw string\""]
+}
+
+test "a byte is saved as yes or no" {
+    let report = oracle.Report.new(.None)
+    compare_truth(.Value(.Some(2)), true, "retreat", "x", mut report)
+    compare_truth(.Value(.None), true, "retreat", "x", mut report)
+    compare_truth(.NotRecorded, true, "retreat", "x", mut report)
+    assert report.scalar_checks == 1 && report.differences == ["x.retreat: guarded read refusal: replay \"unavailable\", save true"]
+}

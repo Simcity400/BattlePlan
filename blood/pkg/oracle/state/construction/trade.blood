@@ -1,0 +1,474 @@
+/// What the map of resources shows: where they come from, who has a right to them, the convoys, and the ways they take.
+namespace oracle.state.construction
+
+/// The game's kinds of convoy clients, ways and classes of ways.
+priv const SUPPLY_TRANSFER: u8 = game.values.native.convoy_client.SUPPLY_TRANSFER
+priv const IMPORT: u8 = game.values.native.convoy_client.IMPORT
+priv const LEND_LEASE: u8 = game.values.native.convoy_client.LEND_LEASE
+priv const MARKET: u8 = game.values.native.convoy_client.MARKET
+priv const BY_SEA: u8 = game.values.native.convoy_route.NAVAL
+priv const ORIGIN_CLASS: u8 = game.values.native.convoy_route.ORIGIN_CLASS
+priv const DELIVERY_CLASS: u8 = game.values.native.convoy_route.DELIVERY_CLASS
+/// What the save leaves out: a country's convoys get through a sea without loss.
+priv const FULL_EFFICIENCY: i64 = 100_000
+
+/// The tables of the map. The first that is missing refuses the whole group.
+priv struct Trade {
+    origins: Vec<record.tables.domains.economy.ResourceOriginRow>
+    rights: Vec<record.tables.domains.economy.ResourceRightRow>
+    clients: Vec<record.tables.domains.economy.ConvoyClientRow>
+    routes: Vec<record.tables.domains.economy.TradeRouteRow>
+    regional: Vec<record.tables.domains.economy.RegionalConvoyEfficiencyRow>
+    /// Below this the game calls a way bad.
+    threshold: i64
+}
+
+fn compare_trade(captured: oracle.Captured, save: content.save.Save, kept: Kept, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let threshold = threshold_of(defines)?
+    let origins: Vec<record.tables.domains.economy.ResourceOriginRow> = captured.frame.complete()?
+    let rights: Vec<record.tables.domains.economy.ResourceRightRow> = captured.frame.complete()?
+    let clients: Vec<record.tables.domains.economy.ConvoyClientRow> = captured.frame.complete()?
+    let routes: Vec<record.tables.domains.economy.TradeRouteRow> = captured.frame.complete()?
+    let regional: Vec<record.tables.domains.economy.RegionalConvoyEfficiencyRow> = captured.frame.complete()?
+    let slices = captured.slices()?
+    let resources = record.derive.kept(kept.resources)?
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let trade = Trade { origins, rights, clients, routes, regional, threshold }
+    compare_origins(trade, save, countries, mut report)?
+    compare_rights(trade.rights, save, resources.view_of(), countries, tokens, mut report)?
+    compare_routes(trade.routes, save, slices, captured.frame.hour, countries, mut report)?
+    compare_clients(trade, save, countries, mut report)?
+    compare_deliveries(trade, save, slices, captured.frame.hour, countries, mut report)?
+    compare_regional(trade, save, countries, mut report)?
+    report.limitation("the country save writer omits effective modifiers; production_oil_factor is a runtime read", "CountryOilFactors: runtime-only; no text-save equality claim")
+    report.limitation("the state save writer omits effective modifiers; the temporary resource keys are runtime reads", "StateTemporaryResources: runtime-only; no text-save equality claim")
+    report.limitation("the save writes no strategic region route weight; the game sums it while loading the map", "StrategicRegionWeights: runtime-only; no text-save equality claim")
+}
+priv fn threshold_of(defines: Result<content.defines_values.Defines, str>) -> i64 fails { record.Invalid } {
+    let known = oracle.required("the bad-efficiency threshold", defines)?
+    let read = try known.fixed5("NGraphics", "TRADE_ROUTE_BAD_EFFICIENCY_THRESHOLD")
+    if read is .Err(content.Failure { why, .. }) { fail oracle.invalid("requires the bad-efficiency threshold: $why") }
+    oracle.told_by_content(read)?
+}
+/// Whether the game calls a way with these two efficiencies bad. The product is taken in full width.
+priv fn is_bad(own: i64, lost: i64, threshold: i64) -> bool {
+    let product = game.number.Wide.from_i64(own).wrapping_mul(game.number.Wide.from_i64(lost))
+    let efficiency = product.checked_div(game.number.Wide.from_i64(100_000)) catch { std.Overflow {} => return false }
+    efficiency.cmp(game.number.Wide.from_i64(threshold)) == .Less
+}
+/// "present" or "absent".
+priv fn presence(is_there: bool) -> str { if is_there { "present" } else { "absent" } }
+/// Compares an operand of the convoys. Answers false when this recording is too old to have it.
+priv fn compare_operand<T: Eq + oracle.Debug>(actual: Option<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
+    if actual.is_none() { return false }
+    if saved.is_none() { report.limitation("convoy operand absent from the save, which writes it for every client: not certified", label()) } else { report.equal({ => label() }, actual, saved) }
+    true
+}
+
+/// Where an origin of resources stands in the save: `list` is 0 for a country's own states and 1 for those it has a right to.
+priv fn origin_at(resources: content.save.construction.CountryResources, list: u8, index: u64) -> view content.save.construction.SavedOrigin from { resources } { if list == 0 { resources.origins[index] } else { resources.rights_origins[index].0 } }
+
+priv fn compare_origins(trade: Trade, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    // By country, list and state.
+    let recorded: std.BTreeMap<(Vec<u8>, u8, u32), u64> = std.BTreeMap.new()
+    for at in 0..trade.origins.len() {
+        let row = trade.origins[at]
+        if row.list > 1 { fail oracle.invalid("resource origin of state ${row.state} names list ${row.list}, neither own (0) nor rights (1)") }
+        recorded.insert((countries.required_tag(row.country)?.to_owned(), row.list, row.state), at)
+    }
+    let saved: std.BTreeMap<(Vec<u8>, u8, u32), u64> = std.BTreeMap.new()
+    save.construction.country_resources.for_each { tag, resources =>
+        for index in 0..resources.origins.len() { if resources.origins[index].state is .Some(state) { saved.insert((tag.clone(), 0, state), index) } }
+        for index in 0..resources.rights_origins.len() { if resources.rights_origins[index].0.state is .Some(state) { saved.insert((tag.clone(), 1, state), index) } }
+    }
+    let keys: std.BTreeSet<(Vec<u8>, u8, u32)> = std.BTreeSet.new()
+    recorded.for_each { key, _ => let _ = keys.insert(key.clone()) }
+    saved.for_each { key, _ => let _ = keys.insert(key.clone()) }
+    let compared: u64 = 0
+    let is_dated = true
+    keys.for_each { key =>
+        let (own, written) = (recorded.get_cloned(key), saved.get_cloned(key))
+        let subject = "ResourceOrigins.${std.text.from_utf8_lossy(key.0)}.${if key.1 == 0 { "own" } else { "rights" }}.${key.2}"
+        if own is .Some(at) && written is .Some(index) && save.construction.country_resources.get_view(key.0) is .Some(resources) {
+            compared += 1
+            if !compare_origin(trade.origins[at], index, origin_at(resources, key.1, index), trade.threshold, subject, mut report) { is_dated = false }
+        } else { report.difference(subject, presence(own.is_some()), presence(written.is_some())) }
+    }
+    if !is_dated { report.limitation("the recording predates the convoy requirement before the naval-dominance reduction", "ResourceOrigins.convoys_base: not recorded") }
+    report.compared("ResourceOrigins", compared)
+    report.limitation(
+        "the origin save writer omits the supply-route factor fixed at load and the effective local_resources_factor",
+        "ResourceOrigins.route_factor, local_resources_factor: runtime-only; no text-save equality claim"
+    )
+}
+priv fn compare_origin(row: record.tables.domains.economy.ResourceOriginRow, ordinal: u64, saved: content.save.construction.SavedOrigin, threshold: i64, subject: str, mut report: oracle.Report) -> bool {
+    report.equal({ => "$subject.ordinal" }, row.ordinal, ordinal.to_u32())
+    let efficiency: Option<i64> = .Some(row.efficiency)
+    report.equal({ => "$subject.efficiency" }, efficiency, oracle.raw(saved.efficiency))
+    let bad: Option<bool> = .Some(row.bad)
+    report.equal({ => "$subject.bad" }, bad, bad_of(saved, threshold))
+    report.equal({ => "$subject.convoys_assigned" }, row.convoys_assigned, saved.convoys.assigned)
+    report.equal({ => "$subject.convoys_required" }, row.convoys_required, saved.convoys.required)
+    let base: Option<i32> = if row.convoys_base is .Value(read) { .Some(read) } else { .None }
+    compare_operand(base, saved.request, { => "$subject.convoys_base" }, mut report)
+}
+priv fn bad_of(origin: content.save.construction.SavedOrigin, threshold: i64) -> Option<bool> {
+    let .Some(own) = oracle.raw(origin.client_efficiency[0]) else { return .None }
+    let .Some(lost) = oracle.raw(origin.client_efficiency[1]) else { return .None }
+    .Some(is_bad(own, lost, threshold))
+}
+
+/// Who may use the resources of a foreign state. The save has them by name, the recording by number.
+priv fn compare_rights(rows: [record.tables.domains.economy.ResourceRightRow], save: content.save.Save, resources: [record.tables.domains.economy.ResourceDefinitionRow], countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let recorded: std.BTreeSet<(u32, Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    for row in rows {
+        let .Some(at) = oracle.found(resources.len(), { one => resources[one].id.to_u64() }, row.resource.to_u64()) else { fail oracle.invalid("ResourceRights names resource ${row.resource} absent from ResourceDefinitions") }
+        let name = known_word(tokens, resources[at].token) catch { record.Invalid { why } => fail oracle.invalid("resource ${row.resource}'s name: $why") }
+        let _ = recorded.insert((row.state, name.to_owned(), countries.required_tag(row.holder)?.to_owned()))
+    }
+    let saved: std.BTreeSet<(u32, Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    save.construction.country_resources.for_each { _, held =>
+        for origin in held.origins { if origin.state is .Some(state) { for right in origin.rights { let _ = saved.insert((state, right.0.clone(), right.1.clone())) } } }
+    }
+    let all: std.BTreeSet<(u32, Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    recorded.for_each { right => let _ = all.insert(right.clone()) }
+    saved.for_each { right => let _ = all.insert(right.clone()) }
+    let compared: u64 = 0
+    all.for_each { right =>
+        let (is_recorded, is_saved) = (recorded.contains(right), saved.contains(right))
+        let holder = std.text.from_utf8_lossy(right.2)
+        if is_recorded && is_saved { compared += 1 } else {
+            report.difference("ResourceRights.${right.0}.${std.text.from_utf8_lossy(right.1)}", if is_recorded { holder.clone() } else { "absent" }, if is_saved { holder.clone() } else { "absent" })
+        }
+    }
+    let positions: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in rows { if !positions.insert((row.state, row.ordinal)) { report.difference("ResourceRights.${row.state}.ordinal", row.ordinal, "unique native list position required") } }
+    report.limitation("the resource origin writer sorts resource rights by resource name; native list order is not serialized", "ResourceRights.ordinal: runtime-only; no text-save equality claim")
+    report.compared("ResourceRights", compared)
+}
+
+/// A way as the game draws it. One without both ends or without a path is drawn as nothing.
+priv fn drawn(route: content.save.construction.SavedRoute) -> (u8, u32, u32, Vec<u32>) {
+    let is_sea = route.kind == BY_SEA
+    let start = (if is_sea { route.from_port } else { route.from_state }) ?? 0
+    let end = (if is_sea { route.to_port } else { route.to_state }) ?? 0
+    let path = if is_sea { route.naval_path.clone() } else { route.land_path.clone() }
+    if start == 0 || end == 0 || path.is_empty() { (route.kind, 0, 0, []) } else { (route.kind, start, end, path) }
+}
+/// Where the way of an origin stands in the save.
+@derive(Copy)
+priv struct RoutePlace { list: u8, index: u64 }
+/// The ways that resources take home.
+priv fn compare_routes(rows: [record.tables.domains.economy.TradeRouteRow], save: content.save.Save, slices: oracle.Slices, hour: i32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let saved: std.BTreeMap<(Vec<u8>, u32), RoutePlace> = std.BTreeMap.new()
+    save.construction.country_resources.for_each { tag, resources =>
+        for list in 0..2u8 {
+            let count = if list == 0 { resources.origins.len() } else { resources.rights_origins.len() }
+            for index in 0..count {
+                let origin = origin_at(resources, list, index)
+                let .Some(state) = origin.state else { continue }
+                if origin.route.is_none() { continue }
+                let key = (tag.clone(), state)
+                if saved.contains(key) { fail oracle.invalid("${std.text.from_utf8_lossy(tag)} saves two origin routes from state $state") }
+                saved.insert(key, RoutePlace { list, index })
+            }
+        }
+    }
+    let recorded: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if rows[at].class != ORIGIN_CLASS { continue }
+        let tag = countries.required_tag(rows[at].country)?
+        let key = (tag.to_owned(), rows[at].other)
+        if recorded.contains(key) { fail oracle.invalid("TradeRoutes holds two origin routes of ${oracle.shown(tag)} from state ${rows[at].other}") }
+        recorded.insert(key, at)
+    }
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let keys: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    recorded.for_each { key, _ => let _ = keys.insert(key.clone()) }
+    saved.for_each { key, _ => let _ = keys.insert(key.clone()) }
+    keys.for_each { key => let _ = tags.insert(key.0.clone()) }
+    let unread: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    tags.for_each { tag =>
+        let known = countries.of_tag(tag)
+        let read: Option<i32> = if known is .Some(country) { slices.read_hour(.TradeRoutes, country.id) } else { .None }
+        if read != .Some(hour) {
+            let _ = unread.insert(tag.clone())
+            let told = if read is .Some(earlier) { "read at $earlier" } else if known.is_some() { "never read" } else { "no recorded country" }
+            report.difference("TradeRoutes.${std.text.from_utf8_lossy(tag)}", told, "read at the oracle hour $hour")
+        }
+    }
+    let compared: u64 = 0
+    keys.for_each { key =>
+        if !unread.contains(key.0) {
+            let subject = "TradeRoutes.${std.text.from_utf8_lossy(key.0)}.origin.${key.1}"
+            let (own, written) = (recorded.get_cloned(key), saved.get_cloned(key))
+            if own is .Some(at) && written is .Some(place) && save.construction.country_resources.get_view(key.0) is .Some(resources) && oracle.there(origin_at(resources, place.list, place.index).route) is .Some(route) {
+                compared += 1
+                report.equal({ => subject.clone() }, (rows[at].kind, rows[at].r#from, rows[at].to, rows[at].path.clone()), drawn(route))
+            } else { report.difference(subject, presence(own.is_some()), presence(written.is_some())) }
+        }
+    }
+    report.compared("TradeRoutes", compared)
+    report.limitation(
+        "supply transfer routes are not serialized; shared country delivery routes are saved under resources.delivery_routes",
+        "TradeRoutes class 2: runtime-only; shared delivery routes' state endpoints compare separately, their path geometry is outside this origin-route comparison"
+    )
+}
+
+/// Whether each way of a delivery has a client, and each client its way.
+priv fn compare_delivery_members(trade: Trade, mut report: oracle.Report) {
+    let asked: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in trade.clients { if row.route_class == DELIVERY_CLASS { let _ = asked.insert((row.route_country, row.route_other)) } }
+    let recorded: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in trade.routes { if row.class == DELIVERY_CLASS { let _ = recorded.insert((row.country, row.other)) } }
+    let all: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    asked.for_each { key => let _ = all.insert(key) }
+    recorded.for_each { key => let _ = all.insert(key) }
+    all.for_each { key => report.equal({ => "TradeRoutes.${key.0}.delivery.${key.1}.client_membership" }, recorded.contains(key), asked.contains(key)) }
+    report.compared("TradeRoutes delivery client membership", all.len())
+}
+/// The way of a client in the table, which rises by country, class and the other country.
+priv fn route_of(routes: [record.tables.domains.economy.TradeRouteRow], client: record.tables.domains.economy.ConvoyClientRow) -> Option<u64> {
+    let (country, class, other) = (client.route_country, client.route_class, client.route_other)
+    let at = routes.partition_point({ row => row.country < country || (row.country == country && (row.class < class || (row.class == class && row.other < other))) })
+    if at < routes.len() && routes[at].country == country && routes[at].class == class && routes[at].other == other { .Some(at) } else { .None }
+}
+/// The ways of what is bought on the market.
+priv fn compare_deliveries(trade: Trade, save: content.save.Save, slices: oracle.Slices, hour: i32, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    compare_delivery_members(trade, mut report)
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>, u64)> = std.BTreeSet.new()
+    let (compared, unsaved) = (0u64, 0u64)
+    let contracts = oracle.there(save.economy.purchases)
+    if contracts is .Some(purchases) {
+        purchases.for_each { _, contract =>
+            let subject = "TradeRoutes.market.${std.text.from_utf8_lossy(contract.seller)}.${std.text.from_utf8_lossy(contract.buyer)}"
+            if route_of_contract(trade, contract, subject, slices, hour, countries, mut report)? is .Some(at) {
+                if seen.insert((contract.seller.clone(), contract.buyer.clone(), at)) {
+                    let counterpart: Option<content.save.construction.SavedDeliveryRoute> = if save.construction.country_resources.get_view(contract.seller) is .Some(resources) { resources.delivery_routes.get_cloned(contract.buyer) } else { .None }
+                    if counterpart is .Some(route) {
+                        report.equal({ => "$subject.source_state" }, trade.routes[at].source_state, route.from_state)
+                        report.equal({ => "$subject.destination_state" }, trade.routes[at].destination_state, route.to_state)
+                        compared += 1
+                    } else {
+                        tell_unsaved_ends(trade.routes[at], subject, mut report)
+                        unsaved += 1
+                    }
+                }
+            }
+        }
+    }
+    report.compared("TradeRoutes market saved endpoints", compared)
+    if unsaved != 0 { report.compared("TradeRoutes market endpoints without a saved counterpart (recording self-check)", unsaved) }
+}
+/// Where the way of a contract stands, if its client and the way are there and were read in this hour.
+priv fn route_of_contract(trade: Trade, contract: content.save.economy.Purchase, subject: str, slices: oracle.Slices, hour: i32, countries: oracle.Countries, mut report: oracle.Report) -> Option<u64> fails { record.Invalid } {
+    let handle = (contract.client.id >> 32).to_u32()
+    let place = oracle.found(trade.clients.len(), { one => trade.clients[one].handle.to_u64() }, handle.to_u64())
+    let known: Option<u64> = if place is .Some(at) && trade.clients[at].category == MARKET { place } else { .None }
+    let .Some(at) = known else {
+        report.difference("$subject.client.$handle", "absent", "saved market client required")
+        return .None
+    }
+    let client = trade.clients[at]
+    report.equal({ => "$subject.seller" }, countries.required_tag(client.owner)?, contract.seller)
+    report.equal({ => "$subject.buyer" }, countries.required_tag(client.other)?, contract.buyer)
+    report.equal({ => "$subject.route_seller" }, countries.required_tag(client.route_country)?, contract.seller)
+    report.equal({ => "$subject.route_buyer" }, countries.required_tag(client.route_other)?, contract.buyer)
+    report.equal({ => "$subject.class" }, client.route_class, DELIVERY_CLASS)
+    let .Some(route) = route_of(trade.routes, client) else {
+        report.difference(subject, "absent", "market route row required")
+        return .None
+    }
+    let read = slices.read_hour(.TradeRoutes, trade.routes[route].country)
+    if read != .Some(hour) {
+        report.difference(subject, read, "read at the oracle hour $hour")
+        return .None
+    }
+    .Some(route)
+}
+priv fn tell_unsaved_ends(row: record.tables.domains.economy.TradeRouteRow, subject: str, mut report: oracle.Report) {
+    report.limitation(
+        "this saved market contract's seller/buyer pair has no resources.delivery_routes entry; native endpoint states have no saved counterpart",
+        "$subject: runtime-only; no text-save endpoint equality claim"
+    )
+    if row.kind != 1 && row.kind != 2 { return }
+    if row.source_state.is_none() { report.difference("$subject.source_state", "absent", "native endpoint state required") }
+    if row.destination_state.is_none() { report.difference("$subject.destination_state", "absent", "native endpoint state required") }
+}
+
+/// How many of a country's convoys get through each sea.
+priv fn compare_regional(trade: Trade, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let recorded: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let compared: u64 = 0
+    for row in trade.regional {
+        let tag = countries.required_tag(row.country)?
+        let _ = recorded.insert((tag.to_owned(), row.area))
+        let saved: Option<view std.BTreeMap<u32, content.parser.Decimal>> = if save.countries.get_view(tag) is .Some(country) { oracle.there(country.regional_convoy_efficiency) } else { .None }
+        let .Some(areas) = saved else {
+            report.difference("RegionalConvoyEfficiency.${oracle.shown(tag)}.${row.area}", "present", "no saved strategic navy")
+            continue
+        }
+        compared += 1
+        let expected = if areas.get_view(row.area) is .Some(amount) { amount.raw } else { FULL_EFFICIENCY }
+        report.equal({ => "RegionalConvoyEfficiency.${oracle.shown(tag)}.${row.area}" }, row.efficiency, expected)
+    }
+    let missing: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    save.construction.country_resources.for_each { tag, resources =>
+        for list in 0..2u8 {
+            let count = if list == 0 { resources.origins.len() } else { resources.rights_origins.len() }
+            for index in 0..count {
+                let origin = origin_at(resources, list, index)
+                let .Some(route) = oracle.there(origin.route) else { continue }
+                if route.kind != BY_SEA || bad_of(origin, trade.threshold) != .Some(true) { continue }
+                for area in route.naval_path { if !recorded.contains((tag.clone(), area)) { let _ = missing.insert((tag.clone(), area)) } }
+            }
+        }
+    }
+    missing.for_each { key => report.difference("RegionalConvoyEfficiency.${std.text.from_utf8_lossy(key.0)}.${key.1}", "absent", "crossed by a bad naval origin route") }
+    report.compared("RegionalConvoyEfficiency", compared)
+}
+
+/// Whoever needs convoys, as the save has him.
+priv struct SavedClient {
+    category: u8
+    /// His place in the owner's list, where the save keeps the order.
+    owner_ordinal: Option<u32>
+    /// Owner and the other, where the save names both.
+    ends: Option<[Option<Vec<u8>>; 2]>
+    own: i64
+    lost: i64
+    request: Option<i32>
+    convoys: content.save.economy.ConvoyCounts
+}
+priv fn add_client(mut clients: std.BTreeMap<u32, SavedClient>, id: u64, move client: SavedClient) fails { record.Invalid } {
+    let handle = (id >> 32).to_u32()
+    if clients.contains(handle) { fail oracle.invalid("two saved convoy clients share handle id $handle") }
+    clients.insert(handle, client)
+}
+priv fn saved_clients(economy: content.save.economy.Pack) -> std.BTreeMap<u32, SavedClient> fails { record.Invalid } {
+    let clients: std.BTreeMap<u32, SavedClient> = std.BTreeMap.new()
+    economy.countries.for_each { tag, country =>
+        if oracle.there(country.exports) is .Some(exports) {
+            for exchange in exports.view_of() {
+                let exporter: Option<Vec<u8>> = .Some(tag.clone())
+                add_client(mut clients, exchange.id, SavedClient {
+                    category: IMPORT, owner_ordinal: .None, ends: .Some([exchange.receiver.clone(), exporter]), own: exchange.efficiency.raw, lost: exchange.efficiency_due_to_lost_convoys.raw, request: exchange.request, convoys: exchange.convoys
+                })?
+            }
+        }
+        if oracle.there(country.lend_lease) is .Some(leases) {
+            for ordinal in 0..leases.len() {
+                let exchange: view content.save.economy.LendLease = leases[ordinal]
+                let (giver, receiver): (Option<Vec<u8>>, Option<Vec<u8>>) = (.Some(tag.clone()), .Some(exchange.receiver.clone()))
+                add_client(mut clients, exchange.id, SavedClient {
+                    category: LEND_LEASE, owner_ordinal: .Some(ordinal.to_u32()), ends: .Some([giver, receiver]), own: exchange.efficiency.raw, lost: exchange.efficiency_due_to_lost_convoys.raw, request: exchange.request, convoys: exchange.convoys
+                })?
+            }
+        }
+    }
+    if oracle.there(economy.purchases) is .Some(purchases) {
+        purchases.for_each { _, contract =>
+            let client: view content.save.economy.ContractClient = contract.client
+            add_client(mut clients, client.id, SavedClient {
+                category: MARKET, owner_ordinal: .None, ends: .None, own: client.efficiency.raw, lost: client.efficiency_due_to_lost_convoys.raw, request: client.request, convoys: client.convoys
+            })?
+        }
+    }
+    clients
+}
+priv fn compare_clients(trade: Trade, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let saved = saved_clients(save.economy)?
+    let recorded: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..trade.clients.len() { if trade.clients[at].category != SUPPLY_TRANSFER { recorded.insert(trade.clients[at].handle, at) } }
+    let handles: std.BTreeSet<u32> = std.BTreeSet.new()
+    recorded.for_each { handle, _ => let _ = handles.insert(handle) }
+    saved.for_each { handle, _ => let _ = handles.insert(handle) }
+    let compared: u64 = 0
+    let is_dated = true
+    handles.for_each { handle =>
+        let place = recorded.get_cloned(handle)
+        if place is .Some(at) && saved.get_view(handle) is .Some(client) {
+            compared += 1
+            if !compare_client(trade.clients[at], client, trade.threshold, "ConvoyClients.$handle", countries, mut report)? { is_dated = false }
+        } else { report.difference("ConvoyClients.$handle", presence(place.is_some()), presence(saved.contains(handle))) }
+    }
+    if !is_dated {
+        report.limitation(
+            "the recording predates the convoy client efficiency factors and the convoy requirement before the naval-dominance reduction",
+            "ConvoyClients.efficiency_a, efficiency_b, convoys_base: not recorded"
+        )
+    }
+    check_positions(trade.clients, mut report)
+    report.limitation(
+        "received lend-lease order, directional market contract lists and supply transfer client order are runtime lists omitted by their save writers",
+        "ConvoyClients directional ordinals outside saved outgoing lend-lease: runtime-only; presence and uniqueness checked, no text-save order equality claim"
+    )
+    report.compared("ConvoyClients", compared)
+    report.limitation("the save writes no convoy client for a supply transfer", "ConvoyClients category 1: runtime-only; no text-save equality claim")
+}
+/// Answers false when this recording is too old for one of the operands.
+priv fn compare_client(row: record.tables.domains.economy.ConvoyClientRow, saved: SavedClient, threshold: i64, subject: str, countries: oracle.Countries, mut report: oracle.Report) -> bool fails { record.Invalid } {
+    report.equal({ => "$subject.category" }, row.category, saved.category)
+    if saved.owner_ordinal.is_some() { report.equal({ => "$subject.owner_ordinal" }, row.owner_ordinal, saved.owner_ordinal) }
+    if oracle.there(saved.ends) is .Some(ends) {
+        report.equal({ => "$subject.owner" }, countries.tag(row.owner)?, oracle.lent(ends[0]))
+        report.equal({ => "$subject.other" }, countries.tag(row.other)?, oracle.lent(ends[1]))
+    }
+    report.equal({ => "$subject.bad" }, row.bad, is_bad(saved.own, saved.lost, threshold))
+    report.equal({ => "$subject.convoys_assigned" }, row.convoys_assigned, saved.convoys.assigned)
+    report.equal({ => "$subject.convoys_required" }, row.convoys_required, saved.convoys.required)
+    let recorded_own: Option<i64> = if row.efficiency_a is .Value(read) { .Some(read) } else { .None }
+    let recorded_lost: Option<i64> = if row.efficiency_b is .Value(read) { .Some(read) } else { .None }
+    let recorded_base: Option<i32> = if row.convoys_base is .Value(read) { .Some(read) } else { .None }
+    let has_own = compare_operand(recorded_own, .Some(saved.own), { => "$subject.efficiency_a" }, mut report)
+    let has_lost = compare_operand(recorded_lost, .Some(saved.lost), { => "$subject.efficiency_b" }, mut report)
+    let has_base = compare_operand(recorded_base, saved.request, { => "$subject.convoys_base" }, mut report)
+    has_own && has_lost && has_base
+}
+/// Whether each client has a place of his own in the lists of both countries, where the game keeps such a list.
+priv fn check_positions(rows: [record.tables.domains.economy.ConvoyClientRow], mut report: oracle.Report) {
+    let owners: std.BTreeSet<(u32, u8, u32)> = std.BTreeSet.new()
+    let others: std.BTreeSet<(u32, u8, u32)> = std.BTreeSet.new()
+    for row in rows {
+        if row.category != IMPORT { check_position(row.owner, row.category, row.owner_ordinal, { => "ConvoyClients.${row.handle}.owner_ordinal" }, mut owners, mut report) }
+        if row.category == LEND_LEASE || row.category == MARKET { check_position(row.other, row.category, row.other_ordinal, { => "ConvoyClients.${row.handle}.other_ordinal" }, mut others, mut report) }
+    }
+}
+priv fn check_position(country: u32, category: u8, ordinal: Option<u32>, label: () -> str, mut taken: std.BTreeSet<(u32, u8, u32)>, mut report: oracle.Report) {
+    let .Some(place) = ordinal else {
+        report.difference(label(), "absent", "native list position required")
+        return
+    }
+    if !taken.insert((country, category, place)) { report.difference(label(), "duplicate", "unique native list position") }
+}
+
+test "a way is bad below the threshold, and the product does not wrap" {
+    assert is_bad(50_000, 100_000, 60_000) && !is_bad(60_000, 100_000, 60_000)
+    assert !is_bad(std.i64.MAX, std.i64.MAX, 60_000) && is_bad(std.i64.MIN, std.i64.MAX, 60_000)
+}
+test "a way without an end is drawn as nothing" {
+    let nothing = content.save.construction.SavedRoute { kind: 1, from_state: .Some(3), to_state: .None, from_port: .None, to_port: .None, land_path: [5, 6], naval_path: [] }
+    assert drawn(nothing) == (1, 0, 0, [])
+    let land = content.save.construction.SavedRoute { kind: 1, from_state: .Some(3), to_state: .Some(4), from_port: .None, to_port: .None, land_path: [5, 6], naval_path: [9] }
+    assert drawn(land) == (1, 3, 4, [5, 6])
+    let sea = content.save.construction.SavedRoute { kind: 2, from_state: .Some(3), to_state: .Some(4), from_port: .Some(7), to_port: .Some(8), land_path: [5, 6], naval_path: [9] }
+    assert drawn(sea) == (2, 7, 8, [9])
+}
+test "an operand that is not recorded is told by the answer" {
+    let report = oracle.Report.new(.None)
+    let old: Option<i32> = .None
+    let own: Option<i32> = .Some(5)
+    assert !compare_operand(old, .Some(5), { => "a" }, mut report) && compare_operand(own, .Some(5), { => "a" }, mut report) && report.differences.is_empty()
+    assert compare_operand(own, .Some(6), { => "a" }, mut report) && compare_operand(own, .None, { => "b" }, mut report)
+    assert report.differences == ["a: replay Some(5), save Some(6)"] && report.limitations.len() == 1
+}
+test "two clients in one place of a list are told" {
+    let one = record.tables.domains.economy.ConvoyClientRow {
+        handle: 1, category: MARKET, owner: 5, other: 6, route_class: 1, route_country: 5, route_other: 6, bad: false, convoys_assigned: 0, convoys_required: 0, owner_ordinal: .Some(0), other_ordinal: .None
+        efficiency_a: .NotRecorded, efficiency_b: .NotRecorded, convoys_base: .NotRecorded
+    }
+    let report = oracle.Report.new(.None)
+    check_positions([one, record.tables.domains.economy.ConvoyClientRow { handle: 2, other_ordinal: .Some(3), ..one }], mut report)
+    assert report.differences == ["ConvoyClients.1.other_ordinal: replay \"absent\", save \"native list position required\"", "ConvoyClients.2.owner_ordinal: replay \"duplicate\", save \"unique native list position\""]
+}

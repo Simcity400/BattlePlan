@@ -1,0 +1,357 @@
+/// What the map draws countries, divisions and ships from.
+namespace oracle.rest.map_inputs
+
+/// Six groups: a table each, and two about the country that the game keeps in reserve.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.CountryAppearance) { mut report => try compare_countries(captured, save, mut report) }
+    let _ = report.attempt_table(.ReservedCountryNaming) { mut report => try note_reserved(captured, mut report) }
+    let _ = report.attempt("ReservedCountryNaming saved original tag") { mut report => try compare_reserved_tag(captured, save, mut report) }
+    let _ = report.attempt("ReservedCountryNaming launch sources") { mut report => try compare_launch(captured, save, mut report) }
+    let _ = report.attempt_table(.ArmyIconInputs) { mut report => try compare_armies(captured, save, mut report) }
+    let _ = report.attempt_table(.ShipModels) { mut report => try compare_ships(captured, save, mut report) }
+}
+
+/// The only row about the reserved country, or a refusal in the words of `why`.
+fn reserved_row(captured: oracle.Captured, why: str) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } {
+    let found: Option<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.single()?
+    let .Some(row) = found else { fail oracle.invalid(why.clone()) }
+    row
+}
+/// Notes a value that the recorder could not read.
+priv fn note_refused<T>(field: record.rows.Recorded<Option<T>>, name: str, subject: str, reason: str, place: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(field, name, { => subject.clone() }) else { return }
+    if kept.is_none() { report.limitation(reason, place.clone()) }
+}
+/// The save has nearly nothing of the reserved country, so this only tells what is there.
+priv fn note_reserved(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let row = reserved_row(captured, "ReservedCountryNaming requires its one reserved-country row")?
+    report.compared("ReservedCountryNaming", 0)
+    note_refused(
+        row.original_tag, "ReservedCountryNaming.original_tag", "reserved country original tag", "reserved country original tag unreadable at capture; the independent naming operands remain available",
+        "ReservedCountryNaming.original_tag: 1 guarded read or arena refusal", mut report
+    )
+    report.limitation(
+        "the game state save writer skips physical slot zero but writes positive physical aliases of the reserved object; its original_tag emission is compared separately through the admitted full-save ledger, while stored-length built and other naming caches remain runtime witnesses",
+        "ReservedCountryNaming: singleton decoded, built and other naming caches remain unverified"
+    )
+    report.limitation(
+        "the game state save writer starts its country census at slot one, so the save omits slot zero; a positive physical reserved alias supplies saved original_tag presence/bytes only through the admitted full-save ledger",
+        "ReservedCountryNaming.original_tag: saved comparison requires an admitted physical alias"
+    )
+    note_refused(
+        row.original_tag_reference, "ReservedCountryNaming.original_tag_reference", "reserved country signed original tag reference", "reserved country original tag reference unreadable at capture",
+        "ReservedCountryNaming.original_tag_reference: guarded read refusal", mut report
+    )
+    report.limitation(
+        "the country save writer writes original_tag bytes only for a signed positive reference; even a saved positive physical reserved alias cannot certify that reference's exact magnitude or alias identity",
+        "ReservedCountryNaming.original_tag_reference: unsaved raw identity"
+    )
+    note_refused(
+        row.original_tag_buckets, "ReservedCountryNaming.original_tag_buckets", "native original-tag bucket cache", "native original-tag bucket cache unreadable or short of arena space at capture",
+        "ReservedCountryNaming.original_tag_buckets: guarded read or arena refusal", mut report
+    )
+    report.limitation(
+        "the original-tag bucket cache is runtime state rebuilt by the game and changed by native setters; serialized countries cannot certify retained cache order, repeats or alias reference identity",
+        "ReservedCountryNaming.original_tag_buckets: unsaved native cache"
+    )
+    note_refused(
+        row.country_array, "ReservedCountryNaming.country_array", "physical country-array occurrences", "physical country array unreadable or short of arena space at capture", "ReservedCountryNaming.country_array: guarded read or arena refusal",
+        mut report
+    )
+    report.limitation(
+        "the country save census starts at physical slot one and serializes tags rather than exact raw country IDs; it cannot certify the full physical array's reserved-zero, alias and duplicate occurrences",
+        "ReservedCountryNaming.country_array: raw physical order and identity remain unverified"
+    )
+    note_refused(
+        row.owned_state_count, "ReservedCountryNaming.owned_state_count", "reserved country signed owned-state count", "reserved country owned-state count unreadable at capture; other naming operands remain available",
+        "ReservedCountryNaming.owned_state_count: guarded read refusal", mut report
+    )
+    report.limitation(
+        "the country save writer does not directly serialize the exact signed getter operand, even when a positive physical alias emits the reserved country; that owned-state count still requires a matched native witness",
+        "ReservedCountryNaming.owned_state_count: unsaved reserved getter operand"
+    )
+    note_refused(
+        row.faction, "ReservedCountryNaming.faction", "reserved country faction identity", "reserved country faction identity unreadable at capture; naming and other operands remain independent", "ReservedCountryNaming.faction: guarded read refusal",
+        mut report
+    )
+    report.limitation(
+        "saved global faction membership cannot independently certify the reserved object's stored diplomacy faction operand; an authenticated null or full native faction handle still needs a matched VM witness",
+        "ReservedCountryNaming.faction: unsaved reserved faction operand"
+    )
+    note_refused(
+        row.dynamic_tag_boundary, "ReservedCountryNaming.dynamic_tag_boundary", "native dynamic-country boundary", "native dynamic-country boundary unreadable at capture", "ReservedCountryNaming.dynamic_tag_boundary: guarded read refusal", mut report
+    )
+    report.limitation(
+        "the dynamic-tag slot boundary is a runtime signed slot boundary read by the game; the game state save writer and the country save writer do not serialize it, so fresh-save original-tag text cannot certify this predicate",
+        "ReservedCountryNaming.dynamic_tag_boundary: unsaved native predicate; matched-hour memory needed"
+    )
+}
+
+/// The save writes the reserved country wherever it stands a second time in the game's table of countries.
+priv fn compare_reserved_tag(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let row = reserved_row(captured, "reserved original tag requires one complete naming row")?
+    let .Some(emissions) = oracle.there(save.country_emissions) else {
+        if report.recorded(row.country_array, "ReservedCountryNaming.country_array", { => "reserved original tag physical emission join" }).is_some() { fail oracle.invalid("reserved original tag requires the admitted full country emission ledger") }
+        report.limitation("historical absent physical country census cannot establish a saved reserved original_tag counterpart", "ReservedCountryNaming.original_tag: physical emission join unavailable")
+        return
+    }
+    let count: u64 = 0
+    for emission in emissions.view_of() {
+        if emission.identity.actual != .Reserved { continue }
+        if emission.identity.own_id != 0 || emission.identity.physical_slot == 0 || emission.identity.tag != row.tag { fail oracle.invalid("reserved original tag emission has an inconsistent admitted identity") }
+        let .Some(saved) = save.countries.get_view(emission.identity.tag) else { fail oracle.invalid("admitted reserved original tag emission lacks its saved country") }
+        count += 1
+        compare_reserved_emission(row, saved.original_tag, "reserved country physical slot ${emission.identity.physical_slot}.original_tag", mut report)
+    }
+    if count == 0 {
+        report.limitation(
+            "the admitted physical country census has no positive physical actual0 occurrence, so no saved reserved original_tag counterpart exists",
+            "ReservedCountryNaming.original_tag: matched native witness required"
+        )
+    }
+    report.compared("reserved original tag saved emissions", count)
+}
+priv fn compare_reserved_emission(row: record.tables.domains.presentation.ReservedCountryNamingRow, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded_copy(row.original_tag_reference, "ReservedCountryNaming.original_tag_reference", { => "$label.reference" }) else { return }
+    let .Some(reference) = kept else {
+        report.difference(label, "unavailable reference", "required reached saved emission gate")
+        return
+    }
+    report.limitation("saved original_tag presence/text cannot certify the exact signed reference magnitude or alias identity", "$label.reference=$reference")
+    if reference <= 0 {
+        let nothing: Option<Vec<u8>> = .None
+        report.check({ => label.clone() }, nothing, saved)
+        return
+    }
+    let known = report.recorded_copy(row.original_tag, "ReservedCountryNaming.original_tag", { => label.clone() })
+    if known is .Some(.Some(bytes)) {
+        report.check({ => label.clone() }, Option.Some(tag_of(bytes, label, mut report)), saved)
+        return
+    }
+    report.check({ => "$label presence" }, true, saved.is_some())
+    if known.is_some() { report.difference(label, "unavailable bytes", "required positive-reference saved text") }
+}
+/// A recorded tag as the save has it: up to its first NUL.
+priv fn tag_of(bytes: [u8], label: str, mut report: oracle.Report) -> Vec<u8> {
+    let text = content.parser.c_string(bytes)
+    if text.len() < bytes.len() { report.limitation("native text serialization ends at the first NUL; captured trailing original-tag bytes are not save-comparable", label.clone()) }
+    text.to_vec()
+}
+
+priv fn compare_countries(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    report.record_country_emissions(save)
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    // The key is the country, so no row stands twice.
+    let rows: Vec<record.tables.domains.presentation.CountryAppearanceRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows {
+        let .Some(at) = oracle.found(countries.len(), { at => countries[at].id.to_u64() }, row.country.to_u64()) else { fail oracle.invalid("CountryAppearance key has no Countries row") }
+        let label = "CountryAppearance ${oracle.text_of(countries[at].tag)}"
+        let .Some(saved) = save.countries.get_view(countries[at].tag) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        let _ = seen.insert(countries[at].tag.clone())
+        let .Some(cosmetic) = oracle.there(saved.cosmetic_tag) else { fail oracle.invalid("$label save lacks unconditional cosmetic_tag") }
+        report.check({ => "$label.cosmetic_tag" }, row.cosmetic_tag.view_of(), cosmetic.view_of())
+        compare_original_tag(row, saved.original_tag, label, mut report)
+        compare_ruling_leader(row, save.governance, countries[at].tag, label, mut report)?
+    }
+    save.countries.for_each { tag, _ => if report.is_canonical(tag) && !seen.contains(tag) { report.difference("CountryAppearance ${oracle.text_of(tag)}", "absent", "present") } }
+    report.check_set("CountryAppearance Countries key census", oracle.numbers_of(rows.len(), { at => rows[at].country.to_u64() }), oracle.numbers_of(countries.len(), { at => countries[at].id.to_u64() }))
+    report.compared("CountryAppearance", rows.len())
+    report.limitation("the save carries cosmetic_tag but has no counterpart for current primary RGBA; all four raw f32 bit patterns, including alpha, remain independently unverified", "CountryAppearance raw RGBA")
+    report.limitation(
+        "the country writer serializes neither colour object (the country loader reads tokens 0x56 color and 0x31B8 color_ui, but no writer emits 0x31B8), so the current UI RGBA (the UI colour) has no save counterpart; its four raw f32 bit patterns need a matched-hour screenshot of a counter plate in country-colour mode",
+        "CountryAppearance raw UI RGBA"
+    )
+    report.limitation("name_tag and overlord are census only; the viewer's resolved names need a matched-hour screenshot", "CountryAppearance name operands")
+    report.limitation(
+        "graphical_culture is not serialized by the country writer; it comes from the country's content file and needs a matched-hour screenshot of a model or portrait that depends on it",
+        "CountryAppearance.graphical_culture"
+    )
+    report.limitation(
+        "graphical_culture_2d is not serialized by the country writer; it comes from the country's content file and needs a matched-hour screenshot of an equipment icon that depends on it",
+        "CountryAppearance.graphical_culture_2d"
+    )
+    report.limitation(
+        "the old-name caches are runtime text: the country save writer does not save them and runtime updates write them, so a save cannot certify them; they need a live check of old-name text",
+        "CountryAppearance old names"
+    )
+    report.limitation("the diplomacy save writer does not save the ordered subject roster; active_relations do not certify this array's order, repeats or raw reference words", "CountryAppearance.subjects")
+}
+/// The save only has the tag of a country that has another behind it.
+priv fn compare_original_tag(row: record.tables.domains.presentation.CountryAppearanceRow, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded_copy(row.original_tag_reference, "CountryAppearance.original_tag_reference", { => "$label.original_tag_reference" }) else { return }
+    let .Some(reference) = kept else {
+        report.difference("$label.original_tag_reference", "capture refused", "saved emission gate")
+        return
+    }
+    report.limitation(
+        "the country save writer emits original tag bytes only for a signed-positive reference; it does not serialize the raw reference magnitude or alias identity, including exact nonpositive values",
+        "$label.original_tag_reference=$reference: unsaved raw identity"
+    )
+    let actual: Option<Vec<u8>> = .None
+    if reference > 0 {
+        report.check({ => "$label.original_tag presence" }, true, saved.is_some())
+        let .Some(known) = report.recorded_copy(row.original_tag, "CountryAppearance.original_tag", { => "$label.original_tag" }) else { return }
+        let .Some(bytes) = oracle.there(known) else {
+            report.difference("$label.original_tag", "capture refused", saved)
+            return
+        }
+        actual = .Some(tag_of(bytes.view_of(), "$label.original_tag", mut report))
+    }
+    report.check({ => "$label.original_tag" }, actual, saved)
+}
+/// The first leader of the party that rules.
+priv fn compare_ruling_leader(row: record.tables.domains.presentation.CountryAppearanceRow, governance: content.save.governance.Pack, tag: Vec<u8>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let missing = "$label save lacks unconditional politics"
+    let .Some(country) = governance.countries.get_view(tag) else { fail oracle.invalid(missing) }
+    let .Some(politics) = oracle.there(country.politics) else { fail oracle.invalid(missing) }
+    let (ideology, character): (Vec<u8>, Option<(u32, u32)>) = ([], .None)
+    if oracle.there(politics.ruling_party) is .Some(party) {
+        let .Some(leaders) = politics.leaders.get_view(party) else { fail oracle.invalid("$label ruling party is not a saved party") }
+        if !leaders.is_empty() {
+            ideology = leaders[0].ideology.clone()
+            if leaders[0].character != (0, 0) { character = .Some(leaders[0].character) }
+        }
+    }
+    report.check({ => "$label.leader_ideology" }, row.leader_ideology, ideology)
+    let actual: Option<(u32, u32)> = if row.leader_character is .Some(id) { .Some((id, game.values.native.character.REFERENCE_TYPE)) } else { .None }
+    report.check({ => "$label.leader_character" }, actual, character)
+}
+
+priv fn compare_armies(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the division, so no row stands twice.
+    let rows: Vec<record.tables.domains.presentation.ArmyIconInputRow> = captured.frame.complete()?
+    for row in rows {
+        if row.division == 0 { fail oracle.invalid("null or duplicate ArmyIconInputs division") }
+        let .Some(saved) = save.divisions.get_view(row.division) else {
+            report.difference("ArmyIconInputs ${row.division}", "present", "absent")
+            continue
+        }
+        report.check({ => "ArmyIconInputs ${row.division}.separate_counter" }, row.separate_counter != 0, saved.separate_counter)
+        report.check({ => "ArmyIconInputs ${row.division}.alternate_template" }, row.alternate_template, saved.alternate_template ?? 0)
+    }
+    let seen = oracle.numbers_of(rows.len(), { at => rows[at].division })
+    save.divisions.for_each { id, _ => if !seen.contains(id) { report.difference("ArmyIconInputs $id", "absent", "present") } }
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    report.check_set("ArmyIconInputs Divisions key census", seen, oracle.numbers_of(divisions.len(), { at => divisions[at].id }))
+    report.compared("ArmyIconInputs", rows.len())
+    report.limitation("the saved separate-counter boolean distinguishes zero from nonzero, not different nonzero raw byte values; alternate-template omission is the serializer's null-pointer case", "ArmyIconInputs")
+}
+
+/// The design that a ship shows: the first of those it has most of. Nothing when the save could have left out entries of nothing.
+priv fn selected_variant(pool: content.save.production.Pool) -> Option<u64> {
+    let best: Option<u64> = .None
+    for at in 0..pool.equipment.len() { if best is .None || best is .Some(known) && pool.equipment[at].amount.raw > pool.equipment[known].amount.raw { best = .Some(at) } }
+    let .Some(at) = best else { return if pool.allow_zero_entries == .Some(true) { .Some(0) } else { .None } }
+    if pool.allow_zero_entries == .Some(true) || pool.equipment[at].amount.raw >= 0 { .Some(pool.equipment[at].variant) } else { .None }
+}
+priv fn compare_ships(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the ship, so no row stands twice.
+    let rows: Vec<record.tables.domains.presentation.ShipModelRow> = captured.frame.complete()?
+    for row in rows {
+        if row.ship == 0 { fail oracle.invalid("null or duplicate ShipModels ship") }
+        let label = "ShipModels ${row.ship}"
+        if report.recorded_copy(row.subunit_index, "ShipModels.subunit_index", { => "$label.subunit_index" }) is .Some(index) {
+            if index.is_none() { report.limitation("ship subunit index unreadable at capture; model prefix remains available", "$label.subunit_index") } else {
+                report.limitation(
+                    "the ship save writer saves the subunit token, not the signed ship subunit index; token equality cannot distinguish rejected-name aliases. The index/name pairing requires an independent matched native and write witness, still pending",
+                    "$label.subunit_index"
+                )
+            }
+        }
+        let .Some(saved) = save.ships.get_view(row.ship) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        let criticals: Option<u32> = if row.has_criticals is .Value(kept) { kept } else { .None }
+        compare_criticals(criticals, saved.has_criticals, label, mut report)
+        let .Some(counter) = row.counter else { fail oracle.invalid("ShipModels counter payload absent") }
+        report.check({ => "$label.roster_ordinal" }, counter.roster_ordinal, saved.roster_ordinal)
+        let .Some(pool) = oracle.there(saved.equipment) else { fail oracle.invalid("$label save lacks unconditional equipment pool") }
+        if selected_variant(pool) is .Some(expected) { report.check({ => "$label.variant" }, row.variant, expected) } else {
+            report.limitation(
+                "the pool writer omits zero-quantity entries unless allow_zero_entries is enabled; an empty or all-negative saved pool cannot identify the native maximum when omitted zeros may exist, so this ship's selected variant is not compared",
+                "$label.variant"
+            )
+        }
+        compare_hull(row, save.production, "$label.hull_variant", mut report)
+    }
+    let seen = oracle.numbers_of(rows.len(), { at => rows[at].ship })
+    save.ships.for_each { id, _ => if !seen.contains(id) { report.difference("ShipModels $id", "absent", "present") } }
+    let ships: Vec<record.tables.domains.naval.ShipRow> = captured.frame.complete()?
+    report.check_set("ShipModels Ships key census", seen, oracle.numbers_of(ships.len(), { at => ships[at].id }))
+    report.compared("ShipModels", rows.len())
+    report.limitation(
+        "the ship save writer does not serialize the retained module-predicate cache or its engagement byte; rebuilding the predicate from saved designs would replace a valid stale value. The Air capacity subtype requires the matched native grid comparison",
+        "ShipModels.air_capacity_kind"
+    )
+    report.limitation(
+        "selected variant identity is independently derived from the saved equipment pool; saved registry definition keys and variant names are compared by VariantDefinitions on its refresh hours, not inferred from hull sprite bytes",
+        "ShipModels.variant names"
+    )
+    report.limitation(
+        "compared: the ship census against the save and the Ships table, each ship's roster ordinal and, where the saved pool identifies it, its selected variant. Ship hull/fallback sprite keys, model number, the full formation-selection flags, positive-equipment flag union, definition-valid byte, carrier air-base reference, strength maximum, anti-air base and derived organisation maximum have no counterpart in the ship save writer; they cannot be independently checked against this text save",
+        "ShipModels hull_sprite, fallback_sprite, model_number, formation_flags, counter operands"
+    )
+}
+priv fn compare_criticals(observed: Option<u32>, expected: bool, label: str, mut report: oracle.Report) {
+    if observed is .Some(value) && value <= 1 { report.check({ => "$label.has_criticals" }, value != 0, expected) } else { report.difference("$label.has_criticals", "capture refused", "critical-damage wrapper presence") }
+}
+/// What the name of a design in the tooltip of a ship is made from.
+priv fn compare_hull(row: record.tables.domains.presentation.ShipModelRow, saved: content.save.production.Pack, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.hull_variant, "ShipModels.hull_variant", { => label.clone() }) else { return }
+    if row.variant == 0 {
+        if kept.is_some() { report.difference(label, "present", "unreached for null selected variant") }
+        return
+    }
+    let .Some(hull) = oracle.there(kept) else {
+        report.difference(label, "capture refused", "native selected-variant packet")
+        return
+    }
+    let names: [str; 6] = ["definition_index", "module_count", "upgrade_level_sum", "module_priority_sum", "version", "organisation_marker"]
+    let missing: [bool; 6] = [hull.definition_index.is_none(), hull.module_count.is_none(), hull.upgrade_level_sum.is_none(), hull.module_priority_sum.is_none(), hull.version.is_none(), hull.organisation_marker.is_none()]
+    for at in 0..6u64 { if missing[at] { report.difference("$label.${names[at]}", "capture refused", "native scalar") } }
+    let .Some(variants) = oracle.there(saved.variants) else {
+        report.difference(label, "present", "save lacks equipment variant registry")
+        return
+    }
+    let .Some(expected) = variants.get_view(row.variant) else {
+        report.difference(label, row.variant, "selected variant absent from saved registry")
+        return
+    }
+    if hull.version is .Some(version) {
+        let written: Option<u8> = if version != 0 { .Some(version) } else { .None }
+        report.check({ => "$label.version" }, written, expected.version)
+    }
+    if hull.organisation_marker is .Some(marker) {
+        let written: Option<i32> = if marker != 0 { .Some(marker) } else { .None }
+        report.check({ => "$label.organisation_marker" }, written, expected.organisation_marker)
+    }
+    if hull.upgrade_level_sum is .Some(sum) {
+        let levels: i32 = 0
+        if oracle.there(expected.upgrades) is .Some(upgrades) { for upgrade in upgrades.view_of() { levels = levels.wrapping_add(upgrade.level.to_i32()) } }
+        report.check({ => "$label.upgrade_level_sum" }, sum, levels)
+    }
+    report.limitation("the general equipment definition ordinal is not serialized; its authenticated recorded-content index/name join and runtime writers require independent evidence, not a guessed token ordinal", "$label.definition_index")
+    report.limitation(
+        "module serialization can omit inactive assignments; neither current count nor priority sum is universally reconstructible from the saved modules. Existing serialized-module comparisons remain exact on their refresh hours; these current caches need an independent matched native/cache-writer witness, still pending",
+        "$label.module_count/module_priority_sum"
+    )
+}
+
+priv fn entry(variant: u64, amount: i64) -> content.save.production.Equipment { content.save.production.Equipment { variant, amount: content.parser.Decimal { raw: amount, fractional_digits: 0, lexeme: [] } } }
+test "a ship shows the first of the designs it has most of" {
+    assert selected_variant(content.save.production.Pool { equipment: [entry(5, 1), entry(6, 3), entry(7, 3)], allow_zero_entries: .None }) == .Some(6)
+    assert selected_variant(content.save.production.Pool { equipment: [entry(5, -1)], allow_zero_entries: .Some(false) }) == .None && selected_variant(content.save.production.Pool { equipment: [entry(5, -1)], allow_zero_entries: .Some(true) }) == .Some(5)
+    assert selected_variant(content.save.production.Pool { equipment: [], allow_zero_entries: .Some(true) }) == .Some(0) && selected_variant(content.save.production.Pool { equipment: [], allow_zero_entries: .None }) == .None
+}
+test "damage that could not be read is no answer" {
+    let report = oracle.Report.new(.None)
+    compare_criticals(.Some(1), true, "ShipModels 5", mut report)
+    compare_criticals(.Some(2), true, "ShipModels 5", mut report)
+    compare_criticals(.None, false, "ShipModels 5", mut report)
+    assert report.scalar_checks == 1 && report.differences.len() == 2
+}

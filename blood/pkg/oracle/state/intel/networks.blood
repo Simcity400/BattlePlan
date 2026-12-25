@@ -1,0 +1,343 @@
+/// The intelligence networks and what else countries do against each other: decryption, activities and propaganda.
+namespace oracle.state.intel
+
+/// What the save has of the decryption of a foreign country's codes.
+priv struct Decryption { amount: Option<i64>, is_running: bool, is_dated: bool }
+fn compare_cryptology(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let saved: std.BTreeMap<(Vec<u8>, Vec<u8>), Decryption> = std.BTreeMap.new()
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) && oracle.there(country.agency) is .Some(agency) && oracle.there(agency.cryptology) is .Some(cryptology) && oracle.there(cryptology.targets) is .Some(targets) {
+            for entry in targets.view_of() {
+                if !save.countries.contains(entry.target) { fail oracle.invalid("unknown saved cryptology target country") }
+                let key = (owner.clone(), entry.target.clone())
+                if saved.contains(key) { fail oracle.invalid("duplicate saved cryptology target") }
+                saved.insert(key, Decryption { amount: oracle.raw(entry.amount), is_running: entry.decryption ?? false, is_dated: entry.date.is_some() })
+            }
+        }
+    }
+    let rows: Vec<record.tables.domains.intelligence.CryptologyRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let owner = countries.required_tag(rows[at].owner_country)?
+        let target = countries.required_tag(rows[at].target_country)?
+        let _ = country_of(save, owner)?
+        let _ = country_of(save, target)?
+        let key = (owner.to_owned(), target.to_owned())
+        if left.contains(key) { fail oracle.invalid("duplicate recorded cryptology target") }
+        left.insert(key, at)
+    }
+    let matched: u64 = 0
+    saved.for_each { key, expected =>
+        let target = std.text.from_utf8_lossy(key.1)
+        let label = "${std.text.from_utf8_lossy(key.0)}.cryptology.$target"
+        if left.remove(key) is .Some(at) {
+            matched += 1
+            compare_decryption(rows[at], expected, label, mut report)
+        } else { report.difference(label, "absent", target) }
+    }
+    left.for_each { key, _ => report.difference("${std.text.from_utf8_lossy(key.0)}.cryptology.${std.text.from_utf8_lossy(key.1)}", "present", "absent from the save") }
+    report.compared("Cryptology", matched)
+    report.limitation("cryptology flag (token 0x2A7) has no recorded field and no proved save key; retained natively but not verified", "Cryptology.extra_2a7")
+    report.limitation("cryptology intel-source payload (0x4B34) has no recorded field; save countries are retained but not equated to native references", "Cryptology.intel_source")
+}
+priv fn compare_decryption(row: record.tables.domains.intelligence.CryptologyRow, saved: Decryption, label: str, mut report: oracle.Report) {
+    report.scalar(label, "amount", .Some(row.amount_raw), saved.amount)
+    report.equal({ => "$label.decryption" }, row.decrypting != 0, saved.is_running)
+    if row.decrypting > 1 { report.limitation("yes/no decryption flag cannot certify noncanonical raw byte bits", label.clone()) }
+    if row.bonus_days != -1 || row.bonus_active != 0 {
+        report.limitation(
+            "cryptology bonus_days (0x296D) and bonus_active (0x2C7E) have no proved save key in the observed live shapes (all six ENG targets omit them); retained native values are not verified here",
+            "$label.bonus_days=${row.bonus_days} bonus_active=${row.bonus_active}"
+        )
+    }
+    if saved.is_dated { report.limitation("cryptology engine-hour date (with its saved sentinel) has no recorded field; save dates are retained but not verified", "$label.date") }
+}
+
+/// Whether the save has someone who directs a country's operatives where the recording says so.
+fn compare_raid_intel(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.projects.RaidIntelInputRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let operatives = oracle.there(save.strategic_operatives)
+    for row in rows {
+        let .Some(country) = countries.of_number(row.country) else { fail oracle.invalid("raid intel country unresolved") }
+        let slot = country.canonical_slot
+        if !seen.insert(slot) { fail oracle.invalid("duplicate raid intel country") }
+        if row.strategic_present > 1 { fail oracle.invalid("raid intel strategic presence is not boolean") }
+        let is_saved = operatives is .Some(all) && all.contains(slot)
+        report.equal({ => "raid intel country $slot.strategic_present" }, row.strategic_present != 0, is_saved)
+    }
+    let missing: Vec<u32> = [country.canonical_slot for country in countries.rows if !seen.contains(country.canonical_slot)]
+    missing.sort()
+    for slot in missing { report.difference("raid intel country $slot", "absent", "present") }
+    report.compared("RaidIntelInputs", seen.len())
+    report.limitation("the strategic operative save writer omits the operative-reference roster; it cannot certify the counterintelligence operands selected from that roster", "RaidIntelInputs.operatives")
+    report.limitation(
+        "country, operative and static modifier totals are runtime accumulators, not save fields; cryptology-owner pointer presence is not inferred from an omitted save block",
+        "RaidIntelInputs.country_defense / crypto_strength / operatives.defense / operatives.context"
+    )
+}
+
+/// A network in one state. `amounts` are those of the part of the network that the state belongs to, if it belongs to one.
+@derive(Copy)
+priv struct InState { state: i32, selector: i32, local_strength: i64, gain: i64, from_operatives: i64, from_adjacency: i64, is_local_quiet: bool, is_quiet: bool, amounts: [Option<i64>; 5] }
+priv const AMOUNTS: [str; 5] = ["strength", "gain_factor", "strength_target", "target_from_operatives", "target_from_counterintelligence"]
+priv fn InState.recorded(row: record.tables.domains.intelligence.IntelNetworkRow) -> InState {
+    let amounts: [Option<i64>; 5] = [row.strength_raw, row.gain_factor_raw, row.strength_target_raw, row.target_from_operatives_raw, row.target_from_counterintelligence_raw]
+    if row.subnetwork_selector < 0 { amounts = [.None, .None, .None, .None, .None] }
+    InState {
+        state: row.state_id, selector: row.subnetwork_selector, local_strength: row.local_strength_raw, gain: row.gain_raw, from_operatives: row.gain_from_operatives_raw, from_adjacency: row.gain_from_adjacency_raw
+        is_local_quiet: row.local_quiet != 0, is_quiet: row.subnetwork_quiet != 0, amounts
+    }
+}
+/// The network in the state at `index` of the saved list.
+priv fn InState.saved(network: content.save.intel.IntelNetworkEntry, index: u64) -> InState fails { record.Invalid } {
+    let selector = network.selectors[index]
+    let amounts: [Option<i64>; 5] = [.None, .None, .None, .None, .None]
+    let (is_local_quiet, is_quiet) = (false, false)
+    if selector >= 0 {
+        let place = selector.to_u64()
+        let .Some(part) = network.subnetworks.get_view(place) else { fail oracle.invalid("saved intel subnetwork selector outside array") }
+        amounts = [.Some(part.strength.raw), .Some(part.gain_factor.raw), .Some(part.strength_target.raw), .Some(part.target_from_operatives.raw), .Some(part.target_from_counterintelligence.raw)]
+        is_quiet = part.quiet
+        if place < network.local_quiet.len() { is_local_quiet = network.local_quiet[place] }
+    }
+    InState {
+        state: network.state_ids[index], selector, local_strength: network.strengths[index].raw, gain: network.gains[index].raw, from_operatives: network.gains_from_operatives[index].raw
+        from_adjacency: network.gains_from_adjacency[index].raw, is_local_quiet, is_quiet, amounts
+    }
+}
+priv fn sort_states(mut states: Vec<InState>) { states.sort_by { a, b => a.state.cmp(b.state) } }
+priv fn place_of(states: [InState], state: i32) -> Option<u64> {
+    let at = states.partition_point({ one => one.state < state })
+    if at < states.len() && states[at].state == state { .Some(at) } else { .None }
+}
+
+fn compare_networks(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    // By the place of the country that has the network, and the tag of the one it is in.
+    let saved: std.BTreeMap<(u32, Vec<u8>), Vec<InState>> = std.BTreeMap.new()
+    if oracle.there(save.strategic_operatives) is .Some(operatives) {
+        operatives.for_each { _, operative =>
+            for network in operative.networks {
+                if !save.countries.contains(network.target) { fail oracle.invalid("unknown saved intel network target") }
+                if countries.of_slot(operative.index).is_none() { fail oracle.invalid("saved intel network owner slot is unknown") }
+                let key = (operative.index, network.target.clone())
+                let own = saved.remove(key) ?? []
+                for index in 0..std.num.min(network.state_ids.len(), network.selectors.len()) { own.push(InState.saved(network, index)?) }
+                sort_states(mut own)
+                saved.insert(key, own)
+            }
+        }
+    }
+    let rows: Vec<record.tables.domains.intelligence.IntelNetworkRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u32, Vec<u8>), Vec<InState>> = std.BTreeMap.new()
+    let first: u64 = 0
+    while first < rows.len() {
+        // The states of a network stand together.
+        let end = first + 1
+        while end < rows.len() && rows[end].owner_country == rows[first].owner_country && rows[end].target_country == rows[first].target_country { end += 1 }
+        let owner = countries.required_tag(rows[first].owner_country)?
+        let target = countries.required_tag(rows[first].target_country)?
+        let _ = country_of(save, owner)?
+        let _ = country_of(save, target)?
+        let .Some(country) = countries.of_number(rows[first].owner_country) else { fail oracle.invalid("recorded intel owner reference is unknown") }
+        let key = (country.canonical_slot, target.to_owned())
+        let own = left.remove(key) ?? []
+        for at in first..end { own.push(InState.recorded(rows[at])) }
+        sort_states(mut own)
+        left.insert(key, own)
+        first = end
+    }
+    let matched: u64 = 0
+    saved.for_each { key, expected =>
+        let own = left.remove(key) ?? []
+        matched += compare_states(own, expected, "intel_network.owner_slot.${key.0}.${std.text.from_utf8_lossy(key.1)}", mut report)
+    }
+    left.for_each { key, own => report.difference("intel_network.owner_slot.${key.0}.${std.text.from_utf8_lossy(key.1)}", own.len(), "absent target") }
+    if tokens.fixed(.OperativeTarget).is_none() { report.limitation("intel target literal (token 0x6B) has no exact LexicalTokens entry; comparison verifies presence/counts and ids, not the literal name", "0x6B=None") }
+    report.compared("IntelNetworks", matched)
+}
+/// Both rise by state. Answers how many states both sides have.
+priv fn compare_states(own: [InState], saved: [InState], label: str, mut report: oracle.Report) -> u64 {
+    if own.len() != saved.len() { report.difference("$label.count", own.len(), saved.len()) }
+    let matched: u64 = 0
+    for expected in saved {
+        let state = expected.state
+        let .Some(at) = place_of(own, state) else {
+            report.difference("$label.state.$state", "absent", expected.selector)
+            continue
+        }
+        let row = own[at]
+        report.equal({ => "$label.state.$state.local_strength" }, row.local_strength, expected.local_strength)
+        matched += 1
+        report.equal({ => "$label.state.$state.selector" }, row.selector, expected.selector)
+        report.equal({ => "$label.state.$state.gain" }, row.gain, expected.gain)
+        report.equal({ => "$label.state.$state.gain_from_operatives" }, row.from_operatives, expected.from_operatives)
+        report.equal({ => "$label.state.$state.gain_from_adjacency" }, row.from_adjacency, expected.from_adjacency)
+        report.equal({ => "$label.state.$state.local_quiet" }, row.is_local_quiet, expected.is_local_quiet)
+        for index in 0..AMOUNTS.len() {
+            // Rust shows these two as texts, so they stand in quotes.
+            if row.amounts[index] != expected.amounts[index] { report.difference("$label.state.$state.${AMOUNTS[index]}", oracle.debugged(row.amounts[index]), oracle.debugged(expected.amounts[index])) }
+        }
+        report.equal({ => "$label.state.$state.subnetwork_quiet" }, row.is_quiet, expected.is_quiet)
+    }
+    for row in own { if place_of(saved, row.state).is_none() { report.difference("$label.state.${row.state}", "present", "absent") } }
+    matched
+}
+
+fn compare_summaries(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.IntelNetworkSummaryRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u32, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let .Some(owner) = countries.of_number(rows[at].owner_country) else { fail oracle.invalid("network summary owner is unknown") }
+        let key = (owner.canonical_slot, countries.required_tag(rows[at].target_country)?.to_owned())
+        if left.contains(key) { fail oracle.invalid("duplicate network summary pair") }
+        left.insert(key, at)
+    }
+    let matched: u64 = 0
+    if oracle.there(save.strategic_operatives) is .Some(operatives) {
+        operatives.for_each { _, operative =>
+            for ordinal in 0..operative.networks.len() {
+                let expected: view content.save.intel.IntelNetworkEntry = operative.networks[ordinal]
+                let label = "intel_network.owner_slot.${operative.index}.${std.text.from_utf8_lossy(expected.target)}"
+                let .Some(at) = left.remove((operative.index, expected.target.clone())) else {
+                    report.difference(label, "absent", "saved network summary")
+                    continue
+                }
+                compare_summary(rows[at], ordinal, expected, label, mut report)?
+                matched += 1
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("intel_network.owner_slot.${key.0}.${std.text.from_utf8_lossy(key.1)}", "recorded network summary", "absent") }
+    report.compared("IntelNetworkSummaries", matched)
+}
+priv fn compare_summary(row: record.tables.domains.intelligence.IntelNetworkSummaryRow, ordinal: u64, saved: content.save.intel.IntelNetworkEntry, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(coverage) = saved.coverage else { fail oracle.invalid("saved network coverage absent") }
+    report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), ordinal)
+    report.equal({ => "$label.coverage.core_states" }, row.covered_core_states, coverage.core_states)
+    report.equal({ => "$label.coverage.controlled_states" }, row.covered_controlled_states, coverage.controlled_states)
+    report.equal({ => "$label.coverage.owned_worth" }, row.covered_worth, coverage.owned_worth)
+    report.scalar(label, "strength_sum", .Some(row.controlled_strength_sum), oracle.raw(saved.strength_sum))
+    report.scalar(label, "strength_sum_over_cores", .Some(row.core_strength_sum), oracle.raw(saved.strength_sum_over_cores))
+    report.scalar(label, "state_strength_max", .Some(row.max_state_strength), oracle.raw(saved.state_strength_max))
+}
+
+/// What countries got from the trade and the diplomacy of others through their operatives, and how active those are.
+fn compare_strategic(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.StrategicOperativeRow> = captured.frame.complete()?
+    let left: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let .Some(owner) = countries.of_number(rows[at].country) else { fail oracle.invalid("recorded strategic operative owner is unknown") }
+        if owner.canonical_slot != rows[at].slot { fail oracle.invalid("recorded strategic operative owner is not its slot's country") }
+        if left.contains(rows[at].slot) { fail oracle.invalid("duplicate recorded strategic operative slot") }
+        left.insert(rows[at].slot, at)
+    }
+    let (matched, countryless) = (0u64, 0u64)
+    if oracle.there(save.strategic_operatives) is .Some(operatives) {
+        operatives.for_each { slot, expected =>
+            if left.remove(slot) is .Some(at) {
+                matched += 1
+                let tag = countries.required_tag(rows[at].country)?
+                compare_activity(rows[at], expected, "${oracle.shown(tag)}.strategic_operative", countries, mut report)?
+            } else if countries.of_slot(slot).is_some() { report.difference("strategic_operative.$slot", "absent", "present") } else { countryless += 1 }
+        }
+    }
+    left.for_each { slot, at => if countries.of_number(rows[at].country) is .Some(owner) { report.difference("${std.text.from_utf8_lossy(owner.tag)}.strategic_operative", "slot $slot", "absent from the save") } }
+    report.compared("StrategicOperatives", matched)
+    if countryless != 0 {
+        report.limitation(
+            "the save keys a strategic operative by every manager slot; a slot with no live country has no recorded row",
+            "StrategicOperatives: $countryless saved slots without a recorded country"
+        )
+    }
+}
+priv fn compare_activity(row: record.tables.domains.intelligence.StrategicOperativeRow, saved: content.save.intel.StrategicOperative, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.scalar(label, "subversive_activity_level", .Some(row.mission_activity), oracle.raw(saved.mission_activity))
+    report.scalar(label, "danger_level", .Some(row.operation_activity), oracle.raw(saved.operation_activity))
+    let trade = saved.trade_influence.clone() ?? []
+    report.equal({ => "$label.trade_influence.count" }, row.trade_influence.len(), trade.len())
+    for index in 0..std.num.min(row.trade_influence.len(), trade.len()) {
+        let country: Option<view Vec<u8>> = .Some(trade[index].0)
+        report.equal({ => "$label.trade_influence[$index].country" }, countries.tag(row.trade_influence[index].owner)?, country)
+        report.equal({ => "$label.trade_influence[$index].amount" }, row.trade_influence[index].value, trade[index].1.raw)
+    }
+    let pressure = saved.diplomatic_pressure.clone() ?? []
+    report.equal({ => "$label.diplomatic_pressure.count" }, row.diplomatic_pressure.len(), pressure.len())
+    for index in 0..std.num.min(row.diplomatic_pressure.len(), pressure.len()) {
+        let country: Option<view Vec<u8>> = .Some(pressure[index].country)
+        report.equal({ => "$label.diplomatic_pressure[$index].country" }, countries.tag(row.diplomatic_pressure[index].owner)?, country)
+        report.equal({ => "$label.diplomatic_pressure[$index].opinion" }, row.diplomatic_pressure[index].acceptance, pressure[index].opinion)
+        report.equal({ => "$label.diplomatic_pressure[$index].tension" }, row.diplomatic_pressure[index].tension, pressure[index].tension)
+    }
+}
+
+/// What propaganda did to a country, act by act. The last row of a place is its header.
+fn compare_propaganda(captured: oracle.Captured, save: content.save.intel.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.PropagandaEffortRow> = captured.frame.complete()?
+    let groups = oracle.runs(rows.len(), { at => rows[at].slot.to_u64() })
+    let matched: u64 = 0
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    if oracle.there(save.strategic_operatives) is .Some(operatives) {
+        operatives.for_each { slot, expected =>
+            let label = "strategic_operative.$slot.propaganda"
+            let own = oracle.group_of(groups, slot.to_u64())
+            if own.len() == 0 { report.difference(label, "absent", "saved strategic operative history and drift") } else {
+                let _ = seen.insert(slot.to_u64())
+                compare_efforts(rows, own, slot, expected, label, mut report)?
+                matched += 1
+            }
+        }
+    }
+    for own in groups { if !seen.contains(own.parent) { report.difference("strategic_operative.${own.parent}.propaganda", "recorded", "absent from save") } }
+    report.compared("PropagandaEfforts", matched)
+}
+priv fn compare_efforts(rows: [record.tables.domains.intelligence.PropagandaEffortRow], own: oracle.Group, slot: u32, saved: content.save.intel.StrategicOperative, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for at in own.from + 1..own.to { if rows[at - 1].sequence == rows[at].sequence { fail oracle.invalid("duplicate recorded propaganda sequence") } }
+    let header = rows[own.to - 1]
+    if header.sequence != std.u64.MAX { fail oracle.invalid("recorded propaganda history lacks its owner header") }
+    let count = own.len() - 1
+    for at in own.from..own.from + count { if rows[at].country != header.country { fail oracle.invalid("propaganda history and header name different native owners") } }
+    let efforts: view Vec<content.save.intel.PropagandaEffort> = saved.recent_propaganda_effort
+    report.equal({ => "$label.recent_propaganda_effort.len" }, count, efforts.len())
+    for ordinal in 0..std.num.min(count, efforts.len()) {
+        report.equal({ => "$label.recent_propaganda_effort.$ordinal.stability" }, rows[own.from + ordinal].stability, efforts[ordinal].stability)
+        report.equal({ => "$label.recent_propaganda_effort.$ordinal.war_support" }, rows[own.from + ordinal].war_support, efforts[ordinal].war_support)
+    }
+    let .Some(drift) = record.tables.domains.intelligence.PropagandaEffortRow.weekly_drift(rows, slot) else { fail oracle.invalid("propaganda weekly drift header absent") }
+    report.equal({ => "$label.propaganda_weekly_drift.stability" }, drift.0, saved.propaganda_weekly_drift.stability)
+    report.equal({ => "$label.propaganda_weekly_drift.war_support" }, drift.1, saved.propaganda_weekly_drift.war_support)
+}
+
+test "the states of a network are matched, and what is missing on a side is told" {
+    let amounts: [Option<i64>; 5] = [.Some(1), .Some(2), .Some(3), .Some(4), .Some(5)]
+    let one = InState { state: 3, selector: 0, local_strength: 10, gain: 1, from_operatives: 1, from_adjacency: 0, is_local_quiet: false, is_quiet: false, amounts }
+    let other: [Option<i64>; 5] = [.Some(1), .None, .Some(3), .Some(4), .Some(5)]
+    let report = oracle.Report.new(.None)
+    assert compare_states([one, InState { state: 9, ..one }], [InState { gain: 2, amounts: other, ..one }, InState { state: 5, selector: -1, ..one }], "net", mut report) == 1
+    assert report.differences == [
+        "net.state.3.gain: replay 1, save 2"
+        "net.state.3.gain_factor: replay \"Some(2)\", save \"None\""
+        "net.state.5: replay \"absent\", save -1"
+        "net.state.9: replay \"present\", save \"absent\""
+    ]
+}
+test "a state outside every part of the network has no amounts" {
+    let row = record.tables.domains.intelligence.IntelNetworkRow {
+        owner_country: 5, target_country: 6, state_id: 3, strength_raw: .Some(1), subnetwork_selector: -1, local_strength_raw: 0, gain_raw: 0, gain_from_operatives_raw: 0, gain_from_adjacency_raw: 0, local_quiet: 2
+        gain_factor_raw: .None, strength_target_raw: .None, target_from_operatives_raw: .None, target_from_counterintelligence_raw: .None, subnetwork_quiet: 0
+    }
+    let outside = InState.recorded(row)
+    assert outside.amounts[0].is_none() && outside.is_local_quiet && !outside.is_quiet
+    assert InState.recorded(record.tables.domains.intelligence.IntelNetworkRow { subnetwork_selector: 0, ..row }).amounts[0] == .Some(1)
+}
+test "propaganda is compared act by act, and its header must be there" {
+    let header = record.tables.domains.intelligence.PropagandaEffortRow { slot: 1, sequence: std.u64.MAX, stability: 0, war_support: 0, derived_drift: 1, country: 5 }
+    let rows = [record.tables.domains.intelligence.PropagandaEffortRow { sequence: 4, stability: 7, war_support: -2, derived_drift: 0, ..header }, header]
+    let saved = content.save.intel.StrategicOperative {
+        recent_propaganda_effort: [content.save.intel.PropagandaEffort { stability: 7, war_support: -3 }], propaganda_weekly_drift: content.save.intel.PropagandaEffort { stability: 7, war_support: -2 }, ..content.save.intel.StrategicOperative.default()
+    }
+    let report = oracle.Report.new(.None)
+    compare_efforts(rows, oracle.Group { parent: 1, from: 0, to: 2 }, 1, saved, "a", mut report)?
+    assert report.differences == ["a.recent_propaganda_effort.0.war_support: replay -2, save -3"]
+    assert (try compare_efforts(rows, oracle.Group { parent: 1, from: 0, to: 1 }, 1, saved, "a", mut report)) is .Err(headless) && headless.why == "recorded propaganda history lacks its owner header"
+}

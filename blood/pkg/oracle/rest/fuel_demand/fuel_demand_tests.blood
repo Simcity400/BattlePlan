@@ -1,0 +1,74 @@
+namespace oracle.rest.fuel_demand
+
+/// Hour 8 with these tables whole and GER, number 5, as its only country.
+priv fn hour_with(move tables: Vec<record.derive.Held>) -> oracle.Captured fails { record.Invalid } {
+    let frame = record.derive.Frame.empty(8)
+    let germany = record.tables.domains.world.CountryRow {
+        id: 5, canonical_slot: 1, tag: b"GER".to_vec(), political_power_raw: .None, command_power_raw: 0, stability_raw: 0, war_support_raw: 0, convoys_raw: .None
+        peace_conference_participant: 0, manpower_residual: 0, border_land_doctrine_level: .Value(.None)
+    }
+    frame.put(record.derive.Held.of_rows([germany], .Complete, .Some(8))?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }], .Complete, .Some(8))?)
+    for table in move tables { frame.put(move table) }
+    oracle.Captured.of(1, move frame)
+}
+priv fn nothing_asked() -> record.tables.domains.economy.FuelDemandRead { record.rows.Value.zero() }
+
+test "a demand is only compared when it is whole and of this hour" {
+    let pack = nothing_asked()
+    assert (try check_whole(pack, true)).is_ok()
+    assert (try check_whole(pack, false)) is .Err(late) && late.why == "fuel demand oracle requires its exact supplying hour"
+    let refused = nothing_asked()
+    refused.reason = b"x".to_vec()
+    assert (try check_whole(refused, true)) is .Err(named) && named.why == "fuel demand read has a named acquisition refusal"
+    let partial = nothing_asked()
+    partial.group_reason = b"x".to_vec()
+    assert (try check_whole(partial, true)) is .Err(part) && part.why == "fuel demand supplying census is incomplete"
+}
+
+test "a demand without its parts says why" {
+    // Both tables have the number of the country as their whole key.
+    let row: record.tables.domains.economy.CountryFuelRow = record.rows.Row.blank(record.rows.Row.key(record.tables.domains.world.CountryLinkRow { id: 5, canonical_slot: 1 }))
+    row.demand = .Value(nothing_asked())
+    let captured = hour_with([record.derive.Held.of_rows([row], .Complete, .Some(8))?, record.derive.Held.without(.FuelDemandParts, .Truncated { missing: 3 })])?
+    let rows = demands_of(captured.frame)?
+    assert rows.len() == 1 && oracle.read_of(rows[0].demand) is .Some(pack) && pack.reason.view_of() == b"fuel demand parts are truncated"
+}
+
+test "names end at their first zero and empty ones are not saved" {
+    let report = oracle.Report.new(.None)
+    compare_name_if_any(.Some(b"First\x00old".to_vec()), .Some(b"First".to_vec()), "x.name", mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_name_if_any(.Some([]), .None, "x.name", mut report)?
+    assert report.differences.is_empty()
+    compare_name_if_any(.Some([]), .Some(b"A".to_vec()), "x.name", mut report)?
+    assert report.differences == ["x.name: replay None, save Some([65])"]
+    assert (try compare_name_if_any(.None, .None, "x.name", mut report)) is .Err(refused) && refused.why == "fuel demand stored-name capture failed"
+}
+
+test "a unit has three countries" {
+    let captured = hour_with([])?
+    let countries = captured.countries()?
+    let report = oracle.Report.new(.None)
+    let germany = b"GER".to_vec()
+    compare_owners(.Some([5, 0xffff_ffff, 5]), germany, germany, .None, countries, "x", mut report)?
+    assert report.differences.is_empty()
+    compare_owners(.Some([0, 5, 5]), germany, germany, .None, countries, "x", mut report)?
+    assert report.differences == ["x.roster: replay None, save Some([71, 69, 82])", "x.expeditionary: replay Some([71, 69, 82]), save None"]
+    assert (try compare_owners(.None, germany, germany, .None, countries, "x", mut report)) is .Err(refused) && refused.why == "fuel demand owner words unavailable"
+    assert (try compare_owners(.Some([7, 0, 5]), germany, germany, .None, countries, "x", mut report)) is .Err(unknown) && unknown.why == "unresolved country reference 7"
+}
+
+test "the task forces come in the order of their fleets" {
+    let pack = nothing_asked()
+    let force: record.tables.domains.economy.FuelDemandUnit = record.rows.Value.zero()
+    force.reference = 9
+    pack.task_forces = [force]
+    let saved = content.save.counter_inputs.Pack.default()
+    saved.fleet_orders.insert(b"GER".to_vec(), [2])
+    saved.fleets.insert(2, content.save.counter_inputs.Fleet { owner: b"GER".to_vec(), color: .None, strategic_regions: .None, task_forces: [9, 11] })
+    let captured = hour_with([])?
+    let report = oracle.Report.new(.None)
+    compare_census(pack, captured.countries()?.required_tag(5)?, saved, "x", mut report)
+    assert report.differences == ["x.fleets: replay [], save [2]", "x.task_forces: replay [9], save [9, 11]"]
+}

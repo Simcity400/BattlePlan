@@ -1,0 +1,176 @@
+/// What a sortie needs of its base, its country and its region, and the days over the sea that the game remembers. None of it is in a save, so
+/// the rows are held against the missions.
+namespace oracle.rest.air_missions
+
+/// The places of all countries in the game's list.
+priv fn slots_of(countries: oracle.Countries) -> std.BTreeSet<u32> {
+    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    for country in countries.rows { let _ = slots.insert(country.canonical_slot) }
+    slots
+}
+
+fn check_patrols(captured: oracle.Captured, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let slots = slots_of(countries)
+    let combats: Vec<record.tables.domains.air.AirNavalPatrolCombatRow> = captured.frame.complete()?
+    let histories: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = captured.frame.complete()?
+    for row in combats { if !slots.contains(row.country) || row.area == 0 { fail oracle.invalid("naval-patrol combat ${row.country}:${row.ordinal} names no live country or region") } }
+    // The key is the country and the ordinal.
+    for group in oracle.runs(combats.len(), { at => combats[at].country.to_u64() }) {
+        for at in group.from..group.to { if combats[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("naval-patrol combat positions are not contiguous") } }
+    }
+    check_histories(histories, slots)?
+    for row in histories {
+        if !row.is_menu() && row.scenario_channels is .Value(.None) {
+            report.limitation("AirNavalPatrolHistories.scenario_channels unavailable after a current read refusal; original naval-patrol history remains readable", "air history ${row.country}:${row.area}:${row.index}")
+        }
+    }
+    report.compared("AirNavalPatrolCombats", combats.len())
+    report.compared("AirNavalPatrolHistories", histories.len())
+    report.limitation(
+        "The save orders no fleets or task forces and holds no air history window 0: owners, contiguous ordinals, availability witnesses and sparse ring indices are checked. Channels 43/3 and 10/17/51/58/44/24/65 require independent native window-zero reads and ordered ring sums at the same paused hour; saved annual air history does not certify them.",
+        "AirNavalPatrolCombats / AirNavalPatrolHistories"
+    )
+}
+/// Three kinds of rows: that a country's history was read, the shape of a region's ring, and a day of it.
+priv fn check_histories(rows: [record.tables.domains.air.AirNavalPatrolHistoryRow], slots: std.BTreeSet<u32>) fails { record.Invalid } {
+    let (witnesses, values): (std.BTreeSet<u32>, std.BTreeSet<u32>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    for row in rows {
+        if row.is_availability_witness() {
+            if row != record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(row.country) || !witnesses.insert(row.country) { fail oracle.invalid("air history availability witness is malformed or repeated") }
+            continue
+        }
+        if row.is_window() {
+            if !slots.contains(row.country) || row.enemy_ships_sunk_raw != 0 || row.our_fighters_lost_raw != 0 || row.scenario_channels != .Value(.None) { fail oracle.invalid("air history ring marker is malformed") }
+            let .Some(window) = row.window else { fail oracle.invalid("air history ring metadata is missing") }
+            if window.capacity == 0 || window.capacity > 0x7fff_ffff || window.current >= window.capacity { fail oracle.invalid("air history ring has an invalid shape") }
+            let _ = values.insert(row.country)
+            continue
+        }
+        let _ = record.derive.combat.summation_index(row, rows)?
+        if !slots.contains(row.country) || !row.has_values() || row.index == record.tables.domains.air.AIR_HISTORY_AVAILABILITY_INDEX { fail oracle.invalid("air history ${row.country}:${row.area}:${row.index} names no live country, valid ring index or value") }
+        if row.scenario_channels is .Value(_) { let _ = values.insert(row.country) }
+    }
+    let is_witnessed = true
+    values.for_each { country => if !witnesses.contains(country) { is_witnessed = false } }
+    if !is_witnessed { fail oracle.invalid("air scenario history values lack their availability witness") }
+}
+
+/// What the registered missions name: the kind and the state of each base, the countries that fly, their regions, and both together.
+priv struct Named { bases: std.BTreeMap<u64, (i32, Option<u32>)>, countries: std.BTreeSet<u32>, flying: std.BTreeSet<u32>, areas: std.BTreeSet<u32>, country_areas: std.BTreeSet<(u32, u32)> }
+priv fn named_by_missions(captured: oracle.Captured, kept: Kept, countries: oracle.Countries) -> Named fails { record.Invalid } {
+    let wings = kept.wings()?
+    let bases = kept.bases()?
+    let witnesses: Vec<record.tables.domains.air.AirReferenceWitnessRow> = captured.frame.complete()?
+    let witnessed: std.BTreeMap<u64, (i32, Option<u32>)> = std.BTreeMap.new()
+    for row in witnesses {
+        if row.base_kind is .Some(kind) { witnessed.insert(row.handle, (kind, row.state)) } else {
+            let .Some(at) = base_at(bases, row.handle) else { fail oracle.invalid(NO_BASE.clone()) }
+            witnessed.insert(row.handle, (bases[at].kind, bases[at].state))
+        }
+    }
+    let named = Named { bases: std.BTreeMap.new(), countries: slots_of(countries), flying: std.BTreeSet.new(), areas: std.BTreeSet.new(), country_areas: std.BTreeSet.new() }
+    for mission in kept.missions()? {
+        let .Some(at) = wing_at(wings, mission.wing) else { fail oracle.invalid("registered air mission lacks its AirWings row") }
+        if witnessed.get_cloned(wings[at].air_base) is .Some(base) { named.bases.insert(wings[at].air_base, base) }
+        let number = if wings[at].country_override > 0 { wings[at].country_override.to_u32() } else { wings[at].owner }
+        let .Some(country) = countries.of_number(number) else { fail oracle.invalid("registered air wing country is not a linked country") }
+        let .Some(area) = wings[at].mission_region else { fail oracle.invalid("registered air mission has no region") }
+        let _ = named.areas.insert(area)
+        if number.to_i32() > 0 {
+            let _ = named.flying.insert(country.canonical_slot)
+            let _ = named.country_areas.insert((country.canonical_slot, area))
+        }
+    }
+    named
+}
+fn check_sorties(captured: oracle.Captured, kept: Kept, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let named = named_by_missions(captured, kept, countries)?
+    let containers: Vec<record.tables.domains.air.AirSortieBaseCountryRow> = captured.frame.complete()?
+    for row in containers {
+        let is_nothing = row.capacity_raw == 0 && row.supply_raw == 0 && (row.fuel_demand_raw ?? 0) == 0 && (row.fuel_allocated_raw ?? 0) == 0
+        if !named.bases.contains(row.base) || !named.countries.contains(row.country) || row.fuel_demand_raw.is_some() != row.fuel_allocated_raw.is_some() || is_nothing {
+            fail oracle.invalid("air sortie container ${row.base}:${row.country} names no registered base or live country, is zero or has half its fuel")
+        }
+    }
+    report.compared("AirSortieBaseCountries", containers.len())
+    let modifiers: Vec<record.tables.domains.air.AirSortieModifierRow> = captured.frame.complete()?
+    check_sortie_modifiers(modifiers, named)?
+    report.compared("AirSortieModifiers", modifiers.len())
+    let special: Vec<record.tables.domains.air.AirSortieSpecialBaseRow> = captured.frame.complete()?
+    for row in special {
+        let base = named.bases.get_cloned(row.base)
+        let .Some((kind, state)) = base else { fail oracle.invalid("air sortie special base ${row.base} is not a registered pool base") }
+        if !is_consistent(row, kind, state) { fail oracle.invalid("air sortie special base ${row.base} operands disagree with its kind $kind and state") }
+    }
+    report.compared("AirSortieSpecialBases", special.len())
+    let metadata: Vec<record.tables.domains.air.AirSortieModifierMetadataRow> = captured.frame.complete()?
+    if metadata.len() != 1 { fail oracle.invalid("air sortie modifier metadata is not a singleton") }
+    if metadata[0].callback_kind > 1 || (metadata[0].feature_selector == 0 && metadata[0].callback_kind != 0) { fail oracle.invalid("air sortie modifier metadata names an unknown feature callback") }
+    report.compared("AirSortieModifierMetadata", 1)
+    report.limitation(
+        "The save holds no base containers, key-0x11 modifiers, host-base operands or modifier metadata: their keys are checked against the registered missions and their bases, and their values need a live comparison.",
+        "AirSortieBaseCountries / AirSortieModifiers / AirSortieSpecialBases / AirSortieModifierMetadata"
+    )
+}
+/// Rockets stand on bases of kind 1 in a state; a stance, a leader and combats belong to a base on a ship.
+priv fn is_consistent(row: record.tables.domains.air.AirSortieSpecialBaseRow, kind: i32, state: Option<u32>) -> bool {
+    let is_host = state.is_none() && kind != 2
+    if row.rocket_slots.is_some() && !(kind == 1 && state.is_some()) { return false }
+    if row.carrier_stance.is_some() && !(is_host && kind != 1) { return false }
+    if (row.leader_modifier_raw != 0 || row.task_force_combats.is_some()) && !is_host { return false }
+    if row.task_force_region.is_some() && (row.task_force_combats ?? 0) <= 0 { return false }
+    row.rocket_slots.is_some() || row.carrier_stance.is_some() || row.leader_modifier_raw != 0 || row.task_force_combats.is_some()
+}
+priv fn check_sortie_modifiers(rows: [record.tables.domains.air.AirSortieModifierRow], named: Named) fails { record.Invalid } {
+    // The regions and countries of which the recorder has all modifiers, also without a mission there.
+    let menu: std.BTreeMap<(u32, u32), i64> = std.BTreeMap.new()
+    for row in rows { if row.r#scope == record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS { menu.insert((row.subject, row.area), row.raw) } }
+    let witnesses: u64 = 0
+    for row in rows {
+        if !is_keyed(row, named, menu) || (row.raw == 0 && !may_be_zero(row.r#scope)) { fail oracle.invalid("air sortie modifier ${row.r#scope}:${row.subject}:${row.area} has an invalid scope, key, value or availability witness") }
+        if row.r#scope == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE_STATUS { witnesses += 1 }
+    }
+    if witnesses != 1 { fail oracle.invalid("Air detection override availability witness is missing or duplicated") }
+}
+priv fn may_be_zero(kind: u8) -> bool {
+    kind == record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE || kind == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE || kind == record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS
+}
+priv fn is_keyed(row: record.tables.domains.air.AirSortieModifierRow, named: Named, menu: std.BTreeMap<(u32, u32), i64>) -> bool {
+    let kind = row.r#scope
+    if kind == record.tables.domains.air.AirSortieModifierRow.WEATHER { return row.subject == 0 && (named.areas.contains(row.area) || menu.get_cloned((0, row.area)) == .Some(1)) }
+    if kind == record.tables.domains.air.AirSortieModifierRow.COUNTRY { return row.area == 0 && (named.flying.contains(row.subject) || menu.get_cloned((row.subject, 0)) == .Some(1)) }
+    if kind == record.tables.domains.air.AirSortieModifierRow.COUNTRY_REGION { return named.country_areas.contains((row.subject, row.area)) || (row.area != 0 && menu.get_cloned((row.subject, 0)) == .Some(1)) }
+    if kind == record.tables.domains.air.AirSortieModifierRow.EFFICIENCY_OVERRIDE || kind == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE { return row.area == 0 }
+    if kind == record.tables.domains.air.AirSortieModifierRow.DETECTION_OVERRIDE_STATUS { return row.area == 0 && row.subject == 0 && row.raw == 1 }
+    if kind != record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS || row.raw < 0 || row.raw > 1 { return false }
+    (row.subject == 0 && row.area != 0) || (row.area == 0 && row.subject != 0 && named.countries.contains(row.subject))
+}
+
+priv fn special(slots: Option<i32>, stance: Option<i32>, combats: Option<i32>, area: Option<u32>) -> record.tables.domains.air.AirSortieSpecialBaseRow {
+    record.tables.domains.air.AirSortieSpecialBaseRow { base: 5, rocket_slots: slots, carrier_stance: stance, leader_modifier_raw: 0, task_force_combats: combats, task_force_region: area }
+}
+test "a base has what its kind can have" {
+    assert is_consistent(special(.Some(2), .None, .None, .None), 1, .Some(7)) && !is_consistent(special(.Some(2), .None, .None, .None), 0, .Some(7)) && !is_consistent(special(.None, .None, .None, .None), 1, .Some(7))
+    assert is_consistent(special(.None, .Some(1), .Some(1), .Some(9)), 0, .None) && !is_consistent(special(.None, .Some(1), .Some(0), .Some(9)), 0, .None) && !is_consistent(special(.None, .Some(1), .None, .None), 2, .None)
+}
+priv fn modifier(kind: u8, subject: u32, area: u32, raw: i64) -> record.tables.domains.air.AirSortieModifierRow { record.tables.domains.air.AirSortieModifierRow { r#scope: kind, subject, area, raw } }
+test "a modifier belongs to a mission or to a menu that was read" {
+    let named = Named { bases: std.BTreeMap.new(), countries: std.BTreeSet.new(), flying: std.BTreeSet.new(), areas: std.BTreeSet.new(), country_areas: std.BTreeSet.new() }
+    let _ = named.areas.insert(9)
+    let _ = named.countries.insert(3)
+    check_sortie_modifiers([modifier(0, 0, 9, 5), modifier(5, 0, 0, 1)], named)?
+    assert (try check_sortie_modifiers([modifier(0, 0, 8, 5), modifier(5, 0, 0, 1)], named)) is .Err(strange) && strange.why == "air sortie modifier 0:0:8 has an invalid scope, key, value or availability witness"
+    check_sortie_modifiers([modifier(1, 3, 0, 5), modifier(5, 0, 0, 1), modifier(6, 3, 0, 1)], named)?
+    assert (try check_sortie_modifiers([modifier(0, 0, 9, 5)], named)) is .Err(open) && open.why == "Air detection override availability witness is missing or duplicated"
+}
+test "days without the shape of their ring are refused" {
+    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+    let _ = slots.insert(3)
+    let window = record.tables.domains.air.AirHistoryWindow { complete: true, capacity: 30, current: 5, wrapped: false }
+    let marker = record.tables.domains.air.AirNavalPatrolHistoryRow.window_marker(3, 7, 0, window, true)
+    let day = record.tables.domains.air.AirNavalPatrolHistoryRow { index: 2, enemy_ships_sunk_raw: 5, window: .None, ..marker }
+    let witness = record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(3)
+    check_histories([day, marker, witness], slots)?
+    assert (try check_histories([day, witness], slots)).is_err()
+    assert (try check_histories([day, marker], slots)) is .Err(open) && open.why == "air scenario history values lack their availability witness"
+}

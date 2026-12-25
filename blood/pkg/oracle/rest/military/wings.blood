@@ -1,0 +1,238 @@
+/// Air wings: whose they are, where they fly and what they are told to do, and which of them carry troops.
+namespace oracle.rest.military
+
+priv const NO_TRAINING_STOP: str = "air wing stop_training_at_max_xp not recorded at this hour: the wing writers were not observed, one ran across the read, or the byte was unreadable"
+priv const NO_RAID: str = "air wing raid reference not recorded at this hour: the wing writers were not observed or one ran across the read, or the reference failed its guarded read or raid identity check"
+
+/// Where each wing of the save stands in the part about the air.
+priv fn saved_wings(saved: content.save.air.Pack) -> std.BTreeMap<u64, u64> fails { record.Invalid } {
+    let places: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for at in 0..saved.wings.len() {
+        if places.contains(saved.wings[at].id) { fail oracle.invalid("duplicate saved air wing in the air pack") }
+        places.insert(saved.wings[at].id, at)
+    }
+    places
+}
+priv fn wings_of(captured: oracle.Captured) -> Vec<record.tables.domains.air.AirWingRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.air.AirWingRow> = captured.frame.complete()?
+    if rows.any({ row => row.id == 0 }) { fail oracle.invalid("null or duplicate full air wing handle") }
+    rows
+}
+
+fn compare_wings(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let rows = wings_of(captured)?
+    let places = saved_wings(save.air)?
+    let aces = oracle.numbers_of(save.air.aces.len(), { at => save.air.aces[at].id })
+    save.air_wings.for_each { id, expected =>
+        let label = "air wing ${handle_text(id)}"
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            report.air_wings += 1
+            compare_people(label, rows[at], expected, countries, mut report)?
+            compare_wing(label, rows[at], expected, countries, mut report)?
+            let .Some(place) = places.get_cloned(id) else { fail oracle.invalid("$label is absent from the saved air pack") }
+            compare_ace(label, rows[at].ace, save.air.wings[place].ace, aces, mut report)
+        } else { report.difference(label, "absent", "present") }
+    }
+    for row in rows { if !save.air_wings.contains(row.id) { report.difference("air wing ${row.id}", "present", "absent") } }
+    report.limitation("air wing transfer override is serialized through a resolved state or carrier, not its raw airbase handle; an omitted transfer field can also be an unresolved override", "AirWings.base_override")
+    report.limitation("the wing save record holds no eligibility veto, counter or limit and no attached orders-group identity; they need a same-hour live comparison", "AirWings eligibility operands / attached_orders_group")
+    report.limitation("the wing save writer omits the retained attachment-coverage byte. Compare the Air grid markers and hovers at the matched hour; training-stop and resolved raid links remain independently save-compared", "AirWings.map_flags attachment coverage")
+    report.limitation("the air wing save writer does not write the wing base range that the map-range calculation scales; the save has no field for it", "AirWings.base_range_raw")
+}
+/// Who flies in the wing, how it is filled up, and its name.
+priv fn compare_people(label: str, actual: record.tables.domains.air.AirWingRow, expected: content.save.units.AirWing, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let exile: Option<i32> = if actual.exile_country is .Value(read) { read } else { .None }
+    if exile is .Some(number) {
+        report.compared("AirWings.exile_country", 1)
+        let tag: Option<view Vec<u8>> = .None
+        if number > 0 { tag = .Some(countries.required_tag(number.to_u32())?) }
+        compare_tag({ => "$label.government_in_exile_tag" }, tag, oracle.lent(expected.government_in_exile_tag), mut report)
+    } else { report.limitation(NO_CREW, "$label.government_in_exile_tag") }
+    let manpower: Option<i32> = if actual.acquired_manpower is .Value(read) { read } else { .None }
+    if manpower is .Some(crew) {
+        report.compared("AirWings.acquired_manpower", 1)
+        if expected.manpower != .Some(crew) { report.difference("$label.manpower", crew, expected.manpower) }
+    } else { report.limitation(NO_CREW, "$label.manpower") }
+    report.compared("AirWings.replacement_setting", 1)
+    let setting: Option<u8> = if actual.replacement_setting is .Value(read) { read } else { .None }
+    if setting.is_none() || setting != expected.reinforcement_setting { report.difference("$label.reinforcement_setting", setting, expected.reinforcement_setting) }
+    if oracle.there(expected.name).is_none() { report.difference("$label.name presence", "absent from ordinary save", "required name key") }
+    let .Some(read) = oracle.read_of(actual.name) else {
+        report.limitation("stored air wing name not recorded by this format", "$label.name")
+        return
+    }
+    let .Some(name) = oracle.there(read) else {
+        report.difference("$label.name: guarded read or name arena refusal", "unavailable", expected.name)
+        return
+    }
+    report.compared("AirWings.name", 1)
+    let _ = report.saved_text({ => "$label.name" }, name.view_of())
+    let text = content.parser.c_string(name.view_of())
+    if oracle.there(expected.name) is .Some(known) && known.view_of() != text { report.difference("$label.name", text, expected.name) }
+}
+/// Its owner, its base and its orders.
+priv fn compare_wing(label: str, actual: record.tables.domains.air.AirWingRow, expected: content.save.units.AirWing, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let owner = countries.required_tag(actual.owner)?
+    compare_tag({ => "$label.pool_owner" }, .Some(owner), oracle.present(expected.owner), mut report)
+    let other = written_tag(actual.country_override.to_u32(), countries)?
+    if other != expected.country_override { report.difference("$label.country_override", oracle.text_of(other), oracle.text_of(expected.country_override)) }
+    report.equal({ => "$label.air_base" }, actual.air_base, expected.air_base)
+    report.equal({ => "$label.mission_mask" }, actual.mission_mask, expected.mission_mask)
+    report.equal({ => "$label.planes" }, actual.planes, expected.planes)
+    report.equal({ => "$label.pool_ordinal" }, actual.pool_ordinal, expected.pool_ordinal)
+    if expected.mission_active is .Some(is_active) { report.equal({ => "$label.mission_active" }, actual.mission_active != 0, is_active) }
+    if actual.mission_mask & record.tables.domains.air.AIR_MISSION_TRAINING != 0 {
+        if actual.training_stop() is .Some(stops) {
+            report.compared("AirWings.training_stop", 1)
+            report.equal({ => "$label.stop_training_at_max_xp" }, stops, expected.stop_training_at_max_xp)
+        } else { report.limitation(NO_TRAINING_STOP, "$label.stop_training_at_max_xp") }
+    }
+    report.equal({ => "$label.mission_region" }, actual.mission_region, expected.mission_region)
+}
+/// The save leaves out an ace who isn't registered.
+priv fn compare_ace(label: str, actual: u64, saved: Option<u64>, aces: std.BTreeSet<u64>, mut report: oracle.Report) {
+    report.compared("AirWings.ace", 1)
+    if saved is .Some(ace) { report.equal({ => "$label.ace" }, actual, ace) } else if actual != 0 {
+        if aces.contains(actual) { report.difference("$label.ace", actual, "omitted: the reference must not resolve") } else { report.limitation("the wing writer omits a nonzero ace reference that does not resolve to a registered ace, and no saved ace has this reference; its exact bits are not saved", "$label.ace") }
+    }
+}
+
+/// The kind of plane in each wing, and the raid that it was called to.
+fn compare_transport_inputs(captured: oracle.Captured, save: content.save.Save, sub_units: Result<content.script.sub_units.SubUnits, str>, transport: Result<Option<u64>, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = wings_of(captured)?
+    let places = saved_wings(save.air)?
+    let spellings = spellings_of(captured)
+    places.for_each { id, place =>
+        if oracle.found(rows.len(), { at => rows[at].id }, id) is .Some(at) {
+            let label = "air wing ${handle_text(id)}"
+            let expected: view content.save.air.Wing = save.air.wings[place]
+            // Whether the raid of this wing is recorded at all. Nothing when nobody can tell.
+            let admitted: Option<bool> = .None
+            let _ = report.attempt("$label.pool_subunit") { mut report => {
+                let told = try is_admitted(label, rows[at], expected, captured, spellings, sub_units, transport, mut report)
+                match told {
+                    .Ok(known) => {
+                        admitted = known
+                        .Ok(())
+                    }
+                    .Err(refused) => .Err(refused)
+                }
+            } }
+            compare_raid(label, rows[at], expected.raid, admitted, mut report)
+        }
+    }
+}
+/// How the recording spells its words, unless it has none.
+priv fn spellings_of(captured: oracle.Captured) -> Option<oracle.Spellings> {
+    let tokens = captured.required_tokens(DICTIONARY) catch { _ => return .None }
+    .Some(tokens.spellings())
+}
+priv const DICTIONARY: str = "recorded lexical dictionary"
+/// The recording's spelling of the name of a kind of unit.
+priv fn spelled(name: str, label: str, tokens: oracle.Tokens, spellings: oracle.Spellings) -> Vec<u8> fails { record.Invalid } {
+    let identity = content.parser.Token.c_str(std.bytes.of_str(name))
+    let .Some(spelling) = spellings.by_word.get_cloned(identity) else { fail oracle.invalid("$label: pool sub-unit token is absent from the recorded lexical dictionary") }
+    let .Some(at) = spelling else { fail oracle.invalid("$label: pool sub-unit token has ambiguous recorded lexical identities") }
+    content.parser.c_string(tokens.rows[at].literal).to_vec()
+}
+/// Compares the kind of plane and answers whether the recorder reads the raid of such a wing.
+priv fn is_admitted(label: str, actual: record.tables.domains.air.AirWingRow, expected: content.save.air.Wing, captured: oracle.Captured, given: Option<oracle.Spellings>, sub_units: Result<content.script.sub_units.SubUnits, str>, transport: Result<Option<u64>, str>, mut report: oracle.Report) -> Option<bool> fails { record.Invalid } {
+    let .Value(read) = actual.pool_subunit else {
+        report.limitation("air wing pool sub-unit index not recorded by this format", "$label.pool_subunit")
+        return .None
+    }
+    let .Some(index) = read else {
+        report.difference("$label.pool_subunit: guarded identity or memo refusal", "unavailable", expected.pool_type)
+        return .None
+    }
+    let is_idle = actual.mission_mask == 0 && actual.eligibility_veto == 0 && actual.eligibility_counter <= actual.eligibility_limit
+    if index == 0 {
+        compare_pool(label, b"none", expected.pool_type, mut report)
+        return .Some(false)
+    }
+    let units = oracle.required("verified sub-unit database", sub_units)?
+    let .Some(known) = units.name(index) else { fail oracle.invalid("$label: pool sub-unit index $index is absent from recorded content") }
+    let name = oracle.lent_or_refused(known)?
+    if content.parser.Token.c_str(std.bytes.of_str(name)).is_rejected() { fail oracle.invalid("$label: pool sub-unit has an unsupported rejected lexer token") }
+    let tokens = captured.required_tokens(DICTIONARY)?
+    let .Some(spellings) = oracle.there(given) else { fail oracle.invalid("requires $DICTIONARY") }
+    compare_pool(label, spelled(name, label, tokens, spellings)?, expected.pool_type, mut report)
+    if !is_idle { return .Some(false) }
+    let mask = units.category(std.bytes.of_str(name)) catch { content.Refused { why } => fail oracle.invalid(why) }
+    let .Some(flying) = oracle.lent_or_refused(transport)?.to_owned() else { fail oracle.invalid("the recorded equipment categories define no air_transport category") }
+    .Some(mask & flying != 0)
+}
+priv fn compare_pool(label: str, actual: [u8], expected: [u8], mut report: oracle.Report) {
+    report.compared("AirWings.pool_subunit", 1)
+    if actual != expected { report.difference("$label.pool_subunit spelling", actual, expected) }
+}
+/// The raid that a wing was called to. `admitted` says whether the recorder reads it for such a wing.
+priv fn compare_raid(label: str, actual: record.tables.domains.air.AirWingRow, saved: Option<u64>, admitted: Option<bool>, mut report: oracle.Report) {
+    let .Value(read) = actual.raid_reference else {
+        report.limitation("air wing raid reference not recorded by this format", "$label.raid_reference")
+        return
+    }
+    let .Some(reference) = read else {
+        if actual.air_base != 0 { compare_assigned(label, actual.assigned_to_raid(), saved, mut report) } else if admitted is .Some(is_read) {
+            if is_read { report.limitation(NO_RAID, "$label.raid_reference") } else { report.limitation("raid-reference capture is limited to transport wings with zero mission mask/veto and counter <= limit; this saved raid link is outside that capture demand", "$label.raid_reference: saved ${oracle.debugged(saved)}") }
+        } else { report.limitation("raid-reference capture demand cannot be certified without the independently compared pool sub-unit index", "$label.raid_reference") }
+        return
+    }
+    report.compared("AirWings.raid_reference", 1)
+    if saved is .Some(raid) {
+        report.equal({ => "$label.raid_reference.raw" }, reference.raw, raid)
+        if !reference.resolves { report.difference("$label.raid_reference.resolves", false, true) }
+    } else if reference.resolves { report.difference("$label.raid_reference", reference.raw, "omitted: the full reference must not resolve") } else {
+        report.limitation("the air-wing writer omits null and stale raid references; a save certifies non-resolution but not their exact raw bits. A matched independent native read witness is required for those bits", "$label.raid_reference.raw=${reference.raw}")
+    }
+}
+/// A wing on a base only says whether it was called to a raid.
+priv fn compare_assigned(label: str, assigned: Option<bool>, saved: Option<u64>, mut report: oracle.Report) {
+    let .Some(is_assigned) = assigned else {
+        report.limitation(NO_RAID, "$label.raid_reference")
+        return
+    }
+    report.compared("AirWings.raid_reference", 1)
+    if is_assigned { report.difference("$label.raid_reference: certified as resolving, recorded without its reference", "none", saved) } else if saved is .Some(raid) { report.difference("$label.raid_reference.resolves", false, raid) }
+}
+
+test "an ace is left out of the save when nobody knows him" {
+    let aces: std.BTreeSet<u64> = std.BTreeSet.new()
+    let _ = aces.insert(5)
+    let report = oracle.Report.new(.None)
+    compare_ace("x", 0, .None, aces, mut report)
+    compare_ace("x", 7, .None, aces, mut report)
+    compare_ace("x", 5, .Some(5), aces, mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_ace("x", 5, .None, aces, mut report)
+    compare_ace("x", 0, .Some(5), aces, mut report)
+    assert report.differences == ["x.ace: replay 5, save \"omitted: the reference must not resolve\"", "x.ace: replay 0, save 5"]
+}
+test "a raid that is recorded is held against the save" {
+    let row: record.tables.domains.air.AirWingRow = record.rows.Row.blank(uint.U128.ZERO)
+    let report = oracle.Report.new(.None)
+    row.raid_reference = .Value(.Some(record.tables.domains.air.AirWingRaidReference { raw: 5, resolves: true }))
+    compare_raid("x", row, .Some(5), .None, mut report)
+    assert report.differences.is_empty()
+    compare_raid("x", row, .None, .None, mut report)
+    row.raid_reference = .Value(.None)
+    compare_raid("x", row, .Some(6), .Some(false), mut report)
+    row.air_base = 9
+    compare_assigned("x", .Some(false), .Some(6), mut report)
+    assert report.differences == ["x.raid_reference: replay 5, save \"omitted: the full reference must not resolve\"", "x.raid_reference.resolves: replay false, save 6"]
+    assert report.limitations.first_key_value_cloned() is .Some(only) && only.1 == ["x.raid_reference: saved Some(6)"]
+}
+test "a kind of plane is found by its word" {
+    let tokens = oracle.Tokens { rows: [] }
+    for (number, word) in [(5u32, "Transport_Plane"), (6u32, "fighter"), (7u32, "FIGHTER")] {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.ZERO)
+        row.token = number
+        row.literal = std.bytes.of_str(word)
+        tokens.rows.push(row)
+    }
+    let spellings = tokens.spellings()
+    assert spelled("transport_plane", "x", tokens, spellings)? == b"Transport_Plane".to_vec()
+    assert (try spelled("fighter", "x", tokens, spellings)) is .Err(two) && two.why == "x: pool sub-unit token has ambiguous recorded lexical identities"
+    assert (try spelled("bomber", "x", tokens, spellings)) is .Err(none) && none.why == "x: pool sub-unit token is absent from the recorded lexical dictionary"
+}
