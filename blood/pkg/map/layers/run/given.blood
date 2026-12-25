@@ -144,13 +144,20 @@ pub fn LayerGiven.raid_memory(given: LayerGiven) -> Option<view map.raids.RaidMe
     given.kept_raids
 }
 
-/// The raids that the country in this slot could start at exactly this run and hour, or none as long as nobody has worked them out: that takes
-/// longer than a picture. A layer that gets none says that it waits. It never gets the offers of another hour or country.
-pub fn LayerGiven.raid_offers(given: LayerGiven, country: u32) -> Option<view map.raids.RaidOffers> from { given } {
+/// The raids that the viewing country could start at exactly this run and hour, or none as long as nobody has worked them out: that takes longer
+/// than a picture. The layer, which has to name the viewer, is built anew when they arrive. It never gets those of another hour or country.
+pub fn LayerGiven.raid_offers(given: LayerGiven) -> Option<view map.raids.RaidOffers> from { given } fails { map.hour.Withheld } {
     given.used.is_offered()
-    let .Some(own) = given.kept_offers else { return .None }
-    let _ = given.hour.hour()
-    if own.country == country && own.at is .Some(at) && given.hour.unnoted() == .Some(at) { .Some(own) } else { .None }
+    let ours = given.viewer()?.ours
+    let .Some(offers) = given.kept_offers else { return .None }
+    let (.Some(at), .Some(now)) = (offers.at, given.hour.unnoted()) else { return .None }
+    if at.hour != now.hour {
+        // The answer is the same until the hour for which there are some.
+        if at.hour < now.hour { given.hour.holds_between(at.hour + 1, std.i32.MAX) } else { given.hour.holds_between(std.i32.MIN, at.hour - 1) }
+        return .None
+    }
+    given.hour.holds_between(now.hour, now.hour)
+    if at == now && offers.country == ours { .Some(offers) } else { .None }
 }
 
 /// The world of the scripts at this run and hour, or none as long as nobody has read it: that takes longer than a picture. A layer that gets

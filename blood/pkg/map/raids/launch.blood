@@ -1,0 +1,1296 @@
+/// Whether a raid could be launched against a target now: what it costs, which units the country has for it, from where they could start, and how far
+/// that is (crates/viewer-raids/src/map/raids/{launch,paths}.rs).
+///
+/// `OfferRoom` asks it for every target of an hour, a card for one. `LaunchHour` is what the hour says and never changes, `Launcher` what was worked
+/// out for its kinds of raid, `LaunchRoom` what stays from hour to hour because it hangs on the files alone.
+///
+/// The app looks at every pair of a unit and a start until one of them does it. Here the units of a kind are sorted by how far they get, so a start
+/// asks for the one unit that decides. Only where something is not recorded are all pairs looked at, for the reasons.
+namespace map.raids
+
+/// The columns behind a launch, besides those of the scripts' world. `Moves` reads its own.
+const LAUNCH_READS: [record.derive.Reads; 21] = [
+    record.derive.Reads { table: .RaidCooldowns, columns: "*" }, record.derive.Reads { table: .RaidPathDistances, columns: "distance ok" }, record.derive.Reads { table: .NavalBases, columns: "country" }
+    record.derive.Reads { table: .StockpileArchetypes, columns: "units" }, record.derive.Reads { table: .CountryCommandPower, columns: "*" }, record.derive.Reads { table: .AirBases, columns: "state province host kind" }
+    record.derive.Reads { table: .AirWings, columns: "*" }, record.derive.Reads { table: .AceRangeInputs, columns: "*" }, record.derive.Reads { table: .RaidCountryInputs, columns: "*" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .WingEquipment, columns: "variant amount_raw" }, record.derive.Reads { table: .DivisionEquipment, columns: "variant_handle amount_raw" }
+    record.derive.Reads { table: .VariantDefinitions, columns: "archetype_token classifier_flags" }, record.derive.Reads { table: .VariantModules, columns: "definition_token" }, record.derive.Reads { table: .VariantStats, columns: "values[0]" }
+    record.derive.Reads { table: .Stockpiles, columns: "variant_handle amount_raw" }, record.derive.Reads { table: .TaskForces, columns: "province roster_owner" }, record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .RaidAirSites, columns: "*" }, record.derive.Reads { table: .StateFlags, columns: "demilitarized" }, record.derive.Reads { table: .VolunteerHosts, columns: "host" }
+]
+/// What `Moves` reads, for whoever asks whether a division can walk to a start.
+fn way_reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    for list in [
+        map.reads.moves.MOVE_READS.view_of(), map.base.sight.NATIVE_READS.view_of(), record.derive.wars.READS.view_of(), record.derive.visibility.SHARED_READS.view_of(), record.derive.visibility.INTEL_READS.view_of()
+        record.derive.visibility.FAMILY_READS.view_of()
+    ] { for read in list { out.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) } }
+    for read in [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS] { out.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    out
+}
+
+const WING_OWNER: u64 = record.derive.column_at(.AirWings, "owner")
+const WING_OVERRIDE: u64 = record.derive.column_at(.AirWings, "base_override")
+const WING_COUNTRY: u64 = record.derive.column_at(.AirWings, "country_override")
+const BASE_STATE: u64 = record.derive.column_at(.AirBases, "state")
+const BASE_HOST: u64 = record.derive.column_at(.AirBases, "host")
+const BASE_KIND: u64 = record.derive.column_at(.AirBases, "kind")
+const PORT_COUNTRY: u64 = record.derive.column_at(.NavalBases, "country")
+const WAY_DISTANCE: u64 = record.derive.column_at(.RaidPathDistances, "distance")
+const WAY_OK: u64 = record.derive.column_at(.RaidPathDistances, "ok")
+const POOL_VARIANT: [u64; 2] = [record.derive.column_at(.DivisionEquipment, "variant_handle"), record.derive.column_at(.WingEquipment, "variant")]
+const POOL_AMOUNT: [u64; 2] = [record.derive.column_at(.DivisionEquipment, "amount_raw"), record.derive.column_at(.WingEquipment, "amount_raw")]
+const DESIGN_ARCHETYPE: u64 = record.derive.column_at(.VariantDefinitions, "archetype_token")
+const DESIGN_FLAGS: u64 = record.derive.column_at(.VariantDefinitions, "classifier_flags")
+const MODULE_TOKEN: u64 = record.derive.column_at(.VariantModules, "definition_token")
+const DESIGN_RANGE: u64 = record.derive.column_at(.VariantStats, "values[0]")
+const STOCK_VARIANT: u64 = record.derive.column_at(.Stockpiles, "variant_handle")
+const STOCK_AMOUNT: u64 = record.derive.column_at(.Stockpiles, "amount_raw")
+const STOCK_UNITS: u64 = record.derive.column_at(.StockpileArchetypes, "units")
+const FLAG_DEMILITARIZED: u64 = record.derive.column_at(.StateFlags, "demilitarized")
+
+/// The categories of equipment that decide how a raid travels: transport planes and convoys.
+const TRANSPORT_PLANES: u64 = 0x10_0000
+const CONVOYS: u64 = 1
+
+/// Whether the scripts' world has all rows of a table.
+fn RaidHour.whole(hour: RaidHour, table: record.tables.Table) fails { content.Refused } {
+    let rows: view script.triggers.Rows = hour.given.world.rows
+    if rows.state(table).refusal(table, rows.hour) is .Some(why) { fail refused(why) }
+}
+/// Whether the frame has all rows of a table.
+fn RaidHour.has_all(hour: RaidHour, table: record.tables.Table) fails { content.Refused } { hour.frame.check_complete(table) catch { record.Invalid { why } => fail refused(why) } }
+fn worded<T>(move read: Result<T, content.Refused>) -> Result<T, str> { read.map_err({ move refusal => refusal.why }) }
+fn worded_row<T>(move read: Result<T, record.Invalid>) -> Result<T, str> { read.map_err({ move refusal => refusal.why }) }
+fn number_key(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+
+/// A third of a number, as the game turns pixels into the measure of ranges.
+@overflow(wrap)
+fn third(value: i64) -> i64 { if map.reads.air.is_finite(value) { value * 100_000 / 300_000 } else { 0xffff_ffff } }
+
+/// A unit of the country that no raid holds.
+@derive(Copy, Eq)
+struct RaidUnit { id: u64, is_wing: bool, template: u64 }
+/// The units and the ships that raids hold which are not over.
+struct HeldUnits { units: Vec<u64>, ships: Vec<u64> }
+/// A country from which a raid may start: the one that owns what is nobody's, one of the hour, or one that no link knows.
+@derive(Eq)
+enum Member { Reserved, Linked(u32), Lost(str) }
+/// Places by the slot of the country that has them, and those of countries that no link knows, with the country's number.
+struct Owned { list: Vec<(u32, u32)>, unlinked: Vec<(u32, u32)> }
+fn Owned.of(owned: Owned, slot: u32) -> [(u32, u32)] from { owned } {
+    let all = owned.list.view_of()
+    all[all.partition_point({ own => own.0 < slot })..all.partition_point({ own => own.0 <= slot })]
+}
+
+/// What the hour says about launching, for one country. A part that cannot be told costs what needs it.
+struct LaunchHour {
+    hour: RaidHour
+    ours: u32
+    /// The numbers that stand for the country.
+    numbers: Vec<u32>
+    /// Its place among the countries of the scripts' world.
+    country: Result<u64, str>
+    held: Result<HeldUnits, str>
+    units: Result<Vec<RaidUnit>, str>
+    sites: Result<Vec<record.tables.domains.projects.RaidAirSiteRow>, str>
+    /// The countries of its faction in the game's order, or itself alone.
+    members: Result<Vec<Member>, str>
+    ports: Result<Owned, str>
+    states: Owned
+    ranges: Result<map.reads.air.FrameSources, str>
+    /// Who sent volunteers to whom, by their slots.
+    volunteers: Result<Vec<(Option<u32>, Option<u32>)>, str>
+    cooldowns: Result<Vec<Cooldown>, str>
+    has_recorded_ways: bool
+}
+/// A target that the country raided lately, and with which kind of raid.
+struct Cooldown { scope: record.tables.domains.projects.RaidScope, kind: Result<TypeToken, str> }
+
+fn LaunchHour.read(hour: RaidHour, ours: u32, mut e: script.triggers.Evaluator) -> LaunchHour from { hour } {
+    let rows: view script.triggers.Rows = hour.given.world.rows
+    let numbers: Vec<u32> = []
+    for link in rows.country_links { if link.canonical_slot == ours { numbers.push(link.id) } }
+    let country: Result<u64, str> = .Err("the raiding country has no Countries row")
+    if rows.countries.find_index({ row => row.canonical_slot == ours }) is .Some(at) { country = .Ok(at) }
+    if (try hour.whole(.Countries)) is .Err(refusal) { country = .Err(refusal.why.clone()) }
+    let held = worded(try held_units(hour))
+    let units = worded(try own_units(hour, numbers, held))
+    LaunchHour {
+        hour, ours, country, held, units, sites: worded_row(try hour.frame.of_first<record.tables.domains.projects.RaidAirSiteRow>(ours)), members: worded(try members_of(hour, ours, numbers, mut e)), ports: worded(try ports_of(hour, mut e))
+        states: states_of(hour, mut e), ranges: worded_row(try map.reads.air.FrameSources.read(hour.frame)), volunteers: worded(try volunteers_of(hour, mut e)), cooldowns: worded(try cooldowns_of(hour, ours, mut e))
+        has_recorded_ways: hour.frame.is_complete(.RaidPathDistances), numbers
+    }
+}
+priv fn held_units(hour: RaidHour) -> HeldUnits fails { content.Refused } {
+    hour.whole(.Raids)?
+    let out = HeldUnits { units: [], ships: [] }
+    for raid in hour.given.world.rows.raids {
+        if raid.phase == ENDED { continue }
+        for id in [raid.unit, raid.air_wing] { if id != 0 { out.units.push(id) } }
+        let ship = raid.source_ship_reference_id.to_u64() << 32 | raid.source_ship_reference_type.to_u64()
+        if ship != 0 { out.ships.push(ship) }
+    }
+    out
+}
+/// The country's divisions and then its wings, without those that a raid holds.
+priv fn own_units(hour: RaidHour, numbers: [u32], held: Result<HeldUnits, str>) -> Vec<RaidUnit> fails { content.Refused } {
+    let taken: view HeldUnits = map.cards.lent(held)?
+    hour.whole(.Divisions)?
+    let out: Vec<RaidUnit> = []
+    for row in hour.given.world.rows.divisions { if numbers.contains(row.roster_owner) && !taken.units.contains(row.id) { out.push(RaidUnit { id: row.id, is_wing: false, template: row.template }) } }
+    hour.has_all(.AirWings)?
+    let .Some(wings) = hour.frame.table(.AirWings) else { return out }
+    for at in 0..wings.len() {
+        let id = wings.keys[at].low
+        if wings.number(WING_OWNER, at) is .Some(owner) && numbers.contains(owner.to_u32()) && !taken.units.contains(id) { out.push(RaidUnit { id, is_wing: true, template: 0 }) }
+    }
+    out
+}
+priv fn members_of(hour: RaidHour, ours: u32, numbers: [u32], mut e: script.triggers.Evaluator) -> Vec<Member> fails { content.Refused } {
+    hour.whole(.FactionMembers)?
+    let rows: view Vec<record.tables.domains.world.FactionMemberRow> = hour.given.world.rows.faction_members
+    let .Some(own) = rows.find_index({ row => numbers.contains(row.country) }) else {
+        for row in rows { if row.country != 0 && hour.given.world.slot(mut e.notes, row.country) is .None { fail refused(unlinked_member(row.country)) } }
+        return [.Linked(ours)]
+    }
+    let faction = rows[own].faction
+    let places = [(rows[at].ordinal, at) for at in 0..rows.len() if rows[at].faction == faction]
+    places.sort()
+    let out: Vec<Member> = []
+    for place in places {
+        let number = rows[place.1].country
+        if number == 0 { out.push(.Reserved) } else if hour.given.world.slot(mut e.notes, number) is .Some(slot) { out.push(.Linked(slot)) } else { out.push(.Lost(unlinked_member(number))) }
+    }
+    out
+}
+priv fn unlinked_member(number: u32) -> str { "a FactionMembers row's country $number has no CountryLinks row" }
+priv fn ports_of(hour: RaidHour, mut e: script.triggers.Evaluator) -> Owned fails { content.Refused } {
+    hour.has_all(.NavalBases)?
+    let out = Owned { list: [], unlinked: [] }
+    let .Some(ports) = hour.frame.table(.NavalBases) else { return out }
+    for at in 0..ports.len() { out.take(hour, mut e, (ports.number(PORT_COUNTRY, at) ?? 0).to_u32(), ports.keys[at].low.to_u32()) }
+    out.list.sort()
+    out
+}
+priv fn states_of(hour: RaidHour, mut e: script.triggers.Evaluator) -> Owned {
+    let out = Owned { list: [], unlinked: [] }
+    for state in hour.given.world.rows.states { out.take(hour, mut e, state.owner, state.id) }
+    out.list.sort()
+    out
+}
+priv fn Owned.take(mut owned: Owned, hour: RaidHour, mut e: script.triggers.Evaluator, number: u32, place: u32) { if hour.given.world.slot(mut e.notes, number) is .Some(slot) { owned.list.push((slot, place)) } else if number != 0 { owned.unlinked.push((place, number)) } }
+priv fn volunteers_of(hour: RaidHour, mut e: script.triggers.Evaluator) -> Vec<(Option<u32>, Option<u32>)> fails { content.Refused } {
+    let read: Result<Vec<record.tables.domains.land.VolunteerHostRow>, record.Invalid> = try hour.frame.complete()
+    let out: Vec<(Option<u32>, Option<u32>)> = []
+    match read {
+        .Err(invalid) => fail refused(invalid.why)
+        .Ok(rows) => for row in rows {
+            let guest = hour.given.world.slot(mut e.notes, row.country)
+            let host = hour.given.world.slot(mut e.notes, row.host)
+            out.push((guest, host))
+        }
+    }
+    out
+}
+fn cooldowns_of(hour: RaidHour, owner: u32, mut e: script.triggers.Evaluator) -> Vec<Cooldown> fails { content.Refused } {
+    hour.has_all(.RaidCooldowns)?
+    let read: Result<Vec<record.tables.domains.projects.RaidCooldownRow>, record.Invalid> = try hour.frame.of_first(owner)
+    let out: Vec<Cooldown> = []
+    match read {
+        .Err(invalid) => fail refused(invalid.why)
+        .Ok(rows) => for row in rows {
+            let kind = try hour.raid_type(mut e, row.raid_type)
+            out.push(Cooldown { scope: row.scope(), kind: worded(move kind) })
+        }
+    }
+    out
+}
+
+/// Whether the country has to wait before it raids the target with this kind of raid again.
+fn LaunchHour.is_cooling(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
+    let list: view Vec<Cooldown> = map.cards.lent(facts.cooldowns) catch { refusal => return unknown(mut e, refusal.why) }
+    facts.hour.is_among(mut e, list, kind, scope)
+}
+/// Whether one of them holds for the target and the kind of raid.
+fn RaidHour.is_among(hour: RaidHour, mut e: script.triggers.Evaluator, list: [Cooldown], kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
+    let catalog: view content.raids.Catalog = hour.raids.catalog
+    let told: script.triggers.Eval = .False
+    for own in list {
+        if !same_target(own.scope, scope) { continue }
+        match own.kind {
+            .Ok(.Known(at)) => if catalog.types[at.to_u64()].name == kind.name { return .True }
+            .Ok(.Uncertain(at)) => if catalog.uncertain[at.to_u64()].name == kind.name { return .True }
+            .Err(why) => {
+                let next = unknown(mut e, why)
+                told = told.or(next)
+            }
+        }
+    }
+    told
+}
+
+fn LaunchHour.is_own(facts: LaunchHour, number: u32) -> bool { facts.numbers.contains(number) }
+fn LaunchHour.inputs(facts: LaunchHour, slot: u32) -> view record.tables.domains.projects.RaidCountryInputRow from { facts } fails { content.Refused } {
+    facts.hour.whole(.RaidCountryInputs)?
+    let rows = facts.hour.given.world.rows.raid_country_inputs.view_of()
+    let at = rows.partition_point({ row => row.canonical_slot < slot })
+    if at == rows.len() || rows[at].canonical_slot != slot { fail refused("country slot $slot has no RaidCountryInputs row") }
+    rows[at]
+}
+fn LaunchHour.command_power_row(facts: LaunchHour) -> record.tables.domains.politics.CountryCommandPowerRow fails { content.Refused } {
+    let read: Result<Option<record.tables.domains.politics.CountryCommandPowerRow>, record.Invalid> = try facts.hour.frame.find_by(facts.ours.to_u64())
+    match read {
+        .Err(invalid) => fail refused(invalid.why)
+        .Ok(.None) => fail refused("country slot ${facts.ours} has no CountryCommandPower row")
+        .Ok(.Some(row)) => row
+    }
+}
+priv fn registered(value: Option<i64>, name: str) -> i64 fails { content.Refused } { map.reads.air.registered(value, name) catch { record.Invalid { why } => fail refused(why) } }
+
+/// Whether the country has the command power for the kind of raid, and could ever have so much.
+fn LaunchHour.command_power(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType) -> script.triggers.Eval {
+    match facts.country {
+        .Err(why) => unknown(mut e, why)
+        .Ok(at) => {
+            if facts.hour.given.world.rows.countries[at].command_power_raw < kind.command_power_raw { return .False }
+            match (try facts.command_capacity()) { .Ok(most) => script.triggers.Eval.of(most >= kind.command_power_raw), .Err(refusal) => unknown(mut e, refusal.why) }
+        }
+    }
+}
+@overflow(wrap)
+priv fn LaunchHour.command_capacity(facts: LaunchHour) -> i64 fails { content.Refused } {
+    let row = facts.command_power_row()?
+    let (most, factor) = (registered(row.max_command_power, "max_command_power")?, registered(row.max_command_power_factor, "max_command_power_mult")?)
+    (facts.hour.raids.rules.base_max_command_power + most) * (100_000 + factor) / 100_000 - row.allocated_command_power_raw
+}
+
+/// How many bombs the country has for the kind of raid.
+@overflow(wrap)
+fn LaunchHour.nuke_count(facts: LaunchHour, kind: content.raids.RaidType) -> i32 fails { content.Refused } {
+    if facts.country is .Err(why) { fail refused(why) }
+    facts.hour.whole(.Nukes)?
+    let wanted: u32 = if kind.thermonuclear { 1 } else { 0 }
+    for row in facts.hour.given.world.rows.nukes {
+        if row.nuke_type != wanted || !facts.is_own(row.country) { continue }
+        return if map.reads.air.is_finite(row.amount_raw) { (row.amount_raw * 100_000 / 10_000_000_000_000).to_i32() } else { 0xa7c5 }
+    }
+    fail refused("the raiding country has no Nukes row")
+}
+/// How much of an equipment the country has in stock. Convoys that wait for something more important do not count.
+fn LaunchHour.stock_of(facts: LaunchHour, mut e: script.triggers.Evaluator, name: str) -> i32 fails { content.Refused } {
+    if facts.country is .Err(why) { fail refused(why) }
+    let hour = facts.hour
+    if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    let .Some(own) = hour.equipment.named(name) else { fail refused("essential equipment $name is not in the content") }
+    let .Some(archetype) = own.archetype else { fail refused("essential equipment $name has no archetype in the content") }
+    let token = hour.given.world.token_of(mut e.notes, hour.equipment.equipment[archetype].name) catch { failure => fail refused(failure.message) }
+    let have: i32 = 0
+    if token is .Some(number) {
+        hour.has_all(.StockpileArchetypes)?
+        if hour.frame.spot(.StockpileArchetypes, record.derive.pair_key(facts.ours, number)) is .Some(spot) { have = spot.number(STOCK_UNITS).to_i32() }
+    }
+    if hour.equipment.category(own) & CONVOYS == 0 { return have }
+    std.num.max(have, facts.convoys()?)
+}
+@overflow(wrap)
+priv fn LaunchHour.convoys(facts: LaunchHour) -> i32 fails { content.Refused } {
+    let at: u64 = 0
+    match facts.country { .Ok(own) => { at = own }, .Err(why) => fail refused(why) }
+    let .Some(every) = facts.hour.given.world.rows.countries[at].convoys_raw else { fail refused("the convoy cache is not valid this hour") }
+    let free = (every / 100_000).to_i32()
+    let own: view record.tables.domains.projects.RaidCountryInputRow = facts.inputs(facts.ours)?
+    for pair in 0..own.convoy_reservations.len() / 2 { if own.convoy_reservations[2 * pair].to_i32() <= facts.hour.raids.rules.naval_invasion_priority { free = free - own.convoy_reservations[2 * pair + 1].to_i32() } }
+    free
+}
+/// Whether the country can pay for the kind of raid.
+fn LaunchHour.resources(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType) -> script.triggers.Eval {
+    let told = facts.command_power(mut e, kind)
+    if told is .False { return .False }
+    let bombs: script.triggers.Eval = match (try facts.nuke_count(kind)) { .Ok(have) => script.triggers.Eval.of(have >= kind.nukes), .Err(refusal) => unknown(mut e, refusal.why) }
+    told = told.and(bombs)
+    for at in 0..kind.essential_equipment.len() {
+        if told is .False { return .False }
+        let need = kind.essential_equipment[at]
+        // Of two needs with one name the last counts.
+        if kind.essential_equipment.view_of()[at + 1..].any({ later => later.0 == need.0 }) { continue }
+        let read = try facts.stock_of(mut e, need.0)
+        let own: script.triggers.Eval = match read { .Ok(have) => script.triggers.Eval.of(have >= need.1), .Err(refusal) => unknown(mut e, refusal.why) }
+        told = told.and(own)
+    }
+    told
+}
+/// Whether the computer plays the country.
+fn LaunchHour.is_ai(facts: LaunchHour, mut e: script.triggers.Evaluator) -> script.triggers.Eval {
+    let hour = facts.hour
+    if (try hour.whole(.SimulationFeatures)) is .Err(refusal) { return unknown(mut e, refusal.why) }
+    let features = hour.given.world.rows.simulation_features.view_of()
+    if !features.is_empty() && features[0].human_ai != 0 { return .True }
+    let flag: Option<u32> = .None
+    match (try facts.inputs(facts.ours)) { .Ok(own) => { flag = own.autonomous }, .Err(refusal) => return unknown(mut e, refusal.why) }
+    if flag is .Some(own) {
+        if (try hour.whole(.HumanControllers)) is .Err(refusal) { return unknown(mut e, refusal.why) }
+        for row in hour.given.world.rows.human_controllers { if hour.given.world.slot(mut e.notes, row.country) == .Some(facts.ours) { return script.triggers.Eval.of(own != 0 && row.count == 0) } }
+        return unknown(mut e, "the raiding country has no HumanControllers row")
+    }
+    if (try hour.whole(.Players)) is .Err(refusal) { return unknown(mut e, refusal.why) }
+    for player in hour.given.world.rows.players { if hour.given.world.slot(mut e.notes, player.country) == .Some(facts.ours) { return .False } }
+    .True
+}
+
+/// What the files say of one need for equipment: which equipment meets it, by its place in the database.
+struct Admitted {
+    is_open: bool
+    /// Whether nothing that meets it is for divisions.
+    refuses_divisions: bool
+    admits: Vec<bool>
+}
+priv fn Admitted.of(hour: RaidHour, need: content.raids.EquipmentRequirement) -> Admitted fails { content.Refused } {
+    if hour.raids.equipment_lost is .Some(why) { fail refused(why) }
+    let groups: view content.names.equipment.groups.Groups = map.cards.lent(hour.raids.groups)?
+    let names: Vec<Vec<u8>> = [std.bytes.of_str(name) for name in need.types]
+    let members = groups.expand(names)?
+    let count = hour.equipment.equipment.len()
+    if members.is_empty() { return Admitted { is_open: true, refuses_divisions: false, admits: Vec.filled(count, false) } }
+    let families = try content.names.equipment.families.category_families(hour.given.words)
+    let (admits, any, for_divisions): (Vec<bool>, bool, bool) = (Vec.with_capacity(count), false, false)
+    for at in 0..count {
+        let own = hour.equipment.group_admits(hour.given.words, members, at)
+        admits.push(own)
+        if !own { continue }
+        any = true
+        match families {
+            .Ok(told) => {
+                let category = hour.equipment.category(hour.equipment.equipment[at])
+                if category & (told.air | told.naval) == 0 || category & told.land != 0 { for_divisions = true }
+            }
+            .Err(_) => { for_divisions = true }
+        }
+    }
+    Admitted { is_open: false, refuses_divisions: any && !for_divisions, admits }
+}
+
+/// What stays from hour to hour: how far it is between provinces and which equipment meets which need. All of it hangs on the files alone, but for
+/// the lengths of ways that the hour has recorded, which `forget_recorded` lets go of.
+struct LaunchRoom {
+    /// The provinces that raids go to, each with its place in every line of `cells`.
+    targets: Map<u32, u32>
+    /// A line for each province that raids start from and each way to travel. None: through the air.
+    lines: Map<(u32, Option<content.map.province_graph.RaidPath>), u32>
+    paths: Vec<Option<content.map.province_graph.RaidPath>>
+    cells: Vec<Vec<i64>>
+    /// The ways that nobody recorded and somebody searched, which takes a millisecond each, and why one could not be.
+    searched: Map<(u32, u32, content.map.province_graph.RaidPath), i64>
+    lost: Map<(u32, u32, content.map.province_graph.RaidPath), str>
+    /// By the first kind of raid that needs such units, for each block of its needs.
+    needs: Vec<UnitNeeds>
+}
+struct UnitNeeds { kind: u32, blocks: Vec<Vec<Result<Admitted, str>>> }
+/// What stands in a cell without a distance: nobody has looked, no way leads there, nobody can tell.
+const NOT_ASKED: i64 = std.i64.MIN
+const NO_WAY: i64 = std.i64.MIN + 1
+const LOST: i64 = std.i64.MIN + 2
+
+fn LaunchRoom.new() -> LaunchRoom { LaunchRoom { targets: Map.new(), lines: Map.new(), paths: [], cells: [], searched: Map.new(), lost: Map.new(), needs: [] } }
+/// Call it when the hour has other recorded ways than the one before.
+fn LaunchRoom.forget_recorded(mut room: LaunchRoom) { for at in 0..room.cells.len() { if room.paths[at] is .Some(_) { room.cells[at].clear() } } }
+
+fn LaunchRoom.line(mut room: LaunchRoom, first: u32, path: Option<content.map.province_graph.RaidPath>) -> u32 {
+    if room.lines.get_cloned((first, path)) is .Some(known) { return known }
+    let own = room.cells.len().to_u32()
+    room.cells.push([])
+    room.paths.push(path)
+    room.lines.insert((first, path), own)
+    own
+}
+fn LaunchRoom.target(mut room: LaunchRoom, province: u32) -> u32 {
+    if room.targets.get_cloned(province) is .Some(known) { return known }
+    let own = room.targets.len().to_u32()
+    room.targets.insert(province, own)
+    own
+}
+
+/// Where a raid goes: the target's province and, for ships, the port where they land.
+struct Aim {
+    scope: record.tables.domains.projects.RaidScope
+    province: Option<u32>
+    /// Their places among `LaunchRoom.targets`, or `NOWHERE`.
+    at: u32
+    port_at: u32
+    port: u32
+    is_port_asked: bool
+    port_why: str
+}
+fn Aim.of(hour: RaidHour, mut room: LaunchRoom, scope: record.tables.domains.projects.RaidScope) -> Aim {
+    let province = hour.province_of(scope)
+    Aim { scope, province, at: if province is .Some(own) { room.target(own) } else { NOWHERE }, port_at: NOWHERE, port: 0, is_port_asked: false, port_why: "" }
+}
+priv fn Aim.ask_port(mut aim: Aim, hour: RaidHour, mut room: LaunchRoom) {
+    if aim.is_port_asked { return }
+    aim.is_port_asked = true
+    match (try hour.naval_target(1, aim.scope)) {
+        .Ok(.Some(port)) => {
+            aim.port = port
+            aim.port_at = room.target(port)
+        }
+        .Ok(.None) => ()
+        .Err(refusal) => { aim.port_why = refusal.why.clone() }
+    }
+}
+
+/// Where a raid could start.
+@derive(Copy)
+struct Start {
+    province: u32
+    /// None: through the air.
+    path: Option<content.map.province_graph.RaidPath>
+    /// The line of its distances in `LaunchRoom.cells`, or `NOWHERE`.
+    line: u32
+    /// The air base, or the ship with planes, and how much room it has left. 0: neither.
+    base: u64
+    room: Option<i64>
+    valid: Open
+    /// Places in `Starts.words`, 0 is nothing: why its province is not known, why it may not be valid, and why nothing at all is known of it.
+    no_province: u32
+    no_valid: u32
+    lost: u32
+}
+/// All of them for the kinds of raid that start alike.
+struct Starts {
+    /// The first of these kinds.
+    kind: u32
+    list: Vec<Start>
+    words: Vec<str>
+    /// Why there is no list.
+    fault: str
+    /// Whether all go through the air: then every target in a province has the same answer.
+    is_by_air: bool
+    is_certain: bool
+}
+priv fn Starts.word(mut starts: Starts, why: str) -> u32 {
+    if starts.words.find_index({ own => own == why }) is .Some(at) { return at.to_u32() }
+    starts.words.push(why.clone())
+    (starts.words.len() - 1).to_u32()
+}
+priv fn Starts.lose(mut starts: Starts, why: str) {
+    let word = starts.word(why)
+    // The same reason tells nothing more a second time.
+    if !starts.list.any({ own => own.lost == word }) { starts.list.push(Start { province: 0, path: .None, line: NOWHERE, base: 0, room: .None, valid: .Unknown, no_province: word, no_valid: word, lost: word }) }
+}
+priv fn Starts.add_way(mut starts: Starts, mut room: LaunchRoom, province: u32, path: content.map.province_graph.RaidPath) { starts.list.push(Start { province, path: .Some(path), line: room.line(province, .Some(path)), base: 0, room: .None, valid: .Yes, no_province: 0, no_valid: 0, lost: 0 }) }
+
+priv fn has_air_starts(point: content.raids.StartingPoint) -> bool { point.types.contains(.AirBase) || point.types.contains(.Carrier) || point.types.contains(.RocketSite) || point.types.contains(.Submarine) }
+
+/// A kind of raid with several sorts of starts takes what each of them says. With one sort a table that is missing leaves none at all.
+priv fn LaunchHour.starts_of(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, kind: u32, point: content.raids.StartingPoint) -> Starts {
+    let out = Starts { kind, list: [], words: [""], fault: "", is_by_air: true, is_certain: true }
+    let sorts: [bool; 3] = [has_air_starts(point), point.types.contains(.NavalBase), !point.building_types.is_empty()]
+    let is_mixed = (sorts[0] && (sorts[1] || sorts[2])) || (sorts[1] && sorts[2])
+    for sort in 0u64..3 {
+        if !sorts[sort] { continue }
+        let done = match sort { 0 => try facts.add_air(mut e, mut room, point, mut out), 1 => try facts.add_ports(mut e, mut room, mut out), _ => try facts.add_buildings(mut e, mut room, point, mut out) }
+        if done is .Err(refusal) {
+            if is_mixed { out.lose(refusal.why) } else { out.fault = refusal.why.clone() }
+        }
+    }
+    out.is_by_air = out.list.all({ own => own.path is .None })
+    out.is_certain = out.list.all({ own => own.lost == 0 && own.valid != .Unknown })
+    out
+}
+priv fn LaunchHour.add_air(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, point: content.raids.StartingPoint, mut out: Starts) fails { content.Refused } {
+    facts.hour.has_all(.AirBases)?
+    let sites: view Vec<record.tables.domains.projects.RaidAirSiteRow> = map.cards.lent(facts.sites)?
+    for site in sites {
+        // The first list has bases and carriers, the other one rocket sites and submarines; whichever stands on land lies in a state.
+        let (on_land, at_sea): (content.raids.SourceKind, content.raids.SourceKind) = if site.list == 0 { (.AirBase, .Carrier) } else { (.RocketSite, .Submarine) }
+        let .Some(base) = facts.hour.frame.spot(.AirBases, number_key(site.base)) else {
+            if point.types.contains(on_land) || point.types.contains(at_sea) { out.lose("a raid air site is not in the hourly AirBases") }
+            continue
+        }
+        let has_state = base.state(BASE_STATE) == .Value
+        if !point.types.contains(if has_state { on_land } else { at_sea }) { continue }
+        let start = Start { province: 0, path: .None, line: NOWHERE, base: site.base, room: site.container_capacity_raw, valid: .Yes, no_province: 0, no_valid: 0, lost: 0 }
+        if has_state {
+            if base.state(BASE_PROVINCE) == .Value { start.province = base.number(BASE_PROVINCE).to_u32() } else { start.no_province = out.word("an air site has no recorded province") }
+        } else {
+            let ship = base.number(BASE_HOST).to_u64()
+            match (try facts.force_of_ship(ship)) {
+                .Ok(force) => if force is .Some(own) { start.province = own.number(FORCE_PROVINCE).to_u32() }
+                .Err(refusal) => { start.no_province = out.word(refusal.why) }
+            }
+            match (try facts.is_busy(ship)) {
+                .Ok(own) => if own { start.valid = .No }
+                .Err(refusal) => {
+                    start.valid = .Unknown
+                    start.no_valid = out.word(refusal.why)
+                }
+            }
+        }
+        if start.no_province == 0 && start.province != 0 { start.line = room.line(start.province, .None) }
+        out.list.push(start)
+    }
+}
+/// Whether a raid that is not over has started from the ship.
+priv fn LaunchHour.is_busy(facts: LaunchHour, ship: u64) -> bool fails { content.Refused } {
+    let held: view HeldUnits = map.cards.lent(facts.held)?
+    held.ships.contains(ship)
+}
+/// The task force of a ship with planes, or none when it is not recorded.
+priv fn LaunchHour.force_of_ship(facts: LaunchHour, ship: u64) -> Option<record.derive.Spot> from { facts } fails { content.Refused } {
+    facts.hour.has_all(.TaskForces)?
+    facts.hour.has_all(.Ships)?
+    let .Some(own) = facts.hour.frame.spot(.Ships, number_key(ship)) else { return .None }
+    facts.hour.frame.spot(.TaskForces, number_key(own.number(SHIP_FORCE).to_u64()))
+}
+priv fn LaunchHour.add_ports(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, mut out: Starts) fails { content.Refused } {
+    let is_told = false
+    let members: view Vec<Member> = map.cards.lent(facts.members)?
+    for member in members {
+        match member {
+            .Lost(why) => out.lose(why)
+            .Reserved => match (try facts.reserved_ports()) {
+                .Ok(ports) => for province in ports { out.add_way(mut room, province, .Naval) }
+                .Err(refusal) => out.lose(refusal.why)
+            }
+            .Linked(slot) => {
+                let ports: view Owned = map.cards.lent(facts.ports) catch {
+                    refusal => {
+                        out.lose(refusal.why)
+                        continue
+                    }
+                }
+                if !is_told && !ports.unlinked.is_empty() { out.lose("the naval base in province ${ports.unlinked[0].0} belongs to country ${ports.unlinked[0].1}, which has no CountryLinks row") }
+                is_told = true
+                for own in ports.of(slot) { out.add_way(mut room, own.1, .Naval) }
+            }
+        }
+    }
+}
+priv fn LaunchHour.reserved(facts: LaunchHour) -> view record.tables.domains.presentation.ReservedCountryNamingRow from { facts } fails { content.Refused } {
+    facts.hour.whole(.ReservedCountryNaming)?
+    let rows = facts.hour.given.world.rows.reserved_country_naming.view_of()
+    if rows.len() != 1 { fail refused("ReservedCountryNaming does not hold one reserved country") }
+    rows[0]
+}
+priv const RESERVED_LAUNCH: str = "ReservedCountryNaming.launch_sources"
+priv fn LaunchHour.reserved_launch(facts: LaunchHour) -> view record.tables.domains.presentation.ReservedLaunchSources from { facts } fails { content.Refused } {
+    let row: view record.tables.domains.presentation.ReservedCountryNamingRow = facts.reserved()?
+    let told: view Option<record.tables.domains.presentation.ReservedLaunchSources> = row.launch_sources.require(RESERVED_LAUNCH) catch { record.Invalid { why } => fail refused(why) }
+    let .Some(own) = map.cards.there_in(told) else { fail refused("$RESERVED_LAUNCH refused this hour") }
+    let now = facts.hour.frame.hour
+    if !own.sample_hour.fresh_at(now) { fail refused("$RESERVED_LAUNCH sampled hour ${own.sample_hour.text()}, expected $now") }
+    own
+}
+/// The harbours of the country that owns what is nobody's. One without a province leads nowhere.
+priv fn LaunchHour.reserved_ports(facts: LaunchHour) -> Vec<u32> fails { content.Refused } {
+    let own: view record.tables.domains.presentation.ReservedLaunchSources = facts.reserved_launch()?
+    match own.naval_bases {
+        .Bases(bases) => [base.base_province for base in bases if base.base_province.to_i32() > 0 && facts.hour.province_row(base.base_province) is .Some(_)]
+        .NativeNull => fail refused("$RESERVED_LAUNCH.naval_bases native provider is null")
+        .Unavailable => fail refused("$RESERVED_LAUNCH.naval_bases refused this hour")
+    }
+}
+priv fn LaunchHour.reserved_states(facts: LaunchHour) -> Vec<u32> fails { content.Refused } {
+    let row: view record.tables.domains.presentation.ReservedCountryNamingRow = facts.reserved()?
+    let told: view Option<i32> = row.owned_state_count.require("ReservedCountryNaming.owned_state_count") catch { record.Invalid { why } => fail refused(why) }
+    let .Some(count) = told else { fail refused("ReservedCountryNaming.owned_state_count refused this hour") }
+    if count == 0 { return [] }
+    if count < 0 { fail refused("ReservedCountryNaming.owned_state_count is negative") }
+    let launch: view record.tables.domains.presentation.ReservedLaunchSources = facts.reserved_launch()?
+    let .Some(states) = map.cards.there_in(launch.owned_states) else { fail refused("$RESERVED_LAUNCH.owned_states refused this hour") }
+    if states.len() != count.to_u64() { fail refused("$RESERVED_LAUNCH.owned_states contradict their count") }
+    states.clone()
+}
+priv fn has_building(rows: [record.tables.domains.economy.BuildingRow], province: u32, tokens: [u32]) -> bool {
+    let at = rows.partition_point({ row => row.location < province })
+    while at < rows.len() && rows[at].location == province {
+        if tokens.contains(rows[at].building_type) { return true }
+        at += 1
+    }
+    false
+}
+priv fn LaunchHour.add_buildings(facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, point: content.raids.StartingPoint, mut out: Starts) fails { content.Refused } {
+    let hour = facts.hour
+    let alone: Vec<Member> = [.Linked(facts.ours)]
+    let members: view Vec<Member> = if point.allow_faction_buildings { map.cards.lent(facts.members)? } else { alone }
+    let (tokens, is_read, is_told): (Vec<u32>, bool, bool) = ([], false, false)
+    for member in members {
+        let states: Vec<u32> = []
+        let is_linked = false
+        match member {
+            .Lost(why) => {
+                out.lose(why)
+                continue
+            }
+            .Reserved => match (try facts.reserved_states()) {
+                .Ok(own) => { states = own }
+                .Err(refusal) => {
+                    out.lose(refusal.why)
+                    continue
+                }
+            }
+            .Linked(slot) => {
+                is_linked = true
+                states = [own.1 for own in facts.states.of(slot)]
+            }
+        }
+        let tells = is_linked && !is_told && !facts.states.unlinked.is_empty()
+        if states.is_empty() && !tells { continue }
+        if !is_read {
+            for name in point.building_types {
+                let found = hour.given.world.token_of(mut e.notes, name) catch { failure => fail refused(failure.message) }
+                if found is .Some(token) { tokens.push(token) }
+            }
+            hour.whole(.ProvinceBuildings)?
+            is_read = true
+        }
+        let buildings = hour.given.world.rows.province_buildings.view_of()
+        if is_linked && !is_told {
+            is_told = true
+            for own in facts.states.unlinked {
+                let holds = match (try hour.state_order(own.0)) { .Ok(provinces) => provinces.any({ province => has_building(buildings, province, tokens) }), .Err(_) => true }
+                if !holds { continue }
+                out.lose("state ${own.0} belongs to country ${own.1}, which has no CountryLinks row")
+                break
+            }
+        }
+        for state in states {
+            if !is_linked && hour.state_row(state) is .None {
+                out.lose("$RESERVED_LAUNCH.owned_states state $state has no States row")
+                continue
+            }
+            match (try hour.state_order(state)) {
+                .Ok(provinces) => for province in provinces { if has_building(buildings, province, tokens) { out.add_way(mut room, province, .Land) } }
+                .Err(refusal) => out.lose(refusal.why)
+            }
+        }
+    }
+}
+
+/// A unit that may do a kind of raid, or perhaps.
+struct Candidate {
+    unit: RaidUnit
+    matched: script.triggers.Eval
+    /// How far a wing flies.
+    range: Result<i64, str>
+}
+/// The units for the kinds of raid that need alike.
+struct Force { kind: u32, list: Vec<Candidate>, fault: str }
+
+/// What was looked up for one force and serves all of its units.
+priv struct PoolWords {
+    /// By the token of an archetype its place in the equipment database.
+    places: Map<u32, Result<u64, str>>
+    /// Why the modules of designs cannot be told, once somebody asked.
+    modules: Option<str>
+    are_modules_seen: bool
+}
+
+/// Which of the country's units a kind of raid would take.
+priv fn LaunchHour.force_for(facts: LaunchHour, mut e: script.triggers.Evaluator, kind: u32, needs: [Vec<Result<Admitted, str>>]) -> Force {
+    let own: view content.raids.RaidType = facts.hour.raids.catalog.types[kind.to_u64()]
+    let out = Force { kind, list: [], fault: "" }
+    if facts.country is .Err(why) {
+        out.fault = why.clone()
+        return out
+    }
+    if own.unit_requirements.is_empty() { return out }
+    let units: view Vec<RaidUnit> = map.cards.lent(facts.units) catch {
+        refusal => {
+            out.fault = refusal.why.clone()
+            return out
+        }
+    }
+    let tokens: Vec<Vec<Result<Option<u32>, script.triggers.Failure>>> = []
+    for block in own.unit_requirements {
+        let found: Vec<Result<Option<u32>, script.triggers.Failure>> = []
+        for need in block.battalions { found.push(try facts.hour.given.world.token_of(mut e.notes, need.name)) }
+        tokens.push(move found)
+    }
+    let words = PoolWords { places: Map.new(), modules: .None, are_modules_seen: false }
+    for unit in units {
+        let told: script.triggers.Eval = .False
+        for at in 0..own.unit_requirements.len() {
+            let next = facts.meets(mut e, own.unit_requirements[at], needs[at], tokens[at], mut words, unit)
+            told = told.or(next)
+            if told is .True { break }
+        }
+        if told is .False { continue }
+        out.list.push(Candidate { unit, matched: told, range: if unit.is_wing { worded(try facts.wing_range(unit.id)) } else { .Ok(0) } })
+    }
+    out
+}
+priv fn LaunchHour.wing_range(facts: LaunchHour, wing: u64) -> i64 fails { content.Refused } {
+    let read: Result<Option<record.tables.domains.air.AirWingRow>, record.Invalid> = try facts.hour.frame.find_by(wing)
+    let sources: view map.reads.air.FrameSources = map.cards.lent(facts.ranges)?
+    let rules = facts.hour.raids.rules
+    match read {
+        .Err(invalid) => fail refused(invalid.why)
+        .Ok(.None) => fail refused("a wing of the hour is not in AirWings")
+        .Ok(.Some(row)) => map.reads.air.wing_range(row, map.reads.air.RangeDefines { map_scale: rules.map_scale, ace_wing_size: rules.ace_wing_size, ace_wing_size_max_bonus: rules.ace_wing_size_max_bonus }, sources) catch { record.Invalid { why } => fail refused(why) }
+    }
+}
+/// Whether a unit meets one block of needs.
+priv fn LaunchHour.meets(facts: LaunchHour, mut e: script.triggers.Evaluator, block: content.raids.UnitRequirement, needs: [Result<Admitted, str>], tokens: [Result<Option<u32>, script.triggers.Failure>], mut words: PoolWords, unit: RaidUnit) -> script.triggers.Eval {
+    let told: script.triggers.Eval = .True
+    if !block.battalions.is_empty() {
+        if unit.is_wing { return .False }
+        told = facts.has_battalions(mut e, block, tokens, unit.template)
+    }
+    for at in 0..block.equipment.len() {
+        if told is .False { return .False }
+        let next: script.triggers.Eval = match needs[at] {
+            .Err(why) => unknown(mut e, why)
+            .Ok(admitted) => match (try facts.has_equipment(mut e, block.equipment[at], admitted, mut words, unit)) { .Ok(own) => script.triggers.Eval.of(own), .Err(refusal) => unknown(mut e, refusal.why) }
+        }
+        told = told.and(next)
+    }
+    told
+}
+priv fn LaunchHour.has_battalions(facts: LaunchHour, mut e: script.triggers.Evaluator, block: content.raids.UnitRequirement, tokens: [Result<Option<u32>, script.triggers.Failure>], template: u64) -> script.triggers.Eval {
+    if (try facts.hour.whole(.DivisionTemplateIcons)) is .Err(refusal) { return unknown(mut e, refusal.why) }
+    let rows = facts.hour.given.world.rows.division_template_icons.view_of()
+    let place = rows.partition_point({ row => row.template < template })
+    if place == rows.len() || rows[place].template != template { return unknown(mut e, "a division template has no hourly template inputs row") }
+    for at in 0..block.battalions.len() {
+        match tokens[at] {
+            .Err(failure) => return script.triggers.Eval.unknown(failure.clone())
+            .Ok(.None) => return .False
+            .Ok(.Some(token)) => {
+                if rows[place].model_unreadable != 0 { return unknown(mut e, "a division template's sub-units were unreadable this hour") }
+                let count: i32 = 0
+                for own in rows[place].subunits { if own.token == token { count = count.saturating_add(own.count) } }
+                let need: view content.raids.BattalionRequirement = block.battalions[at]
+                if count == 0 || !is_within(count, need.min, need.max) { return .False }
+            }
+        }
+    }
+    .True
+}
+fn is_within(count: i32, least: Option<i32>, most: Option<i32>) -> bool { !(least is .Some(own) && count < own) && !(most is .Some(limit) && count > limit) }
+
+/// The designs that a unit has, with their amounts.
+priv fn LaunchHour.pool_of(facts: LaunchHour, unit: RaidUnit) -> Vec<(u64, i64)> fails { content.Refused } {
+    let (table, side): (record.tables.Table, u64) = if unit.is_wing { (.WingEquipment, 1) } else { (.DivisionEquipment, 0) }
+    facts.hour.has_all(table)?
+    let out: Vec<(u64, i64)> = []
+    let .Some(held) = facts.hour.frame.table(table) else { return out }
+    let first = record.file.Key { high: unit.id >> 32, low: unit.id << 32 }
+    let at = held.keys.view_of().partition_point({ key => key < first })
+    while at < held.len() && held.keys[at].high == first.high && held.keys[at].low >> 32 == first.low >> 32 {
+        out.push(((held.number(POOL_VARIANT[side], at) ?? 0).to_u64(), held.number(POOL_AMOUNT[side], at) ?? 0))
+        at += 1
+    }
+    out
+}
+priv fn LaunchHour.archetype_of(facts: LaunchHour, variant: u64) -> u32 fails { content.Refused } {
+    let .Some(design) = facts.hour.frame.spot(.VariantDefinitions, number_key(variant)) else { fail refused("a pool variant is not in the daily variant dictionary") }
+    design.number(DESIGN_ARCHETYPE).to_u32()
+}
+/// Whether a unit has so much equipment that meets a need.
+@overflow(wrap)
+priv fn LaunchHour.has_equipment(facts: LaunchHour, mut e: script.triggers.Evaluator, need: content.raids.EquipmentRequirement, admitted: Admitted, mut words: PoolWords, unit: RaidUnit) -> bool fails { content.Refused } {
+    if !unit.is_wing && admitted.refuses_divisions { return false }
+    let pool = facts.pool_of(unit)?
+    facts.hour.has_all(.VariantDefinitions)?
+    let totals: Vec<(u32, i64)> = []
+    for entry in pool {
+        let token = facts.archetype_of(entry.0)?
+        if totals.find_index({ own => own.0 == token }) is .Some(at) { totals[at].1 = totals[at].1 + entry.1 } else { totals.push((token, entry.1)) }
+    }
+    totals.sort()
+    let good: Vec<u32> = []
+    for own in totals {
+        if own.1 <= 0 { continue }
+        let place = facts.archetype_place(mut e, own.0, admitted.is_open, mut words)?
+        if admitted.is_open || admitted.admits[place] { good.push(own.0) }
+    }
+    if good.is_empty() { return false }
+    let sum: i64 = 0
+    for entry in pool {
+        if entry.1 <= 0 || !good.contains(facts.archetype_of(entry.0)?) { continue }
+        if !need.modules.is_empty() && !facts.has_modules(mut e, need, entry.0, mut words)? { continue }
+        sum = sum + entry.1
+    }
+    let count = (sum / 100_000).to_i32()
+    count >= 1 && is_within(count, need.min, need.max)
+}
+/// The place of an archetype in the equipment database. Where every one will do, only its name has to be known.
+priv fn LaunchHour.archetype_place(facts: LaunchHour, mut e: script.triggers.Evaluator, token: u32, is_open: bool, mut words: PoolWords) -> u64 fails { content.Refused } {
+    let known = words.places.get_cloned(token) ?? {
+        let own = worded(try facts.find_archetype(mut e, token))
+        words.places.insert(token, own.clone())
+        own
+    }
+    match known {
+        .Ok(place) => {
+            if place < facts.hour.equipment.equipment.len() { return place }
+            if is_open { return 0 }
+            let name = facts.literal_of(mut e, token)?
+            fail refused("archetype $name is not in the content")
+        }
+        .Err(why) => fail refused(why)
+    }
+}
+priv fn LaunchHour.literal_of(facts: LaunchHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
+    let told = facts.hour.given.world.token(mut e.notes, token) catch { failure => fail refused(failure.message) }
+    let .Some(literal) = told else { fail refused("a pool archetype token has no literal") }
+    let text = std.text.from_utf8_slice(literal) catch { std.Malformed {} => fail refused("a pool archetype token has no literal") }
+    text.clone()
+}
+/// The place of an archetype, or one behind the last for a name that the content lacks.
+priv fn LaunchHour.find_archetype(facts: LaunchHour, mut e: script.triggers.Evaluator, token: u32) -> u64 fails { content.Refused } {
+    let name = facts.literal_of(mut e, token)?
+    facts.hour.equipment.get(name) ?? facts.hour.equipment.equipment.len()
+}
+/// Whether a design has one module out of each group that is asked for.
+priv fn LaunchHour.has_modules(facts: LaunchHour, mut e: script.triggers.Evaluator, need: content.raids.EquipmentRequirement, variant: u64, mut words: PoolWords) -> bool fails { content.Refused } {
+    let hour = facts.hour
+    if !words.are_modules_seen {
+        words.are_modules_seen = true
+        if (try facts.check_modules(mut e)) is .Err(refusal) { words.modules = .Some(refusal.why.clone()) }
+    }
+    if words.modules is .Some(why) { fail refused(why) }
+    let installed: Vec<Vec<u8>> = []
+    if hour.frame.table(.VariantModules) is .Some(held) {
+        let first = record.file.Key { high: variant >> 32, low: variant << 32 }
+        let at = held.keys.view_of().partition_point({ key => key < first })
+        while at < held.len() && held.keys[at].high == first.high && held.keys[at].low >> 32 == first.low >> 32 {
+            let told = hour.given.world.token(mut e.notes, (held.number(MODULE_TOKEN, at) ?? 0).to_u32()) catch { failure => fail refused(failure.message) }
+            if told is .Some(literal) { installed.push(literal.to_vec()) }
+            at += 1
+        }
+    }
+    need.modules.all({ group => group.any({ name => installed.any({ own => content.parser.same_word(own, name) }) }) })
+}
+/// One module without a name leaves all designs untold, as in the app.
+priv fn LaunchHour.check_modules(facts: LaunchHour, mut e: script.triggers.Evaluator) fails { content.Refused } {
+    facts.hour.has_all(.VariantModules)?
+    let .Some(held) = facts.hour.frame.table(.VariantModules) else { return }
+    let seen: Set<u32> = Set.new()
+    for at in 0..held.len() {
+        let token = (held.number(MODULE_TOKEN, at) ?? 0).to_u32()
+        if !seen.insert(token) { continue }
+        let told = facts.hour.given.world.token(mut e.notes, token) catch { failure => fail refused(failure.message) }
+        if told is .None { fail refused("an installed module token has no literal") }
+    }
+}
+
+/// Every distance is within this.
+const NO_LIMIT: i64 = std.i64.MAX
+/// No unit gets to a start.
+const NOBODY: i64 = std.i64.MIN
+
+/// How far the transport planes in stock fly, the farthest of them.
+@overflow(wrap)
+priv fn LaunchHour.transport_range(facts: LaunchHour) -> Option<i64> fails { content.Refused } {
+    let hour = facts.hour
+    hour.has_all(.VariantDefinitions)?
+    hour.has_all(.Stockpiles)?
+    let designs: Vec<u64> = []
+    if hour.frame.table(.Stockpiles) is .Some(stock) {
+        for number in facts.numbers {
+            let at = stock.keys.view_of().partition_point({ key => key < record.derive.pair_key(number, 0) })
+            while at < stock.len() && (stock.keys[at].low >> 32).to_u32() == number {
+                let (variant, amount) = ((stock.number(STOCK_VARIANT, at) ?? 0).to_u64(), stock.number(STOCK_AMOUNT, at) ?? 0)
+                at += 1
+                if amount == 0 { continue }
+                let .Some(design) = hour.frame.spot(.VariantDefinitions, number_key(variant)) else { fail refused("a stockpiled variant is not in the daily variant dictionary") }
+                if design.number(DESIGN_FLAGS).to_u64() & TRANSPORT_PLANES != 0 && !designs.contains(variant) { designs.push(variant) }
+            }
+        }
+    }
+    if designs.is_empty() { return .None }
+    designs.sort()
+    hour.has_all(.VariantStats)?
+    for variant in designs { if hour.frame.spot(.VariantStats, number_key(variant)) is .Some(own) && own.state(DESIGN_RANGE) != .Value { fail refused("variant $variant stat `air_range` was withheld") } }
+    let factor = registered(facts.inputs(facts.ours)?.air_range_factor, "air_range_factor")?
+    let best: Option<i64> = .None
+    for variant in designs {
+        let .Some(own) = hour.frame.spot(.VariantStats, number_key(variant)) else { fail refused("a stockpiled transport variant has no recorded stats") }
+        let range = (factor + 100_000) * map.reads.air.to_map(own.number(DESIGN_RANGE), hour.raids.rules.map_scale) / 100_000
+        best = .Some(if best is .Some(before) { std.num.max(before, range) } else { range })
+    }
+    best
+}
+/// How far divisions get for a kind of raid: as far as its planes or its ships, and without either everywhere.
+@overflow(wrap)
+priv fn LaunchHour.division_limit(facts: LaunchHour, kind: content.raids.RaidType, mut transport: Option<Result<Option<i64>, str>>) -> i64 fails { content.Refused } {
+    let factor = kind.range_factor_raw + 100_000
+    let categories: u64 = 0
+    for need in kind.essential_equipment { categories = categories | facts.hour.equipment_category(need.0)? }
+    if categories & TRANSPORT_PLANES != 0 {
+        if transport is .None { transport = .Some(worded(try facts.transport_range())) }
+        return match transport { .Some(.Ok(.Some(best))) => factor * third(best) / 100_000, .Some(.Err(why)) => fail refused(why), _ => NO_LIMIT }
+    }
+    if categories & CONVOYS != 0 {
+        let rules = facts.hour.raids.rules
+        let more = registered(facts.inputs(facts.ours)?.naval_commando_range_factor, "naval_commando_raid_distance")?
+        let kilometres = (more + 100_000) * rules.naval_commando_distance / 100_000 * factor / 100_000
+        if rules.map_scale == 0 || !map.reads.air.is_finite(kilometres) { return 0xffff_ffff * 100_000 / 300_000 }
+        let pixels = kilometres * 100_000 / rules.map_scale
+        return if pixels < -0x7fff_ffff_ffff_fffe || pixels > 0x7fff_ffff_ffff_fffe { 0xffff_ffff } else { pixels * 100_000 / 300_000 }
+    }
+    NO_LIMIT
+}
+
+/// Whether a wing may move to a base or a ship.
+priv fn LaunchHour.wing_reaches(facts: LaunchHour, mut e: script.triggers.Evaluator, wing: u64, base: u64, room: Option<i64>) -> script.triggers.Eval {
+    let hour = facts.hour
+    let (.Some(own), .Some(site)) = (hour.frame.spot(.AirWings, number_key(wing)), hour.frame.spot(.AirBases, number_key(base))) else { return .False }
+    let (stands, other) = (own.number(WING_BASE).to_u64(), own.number(WING_OVERRIDE).to_u64())
+    let now = if other != 0 && hour.frame.spot(.AirBases, number_key(other)) is .Some(_) { other } else { stands }
+    if now == base { return .True }
+    let .Some(capacity) = room else { return .False }
+    let .Some(pool) = hour.frame.spot(.AirBases, number_key(stands)) else { return unknown(mut e, "a wing's pool base is not in AirBases") }
+    for kind in [site.number(BASE_KIND), pool.number(BASE_KIND)] { if kind == 1 || kind == 2 { return .False } }
+    if stands == base || capacity <= 0 { return .False }
+    let told: script.triggers.Eval = .True
+    if site.state(BASE_STATE) != .Value { told = unknown(mut e, "carrier capability of a wing's pool is not recorded") } else {
+        match (try hour.has_all(.StateFlags)) {
+            .Ok(_) => if hour.frame.spot(.StateFlags, number_key(site.number(BASE_STATE).to_u64())) is .Some(flags) && flags.number(FLAG_DEMILITARIZED) != 0 { return .False }
+            .Err(refusal) => { told = unknown(mut e, refusal.why) }
+        }
+    }
+    let next = facts.may_visit(mut e, own, site, pool)
+    told.and(next)
+}
+/// Whether whoever holds the base lets the wing in. Of volunteers nobody knows how many more may come.
+priv fn LaunchHour.may_visit(facts: LaunchHour, mut e: script.triggers.Evaluator, wing: record.derive.Spot, site: record.derive.Spot, pool: record.derive.Spot) -> script.triggers.Eval {
+    let first = try facts.holder_of_base(mut e, site)
+    let second = try facts.holder_of_base(mut e, pool)
+    if first is .Err(refusal) { return unknown(mut e, refusal.why) }
+    if second is .Err(refusal) { return unknown(mut e, refusal.why) }
+    if first == second { return .True }
+    let override_ = wing.number(WING_COUNTRY).to_i32()
+    let guest = facts.hour.given.world.slot(mut e.notes, if override_ > 0 { override_.to_u32() } else { wing.number(WING_OWNER).to_u32() })
+    let volunteers: view Vec<(Option<u32>, Option<u32>)> = map.cards.lent(facts.volunteers) catch { refusal => return unknown(mut e, refusal.why) }
+    let host: Option<u32> = if first is .Ok(own) { own } else { .None }
+    if volunteers.any({ own => own.0 == guest && own.1 == host }) { unknown(mut e, "remaining volunteer capacity is not reconstructed") } else { .True }
+}
+priv fn LaunchHour.holder_of_base(facts: LaunchHour, mut e: script.triggers.Evaluator, base: record.derive.Spot) -> Option<u32> fails { content.Refused } {
+    let world: view script.triggers.World = facts.hour.given.world
+    if base.state(BASE_STATE) == .Value {
+        if base.state(BASE_PROVINCE) != .Value { fail refused("an air base has no recorded province") }
+        return world.province_controller(mut e.notes, base.number(BASE_PROVINCE).to_u32())
+    }
+    let .Some(force) = facts.force_of_ship(base.number(BASE_HOST).to_u64())? else { return .None }
+    world.slot(mut e.notes, force.number(FORCE_OWNER).to_u32())
+}
+
+/// What a launch is asked with: the hour, and how its divisions walk, or why nobody knows.
+@derive(Copy)
+struct LaunchGiven { facts: view LaunchHour, walks: Option<view map.reads.moves.Moves>, no_walks: view str }
+
+/// How things stand with one kind of raid. Lists in the order of its force are by candidate, those in the order of its starts by start.
+struct KindReady {
+    /// Places in `Launcher.forces` and `Launcher.starts`.
+    force: u64
+    starts: u64
+    resources: script.triggers.Eval
+    /// Whether the country has a unit for it at all.
+    units: script.triggers.Eval
+    /// Whether distances do not count, as for the computer's raids of some kinds.
+    bypass: script.triggers.Eval
+    farthest: i64
+    limits: Vec<Result<i64, str>>
+    /// The candidates that surely may do it, those that get farthest first.
+    order: Vec<u32>
+    /// How far the unit gets that gets farthest of those that come to a start. None: nobody has looked yet.
+    best: Vec<Option<i64>>
+    /// Whether an answer may be that nobody knows, and the units behind it, once somebody asked.
+    is_certain: bool
+    doubts: Vec<Vec<Doubt>>
+    are_doubts_listed: Vec<bool>
+    /// By the target's province, where all starts go through the air.
+    answers: Map<u32, script.triggers.Eval>
+}
+/// A unit that may come to a start, or does.
+struct Doubt { limit: Result<i64, str>, value: script.triggers.Eval }
+
+/// What was worked out about the kinds of raid at one hour.
+struct Launcher {
+    /// By kind its place in `ready`, or `NOWHERE`.
+    places: Vec<u32>
+    ready: Vec<KindReady>
+    forces: Vec<Force>
+    starts: Vec<Starts>
+    transport: Option<Result<Option<i64>, str>>
+    searches: map.reads.moves.Searches
+}
+fn Launcher.new() -> Launcher { Launcher { places: [], ready: [], forces: [], starts: [], transport: .None, searches: map.reads.moves.Searches.new() } }
+
+/// The place of a kind in `ready`. Kinds with the same needs share their units, and those with the same starting points their starts.
+fn Launcher.prepare(mut launcher: Launcher, facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, kind: u32) -> u64 {
+    let types: view Vec<content.raids.RaidType> = facts.hour.raids.catalog.types
+    while launcher.places.len() < types.len() { launcher.places.push(NOWHERE) }
+    if launcher.places[kind.to_u64()] != NOWHERE { return launcher.places[kind.to_u64()].to_u64() }
+    let own: view content.raids.RaidType = types[kind.to_u64()]
+    let force = launcher.forces.find_index({ held => types[held.kind.to_u64()].unit_requirements == own.unit_requirements }) ?? launcher.forces.len()
+    if force == launcher.forces.len() {
+        let needs = room.needs_of(facts.hour, kind)
+        launcher.forces.push(facts.force_for(mut e, kind, room.needs[needs].blocks))
+    }
+    let starts = launcher.starts.find_index({ held => types[held.kind.to_u64()].starting_point == own.starting_point }) ?? launcher.starts.len()
+    if starts == launcher.starts.len() { launcher.starts.push(facts.starts_of(mut e, mut room, kind, own.starting_point)) }
+    let resources = facts.resources(mut e, own)
+    let bypass: script.triggers.Eval = if own.unlimited_ai_range { facts.is_ai(mut e) } else { .False }
+    let count = launcher.starts[starts].list.len()
+    let ready = KindReady {
+        force, starts, resources, units: .False, farthest: own.max_distance_raw ?? NO_LIMIT, limits: [], order: [], best: Vec.filled(count, .None), is_certain: launcher.starts[starts].is_certain && !bypass.is_unknown(), doubts: [], are_doubts_listed: Vec.filled(count, false)
+        answers: Map.new(), bypass
+    }
+    for _ in 0..count { ready.doubts.push([]) }
+    if !launcher.forces[force].fault.is_empty() { ready.units = unknown(mut e, launcher.forces[force].fault) }
+    launcher.set_limits(facts, own, mut ready)
+    let place = launcher.ready.len()
+    launcher.ready.push(move ready)
+    launcher.places[kind.to_u64()] = place.to_u32()
+    place
+}
+@overflow(wrap)
+priv fn Launcher.set_limits(mut launcher: Launcher, facts: LaunchHour, kind: content.raids.RaidType, mut ready: KindReady) {
+    let factor = kind.range_factor_raw + 100_000
+    let for_divisions: Option<Result<i64, str>> = .None
+    for at in 0..launcher.forces[ready.force].list.len() {
+        let matched = launcher.forces[ready.force].list[at].matched.clone()
+        let limit: Result<i64, str> = .Ok(NO_LIMIT)
+        if launcher.forces[ready.force].list[at].unit.is_wing {
+            match launcher.forces[ready.force].list[at].range { .Ok(range) => { limit = .Ok(factor * third(range) / 100_000) }, .Err(why) => { limit = .Err(why.clone()) } }
+        } else {
+            if for_divisions is .None { for_divisions = .Some(worded(try facts.division_limit(kind, mut launcher.transport))) }
+            if for_divisions is .Some(own) { limit = own.clone() }
+        }
+        if matched is .True && limit is .Ok(_) { ready.order.push(at.to_u32()) } else { ready.is_certain = false }
+        let before = ready.units.clone()
+        ready.units = before.or(matched)
+        ready.limits.push(limit)
+    }
+    let limits = [if own is .Ok(limit) { limit } else { NOBODY } for own in ready.limits]
+    ready.order.sort_by { a, b => limits[b.to_u64()].cmp(limits[a.to_u64()]).then(a.cmp(b)) }
+}
+/// The equipment that meets the needs of a kind, for each block and each need in it.
+priv fn LaunchRoom.needs_of(mut room: LaunchRoom, hour: RaidHour, kind: u32) -> u64 {
+    let types: view Vec<content.raids.RaidType> = hour.raids.catalog.types
+    let wanted: view Vec<content.raids.UnitRequirement> = types[kind.to_u64()].unit_requirements
+    if room.needs.find_index({ own => types[own.kind.to_u64()].unit_requirements == wanted }) is .Some(at) { return at }
+    let blocks: Vec<Vec<Result<Admitted, str>>> = []
+    for block in wanted {
+        let own: Vec<Result<Admitted, str>> = []
+        for need in block.equipment { own.push(worded(try Admitted.of(hour, need))) }
+        blocks.push(move own)
+    }
+    room.needs.push(UnitNeeds { kind, blocks })
+    room.needs.len() - 1
+}
+
+/// Whether a division may be what a kind of raid needs.
+fn LaunchRoom.may_walk(mut room: LaunchRoom, hour: RaidHour, kind: u32) -> bool {
+    let at = room.needs_of(hour, kind)
+    room.needs[at].blocks.any({ block => block.all({ need => match need { .Ok(own) => !own.refuses_divisions, .Err(_) => true } }) })
+}
+
+/// What the kind of raid costs, whether the country has units for it, and whether it has to wait for this target. Then the target's own conditions
+/// are asked, and only behind them whether some unit gets there.
+fn Launcher.gate(mut launcher: Launcher, facts: LaunchHour, mut e: script.triggers.Evaluator, mut room: LaunchRoom, kind: u32, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
+    let place = launcher.prepare(facts, mut e, mut room, kind)
+    let told = launcher.ready[place].resources.clone().and(launcher.ready[place].units.clone())
+    if told is .False { return .False }
+    let free = facts.is_cooling(mut e, facts.hour.raids.catalog.types[kind.to_u64()], scope).negate()
+    told.and(free)
+}
+
+/// How far a start is from the target, or one of `NOT_ASKED`, `NO_WAY` and `LOST`. Ways that nobody has recorded or searched yet stay `NOT_ASKED`.
+priv fn LaunchRoom.look(mut room: LaunchRoom, facts: LaunchHour, start: Start, mut aim: Aim) -> i64 {
+    if start.no_province != 0 { return LOST }
+    if start.province == 0 { return 0 }
+    if start.path is .Some(.Naval) {
+        aim.ask_port(facts.hour, mut room)
+        if !aim.port_why.is_empty() { return LOST }
+        return if aim.port_at == NOWHERE { NO_WAY } else { room.cell(facts, start, aim.port_at, aim.port) }
+    }
+    let .Some(province) = aim.province else { return NO_WAY }
+    room.cell(facts, start, aim.at, province)
+}
+priv fn LaunchRoom.cell(mut room: LaunchRoom, facts: LaunchHour, start: Start, at: u32, last: u32) -> i64 {
+    let (line, place) = (start.line.to_u64(), at.to_u64())
+    while room.cells[line].len() <= place { room.cells[line].push(NOT_ASKED) }
+    let held = room.cells[line][place]
+    if held != NOT_ASKED { return held }
+    let told = room.known_way(facts, start, last)
+    room.cells[line][place] = told
+    told
+}
+priv fn LaunchRoom.known_way(room: LaunchRoom, facts: LaunchHour, start: Start, last: u32) -> i64 {
+    let .Some(path) = start.path else { return if facts.hour.ways.geometry.wrapped_distance(start.province, last) is .Some(pixels) { third(pixels) } else { LOST } }
+    // What the game itself had worked out comes first.
+    if facts.has_recorded_ways && facts.hour.frame.spot(.RaidPathDistances, record.file.Key { high: if path == .Naval { 1 } else { 0 }, low: start.province.to_u64() << 32 | last.to_u64() }) is .Some(row) { return if row.number(WAY_OK) != 0 { row.number(WAY_DISTANCE) } else { NO_WAY } }
+    if room.searched.get_cloned((start.province, last, path)) is .Some(known) { known } else { NOT_ASKED }
+}
+/// Why the distance is `LOST`.
+priv fn LaunchRoom.why_lost(room: LaunchRoom, starts: Starts, start: Start, aim: Aim) -> str {
+    if start.no_province != 0 { return starts.words[start.no_province.to_u64()].clone() }
+    let province = aim.province ?? 0
+    let .Some(path) = start.path else { return "province ${start.province} or $province has no map centroid" }
+    if path == .Naval && !aim.port_why.is_empty() { return aim.port_why.clone() }
+    room.lost.get_cloned((start.province, if path == .Naval { aim.port } else { province }, path)) ?? ""
+}
+/// Searches ways that nobody knows, on all threads: each takes about a millisecond. The game's search is led by a guess that may be too long, so what
+/// it finds for a target hangs on that target, and one search from a start to everywhere would answer something else.
+priv fn LaunchRoom.search(mut room: LaunchRoom, facts: LaunchHour, starts: [Start], aim: Aim) needs { std.tasks.Tasks } {
+    if starts.is_empty() { return }
+    let ways = facts.hour.ways
+    let province = aim.province ?? 0
+    let asked = [(own.province, if own.path is .Some(.Naval) { aim.port } else { province }, own.path ?? .Land) for own in starts]
+    let found = std.tasks.par_map_dynamic(asked, 1) { own => try content.map.province_graph.raid_distance(ways.provinces, ways.geometry, own.0, own.1, own.2) }
+    for at in 0..asked.len() {
+        let told: i64 = match found[at] { .Ok(.Some(distance)) => distance, .Ok(.None) => NO_WAY, .Err(refusal) => {
+            room.lost.insert(asked[at], refusal.why.clone())
+            LOST
+        } }
+        room.searched.insert(asked[at], told)
+        let place = (if asked[at].2 == .Naval { aim.port_at } else { aim.at }).to_u64()
+        room.cells[starts[at].line.to_u64()][place] = told
+    }
+}
+
+/// Whether a unit comes to a start.
+priv fn Launcher.reaches(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, starts: u64, start: Start, unit: RaidUnit) -> script.triggers.Eval {
+    if unit.is_wing { return if start.base == 0 { .False } else { given.facts.wing_reaches(mut e, unit.id, start.base, start.room) } }
+    if start.no_province != 0 { return unknown(mut e, launcher.starts[starts].words[start.no_province.to_u64()]) }
+    if start.province == 0 { return .False }
+    let .Some(moves) = given.walks else { return unknown(mut e, given.no_walks) }
+    match (try moves.reaches(unit.id, start.province, mut launcher.searches)) { .Ok(own) => script.triggers.Eval.of(own), .Err(refusal) => unknown(mut e, refusal.why) }
+}
+/// How far the unit gets that gets farthest of all that surely come to a start, or `NOBODY`.
+priv fn Launcher.best_at(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, place: u64, at: u64) -> i64 {
+    if launcher.ready[place].best[at] is .Some(known) { return known }
+    let (force, starts) = (launcher.ready[place].force, launcher.ready[place].starts)
+    let start = launcher.starts[starts].list[at]
+    let best = NOBODY
+    for step in 0..launcher.ready[place].order.len() {
+        let own = launcher.ready[place].order[step].to_u64()
+        let told = launcher.reaches(given, mut e, starts, start, launcher.forces[force].list[own].unit)
+        if told is .Unknown(_) { launcher.ready[place].is_certain = false }
+        if !(told is .True) { continue }
+        if launcher.ready[place].limits[own] is .Ok(limit) { best = limit }
+        break
+    }
+    launcher.ready[place].best[at] = .Some(best)
+    best
+}
+/// How far the unit gets that gets farthest of all, wherever it is.
+priv fn KindReady.reach(ready: KindReady) -> i64 {
+    if ready.order.is_empty() { return NOBODY }
+    if ready.limits[ready.order[0].to_u64()] is .Ok(limit) { std.num.min(limit, ready.farthest) } else { NOBODY }
+}
+
+/// Whether some unit surely gets from some start to the target. Ways that nobody knows are searched, the nearest starts first and twice as many each
+/// time: mostly the first one does it.
+priv fn Launcher.has_sure_way(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, mut room: LaunchRoom, place: u64, mut aim: Aim) -> bool needs { std.tasks.Tasks } {
+    let reach = launcher.ready[place].reach()
+    if launcher.ready[place].order.is_empty() { return false }
+    let is_everywhere = launcher.ready[place].bypass is .True
+    let starts = launcher.ready[place].starts
+    let missing: Vec<(i64, u64)> = []
+    for at in 0..launcher.starts[starts].list.len() {
+        let start = launcher.starts[starts].list[at]
+        if start.lost != 0 || start.valid != .Yes { continue }
+        if is_everywhere {
+            if launcher.best_at(given, mut e, place, at) != NOBODY { return true }
+            continue
+        }
+        let distance = room.look(given.facts, start, mut aim)
+        if distance == NOT_ASKED {
+            missing.push((given.facts.hour.ways.geometry.wrapped_distance(start.province, aim.province ?? 0) ?? NO_LIMIT, at))
+            continue
+        }
+        if distance == LOST { launcher.ready[place].is_certain = false }
+        if distance <= LOST || distance > reach { continue }
+        if launcher.best_at(given, mut e, place, at) >= distance { return true }
+    }
+    missing.sort()
+    let (done, many): (u64, u64) = (0, 1)
+    while done < missing.len() {
+        let end = std.num.min(done + many, missing.len())
+        let next = [launcher.starts[starts].list[own.1] for own in missing.view_of()[done..end]]
+        room.search(given.facts, next, aim)
+        for own in missing.view_of()[done..end] {
+            let distance = room.look(given.facts, launcher.starts[starts].list[own.1], mut aim)
+            if distance == LOST { launcher.ready[place].is_certain = false }
+            if distance <= LOST || distance > reach { continue }
+            if launcher.best_at(given, mut e, place, own.1) >= distance { return true }
+        }
+        done = end
+        many = many * 2
+    }
+    false
+}
+/// Lists the units that come to a start or may, with what is known about each.
+priv fn Launcher.list_doubts(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, place: u64, at: u64) {
+    if launcher.ready[place].are_doubts_listed[at] { return }
+    launcher.ready[place].are_doubts_listed[at] = true
+    let (force, starts) = (launcher.ready[place].force, launcher.ready[place].starts)
+    let start = launcher.starts[starts].list[at]
+    for own in 0..launcher.forces[force].list.len() {
+        let told = launcher.reaches(given, mut e, starts, start, launcher.forces[force].list[own].unit)
+        if told is .False { continue }
+        let value = launcher.forces[force].list[own].matched.clone().and(told)
+        let limit = launcher.ready[place].limits[own].clone()
+        launcher.ready[place].doubts[at].push(Doubt { limit, value })
+    }
+}
+/// The answer for a target that no unit surely reaches: no, or everything that would have to be known.
+priv fn Launcher.doubtful(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, mut room: LaunchRoom, place: u64, mut aim: Aim) -> script.triggers.Eval needs { std.tasks.Tasks } {
+    let (starts, farthest) = (launcher.ready[place].starts, launcher.ready[place].farthest)
+    let bypass = launcher.ready[place].bypass.clone()
+    let is_everywhere = bypass is .True
+    let has_units = !launcher.forces[launcher.ready[place].force].list.is_empty()
+    let missing: Vec<Start> = []
+    if has_units && !is_everywhere { for start in launcher.starts[starts].list { if start.lost == 0 && start.valid != .No && room.look(given.facts, start, mut aim) == NOT_ASKED { missing.push(start) } } }
+    room.search(given.facts, missing, aim)
+    let told: script.triggers.Eval = .False
+    for at in 0..launcher.starts[starts].list.len() {
+        let start = launcher.starts[starts].list[at]
+        if start.valid == .No { continue }
+        if start.lost != 0 {
+            let lost = unknown(mut e, launcher.starts[starts].words[start.lost.to_u64()])
+            told = told.or(lost)
+            continue
+        }
+        if !has_units { continue }
+        let distance = if is_everywhere { 0 } else { room.look(given.facts, start, mut aim) }
+        if bypass is .False && (distance == NO_WAY || distance > farthest) { continue }
+        launcher.list_doubts(given, mut e, place, at)
+        if launcher.ready[place].doubts[at].is_empty() { continue }
+        let far: script.triggers.Eval = if distance == LOST { unknown(mut e, room.why_lost(launcher.starts[starts], start, aim)) } else { .False }
+        let valid: script.triggers.Eval = if start.valid == .Yes { .True } else { unknown(mut e, launcher.starts[starts].words[start.no_valid.to_u64()]) }
+        for own in launcher.ready[place].doubts[at] {
+            let near: script.triggers.Eval = if distance == LOST { far.clone() } else { script.triggers.Eval.of(distance != NO_WAY && distance <= farthest && !(own.limit is .Ok(limit) && distance > limit)) }
+            if own.limit is .Err(why) && !(near is .False) {
+                let more = unknown(mut e, why)
+                near = near.and(more)
+            }
+            let next = valid.clone().and(own.value.clone()).and(bypass.clone().or(near))
+            told = told.or(next)
+            if told is .True { return .True }
+        }
+    }
+    told
+}
+
+/// Whether some unit gets to the target.
+fn Launcher.feasible(mut launcher: Launcher, given: LaunchGiven, mut e: script.triggers.Evaluator, mut room: LaunchRoom, kind: u32, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval needs { std.tasks.Tasks } {
+    let place = launcher.prepare(given.facts, mut e, mut room, kind)
+    let (force, starts) = (launcher.ready[place].force, launcher.ready[place].starts)
+    if !launcher.forces[force].fault.is_empty() { return unknown(mut e, launcher.forces[force].fault) }
+    if !launcher.starts[starts].fault.is_empty() { return unknown(mut e, launcher.starts[starts].fault) }
+    let aim = Aim.of(given.facts.hour, mut room, scope)
+    let is_by_air = launcher.starts[starts].is_by_air
+    let province = aim.province ?? NOWHERE
+    if is_by_air && launcher.ready[place].answers.get_cloned(province) is .Some(known) { return known }
+    let told: script.triggers.Eval = .True
+    if !launcher.has_sure_way(given, mut e, mut room, place, mut aim) { told = if launcher.ready[place].is_certain { .False } else { launcher.doubtful(given, mut e, mut room, place, mut aim) } }
+    if is_by_air { launcher.ready[place].answers.insert(province, told.clone()) }
+    told
+}

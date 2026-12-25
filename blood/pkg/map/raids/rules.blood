@@ -227,23 +227,7 @@ fn RaidHour.used_up(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32
 
 /// Whether the country has raided this target so lately that it has to wait.
 fn RaidHour.on_cooldown(hour: RaidHour, mut e: script.triggers.Evaluator, owner: u32, kind: content.raids.RaidType, scope: record.tables.domains.projects.RaidScope) -> script.triggers.Eval {
-    if (try hour.frame.check_complete(.RaidCooldowns)) is .Err(invalid) { return unknown(mut e, invalid.why) }
-    let read: Result<Vec<record.tables.domains.projects.RaidCooldownRow>, record.Invalid> = try hour.frame.of_first(owner)
-    let told: script.triggers.Eval = .False
-    match read {
-        .Err(invalid) => return unknown(mut e, invalid.why)
-        .Ok(rows) => for row in rows {
-            if told is .True { return .True }
-            if !same_target(row.scope(), scope) { continue }
-            let next: script.triggers.Eval = match (try hour.raid_type(mut e, row.raid_type)) {
-                .Ok(.Known(at)) => script.triggers.Eval.of(hour.raids.catalog.types[at.to_u64()].name == kind.name)
-                .Ok(.Uncertain(at)) => script.triggers.Eval.of(hour.raids.catalog.uncertain[at.to_u64()].name == kind.name)
-                .Err(refusal) => unknown(mut e, refusal.why)
-            }
-            told = told.or(next)
-        }
-    }
-    told
+    match (try cooldowns_of(hour, owner, mut e)) { .Ok(list) => hour.is_among(mut e, list, kind, scope), .Err(refusal) => unknown(mut e, refusal.why) }
 }
 fn same_target(a: record.tables.domains.projects.RaidScope, b: record.tables.domains.projects.RaidScope) -> bool {
     a.building_type == b.building_type && (b.building_type == 0 || (a.building_location == b.building_location && a.building_flags == b.building_flags)) && a.province == b.province && a.state == b.state && a.leader_reference == b.leader_reference

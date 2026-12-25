@@ -4,6 +4,9 @@
 /// They ask scripts for every target and search ways from every base, which takes from milliseconds to seconds. So they are made on the thread
 /// that read the scripts' world of an hour, and never in a picture. The rule for a picture made from nothing: **all targets are worked out for
 /// the shown hour, or no offer is shown.** The Rust app works out some targets an hour and shows the others as they were last.
+///
+/// First every target is judged: whether somebody may raid it at all, with which kinds, and whether the country is shown it. That asks a few
+/// tables. Only for what is left `Launcher` finds out whether it could be launched, and a province stops at the first one that could.
 namespace map.raids
 
 /// A place that a raid may strike, and with which kinds: places in `Raids.catalog.types`.
@@ -62,10 +65,22 @@ pub fn RaidOffers.nothing() -> RaidOffers {
     RaidOffers { version: 0, at: .None, country: 0, provinces: [], targets: [], unresolved: 0, wrapped: 0, words: [], withheld: [], reasons: std.BTreeMap.new() }
 }
 
-/// What stays from hour to hour with the thread that works offers out: how far it is between provinces, which never changes, and the answers
-/// for targets whose inputs are the same.
-pub struct OfferRoom {}
-pub fn OfferRoom.new() -> OfferRoom { OfferRoom {} }
+/// What stays from hour to hour with the thread that works offers out: the tables in hand, the conditions of the kinds of raid laid out once, and
+/// how far it is between provinces.
+pub struct OfferRoom {
+    /// The number of the last answer. It begins at a clock, so another room never has the same.
+    priv answers: u64
+    /// Which still map and which run all of it is for.
+    priv world: u64
+    priv run: Option<u32>
+    priv tables: Sources
+    priv frame: record.derive.Frame
+    priv ways: LaunchRoom
+    priv kinds: Vec<KindFacts>
+    /// The conditions about states that kinds of raid choose their targets by, each once.
+    priv states: Vec<script.triggers.Question>
+}
+pub fn OfferRoom.new() -> OfferRoom { OfferRoom { answers: 0, world: 0, run: .None, tables: Sources { list: [] }, frame: record.derive.Frame.empty(0), ways: LaunchRoom.new(), kinds: [], states: [] } }
 
 /// Works out every offer for a country at the hour of `scripts`. None when `stop` was asked before it was done: nobody gets half of them.
 /// Which columns it reads it knows by itself. 0 in a frame.
@@ -74,4 +89,584 @@ pub fn OfferRoom.new() -> OfferRoom { OfferRoom {} }
 /// // on the thread that has just read the scripts' world for the hour that stands
 /// if room.work(on, kept, at, world, scripts, ours, stop) is .Some(offers) { hand_over(move offers) }
 /// ```
-pub fn OfferRoom.work(mut room: OfferRoom, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, world: map.world.World, scripts: script.triggers.Given, country: u32, stop: content.layers.Stop) -> Option<RaidOffers> needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn OfferRoom.work(mut room: OfferRoom, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, world: map.world.World, scripts: script.triggers.Given, country: u32, stop: content.layers.Stop) -> Option<RaidOffers> needs { record.file.Reading, std.tasks.Tasks } {
+    if room.answers == 0 { room.answers = std.perf.now_ns() }
+    room.answers += 1
+    let out = RaidOffers { version: room.answers, at: .Some(at), country, ..RaidOffers.nothing() }
+    match (try room.fill(on, kept, at, world, scripts, stop, mut out)) {
+        .Ok(true) => .Some(out)
+        .Ok(false) => .None
+        .Err(refusal) => {
+            out.withheld.push("$WITHHELD: ${refusal.why}")
+            .Some(out)
+        }
+    }
+}
+priv const WITHHELD: str = "raid offers are withheld"
+
+/// The tables that say what is offered. Those behind a launch are read only when something is.
+priv const GATE_TABLES: [record.tables.Table; 3] = [.RaidTargetStatuses, .RaidCountries, .RaidPlayerAllowedTypes]
+
+/// The parts of the still map that the rules ask.
+@derive(Copy)
+priv struct Still { raids: view Raids, buildings: view content.names.buildings.Buildings, basis: view map.world.Basis, ways: view map.reads.moves.MoveContent, given: script.triggers.Given }
+priv fn Still.hour(still: Still, frame: record.derive.Frame) -> RaidHour from { still, frame } { RaidHour { raids: still.raids, buildings: still.buildings, equipment: still.basis.names.equipment, ways: still.ways, given: still.given, frame } }
+
+/// True when all of it is done, false when somebody stopped it.
+priv fn OfferRoom.fill(mut room: OfferRoom, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, world: map.world.World, scripts: script.triggers.Given, stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.Withheld } {
+    let raids = world.raids()?
+    let rules = world.unit_rules()?
+    let ways = rules.moves()?
+    let basis = world.basis()
+    let nothing = content.names.buildings.Buildings.default()
+    let still = Still { raids, buildings: buildings_of(basis, nothing), basis, ways, given: scripts }
+    if raids.catalog.withheld is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
+    if room.kinds.len() != raids.catalog.types.len() || room.world != world.version() {
+        room.ways = LaunchRoom.new()
+        room.states = []
+        room.kinds = kinds_of(raids.catalog, scripts, mut room.states)
+        room.world = world.version()
+    }
+    if room.run != .Some(at.run) {
+        room.tables = Sources { list: [] }
+        room.frame = record.derive.Frame.empty(at.hour)
+        room.ways.forget_recorded()
+        room.run = .Some(at.run)
+    }
+    let e = script.triggers.Evaluator.new()
+    if scripts.world.core_gap(mut e.notes) is .Some(gap) {
+        out.withheld.push("raid icons need the core tables: ${gap.message}")
+        return true
+    }
+    room.tables.begin()
+    for table in GATE_TABLES { room.tables.want(whole(table), false) }
+    let _ = room.tables.bring(on, kept, at, mut room.frame)
+
+    let judged = judge_all(still.hour(room.frame), mut e, room.kinds, room.states, movement_of(basis), stop, mut out)
+    if stop.requested() { return false }
+    let (asked, is_walked) = asked_kinds(still.hour(room.frame), judged, mut room.ways)
+    if !asked.is_empty() {
+        let has_ways = room.tables.has(.RaidPathDistances, at.hour)
+        for read in LAUNCH_READS { room.tables.reads(read.table, read.columns) }
+        if is_walked { for read in way_reads() { room.tables.reads(read.table, read.columns) } }
+        let _ = room.tables.bring(on, kept, at, mut room.frame)
+        if !has_ways { room.ways.forget_recorded() }
+    }
+    let links = (try record.derive.Links.read(room.frame)).ok() ?? record.derive.Links.of([])
+    let walks: Vec<map.reads.moves.Moves> = []
+    let no_walks = ""
+    if is_walked { match move (try map.reads.moves.Moves.read(room.frame, links, scripts, ways)) { .Ok(own) => walks.push(own), .Err(invalid) => { no_walks = invalid.why.clone() } } }
+    let facts = LaunchHour.read(still.hour(room.frame), out.country, mut e)
+    let given = LaunchGiven { facts, walks: if walks.is_empty() { .None } else { .Some(walks[0]) }, no_walks }
+    put_provinces(given, mut e, mut room.ways, room.kinds, judged, stop, mut out)
+}
+priv fn movement_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementMap> from { basis } {
+    let own = basis.movement() catch { _ => return .None }
+    .Some(own.map)
+}
+
+/// The conditions of a kind of raid that every target asks, laid out once.
+priv struct KindFacts {
+    show_target: script.triggers.Question
+    available: script.triggers.Question
+    /// Whether they ask only about the country that is raided, so that all targets of one have the same answer.
+    shows_alike: bool
+    allows_alike: bool
+    /// For each of its `target_types` a place in `OfferRoom.states`, or `NOWHERE`.
+    states: Vec<u32>
+}
+priv fn kinds_of(catalog: content.raids.Catalog, given: script.triggers.Given, mut states: Vec<script.triggers.Question>) -> Vec<KindFacts> {
+    // The triggers behind each of `states`: the kind and the place among its targets.
+    let known: Vec<(u64, u64)> = []
+    let out: Vec<KindFacts> = []
+    for kind in 0..catalog.types.len() {
+        let own: view content.raids.RaidType = catalog.types[kind]
+        let places: Vec<u32> = []
+        for at in 0..own.target_types.len() {
+            let place = NOWHERE
+            if own.target_types[at] is .State { triggers, .. } {
+                let held = known.find_index({ other => catalog.types[other.0].target_types[other.1] is .State { triggers: before, .. } && before == triggers }) ?? known.len()
+                if held == known.len() {
+                    known.push((kind, at))
+                    states.push(script.triggers.Question.of(given.facts, given.words, triggers))
+                }
+                place = held.to_u32()
+            }
+            places.push(place)
+        }
+        out.push(KindFacts {
+            show_target: script.triggers.Question.of(given.facts, given.words, own.show_target), available: script.triggers.Question.of(given.facts, given.words, own.available)
+            shows_alike: !may_ask_place(given.words, own.show_target), allows_alike: !may_ask_place(given.words, own.available), states: places
+        })
+    }
+    out
+}
+/// Whether triggers may look at the place that a raid is aimed at. A name that the game's program does not know may stand for a script that does.
+priv fn may_ask_place(words: content.script.Vocabulary, items: [content.parser.Item]) -> bool {
+    for item in items {
+        if item.key is .Some(key) {
+            let small = content.parser.lower(content.parser.c_string(key))
+            if names_place(small) || small == b"meta_trigger" { return true }
+            let known = words.trigger(small) catch { _ => return true }
+            if known is .None && !is_scope_word(key, small) { return true }
+        }
+        if item.value.scalar() is .Some(text) && names_place(content.parser.lower(text)) { return true }
+        if item.value is .Tagged { tag, .. } && names_place(content.parser.lower(tag)) { return true }
+        if item.value.items() is .Some(inner) && may_ask_place(words, inner) { return true }
+    }
+    false
+}
+priv fn names_place(small: [u8]) -> bool {
+    let text = std.text.from_utf8_lossy(small)
+    text.contains("target_state") || text.contains("target_province") || text.contains("target_leader")
+}
+priv fn is_scope_word(key: [u8], small: [u8]) -> bool {
+    if key.len() == 3 && std.slice.all(key, { byte => (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') }) { return true }
+    std.text.from_utf8_lossy(small) is "root" | "from" | "this" | "prev" | "owner" | "controller" | "overlord" | "limit" | "tooltip" | "value"
+}
+
+/// What holds for all targets of the hour.
+priv struct Sweep {
+    ours: u32
+    /// The kinds of raid that the country may do at all, and whether that is certain; rising.
+    allowed: Vec<(u32, script.triggers.Eval)>
+    /// Kinds that the files declare and nobody can use: places in `Raids.catalog.uncertain`.
+    uncertain: Vec<u32>
+    /// Those of `allowed` that the country has unlocked, or perhaps.
+    unlocked: Vec<(u32, script.triggers.Eval)>
+    buildings: Vec<SeenBuilding>
+}
+/// A building that some target is.
+priv struct SeenBuilding {
+    token: u32
+    /// Its name in the files, or why nobody knows it.
+    name: Result<str, str>
+    /// The places in `Sweep.unlocked` of the kinds that may strike it.
+    kinds: Vec<u64>
+}
+/// One target of the hour: what may be done to it, or why nobody knows.
+priv struct Judged {
+    province: u32
+    scope: record.tables.domains.projects.RaidScope
+    /// The slot of the country that is raided.
+    country: Option<u32>
+    kinds: Vec<u32>
+    /// Those of `allowed` that are not certain, by the places of `kinds`.
+    doubts: Vec<script.triggers.Eval>
+    why: Vec<str>
+}
+
+/// All targets of provinces against which something may be done, by province and then in the order of their rows.
+priv fn judge_all(hour: RaidHour, mut e: script.triggers.Evaluator, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, stop: content.layers.Stop, mut out: RaidOffers) -> Vec<Judged> {
+    let read: Result<Vec<record.tables.domains.projects.RaidTargetStatusRow>, record.Invalid> = try hour.frame.complete()
+    let parent: Result<Option<record.tables.domains.projects.RaidCountryRow>, record.Invalid> = try hour.frame.find_by(out.country.to_u64())
+    if read is .Err(invalid) { out.withheld.push("$WITHHELD: ${invalid.why}") }
+    if parent is .Err(invalid) { out.withheld.push("$WITHHELD: ${invalid.why}") }
+    let (.Ok(rows), .Ok(status)) = (read, parent) else { return [] }
+    for at in 0..rows.len() {
+        if rows[at].ordinal.to_u64() == at { continue }
+        out.withheld.push("$WITHHELD: target status ${rows[at].ordinal} stands at row $at, so its player cache row is unknown")
+        return []
+    }
+    let places: Vec<(u32, u64)> = []
+    for at in 0..rows.len() { if hour.province_of(rows[at].scope()) is .Some(province) { places.push((province, at)) } else { out.unresolved += 1 } }
+    let .Some(own) = status else { return [] }
+    places.sort()
+    let sweep = Sweep.read(hour, mut e, own, rows, mut out)
+    let judged: Vec<Judged> = []
+    let asked = Asked { shown: Map.new(), present: Map.new(), level: .None, is_coastal: .None, states: [] }
+    for place in places {
+        if stop.requested() { return [] }
+        if rows[place.1].valid == 0 { continue }
+        let one = sweep.judge(hour, mut e, kinds, states, ground, rows[place.1], place.0, mut asked)
+        if !one.kinds.is_empty() || !one.why.is_empty() { judged.push(move one) }
+    }
+    judged
+}
+
+priv fn Sweep.read(hour: RaidHour, mut e: script.triggers.Evaluator, status: record.tables.domains.projects.RaidCountryRow, rows: [record.tables.domains.projects.RaidTargetStatusRow], mut out: RaidOffers) -> Sweep {
+    let ours = out.country
+    let catalog: view content.raids.Catalog = hour.raids.catalog
+    let sweep = Sweep { ours, allowed: [], uncertain: [], unlocked: [], buildings: [] }
+    sweep.allow(hour, mut e, mut out)
+    let used: Vec<u32> = []
+    let used_why: Option<str> = .None
+    for token in status.used_types { match (try hour.raid_type(mut e, token)) { .Ok(.Known(at)) => used.push(at), .Ok(.Uncertain(_)) => (), .Err(refusal) => { used_why = .Some(refusal.why.clone()) } } }
+    for at in 0..sweep.allowed.len() {
+        let place = sweep.allowed[at].0
+        let kind: view content.raids.RaidType = catalog.types[place.to_u64()]
+        if kind.fire_only_once && used.contains(place) { continue }
+        let told = e.evaluate(hour.given, kind.visible, script.triggers.Scopes.of(.Country(ours)))
+        if told is .False { continue }
+        let open = hour.category_unlocks(mut e, ours, kind)
+        told = told.and(open)
+        if kind.fire_only_once && used_why is .Some(why) {
+            let next = unknown(mut e, "a used raid type may be this one: $why")
+            told = told.and(next)
+        }
+        if !(told is .False) { sweep.unlocked.push((place, told)) }
+    }
+    for row in rows {
+        let token = row.scope_building_type
+        if token == 0 || sweep.buildings.any({ own => own.token == token }) { continue }
+        let name = worded(try hour.name_of_building(mut e, token))
+        let kinds: Vec<u64> = []
+        if name is .Ok(own) && hour.buildings.types.get_view(own) is .Some(building) {
+            for at in 0..sweep.unlocked.len() { if catalog.types[sweep.unlocked[at].0.to_u64()].target_types.any({ target => target is .Building(selector) && may_select(selector, building) }) { kinds.push(at) } }
+        }
+        sweep.buildings.push(SeenBuilding { token, name, kinds })
+    }
+    sweep
+}
+/// The name of a building that the files declare.
+priv fn RaidHour.name_of_building(hour: RaidHour, mut e: script.triggers.Evaluator, token: u32) -> str fails { content.Refused } {
+    let own = hour.building(mut e, token)?
+    own.name.clone()
+}
+/// Which kinds the country may do: as the game had listed them for its player, or by the kinds' own conditions.
+priv fn Sweep.allow(mut sweep: Sweep, hour: RaidHour, mut e: script.triggers.Evaluator, mut out: RaidOffers) {
+    let catalog: view content.raids.Catalog = hour.raids.catalog
+    let missing: Option<str> = .None
+    if (try hour.frame.check_complete(.RaidPlayerAllowedTypes)) is .Err(invalid) { missing = .Some("the player raid cache is not recorded this hour, so the viewing country's list may be the cache's: ${invalid.why}") }
+    let number = hour.given.world.raw_country(mut e.notes, sweep.ours) ?? 0
+    let listed: Option<record.tables.domains.projects.RaidPlayerAllowedTypeRow> = .None
+    if missing is .None && number != 0 { listed = (try hour.frame.find_by(number.to_u64())).ok() ?? .None }
+    if listed is .Some(row) {
+        let lost: Option<str> = .None
+        for token in row.allowed {
+            match (try hour.raid_type(mut e, token)) {
+                .Ok(.Known(at)) => if !catalog.types[at.to_u64()].any_province && !sweep.allowed.any({ own => own.0 == at }) { sweep.allowed.push((at, .True)) }
+                .Ok(.Uncertain(at)) => if is_offered(catalog.uncertain[at.to_u64()]) { sweep.uncertain.push(at) }
+                .Err(refusal) => { lost = .Some(refusal.why.clone()) }
+            }
+        }
+        if lost is .Some(why) {
+            note(mut out.reasons, why)
+            for at in 0..catalog.types.len().to_u32() {
+                if catalog.types[at.to_u64()].any_province || sweep.allowed.any({ own => own.0 == at }) { continue }
+                let next = unknown(mut e, "a raid type in the player cache's list is refused, so it may be any type")
+                sweep.allowed.push((at, next))
+            }
+            for at in 0..catalog.uncertain.len().to_u32() { if !sweep.uncertain.contains(at) && is_offered(catalog.uncertain[at.to_u64()]) { sweep.uncertain.push(at) } }
+        }
+        sweep.allowed.sort_by { a, b => a.0.cmp(b.0) }
+        return
+    }
+    let scopes = script.triggers.Scopes.of(.Country(sweep.ours))
+    for at in 0..catalog.types.len() {
+        let kind: view content.raids.RaidType = catalog.types[at]
+        if kind.any_province { continue }
+        let told = e.evaluate(hour.given, kind.allowed, scopes)
+        if missing is .Some(why) {
+            let next = unknown(mut e, why)
+            told = if told is .Unknown(_) { told.and(next) } else { next }
+        }
+        if told is .False { continue }
+        let named: script.triggers.Eval = .True
+        if told is .Unknown(reasons) { named = .Unknown([script.triggers.Failure { message: "raid type ${kind.name}'s allowed: ${reason.message}", identities: reason.identities.clone() } for reason in reasons]) }
+        sweep.allowed.push((at.to_u32(), named))
+    }
+    for at in 0..catalog.uncertain.len() {
+        let declared = catalog.uncertain[at].declarations.view_of()
+        let may = declared.is_empty()
+        for kind in declared {
+            if may || kind.any_province { continue }
+            if missing is .Some(_) { may = true } else {
+                let told = e.evaluate(hour.given, kind.allowed, scopes)
+                if !(told is .False) { may = true }
+            }
+        }
+        if may { sweep.uncertain.push(at.to_u32()) }
+    }
+}
+priv fn is_offered(kind: content.raids.UncertainType) -> bool { kind.declarations.is_empty() || kind.declarations.any({ own => !own.any_province }) }
+
+/// Whether a choice of buildings names this one, by its own name or by a tag.
+priv fn selects(selector: content.raids.BuildingSelector, building: content.names.buildings.BuildingType) -> [bool; 2] {
+    [selector.types.any({ name => content.parser.same_word(name, building.name) }), selector.tags.any({ tag => building.tags.any({ own => content.parser.same_word(own, tag) }) })]
+}
+priv fn may_select(selector: content.raids.BuildingSelector, building: content.names.buildings.BuildingType) -> bool {
+    let own = selects(selector, building)
+    own[0] || own[1] || (building.raid_refused is .Some(_) && !selector.tags.is_empty())
+}
+
+/// What was asked already, of the hour and of the target that is looked at.
+priv struct Asked {
+    /// Whether a kind of raid shows a country's places, by both. `NOWHERE` is nobody's place.
+    shown: Map<(u32, u32), script.triggers.Eval>
+    /// Whether the conditions about states ask anything.
+    present: Map<u32, script.triggers.Eval>
+    /// Of the target: the level of its building, whether it lies at the coast, and the conditions about its state.
+    level: Option<Result<i32, str>>
+    is_coastal: Option<Result<bool, str>>
+    states: Vec<(u32, script.triggers.Eval)>
+}
+priv fn Asked.begin(mut asked: Asked) {
+    asked.level = .None
+    asked.is_coastal = .None
+    asked.states.clear()
+}
+
+/// Which kinds of raid are offered against a target.
+priv fn Sweep.judge(sweep: Sweep, hour: RaidHour, mut e: script.triggers.Evaluator, kinds: [KindFacts], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, row: record.tables.domains.projects.RaidTargetStatusRow, province: u32, mut asked: Asked) -> Judged {
+    let catalog: view content.raids.Catalog = hour.raids.catalog
+    let scope = row.scope()
+    let out = Judged { province, scope, country: .None, kinds: [], doubts: [], why: [] }
+    let seen = if scope.building_type != 0 { sweep.buildings.find_index({ own => own.token == scope.building_type }) } else { .None }
+    let building: Option<view content.names.buildings.BuildingType> = .None
+    let gate: script.triggers.Eval = .True
+    match (try hour.target_country(mut e, scope)) {
+        .Ok(country) => {
+            if country == .Some(sweep.ours) { return out }
+            out.country = country
+        }
+        .Err(refusal) => { gate = unknown(mut e, refusal.why) }
+    }
+    if seen is .Some(at) {
+        match sweep.buildings[at].name {
+            .Err(why) => {
+                let next = unknown(mut e, why)
+                gate = gate.and(next)
+            }
+            .Ok(name) => { building = hour.buildings.types.get_view(name) }
+        }
+        if building is .Some(own) && own.need_detection {
+            let byte = (sweep.ours / 8).to_u64()
+            if byte >= row.detected.len() || row.detected[byte] & (1u8 << (sweep.ours % 8).to_u8()) == 0 { return out }
+        }
+    }
+    if gate is .Unknown(_) {
+        out.why = reasons_of(gate)
+        return out
+    }
+    asked.begin()
+    for at in sweep.uncertain {
+        let kind: view content.raids.UncertainType = catalog.uncertain[at.to_u64()]
+        let told: script.triggers.Eval = if kind.declarations.is_empty() { unknown(mut e, "") } else { .False }
+        for own in kind.declarations {
+            if own.any_province || told is .True { continue }
+            let next = hour.is_target(mut e, own, [], states, ground, scope, building, mut asked)
+            told = told.or(next)
+        }
+        if !(told is .False) { out.why.push("raid type ${kind.name} may be offered here, but ${kind.reason}") }
+    }
+    for at in 0..sweep.unlocked.len() {
+        if seen is .Some(place) && !sweep.buildings[place].kinds.contains(at) { continue }
+        let place = sweep.unlocked[at].0
+        let told = hour.is_target(mut e, catalog.types[place.to_u64()], kinds[place.to_u64()].states, states, ground, scope, building, mut asked)
+        if told is .False { continue }
+        let key = (place, out.country ?? NOWHERE)
+        let is_alike = kinds[place.to_u64()].shows_alike
+        let shows = (if is_alike { asked.shown.get_cloned(key) } else { .None }) ?? {
+            let own = e.ask(hour.given, kinds[place.to_u64()].show_target, hour.scopes_of(sweep.ours, out.country, scope))
+            if is_alike { asked.shown.insert(key, own.clone()) }
+            own
+        }
+        told = told.and(sweep.unlocked[at].1.clone()).and(shows)
+        match told {
+            .True => {
+                out.kinds.push(place)
+                let doubt = sweep.allowed.find_index({ own => own.0 == place }) ?? 0
+                out.doubts.push(sweep.allowed[doubt].1.clone())
+            }
+            .False => ()
+            .Unknown(reasons) => for reason in reasons { out.why.push(reason.message.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether a kind of raid may be aimed at the target.
+priv fn RaidHour.is_target(hour: RaidHour, mut e: script.triggers.Evaluator, kind: content.raids.RaidType, places: [u32], states: [script.triggers.Question], ground: Option<view content.map.movement.MovementMap>, scope: record.tables.domains.projects.RaidScope, building: Option<view content.names.buildings.BuildingType>, mut asked: Asked) -> script.triggers.Eval {
+    let told: script.triggers.Eval = .False
+    for at in 0..kind.target_types.len() {
+        let next: script.triggers.Eval = .False
+        match kind.target_types[at] {
+            .Building(selector) => if building is .Some(own) { next = hour.is_chosen(mut e, selector, own, ground, scope, mut asked) }
+            .Provinces(ids) => { next = script.triggers.Eval.of(scope.building_type == 0 && scope.province != 0 && ids.contains(scope.province)) }
+            .State { ids, triggers } => if scope.building_type == 0 && scope.province == 0 && scope.state != 0 {
+                next = if ids.contains(scope.state) { .True } else if at < places.len() && places[at] != NOWHERE { hour.is_state(mut e, triggers, states, places[at], scope.state, mut asked) } else { hour.is_state_plain(mut e, triggers, scope.state) }
+            }
+            .CapturedArmyLeader => { next = script.triggers.Eval.of(scope.building_type == 0 && scope.province == 0 && scope.state == 0 && scope.leader_country is .Some(_)) }
+        }
+        told = told.or(next)
+        if told is .True { return .True }
+    }
+    told
+}
+priv fn state_scopes(state: u32) -> script.triggers.Scopes { script.triggers.Scopes { r#from: .Some(.State(state)), prev: .Some(.State(state)), ..script.triggers.Scopes.of(.State(state)) } }
+priv fn RaidHour.is_state_plain(hour: RaidHour, mut e: script.triggers.Evaluator, triggers: [content.parser.Item], state: u32) -> script.triggers.Eval {
+    match (try e.has_children(hour.given, triggers)) { .Err(failure) => script.triggers.Eval.unknown(failure.clone()), .Ok(false) => .False, .Ok(true) => e.evaluate(hour.given, triggers, state_scopes(state)) }
+}
+priv fn RaidHour.is_state(hour: RaidHour, mut e: script.triggers.Evaluator, triggers: [content.parser.Item], states: [script.triggers.Question], place: u32, state: u32, mut asked: Asked) -> script.triggers.Eval {
+    if asked.states.find_index({ own => own.0 == place }) is .Some(at) { return asked.states[at].1.clone() }
+    let present = asked.present.get_cloned(place) ?? {
+        let own: script.triggers.Eval = match (try e.has_children(hour.given, triggers)) { .Ok(any) => script.triggers.Eval.of(any), .Err(failure) => script.triggers.Eval.unknown(failure.clone()) }
+        asked.present.insert(place, own.clone())
+        own
+    }
+    let told = if present is .True { e.ask(hour.given, states[place.to_u64()], state_scopes(state)) } else { present }
+    asked.states.push((place, told.clone()))
+    told
+}
+priv fn RaidHour.is_chosen(hour: RaidHour, mut e: script.triggers.Evaluator, selector: content.raids.BuildingSelector, building: content.names.buildings.BuildingType, ground: Option<view content.map.movement.MovementMap>, scope: record.tables.domains.projects.RaidScope, mut asked: Asked) -> script.triggers.Eval {
+    let own = selects(selector, building)
+    if !own[0] && !selector.tags.is_empty() && building.raid_refused is .Some(why) { return unknown(mut e, "building ${building.name}'s raid tags are refused: $why") }
+    if !own[0] && !own[1] { return .False }
+    let told: script.triggers.Eval = .True
+    if selector.minimum_level is .Some(_) || selector.maximum_level is .Some(_) {
+        if asked.level is .None { asked.level = .Some(hour.level_of(mut e, scope)) }
+        if asked.level is .Some(.Ok(level)) { told = script.triggers.Eval.of(is_within(level, selector.minimum_level, selector.maximum_level)) }
+        if asked.level is .Some(.Err(why)) { told = unknown(mut e, why) }
+    }
+    if selector.is_coastal && !(told is .False) {
+        if asked.is_coastal is .None { asked.is_coastal = .Some(hour.is_at_coast(ground, scope)) }
+        if asked.is_coastal is .Some(.Ok(yes)) { told = told.and(script.triggers.Eval.of(yes)) }
+        if asked.is_coastal is .Some(.Err(why)) {
+            let next = unknown(mut e, why)
+            told = told.and(next)
+        }
+    }
+    told
+}
+/// The level of the building that is raided. One that is not there has none.
+priv fn RaidHour.level_of(hour: RaidHour, mut e: script.triggers.Evaluator, scope: record.tables.domains.projects.RaidScope) -> Result<i32, str> {
+    match (try hour.given.world.building_level(mut e.notes, scope.building_flags & 1 != 0, scope.building_location, scope.building_type)) { .Ok(level) => .Ok((level ?? 0).to_i32()), .Err(failure) => .Err(failure.message.clone()) }
+}
+priv fn RaidHour.is_at_coast(hour: RaidHour, ground: Option<view content.map.movement.MovementMap>, scope: record.tables.domains.projects.RaidScope) -> Result<bool, str> {
+    let provinces: Vec<u32> = if scope.building_flags & 1 != 0 { [scope.building_location] } else { hour.ways.state_provinces.get_cloned(scope.building_location) ?? [] }
+    if provinces.is_empty() { return .Ok(false) }
+    let .Some(own) = ground else { return .Err("the content movement map is unavailable, so a province's coastal flag is unknown") }
+    .Ok(provinces.any({ province => own.terrain(province) is .Some(terrain) && terrain.flags & COASTAL != 0 }))
+}
+priv const COASTAL: u8 = 8
+
+/// The kinds that some shown target asks about, and whether a division may be needed for one of them.
+priv fn asked_kinds(hour: RaidHour, judged: [Judged], mut ways: LaunchRoom) -> (Vec<u32>, bool) {
+    let out: Vec<u32> = []
+    let first: u64 = 0
+    while first < judged.len() {
+        let end = end_of(judged, first)
+        if !judged[first..end].any({ own => !own.why.is_empty() }) { for own in judged[first..end] { for kind in own.kinds { if !out.contains(kind) { out.push(kind) } } } }
+        first = end
+    }
+    let is_walked = false
+    for kind in out { if ways.may_walk(hour, kind) { is_walked = true } }
+    (out, is_walked)
+}
+/// Where the targets of the next province begin.
+priv fn end_of(judged: [Judged], first: u64) -> u64 {
+    let end = first
+    while end < judged.len() && judged[end].province == judged[first].province { end += 1 }
+    end
+}
+
+/// Whether a kind of raid can be launched against a target.
+priv fn is_launchable(given: LaunchGiven, mut e: script.triggers.Evaluator, mut launcher: Launcher, mut ways: LaunchRoom, kinds: [KindFacts], target: Judged, at: u64, mut open: Map<(u32, u32), script.triggers.Eval>, ours: u32) -> script.triggers.Eval needs { std.tasks.Tasks } {
+    let (hour, kind) = (given.facts.hour, target.kinds[at])
+    let told = launcher.gate(given.facts, mut e, mut ways, kind, target.scope)
+    if !(told is .False) {
+        let key = (kind, target.country ?? NOWHERE)
+        let is_alike = kinds[kind.to_u64()].allows_alike
+        let allows = (if is_alike { open.get_cloned(key) } else { .None }) ?? {
+            let own = e.ask(hour.given, kinds[kind.to_u64()].available, hour.scopes_of(ours, target.country, target.scope))
+            if is_alike { open.insert(key, own.clone()) }
+            own
+        }
+        told = told.and(allows)
+        if told is .True { told = launcher.feasible(given, mut e, mut ways, kind, target.scope) }
+    }
+    // Where nobody knows whether the country may do such raids at all, nobody knows this either.
+    if !(target.doubts[at] is .Unknown(_)) { return told }
+    if told is .Unknown(_) { told.and(target.doubts[at].clone()) } else { target.doubts[at].clone() }
+}
+
+/// Gathers the targets of each province into its offer. False when somebody stopped it.
+priv fn put_provinces(given: LaunchGiven, mut e: script.triggers.Evaluator, mut ways: LaunchRoom, kinds: [KindFacts], judged: [Judged], stop: content.layers.Stop, mut out: RaidOffers) -> bool needs { std.tasks.Tasks } {
+    let hour = given.facts.hour
+    let launcher = Launcher.new()
+    let open: Map<(u32, u32), script.triggers.Eval> = Map.new()
+    let first: u64 = 0
+    while first < judged.len() {
+        let (begin, end) = (first, end_of(judged, first))
+        first = end
+        let words = out.words.len().to_u32()
+        let nothing = map.gui.files.Span { from: words, to: words }
+        let offer = ProvinceOffer { province: judged[begin].province, targets: map.gui.files.Span { from: out.targets.len().to_u32(), to: out.targets.len().to_u32() }, launchable: .No, is_withheld: false, anchor: NOWHERE, is_anchor_known: true, glyph: NO_GLYPH, has_plus: false, notes: nothing }
+        if judged[begin..end].any({ own => !own.why.is_empty() }) {
+            for own in judged[begin..end] { for why in own.why { note(mut out.reasons, why) } }
+            offer.is_withheld = true
+            out.provinces.push(offer)
+            continue
+        }
+        // The game counts the targets of a province in a byte, and so those that can be launched.
+        let count = end - begin
+        if count > 255 { out.wrapped += 1 }
+        if count % 256 == 0 { continue }
+        let (sure, open_ones): (u64, u64) = (0, 0)
+        let reasons: script.triggers.Eval = .False
+        for place in begin..end {
+            if stop.requested() { return false }
+            let told: script.triggers.Eval = .False
+            for at in 0..judged[place].kinds.len() {
+                let next = is_launchable(given, mut e, mut launcher, mut ways, kinds, judged[place], at, mut open, out.country)
+                told = told.or(next)
+                if told is .True { break }
+            }
+            match told {
+                .True => { sure += 1 }
+                .False => ()
+                .Unknown(_) => {
+                    open_ones += 1
+                    reasons = reasons.or(told)
+                }
+            }
+            // One is enough, unless the counter may run over.
+            if sure > 0 && count < 256 { break }
+        }
+        offer.launchable = tint_of(sure, open_ones)
+        offer.put(hour, mut e, judged[begin..end], mut out)
+        if offer.launchable == .Unknown && offer.anchor != NOWHERE { for why in reasons_of(reasons) { out.words.push(why) } }
+        offer.notes.to = out.words.len().to_u32()
+        out.provinces.push(offer)
+    }
+    true
+}
+/// Whether the game's counter of what can be launched is above zero, when so many surely can and so many more perhaps.
+fn tint_of(sure: u64, perhaps: u64) -> Launchable {
+    let most = sure + perhaps
+    let may_be_none = sure == 0 || most / 256 > (sure - 1) / 256
+    let may_be_some = most > sure || sure % 256 != 0
+    if !may_be_none { .Yes } else if may_be_some { .Unknown } else { .No }
+}
+
+/// The targets of a province's offer, over which province its icon stands and what is on it.
+priv fn ProvinceOffer.put(mut offer: ProvinceOffer, hour: RaidHour, mut e: script.triggers.Evaluator, targets: [Judged], mut out: RaidOffers) {
+    let pairs: u64 = 0
+    for target in targets {
+        pairs += target.kinds.len()
+        out.targets.push(OfferTarget { scope: target.scope, kinds: target.kinds.clone() })
+    }
+    offer.targets.to = out.targets.len().to_u32()
+    offer.has_plus = pairs != 1
+    match (try hour.anchor_province(mut e, targets[0].scope)) {
+        .Ok(province) => { offer.anchor = province ?? NOWHERE }
+        .Err(refusal) => {
+            offer.is_anchor_known = false
+            out.words.push(refusal.why.clone())
+        }
+    }
+    if offer.anchor == NOWHERE { return }
+    let (glyph, is_mixed): (Option<u32>, bool) = (.None, false)
+    for target in targets {
+        let name: Option<str> = .None
+        if target.scope.building_type != 0 { match (try hour.name_of_building(mut e, target.scope.building_type)) { .Ok(own) => { name = .Some(own) }, .Err(refusal) => for _ in target.kinds { out.words.push(refusal.why.clone()) } } }
+        for kind in target.kinds {
+            let own = hour.raids.glyph_of(kind, name)
+            if glyph is .Some(first) && first != own { is_mixed = true }
+            if glyph is .None { glyph = .Some(own) }
+        }
+    }
+    offer.glyph = if is_mixed { hour.raids.glyph(OTHER_GLYPH) } else { glyph ?? NO_GLYPH }
+    if offer.glyph == NO_GLYPH { out.words.push("no interface file declares ${if is_mixed { OTHER_GLYPH } else { UNKNOWN_GLYPH }}") }
+}
