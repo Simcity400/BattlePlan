@@ -75,6 +75,79 @@ priv fn kind_named_by(part: Part) -> SectionKind {
     }
 }
 
+/// A table of a run, or something beside the tables, of which some section is damaged. `hours`: from the first hour that a damaged section is
+/// of to the last one.
+@derive(Eq)
+pub struct DamagedPart { pub what: str, pub hours: Option<(i32, i32)> }
+pub fn DamagedPart.text(part: DamagedPart) -> str { if part.hours is .Some(own) { "${part.what}, hours ${own.0} to ${own.1}" } else { part.what.clone() } }
+
+/// What the user is told of them, once for the recording. Nothing when there are none.
+pub fn damage_told(parts: [DamagedPart]) -> Option<str> {
+    if parts.is_empty() { return .None }
+    .Some("Some parts of this recording are damaged, and what rests on them is missing: ${std.text.join([part.text() for part in parts], "; ")}.")
+}
+
+/// Which parts are damaged, also those that no page shows and no question asks for: a reader is told only of what he reads. Every section's
+/// bytes are held against their check, and the blocks of logs are read to their end.
+///
+/// It reads the whole file, so it is for a task beside the frames, once for a recording that was opened. `go_on` is asked before each table;
+/// nothing comes back once it says no. Fails when the recording was written anew or can't be read at the moment.
+pub fn Container.damaged_parts(container: Container, go_on: () -> bool, mut unpacker: Unpacker) -> Option<Vec<DamagedPart>> needs { Reading } fails { Refused } {
+    let parts: Vec<DamagedPart> = []
+    let known: Map<u64, bool> = Map.new()
+    for fact in container.root.facts { if container.is_damaged(fact.extent, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the facts ${fact.name}", hours: .None }) } }
+    for named in container.root.named { if container.is_damaged(named.extent, mut known, mut unpacker)? { parts.push(DamagedPart { what: "the section ${named.name}", hours: .None }) } }
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            if !go_on() { return .None }
+            let hours = container.damaged_hours(directory, table, mut known, mut unpacker)?
+            if hours is .Some(_) { parts.push(DamagedPart { what: container.root.table_name(table.table), hours }) }
+        }
+    }
+    .Some(parts)
+}
+
+priv fn Container.damaged_hours(container: Container, directory: RunDirectory, table: TableDirectory, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> Option<(i32, i32)> needs { Reading } fails { Refused } {
+    let hours: Option<(i32, i32)> = .None
+    for block in table.key_blocks { if container.is_damaged(block.section.extent, mut known, mut unpacker)? { widen(mut hours, directory.first, directory.through) } }
+    for block in table.log_blocks {
+        let read = try container.log_rows(table, block, mut unpacker)
+        if damages(read)? { widen(mut hours, block.first, block.last) }
+    }
+    for block in table.amendments {
+        let read = try container.log_amendments(table, block, mut unpacker)
+        if damages(read)? { widen(mut hours, block.first, block.last) }
+    }
+    for column in table.columns {
+        for year in 0..=column.years.len() {
+            let read = try container.epochs_written(column, year, column.years.len(), mut unpacker)
+            if damages(read)? {
+                let from = directory.first.to_i64() + year.to_i64() * HOURS_A_YEAR.to_i64()
+                widen(mut hours, from.to_i32(), std.num.min(from + HOURS_A_YEAR.to_i64() - 1, directory.through.to_i64()).to_i32())
+            }
+            let .Ok(list) = move read else { continue }
+            for entry in list.entries { for part in list.parts_of(entry) { if container.is_damaged(part.section.extent, mut known, mut unpacker)? { widen(mut hours, part.after, entry.last) } } }
+        }
+    }
+    hours
+}
+
+priv fn widen(mut hours: Option<(i32, i32)>, first: i32, last: i32) { hours = .Some(if hours is .Some(own) { (std.num.min(own.0, first), std.num.max(own.1, last)) } else { (first, last) }) }
+
+/// Whether something could not be read because it is damaged. Fails when that has another reason.
+priv fn damages<T>(read: Result<T, Refused>) -> bool fails { Refused } { if read is .Err(why) { if why.is_damage() { true } else { fail why.clone() } } else { false } }
+
+/// Whether the bytes of a section are not those that were written, or those of the section that it builds on. Many columns share one section, so
+/// what is `known` is not read again.
+priv fn Container.is_damaged(container: Container, extent: Extent, mut known: Map<u64, bool>, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
+    if known.get_cloned(extent.offset) is .Some(told) { return told }
+    let read = if extent.codec == .ZstdOn { try container.section(extent, mut unpacker) } else { try container.stored(extent) }
+    let is_damaged = damages(read)?
+    known.insert(extent.offset, is_damaged)
+    is_damaged
+}
+
 /// Reads the contents of a section to their end, for the kinds that need nothing beside them.
 pub fn read_alone(raw: [u8], coding: Coding) fails { Refused } {
     match SectionKind.of(raw)? {
