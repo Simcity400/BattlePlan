@@ -51,8 +51,8 @@ priv fn Edit.of_record(mut edit: Edit, own: Sprites, member: u32, place: u32) ->
     let whole = edit.whole_type()
     let pointer = edit.pointer(IN_UNIFORM, whole)
     let (zero, list, index) = (edit.whole(0), edit.whole(member), edit.whole(place))
-    let at = edit.make(CHAIN, pointer, [own.records, zero, own.number, list, index])
-    edit.make(LOAD, whole, [at])
+    let at = edit.emit(CHAIN, pointer, [own.records, zero, own.number, list, index])
+    edit.emit(LOAD, whole, [at])
 }
 
 /// Has every picture be one with layers, and every reading of it take the sprite's own layer.
@@ -93,7 +93,7 @@ priv fn Edit.by_layers(mut edit: Edit, own: Sprites) fails { ShaderFault } {
             SIZE_AT => {
                 let signed = edit.signed_type()
                 let three = edit.vector(signed, 3)
-                let sides = edit.make(SIZE_AT, three, [words[3], words[4]])
+                let sides = edit.emit(SIZE_AT, three, [words[3], words[4]])
                 put(mut edit.code, SHUFFLE, [words[1], words[2], sides, sides, 0, 1])
                 edit.keep(i)
             }
@@ -108,10 +108,10 @@ priv fn Edit.layer_behind(mut edit: Edit, i: u64, words: Vec<u32>, own: Sprites,
     let signed = edit.signed_type()
     let whole = edit.of_record(own, 1, texture)
     let part = if real { edit.real_type() } else { edit.from.part(edit.from.type_of(words[4]), 0) }
-    if part != edit.whole_type() { whole = edit.make(BITCAST, signed, [whole]) }
-    if real { whole = edit.make(FROM_SIGNED, part, [whole]) }
+    if part != edit.whole_type() { whole = edit.emit(BITCAST, signed, [whole]) }
+    if real { whole = edit.emit(FROM_SIGNED, part, [whole]) }
     let three = edit.vector(part, 3)
-    let place = edit.make(CONSTRUCT, three, [words[4], whole])
+    let place = edit.emit(CONSTRUCT, three, [words[4], whole])
     let operands = [words[1], words[2], words[3], place].to_vec()
     for word in words.view_of()[5..] { operands.push(word) }
     put(mut edit.code, words[0] & 0xffff, operands)
@@ -143,7 +143,7 @@ priv fn Spirv.batched_vertex(move spirv: Spirv, number_at: u32, carried: u32) ->
     let whole = edit.whole_type()
     let given = edit.variable(IN_INPUT, whole)
     edit.decorate(given, LOCATION, [number_at])
-    let number = edit.make(LOAD, whole, [given])
+    let number = edit.emit(LOAD, whole, [given])
     let out = edit.variable(IN_OUTPUT, whole)
     edit.decorate(out, LOCATION, [carried])
     edit.decorate(out, FLAT, [])
@@ -159,7 +159,7 @@ priv fn Spirv.batched_vertex(move spirv: Spirv, number_at: u32, carried: u32) ->
     for i in 0..edit.from.count() {
         let words = edit.from.at(i).to_vec()
         if words[0] & 0xffff != RETURN { continue }
-        let position = edit.make(LOAD, place.ty, [place.id])
+        let position = edit.emit(LOAD, place.ty, [place.id])
         put(mut edit.code, STORE, [clip, position])
         put(mut edit.code, RETURN, [])
         edit.keep(i)
@@ -177,7 +177,7 @@ fn Spirv.batched_pixel(move spirv: Spirv, carried: u32) -> ByInstance fails { Sh
     edit.decorate(given, FLAT, [])
     let clip = edit.variable(IN_INPUT, four)
     edit.decorate(clip, LOCATION, [carried + 1])
-    let number = edit.make(LOAD, whole, [given])
+    let number = edit.emit(LOAD, whole, [given])
     let own = edit.sprites(number)
     let rows = edit.by_records(own)?
     edit.by_layers(own)?
@@ -186,20 +186,20 @@ fn Spirv.batched_pixel(move spirv: Spirv, carried: u32) -> ByInstance fails { Sh
     // The scissor comes last, because the slopes of the pixels beside it need the ones outside as well.
     for i in 0..edit.from.count() {
         if edit.from.opcode(i) != RETURN { continue }
-        let at = edit.make(CHAIN, pointer, [own.records, zero, own.number, zero])
-        let sides = edit.make(LOAD, four, [at])
-        let place = edit.make(LOAD, four, [clip])
-        let xy = edit.make(SHUFFLE, two, [place, place, 0, 1])
-        let w = edit.make(EXTRACT, real, [place, 3])
-        let both = edit.make(CONSTRUCT, two, [w, w])
-        let spot = edit.make(DIVIDE, two, [xy, both])
-        let (x, y) = (edit.make(EXTRACT, real, [spot, 0]), edit.make(EXTRACT, real, [spot, 1]))
+        let at = edit.emit(CHAIN, pointer, [own.records, zero, own.number, zero])
+        let sides = edit.emit(LOAD, four, [at])
+        let place = edit.emit(LOAD, four, [clip])
+        let xy = edit.emit(SHUFFLE, two, [place, place, 0, 1])
+        let w = edit.emit(EXTRACT, real, [place, 3])
+        let both = edit.emit(CONSTRUCT, two, [w, w])
+        let spot = edit.emit(DIVIDE, two, [xy, both])
+        let (x, y) = (edit.emit(EXTRACT, real, [spot, 0]), edit.emit(EXTRACT, real, [spot, 1]))
         let outside: Option<u32> = .None
         // Left of it, on or below its lower edge, on or right of its right edge, above it.
         for (opcode, value, side) in [(184u32, x, 0u32), (188u32, y, 1u32), (AT_LEAST, x, 2u32), (186u32, y, 3u32)] {
-            let edge = edit.make(EXTRACT, real, [sides, side])
-            let beyond = edit.make(opcode, truth, [value, edge])
-            outside = if outside is .Some(other) { .Some(edit.make(OR, truth, [other, beyond])) } else { .Some(beyond) }
+            let edge = edit.emit(EXTRACT, real, [sides, side])
+            let beyond = edit.emit(opcode, truth, [value, edge])
+            outside = if outside is .Some(other) { .Some(edit.emit(OR, truth, [other, beyond])) } else { .Some(beyond) }
         }
         let (gone, stays) = (edit.id(), edit.id())
         put(mut edit.code, 247, [stays, 0])
@@ -229,7 +229,7 @@ fn Compiled.sprite_words(compiled: Compiled, state: State, ask: PassAsk) -> Pass
     let second = pixel.batched_pixel(carried)?
     let rows = first.rows.clone()
     for row in second.rows { rows.push(row) }
-    let places = compiled.places(true, false)
+    let places = compiled.places(.Rows)
     PassWords {
         handed: first.spirv.free_location(IN_OUTPUT), vertex: first.spirv.for_driver(places)?.to_bytes(), pixel: second.spirv.for_driver(places)?.to_bytes()
         blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places
