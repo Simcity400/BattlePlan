@@ -14,8 +14,9 @@ pub struct UnitsSeen {
     pub size: [u32; 2]
     /// Which provinces the camera sees.
     pub admission: view map.base.Admission
-    /// The clock of the pictures.
+    /// The clock of what comes, goes and glides, and the one of what moves by itself, which stands on a paused map of the dashboard: ships on a mission sail by it.
     pub time: f32
+    pub ambient: f32
     /// Whether the map mode shows units on land as figures.
     pub land_models: bool
     /// The units that are chosen: they stand for their provinces.
@@ -65,7 +66,7 @@ pub struct LandFigure { pub province: u32, pub order: u32, pub placed: u32 }
 
 /// The picture before: what it showed at its height, and from where.
 @derive(Copy)
-priv struct LastPicture { time: f32, camera: map.base.Camera, size: [u32; 2], shown: [bool; 2] }
+priv struct LastPicture { time: f32, ambient: f32, camera: map.base.Camera, size: [u32; 2], shown: [bool; 2] }
 
 pub struct UnitsShown {
     /// For `Crowd.place`, by province.
@@ -245,7 +246,8 @@ pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures,
     let passed: f32 = if shown.last is .Some(last) { (seen.time - last.time).max(0.0f32) } else { 0.0 }
     let heights = [seen.land_models && seen.camera.height < seen.basis.limits.units, seen.camera.height < seen.basis.limits.ships]
     let allowed: u32 = if seen.jumps { std.u32.MAX } else { figures.defines.most_new }
-    shown.patrols.advance(figures.waters, figures.defines, seen, passed, mut shown.identity)
+    let sailed: f32 = if shown.last is .Some(last) { (seen.ambient - last.ambient).max(0.0f32) } else { 0.0 }
+    shown.patrols.advance(figures.waters, figures.defines, seen, sailed, mut shown.identity)
 
     std.mem.swap(mut shown.figures, mut shown.before)
     std.mem.swap(mut shown.provinces, mut shown.provinces_before)
@@ -282,7 +284,7 @@ pub fn UnitsShown.advance(mut shown: UnitsShown, stock: Stock, figures: Figures,
         old = old_end
     }
     before(std.u32.MAX, mut allowed)
-    shown.last = .Some(LastPicture { time: seen.time, camera: seen.camera, size: seen.size, shown: heights })
+    shown.last = .Some(LastPicture { time: seen.time, ambient: seen.ambient, camera: seen.camera, size: seen.size, shown: heights })
     shown.glide(mut glides)
     shown.place(stock)
     shown.patrols.place(stock, figures.defines.mission_scale, mut shown.placed)

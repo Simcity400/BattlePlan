@@ -449,7 +449,7 @@ priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, giv
         if hour is .Some(all) { buildings.finish(parts.buildings[0], all, mut allowed) }
     } else {
         // Figures come and go by the clock of what glides: the other one stands while motion is switched off, and nobody would ever grow up.
-        let seen = map.units.UnitsSeen { basis: world.basis(), camera: now.camera, size: now.size, admission: now.admission, time: turn.times.gliding, land_models: turn.shows.mode.land_models, selected: turn.selected, jumps: turn.times.jumps }
+        let seen = map.units.UnitsSeen { basis: world.basis(), camera: now.camera, size: now.size, admission: now.admission, time: turn.times.gliding, ambient: turn.times.ambient, land_models: turn.shows.mode.land_models, selected: turn.selected, jumps: turn.times.jumps }
         own.units.advance(own.unit_stock, parts.figures[0], seen, mut glides) { province, mut allowed =>
             if hour is .Some(all) {
                 if province == std.u32.MAX { buildings.finish(parts.buildings[0], all, mut allowed) } else { buildings.through(parts.buildings[0], all, province, mut allowed) }
