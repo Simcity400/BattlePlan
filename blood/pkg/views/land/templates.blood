@@ -110,8 +110,9 @@ priv fn recorded_column(key: str, label: str, short: str, format: value.format.F
 enum TemplateStatus { Current, Obsolete, Unknown(str) }
 fn template_status(flag: value.Value<value.number.Fixed>) -> TemplateStatus {
     if flag is .Known(x) { return if x.is_zero() { .Current } else { .Obsolete } }
-    .Unknown(if flag.reason() is .Some(why) { why.text().to_owned() } else { "Template status was not recorded." })
+    .Unknown(if flag.reason() is .Some(why) { why.text().to_owned() } else { NO_STATUS.clone() })
 }
+priv const NO_STATUS: str = "Template status was not recorded."
 fn templates(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let rows = rows_of_chosen(options, on, 0, mut work)?
     {
@@ -132,7 +133,7 @@ fn templates(options: views.shared.Options, on: views.shared.Ground, mut work: v
     let sheet = TemplateSheet { answer, names, rows: rows.view_of(), order: order.view_of(), columns, tag: chosen_tag(options) }
     let (unknown, obsolete, why): (Vec<u64>, Vec<u64>, Option<str>) = ([], [], .None)
     for place in 0..rows.len() {
-        match template_status(views.shared.figure_at(answer, OBSOLETE, rows[place].to_u64(), NOT_AT_THIS_HOUR)) {
+        match template_status(views.shared.figure_at(answer, OBSOLETE, rows[place].to_u64(), NO_STATUS)) {
             .Current => table.push(sheet.line(place, .None))
             .Obsolete => obsolete.push(place)
             .Unknown(reason) => { unknown.push(place); if why is .None { why = .Some(reason) } }

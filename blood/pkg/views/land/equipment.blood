@@ -41,6 +41,7 @@ fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut
     warn_of(answer.population, "country", "are not listed", mut table)
     if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NO_DIVISIONS.clone() }) }
     let tag = chosen_tag(options)
+    let designs = RowsBelow.of(names, TYPE_ABOVE)
     let is_warned = false
     for place in 0..rows.len() {
         let row = rows[place].to_u64()
@@ -60,7 +61,7 @@ fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut
         line.put(fill, percent_cell(views.shared.figure_at(answer, FILL, row, NOT_AT_THIS_HOUR)))
         line.amount(short, views.shared.figure_at(answer, SHORT, row, NOT_AT_THIS_HOUR))
         line.info.parent = above_of(names, TYPE_ABOVE, place)
-        if line.info.parent is .None { line.info.tips = type_tips(answer, names, rows, keys[place], row) }
+        if line.info.parent is .None { line.info.tips = type_tips(answer, names, rows, designs.below(keys[place]), row) }
         line.info.country = tag.clone()
         table.push(move line)
     }
@@ -69,6 +70,24 @@ fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut
 fn is_above_zero(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_zero() && !x.is_negative() } else { false } }
 /// The key of the row that a row stands below, as the dataset names it.
 fn above_of(names: facts.kit.Names, column: u64, place: u64) -> Option<str> { if names.texts[column][place] is .Some(own) { text_in(own) } else { .None } }
+/// Which rows of a table stand below which: `at` leads from the key of a row to the places of those below it.
+struct RowsBelow { at: Map<str, u64>, places: Vec<Vec<u64>> }
+/// `column`: the text with the key of the row above.
+fn RowsBelow.of(names: facts.kit.Names, column: u64) -> RowsBelow {
+    let own = RowsBelow { at: Map.new(), places: [] }
+    for place in 0..names.texts[column].len() {
+        let .Some(key) = above_of(names, column, place) else { continue }
+        let at = own.at.get_cloned(key) ?? own.places.len()
+        if at == own.places.len() {
+            own.at.insert(key.clone(), at)
+            own.places.push([])
+        }
+        own.places[at].push(place)
+    }
+    own
+}
+/// In the order of the table.
+fn RowsBelow.below(own: RowsBelow, key: str) -> Vec<u64> { if own.at.get_cloned(key) is .Some(at) { own.places[at].clone() } else { [] } }
 fn amount_column(key: str, label: str, short: Option<str>, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
     let own = table.figures(key, label, .Integer)
     table.columns[own.at].short = short.clone()
@@ -84,21 +103,21 @@ fn percent_column(key: str, label: str, short: Option<str>, absent: value.Value<
 }
 /// How many designs the hover card of a type names. One more is named too instead of being the only one of the others.
 const DESIGNS_LISTED: u64 = 5
-/// The designs of a type, those that the divisions hold most of first, and what lies in the stockpile. `key`: the row of the type.
-fn type_tips(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], key: str, row: u64) -> Vec<widget.table.TipLine> {
-    let designs: Vec<u64> = [place for place in 0..rows.len() if above_of(names, TYPE_ABOVE, place) == .Some(key.clone())]
-    let held: Vec<value.Value<value.number.Fixed>> = [views.shared.figure_at(answer, HELD, own.to_u64(), NOT_AT_THIS_HOUR) for own in rows]
+/// The designs of a type, those that the divisions hold most of first, and what lies in the stockpile. `designs`: their places among `rows`.
+/// `row`: that of the type in the answer.
+fn type_tips(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], designs: [u64], row: u64) -> Vec<widget.table.TipLine> {
+    let held: Vec<(u64, value.Value<value.number.Fixed>)> = [(place, views.shared.figure_at(answer, HELD, rows[place].to_u64(), NOT_AT_THIS_HOUR)) for place in designs]
     // One that is not known comes last.
-    designs.sort_by { a, b => compare_known(held[b].figure(), held[a].figure()) }
-    let listed = if designs.len() == DESIGNS_LISTED + 1 { designs.len() } else { std.num.min(designs.len(), DESIGNS_LISTED) }
+    held.sort_by { a, b => compare_known(b.1.figure(), a.1.figure()) }
+    let listed = if held.len() == DESIGNS_LISTED + 1 { held.len() } else { std.num.min(held.len(), DESIGNS_LISTED) }
     let tips: Vec<widget.table.TipLine> = []
     for at in 0..listed {
-        let place = designs[at]
+        let place = held[at].0
         let label: str = if names.texts[EQUIPMENT_NAME][place] is .Some(own) { text_in(own) ?? value.missing.BLANK.clone() } else { value.missing.BLANK.clone() }
-        tips.push(widget.table.TipLine { art: names.arts[0][place].clone(), indent: true, divider: at == 0, ..widget.table.TipLine.amount(label, held[place], .Integer) })
+        tips.push(widget.table.TipLine { art: names.arts[0][place].clone(), indent: true, divider: at == 0, ..widget.table.TipLine.amount(label, held[at].1, .Integer) })
     }
-    if listed < designs.len() {
-        let others: Vec<value.Value<value.number.Fixed>> = [held[designs[at]].clone() for at in listed..designs.len()]
+    if listed < held.len() {
+        let others: Vec<value.Value<value.number.Fixed>> = [held[at].1.clone() for at in listed..held.len()]
         tips.push(widget.table.TipLine { indent: true, ..widget.table.TipLine.amount("Other designs (${others.len()})", all_held(others), .Integer) })
     }
     let stock = views.shared.figure_at(answer, STOCK, row, NOT_AT_THIS_HOUR)

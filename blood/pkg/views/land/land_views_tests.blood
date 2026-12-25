@@ -150,8 +150,20 @@ test "the hover card of a type names five designs, a sixth, and else the others 
     let told = made_names([Vec.filled(8, ""), above, names, Vec.filled(8, "")], 1)
     let every: Vec<u32> = [row.to_u32() for row in 0..designs + 1]
     let day = value.date.format_day(HOUR)
-    assert tips_said(type_tips(answer, told, every, "t", 0)) == ["| Design 6: 60", "Design 5: 50", "Design 4: 40", "Design 3: 30", "Design 2: 20", "Other designs (2): 10", "| In stockpile ($day): 40"]
-    assert type_tips(answer, told, every.view_of()[..7], "t", 0).len() == 7
+    let below = RowsBelow.of(told, TYPE_ABOVE)
+    let own = below.below("t")
+    assert own.len() == 7 && own[0] == 1 && own[6] == 7 && below.below("").is_empty() && below.below("other").is_empty()
+    assert tips_said(type_tips(answer, told, every, own, 0)) == ["| Design 6: 60", "Design 5: 50", "Design 4: 40", "Design 3: 30", "Design 2: 20", "Other designs (2): 10", "| In stockpile ($day): 40"]
+    assert type_tips(answer, told, every, own.view_of()[..6], 0).len() == 7
+}
+test "what many commanders say alike is made once" {
+    let known = TableWords.nothing()
+    let day = value.date.format_date_time(HOUR)
+    let first = known.date(.Some(HOUR.to_i64()), .Some(1))
+    let again = known.date(.Some(HOUR.to_i64()), .Some(1))
+    let undated = known.date(.None, .None)
+    assert words_said(first) == "Gained $day" && again == first && words_said(undated) == "Date not recorded"
+    assert known.dates.len() == 2 && known.flag(5).is_empty()
 }
 
 // Logs.

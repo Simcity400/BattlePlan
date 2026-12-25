@@ -72,6 +72,7 @@ fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: 
     warn_of(answer.population, "commander", "are not placed", mut table)
     table.spec.empty = .Some(widget.table.NoRows { message: "No Commanders" })
     let wanted = wanted_slots(options, on)
+    let known = TableWords.nothing()
     let at: u64 = 0
     while at < answer.keys.len() {
         let (slot, low) = ((answer.keys[at].high >> 32).to_u32(), answer.keys[at].low)
@@ -86,10 +87,14 @@ fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: 
         if is_among(wanted, slot) {
             let line = widget.table.Line.new("$low")
             line.put(who, commander_cell(names, at))
-            line.put(flags, widget.table.Listed { items: [owner_flag_or_tag(on, names, LEADER_COUNTRY, at)] })
+            if !known.flags.contains(slot) { known.flags.insert(slot, owner_flag_or_tag(on, names, LEADER_COUNTRY, at)) }
+            line.put(flags, widget.table.Listed { items: known.flag(slot) })
             for skill in 0..skills.len() { line.amount(skills[skill], views.shared.figure_at(answer, skill, at, NOT_OF_COMMANDER)) }
             let untold: Option<value.Reason> = if names.texts[LEADER_TRAITS][at] is .Some(told) { if told is .Absent { gap: .NotRecorded, reason } { .Some(reason.clone()) } else { .None } } else { .None }
-            if untold is .Some(why) { line.no_list(strip, why) } else { line.put(strip, widget.table.Listed { items: trait_icons(answer, names, at + 1, end) }) }
+            if untold is .Some(why) { line.no_list(strip, why) } else {
+                let icons = trait_icons(answer, names, at + 1, end, mut known)
+                line.put(strip, widget.table.Listed { items: icons })
+            }
             let counts = battles_of(work, low)
             line.amount(won, counts[1])
             line.amount(lost, counts[2])
@@ -103,6 +108,18 @@ fn commanders(options: views.shared.Options, on: views.shared.Ground, mut work: 
         at = end
     }
     views.shared.built(move table)?
+}
+/// What many rows of one table say alike, made for the first of them: the flag of a country by its slot, and when a trait came by its hour
+/// and how that is known.
+struct TableWords { flags: Map<u32, widget.table.Who>, dates: Map<(i64, i64), value.Value<value.Text>> }
+fn TableWords.nothing() -> TableWords { TableWords { flags: Map.new(), dates: Map.new() } }
+fn TableWords.flag(known: TableWords, slot: u32) -> Vec<widget.table.Who> { if known.flags.get_cloned(slot) is .Some(own) { [own] } else { [] } }
+fn TableWords.date(mut known: TableWords, date: Option<i64>, how: Option<i64>) -> value.Value<value.Text> {
+    let key: (i64, i64) = (date ?? std.i64.MIN, how ?? std.i64.MIN)
+    if known.dates.get_cloned(key) is .Some(told) { return told }
+    let told = own_words(trait_held(date, how))
+    known.dates.insert(key, told.clone())
+    told
 }
 /// The slots of the chosen countries at this hour, or nothing when all are shown.
 fn wanted_slots(options: views.shared.Options, on: views.shared.Ground) -> Option<Vec<u32>> {
@@ -143,12 +160,13 @@ priv fn icon_name(names: facts.kit.Names, column: u64, place: u64, short: str, o
     if known is .Some(_) { known } else { own_text(otherwise) }
 }
 /// The traits in the rows from one to another, those that have a picture, each with the hour since when it is held.
-priv fn trait_icons(answer: facts.kit.Answer, names: facts.kit.Names, from: u64, to: u64) -> Vec<widget.table.Icon> {
+priv fn trait_icons(answer: facts.kit.Answer, names: facts.kit.Names, from: u64, to: u64, mut known: TableWords) -> Vec<widget.table.Icon> {
     let icons: Vec<widget.table.Icon> = []
     for row in from..to {
         let .Some(art) = names.arts[0][row] else { continue }
         let .Some(name) = icon_name(names, LEADER_NAME, row, art.short, "The trait has no name in the recording") else { continue }
-        icons.push(widget.table.Icon { art: art.clone(), name, detail: .Some(own_words(trait_held(whole_at(answer, TRAIT_DATE, row), whole_at(answer, TRAIT_GAIN, row)))) })
+        let held = known.date(whole_at(answer, TRAIT_DATE, row), whole_at(answer, TRAIT_GAIN, row))
+        icons.push(widget.table.Icon { art: art.clone(), name, detail: .Some(held) })
     }
     icons
 }
@@ -228,15 +246,18 @@ fn decorated(options: views.shared.Options, on: views.shared.Ground, mut work: v
     warn_of(answer.population, "division", "are not ranked", mut table)
     table.spec.empty = .Some(widget.table.NoRows { message: "No Decorated Divisions" })
     let wanted = wanted_slots(options, on)
+    let known = TableWords.nothing()
     let at: u64 = 0
     while at < answer.keys.len() {
         // The rows of its medals stand below a division.
         let end = at + 1
         while end < answer.keys.len() && answer.keys[end].high.to_u32() != 0 { end += 1 }
-        if is_among(wanted, (answer.keys[at].high >> 32).to_u32()) {
+        let slot = (answer.keys[at].high >> 32).to_u32()
+        if is_among(wanted, slot) {
             let line = widget.table.Line.new("${answer.keys[at].low}")
             line.put(who, decorated_cell(names, at))
-            line.put(flags, widget.table.Listed { items: [owner_flag(on, names, DECORATED_COUNTRY, at, DIVISION_UNOWNED)] })
+            if !known.flags.contains(slot) { known.flags.insert(slot, owner_flag(on, names, DECORATED_COUNTRY, at, DIVISION_UNOWNED)) }
+            line.put(flags, widget.table.Listed { items: known.flag(slot) })
             line.amount(medals, views.shared.figure_at(answer, MEDAL_COUNT, at, NOT_OF_DIVISION))
             let icons = medal_icons(answer, names, at + 1, end)
             if icons.is_empty() { line.no_list(awards, value.Reason.of("Medal artwork was not recorded for this division")) } else { line.put(awards, widget.table.Listed { items: icons }) }

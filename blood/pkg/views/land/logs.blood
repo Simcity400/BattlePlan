@@ -18,8 +18,9 @@ fn division_log_page(options: views.shared.Options, on: views.shared.Known) -> f
     let events = options.choice(EVENTS)
     if events != CREATED && events != LOST { return ask }
     let kind = if events == CREATED { facts.land.DIVISION_CREATED } else { facts.land.DIVISION_REMOVED }
-    ask.filter = if options.country(views.shared.COUNTRY) is .Some(tag) {
-        let both: Vec<u64> = [facts.land.country_and_kind(slot, kind) for slot in views.shared.slots_ever(on.tenures, tag)]
+    let chosen: Option<facts.kit.Filter> = ask.filter.clone()
+    ask.filter = if chosen is .Some(countries) {
+        let both: Vec<u64> = [facts.land.country_and_kind(slot.to_u32(), kind) for slot in countries.values]
         .Some(facts.kit.Filter.of(facts.land.DIVISION_LOG_COUNTRY_KIND, both))
     } else { .Some(facts.kit.Filter.of(facts.land.DIVISION_LOG_KIND, [kind])) }
     ask
@@ -29,7 +30,7 @@ fn land_battles_page(options: views.shared.Options, on: views.shared.Known) -> f
 /// The rows of a page in the order in which a log's table has them, the newest last, and their places in the page's answer.
 fn page_rows(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
 fn page_places(rows: [facts.kit.PageRow]) -> Vec<u32> { [row.first for row in rows] }
-/// The countries in some figures of a row as they were called when it began. One without a country is left out.
+/// The countries in some figures of a row, for the time in which it began. One without a country is left out.
 priv fn flags_in(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, columns: [u64], born: i32) -> Vec<widget.table.Who> needs { facts.kit.Content } {
     let flags: Vec<widget.table.Who> = []
     for column in columns { if country_or_why(on, answer, row, column, born) is .Some(flag) { flags.push(flag) } }
@@ -39,7 +40,7 @@ priv fn flags_in(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, co
 fn country_or_why(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, column: u64, born: i32) -> Option<widget.table.Who> needs { facts.kit.Content } {
     if answer.is_nothing(column, row) { return .None }
     match answer.figure(column, row) {
-        .Known(slot) => if whole_of(slot) is .Some(own) { .Some(flag_then(on, own.to_u32(), born)) } else { .None }
+        .Known(slot) => if whole_of(slot) is .Some(own) { .Some(flag_held(on, own.to_u32(), born)) } else { .None }
         .Part { reason, .. } => .Some(widget.table.Who { name: value.not_recorded(reason) })
         .Absent { gap, reason } => if gap == .NotRecorded { .Some(widget.table.Who { name: value.not_recorded(reason) }) } else { .None }
     }
@@ -61,6 +62,7 @@ priv const NO_REMOVAL: str = "Not a removal in combat"
 priv const NO_DIVISION_EVENTS: str = "No Division Events"
 fn division_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let rows = page_rows(work.page(0)?)
+    work.has_countries(on)
     let names = views.shared.Work.page_names(on, mut work, 0, page_places(rows))?
     let page = work.page(0)?
     let answer: view facts.kit.Answer = page.answer
@@ -153,10 +155,11 @@ priv fn BattleColumns.put(mut table: widget.table.Builder) -> BattleColumns {
 }
 fn land_battles(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let rows = page_rows(work.page(0)?)
+    work.has_countries(on)
     let names = views.shared.Work.page_names(on, mut work, 0, page_places(rows))?
+    let chosen = asked_slots(work)
     let page = work.page(0)?
     let answer: view facts.kit.Answer = page.answer
-    let chosen: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { views.shared.slots_ever(on.tenures, tag) } else { [] }
     let table = views.shared.log_table(on, options, [], page)
     let columns = BattleColumns.put(mut table)
     table.spec.title = .Some("Land battles")
@@ -168,12 +171,12 @@ fn land_battles(options: views.shared.Options, on: views.shared.Ground, mut work
         line.put(columns.battle, widget.table.Who { name: battle_title(views.shared.text_at(names, BATTLE_PLACE, place, NO_BATTLE_READING), whole_at(answer, BATTLE_NUMBER, row) ?? 0) })
         line.put(columns.province, widget.table.Words { text: views.shared.text_at(names, BATTLE_STATE, place, NO_BATTLE_READING) })
         let sides = facts.land.battle_sides(answer, row)
-        for side in 0..2u64 { line.put(columns.sides[side], widget.table.Listed { items: [flag_then(on, slot, born) for slot in sides[side]] }) }
+        for side in 0..2u64 { line.put(columns.sides[side], widget.table.Listed { items: [flag_held(on, slot, born) for slot in sides[side]] }) }
         line.put(columns.casualties, both_sides(answer, BATTLE_CASUALTIES, row))
         line.put(columns.work, both_sides(answer, BATTLE_WORK, row))
         line.put(columns.divisions, both_sides(answer, BATTLE_DIVISIONS, row))
         let state = facts.land.battle_state(answer, row)
-        line.put(columns.result, battle_result(state, views.shared.text_at(names, BATTLE_RESULT, place, NO_BATTLE_READING), sides[0].any({ slot => chosen.contains(slot) }), sides[1].any({ slot => chosen.contains(slot) })))
+        line.put(columns.result, battle_result(state, views.shared.text_at(names, BATTLE_RESULT, place, NO_BATTLE_READING), sides[0].any({ slot => chosen.contains(slot.to_u64()) }), sides[1].any({ slot => chosen.contains(slot.to_u64()) })))
         line.info.is_live = state is .Ongoing
         if names.texts[BATTLE_COUNTED][place] is .Some(_) { line.info.tips = [widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Divisions", own_words("At The Battle's Start")) }] }
         if facts.land.battle_of(answer, row) is .Some(key) { line.info.detail = .Some(widget.table.Detail { window: facts.land.BATTLE_DETAIL.clone(), name: "Land Battle", subject: "${key.encode()}@$born.${rows[place].id}" }) }
@@ -181,6 +184,11 @@ fn land_battles(options: views.shared.Options, on: views.shared.Ground, mut work
     }
     views.shared.log_counted(page, "Land Battle", "Land Battles", mut table)
     views.shared.log_built(on, options, move table, page, NO_LAND_BATTLES, NO_LAND_BATTLES, false)?
+}
+/// The slots that the page was asked for: those that the chosen country had by its hour. None when no country is chosen.
+priv fn asked_slots(work: views.shared.Work) -> Vec<u64> {
+    let asked: Option<facts.kit.Filter> = work.answers.pages[work.places.pages[0]].ask.filter.clone()
+    if asked is .Some(own) { own.values.clone() } else { [] }
 }
 priv fn both_sides(answer: facts.kit.Answer, column: u64, row: u64) -> widget.table.Pair { widget.table.Pair { a: views.shared.figure_at(answer, column, row, NO_BATTLE_READING), b: views.shared.figure_at(answer, column + 1, row, NO_BATTLE_READING) } }
 fn ordinal(number: i64) -> str {

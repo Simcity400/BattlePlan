@@ -203,11 +203,11 @@ priv fn hundredth(x: value.number.Fixed) -> value.number.Fixed {
     let share: Option<value.number.Fixed> = try value.number.Fixed.from_wide(x.units(), x.scale().saturating_add(2))
     share ?? value.number.Fixed.ZERO
 }
-/// Whoever held a slot at an earlier hour, as a flag.
-fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } {
-    let who = views.shared.who_then(on.tenures, slot, hour)
-    widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() }
-}
+/// Whoever held a slot at an earlier hour, as a flag that is called as the country was at that very hour.
+fn flag_then(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } { flag_of(views.shared.who_then(on.tenures, slot, hour)) }
+/// The same for the rows of a log, which call a country by the name that it had last. The view also calls `Work.has_countries`.
+fn flag_held(on: views.shared.Ground, slot: u32, hour: i32) -> widget.table.Who needs { facts.kit.Content } { flag_of(views.shared.who_held(on, slot, hour)) }
+priv fn flag_of(who: views.shared.Who) -> widget.table.Who { widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() } }
 /// The first hour of the line. The countries of its first hour have held their slots since then, so the first of them tells it.
 fn line_began(on: views.shared.Ground) -> i32 {
     let held = on.tenures.list()
