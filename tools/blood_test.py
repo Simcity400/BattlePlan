@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -322,6 +323,20 @@ class Tool(Shared):
             self.assertEqual(blood.main(["build", "k7.main", "--final", "-o", "k7"]), 0)
         self.assertEqual(run.call_args.args[0], [str(installed / f"blood{blood.EXE}"), "--db", ".blood-fresh", "build", "k7.main", "-o", "k7", "--lto", "thin"])
         self.assertFalse((self.tree / ".blood-fresh").exists())
+
+    @unittest.skipUnless(os.name == "nt", "only Windows has two heaps")
+    def test_a_final_program_asks_for_the_heap_of_the_app(self):
+        program = self.tree / "python.exe"
+        shutil.copy(sys._base_executable, program)
+        before = program.read_bytes()
+        self.assertEqual(before.count(b"<heapType"), 0)
+        with mock.patch.object(blood, "compiler", return_value=0):
+            self.assertEqual(blood.main(["build", "k7.main", "-o", str(program)]), 0)
+            self.assertEqual(program.read_bytes(), before)
+            for _ in range(2):
+                self.assertEqual(blood.main(["build", "k7.main", "--final", "-o", str(program)]), 0)
+        after = program.read_bytes()
+        self.assertEqual((after.count(blood.HEAP), after.count(b"<longPathAware")), (1, before.count(b"<longPathAware")))
 
     def test_what_fills_the_computer_needs_a_heavy_ticket(self):
         self.assertEqual(blood.kind("check", ["pkg/game"]), "heavy", "the first command of a checkout reads everything")

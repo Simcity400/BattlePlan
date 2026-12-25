@@ -5,8 +5,9 @@
     python tools/blood.py build PROGRAM [--dev]   battleplan, cli, recorder or collector into blood/build; any other
                                                   arguments go to the compiler, always for an old processor. With
                                                   --final it is a program that is judged, timed or released, as the four
-                                                  always are without --dev: from an empty store, and with functions built
-                                                  into each other across the groups the compiler divides a program into
+                                                  always are without --dev: from an empty store, with functions built into
+                                                  each other across the groups the compiler divides a program into, and
+                                                  with the heap that the app asks Windows for
     python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first; each
                                                   step takes a ticket of its own
     python tools/blood.py ticket                  who holds a ticket and who waits
@@ -37,6 +38,7 @@ holds), run setup, then `accept --write` (tools/blood/accept.py) and read what c
 """
 import argparse
 import contextlib
+import ctypes
 from functools import cache
 import hashlib
 import json
@@ -70,6 +72,7 @@ SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card
 FREE_FLOOR = 60 * 2 ** 30
 FRESH_STORE = ".blood-fresh"
 FINAL = ("--lto", "thin")
+HEAP = b'<heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>'
 WIDE = re.compile(rb"\tv\w+\s.*%[xyz]mm|\tvzero")
 
 
@@ -260,6 +263,36 @@ def wide_instructions(program):
     return 1 if found else 0
 
 
+def app_heap(program):
+    """Asks Windows for its newer heap, as the Rust app's manifest does, in the manifest that Blood gives a program. It hands large
+    blocks out again with their pages: on the older one a picture of a megabyte takes twice as long. Always 0."""
+    if os.name != "nt" or not program.is_file():
+        return 0
+    windows = ctypes.WinDLL("kernel32", use_last_error=True)
+    for name in ("LoadLibraryExW", "FindResourceExW", "LoadResource", "LockResource", "BeginUpdateResourceW"):
+        getattr(windows, name).restype = ctypes.c_void_p
+    kind, number, languages = ctypes.c_void_p(24), ctypes.c_void_p(1), []
+    listed = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ushort, ctypes.c_void_p)
+    held = ctypes.c_void_p(windows.LoadLibraryExW(str(program), None, 2))
+    try:
+        windows.EnumResourceLanguagesW(held, kind, number, listed(lambda *told: languages.append(told[3]) or 1), None)
+        if not languages:
+            raise Refused(f"{program} has no manifest")
+        found = ctypes.c_void_p(windows.FindResourceExW(held, kind, number, languages[0]))
+        manifest = ctypes.string_at(windows.LockResource(ctypes.c_void_p(windows.LoadResource(held, found))), windows.SizeofResource(held, found))
+    finally:
+        windows.FreeLibrary(held)
+    if b"<heapType" in manifest:
+        return 0
+    if manifest.count(b"</windowsSettings>") != 1:
+        raise Refused(f"{program} has a manifest without settings: {manifest.decode(errors='replace')}")
+    manifest = manifest.replace(b"</windowsSettings>", HEAP + b"</windowsSettings>")
+    change = ctypes.c_void_p(windows.BeginUpdateResourceW(str(program), False))
+    if not (change and windows.UpdateResourceW(change, kind, number, languages[0], manifest, len(manifest)) and windows.EndUpdateResourceW(change, False)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return 0
+
+
 def build(arguments):
     name = arguments[0] if arguments else ""
     if "--final" in arguments and "--dev" in arguments:
@@ -268,7 +301,9 @@ def build(arguments):
     arguments = [word for word in arguments if word != "--final"]
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     if name not in PROGRAMS:
-        return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
+        out = TREE / arguments[arguments.index("-o") + 1] if "-o" in arguments[:-1] else None
+        code = compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
+        return code or (app_heap(out) if final and out and out.suffix != LIBRARY else 0)
     if arguments[1:] not in ([], ["--dev"]):
         raise Refused(f"build {name} takes only --dev")
     manifest = TREE / "apps" / name / "package.blood"
@@ -279,7 +314,8 @@ def build(arguments):
     out = TREE / "build" / ("dev" if "--dev" in arguments else "release") / f"{PROGRAMS[name]}{LIBRARY if library else EXE}"
     out.parent.mkdir(parents=True, exist_ok=True)
     entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
-    return compiler("build", [*entry, *arguments[1:], *settings, "-o", str(out)], BLOOD_CPU="generic", **more) or wide_instructions(out)
+    code = compiler("build", [*entry, *arguments[1:], *settings, "-o", str(out)], BLOOD_CPU="generic", **more)
+    return code or (app_heap(out) if final and not library else 0) or wide_instructions(out)
 
 
 def under_ticket(arguments):

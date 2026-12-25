@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <windows.h>
+#include <heapapi.h>
 #include <psapi.h>
 #include <intrin.h>
 
@@ -59,3 +60,12 @@ uint64_t sys_process_open(uint32_t pid, int32_t *gone) {
 }
 int32_t sys_process_alive(uint64_t process) { return WaitForSingleObject((HANDLE)(uintptr_t)process, 0) != WAIT_OBJECT_0; }
 void sys_process_close(uint64_t process) { CloseHandle((HANDLE)(uintptr_t)process); }
+
+typedef struct Summary { DWORD cb; SIZE_T allocated, committed, reserved, most; } Summary;
+typedef BOOL(WINAPI *Summarise)(HANDLE, DWORD, Summary *);
+uint64_t sys_heap_committed(void) {
+    Summarise summarise = (Summarise)(void *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "HeapSummary");
+    Summary summary = {.cb = sizeof summary};
+    return summarise && summarise(GetProcessHeap(), 0, &summary) ? summary.committed : 0;
+}
+int32_t sys_heap_segmented(void) { return *(const uint32_t *)((const uint8_t *)GetProcessHeap() + 16) == 0xddeeddee; }
