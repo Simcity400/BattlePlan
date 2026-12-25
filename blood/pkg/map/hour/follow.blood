@@ -135,7 +135,8 @@ priv fn Followed.plan(mut news: Followed, history: History, on: record.file.Reco
         if news.runs[one.run].before is .Some(held) && history.runs[held].is_planned {
             let last = history.runs[held].chapters.1 - 1
             news.chapters[begins].before = .Some(last)
-            news.chapters[begins].now.id = history.chapters[last].id
+            // One whose rows get other numbers is another chapter for whoever holds more columns of it.
+            if history.rows.tables.all({ table => !table.is_refused(number) }) { news.chapters[begins].now.id = history.chapters[last].id }
         }
         let table: u64 = 0
         for by_chapter in move rows {
@@ -226,8 +227,8 @@ priv fn Followed.name_pieces(mut news: Followed, history: History, run: record.f
     let firsts: Vec<i32> = [news.chapters[at].now.first for at in from..to]
     let through = news.chapters[to - 1].now.through
     let rows = rows_of(run, history.lanes[lane].column.table)
-    // As long as every epoch so far is the one that is held.
-    let still_same = news.chapters[from].before is .Some(_)
+    // As long as every epoch so far is the one that is held. Without the keys nobody knew how many rows an era had, so none of them stays.
+    let still_same = news.chapters[from].before is .Some(_) && !history.rows.tables.any({ held => held.table == history.tables[history.lanes[lane].table] && held.is_refused(news.runs[number].now.run) })
     for at in 0..places.len() {
         let entry = places[at].entry
         if entry.last < firsts[0] { continue }
@@ -369,7 +370,11 @@ fn History.fill_beside(history: History, on: record.file.Recording, mut other: H
     }
     for one in move chapters {
         let ChapterNews { now, is_whole, .. } = move one
-        if is_whole && old_chapters.find_index({ was => was.id == now.id }) is .Some(at) { now.lanes = std.mem.replace(mut old_chapters[at].lanes, []) }
+        if is_whole && old_chapters.find_index({ was => was.id == now.id }) is .Some(at) {
+            now.lanes = std.mem.replace(mut old_chapters[at].lanes, [])
+            // `take_looks` passes over a run whose chapters are all whole, so nobody has said yet that it has these.
+            for lane in 0..now.lanes.len() { if !now.lanes[lane].is_empty() { other.runs[now.run].lacking[lane] = false } }
+        }
         now.mark()
         other.measure(now)
         other.chapters.push(now)

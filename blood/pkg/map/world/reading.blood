@@ -466,7 +466,10 @@ fn read_contents(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Sto
     let rules = GraphicsRules { shown: if found.art_rules.is_empty() { .None } else { .Some(found.art_rules[0]) }, recorded: found.rules[0] }
     let limits = rules.limits(camera, snow_grade_of(layers.presentation()))
     let look_rules = rules.look_rules()
-    if look_rules is .Ok(own) { limits.looks = .Some(own) }
+    match look_rules {
+        .Ok(own) => { limits.looks = .Some(own) }
+        .Err(why) => found.warnings.push("The colours of land battles, supply crates, signs of attrition and the countries of naval battles are not shown on the map: $why")
+    }
     for note in found.regions[0].notes { found.warnings.push(note.clone()) }
     for note in found.state_notes { found.warnings.push(note.clone()) }
     if found.movement_note() is .Some(note) { found.warnings.push(note) }

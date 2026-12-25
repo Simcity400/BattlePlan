@@ -1,0 +1,113 @@
+/// The looks that a history holds, against those that are worked out over the whole run, which `parity_p2 looks` compares with the Rust app.
+namespace parity_m3
+
+priv const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+priv struct LooksMet { cells: u64, wrong: u64, refused: u64 }
+
+/// The rows of a look at one hour after another.
+priv struct Unrolled { cells: Vec<u32>, changes: Vec<(u64, u32, u32)>, next: u64 }
+
+/// `looks FILE SEED COUNT`: COUNT random hours of every run and the ends of all chapters, of a history that has the looks from the start, and of one that got
+/// them beside and was brought up to date before it took them.
+fn check_looks(path: str, seed: u64, count: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let (plain, wanted) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
+    for look in record.looks.LOOKS {
+        plain.table(look.table())
+        wanted.look(look, RULES)
+    }
+    let (whole, late) = (cut_often(on, wanted, wanted), cut_often(on, plain, wanted))
+    let beside = late.beside(on, wanted, map.hour.NEAR_SHARE)
+    late.renew(on, mut beside)
+    if !late.join(beside) { fail Failed { message: "the looks did not join" } }
+    let out = std.bytes.Bytes.new()
+    let random = Random { state: seed }
+    let met = LooksMet { cells: 0, wrong: 0, refused: 0 }
+    for run in 0..on.runs.len() {
+        let looks = record.looks.work_out(on, run, RULES, record.write.Stop.new()) catch { why => fail Failed { message: why.text() } }
+        let hours: Vec<i32> = [looks.first, looks.through]
+        for start in whole.chapter_starts() { if start.run == looks.run { for hour in [start.hour - 1, start.hour] { if hour >= looks.first { hours.push(hour) } } } }
+        for _ in 0..count { hours.push(looks.first + random.below((looks.through - looks.first).to_u64() + 1).to_i32()) }
+        hours.sort()
+        for history in [whole, late] { check_run(on, run, history, wanted, looks, hours, mut met, mut out)? }
+    }
+    out.push_str("${on.runs.len()} runs, ${whole.chapter_starts().len()} chapters, ${met.cells} cells of looks, ${met.wrong} wrong, ${met.refused} refused, ${whole.unheld.len() + late.unheld.len()} unheld\n")
+    if met.wrong > 0 || met.cells == 0 { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}
+
+priv fn cut_often(on: record.file.Recording, held: map.hour.Wanted, every: map.hour.Wanted) -> map.hour.History needs { record.file.Reading, std.tasks.Tasks } {
+    let history = map.hour.History.begun(on, held, every, map.hour.NEAR_SHARE)
+    history.cut_weight = cuts_for(on)
+    let _ = history.take(history.follow(on))
+    history
+}
+
+priv fn check_run(on: record.file.Recording, run: u64, history: map.hour.History, wanted: map.hour.Wanted, looks: record.looks.Looks, hours: [i32], mut met: LooksMet, mut out: std.bytes.Bytes) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let shown = map.hour.HourColumns.of(history, wanted)
+    let chosen = shown.choose(wanted)
+    for look in record.looks.LOOKS {
+        let .Some(table) = on.runs[run].directory.table(.Recorded(look.table().id())) else { continue }
+        let keys = on.keys_of(record.hour.Kept.nothing(), table) catch { why => fail Failed { message: why.text() } }
+        let row_of: Map<record.file.Key, u64> = Map.new()
+        for row in 0..keys.len() { row_of.insert(keys[row], row) }
+        let trace = looks.trace(look)
+        let now = unrolled(trace, keys.len())
+        for hour in hours {
+            now.go_to((hour - looks.first).to_u64())
+            map.hour.show(on, history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: looks.run, hour }, read_from: looks.first }, chosen, mut shown)
+            let there = try shown.look(history).known(look.table())
+            let .Ok(rows) = there else {
+                met.refused += 1
+                continue
+            }
+            let held = try rows.cells(look.column())
+            let .Ok(cells) = held else {
+                met.refused += 1
+                continue
+            }
+            for row in 0..rows.count {
+                if !rows.holds(row) { continue }
+                met.cells += 1
+                let own = row_of.get_cloned(rows.key(row)) ?? 0
+                if is_cell(cells, row, trace, now.cells[own].to_u64()) { continue }
+                if met.wrong < 6 { out.push_str("run ${looks.run} hour $hour: ${look.name()} of row $row is another\n") }
+                met.wrong += 1
+            }
+        }
+    }
+}
+
+/// `count` rows in the first hour of the trace.
+priv fn unrolled(trace: record.file.Trace, count: u64) -> Unrolled {
+    let made = Unrolled { cells: trace.start.clone(), changes: [], next: 0 }
+    while made.cells.len() < count { made.cells.push(0) }
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] { made.changes.push((change >> 32, run.row, change.to_u32())) }
+        at += run.changes.to_u64()
+    }
+    made.changes.sort_by { a, b => a.0.cmp(b.0) }
+    made
+}
+
+priv fn Unrolled.go_to(mut now: Unrolled, hour: u64) {
+    while now.next < now.changes.len() && now.changes[now.next].0 <= hour {
+        let (_, row, cell) = now.changes[now.next]
+        now.cells[row.to_u64()] = cell
+        now.next += 1
+    }
+}
+
+priv fn is_cell(cells: map.hour.Numbers, row: u64, trace: record.file.Trace, cell: u64) -> bool {
+    if cells.state(row) != trace.cells.states[cell] { return false }
+    if trace.cells.states[cell] != .Value { return true }
+    if trace.kind != .Bytes { return cells.value(row) == .Some(trace.cells.numbers[cell]) }
+    let room: Vec<u8> = []
+    map.hour.Bytes.of(cells).value(row, mut room) is .Some(bytes) && bytes == trace.cells.bytes(cell)
+}

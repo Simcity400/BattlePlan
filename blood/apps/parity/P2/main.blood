@@ -8,7 +8,7 @@ traces FILE [WRONG]\n    each trace against the cells and changes that the decod
 damaged FILE SEED ROUNDS\n    damaged sections to both: the same cells or the same refusal
 looks FILE worked|odd|held [RUN]\n    a digest of each of the map's looks at every hour, worked out or as the recording holds them
 treat FILE [DIE]\n    adds the looks to FILE, which must be a copy
-kept FILE SEED ROUNDS [WRONG]\n    columns that are kept against plain reads\ncuts FILE SEED COUNT\n    columns whose epochs are held in pieces against plain reads\nmade OUT SEED HOURS\n    writes a made-up recording of battles
+kept FILE SEED ROUNDS [WRONG]\n    columns that are kept against plain reads\ncuts FILE SEED COUNT\n    columns whose epochs are held in pieces against plain reads\ntails FILE SEED COUNT\n    looks from a later hour on against those of the whole run\nmade OUT SEED HOURS\n    writes a made-up recording of battles
 cost FILE\n    the time and memory of working the looks out, and of reading them
 weigh FILE\n    how epochs are written, and what it takes to walk them"
 
@@ -35,6 +35,7 @@ priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.
     }
     if args[0] == "kept" { return compare_kept(args[1], number_at(args, 2, 1)?, number_at(args, 3, 20)?, number_at(args, 4, 0)?, mut out)? }
     if args[0] == "cuts" { return compare_cuts(args[1], number_at(args, 2, 1)?, number_at(args, 3, 40)?, mut out)? }
+    if args[0] == "tails" { return compare_tails(args[1], number_at(args, 2, 1)?, number_at(args, 3, 5)?, mut out)? }
     if args[0] == "opened" { return tell_opening(args[1], args.len() > 2, mut out)? }
     if args[0] == "made" { return make_battles(args[1], number_at(args, 2, 1)?, number_at(args, 3, 500)?, mut out)? }
     if args[0] == "cost" { return cost_of_looks(args[1], mut out)? }

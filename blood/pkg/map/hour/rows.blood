@@ -288,15 +288,18 @@ fn RowsOfTable.listed(rows: RowsOfTable, chapter: u64, run: u32) -> Option<Vec<u
 }
 
 /// The rows of a chapter of `run` that goes on: those that it had, with the numbers that they had there, and behind them those of `now`, or all of
-/// the `count` that the run has by now.
+/// the `count` that the run has by now. A chapter whose keys could not be read begins anew.
 fn RowsOfTable.grown(rows: RowsOfTable, chapter: u64, run: u32, move now: Option<Vec<u32>>, count: u64) -> Option<Vec<u32>> {
     let held: view RowsInChapter = rows.chapters[chapter]
-    if !held.is_there || (held.is_whole && now is .None) { return now }
+    if !held.is_there || (held.is_whole && now is .None) || rows.is_refused(run) { return now }
     let had = rows.listed(chapter, run) ?? up_to(if rows.runs.find_index({ one => one.run == run }) is .Some(place) { rows.runs[place].numbers.len() } else { 0 })
     .Some(grown_rows(had, now ?? up_to(count)))
 }
 
 priv fn up_to(count: u64) -> Vec<u32> { Vec.from_fn(count) { row => row.to_u32() } }
+
+/// Whether the keys of the run could not be read.
+fn RowsOfTable.is_refused(rows: RowsOfTable, run: u32) -> bool { rows.runs.any({ one => one.run == run && one.refused is .Some(_) }) }
 
 fn RowsOfTable.in_run(rows: RowsOfTable, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
     let .Some(place) = rows.runs.find_index({ one => one.run == run }) else { return .None }

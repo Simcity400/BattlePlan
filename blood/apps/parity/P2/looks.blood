@@ -28,10 +28,10 @@ priv fn value_of(trace: record.file.Trace, cell: u64) -> Option<u64> {
 }
 
 /// How many rows are there in each hour and their sum: what every change adds and takes away.
-priv struct Hours { counts: Vec<i64>, sums: Vec<u64> }
+struct Hours { counts: Vec<i64>, sums: Vec<u64> }
 
 @overflow(wrap)
-priv fn hours_of(looks: record.looks.Looks, look: record.looks.Look, keys: [record.file.Key]) -> Hours {
+fn hours_of(looks: record.looks.Looks, look: record.looks.Look, keys: [record.file.Key]) -> Hours {
     let trace = looks.trace(look)
     let count = (looks.through - looks.first).to_u64() + 1
     let out = Hours { counts: Vec.filled(count, 0i64), sums: Vec.filled(count, 0u64) }
