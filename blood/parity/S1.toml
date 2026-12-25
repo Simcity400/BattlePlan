@@ -1,0 +1,44 @@
+unit = "S1"
+folders = ["pkg/script/triggers"]
+compare = "python blood/apps/parity/S1/compare.py run --rust OUT/reference.exe --blood PROGRAM --work DIR"
+reference = "a checkout of the branch blood-reference (7270d3776a) into which blood/apps/parity/S1/reference.py lays oracle.rs as the command `triggers`; compare.py says how it is built"
+
+[[case]]
+kind = "campaign"
+inputs = "every block of conditions of the game and the campaign's mod below common, events and history, each scripted trigger asked for yes, for no and as its own body, equal blocks once; ten hours of long8; five countries, four states, three characters, four commanders, three organisations, a project, a division, a province, a battle's side and nobody, a third of them at each hour; also in the scopes of an event with FROM, PREV and a saved target; the weights, targets of decisions, collections and single operands of the same files, every organisation of the hour with its traits, and every commander"
+compares = "whether each block holds, every reason why nobody can say, the same for a colour of the map, and the block in the game's words with the reason of each line that can't be said; weights, chosen countries and states, the first member of a collection, what an operand is worth and whom it means, whether an organisation or trait shows and can be taken, whether a commander shows"
+
+[[case]]
+kind = "uk"
+inputs = "the same with uk8, a campaign from 1939 to 1943 with a mod of its own"
+compares = "the same"
+
+[[case]]
+kind = "modded"
+inputs = "the blocks, scripted triggers and all other content of a large mod (Workshop item 1521695605) at the ten hours of long8"
+compares = "the same; much of what the mod names is not in the recording, so this is above all a comparison of refusals"
+
+[[case]]
+kind = "odd"
+inputs = "92,000 blocks that no script of the game holds, made by stacks.py out of the game's own scripts and its documentation: every trigger with values of every kind and with fields it does not know, conditions, weights and collections with parts exchanged, chains of changes to a temporary variable, changes behind an answer that is settled, dated flags, resources, operands put together from pieces, and blocks up to 900 deep; three hours of long8, with every block of the game beside them"
+compares = "the same as campaign"
+
+[[case]]
+kind = "fixture6, fixture8, open8"
+inputs = "the blocks of campaign at one hour each of three short recordings, one of them in format 6 and one that is still being written, each read with the scripts it holds itself"
+compares = "the same as campaign"
+
+[[case]]
+kind = "campaign-linked, uk-linked, odd-linked"
+inputs = "the same blocks in scopes as the app has them: two of the twelve largest countries and a small one, a state, their commanders, a man, a company, a raid and a project, with FROM, PREV, target_state, target_province and target_leader of that hour, and as an event whose FROM has a FROM of its own and has saved a target"
+compares = "the same as campaign, whether the game would show anything at all for the block, and its lines as an event tells them"
+
+[[allowed]]
+where = "every block that asks a scripted trigger the released app reads as empty; the Rust side of all four cases reads scripted triggers whole, so no case shows it"
+why = "Fault 18 of bugs-found.md: LazyScriptedTriggers::lookup gives an empty body, which always holds, for 130 of vanilla's 956 scripted triggers. Built as released, the Rust side answers 1,091 of the campaign's 103,673 blocks at hour 60776323 otherwise, 579 of them in the truth. Ours follows the scripts. The blocks stand by name in notes/units/S1-released-app.tsv; `S1_AS_SHIPPED=1` and `compare.py shipped` make the list."
+approved = true
+
+[[allowed]]
+where = "every trigger while a mod's slip ends the reading of the buildings, resources or equipment, such as a resource with `icon_frame = none`; the four cases have no such mod"
+why = "The Rust app refuses all scripted content then ('common/country_tag_aliases is unreadable: building resource registry (1 diagnostics) ..'). Ours goes on with the names it has: only what counts buildings, resources or ideologies is refused, and Facts.warnings says so once. Of 104,471 blocks 1,199 changed with such a mod, all from an answer to unknown, none from yes to no. The test 'a slip in a resource' holds it."
+approved = true

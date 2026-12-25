@@ -1,0 +1,429 @@
+/// What effects need of the game's files beside what triggers (`Facts`), texts (`script.texts.Content`) and `KeyNameProducts` hold already.
+namespace script.effects
+
+/// A part of the content that is read by itself.
+@derive(Copy, Eq, Ord)
+pub enum Source {
+    /// With the descriptions of technologies and the combat tactics that they unlock.
+    Doctrines
+    Decisions, DynamicModifiers, OpinionModifiers, PowerBalances, NameLists, ScriptedEffects, IndustrialOrganisations, Collections, CountryScorers
+    Resources, AutonomyStates, StateCategories, DivisionNames, Wargoals, Focuses, Tactics, AgencyUpgrades, OperationTokens, TechnologySharing
+    /// With the tooltips inside, which `Facts` leaves out.
+    ScriptedTriggers
+    /// They stand in `Facts`, which reads them together with the ideas. Nothing asks for them and nothing is read for them.
+    Characters
+    /// Read with the modifiers of the world where a trait asks for them, and missing again when a world has others.
+    UnitLeaders
+    ScientistTraits, RaidNameGroups
+    /// What mods that the game did not prove may have changed.
+    Withheld
+}
+/// All of them, for whoever describes everything.
+pub const ALL_SOURCES: [Source; 26] = [
+    .Doctrines, .Decisions, .DynamicModifiers, .OpinionModifiers, .PowerBalances, .NameLists, .ScriptedEffects, .IndustrialOrganisations, .Collections, .CountryScorers
+    .Resources, .AutonomyStates, .StateCategories, .DivisionNames, .Wargoals, .Focuses, .Tactics, .AgencyUpgrades, .OperationTokens, .TechnologySharing
+    .ScriptedTriggers, .Characters, .UnitLeaders, .ScientistTraits, .RaidNameGroups, .Withheld
+]
+/// What a refusal calls it.
+fn Source.words(source: Source) -> str {
+    match source {
+        .Doctrines => "doctrines"
+        .Decisions => "decisions"
+        .DynamicModifiers => "dynamic modifiers"
+        .OpinionModifiers => "opinion modifiers"
+        .PowerBalances => "power balances"
+        .NameLists => "name lists"
+        .ScriptedEffects => "scripted effects"
+        .IndustrialOrganisations => "industrial organisation visibility"
+        .Collections => "collections"
+        .CountryScorers => "country scorers"
+        .Resources => "resources"
+        .AutonomyStates => "autonomy states"
+        .StateCategories => "state categories"
+        .DivisionNames => "division name groups"
+        .Wargoals => "Wargoal definitions"
+        .Focuses => "national focuses"
+        .Tactics => "combat tactics"
+        .AgencyUpgrades => "agency upgrades"
+        .OperationTokens => "operation tokens"
+        .TechnologySharing => "technology sharing"
+        .ScriptedTriggers => "scripted triggers"
+        .Characters => "characters"
+        .UnitLeaders => "unit leaders"
+        .ScientistTraits => "scientist traits"
+        .RaidNameGroups => "raid name groups"
+        .Withheld => "withheld parts"
+    }
+}
+
+/// What the app has read of the same content already. It is only lent.
+@derive(Copy)
+pub struct ReadBefore {
+    pub defines: view content.defines_values.Defines
+    pub products: view content.names.key_name_products.KeyNameProducts
+    /// The rules that the game's program knows, from its tables.
+    pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+}
+
+/// The folders whose definitions a mod that the game did not prove may have changed, by the name of their catalogue.
+/// Several folders stand with a blank between them.
+priv const WITHHELD_FOLDERS: [(str, str); 19] = [
+    ("Wargoal definitions", "common/wargoals"), ("autonomy states", "common/autonomous_states"), ("decisions", "common/decisions"), ("industrial organisations", "common/military_industrial_organization")
+    ("scripted effects", "common/scripted_effects"), ("power balances", "common/bop"), ("ideas", "common/ideas common/idea_tags"), ("name lists", "common/names")
+    ("opinion modifiers", "common/opinion_modifiers"), ("static modifiers", "common/modifiers"), ("dynamic modifiers", "common/dynamic_modifiers"), ("resources", "common/resources")
+    ("division name groups", "common/units/names_divisions"), ("buildings", "common/buildings"), ("state categories", "common/state_category"), ("equipment", "common/units/equipment")
+    ("sub units", "common/units/unit_modifiers/* common/unit_tags/* common/units/critical_parts/* common/units/*"), ("doctrines", "common/doctrines")
+    ("technologies", "common/technologies common/technology_tags")
+]
+/// The catalogues that such a mod can have reached. Most mod stacks have none.
+struct Withheld { catalogues: Vec<(str, content.layers.reach.Catalogue)> }
+priv fn Withheld.read(layers: content.layers.Layers) -> Withheld needs { content.Reading } {
+    let reach = content.layers.reach.of(layers)
+    let catalogues: Vec<(str, content.layers.reach.Catalogue)> = []
+    if !reach.is_empty() {
+        for (name, folders) in WITHHELD_FOLDERS {
+            let catalogue = reach.catalogue(folders.split(" "))
+            if !catalogue.is_clear() { catalogues.push((name.clone(), catalogue)) }
+        }
+    }
+    Withheld { catalogues }
+}
+priv fn Withheld.place(own: Withheld, name: str) -> Option<u64> { own.catalogues.find_index({ held => held.0 == name }) }
+/// Fails if a definition of this key may have been changed.
+fn Withheld.key(own: Withheld, name: str, key: [u8]) fails { content.Refused } {
+    let .Some(at) = own.place(name) else { return }
+    own.catalogues[at].1.key(std.text.from_utf8_lossy(content.parser.c_string(key))) catch { content.Refused { why } => fail refused("$name: $why") }
+}
+/// Fails if a definition that is not there may exist after all.
+fn Withheld.miss(own: Withheld, name: str) fails { content.Refused } {
+    let .Some(at) = own.place(name) else { return }
+    own.catalogues[at].1.miss() catch { content.Refused { why } => fail refused("$name: $why") }
+}
+/// Fails if any definition may have been changed.
+fn Withheld.whole(own: Withheld, name: str) fails { content.Refused } {
+    let .Some(at) = own.place(name) else { return }
+    own.catalogues[at].1.whole() catch { content.Refused { why } => fail refused("$name: $why") }
+}
+
+/// The traits of commanders, read with the modifiers that were registered at an hour.
+struct CommanderTraits {
+    /// The run and the hours in which those modifiers are certainly the same.
+    source: Option<script.triggers.Source>
+    held: record.hour.Held
+    /// Nothing: no trait asks which names are modifiers, so they hold for every hour.
+    registered: Option<std.BTreeSet<Vec<u8>>>
+    leaders: script.triggers.Part<content.names.unit_leader.Leaders>
+}
+/// Whether they hold for the hour of the world.
+fn CommanderTraits.holds(own: CommanderTraits, world: script.triggers.World) -> bool { own.registered is .None || own.source is .Some(_) && own.source == world.rows.source && own.held.holds(world.hour()) }
+
+/// The sources that were read, for one campaign. All threads may share it; only its owner reads more into it, between two uses.
+@derive(Default)
+pub struct Content {
+    doctrines: Option<script.triggers.Part<content.military.doctrines.Database>>
+    decisions: Option<script.triggers.Part<content.politics.decisions.Database>>
+    dynamic_modifiers: Option<script.triggers.Part<content.politics.dynamic_modifiers.Database>>
+    opinion_modifiers: Option<script.triggers.Part<content.politics.opinion_modifiers.Database>>
+    power_balances: Option<script.triggers.Part<content.politics.power_balance.Database>>
+    name_lists: Option<script.triggers.Part<content.politics.names.NameLists>>
+    scripted_effects: Option<script.triggers.Part<content.names.scripted_effects.ScriptedEffects>>
+    industrial_organisations: Option<script.triggers.Part<content.military.industrial_organisations.Database>>
+    collections: Option<script.triggers.Part<content.politics.collections.Database>>
+    country_scorers: Option<script.triggers.Part<content.politics.country_scorers.Database>>
+    resources: Option<script.triggers.Part<Vec<content.names.resources.Resource>>>
+    autonomy_states: Option<script.triggers.Part<content.politics.autonomy.AutonomyStates>>
+    state_categories: Option<script.triggers.Part<content.units.state_categories.Database>>
+    division_names: Option<script.triggers.Part<content.texts.division_names.Database>>
+    wargoals: Option<script.triggers.Part<content.texts.wargoals.Database>>
+    focuses: Option<script.triggers.Part<content.focus.Focuses>>
+    tactics: Option<script.triggers.Part<content.military.combat_tactics.Database>>
+    agency_upgrades: Option<script.triggers.Part<content.military.intelligence.AgencyUpgrades>>
+    operation_tokens: Option<script.triggers.Part<content.military.intelligence.OperationTokens>>
+    technology_sharing: Option<script.triggers.Part<content.military.technology_sharing.TechnologySharing>>
+    scripted_triggers: Option<script.triggers.Part<content.script.scripted_trigger_grammar.ScriptedTriggers>>
+    unit_leaders: Option<CommanderTraits>
+    scientist_traits: Option<script.triggers.Part<content.military.scientist_traits.ScientistTraits>>
+    raid_name_groups: Option<script.triggers.Part<content.raids.names.Groups>>
+    withheld: Option<Withheld>
+    /// Numbers of the defines that some effects show. They are taken with the first source, whatever it is.
+    numbers: Option<Numbers>
+    /// Events by their identifier, and by the name of an option with a zero before it.
+    events: Map<Vec<u8>, Result<content.events.Event, str>>
+    options: Map<Vec<u8>, Result<Vec<(content.events.Event, u64)>, str>>
+}
+/// How near to the front a commander stands, in the words of the game.
+@derive(Copy)
+struct Proximity { usual: i32, close: i32, medium: i32 }
+struct Numbers { railway_level: Result<i32, str>, complexity: Result<i32, str>, least_trains: Result<i64, str>, proximity: Result<Proximity, str> }
+priv fn worded<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why.clone()) } }
+
+/// Nothing is read yet.
+pub fn Content.nothing() -> Content { Content.default() }
+
+/// What one reading gave.
+priv enum Found {
+    Doctrines(script.triggers.Part<content.military.doctrines.Database>)
+    Decisions(script.triggers.Part<content.politics.decisions.Database>)
+    DynamicModifiers(script.triggers.Part<content.politics.dynamic_modifiers.Database>)
+    OpinionModifiers(script.triggers.Part<content.politics.opinion_modifiers.Database>)
+    PowerBalances(script.triggers.Part<content.politics.power_balance.Database>)
+    NameLists(script.triggers.Part<content.politics.names.NameLists>)
+    ScriptedEffects(script.triggers.Part<content.names.scripted_effects.ScriptedEffects>)
+    IndustrialOrganisations(script.triggers.Part<content.military.industrial_organisations.Database>)
+    Collections(script.triggers.Part<content.politics.collections.Database>)
+    CountryScorers(script.triggers.Part<content.politics.country_scorers.Database>)
+    Resources(script.triggers.Part<Vec<content.names.resources.Resource>>)
+    AutonomyStates(script.triggers.Part<content.politics.autonomy.AutonomyStates>)
+    StateCategories(script.triggers.Part<content.units.state_categories.Database>)
+    DivisionNames(script.triggers.Part<content.texts.division_names.Database>)
+    Wargoals(script.triggers.Part<content.texts.wargoals.Database>)
+    Focuses(script.triggers.Part<content.focus.Focuses>)
+    Tactics(script.triggers.Part<content.military.combat_tactics.Database>)
+    AgencyUpgrades(script.triggers.Part<content.military.intelligence.AgencyUpgrades>)
+    OperationTokens(script.triggers.Part<content.military.intelligence.OperationTokens>)
+    TechnologySharing(script.triggers.Part<content.military.technology_sharing.TechnologySharing>)
+    ScriptedTriggers(script.triggers.Part<content.script.scripted_trigger_grammar.ScriptedTriggers>)
+    UnitLeaders(CommanderTraits)
+    ScientistTraits(script.triggers.Part<content.military.scientist_traits.ScientistTraits>)
+    RaidNameGroups(script.triggers.Part<content.raids.names.Groups>)
+    Withheld(Withheld)
+    Nothing
+}
+priv fn part_of<T>(move read: Result<T, content.Failure>) -> script.triggers.Part<T> {
+    match move read { .Ok(value) => script.triggers.Part.of_value(value), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+}
+
+/// Reads those of the sources that are not there yet, side by side. It never fails: a source that can't be read keeps the reason, and whatever
+/// needs it is refused with that. `world` says which modifiers the recording has.
+pub fn Content.read(mut own: Content, layers: content.layers.Layers, before: ReadBefore, world: script.triggers.World, sources: [Source]) needs { content.Reading } {
+    own.read_defines(before.defines)
+    let wanted: Vec<Source> = []
+    for source in sources {
+        if wanted.contains(source) { continue }
+        if source == .UnitLeaders {
+            if own.unit_leaders is .None || !own.renew_leaders(world) { wanted.push(source) }
+            continue
+        }
+        if !own.has(source) { wanted.push(source) }
+    }
+    if wanted.is_empty() { return }
+    let read = std.tasks.par_map_dynamic(wanted, 1) { source => read_source(layers, before, world, source) }
+    for found in move read { own.take(move found) }
+}
+/// Traits that were read with the same modifiers hold for this hour too.
+priv fn Content.renew_leaders(mut own: Content, world: script.triggers.World) -> bool {
+    let .Some(kept) = std.mem.replace(mut own.unit_leaders, .None) else { return false }
+    let holds = kept.holds(world)
+    if !holds && kept.registered is .Some(registered) && registered == modifiers_at(world) {
+        kept.source = world.rows.source
+        kept.held = modifier_hours(world)
+        holds = true
+    }
+    own.unit_leaders = .Some(kept)
+    holds
+}
+priv fn Content.read_defines(mut own: Content, defines: content.defines_values.Defines) {
+    if own.numbers is .Some(_) { return }
+    own.numbers = .Some(Numbers {
+        railway_level: worded(try defines.int32("NSupply", "MAX_RAILWAY_LEVEL")), complexity: worded(try defines.int32("NProject", "DEFAULT_COMPLEXITY"))
+        least_trains: worded(try defines.fixed5("NSupply", "MIN_TRAIN_REQUIREMENT")), proximity: worded(try Proximity.read(defines))
+    })
+}
+priv fn Proximity.read(defines: content.defines_values.Defines) -> Proximity fails { content.Failure } {
+    let usual = defines.int32("NMilitary", "GENERAL_PROXIMITY_DEFAULT")?
+    let close = defines.int32("NMilitary", "GENERAL_PROXIMITY_CLOSE")?
+    Proximity { usual, close, medium: defines.int32("NMilitary", "GENERAL_PROXIMITY_MEDIUM")? }
+}
+
+priv fn read_source(layers: content.layers.Layers, before: ReadBefore, world: script.triggers.World, source: Source) -> Found needs { content.Reading } {
+    let names = before.products.names
+    match source {
+        .Doctrines => .Doctrines(part_of(try doctrines_of(layers, before)))
+        .Decisions => .Decisions(part_of(try content.politics.decisions.read(layers, names)))
+        .DynamicModifiers => .DynamicModifiers(part_of(try content.politics.dynamic_modifiers.read(layers, names)))
+        .OpinionModifiers => .OpinionModifiers(part_of(try content.politics.opinion_modifiers.read(layers, before.defines)))
+        .PowerBalances => .PowerBalances(match before.rules {
+            .Ok(rules) => part_of(try content.politics.power_balance.read_descriptions(layers, names, rules))
+            .Err(withheld) => script.triggers.Part.refused(withheld.why.clone())
+        })
+        .NameLists => .NameLists(part_of(try content.politics.names.read(layers)))
+        .ScriptedEffects => .ScriptedEffects(part_of(try content.names.scripted_effects.read(layers, names)))
+        .IndustrialOrganisations => .IndustrialOrganisations(part_of(try content.military.industrial_organisations.read(layers, names)))
+        .Collections => .Collections(part_of(try content.politics.collections.read(layers, names)))
+        .CountryScorers => .CountryScorers(part_of(try content.politics.country_scorers.read(layers, names)))
+        .Resources => .Resources(part_of(try resources_of(layers)))
+        .AutonomyStates => .AutonomyStates(part_of(try autonomy_of(layers, names)))
+        .StateCategories => .StateCategories(part_of(try content.units.state_categories.read(layers, names)))
+        .DivisionNames => .DivisionNames(part_of(try division_names_of(layers, names)))
+        .Wargoals => .Wargoals(part_of(try content.texts.wargoals.read(layers, names)))
+        .Focuses => .Focuses(part_of(try focuses_of(layers, names)))
+        .Tactics => .Tactics(part_of(try content.military.combat_tactics.read(layers, names)))
+        .AgencyUpgrades => .AgencyUpgrades(part_of(try content.military.intelligence.read_agency_upgrades(layers, names)))
+        .OperationTokens => .OperationTokens(part_of(try content.military.intelligence.read_operation_tokens(layers, names)))
+        .TechnologySharing => .TechnologySharing(part_of(try content.military.technology_sharing.read(layers, names)))
+        .ScriptedTriggers => .ScriptedTriggers(part_of(try content.names.scripted_triggers.read_descriptions(layers, names)))
+        .Characters => .Nothing
+        .UnitLeaders => .UnitLeaders(leaders_of(layers, names, world))
+        .ScientistTraits => .ScientistTraits(part_of(try scientist_traits_of(layers, names)))
+        .RaidNameGroups => .RaidNameGroups(part_of(try content.raids.names.Groups.read(layers, names)))
+        .Withheld => .Withheld(Withheld.read(layers))
+    }
+}
+priv fn Content.take(mut own: Content, move found: Found) {
+    match move found {
+        .Doctrines(part) => { own.doctrines = .Some(part) }
+        .Decisions(part) => { own.decisions = .Some(part) }
+        .DynamicModifiers(part) => { own.dynamic_modifiers = .Some(part) }
+        .OpinionModifiers(part) => { own.opinion_modifiers = .Some(part) }
+        .PowerBalances(part) => { own.power_balances = .Some(part) }
+        .NameLists(part) => { own.name_lists = .Some(part) }
+        .ScriptedEffects(part) => { own.scripted_effects = .Some(part) }
+        .IndustrialOrganisations(part) => { own.industrial_organisations = .Some(part) }
+        .Collections(part) => { own.collections = .Some(part) }
+        .CountryScorers(part) => { own.country_scorers = .Some(part) }
+        .Resources(part) => { own.resources = .Some(part) }
+        .AutonomyStates(part) => { own.autonomy_states = .Some(part) }
+        .StateCategories(part) => { own.state_categories = .Some(part) }
+        .DivisionNames(part) => { own.division_names = .Some(part) }
+        .Wargoals(part) => { own.wargoals = .Some(part) }
+        .Focuses(part) => { own.focuses = .Some(part) }
+        .Tactics(part) => { own.tactics = .Some(part) }
+        .AgencyUpgrades(part) => { own.agency_upgrades = .Some(part) }
+        .OperationTokens(part) => { own.operation_tokens = .Some(part) }
+        .TechnologySharing(part) => { own.technology_sharing = .Some(part) }
+        .ScriptedTriggers(part) => { own.scripted_triggers = .Some(part) }
+        .UnitLeaders(kept) => { own.unit_leaders = .Some(kept) }
+        .ScientistTraits(part) => { own.scientist_traits = .Some(part) }
+        .RaidNameGroups(part) => { own.raid_name_groups = .Some(part) }
+        .Withheld(held) => { own.withheld = .Some(held) }
+        .Nothing => ()
+    }
+}
+
+priv fn doctrines_of(layers: content.layers.Layers, before: ReadBefore) -> content.military.doctrines.Database needs { content.Reading } fails { content.Failure } {
+    let read = content.military.doctrines.read(layers, before.products.names, before.products.equipment)?
+    read.tactic_sources.default_reward_mastery = (try before.defines.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY")).ok()
+    read
+}
+priv fn resources_of(layers: content.layers.Layers) -> Vec<content.names.resources.Resource> needs { content.Reading } fails { content.Failure } {
+    let (resources, warnings) = content.names.resources.read(layers)?
+    let lost = resources.gap() is .Some(_)
+    let said: Vec<str> = []
+    for warning in warnings {
+        if warning.kind is .ParseFailure | .Unsettled | .Unsupported | .Refused { lost = true }
+        said.push(warning.text.clone())
+    }
+    if lost { fail content.Failure.invalid(std.text.join(said, "; ")) }
+    resources.declarations
+}
+priv fn autonomy_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.politics.autonomy.AutonomyStates needs { content.Reading } fails { content.Failure } {
+    let (states, _) = content.politics.autonomy.read(layers, names)?
+    states
+}
+priv fn division_names_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.texts.division_names.Database needs { content.Reading } fails { content.Failure } {
+    let (groups, _) = content.texts.division_names.read(layers, names)?
+    groups
+}
+priv fn focuses_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.focus.Focuses needs { content.Reading } fails { content.Failure } {
+    let (focuses, _) = content.focus.read_national(layers, names)?
+    focuses
+}
+priv fn scientist_traits_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.military.scientist_traits.ScientistTraits needs { content.Reading } fails { content.Failure } {
+    let (traits, _) = content.military.scientist_traits.read(layers, names)?
+    traits
+}
+/// First as the files alone say it. Only where a trait then asks which names are modifiers it is read once more with those of the world.
+priv fn leaders_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames, world: script.triggers.World) -> CommanderTraits needs { content.Reading } {
+    let terrains = (try content.map.terrain.read_definitions(layers)).ok()
+    let known = lent(terrains)
+    let made = CommanderTraits { source: .None, held: record.hour.Held.at(world.hour()), registered: .None, leaders: part_of(try content.names.unit_leader.Leaders.load(layers, names, known, { _ => .None })) }
+    let asks = if lent(made.leaders.value) is .Some(leaders) { leaders.conditional() } else { false }
+    if !asks { return made }
+    let registered = modifiers_at(world)
+    made.leaders = part_of(try content.names.unit_leader.Leaders.load(layers, names, known, { name => .Some(registered.contains(content.parser.lower(name))) }))
+    made.source = world.rows.source
+    made.held = modifier_hours(world)
+    made.registered = .Some(registered)
+    made
+}
+priv fn modifier_hours(world: script.triggers.World) -> record.hour.Held { world.rows.held[script.triggers.place_of(.ModifierDefinitions)].and(world.rows.held[script.triggers.place_of(.LexicalTokens)]) }
+/// The names of the modifiers that the hour has, in small letters.
+priv fn modifiers_at(world: script.triggers.World) -> std.BTreeSet<Vec<u8>> {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for definition in world.rows.modifier_definitions {
+        if definition.token != 0 && script.triggers.at_number(world.rows.lexical_tokens, definition.token) is .Some(at) { let _ = names.insert(content.parser.lower(world.rows.lexical_tokens[at].literal)) }
+    }
+    names
+}
+
+/// Reads the events with these identifiers, their files side by side. An identifier that begins with a zero is the name of an option, and
+/// stands for every event that has such an option.
+pub fn Content.read_events(mut own: Content, layers: content.layers.Layers, names: content.script.key_names.KeyNames, events: content.events.LazyEvents, ids: [Vec<u8>]) needs { content.Reading } {
+    let single: Vec<Vec<u8>> = []
+    for id in ids { if !(id.len() > 0 && id[0] == 0) && !own.events.contains(id) { single.push(id.clone()) } }
+    events.prefetch(layers, names, single)
+    for id in single {
+        let read = try events.get(layers, names, id)
+        let found: Result<content.events.Event, str> = match move read { .Ok(event) => .Ok(event), .Err(withheld) => .Err(withheld.why.clone()) }
+        own.events.insert(id.clone(), found)
+    }
+    for id in ids {
+        if id.is_empty() || id[0] != 0 { continue }
+        let name = id.view_of()[1..].to_vec()
+        if own.options.contains(name) { continue }
+        let read = try events.options(layers, names, name)
+        let found: Result<Vec<(content.events.Event, u64)>, str> = match move read { .Ok(options) => .Ok(options), .Err(withheld) => .Err(withheld.why.clone()) }
+        own.options.insert(name, found)
+    }
+}
+
+/// Whether the source was read, or refused for good.
+pub fn Content.has(own: Content, source: Source) -> bool {
+    match source {
+        .Doctrines => own.doctrines is .Some(_)
+        .Decisions => own.decisions is .Some(_)
+        .DynamicModifiers => own.dynamic_modifiers is .Some(_)
+        .OpinionModifiers => own.opinion_modifiers is .Some(_)
+        .PowerBalances => own.power_balances is .Some(_)
+        .NameLists => own.name_lists is .Some(_)
+        .ScriptedEffects => own.scripted_effects is .Some(_)
+        .IndustrialOrganisations => own.industrial_organisations is .Some(_)
+        .Collections => own.collections is .Some(_)
+        .CountryScorers => own.country_scorers is .Some(_)
+        .Resources => own.resources is .Some(_)
+        .AutonomyStates => own.autonomy_states is .Some(_)
+        .StateCategories => own.state_categories is .Some(_)
+        .DivisionNames => own.division_names is .Some(_)
+        .Wargoals => own.wargoals is .Some(_)
+        .Focuses => own.focuses is .Some(_)
+        .Tactics => own.tactics is .Some(_)
+        .AgencyUpgrades => own.agency_upgrades is .Some(_)
+        .OperationTokens => own.operation_tokens is .Some(_)
+        .TechnologySharing => own.technology_sharing is .Some(_)
+        .ScriptedTriggers => own.scripted_triggers is .Some(_)
+        .Characters => true
+        .UnitLeaders => own.unit_leaders is .Some(_)
+        .ScientistTraits => own.scientist_traits is .Some(_)
+        .RaidNameGroups => own.raid_name_groups is .Some(_)
+        .Withheld => own.withheld is .Some(_)
+    }
+}
+
+/// `NAME content unavailable: why`.
+fn unavailable(what: str, why: str) -> str { "$what content unavailable: $why" }
+const NOT_YET: str = "it was not read yet"
+/// What was read of a source, or why it can't be used.
+fn held_part<T>(source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
+    let .Some(read) = lent(part) else { fail refused(unavailable(source.words(), NOT_YET)) }
+    let .Some(value) = lent(read.value) else { fail refused(unavailable(source.words(), read.why.clone() ?? NOT_YET.clone())) }
+    value
+}
+
+/// The technologies as descriptions need them, with the combat tactics. Fails if `.Doctrines` was refused or is not read yet.
+pub fn Content.technologies(own: Content) -> view content.military.technology.descriptions.Catalog from { own } fails { content.Refused } {
+    let doctrines = held_part(.Doctrines, own.doctrines)?
+    let .Some(catalog) = lent(doctrines.technologies) else { fail refused("the technology catalogue was not read") }
+    catalog
+}
+/// Fails if `.DynamicModifiers` was refused or is not read yet.
+pub fn Content.dynamic_modifiers(own: Content) -> view content.politics.dynamic_modifiers.Database from { own } fails { content.Refused } { held_part(.DynamicModifiers, own.dynamic_modifiers)? }

@@ -70,7 +70,7 @@ test "what weather shows: the last block counts, the small effects stand apart, 
     }
 }
 
-priv fn climate_of(folder: str, changed: [(str, str)]) -> Result<content.weather.temperature.Content, content.Failure> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+priv fn climate_of(folder: str, changed: [(str, str)]) -> Result<game.weather.temperature.Content, content.Failure> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let whole = content.map.made_mount("$folder/whole", [])?
     defer content.script.close_sample(move whole)
     let (graph, geometry) = content.map.province_graph.ProvinceGraph.read(whole.layers(), content.script.sample_names())?
@@ -87,7 +87,7 @@ test "the temperatures' input: settings, the terrain of each province and its re
         let read = climate_of(folder.join("fine")?, [("common/weather.txt", "$CLIMATE$SETTINGS"), ("map/strategicregions/1-One.txt", AREA)])?
         let .Ok(own) = read else { fail content.Failure.content(content.map.failed(read)) }
         assert own.settings.variation == 200_000 && own.settings.max_change == 600_000 && own.settings.smoothing == 30_000 && own.settings.change_smoothing == 50_000 && own.settings.provinces_per_update == 584
-        assert own.settings.terrain == [content.weather.temperature.TerrainModifier { terrain: 3, value: 50_000 }, content.weather.temperature.TerrainModifier { terrain: 0, value: 0 }]
+        assert own.settings.terrain == [game.weather.temperature.TerrainModifier { terrain: 3, value: 50_000 }, game.weather.temperature.TerrainModifier { terrain: 0, value: 0 }]
         assert own.provinces.len() == 6 && !own.provinces[0].active && own.provinces[2].area == .Some(7) && own.provinces[4].area is .None && own.provinces[3].terrain == .Ok(.Some(4)) && own.provinces[2].neighbours.len() == 3
         assert own.periods.get_view(7) is .Some(periods) && periods is .Ok(all) && all.len() == 1 && all[0].minimum == -600_000 && all[0].maximum == 1_250_000
         // A file that is not there is named once and stays a missing one.

@@ -1,0 +1,490 @@
+/// Equipment, its designs, and lists of them.
+namespace script.effects
+
+/// Why the game may have equipment of this name although it was not found. Nothing: it has none.
+priv fn Telling.unproven_equipment(telling: Telling, mut w: Work, name: [u8]) -> Option<str> {
+    if (try telling.proven(mut w, "equipment", name)) is .Err(lost) { return .Some(lost.why.clone()) }
+    if (try telling.proven_absent(mut w, "equipment")) is .Err(lost) { .Some(lost.why.clone()) } else { .None }
+}
+/// The equipment that the fields with these names choose, by its place in the database. The game reads them one after the other, and a name that
+/// it does not know does not take back the one before.
+fn Telling.equipment_kind(telling: Telling, mut w: Work, fields: [content.parser.Item], names: [str], scopes: script.triggers.Scopes) -> Option<u64> fails { content.Refused } {
+    let all = telling.equipment()
+    let found: Option<u64> = .None
+    let selected: Vec<u8> = []
+    let input: Vec<u8> = []
+    let (any, queued) = (false, false)
+    let unsure: Option<str> = .None
+    for own in fields {
+        if !std.slice.any(names, { name => own.keyword_is(name) }) { continue }
+        any = true
+        let .Some(bytes) = own.value.scalar() else { fail refused("equipment-type block operand is unsupported by the direct token reader") }
+        let value = content.parser.c_string(bytes)
+        let variable = std.bytes.starts_with(value, "var:")
+        if !content.parser.Token.c_str(value).is_rejected() {
+            found = all.get(value)
+            selected = value.to_vec()
+            if found is .None { unsure = if variable { .None } else { telling.unproven_equipment(mut w, value) } }
+        }
+        if found is .None {
+            input = value.to_vec()
+            queued = queued || variable
+        }
+    }
+    if !any { return .None }
+    if unsure is .Some(why) && (queued || found is .None) { fail refused(why.clone()) }
+    if queued {
+        found = all.get(input)
+        selected = input.clone()
+        if found is .None {
+            let token = (telling.scoped_value(mut w, input, scopes)? / 100_000).to_u32()
+            if token == 0 { return .None }
+            let .Some(spelled) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks equipment variable token $token") }
+            let literal = spelled.to_vec()
+            telling.proven(mut w, "equipment", literal)?
+            found = all.get(literal)
+        }
+    }
+    if found is .Some(at) {
+        if !selected.is_empty() && !std.bytes.starts_with(selected, "var:") { telling.proven(mut w, "equipment", selected)? }
+        telling.proven(mut w, "equipment", all.equipment[at].name)?
+        return found
+    }
+    if !std.bytes.starts_with(input, "var:") { telling.proven(mut w, "equipment", input)? }
+    telling.proven_absent(mut w, "equipment")?
+    .None
+}
+
+/// The name of equipment in its short form, if it has one.
+priv fn Telling.short_name(telling: Telling, mut w: Work, name: [u8], tag: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let own = content.parser.text(name) catch { why => fail not_text(why) }
+    let short = "${own}_short"
+    let tagged = "${tag}_$short"
+    if telling.texts.localisation.defines(tagged) { return telling.localised(mut w, tagged, [], scopes, false)? }
+    if telling.texts.localisation.get(short) is .Some(_) { return telling.localised(mut w, short, [], scopes, false)? }
+    telling.name_for_tag(mut w, own, tag, scopes)?
+}
+
+/// Whether the equipment is built from modules with the expansions of the campaign.
+priv fn Telling.is_modular(telling: Telling, mut w: Work, at: u64) -> bool fails { content.Refused } {
+    let all = telling.equipment()
+    if all.equipment[at].module_slots.is_empty() { return false }
+    telling.whole(mut w, .SimulationFeatures)?
+    let rows = telling.texts.rows().simulation_features
+    if rows.is_empty() { fail refused("simulation features lacks the DLC mask") }
+    all.category(all.equipment[at]) & content.names.equipment.families.modular_categories(telling.texts.given.words, rows[0].dlc_mask)? != 0
+}
+
+/// The designs that a country can build, in its order: their places in the table. Nothing: the recording lacks the design.
+priv fn Telling.available_designs(telling: Telling, mut w: Work, country: u32) -> Vec<Option<u64>> fails { content.Refused } {
+    let world = telling.texts.given.world
+    if world.raw_country(mut w.e.notes, country) is .None { fail refused("Countries lacks equipment roster country slot $country") }
+    telling.whole(mut w, .AvailableEquipmentVariants)?
+    let rows = telling.lent.operands.available_equipment_variants
+    let listed: Vec<(u32, u64)> = []
+    for raw in world.numbers_of(country) {
+        // The key is the country, two bits for the list and the place on it.
+        let (high, low) = (raw.to_u64() >> 30, raw.to_u64() << 34)
+        let (start, end) = script.triggers.span(rows, uint.U128.from_halves(high, low), uint.U128.from_halves(high, low | 0xffff_ffff))
+        for at in start..end { listed.push((rows[at].ordinal, rows[at].variant)) }
+    }
+    if listed.is_empty() { return [] }
+    listed.sort_by { a, b => a.0.cmp(b.0) }
+    telling.whole(mut w, .VariantDefinitions)?
+    let designs = telling.lent.operands.variant_definitions
+    [script.triggers.at_key(designs, uint.U128.from_u64(own.1)) for own in listed]
+}
+priv fn Telling.design(telling: Telling, at: Option<u64>) -> view record.tables.domains.economy.VariantDefinitionRow from { telling } fails { content.Refused } {
+    if at is .Some(place) { telling.lent.operands.variant_definitions[place] } else { fail refused("available equipment variants references an absent variant definitions row") }
+}
+/// What the design is a design of.
+priv fn Telling.design_kind(telling: Telling, mut w: Work, row: record.tables.domains.economy.VariantDefinitionRow) -> Option<u64> fails { content.Refused } {
+    let .Some(token) = telling.token(mut w, row.equipment_token)? else { fail refused("lexical tokens lacks the available variant equipment token") }
+    telling.equipment().get(token)
+}
+priv fn design_version(row: record.tables.domains.economy.VariantDefinitionRow) -> u8 fails { content.Refused } {
+    let version = row.version.require("version of variant definitions") catch { why => fail from_rows(why) }
+    version.to_owned()
+}
+
+/// The name that the player gave the design, if he did.
+priv fn Telling.given_name(telling: Telling, row: record.tables.domains.economy.VariantDefinitionRow) -> Option<str> fails { content.Refused } {
+    let name = utf8(row.display_name, "equipment display name is not UTF-8")?
+    if name.is_empty() { .None } else { .Some(telling.stored(name, "equipment display name")?) }
+}
+/// What a design without a name is called after: its equipment, and the tag of the country whose word for it counts.
+priv fn Telling.design_words(telling: Telling, mut w: Work, row: record.tables.domains.economy.VariantDefinitionRow) -> (str, str) fails { content.Refused } {
+    let world = telling.texts.given.world
+    let rows = telling.texts.rows()
+    telling.whole(mut w, .Countries)?
+    telling.whole(mut w, .CountryLinks)?
+    let (link, original): (u32, bool) = match game.values.equipment_names.naming_country(row.creator_link, row.origin_link) { .Origin(own) => (own, false), .Creator(own) => (own, true) }
+    if original { telling.whole(mut w, .CountryAppearance)? }
+    let nobody = "variant origin/creator naming tag is unavailable"
+    let .Some(slot) = telling.slot(mut w, link) else { fail refused(if link == 0 { nobody } else { "country links lacks the equipment's naming country $link" }) }
+    let tag = ""
+    if original {
+        let .Some(at) = telling.country_place(rows.country_appearance, slot) else { fail refused("country appearance lacks the equipment creator's row (country slot $slot)") }
+        tag = utf8(rows.country_appearance[at].name_tag, "equipment original country tag is not UTF-8")?
+    }
+    if tag.is_empty() {
+        let .Some(own) = world.tag(mut w.e.notes, slot) else { fail refused(if link == 0 { nobody } else { "Countries lacks the equipment's naming country (country slot $slot)" }) }
+        tag = utf8(own, "equipment country tag is not UTF-8")?
+    }
+    telling.whole(mut w, .LexicalTokens)?
+    let bytes = telling.token(mut w, row.equipment_token)? ?? b""
+    let token = utf8(bytes, "equipment type token is not UTF-8")?
+    if token.is_empty() { fail refused("lexical tokens lacks equipment type token ${row.equipment_token}") }
+    (token, tag)
+}
+/// The design's name. `whole`: with what it has behind the name.
+priv fn Telling.design_name(telling: Telling, mut w: Work, row: record.tables.domains.economy.VariantDefinitionRow, whole: bool) -> str fails { content.Refused } {
+    let name = ""
+    if telling.given_name(row)? is .Some(own) { name = own } else {
+        let (token, tag) = telling.design_words(mut w, row)?
+        let tagged = "${tag}_$token"
+        name = telling.texts.localised(if telling.texts.localisation.defines(tagged) { tagged } else { token })?
+    }
+    if !whole || row.append_variant_name == 0 { return name }
+    let suffix = utf8(row.variant_name, "equipment variant suffix is not UTF-8")?
+    if suffix.is_empty() { name } else { game.values.equipment_names.with_suffix(name, telling.stored(suffix, "equipment variant suffix")?) }
+}
+
+/// Where a design stands in the lists of its country.
+priv fn Telling.design_order(telling: Telling, mut w: Work, row: record.tables.domains.economy.VariantDefinitionRow, at: u64) -> script.texts.variants.Order fails { content.Refused } {
+    let own = telling.equipment().equipment[at]
+    let .Some(archetype) = own.archetype else { fail refused("equipment variant has a null archetype") }
+    let upgrades: i32 = 0
+    if !telling.is_modular(mut w, at)? {
+        telling.whole(mut w, .VariantUpgrades)?
+        let levels = telling.lent.operands.variant_upgrades
+        let (start, end) = script.triggers.span(levels, script.triggers.below(row.id, 0), script.triggers.below(row.id, std.u32.MAX))
+        for place in start..end { upgrades = upgrades.wrapping_add(levels[place].level.to_i32()) }
+    }
+    let creator = row.creator_link.to_i32()
+    let slot = creator
+    if creator > 0 {
+        let .Some(own_slot) = telling.slot(mut w, row.creator_link) else { fail refused("country links lacks variant creator") }
+        slot = own_slot.to_i32()
+    }
+    script.texts.variants.Order { archetype, depth: own.depth, upgrades, creator, creator_slot: slot, id: (row.id >> 32).to_u32() }
+}
+/// Which of two designs of a type a shipment lists first.
+priv fn Telling.shipment_order(telling: Telling, mut w: Work, left: u64, left_kind: u64, right: u64, right_kind: u64) -> std.Ordering fails { content.Refused } {
+    let designs = telling.lent.operands.variant_definitions
+    if designs[left].id == designs[right].id { return .Equal }
+    let version = design_version(designs[left])?.cmp(design_version(designs[right])?)
+    if version != .Equal { return version }
+    if left_kind != right_kind { return left_kind.to_i32().cmp(right_kind.to_i32()) }
+    let creator = telling.linked_slot(mut w, designs[left].creator_link, "equipment pool country")?
+    let other = telling.linked_slot(mut w, designs[right].creator_link, "equipment pool country")?
+    if creator != other { return creator.to_i32().cmp(other.to_i32()) }
+    let origin = telling.linked_slot(mut w, designs[left].origin_link, "equipment pool country")?
+    let last = telling.linked_slot(mut w, designs[right].origin_link, "equipment pool country")?
+    origin.to_i32().cmp(last.to_i32())
+}
+
+/// No amount of equipment is larger than this, up or down.
+priv const MOST_EQUIPMENT: i64 = 0x53e2_d620_fb40
+priv fn bounded(amount: i64) -> i64 { std.num.max(std.num.min(amount, MOST_EQUIPMENT), -MOST_EQUIPMENT) }
+priv const UNREAD_NAMES: [str; 5] = ["token:", "mtth:", "mio:", "sp:", "constant:"]
+/// Some designs in a shipment: its type, itself, its kind and how many.
+@derive(Copy)
+priv struct Shipped { archetype: u64, design: u64, kind: u64, amount: i64 }
+
+/// The blocks `equipment` of a contract or the like as lines, each told with `key`. `seller`: whose designs they are where a block names nobody.
+fn Telling.equipment_list(telling: Telling, mut w: Work, fields: [content.parser.Item], seller: u32, scopes: script.triggers.Scopes, separator: str, key: str) -> str fails { content.Refused } {
+    let pool: Vec<Shipped> = []
+    for entry in fields {
+        if !entry.keyword_is("equipment") { continue }
+        let .Some(own) = telling.shipped(mut w, children(entry), seller, scopes)? else { continue }
+        telling.add_shipped(mut w, mut pool, own)?
+    }
+    let lines: Vec<str> = []
+    for own in pool {
+        let amount: i32 = if own.amount < 100_000 { 0 } else { (own.amount / 100_000).to_i32() }
+        if amount <= 0 { continue }
+        let looks = telling.tag(mut w, telling.perspective)?
+        let kind = telling.short_name(mut w, telling.equipment().equipment[own.archetype].name, looks, scopes)?
+        let row = telling.lent.operands.variant_definitions[own.design]
+        let name = telling.given_name(row)? ?? ""
+        if name.is_empty() {
+            let (token, tag) = telling.design_words(mut w, row)?
+            name = telling.short_name(mut w, token, tag, scopes)?
+        }
+        lines.push(telling.localised(mut w, key, [("EQUIPMENT", .Text(name)), ("TYPE", .Text(kind)), ("AMOUNT", .Int32(amount))], scopes, false)?)
+    }
+    std.text.join(lines, separator)
+}
+/// Puts it behind the others of its type, in the order of the designs, or adds it to the same design.
+priv fn Telling.add_shipped(telling: Telling, mut w: Work, mut pool: Vec<Shipped>, own: Shipped) fails { content.Refused } {
+    let fresh = Shipped { amount: bounded(own.amount), ..own }
+    let .Some(first) = pool.find_index({ held => held.archetype == own.archetype }) else {
+        pool.push(fresh)
+        return
+    }
+    let at = first
+    while at < pool.len() && pool[at].archetype == own.archetype {
+        match telling.shipment_order(mut w, pool[at].design, pool[at].kind, own.design, own.kind)? {
+            .Less => { at += 1 }
+            .Equal => {
+                pool[at].amount = bounded(pool[at].amount.wrapping_add(own.amount))
+                return
+            }
+            .Greater => break
+        }
+    }
+    pool.insert(at, fresh) catch { std.NotFound { .. } => fail refused("equipment pool has no place for a design") }
+}
+/// The design that a block chooses. Nothing: there is none.
+priv fn Telling.shipped(telling: Telling, mut w: Work, fields: [content.parser.Item], seller: u32, scopes: script.triggers.Scopes) -> Option<Shipped> fails { content.Refused } {
+    let kind = telling.equipment_kind(mut w, fields, ["type"], scopes)?
+    let producer: Option<u32> = .None
+    let named_producer = field(fields, "producer")
+    if named_producer is .Some(own) { producer = telling.scoped_country(mut w, scalar_operand(own)?, scopes)? }
+    let .Some(index) = kind else { return .None }
+    if named_producer is .Some(_) && producer is .None { return .None }
+    let country = producer ?? seller
+    let all = telling.equipment()
+    let archetype = all.equipment[index].is_archetype
+    let raw: [u8] = b""
+    if field(fields, "variant_name") is .Some(own) { raw = content.parser.c_string(scalar_operand(own)?) }
+    let wanted = ""
+    if !archetype {
+        if std.slice.any(UNREAD_NAMES, { prefix => std.bytes.starts_with(raw, prefix) }) { fail refused("variant_name ${lossy(raw)} uses unsupported stored text after a special prefix") }
+        let from: u64 = if std.bytes.starts_with(raw, "var:") { 4 } else if std.bytes.starts_with(raw, "temp_var:") { 9 } else { 0 }
+        wanted = content.parser.text(raw[from..]) catch { why => fail not_text(why) }
+    }
+    let designs = telling.available_designs(mut w, country)?
+    let chosen: Option<(u64, u64)> = .None
+    if archetype { chosen = telling.best_design(mut w, designs, index, country)? } else if raw.is_empty() {
+        // The newest one stands last.
+        for back in 0..designs.len() {
+            let place = designs[designs.len() - 1 - back]
+            let row = telling.design(place)?
+            let .Some(at) = telling.design_kind(mut w, row)? else { fail refused("available variant equipment is absent from recorded content") }
+            if at != index { continue }
+            chosen = .Some((place ?? 0, at))
+            break
+        }
+    } else { chosen = telling.named_design(mut w, designs, index, producer ?? 0, wanted)? }
+    let .Some((design, at)) = chosen else { return .None }
+    let amount: i64 = if field(fields, "amount") is .Some(own) { telling.scoped_value(mut w, scalar_operand(own)?, scopes)? } else { 0 }
+    let .Some(own) = all.equipment[at].archetype else { fail refused("equipment pool has a null archetype") }
+    .Some(Shipped { archetype: own, design, kind: at, amount })
+}
+/// The first of the country's designs of a type.
+priv fn Telling.best_design(telling: Telling, mut w: Work, designs: [Option<u64>], index: u64, country: u32) -> Option<(u64, u64)> fails { content.Refused } {
+    let all = telling.equipment()
+    let candidates: Vec<(u64, u64)> = []
+    for place in designs {
+        let row = telling.design(place)?
+        let .Some(at) = telling.design_kind(mut w, row)? else { fail refused("available variant equipment is absent from recorded content") }
+        if all.equipment[at].archetype == .Some(index) { candidates.push((place ?? 0, at)) }
+    }
+    if candidates.len() < 2 { return if candidates.is_empty() { .None } else { .Some(candidates[0]) } }
+    let .Some(owner) = telling.texts.given.world.raw_country(mut w.e.notes, country) else { fail refused("Countries lacks archetype roster owner") }
+    let rows = telling.lent.operands.variant_definitions
+    let best: u64 = 0
+    let order = telling.design_order(mut w, rows[candidates[0].0], candidates[0].1)?
+    for next in 1..candidates.len() {
+        let other = telling.design_order(mut w, rows[candidates[next].0], candidates[next].1)?
+        if script.texts.variants.Order.compare(other, order, owner.to_i32(), country.to_i32()) == .Less {
+            best = next
+            order = other
+        }
+    }
+    .Some(candidates[best])
+}
+/// The first of the designs that has the name, without what stands behind names, and was made by this country.
+priv fn Telling.named_design(telling: Telling, mut w: Work, designs: [Option<u64>], index: u64, creator: u32, name: str) -> Option<(u64, u64)> fails { content.Refused } {
+    let world = telling.texts.given.world
+    for place in designs {
+        let row = telling.design(place)?
+        let .Some(at) = telling.design_kind(mut w, row)? else { fail refused("available variant equipment is absent from recorded content") }
+        if at != index { continue }
+        let raw: u32 = 0
+        if creator != 0 {
+            let .Some(own) = world.raw_country(mut w.e.notes, creator) else { fail refused("Countries lacks variant producer") }
+            raw = own
+        }
+        if row.origin_link.to_i32() > 0 { continue }
+        if row.creator_link != raw && (row.creator_link == 0 || creator == 0 || telling.slot(mut w, row.creator_link) != .Some(creator)) { continue }
+        if telling.design_name(mut w, row, false)? == name { return .Some((place ?? 0, at)) }
+    }
+    .None
+}
+
+/// The name of the design that the blocks `equipment` describe.
+fn Telling.equipment_reference(telling: Telling, mut w: Work, fields: [content.parser.Item], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let version = ""
+    let kind: Vec<u8> = []
+    let creator: Vec<u8> = std.bytes.of_str("---")
+    for equipment in fields {
+        if !equipment.keyword_is("equipment") { continue }
+        let own = children(equipment)
+        if field(own, "version_name") is .Some(name) { version = content.parser.text(name.value.read_string() ?? []) catch { why => fail not_text(why) } }
+        if field(own, "type") is .Some(value) { kind = value.value.read_string() ?? [] }
+        if field(own, "creator") is .Some(value) { creator = value.value.read_string() ?? [] }
+    }
+    if !version.is_empty() { return version }
+    telling.proven(mut w, "equipment", kind)?
+    let found = telling.equipment().named(kind)
+    let name: [u8] = b""
+    if found is .Some(own) {
+        telling.proven(mut w, "equipment", own.name)?
+        name = own.name
+    } else { telling.proven_absent(mut w, "equipment")? }
+    let whose = content.parser.text(content.parser.c_string(creator)) catch { why => fail not_text(why) }
+    let known = whose == "---" || telling.texts.given.world.country(mut w.e.notes, whose) is .Some(_) || telling.lent.products.names.countries.contains(std.bytes.of_str(whose))
+    telling.name_for_tag(mut w, name, if known { whose } else { "---" }, scopes)?
+}
+
+/// `create_equipment_variant`: a design, what it is a design of, and what it is for.
+fn Telling.create_design(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let .Some(index) = telling.equipment_kind(mut w, fields, ["type"], scopes)? else { return "" }
+    let country = country_in(scopes.this) ?? 0
+    if country.to_i32() <= 0 {
+        let .State(state) = scopes.this else { return "" }
+        if state == script.triggers.NULL_STATE { return "" }
+        let .Some(row) = telling.valid_state(mut w, state)? else { fail refused("an invalid nonzero state owner cannot resolve a positive equipment type") }
+        if row.0.to_i32() < 1 { return "" }
+        let .Some(owner) = telling.slot(mut w, row.0) else { fail refused("country links lacks equipment-variant state owner") }
+        country = owner
+    }
+    let all = telling.equipment()
+    let kind = all.equipment[index]
+    let no_tech = !content.parser.read_bool_field(fields, "allow_without_tech", false) && !telling.has_first_design(mut w, country, kind.family)?
+    let modular = telling.is_modular(mut w, index)?
+    let tag = telling.tag(mut w, country)?
+    let shown = telling.short_name(mut w, if modular { all.equipment[kind.family].name } else { kind.name }, tag, scopes)?
+    let name = content.parser.text(text_field(fields, "name") ?? []) catch { why => fail not_text(why) }
+    let key = "EFFECT_CREATE_EQUIPMENT_VARIANT${if modular { "" } else { "_LEGACY" }}${if no_tech { "_NO_TECH" } else { "" }}${if name.is_empty() { "_NO_NAME" } else { "" }}"
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("TYPE", .Text(shown))]
+    if !name.is_empty() { arguments.push(("NAME", .Text(name))) }
+    if modular {
+        let category = all.category(kind)
+        if category & game.values.native.equipment_type.SHIP_MASK != 0 { category = content.names.equipment.normalize_category(category | telling.module_categories(fields)) }
+        let archetype: [u8] = b""
+        if all.equipment[kind.family].archetype is .Some(own) { archetype = all.equipment[own].name }
+        arguments.push(("ROLE", .Text(telling.design_role(mut w, category, archetype, scopes)?)))
+    }
+    telling.localised(mut w, key, arguments, scopes, true)?
+}
+/// Whether the country has the design that comes with the equipment itself.
+priv fn Telling.has_first_design(telling: Telling, mut w: Work, country: u32, family: u64) -> bool fails { content.Refused } {
+    for place in telling.available_designs(mut w, country)? {
+        let row = telling.design(place)?
+        if telling.design_kind(mut w, row)? != .Some(family) || design_version(row)? != 0 { continue }
+        let .Some(owner) = telling.texts.given.world.raw_country(mut w.e.notes, country) else { fail refused("Countries lacks equipment-variant owner") }
+        let own = row.creator_link == owner
+        if !own && row.creator_link != 0 {
+            let .Some(creator) = telling.slot(mut w, row.creator_link) else { fail refused("country links lacks equipment-variant creator") }
+            own = creator == country
+        }
+        if own && row.origin_link.to_i32() < 1 { return true }
+    }
+    false
+}
+/// What the modules in the slots add to a ship's category. The last word for a slot counts.
+priv fn Telling.module_categories(telling: Telling, fields: [content.parser.Item]) -> u64 {
+    let slots: Vec<(content.parser.Token, u64)> = []
+    for body in fields {
+        if !body.keyword_is("modules") { continue }
+        for module in children(body) {
+            let mask: u64 = 0
+            if module.value_keyword() != .Some("empty") {
+                let .Some(name) = module.value.scalar() else { continue }
+                let .Some(own) = telling.equipment().module_category(name) else { continue }
+                mask = own
+            }
+            let slot = content.parser.Token.c_str(key_bytes(module))
+            if slots.find_index({ held => held.0 == slot }) is .Some(at) { slots[at].1 = mask } else { slots.push((slot, mask)) }
+        }
+    }
+    let all: u64 = 0
+    for own in slots { all = all | own.1 }
+    all
+}
+/// What the designs of a category are for, in the game's words.
+priv fn Telling.design_role(telling: Telling, mut w: Work, category: u64, archetype: [u8], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let kind = content.parser.text(archetype) catch { why => fail not_text(why) }
+    let ship = match category & game.values.native.equipment_type.SHIP_MASK {
+        0x40 => "ship_designer_capital_ship"
+        0x80 => "ship_designer_submarine"
+        0x100 => "ship_designer_screen"
+        0x40_0000 | 0x40_0040 => "ship_designer_carrier"
+        _ => ""
+    }
+    let key = if !ship.is_empty() {
+        let own = "${ship}_$kind"
+        if telling.texts.localisation.get(own) is .Some(_) { own } else { ship }
+    } else { designer_role(category, kind) }
+    if telling.texts.localisation.get(key) is .None { fail refused("native equipment role key $key is not defined by the recorded content stack") }
+    telling.localised(mut w, key, [], scopes, false)?
+}
+priv fn designer_role(category: u64, archetype: str) -> str {
+    match category {
+        0x4 => "tank_designer_$archetype"
+        0x400 => "plane_designer_fighter"
+        0x800 => "plane_designer_interceptor"
+        0x1000 => "plane_designer_tactical_bomber"
+        0x2000 => "plane_designer_strategic_bomber"
+        0x4000 => "plane_designer_cas"
+        0x8000 => "plane_designer_naval_bomber"
+        0x2_0000 => "plane_designer_suicide"
+        0x4_0000 => "plane_designer_scout_plane"
+        0x20_0000 => "plane_designer_maritime_patrol_plane"
+        0x200_0004 => "tank_designer_flame"
+        0x400_0004 => "tank_designer_amphibious"
+        0x800_0004 => "tank_designer_anti_air"
+        0x1000_0004 => "tank_designer_artillery"
+        0x2000_0004 => "tank_designer_anti_tank"
+        0x4000_0004 => "tank_designer_rocket"
+        0x1_0000_0000 => "plane_designer_heavy_fighter"
+        _ => "unknown"
+    }
+}
+
+/// `add_equipment_to_stockpile`.
+fn Telling.stockpile(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let amount: i32 = if field(fields, "amount") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
+    let producer: Option<u32> = if field(fields, "producer") is .Some(own) { telling.scoped_country(mut w, scalar_operand(own)?, scopes)? } else { .None }
+    let .Some(index) = telling.equipment_kind(mut w, fields, ["type"], scopes)? else { return "" }
+    let kind = telling.equipment().equipment[index]
+    let name = ""
+    if kind.is_archetype { name = telling.own_name(mut w, kind.name, scopes)? } else {
+        let country: u32 = if producer is .Some(own) { own } else { country_in(scopes.this) ?? 0 }
+        if producer is .None && country.to_i32() <= 0 { fail refused("direct country-zero production roster is unavailable for concrete equipment without a positive producer; a state scope does not select its owner") }
+        let .Some(place) = telling.first_design_of(mut w, country, index)? else { return "" }
+        let row = telling.lent.operands.variant_definitions[place]
+        if telling.is_ship(index)? && row.classifier_flags & 1 == 0 { return "" }
+        name = telling.design_name(mut w, row, true)?
+    }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("EQUIPMENT", .Text(name)), ("AMOUNT", .Int32(amount))]
+    if producer is .Some(country) { arguments.push(("PRODUCER", .Text(telling.texts.country_adjective(mut w.x, country)?))) }
+    telling.line(mut w, "${if amount > 0 { "EFFECT_ADD_EQUIPMENT_TO_STOCKPILE" } else { "EFFECT_REMOVE_EQUIPMENT_FROM_STOCKPILE" }}${if producer is .Some(_) { "_FOREIGN_PRODUCER" } else { "" }}", arguments, scopes, true)?
+}
+/// The first design of this equipment that the country can build.
+priv fn Telling.first_design_of(telling: Telling, mut w: Work, country: u32, index: u64) -> Option<u64> fails { content.Refused } {
+    for place in telling.available_designs(mut w, country)? { if telling.design_kind(mut w, telling.design(place)?)? == .Some(index) { return place } }
+    .None
+}
+/// Whether the equipment or one of its types above is a ship.
+priv fn Telling.is_ship(telling: Telling, index: u64) -> bool fails { content.Refused } {
+    let all = telling.equipment()
+    let seen: Vec<u64> = []
+    let ship = false
+    let at = index
+    while true {
+        if seen.contains(at) { fail refused("equipment ship-classifier archetype cycle") }
+        seen.push(at)
+        if all.category(all.equipment[at]) & game.values.native.equipment_type.SHIP_MASK != 0 { ship = true }
+        let .Some(above) = all.equipment[at].archetype else { break }
+        if above == at { break }
+        at = above
+    }
+    ship
+}

@@ -7,6 +7,32 @@ const CLOCK: record.file.TableId = record.file.TableId.Recorded(0)
 const FIRST_COUNTER: u16 = 5
 const COUNTERS: u16 = 13
 
+/// The game's own counters at an hour; one that nobody knows is none.
+@derive(Copy, Eq)
+pub struct Counters { held: [Option<u32>; 13] }
+
+fn Counters.unknown() -> Counters { Counters { held: [Option<u32>.None; 13] } }
+
+/// The counters at the hour that a run's own tables stand at, or none without a clock. The store must never pack the clock
+/// (`TableShape.freezes`): the program ends when a packed table is read.
+pub fn Counters.in_store(store: record.columnar.store.Store) -> Option<Counters> {
+    let clock = store.rows(0)
+    let row = clock.next(0)
+    if row == record.columnar.table.NONE { return .None }
+    let counters = Counters.unknown()
+    for i in 0..COUNTERS {
+        if clock.value(row, (FIRST_COUNTER + i).to_u64()) is .Number(number) { counters.held[i.to_u64()] = .Some(number.to_u32()) }
+    }
+    .Some(counters)
+}
+
+/// The counters of a run at an hour. None when its clock was not read then, or can't be read now.
+pub fn Counters.of_run(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    (try read_counters(container, run, hour, mut walker, mut unpacker)).ok() ?? .None
+}
+
 /// Whether `run` started in the last hour of the run that `parent` names, by reading that hour again. Counters that cannot be
 /// read confirm nothing.
 fn record.file.Recording.reads_again(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
@@ -14,8 +40,8 @@ fn record.file.Recording.reads_again(recording: record.file.Recording, run: reco
     let start = run.directory.start
     let possible = start.first == parent.hour && before.directory.through == start.first && (start.loaded is .None || start.loaded == .Some(start.first))
     if !possible { return false }
-    let then = (try read_counters(recording.container, before, parent.hour, mut walker, mut unpacker)).ok()
-    let now = (try read_counters(recording.container, run, parent.hour, mut walker, mut unpacker)).ok()
+    let then = (try read_counters(recording.container, before, parent.hour, mut walker, mut unpacker)).ok() ?? .None
+    let now = (try read_counters(recording.container, run, parent.hour, mut walker, mut unpacker)).ok() ?? .None
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
@@ -26,59 +52,68 @@ pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, be
     defer unpacker.close()
     let walker = recording.container.walker()
     defer walker.close()
-    let then = (try read_counters(recording.container, before, hour, mut walker, mut unpacker)).ok()
-    let now = (try read_counters(recording.container, run, hour, mut walker, mut unpacker)).ok()
+    let then = (try read_counters(recording.container, before, hour, mut walker, mut unpacker)).ok() ?? .None
+    let now = (try read_counters(recording.container, run, hour, mut walker, mut unpacker)).ok() ?? .None
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
-/// Whether counters that read `now` can be the ones that read `then` before. Without one that both hold nobody can say.
-fn follows(then: [Option<u32>], now: [Option<u32>]) -> bool {
-    let compared = false
-    for i in 0..std.num.min(then.len(), now.len()) {
-        if then[i] is .Some(from) && now[i] is .Some(to) {
-            compared = true
-            if to.wrapping_sub(from).to_i32() < 0 { return false }
+/// What the counters of two runs say about one going on from the other.
+@derive(Copy, Eq)
+enum Verdict {
+    /// There is no counter that both hold.
+    Unknown
+    /// One of them is lower than before.
+    Contradicts
+    Allows
+}
+/// Whether the counters of `now` can be those of `then` at a later time.
+fn verdict(then: Counters, now: Counters) -> Verdict {
+    let found: Verdict = .Unknown
+    for i in 0..then.held.len() {
+        if then.held[i] is .Some(from) && now.held[i] is .Some(to) {
+            if to.wrapping_sub(from).to_i32() < 0 { return .Contradicts }
+            found = .Allows
         }
     }
-    compared
+    found
 }
 
-/// The counters of a run at an hour. An empty list when the clock was not read then. Mostly all of them lie in one section.
-priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Vec<Option<u32>> needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(clock) = run.directory.table(CLOCK) else { return [] }
-    if hour < run.directory.first || hour > run.directory.through { return [] }
+/// Without a counter that both hold nobody can say.
+fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
+
+/// None when the clock was not read at the hour. Mostly all of the counters lie in one section.
+priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(clock) = run.directory.table(CLOCK) else { return .None }
+    if hour < run.directory.first || hour > run.directory.through { return .None }
     let fields: Vec<record.file.Field> = [.Alive]
     for i in FIRST_COUNTER..FIRST_COUNTER + COUNTERS { fields.push(.Value(i)) }
     let places: Vec<Option<record.file.EpochPlace>> = []
     let later: Vec<record.file.Extent> = []
     for field in fields {
         let .Some(column) = clock.column(field) else {
-            if field == .Alive { return [] }
+            if field == .Alive { return .None }
             places.push(.None)
             continue
         }
-        let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { return [] }
+        let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { return .None }
         for part in record.file.parts_due(place.parts, hour)[1..] { later.push(part.section.extent) }
         places.push(.Some(place))
     }
     let sections = container.sections(later, mut unpacker)
-    let row: Option<u64> = .None
-    let counters: Vec<Option<u32>> = []
+    let row: u64 = 0
+    let counters = Counters.unknown()
+    // The first of them says which row is there.
     for i in 0..places.len() {
-        let .Some(place) = places[i] else {
-            counters.push(.None)
-            continue
-        }
+        let .Some(place) = places[i] else { continue }
         let cells = walker.cells(container, place, sections, hour, record.file.Chunks.for_rows(clock.rows()))?
         if i == 0 {
-            row = cells.states.find_index({ state => state == .Value })
-            if row is .None { return [] }
+            let .Some(there) = cells.states.find_index({ state => state == .Value }) else { return .None }
+            row = there
             continue
         }
-        let at = row ?? 0
-        if at >= cells.len() || cells.kind == .Bytes { return [] }
+        if row >= cells.len() || cells.kind == .Bytes { return .None }
         // The least number of all stands for no value.
-        counters.push(if cells.states[at] == .Value && cells.numbers[at] != std.i64.MIN { .Some(cells.numbers[at].to_u32()) } else { .None })
+        if cells.states[row] == .Value && cells.numbers[row] != std.i64.MIN { counters.held[i - 1] = .Some(cells.numbers[row].to_u32()) }
     }
-    counters
+    .Some(counters)
 }

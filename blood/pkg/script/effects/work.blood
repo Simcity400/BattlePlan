@@ -1,0 +1,436 @@
+/// What changes while one description is told, and the questions that every kind of effect asks.
+namespace script.effects
+
+/// The most work that scripted effects may cause in one description, in bytes. It is as large as an answer of the released app may be.
+priv const MOST_BYTES: u64 = 33_554_432
+/// What one effect of a block counts for.
+priv const EFFECT_BYTES: u64 = 80
+/// So many descriptions inside each other are told on the program's stack. Blocks and scripted effects don't count: they lie in a list.
+/// No script of the game comes near it; one that does calls itself without end.
+const MOST_HOPS: u64 = 100
+fn too_deep() -> content.Refused { refused("descriptions stand in each other more than $MOST_HOPS times, so the script calls itself without end") }
+
+fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+fn told(failure: script.triggers.Failure) -> content.Refused { content.Refused { why: failure.message.clone() } }
+fn from_rows(lost: record.Invalid) -> content.Refused { content.Refused { why: lost.why.clone() } }
+fn not_text(why: content.parser.NotText) -> content.Refused { content.Refused { why: why.why() } }
+fn from_content(failure: content.Failure) -> content.Refused { content.Refused { why: failure.why.clone() } }
+fn from_gap(gap: content.parser.Gap) -> content.Refused { content.Refused { why: gap.text() } }
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Why something that `Facts` holds can't be used.
+fn unread(why: Option<str>) -> content.Refused { refused(why.clone() ?? NOT_YET.clone()) }
+/// What a field holds, lent. `x.field is .Some(own)` copies all of it, which is only good for small things.
+fn lent<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
+fn lent_ok<T, E>(own: Result<T, E>) -> Option<view T> from { own } { if own is .Ok(value) { .Some(value) } else { .None } }
+/// The bytes as a text, or a refusal in these words.
+fn utf8(bytes: [u8], why: str) -> str fails { content.Refused } { std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail refused(why.clone()) } }
+
+/// Whether the evaluator of the description was asked anything yet. Most effects ask nothing, and then it never begins.
+@derive(Eq)
+enum Begun { No, Yes, Refused(str) }
+
+/// It holds no views: what is lent stands in `Telling`.
+struct Work {
+    /// The caller's, for as long as the description is told.
+    x: script.texts.Expander
+    /// It holds the graph of the scopes from the start.
+    e: script.triggers.Evaluator
+    begun: Begun
+    /// The temporary variables, while `e` does not have them.
+    session: Option<script.triggers.Session>
+    /// The description belongs to a text that is being told, and its variables came with it.
+    nested: bool
+    missing: Missing
+    /// Every refusal, in the order in which it came. Whoever tells something twice forgets those of the first time.
+    refusals: Vec<str>
+    /// The project whose iteration is told in short words.
+    concise: Option<(u32, u32)>
+    /// The scripted effects that are open, the innermost last.
+    active: Vec<(Vec<u8>, script.triggers.Scope)>
+    /// Which of them is charged for the work.
+    current: Option<u64>
+    bytes: u64
+    /// The scripted effect with which the work became too much.
+    exhausted: Option<Vec<u8>>
+    /// Descriptions inside each other.
+    hops: u64
+    /// The describer's.
+    definitions: Option<Definitions>
+    /// They are those of this description's world.
+    defined: bool
+    /// The variables that the expander came with. It gets them back.
+    outer: Option<script.triggers.Session>
+}
+
+/// Begins a description. The describer's list, the expander and the graph are lent out until `close`.
+fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.triggers.EventScopes) -> Work {
+    let w = Work {
+        x: std.mem.replace(mut x, script.texts.Expander.new()), e: script.triggers.Evaluator.new(), begun: .No, session: .None, nested: false, missing: d.take_missing(), refusals: []
+        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None), defined: false, outer: .None
+    }
+    w.outer = std.mem.replace(mut w.x.session, .None)
+    std.mem.swap(mut w.e.notes, mut w.x.notes)
+    // Inside a text that a description tells, it counts on from there.
+    w.hops = w.x.fresh
+    let _ = w.e.bind(graph)
+    w
+}
+/// Gives back what was lent, and hands out the graph and the refusals.
+fn Work.close(mut w: Work, mut d: Describer, mut x: script.texts.Expander) -> (script.triggers.EventScopes, Vec<str>) {
+    std.mem.swap(mut w.x.notes, mut w.e.notes)
+    w.x.session = std.mem.replace(mut w.outer, .None)
+    std.mem.swap(mut w.x, mut x)
+    // A text in the description can have told effects of its own, and those lacked something too.
+    let inside = std.mem.replace(mut x.missing, Missing.default())
+    for source in inside.sources { w.miss(source) }
+    for event in inside.events { w.miss_event(event.clone()) }
+    for table in inside.tables { w.miss_table(table) }
+    d.missing = std.mem.replace(mut w.missing, Missing.default())
+    d.definitions = std.mem.replace(mut w.definitions, .None)
+    let refusals = std.mem.replace(mut w.refusals, [])
+    (w.take_graph(), refusals)
+}
+/// How often each refusal came.
+fn counted(move refusals: Vec<str>) -> std.BTreeMap<str, u64> {
+    let counts: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for why in move refusals {
+        let before = counts.remove(why) ?? 0
+        counts.insert(why, before + 1)
+    }
+    counts
+}
+
+fn Work.miss(mut w: Work, source: Source) { if !w.missing.sources.contains(source) { w.missing.sources.push(source) } }
+fn Work.miss_event(mut w: Work, move id: Vec<u8>) { if !w.missing.events.contains(id) { w.missing.events.push(id) } }
+fn Work.miss_table(mut w: Work, table: record.tables.Table) { if !w.missing.tables.contains(table) { w.missing.tables.push(table) } }
+
+/// `SOURCE effect KEY: why`.
+fn Telling.refuse(telling: Telling, mut w: Work, key: str, why: str) { w.refusals.push("${telling.source} effect $key: $why") }
+fn Telling.refuse_item(telling: Telling, mut w: Work, item: content.parser.Item, why: str) {
+    let key = key_of(item)
+    w.refusals.push("${telling.source} effect $key: key $key: $why")
+}
+
+/// Counts work for the scripted effect that is being told. False: it became too much, and nothing more is told.
+fn Work.charge(mut w: Work, bytes: u64) -> bool { if w.current is .Some(place) { w.charge_for(place, bytes) } else { true } }
+fn Work.charge_for(mut w: Work, place: u64, bytes: u64) -> bool {
+    w.bytes = w.bytes.saturating_add(bytes)
+    if w.bytes <= MOST_BYTES { return true }
+    if w.exhausted is .None { w.exhausted = .Some(w.active[place].0.clone()) }
+    false
+}
+fn block_bytes(effects: u64) -> u64 { std.num.max(effects.saturating_mul(EFFECT_BYTES), 1) }
+
+/// Goes into a description inside the description. Leave with `leave_hop`.
+fn Work.enter_hop(mut w: Work) fails { content.Refused } {
+    if w.hops >= MOST_HOPS { fail too_deep() }
+    w.hops += 1
+}
+fn Work.leave_hop(mut w: Work) { w.hops -= 1 }
+
+/// Takes the graph out to change it. Whoever takes it puts it back.
+fn Work.take_graph(mut w: Work) -> script.triggers.EventScopes { std.mem.replace(mut w.e.graph, .None) ?? script.triggers.EventScopes.new([]) }
+fn Work.put_graph(mut w: Work, move graph: script.triggers.EventScopes) { w.e.graph = .Some(graph) }
+fn Work.scope_at(w: Work, at: u64) -> Option<view script.triggers.EventScope> from { w } {
+    if lent(w.e.graph) is .Some(graph) && at < graph.scopes.len() { .Some(graph.scopes[at]) } else { .None }
+}
+fn Work.scope_count(w: Work) -> u64 { if lent(w.e.graph) is .Some(graph) { graph.scopes.len() } else { 0 } }
+/// Adds a scope and says where it stands.
+fn Work.push_scope(mut w: Work, move scope: script.triggers.EventScope) -> u64 {
+    let graph = w.take_graph()
+    let at = graph.scopes.len()
+    graph.scopes.push(scope)
+    w.put_graph(graph)
+    at
+}
+/// The scopes at a place, without waking the evaluator.
+fn Work.project(w: Work, at: u64) -> script.triggers.Scopes fails { content.Refused } {
+    let .Some(graph) = lent(w.e.graph) else { fail refused("event scope is not given") }
+    graph.project(at)?
+}
+
+/// Wakes the evaluator: from here on it has the variables. What it refuses once it refuses always.
+fn Telling.wake(telling: Telling, mut w: Work) fails { content.Refused } {
+    if w.begun is .Yes { return }
+    if w.begun is .Refused(why) { fail refused(why.clone()) }
+    let graph = w.take_graph()
+    let notes = std.mem.replace(mut w.e.notes, script.triggers.Notes.new())
+    w.e = if lent(w.session) is .Some(session) { script.triggers.Evaluator.resuming(session) } else { script.triggers.Evaluator.new() }
+    w.e.notes = notes
+    let _ = w.e.bind(graph)
+    let scopes = w.e.event_scopes(0) catch { why => {
+        w.begun = .Refused(why.message.clone())
+        fail told(why)
+    } }
+    w.begun = .Yes
+    w.e.begin_description(telling.texts.given, scopes)
+}
+fn Telling.scoped_value(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> i64 fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.scoped_value(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+}
+fn Telling.scoped_exists(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> bool fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.scoped_exists(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+}
+fn Telling.scoped_scope(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> Option<script.triggers.Scope> fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.scoped_scope(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+}
+fn Telling.scoped_country(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.scoped_country(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+}
+/// The state's number; 0 is none.
+fn Telling.scoped_state(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    telling.wake(mut w)?
+    let id = w.e.scoped_state_id(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+    id.to_u32()
+}
+fn Telling.array_scopes(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> Vec<Option<script.triggers.Scope>> fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.scoped_array_scopes(telling.texts.given, operand, scopes) catch { why => fail told(why) }
+}
+fn Telling.evaluate(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> script.triggers.Eval fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.evaluate(telling.texts.given, items, scopes)
+}
+/// The same where nobody may be in doubt.
+fn Telling.holds(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> bool fails { content.Refused } {
+    let said = telling.evaluate(mut w, items, scopes)?
+    said.decided() catch { why => fail told(why) }
+}
+fn Telling.has_conditions(telling: Telling, mut w: Work, items: [content.parser.Item]) -> bool fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.has_children(telling.texts.given, items) catch { why => fail told(why) }
+}
+fn Telling.enter(telling: Telling, mut w: Work, parsed: content.script.scopes.Scope, scopes: script.triggers.Scopes) -> Option<script.triggers.Scope> fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.enter(telling.texts.given, parsed, scopes) catch { why => fail told(why) }
+}
+fn Telling.enter_scope(telling: Telling, mut w: Work, parsed: content.script.scopes.Scope, scopes: script.triggers.Scopes) -> Option<script.triggers.Scopes> fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.enter_scope(telling.texts.given, parsed, scopes) catch { why => fail told(why) }
+}
+fn Telling.scopes_at(telling: Telling, mut w: Work, at: u64) -> script.triggers.Scopes fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.event_scopes(at) catch { why => fail told(why) }
+}
+fn Telling.with_this(telling: Telling, mut w: Work, scopes: script.triggers.Scopes, this: script.triggers.Scope) -> script.triggers.Scopes fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.with_this(scopes, this) catch { why => fail told(why) }
+}
+fn Telling.repointed(telling: Telling, mut w: Work, scopes: script.triggers.Scopes, this: script.triggers.Scope) -> script.triggers.Scopes fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.repoint_this(scopes, this) catch { why => fail told(why) }
+}
+/// Why nobody knows whether a condition holds.
+fn doubt(reasons: [script.triggers.Failure]) -> str { script.triggers.Failure.merge(reasons).message }
+
+/// The country's slot behind a number of the recording.
+fn Telling.slot(telling: Telling, mut w: Work, raw: u32) -> Option<u32> { telling.texts.given.world.slot(mut w.e.notes, raw) }
+/// The same where 0 is nobody and anything else has to be there. `what`: whose number it is.
+fn Telling.linked_slot(telling: Telling, mut w: Work, raw: u32, what: str) -> u32 fails { content.Refused } {
+    if raw == 0 { return 0 }
+    if telling.slot(mut w, raw) is .Some(slot) { slot } else { fail refused("country links lacks $what $raw") }
+}
+fn Telling.exists(telling: Telling, mut w: Work, slot: u32) -> bool fails { content.Refused } { telling.texts.given.world.exists(mut w.e.notes, slot) catch { why => fail told(why) } }
+fn Telling.token(telling: Telling, mut w: Work, id: u32) -> Option<[u8]> from { telling } fails { content.Refused } { telling.texts.given.world.token(mut w.e.notes, id) catch { why => fail told(why) } }
+fn Telling.token_of(telling: Telling, mut w: Work, name: [u8]) -> Option<u32> fails { content.Refused } { telling.texts.given.world.token_of(mut w.e.notes, name) catch { why => fail told(why) } }
+
+/// Fails unless the table is there completely. One that only effects ask for may have to be read first.
+fn Telling.whole(telling: Telling, mut w: Work, table: record.tables.Table) fails { content.Refused } {
+    if operand_place(table) is .None { return telling.texts.whole(table)? }
+    let hour = telling.texts.given.world.hour()
+    if telling.lent.operands.hour() == .Some(hour) && telling.lent.operands.state(table) is .Some(state) {
+        if state.refusal(table, hour) is .Some(why) { fail refused(why.clone()) }
+        return
+    }
+    w.miss_table(table)
+    fail refused("hour $hour ${table.name()} is unavailable: $NOT_YET")
+}
+fn Telling.is_whole(telling: Telling, mut w: Work, table: record.tables.Table) -> bool { (try telling.whole(mut w, table)) is .Ok(_) }
+
+/// What was read of a source; nothing where it is refused. A source that nobody has read yet is written down as missing.
+fn Work.part<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> Option<view T> from { part } {
+    let .Some(read) = lent(part) else {
+        w.miss(source)
+        return .None
+    }
+    lent(read.value)
+}
+/// The same, refused as `NAME content unavailable: why`.
+fn Work.need<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
+    if part is .None { w.miss(source) }
+    held_part(source, part)?
+}
+/// The same, refused with the bare reason.
+fn Work.need_bare<T>(mut w: Work, source: Source, part: Option<script.triggers.Part<T>>) -> view T from { part } fails { content.Refused } {
+    let .Some(read) = lent(part) else {
+        w.miss(source)
+        fail refused(NOT_YET)
+    }
+    let .Some(value) = lent(read.value) else { fail unread(read.why) }
+    value
+}
+/// The same for a part that the triggers' facts hold.
+fn fact<T>(what: str, part: script.triggers.Part<T>) -> view T from { part } fails { content.Refused } {
+    let .Some(value) = lent(part.value) else { fail refused(unavailable(what, part.why.clone() ?? NOT_YET.clone())) }
+    value
+}
+
+fn Telling.catalogues(telling: Telling, mut w: Work) -> view Withheld from { telling } fails { content.Refused } {
+    let .Some(held) = lent(telling.lent.content.withheld) else {
+        w.miss(.Withheld)
+        fail refused(unavailable(Source.Withheld.words(), NOT_YET))
+    }
+    held
+}
+/// Fails if a mod that the game did not prove may have changed this definition.
+fn Telling.proven(telling: Telling, mut w: Work, name: str, key: [u8]) fails { content.Refused } { telling.catalogues(mut w)?.key(name, key)? }
+/// Fails if such a mod may have added what was not found.
+fn Telling.proven_absent(telling: Telling, mut w: Work, name: str) fails { content.Refused } { telling.catalogues(mut w)?.miss(name)? }
+fn Telling.proven_whole(telling: Telling, mut w: Work, name: str) fails { content.Refused } { telling.catalogues(mut w)?.whole(name)? }
+
+/// Numbers of the defines.
+fn Telling.numbers(telling: Telling, mut w: Work) -> view Numbers from { telling } fails { content.Refused } {
+    let .Some(numbers) = lent(telling.lent.content.numbers) else {
+        w.miss(.Withheld)
+        fail refused(NOT_YET)
+    }
+    numbers
+}
+
+/// A text of the game. `expand`: with what stands in brackets worked out.
+fn Telling.localised(telling: Telling, mut w: Work, key: [u8], arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {
+    let text = telling.texts.localised_with(key, arguments)?
+    if expand { telling.expanded(mut w, text, scopes)? } else { text }
+}
+fn Telling.line(telling: Telling, mut w: Work, key: [u8], arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {
+    let text = telling.localised(mut w, key, arguments, scopes, expand)?
+    text.push("\n")
+    text
+}
+/// The same for a key that the game's program names itself: it has to be there.
+fn Telling.native(telling: Telling, mut w: Work, key: str, arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {
+    if telling.texts.localisation.get(key) is .None { fail refused("native character localisation key $key is not defined") }
+    telling.localised(mut w, key, arguments, scopes, expand)?
+}
+fn Telling.native_line(telling: Telling, mut w: Work, key: str, arguments: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes, expand: bool) -> str fails { content.Refused } {
+    let text = telling.native(mut w, key, arguments, scopes, expand)?
+    text.push("\n")
+    text
+}
+fn Telling.expanded(telling: Telling, mut w: Work, move text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } { telling.expanded_for(mut w, text, scopes, .None)? }
+/// `faction`: for the texts of factions, and their faction may be none.
+fn Telling.expanded_for(telling: Telling, mut w: Work, move text: str, scopes: script.triggers.Scopes, faction: Option<Option<u64>>) -> str fails { content.Refused } {
+    let awake = w.begun is .Yes
+    if !text.contains("[") {
+        // Nothing to work out. Only a description inside a text looks at the variables of this moment later.
+        if awake && w.nested { w.session = .Some(w.e.session()) }
+        return text
+    }
+    if awake { w.session = .Some(w.e.session()) }
+    let graph = w.take_graph()
+    std.mem.swap(mut w.x.notes, mut w.e.notes)
+    // The text can hold effects again, those of a power balance's range. They count on from here.
+    let (fresh, hops) = (w.x.fresh, w.hops)
+    w.x.fresh = hops
+    let result = try telling.texts.expand_description(mut w.x, text, graph, scopes.cursor ?? 0, mut w.session, faction)
+    w.x.fresh = fresh
+    std.mem.swap(mut w.x.notes, mut w.e.notes)
+    w.put_graph(graph)
+    if awake && lent(w.session) is .Some(session) { w.e.restore(session) }
+    result?
+}
+/// A text that the game stored without its key.
+fn Telling.stored(telling: Telling, bytes: [u8], what: str) -> str fails { content.Refused } { telling.texts.stored(bytes, what)? }
+
+fn Telling.country_name(telling: Telling, mut w: Work, slot: u32, definite: bool) -> str fails { content.Refused } { telling.texts.country_name(mut w.x, slot, definite)? }
+fn Telling.tag(telling: Telling, mut w: Work, slot: u32) -> str fails { content.Refused } { telling.texts.country_tag(mut w.x, slot)? }
+/// The country of a scope. Nothing: it is none.
+fn country_in(scope: script.triggers.Scope) -> Option<u32> { match scope { .Country(slot) => .Some(slot), .CountryLeader { country, .. } => .Some(country), _ => .None } }
+fn current_country(scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if country_in(scopes.this) is .Some(slot) { slot } else { fail refused("current scope has no country") } }
+
+/// The last entry of the name, whatever its letters' case.
+fn field(items: [content.parser.Item], name: str) -> Option<view content.parser.Item> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(name) { return .Some(items[at]) }
+    }
+    .None
+}
+/// A list written as `[]` lives only as long as the function that it stands in.
+const NO_ITEMS: [content.parser.Item; 0] = []
+fn children(item: content.parser.Item) -> [content.parser.Item] from { item } { if item.value.items() is .Some(items) { items } else { NO_ITEMS } }
+/// What stands inside the last field of the name.
+fn block_field(items: [content.parser.Item], name: str) -> [content.parser.Item] from { items } { if field(items, name) is .Some(own) { children(own) } else { NO_ITEMS } }
+fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { lossy(key) } else { "" } }
+fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .Some(key) { key } else { b"" } }
+/// The value of the last entry of the name.
+fn scalar_field(items: [content.parser.Item], name: str) -> Option<[u8]> from { items } { if field(items, name) is .Some(own) { own.value.scalar() } else { .None } }
+fn text_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { if field(items, name) is .Some(own) { own.value.read_string() } else { .None } }
+/// The same as it is written, for as long as somebody wants.
+fn copied_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { copied(scalar_field(items, name)) }
+fn copied(bytes: Option<[u8]>) -> Option<Vec<u8>> { if bytes is .Some(own) { .Some(own.to_vec()) } else { .None } }
+/// The effect's value, or that of its last field of the name.
+fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.scalar() is .Some(own) { .Some(own) } else { scalar_field(children(item), name) } }
+/// The same as a text; empty without one.
+fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item), name) ?? [] } }
+fn scalar_operand(item: content.parser.Item) -> [u8] from { item } fails { content.Refused } { if item.value.scalar() is .Some(value) { value } else { fail refused("${key_of(item)} requires a scalar operand") } }
+/// Whether the last entry of the name says yes.
+fn says_yes(items: [content.parser.Item], name: str) -> bool { scalar_field(items, name) is .Some(value) && content.parser.read_bool(value) == .Some(true) }
+/// The last readable number of the name.
+fn fixed_field(items: [content.parser.Item], name: str, default: i64) -> i64 {
+    let last = default
+    for item in items { if item.keyword_is(name) && item.value.scalar() is .Some(value) && content.parser.script_fixed5(value) is .Some(number) { last = number } }
+    last
+}
+fn whole_field(items: [content.parser.Item], name: str, default: i32) -> i32 {
+    let last = default
+    for item in items { if item.keyword_is(name) && item.value.scalar() is .Some(value) && content.parser.scan_i32(value).stored() is .Some(number) { last = number } }
+    last
+}
+fn integer(text: [u8]) -> i32 { content.parser.scan_i32(text).stored() ?? 0 }
+fn without(items: [content.parser.Item], names: [str]) -> Vec<content.parser.Item> {
+    let kept: Vec<content.parser.Item> = []
+    for item in items { if !std.slice.any(names, { name => item.keyword_is(name) }) { kept.push(item.clone()) } }
+    kept
+}
+fn rounded(value: i64) -> i32 { script.triggers.fixed_round(value).to_i32() }
+
+/// The word that an operand can be instead of a tag, or the name of a target.
+enum Operand { Selector(script.triggers.Selector), Capital, Target(Vec<u8>) }
+/// Nothing: the value is an ordinary operand.
+fn operand_of(item: content.parser.Item) -> Option<Operand> {
+    let .Some(bytes) = item.value.scalar() else { return .None }
+    if item.kind == .Bare && script.triggers.Selector.named(content.parser.c_string(bytes)) is .Some(selector) {
+        return .Some(if selector == .Nobody && content.parser.same_word(content.parser.c_string(bytes), "capital") { .Capital } else { .Selector(selector) })
+    }
+    if std.bytes.starts_with(bytes, "event_target:") { .Some(.Target(bytes["event_target:".len()..].to_vec())) } else { .None }
+}
+
+/// Every line that is more than its end gets so many blanks before it.
+fn indented(text: str, indent: u64) -> str {
+    if indent == 0 { return text.clone() }
+    let bytes: [u8] = text
+    let prefix = " ".repeat(indent)
+    let out = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(std.bytes.find_byte(bytes, at, bytes.len(), '\n') + 1, bytes.len())
+        if !(end == at + 1 && bytes[at] == '\n') { out.push(prefix) }
+        out.push(text[at..end])
+        at = end
+    }
+    out
+}
+/// Puts a description on a line of its own behind the others. One of a single byte says nothing.
+fn append_description(mut text: str, child: str) {
+    if child.len() <= 1 { return }
+    if !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    text.push(child)
+}
+/// Ends the line if one has begun.
+fn newline(mut text: str) { if !text.is_empty() && !text.ends_with("\n") { text.push("\n") } }

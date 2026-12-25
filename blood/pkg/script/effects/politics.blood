@@ -1,0 +1,283 @@
+/// Effects on parties, focuses, claims, agencies and the other politics of a country.
+namespace script.effects
+
+/// The ideology that an operand names, by its own name or through a variable or a country.
+fn Telling.ideology_group(telling: Telling, mut w: Work, operand: Option<[u8]>, scopes: script.triggers.Scopes) -> Vec<u8> fails { content.Refused } {
+    let .Some(asked) = operand else { fail refused(script.triggers.NULL_IDEOLOGY) }
+    let given = telling.texts.given
+    if telling.lent.products.names.counts.is_ideology(asked)? {
+        let own = given.world.named_ideology(mut w.e.notes, asked) catch { why => fail told(why) }
+        return own.1
+    }
+    telling.wake(mut w)?
+    let found = w.e.ideology_specifier(given, .Some(asked), scopes, .Counted) catch { why => fail told(why) }
+    found.1
+}
+fn Telling.popularity(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let key = telling.ideology_group(mut w, scalar_field(fields, "ideology"), scopes)?
+    key.push_str("_noun")
+    let name = telling.localised(mut w, key, [], scopes, false)?
+    let value: i64 = if field(fields, "popularity") is .Some(own) { telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)? } else { 0 }
+    telling.line(mut w, "POLITICS_IDEOLOGY_POPULARITY_CHANGE", [("IDEOLOGY", .Text(name)), ("VALUE", .Fixed5(value))], scopes, true)?
+}
+fn Telling.popularities(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = current_country(scopes)?
+    let (groups, gap) = telling.ideologies()?.groups()
+    if gap is .Some(lost) { fail from_gap(lost) }
+    let fields = children(item)
+    let asked: Vec<Vec<u8>> = []
+    for own in fields { asked.push(telling.ideology_group(mut w, if own.key is .Some(key) { .Some(key) } else { .None }, scopes)?) }
+    telling.whole(mut w, .PoliticalParties)?
+    let parties = telling.texts.rows().political_parties
+    let places = telling.country_places(parties, country)
+    let text = telling.line(mut w, "EFFECT_SET_POPULARITIES", [], scopes, true)?
+    for group in groups {
+        if !std.slice.any(places, { at => content.parser.same_word(parties[at].token, group.token) }) { fail refused("political parties lacks ideology ${group.token}") }
+        let value: i64 = 0
+        if asked.find_index({ own => content.parser.same_word(own, group.token) }) is .Some(at) { value = telling.scoped_value(mut w, fields[at].value.scalar() ?? b"", scopes)? }
+        text.push("${telling.texts.localised(group.token)?}: ${game.values.fixed5.fixed5_percent(value, 2, false)}\n")
+    }
+    text
+}
+fn Telling.party_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let group = telling.ideology_group(mut w, scalar_field(fields, "ideology"), scopes)?
+    let ideology = telling.localised(mut w, group, [], scopes, false)?
+    let name = telling.localised(mut w, scalar_field(fields, "long_name") ?? b"", [], scopes, true)?
+    telling.line(mut w, "POLITICS_PARTY_NAME_CHANGE", [("IDEOLOGY", .Text(ideology)), ("NAME", .Text(name))], scopes, true)?
+}
+/// The country takes another name and flag.
+fn Telling.cosmetic_tag(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let base = item.value.c_str() catch { why => fail not_text(why) }
+    let .Some(country) = country_in(scopes.this) else { return "" }
+    if base.is_empty() { return "" }
+    let operands = record.derive.names.Operands.of_slot(telling.texts.country_rows(), country) catch { why => fail from_rows(why) }
+    let current = telling.country_name(mut w, country, true)?
+    let key = operands.choose(base, "_DEF", { own => telling.texts.localisation.defines(own) }) ?? current.clone()
+    let candidate = telling.localised(mut w, key, [], scopes, true)?
+    telling.line(mut w, "EFFECT_SET_COSMETIC_TAG", [("COUNTRY", .Text(current)), ("COSMETIC_NAME", .Text(candidate))], scopes, true)?
+}
+
+/// An effect that only names a country.
+fn Telling.on_country(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str, definite: bool) -> str fails { content.Refused } {
+    let .Some(country) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let name = telling.country_name(mut w, country, definite)?
+    telling.line(mut w, key, [("COUNTRY", .Text(name))], scopes, true)?
+}
+/// The same where the game says the line without a country too.
+fn Telling.on_core(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let name = if telling.country_target(mut w, item, scopes)? is .Some(country) { telling.country_name(mut w, country, false)? } else { "" }
+    telling.line(mut w, key, [("COUNTRY", .Text(name))], scopes, false)?
+}
+fn Telling.on_claim(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let (name, tag): (str, str) = ("", "")
+    if telling.country_target(mut w, item, scopes)? is .Some(country) {
+        name = telling.country_name(mut w, country, false)?
+        tag = telling.tag(mut w, country)?
+    }
+    telling.line(mut w, key, [("TAG", .Text(tag)), ("COUNTRY", .Text(name))], scopes, false)?
+}
+/// Who else says that a state is his. The effect stands in the scope of the country or of the state.
+fn Telling.contested_owner(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let bad = "contested-owner scope lacks native country/state fields"
+    let current: script.triggers.EventObject = script.triggers.scope_object(scopes.this)
+    if scopes.cursor is .Some(at) {
+        let .Some(scope) = w.scope_at(at) else { fail refused("contested-owner caller scope is absent") }
+        current = scope.this
+    }
+    let (country, state): (u32, u32) = match current {
+        .State(id) => (0, id)
+        .CountryState { country: own, state: id } => (own, id)
+        .Country(own) => (own, 0)
+        .CountryUnitLeader { country: own, .. } => (own, 0)
+        _ => fail refused(bad)
+    }
+    if state.to_i32() > 0 { country = telling.country_target(mut w, item, scopes)? ?? 0 } else { state = telling.state_target(mut w, item, scopes)? }
+    let selected = w.country_state_scope(country, state)?
+    telling.localised(mut w, key, [], selected, true)?
+}
+fn Telling.change_tag(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if telling.country_target(mut w, item, scopes)? is .None { return "" }
+    let name = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.line(mut w, "CHANGE_TAG_EFFECT", [("COUNTRY", .Text(name))], scopes, true)?
+}
+/// An order of battle is read.
+fn Telling.battle_order(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str) -> str fails { content.Refused } {
+    let name = item.value.c_str() catch { why => fail not_text(why) }
+    telling.localised(mut w, key, [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.focus_tree(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.localised(mut w, scalar_or(item, "tree") ?? b"", [], scopes, true)?
+    telling.line(mut w, "EFFECT_LOAD_FOCUS_TREE", [("TREE_NAME", .Text(name))], scopes, true)?
+}
+fn Telling.named_threat(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let value: i64 = if field(children(item), "threat") is .Some(own) { telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)? } else { 0 }
+    telling.line(mut w, if value < 1 { "EFFECT_REMOVE_THREAT" } else { "EFFECT_ADD_THREAT" }, [("THREAT", .Fixed5(if value < 1 { (0i64).wrapping_sub(value) } else { value }))], scopes, true)?
+}
+fn Telling.sound(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, scoped: bool) -> str fails { content.Refused } {
+    let sound = item.value.c_str() catch { why => fail not_text(why) }
+    if !scoped { return telling.localised(mut w, "EFFECT_SOUND_DESC", [("SOUND_NAME", .Text(sound))], scopes, true)? }
+    let name = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.localised(mut w, "EFFECT_SCOPED_SOUND_DESC", [("SOUND_NAME", .Text(sound)), ("COUNTRY", .Text(name))], scopes, true)?
+}
+fn Telling.major_status(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let major = item.value.scalar() is .Some(value) && content.parser.read_bool(value) == .Some(true)
+    let name = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.line(mut w, if major { "EFFECT_SET_MAJOR_YES" } else { "EFFECT_SET_MAJOR_NO" }, [("COUNTRY", .Text(name))], scopes, true)?
+}
+fn Telling.organisation_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.localised(mut w, item.value.scalar() ?? b"", [], scopes, true)?
+    telling.line(mut w, "EFFECT_MIO_SET_NAME_KEY", [("NAME", .Text(name))], scopes, true)?
+}
+/// Whether the simulation has La Resistance, which brings agencies and collaboration.
+fn Telling.has_agencies(telling: Telling, mut w: Work, missing: str) -> bool fails { content.Refused } { if telling.features(mut w)? is .Some(features) { features.dlc_mask & 0x20 != 0 } else { fail refused(missing.clone()) } }
+fn Telling.create_agency(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if !telling.has_agencies(mut w, "simulation features lacks the agency feature mask")? { return "" }
+    let country = current_country(scopes)?
+    telling.whole(mut w, .IntelligenceAgencies)?
+    let rows = telling.texts.rows().intelligence_agencies
+    let .Some(at) = telling.country_place(rows, country) else { fail refused("intelligence agencies lacks agency identity") }
+    if rows[at].created != 0 { "" } else { telling.line(mut w, "EFFECT_CREATE_INTELLIGENCE_AGENCY", [], scopes, true)? }
+}
+fn Telling.release_generals(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(target) = scalar_or(item, "target") else { return "" }
+    let .Some(country) = telling.scoped_country(mut w, target, scopes)? else { return "" }
+    let name = telling.country_name(mut w, country, true)?
+    telling.localised(mut w, "EFFECT_RELEASE_GENERALS", [("COUNTRY_NAME_DEF", .Text(name))], scopes, false)?
+}
+fn Telling.focus_cost(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let cost: i32 = if scalar_field(fields, "cost") is .Some(value) { integer(value) } else { 0 }
+    let focuses: Vec<[u8]> = []
+    for at in 0..fields.len() {
+        if !fields[at].keyword_is("focus") { continue }
+        if fields[at].value.scalar() is .Some(one) {
+            focuses.push(one)
+            continue
+        }
+        let inner = children(fields[at])
+        for place in 0..inner.len() { if inner[place].value.scalar() is .Some(one) { focuses.push(one) } }
+    }
+    if focuses.is_empty() { return "" }
+    let days = cost.unsigned_abs().to_i32()
+    let end = if cost < 0 { "_NEGATIVE" } else { "" }
+    let text = ""
+    if focuses.len() == 1 {
+        let name = telling.localised(mut w, focuses[0], [], scopes, true)?
+        text = telling.localised(mut w, "REDUCE_FOCUS_DAYS_EFFECT$end", [("FOCUS", .Text(name)), ("DAYS", .Int32(days))], scopes, false)?
+    } else {
+        text = telling.localised(mut w, "REDUCE_FOCUS_DAYS_MULTIPLE_HEADER$end", [("DAYS", .Int32(days))], scopes, false)?
+        newline(mut text)
+        for focus in focuses {
+            let name = telling.localised(mut w, focus, [], scopes, true)?
+            text.push(telling.localised(mut w, "REDUCE_FOCUS_DAYS_MULTIPLE_FOCUS", [("FOCUS", .Text(name))], scopes, false)?)
+            newline(mut text)
+        }
+    }
+    newline(mut text)
+    text
+}
+
+/// What happens to a national focus.
+@derive(Copy, Eq)
+enum FocusChange { Completed, Unlocked, Reset }
+fn Telling.focus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, change: FocusChange) -> str fails { content.Refused } {
+    let operand = match change { .Completed => scalar_or(item, "focus"), .Unlocked => item.value.scalar(), .Reset => scalar_field(children(item), "focus") }
+    let id = utf8(content.parser.c_string(operand ?? b""), "national-focus ID is not UTF-8")?
+    let all = w.need_bare(.Focuses, telling.lent.content.focuses)?
+    let found = all.get_in(.National, id) catch { gap => fail refused("national focus $id: ${gap.text()}") }
+    let .Some(definition) = found else { fail refused("national focus $id is absent from recorded content") }
+    let country = telling.focus_country(mut w, scopes)?
+    let name = telling.focus_name(mut w, id, definition.localisation, country)?
+    let who = telling.country_name(mut w, country, false)?
+    if change == .Completed && field(children(item), "originator_name") is .Some(own) {
+        let .Some(key) = own.value.scalar() else { fail refused("originator_name bound localisation block requires core formatter") }
+        let originator = telling.localised(mut w, key, [], scopes, true)?
+        return telling.localised(mut w, "UNLOCK_COMPLETE_EFFECT_FOR", [("WHO", .Text(originator)), ("FOR", .Text(who)), ("FOCUS", .Text(name))], scopes, true)?
+    }
+    let key = match change { .Completed => "UNLOCK_COMPLETE_EFFECT", .Unlocked => "UNLOCK_FOCUS_EFFECT", .Reset => "UNCOMPLETE_FOCUS_EFFECT" }
+    telling.localised(mut w, key, [("WHO", .Text(who)), ("LIST", .Text(name))], scopes, true)?
+}
+priv fn Telling.focus_country(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    if country_in(scopes.this) is .Some(country) { return country }
+    let .State(state) = scopes.this else { fail refused("focus description scope has no country/state owner") }
+    if telling.texts.given.world.state_row(mut w.e.notes, state) is .Some(row) && telling.slot(mut w, row.0) is .Some(slot) { return slot }
+    fail refused("States/country links lacks focus-name owner for $state")
+}
+/// The name of a focus can hold random words, which the game draws from the campaign's seed and the focus's own name.
+priv fn Telling.focus_name(telling: Telling, mut w: Work, id: str, key: str, country: u32) -> str fails { content.Refused } {
+    let .Some(game_seed) = telling.clock_seed(mut w)? else { fail refused("Clock lacks focus-description seed") }
+    let seed = game_seed.to_u32().wrapping_add(content.parser.variable_hash(id))
+    let scope = script.triggers.EventScope.of(.Country(country))
+    scope.random_seed = script.texts.scope_seed(seed)
+    scope.random_counter = script.texts.scope_counter(seed)
+    let at = w.push_scope(scope)
+    let selected = telling.scopes_at(mut w, at)?
+    telling.localised(mut w, key, [], selected, true)?
+}
+
+fn Telling.technology_sharing(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let token = item.value.c_str() catch { why => fail not_text(why) }
+    let .Some(group) = w.need_bare(.TechnologySharing, telling.lent.content.technology_sharing)?.group(token)? else { return "" }
+    let name = telling.localised(mut w, group.name, [], scopes, true)?
+    let country = current_country(scopes)?
+    let tag = telling.tag(mut w, country)?
+    let key = if remove { "EFFECT_REMOVE_COUNTRY_FROM_TECH_SHARING_GROUP" } else { "EFFECT_ADD_COUNTRY_TO_TECH_SHARING_GROUP" }
+    let shown = telling.country_name(mut w, country, false)?
+    telling.line(mut w, key, [("TAG", .Text(tag)), ("COUNTRY", .Text(shown)), ("GROUPNAME", .Text(name))], scopes, false)?
+}
+fn Telling.sharing_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = country_in(scopes.this) ?? 0
+    if country == 0 { return "" }
+    let fields = children(item)
+    let .Some(id) = scalar_field(fields, "id") else { return "" }
+    let .Some(token) = telling.token_of(mut w, content.parser.c_string(id))? else { return "" }
+    if token == telling.texts.given.words.fixed(.NullDefinition)? { return "" }
+    telling.whole(mut w, .TechSharingGroups)?
+    let groups = telling.lent.operands.tech_sharing_groups
+    let .Some(at) = script.triggers.at_number(groups, token) else { return "" }
+    if groups[at].member_count == 0 { return "" }
+    telling.whole(mut w, .TechSharingMembers)?
+    let members = telling.lent.operands.tech_sharing_members
+    let (start, end) = script.triggers.span(members, script.triggers.pair(token, 0), script.triggers.pair(token, std.u32.MAX))
+    let belongs = false
+    for place in start..end { if telling.slot(mut w, members[place].country) == .Some(country) { belongs = true } }
+    if !belongs { return "" }
+    let named = utf8(content.parser.c_string(id), "technology-sharing ID is not UTF-8")?
+    let .Some(group) = w.need_bare(.TechnologySharing, telling.lent.content.technology_sharing)?.group(named)? else { fail refused("technology-sharing group $named is absent from recorded content") }
+    let name = telling.localised(mut w, group.name, [], scopes, true)?
+    let shown = telling.country_name(mut w, country, false)?
+    let bonus: i64 = if scalar_field(fields, "bonus") is .Some(value) { content.parser.script_fixed5(value) ?? 0 } else { 0 }
+    telling.line(mut w, "EFFECT_MODIFY_COUNTRY_TECH_SHARING_BONUS", [("COUNTRY", .Text(shown)), ("GROUPNAME", .Text(name)), ("BONUS", .Fixed5(bonus))], scopes, false)?
+}
+fn Telling.agency_upgrade(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let token = item.value.c_str() catch { why => fail not_text(why) }
+    let .Some(upgrade) = w.need_bare(.AgencyUpgrades, telling.lent.content.agency_upgrades)?.upgrade(token)? else { return "" }
+    if upgrade.name.is_empty() { return "" }
+    telling.line(mut w, "EFFECT_UPGRADE_INTELLIGENCE_AGENCY", [("UPGRADE", .Text(telling.texts.localised(upgrade.name)?))], scopes, true)?
+}
+fn Telling.operation_token(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let fields = children(item)
+    let bad = "operation-token target is invalid"
+    let .Some(target) = field(fields, "tag") else { fail refused(bad) }
+    let .Some(country) = telling.scoped_country(mut w, target.value.scalar() ?? b"", scopes)? else { fail refused(bad) }
+    let id = utf8(content.parser.c_string(scalar_field(fields, "token") ?? b""), "operation-token ID is not UTF-8")?
+    let .Some(own) = w.need_bare(.OperationTokens, telling.lent.content.operation_tokens)?.token(id)? else { fail refused("operation token $id is absent from recorded content") }
+    let name = "\u{13}${own.icon} ${telling.localised(mut w, own.name, [], scopes, true)?}"
+    let at = w.push_scope(script.triggers.EventScope.of(.Country(country)))
+    let selected = telling.scopes_at(mut w, at)?
+    let whose = telling.expanded(mut w, "[THIS.GetNameWithFlag]", selected)?
+    telling.line(mut w, if remove { "OPERATION_TOKEN_REMOVE" } else { "OPERATION_TOKEN_RECEIVE" }, [("TOKEN", .Text(name)), ("COUNTRY", .Text(whose))], scopes, true)?
+}
+fn Telling.unlock_tactic(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let token = item.value.scalar() ?? b""
+    let all = w.need_bare(.Tactics, telling.lent.content.tactics)?
+    if !all.unsupported.is_empty() { fail refused(std.text.join(all.unsupported, "; ")) }
+    let place = all.tactics.len()
+    for at in 0..all.tactics.len() { if all.tactics[at].token.view_of() == token { place = at } }
+    if place == all.tactics.len() { fail refused("combat tactic ${lossy(token)} is absent from recorded content") }
+    if all.tactics[place].unproven is .Some(why) { fail refused(why.clone()) }
+    let name = telling.localised(mut w, all.tactics[place].token, [], scopes, false)?
+    telling.localised(mut w, "UNLOCK_TACTIC_EFFECT", [("NAME", .Text(name))], scopes, false)?
+}
