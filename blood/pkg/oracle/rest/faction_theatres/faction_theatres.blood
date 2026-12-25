@@ -1,0 +1,76 @@
+/// The theatres that factions have divided the world into.
+namespace oracle.rest.faction_theatres
+
+/// The group "FactionTheatres". It belongs into "map country context", behind the other tables of factions.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("FactionTheatres", { mut report => try compare_theatres(captured, save, mut report) }) }
+priv fn compare_theatres(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    // Rising by faction and ordinal, each once: these two are the key.
+    let rows: Vec<record.tables.domains.land.FactionTheatreRow> = captured.frame.complete()?
+    if !rows.is_empty() && rows[0].faction == 0 { fail oracle.invalid("FactionTheatres has a null faction or a duplicate ordinal") }
+    let groups = oracle.runs(rows.len(), { at => rows[at].faction })
+    let compared: u64 = 0
+    save.factions.for_each { id, faction =>
+        let own = oracle.group_of(groups, id)
+        for ordinal in 0..faction.theatres.len() {
+            let field = "${named(id)}.theatres[$ordinal]"
+            let place = oracle.found(own.len(), { at => rows[own.from + at].ordinal.to_u64() }, ordinal)
+            let .Some(at) = place else {
+                report.difference(field, "absent", "present")
+                continue
+            }
+            compared += 1
+            compare_theatre(rows[own.from + at], faction.icon, faction.theatres[ordinal], countries, field, mut report)?
+        }
+        for at in own.from..own.to { if rows[at].ordinal.to_u64() >= faction.theatres.len() { report.difference("${named(id)}.theatres[${rows[at].ordinal}]", "present", "absent") } }
+    }
+    for row in rows { if !save.factions.contains(row.faction) { report.difference("${named(row.faction)}.theatres[${row.ordinal}] (faction not saved)", "present", "absent") } }
+    report.compared("FactionTheatres", compared)
+    report.limitation(
+        "the theatre hidden-pin set saves as token 0x2C8C, read as `hidden` (the spelling of that token for the event, idea-category and achievement readers); no inspected save had a nonempty set",
+        "FactionTheatres.hidden_for"
+    )
+}
+priv fn named(faction: u64) -> str { "faction type=${faction.to_u32()} id=${faction >> 32}" }
+
+priv fn compare_theatre(row: record.tables.domains.land.FactionTheatreRow, saved_icon: Option<Vec<u8>>, saved: content.save.FactionTheatre, countries: oracle.Countries, field: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(icon) = oracle.lent(saved_icon) else { fail oracle.invalid("saved faction with theatres lacks the icon its writer always emits") }
+    compare_field(row.icon == icon, { => oracle.text_of(row.icon) }, { => oracle.shown(icon) }, "$field.icon", mut report)
+    compare_field(row.regions == saved.regions, { => oracle.debugged(row.regions) }, { => oracle.debugged(saved.regions) }, "$field.regions", mut report)
+    compare_field(row.country_count.to_u64() == saved.countries.len(), { => "${row.country_count}" }, { => "${saved.countries.len()}" }, "$field.country_count", mut report)
+    let hidden = tags_of(row.hidden_for, countries)?
+    compare_field(hidden == saved.hidden, { => told(hidden) }, { => told(saved.hidden) }, "$field.hidden_for", mut report)
+    let .Some(name) = oracle.lent(saved.name) else { fail oracle.invalid("saved faction theatre lacks the name its text writer always emits") }
+    if oracle.read_of(row.name) is .Some(own) { compare_field(own == name, { => oracle.shown(own) }, { => oracle.shown(name) }, "$field.name", mut report) } else { note_gap("name", field, mut report) }
+    if row.owner is .Value(number) {
+        let own = countries.required_tag(number)?
+        compare_field(oracle.present(own) == oracle.lent(saved.tag), { => oracle.shown(own) }, { => if oracle.lent(saved.tag) is .Some(tag) { oracle.shown(tag) } else { "absent" } }, "$field.owner", mut report)
+    } else { note_gap("owner", field, mut report) }
+    if row.commander is .Value(handle) { compare_field(handle == saved.commander, { => handle_text(handle) }, { => handle_text(saved.commander) }, "$field.commander", mut report) } else { note_gap("commander", field, mut report) }
+    if oracle.read_of(row.countries) is .Some(numbers) {
+        let own = tags_of(numbers.view_of(), countries)?
+        compare_field(own == saved.countries, { => told(own) }, { => told(saved.countries) }, "$field.countries", mut report)
+    } else { note_gap("countries", field, mut report) }
+}
+/// Both sides are texts here, whatever they are made from.
+priv fn compare_field(is_same: bool, captured: () -> str, saved: () -> str, field: str, mut report: oracle.Report) {
+    report.scalar_checks += 1
+    if !is_same { report.difference(field, captured(), saved()) }
+}
+priv fn note_gap(column: str, theatre: str, mut report: oracle.Report) { report.limitation("FactionTheatres.$column not recorded", theatre.clone()) }
+priv fn tags_of(numbers: [u32], countries: oracle.Countries) -> Vec<Vec<u8>> fails { record.Invalid } {
+    let tags: Vec<Vec<u8>> = Vec.with_capacity(numbers.len())
+    for number in numbers { tags.push(countries.required_tag(number)?.to_owned()) }
+    tags
+}
+priv fn told(tags: Vec<Vec<u8>>) -> str { oracle.debugged([oracle.text_of(tag) for tag in tags]) }
+priv fn handle_text(handle: Option<u64>) -> str { if handle is .Some(own) { "type=${own.to_u32()} id=${own >> 32}" } else { "none" } }
+
+test "fields are told as texts" {
+    let report = oracle.Report.new(.None)
+    let tags = [b"GER".to_vec(), b"ITA".to_vec()]
+    compare_field(false, { => told(tags) }, { => handle_text(.Some(0x5_0000_0007)) }, "x.y", mut report)
+    compare_field(true, { => "" }, { => "" }, "x.y", mut report)
+    assert report.scalar_checks == 2 && report.differences == ["x.y: replay \"[\\\"GER\\\", \\\"ITA\\\"]\", save \"type=7 id=5\""]
+    assert named(0x9_0000_0037) == "faction type=55 id=9" && handle_text(.None) == "none"
+}

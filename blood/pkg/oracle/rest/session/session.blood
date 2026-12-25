@@ -1,0 +1,78 @@
+/// The speed of the game and the tension in the world.
+namespace oracle.rest.session
+
+/// The group "session" with four groups inside.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { let _ = report.attempt("session", { mut report => try compare_tables(captured, save.session, mut report) }) }
+priv fn compare_tables(captured: oracle.Captured, saved: content.save.session.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let whole = report.attempt("GameSpeed", { mut report => try compare_speed(captured, saved, mut report) })
+    if !report.attempt("ThreatSources", { mut report => try compare_sources(captured, saved, countries, mut report) }) { whole = false }
+    if !report.attempt("WorldTension", { mut report => try compare_tension(captured, saved, mut report) }) { whole = false }
+    if !report.attempt("ThreatCountryAggregates", { mut report => try note_aggregates(captured, mut report) }) { whole = false }
+    if !whole { fail oracle.invalid("one or more session comparisons failed") }
+}
+
+priv fn compare_speed(captured: oracle.Captured, saved: content.save.session.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let clocks: Vec<record.tables.domains.world.ClockRow> = captured.frame.complete()?
+    if clocks.len() != 1 { fail oracle.invalid("clock table must contain one clock") }
+    if saved.speed is .Some(speed) {
+        report.equal({ => "clock.speed" }, clocks[0].speed, speed)
+        report.compared("GameSpeed", 1)
+    } else { report.difference("clock.speed", clocks[0].speed, "missing serialized speed") }
+    report.limitation("speed is a live setting the player can change between the recorded callback and the save; setter runs on the main thread outside the hourly tick and clamps to 0..=4", "Clock.speed")
+}
+
+/// What raised the tension, in the order it happened.
+priv fn compare_sources(captured: oracle.Captured, saved: content.save.session.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.ThreatSourceRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].ordinal.to_u64() != at { fail oracle.invalid("captured threat sources are not a dense ordinal sequence") } }
+    let .Some(sources) = oracle.there(saved.threat_sources) else {
+        report.difference("threat.sources", "${rows.len()} decoded native rows", "missing serialized threat block")
+        return
+    }
+    report.equal({ => "threat.source_count" }, rows.len(), sources.len())
+    let count = std.num.min(rows.len(), sources.len())
+    for at in 0..count { compare_source(rows[at], sources[at], countries, mut report)? }
+    report.compared("ThreatSources", count)
+    report.limitation(
+        "serialized tag and target compare resolved country identity and cannot certify equivalent raw country-link aliases; the writer emits both tags and omits a reference that is not positive",
+        "ThreatSources.country, ThreatSources.second_country"
+    )
+}
+priv fn compare_source(row: record.tables.domains.politics.ThreatSourceRow, saved: content.save.session.ThreatSource, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "threat source ${saved.ordinal}"
+    if !saved.extra_keys.is_empty() { report.difference("$label.unmodelled_keys", "none", std.text.join([oracle.text_of(key) for key in saved.extra_keys], ",")) }
+    report.equal({ => "$label.threat" }, row.current_raw, saved.threat.raw)
+    report.equal({ => "$label.final_threat" }, row.final_raw, saved.final_threat.raw)
+    report.equal({ => "$label.daily" }, row.daily_raw, saved.daily.raw)
+    compare_tag(row.country, saved.tag, countries, "$label.tag", mut report)?
+    compare_tag(row.second_country, saved.target, countries, "$label.target", mut report)?
+    let date = oracle.told_by_content(try saved.date.engine_hour())?
+    report.equal({ => "$label.date" }, row.date, date)
+    if oracle.lent(saved.label) is .Some(text) { if row.reason != text { report.difference("$label.label", oracle.text_of(row.reason), oracle.shown(text)) } } else {
+        report.difference("$label.label", oracle.text_of(row.reason), "missing serialized label")
+    }
+}
+/// A country that is not above zero is not saved.
+priv fn compare_tag(number: u32, saved: Option<Vec<u8>>, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let actual: Option<view Vec<u8>> = if number.to_i32() > 0 { countries.tag(number)? } else { .None }
+    if actual != oracle.lent(saved) { report.difference(label, oracle.tag_text(actual), oracle.tag_text(oracle.lent(saved))) }
+}
+
+priv fn compare_tension(captured: oracle.Captured, saved: content.save.session.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.WorldTensionRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("world tension table must contain one row") }
+    if oracle.there(saved.threat_sources) is .Some(sources) {
+        report.equal({ => "world_tension.source_count" }, rows[0].source_count.to_i64(), sources.len().to_i64())
+        report.compared("WorldTension", 1)
+    }
+    report.limitation(
+        "the world-threat writer saves only its source vector: the resident total and aggregate count are rebuilt on load by the game and have no saved counterpart. The total is clamp(sum of source contributions, 0, 10000000)/100 as of the last update, not a serialized value",
+        "WorldTension.total_raw, WorldTension.country_aggregate_count"
+    )
+}
+priv fn note_aggregates(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.ThreatCountryAggregateRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].country_slot.to_u64() != at { fail oracle.invalid("captured threat aggregates are not a dense slot sequence") } }
+    report.limitation("the per-country threat cache is rebuilt by the game and is never serialized; its slots are compared against no save value", "ThreatCountryAggregates: ${rows.len()} decoded rows, zero save comparisons")
+}

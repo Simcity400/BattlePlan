@@ -4,28 +4,22 @@
 namespace oracle
 
 /// A folder of `oracle/rest` to come, and where its call belongs. The order of the calls is that of crates/recorder-oracle/src/oracle.rs.
-priv const UNWRITTEN: [(str, str); 28] = [
+priv const UNWRITTEN: [(str, str); 22] = [
     ("military", "compare_countries: divisions behind compare_map; naval units, naval combats, their sources, air wings and army orders behind compare_players; land combats and BattleSounds before compare_province_names; the rest in compare_extended")
-    ("faction_theatres", "compare_countries: behind relations.compare")
     ("plans", "compare_extended: behind compare_reserved")
     ("map_inputs", "compare_extended: behind plans, before counters")
     ("railway_guns", "compare_extended: behind counters")
-    ("unit_combat_references", "compare_extended: behind railway_guns")
     ("selected_routes", "compare_extended: behind unit_combat_references, before pass_inputs")
     ("supply_trains", "compare_extended: behind pass_inputs")
     ("combat_details", "compare_extended: behind supply_trains")
-    ("modifier_breakdowns", "compare_extended: PowerBalanceModifierBreakdowns, before compare_state_flags")
     ("game_score", "compare_extended: before wars.compare")
     ("politics", "compare_extended: behind wars.compare")
     ("air_missions", "compare_extended: behind compare_railway_infrastructure and RailCooldowns")
-    ("power_ledger", "compare_extended: behind economy.compare")
     ("combat_log", "compare_extended: behind power_ledger, six groups")
     ("factories", "compare_extended: before construction.compare")
     ("air", "compare_extended: behind intel.compare, two groups")
     ("naval_history", "compare_extended: behind air, four groups; movement RailCooldowns before air_missions")
-    ("saved_event_targets", "compare_extended: behind projects.compare")
     ("equipment_destruction", "compare_extended: behind saved_event_targets; DivisionEquipmentDeletions behind construction.compare_output")
-    ("session", "compare_extended: before projects.compare_scientists")
     ("modifiers", "compare_extended: behind projects.compare_scientists")
     ("stability", "compare_extended: behind modifiers")
     ("rocket_output", "compare_behind: behind production.compare_line_output")

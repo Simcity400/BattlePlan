@@ -233,6 +233,7 @@ priv fn compare_countries(captured: Captured, save: content.save.Save, files: Ga
     let _ = captured.countries()?
     oracle.state.core.compare_map(captured, save, files.membership, files.equipment, mut report)
     oracle.state.relations.compare(captured, save, mut report)
+    oracle.rest.faction_theatres.compare(captured, save, mut report)
     oracle.state.core.compare_players(captured, save, mut report)
 }
 
@@ -242,7 +243,9 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     report.refuse_uncaptured_reserved_operands()
     oracle.state.relations.compare_reserved(captured, save, mut report)
     oracle.rest.counters.compare(captured, save, mut report)
+    oracle.rest.unit_combat_references.compare(captured, mut report)
     oracle.rest.pass_inputs.compare(captured, save, mut report)
+    oracle.rest.modifier_breakdowns.compare(captured, save, mut report)
     oracle.state.core.compare_state_flags(captured, save, mut report)
     // Here, and only here, the report says that the recording has no words.
     let _ = try captured.tokens(mut report)
@@ -253,11 +256,14 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.state.governance.compare(captured, save, mut report)
     oracle.state.production.compare(captured, save, files.equipment, mut report)
     oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+    oracle.rest.power_ledger.compare(captured, save, mut report)
     oracle.state.construction.compare(captured, save, files.membership, files.base_resources, files.buildings, files.defines, mut report)
     oracle.state.characters.compare(captured, save, files.leader_traits, mut report)
     oracle.state.relations.compare_relation_tuples(captured, save, mut report)
     oracle.state.intel.compare(captured, save, files.agency_upgrades, files.membership, mut report)
     oracle.state.projects.compare(captured, save, files.graph, mut report)
+    oracle.rest.saved_event_targets.compare(captured, save, mut report)
+    oracle.rest.session.compare(captured, save, mut report)
     oracle.state.projects.compare_scientists(captured, save, mut report)
     oracle.state.weather.compare(captured, save, files.temperature, files.province_modifiers, mut report)
     oracle.state.fog.compare(captured, save, mut report)
