@@ -43,10 +43,8 @@ static void has_waited(u64 since) {
 }
 static void wait_once(u32 closing) {
     if (!closing) return;
-    if (atomic_load(&asked_for) == closing) {
-        core_readers_hurry();
-        wake_reader();
-    }
+    if (reader && !atomic_load(&for_a_stop)) core_readers_hurry();
+    if (atomic_load(&asked_for) == closing) wake_reader();
     WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);
 }
 void core_wait_at_gate(void) {
