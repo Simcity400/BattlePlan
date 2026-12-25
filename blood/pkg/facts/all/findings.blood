@@ -2,9 +2,9 @@
 namespace facts.all
 
 @derive(Copy, Eq)
-pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Decisions, Feed }
+pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Decisions, Feed, Tenures }
 /// Every finding, for whoever puts them into a recording.
-pub const FINDINGS: [Finding; 5] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed]
+pub const FINDINGS: [Finding; 6] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Decisions, Finding.Feed, Finding.Tenures]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {
@@ -14,6 +14,7 @@ fn Finding.called(finding: Finding) -> (str, u32) {
         .EventChoices => mark_of<facts.politics.ChoiceEvents>()
         .Decisions => mark_of<facts.politics.FoundDecisions>()
         .Feed => mark_of<facts.politics.FoundFeed>()
+        .Tenures => mark_of<facts.shared.TenureRows>()
     }
 }
 
@@ -29,6 +30,7 @@ pub struct Found {
     pub choices: Option<facts.politics.ChoiceEvents>
     pub decisions: Option<facts.politics.FoundDecisions> = .None
     pub feed: Option<facts.politics.FoundFeed> = .None
+    pub tenures: Option<facts.shared.TenureRows> = .None
     /// What is worked out once when a recording is opened and stands in no file (`Dataset.join_log`): the log that goes on through the runs
     /// of a line, and what the game's files say of the decisions.
     pub choice_log: Option<facts.politics.ChoiceLog> = .None
@@ -48,6 +50,7 @@ pub fn Found.memory(found: Found) -> u64 {
     if lent(found.choices) is .Some(own) { bytes += own.memory() }
     if lent(found.decisions) is .Some(own) { bytes += own.memory() }
     if lent(found.feed) is .Some(own) { bytes += own.memory() }
+    if lent(found.tenures) is .Some(own) { bytes += own.memory() }
     bytes
 }
 pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
@@ -58,16 +61,18 @@ pub fn Found.has(found: Found, finding: Finding) -> bool {
         .EventChoices => found.choices is .Some(_)
         .Decisions => found.decisions is .Some(_)
         .Feed => found.feed is .Some(_)
+        .Tenures => found.tenures is .Some(_)
     }
 }
 /// Adds what was found or worked out later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, spending, choices, decisions, feed, choice_log, decision_prices, .. } = move more
+    let Found { equipment_losses, spending, choices, decisions, feed, tenures, choice_log, decision_prices, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
     if spending is .Some(_) { found.spending = move spending }
     if choices is .Some(_) { found.choices = move choices }
     if decisions is .Some(_) { found.decisions = move decisions }
     if feed is .Some(_) { found.feed = move feed }
+    if tenures is .Some(_) { found.tenures = move tenures }
     if choice_log is .Some(_) { found.choice_log = move choice_log }
     if decision_prices is .Some(_) { found.decision_prices = move decision_prices }
 }
@@ -79,6 +84,7 @@ priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first:
         .EventChoices => found.choices = facts.sweep.from_bytes(bytes, first, through)
         .Decisions => found.decisions = facts.sweep.from_bytes(bytes, first, through)
         .Feed => found.feed = facts.sweep.from_bytes(bytes, first, through)
+        .Tenures => found.tenures = facts.sweep.from_bytes(bytes, first, through)
     }
 }
 /// Its table in the recording, or nothing when it was not found.
@@ -89,6 +95,7 @@ priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<
         .EventChoices => stored_as(found.choices, found.run, nanoseconds)
         .Decisions => stored_as(found.decisions, found.run, nanoseconds)
         .Feed => stored_as(found.feed, found.run, nanoseconds)
+        .Tenures => stored_as(found.tenures, found.run, nanoseconds)
     }
 }
 priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, run: u32, nanoseconds: u64) -> Option<record.write.FoundTable> {
@@ -99,10 +106,12 @@ priv fn stored_as<T: facts.sweep.Lasting + record.rows.Value>(held: Option<T>, r
 fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> { if place_of_run(found, run) is .Some(at) { lent(found[at].equipment_losses) } else { .None } }
 /// What was spent in a run, if it was asked for.
 fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> { if place_of_run(found, run) is .Some(at) { lent(found[at].spending) } else { .None } }
+/// Who held which slot in a run, if it was asked for. `facts.shared.Tenures.over` puts the runs of a line together.
+pub fn tenures_of(found: [Found], run: u32) -> Option<view facts.shared.TenureRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].tenures) } else { .None } }
 
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)
-enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>) }
+enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>), Decisions(Box<facts.politics.DecisionSweep>), Feed(Box<facts.politics.FeedSweep>), Tenures(Box<facts.shared.TenureSweep>) }
 /// `run`: the number of the run it goes through.
 priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
     match finding {
@@ -111,6 +120,7 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         .EventChoices => .EventChoices(Box.new(facts.politics.ChoiceSweep.new()))
         .Decisions => .Decisions(Box.new(facts.politics.DecisionSweep.new(run)))
         .Feed => .Feed(Box.new(facts.politics.FeedSweep.new(run)))
+        .Tenures => .Tenures(Box.new(facts.shared.TenureSweep.new()))
     }
 }
 priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
@@ -138,6 +148,11 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             let held = move boxed
             let own = held.take()
             found.feed = .Some(own.found())
+        }
+        .Tenures(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.tenures = .Some(facts.shared.TenureSweep.found(own))
         }
     }
 }
