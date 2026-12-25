@@ -583,7 +583,8 @@ pub fn a_table(d: &mut Draws, hour: i32) -> RawTable {
         spec.summary = Some(Arc::new(Summary { first: hour - 900, last: hour, unit: "losses".into(), total: Value::known(Fixed::integer(5000)), parts: (0..parts).map(|at| SummaryPart { label: format!("{} {at}", pick(d, &["Combat", "Attrition"])).into(), paint: a_paint(d), value: { let x = Fixed::integer(d.below(2000) as i128); seldom_missing(d, x) } }).collect() }));
     }
     if is_log && d.one_in(4) {
-        spec.paged = Some(Paged { newer: d.below(60), older: d.below(60) });
+        let (newer, older) = (d.below(60), d.below(60));
+        spec.paged = (newer > 0 || older > 0).then_some(Paged { newer, older });
     }
     if d.one_in(4) {
         spec.noun = Some(("Division".into(), "Divisions".into()));

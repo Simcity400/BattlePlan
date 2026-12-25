@@ -364,9 +364,9 @@ priv fn summary(mut g: Given) -> widget.table.Summary {
     let total = amount(mut g)
     widget.table.Summary { first, last, unit, total, parts: g.many(summary_part) }
 }
-priv fn pages(mut g: Given) -> widget.table.Paged {
+priv fn pages(mut g: Given) -> Option<widget.table.Paged> {
     let newer = g.n()
-    widget.table.Paged { newer, older: g.n() }
+    widget.table.Paged.of(newer, g.n())
 }
 priv fn drillable(mut g: Given) -> widget.core.Drillable {
     let parts = g.many(way)
@@ -418,7 +418,7 @@ priv fn read_spec(mut g: Given, mut spec: widget.table.Spec) {
     spec.foot_unit = g.maybe(text)
     spec.picks = g.maybe(text)
     spec.summary = g.maybe(summary)
-    spec.paged = g.maybe(pages)
+    spec.paged = if g.yes() { pages(mut g) } else { .None }
     spec.noun = g.maybe(pair_of_texts)
     spec.drill = g.maybe(drillable)
     spec.total = g.maybe(total)

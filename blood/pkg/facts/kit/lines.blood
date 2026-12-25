@@ -111,8 +111,9 @@ priv fn Lines.put_block(mut lines: Lines, move block: Block) {
     let place = lines.block_from(block.at, block.shift)
     lines.blocks.insert(place, move block) catch { _ => assert false }
 }
-/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as sixteen such charts have. A
-/// chart of the whole campaign needs all of its lengths of steps in turn while somebody drags the time through it.
+/// Notes which blocks a frame shows, and lets go of those that were shown longest ago: as many steps stay as 64 such charts have. A
+/// chart of the whole campaign needs all of its lengths of steps in turn while somebody drags the time through it, and whoever goes to and
+/// fro between places finds them again. The Rust app lets go of none.
 fn Lines.keep_near(mut lines: Lines, frame: Frame) {
     lines.asked += 1
     let across = (frame.shift + BLOCK_STEPS).to_i64()
@@ -122,7 +123,7 @@ fn Lines.keep_near(mut lines: Lines, frame: Frame) {
         if block.shift == frame.shift && block.at >= low && block.at <= high { block.used = lines.asked }
         total += block.steps
     }
-    let room = 16 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
+    let room = 64 * ((high - low + 1).to_u64() << BLOCK_STEPS.to_u64())
     while total > room {
         let oldest: u64 = 0
         for at in 0..lines.blocks.len() { if lines.blocks[at].used < lines.blocks[oldest].used { oldest = at } }

@@ -42,7 +42,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
         let own = laid.placed[i]
         if own.is_ghost { continue }
         out.set_slot(slots[i])
-        moves.part(mut out, own.keys.nodes, draw.marks.Stamp { bits: own.serial }) { out, _ => say_line(mut out, laid, own, own.keys.index) }
+        moves.part(mut out, own.keys.nodes, draw.marks.Stamp { bits: own.said }) { out, _ => say_line(mut out, laid, own, own.keys.index) }
     }
     out.set_clip(draw.marks.ClipId.SHEET)
     widget.core.back_to_body(mut out)

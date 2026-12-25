@@ -259,6 +259,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     if pane_count > 1 && feed is .None && (choices.is_opened || spec.has_head && spec.narrow is .Hide) {
         let basis = Basis { model, around: given.source.around, cx, sorted, placed: fitted }
         measures.turn_to(sorted, fitted)
+        measures.follow_open(basis, measured)
         let cues = measures.cue_room(basis)
         let own = measures.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: side_w - cues, chip: 0.0 })
         is_stacked = !(are_heads_whole(basis, own) && (!choices.is_opened || own.hidden.is_empty() && own.natural <= own.room))
@@ -321,6 +322,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     // The columns.
     let basis = Basis { model, around: given.source.around, cx, sorted, placed: fitted }
     measures.turn_to(sorted, fitted)
+    measures.follow_open(basis, measured)
     let fit = Fit { room: pane_w, natural: pane_w, content: pane_w }
     let cues: f32 = 0.0
     let fitted_for = FittedFor { width: 0.0, chip: 0.0, revision: 0 }

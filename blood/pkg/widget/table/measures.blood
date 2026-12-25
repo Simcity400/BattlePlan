@@ -178,6 +178,8 @@ pub fn Measures.follow(mut m: Measures, was: Model, now: Model, changes: Changes
     // A figure with a format of its own is written like the others of its row.
     if has_changed { for own in mut m.columns { if own.own_formats > 0 { own.readings = .None; own.of_shown = [] } } }
 }
+/// The tree may be deeper or less deep.
+pub fn ColumnMeasures.forget_lanes(mut own: ColumnMeasures) { own.of_shown.retain({ held => !(held.0 is .Tree) }) }
 /// The largest figures of the column may be others.
 pub fn ColumnMeasures.forget_sample(mut own: ColumnMeasures) {
     own.sample = .None

@@ -118,21 +118,13 @@ pub fn Laid.light_lines(mut laid: Laid, given: TableGiven, lights: Lights, mut s
         let visible = pane.first_below(laid.scroll)
         first_lines.push(if visible < pane.count() { pane.line(visible) } else { pane.lines.1 })
     }
-    for i in 0..laid.placed.len() {
-        let own = laid.placed[i]
+    let placed = std.mem.replace(mut laid.placed, [])
+    for own in mut placed {
         let at = LineAt { line: own.line, first_line: first_lines[own.pane], top: own.top, height: own.height, is_ghost: own.is_ghost }
         let lit = lit_line(given, laid, lights, laid.panes[own.pane], at, cx.styles.table)
-        let is_lit = has_band(given.source.model, own.entry, lights)
-        if own.given.lit == lit { if own.is_lit != is_lit { laid.placed[i].is_lit = is_lit }; continue }
-        let now = LineGiven { lit, ..own.given.clone() }
-        let place = LinePlace { model: given.source.model, rules: laid.rules, scroll_x: laid.scroll_x, scales: laid.scales, next_scales: laid.next_scales, series: laid.series, given: now, cx }
-        let drawing = draw_entry(place, own.entry, own.nexts)
-        serial += 1
-        laid.placed[i].drawing = drawing
-        laid.placed[i].given = now
-        laid.placed[i].is_lit = is_lit
-        laid.placed[i].serial = serial
+        own.light(given, laid, lit, has_band(given.source.model, own.entry, lights), mut serial, cx)
     }
+    laid.placed = placed
 }
 /// The lines that are seen, and some more on both sides.
 pub fn Laid.place_lines(mut laid: Laid, given: TableGiven, lights: Lights, mut serial: u64, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {

@@ -301,7 +301,7 @@ priv fn mix_country(answer: facts.kit.Answer, look: MixLook, parts: [u32], named
         }
         if own.figure() is .Some(x) {
             if x.is_negative() && negative is .None { negative = .Some("${named[at].label} is below zero here ($x), so this row's breakdown is not shown.") }
-            match try sum.checked_add(x) {
+            match (try sum.checked_add(x)) {
                 .Ok(next) => sum = next
                 .Err(_) => if unread is .None { unread = .Some(value.not_recorded(value.Reason.of(NOT_SCALED))) }
             }
